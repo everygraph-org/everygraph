@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The plan and document checks of the tree, on a commit that changes plan/ or docs/; a
-# code commit skips them. Those of GitHub's closed issues (--github) run in
-# plan/publish.py. Enabled for every worktree by `git config core.hooksPath tools/hooks`.
+# The document checks of the tree, on a commit that changes docs/; a code commit skips
+# them. Those that read GitHub (--github) run at the end of tools/merge.sh.
+# Enabled for every worktree by `git config core.hooksPath tools/hooks`.
 set -euo pipefail
-grep -qE '^(plan|docs)/' <<<"$(git diff --cached --name-only)" || exit 0
-python3 plan/publish.py everygraph-org/everygraph --dry-run >/dev/null
+grep -qE '^docs/' <<<"$(git diff --cached --name-only)" || exit 0
 for check in docs/tools/check_adrs.py docs/tools/check_drift.py; do
   out=$(python3 "$check") || { tail -n 5 <<<"$out"; exit 1; }
 done

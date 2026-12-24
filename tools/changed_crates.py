@@ -6,7 +6,7 @@ A file belongs to the package whose directory holds it (the deepest one). The fi
 those that differ between the merge base of BASE and HEAD and the work tree, and the new
 files git does not ignore. A changed file outside every package touches every package,
 since builds and tests read such files (Cargo.lock, .config/, datasets.toml, oracle/,
-docs/): the output is then `--workspace`. Only plan/, lab/, design/ and docs/research/
+docs/): the output is then `--workspace`. Only lab/, design/ and docs/research/
 touch none. Otherwise the output is one `-p NAME` per line, with the packages that depend
 on a touched one, transitively: by normal, dev and build dependencies, and by a source
 file that names a file of another package (`#[path = "..."]`, `include_str!`,
@@ -31,7 +31,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-NO_PACKAGE = ("plan/", "lab/", "design/", "docs/research/")
+NO_PACKAGE = ("lab/", "design/", "docs/research/")
 # The packages each half of oracle/run-ci.sh builds or tests, and the other inputs of
 # both: the lock file, the compiler, the registry of datasets, the Python references.
 ORACLE_ROOTS = {

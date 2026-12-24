@@ -2,21 +2,25 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 """The state that a coordinator's tick needs, in one screen (CLAUDE.md § 1).
 
-usage: python3 plan/status.py [OWNER/REPO]        (default: the repository of `gh`)
+usage: python3 tools/status.py            the screen
+       python3 tools/status.py --ready    every open issue, the ready ones and what the others
+                                          wait for (--all: with those labelled `later`)
 
 It prints `dev` and `main`, the merge lock, the open pull requests with their review
-state, the held crates and locks (tools/start.sh --list), the ready issues
-(plan/next.py), the long-run queue with the age of each job it runs by the cadence
-(docs/checks.md, "When each check runs") and of the sweep (docs/WORKER.md § 3), what is
-red now, and the open defects (CLAUDE.md § 4), each with its age. Red now: the reporter
+state, the held crates and locks (tools/start.sh --list), the first ready issues of each
+milestone, what is wrong in the plan itself, the long-run queue with the age of each job it
+runs by the cadence (docs/checks.md, "When each check runs") and of the sweep, what is red
+now, and the open defects (CLAUDE.md § 4), each with its age. Red now: the reporter
 issues and the cadence jobs whose last result on dev failed (open until an `ok` run), each
 with its owner, the holder of a crate that its text names (the reporter issue's body, the
 failing lines of the job's log), or UNOWNED. The open defects: the red items and the open
-boxes of the issues labelled `correctness` (aged by `git blame`). A part that cannot be
-read says so; the others still print.
+boxes of the issues labelled `correctness` (aged by the issue's edits). A part that cannot
+be read says so; the others still print.
 
-The review state of a pull request is the first line of the owner's last comment that
-starts with `Review:`, and the commits pushed after it.
+The plan is the issues that the owner's account wrote (tools/issues.py). An issue is ready
+when every issue that its "**Depends on**" line names is closed. The review state of a pull
+request is the first line of the owner's last comment that starts with `Review:`, and the
+commits pushed after it.
 
 The repository is public. Text that the owner's account did not write (a pull request,
 an issue, a comment or a branch name of anyone else, a bot included) is printed as data:
@@ -25,37 +29,24 @@ an issue, a comment or a branch name of anyone else, a bot included) is printed 
 
 from __future__ import annotations
 
+import concurrent.futures
 import datetime as dt
-import functools
 import json
 import os
 import pathlib
 import re
-import subprocess
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+import issues
+from issues import ROOT, Failed, run
+
 DEV_CRATES = ("everygraph-bench", "everygraph-oracle", "everygraph-fixtures", "everygraph-memtest",
               "everygraph-determinism")
-OPEN_BOX = re.compile(r"^\s*- \[ \] ")
 REPORTER = re.compile(r"^[^:]+: .+ failed$")
 # The lines of a job's log that name what failed: a test of nextest, a missed mutant, a panic.
 FAILURE = re.compile(r"^\s*(?:FAIL|TIMEOUT|SIG[A-Z]+) \[|^MISSED |^\s*thread '.*' panicked at ")
 DAY = 86400
-
-
-class Failed(Exception):
-    pass
-
-
-def run(*argv: str, cwd: pathlib.Path = ROOT) -> str:
-    try:
-        p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise Failed(f"{argv[0]}: {e}") from None
-    if p.returncode != 0:
-        raise Failed(f"{' '.join(argv[:3])}: {(p.stderr or p.stdout).strip().splitlines()[-1:]}")
-    return p.stdout
+LATER = "later"
 
 
 def gh_json(*argv: str):
@@ -113,17 +104,70 @@ def held(lines: list[str], authors: dict[int, str], owner: str) -> list[str]:
     return out or ["  nothing"]
 
 
-def ready(next_output: str, per_milestone: int = 4) -> list[str]:
-    out, shown = [], 0
-    for line in next_output.splitlines():
-        if " ready, " in line:
-            out.append("  " + line)
-            shown = 0
-        elif line.strip().startswith("READY"):
-            shown += 1
-            if shown <= per_milestone:
-                out.append("    " + line.strip().removeprefix("READY").strip())
-    return out
+def is_close(issue: dict) -> bool:
+    """A milestone's close waits for its whole milestone, whatever the priorities."""
+    return re.match(r"\S+ close: ", issue["title"]) is not None
+
+
+def ready(plan: dict[int, dict], closed: set[int], show: int | None = 4, later: bool = False) -> list[str]:
+    """Each milestone's open issues, `correctness` first, then P0 to P2, then by number: the
+    first SHOW ready ones, or every one with what the blocked ones wait for (None). Epics,
+    and issues labelled `later` without LATER, are left out."""
+    by_milestone: dict[str, list] = {}
+    for n, i in sorted(plan.items()):
+        names = issues.labels(i)
+        if i["state"] == "OPEN" and "type:epic" not in names and (later or LATER not in names):
+            waits = [d for d in issues.waits_on(i["body"]) if d not in closed]
+            by_milestone.setdefault((i["milestone"] or {}).get("title", "no milestone"), []).append(
+                ("correctness" not in names, issues.priority(i), n, i["title"], waits))
+    out = []
+    for milestone, rows in sorted(by_milestone.items()):
+        free = [r for r in sorted(rows) if not r[4]]
+        blocked = [r for r in sorted(rows) if r[4]]
+        out.append(f"  {milestone} — {len(free)} ready, {len(blocked)} blocked")
+        out += [f"    {p} #{n:<4} {title}{'' if first else '  (correctness)'}"
+                for first, p, n, title, _ in free[:show]]
+        if show is None:
+            out += [f"    blocked {p} #{n:<4} {title}  <- {', '.join(f'#{w}' for w in waits)}"
+                    for _, p, n, title, waits in blocked]
+    return out or ["  none"]
+
+
+def plan_errors(plan: dict[int, dict], known: set[int]) -> list[str]:
+    """What is wrong in the plan itself, one line for each kind; KNOWN is every issue."""
+    found: dict[str, list[str]] = {}
+    for n, i in sorted(plan.items()):
+        names, boxes = issues.labels(i), issues.open_boxes(i["body"])
+        epic = "type:epic" in names
+
+        def wrong(kind: str, detail: str = "", n: int = n) -> None:
+            found.setdefault(kind, []).append(f"#{n}{detail}")
+        if i["state"] == "CLOSED":
+            if boxes:
+                wrong("closed with an open box: tick it, or move it to an open issue")
+            continue
+        if not boxes and "- [x]" in i["body"]:
+            wrong("open with every box ticked: close it")
+        if not i["milestone"]:
+            wrong("no milestone")
+        kinds = {"type:": 1, "area:": 1, "P": 1} | ({} if epic else {"risk:": 1, "size:": 1})
+        missing = [k for k in kinds if sum(re.match(rf"{k}(?:[a-z]|\d$|[SMLX])", x) is not None for x in names) != 1]
+        if missing:
+            wrong("not one label of each kind", f" ({' '.join(missing)})")
+        for d in issues.waits_on(i["body"]):
+            if d not in known:
+                wrong("depends on what is no issue", f" <- #{d}")
+            elif (d in plan and plan[d]["state"] == "OPEN" and not epic and not is_close(i)
+                  and issues.priority(plan[d]) > issues.priority(i)):
+                wrong("waits for a lower priority", f" ({issues.priority(i)}) <- #{d} ({issues.priority(plan[d])})")
+    return [f"  {kind} ({len(rows)}): {', '.join(rows[:6])}{' ...' if len(rows) > 6 else ''}"
+            for kind, rows in found.items()] or ["  nothing wrong"]
+
+
+def by_others(every: list[dict], owner: str) -> list[str]:
+    """The open issues of other accounts that no workflow reported: a person reads them."""
+    return [f"  #{i['number']} {data(i['title'], i['author']['login'], owner)}" for i in every
+            if i["state"] == "OPEN" and i["author"]["login"] != owner and not REPORTER.match(i["title"])]
 
 
 def longrun_dir() -> pathlib.Path | None:
@@ -265,12 +309,12 @@ def product_path(path: str) -> bool:
     return len(parts) > 2 and parts[0] == "crates" and parts[1] not in DEV_CRATES
 
 
-def reporter_issues(issues: list[dict], owner: str, now: dt.datetime) -> list[tuple[list[float], str, str]]:
+def reporter_issues(every: list[dict], owner: str, now: dt.datetime) -> list[tuple[list[float], str, str]]:
     """The reporter issues, each with its body."""
     out = []
-    for i in issues:
+    for i in every:
         login = i["author"]["login"]
-        if login == owner or not REPORTER.match(i["title"]):
+        if i["state"] != "OPEN" or login == owner or not REPORTER.match(i["title"]):
             continue
         a = (now - when(i["createdAt"])).total_seconds()
         out.append(([a], f"  #{i['number']} {age(a)}, last {age((now - when(i['updatedAt'])).total_seconds())} ago: "
@@ -278,30 +322,29 @@ def reporter_issues(issues: list[dict], owner: str, now: dt.datetime) -> list[tu
     return out
 
 
-def correctness_boxes(issue_dir: pathlib.Path, numbers: dict[str, int], now: dt.datetime,
-                      written) -> list[tuple[list[float], str]]:
-    """The open boxes of each issue labelled `correctness`, one line per issue with the age
-    of each box. `written(path)` gives the time each line of the file was last written."""
+CORRECTNESS = """query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
+  issues(labels: ["correctness"], states: OPEN, first: 100) { nodes {
+    number title body createdAt author { login }
+    userContentEdits(first: 100) { nodes { editedAt diff } } } } } }"""
+
+
+def correctness_boxes(nodes: list[dict], owner: str, now: dt.datetime) -> list[tuple[list[float], str]]:
+    """The open boxes of each issue labelled `correctness`, one line per issue, with the age
+    of each box: since the first edit of the issue whose text holds it (GitHub gives the
+    whole body of each edit, the newest first), or since the issue was opened."""
     out = []
-    for path in sorted(issue_dir.glob("*.md")):
-        text = path.read_text(encoding="utf-8")
-        labels = re.search(r"^labels:(.*)$", text, re.M)
-        if not labels or "correctness" not in (x.strip() for x in labels.group(1).split(",")):
+    for i in nodes:
+        if (i["author"] or {}).get("login") != owner:
             continue
-        rows = [k for k, line in enumerate(text.splitlines()) if OPEN_BOX.match(line)]
-        if rows:
-            times = written(path)
-            ages = [(now - times[k]).total_seconds() for k in rows]
-            out.append((ages, f"  #{numbers.get(path.stem, '?')} {path.stem}: {len(ages)} open boxes, "
-                              f"the oldest {age(max(ages))}"))
+        edits = [(e["editedAt"], set(issues.open_boxes(e["diff"] or "")))
+                 for e in i["userContentEdits"]["nodes"]] or [(i["createdAt"], set(issues.open_boxes(i["body"])))]
+        ages = []
+        for box in issues.open_boxes(i["body"]):
+            since = min((t for t, boxes in edits if box in boxes), default=edits[0][0])
+            ages.append((now - when(since)).total_seconds())
+        if ages:
+            out.append((ages, f"  #{i['number']} {len(ages)} open boxes, the oldest {age(max(ages))}: {i['title']}"))
     return out
-
-
-def blame_times(path: pathlib.Path) -> list[dt.datetime]:
-    """When each line of PATH was last written, from `git blame`."""
-    return [dt.datetime.fromtimestamp(int(x.split()[1]), dt.timezone.utc)
-            for x in run("git", "blame", "--line-porcelain", "--", str(path)).splitlines()
-            if x.startswith("committer-time ")]
 
 
 def defects(red: list[tuple[list[float], str, str]], boxes: list[tuple[list[float], str]]) -> list[str]:
@@ -317,33 +360,6 @@ def defects(red: list[tuple[list[float], str, str]], boxes: list[tuple[list[floa
 
 # --------------------------------------------------------------------- the screen
 
-def plan_and_github(issue_dir: pathlib.Path, numbers: dict[str, int],
-                    states: dict[int, str]) -> list[str]:
-    """Where `plan/` and GitHub differ: a file not published, an open issue whose file has no
-    open box (to close, with where its work went), a closed issue whose file has one."""
-    unpublished, to_close, reopen = [], [], []
-    for f in sorted(issue_dir.glob("*.md")):
-        n = numbers.get(f.stem)
-        if n is None:
-            unpublished.append(f.stem)
-            continue
-        text = f.read_text()
-        state = states.get(n)
-        if state == "OPEN" and "- [" in text and "- [ ]" not in text:
-            to_close.append(f"#{n} {f.stem}")
-        elif state == "CLOSED" and "- [ ]" in text:
-            reopen.append(f"#{n} {f.stem}")
-    out = []
-    if unpublished:
-        out.append(f"  not published ({len(unpublished)}): {', '.join(unpublished[:6])}"
-                   f"{' ...' if len(unpublished) > 6 else ''} - run plan/publish.py")
-    if to_close:
-        out.append(f"  open with no open box ({len(to_close)}): {', '.join(to_close[:6])} - close them")
-    if reopen:
-        out.append(f"  closed with an open box ({len(reopen)}): {', '.join(reopen[:6])}")
-    return out or ["  the same"]
-
-
 def part(title: str, make) -> list[str]:
     try:
         return [title] + make()
@@ -351,100 +367,121 @@ def part(title: str, make) -> list[str]:
         return [title, f"  cannot read: {e}"]
 
 
-def main() -> int:
+def main(argv: list[str]) -> int:
+    if argv and (argv[0] != "--ready" or argv[1:] not in ([], ["--all"])):
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
     now = dt.datetime.now(dt.timezone.utc)
-    repo = sys.argv[1] if len(sys.argv) > 1 else run("gh", "repo", "view", "--json", "nameWithOwner",
-                                             "-q", ".nameWithOwner").strip()
-    # The account the coordinator works as: the owner's, whatever owns the repository.
-    owner = run("gh", "api", "user", "-q", ".login").strip()
-    R = ["-R", repo]
-    try:
-        run("git", "fetch", "-q", "origin", "dev", "main")
-    except Failed as e:
-        print(f"(fetch failed, refs as last fetched: {e})")
-    prs = gh_json("pr", "list", *R, "--state", "open", "-L", "40",
-                  "--json", "number,title,author,isDraft,createdAt,comments,commits")
-    authors = {p["number"]: p["author"]["login"] for p in prs}
-    screen: list[str] = []
-    held_lines = functools.cache(lambda: run(str(ROOT / "tools" / "start.sh"), "--list").splitlines())
+    if argv:
+        every = issues.fetch()
+        plan = issues.plan(every, issues.owner())
+        closed = {i["number"] for i in every if i["state"] == "CLOSED"}
+        print("\n".join(ready(plan, closed, None, "--all" in argv)))
+        return 0
+    # Every request starts at once; a part waits for those that it reads.
+    with concurrent.futures.ThreadPoolExecutor(16) as pool:
+        asked = {
+            "owner": pool.submit(issues.owner),
+            "fetch": pool.submit(run, "git", "fetch", "-q", "origin", "dev", "main"),
+            "issues": pool.submit(issues.fetch),
+            "correctness": pool.submit(gh_json, "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}",
+                                       "-f", f"query={CORRECTNESS}"),
+            "prs": pool.submit(gh_json, "pr", "list", "--state", "open", "-L", "40", "--json",
+                               "number,title,author,isDraft,createdAt,comments,commits"),
+            "merged": pool.submit(gh_json, "pr", "list", "--state", "merged", "-L", "60", "--json",
+                                  "number,headRefName,mergedAt,files"),
+            "runs": pool.submit(gh_json, "run", "list", "-w", "ci.yml", "-b", "dev", "-e", "push", "-L", "1",
+                                "--json", "headSha,status,conclusion"),
+            "held": pool.submit(run, str(ROOT / "tools" / "start.sh"), "--list"),
+        }
+        print("\n".join(screen({k: f.result for k, f in asked.items()}, now)))
+    return 0
+
+
+def screen(get: dict, now: dt.datetime) -> list[str]:
+    owner = get["owner"]()
+    longrun = longrun_dir()
+
+    def plan():
+        return issues.plan(get["issues"](), owner)
 
     def branches():
+        out = []
+        try:
+            get["fetch"]()
+        except Failed as e:
+            out.append(f"  (fetch failed, refs as last fetched: {e})")
         dev = run("git", "log", "-1", "--format=%h %cr: %s", "origin/dev").strip()
         ahead = run("git", "rev-list", "--count", "origin/main..origin/dev").strip()
-        r = gh_json("run", "list", *R, "-w", "ci.yml", "-b", "dev", "-e", "push", "-L", "1",
-                    "--json", "headSha,status,conclusion")
+        r = get["runs"]()
         ci = f"{r[0]['headSha'][:9]} {r[0]['conclusion'] or r[0]['status']}" if r else "none"
         dirty = len(run("git", "status", "--porcelain").splitlines())
-        return [f"  dev {dev}", f"  main is {ahead} commits behind dev; last push run on dev: {ci}",
-                f"  this checkout: {dirty} changed files"]
+        return out + [f"  dev {dev}", f"  main is {ahead} commits behind dev; last push run on dev: {ci}",
+                      f"  this checkout: {dirty} changed files"]
 
     def merge_lock():
         common = pathlib.Path(run("git", "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
         return ["  " + lock_holder(common / "everygraph-merge.lock")]
 
-    def queue():
-        d = longrun_dir()
-        if d is None or not (d / "results.txt").exists():
+    def crates_held():
+        authors = {p["number"]: p["author"]["login"] for p in get["prs"]()}
+        return held(get["held"]().splitlines(), authors, owner)
+
+    def the_ready():
+        return ready(plan(), {i["number"] for i in get["issues"]() if i["state"] == "CLOSED"})
+
+    def the_plan():
+        return plan_errors(plan(), {i["number"] for i in get["issues"]()}) + by_others(get["issues"](), owner)
+
+    def results() -> list[str]:
+        if longrun is None or not (longrun / "results.txt").exists():
             raise Failed("no long-run directory (EVERYGRAPH_LONGRUN, EVERYGRAPH_SCRATCH)")
-        out = []
-        running = (d / "running").read_text().split(maxsplit=1) if (d / "running").exists() else []
+        return (longrun / "results.txt").read_text().splitlines()
+
+    def queue():
+        lines = results()
+        running = (longrun / "running").read_text().split(maxsplit=1) if (longrun / "running").exists() else []
         alive = running and pathlib.Path(f"/proc/{running[0]}").exists()
-        out.append(f"  running: {running[1].strip() if alive else 'nothing'}")
-        q = [x for x in (d / "queue").read_text().splitlines() if x.strip()] if (d / "queue").exists() else []
-        out.append(f"  queue ({len(q)}): {'; '.join(q[:4])}{' ...' if len(q) > 4 else ''}")
-        results = (d / "results.txt").read_text().splitlines()
-        out += ["  " + re.sub(r"^\d{4}-| wall=\S+| log=\S+", "", x)[:120] for x in results[-4:]]
+        q = [x for x in (longrun / "queue").read_text().splitlines() if x.strip()] if (longrun / "queue").exists() else []
 
         def changed_since(commit: str, paths) -> bool:
             try:
                 return run("git", "rev-list", "--count", f"{commit}..origin/dev", "--", *paths).strip() != "0"
             except Failed:
                 return True
-        return out + cadence(last_runs(results), now_local(now), changed_since)
+        return ([f"  running: {running[1].strip() if alive else 'nothing'}",
+                 f"  queue ({len(q)}): {'; '.join(q[:4])}{' ...' if len(q) > 4 else ''}"]
+                + ["  " + re.sub(r"^\d{4}-| wall=\S+| log=\S+", "", x)[:120] for x in lines[-4:]]
+                + cadence(last_runs(lines), now_local(now), changed_since))
 
-    def the_sweep():
-        merged = gh_json("pr", "list", *R, "--state", "merged", "-L", "60",
-                         "--json", "number,headRefName,mergedAt,files")
-        return [sweep(merged, now)]
-
-    def red_items():
-        issues = gh_json("issue", "list", *R, "--state", "open", "-L", "200",
-                         "--json", "number,title,author,createdAt,updatedAt,body")
-        red = reporter_issues(issues, owner, now)
-        d = longrun_dir()
-        if d is not None and (d / "results.txt").exists():
-            red += [(a, line, failures(log))
-                    for a, line, log in failed_jobs((d / "results.txt").read_text().splitlines(), now_local(now))]
-        return red
-
-    red = functools.cache(red_items)
+    def red():
+        out = reporter_issues(get["issues"](), owner, now)
+        try:
+            jobs = failed_jobs(results(), now_local(now))
+        except Failed:
+            jobs = []
+        return out + [(a, line, failures(log)) for a, line, log in jobs]
 
     def the_red():
         crates = {p.name for p in (ROOT / "crates").iterdir() if p.is_dir()}
-        return red_now(red(), holders(held_lines()), crates)
+        return red_now(red(), holders(get["held"]().splitlines()), crates)
 
     def open_defects():
-        numbers = json.loads((ROOT / "plan" / "published.json").read_text())
-        return defects(red(), correctness_boxes(ROOT / "plan" / "issues", numbers, now, blame_times))
+        nodes = get["correctness"]()["data"]["repository"]["issues"]["nodes"]
+        return defects(red(), correctness_boxes(nodes, owner, now))
 
-    def github_plan():
-        issues = gh_json("issue", "list", *R, "--state", "all", "-L", "1000", "--json", "number,state")
-        numbers = json.loads((ROOT / "plan" / "published.json").read_text())
-        return plan_and_github(ROOT / "plan" / "issues", numbers,
-                               {i["number"]: i["state"] for i in issues})
-
-    screen += part("dev and main", branches)
-    screen += part("merge lock", merge_lock)
-    screen += part(f"open pull requests ({len(prs)})", lambda: pull_requests(prs, owner, now))
-    screen += part("held crates and locks", lambda: held(held_lines(), authors, owner))
-    screen += part("ready issues", lambda: ready(run(sys.executable, str(ROOT / "plan" / "next.py"), repo)))
-    screen += part("plan and GitHub", github_plan)
-    screen += part("long-run queue", queue)
-    screen += part("sweep", the_sweep)
-    screen += part("red now", the_red)
-    screen += part("open defects", open_defects)
-    print("\n".join(screen))
-    return 0
+    return [line for title, make in (
+        ("dev and main", branches),
+        ("merge lock", merge_lock),
+        ("open pull requests", lambda: pull_requests(get["prs"](), owner, now)),
+        ("held crates and locks", crates_held),
+        ("ready issues (all: tools/status.py --ready)", the_ready),
+        ("the plan", the_plan),
+        ("long-run queue", queue),
+        ("sweep", lambda: [sweep(get["merged"](), now)]),
+        ("red now", the_red),
+        ("open defects", open_defects),
+    ) for line in part(title, make)]
 
 
 def now_local(now: dt.datetime) -> dt.datetime:
@@ -474,4 +511,4 @@ def lock_holder(path: pathlib.Path) -> str:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

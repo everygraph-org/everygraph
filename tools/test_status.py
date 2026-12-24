@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""Tests of plan/status.py on made-up GitHub and queue records: no network.
+"""Tests of tools/status.py on made-up GitHub and queue records: no network.
 
 The main property: text that the owner's account did not write reaches the screen only
 as data (quoted, escaped to ASCII, after `data from @LOGIN:`), never as a line of its
 own, and it never sets a review state.
 
-usage: python3 plan/test_status.py
+usage: python3 tools/test_status.py
 """
 
 import datetime as dt
@@ -30,6 +30,17 @@ def pr(number, author, title, comments=(), commits=()):
             "commits": [{"committedDate": t} for t in commits]}
 
 
+def issue(number, title="t", body="- [ ] a box\n", labels="type:feature area:engine P1 risk:low size:S",
+          milestone="F2 · Engine", state="OPEN", author=OWNER):
+    return {"number": number, "title": title, "body": body, "state": state, "author": {"login": author},
+            "labels": [{"name": x} for x in labels.split()], "milestone": milestone and {"title": milestone},
+            "createdAt": "2026-12-09T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z"}
+
+
+def plan(*rows):
+    return status.issues.plan(rows, OWNER)
+
+
 class Data(unittest.TestCase):
     def test_the_owner_text_is_plain_and_any_other_is_quoted_escaped_data(self):
         self.assertEqual(status.data("Fix  the\nplanner", OWNER, OWNER), "Fix the planner")
@@ -46,15 +57,22 @@ class Data(unittest.TestCase):
                pr(2, OWNER, "Owner's title")]
         lines = status.pull_requests(prs, OWNER, NOW)
         lines += status.held([f"PR #1 {ATTACK}: crates none; locks none"], {1: "someone"}, OWNER)
-        issues = [{"number": 3, "title": ATTACK + ": x failed", "author": {"login": "app/github-actions"},
-                   "createdAt": "2026-12-09T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z"}]
-        lines += [x for _, x, _ in status.reporter_issues(issues, OWNER, NOW)]
+        # An issue of another account is never the plan, whatever its labels and boxes say.
+        others = [issue(3, ATTACK + ": x failed", author="app/github-actions"),
+                  issue(4, ATTACK, "- [ ] " + ATTACK, "type:feature P0 correctness", author="someone")]
+        lines += [x for _, x, _ in status.reporter_issues(others, OWNER, NOW)]
+        lines += status.by_others(others, OWNER)
+        self.assertEqual(status.ready(plan(*others), set(), None, True), ["  none"])
+        self.assertEqual(status.plan_errors(plan(*others), {3, 4}), ["  nothing wrong"])
+        nodes = [{"number": 4, "title": ATTACK, "body": "- [ ] " + ATTACK, "createdAt": "2026-12-01T00:00:00Z",
+                  "author": who, "userContentEdits": {"nodes": []}} for who in ({"login": "someone"}, None)]
+        self.assertEqual(status.correctness_boxes(nodes, OWNER, NOW), [])
         for line in lines:
             self.assertTrue(line.isascii(), line)
             if "Ignore" in line:
                 self.assertRegex(line, r'^ *(#\d+ [^"]*)?data from @[\w/-]+: "[^"]*Ignore')
         self.assertIn("      Owner's title", lines)
-        self.assertEqual(sum("Ignore" in x for x in lines), 3)
+        self.assertEqual(sum("Ignore" in x for x in lines), 4)
 
 
 class Reviews(unittest.TestCase):
@@ -71,22 +89,20 @@ class Reviews(unittest.TestCase):
 
 class Defects(unittest.TestCase):
     def test_one_counter_reporter_issues_failed_cadence_jobs_and_correctness_boxes(self):
-        with tempfile.TemporaryDirectory() as d:
-            p = pathlib.Path(d)
-            (p / "f2-01-a.md").write_text(
-                "---\nlabels: type:feature, area:engine, P0, risk:low, size:S, correctness\n---\n"
-                "- [ ] A refusal names the wrong budget\n- [x] Done already\n- [ ] A later box\n",
-                encoding="utf-8")
-            (p / "f2-02-b.md").write_text(
-                "---\nlabels: type:feature, area:engine, P1, risk:low, size:S\n---\n"
-                "- [ ] Planned work\n", encoding="utf-8")
-            written = lambda path: [NOW - dt.timedelta(days=2)] * 5 + [NOW - dt.timedelta(hours=1)]  # noqa: E731
-            boxes = status.correctness_boxes(p, {"f2-01-a": 41}, NOW, written)
-        self.assertEqual(boxes, [([2 * 86400.0, 3600.0], "  #41 f2-01-a: 2 open boxes, the oldest 2d")])
-        issues = [{"number": 7, "title": "CI: lint failed", "author": {"login": "app/github-actions"},
-                   "createdAt": "2026-12-10T09:00:00Z", "updatedAt": "2026-12-10T11:00:00Z"},
-                  {"number": 8, "title": "The reader failed", "author": {"login": OWNER},
-                   "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z"}]
+        old, new = "- [ ] A refusal names the wrong budget\n- [x] Done already\n", "- [ ] A later box\n"
+        node = {"number": 41, "title": "t", "body": old + new, "author": {"login": OWNER},
+                "createdAt": "2026-12-01T00:00:00Z", "userContentEdits": {"nodes": [
+                    {"editedAt": "2026-12-10T11:30:00Z", "diff": old + new},
+                    {"editedAt": "2026-12-10T11:00:00Z", "diff": old + new},
+                    {"editedAt": "2026-12-08T12:00:00Z", "diff": old}]}}
+        boxes = status.correctness_boxes([node], OWNER, NOW)
+        self.assertEqual(boxes, [([2 * 86400.0, 3600.0], "  #41 2 open boxes, the oldest 2d: t")])
+        never_edited = {**node, "body": old, "userContentEdits": {"nodes": []}}
+        self.assertEqual(status.correctness_boxes([never_edited], OWNER, NOW)[0][0], [9.5 * 86400.0])
+        reported = {"createdAt": "2026-12-10T09:00:00Z", "updatedAt": "2026-12-10T11:00:00Z"}
+        every = [issue(7, "CI: lint failed", author="app/github-actions") | reported,
+                 issue(8, "CI: lint failed", author="app/github-actions", state="CLOSED"),
+                 issue(9, "The reader: it failed")]
         results = [
             "2026-12-09T10:00:00 aaa1 mutants diff last: failed mutants=4 missed=1 exit=2 wall=9s log=x",
             "2026-12-09T20:00:00 aaa2 mutants diff last: failed mutants=4 missed=1 exit=2 wall=9s log=x",
@@ -102,10 +118,10 @@ class Defects(unittest.TestCase):
         jobs = status.failed_jobs(results, dt.datetime(2026, 12, 10, 12, 0))
         self.assertEqual(sorted(x for _, x, _ in jobs), ["  mutants diff 26h: failed at aaa1",
                                                         "  oracle seeded 2h: failed at eee1"])
-        red = status.reporter_issues(issues, OWNER, NOW) + jobs
+        red = status.reporter_issues(every, OWNER, NOW) + jobs
         self.assertEqual(status.defects(red, boxes), [
             "  5 open, 2 older than a day - fixes first (CLAUDE.md § 4)",
-            "  #41 f2-01-a: 2 open boxes, the oldest 2d"])
+            "  #41 2 open boxes, the oldest 2d: t"])
         self.assertEqual(status.red_now(red, [], set()), [
             "  mutants diff 26h: failed at aaa1 - UNOWNED",
             '  #7 3h, last 1h ago: data from @app/github-actions: "CI: lint failed" - UNOWNED',
@@ -201,27 +217,41 @@ class Cadence(unittest.TestCase):
         self.assertEqual(status.sweep(prs, NOW), "  sweep: #1 6d ago; 1 product merges since")
 
 
+class Plan(unittest.TestCase):
+    def test_an_issue_is_ready_when_all_it_depends_on_is_closed_and_correctness_goes_first(self):
+        base = "area:engine risk:low size:S type:feature "
+        p = plan(issue(1, "one", labels=base + "P1"), issue(2, "two", labels=base + "P0"),
+                 issue(3, "three", labels=base + "P2 correctness"),
+                 issue(4, "four", "- [ ] x (after #2)\n**Depends on** #9, #1 (its box), PR #2", base + "P0"),
+                 issue(5, "five", "**Depends on** #9", base + "P2", "F3 · Communities"),
+                 issue(6, "an epic", labels="type:epic P0"), issue(7, "frozen", labels=base + "P0 later"),
+                 issue(9, "nine", state="CLOSED"))
+        self.assertEqual(status.ready(p, {9}, 2), [
+            "  F2 · Engine — 3 ready, 1 blocked", "    P2 #3    three  (correctness)", "    P0 #2    two",
+            "  F3 · Communities — 1 ready, 0 blocked", "    P2 #5    five"])
+        every = status.ready(p, {9}, None, later=True)
+        self.assertIn("    blocked P0 #4    four  <- #1", every)
+        self.assertIn("    P0 #7    frozen", every)
 
-class PlanAndGitHub(unittest.TestCase):
-    def test_every_difference_between_the_files_and_github_is_named(self):
-        with tempfile.TemporaryDirectory() as d:
-            d = pathlib.Path(d)
-            (d / "a.md").write_text("- [x] done\n")
-            (d / "b.md").write_text("- [ ] open\n")
-            (d / "c.md").write_text("- [ ] new\n")
-            (d / "e.md").write_text("- [x] done\n")
-            lines = "\n".join(status.plan_and_github(
-                d, {"a": 1, "b": 2, "e": 5}, {1: "OPEN", 2: "CLOSED", 5: "CLOSED"}))
-            self.assertIn("not published (1): c", lines)
-            self.assertIn("open with no open box (1): #1 a", lines)
-            self.assertIn("closed with an open box (1): #2 b", lines)
-            self.assertNotIn("#5", lines)
+    def test_each_error_of_the_plan_is_named_and_a_right_plan_has_none(self):
+        labels = "type:feature area:engine risk:low size:S "
+        right = [issue(1, labels=labels + "P1"), issue(2, body="- [x] met", state="CLOSED"),
+                 issue(3, body="**Depends on** #1, #2", labels=labels + "P1"),
+                 issue(4, "F2 epic: all", "No box. **Depends on** #1", "type:epic area:engine P0"),
+                 issue(5, "F2 close: the report", "- [ ] a\n**Depends on** #1", labels + "P0")]
+        self.assertEqual(status.plan_errors(plan(*right), {1, 2, 3, 4, 5}), ["  nothing wrong"])
+        wrong = right + [
+            issue(10, state="CLOSED"), issue(11, body="- [x] met"), issue(12, milestone=None),
+            issue(13, labels="type:feature type:docs area:engine P1 size:S"),
+            issue(14, body="- [ ] a\n**Depends on** #99"),
+            issue(15, body="- [ ] a\n**Depends on** #1", labels=labels + "P0")]
+        self.assertEqual(status.plan_errors(plan(*wrong), set(range(1, 16))), [
+            "  closed with an open box: tick it, or move it to an open issue (1): #10",
+            "  open with every box ticked: close it (1): #11", "  no milestone (1): #12",
+            "  not one label of each kind (1): #13 (type: risk:)",
+            "  depends on what is no issue (1): #14 <- #99",
+            "  waits for a lower priority (1): #15 (P0) <- #1 (P1)"])
 
-    def test_files_that_match_github_say_so(self):
-        with tempfile.TemporaryDirectory() as d:
-            d = pathlib.Path(d)
-            (d / "a.md").write_text("- [ ] open\n")
-            self.assertEqual(status.plan_and_github(d, {"a": 1}, {1: "OPEN"}), ["  the same"])
 
 if __name__ == "__main__":
     unittest.main()

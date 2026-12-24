@@ -12,9 +12,10 @@
 #   tools/start.sh --release BRANCH     remove the record of BRANCH (tools/merge.sh does
 #                                       this after a merge)
 #
-# N is the GitHub number of an issue of plan/published.json. The worktree (default
-# wt-<branch> in $EVERYGRAPH_SCRATCH, by default the `scratch` beside $EVERYGRAPH_DATA)
-# gets a new branch named after the issue file, from origin/dev. The record is
+# N is an open issue that the owner's account wrote: text of any other is no brief. The
+# worktree (default wt-<branch> in $EVERYGRAPH_SCRATCH, by default the `scratch` beside
+# $EVERYGRAPH_DATA) gets a new branch, N and the first words of the issue's title
+# (`963-the-plan-lives-only-on-github`), from origin/dev. The record is
 # <common git dir>/everygraph-starts/<branch>, never committed. An open pull request
 # holds the crates its diff touches (crates/<name>/), and the locks of its record, or
 # without a record those whose paths its diff touches. A started issue with no pull
@@ -132,16 +133,25 @@ while [ $# -gt 0 ]; do
 done
 
 git fetch -q origin dev
-branch=$(git show origin/dev:plan/published.json |
-  jq -r --argjson n "$issue" 'to_entries[] | select(.value == $n) | .key')
-[ -n "$branch" ] || { echo "start: refused: #$issue is not in plan/published.json"; exit 2; }
+json=$(gh issue view "$issue" --json author,state,title,url) || { echo "start: refused: gh issue view $issue failed"; exit 2; }
+why=$(jq -r --arg me "$(gh api user -q .login)" '
+  if (.url | contains("/issues/") | not) then "a pull request"
+  elif .author.login != $me then "by \(.author.login), not \($me)"
+  elif .state != "OPEN" then .state
+  else "" end' <<<"$json")
+[ -z "$why" ] || { echo "start: refused: #$issue is $why"; exit 2; }
+# Six words of the title at most, of letters and digits only.
+branch=$(jq -r --arg n "$issue" '[$n] + ([.title | ascii_downcase | scan("[a-z0-9]+")][:6]) | join("-")' <<<"$json")
 for c in $crates; do
   git cat-file -e "origin/dev:crates/$c" 2>/dev/null || { echo "start: refused: no crate $c"; exit 2; }
 done
 for l in $locks; do
   [ -n "${lockpaths[$l]:-}" ] || { echo "start: refused: no lock $l (tools/locks.txt)"; exit 2; }
 done
-[ ! -e "$records/$branch" ] || { echo "start: refused: $branch is already started"; exit 1; }
+for r in "$records"/*; do
+  [ ! -f "$r" ] || [ "$(field "$r" issue)" != "$issue" ] ||
+    { echo "start: refused: #$issue is already started (${r##*/})"; exit 1; }
+done
 
 conflicts=()
 declare -A sharing=()

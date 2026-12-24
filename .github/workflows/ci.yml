@@ -34,7 +34,6 @@ on:
       - "**"
       - "!**.md"
       - "!docs/**"
-      - "!plan/**"
       - "!design/**"
       - "!lab/**"
       - "!bench/results/**"

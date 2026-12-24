@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
 # Before a push: `tools/gate.sh fast` when a pushed ref changes code (any file outside the
-# paths that ci.yml ignores: *.md, docs/, plan/, design/, lab/, bench/results/, LICENSE*),
+# paths that ci.yml ignores: *.md, docs/, design/, lab/, bench/results/, LICENSE*),
 # or has no base in origin/dev, on the working tree. A push to `main` is refused unless
 # tools/promote.sh makes it, and so is a push of a new commit whose message credits an
 # assistant (tools/assistant_credit.txt).
@@ -25,7 +25,7 @@ while read -r _ local_sha remote_ref remote_sha; do
     fi
   done
   files=$(git diff --name-only "$remote_sha" "$local_sha")
-  if [ -n "$files" ] && grep -qvE '(\.md$|^docs/|^plan/|^design/|^lab/|^bench/results/|^LICENSE)' <<<"$files"; then
+  if [ -n "$files" ] && grep -qvE '(\.md$|^docs/|^design/|^lab/|^bench/results/|^LICENSE)' <<<"$files"; then
     code=1
   fi
 done
