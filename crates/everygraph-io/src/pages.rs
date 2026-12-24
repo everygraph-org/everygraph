@@ -284,9 +284,10 @@ pub(crate) fn lock_shelf() -> MutexGuard<'static, Blocks> {
     SHELF.lock()
 }
 
-/// Bytes of the kept blocks alone: anonymous memory, unlike the written bytes that
-/// [`PAGES`] counts with them.
-pub(crate) fn kept_blocks() -> u64 {
+/// Bytes of the freed blocks that [`PAGES`] keeps for reuse now: anonymous memory,
+/// unlike the written bytes that `PAGES.kept()` counts with them.
+#[must_use]
+pub fn kept_blocks() -> u64 {
     SHELF.bytes.load(Ordering::Acquire)
 }
 

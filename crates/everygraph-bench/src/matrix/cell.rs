@@ -17,7 +17,8 @@ use std::io::Write as _;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 use everygraph_core::{
     Budget, ByteSource, Memory, MemoryAccountant, MemoryKind, NodeArray, ReadMode, ReadModes,
@@ -155,6 +156,9 @@ pub struct Cell {
     /// under: a tight-limit run keeps the plan of the cell's first run, whose limit was
     /// its budget, under a limit below it. `None`: the limit of the process.
     pub plan_limit: Option<u64>,
+    /// Records the peaks of what the ledger and the page backend hold, by a thread that
+    /// wakes every millisecond: not for a cell whose seconds are a result.
+    pub held_peaks: bool,
     /// Runs in the process, each timed and hashed.
     pub repetitions: u32,
 }
@@ -407,7 +411,8 @@ pub fn run(cell: &Cell) -> Result<Value, String> {
         record["refusal"] = refusal_json(r, &op);
         return Ok(record);
     }
-    let (mut seconds, mut hashes, mut ledger, mut kept) = (Vec::new(), Vec::new(), 0_u64, 0_u64);
+    let (mut seconds, mut hashes) = (Vec::new(), Vec::new());
+    let (mut ledger, mut peaks) = (0_u64, cell.held_peaks.then(HeldPeaks::default));
     let mut traffic = Traffic::default();
     for repetition in 0..cell.repetitions.max(1) {
         if cell.cold && repetition > 0 {
@@ -463,10 +468,20 @@ pub fn run(cell: &Cell) -> Result<Value, String> {
                 return Ok(record);
             }
         };
-        let started = Instant::now();
         let memory = grant.memory();
-        let output = run::execute(grant.plan(), &lists, &memory, &mut session, &|_| {}, None);
-        seconds.push(started.elapsed().as_secs_f64());
+        // What the ledger holds beside the run's own budget, still unused: the open graph.
+        let beside = grant.peak();
+        let ledger_now = || beside + grant.budget().used();
+        let mut run = || {
+            let started = Instant::now();
+            let output = run::execute(grant.plan(), &lists, &memory, &mut session, &|_| {}, None);
+            (output, started.elapsed().as_secs_f64())
+        };
+        let (output, took) = match &mut peaks {
+            Some(peaks) => with_held_peaks(peaks, ledger_now, run),
+            None => run(),
+        };
+        seconds.push(took);
         let output = match output {
             Ok(o) => o,
             Err(e) => {
@@ -481,9 +496,6 @@ pub fn run(cell: &Cell) -> Result<Value, String> {
         // held: a run too short for its parent's samples has it too.
         record["kernel"]["end"] = everygraph_host::kernel_json();
         ledger = ledger.max(grant.peak());
-        // The freed blocks the page backend keeps, inside the root's limit: most at the
-        // end of a run, when its buffers are freed.
-        kept = kept.max(everygraph_io::PAGES.kept());
         traffic += throttled.traffic();
     }
     if hashes.windows(2).any(|w| w[0] != w[1]) {
@@ -495,7 +507,8 @@ pub fn run(cell: &Cell) -> Result<Value, String> {
     record["hash"] = json!(hashes[0]);
     record["seconds_all"] = json!(seconds);
     record["ledger_peak_bytes"] = json!(ledger);
-    record["kept_bytes"] = json!(kept);
+    record["held_peak_bytes"] = json!(peaks.map(|p| p.held));
+    record["kept_peak_bytes"] = json!(peaks.map(|p| p.kept));
     record["read"] = json!({
         "bytes": traffic.bytes,
         "reads": traffic.reads,
@@ -512,6 +525,49 @@ pub fn run(cell: &Cell) -> Result<Value, String> {
     }
     record["process"] = process();
     Ok(record)
+}
+
+/// The most bytes counted while a run went.
+#[derive(Clone, Copy, Debug, Default)]
+struct HeldPeaks {
+    /// The ledger and the freed blocks that the page backend kept, at one moment: what
+    /// the root counts as held.
+    held: u64,
+    /// The kept blocks alone.
+    kept: u64,
+}
+
+/// What `run` returns; raises `peaks` to what is held while it runs, the ledger as
+/// `ledger` reads it: sampled every millisecond and at its end.
+fn with_held_peaks<R>(
+    peaks: &mut HeldPeaks,
+    ledger: impl Fn() -> u64 + Sync,
+    run: impl FnOnce() -> R,
+) -> R {
+    /// Ends the sampler, also when the run panics: the scope waits for it.
+    struct Ended<'a>(&'a AtomicBool);
+    impl Drop for Ended<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Relaxed);
+        }
+    }
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            loop {
+                let last = done.load(Relaxed);
+                let kept = everygraph_io::kept_blocks();
+                peaks.held = peaks.held.max(ledger() + kept);
+                peaks.kept = peaks.kept.max(kept);
+                if last {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let _ended = Ended(&done);
+        run()
+    })
 }
 
 /// The budget of a run: its large buffers on pages of their own, as the Python package
@@ -923,7 +979,7 @@ pub fn sweep(
 
 #[cfg(test)]
 mod tests {
-    use super::{SystemMemory, limited, own};
+    use super::{HeldPeaks, SystemMemory, limited, own, with_held_peaks};
 
     /// A process under a limit sees as available what the limit leaves beside what it
     /// holds of it already, and the planner's regime follows that figure (M of ADR
@@ -939,5 +995,37 @@ mod tests {
             .expect("a memory figure");
         assert_eq!((seen.limit, seen.limit_available), (Some(400), Some(250)));
         assert_eq!((seen.machine_total, seen.machine_available), (1000, 900));
+    }
+
+    /// The bytes of a buffer freed during the run are in its peaks, beside the ledger's:
+    /// the page backend keeps the buffer, still there at the run's end.
+    #[test]
+    fn the_peaks_of_a_run_hold_the_buffers_it_freed() {
+        const BYTES: usize = 64 << 20;
+        let mut peaks = HeldPeaks::default();
+        let len = with_held_peaks(
+            &mut peaks,
+            || 7,
+            || {
+                let mut buffer: Vec<u8, _> = Vec::new_in(everygraph_io::PAGES.allocator());
+                buffer.try_reserve_exact(BYTES).expect("the memory");
+                buffer.capacity()
+            },
+        );
+        assert!(len >= BYTES);
+        assert!(!cfg!(unix) || peaks.kept >= BYTES as u64, "{peaks:?}");
+        assert!(peaks.held >= peaks.kept + 7, "{peaks:?}");
+    }
+
+    /// A run that panics ends with its panic: a sampler that went on would hold the cell
+    /// until its timeout, and the crash would read as a slow run.
+    #[test]
+    #[should_panic(expected = "a kernel's crash")]
+    fn a_run_that_panics_ends_its_sampler() {
+        with_held_peaks(
+            &mut HeldPeaks::default(),
+            || 0,
+            || panic!("a kernel's crash"),
+        );
     }
 }

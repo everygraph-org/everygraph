@@ -23,10 +23,17 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## In flight
 
-- **Building** (`tools/start.sh --list` has the crates and locks): `f2-66` (#916, PR #955:
-  io, memtest, bench), `f2-52` (#836: ingest), `f2-59` (#866: the time of builds, tests and
-  CI), `f2-30` (#584: the engine and the kernels, the critical path). PR #954 (the oracle's
-  golden files) waits for the oracle's whole suite on GitHub.
+- **Merged on 2026-12-24:** #955 (`f2-66`: the no-OOM suite counts the freed blocks that the
+  page backend keeps; its whole nightly test is green here), #956 (`f2-52`, #953: what
+  decompresses an input is reserved, and a zstd group is bounded), #959 (no commit credits
+  an assistant). PR #954 (the oracle's golden files) waits for the nightly suite on its
+  branch.
+- **Building** (`tools/start.sh --list` has the crates and locks): PR #957 (`f2-30`: the
+  engine, the critical path) and PR #958 (`f2-59`: the time of builds, tests and CI, with
+  Rust 1.101.0 pinned everywhere), and the ingest lane's second pull request (`f2-52` with
+  `f2-41`), on the branch `f2-52-long-search`.
+- **No new lane starts** before these are merged and the rules and the plan are in their
+  new form ("Next", 5).
 - **The memory model is closed** (ADR 0035 as amended by #949; `design/DECISIONS.md`,
   2026-12-10): the engine's ledger is exact; the reserve has the fixed part and two
   kernel terms (the page tables, the page cache's index by read mode with the session's
@@ -53,8 +60,7 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## Next
 
-1. **The lanes** go block by block as `docs/ROADMAP.md`, "F2's lanes", says. When a slot
-   frees: Packages (`m6-02`, after `f2-59` gives back `ci-yml`), Command line block 1
+1. **The lanes** go block by block as `docs/ROADMAP.md`, "F2's lanes", says. After 5: Packages (`m6-02`, after `f2-59` gives back `ci-yml`), Command line block 1
    (`f2-53` with `f2-49`), Storage blocks 2 and 3 (after `f2-66`), F4's Map lane (`f4-03`)
    and Viewer lane (`m5-05`), and `f2-26` after `f2-30`.
 2. **The pre-release goes out before F2 ends:** `f2-98` waits for `f2-07` with `f2-44`,
@@ -63,12 +69,18 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 3. **Previews to prepare:** the names of SSSP and multi-source BFS (`f2-07`), R2's variant
    for an input that hardly compresses (`f2-49`), explain's words for an elastic holder
    (`f2-53`).
-4. **The map's format:** a study of 2026-12-24 proposes five decisions to write in
-   `docs/spec/egmap.md` before `.egmap` is built, and the `map` command (`f4-04`) before the
-   freeze (`f4-01`). The owner's answer on the direction comes first.
-5. **The rules** follow the owner's decisions of 2026-12-24 (Opus 5.6 does every lane, plan
-   and review, Fable only what Opus has failed; a pull request is a whole theme): with the
-   sweep, which is due.
+4. **The viewer is general** (the owner, 2026-12-24): a diagnostic tool for any graph, not
+   for one use such as following payments. The engine, its runs under stress and its speed
+   come first; then the map's base, then one feature at a time. Before `m4-07` and `f4-03`
+   are built, five decisions of the study of 2026-12-24 go to `docs/spec/egmap.md`: named,
+   directed and exact measures; regions from any grouping; the kind of layout; the view a
+   map shows; layers from outside. The `map` command (`f4-04`) comes before the freeze
+   (`f4-01`).
+5. **The way of working,** when the lanes above are merged and before new ones start: the
+   rules shorter, with the owner's decisions of 2026-12-24 (Opus 5.6 does every lane, plan
+   and review, Fable only what Opus has failed; a pull request is a whole theme); the issues
+   only on GitHub, without the copy in `plan/issues/`; with them the sweep, which is due.
+   A fresh session follows.
 6. **Scratch:** `m3-12-reference-runs` (112 G) stays for F2's official window, and
    `audit/ingest-partial` for `f2-59`; the rest was deleted on 2026-12-24.
 

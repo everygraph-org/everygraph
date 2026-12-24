@@ -205,6 +205,7 @@ fn run(
         read_rate: None,
         cold: false,
         plan_limit: None,
+        held_peaks: true,
         repetitions: 2,
     })
     .expect("cell")
@@ -300,6 +301,9 @@ fn a_cell_gives_one_result_at_every_budget_regime_thread_count_and_read_mode() {
                                 r["ledger_peak_bytes"].as_u64() <= r["budget_bytes"].as_u64(),
                                 "{r}"
                             );
+                            let (held, kept) =
+                                (r["held_peak_bytes"].as_u64(), r["kept_peak_bytes"].as_u64());
+                            assert!(kept.is_some() && held >= kept, "{r}");
                             regimes.insert(ran);
                             hashes.insert(r["hash"].as_str().expect("hash").to_owned());
                         }
@@ -361,6 +365,7 @@ fn the_sweep_names_the_plan_that_runs_at_each_threshold() {
             read_rate: None,
             cold: false,
             plan_limit: None,
+            held_peaks: false,
             repetitions: 1,
         })
         .expect("cell")
@@ -421,6 +426,7 @@ fn a_cell_with_a_plan_limit_plans_as_a_process_under_that_limit() {
             read_rate: None,
             cold: false,
             plan_limit,
+            held_peaks: false,
             repetitions: 1,
         })
         .expect("cell")
@@ -431,6 +437,8 @@ fn a_cell_with_a_plan_limit_plans_as_a_process_under_that_limit() {
     let within = at(limit, Some(limit));
     assert_eq!(within["status"], "ok", "{within}");
     assert_eq!(within["machine"]["total_bytes"], limit, "{within}");
+    // A cell that was not asked for them samples no peaks.
+    assert!(within["kept_peak_bytes"].is_null(), "{within}");
     assert_eq!(at(limit + 1, None)["status"], "ok");
 }
 
@@ -838,7 +846,14 @@ fn a_cold_cell_of_the_planners_choice_runs_under_its_peak_plus_its_reserve() {
         Vec::<String>::new()
     );
 
-    let killed = rows(&|_| {}, Some(&|r| r["process"]["oom_kills"] = json!(1)));
+    let killed = rows(
+        &|_| {},
+        Some(&|r| {
+            r["process"]["oom_kills"] = json!(1);
+            r["cell"]["kept_peak_bytes"] = json!(4 << 20);
+            r["cell"]["held_peak_bytes"] = json!(94 << 20);
+        }),
+    );
     let report = text(&killed, &[], &Matrix::default());
     assert!(
         report.contains("tight: killed for memory under a limit of 150 MiB"),
@@ -849,7 +864,7 @@ fn a_cold_cell_of_the_planners_choice_runs_under_its_peak_plus_its_reserve() {
         "{report}"
     );
     assert!(
-        report.contains("| 3 MiB (1 MiB, 2 MiB) | 40 MiB (1 MiB, 2 MiB) |"),
+        report.contains("| 4 MiB | 6 MiB | 3 MiB (1 MiB, 2 MiB) | 40 MiB (1 MiB, 2 MiB) |"),
         "{report}"
     );
 }
@@ -1101,6 +1116,7 @@ fn a_cold_cell_starts_every_run_with_the_file_out_of_the_page_cache() {
                 read_rate,
                 cold,
                 plan_limit: None,
+                held_peaks: false,
                 repetitions: 3,
             })
             .expect("cell")

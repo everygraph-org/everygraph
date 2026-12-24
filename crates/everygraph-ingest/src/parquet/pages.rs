@@ -25,7 +25,7 @@ use super::meta::{Chunk, Codec, Leaf, Physical};
 use super::thrift::{Input, Malformed};
 use super::{ParquetError, invalid, unsupported};
 use crate::ids::{self, Buf};
-use crate::text::{Frame, check_checksum, frame_end};
+use crate::text::{Frame, check_checksum, walk_frame};
 
 /// The kinds of page (`PageType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -789,12 +789,12 @@ fn decompress(codec: Codec, input: &[u8], out: &mut [u8]) -> Result<(), ParquetE
             let source = MemorySource::new(input);
             let (mut at, mut filled) = (0_u64, 0_usize);
             while at < source.len() {
-                let end = match frame_end(&source, at, u64::MAX).map_err(|_| damaged("zstd"))? {
+                let end = match walk_frame(&source, at, u64::MAX).map_err(|_| damaged("zstd"))? {
                     Frame::Skippable(end) => {
                         at = end;
                         continue;
                     }
-                    Frame::Data(end) => end,
+                    Frame::Data(end, _) => end,
                     Frame::Larger => unreachable!("no frame is larger than u64::MAX"),
                 };
                 let frame = &input[index(at)..index(end)];

@@ -421,6 +421,69 @@ fn a_failed_input_read_is_the_error_of_the_input() {
     assert!(reads > opening, "no read of a block failed");
 }
 
+/// Each read of a compressed input that fails, in the headers of a frame or inside its
+/// blocks, while the input is opened or its plain copy is made, is a failed read of the
+/// input, never damaged data. Each write or read of the copy that fails is an error of
+/// the copy's file, never of the input.
+#[test]
+fn a_failure_while_the_plain_copy_is_made_names_the_file_that_failed() {
+    let held = Dir::new(env!("CARGO_TARGET_TMPDIR"), "ingest-copy-faults");
+    let root = held.path();
+    let mut rng = SplitMix64::new(836);
+    // More compressed bytes than the 1 MiB read at a time.
+    let text: String = (0..250_000)
+        .map(|_| format!("{} {}\n", rng.below(1 << 40), rng.below(1 << 40)))
+        .collect();
+    let level = ruzstd::encoding::CompressionLevel::Fastest;
+    let zstd = ruzstd::encoding::compress_to_vec(text.as_bytes(), level);
+    let gzip = support::gzip(text.as_bytes());
+    for (name, bytes) in [("zstd", zstd), ("gzip", gzip)] {
+        assert!(bytes.len() > 2 << 20, "{name}: {} bytes", bytes.len());
+        let copy = |input: &Arc<Faults>, store: &Arc<Faults>| {
+            let source = Faulty::sharing(MemorySource::new(bytes.as_slice()), Arc::clone(input));
+            let reader = TextReader::open(source, &TextOptions::default())
+                .map_err(|e| WriteError::Build(e.into()))?;
+            let store = FaultyStore {
+                faults: Arc::clone(store),
+                partial_only: false,
+            };
+            // A job whose own files fail makes no copy.
+            let Ok(job) = Job::open_in(store, root, &Spec::default(), &Silent) else {
+                return Err(WriteError::Withdrawn);
+            };
+            let copied = job.plain_copy(&reader, &Silent).map(drop);
+            let _ = job.fail(false);
+            copied
+        };
+        let none = || Faults::new(FaultPlan::NONE);
+        let clean = none();
+        copy(&clean, &none()).unwrap();
+        for k in 0..clean.ops() {
+            let failed = copy(&Faults::new(FaultPlan::at(k)), &none());
+            assert!(
+                matches!(
+                    failed,
+                    Err(WriteError::Build(BuildError::Text(TextError::Read(_))))
+                ),
+                "{name}, read {k}: {failed:?}"
+            );
+        }
+        let mut failures = 0;
+        for k in 0.. {
+            match copy(&none(), &Faults::new(FaultPlan::at(k))) {
+                Ok(()) => break,
+                Err(WriteError::Withdrawn) => {}
+                Err(WriteError::Io { path, .. }) if path.ends_with("plain") => failures += 1,
+                Err(e) => panic!("{name}, operation {k}: {e:?}"),
+            }
+        }
+        assert!(
+            failures > 4,
+            "{name}: {failures} operations of the copy failed"
+        );
+    }
+}
+
 /// A build refused at its cut (`docs/ux-contract.md` P-22) ends in a refusal for memory
 /// and leaves no trace: no scratch, no `.partial` file, the graph already at the output
 /// as it was, and every reservation given back. The refusal comes from the build's

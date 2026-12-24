@@ -637,9 +637,10 @@ Rules for the lines:
     and the 2 MiB a thread are its margin. A kind of the kernel's memory gets a term
     only when it grows with the data and has killed a run under a hard limit equal to
     its budget, or under its tight limit (ADR 0035, decision 2). Two checks cover the
-    margin. The process's own anonymous memory beyond the ledger: the count of the heap
-    beyond the ledger against `16 MiB + t × 2 MiB` in the no-OOM suite (above), and the
-    anonymous peak against the budget in every cell of the validation matrix. What the
+    margin. The process's own anonymous memory beyond the ledger: in the no-OOM suite,
+    against `16 MiB + t × 2 MiB`, the count of the heap beyond the ledger (above) and at
+    each moment the process's anonymous memory beyond the ledger and the kept blocks;
+    and the anonymous peak against the budget in every cell of the validation matrix. What the
     kernel holds for the process, and the file pages it cannot drop: on Linux the
     matrix runs each cold cell of the planner's choice again under a hard limit of the
     cell's peak plus its plan's reserve, where they have no room beyond the reserve
