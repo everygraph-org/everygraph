@@ -7,13 +7,14 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use everygraph_core::InsufficientBudget;
 use everygraph_core::par::ThreadsError;
+use everygraph_core::{InsufficientBudget, MemoryError};
 use everygraph_engine::planner::{Plan, Refusal};
 use everygraph_host::message::{
     self, Call, LastLine, Message, Problem, PythonCall, Shortfall, Way,
 };
 use everygraph_host::render::{Event, Surface, render};
+use everygraph_host::text::Style;
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::text::TextError;
 use serde_json::Value;
@@ -144,13 +145,18 @@ impl Failure {
 
     /// Prints the text form on standard error (M-1, M-2).
     pub(crate) fn print_text(&self) {
+        let text = self.text(crate::render::stderr());
+        let _ = io::stderr().write_all(text.as_bytes());
+    }
+
+    /// The text form, as a stream of `style` shows it.
+    fn text(&self, style: Style) -> String {
         let document = self.document();
         let event = Event::Error {
             document: &document,
             left: &self.0.left,
         };
-        let text = render(&[event], Surface::Command, crate::render::stderr(), WIDTH);
-        let _ = io::stderr().write_all(text.as_bytes());
+        render(&[event], Surface::Command, style, WIDTH)
     }
 
     /// The error document (M-5).
@@ -272,11 +278,16 @@ pub(crate) fn text(input: &Path, limits: Limits, e: TextError) -> Failure {
     }
 }
 
-/// A failure of the build of `input` within `limits`.
+/// A failure of the build of `input` within `limits`. A reservation that the ledger
+/// refused is a refusal at a checkpoint: the build has started (P-22).
 pub(crate) fn build(input: &Path, limits: Limits, e: BuildError) -> Failure {
     match e {
+        BuildError::Budget(refused)
+        | BuildError::Text(TextError::Budget(refused))
+        | BuildError::Memory(MemoryError::Budget(refused)) => {
+            overrun("ingest", limits, &refused, None)
+        }
         BuildError::Text(e) => text(input, limits, e),
-        BuildError::Budget(refused) => memory("The build", limits, &refused),
         BuildError::InputChanged => changed(input),
         BuildError::InvalidKeys(keys) => {
             let examples: Vec<String> = keys.first.iter().map(|k| k.key.clone()).collect();
@@ -322,26 +333,26 @@ pub(crate) fn memory(
     )
 }
 
-/// A reservation past `plan` that the ledger refused during the run of `operation` on
-/// `graph`, within the budget of `limits` (P-22).
+/// A reservation that the ledger refused during the run of `operation`, within the
+/// budget of `limits` (P-22): past the plan of `on`, on the graph file there; a build has
+/// neither, and its plan has no bound until its cut.
 pub(crate) fn overrun(
     operation: &str,
     (budget, machine): Limits,
     refused: &InsufficientBudget,
-    plan: &Plan,
-    graph: &Path,
+    on: Option<(&Plan, &Path)>,
 ) -> Failure {
     let shortfall = Shortfall {
         step: operation,
         ..shortfall(operation, budget, machine, refused, None)
     };
-    let counted = plan.bounded().then(|| plan.peak_bytes());
-    let graph = graph.display().to_string();
+    let counted = on.and_then(|(plan, _)| plan.bounded().then(|| plan.peak_bytes()));
+    let graph = on.map(|(_, graph)| graph.display().to_string());
     let message = message::overrun(
         Surface::Command,
         &shortfall,
         counted,
-        Some(&graph),
+        graph.as_deref(),
         &Call::default(),
     );
     Failure::of(message, NO_MEMORY)
@@ -404,28 +415,51 @@ pub(crate) fn refused(r: &Refusal, asked: PythonCall<'_>, graph: &Path) -> Failu
 mod tests {
     use std::path::Path;
 
-    use everygraph_core::InsufficientBudget;
+    use everygraph_core::{InsufficientBudget, MemoryError};
+    use everygraph_fixtures::schema;
     use everygraph_ingest::build::BuildError;
     use everygraph_ingest::text::TextError;
 
-    /// A text reader refused memory is a refusal for memory (P-13: exit 4, with the
-    /// smallest budget that holds the step), not invalid input, whether it comes as the
-    /// reader's error or inside the build's.
+    use super::Style;
+
+    /// Memory refused to an ingest is a refusal for memory (P-13: exit 4, with a budget
+    /// that holds the step), not invalid input. To its text reader before any work it
+    /// names that step; to its build, in every error that carries it, it is the refusal at
+    /// a checkpoint of P-22: the document with `when`, the operation and what the build
+    /// held and asked for, and its words.
     #[test]
-    fn a_reader_refused_memory_is_a_refusal_for_memory() {
+    fn memory_refused_to_an_ingest_has_the_document_of_a_refusal() {
         let refused = InsufficientBudget::new("layout sample", 3_000_000, 1_000_000);
         let (input, limits) = (Path::new("edges.csv.zst"), (20_000_000, Some(1 << 36)));
-        for failure in [
-            super::text(input, limits, TextError::Budget(refused)),
-            super::build(input, limits, BuildError::Text(TextError::Budget(refused))),
-        ] {
+        let checked = |failure: super::Failure| {
             let doc = failure.document();
+            assert_eq!(schema::errors("error:1", &doc), [""; 0], "{doc}");
             assert_eq!(failure.status(), super::NO_MEMORY, "{doc}");
-            assert_eq!(doc["step"], "layout sample", "{doc}");
+            assert!(doc["smallest_budget_bytes"].is_null(), "{doc}");
             assert!(
                 doc["ways_forward"][0]["needs_bytes"].as_u64() > Some(20_000_000),
                 "{doc}"
             );
+            doc
+        };
+        let before = checked(super::text(input, limits, TextError::Budget(refused)));
+        assert_eq!(before["step"], "layout sample", "{before}");
+        assert!(before.get("when").is_none(), "{before}");
+        for e in [
+            BuildError::Budget(refused),
+            BuildError::Text(TextError::Budget(refused)),
+            BuildError::Memory(MemoryError::Budget(refused)),
+        ] {
+            let failure = super::build(input, limits, e);
+            let text = failure.text(Style::PLAIN);
+            let doc = checked(failure);
+            assert_eq!(doc["when"], "checkpoint", "{doc}");
+            assert_eq!(doc["step"], "ingest", "{doc}");
+            assert_eq!(doc["needs_bytes"], 22_000_000, "{doc}");
+            assert!(text.contains("Not enough memory to go on."), "{text}");
+            let why = "ingest needs at least 22.0 MB. The budget is 20.0 MB.";
+            assert!(text.contains(why), "{text}");
+            assert!(text.trim_end().ends_with("Nothing was written."), "{text}");
         }
     }
 }

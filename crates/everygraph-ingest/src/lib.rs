@@ -37,3 +37,4 @@ pub mod ids;
 pub mod native;
 pub mod parquet;
 pub mod text;
+mod zstd;

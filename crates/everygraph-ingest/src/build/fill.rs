@@ -29,6 +29,8 @@ use crate::ids::{Buf, Scratch};
 pub(super) const SPILL_BUFFER: u64 = 64 << 10;
 /// What the spill files' buffers and each thread's batch of spilled items reserve.
 pub(super) const SPILL_BUFFERS: &str = "spill buffers";
+/// What a spilled round being loaded reserves beside its items.
+const ROUND: &str = "spilled round";
 /// Bytes of a chunk header.
 const CHUNK_HEADER: usize = 8;
 
@@ -58,7 +60,7 @@ impl<W: Write> Spills<W> {
         rounds: usize,
         layout: &Layout,
     ) -> Result<Self, BuildError> {
-        let bytes = layout.spill_bytes;
+        let bytes = layout.sizing.holders().spill;
         let buffers = memory.reserve(SPILL_BUFFERS, MemoryKind::Anonymous, bytes)?;
         let files = (0..rounds)
             .map(|_| {
@@ -101,7 +103,7 @@ pub(super) fn fill<T: Item, I: Items<T>, Sc: Scratch>(
     tuning: &Tuning,
 ) -> Result<Filled<T, Sc::Source>, BuildError> {
     let resident = layout.resident();
-    let spilled_rounds = layout.round_count() - layout.resident_rounds;
+    let spilled_rounds = layout.round_count() - layout.sizing.resident_rounds;
     let items = usize::try_from(layout.resident_items()).map_err(|_| too_large())?;
     let mut targets = SegVec::with_segment_bits(memory, "resident targets", tuning.segment_bits);
     targets.try_resize(items, T::default())?;
@@ -121,7 +123,7 @@ pub(super) fn fill<T: Item, I: Items<T>, Sc: Scratch>(
 
     if let Some(width) = NonZeroUsize::new(resident) {
         let blocks = rows.blocks();
-        let group = layout.group;
+        let group = layout.sizing.group;
         let emit = |scatter_block: usize, sink: &mut par::Sink<'_, (&mut [T], &mut [u16])>| {
             let mut batch = if sink.is_counting() || spilled_rounds == 0 {
                 Vec::new_in(memory.pages().allocator())
@@ -209,7 +211,7 @@ fn write_spills<T: Item, W: Write>(
 ) -> Result<u64, BuildError> {
     let record = record::<T>();
     batch.sort_unstable_by_key(|x| x.0);
-    let first_spilled_round = layout.resident_rounds;
+    let first_spilled_round = layout.sizing.resident_rounds;
     let mut written = 0;
     let mut chunk = [0_u8; 4096];
     let mut at = 0;
@@ -258,12 +260,13 @@ pub(super) fn load_round<T: Item, R: ByteSource>(
     targets.try_resize(items, T::default())?;
     let mut locals = SegVec::with_segment_bits(memory, "spilled sources", tuning.segment_bits);
     locals.try_resize(items, 0)?;
+    // Where the next item of each bucket goes, in the room of the round's lists, which
+    // are made once it is loaded.
+    let next_bytes = widen(end - first) * widen(size_of::<u64>());
+    let _next = memory.reserve(ROUND, MemoryKind::Anonymous, next_bytes)?;
     let mut next: Vec<u64> = layout.offsets[first..end]
         .iter()
         .map(|o| o - base)
-        .collect();
-    let nodes: Vec<u32> = (first..end)
-        .map(|b| layout.starts[b + 1] - layout.starts[b])
         .collect();
     let graph_nodes = layout.starts.last().copied().unwrap_or(0);
     let corrupt = || BuildError::scratch_damaged("a spill file does not hold what was written");
@@ -285,7 +288,7 @@ pub(super) fn load_round<T: Item, R: ByteSource>(
                 let local = u16::from_le_bytes(bytes[..2].try_into().expect("2 bytes"));
                 let item = T::read(&bytes[2..]);
                 if widen(at) >= layout.offsets[b + 1] - base
-                    || nodes[slot] <= u32::from(local)
+                    || layout.starts[b + 1] - layout.starts[b] <= u32::from(local)
                     || item.target() >= graph_nodes
                 {
                     return Err(corrupt());

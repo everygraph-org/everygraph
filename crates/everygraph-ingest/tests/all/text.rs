@@ -982,7 +982,7 @@ fn a_zstd_block_that_declares_more_than_128_kib_is_damaged() {
     let refused = |result: &Read| {
         result
             .as_ref()
-            .is_err_and(|e| e.contains("a zstd block declares more than 128 KiB"))
+            .is_err_and(|e| e.contains("a zstd block of more than 131072 bytes"))
     };
     let options = skip_all(TextOptions::default());
     // The input of nightly fuzz run 46724241426: RLE literals of 1,044,646 line ends.

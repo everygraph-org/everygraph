@@ -69,7 +69,7 @@ use crate::text::{OnInvalid, TextReader};
 
 pub(crate) use check::read_section;
 pub use check::{Checked, check};
-use columns::{FromRow, Out, Tagged};
+use columns::{FromRow, Layouts, Out, Tagged};
 use lists::{BeforeCut, Context, Names, Written, fill_lists, write_lists};
 pub use needs::{
     BuildNeed, BuildNeeds, BuildStage, Cut, ITEMS, Identifiers, MappedRows, Sample, SampleError,
@@ -644,6 +644,7 @@ where
         shape: needs::Shape {
             blocks: widen(input.fingerprints.blocks()),
             block_memory: reader.block_memory(),
+            text_bytes: widen(reader.text_bytes()),
             piece_rows: widen(reader.piece_rows()),
             block_pieces: widen(reader.block_pieces()),
             tally: reader.tally_bytes(),
@@ -653,7 +654,6 @@ where
             cache_rows: cx.tuning.cache_rows,
         },
         row,
-        text_bytes: widen(reader.text_bytes()),
         digests,
         dictionary,
         tallies: needs::tallies_bytes(
@@ -685,11 +685,8 @@ where
         memory,
         cx.tuning.cache_rows.then_some(cache),
     )?;
-    let transposition = (directed && in_adjacency).then_some(widen(columns.len()));
-    // A column has a row for each item at most, and an item each end of a row at most.
-    let digest = columns::digests_bytes(columns, input.rows.saturating_mul(2));
-    let out = (columns.len(), transposition, digest);
-    let filled = fill_lists(&mut rows, nodes, ends, out, &before, cx)?;
+    let layouts = Layouts::of_outputs(columns, needs::most_rows(input.rows));
+    let filled = fill_lists(&mut rows, nodes, ends, layouts, &before, cx)?;
     drop(rows);
     let (pass, isolates, spilled_bytes) = (filled.pass, filled.isolates, filled.spilled_bytes);
     let (regime, buckets) = (filled.layout().regime(), filled.layout().buckets());

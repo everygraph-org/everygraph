@@ -106,6 +106,17 @@ pub(crate) enum Fail {
 }
 
 impl Fail {
+    /// The same failure once the call's work has begun: a refusal for memory is then at a
+    /// checkpoint (`docs/ux-contract.md` P-22).
+    pub(crate) fn begun(self) -> Self {
+        match self {
+            Self::Engine(f) if f.class == "InsufficientBudget" => {
+                f.text("when", "checkpoint").into()
+            }
+            other => other,
+        }
+    }
+
     pub(crate) fn into_err(self, py: Python<'_>) -> PyErr {
         match self {
             Self::Engine(f) => f.into_err(py),
@@ -237,10 +248,17 @@ pub(crate) fn write(input: &Path, budget_bytes: u64, e: WriteError) -> Fail {
     }
 }
 
+/// A reservation that the ledger refused is a refusal at a checkpoint: the build has
+/// started (`docs/ux-contract.md` P-22).
 fn build(input: &Path, budget_bytes: u64, e: BuildError) -> Fail {
     match e {
+        BuildError::Budget(refused)
+        | BuildError::Text(TextError::Budget(refused))
+        | BuildError::Memory(MemoryError::Budget(refused)) => budget(&refused, budget_bytes)
+            .text("kind", "overrun")
+            .text("operation", "ingest")
+            .into(),
         BuildError::Text(e) => text(input, budget_bytes, e),
-        BuildError::Budget(refused) => budget(&refused, budget_bytes).into(),
         BuildError::Memory(e) => memory(e, budget_bytes).into(),
         BuildError::InputChanged => Failure::new("InvalidInput")
             .text("kind", "changed")
@@ -320,33 +338,54 @@ pub(crate) fn kernel(operation: &str, e: KernelError, budget_bytes: u64) -> Fail
 mod tests {
     use std::path::Path;
 
-    use everygraph_core::InsufficientBudget;
+    use everygraph_core::{InsufficientBudget, MemoryError};
     use everygraph_ingest::build::BuildError;
+    use everygraph_ingest::native::WriteError;
     use everygraph_ingest::text::TextError;
 
     use super::{Fail, Value};
 
-    /// A text reader refused memory raises `InsufficientBudget` with its step and the
-    /// read's budget, not `InvalidInput`, whether it comes as the reader's error or
-    /// inside the build's.
+    /// Memory refused to a read raises `InsufficientBudget` with the read's budget. To
+    /// its text reader before any work it says nothing of when. To its build, in every
+    /// error that carries it, it is a run past its plan, of the operation `ingest`; and
+    /// to what else a read does once it has begun, a refusal at a checkpoint (P-22).
     #[test]
-    fn a_reader_refused_memory_is_a_refusal_for_memory() {
+    fn memory_refused_to_a_read_says_whether_its_work_had_begun() {
         let refused = InsufficientBudget::new("layout sample", 3_000_000, 1_000_000);
         let input = Path::new("edges.csv.zst");
-        for fail in [
-            super::text(input, 20_000_000, TextError::Budget(refused)),
-            super::build(
-                input,
-                20_000_000,
-                BuildError::Text(TextError::Budget(refused)),
+        let build = |e| super::write(input, 20_000_000, WriteError::Build(e));
+        let text = || super::text(input, 20_000_000, TextError::Budget(refused));
+        for (fail, key, value) in [
+            (text(), "when", None),
+            (text().begun(), "when", Some("checkpoint")),
+            (build(BuildError::Budget(refused)), "kind", Some("overrun")),
+            (
+                build(BuildError::Text(TextError::Budget(refused))),
+                "kind",
+                Some("overrun"),
+            ),
+            (
+                build(BuildError::Memory(MemoryError::Budget(refused))),
+                "kind",
+                Some("overrun"),
             ),
         ] {
             let Fail::Engine(failure) = fail else {
                 panic!("an operating-system error");
             };
             assert_eq!(failure.class, "InsufficientBudget");
-            let budget = failure.fields.iter().find(|(k, _)| *k == "budget_bytes");
-            assert!(matches!(budget, Some((_, Value::Count(20_000_000)))));
+            let field = |key| failure.fields.iter().find(|(k, _)| *k == key);
+            assert!(matches!(
+                field("budget_bytes"),
+                Some((_, Value::Count(20_000_000)))
+            ));
+            let said = |key| match field(key) {
+                Some((_, Value::Text(t))) => Some(t.as_str()),
+                _ => None,
+            };
+            assert_eq!(said(key), value);
+            let overrun = said("kind").is_some();
+            assert_eq!(said("operation"), overrun.then_some("ingest"));
         }
     }
 }

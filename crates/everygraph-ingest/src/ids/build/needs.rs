@@ -438,7 +438,7 @@ pub(super) enum Held {
 impl Collected {
     /// The figures of the keys read, `read`, in the hashed form in `layout`, when the
     /// sample was not made.
-    pub(super) fn of_read(read: KeyLengths, layout: Layout) -> Self {
+    pub(crate) fn of_read(read: KeyLengths, layout: Layout) -> Self {
         Self {
             keys: read.keys(),
             lengths: read,

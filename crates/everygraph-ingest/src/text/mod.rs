@@ -73,7 +73,6 @@ use std::ops::Range;
 
 use everygraph_core::{ByteSource, Memory, MemoryKind, Pages, ReadError, Reservation, par, widen};
 
-pub(crate) use decompress::{Frame, check_checksum, walk_frame, zstd_decoder};
 pub use options::{
     ColumnSelector, Compression, Delimiter, Header, IdType, Layout, OnInvalid, TextOptions,
     TimeUnit,
@@ -371,11 +370,15 @@ impl<S: ByteSource + Sync> TextReader<S> {
         block: usize,
         buf: &mut Vec<u8, A>,
     ) -> Result<(Range<usize>, Option<Range<usize>>), ReadError> {
-        let (len, chunk) = (self.source.len(), widen(self.tuning.chunk));
-        let k = self.data_start / chunk + widen(block);
-        let start = (k * chunk).max(self.data_start);
-        let end = ((k + 1) * chunk).min(len);
+        let Range { start, end } = self.chunk_range(block);
         self.chunk_lines(start, end, buf)
+    }
+
+    /// The bytes of the source whose lines chunk `block` of a plain-text source holds.
+    pub(crate) fn chunk_range(&self, block: usize) -> Range<u64> {
+        let chunk = widen(self.tuning.chunk);
+        let k = self.data_start / chunk + widen(block);
+        (k * chunk).max(self.data_start)..((k + 1) * chunk).min(self.source.len())
     }
 
     /// The most bytes [`chunk_lines`](Self::chunk_lines) reads: a chunk and the byte
