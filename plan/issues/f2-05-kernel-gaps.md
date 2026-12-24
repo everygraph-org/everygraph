@@ -1,7 +1,7 @@
 ---
 title: Scan kernels close their gaps to the best known implementations: components, PageRank, strong components, triangles and the compressed reads
 milestone: F2 · Engine on every machine
-labels: type:experiment, area:algorithms, P1, risk:medium, size:M, lab-evidence
+labels: type:experiment, area:algorithms, P1, risk:medium, size:M, lab-evidence, later
 ---
 **Goal.** For each kernel whose official comparison shows a gap, find the cause and either close it with a design that keeps the same bits, or record why it stays.
 

@@ -1,7 +1,7 @@
 ---
 title: Every graph of the validation subset is built as a cell of the matrix
 milestone: F2 · Engine on every machine
-labels: type:infra, area:bench, P1, risk:low, size:M
+labels: type:infra, area:bench, P1, risk:low, size:M, later
 ---
 **Goal.** The build guarantee is checked on every graph of `validation`, not on the 13 whose input ingest reads today.
 

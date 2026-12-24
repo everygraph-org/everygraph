@@ -27,7 +27,8 @@ labels: type:feature, area:engine, P0, risk:low, size:M
 - [ ] Every registry operation is a matrix operation: `bench/matrix.toml` runs only pagerank, wcc, kcore and degrees, while the exit of F2 and REPORT § 8.2 need every 0.1 operation in every cell. BFS, SSSP, strong components, triangles and LCC, CDLP and Leiden are added; from now on, each pull request that exposes an operation adds its matrix operation (plan coverage audit; moved from {{#f2-18-matrix-extensions}}, 2026-12-06).
 - [ ] Operations read a weight column (Story 2: `weight="value"`, then `pagerank()`), the same on both surfaces (dogfood of the F1 close)
 - [ ] `kernels::result::top` documents NaN (it ranks above +inf, as `total_cmp` orders), and `degrees([])` either refuses an empty node set as the other node-set parameters do or says that it gives no rows (review of PR #785)
+- [ ] SSSP's entry, when {{#f2-07-expose-kernels}} adds it, declares the same bound, so a tight budget refuses before the work. (from {{#m3-32-kernel-memory-bounds}}, 2026-12-24)
 
 **Design reference.** `docs/api-sketch.md` § 2 (results, § 2.12 tie rules), § 3.3 (views), § 7 (names); `docs/ux-contract.md` § 3 (plans and refusals); `design/preview/style/terminal.html` and `notebook.html` (the plan card); `design/DECISIONS.md`.
 
-**Depends on** {{#f1-01-engine-registry}}, {{#f1-02-result-model}}, {{#f1-08-cli-planner}}, {{#f1-14-python-from-registry}}, {{#f1-18-registry-shape}}, {{#f2-39-one-declaration-per-operation}}
+**Depends on** {{#f1-01-engine-registry}}, {{#f1-02-result-model}}, {{#f1-08-cli-planner}}, {{#f1-14-python-from-registry}}, {{#f1-18-registry-shape}}, {{#f2-30-representations-by-declaration}}

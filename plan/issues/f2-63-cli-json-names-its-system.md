@@ -11,6 +11,5 @@ labels: type:feature, area:cli, P1, risk:low, size:S
 **Acceptance criteria**
 - [x] The system record moves to a crate the command line uses (`everygraph-io`), and the bench takes it from there: one record, no copy — done: PR #917, `everygraph_io::System::probe`, the bench takes it through `everygraph_host::system_json`
 - [x] The command line's `--json` run facts hold the system and the kernel's figures at the start of the run; a test reads them — done: PR #917, `meta.run.system`, `meta.run.kernel_start`, ingest's `run.system`; `system::tests::the_system_is_read_from_its_roots`
-- [ ] The matrix's `limited()` and P-21's row "alone in a control group whose hard limit is the budget" use the hard limit (`memory.max`, v1's `memory.limit_in_bytes`), not `system.limit_bytes`, which since PR #917 may be a `memory.high` (a direct cell under a parent slice with only `MemoryHigh` would count as limited); `bench/README.md` and `report.rs` say which (the check of PR #917's fixes)
 
 **Depends on** nothing.

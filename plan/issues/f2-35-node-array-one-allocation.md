@@ -1,7 +1,7 @@
 ---
 title: NodeArray is one allocation on every target
 milestone: F2 · Engine on every machine
-labels: type:feature, area:engine, P0, risk:medium, size:M
+labels: type:feature, area:engine, P1, risk:medium, size:M
 ---
 **Goal.** `NodeArray` has one shape: one allocation. Its construction refuses a length above the target's limit, and every caller gets a slice without a check that can fail.
 

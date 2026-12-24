@@ -1,7 +1,7 @@
 ---
 title: The LAW graphs in BVGraph become .eg files through an optional webgraph reader
 milestone: F2 · Engine on every machine
-labels: type:feature, area:interop, P1, risk:low, size:S, lab-evidence
+labels: type:feature, area:interop, P1, risk:low, size:S, lab-evidence, later
 ---
 **Goal.** uk-2005 and the other LAW graphs of the dataset registry are ingested from their BVGraph files, so the validation matrix has a web graph in crawl order and REPORT § 8.1's web family. The default build has no webgraph code. Split out of {{#m2-15-webgraph-feature}} (its import slice) on 2026-12-06; m2-15 keeps BV export and the archival tier.
 

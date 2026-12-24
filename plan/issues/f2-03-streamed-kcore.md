@@ -1,7 +1,7 @@
 ---
 title: Core numbers in the streamed regime with SemiCore*
 milestone: F2 · Engine on every machine
-labels: type:feature, area:algorithms, P1, risk:medium, size:M, lab-evidence
+labels: type:feature, area:algorithms, P1, risk:medium, size:M, lab-evidence, later
 ---
 **Goal.** k-core runs when the graph does not fit the budget, with core numbers identical to the in-memory peel. Today the planner refuses k-core when the edges do not fit.
 

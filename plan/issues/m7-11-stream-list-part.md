@@ -1,7 +1,7 @@
 ---
 title: Streamed sources read only the part of a list that is asked for, and hub buffers no longer cost threads
 milestone: F2 · Engine on every machine
-labels: type:feature, area:engine, P2, risk:medium, size:S
+labels: type:feature, area:engine, P2, risk:medium, size:S, later
 ---
 **Goal.** A streamed source reads from storage only the entries of a list that a caller asks for, so a prefix of a hub list does not read the whole hub, and a list read in parts is read once in total.
 
