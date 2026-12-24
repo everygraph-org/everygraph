@@ -203,6 +203,57 @@ fn a_second_count_of_triangles_reads_the_forward_lists_alone() {
     assert_eq!(kept, [forward]);
 }
 
+/// On a graph of 2^20 nodes and few edges or none, where a plan has no slack in its lists,
+/// each call of triangles runs at the smallest budget it names, and at the one that keeps
+/// the forward lists: each stage counts every array it holds, those of its edge maps
+/// included.
+#[test]
+fn triangles_count_every_array_they_hold_on_a_sparse_graph() {
+    const N: u32 = 1 << 20;
+    let every = |step: u32, directed| {
+        let mut offsets = vec![0];
+        let mut targets = Vec::new();
+        for v in 0..N {
+            if v % step == 0 && v + 2 < N {
+                targets.extend([v + 1, v + 2]);
+            }
+            offsets.push(targets.len() as u64);
+        }
+        Stored::new(offsets, targets, directed)
+    };
+    let none = |directed| Stored::new(vec![0; N as usize + 1], Vec::new(), directed);
+    let graphs = [
+        ("no edges", none(true)),
+        ("few edges", every(2049, true)),
+        ("no edges, undirected", none(false)),
+    ];
+    for (what, s) in &graphs {
+        for op in everygraph_engine::operations() {
+            if op.name != "triangles" || (op.flag.is_some() && !s.directed) {
+                continue;
+            }
+            let op = op.variants(0).remove(0);
+            let reference = bits(&s.in_memory(&op).unwrap());
+            for t in [1, 4] {
+                let force = Force {
+                    threads: Some(threads(t)),
+                    regime: Some(Regime::Mapped),
+                    ..Force::default()
+                };
+                let what = format!("{what}, {:?}, {t} threads", op.entry().flag);
+                named_budget_runs(&what, s, &op, force, &reference);
+                let keeps = planner::plan(&op, &s.graph(), &machine(), &request(PLENTY, force));
+                let keeps = keeps.unwrap().peak_bytes();
+                let (_, got, _) = planned_budget(s, &op, keeps, force, &mut Session::new());
+                assert_eq!(
+                    got.unwrap_or_else(|e| panic!("{what} at {keeps}: {e}")),
+                    reference
+                );
+            }
+        }
+    }
+}
+
 /// Where a run cannot hold the forward lists to its end, it builds them for its call
 /// alone and frees them once their triangles are counted: triangles then needs no more
 /// than a run that never keeps them. The session loses those it kept, and keeps none until

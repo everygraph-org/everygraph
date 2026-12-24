@@ -115,7 +115,7 @@ pub(crate) static DIRECTED: Entry = Entry::new(
                 passes: orientation(),
                 left_of_own: None,
             },
-            counting(c, Some(lists(5))),
+            counting(c, Some(planned_lists(c, 5))),
             clustering(vec![
                 neighbours(),
                 Holder::exact(
@@ -154,6 +154,15 @@ fn lists(per_entry: u64) -> Holder {
     .at_least(Bytes::nodes(16).and(8))
 }
 
+/// The forward lists as state of a call that reads the graph's own lists too: beside them,
+/// the starts of the reduction blocks of their edge map and the end (4 bytes each). The
+/// planner counts those of the maps of the lists a run gives its kernel, which holds them
+/// to its end.
+fn planned_lists(c: &Counts, per_entry: u64) -> Holder {
+    let starts = Bytes::nodes(16).and(8 + (u64::from(blocks(c.nodes)) + 1) * 4);
+    Holder::upper(FORWARD_LISTS, starts.and_entries(per_entry)).at_least(starts)
+}
+
 /// The forward lists while they are built: beside them, the rank of each node (4 bytes),
 /// and the ends of the scans' chunks, no more than the reduction blocks and one (8 bytes
 /// each). Before their offsets are made, the degrees and their counting sort take less.
@@ -172,8 +181,9 @@ fn orientation() -> Vec<Pass> {
 /// worker counts the triangles of each position of a forward list (8 bytes): it holds at
 /// most `√Σ d` nodes, each of degree `d` at least its length. `Σ d` is the entries, or
 /// twice the out-entries of a directed graph, whose two lists are merged; undirected, a
-/// list is no longer than the longest list too. The kernel plans the forward lists in
-/// place of the graph's, so the blocks of that plan are the planner's partial values.
+/// list is no longer than the longest list too. A kernel that is given the forward lists
+/// makes an edge map of them alone, whose blocks are the planner's partial values; one that
+/// built them holds the maps of the graph's lists too ([`planned_lists`]).
 fn counting(c: &Counts, lists: Option<Holder>) -> Stage {
     let longest = if c.directed {
         (2 * c.entries).isqrt()
