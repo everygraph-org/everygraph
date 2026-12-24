@@ -10,14 +10,13 @@
 #
 #   oracle/run-ci.sh                      # work directory under $TMPDIR, removed at the end
 #   ORACLE_WORK=dir oracle/run-ci.sh      # keep the corpus and references in `dir`
-#   ORACLE_SKIP_RUST_TESTS=1 oracle/run-ci.sh   # when `cargo test --workspace` already ran
-#                                               # them (the CI job `gate (tests)` does)
 #   ORACLE_PART=corpus oracle/run-ci.sh   # one of the two halves CI runs in parallel:
 #   ORACLE_PART=seeded oracle/run-ci.sh   # `seeded` is the seeded bugs, `corpus` the
 #                                         # rest (default: both)
 #
-# The planner's tests on the CI corpus are not here: nextest runs them in every gate and
-# CI test job, on a part of the corpus that EVERYGRAPH_TIER sets.
+# The oracle crate's own tests and the planner's on the CI corpus are not here: nextest
+# runs them in every gate and CI test job, on a part of the corpus that EVERYGRAPH_TIER
+# sets.
 #
 # On a shared machine run it under a memory limit, for example
 #   systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 oracle/run-ci.sh
@@ -44,11 +43,6 @@ START=$SECONDS
 . "$ROOT/oracle/ldbc-unpack.sh"
 # The oracle checks answers, not speed: fat LTO would cost most of the build time.
 export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-
-if [[ -z "${ORACLE_SKIP_RUST_TESTS:-}" ]]; then
-    step "Rust: unit, property-based, seeded-bug and golden tests"
-    cargo test -p everygraph-oracle --locked
-fi
 
 step "Rust: build the oracle, the dataset fetcher and the tests that read the corpus"
 cargo build -p everygraph-oracle -p everygraph-bench --release --locked

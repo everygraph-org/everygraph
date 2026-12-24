@@ -1,0 +1,54 @@
+{
+ "format": "everygraph-oracle-golden",
+ "version": 2,
+ "name": "usa-road-d-ny",
+ "source": {
+  "kind": "registry",
+  "dataset": "usa-road-d-ny",
+  "file": "USA-road-d.NY.gr.gz",
+  "sha256_of_download": "7b2446c7ffe6179efbc42af6812448e8cb782f12968ca2bb1d50d979343056d4",
+  "sha256_of_file": "7b2446c7ffe6179efbc42af6812448e8cb782f12968ca2bb1d50d979343056d4",
+  "page": "https://web.archive.org/web/2026/https://www.diag.uniroma1.it/challenge9/download.shtml",
+  "terms": "Derived from the U.S. Census Bureau's TIGER/Line data, a work of the U.S. federal government and in the public domain in the United States (17 U.S.C. 105). The DIMACS challenge pages state no terms of their own."
+ },
+ "parse": {
+  "separator": "whitespace",
+  "comment": null,
+  "src": 1,
+  "dst": 2,
+  "keep": {
+   "column": 0,
+   "equals": "a"
+  },
+  "ids": "integer"
+ },
+ "directed": true,
+ "ids": "rank of the original id among the ids that appear in a row (numeric order for integer ids, code-point order for strings)",
+ "semantics": "Everygraph defaults: self-loops dropped and counted, repeated pairs analysed once; degrees, triangles and core numbers on the undirected projection",
+ "witnesses": "networkx, igraph, scipy",
+ "libraries": {
+  "networkx": "3.7",
+  "igraph": "1.0.0",
+  "scipy": "1.18.1",
+  "numpy": "2.5.5"
+ },
+ "values": {
+  "n": {"value":264346,"by":["edge list"]},
+  "rows": {"value":733846,"by":["edge list"]},
+  "self_loop_rows": {"value":0,"by":["edge list"]},
+  "duplicate_rows": {"value":3746,"by":["edge list"]},
+  "m": {"value":730100,"by":["igraph","networkx","scipy"]},
+  "max_degree": {"value":8,"by":["scipy"]},
+  "wcc_count": {"value":1,"by":["igraph","networkx","scipy"]},
+  "largest_wcc": {"value":264346,"by":["igraph","networkx","scipy"]},
+  "scc_count": {"value":1,"by":["igraph","networkx","scipy"]},
+  "largest_scc": {"value":264346,"by":["igraph","networkx","scipy"]},
+  "triangle_total": {"value":6529,"by":["igraph","networkx","scipy"]},
+  "triangles_sha256": {"value":"e2830559bb6ef8c694db98d4990792c4f9bc2946ef7b7cc4e8c72367d314c5ec","by":["igraph","networkx","scipy"]},
+  "core_numbers_sha256": {"value":"d03d7611ce87dfc3b3354ea19eb4f12230152c47a2d68a1ac07e88edf9e3c0cb","by":["igraph","networkx"]},
+  "max_core": {"value":3,"by":["igraph","networkx"]},
+  "core_histogram": {"value":[0,51326,212962,58],"by":["igraph","networkx"]},
+  "samples": {"value":[[0,3,1,0],[140960,8,2,1],[264345,2,2,0]],"by":["scipy","igraph"],"columns":["node","degree","core","triangles"]}
+ },
+ "notes": []
+}

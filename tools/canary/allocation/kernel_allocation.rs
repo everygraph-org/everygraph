@@ -12,7 +12,7 @@
 // expect: use of a disallowed method `std::vec::Vec::try_reserve_exact`
 // expect: use of a disallowed method `std::vec::Vec::resize`
 // expect: use of a disallowed method `std::vec::Vec::resize_with`
-// expect: use of a disallowed method `std::vec::from_elem`
+// expect: use of a disallowed method `std::vec::from_elem_global`
 // expect: use of a disallowed method `std::boxed::Box::new_uninit_slice`
 // expect: use of a disallowed method `std::collections::HashMap::with_capacity`
 // expect: use of a disallowed method `std::collections::HashMap::with_capacity_and_hasher`

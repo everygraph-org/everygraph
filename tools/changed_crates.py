@@ -33,12 +33,12 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NO_PACKAGE = ("plan/", "lab/", "design/", "docs/research/")
 # The packages each half of oracle/run-ci.sh builds or tests, and the other inputs of
-# both: the lock file, the registry of datasets, the Python references.
+# both: the lock file, the compiler, the registry of datasets, the Python references.
 ORACLE_ROOTS = {
     "corpus": ("everygraph-oracle", "everygraph-bench", "everygraph-kernels", "everygraph-query"),
     "seeded": ("everygraph-oracle",),
 }
-ORACLE_FILES = ("Cargo.lock", "Cargo.toml", "datasets/", "oracle/")
+ORACLE_FILES = ("Cargo.lock", "Cargo.toml", "datasets/", "oracle/", "rust-toolchain.toml")
 NAMED_FILE = re.compile(r'(?:#\[path\s*=\s*|include_(?:str|bytes)!\(\s*)"([^"]+)"')
 
 

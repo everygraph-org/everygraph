@@ -120,6 +120,7 @@
  "f2-64-build-cells-for-every-validation-graph": 879,
  "f2-65-planner-on-32-bit": 880,
  "f2-66-freed-small-blocks-held": 916,
+ "f2-67-plan-on-github-short-rules": 963,
  "f2-70-exposure-findings": 933,
  "f2-71-planner-memory-findings": 934,
  "f2-72-ingest-findings": 935,

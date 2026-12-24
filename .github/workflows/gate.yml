@@ -92,15 +92,16 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Before the base is checked out, so that both sides build with the head's release.
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          echo "RUSTUP_TOOLCHAIN=$(rustup show active-toolchain | cut -d' ' -f1)" >> "$GITHUB_ENV"
       - name: Check out the base
         if: matrix.side == 'base'
         env:
           BASE: ${{ needs.base.outputs.sha }}
         run: git checkout --detach "$BASE"
-      - name: Install stable Rust
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: gate

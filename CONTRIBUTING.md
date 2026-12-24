@@ -32,7 +32,7 @@ conduct and the security policy are in the last section, "Licensing and review".
 
 ## Checks
 
-`tools/gate.sh` is the one list of the Linux checks, on current stable Rust; each step
+`tools/gate.sh` is the one list of the Linux checks, on the pinned Rust release; each step
 names the CI job that runs it, and hosted CI runs its steps with `--only`:
 
 ```sh
@@ -311,23 +311,27 @@ glue).
 
 ## Rust version
 
-The minimum supported Rust version is **1.100** (`rust-version` in the workspace
-manifest): it stabilizes `std::alloc::Allocator` and `Vec::new_in`, which `SegVec`
-segments need without `unsafe`. `Vec::try_with_capacity_in` is not stable in 1.100; use
-`Vec::new_in` and `try_reserve_exact`. Everything builds on stable; the threaded browser
-build (#108) will pin its own nightly in its script, never in a root
-`rust-toolchain.toml`. Raising the minimum is its own pull request, which says what
-needs the newer release. Lints run on current stable only.
+`rust-toolchain.toml` pins the Rust release that this repository is built, linted and
+tested with, on every machine and in every workflow, and `rust-version` in the workspace
+manifest is the same release: while nothing is published, one version is simpler than a
+minimum of its own (`tools/check_toolchain.sh`). A newer release is a pull request of its
+own, with the fixes its lints ask for; its merge gate runs the canary, since a release can
+rename a function that `tools/lints.toml` names, and the lint then sees nothing. The code
+needs 1.100 or newer: it stabilizes `std::alloc::Allocator` and `Vec::new_in`, which
+`SegVec` segments need without `unsafe`.
+The threaded browser build (#108) will pin its own nightly in its script.
 
 ## Builds
 
 The release profile uses fat LTO and one codegen unit; benchmark numbers come from it
 (without LTO, PageRank took 1.6× the CPU time; exploratory, interleaved, 2026-11-26).
 Nothing sets `target-cpu=native`: code that wants AVX2 or NEON detects it at run time.
-The `dev` profile, which tests use, has `opt-level = 1` and line tables only (a quarter
-of the test CPU time of opt-level 0, and no LTO on rebuild): run tests without
-`--release`, and use `--release` for measurements only. `lab/` is outside the
-workspace and keeps its own flags.
+The `dev` profile, which tests use, has `opt-level = 1` (a quarter of the test CPU time of
+opt-level 0, and no LTO on rebuild) and no debug info, whose names made most of each test
+binary: run tests without `--release`, and use `--release` for measurements only. A panic
+names its file and line; for the lines of a backtrace, run the failing test with
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only`. `lab/` is outside the workspace and keeps its
+own flags.
 
 ## Dependencies and licences
 

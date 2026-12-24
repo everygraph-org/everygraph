@@ -10,7 +10,7 @@
 
 [![CI](https://github.com/everygraph-org/everygraph/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/everygraph-org/everygraph/actions/workflows/ci.yml?query=branch%3Adev)
 [![Licence: Apache-2.0 or MIT](https://img.shields.io/badge/licence-Apache--2.0%20or%20MIT-6b6258)](#licence)
-[![MSRV: Rust 1.100](https://img.shields.io/badge/MSRV-Rust%201.100-6b6258)](CONTRIBUTING.md#rust-version)
+[![MSRV: Rust 1.101](https://img.shields.io/badge/MSRV-Rust%201.101-6b6258)](CONTRIBUTING.md#rust-version)
 [![Status: early development](https://img.shields.io/badge/status-early%20development-6b6258)](#what-works-today)
 
 Everygraph is one engine that turns a file of edges into a graph, analyzes it and draws a
@@ -45,7 +45,7 @@ g.map().show()                            # not built yet (milestone F4)
 
 ## Try it
 
-You need Rust 1.100 or newer. This builds the command line, ingests a small public graph
+You need Rust 1.101 or newer. This builds the command line, ingests a small public graph
 (SNAP's ego-Facebook) and runs PageRank:
 
 ```sh
