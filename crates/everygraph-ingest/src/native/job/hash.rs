@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The sizes and hashes of kept files, and the writer that hashes what it writes.
+//! The sizes and hashes of kept files.
 
 use std::io;
 use std::path::Path;
 
-use everygraph_core::{ByteSink, ByteSource, widen};
+use everygraph_core::{ByteSource, widen};
 use everygraph_format::container::Container;
 use xxhash_rust::xxh3::Xxh3;
 
@@ -66,30 +66,4 @@ pub(super) fn graph_hash<F: Store>(
         hasher.update(&e.hash);
     }
     Ok((len, format!("{:032x}", hasher.digest128())))
-}
-
-/// Writes through a [`ByteSink`] front to back, and hashes what it wrote; fails once
-/// `progress` asks to stop.
-pub(super) struct Appender<'a, K> {
-    pub(super) sink: &'a mut K,
-    pub(super) at: u64,
-    pub(super) hasher: Xxh3,
-    pub(super) progress: &'a dyn Progress,
-}
-
-impl<K: ByteSink> io::Write for Appender<'_, K> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.progress.stopped() {
-            // Not `Interrupted`, which `write_all` retries.
-            return Err(io::Error::other("stopped at the caller's request"));
-        }
-        self.sink.write_at(self.at, buf).map_err(io::Error::other)?;
-        self.hasher.update(buf);
-        self.at += widen(buf.len());
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }

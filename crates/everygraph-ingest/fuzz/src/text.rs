@@ -14,33 +14,33 @@
 
 use std::io::Write;
 
-use everygraph_core::{MemorySource, Pages};
+use std::sync::Arc;
+
+use everygraph_core::{Budget, Memory, MemorySource, Pages};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
-use everygraph_ingest::text::{TextOptions, TextReader};
+use everygraph_ingest::text::{TextError, TextOptions, TextReader};
+
+/// The budget the reader is opened within, below which no allocation passes the 64 MiB
+/// that a run refuses.
+const LEDGER: u64 = 64 << 20;
 
 pub const TARGET: Target = Target {
     name: "text",
     run,
     // Work: lines read, over both passes. A zstd block of 4 bytes (an RLE block) may
     // decode to 128 KiB, a line per byte (RFC 8878 § 3.1.1.2), and DEFLATE expands less.
-    // Heap: at most the reader's tuned buffers whatever the input (`TUNING` in
-    // `text/tuning.rs`: a 32 MiB window, 4 MiB chunks), plus what a parallel group decodes
-    // to, up to 16 × the compressed size and 64 KiB per frame of 9 bytes or more
-    // (`expansion_cap` in `text/decompress.rs`). A frame whose blocks declare more
-    // literals than a block holds gets no decoder (corpus entry 89775e72…, three such
-    // frames), nor one that declares more sequences (corpus entry 9dbf6a76…). The bound
-    // has no term for what the decoder of a frame holds while it runs, one decoder per
-    // thread: about 1.05 MB for the 43,690 sequences that a block of a few bytes may
-    // declare (3 bytes or more each in 128 KiB; `ruzstd`'s list of them grows by
-    // doubling), whatever the frame decodes to. An input of many such frames stays under
-    // it only while the threads are few.
+    // Heap: what decompresses the input is reserved in `LEDGER`, whatever the input: a
+    // valid frame of 1 KB may need 50 MB of it (corpus entry bd7466d2…: a window of
+    // 120 MiB and 19 MB of line ends), and one that needs more is refused. Beside it, `read`
+    // holds the text of a window of 32 MiB while it doubles (`TUNING` in
+    // `text/tuning.rs`), then the rows of a piece of 4 MiB or a chunk of plain text.
     work: Linear {
         per_byte: 1 << 16,
         fixed: 1 << 16,
     },
     heap: Linear {
-        per_byte: 8192,
-        fixed: 40 << 20,
+        per_byte: 0,
+        fixed: LEDGER + (64 << 20),
     },
     file: None,
 };
@@ -91,9 +91,18 @@ fn run(bytes: &[u8], seen: &mut Outcome) {
         1 => gzip(rest),
         _ => zstd(rest),
     };
-    let Ok(reader) = TextReader::open(MemorySource::new(input), &TextOptions::default()) else {
+    let memory = Memory::from(Arc::new(Budget::new(LEDGER)));
+    let source = MemorySource::new(input);
+    let Ok(reader) = TextReader::open_within(source, &TextOptions::default(), &memory) else {
         return;
     };
+    // The plain copy that a build makes of a compressed input.
+    let mut copied = 0;
+    let copy: Result<(), TextError> = reader.decompress_into(|piece| {
+        copied += piece.len();
+        Ok(())
+    });
+    seen.see(&(copy.is_ok(), copied));
     // A second pass must give the same rows: a `ByteSource` is re-readable.
     let first = reader.read(|batch| batch.len()).map(|o| o.summary);
     let second = reader.read(|batch| batch.len()).map(|o| o.summary);

@@ -205,7 +205,8 @@ fn zstd_blocks_that_declare_more_than_they_hold_get_no_decoder() {
                 matches!(opened, Err(TextError::Damaged { .. })),
                 "{opened:?}"
             );
-            assert!(reader < 4 << 10, "the reader took {reader} bytes");
+            // The sample of 64 KiB that the layout is settled from.
+            assert!(reader < 72 << 10, "the reader took {reader} bytes");
         }
         // A frame the reader opens, then such frames, which a read would decode on
         // every thread at once.
@@ -223,6 +224,125 @@ fn zstd_blocks_that_declare_more_than_they_hold_get_no_decoder() {
                 held < 4 << 10,
                 "{copies} frames: the read took {held} bytes"
             );
+        }
+    });
+}
+
+/// A plain copy holds what its ledger counts, whatever the frames of its input: a frame
+/// of a window of 120 MiB and about 1 KB that decodes to 19 MB (the three inputs of #953,
+/// frames the `zstd` command decodes); frames of 1,926 bytes whose decoders would each
+/// keep 60 MiB, which are not decoded at once (eight held 813 MB); frames of rows, in
+/// groups; and frames that decode to more than a group lets them, streamed between those
+/// that do not. It gives the text of the frames in any ledger from its least on, and is
+/// refused for memory one byte below.
+#[test]
+fn a_plain_copy_of_zstd_frames_holds_what_its_ledger_counts() {
+    let _alone = alone();
+    use everygraph_core::{Memory, MemorySource, Pages};
+    use everygraph_ingest::text::{TextError, TextOptions, TextReader};
+
+    /// The lists of a few entries of the reader and of the thread pool.
+    const UNRESERVED: u64 = 16 << 10;
+
+    if cfg!(miri) {
+        return;
+    }
+    scope(|| {
+        let rows = |from: usize, n: usize| -> Vec<u8> {
+            let lines = (from..from + n).flat_map(|i| format!("{i} {}\n", i + 1).into_bytes());
+            lines.collect()
+        };
+        let line_ends = |window, blocks| {
+            let frame = zstd_frame(&[0, window], &vec![(1, 128 << 10, &b"\n"[..]); blocks]);
+            (frame, vec![b'\n'; blocks << 17])
+        };
+        let of_rows = |from, n| {
+            let text = rows(from, n);
+            (raw_frame(0x88, &text), text)
+        };
+        // Four blocks of 64 KiB in about 60 bytes: more than a frame of a group may
+        // decode to, 16 times its size and 64 KiB, in a window of 64 KiB, which may.
+        let past_cap = || {
+            let block = matches(21_844);
+            let mut blocks = vec![(2, block.len(), &block[..]); 5];
+            blocks[0] = (0, 4, b"1 2\n");
+            let frame = zstd_frame(&[0, 0x30], &blocks);
+            let mut text = Vec::new();
+            let mut decoder = ruzstd::decoding::StreamingDecoder::new(frame.as_slice()).unwrap();
+            std::io::Read::read_to_end(&mut decoder, &mut text).unwrap();
+            assert!(text.len() > 16 * frame.len() + (64 << 10));
+            (frame, text)
+        };
+        let cases = [
+            (
+                "a large window",
+                vec![of_rows(0, 3), line_ends(0x87, 145)],
+                96 << 20,
+            ),
+            (
+                "many large windows",
+                [vec![of_rows(0, 3)], vec![line_ends(0x88, 480); 8]].concat(),
+                128 << 20,
+            ),
+            (
+                "groups of rows",
+                (0..64).map(|i| of_rows(i * 50_000, 50_000)).collect(),
+                u64::MAX,
+            ),
+            (
+                "past the cap of a group",
+                (0..32)
+                    .flat_map(|i| [of_rows(i * 1_000, 1_000), past_cap()])
+                    .collect(),
+                u64::MAX,
+            ),
+        ];
+        for (name, frames, most) in cases {
+            let bytes: Vec<u8> = frames.iter().flat_map(|f| f.0.clone()).collect();
+            let text: Vec<u8> = frames.into_iter().flat_map(|f| f.1).collect();
+            let copy = |limit: Option<u64>| {
+                let ledger = std::sync::Arc::new(ledger::Ledger::new(limit, Pages::HEAP, None));
+                let memory = Memory::from(ledger.clone());
+                counting::start();
+                let mut at = 0;
+                let copied = TextReader::open_within(
+                    MemorySource::new(bytes.as_slice()),
+                    &TextOptions::default(),
+                    &memory,
+                )
+                .and_then(|reader| {
+                    reader.decompress_into(|piece| {
+                        assert!(text[at..].starts_with(piece), "{name}: at byte {at}");
+                        at += piece.len();
+                        Ok(())
+                    })
+                });
+                let phases = counting::untracked_by_phase();
+                assert!(
+                    phases.iter().all(|p| p.1 <= UNRESERVED),
+                    "{name}: beyond the ledger {phases:?}"
+                );
+                assert_eq!(ledger.budget().used(), 0, "{name}");
+                assert!(copied.is_err() || at == text.len(), "{name}: {at} bytes");
+                (copied, ledger.budget().peak())
+            };
+            let (copied, peak) = copy(None);
+            copied.unwrap();
+            assert!(peak <= most, "{name}: {peak} bytes reserved");
+            // The least ledger that completes.
+            let (mut refused, mut enough) = (0, peak);
+            while refused + 1 < enough {
+                let limit = refused + (enough - refused) / 2;
+                match copy(Some(limit)).0 {
+                    Ok(()) => enough = limit,
+                    Err(TextError::Budget(_)) => refused = limit,
+                    Err(e) => panic!("{name}: {e}"),
+                }
+            }
+            #[expect(clippy::print_stderr, reason = "the bytes are the test's report")]
+            {
+                eprintln!("{name}: peak {peak} B, least {enough} B");
+            }
         }
     });
 }

@@ -30,7 +30,7 @@ mod store;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{self, BufWriter, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -38,7 +38,7 @@ use std::time::Instant;
 use everygraph_core::{ByteSink, ByteSource, Memory, MemoryKind, widen};
 use everygraph_format::container::Input;
 use everygraph_io::now_ns;
-use hash::{Appender, graph_hash};
+use hash::graph_hash;
 use manifest::{report_json, report_of, usable};
 use serde_json::{Map, Value, json};
 pub use stale::{StaleScratch, others};
@@ -605,8 +605,8 @@ impl<F: Store> Job<F> {
         self.write_manifest(state)
     }
 
-    /// [`plain_copy`](Self::plain_copy), opened with `options` in no budget
-    /// ([`TextReader::open`]): for a caller that holds no budget when it opens its input.
+    /// [`plain_copy`](Self::plain_copy), opened with `options` in the budget of
+    /// `reader`.
     ///
     /// # Errors
     ///
@@ -619,15 +619,16 @@ impl<F: Store> Job<F> {
         progress: &dyn Progress,
     ) -> Result<TextReader<F::Source>, WriteError> {
         let copy = self.plain_copy(reader, progress)?;
-        TextReader::open(copy, options).map_err(|e| WriteError::Build(e.into()))
+        TextReader::open_within(copy, options, reader.memory()).map_err(WriteError::from)
     }
 
     /// The plain copy of the compressed input of `reader`: the kept one when
-    /// `identifiers` is kept, else a new one, kept with the dictionary.
+    /// `identifiers` is kept, else a new one, kept with the dictionary. Its writing holds
+    /// what [`TextReader::decompress_into`] does, in the budget of `reader`.
     ///
     /// # Errors
     ///
-    /// [`WriteError::Build`] when the input cannot be decompressed;
+    /// [`WriteError::Build`] when the input cannot be decompressed within that budget;
     /// [`WriteError::Io`] when the copy cannot be written or opened.
     pub fn plain_copy<S: ByteSource + Sync>(
         &self,
@@ -640,32 +641,21 @@ impl<F: Store> Job<F> {
             return reopen(&path);
         }
         let mut file = self.store.create(&path).map_err(io_error(&path))?;
-        let mut appender = Appender {
-            sink: &mut file,
-            at: 0,
-            hasher: Xxh3::new(),
-            progress,
-        };
-        let mut writer = BufWriter::with_capacity(1 << 20, &mut appender);
-        reader.decompress_into(&mut writer).map_err(|e| {
-            WriteError::Build(if progress.stopped() {
-                BuildError::Stopped
-            } else {
-                BuildError::Text(e)
-            })
-        })?;
-        writer.flush().map_err(|e| {
+        let (mut bytes, mut hasher) = (0, Xxh3::new());
+        reader.decompress_into(|piece| {
             if progress.stopped() {
-                WriteError::Build(BuildError::Stopped)
-            } else {
-                io_error(&path)(e)
+                return Err(WriteError::Build(BuildError::Stopped));
             }
+            file.write_at(bytes, piece)
+                .map_err(|e| io_error(&path)(io::Error::other(e)))?;
+            hasher.update(piece);
+            bytes += widen(piece.len());
+            Ok(())
         })?;
-        drop(writer);
         let kept = KeptFile {
             name: PLAIN.to_owned(),
-            bytes: appender.at,
-            hash: format!("{:032x}", appender.hasher.digest128()),
+            bytes,
+            hash: format!("{:032x}", hasher.digest128()),
         };
         self.state().plain = Some((file, kept));
         reopen(&path)
