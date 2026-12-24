@@ -1,7 +1,7 @@
 ---
 title: Parquet datasets and Arrow batches reach the build as their writers make them
 milestone: F2 · Engine on every machine
-labels: type:feature, area:ingest, P1, risk:medium, size:M
+labels: type:feature, area:ingest, P1, risk:medium, size:M, later
 ---
 **Goal.** Tabular input arrives in the forms production tools write: Arrow record batches from Python, node tables, dictionary-encoded keys, multi-file datasets, and the page codecs their writers use. Typed, edge-type and cold edge columns are {{#f2-55-property-columns-round-trip}}'s (split 2026-12-08: one lane each). Split out of {{#m2-06-parquet-reader}} on 2026-12-06; that issue keeps the build's Parquet path and the gap to DuckDB.
 

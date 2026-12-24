@@ -22,5 +22,6 @@ labels: type:feature, area:engine, P0, risk:medium, size:M
 - [ ] Result hashes equal the in-memory run for every kernel above, at two budgets and 1 and 16 threads ({{#m3-11-determinism-ci}}).
 - [ ] The no-OOM suite runs each of these kernels streamed on directed generated graphs ({{#m3-10-no-oom-ci}}).
 - [ ] Bytes read per pass recorded for twitter-2010 (directed) streamed under a budget below its edges: each stream read once per pass.
+- [ ] The capability sheet says every entry runs in every regime, but the planner refuses a stream of a call that reads the in-lists (`NoStreamIn`): the no-OOM suite skips those streams by `needs().reads_in()`; the sheet or the planner says it once (PR #938) (from {{#f2-70-exposure-findings}}, 2026-12-24)
 
-**Depends on** {{#f1-04-source-seal}}, {{#f1-07-planner-v2}}, {{#f2-01-read-mode-residency}}, {{#f2-30-representations-by-declaration}}
+**Depends on** {{#f1-04-source-seal}}, {{#f1-07-planner-v2}}, {{#f2-30-representations-by-declaration}}

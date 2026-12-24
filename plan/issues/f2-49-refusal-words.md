@@ -1,9 +1,9 @@
 ---
 title: Refusals and ways forward say the contract's figures, in the approved words
 milestone: F2 · Engine on every machine
-labels: type:feature, area:cli, P0, risk:low, size:M, correctness
+labels: type:feature, area:cli, P1, risk:low, size:M
 ---
-**Goal.** Every refusal, way forward and plan line of the command line and Python prints the figures and the words that `docs/ux-contract.md` and the approved previews give. The first two boxes come first: a figure a refusal prints that the contract does not is a correctness finding of the F1 close.
+**Goal.** Every refusal, way forward and plan line of the command line and Python prints the figures and the words that `docs/ux-contract.md` and the approved previews give. The correctness finding that was here, a named budget that its step refuses again, is {{#f2-61-opening-planned}}'s since 2026-12-24.
 
 **Context**
 - Gathered on 2026-12-08 from the F1 issues that the close moved to F2 (`87465c446a1a:plan/f1-close-plan.md` § D): the text boxes of {{#f1-36-planner-v2-leftovers}} and {{#f1-37-explain-preview-gaps}}, the free space of two drives of {{#f1-25-cli-python-shared-pieces}}, and the message figures of {{#f2-44-progress-and-stop-checks}} (PR #828 and its review), which keeps progress and stops.
@@ -18,9 +18,7 @@ labels: type:feature, area:cli, P0, risk:low, size:M, correctness
 - [ ] A preview, then the words, of a read refused after its plan (P-22 with no named budget; today the words of a refusal before any work) (PR #761)
 - [x] The forms PR #743 left: the usage error for a bad `EVERYGRAPH_MEMORY` (a contract row); the P-16 ways forward when the budget came from the variable (today `--memory …` and `leave out --memory`, PR #761), in the form the preview below approves; the `fits` line of `explain` with the origin `(EVERYGRAPH_MEMORY)` (E8 of § 10, an engine change in `planner/document.rs`); the stale note of preview § 10.1 about `(eg.config)` — done: the P-16 ways by PR #900; § 10.1's `(eg.config)` note by PR #870; `explain`'s fits line prints `(EVERYGRAPH_MEMORY)` (`commands.rs`, the explain test that asserts `budget (EVERYGRAPH_MEMORY)`); Python's usage error for a bad `EVERYGRAPH_MEMORY` by PR #917 (`test_read.py::test_wrong_arguments_are_type_and_value_errors`)
 - [ ] A preview, then the form, of the ways forward that change `EVERYGRAPH_MEMORY`, and of the free space of both places when scratch and output are on different drives (the contract: free disk where scratch and output go; PRs #730 and #777)
-- [ ] The reason of a call in the checkpoint band says only what explains the regime: the regime is chosen on what is held until the checkpoint, or no reason is printed until it is counted (`planner/document.rs` `because()`, `planner/mod.rs` `ledger(&stages) <= budget`); due with the first registry entry that has a checkpoint (review of PR #777)
 - [x] The approved previews that draw an estimated count with four digits (`~212.4 M` in `design/preview/style/notebook.html` and `web.html`; `cli.md` and `api.md` are redrawn) are redrawn with three, as the contract and the code now say (PR #777) — PR #870
-- [ ] Where the system reports no memory figure, `ingest` follows the engine's default budget once its cut can take the exact smallest budget it counts (today `NO_FIGURE_BUDGET` in `cli/src/plan.rs`: the least before the cut is refused at the cut, review of PR #870); whether the default takes the reserve once or twice is {{#f2-58-default-budget-holds}}'s (ADR 0031) — `info`, `export` and `verify` take `NO_LIMIT` since PR #870 (`machine::tests::with_no_memory_figure_the_default_is_no_limit`)
 - [x] A long call wraps the note of a way forward as the other lines wrap, not one word per line (found by PR #772) — PR #870: `text::way_note`, tests `render::a_long_way_forward_breaks_at_a_clause_under_its_note` and `explain::a_way_after_a_long_call_wraps_its_note_in_words`; the form is R7 of `design/preview/refusals.md`, approved by the owner on 2026-12-09
 - [ ] `info` says when the dictionary does not fit its budget, instead of showing no identifiers (found by PR #772)
 
@@ -29,6 +27,5 @@ The previews R1–R7 of `design/preview/refusals.md` were approved by the owner 
 - [ ] A read refused at its checkpoint when the plain copy is not larger than the guess (a gzip input compressed less than 4×: 399 kB, 680 kB plain) says what the copy showed — a preview of that variant of R2 first (the review of PR #900)
 - [ ] An end-to-end test on each surface reaches R1's wiring (`run components g.eg --strong --memory 30MB --threads 1` on a 200,000-node directed graph refuses mid-run; it must fail when the plan is not handed to `kernel_failure`); after a checkpoint R1 compares with the plan in force; a build's refused reservation and Python's plain copy held in memory give P-22's document (`when: "checkpoint"`); the model's guess is computed once (the review of PR #900)
 - [ ] `design/preview/refusals.md` R1 and R3 are redrawn as the code prints them (R1's `verify` note beside its call, R3's command-line notes after M-2's rule), as `design/DECISIONS.md` (2026-12-09, PR 900) says
-- [ ] A refusal names a budget that its step does not refuse again: following the ways forward on star.csv, star.arrow and star.parquet, `adjacency index` goes 19,361,326 → 19,362,261 → 19,362,262, `a table's file` 20,505,582 → 20,506,983 → 20,506,986, Arrow's `export batch` 30,685,910 → 30,705,791 → 30,705,830; a test follows the ways forward and asserts the first named budget completes its step (the review of PR #917). A correctness finding
 
 **Depends on** nothing.

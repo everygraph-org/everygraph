@@ -1,7 +1,7 @@
 ---
 title: Each registry entry's memory bound is shown tight, witnessed and guarded by its mutants
 milestone: F2 · Engine on every machine
-labels: type:infra, area:engine, P1, risk:medium, size:M
+labels: type:infra, area:engine, P1, risk:medium, size:M, later
 ---
 **Goal.** The planner's bounds are checked as a whole: how far each named budget is from the true smallest one, a graph on which each upper bound is reached, and a test that kills each mutant that drops a term. So a bound that drifts from the code is caught by a test, not by a user's refusal or an OOM.
 

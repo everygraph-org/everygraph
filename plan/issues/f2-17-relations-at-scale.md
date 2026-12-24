@@ -1,7 +1,7 @@
 ---
 title: Metamorphic relations at scale, on the adjacency the engine builds
 milestone: F2 · Engine on every machine
-labels: type:infra, area:algorithms, P2, risk:low, size:M
+labels: type:infra, area:algorithms, P2, risk:low, size:M, later
 ---
 **Goal.** The oracle's metamorphic relations (relabel, union, cut, reverse, scale, zero-arc, reroot, diagonal) run on tier-2 graphs in the nightly job, so a wrong answer that appears only at scale is caught.
 

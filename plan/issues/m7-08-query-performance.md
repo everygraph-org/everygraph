@@ -1,7 +1,7 @@
 ---
 title: Point-query speed on the compressed store: flat index tier and a lean single-list decode
 milestone: F2 · Engine on every machine
-labels: type:feature, area:query, P2, risk:medium, size:M, lab-evidence
+labels: type:feature, area:query, P2, risk:medium, size:M, lab-evidence, later
 ---
 **Goal.** Point queries on the compressed store come close to raw arrays at the query level, measured at a stated level, and the planner chooses the index tier for queries from counts.
 

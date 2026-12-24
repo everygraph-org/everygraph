@@ -1,7 +1,7 @@
 ---
 title: Frontier kernels close their gaps to GAP and PASGAL: BFS, SSSP and k-core, also on graphs of many small levels
 milestone: F2 · Engine on every machine
-labels: type:feature, area:algorithms, P1, risk:medium, size:M
+labels: type:feature, area:algorithms, P1, risk:medium, size:M, later
 ---
 **Goal.** BFS, SSSP and k-core are close to the best known implementations (GAP, PASGAL, Parallel-KCore): the cost of one level does not dominate when levels are many and small, and each remaining gap has its cause. The frontier kernels' arms of {{#f2-05-kernel-gaps}} moved here on 2026-12-08: one lane on the frontier layer (`crates/everygraph-kernels/src/edge_map/`, `bfs`, `sssp`, `kcore`). k-core on forest-26, killed at its timeout in the F1 close's matrix, came from {{#f2-48-reports-say-what-ran}} on 2026-12-08.
 
@@ -31,5 +31,6 @@ labels: type:feature, area:algorithms, P1, risk:medium, size:M
 - [ ] Before k-core on forest-26 is called slow by design or by a defect: its cells that timed out at 1,800 s are run again from the long-run queue on a quiet host (`docs/checks.md`), the `chosen` and the `forced:in_memory` cell at the default threads, with the load average recorded. The rows of the close came from a host loaded by other runs
 - [ ] k-core on forest-26 at its thresholds ends within its timeout: in the close's cold matrix (2026-12-08) the `chosen` cell and the `forced:in_memory` cell on the default threads were killed at 1,800 s with no OOM, the in-memory one included, so the time is not thrash of file pages; find whether k-core on a forest of 2^26 nodes is slow by design or by a defect (found by the F1 close's matrix; moved from {{#f2-48-reports-say-what-ran}})
 - [ ] Each arm above has an interleaved A/B (ratio with interval, graphs, threads) and a decision in the pull request: landed, or dropped with the cause; each landed arm keeps result hashes identical on the determinism grid
+- [ ] `TASK_WORDS` (and `SPARSE_WORDS`, `crates/everygraph-kernels/src/edge_map/node.rs`) measured on the matrix: BFS (`Plan::frontier_set`) on road (roadNet-CA, europe-osm), social (orkut) and web graphs at 1 and 16 threads, `TASK_WORDS` in {8, 16, 32, 64}, instructions and cycles per level, interleaved; the value kept only where the result is flat (provisional on one round on roadNet-CA on a loaded host, PR #697). (from {{#f2-18-matrix-extensions}}, 2026-12-24)
 
 **Depends on** {{#f2-04-bfs-parents}}

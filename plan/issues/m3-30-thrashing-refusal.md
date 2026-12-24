@@ -19,5 +19,6 @@ labels: type:feature, area:engine, P1, risk:medium, size:M, lab-evidence
 - [ ] A run that does not thrash is never stopped: the corpus and the no-OOM matrix ({{#m3-10-no-oom-ci}}) pass unchanged.
 - [ ] The stop is recorded in provenance; the refusal's words follow a preview (`CLAUDE.md` § 8).
 - [ ] The refusal's threshold tells a scan that re-reads (a defect) from k-core below its lists, which re-reads by design until f2-15's reads land (ADR 0035 decision 9 as amended by PR #906: no plan counts room for file pages)
+- [ ] The stop rule: a test in a scope with a hard limit runs a process, alone in its group, that holds kernel memory beyond its reserve (it reads a cold file through a map that its reserve does not count); the monitor stops it with the refusal before the kernel kills it. With a second process in the group, or with no hard limit, the rule is off. No run of the no-OOM suite or of the validation matrix is stopped by it. The refusal's words follow a preview (`CLAUDE.md` § 8) (from {{#f2-21-cgroup-monitor}}, 2026-12-24)
 
-**Depends on** {{#f2-21-cgroup-monitor}}, {{#f1-02-result-model}}
+**Depends on** {{#f2-21-cgroup-monitor}}, {{#f1-02-result-model}}, {{#f2-44-progress-and-stop-checks}}

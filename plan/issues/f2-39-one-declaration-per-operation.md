@@ -1,7 +1,7 @@
 ---
 title: Adding an operation touches only its kernel module and its registry entry
 milestone: F2 · Engine on every machine
-labels: type:feature, area:engine, P0, risk:medium, size:L
+labels: type:feature, area:engine, P1, risk:medium, size:L
 ---
 **Goal.** A new operation is one kernel module and one registry entry. Everything else that names the operation is derived from the registry, or the design says why it is not.
 
@@ -20,14 +20,13 @@ labels: type:feature, area:engine, P0, risk:medium, size:L
 
 **Acceptance criteria**
 - [x] A decision for each of the nine points, recorded in ADR 0032 (amended) — done: PR #938: `docs/adr/0032-operation-registry.md`, "One declaration per operation, point by point"; `docs/tools/check_adrs.py` OK.
-- [ ] The no-OOM suite, the oracle harness and the determinism grid run every operation of the registry without a list of names: a test fails when an operation is registered and not covered
-- [ ] Triangles' forward lists are a derived representation that the session keeps and a second call reuses, declared by the entry (the declaration itself is {{#f2-30-representations-by-declaration}}'s)
-- [ ] An entry's work can declare stages; triangles' holders use them
+- [x] The no-OOM suite, the oracle harness and the determinism grid run every operation of the registry without a list of names: a test fails when an operation is registered and not covered — PR #938: the no-OOM suite (`everygraph_memtest::ops::ops` takes each entry's calls from `Entry::variants`; `every_budget_completes_or_refuses_cleanly`), the determinism grid (`the_grid_runs_every_deterministic_operation`) and the kernels' entries in the oracle (`every_entry_meets_a_reference`). What it left, `communities` in an oracle plug-in and the LDBC test, is the two boxes of PR #938 below
 - [ ] A test adds a toy operation in a test crate with only a kernel function and an entry, and runs it through the planner, Python and the command line
 - [ ] The operation pages of the documents are generated from the registry, or a check fails when they differ
 
-**Slices.** Slice 1 is the second box: the no-OOM suite, the oracle harness and the determinism grid iterate the registry. {{#f2-07-expose-kernels}} and {{#m4-09-label-propagation}} wait for it, so their new operations need no list of names. The other boxes follow (2026-12-06).
+**Slices.** Slice 1, the second box, is met (PR #938): the no-OOM suite, the oracle harness and the determinism grid iterate the registry, so {{#f2-07-expose-kernels}} and {{#m4-09-label-propagation}} no longer wait for this issue. The forward lists and the stages are {{#f2-30-representations-by-declaration}}'s since 2026-12-24. The boxes left go with {{#f2-07-expose-kernels}}'s block (the toy operation through Python and the command line, the generated pages, the community crate's checks, the LDBC test) and, for the driver, with the block of {{#f2-15-frontier-out-of-core}}, which holds the `edge-map` lock.
 - [ ] The community crate's checks of Leiden run through the `communities` entry, and a test over `everygraph_engine::operations()` fails when an entry meets no oracle reference or crate check (the kernels' crate has `every_entry_meets_a_reference`) (PR #938)
 - [ ] The LDBC test (`everygraph-kernels/tests/ldbc.rs`) runs each Graphalytics algorithm through the call of the entry that answers it, as the oracle plug-in does (PR #938)
+- [ ] The edge-map framework gets a driver that writes one output per entry and reads the in-lists beside a scan of the out-lists (ADR 0032 point 4, decided in PR #938; needs the `edge-map` lock) (the review of PR #938) (from {{#f2-70-exposure-findings}}, 2026-12-24)
 
 **Depends on** {{#m3-08-triangles}}, {{#f1-08-cli-planner}}, {{#f2-30-representations-by-declaration}}

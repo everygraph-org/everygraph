@@ -21,6 +21,8 @@ labels: type:infra, area:python, P0, risk:low, size:M, lab-evidence
 - Publishing by trusted publishing. The first upload to PyPI is the pre-release ({{#f2-98-pre-release}}): announced in `docs/STATE.md` and done in a later session (CLAUDE.md § 8); creating the PyPI project and its trusted publisher needs the owner's login.
 - The wheels are built in F2, for the pre-release, from the package as {{#f1-14-python-from-registry}} leaves it; the 0.1 Python core ({{#f5-01-python-core}}) and the viewer assets join the same wheels when they land.
 
+**Lane.** Packages, block 1 (`docs/ROADMAP.md`, "F2's lanes"): the packaging of `everygraph-py` (`pyproject.toml`, the build configuration, a workflow of its own for the wheels) and the lock `ci-yml`; no Rust source of a crate changes. Opus medium; Tier 1 (the gate and the coordinator's read). It builds on GitHub's free runners and compiles little on this host. The upload to TestPyPI needs the owner's TestPyPI project and its trusted publisher (`CLAUDE.md` § 8): the workflow is written with the step, and until the owner has made them the step is checked by `twine check` on the built wheels and is skipped on a tag; the pull request says exactly what the owner sets up.
+
 **Acceptance criteria**
 - [ ] CI builds both wheels for every platform above on free runners.
 - [ ] On each platform, a clean environment runs `pip install` of the built wheel, then a smoke test: ingest a small file, PageRank, WCC. The result hashes equal those of Linux x86-64 (test prints them).

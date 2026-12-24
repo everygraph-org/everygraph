@@ -19,5 +19,6 @@ labels: type:feature, area:query, P0, risk:low, size:M
 - [ ] `g.subgraph(nodes)` → a `View`, for any node set: ids, a community `c[i]`, a k-hop ball `g.khop(…)`, a map selection (`docs/api-sketch.md` § 3.3). The planner materializes it when it is small; it keeps properties and original ids (`docs/api-sketch.md` § 7: a `View`, not a small `Graph`) (moved from {{#m7-09-subgraph-bridge}}, 2026-12-06: the sketch puts it in 0.1)
 - [ ] Point queries admit through `Plan::admit`: `admit` in `crates/everygraph-query/src/graph.rs` is a second claim arithmetic beside the engine's, and goes (found in the plan sweep of 2026-12-06, from {{#f1-08-cli-planner}}).
 - [ ] A deterministic operation on a view gives the same bits as a mask and materialized, from the command line and Python.
+- [ ] A view's run counts its mask's bitsets, parent map and offsets; today only the planner's estimate of a view is checked against its parent's (the review of PR #829) (from {{#f2-13-small-untracked-slopes}}, 2026-12-24)
 
-**Depends on** {{#f2-39-one-declaration-per-operation}}, {{#f2-50-representation-measurements}}
+**Depends on** {{#f2-07-expose-kernels}}, {{#f2-50-representation-measurements}}

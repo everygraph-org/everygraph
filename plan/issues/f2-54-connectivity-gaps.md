@@ -1,7 +1,7 @@
 ---
 title: Components and strong components close their gaps to GAP Afforest, FastCC and GBBS
 milestone: F2 · Engine on every machine
-labels: type:experiment, area:algorithms, P1, risk:medium, size:M, lab-evidence
+labels: type:experiment, area:algorithms, P1, risk:medium, size:M, lab-evidence, later
 ---
 **Goal.** For components and strong components, find the cause of each gap to the best known implementation and close it with a design that keeps the same bits, or record why it stays. Split out of {{#f2-05-kernel-gaps}} on 2026-12-08, which keeps the scan kernels' arms: each issue is one lane.
 
