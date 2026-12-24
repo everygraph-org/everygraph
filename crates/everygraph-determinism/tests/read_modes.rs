@@ -19,16 +19,19 @@ use std::path::{Path, PathBuf};
 
 use everygraph_core::ReadMode;
 use everygraph_determinism::{
-    CHUNKS, Config, Directed, Kind, Stored, corpus, directed_corpus, kernels, on, with_source,
+    Any, CHUNKS, Config, Directed, Kind, Stored, corpus, directed_corpus, kernels, on, with_source,
 };
 
 fn recorded() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/read_modes.hashes")
 }
 
+/// The hash of each output of a run, under its label.
+type Hashes = Vec<(String, String)>;
+
 /// Records `mapped`, the hashes of graph `name`, in `hashes`: the `k`-th hash of a label
 /// under `name\tlabel\tk`.
-fn record(hashes: &mut BTreeMap<String, String>, name: &str, mapped: Vec<(String, String)>) {
+fn record(hashes: &mut BTreeMap<String, String>, name: &str, mapped: Hashes) {
     let mut seen = BTreeMap::<String, usize>::new();
     for (label, hash) in mapped {
         let k = seen.entry(label.clone()).or_default();
@@ -43,6 +46,30 @@ fn reads_as_asked(mode: ReadMode, got: ReadMode) -> bool {
     (got == ReadMode::Direct) == direct
 }
 
+/// The hashes of `mapped`, after a check that `streamed` gives the same in each mode. The
+/// three run at once: the corpus's graph of 2^21 nodes is nearly all of the test's time.
+fn in_every_mode(
+    name: &str,
+    mapped: impl FnOnce() -> Hashes,
+    streamed: impl Fn(ReadMode) -> (Hashes, ReadMode) + Sync,
+) -> Hashes {
+    std::thread::scope(|s| {
+        let streams = [ReadMode::Buffered, ReadMode::Direct].map(|mode| {
+            let streamed = &streamed;
+            (mode, s.spawn(move || streamed(mode)))
+        });
+        let mapped = mapped();
+        for (mode, stream) in streams {
+            let (hashes, got) = stream
+                .join()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e));
+            assert!(reads_as_asked(mode, got), "{name}: {mode} reads {got}");
+            assert_eq!(hashes, mapped, "{name}: {mode} against mapped");
+        }
+        mapped
+    })
+}
+
 #[test]
 fn every_read_mode_gives_the_hashes_of_linux() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("read-modes");
@@ -51,25 +78,22 @@ fn every_read_mode_gives_the_hashes_of_linux() {
         chunk: CHUNKS[0],
         kind: Kind::Mapped,
     };
-    let modes = [ReadMode::Buffered, ReadMode::Direct];
     let mut hashes = BTreeMap::new();
     for (name, lists) in corpus(24) {
         let g = Stored::new(lists, &dir);
-        let mapped = on(config.threads, || {
-            with_source!(g.source(Kind::Mapped), |s| kernels(
-                &s,
-                config.settings(),
-                &g.lists.weights
-            ))
-        });
-        for mode in modes {
-            let (source, got) = g.stream(mode);
-            assert!(reads_as_asked(mode, got), "{name}: {mode} reads {got}");
-            let streamed = on(config.threads, || {
+        let run = |source: Any<'_>| {
+            on(config.threads, || {
                 with_source!(source, |s| kernels(&s, config.settings(), &g.lists.weights))
-            });
-            assert_eq!(streamed, mapped, "{name}: {mode} against mapped");
-        }
+            })
+        };
+        let mapped = in_every_mode(
+            &name,
+            || run(g.source(Kind::Mapped)),
+            |mode| {
+                let (source, got) = g.stream(mode);
+                (run(source), got)
+            },
+        );
         record(&mut hashes, &name, mapped);
     }
     for (name, out, inn) in directed_corpus(24) {
@@ -77,13 +101,13 @@ fn every_read_mode_gives_the_hashes_of_linux() {
             out: Stored::new(out, &dir),
             inn: Stored::new(inn, &dir),
         };
-        let mapped = on(config.threads, || g.kernels(config));
-        for mode in modes {
-            let (streamed, got) = on(config.threads, || g.streamed(mode, config.settings()));
-            assert!(reads_as_asked(mode, got), "{name}: {mode} reads {got}");
-            assert_eq!(streamed, mapped, "{name}, directed: {mode} against mapped");
-        }
-        record(&mut hashes, &format!("{name} directed"), mapped);
+        let name = format!("{name} directed");
+        let mapped = in_every_mode(
+            &name,
+            || on(config.threads, || g.kernels(config)),
+            |mode| on(config.threads, || g.streamed(mode, config.settings())),
+        );
+        record(&mut hashes, &name, mapped);
     }
     let text: String = hashes.iter().map(|(k, h)| format!("{k}\t{h}\n")).collect();
     if std::env::var_os("EVERYGRAPH_BLESS").is_some() {

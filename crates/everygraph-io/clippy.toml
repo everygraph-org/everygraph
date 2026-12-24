@@ -89,7 +89,7 @@ disallowed-methods = [
     { path = "std::vec::Vec::try_reserve_exact", reason = "fallible, but not counted: `SegVec::try_reserve` reserves against the memory budget" },
     { path = "std::vec::Vec::resize", reason = "growth must be reserved against the memory budget: `SegVec::try_resize`" },
     { path = "std::vec::Vec::resize_with", reason = "growth must be reserved against the memory budget: `SegVec::try_resize`" },
-    { path = "std::vec::from_elem", reason = "`vec![value; n]` sizes a buffer outside the memory budget: `NodeArray::try_from_fn`" },
+    { path = "std::vec::from_elem_global", reason = "`vec![value; n]` sizes a buffer outside the memory budget: `NodeArray::try_from_fn`" },
     { path = "std::boxed::Box::new_uninit_slice", reason = "size large buffers through the memory budget: `NodeArray`" },
     { path = "std::boxed::Box::new_zeroed_slice", reason = "size large buffers through the memory budget: `NodeArray`" },
     { path = "std::collections::HashMap::with_capacity", reason = "size hash tables through the memory budget: a `Reservation` of their size next to them, or a `ScratchPool`" },

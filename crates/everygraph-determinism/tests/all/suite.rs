@@ -42,36 +42,55 @@ fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("determinism")
 }
 
-/// The graphs of the kernel and Leiden checks: every 12th graph of the CI corpus (every
-/// third with [`full`]) and planted partitions with wide weights. 10,000 nodes give four
-/// sub-rounds of about 2,500 nodes on Leiden's level 0, which run on every thread;
-/// 400,000 nodes ([`full`]) give eight, and reduction blocks of 128 nodes.
-///
-/// The graphs of more than 2^16 nodes (`large`) are checked by tests of their own, which
-/// take a runner's cores one at a time (`.config/nextest.toml`): the corpus's graph of
-/// sparse identifiers, 2^21 nodes, and the planted partition of 400,000. At the
-/// pull-request tier there are none: the graph of sparse identifiers took 75 s of the
-/// kernels' 86 there.
-fn graphs(large: bool) -> Vec<(String, Stored)> {
-    let step = if full() { 3 } else { 12 };
-    let mut out: Vec<(String, Lists)> = corpus(step);
-    out.push(("planted 3,000".into(), planted(30, 100, 6, 2, 1)));
-    out.push(("planted 10,000".into(), planted(40, 250, 8, 2, 5)));
-    if full() {
-        out.push(("planted 400,000".into(), planted(400, 1000, 8, 2, 9)));
-    }
+/// The graphs of the kernel and Leiden checks, in parts that a test each runs: a grid over
+/// a graph of more than 2^16 nodes takes minutes of a CI runner's cores.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// Every 12th graph of the CI corpus (every third with [`full`]) of at most 2^16
+    /// nodes, and planted partitions with wide weights. 10,000 nodes give four sub-rounds
+    /// of about 2,500 nodes on Leiden's level 0, which run on every thread.
+    Small,
+    /// The corpus's graph of sparse identifiers, 2^21 nodes. None at the pull-request
+    /// tier: it took 75 s of the kernels' 86 there.
+    SparseIds,
+    /// With [`full`], a planted partition of 328,000 nodes, just above the 5 · 2^16 that
+    /// give Leiden eight sub-rounds and the 2^18 that give reduction blocks of 128 nodes.
+    Planted,
+}
+
+/// The graphs of `part`, each with its turn of the [`grid`].
+fn graphs(part: Part) -> Vec<(usize, String, Stored)> {
+    let corpus = |large: bool| {
+        corpus(if full() { 3 } else { 12 })
+            .into_iter()
+            .filter(move |(_, lists)| (lists.offsets.len() > 1 << 16) == large)
+    };
+    let out: Vec<(String, Lists)> = match part {
+        Part::Small => corpus(false)
+            .chain([
+                ("planted 3,000".into(), planted(30, 100, 6, 2, 1)),
+                ("planted 10,000".into(), planted(40, 250, 8, 2, 5)),
+            ])
+            .collect(),
+        Part::SparseIds if tier() != TestTier::Pr => corpus(true).collect(),
+        Part::Planted if full() => {
+            vec![("planted 328,000".into(), planted(328, 1000, 8, 2, 9))]
+        }
+        Part::SparseIds | Part::Planted => Vec::new(),
+    };
+    // The planted partition streams at two threads, not at the first turn's one.
+    let first = usize::from(part == Part::Planted);
     out.into_iter()
-        .filter(|(_, lists)| (lists.offsets.len() > 1 << 16) == large)
-        .filter(|_| !large || tier() != TestTier::Pr)
-        .map(|(name, lists)| (name, Stored::new(lists, &dir())))
+        .enumerate()
+        .map(|(i, (name, lists))| (first + i, name, Stored::new(lists, &dir())))
         .collect()
 }
 
-/// Every kernel on each graph of `graphs(large)` at the configurations of the grid.
-fn kernels_on(large: bool) {
+/// Every kernel on each graph of `part` at the configurations of the grid.
+fn kernels_on(part: Part) {
     let mut runs = 0;
-    for (i, (name, g)) in graphs(large).iter().enumerate() {
-        let configs = grid(i);
+    for (turn, name, g) in &graphs(part) {
+        let configs = grid(*turn);
         same(name, &configs, |c: Config| {
             with_source!(g.source(c.kind), |s| kernels(
                 &s,
@@ -86,12 +105,17 @@ fn kernels_on(large: bool) {
 
 #[test]
 fn kernels_give_the_same_bits_everywhere() {
-    kernels_on(false);
+    kernels_on(Part::Small);
 }
 
 #[test]
-fn kernels_give_the_same_bits_everywhere_on_large_graphs() {
-    kernels_on(true);
+fn kernels_give_the_same_bits_everywhere_on_sparse_identifiers() {
+    kernels_on(Part::SparseIds);
+}
+
+#[test]
+fn kernels_give_the_same_bits_everywhere_on_a_large_partition() {
+    kernels_on(Part::Planted);
 }
 
 /// Every call that runs on a directed graph's out- and in-lists, strong components and
@@ -146,9 +170,9 @@ fn the_grid_runs_every_deterministic_operation() {
     assert_eq!(ran, registry);
 }
 
-/// Leiden with each of its variants on each graph of `graphs(large)` at the
-/// configurations of the grid; below [`full`], a third of the pairs of graph and variant.
-fn leiden_on(large: bool) {
+/// Leiden with each of its variants on each graph of `part` at the configurations of the
+/// grid; below [`full`], a third of the pairs of graph and variant.
+fn leiden_on(part: Part) {
     let randomized = Options {
         arms: Arms {
             refinement: Refinement::Randomized { theta: 0.01 },
@@ -172,12 +196,12 @@ fn leiden_on(large: bool) {
         ("weighted, CPM", cpm),
     ];
     let mut runs = 0;
-    for (i, (name, g)) in graphs(large).iter().enumerate() {
+    for (turn, name, g) in &graphs(part) {
         for (k, (variant, o)) in variants.iter().enumerate() {
-            if !full() && (i + k) % 3 != 0 {
+            if !full() && (turn + k) % 3 != 0 {
                 continue;
             }
-            let configs = grid(i + k);
+            let configs = grid(turn + k);
             let weights = (k >= 3).then_some(&g.lists.weights[..]);
             same(&format!("{name}, {variant}"), &configs, |c: Config| {
                 with_source!(g.source(c.kind), |s| communities_hash(&match weights {
@@ -193,12 +217,17 @@ fn leiden_on(large: bool) {
 
 #[test]
 fn leiden_gives_the_same_bits_everywhere() {
-    leiden_on(false);
+    leiden_on(Part::Small);
 }
 
 #[test]
-fn leiden_gives_the_same_bits_everywhere_on_large_graphs() {
-    leiden_on(true);
+fn leiden_gives_the_same_bits_everywhere_on_sparse_identifiers() {
+    leiden_on(Part::SparseIds);
+}
+
+#[test]
+fn leiden_gives_the_same_bits_everywhere_on_a_large_partition() {
+    leiden_on(Part::Planted);
 }
 
 /// How the build reads its input.

@@ -230,7 +230,7 @@ paths = ["std::vec::Vec::{resize,resize_with}"]
 
 [[lists.allocation.methods]]
 reason = "`vec![value; n]` sizes a buffer outside the memory budget: `NodeArray::try_from_fn`"
-paths = ["std::vec::from_elem"]
+paths = ["std::vec::from_elem_global"]
 
 [[lists.allocation.methods]]
 reason = "size large buffers through the memory budget: `NodeArray`"
