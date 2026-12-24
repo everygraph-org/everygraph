@@ -174,23 +174,6 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// The fan-out below which a share `q` (0 to 1) of the parents lie, by the
-    /// nearest rank; 0 with no parent.
-    #[must_use]
-    pub fn quantile(&self, q: f64) -> u32 {
-        let len = self.fan_out.len();
-        if len == 0 {
-            return 0;
-        }
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let rank = (q.clamp(0.0, 1.0) * len as f64).ceil() as usize;
-        self.fan_out[rank.clamp(1, len) - 1]
-    }
-
     /// The share of parents whose fan-out is in `range`; 0 with no parent.
     #[must_use]
     pub fn share(&self, range: RangeInclusive<u32>) -> f64 {

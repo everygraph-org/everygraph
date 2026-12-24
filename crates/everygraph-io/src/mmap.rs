@@ -25,7 +25,7 @@ use crate::{backend_error, check_bounds, sys};
 /// [`advise`](ByteSource::advise) passes hints on to `madvise` — [`AccessHint::WillNeed`]
 /// on a whole frontier is what made cold 2-hop queries fast in the lab (FINDINGS § F1).
 ///
-/// A **range map** ([`open_range`](Self::open_range)) maps one range of the file. The
+/// A **range map** ([`from_file_range`](Self::from_file_range)) maps one range of the file. The
 /// source is still the whole file, as long as it was when mapped: offsets are offsets in
 /// the file, bytes in the range are read from the map, and bytes outside it with
 /// positional reads. Those are read from the file as it is at the time of the read, so
@@ -112,15 +112,6 @@ impl MmapSource {
     /// As [`open`](Self::open).
     pub fn from_file(file: &File) -> io::Result<Self> {
         Self::map(file, None, None)
-    }
-
-    /// Maps `range` of the file at `path`; see the type's docs.
-    ///
-    /// # Errors
-    ///
-    /// As [`from_file_range`](Self::from_file_range).
-    pub fn open_range(path: impl AsRef<Path>, range: Range<u64>) -> io::Result<Self> {
-        Self::from_file_range(&File::open(path)?, range)
     }
 
     /// Maps `range` of `file`, which must be open for reading; the source keeps its own

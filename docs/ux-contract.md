@@ -1498,7 +1498,8 @@ lines in `explain` say `forced` in place of their reason (E12 of
 root; the job's own directory inside it is named in § 5.3. `holders` are what the
 operation holds, stage by stage, the memory outside the ledger (P-21) among them. A
 stage is a moment of the run whose holders are held together: the opening of the graph
-file (`opening`), the build of a representation, the operation's own phase, and for a
+file (`opening`), the build of a representation, each stage of the operation's own phase
+(one, or more where its work says so: `triangles`, then `clustering`), and for a
 command that prints rows, what is held once the run is done (`result`: the result and
 the `rows` the command holds while it prints or writes them, a batch of the rows it
 shows, without the run's working memory, which is free by then); `stage` names it, as

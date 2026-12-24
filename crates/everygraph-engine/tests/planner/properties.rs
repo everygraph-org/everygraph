@@ -68,7 +68,15 @@ struct Site {
     /// Units the caller takes once the run is done.
     after: u64,
     kept: bool,
-    pages: bool,
+}
+
+/// `m` without rounding and on pages of 4 KiB: what a plan says of a budget it names holds
+/// on both.
+fn on_both_pages(m: &Machine) -> [Machine; 2] {
+    [Pages::HEAP, WHOLE_PAGES].map(|pages| Machine {
+        pages: pages.rounding(),
+        ..*m
+    })
 }
 
 fn sites() -> impl Strategy<Value = Site> {
@@ -95,7 +103,9 @@ fn sites() -> impl Strategy<Value = Site> {
     let rep = prop_oneof![
         Just(Representation::Raw),
         Just(Representation::InLists),
-        Just(Representation::Projection)
+        Just(Representation::Projection),
+        Just(own::forward()),
+        Just(own::LENGTHS)
     ];
     let held = prop::collection::vec((rep, 0..512_u64, prop::bool::weighted(0.8)), 0..3);
     let memory = prop::option::of((0..1024_u64, prop::option::of(0..1024_u64)));
@@ -107,12 +117,11 @@ fn sites() -> impl Strategy<Value = Site> {
             prop::option::weighted(0.3, 1..512_u64),
             prop::option::weighted(0.3, 1..512_u64),
             prop::bool::weighted(0.1),
-            any::<bool>(),
         ),
     )
         .prop_map(
             |((cores, cap, force), (held, elsewhere, memory, stored), last)| {
-                let (opened, after, kept, pages) = last;
+                let (opened, after, kept) = last;
                 Site {
                     cores,
                     cap,
@@ -124,7 +133,6 @@ fn sites() -> impl Strategy<Value = Site> {
                     opened: opened.unwrap_or(0),
                     after: after.unwrap_or(0),
                     kept,
-                    pages,
                 }
             },
         )
@@ -156,14 +164,6 @@ impl Site {
         let machine = Machine {
             cores: threads(self.cores),
             memory: self.memory.map(figures),
-            pages: if self.pages {
-                Rounding {
-                    from: 1 << 17,
-                    page: 1 << 12,
-                }
-            } else {
-                Rounding::NONE
-            },
             ..machine()
         };
         let mut held: Vec<planner::Held> = Vec::new();
@@ -209,7 +209,7 @@ fn result_bytes(op: &Call, g: &GraphFacts) -> u64 {
 /// - the plan is monotone: refused, then admitted to its checkpoint, then run, never
 ///   back, and the threads of an admitted plan never fall as the budget rises;
 /// - a plan is refused only when what it holds until its checkpoint is above the budget;
-/// - what a graph cannot run, no budget changes;
+/// - what a graph cannot run, neither the budget nor what the session keeps changes;
 /// - every refusal of a plan with a bound names the same smallest budget S, and S is
 ///   the smallest budget at which the plan runs: it runs at S and not at S − 1;
 /// - a refusal of a plan without a bound names none;
@@ -365,6 +365,13 @@ fn sweep(
             on = p.threads().get();
         }
     }
+    let empty = Request {
+        held: Vec::new(),
+        ..ask.clone()
+    };
+    let empty = planner::plan(op, g, m, &empty).unwrap();
+    let unsupported = empty.refusal().is_some_and(|r| r.error == "Unsupported");
+    prop_assert_eq!(cannot, Some(unsupported), "{} in an empty session", what(0));
     if named.is_some_and(|s| s <= most) {
         prop_assert_eq!(runs, named, "{}: the smallest budget that runs", what(0));
     }
@@ -372,7 +379,8 @@ fn sweep(
 }
 
 /// The calls a sweep plans: every call of every entry of the registry, and of the entries
-/// declared in the tests: exact holders, upper bounds, a checkpoint, and no bound.
+/// declared in the tests: exact holders, upper bounds, a checkpoint, no bound, and a
+/// representation of its own.
 fn swept(nodes: u32) -> Vec<Call> {
     let declared = [
         &declared::RANKING,
@@ -381,6 +389,7 @@ fn swept(nodes: u32) -> Vec<Call> {
         &counting::COUNTING,
         &counting::TALLYING,
         &counting::GATHERING,
+        &rating::RATING,
     ];
     let mut calls = operations(nodes);
     calls.extend(declared.iter().flat_map(|e| e.variants(nodes / 2)));
@@ -407,26 +416,28 @@ proptest! {
         let ledger = alone.peak_bytes() - alone.reserve();
         let unit = ledger.saturating_add(g.data_bytes) / 256 + 1;
         let (g, m, ask) = site.of(&g, unit, alone.reserve());
-        let named = sweep(op, &g, &m, &ask)?;
-        // The smallest budget is the smallest over every thread count the call may take:
-        // each count, forced, names its own.
-        if let (Some(named), None) = (named, ask.force.threads) {
-            let on = |t: usize, budget: u64| {
-                let force = Force { threads: Some(threads(t)), ..ask.force };
-                let request = Request {
-                    memory: Some((budget, Origin::Argument)),
-                    force,
-                    ..ask.clone()
+        for m in on_both_pages(&m) {
+            let named = sweep(op, &g, &m, &ask)?;
+            // The smallest budget is the smallest over every thread count the call may take:
+            // each count, forced, names its own.
+            if let (Some(named), None) = (named, ask.force.threads) {
+                let on = |t: usize, budget: u64| {
+                    let force = Force { threads: Some(threads(t)), ..ask.force };
+                    let request = Request {
+                        memory: Some((budget, Origin::Argument)),
+                        force,
+                        ..ask.clone()
+                    };
+                    planner::plan(op, &g, &m, &request).unwrap()
                 };
-                planner::plan(op, &g, &m, &request).unwrap()
-            };
-            let most = on(1, u64::MAX >> 4).threads().max(alone.threads()).get();
-            let most = most.max(ask.threads.map_or(m.cores.get(), |(cap, _)| cap.get()));
-            let least = (1..=most).filter_map(|t| {
-                let refused = on(t, 1);
-                refused.refusal()?.shortfall.as_ref()?.smallest_budget_bytes
-            });
-            prop_assert_eq!(least.min(), Some(named), "{}", op.name());
+                let most = on(1, u64::MAX >> 4).threads().max(alone.threads()).get();
+                let most = most.max(ask.threads.map_or(m.cores.get(), |(cap, _)| cap.get()));
+                let least = (1..=most).filter_map(|t| {
+                    let refused = on(t, 1);
+                    refused.refusal()?.shortfall.as_ref()?.smallest_budget_bytes
+                });
+                prop_assert_eq!(least.min(), Some(named), "{}", op.name());
+            }
         }
     }
 }
@@ -492,8 +503,10 @@ fn the_sweep_holds_on_the_cases_that_failed_it() {
         held: copy(48_000),
         ..Request::default()
     };
-    let named = sweep(&search(75, None, "out"), &small, &machine(), &ask).unwrap();
-    assert!(named.is_some());
+    for m in on_both_pages(&machine()) {
+        let named = sweep(&search(75, None, "out"), &small, &m, &ask).unwrap();
+        assert!(named.is_some());
+    }
     let dense = counted_graph(1859, 1_702_524, 916, false, false);
     let one = Machine {
         cores: threads(1),
@@ -504,8 +517,57 @@ fn the_sweep_holds_on_the_cases_that_failed_it() {
         after: 424_000,
         ..Request::default()
     };
-    let named = sweep(&search(929, None, "out"), &dense, &one, &ask).unwrap();
-    assert!(named.is_some());
+    for m in on_both_pages(&one) {
+        let named = sweep(&search(929, None, "out"), &dense, &m, &ask).unwrap();
+        assert!(named.is_some());
+    }
+}
+
+/// What the session keeps does not decide whether a call can run ([`sweep`]). The forward
+/// lists of a directed graph leave triangles no list to read, and it is refused on the raw
+/// copy and as a stream all the same. In-lists that a session keeps have no events, so a
+/// ranking that weighs those of a file without in-lists is refused beside them too.
+#[test]
+fn what_a_session_keeps_does_not_decide_whether_a_call_can_run() {
+    let triangles = call("triangles", Vec::new());
+    let weighted = call("pagerank", vec![("weight", Arg::Choice("edges"))]);
+    let forced = [
+        (Some(Tier::Raw), None),
+        (None, Some(Regime::Streamed)),
+        (None, None),
+    ];
+    for in_lists in [false, true] {
+        let g = GraphFacts {
+            repeats: true,
+            ..counted_graph(100_000, 1_000_000, 1000, true, in_lists)
+        };
+        for (op, rep) in [
+            (&triangles, own::forward()),
+            (&weighted, Representation::InLists),
+        ] {
+            for ((tier, regime), bytes) in forced.into_iter().zip([0, 6_000_000, 60_000_000]) {
+                let ask = Request {
+                    held: vec![planner::Held {
+                        rep,
+                        bytes,
+                        usable: true,
+                    }],
+                    force: Force {
+                        tier,
+                        regime,
+                        ..Force::default()
+                    },
+                    ..Request::default()
+                };
+                for m in on_both_pages(&machine()) {
+                    let runs = sweep(op, &g, &m, &ask).unwrap().is_some();
+                    let free = (tier, regime) == (None, None);
+                    let weighs = op.name() == "pagerank" && !in_lists;
+                    assert_eq!(runs, free && !weighs, "{} {ask:?}", op.name());
+                }
+            }
+        }
+    }
 }
 
 /// `PageRank` on a graph of Friendster's counts (65.6 M nodes, 1.8 G edges, both
@@ -528,12 +590,14 @@ fn pagerank_on_friendsters_counts_names_its_smallest_budget() {
             ..machine()
         };
         let op = pagerank("full");
-        let named = sweep(&op, &friendster, &m, &Request::default()).unwrap();
-        let refused = planner::plan(&op, &friendster, &m, &request(2 << 30, Force::default()));
-        let refused = refused.unwrap();
-        let shortfall = refused.refusal().unwrap().shortfall.as_ref().unwrap();
-        assert!(named.is_some_and(|s| s > 2 << 30), "{named:?}");
-        assert_eq!(shortfall.smallest_budget_bytes, named);
+        for m in on_both_pages(&m) {
+            let named = sweep(&op, &friendster, &m, &Request::default()).unwrap();
+            let refused = planner::plan(&op, &friendster, &m, &request(2 << 30, Force::default()));
+            let refused = refused.unwrap();
+            let shortfall = refused.refusal().unwrap().shortfall.as_ref().unwrap();
+            assert!(named.is_some_and(|s| s > 2 << 30), "{named:?}");
+            assert_eq!(shortfall.smallest_budget_bytes, named);
+        }
     }
 }
 
@@ -543,7 +607,8 @@ proptest! {
     /// The obvious choice (ADR 0031, step 2) on synthetic counts and machine figures. A
     /// plan that fits is in memory exactly when its holders fit and its data part S is in
     /// memory: a graph never written, or S ≤ M, where M = min(machine available, limit
-    /// available) − the ledger's use elsewhere − the in-memory plan's peak; each figure
+    /// available) − the ledger's use elsewhere − the peak of the in-memory plan that needs
+    /// least (one that keeps what its entry declares needs more); each figure
     /// counts the cached bytes once, so what the page cache holds does not decide alone.
     /// A streamed plan reads direct exactly when M beside the stream that reads through
     /// the page cache is less than S and the page cache does not hold S, or the budget
@@ -601,7 +666,7 @@ proptest! {
                 threads: Some(p.threads()),
                 ..Force::default()
             };
-            let held = plan(b, held).peak_bytes();
+            let held = plan(1, held).peak_bytes();
             let resident = !written || data <= free(held);
             prop_assert_eq!(
                 p.regime() == Regime::InMemory,
@@ -633,7 +698,8 @@ proptest! {
     /// its threads, a byte less does not fit on them so, a written graph with edges is
     /// never planned in memory, and
     /// a graph never written is. It is the peak of the plan with no limit, or less where
-    /// a scan's stream, which does not read the data part through the map, needs less.
+    /// a scan's stream, which does not read the data part through the map, needs less, and
+    /// where a run frees what its entry declares once it has read it.
     #[test]
     fn the_default_budget_follows_the_figures_or_is_the_smallest_that_fits(
         g in counts(),
@@ -677,7 +743,10 @@ proptest! {
         prop_assert_eq!(p.fits(), unlimited.fits(), "{:?}", p);
         if p.fits() {
             prop_assert_eq!(p.peak_bytes(), p.budget(), "{:?}", p);
-            if p.regime() != Regime::Streamed {
+            let frees = p.needs().declared().iter().any(|&d| {
+                p.supply(Representation::Own(d)) == Some(planner::Supply::Alone)
+            });
+            if p.regime() != Regime::Streamed && !frees {
                 prop_assert_eq!(p.budget(), unlimited.peak_bytes(), "{:?}", p);
             }
             let fixed = Force {

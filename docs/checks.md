@@ -146,7 +146,8 @@ Each workflow's header says when it runs and what its jobs do. The rules of a wo
 8. A flaky test is quarantined by a nextest filter and an open issue, and runs nightly. It
    is never retried silently.
 9. Nothing but Rust build output goes under `target/`.
-10. One aggregate job, `ci-ok`; `tools/promote.sh` moves `main` only where it is green.
+10. One aggregate job, `ci-ok`; `tools/promote.sh` moves `main` only to a commit whose push
+    run passed.
 11. GitHub-hosted runners only. Third-party actions are pinned to a commit. A workflow
     gets `contents: read`, and a job more only when it needs it. Caches are written by
     runs on `dev` only.

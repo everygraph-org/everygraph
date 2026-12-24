@@ -209,7 +209,7 @@ fn a_run_that_panics_leaves_no_trace() {
     let root = process(PLENTY, s.graph().held);
     let baseline = root.used();
     let mut built = 0;
-    for op in [pagerank("full"), kcore()] {
+    for op in [pagerank("full"), kcore(), call("triangles", Vec::new())] {
         let name = op.name();
         let run = |session: &mut Session, panic_in: Option<&str>| {
             let ask = session
@@ -242,7 +242,7 @@ fn a_run_that_panics_leaves_no_trace() {
             assert_eq!(root.used(), baseline, "{name} in {panic_in}");
         }
     }
-    assert_eq!(built, 2);
+    assert_eq!(built, 3);
 }
 
 /// A result served from the graph file, and a result kept in it, with each reservation

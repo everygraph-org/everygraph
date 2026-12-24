@@ -583,3 +583,42 @@ fn a_later_plan_counts_what_the_runs_of_its_session_left_of_the_graph_file() {
     .unwrap();
     assert_eq!(there(&session, 1).files(), apart);
 }
+
+/// The in-lists that a session builds hold no events. Where the file lacks its in-lists and
+/// some pair repeats, a call that weighs them is refused, whatever the session keeps: also
+/// after a call that built them.
+#[test]
+fn in_lists_a_session_keeps_do_not_stand_in_for_weighted_ones() {
+    let text = "0 1\n0 1\n0 1\n0 2\n1 2\n1 2\n2 0\n3 0\n3 0\n3 1\n";
+    let memory = Memory::unlimited();
+    let [file, _] = built(text, true, false);
+    let length = file.len() as u64;
+    let file = everygraph_ingest::graph::Graph::open(MemorySource::new(file), &memory).unwrap();
+    let (graph, data) = (view(&file, length), file.data().unwrap());
+    let events = file.events(&memory).unwrap().map(|(events, _)| events);
+    assert!(graph.repeats && graph.inn.is_none() && events.is_some());
+    let lists = FileAdjacency {
+        file: file.container(),
+        index: file.index(),
+        data: &data,
+        stream: None,
+        inn: None,
+        events: [events.as_ref(), None],
+        directed: true,
+    };
+    let mut session = Session::new();
+    let mut run = |op: &Call| {
+        let ask = session.request(&lists, request(PLENTY, Force::default()));
+        let plan = planner::plan(op, &graph, &machine(), &ask).unwrap();
+        execute(&plan, &lists, &memory, &mut session, &|_| {}, None)
+    };
+    run(&strong()).unwrap();
+    let weighted = call("pagerank", vec![("weight", Arg::Choice("edges"))]);
+    let refused = run(&weighted);
+    assert!(
+        matches!(&refused, Err(RunError::Refused(r)) if r.error == "Unsupported"),
+        "{refused:?}"
+    );
+    let kept: Vec<_> = session.held().map(|(rep, _)| rep).collect();
+    assert_eq!(kept, [Representation::InLists]);
+}

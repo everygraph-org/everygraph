@@ -10,32 +10,27 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 default-filter = 'not binary(seeded_bugs)'
 
 # Under Miri (`cargo miri nextest run` picks this profile) a test runs 50 to 100 times
-# slower: the slowest took 853 s on a CI runner (2026-12-07).
+# slower: the slowest takes about 15 minutes on a CI runner.
 [profile.default-miri]
 slow-timeout = { period = "120s", terminate-after = 10 }
 final-status-level = "slow"
 
 # The Miri runs of tools/gate.sh (NEXTEST_PROFILE=miri-local): a test fails here after
-# 8 minutes, before it reaches the 20 minutes of `default-miri` on a CI runner. A runner
-# took 2.3 to 3.1 times as long as this host (853 s and 377 s, 451 s and 147 s: two
-# kernels tests, exploratory, 2026-12-08), so 8 minutes here are 18 to 25 there. Both
-# Miri profiles end a run with the list of the tests that took longer than a period, and
+# 8 minutes, before it reaches the 20 minutes of `default-miri` on a CI runner, which
+# takes 2 to 3 times as long. Both Miri profiles end a run with the list of the tests that took longer than a period, and
 # the gate shows that list for a step that passes (docs/checks.md, "The local gate").
 [profile.miri-local]
 slow-timeout = { period = "60s", terminate-after = 8 }
 final-status-level = "slow"
 
 # Coverage runs (`cargo llvm-cov nextest --profile coverage`): instrumented code runs
-# slower, and the slowest test takes 80 s without it (87465c446a1a:plan/f1-close-plan.md, B1): a test is
-# reported after 5 minutes and killed after 25.
+# slower: a test is reported after 5 minutes and killed after 25.
 [profile.coverage]
 slow-timeout = { period = "300s", terminate-after = 5 }
 
 # The platforms job of ci.yml (macOS, Windows, Linux aarch64), at tier `nightly`: a
-# hosted Windows runner is the slowest. The kernels' determinism suite took 89 s at that
-# tier on this host (exploratory, 2026-12-08) and once passed the default 300 s on
-# Windows (run 47973190746), so a test is killed after ten minutes there, inside the
-# job's 65.
+# hosted Windows runner is the slowest and passes the default five minutes, so a test is
+# killed after ten there, inside the job's 65.
 [profile.platforms]
 slow-timeout = { period = "60s", terminate-after = 10 }
 
@@ -45,12 +40,6 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 # runner the longest (one graph, every configuration) takes about seven.
 [profile.determinism]
 slow-timeout = { period = "120s", terminate-after = 15 }
-
-# The tests that take a minute or more on a CI runner (PR runs 47523331284 and
-# 47532008021: 60 to 114 s each, where most tests take under a second). CI runs them in
-# a job of their own beside the hash partitions (`group(long)`), longest first.
-[test-groups]
-long = { max-threads = "num-cpus" }
 
 # The determinism grid's tests run eight configurations at once
 # (`everygraph_determinism::same`): each takes eight test threads, so that on a runner of
@@ -69,14 +58,13 @@ test(=bits::every_choice_gives_the_bits_of_the_in_memory_run_on_the_corpus)
 """
 threads-required = 4
 
+# The tests that take a minute or more on a CI runner, where most take under a second,
+# start first. On 4 cores the grid needs more than the default five minutes.
 [[profile.default.overrides]]
 filter = """
 test(/^suite::(kernels_give|leiden_gives)_the_same_bits_everywhere/)
 | test(=views::every_kernel_gives_the_same_bits_on_a_view_as_a_mask_and_materialized)
 | test(=untracked_heap_does_not_grow_with_the_graph) | test(=every_read_mode_gives_the_hashes_of_linux)
 """
-test-group = "long"
-# A hosted runner of 4 cores ran the kernels' grid past 300 s on dev (#857); 10 minutes
-# is the platforms profile's limit too.
 slow-timeout = { period = "60s", terminate-after = 10 }
 priority = 100

@@ -1507,14 +1507,16 @@ mod loose {
             ResultColumnType::U32,
             "a toy",
         )])),
-        |_, _| Work {
-            step: "search",
-            holders: vec![
-                Holder::exact("per-node state", Bytes::nodes(24), &[]),
-                Holder::unknown("anything", &[]),
-            ],
-            readers: 1,
-            passes: vec![Pass::mixed("rounds", Times::Open("rounds that double"))],
+        |_, _| {
+            Work::one(
+                "search",
+                vec![
+                    Holder::exact("per-node state", Bytes::nodes(24), &[]),
+                    Holder::unknown("anything", &[]),
+                ],
+                1,
+                vec![Pass::mixed("rounds", Times::Open("rounds that double"))],
+            )
         },
         &Loose,
     );

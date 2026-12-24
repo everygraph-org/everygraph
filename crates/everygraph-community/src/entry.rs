@@ -227,19 +227,19 @@ fn work(args: &Args, c: &Counts) -> Work {
         ));
     }
     let per = if c.entries == 0 { 0 } else { iterations };
-    Work {
-        step: "find communities",
+    Work::one(
+        "find communities",
         holders,
         // A worker reads its lists and, building a quotient graph, its members' lists.
-        readers: 2,
-        passes: vec![
+        2,
+        vec![
             Pass::scan("strengths", Times::exactly(1)),
             Pass::mixed(
                 "move nodes, refine and merge",
                 Times::Between(4 * per, (u64::from(MAX_SWEEPS) + 3) * per),
             ),
         ],
-    }
+    )
 }
 
 struct Communities;
