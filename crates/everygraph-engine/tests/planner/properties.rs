@@ -607,7 +607,8 @@ proptest! {
     /// The obvious choice (ADR 0031, step 2) on synthetic counts and machine figures. A
     /// plan that fits is in memory exactly when its holders fit and its data part S is in
     /// memory: a graph never written, or S ≤ M, where M = min(machine available, limit
-    /// available) − the ledger's use elsewhere − the in-memory plan's peak; each figure
+    /// available) − the ledger's use elsewhere − the peak of the in-memory plan that needs
+    /// least (one that keeps what its entry declares needs more); each figure
     /// counts the cached bytes once, so what the page cache holds does not decide alone.
     /// A streamed plan reads direct exactly when M beside the stream that reads through
     /// the page cache is less than S and the page cache does not hold S, or the budget
@@ -665,7 +666,7 @@ proptest! {
                 threads: Some(p.threads()),
                 ..Force::default()
             };
-            let held = plan(b, held).peak_bytes();
+            let held = plan(1, held).peak_bytes();
             let resident = !written || data <= free(held);
             prop_assert_eq!(
                 p.regime() == Regime::InMemory,

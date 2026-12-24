@@ -172,11 +172,11 @@ struct Stream {
 }
 
 /// The plan of `call` on `threads` threads within `budget`, before the refusal. The session
-/// keeps what the entry declares of its own while the run that holds it to its end fits;
-/// else the run builds it for the call alone, and what the session kept of it is dropped
-/// first. A run under way goes on as it was planned. `short` says that no plan fits on the
-/// fewest threads the call takes: a stream then reads direct when the budget does not hold
-/// it through the page cache.
+/// keeps what the entry declares of its own while the run that holds it to its end fits,
+/// in a regime as fast as that of the run that frees it; else the run builds it for the
+/// call alone, and what the session kept of it is dropped first. A run under way goes on as
+/// it was planned. `short` says that no plan fits on the fewest threads the call takes: a
+/// stream then reads direct when the budget does not hold it through the page cache.
 pub(super) fn choose(
     call: &Call,
     graph: &GraphFacts,
@@ -192,16 +192,18 @@ pub(super) fn choose(
         return planned(&c);
     }
     let kept = planned(&c);
-    if kept.peak_bytes() <= budget || c.needs.declared().is_empty() {
+    let fits = kept.peak_bytes() <= budget;
+    if c.needs.declared().is_empty() || (fits && kept.regime == Regime::InMemory) {
         return kept;
     }
     c.own_alone = true;
     let alone = planned(&c);
-    if alone.peak_bytes() < kept.peak_bytes() {
-        alone
+    let better = if fits {
+        alone.peak_bytes() <= budget && alone.regime < kept.regime
     } else {
-        kept
-    }
+        alone.peak_bytes() < kept.peak_bytes()
+    };
+    if better { alone } else { kept }
 }
 
 /// The plan of `c`. Its steps are the module's decisions, in order: what the call needs and

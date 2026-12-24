@@ -334,3 +334,44 @@ fn forward_lists_that_do_not_fit_to_the_end_are_freed_once_read() {
     assert_eq!(got.unwrap(), reference);
     assert!(plan.drops(forward) && session.held().next().is_none());
 }
+
+/// Keeping the forward lists never makes the call that builds them slower. Where the page
+/// cache holds the edges beside a run that frees the lists, but not beside one that holds
+/// them to its end, the first is planned, in memory, though both fit the budget; where it
+/// holds them beside both, or beside neither, the session keeps the lists.
+#[test]
+fn forward_lists_are_kept_only_in_as_fast_a_regime() {
+    let op = call("triangles", Vec::new());
+    let g = GraphFacts {
+        stored: Some(planner::Stored {
+            cached: Some(0),
+            direct: Ok(()),
+        }),
+        ..counted_graph(100_000, 1_000_000, 1000, false, false)
+    };
+    let plan = |available, budget, force| {
+        let m = Machine {
+            memory: Some(SystemMemory::new(u64::MAX, available, None, None)),
+            ..machine()
+        };
+        planner::plan(&op, &g, &m, &request(budget, force)).unwrap()
+    };
+    let in_memory = Force {
+        regime: Some(Regime::InMemory),
+        ..ONE()
+    };
+    let keeps = plan(PLENTY, PLENTY, in_memory).peak_bytes();
+    let frees = plan(PLENTY, 1, in_memory).peak_bytes();
+    assert!(frees < keeps, "{frees} {keeps}");
+    let (build, alone) = (planner::Supply::Build, planner::Supply::Alone);
+    for (beside, regime, supply) in [
+        (keeps, Regime::InMemory, build),
+        (keeps - 1, Regime::InMemory, alone),
+        (frees, Regime::InMemory, alone),
+        (frees - 1, Regime::Streamed, build),
+    ] {
+        let p = plan(g.data_bytes + beside, PLENTY, ONE());
+        let got = (p.regime(), p.supply(forward()));
+        assert_eq!(got, (regime, Some(supply)), "{beside}: {p:?}");
+    }
+}
