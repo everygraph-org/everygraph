@@ -53,10 +53,10 @@
 //!
 //! The heap tests of other crates (`everygraph-core`'s `tests/heap.rs`,
 //! `everygraph-format`'s `tests/heap.rs`, `everygraph-ingest`'s `tests/heap_peak/`,
-//! `everygraph-community`'s `tests/heap.rs`, `everygraph-io`'s `tests/scratch_heap.rs`)
-//! include this file, and all but the last [`ledger`](crate::ledger), by `#[path]`, so
-//! that a mutant of those crates meets them; they have no `unsafe` of their own. The two
-//! may use only `std`, `everygraph_core` and each other; in the core's test they compile under the core's lint lists (its
+//! `everygraph-community`'s `tests/heap.rs`) include this file and
+//! [`ledger`](crate::ledger) by `#[path]`, so that a mutant of those crates meets them;
+//! they have no `unsafe` of their own. The two may use only `std`, `everygraph_core` and
+//! each other; in the core's test they compile under the core's lint lists (its
 //! `clippy.toml`, `tools/check_core_portability.py`).
 
 #![allow(unsafe_code)]

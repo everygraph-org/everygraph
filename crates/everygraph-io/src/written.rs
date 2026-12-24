@@ -174,13 +174,6 @@ pub(crate) struct Written {
 }
 
 impl Written {
-    /// The most heap that a file being written holds, beside the value itself: its count,
-    /// shared with the writer that gives it back, and its entry in the list of the files,
-    /// which has room for four at first and holds two copies of itself while it doubles.
-    /// They stay after the file closes, until the next one is made.
-    pub(crate) const HEAP_BYTES: usize =
-        2 * size_of::<usize>() + size_of::<Pending>() + 4 * size_of::<Weak<Pending>>();
-
     /// The count of `file`, which it now owns with the claim of its sink, if any.
     pub(crate) fn new(file: File, claim: Option<Claim>) -> Self {
         let counted = cfg!(target_os = "linux") && file.metadata().is_ok_and(|m| has_pages(&m));
@@ -510,6 +503,33 @@ mod tests {
             let code = result.err().and_then(|e| e.raw_os_error());
             assert_eq!(code, Some(libc::EIO), "{call}");
         }
+    }
+
+    /// A give-back takes the file with the most bytes first, whatever the order of the
+    /// list. It holds beside another test's give-back too, which takes them in the same
+    /// order: the small file's count is read first.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_give_back_takes_the_largest_file_first() {
+        let dir = crate::test_dir::TestDir::new("written-largest");
+        let [small, large, middle] =
+            [("small", 1), ("large", 3), ("middle", 2)].map(|(name, n)| {
+                let written = Written::new(File::create(dir.join(name)).expect("a file"), None);
+                let bytes = n * 4096;
+                written
+                    .file()
+                    .write_all(&[1; 3 * 4096][..bytes])
+                    .expect("a write");
+                written.wrote(bytes).expect("no writeback yet");
+                written
+            });
+        give_back(1);
+        let [small, middle, large] =
+            [&small, &middle, &large].map(|w| w.pending().bytes.load(Acquire));
+        assert!(
+            large == 0 || small > 0 && middle > 0,
+            "{small} {middle} {large}"
+        );
     }
 
     /// `into_file` gives the file's own handle back, also while a writeback holds the

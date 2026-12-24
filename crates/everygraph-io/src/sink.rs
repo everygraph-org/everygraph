@@ -54,10 +54,6 @@ pub struct AppendSink {
 pub struct ScratchFile(Written);
 
 impl ScratchFile {
-    /// The most heap that one holds beside the value itself, which no ledger sees: an
-    /// owner whose files grow in number with its input reserves it for each.
-    pub const HEAP_BYTES: usize = Written::HEAP_BYTES;
-
     /// Writes through `file`.
     #[must_use]
     pub fn new(file: File) -> Self {
