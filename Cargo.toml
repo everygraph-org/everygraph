@@ -10,10 +10,10 @@ exclude = ["lab"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-# MSRV: 1.100, the first release with a stable `std::alloc::Allocator`, which the memory
-# accountant's page backend needs (issue #167). History and policy: CONTRIBUTING.md,
-# "Rust version".
-rust-version = "1.100"
+# The release of rust-toolchain.toml. The code needs 1.100, the first with a stable
+# `std::alloc::Allocator`, which the memory accountant's page backend needs (issue #167).
+# Policy: CONTRIBUTING.md, "Rust version".
+rust-version = "1.101"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/everygraph-org/everygraph"
 # Nothing is published until the release issue (#105) lifts this, crate by crate.
@@ -80,7 +80,7 @@ redundant_closure_for_method_calls = "warn"
 explicit_iter_loop = "warn"
 cloned_instead_of_copied = "warn"
 
-# Style lints that the MSRV turns on: let chains for nested `if let`, and `as_chunks`
+# Style lints that `rust-version` turns on: let chains for nested `if let`, and `as_chunks`
 # for `chunks_exact` with a constant size (both stable since 1.88). The workspace keeps
 # one form of each, the older one.
 collapsible_if = "allow"

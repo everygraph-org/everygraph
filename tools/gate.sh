@@ -19,7 +19,7 @@
 #                             and --seeded when the batch changes what that half builds.
 #   tools/gate.sh full [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]]
 #                             `merge` and every other Linux x86_64 check of `ci-ok` and of
-#                             docs.yml (release build, i686, wasm and MSRV targets, canary,
+#                             docs.yml (release build, i686 and wasm targets, canary,
 #                             fuzz corpora, docs checks), which hosted CI runs on every push
 #                             to dev. --only runs only the steps named, or those of the
 #                             jobs named, those of --miri, --oracle and --seeded included.
@@ -41,10 +41,10 @@
 #
 # `merge`, `full` and `changed` run on the half of the cores of the host lock's class `gate`
 # (tools/host_lock.sh), so a long run (a mutant run, the nightly sizes) on the other half
-# never holds them up. Their test steps that use the whole half (nextest, the doctests,
-# MSRV) take the class's lock, which every gate of this user takes, from any worktree,
+# never holds them up. Their test steps that use the whole half (nextest, the doctests)
+# take the class's lock, which every gate of this user takes, from any worktree,
 # tools/merge.sh's included: gates at once take turns. The nextest steps (`changed`,
-# `nextest`, `msrv`) come after a step that builds their tests without the lock
+# `nextest`) come after a step that builds their tests without the lock
 # (`--no-run`, the same profile, features and target directory), so the lock holds only
 # the run. `fast` takes no lock and keeps every
 # core. The oracle and the Python package do not take it: they use a few cores at a time,
@@ -54,7 +54,7 @@
 # The steps run in lanes: the steps of one lane one after the other, in the order of the
 # list, and the lanes at once. A step's lane is its first job, except lane `tests`. It
 # holds the steps that run binaries and examples of the shared target directory (nextest,
-# the doctests, the fuzz comparisons, MSRV), because a build with other features writes the
+# the doctests, the fuzz comparisons), because a build with other features writes the
 # same paths, and the Miri runs, which use every core. The oracle, and the readers with the
 # Python package, build in a target directory of their own for the same reason, so that
 # they do not wait for nextest; the oracle's two parts, as CI splits them, have a lane
@@ -106,7 +106,6 @@ i686_libc() {
   [ "$(gcc -m32 -print-file-name=crtn.o 2>/dev/null)" != crtn.o ] ||
     echo "no 32-bit C runtime (gcc-multilib)"
 }
-msrv_differs() { [ "$(rustc +1.100 -V)" != "$(rustc -V)" ]; }
 no_changed_crate() { [ ${#changed[@]} -gt 0 ] || echo "no package differs from ${EVERYGRAPH_BASE:-origin/dev}"; }
 # In `changed`, the seeded bugs run only when what they build differs.
 seeded_changed() {
@@ -186,7 +185,7 @@ s() {
   if [[ $1 == if:* ]]; then cond=${1#if:}; shift; fi
   if [ "$1" = locked ]; then lock=1; shift; fi
   case $job in
-    test,build | gate,test | doctests | fuzz-release | msrv | sanitizers | miri-core) lane=tests ;;
+    test,build | gate,test | doctests | fuzz-release | sanitizers | miri-core) lane=tests ;;
     oracle) lane=$name ;;
     *) lane=${job%%,*} ;;
   esac
@@ -237,6 +236,7 @@ s fast lint portability python3 tools/check_core_portability.py
 s fast lint lint-lists python3 tools/lints.py --check
 s fast lint deny cargo deny --locked check
 s fast lint host-paths python3 tools/check_host_paths.py
+s fast lint toolchain tools/check_toolchain.sh
 s fast lint machete cargo machete crates tools bench/references
 s fast lint doc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 # The lint job's check that the nested lock files are current: check_nested_crates.sh
@@ -293,10 +293,6 @@ s full i686 i686-format if:i686_libc cargo test -p everygraph-format --target i6
 s full i686 i686-community if:i686_libc cargo test -p everygraph-community --target i686-unknown-linux-gnu --locked
 s full i686 i686-engine if:i686_libc cargo test -p everygraph-engine --target i686-unknown-linux-gnu --locked
 s full release release cargo build --workspace --release --locked
-# While 1.100 is the current stable, the nextest and doctest steps already ran on it.
-s full msrv msrv-build if:msrv_differs cargo +1.100 nextest run --workspace --locked --no-run
-s full msrv msrv if:msrv_differs locked cargo +1.100 nextest run --workspace --locked
-s full msrv msrv-doctest if:msrv_differs locked cargo +1.100 test --workspace --doc --locked
 s full fuzz-replay fuzz-replay env CARGO_TARGET_DIR="$target/fuzz" tools/fuzz.sh replay
 s full fuzz-release fuzz-compare-format tools/fuzz.sh compare adjacency container columns hierarchy egmap
 s full fuzz-release fuzz-compare-ingest tools/fuzz.sh compare text parquet

@@ -185,7 +185,7 @@ run_gate() {
   runs=$((runs + 1))
   last_log=$logs/gate-$runs.log
   # The oracle's corpus half checks every kernel's answers and peak against its
-  # declaration (5 to 6 minutes), its seeded half that it catches planted bugs (about
+  # declaration (3 to 4 minutes), its seeded half that it catches planted bugs (about
   # 200 s; daily in the long-run queue too). The default gate adds each half when the batch
   # changes a package it builds or tests, or what they depend on.
   local cmd=("${gate[@]}") need=merge tree half halves flag

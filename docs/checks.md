@@ -37,7 +37,7 @@ page says how.
   merge --only oracle-corpus`) when the change reaches it. For a test change,
   `docs/WORKER.md` § 5.
 - **Each tick.** `tools/merge.sh` runs `tools/gate.sh merge` on the merge result of one
-  batch, in the kept merge worktree, with `--oracle` (the corpus half, 5 to 6 minutes) and
+  batch, in the kept merge worktree, with `--oracle` (the corpus half, 3 to 4 minutes) and
   `--seeded` (the seeded half, about 200 s) for each half the batch reaches:
   `tools/changed_crates.py --oracle` names a half when a changed file is in a package that
   its run of `oracle/run-ci.sh` builds or tests, in a workspace package those depend on
@@ -60,12 +60,14 @@ page says how.
   `determinism.yml`: the full grid and Miri over many schedules; `oracle.yml`: the
   oracle's nightly suite (`oracle/run-nightly.sh`); `ci.yml`: the no-OOM
   nightly sizes, the performance gate (`gate.yml`: paired rounds of `dev` against the
-  last commit it passed, so that no batch goes ungated), and every job when `dev`'s commit has no passing push run (else lint only).
+  last commit it passed, so that no batch goes ungated), and every job when `dev`'s
+  commit has no passing push run (else lint only).
 - **Weekly.** On this host, in the queue: `matrix validation --shapes host --limit 32G
   --jobs 8` and `tier release` (the workspace's tests at their largest sizes). On GitHub: every job
   of `ci.yml`, Miri and TSan included, which runs every step of `tools/gate.sh full
   --miri` (`tools/gate.sh list` names each step's job); `matrix.yml`, the validation
   matrix's runner subset; `fuzz.yml`'s canary and the Miri run on the `adjacency` corpus.
+  The weekly sweep takes a newer stable Rust, when there is one (`rust-toolchain.toml`).
 - **Milestone close.** The steps of `CLAUDE.md` § 10.
 - **Release.** Everything on the tagged commit, the validation matrix's `validation`
   subset, the double-build check (`reproducible.yml`) and the wheels. The release
@@ -144,8 +146,7 @@ configuration its code can be compiled under (with and without `parallel`, 64-bi
 32-bit). The i686 runs also do what `cargo check --target i686-unknown-linux-gnu` would.
 The native i686 tests need the 32-bit C runtime (`gcc-multilib` on Debian and Ubuntu);
 without it the gate lists them as skipped, and the Miri run on i686 (`--miri`) is the
-local substitute. The MSRV tests (`cargo +1.100`) run only while 1.100 is not the
-current stable.
+local substitute.
 
 Miri is the way to *run* tests with a 32-bit `usize` on a machine without the 32-bit C
 runtime, and the required check for any module that contains `unsafe`. It runs only the

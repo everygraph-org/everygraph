@@ -311,13 +311,13 @@ glue).
 
 ## Rust version
 
-The minimum supported Rust version is **1.100** (`rust-version` in the workspace
-manifest): it stabilizes `std::alloc::Allocator` and `Vec::new_in`, which `SegVec`
-segments need without `unsafe`. `Vec::try_with_capacity_in` is not stable in 1.100; use
-`Vec::new_in` and `try_reserve_exact`. Everything builds on stable; the threaded browser
-build (#108) will pin its own nightly in its script, never in a root
-`rust-toolchain.toml`. Raising the minimum is its own pull request, which says what
-needs the newer release. Lints run on current stable only.
+`rust-toolchain.toml` pins the Rust release that this repository is built, linted and
+tested with, on every machine and in every workflow, and `rust-version` in the workspace
+manifest is the same release: while nothing is published, one version is simpler than a
+minimum of its own (`tools/check_toolchain.sh`). A newer release is a pull request of its
+own, with the fixes its lints ask for. The code needs 1.100 or newer: it stabilizes
+`std::alloc::Allocator` and `Vec::new_in`, which `SegVec` segments need without `unsafe`.
+The threaded browser build (#108) will pin its own nightly in its script.
 
 ## Builds
 

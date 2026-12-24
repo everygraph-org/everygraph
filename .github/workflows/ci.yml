@@ -16,8 +16,8 @@
 #   allows `unsafe`, the safe code it relies on, its Miri tests, or what they run with
 #   (UNSAFE_PATHS below), since the last push run that passed;
 # - nightly: the no-OOM nightly sizes and the performance gate (gate.yml, dev against the
-#   last commit it passed); every other job too when dev's commit has no push run that passed, else only
-#   lint (new advisories, a new stable toolchain);
+#   last commit it passed) and lint (new advisories); every other job too when dev's
+#   commit has no push run that passed;
 # - weekly (Sunday): every job, Miri and TSan included;
 # - by hand: what a push runs, Miri and TSan included, or one group (input `only`).
 # `ci-ok` is the summary of the run; tools/promote.sh moves `main` only to a commit whose
@@ -179,10 +179,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install stable Rust
+      - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt --target i686-unknown-linux-gnu
-          rustup default stable
+          rustup toolchain install
+          rustup target add i686-unknown-linux-gnu
           rustc --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -242,11 +242,6 @@ jobs:
               . -> target
               . -> target/nested
               . -> target/nested-fuzzing
-          # The workspace's tests on Rust 1.100: nothing while it is the current stable.
-          - lane: msrv
-            only: msrv
-            timeout: 40
-            tools: cargo-nextest@0.9.152
           # The correctness oracle (issue #6): its two parts at once, each with 2 workers
           # of 2 GiB of address space, so that an oversized case becomes a recorded
           # MemoryError, not an OOM kill.
@@ -267,18 +262,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install stable Rust
+      - name: Install Rust
         env:
           TARGETS: ${{ matrix.targets }}
         run: |
-          args=()
-          for t in $TARGETS; do args+=(--target "$t"); done
-          rustup toolchain install stable --profile minimal --component clippy "${args[@]}"
-          rustup default stable
+          rustup toolchain install
+          for t in $TARGETS; do rustup target add "$t"; done
           rustc --version
-      - name: Install Rust 1.100 (MSRV)
-        if: contains(matrix.only, 'msrv')
-        run: rustup toolchain install 1.100 --profile minimal
       # Only Ubuntu's own archive: a third-party repository of the runner image that
       # refuses the update (packages.microsoft.com, 403) must not fail the job. A try that
       # hangs is cut at 3 minutes, so that the retry fits in the job's time.
@@ -425,10 +415,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install stable Rust
+      - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: no-oom
@@ -488,10 +477,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install stable Rust
+      - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown
-          rustup default stable
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
           rustc --version --verbose
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
