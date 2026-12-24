@@ -213,6 +213,7 @@ class Cadence(unittest.TestCase):
         self.assertEqual(status.sweep(prs, NOW), "  sweep: #1 7d ago; 0 product merges since - due")
         prs.append(merged(21, "d", "2026-12-10T08:00:00Z", "crates/everygraph-cli/src/a.rs"))
         self.assertEqual(status.sweep(prs, NOW), "  sweep: #1 7d ago; 1 product merges since - due")
+        self.assertEqual(status.sweep(prs[1:], NOW), f"  sweep: none in the last {len(prs) - 1} merges; 1 product merges - due")
         prs[0]["mergedAt"] = "2026-12-04T01:00:00Z"
         self.assertEqual(status.sweep(prs, NOW), "  sweep: #1 6d ago; 1 product merges since")
 

@@ -297,7 +297,7 @@ def sweep(merged: list[dict], now: dt.datetime) -> str:
     since = [p for p in merged if last is None or p["mergedAt"] > last["mergedAt"]]
     product = [p for p in since if any(product_path(f["path"]) for f in p.get("files", []))]
     if last is None:
-        return f"  sweep: none in the last {len(merged)} merges; {len(product)} product merges"
+        return f"  sweep: none in the last {len(merged)} merges; {len(product)} product merges - due"
     hours = (now - when(last["mergedAt"])).total_seconds() / 3600
     due = hours > 7 * 24 and len(since) > 0
     return f"  sweep: #{last['number']} {age(hours * 3600)} ago; {len(product)} product merges since" + (

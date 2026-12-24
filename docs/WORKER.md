@@ -55,7 +55,7 @@ sees: files that contradict each other, a rule in two places, dead files and cod
 issues and boxes, comments that tell a story, checks that are slow, flaky or no longer
 reach the code. It measures the process from the record: job times, reruns, review rounds,
 merges that broke `dev`, waits. It moves the pinned Rust to a newer stable release, when
-there is one, and opens one pull request.
+there is one, and opens one pull request, on a branch `sweep-DATE` that starts from `dev`.
 
 ## 4. This machine
 
