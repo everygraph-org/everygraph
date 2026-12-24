@@ -49,20 +49,23 @@ this record says what was chosen and why.
      (`graph-semantics.md` § 5.5), so for a column of amounts the counts that the map tree
      stores are not amounts.
    - What crosses a region's edge is stored and its volume is derived. A small cut taken
-     as the difference of two large rounded sums has wrong digits; a sum of the two has
-     not.
+     as the difference of two large rounded volumes has wrong digits; the sum that gives
+     the volume loses none of them as long as no amount is negative.
    - *0.1 writes* `pairs` in every map, `events` when some pair repeats, and the `sum` of
      the graph's weight column and of the column the communities were weighted by, when
      there is one. The main measure, which comes first, is the communities' weight, or
      `pairs` when that is not in the file. No amounts per link: they come from the live
      engine.
 2. **A region can come from any grouping** (§ 2.2, § 3.2). `source.hierarchy` is an
-   **origin**: a stored result, a node column, or data from outside, each with a digest.
-   The kinds `group` and `ungrouped` (the nodes without a value) have codes. The codes
-   from 128 are for later kinds, which a reader of 1.0 draws as a group and says so, as
-   bit 31 of a tile's block does for blocks. `regions.name.*` holds the names, since a
-   group is known by its value and not by its rank. `regions.communities` is
-   `regions.merged`: an aggregate can hold groups.
+   **origin**: a result of the engine, a node column, or data from outside. A column and
+   data from outside have a digest. A result has none: a result of a view or of a graph
+   in memory is stored nowhere (`docs/api-sketch.md` § 2.8), and what a map shows of a
+   result is in the map. It has the key of the stored result when there is one. The
+   kinds `group` and `ungrouped` (the nodes without a value) have codes. The codes from
+   8 are for later kinds, which a reader of 1.0 draws as a group and says so.
+   `regions.name.*` holds the names, of at most 1,024 bytes each, since a group is known
+   by its value and not by its rank. `regions.communities` is `regions.merged`: an
+   aggregate can hold groups.
    - *0.1 writes* the communities only (origin `result`, operation `map`), and
      `regions.name.*` when the names of #279 exist.
 3. **The file states the kind of its layout** (§ 3.5). `source.layout.kind` is
@@ -71,21 +74,30 @@ this record says what was chosen and why.
    kind a reader takes a node's region from its record, never from its place.
    - *0.1 writes* `nested-discs` only.
 4. **The file says which view it shows** (§ 2.2). `source.view` is required: `null` for
-   the whole graph, or the window, the edge filter and the nodes, in the form of
-   `docs/api-sketch.md` § 3.3. `source` describes the graph the view was taken from; every
-   count in the file is the view's. A map of a view numbers its own nodes, and
-   `nodes.graph` gives the graph's id of each: without it, the per-node arrays would need
-   one value for every node of the graph, or could not be read at all. The ids of a view
-   stay inside the file (ADR 0033).
+   the whole graph, or the steps that made the view, in order: windows, edge filters,
+   node filters, chosen sets of nodes. An order is needed because a filter on degrees
+   reads the view before it. A window names its column and unit, and its ends are
+   integers of that unit in decimal strings, so that no parser rounds them. `source`
+   describes the graph the view was taken from; every count in the file is the view's. A
+   map of a view numbers its own nodes, and `nodes.graph` gives the graph's id of each:
+   without it, the per-node arrays would need one value for every node of the graph, or
+   could not be read at all. The ids of a view stay inside the file (ADR 0033).
    - *0.1 writes* `null`: views come in 0.2 (#93, #94).
 5. **A layer can come from outside** (§ 5.6). A layer's `origin` is the same object as
    the grouping's. The digest of data from outside is the column digest of
-   `eg-container.md` § 6 over one value per node, so it does not depend on the file they
-   came from. A layer has a `title` of any text beside its short `<name>`, because an
-   array's name has at most 32 bytes of a few characters. `layers.<name>.valid` marks the
-   nodes without a value: outside data seldom cover every node, and 0 is a value.
-   - *0.1 writes* layers from stored results and node columns, and `valid` when a value is
-     missing.
+   `eg-container.md` § 6 over one value per node, as a column of the `type` that the
+   origin names: who holds the values in another type or file converts them to it and
+   compares. A layer has a `title` of any text beside its short `<name>`, because an
+   array's name has at most 32 bytes of a few characters. `layers.<name>.valid` marks
+   the nodes without a value: outside data seldom cover every node, and 0 is a value.
+   - *0.1 writes* layers from results and node columns, and `valid` when a value is
+     missing. The form of a legend's bins and layers of text categories, which the approved
+     `--layer` needs, are still open (§ 11 of the specification).
+
+**One rule for what a reader does not know** (§ 2.2): it opens the map, leaves the unknown
+thing out or shows it by its name, and says so. It refuses only what breaks a rule that it
+knows. Every reader checks the metadata when it opens the map, not only the whole-file
+check: a wrong scale shows a wrong amount.
 
 **A summary map** leaves out every key and digest, not only the graph's identity: the key
 of a result is a hash that the identity enters, so it confirms a candidate graph as well.
@@ -132,13 +144,19 @@ reserved part takes when it is used:
 
 | Decision | In a map of 0.1, on both graphs | When used: formula | LiveJournal | Friendster |
 |---|---|---|---|---|
-| 2. Any grouping | the origin, about 150 bytes of JSON; a kind is one byte as before | names: `8(R + 1)` and their text | 1.9 MB and the text | 32.5 MB and the text |
+| 2. Any grouping | the origin, about 90 bytes of JSON; a kind is one byte as before | names: `8(R + 1)` and their text | 1.9 MB and the text | 32.5 MB and the text |
 | 3. Layout's kind | about 20 bytes of JSON | the same | — | — |
 | 4. View | about 10 bytes of JSON (`"view":null`) | `nodes.graph`: `4n'` for the n' nodes of the view, at most `4n` | ≤ 16.0 MB | ≤ 262.4 MB |
-| 5. Outside layer | about 110 bytes of JSON a layer for its origin | `valid`: `⌈n / 8⌉` | 0.50 MB | 8.2 MB |
+| 5. Outside layer | none; about 130 bytes of JSON a layer for its origin when used | `valid`: `⌈n / 8⌉` | 0.50 MB | 8.2 MB |
 
 A layer from outside takes what one of a stored result takes: with `float64` values,
 `8n + 5 · 8R` (32.0 + 9.5 MB on LiveJournal, 524.9 + 162.4 MB on Friendster).
+
+**Requests.** The arrays of the measures are listed in a second-level table, not in the
+first 16 KiB, where the amounts of the regions were before. So a viewer needs one more
+range request, for that table (a chunk and its index, under 2 KB for the three measures of
+a directed graph: 15 entries of 64 bytes), before its first amount, once for each map it
+opens.
 
 Not measured: the size after gzip of any new array, S on the product's trees, the time to
 compute the measures of a directed or weighted graph.
@@ -158,6 +176,8 @@ compute the measures of a directed or weighted graph.
 
 **Not taken.**
 
+- *A digest of a stored result* (the hash of its sections). It could not be written for a
+  view or a graph in memory, and repeats what the file already holds.
 - *A free text for the view.* A reader could show it, but nobody could check it or open
   the same view from it.
 - *Every amount a `float64`.* Token amounts of 18 decimals do not fit (`graph-semantics.md`
