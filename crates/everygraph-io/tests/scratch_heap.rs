@@ -2,10 +2,14 @@
 
 //! The heap that scratch files hold beyond every ledger, as the counting allocator sees
 //! it: at most [`ScratchFile::HEAP_BYTES`] a file, whatever their number, and nothing more
-//! while they are written back because the room beside the ledger is full. One test in its own
-//! binary: the list of the files is the process's.
+//! while they are written back because the room beside the ledger is full. One test in its
+//! own binary: the list of the files is the process's.
 
 #![deny(unsafe_code)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test sizes its own small buffers"
+)]
 
 use std::fs::File;
 use std::io::Write as _;

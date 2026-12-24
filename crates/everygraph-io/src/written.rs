@@ -176,8 +176,8 @@ pub(crate) struct Written {
 impl Written {
     /// The most heap that a file being written holds, beside the value itself: its count,
     /// shared with the writer that gives it back, and its entry in the list of the files,
-    /// which has room for four at first and holds two copies of itself while it doubles. They
-    /// stay after the file closes, until the next one is made.
+    /// which has room for four at first and holds two copies of itself while it doubles.
+    /// They stay after the file closes, until the next one is made.
     pub(crate) const HEAP_BYTES: usize =
         2 * size_of::<usize>() + size_of::<Pending>() + 4 * size_of::<Weak<Pending>>();
 
