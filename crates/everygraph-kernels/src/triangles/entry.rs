@@ -74,15 +74,18 @@ pub(crate) static ENTRY: Entry = Entry::new(
     |_, c| Work {
         stages: vec![
             counting(c, None),
-            clustering(vec![
-                // The counters, then the coefficients in their place.
-                Holder::exact(
-                    "triangles and clustering",
-                    Bytes::nodes(16),
-                    &["triangles", CLUSTERING],
-                ),
-                Holder::upper("partial sums", Bytes::fixed(sums(c))),
-            ]),
+            Stage {
+                left_of_own: Some(neighbours()),
+                ..clustering(vec![
+                    // The counters, then the coefficients in their place.
+                    Holder::exact(
+                        "triangles and clustering",
+                        Bytes::nodes(16),
+                        &["triangles", CLUSTERING],
+                    ),
+                    Holder::upper("partial sums", Bytes::fixed(sums(c))),
+                ])
+            },
         ],
     },
     &Count,
@@ -208,7 +211,7 @@ fn clustering(holders: Vec<Holder>) -> Stage {
         holders,
         readers: 0,
         passes: Vec::new(),
-        left_of_own: Some(neighbours()),
+        left_of_own: None,
     }
 }
 

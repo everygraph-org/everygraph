@@ -654,9 +654,8 @@ impl<S: ByteSource> Lists<'_, S> {
 /// Runs the kernel of `plan` on its tier: the raw copy of the out-lists, or the compressed
 /// lists of `lists`, held in memory or streamed in the plan's read mode; after the builds
 /// of the representations the plan builds first, for the session to keep or for the kernel
-/// to free. `begin` is
-/// called as each phase starts; a stream's reads are timed by `clock`; the kernel says
-/// what it counted to `gate`.
+/// to free. `begin` is called as each phase starts; a stream's reads are timed by `clock`;
+/// the kernel says what it counted to `gate`.
 fn compute<S: ByteSource + Sync>(
     plan: &planner::Plan,
     lists: &FileAdjacency<'_, S>,
