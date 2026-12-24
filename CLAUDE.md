@@ -60,7 +60,7 @@ rules of `.claude/settings.json`, copied by hand when that file changes.
 **The issues are the plan and its only copy.** Nothing outside them is built.
 
 - **An issue** says enough for an agent that reads only it: a title that names the
-  outcome, the goal, the context, the design, the boxes, and a line `**Depends on** #N`.
+  outcome (only an epic or a close starts with its milestone), the goal, the context, the design, the boxes, and a line `**Depends on** #N`.
   It has a milestone and one label each of `type:`, `area:`, priority, `risk:` and `size:`
   (an epic, the first three); `later` while it is frozen until its milestone's close;
   `correctness` when, and only when, it has a bug box. `tools/status.py` prints what is wrong in the plan, and
@@ -94,7 +94,7 @@ open finding (§ 4). The script runs the gate, merges, writes the record in the 
 | Tier | What | Who reviews |
 |---|---|---|
 | 1 | Tools, the harness, the workflows, command-line code, documents, decision records; pure moves, with an unchanged baseline | The coordinator reads the diff |
-| 2 | Kernels, on-disk formats, readers of untrusted bytes, `unsafe`, the planner, memory accounting, test rewrites, an experiment that changes a decision or a public number | An independent `reviewer`, **never skipped** |
+| 2 | Kernels, on-disk formats, readers of untrusted bytes (graph files, text, Parquet, the dictionary), `unsafe`, the planner, memory accounting, test rewrites, an experiment that changes a decision or a public number | An independent `reviewer`, **never skipped** |
 
 - **One round.** It starts when the pull request leaves draft. The reviewer gets the pull
   request and the issue, not the author's reasoning. One reviewer takes every ready pull

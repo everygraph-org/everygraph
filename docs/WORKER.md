@@ -64,11 +64,12 @@ there is one, and opens one pull request.
 - Datasets are in `$EVERYGRAPH_DATA`; `raw/` is read-only. Scratch goes under
   `$EVERYGRAPH_SCRATCH`, never `/tmp` (it is memory), and goes when the task ends. Leave
   nothing else outside the repository's ignored directories.
-- **What loads a graph, and every gate, runs under a hard memory limit,**
-  `$EVERYGRAPH_MEMORY_LIMIT` unless the brief says another:
+- **What loads a graph, and every gate, runs under a hard memory limit:**
+  `$EVERYGRAPH_MEMORY_LIMIT`, or 16G for a gate, unless the brief says another, by
   `systemd-run --user --scope -p MemoryMax=… -p MemorySwapMax=0 -p OOMPolicy=continue`
   (without the last, one process killed for memory stops the whole scope).
-- Compile through the shared cache: `sccache` as `RUSTC_WRAPPER`.
+- Compile through the shared cache (`sccache` as `RUSTC_WRAPPER`) with
+  `CARGO_BUILD_JOBS=6`: other agents compile too.
 - **The host has a public IP.** A server binds to `127.0.0.1` only.
 - No `sudo`.
 - **Remove by a literal path,** never through a variable (`rm -rf "$D"/…`): the session

@@ -67,7 +67,7 @@ import issues  # noqa: E402
 CODE_DIRS = ("crates", "tools", "bench")
 CODE_EXT = {".rs", ".py", ".pyi", ".sh", ".toml", ".yml", ".yaml", ".js", ".mjs", ".ts"}
 PROVENANCE = re.compile(r'\b(?:reference|source) = "')
-OLD_NAME = re.compile(r"(?<![\w/:.-])(?:(?:\.\.?/)*plan(?=/)[\w./-]*"
+OLD_NAME = re.compile(r"(?<![\w/:.-])(?:(?:\.\.?/)*plan(?=/)[\w./-]*[\w/]"
                       r"|(?:[fm]\d|g|rs|v02|x-(?:an|dyn|proj|scale|ui))-\d\d[a-z]?(?:-[a-z0-9]+)*(?![\w-]))")
 TODO_REF = re.compile(r"\b(?:TODO|FIXME)\(#(\d+)\)")
 LINK_REF = re.compile(r"\bissues/(\d+)\b")

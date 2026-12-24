@@ -92,7 +92,7 @@ class Drift(unittest.TestCase):
                      f"../{plan}LATER.md", f"`{plan}`", "x-an" "-03", "v02" "-05", "g" "-01"]:
             for rel in ["docs/x.md", "crates/a/src/y.rs", "tools/hooks/pre-commit"]:
                 with self.subTest(cite=cite, rel=rel):
-                    self.repo.write(rel, f"See {cite} there.\n")
+                    self.repo.write(rel, f"See {cite}.\n")
                     self.assertFails(f"{rel}:1: cites '{cite.strip('`')}' of the old plan")
                     (self.repo.root / rel).unlink()
         self.repo.write("docs/x.md", f"`lab/{name}-x/run.py`, `0123abcd:{plan}LATER.md`, "
