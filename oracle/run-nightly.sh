@@ -27,6 +27,8 @@ JOBS="${ORACLE_JOBS:-2}"
 MEM="${ORACLE_MEMORY_GIB:-3}"
 step() { printf '\n== %s (%s, %d s)\n' "$1" "$(date +%T)" "$((SECONDS - START))"; }
 START=$SECONDS
+# The oracle checks answers, not speed: fat LTO would cost most of the build time.
+export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 
 step "Rust: property-based tests with 2,000 cases each"
 EVERYGRAPH_TIER=release cargo test -p everygraph-oracle --release --locked

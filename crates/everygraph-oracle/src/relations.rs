@@ -26,7 +26,7 @@
 
 use serde_json::json;
 
-use crate::compare::{compare, tolerance};
+use crate::compare::{canonical_labels, compare, tolerance};
 use crate::graph::{Graph, SelfLoops};
 use crate::ix;
 use crate::kernel::{Kernel, Output};
@@ -435,19 +435,18 @@ fn cut(g: &Graph, kernel: &Kernel, out: &Output) -> Option<Derived> {
                 return Err(format!("output shape {}", got.shape()));
             };
             let len = l.len().min(m.len());
-            let mut outer: std::collections::BTreeMap<u32, (u32, usize)> =
-                std::collections::BTreeMap::new();
-            for v in 0..len {
-                let e = outer.entry(m[v]).or_insert((l[v], 0));
-                e.1 += 1;
+            let first = canonical_labels(&m[..len]);
+            let mut size = vec![0u32; len];
+            for &f in &first {
+                size[ix(f)] += 1;
             }
             let bad: Vec<String> = (0..len)
                 .filter(|&v| {
-                    let (class, size) = outer[&m[v]];
+                    let f = ix(first[v]);
                     if inside(u32_of(v)) {
-                        class != l[v]
+                        l[f] != l[v]
                     } else {
-                        size != 1
+                        size[f] != 1
                     }
                 })
                 .map(|v| format!("node {v}: class {} in the cut, {} in G", m[v], l[v]))
@@ -513,7 +512,7 @@ fn scale(g: &Graph, kernel: &Kernel, out: &Output) -> Option<Derived> {
         (Kernel::Sssp { .. }, Output::Reals(x)) => {
             Output::Reals(x.iter().map(|d| d.map(|d| d * SCALE)).collect())
         }
-        // Not eigenvector centrality: its power iteration on `I + Aᵀ` converges slowly on
+        // Not eigenvector centrality: a power iteration on `I + Aᵀ` converges slowly on
         // `I + 2^5 Aᵀ`. On the CI corpus this one case took more time than all the other
         // relations together (exploratory; pull request of #192).
         (

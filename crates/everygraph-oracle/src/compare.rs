@@ -83,14 +83,18 @@ pub fn tolerance(name: &str) -> Tolerance {
 /// If there are more than 2^32 nodes.
 #[must_use]
 pub fn canonical_labels(labels: &[u32]) -> Vec<u32> {
-    let mut first: BTreeMap<u32, u32> = BTreeMap::new();
+    // The first node of each label below the number of nodes, and of the others.
+    let mut first = vec![None; labels.len()];
+    let mut others = BTreeMap::new();
     labels
         .iter()
         .enumerate()
         .map(|(v, &l)| {
-            *first
-                .entry(l)
-                .or_insert_with(|| u32::try_from(v).expect("u32 ids"))
+            let slot = match first.get_mut(crate::ix(l)) {
+                Some(slot) => slot,
+                None => others.entry(l).or_insert(None),
+            };
+            *slot.get_or_insert_with(|| u32::try_from(v).expect("u32 ids"))
         })
         .collect()
 }

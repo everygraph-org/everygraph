@@ -168,33 +168,53 @@ pub fn pagerank(p: &Projection, damping: f64, weighted: bool, personalize: &[u32
     x
 }
 
-/// Eigenvector centrality by power iteration on `I + Aᵀ` (see [`Kernel::Eigenvector`]),
-/// normalized to unit L2 norm, until an iteration changes nothing or after 10^6
-/// iterations. The shift keeps bipartite graphs from oscillating.
+/// The sum of `xs` with the rounding error of each addition carried along (Neumaier), so
+/// that its error does not grow with the number of terms.
+fn precise_sum(xs: impl Iterator<Item = f64>) -> f64 {
+    let (mut sum, mut lost) = (0.0f64, 0.0f64);
+    for x in xs {
+        let next = sum + x;
+        lost += if sum.abs() >= x.abs() {
+            (sum - next) + x
+        } else {
+            (x - next) + sum
+        };
+        sum = next;
+    }
+    sum + lost
+}
+
+/// `x` scaled to unit L2 norm; a zero vector stays as it is.
+fn unit(x: &[f64]) -> Vec<f64> {
+    let norm = precise_sum(x.iter().map(|a| a * a)).sqrt();
+    let norm = if norm == 0.0 { 1.0 } else { norm };
+    x.iter().map(|a| a / norm).collect()
+}
+
+/// Eigenvector centrality by power iteration (see [`Kernel::Eigenvector`]), normalized to
+/// unit L2 norm. Each iteration averages the vector with its normalized image under `Aᵀ`,
+/// which keeps a bipartite graph from oscillating at any size of its eigenvalues, and the
+/// last one changes the vector by no more than rounding does (at most 10^6 iterations).
 #[must_use]
 pub fn eigenvector(p: &Projection, weighted: bool) -> Vec<f64> {
-    let n = p.len();
-    if n == 0 {
-        return Vec::new();
-    }
     let w = |e: usize| if weighted { p.inn.weight_sum[e] } else { 1.0 };
     let diag = |v: usize| {
         let w = p.loop_pair_weight(v, weighted);
         if p.directed { w } else { 2.0 * w }
     };
-    let mut x = vec![1.0 / f64::from(p.n); n];
+    let mut x = unit(&vec![1.0; p.len()]);
     for _ in 0..1_000_000 {
-        let y: Vec<f64> = (0..n)
+        let image: Vec<f64> = (0..p.len())
             .map(|v| {
-                let pulled: f64 = p.inn.range(v).map(|e| x[ix(p.inn.targets[e])] * w(e)).sum();
-                x[v] + pulled + diag(v) * x[v]
+                let pulled = p.inn.range(v).map(|e| x[ix(p.inn.targets[e])] * w(e));
+                precise_sum(pulled.chain([diag(v) * x[v]]))
             })
             .collect();
-        let norm = y.iter().map(|a| a * a).sum::<f64>().sqrt();
-        let next: Vec<f64> = y.iter().map(|a| a / norm).collect();
-        let diff: f64 = x.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
+        let both: Vec<f64> = x.iter().zip(unit(&image)).map(|(a, b)| a + b).collect();
+        let next = unit(&both);
+        let change: f64 = x.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
         x = next;
-        if diff < 1e-15 {
+        if change <= 1e-15 * x.iter().sum::<f64>() {
             break;
         }
     }
@@ -525,4 +545,25 @@ pub fn quotient(p: &Projection, partition: &[u32]) -> Option<Output> {
             .map(|((a, b), w)| (a, b, exact_f64(w)))
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::eigenvector;
+    use crate::graph::Graph;
+    use crate::projection::Projection;
+
+    /// Rounding must not keep the iteration from meeting its rule: the limit of 10^6
+    /// iterations takes many minutes here.
+    #[test]
+    fn the_eigenvector_of_a_large_star_is_found() {
+        let leaves = 1u32 << 16;
+        let mut g = Graph::with_nodes("star", leaves + 1, false);
+        g.src = vec![0; crate::ix(leaves)];
+        g.dst = (1..=leaves).collect();
+        let x = eigenvector(&Projection::new(&g), false);
+        let leaf = 0.5f64.sqrt() / f64::from(leaves).sqrt();
+        assert!((x[0] - 0.5f64.sqrt()).abs() < 1e-14, "{}", x[0]);
+        assert!(x[1..].iter().all(|a| (a - leaf).abs() < 1e-16), "{}", x[1]);
+    }
 }
