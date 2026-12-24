@@ -68,7 +68,15 @@ struct Site {
     /// Units the caller takes once the run is done.
     after: u64,
     kept: bool,
-    pages: bool,
+}
+
+/// `m` without rounding and on pages of 4 KiB: what a plan says of a budget it names holds
+/// on both.
+fn on_both_pages(m: &Machine) -> [Machine; 2] {
+    [Pages::HEAP, WHOLE_PAGES].map(|pages| Machine {
+        pages: pages.rounding(),
+        ..*m
+    })
 }
 
 fn sites() -> impl Strategy<Value = Site> {
@@ -107,12 +115,11 @@ fn sites() -> impl Strategy<Value = Site> {
             prop::option::weighted(0.3, 1..512_u64),
             prop::option::weighted(0.3, 1..512_u64),
             prop::bool::weighted(0.1),
-            any::<bool>(),
         ),
     )
         .prop_map(
             |((cores, cap, force), (held, elsewhere, memory, stored), last)| {
-                let (opened, after, kept, pages) = last;
+                let (opened, after, kept) = last;
                 Site {
                     cores,
                     cap,
@@ -124,7 +131,6 @@ fn sites() -> impl Strategy<Value = Site> {
                     opened: opened.unwrap_or(0),
                     after: after.unwrap_or(0),
                     kept,
-                    pages,
                 }
             },
         )
@@ -156,14 +162,6 @@ impl Site {
         let machine = Machine {
             cores: threads(self.cores),
             memory: self.memory.map(figures),
-            pages: if self.pages {
-                Rounding {
-                    from: 1 << 17,
-                    page: 1 << 12,
-                }
-            } else {
-                Rounding::NONE
-            },
             ..machine()
         };
         let mut held: Vec<planner::Held> = Vec::new();
@@ -407,26 +405,28 @@ proptest! {
         let ledger = alone.peak_bytes() - alone.reserve();
         let unit = ledger.saturating_add(g.data_bytes) / 256 + 1;
         let (g, m, ask) = site.of(&g, unit, alone.reserve());
-        let named = sweep(op, &g, &m, &ask)?;
-        // The smallest budget is the smallest over every thread count the call may take:
-        // each count, forced, names its own.
-        if let (Some(named), None) = (named, ask.force.threads) {
-            let on = |t: usize, budget: u64| {
-                let force = Force { threads: Some(threads(t)), ..ask.force };
-                let request = Request {
-                    memory: Some((budget, Origin::Argument)),
-                    force,
-                    ..ask.clone()
+        for m in on_both_pages(&m) {
+            let named = sweep(op, &g, &m, &ask)?;
+            // The smallest budget is the smallest over every thread count the call may take:
+            // each count, forced, names its own.
+            if let (Some(named), None) = (named, ask.force.threads) {
+                let on = |t: usize, budget: u64| {
+                    let force = Force { threads: Some(threads(t)), ..ask.force };
+                    let request = Request {
+                        memory: Some((budget, Origin::Argument)),
+                        force,
+                        ..ask.clone()
+                    };
+                    planner::plan(op, &g, &m, &request).unwrap()
                 };
-                planner::plan(op, &g, &m, &request).unwrap()
-            };
-            let most = on(1, u64::MAX >> 4).threads().max(alone.threads()).get();
-            let most = most.max(ask.threads.map_or(m.cores.get(), |(cap, _)| cap.get()));
-            let least = (1..=most).filter_map(|t| {
-                let refused = on(t, 1);
-                refused.refusal()?.shortfall.as_ref()?.smallest_budget_bytes
-            });
-            prop_assert_eq!(least.min(), Some(named), "{}", op.name());
+                let most = on(1, u64::MAX >> 4).threads().max(alone.threads()).get();
+                let most = most.max(ask.threads.map_or(m.cores.get(), |(cap, _)| cap.get()));
+                let least = (1..=most).filter_map(|t| {
+                    let refused = on(t, 1);
+                    refused.refusal()?.shortfall.as_ref()?.smallest_budget_bytes
+                });
+                prop_assert_eq!(least.min(), Some(named), "{}", op.name());
+            }
         }
     }
 }
@@ -492,8 +492,10 @@ fn the_sweep_holds_on_the_cases_that_failed_it() {
         held: copy(48_000),
         ..Request::default()
     };
-    let named = sweep(&search(75, None, "out"), &small, &machine(), &ask).unwrap();
-    assert!(named.is_some());
+    for m in on_both_pages(&machine()) {
+        let named = sweep(&search(75, None, "out"), &small, &m, &ask).unwrap();
+        assert!(named.is_some());
+    }
     let dense = counted_graph(1859, 1_702_524, 916, false, false);
     let one = Machine {
         cores: threads(1),
@@ -528,12 +530,14 @@ fn pagerank_on_friendsters_counts_names_its_smallest_budget() {
             ..machine()
         };
         let op = pagerank("full");
-        let named = sweep(&op, &friendster, &m, &Request::default()).unwrap();
-        let refused = planner::plan(&op, &friendster, &m, &request(2 << 30, Force::default()));
-        let refused = refused.unwrap();
-        let shortfall = refused.refusal().unwrap().shortfall.as_ref().unwrap();
-        assert!(named.is_some_and(|s| s > 2 << 30), "{named:?}");
-        assert_eq!(shortfall.smallest_budget_bytes, named);
+        for m in on_both_pages(&m) {
+            let named = sweep(&op, &friendster, &m, &Request::default()).unwrap();
+            let refused = planner::plan(&op, &friendster, &m, &request(2 << 30, Force::default()));
+            let refused = refused.unwrap();
+            let shortfall = refused.refusal().unwrap().shortfall.as_ref().unwrap();
+            assert!(named.is_some_and(|s| s > 2 << 30), "{named:?}");
+            assert_eq!(shortfall.smallest_budget_bytes, named);
+        }
     }
 }
 

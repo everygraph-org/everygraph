@@ -242,13 +242,15 @@ fn triangles_count_every_array_they_hold_on_a_sparse_graph() {
                 };
                 let what = format!("{what}, {:?}, {t} threads", op.entry().flag);
                 named_budget_runs(&what, s, &op, force, &reference);
-                let keeps = planner::plan(&op, &s.graph(), &machine(), &request(PLENTY, force));
-                let keeps = keeps.unwrap().peak_bytes();
-                let (_, got, _) = planned_budget(s, &op, keeps, force, &mut Session::new());
-                assert_eq!(
-                    got.unwrap_or_else(|e| panic!("{what} at {keeps}: {e}")),
-                    reference
-                );
+                for pages in [Pages::HEAP, WHOLE_PAGES] {
+                    let ask = request(PLENTY, force);
+                    let plan = planner::plan(&op, &s.graph(), &machine_of(pages), &ask).unwrap();
+                    let keeps = plan.peak_bytes();
+                    let session = &mut Session::new();
+                    let (_, got, _) = planned_budget_of(pages, s, &op, keeps, force, session);
+                    let got = got.unwrap_or_else(|e| panic!("{what} at {keeps}: {e}"));
+                    assert_eq!(got, reference, "{what}");
+                }
             }
         }
     }
