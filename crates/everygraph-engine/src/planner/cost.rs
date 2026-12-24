@@ -565,9 +565,13 @@ pub(super) fn streamed(
         Compressed::window_for(left, usize::try_from(s.readers).unwrap_or(usize::MAX))
     };
     let stages = || cost.builds.iter().map(|b| &b.stage).chain(&cost.stages);
-    let window = reads
-        .or_else(|| stages().filter(|s| s.readers > 0).map(window).min())
-        .unwrap_or_else(|| Compressed::window_for(left, 1));
+    // A run that reads no lists has a window too: what its largest stage leaves.
+    let reads_none = stages().all(|s| s.readers == 0);
+    let window = reads.unwrap_or_else(|| {
+        let read = stages().filter(|s| s.readers > 0 || reads_none);
+        let windows = read.map(window).min();
+        windows.expect("a kernel's work has a stage")
+    });
     let builds = cost.builds.iter_mut().map(|b| &mut b.stage);
     for s in builds.chain(&mut cost.stages) {
         s.per_reader = each(window);
