@@ -160,6 +160,9 @@ pub trait KernelUnderTest {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Check {
+    /// The oracle has no answer on this graph ([`reference::answers`]), so nothing was
+    /// checked: the graph is no case for this kernel.
+    NoAnswer,
     /// The plug-in returned an error or panicked.
     Run,
     /// Results under two configurations differ.
@@ -175,12 +178,13 @@ pub enum Check {
 }
 
 impl Check {
-    /// The family the check belongs to: `run`, `cross_config`, `reference` (Rust or
-    /// Python), `invariant` or `relation`. Two checks of different families are
+    /// The family the check belongs to: `no_answer`, `run`, `cross_config`, `reference`
+    /// (Rust or Python), `invariant` or `relation`. Two checks of different families are
     /// independent.
     #[must_use]
     pub const fn family(&self) -> &'static str {
         match self {
+            Self::NoAnswer => "no_answer",
             Self::Run => "run",
             Self::CrossConfig => "cross_config",
             Self::RustReference | Self::PythonReference(_) => "reference",
@@ -193,6 +197,7 @@ impl Check {
 impl fmt::Display for Check {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoAnswer => f.write_str("no-answer"),
             Self::Run => f.write_str("run"),
             Self::CrossConfig => f.write_str("cross-config"),
             Self::RustReference => f.write_str("reference:rust"),
@@ -362,6 +367,10 @@ pub fn run(plugin: &dyn KernelUnderTest, graphs: &[Prepared], options: Options) 
                 report.unsupported += 1;
                 continue;
             }
+            if let Some(finding) = no_answer(&case, kernel) {
+                report.findings.push(finding);
+                continue;
+            }
             report.checked += 1;
             let outputs = check_one(
                 plugin,
@@ -385,6 +394,17 @@ pub fn run(plugin: &dyn KernelUnderTest, graphs: &[Prepared], options: Options) 
         }
     }
     report
+}
+
+/// The finding that the oracle has no answer for `kernel` on this graph.
+fn no_answer(case: &Case<'_>, kernel: &Kernel) -> Option<Finding> {
+    (!reference::answers(case.projection, kernel)).then(|| Finding {
+        graph: case.graph.name.clone(),
+        kernel: kernel.clone(),
+        config: None,
+        check: Check::NoAnswer,
+        detail: "the two largest eigenvalues are too close for the reference".into(),
+    })
 }
 
 /// Runs `plugin` and turns an error or a panic into the text of a finding.
@@ -470,6 +490,10 @@ fn check_relations(
                 dir: target.dir.as_deref(),
             };
             if !plugin.supports(&derived.kernel, &case) {
+                continue;
+            }
+            if let Some(finding) = no_answer(&case, &derived.kernel) {
+                report.findings.push(finding);
                 continue;
             }
             for &i in &sources {
@@ -598,7 +622,9 @@ impl KernelUnderTest for RustReference {
     }
 
     fn supports(&self, kernel: &Kernel, case: &Case<'_>) -> bool {
-        reference::compute(case.graph, case.projection, kernel).is_some()
+        // An eigenvector without an answer is a finding of [`run`], not unsupported.
+        matches!(kernel, Kernel::Eigenvector { .. })
+            || reference::compute(case.graph, case.projection, kernel).is_some()
     }
 
     fn configurations(&self) -> Vec<Config> {

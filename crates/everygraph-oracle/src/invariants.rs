@@ -172,9 +172,11 @@ pub fn check(
             Output::Real(q),
         ) => {
             // Q(γ) = Q(1) + (1 − γ) Σ_c (D_c / 2m)², with Q(1) ∈ [−1/2, 1] and the sum in
-            // [0, 1]: so Q(γ) ∈ [−1/2 − max(0, γ − 1), 1] for γ ≥ 0.
+            // [0, 1]: so Q(γ) ∈ [−1/2 − max(0, γ − 1), 1] for γ ≥ 0, up to rounding.
             let low = -0.5 - (resolution - 1.0).max(0.0);
-            c.require((low..=1.0).contains(q), "modularity_in_range", || {
+            let near = |bound| tolerance("modularity").close(*q, bound, p.n);
+            let inside = (low..=1.0).contains(q) || near(low) || near(1.0);
+            c.require(inside, "modularity_in_range", || {
                 format!("{q} outside [{low}, 1] at resolution {resolution}")
             });
             if let Some(part) = partition.filter(|part| part.len() == n) {

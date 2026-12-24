@@ -98,6 +98,12 @@ Graphs with more than 2^20 nodes, the sparse-id families, are not run through Py
 all: their per-node answers would make `reference.json` hundreds of MB. They are checked
 by the in-process references, the invariants and cross-configuration identity.
 
+**An eigenvector can have no answer.** Where the two largest eigenvalues are too close,
+the in-process power iteration does not tell them apart (`reference::eigenvector`). The
+harness then checks nothing and reports a finding, `no-answer`, so a corpus cannot hold
+such a graph. The property tests draw another graph, and fail when more than one in a
+hundred is such.
+
 References and invariants run on **every distinct result** of a kernel, not only on the
 first configuration's. A bug confined to one configuration (say, compressed storage) is
 then seen by every family, not only by cross-configuration identity.

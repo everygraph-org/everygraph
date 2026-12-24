@@ -9,6 +9,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
+use crate::compare::tolerance;
 use crate::graph::Graph;
 use crate::kernel::{Kernel, Output};
 use crate::projection::{Adjacency, Projection};
@@ -16,7 +17,7 @@ use crate::{exact_f64, ix, to_u64};
 
 /// Computes `kernel` on the analytic graph. `None` when the oracle defines no answer for
 /// this kernel on this graph (a directed-only kernel on an undirected graph, a partition
-/// kernel without a partition).
+/// kernel without a partition), or cannot give one ([`answers`]).
 #[must_use]
 pub fn compute(g: &Graph, p: &Projection, kernel: &Kernel) -> Option<Output> {
     let n = p.len();
@@ -53,7 +54,7 @@ pub fn compute(g: &Graph, p: &Projection, kernel: &Kernel) -> Option<Output> {
                 .collect(),
         ),
         Kernel::Eigenvector { weighted } => {
-            Output::Reals(eigenvector(p, *weighted).into_iter().map(Some).collect())
+            Output::Reals(eigenvector(p, *weighted)?.into_iter().map(Some).collect())
         }
         Kernel::Wcc => Output::Labels(wcc(&p.undirected)),
         Kernel::Scc if !p.directed => return None,
@@ -191,24 +192,50 @@ fn unit(x: &[f64]) -> Vec<f64> {
     x.iter().map(|a| a / norm).collect()
 }
 
-/// Eigenvector centrality by power iteration (see [`Kernel::Eigenvector`]), normalized to
-/// unit L2 norm. Each iteration averages the vector with its normalized image under `Aᵀ`,
-/// which keeps a bipartite graph from oscillating at any size of its eigenvalues, and the
-/// last one changes the vector by no more than rounding does.
-///
-/// # Panics
-///
-/// If 10^6 iterations do not get there: the two largest eigenvalues are too close.
+/// Whether [`eigenvector`] has an answer, if `kernel` is that; true for every other kernel.
 #[must_use]
-pub fn eigenvector(p: &Projection, weighted: bool) -> Vec<f64> {
+pub fn answers(p: &Projection, kernel: &Kernel) -> bool {
+    match kernel {
+        Kernel::Eigenvector { weighted } => eigenvector(p, *weighted).is_some(),
+        _ => true,
+    }
+}
+
+/// Eigenvector centrality by power iteration (see [`Kernel::Eigenvector`]), normalized to
+/// unit L2 norm.
+///
+/// `None` where the two largest eigenvalues are too close: 10^6 iterations do not tell
+/// them apart (a relative gap below about 5·10⁻⁵), or they are equal to rounding, so that
+/// the iteration keeps the mixture of the two vectors that it starts from.
+#[must_use]
+pub fn eigenvector(p: &Projection, weighted: bool) -> Option<Vec<f64>> {
+    let (x, steps) = power_iteration(p, weighted, &vec![1.0; p.len()], 1_000_000)?;
+    // Another start is another mixture.
+    let uneven: Vec<f64> = (1..=p.n).map(f64::from).collect();
+    let same = power_iteration(p, weighted, &uneven, 2 * steps).is_none_or(|(y, _)| {
+        let tolerance = tolerance("eigenvector");
+        x.iter().zip(&y).all(|(&a, &b)| tolerance.close(b, a, p.n))
+    });
+    same.then_some(x)
+}
+
+/// The vector on which the iteration from `start` settles, and its number of steps; `None`
+/// if it does not within `limit`. Each step averages the vector with its normalized image
+/// under `Aᵀ`, which keeps a bipartite graph from oscillating at any size of its
+/// eigenvalues, and the last one changes the vector by no more than rounding does.
+fn power_iteration(
+    p: &Projection,
+    weighted: bool,
+    start: &[f64],
+    limit: usize,
+) -> Option<(Vec<f64>, usize)> {
     let w = |e: usize| if weighted { p.inn.weight_sum[e] } else { 1.0 };
     let diag = |v: usize| {
         let w = p.loop_pair_weight(v, weighted);
         if p.directed { w } else { 2.0 * w }
     };
-    let mut x = unit(&vec![1.0; p.len()]);
-    let mut change = 0.0;
-    for _ in 0..1_000_000 {
+    let mut x = unit(start);
+    for step in 1..=limit {
         let image: Vec<f64> = (0..p.len())
             .map(|v| {
                 let pulled = p.inn.range(v).map(|e| x[ix(p.inn.targets[e])] * w(e));
@@ -217,17 +244,13 @@ pub fn eigenvector(p: &Projection, weighted: bool) -> Vec<f64> {
             .collect();
         let both: Vec<f64> = x.iter().zip(unit(&image)).map(|(a, b)| a + b).collect();
         let next = unit(&both);
-        change = x.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
+        let change: f64 = x.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
         x = next;
         if change <= 1e-15 * x.iter().sum::<f64>() {
-            return x;
+            return Some((x, step));
         }
     }
-    panic!(
-        "no eigenvector after 10^6 iterations on {} nodes and {} entries: the last one changed it by {change:e}",
-        p.len(),
-        p.inn.entries()
-    );
+    None
 }
 
 /// Components of a symmetric adjacency by breadth-first search, labelled by smallest id.
@@ -559,8 +582,19 @@ pub fn quotient(p: &Projection, partition: &[u32]) -> Option<Output> {
 #[cfg(test)]
 mod tests {
     use super::eigenvector;
-    use crate::graph::Graph;
+    use crate::corpus::Entry;
+    use crate::graph::{Graph, SelfLoops};
+    use crate::kernel::Kernel;
+    use crate::plugin::{Check, Options, Prepared, RustReference, run};
     use crate::projection::Projection;
+
+    /// The path 0-1-…-31.
+    fn path() -> Graph {
+        let mut g = Graph::with_nodes("path", 32, false);
+        g.src = (0..31).collect();
+        g.dst = (1..32).collect();
+        g
+    }
 
     /// Rounding must not keep the iteration from meeting its rule: the limit of 10^6
     /// iterations takes many minutes here.
@@ -570,28 +604,35 @@ mod tests {
         let mut g = Graph::with_nodes("star", leaves + 1, false);
         g.src = vec![0; crate::ix(leaves)];
         g.dst = (1..=leaves).collect();
-        let x = eigenvector(&Projection::new(&g), false);
+        let x = eigenvector(&Projection::new(&g), false).expect("a large gap");
         let leaf = 0.5f64.sqrt() / f64::from(leaves).sqrt();
         assert!((x[0] - 0.5f64.sqrt()).abs() < 1e-14, "{}", x[0]);
         assert!(x[1..].iter().all(|a| (a - leaf).abs() < 1e-16), "{}", x[1]);
     }
 
-    /// Two 5-cliques whose largest eigenvalues, 4 and 4 (1 + 10⁻⁷), are too close.
+    /// Kept loops at 11 and 23, a case that a property drew: the two largest eigenvalues
+    /// differ by 2.6·10⁻⁵ of their size. The harness says so, and checks nothing.
     #[test]
-    #[should_panic(expected = "no eigenvector after 10^6 iterations on 10 nodes and 40 entries")]
-    fn an_eigenvector_that_is_not_reached_is_not_returned() {
-        let mut g = Graph::with_nodes("two cliques", 10, false);
-        let mut weight = Vec::new();
-        for (first, w) in [(0, 1.0), (5, 1.0 + 1e-7)] {
-            for u in first..first + 5 {
-                for v in u + 1..first + 5 {
-                    g.src.push(u);
-                    g.dst.push(v);
-                    weight.push(w);
-                }
-            }
-        }
+    fn eigenvalues_too_close_for_the_iterations_give_no_answer() {
+        let mut g = path();
+        g.src.extend([23, 11]);
+        g.dst.extend([23, 11]);
+        g.semantics.self_loops = SelfLoops::Keep;
+        let kernels = vec![Kernel::Eigenvector { weighted: false }];
+        let case = Prepared::new(Entry { graph: g, kernels });
+        let report = run(&RustReference, &[case], Options::default());
+        let found: Vec<&Check> = report.findings.iter().map(|f| &f.check).collect();
+        assert_eq!((found, report.checked), (vec![&Check::NoAnswer], 0));
+    }
+
+    /// Two heavy edges far apart: the two largest eigenvalues differ by 1.8·10⁻¹⁵ of
+    /// their size, and each start settles at once, on its own mixture.
+    #[test]
+    fn eigenvalues_equal_to_rounding_give_no_answer() {
+        let mut g = path();
+        let mut weight = vec![0.0625; 31];
+        (weight[3], weight[20]) = (4.0, 4.0);
         g.weight = Some(weight);
-        let _ = eigenvector(&Projection::new(&g), true);
+        assert_eq!(eigenvector(&Projection::new(&g), true), None);
     }
 }

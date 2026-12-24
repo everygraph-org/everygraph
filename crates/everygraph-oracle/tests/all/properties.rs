@@ -11,7 +11,7 @@ use everygraph_oracle::exchange::{read_entry, write_entry};
 use everygraph_oracle::generators::generate;
 use everygraph_oracle::graph::{Duplicates, Graph, SelfLoops};
 use everygraph_oracle::invariants;
-use everygraph_oracle::plugin::{Options, Prepared, RustReference, run};
+use everygraph_oracle::plugin::{Check, Options, Prepared, Report, RustReference, run};
 use everygraph_oracle::projection::Projection;
 use everygraph_oracle::reference;
 use everygraph_oracle::scratch::Dir;
@@ -21,8 +21,30 @@ use everygraph_oracle::toy::Toy;
 use everygraph_oracle::{Kernel, Output};
 use proptest::prelude::*;
 
+/// The cases of each property. A graph on which the oracle has no answer is replaced by
+/// another; more than one in a hundred of them fail the property.
+fn config() -> ProptestConfig {
+    let cases: u32 = tier().pick(96, 96, 2000);
+    ProptestConfig {
+        max_global_rejects: cases.div_ceil(100),
+        ..everygraph_oracle::strategies::config(cases)
+    }
+}
+
+/// Fails on a finding; rejects a graph on which the oracle has no answer.
+fn passes(report: &Report) -> Result<(), TestCaseError> {
+    let (unanswered, found): (Vec<_>, Vec<_>) = report
+        .findings
+        .iter()
+        .partition(|f| f.check == Check::NoAnswer);
+    let shown: Vec<String> = found.iter().map(ToString::to_string).collect();
+    prop_assert!(found.is_empty(), "{:#?}", shown);
+    prop_assume!(unanswered.is_empty());
+    Ok(())
+}
+
 proptest! {
-    #![proptest_config(everygraph_oracle::strategies::config(tier().pick(96, 96, 2000)))]
+    #![proptest_config(config())]
 
     #[test]
     fn generators_are_deterministic_and_valid(spec in arb_spec(60)) {
@@ -57,8 +79,7 @@ proptest! {
         let p = Projection::new(&g);
         let e = Entry { kernels: kernels_for(&g, &p), graph: g };
         let report = run(&RustReference, &[Prepared::new(e)], Options { skip_rust_reference: true, ..Options::default() });
-        let shown: Vec<String> = report.findings.iter().map(ToString::to_string).collect();
-        prop_assert!(report.findings.is_empty(), "{:#?}", shown);
+        passes(&report)?;
     }
 
     /// The toy kernel agrees with the references and with itself across configurations.
@@ -67,8 +88,7 @@ proptest! {
         let p = Projection::new(&g);
         let e = Entry { kernels: kernels_for(&g, &p), graph: g };
         let report = run(&Toy::default(), &[Prepared::new(e)], Options::default());
-        let shown: Vec<String> = report.findings.iter().map(ToString::to_string).collect();
-        prop_assert!(report.findings.is_empty(), "{:#?}", shown);
+        passes(&report)?;
     }
 
     /// Metamorphic (S2–S4): core numbers, clustering and transitivity are the same with
@@ -93,7 +113,9 @@ proptest! {
             .into_iter()
             .filter(|k| !matches!(k, Kernel::Sssp { .. } | Kernel::IngestReport))
             .collect();
-        prop_assert_eq!(answers(&events, &pairs), answers(&summed, &pairs));
+        let answered = answers(&events, &pairs);
+        prop_assert_eq!(&answered, &answers(&summed, &pairs));
+        prop_assume!(answered.iter().all(Option::is_some));
     }
 }
 
