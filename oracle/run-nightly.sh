@@ -44,8 +44,16 @@ step "Python: references"
 cd "$ROOT/oracle"
 uv sync --locked --quiet
 uv run --locked oracle-ref run "$WORK/nightly" --jobs "$JOBS" --max-memory-gib "$MEM"
+cd "$ROOT"
+
+# Before the downloads: a host that does not answer does not hide what these find.
+step "In-process references, toy kernel and seeded bugs on the nightly corpus"
+"$ORACLE" check --corpus "$WORK/nightly" --plugin reference --require-python
+"$ORACLE" check --corpus "$WORK/nightly" --plugin toy --require-python
+"$ORACLE" seeded-bugs --corpus "$WORK/nightly"
 
 step "Golden files: tier 1 of the registry and the extra SNAP graphs (downloads, checksums verified)"
+cd "$ROOT/oracle"
 "$ROOT/target/release/everygraph-bench" fetch tier1 --data "$DATA"
 uv run --locked oracle-ref golden --fetch
 uv run --locked oracle-ref golden --check --data-root "$DATA"
@@ -54,11 +62,6 @@ cd "$ROOT"
 # on the graphs above the Python cap (com-youtube, roadnet-ca), which no Python
 # reference checks.
 "$ORACLE" golden --dir "$ROOT/oracle/golden" --data-root "$DATA" --require-all --relations --max-memory 7
-
-step "In-process references, toy kernel and seeded bugs on the nightly corpus"
-"$ORACLE" check --corpus "$WORK/nightly" --plugin reference --require-python
-"$ORACLE" check --corpus "$WORK/nightly" --plugin toy --require-python
-"$ORACLE" seeded-bugs --corpus "$WORK/nightly"
 
 step "LDBC Graphalytics: test graphs, graph500-22 and dota-league against their reference outputs (330 MB)"
 . "$ROOT/oracle/ldbc-unpack.sh"
