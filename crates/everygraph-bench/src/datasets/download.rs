@@ -194,6 +194,21 @@ enum Probe {
     Whole(Response<ureq::Body>),
 }
 
+/// Why a transfer stopped.
+#[derive(Debug)]
+enum Stop {
+    /// The server or the connection: another try can pass.
+    Source(Error),
+    /// This machine, or a source that is not the one of the registry: none can.
+    Final(Error),
+}
+
+impl From<Error> for Stop {
+    fn from(e: Error) -> Self {
+        Self::Source(e)
+    }
+}
+
 /// Downloads `url` into `part`, resuming from `state_path` when it describes the same
 /// file. On success `part` holds `size` bytes and the state file is removed; the caller
 /// still has to verify the checksum.
@@ -210,21 +225,32 @@ pub fn download(
     options: &DownloadOptions,
     log: &mut dyn Write,
 ) -> Result<u64> {
-    match probe(agent, url, options)? {
-        Probe::Ranges { total } => {
-            if let Some(expected) = expected_size {
-                if expected != total {
-                    return Err(Error::new(format!(
-                        "{url} has {total} bytes, the registry says {expected}: the source changed"
-                    )));
+    let mut failures = 0;
+    loop {
+        let response = match probe(agent, url, options)? {
+            Probe::Ranges { total } => {
+                if let Some(expected) = expected_size {
+                    if expected != total {
+                        return Err(Error::new(format!(
+                            "{url} has {total} bytes, the registry says {expected}: the source changed"
+                        )));
+                    }
+                }
+                ranged(agent, url, total, part, state_path, options, log)?;
+                return Ok(total);
+            }
+            Probe::Whole(response) => response,
+        };
+        let _ignored = fs::remove_file(state_path);
+        match whole(response, url, expected_size, part) {
+            Ok(written) => return Ok(written),
+            Err(Stop::Final(e)) => return Err(e),
+            Err(Stop::Source(e)) => {
+                failures += 1;
+                if !wait_to_retry(failures, options) {
+                    return Err(e);
                 }
             }
-            ranged(agent, url, total, part, state_path, options, log)?;
-            Ok(total)
-        }
-        Probe::Whole(response) => {
-            let _ignored = fs::remove_file(state_path);
-            whole(response, url, expected_size, part)
         }
     }
 }
@@ -287,13 +313,13 @@ fn content_range<B>(response: &Response<B>) -> Option<(u64, u64, Option<u64>)> {
 /// that differs from the registry is refused before any byte is read, and the stream
 /// is cut one byte past the expected size, so a server that sends more than it should
 /// cannot fill the disk. There is no resume on this path: on failure the `.part` is
-/// deleted.
+/// deleted, and the next try starts again.
 fn whole(
     mut response: Response<ureq::Body>,
     url: &str,
     expected_size: Option<u64>,
     part: &Path,
-) -> Result<u64> {
+) -> Result<u64, Stop> {
     let declared: Option<u64> = response
         .headers()
         .get("content-length")
@@ -301,9 +327,9 @@ fn whole(
         .and_then(|v| v.trim().parse().ok());
     if let (Some(declared), Some(expected)) = (declared, expected_size) {
         if declared != expected {
-            return Err(Error::new(format!(
+            return Err(Stop::Final(Error::new(format!(
                 "{url} declares {declared} bytes, the registry says {expected}: the source changed"
-            )));
+            ))));
         }
     }
     let result = stream_into(&mut response, url, expected_size, part);
@@ -319,9 +345,23 @@ fn capped_copy(
     reader: &mut dyn Read,
     writer: &mut dyn Write,
     expected: Option<u64>,
-) -> std::io::Result<u64> {
-    let limit = expected.map_or(u64::MAX, |e| e.saturating_add(1));
-    std::io::copy(&mut reader.take(limit), writer)
+) -> Result<u64, Stop> {
+    let mut reader = reader.take(expected.map_or(u64::MAX, |e| e.saturating_add(1)));
+    let mut buf = vec![0_u8; 256 << 10];
+    let mut written = 0;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .context(|| format!("reading at byte {written}"))?;
+        if n == 0 {
+            return Ok(written);
+        }
+        writer
+            .write_all(buf.get(..n).unwrap_or_default())
+            .context(|| "writing the partial file".to_string())
+            .map_err(Stop::Final)?;
+        written += u64::try_from(n).unwrap_or(0);
+    }
 }
 
 fn stream_into(
@@ -329,25 +369,30 @@ fn stream_into(
     url: &str,
     expected_size: Option<u64>,
     part: &Path,
-) -> Result<u64> {
-    let mut out = File::create(part).context(|| format!("creating {}", part.display()))?;
+) -> Result<u64, Stop> {
+    let mut out = File::create(part)
+        .context(|| format!("creating {}", part.display()))
+        .map_err(Stop::Final)?;
     let mut reader = response.body_mut().as_reader();
-    let written = capped_copy(&mut reader, &mut out, expected_size)
-        .context(|| format!("downloading {url}"))?;
+    let written = capped_copy(&mut reader, &mut out, expected_size).map_err(|stop| match stop {
+        Stop::Source(e) => Stop::Source(Error::new(format!("downloading {url}: {e}"))),
+        Stop::Final(e) => Stop::Final(e),
+    })?;
     if let Some(expected) = expected_size {
-        if written != expected {
-            let sent = if written > expected {
-                format!("more than {expected}")
-            } else {
-                format!("only {written}")
-            };
-            return Err(Error::new(format!(
-                "{url} sent {sent} bytes, the registry says {expected}"
-            )));
+        if written > expected {
+            return Err(Stop::Final(Error::new(format!(
+                "{url} sent more than {expected} bytes, the registry says {expected}"
+            ))));
+        }
+        if written < expected {
+            return Err(Stop::Source(Error::new(format!(
+                "{url} sent only {written} bytes, the registry says {expected}"
+            ))));
         }
     }
     out.sync_all()
-        .context(|| format!("syncing {}", part.display()))?;
+        .context(|| format!("syncing {}", part.display()))
+        .map_err(Stop::Final)?;
     Ok(written)
 }
 
@@ -547,7 +592,8 @@ fn worker(
             match fetch_chunk(agent, url, total, &mut file, chunk, index, shared) {
                 Ok(()) => break,
                 Err(_) if shared.abort.load(Ordering::SeqCst) => return,
-                Err(e) => {
+                Err(Stop::Final(e)) => return record(shared, e),
+                Err(Stop::Source(e)) => {
                     if chunk_done(shared, index) > before {
                         failures = 0;
                     }
@@ -587,7 +633,7 @@ fn fetch_chunk(
     chunk: Chunk,
     index: usize,
     shared: &Shared,
-) -> Result<()> {
+) -> Result<(), Stop> {
     let start = chunk.start + chunk_done(shared, index);
     if start >= chunk.end {
         return Ok(());
@@ -602,22 +648,25 @@ fn fetch_chunk(
         return Err(Error::new(format!(
             "asked for bytes {start}-{last}, got status {}",
             response.status()
-        )));
+        ))
+        .into());
     }
     if content_range(&response) != Some((start, last, Some(total))) {
         return Err(Error::new(format!(
             "asked for bytes {start}-{last}/{total}, got Content-Range {:?}",
             response.headers().get("content-range")
-        )));
+        ))
+        .into());
     }
     file.seek(SeekFrom::Start(start))
-        .context(|| "seeking in the partial file".to_string())?;
+        .context(|| "seeking in the partial file".to_string())
+        .map_err(Stop::Final)?;
     let mut reader = response.body_mut().as_reader();
     let mut buf = vec![0_u8; 256 << 10];
     let mut offset = start;
     while offset < chunk.end {
         if shared.abort.load(Ordering::SeqCst) {
-            return Err(Error::new("aborted"));
+            return Err(Error::new("aborted").into());
         }
         let want = usize::try_from(chunk.end - offset)
             .unwrap_or(usize::MAX)
@@ -630,10 +679,12 @@ fn fetch_chunk(
             return Err(Error::new(format!(
                 "{url}: connection closed at byte {offset}, expected up to {}",
                 chunk.end
-            )));
+            ))
+            .into());
         }
         file.write_all(slice.get(..n).unwrap_or_default())
-            .context(|| "writing the partial file".to_string())?;
+            .context(|| "writing the partial file".to_string())
+            .map_err(Stop::Final)?;
         let n = u64::try_from(n).unwrap_or(0);
         offset += n;
         if let Some(d) = shared
@@ -650,6 +701,7 @@ fn fetch_chunk(
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::{Server, ServerConfig, TempDir};
     use super::*;
 
     #[test]
@@ -677,6 +729,41 @@ mod tests {
         let mut all = Vec::new();
         let n = capped_copy(&mut endless.as_slice(), &mut all, None).expect("copy");
         assert_eq!(n, 10 << 20, "no cap without an expected size");
+    }
+
+    #[test]
+    fn a_write_that_fails_here_is_not_tried_again() {
+        let mut full = [0_u8; 10];
+        let stop = capped_copy(&mut [7_u8; 11].as_slice(), &mut full.as_mut_slice(), None);
+        assert!(matches!(stop, Err(Stop::Final(_))), "{stop:?}");
+
+        let server = Server::start(vec![7; 100], ServerConfig::default());
+        let dir = TempDir::new("read-only");
+        let part = dir.path().join("part");
+        fs::write(&part, [0; 100]).expect("part");
+        let chunk = Chunk {
+            start: 0,
+            end: 100,
+            done: 0,
+        };
+        let shared = Shared {
+            done: Mutex::new(vec![0]),
+            next: AtomicUsize::new(0),
+            abort: AtomicBool::new(false),
+            error: Mutex::new(None),
+        };
+        let agent = agent(&DownloadOptions::default()).expect("agent");
+        let mut read_only = File::open(&part).expect("open");
+        let stop = fetch_chunk(
+            &agent,
+            &server.url(),
+            100,
+            &mut read_only,
+            chunk,
+            0,
+            &shared,
+        );
+        assert!(matches!(stop, Err(Stop::Final(_))), "{stop:?}");
     }
 
     #[test]

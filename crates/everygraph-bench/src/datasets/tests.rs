@@ -244,6 +244,25 @@ fn a_server_without_range_support_still_gives_a_verified_file() {
 }
 
 #[test]
+fn a_whole_file_cut_short_is_asked_for_again() {
+    let data = bytes(1 << 20, 16);
+    let server = Server::start(
+        data.clone(),
+        ServerConfig {
+            ignore_ranges: true,
+            cut_responses: 2,
+            cut_after: 300_000,
+            ..ServerConfig::default()
+        },
+    );
+    let dir = TempDir::new("whole-cut");
+    let root = DataRoot::new(dir.path());
+    let registry = registry_for(&server.url(), data.len(), Some(&sha256_of(&data)));
+    run(&root, &registry, &options(1)).expect("fetch survives two drops");
+    assert_eq!(server.seen().len(), 3);
+}
+
+#[test]
 fn a_checksum_mismatch_places_nothing_and_discards_the_bytes() {
     let data = bytes(1 << 20, 6);
     let server = Server::start(data.clone(), ServerConfig::default());

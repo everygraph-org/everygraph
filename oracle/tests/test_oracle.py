@@ -103,13 +103,14 @@ def test_duplicates_modes_and_the_ingest_report():
 def test_a_refused_download_is_tried_again(tmp_path, monkeypatch):
     waits = []
     monkeypatch.setattr(golden.time, "sleep", waits.append)
-    answers = [503, 429, 200, 404, 503, 503]
+    # The status and the declared length of a body of 2 bytes: 9 is a body cut short.
+    answers = [(503, 2), (429, 2), (200, 9), (200, 2), (404, 2), (503, 2), (503, 2), (200, 2)]
 
     class Host(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            status = answers.pop(0)
+            status, length = answers.pop(0)
             self.send_response(status)
-            self.send_header("Content-Length", "2")
+            self.send_header("Content-Length", str(length))
             self.end_headers()
             self.wfile.write(b"ok")
 
@@ -120,10 +121,13 @@ def test_a_refused_download_is_tried_again(tmp_path, monkeypatch):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}/f"
         golden.download(url, tmp_path / "f")
-        assert (tmp_path / "f").read_bytes() == b"ok" and waits == [1, 2]
+        assert (tmp_path / "f").read_bytes() == b"ok" and waits == [1, 2, 4]
         # A 404 does not pass; two tries that both fail name the host.
         for tries in [6, 2]:
             with pytest.raises(SystemExit, match="127.0.0.1 did not send"):
                 golden.download(url, tmp_path / "g", tries=tries)
-        assert answers == [] and waits == [1, 2, 1]
+        # A file that cannot be written is not the host's failure: one request, no wait.
+        with pytest.raises(SystemExit, match="cannot write .*absent/f"):
+            golden.download(url, tmp_path / "absent" / "f")
+        assert answers == [] and waits == [1, 2, 4, 1]
         server.shutdown()

@@ -183,15 +183,19 @@ def download(url: str, to: Path, tries: int = 6) -> None:
     silent connection) is tried again after 1, 2, 4, ... s, as `everygraph-bench` does."""
     for wait in [2**i for i in range(tries - 1)] + [None]:
         try:
-            with urllib.request.urlopen(url, timeout=60) as r, to.open("wb") as f:
-                shutil.copyfileobj(r, f)
-            return
+            with urllib.request.urlopen(url, timeout=60) as r:
+                body = r.read()  # `IncompleteRead` if it is shorter than its `Content-Length`
+            break
         except (OSError, http.client.HTTPException) as e:
             passing = not isinstance(e, urllib.error.HTTPError) or e.code >= 500 or e.code == 429
             if wait is None or not passing:
                 raise SystemExit(f"{urllib.parse.urlsplit(url).hostname} did not send {url}: {e}") from e
             print(f"  {e}: again in {wait} s")
             time.sleep(wait)
+    try:
+        to.write_bytes(body)
+    except OSError as e:
+        raise SystemExit(f"cannot write {to}: {e.strerror}") from e
 
 
 def fetch(cache: Path) -> int:

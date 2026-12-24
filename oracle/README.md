@@ -61,7 +61,7 @@ each is rejected.
 | core numbers | each node has ≥ core(v) neighbours with core ≥ core(v) (not too high); by increasing core, each node can be removed with ≤ core(v) neighbours left (not too low) | relabel, union, cut, reverse |
 | degrees | a degree is a count of the analytic graph's list, recounted by the in-process reference; Σ degree = 2m | relabel, union, cut, reverse |
 | PageRank | the fixed-point residual: one step of S1 moves the answer by at most (1 + α) × its tolerance, so it is within the residual / (1 − α) of the fixed point | relabel, union, scale (weighted), reverse (undirected) |
-| eigenvector centrality | none: non-negative values and a unit norm only | relabel, diagonal, reverse (undirected) |
+| eigenvector centrality | none: non-negative values and a unit norm only | relabel, scale (weighted), diagonal, reverse (undirected) |
 | Leiden (`everygraph-community`) | none for optimality; each community connected, the modularity equal to the oracle's formula (`crates/everygraph-community/tests/all/leiden.rs`) and to that of the quotient graph (`src/tests.rs`) | on the CI corpus: no community spans two parts of a union, isolated nodes change nothing else; on clear planted partitions: relabel and union keep the partition |
 | triangles, clustering, transitivity | `Σ T(v)` is three times the total, and each `T(v)` equals the edges among `v`'s neighbours, found by merges of their lists (`crates/everygraph-kernels/tests/all/triangles.rs`) | relabel, union, cut, reverse; adding an edge (R4) adds exactly its ends' common neighbours )|
 
@@ -73,7 +73,7 @@ The relations (R numbers are those of `docs/research/sota-testing.md`, challenge
 | union (R2) | `G ⊔ π(G)`, the copy on ids `n..2n` | `G`'s answer on both parts; BFS and SSSP do not reach the copy; PageRank `x / 2` on each part (personalized: `x`, and 0 on the copy); totals doubled |
 | cut (R3) | only rows inside the half of the ids that holds the source | inside the half: counts not larger, distances not smaller, classes inside `G`'s classes; outside: 0, unreachable, alone |
 | reverse (R5) | every row reversed | equal (in- and out-degree swapped); directed graphs: only kernels of the undirected projection and strong components |
-| scale (R7) | every weight × 2^5 | distances × 2^5; weighted PageRank and modularity equal |
+| scale (R7) | every weight × 2^5 | distances × 2^5; weighted PageRank, modularity and eigenvector centrality equal |
 | zero-arc (R11) | an arc of weight 0 from the source to a node that is not its neighbour | that node at 1 hop (BFS) or at 0 (SSSP); no distance grows |
 | reroot (R11) | the same graph, from the farthest node `t` | `d_s(x) ≤ d_s(t) + d_t(x)` and back; undirected: `d_t(s) = d_s(t)` |
 | diagonal | a kept loop of weight 1 at every node | eigenvector centrality equal: `A + cI` has the eigenvectors of `A` |

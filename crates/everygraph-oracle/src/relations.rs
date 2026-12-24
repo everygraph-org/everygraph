@@ -16,7 +16,7 @@
 //! | `union` (R2) | `G ⊔ π(G)`, the copy on ids `n..2n` | degrees, components, BFS, SSSP, core numbers, triangles, clustering, transitivity, PageRank, ingest report | `G`'s answer on both parts (unreachable in the copy for BFS and SSSP); PageRank `x / 2` on both parts, or `x` and 0 when personalized; totals doubled |
 //! | `cut` (R3) | `G[V1]`, every node kept | degrees, core numbers, triangles, components, BFS, SSSP | on `V1`: counts not larger, distances not smaller, classes inside `G`'s classes; outside `V1`: 0, unreachable, alone |
 //! | `reverse` (R5) | every row reversed | undirected: all; directed: those of the undirected projection, SCC, in- and out-degree swapped | equal |
-//! | `scale` (R7) | every weight × 2^5 (1 where there is no weight column) | SSSP, weighted PageRank and modularity | distances × 2^5, the rest equal |
+//! | `scale` (R7) | every weight × 2^5 (1 where there is no weight column) | SSSP, weighted PageRank, modularity and eigenvector centrality | distances × 2^5, the rest equal |
 //! | `zero-arc` (R11) | a row `s → v` of weight 0, `v` not a neighbour of the source `s` | BFS, SSSP | `d'(v)` = 1 (BFS) or 0 (SSSP), `d' ≤ d` everywhere |
 //! | `reroot` (R11) | the same graph, from `t`, the farthest node from `s` | BFS, SSSP | `d_s(x) ≤ d_s(t) + d_t(x)`, `d_t(x) ≤ d_t(s) + d_s(x)`; undirected: `d_t(s) = d_s(t)` |
 //! | `diagonal` | a kept loop of weight 1 at every node, the input's loops removed | eigenvector centrality | equal: `A + cI` has the eigenvectors of `A` |
@@ -512,11 +512,10 @@ fn scale(g: &Graph, kernel: &Kernel, out: &Output) -> Option<Derived> {
         (Kernel::Sssp { .. }, Output::Reals(x)) => {
             Output::Reals(x.iter().map(|d| d.map(|d| d * SCALE)).collect())
         }
-        // Not eigenvector centrality: a power iteration on `I + Aᵀ` converges slowly on
-        // `I + 2^5 Aᵀ`. On the CI corpus this one case took more time than all the other
-        // relations together (exploratory; pull request of #192).
         (
-            Kernel::PageRank { weighted: true, .. } | Kernel::Modularity { weighted: true, .. },
+            Kernel::PageRank { weighted: true, .. }
+            | Kernel::Modularity { weighted: true, .. }
+            | Kernel::Eigenvector { weighted: true },
             x,
         ) => x.clone(),
         _ => return None,

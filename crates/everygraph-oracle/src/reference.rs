@@ -194,7 +194,11 @@ fn unit(x: &[f64]) -> Vec<f64> {
 /// Eigenvector centrality by power iteration (see [`Kernel::Eigenvector`]), normalized to
 /// unit L2 norm. Each iteration averages the vector with its normalized image under `Aᵀ`,
 /// which keeps a bipartite graph from oscillating at any size of its eigenvalues, and the
-/// last one changes the vector by no more than rounding does (at most 10^6 iterations).
+/// last one changes the vector by no more than rounding does.
+///
+/// # Panics
+///
+/// If 10^6 iterations do not get there: the two largest eigenvalues are too close.
 #[must_use]
 pub fn eigenvector(p: &Projection, weighted: bool) -> Vec<f64> {
     let w = |e: usize| if weighted { p.inn.weight_sum[e] } else { 1.0 };
@@ -203,6 +207,7 @@ pub fn eigenvector(p: &Projection, weighted: bool) -> Vec<f64> {
         if p.directed { w } else { 2.0 * w }
     };
     let mut x = unit(&vec![1.0; p.len()]);
+    let mut change = 0.0;
     for _ in 0..1_000_000 {
         let image: Vec<f64> = (0..p.len())
             .map(|v| {
@@ -212,13 +217,17 @@ pub fn eigenvector(p: &Projection, weighted: bool) -> Vec<f64> {
             .collect();
         let both: Vec<f64> = x.iter().zip(unit(&image)).map(|(a, b)| a + b).collect();
         let next = unit(&both);
-        let change: f64 = x.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
+        change = x.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
         x = next;
         if change <= 1e-15 * x.iter().sum::<f64>() {
-            break;
+            return x;
         }
     }
-    x
+    panic!(
+        "no eigenvector after 10^6 iterations on {} nodes and {} entries: the last one changed it by {change:e}",
+        p.len(),
+        p.inn.entries()
+    );
 }
 
 /// Components of a symmetric adjacency by breadth-first search, labelled by smallest id.
@@ -565,5 +574,24 @@ mod tests {
         let leaf = 0.5f64.sqrt() / f64::from(leaves).sqrt();
         assert!((x[0] - 0.5f64.sqrt()).abs() < 1e-14, "{}", x[0]);
         assert!(x[1..].iter().all(|a| (a - leaf).abs() < 1e-16), "{}", x[1]);
+    }
+
+    /// Two 5-cliques whose largest eigenvalues, 4 and 4 (1 + 10⁻⁷), are too close.
+    #[test]
+    #[should_panic(expected = "no eigenvector after 10^6 iterations on 10 nodes and 40 entries")]
+    fn an_eigenvector_that_is_not_reached_is_not_returned() {
+        let mut g = Graph::with_nodes("two cliques", 10, false);
+        let mut weight = Vec::new();
+        for (first, w) in [(0, 1.0), (5, 1.0 + 1e-7)] {
+            for u in first..first + 5 {
+                for v in u + 1..first + 5 {
+                    g.src.push(u);
+                    g.dst.push(v);
+                    weight.push(w);
+                }
+            }
+        }
+        g.weight = Some(weight);
+        let _ = eigenvector(&Projection::new(&g), true);
     }
 }

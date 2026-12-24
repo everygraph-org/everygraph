@@ -197,7 +197,7 @@ fn serve(
         };
         (a <= b && b < total).then_some((a, b))
     });
-    let is_probe = range.as_deref() == Some("bytes=0-0");
+    let is_probe = range.as_deref() == Some("bytes=0-0") && !config.ignore_ranges;
     // Lies are told to chunk requests only: the probe stays honest, so that a test of
     // the chunk checks really reaches them.
     let lie = if is_probe { None } else { config.chunk_lie };
