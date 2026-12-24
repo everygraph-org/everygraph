@@ -18,8 +18,8 @@ use everygraph_kernels::result::regime_name;
 
 use super::{
     Band, Breakdown, CannotRun, Cause, Change, Estimate, Machine, NamedBudget, Origin, Part, Plan,
-    PlanHolder, ReadWhy, Refusal, RefusedAt, Regime, Resident, Shortfall, Stage, StillNeeds,
-    Supply, Tier, Way, WayNote,
+    PlanHolder, ReadWhy, Refusal, RefusedAt, Regime, Resident, Shortfall, Stage, StillNeeds, Tier,
+    Way, WayNote,
 };
 use crate::represent::{self, Read};
 
@@ -258,9 +258,9 @@ pub(super) fn refusal(full: &Plan, least: &Plan, on: &dyn Fn(&Call) -> Plan) -> 
             .as_ref()
             .zip(call.entry().checkpoint)
             .map(|(c, words)| (words, c.lists)),
-        on_disk: !cost.held.iter().any(|(rep, h)| {
-            h.planned() > 0
-                && represent::derived(*rep).is_some_and(|d| matches!(d.read, Read::Lists(_)))
+        on_disk: !cost.held.iter().any(|h| {
+            h.holder.planned() > 0
+                && represent::derived(h.rep).is_some_and(|d| matches!(d.read, Read::Lists(_)))
         }),
         budget_bytes: full.budget,
         smallest_budget_bytes: known.then_some(smallest),
@@ -545,6 +545,14 @@ fn bytes(b: u64, basis: &str) -> Value {
     json!({"value": b, "low": b, "high": b, "basis": basis})
 }
 
+/// How a stage that makes `passes` over the edges works.
+fn times(passes: Times) -> Value {
+    match passes {
+        Times::Between(low, high) => json!({"code": "passes", "low": low, "high": high}),
+        Times::Open(words) => json!({"code": "open", "words": words}),
+    }
+}
+
 /// One row of the step table: what, where, the memory it holds, and what says its
 /// work (`how`).
 struct Step {
@@ -558,7 +566,8 @@ impl Plan {
     /// The state the kernel holds at the most, with the pages its arrays are rounded to:
     /// the first step, without the representations it reads.
     fn state_bytes(&self) -> u64 {
-        self.cost.largest().bytes() - self.cost.held_bytes()
+        let stage = self.cost.largest();
+        stage.bytes() - stage.held_bytes()
     }
 
     /// The state of P-13's arithmetic: with the representations the run holds, or the
@@ -574,12 +583,11 @@ impl Plan {
     /// The holders of the kernel's state at its most: its own, and the representations that
     /// its entry declares, which are state of its calls. The forms of the lists it holds
     /// are not.
-    fn state<'a>(&'a self) -> impl Iterator<Item = &'a PlanHolder> {
-        let declared = |(rep, h): &'a (Representation, PlanHolder)| {
-            matches!(rep, Representation::Own(_)).then_some(h)
-        };
-        let held = self.cost.held.iter().filter_map(declared);
-        self.cost.largest().state.iter().chain(held)
+    fn state(&self) -> impl Iterator<Item = &PlanHolder> {
+        let stage = self.cost.largest();
+        let own = (self.cost.held.iter())
+            .filter(|h| matches!(h.rep, Representation::Own(_)) && stage.held.contains(&h.holder));
+        stage.state.iter().chain(own.map(|h| &h.holder))
     }
 
     /// Whether the kernel's state grows with the nodes alone, so that `nodes × bytes`
@@ -621,11 +629,11 @@ impl Plan {
         let stage = self.peak_stage().map(|i| &self.stages[i]);
         if self.mostly_per_node() && stage.is_none_or(|s| s.name != super::RESULT) {
             // The last form of the lists it holds: what those before it were built for.
-            let mut held = self.cost.held.iter().rev().filter(|(_, h)| h.planned() > 0);
-            let with = held.find(|(rep, _)| !matches!(rep, Representation::Own(_)));
+            let mut held = (self.cost.held.iter().rev()).filter(|h| h.holder.planned() > 0);
+            let with = held.find(|h| !matches!(h.rep, Representation::Own(_)));
             return Breakdown::PerNode {
                 bytes: self.held_state(),
-                with: with.map(|&(rep, _)| rep),
+                with: with.map(|h| h.rep),
             };
         }
         Breakdown::Holders(stage.map_or_else(Vec::new, |s| largest(s, false)))
@@ -655,21 +663,19 @@ impl Plan {
                 None => Value::Null,
             },
         }];
-        for &(rep, h) in &cost.held {
-            let how = match self.supplies.get(rep) {
-                Some(Supply::Build) => "built",
-                Some(Supply::Held) => "held",
-                _ => continue,
-            };
-            let kept = represent::kept(rep);
-            if h.planned() > 0 {
-                steps.push(Step {
-                    what: kept.step,
-                    place: "memory",
-                    memory: Some(h.planned()),
-                    how: json!({"code": how, "for": kept.reused_by}),
-                });
-            }
+        for h in cost.held.iter().filter(|h| h.holder.planned() > 0) {
+            let kept = represent::kept(h.rep);
+            let build = cost.builds.iter().find(|b| b.rep == h.rep);
+            steps.push(Step {
+                what: kept.step,
+                place: "memory",
+                memory: Some(h.holder.planned()),
+                how: match build {
+                    Some(b) if !h.kept => times(b.stage.passes),
+                    Some(_) => json!({"code": "built", "for": kept.reused_by}),
+                    None => json!({"code": "held", "for": kept.reused_by}),
+                },
+            });
         }
         let on_disk = self.regime != Regime::InMemory && self.tier == Tier::Compressed;
         steps.extend(cost.stages.iter().map(|s| Step {
@@ -680,10 +686,7 @@ impl Plan {
                 "memory"
             },
             memory: Some(s.buffers),
-            how: match s.passes {
-                Times::Between(low, high) => json!({"code": "passes", "low": low, "high": high}),
-                Times::Open(words) => json!({"code": "open", "words": words}),
-            },
+            how: times(s.passes),
         }));
         if self.stored && self.graph.path.is_some() {
             steps.push(Step {

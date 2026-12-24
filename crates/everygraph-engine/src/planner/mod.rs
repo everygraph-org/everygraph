@@ -36,7 +36,9 @@
 //!   and the undirected projection, merged from both lists (`merging`), each as a phase
 //!   of its own and counted in the plan's peak; or what the session kept of an earlier
 //!   call. A representation the session keeps counts in every later plan; a plan it does
-//!   not fit beside drops it first.
+//!   not fit beside drops it first. The session keeps what an entry declares of its own
+//!   while the run that holds it to its end fits; else the run builds it for the call
+//!   alone, and frees it after the last stage that reads it.
 //! - **The decode tier** (ADR 0004, condition 5): a raw copy of the adjacency, decoded
 //!   into the budget, is built only when the caller forces it ([`Force::tier`]). A BFS
 //!   of the whole graph reads a copy the session already holds, when its plan on the
@@ -172,6 +174,8 @@ pub struct Plan {
     threads_from: Origin,
     regime: Regime,
     tier: Tier,
+    /// Whether the run builds what the entry declares of its own for the call alone.
+    own_alone: bool,
     supplies: Supplies,
     drops: Vec<Representation>,
     settings: Settings,
@@ -438,13 +442,13 @@ impl Plan {
     /// alone: it reads it and does not serve a kept result.
     #[must_use]
     pub fn builds(&self, rep: Representation) -> bool {
-        !self.graph.kept && self.supply(rep) == Some(Supply::Build)
+        !self.graph.kept && matches!(self.supply(rep), Some(Supply::Build | Supply::Alone))
     }
 
-    /// The representations that the run builds first, for the session to keep, each after
-    /// those it is built from.
+    /// The representations that the run builds in stages of their own, each after those
+    /// it is built from.
     pub(crate) fn builds_first(&self) -> impl Iterator<Item = (&Derived, Kept)> {
-        let built = self.supplies.iter().filter(|(_, s)| *s == Supply::Build);
+        let built = self.supplies.iter().filter(|(d, _)| self.builds(d.rep));
         built.filter_map(|(d, _)| Some((d, d.kept?)))
     }
 
@@ -583,7 +587,8 @@ impl Plan {
     /// Whether the call reads a directed graph's in-lists, or the projection made with
     /// them, on the lists that hold them: the raw copy does not.
     fn reads_in(&self) -> bool {
-        let supplies = supplies(&self.needs, &self.graph, Tier::Compressed, &self.request);
+        let (needs, graph, request) = (&self.needs, &self.graph, &self.request);
+        let supplies = supplies(needs, graph, Tier::Compressed, request, self.own_alone);
         let reads = |rep| supplies.get(rep).is_some();
         reads(Representation::Projection)
             || (reads(Representation::InLists) && self.needs.reads_in())

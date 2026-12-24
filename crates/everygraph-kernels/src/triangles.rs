@@ -33,7 +33,7 @@
 
 use std::num::NonZeroUsize;
 use std::ops::{ControlFlow, Range};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 
 use everygraph_core::{Memory, MemoryKind, NodeArray, SegVec, par, to_f64};
@@ -71,10 +71,11 @@ pub struct Triangles {
 /// Triangles of the undirected graph whose lists `plan` reads, symmetric, one entry per
 /// pair, sorted by id.
 ///
-/// The state, besides the result's two columns: the forward lists (`Forward`), held to
-/// the end, the ranks while they are built (4 bytes a node), a counter per node (8), and
-/// per worker a count per entry of the longest forward list (8). The counted work of the
-/// entry and of its representation adds it up by stage.
+/// The state, besides the result's two columns: the forward lists (`Forward`) until their
+/// triangles are counted, the ranks while they are built (4 bytes a node), a counter per
+/// node (8) and its neighbours (4), and per worker a count per entry of the longest
+/// forward list (8). The counted work of the entry and of its representation adds it up
+/// by stage.
 ///
 /// # Errors
 ///
@@ -85,22 +86,30 @@ pub fn triangles<S: Source>(
     settings: Settings,
 ) -> Result<Triangles, Error> {
     let forward = orient(plan, None, memory, settings.batch_entries)?;
-    count_all(&forward, memory, settings)
+    let tally = count(&forward, memory, settings)?;
+    drop(forward);
+    coefficients(tally, memory)
 }
 
-/// The triangles of the undirected graph of `forward`, and its clustering coefficients.
-fn count_all(forward: &Forward, memory: &Memory, settings: Settings) -> Result<Triangles, Error> {
-    let (counts, total) = count(forward, memory, settings)?;
+/// The triangles of the undirected graph of `tally`, and its clustering coefficients.
+fn coefficients(tally: Tally, memory: &Memory) -> Result<Triangles, Error> {
+    let Tally {
+        counts,
+        neighbours,
+        total,
+    } = tally;
     let c = one_segment(&counts)?;
     let triangles = NodeArray::try_from_fn(memory, "triangles", c.len(), |v| c[v].load(Relaxed))?;
     drop(counts);
-    let k = one_segment(&forward.neighbours)?;
+    let k = one_segment(&neighbours)?;
     let t = one_segment(&triangles)?;
     let clustering = NodeArray::try_from_fn(memory, "clustering", k.len(), |v| {
-        ratio(2 * t[v], pairs(k[v]))
+        ratio(2 * t[v], pairs(k[v].load(Relaxed)))
     })?;
     let wedges: u128 = sum_chunks(memory, k.len(), |r| {
-        k[r].iter().map(|&k| u128::from(pairs(k) / 2)).sum()
+        (k[r].iter())
+            .map(|k| u128::from(pairs(k.load(Relaxed)) / 2))
+            .sum()
     })?;
     #[expect(clippy::cast_precision_loss, reason = "one rounding of each sum")]
     let transitivity = if wedges == 0 {
@@ -121,7 +130,7 @@ fn count_all(forward: &Forward, memory: &Memory, settings: Settings) -> Result<T
 /// among its neighbours in either direction, over `k'(k' − 1)`; 0 where `k' < 2`.
 ///
 /// The state is that of [`triangles`] with a byte more per forward entry, the arcs of
-/// its pair, and one result column, which it holds once the forward lists are freed.
+/// its pair, and one result column.
 ///
 /// # Errors
 ///
@@ -133,14 +142,14 @@ pub fn directed_clustering<'s, 'g, S: Source>(
     settings: Settings,
 ) -> Result<NodeArray<f64>, Error> {
     let forward = orient(out, Some(inn), memory, settings.batch_entries)?;
-    let (counts, _) = count(&forward, memory, settings)?;
-    let neighbours = forward.into_neighbours();
-    let (c, k) = (one_segment(&counts)?, one_segment(&neighbours)?);
+    let tally = count(&forward, memory, settings)?;
+    drop(forward);
+    let (c, k) = (one_segment(&tally.counts)?, one_segment(&tally.neighbours)?);
     Ok(NodeArray::try_from_fn(
         memory,
         "clustering",
         k.len(),
-        |v| ratio(c[v].load(Relaxed), pairs(k[v])),
+        |v| ratio(c[v].load(Relaxed), pairs(k[v].load(Relaxed))),
     )?)
 }
 
@@ -168,16 +177,13 @@ fn sum_chunks(
 
 /// The forward lists, by node id: for each node, the ranks of its neighbours of higher
 /// rank, in increasing order, and, merged from both lists of a directed graph, the arcs of
-/// each pair; with what a count needs of the graph besides, so that it reads no edges.
-/// They hold 16 bytes a node, and 4 a pair or 5 with its arcs.
+/// each pair. They hold 12 bytes a node, and 4 a pair or 5 with its arcs.
 struct Forward {
     offsets: NodeArray<u64>,
     targets: NodeArray<u32>,
     arcs: Option<NodeArray<u8>>,
     /// The node of each rank.
     nodes: NodeArray<u32>,
-    /// Each node's neighbours other than itself, `k'`.
-    neighbours: NodeArray<u32>,
     /// The longest list.
     longest: u64,
 }
@@ -189,12 +195,6 @@ impl Forward {
             + self.targets.reserved_bytes()
             + self.arcs.as_ref().map_or(0, NodeArray::reserved_bytes)
             + self.nodes.reserved_bytes()
-            + self.neighbours.reserved_bytes()
-    }
-
-    /// Each node's neighbours, the rest freed.
-    fn into_neighbours(self) -> NodeArray<u32> {
-        self.neighbours
     }
 }
 
@@ -215,7 +215,6 @@ fn orient<'s, 'g, S: Source>(
     let (ranked, nodes) = ranks(out, inn, memory)?;
     let (rank, by_rank) = (one_segment(&ranked)?, one_segment(&nodes)?);
     let before = |a: u32, b: u32| rank[ix(a.into())] < rank[ix(b.into())];
-    let mut neighbours = NodeArray::try_from_fn(memory, "triangle neighbours", n, |_| 0_u32)?;
     let mut offsets = NodeArray::try_from_fn(memory, "forward offsets", n + 1, |_| 0_u64)?;
     // The chunks are the scans' tasks, so that a stream reads each window once.
     let read = Read {
@@ -232,16 +231,8 @@ fn orient<'s, 'g, S: Source>(
     })?;
     {
         let at = one_segment_mut(&mut offsets)?;
-        let k = one_segment_mut(&mut neighbours)?;
-        let rows = (&mut at[1..], k);
-        read.by_nodes(rows, one_segment(&ends)?, |first, (at, k), v, row| {
-            let (mut forward, mut all) = (0_u64, 0_u32);
-            for u in row {
-                all += 1;
-                forward += u64::from(before(v, u));
-            }
-            let i = ix((v - first).into());
-            (at[i], k[i]) = (forward, all);
+        read.by_nodes(&mut at[1..], one_segment(&ends)?, |first, at, v, row| {
+            at[ix((v - first).into())] = row.map(|u| u64::from(before(v, u))).sum();
         })?;
     }
     let at = one_segment_mut(&mut offsets)?;
@@ -293,7 +284,6 @@ fn orient<'s, 'g, S: Source>(
         targets,
         arcs,
         nodes,
-        neighbours,
         longest,
     })
 }
@@ -491,21 +481,30 @@ impl Iterator for Neighbours<'_> {
     }
 }
 
-/// Counts the triangles of `forward`: per node, `T(v)`, or the arcs among its
-/// neighbours on a directed graph; and the triangles of the graph.
-fn count(
-    forward: &Forward,
-    memory: &Memory,
-    settings: Settings,
-) -> Result<(NodeArray<AtomicU64>, u64), Error> {
+/// What [`count`] counts of a graph.
+struct Tally {
+    /// Per node, `T(v)`, or the arcs among its neighbours on a directed graph.
+    counts: NodeArray<AtomicU64>,
+    /// Each node's neighbours other than itself, `k'`.
+    neighbours: NodeArray<AtomicU32>,
+    /// The triangles of the graph.
+    total: u64,
+}
+
+/// Counts the triangles of `forward`, and each node's neighbours: those of its own list,
+/// and the nodes whose lists hold it.
+fn count(forward: &Forward, memory: &Memory, settings: Settings) -> Result<Tally, Error> {
     let at = one_segment(&forward.offsets)?;
     let raw = Raw::new(at, one_segment(&forward.targets)?)?;
     let arcs = forward.arcs.as_ref().map(one_segment).transpose()?;
     let n = at.len() - 1;
     let counts = NodeArray::try_from_fn(memory, "triangle counts", n, |_| AtomicU64::new(0))?;
+    let neighbours =
+        NodeArray::try_from_fn(memory, "triangle neighbours", n, |_| AtomicU32::new(0))?;
     let longest = ix(forward.longest);
     let total = EdgeMap::with(&raw, memory, settings, |plan| {
         let counter = plan.per_node(one_segment(&counts)?)?;
+        let degree = plan.per_node(one_segment(&neighbours)?)?;
         let by_rank = plan.per_node(one_segment(&forward.nodes)?)?;
         let arc = |e: usize| arcs.map_or(1, |a| u64::from(a[e]));
         plan.scan_with(
@@ -514,6 +513,15 @@ fn count(
             || SegVec::new(memory, "triangle scratch"),
             |own: &mut u64, (), _, row, worker| {
                 let fv = row.list;
+                let mut higher = 0;
+                for &u in fv {
+                    let Some(u) = plan.node(by_rank[u]) else {
+                        return ControlFlow::Break(Error::Invalid("a rank without its node"));
+                    };
+                    degree[u].fetch_add(1, Relaxed);
+                    higher += 1;
+                }
+                degree[row.node].fetch_add(higher, Relaxed);
                 if fv.len() < 2 {
                     return ControlFlow::Continue(());
                 }
@@ -565,7 +573,11 @@ fn count(
             },
         )
     })?;
-    Ok((counts, total))
+    Ok(Tally {
+        counts,
+        neighbours,
+        total,
+    })
 }
 
 /// Calls `found(j, q)` for each `a[j] == b[q]`, in order, of two lists sorted without

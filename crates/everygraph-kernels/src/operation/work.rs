@@ -396,6 +396,11 @@ pub struct Stage {
     pub readers: u64,
     /// Its passes over the lists it reads, in order.
     pub passes: Vec<Pass>,
+    /// Whether it reads what the entry declares of its own ([`Needs::own`]). The stages
+    /// after the last that does hold it only for a session to keep.
+    ///
+    /// [`Needs::own`]: super::Needs::own
+    pub reads_own: bool,
 }
 
 impl Work {
@@ -409,6 +414,7 @@ impl Work {
                 holders,
                 readers,
                 passes,
+                reads_own: true,
             }],
         }
     }

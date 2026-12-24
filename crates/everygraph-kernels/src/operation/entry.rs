@@ -355,8 +355,8 @@ impl Call {
         (self.entry.work)(&self.args, counts)
     }
 
-    /// Runs its kernel on `lanes`, as [`Kernel::run`]. A representation that its entry
-    /// declares and `lanes` lack is built from them first, for this call alone.
+    /// Runs its kernel on `lanes`, as [`Kernel::run`]. The representations that its entry
+    /// declares are built from them first, for this call alone.
     ///
     /// # Errors
     ///
@@ -369,15 +369,11 @@ impl Call {
         memory: &Memory,
     ) -> Result<Output, Error> {
         let needs = self.needs(lanes.directed).unwrap_or(Needs::OUT);
-        let mut built = Vec::new();
+        let mut own = Vec::new();
         for &d in needs.declared() {
-            if lanes.own.iter().all(|(given, _)| *given != d) {
-                let (value, _) = S::run(d.build, &Args::NONE, lanes, memory)?;
-                built.push((d, value));
-            }
+            let (value, _) = S::run(d.build, &Args::NONE, lanes, memory)?;
+            own.push(Own::alone(d, value));
         }
-        let built = built.iter().map(|(d, value)| (*d, &**value));
-        let own: Vec<Own<'_>> = lanes.own.iter().copied().chain(built).collect();
         let lanes = KernelInput {
             own: &own,
             ..*lanes

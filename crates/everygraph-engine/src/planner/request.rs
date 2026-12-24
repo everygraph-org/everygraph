@@ -268,6 +268,8 @@ pub struct RunCounts {
     /// The threads the call takes when its plan fits: a refusal at the checkpoint offers
     /// the budget for all of them beside the smallest (P-14).
     pub(super) all: NonZeroUsize,
+    /// Whether the run builds what its entry declares of its own for the call alone.
+    pub(super) own_alone: bool,
 }
 
 /// A representation that a session holds, and so counts in every plan

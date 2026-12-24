@@ -269,6 +269,7 @@ impl Plan {
                 lists: counted.lists,
                 window: self.window,
                 all: super::first_threads(&self.graph, &self.machine, &self.request),
+                own_alone: self.own_alone,
             }),
             force: Force {
                 regime: Some(self.regime),

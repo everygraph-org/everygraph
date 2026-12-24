@@ -42,7 +42,7 @@ pub use crate::result::{
 };
 
 pub use capabilities::{Capabilities, Category, DETERMINISTIC, REGIMES, Regime, Stability};
-pub use derived::{Building, BuiltValue, Derived, Own};
+pub use derived::{Building, BuiltValue, Derived, Lent, Own};
 pub use entry::{Call, Entry, Returns, Shape};
 pub use needs::{Needs, Representation, Unsupported, Usage};
 pub use param::{Arg, ArgError, Args, Key, Kind, Literal, Param, Range, Type, Value, Wants, kind};

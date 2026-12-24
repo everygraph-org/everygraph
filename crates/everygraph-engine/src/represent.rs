@@ -218,7 +218,7 @@ pub const DERIVED: [Derived; 4] = [
 ];
 
 impl From<&'static operation::Derived> for Derived {
-    /// One that an entry declares, which a session always keeps.
+    /// One that an entry declares, which a session keeps.
     fn from(d: &'static operation::Derived) -> Self {
         Self {
             rep: Representation::Own(d),

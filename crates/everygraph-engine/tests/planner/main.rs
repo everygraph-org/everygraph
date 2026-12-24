@@ -1074,15 +1074,15 @@ fn smallest_budget(s: &Stored, op: &Call) -> u64 {
         threads: Some(threads(1)),
         ..Force::default()
     };
-    let on_map = plan(PLENTY, one).peak_bytes();
+    let on = |regime| {
+        let regime = Some(regime);
+        plan(1, Force { regime, ..one }).peak_bytes()
+    };
+    let on_map = on(Regime::Mapped);
     if plan(1, Force::default()).regime() != Regime::Streamed {
         return on_map;
     }
-    let stream = Force {
-        regime: Some(Regime::Streamed),
-        ..one
-    };
-    let on_stream = plan(1, stream).peak_bytes();
+    let on_stream = on(Regime::Streamed);
     assert!(on_stream < on_map, "{}", op.name());
     on_stream
 }

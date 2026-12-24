@@ -200,3 +200,66 @@ fn a_second_count_of_triangles_reads_the_forward_lists_alone() {
     let (_, kept) = again(alone);
     assert_eq!(kept, [forward]);
 }
+
+/// Where a run cannot hold the forward lists to its end, it builds them for its call
+/// alone and frees them once their triangles are counted: triangles then needs no more
+/// than a run that never keeps them. The session loses those it kept, and keeps none until
+/// a call that they fit to its end. The plan of the run under way decides the same.
+#[test]
+fn forward_lists_that_do_not_fit_to_the_end_are_freed_once_read() {
+    let s = path(20_001);
+    let n = 20_001;
+    let op = call("triangles", Vec::new());
+    let forward = Representation::Own(op.needs(false).unwrap().declared()[0]);
+    let force = Force {
+        tier: Some(Tier::Compressed),
+        regime: Some(Regime::Mapped),
+        ..ONE()
+    };
+    let reference = bits(&s.in_memory(&op).unwrap());
+    let lists = |plan: &Plan, name| {
+        let stage = plan.stages().iter().find(|s| s.name == name).unwrap();
+        let lists = stage.holders.iter().find(|h| h.name == "forward lists");
+        lists.map(planner::PlanHolder::planned)
+    };
+    let mut session = Session::new();
+    let (keeps, got, _) = planned(&s, &op, PLENTY, force, &mut session);
+    assert_eq!(got.unwrap(), reference);
+    assert_eq!(keeps.supply(forward), Some(planner::Supply::Build));
+    assert!(lists(&keeps, "triangles").is_some());
+    assert_eq!(lists(&keeps, "clustering"), lists(&keeps, "triangles"));
+    let enough = keeps.peak_bytes();
+    // The counters, the neighbours and the lists, against the result, the neighbours and
+    // the lists.
+    let least = named_budget_runs("triangles", &s, &op, force, &reference);
+    assert!(enough - least > 7 * n, "{enough} {least}");
+    for (budget, kept) in [(enough - 1, None), (least, None), (enough, Some(forward))] {
+        let (plan, got, _) = planned(&s, &op, budget, force, &mut session);
+        assert_eq!(got.unwrap(), reference);
+        let held: Vec<_> = session.held().map(|(rep, _)| rep).collect();
+        assert_eq!(held, Vec::from_iter(kept), "{budget}");
+        let alone = kept.is_none();
+        let supply = if alone {
+            planner::Supply::Alone
+        } else {
+            planner::Supply::Build
+        };
+        assert_eq!(plan.supply(forward), Some(supply));
+        assert_eq!(lists(&plan, "triangles"), lists(&keeps, "triangles"));
+        assert_eq!(lists(&plan, "clustering").is_none(), alone);
+        let how = if alone {
+            json!({"code": "passes", "low": 2, "high": 2})
+        } else {
+            json!({"code": "built", "for": "calls"})
+        };
+        assert_eq!(step(&plan, "orient the edges into memory"), Some(how));
+        check_schema("plan:1", &json(&plan.to_json()));
+        let under_way = plan.counted(counting::said(&[]));
+        assert!(under_way.fits(), "{under_way:?}");
+        assert_eq!(under_way.supply(forward), Some(supply));
+    }
+    // The session keeps them again: a call that they do not fit drops them first.
+    let (plan, got, _) = planned(&s, &op, enough - 1, force, &mut session);
+    assert_eq!(got.unwrap(), reference);
+    assert!(plan.drops(forward) && session.held().next().is_none());
+}

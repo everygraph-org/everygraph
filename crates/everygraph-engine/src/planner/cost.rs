@@ -52,11 +52,9 @@ pub(super) struct Cost {
     pub builds: Vec<Build>,
     /// The stages of the kernel's phase, in order: one at least.
     pub stages: Vec<StageCost>,
-    /// The representations that each of them holds, built first or kept by the session, in
-    /// the order of their declarations, and the pages that the arrays of those built are
-    /// rounded to.
-    pub held: Vec<(Representation, PlanHolder)>,
-    pub held_pages: u64,
+    /// The representations that they hold, built first or kept by the session, in the order
+    /// of their declarations.
+    pub held: Vec<HeldRep>,
     /// Bytes of the result kept in the graph file.
     pub output: u64,
     /// Bytes of the compressed data parts the run reads from the file.
@@ -79,6 +77,21 @@ pub(super) struct Build {
     pub reads: Option<Estimate>,
     /// What its stage holds.
     pub stage: StageCost,
+}
+
+/// A representation that the kernel's phase holds.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HeldRep {
+    /// Which.
+    pub rep: Representation,
+    /// What it holds.
+    pub holder: PlanHolder,
+    /// The most that rounding its arrays to pages adds; 0 when the session kept it, whose
+    /// count is rounded.
+    pub pages: u64,
+    /// Whether the run holds it to its end and the session keeps it; else the run frees it
+    /// after the last stage that reads it.
+    pub kept: bool,
 }
 
 /// What a stage of a run holds in the ledger, besides what every stage holds.
@@ -125,34 +138,35 @@ pub(super) struct On<'a> {
 impl Cost {
     /// The cost of `call`, which `needs` what it says, on what `on` says, with the
     /// derived representations of `supplies`. Each stage holds, besides its own state,
-    /// every representation the run takes from the session or has built before it.
+    /// every representation the run takes from the session or has built before it, but one
+    /// of this call alone that no stage reads from there on.
     pub(super) fn of(call: &Call, needs: &Needs, on: &On<'_>, supplies: &Supplies) -> Self {
         let On { graph, pages, .. } = *on;
         let mut data = graph.data_bytes;
-        let mut held: Vec<(Representation, PlanHolder)> = supplies.kept().collect();
-        let mut held_pages = 0;
+        let mut held: Vec<HeldRep> = supplies.kept().collect();
         let mut builds: Vec<Build> = Vec::new();
         let mut columns = Vec::new();
         for (d, supply) in supplies.iter() {
-            match (supply, d.work, d.kept) {
+            match (supply, d.kept, d.work) {
                 (Supply::Held, ..) => {}
                 (Supply::File, ..) => data += (d.in_file)(graph).unwrap_or(0),
-                (Supply::Build, Work::Lists(work), None) => {
-                    columns.push(work(graph, on.threads.get()));
-                }
-                (Supply::Build, _, None) => {}
-                (Supply::Build, _, Some(kept)) => {
+                (_, None, Work::Lists(work)) => columns.push(work(graph, on.threads.get())),
+                (_, None, Work::Own(_)) => {}
+                (_, Some(kept), _) => {
                     let made = Made::of(d, &kept, on, supplies);
                     let mut stage = made.stage;
-                    stage.held.splice(0..0, held.iter().map(|&(_, h)| h));
-                    stage.pages += held_pages;
+                    stage.hold(&held);
                     builds.push(Build {
                         rep: d.rep,
                         reads: made.reads,
                         stage,
                     });
-                    held.push((d.rep, made.held));
-                    held_pages += made.pages;
+                    held.push(HeldRep {
+                        rep: d.rep,
+                        holder: made.held,
+                        pages: made.pages,
+                        kept: supply == Supply::Build,
+                    });
                 }
             }
         }
@@ -175,14 +189,14 @@ impl Cost {
             Some(b) => PlanHolder::exact(h.name, b.max(h.least(counts))),
             None => PlanHolder::of(h, counts, ahead),
         };
-        let stage = |s: &Stage| {
+        let stage = |(i, s): (usize, &Stage)| {
             let words = (s.name.unwrap_or(call.name()), s.step);
             let mut stage = reader.stage(words, &s.holders, plan, s.readers, &s.passes);
-            stage.held = held.iter().map(|&(_, h)| h).collect();
-            stage.pages += held_pages;
+            let read = work.stages[i..].iter().any(|s| s.reads_own);
+            stage.hold(held.iter().filter(|h| h.kept || read));
             stage
         };
-        let mut stages: Vec<StageCost> = work.stages.iter().map(stage).collect();
+        let mut stages: Vec<StageCost> = work.stages.iter().enumerate().map(stage).collect();
         // A column is built once the kernel is done, in its last stage: it holds its
         // buffers beside the readers'.
         if let Some(last) = stages.last_mut() {
@@ -226,7 +240,6 @@ impl Cost {
             builds,
             stages,
             held,
-            held_pages,
         }
     }
 
@@ -243,9 +256,9 @@ impl Cost {
         self.stages.iter().map(StageCost::more).max().unwrap_or(0)
     }
 
-    /// What the plan counts for the representations the kernel's phase holds.
-    pub(super) fn held_bytes(&self) -> u64 {
-        self.held.iter().map(|(_, h)| h.planned()).sum()
+    /// The representations that the session keeps of the run.
+    pub(super) fn kept(&self) -> impl Iterator<Item = &HeldRep> {
+        self.held.iter().filter(|h| h.kept)
     }
 }
 
@@ -337,7 +350,7 @@ impl<'a> Reader<'a> {
         let in_file = supplies.iter().filter(|(d, _)| merged || needs.uses(d.rep));
         let in_file = in_file.filter_map(|(d, supply)| match supply {
             Supply::File => (d.in_file)(on.graph),
-            Supply::Held | Supply::Build => None,
+            Supply::Held | Supply::Build | Supply::Alone => None,
         });
         Self {
             data: on.graph.data_bytes + in_file.sum::<u64>(),
@@ -469,6 +482,16 @@ impl StageCost {
         }
     }
 
+    /// Holds `held` too, before what it holds.
+    fn hold<'h>(&mut self, held: impl IntoIterator<Item = &'h HeldRep>) {
+        let own = std::mem::take(&mut self.held);
+        for h in held {
+            self.held.push(h.holder);
+            self.pages += h.pages;
+        }
+        self.held.extend(own);
+    }
+
     /// What the plan counts for its own holders ([`PlanHolder::planned`]).
     pub(super) fn state_bytes(&self) -> u64 {
         self.state.iter().map(PlanHolder::planned).sum()
@@ -477,8 +500,12 @@ impl StageCost {
     /// Its state: its own and the representations it holds, with the pages their arrays
     /// are rounded to.
     pub(super) fn bytes(&self) -> u64 {
-        let held: u64 = self.held.iter().map(PlanHolder::planned).sum();
-        self.state_bytes() + held + self.pages
+        self.state_bytes() + self.held_bytes() + self.pages
+    }
+
+    /// What the plan counts for the representations it holds.
+    pub(super) fn held_bytes(&self) -> u64 {
+        self.held.iter().map(PlanHolder::planned).sum()
     }
 
     /// What the elastic holders take beyond their least when the budget has room.

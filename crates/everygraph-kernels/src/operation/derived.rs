@@ -4,6 +4,8 @@
 
 use std::any::Any;
 use std::fmt;
+use std::ops::Deref;
+use std::sync::{Mutex, PoisonError};
 
 use super::{Counts, Holder, KernelRunner, Needs, Pass};
 #[cfg(doc)]
@@ -13,8 +15,8 @@ use super::{Entry, Kernel, KernelInput, Representation, Usage};
 /// the entries that read it (ADR 0032, point 2): the oriented lists of triangles. An entry
 /// names it in its needs ([`Needs::own`]), and its kernel takes it from its input
 /// ([`KernelInput::own`]). The engine builds it in a stage of its own before the kernel
-/// runs, and a session keeps it for later calls; what a kernel wants for one call alone is
-/// a stage of its work.
+/// runs, and a session keeps it for later calls while it fits; what no other call reads is
+/// a stage of a kernel's work.
 ///
 /// Two declarations of one name are one representation. The registry checks what a
 /// declaration says (`everygraph-engine`'s tests): its name is its own, and it reads no
@@ -57,9 +59,68 @@ pub struct Building {
 /// in.
 pub type BuiltValue = (Box<dyn Any + Send + Sync>, u64);
 
-/// A representation that an entry declares, with its value, as a kernel is given it
+/// A representation that an entry declares, with its value, as a run gives it to a kernel
 /// ([`KernelInput::own`]).
-pub type Own<'p> = (&'static Derived, &'p (dyn Any + Send + Sync));
+#[derive(Debug)]
+pub struct Own<'p> {
+    pub(super) declared: &'static Derived,
+    value: Value<'p>,
+}
+
+#[derive(Debug)]
+enum Value<'p> {
+    Kept(&'p (dyn Any + Send + Sync)),
+    Alone(Mutex<Option<Box<dyn Any + Send + Sync>>>),
+}
+
+impl<'p> Own<'p> {
+    /// The `value` of `declared` that a session keeps.
+    #[must_use]
+    pub fn kept(declared: &'static Derived, value: &'p (dyn Any + Send + Sync)) -> Self {
+        let value = Value::Kept(value);
+        Self { declared, value }
+    }
+
+    /// The `value` of `declared` built for the call alone: the kernel's, once.
+    #[must_use]
+    pub fn alone(declared: &'static Derived, value: Box<dyn Any + Send + Sync>) -> Self {
+        let value = Value::Alone(Mutex::new(Some(value)));
+        Self { declared, value }
+    }
+
+    /// The value as its build made it; `None` for another type, and for one of the call
+    /// alone that its kernel took before.
+    pub(super) fn lend<T: 'static>(&self) -> Option<Lent<'p, T>> {
+        match &self.value {
+            Value::Kept(value) => value.downcast_ref().map(Lent::Kept),
+            Value::Alone(value) => {
+                let taken = value.lock().unwrap_or_else(PoisonError::into_inner).take();
+                taken?.downcast().ok().map(Lent::Alone)
+            }
+        }
+    }
+}
+
+/// The value of a representation that an entry declares, as its kernel holds it. A kernel
+/// drops it when it has read it: one built for the call alone is freed then.
+#[derive(Debug)]
+pub enum Lent<'p, T> {
+    /// A session keeps it.
+    Kept(&'p T),
+    /// Of this call alone.
+    Alone(Box<T>),
+}
+
+impl<T> Deref for Lent<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        match self {
+            Self::Kept(value) => value,
+            Self::Alone(value) => value,
+        }
+    }
+}
 
 impl PartialEq for Derived {
     fn eq(&self, other: &Self) -> bool {

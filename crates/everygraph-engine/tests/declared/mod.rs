@@ -362,6 +362,7 @@ pub mod rating {
                     holders: vec![Holder::exact("copies", Bytes::nodes(24), &["copies"])],
                     readers: 0,
                     passes: Vec::new(),
+                    reads_own: true,
                 },
                 Stage {
                     name: None,
@@ -369,6 +370,7 @@ pub mod rating {
                     holders: vec![Holder::exact("rates", Bytes::nodes(8), &["rates"])],
                     readers: 0,
                     passes: Vec::new(),
+                    reads_own: true,
                 },
             ],
         },
@@ -386,7 +388,7 @@ pub mod rating {
             lanes: &KernelInput<'_, '_, '_, S>,
             memory: &Memory,
         ) -> Result<Output, Error> {
-            let lengths: &NodeArray<u64> = lanes.own(&LENGTHS)?;
+            let lengths = lanes.own::<NodeArray<u64>>(&LENGTHS)?;
             let n = lengths.len();
             let copies = NodeArray::try_from_fn(memory, "copies", 3 * n, |i| lengths[i % n])?;
             let longest = copies.iter().fold(1, |a, &b| a.max(b)) as f64;

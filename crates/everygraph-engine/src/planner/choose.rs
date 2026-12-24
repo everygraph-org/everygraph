@@ -8,7 +8,7 @@ use everygraph_core::{AccessHint, FileBytes, ReadMode};
 use everygraph_kernels::edge_map::{Compressed, Settings};
 use everygraph_kernels::operation::{Access, Call, Needs, Regime, Representation, Shape, Usage};
 
-use super::cost;
+use super::cost::{self, HeldRep};
 use super::read_mode::{ReadWhy, Resident, files, in_place, page_cache, read_mode};
 use super::{
     Estimate, GraphFacts, Machine, OPENING, Origin, Phase, Plan, PlanHolder, RESULT, Request,
@@ -25,6 +25,9 @@ pub enum Supply {
     Held,
     /// The run builds it first, and the session keeps it.
     Build,
+    /// The run builds it for its call alone: a column of the result, or what an entry
+    /// declares of its own, which the run frees after the last stage that reads it.
+    Alone,
 }
 
 /// The derived representations that a plan reads, in the order of the declarations.
@@ -54,15 +57,19 @@ impl Supplies {
 
     /// What it takes from the session, as the holder of a plan: what the session holds of
     /// it, not what the graph's counts say, so that statistics that lie do not change it.
-    pub(super) fn kept(&self) -> impl Iterator<Item = (Representation, PlanHolder)> + '_ {
+    pub(super) fn kept(&self) -> impl Iterator<Item = HeldRep> + '_ {
         let kept = |s: &Supplied| {
             let holds = s.declared.kept.filter(|_| s.from == Supply::Held)?.holds;
-            let holder = PlanHolder {
-                before: true,
-                per_node: false,
-                ..PlanHolder::exact(holds, s.held)
-            };
-            Some((s.declared.rep, holder))
+            Some(HeldRep {
+                rep: s.declared.rep,
+                holder: PlanHolder {
+                    before: true,
+                    per_node: false,
+                    ..PlanHolder::exact(holds, s.held)
+                },
+                pages: 0,
+                kept: true,
+            })
         };
         self.0.iter().filter_map(kept)
     }
@@ -80,13 +87,18 @@ impl Supplies {
 /// session, else by a build. It reads what it reads only when it is there, from the file,
 /// or built for the call alone when the session does not keep it and what it is built from
 /// is supplied. A run on the raw tier needs the raw copy, and reads no form of the lists
-/// that holds the in-lists too: such a call is refused there (`cannot_run`).
+/// that holds the in-lists too: such a call is refused there (`cannot_run`). With
+/// `own_alone`, the run builds what the entry declares of its own for the call alone.
 pub(super) fn supplies(
     needs: &Needs,
     graph: &GraphFacts,
     tier: Tier,
     request: &Request,
+    own_alone: bool,
 ) -> Supplies {
+    let alone =
+        |d: &Derived| d.kept.is_none() || (own_alone && matches!(d.rep, Representation::Own(_)));
+    let held = |d: &Derived| usable(request, d.rep).filter(|_| !alone(d));
     let both_ways = graph.directed && tier == Tier::Compressed;
     let declared = || represent::declared(needs).filter(|d| both_ways || !d.both_ways);
     let in_file = |d: &Derived| (d.in_file)(graph).is_some();
@@ -98,13 +110,13 @@ pub(super) fn supplies(
         if needs.get(d.rep) == Usage::Needs {
             needed.push(d.rep);
         }
-        if needed.contains(&d.rep) && !in_file(&d) && usable(request, d.rep).is_none() {
+        if needed.contains(&d.rep) && !in_file(&d) && held(&d).is_none() {
             needed.extend(Representation::ALL.iter().filter(|&&rep| d.from.uses(rep)));
         }
     }
     let mut supplies = Supplies::default();
     for d in declared() {
-        let (needed, held) = (needed.contains(&d.rep), usable(request, d.rep));
+        let (needed, held) = (needed.contains(&d.rep), held(&d));
         let built_from = || {
             let mut from = Representation::ALL.iter().filter(|&&rep| d.from.uses(rep));
             from.all(|&rep| supplies.get(rep).is_some())
@@ -114,7 +126,11 @@ pub(super) fn supplies(
         } else if needed && held.is_some() {
             Supply::Held
         } else if needed || (needs.uses(d.rep) && d.kept.is_none() && built_from()) {
-            Supply::Build
+            if alone(&d) {
+                Supply::Alone
+            } else {
+                Supply::Build
+            }
         } else {
             continue;
         };
@@ -152,15 +168,12 @@ struct Stream {
     budget: u64,
 }
 
-/// The plan of `call` on `threads` threads within `budget`, before the refusal. Its steps
-/// are the module's decisions, in order: what the call needs and where it takes it from
-/// ([`Choice::new`]), what a run costs on each tier ([`Choice::cost`]), the decode tier
-/// ([`Choice::tier`]), the stages in the ledger ([`Choice::stages`]), the plan on a
-/// stream and its read mode ([`Choice::stream`]), the regime ([`Choice::regime`]), how the
-/// run reads ([`Choice::settings`], [`Choice::resident`], the advice) and its phases
-/// ([`Choice::phases`]). `short` says that no plan fits on the fewest threads the call
-/// takes: a stream then reads direct when the budget does not hold it through the page
-/// cache.
+/// The plan of `call` on `threads` threads within `budget`, before the refusal. The session
+/// keeps what the entry declares of its own while the run that holds it to its end fits;
+/// else the run builds it for the call alone, and what the session kept of it is dropped
+/// first. A run under way goes on as it was planned. `short` says that no plan fits on the
+/// fewest threads the call takes: a stream then reads direct when the budget does not hold
+/// it through the page cache.
 pub(super) fn choose(
     call: &Call,
     graph: &GraphFacts,
@@ -170,7 +183,39 @@ pub(super) fn choose(
     threads: NonZeroUsize,
     short: bool,
 ) -> Plan {
-    let c = Choice::new(call, graph, machine, request, budget, threads, short);
+    let mut c = Choice::new(call, graph, machine, request, budget, threads, short);
+    if let Some(counted) = c.counted() {
+        c.own_alone = counted.own_alone;
+        return planned(&c);
+    }
+    let kept = planned(&c);
+    if kept.peak_bytes() <= budget || c.needs.declared().is_empty() {
+        return kept;
+    }
+    c.own_alone = true;
+    let alone = planned(&c);
+    if alone.peak_bytes() < kept.peak_bytes() {
+        alone
+    } else {
+        kept
+    }
+}
+
+/// The plan of `c`. Its steps are the module's decisions, in order: what the call needs and
+/// where it takes it from ([`Choice::new`]), what a run costs on each tier
+/// ([`Choice::cost`]), the decode tier ([`Choice::tier`]), the stages in the ledger
+/// ([`Choice::stages`]), the plan on a stream and its read mode ([`Choice::stream`]), the
+/// regime ([`Choice::regime`]), how the run reads ([`Choice::settings`],
+/// [`Choice::resident`], the advice) and its phases ([`Choice::phases`]).
+fn planned(c: &Choice<'_>) -> Plan {
+    let Choice {
+        call,
+        graph,
+        machine,
+        request,
+        threads,
+        ..
+    } = *c;
     let (compressed, raw) = (c.cost(Tier::Compressed), c.cost(Tier::Raw));
     let tier = c.tier(&raw, &compressed);
     let cost = if tier == Tier::Raw { raw } else { compressed };
@@ -217,6 +262,7 @@ pub(super) fn choose(
         threads_from: Origin::Default,
         regime,
         tier,
+        own_alone: c.own_alone,
         supplies: c.supplies(tier),
         drops,
         settings,
@@ -243,6 +289,8 @@ struct Choice<'a> {
     threads: NonZeroUsize,
     /// Whether no plan fits on the fewest threads ([`choose`]).
     short: bool,
+    /// Whether the run builds what the entry declares of its own for the call alone.
+    own_alone: bool,
     /// The budget asked for.
     whole: u64,
     /// What a plan that reads the edges in place holds of the file ([`holds`]).
@@ -279,6 +327,7 @@ impl<'a> Choice<'a> {
             request,
             threads,
             short,
+            own_alone: false,
             whole,
             files,
             budget,
@@ -293,7 +342,7 @@ impl<'a> Choice<'a> {
 
     /// Where a run on `tier` takes each representation from.
     fn supplies(&self, tier: Tier) -> Supplies {
-        supplies(&self.needs, self.graph, tier, self.request)
+        supplies(&self.needs, self.graph, tier, self.request, self.own_alone)
     }
 
     /// What a run on `tier` costs.
@@ -367,8 +416,9 @@ impl<'a> Choice<'a> {
                 PlanHolder::exact("rows", self.request.after),
             ];
             if !self.graph.kept {
-                after.extend(cost.held.iter().map(|&(_, h)| h));
-                after.push(PlanHolder::upper(cost::PAGE_ROUNDING, cost.held_pages));
+                after.extend(cost.kept().map(|h| h.holder));
+                let pages = cost.kept().map(|h| h.pages).sum();
+                after.push(PlanHolder::upper(cost::PAGE_ROUNDING, pages));
             }
             stages.push((RESULT, after));
         }
@@ -376,12 +426,12 @@ impl<'a> Choice<'a> {
     }
 
     /// What the session keeps that counts beside the run of `stages` in a ledger of
-    /// `budget`, and what it drops first: what does not fit, and what is of another
-    /// graph. A run under way drops
-    /// nothing: the plan of what it counted counts all that its session keeps. So nothing
-    /// is kept beside a run that has no bound until its checkpoint, where what it needs is
-    /// not known. (A bounded run that goes to its checkpoint has its peak above the
-    /// budget: nothing fits beside it either.)
+    /// `budget`, and what it drops first: what does not fit, what is of another graph, and
+    /// what the run builds for the call alone. A run under way drops nothing: the plan of
+    /// what it counted counts all that its session keeps. So nothing is kept beside a run
+    /// that has no bound until its checkpoint, where what it needs is not known. (A
+    /// bounded run that goes to its checkpoint has its peak above the budget: nothing fits
+    /// beside it either.)
     fn keep_beside(
         &self,
         tier: Tier,
@@ -408,7 +458,7 @@ impl<'a> Choice<'a> {
                 .unwrap_or(0)
                 .saturating_add(self.graph.held);
             let fits = under_way || (!undecided && peak.saturating_add(h.bytes) <= budget);
-            if h.usable && fits {
+            if h.usable && fits && read.get(h.rep) != Some(Supply::Alone) {
                 beside.push(PlanHolder {
                     reclaimable: true,
                     before: true,

@@ -6,7 +6,7 @@ use std::fmt;
 
 use everygraph_core::{InsufficientBudget, Memory, NodeArray};
 
-use super::{Args, Derived, Output, Own};
+use super::{Args, Derived, Lent, Output, Own};
 use crate::edge_map::{Compressed, EdgeMap, Error, Raw, Settings, Source, View};
 
 /// The lists a kernel reads, by plans of one brand: the out-lists, and the in-lists of a
@@ -123,16 +123,20 @@ impl<'p, 's, 'g, S: Source> KernelInput<'p, 's, 'g, S> {
         Self { checkpoint, ..self }
     }
 
-    /// The representation that `declaration` declares, as its build made it.
+    /// The representation that `declaration` declares, as its build made it. A kernel takes
+    /// it once, and drops it at the end of the last stage of its work that reads it
+    /// ([`Stage::reads_own`]).
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] when the input has none, or one of another type: the needs of
-    /// the call do not name it.
-    pub fn own<T: 'static>(&self, declaration: &Derived) -> Result<&'p T, Error> {
+    /// [`Error::Invalid`] when the input has none, or one of another type (the needs of
+    /// the call do not name it), or when the kernel took it before.
+    ///
+    /// [`Stage::reads_own`]: super::Stage::reads_own
+    pub fn own<T: 'static>(&self, declaration: &Derived) -> Result<Lent<'p, T>, Error> {
         (self.own.iter())
-            .find(|(d, _)| *d == declaration)
-            .and_then(|(_, value)| value.downcast_ref())
+            .find(|own| own.declared == declaration)
+            .and_then(Own::lend)
             .ok_or(Error::Invalid("a representation the call did not name"))
     }
 }

@@ -290,15 +290,15 @@ impl Session {
 /// kernel on the plan's tier with its settings and the advice of each phase, calling
 /// `begin` with each phase as it starts. It drops what the session holds first when the
 /// plan says so, or when it is of another graph; it keeps what the run builds in
-/// `session`. A result it computes carries the facts the plan knows (the regime, the
-/// threads, the estimate of what its own budget holds, [`planner::Plan::run_bytes`]), the
-/// passes its kernel made and the bytes its stream read;
-/// with `clock`, started when the call took its graph's session, also the times of
-/// `docs/ux-contract.md` P-20: the fixed cost before the first phase, the wall time, the
-/// processor time of the threads of the call's pool from the first phase on, and the
-/// time its stream waited for reads. The clock is read on each thread of the pool when
-/// the first phase begins and at the end, and twice per read of a stream, never per
-/// list. Its budget's peak is the caller's to add.
+/// `session`, except for what the plan builds for the call alone. A result it computes
+/// carries the facts the plan knows (the regime, the threads, the estimate of what its
+/// own budget holds, [`planner::Plan::run_bytes`]), the passes its kernel made and the
+/// bytes its stream read; with `clock`, started when the call took its graph's session,
+/// also the times of `docs/ux-contract.md` P-20: the fixed cost before the first phase,
+/// the wall time, the processor time of the threads of the call's pool from the first
+/// phase on, and the time its stream waited for reads. The clock is read on each thread
+/// of the pool when the first phase begins and at the end, and twice per read of a
+/// stream, never per list. Its budget's peak is the caller's to add.
 ///
 /// A kernel whose entry declares a checkpoint says there what it counted: the run is
 /// planned again with it ([`planner::Plan::counted`]). When that plan fits, the run
@@ -653,7 +653,8 @@ impl<S: ByteSource> Lists<'_, S> {
 
 /// Runs the kernel of `plan` on its tier: the raw copy of the out-lists, or the compressed
 /// lists of `lists`, held in memory or streamed in the plan's read mode; after the builds
-/// of the representations the plan builds first, for the session to keep. `begin` is
+/// of the representations the plan builds first, for the session to keep or for the kernel
+/// to free. `begin` is
 /// called as each phase starts; a stream's reads are timed by `clock`; the kernel says
 /// what it counted to `gate`.
 fn compute<S: ByteSource + Sync>(
@@ -717,6 +718,7 @@ fn compute<S: ByteSource + Sync>(
         gate,
     };
     let mut passes = 0;
+    let mut own = Vec::new();
     for (d, kept) in plan.builds_first() {
         let in_place = match kept.build {
             Build::Lists(_) => true,
@@ -744,15 +746,20 @@ fn compute<S: ByteSource + Sync>(
         if in_place {
             advise(AccessHint::Normal);
         }
-        session.keep(d.rep, built?);
+        let built = built?;
+        match d.rep {
+            Representation::Own(declared) if plan.supply(d.rep) == Some(Supply::Alone) => {
+                own.push(Own::alone(declared, built.0));
+            }
+            rep => session.keep(rep, built),
+        }
     }
     let needs = plan.needs();
     let in_place = edges.in_place(needs);
     next(in_place);
-    let own = (needs.declared().iter())
-        .map(|&d| Some((d, session.value(Representation::Own(d))?)))
-        .collect::<Option<Vec<_>>>()
-        .ok_or(Error::Invalid("a representation not built"))?;
+    for &d in needs.declared() {
+        own.extend((session.value(Representation::Own(d))).map(|value| Own::kept(d, value)));
+    }
     let kernel = (needs, call.entry().kernel, call.args());
     let (mut output, made) = edges.run(kernel, &own, session)?;
     if plan.builds(Representation::Degrees) {
