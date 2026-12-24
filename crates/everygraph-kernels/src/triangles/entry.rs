@@ -81,7 +81,6 @@ pub(crate) static ENTRY: Entry = Entry::new(
                     Bytes::nodes(16),
                     &["triangles", CLUSTERING],
                 ),
-                neighbours(),
                 Holder::upper("partial sums", Bytes::fixed(sums(c))),
             ]),
         ],
@@ -111,13 +110,16 @@ pub(crate) static DIRECTED: Entry = Entry::new(
                 holders: vec![orienting(c, 5)],
                 readers: 1,
                 passes: orientation(),
-                reads_own: false,
+                left_of_own: None,
             },
             counting(c, Some(lists(5))),
             clustering(vec![
-                counters(),
                 neighbours(),
-                Holder::exact(CLUSTERING, Bytes::nodes(8), &[CLUSTERING]),
+                Holder::exact(
+                    "counters and clustering",
+                    Bytes::nodes(16),
+                    &["triangle counts", CLUSTERING],
+                ),
             ]),
         ],
     },
@@ -137,16 +139,16 @@ pub(crate) static DIRECTED: Entry = Entry::new(
     }
 });
 
-/// The forward lists once built: 12 bytes a node and one offset more, and `per_entry`
+/// The forward lists once built: 16 bytes a node and one offset more, and `per_entry`
 /// bytes an entry of the lists they are built from: 4 a pair, one per two entries of
 /// symmetric lists; 5 with its arcs, as many pairs as entries of the out-lists of a
 /// directed graph at the most.
 fn lists(per_entry: u64) -> Holder {
     Holder::upper(
         FORWARD_LISTS,
-        Bytes::nodes(12).and_entries(per_entry).and(8),
+        Bytes::nodes(16).and_entries(per_entry).and(8),
     )
-    .at_least(Bytes::nodes(12).and(8))
+    .at_least(Bytes::nodes(16).and(8))
 }
 
 /// The forward lists while they are built: beside them, the rank of each node (4 bytes),
@@ -154,8 +156,8 @@ fn lists(per_entry: u64) -> Holder {
 /// each). Before their offsets are made, the degrees and their counting sort take less.
 fn orienting(c: &Counts, per_entry: u64) -> Holder {
     let ends = (u64::from(blocks(c.nodes)) + 1) * 8;
-    let built = Bytes::nodes(16).and_entries(per_entry).and(8 + ends);
-    Holder::upper(FORWARD_LISTS, built).at_least(Bytes::nodes(16).and(8))
+    let built = Bytes::nodes(20).and_entries(per_entry).and(8 + ends);
+    Holder::upper(FORWARD_LISTS, built).at_least(Bytes::nodes(20).and(8))
 }
 
 /// A scan counts each forward list, a scan writes it.
@@ -176,8 +178,7 @@ fn counting(c: &Counts, lists: Option<Holder>) -> Stage {
         c.entries.isqrt().min(c.max_degree.into())
     };
     let own = [
-        counters(),
-        neighbours(),
+        Holder::exact("counters", Bytes::nodes(8), &["triangle counts"]),
         Holder::upper(
             "counts per list position",
             Bytes::ZERO.and_workers(8 * longest),
@@ -189,14 +190,12 @@ fn counting(c: &Counts, lists: Option<Holder>) -> Stage {
         holders: lists.into_iter().chain(own).collect(),
         readers: 0,
         passes: Vec::new(),
-        reads_own: true,
+        left_of_own: None,
     }
 }
 
-fn counters() -> Holder {
-    Holder::exact("counters", Bytes::nodes(8), &["triangle counts"])
-}
-
+/// Each node's neighbours, all that is read of the forward lists once their triangles are
+/// counted.
 fn neighbours() -> Holder {
     Holder::exact("neighbours", Bytes::nodes(4), &["triangle neighbours"])
 }
@@ -209,7 +208,7 @@ fn clustering(holders: Vec<Holder>) -> Stage {
         holders,
         readers: 0,
         passes: Vec::new(),
-        reads_own: false,
+        left_of_own: Some(neighbours()),
     }
 }
 
@@ -243,9 +242,9 @@ impl Kernel for Count {
         memory: &Memory,
     ) -> Result<Output, Error> {
         let forward = lanes.own::<Forward>(&FORWARD)?;
-        let tally = count(&forward, memory, lanes.settings)?;
-        drop(forward);
-        let t = coefficients(tally, memory)?;
+        let counted = count(&forward, memory, lanes.settings)?;
+        let neighbours = forward.part(|f| &f.neighbours, Forward::into_neighbours);
+        let t = coefficients(counted, &neighbours, memory)?;
         Ok(Output::columns(vec![
             ("triangles", Column::U64(t.triangles)),
             (CLUSTERING, Column::F64(t.clustering)),

@@ -396,11 +396,12 @@ pub struct Stage {
     pub readers: u64,
     /// Its passes over the lists it reads, in order.
     pub passes: Vec<Pass>,
-    /// Whether it reads what the entry declares of its own ([`Needs::own`]). The stages
-    /// after the last that does hold it only for a session to keep.
+    /// What is left of the representations that the entry declares ([`Needs::own`]) when no
+    /// session keeps them: `None`, all of them. A stage that says less reads no more of
+    /// them, and no later stage does.
     ///
     /// [`Needs::own`]: super::Needs::own
-    pub reads_own: bool,
+    pub left_of_own: Option<Holder>,
 }
 
 impl Work {
@@ -414,7 +415,7 @@ impl Work {
                 holders,
                 readers,
                 passes,
-                reads_own: true,
+                left_of_own: None,
             }],
         }
     }

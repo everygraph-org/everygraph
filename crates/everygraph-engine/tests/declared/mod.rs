@@ -362,7 +362,7 @@ pub mod rating {
                     holders: vec![Holder::exact("copies", Bytes::nodes(24), &["copies"])],
                     readers: 0,
                     passes: Vec::new(),
-                    reads_own: true,
+                    left_of_own: None,
                 },
                 Stage {
                     name: None,
@@ -370,7 +370,7 @@ pub mod rating {
                     holders: vec![Holder::exact("rates", Bytes::nodes(8), &["rates"])],
                     readers: 0,
                     passes: Vec::new(),
-                    reads_own: true,
+                    left_of_own: None,
                 },
             ],
         },

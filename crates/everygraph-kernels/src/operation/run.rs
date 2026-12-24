@@ -124,15 +124,15 @@ impl<'p, 's, 'g, S: Source> KernelInput<'p, 's, 'g, S> {
     }
 
     /// The representation that `declaration` declares, as its build made it. A kernel takes
-    /// it once, and drops it at the end of the last stage of its work that reads it
-    /// ([`Stage::reads_own`]).
+    /// it once, and drops what a stage of its work says that it no longer reads
+    /// ([`Stage::left_of_own`]) before that stage.
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] when the input has none, or one of another type (the needs of
     /// the call do not name it), or when the kernel took it before.
     ///
-    /// [`Stage::reads_own`]: super::Stage::reads_own
+    /// [`Stage::left_of_own`]: super::Stage::left_of_own
     pub fn own<T: 'static>(&self, declaration: &Derived) -> Result<Lent<'p, T>, Error> {
         (self.own.iter())
             .find(|own| own.declared == declaration)

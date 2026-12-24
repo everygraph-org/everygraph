@@ -111,6 +111,17 @@ pub enum Lent<'p, T> {
     Alone(Box<T>),
 }
 
+impl<'p, T> Lent<'p, T> {
+    /// A part of it: `of` a kept value, or taken `from` one of this call alone, whose rest
+    /// is freed.
+    pub fn part<U>(self, of: fn(&T) -> &U, from: fn(T) -> U) -> Lent<'p, U> {
+        match self {
+            Self::Kept(value) => Lent::Kept(of(value)),
+            Self::Alone(value) => Lent::Alone(Box::new(from(*value))),
+        }
+    }
+}
+
 impl<T> Deref for Lent<'_, T> {
     type Target = T;
 

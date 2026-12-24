@@ -38,7 +38,7 @@
 //!   call. A representation the session keeps counts in every later plan; a plan it does
 //!   not fit beside drops it first. The session keeps what an entry declares of its own
 //!   while the run that holds it to its end fits; else the run builds it for the call
-//!   alone, and frees it after the last stage that reads it.
+//!   alone, and frees what its stages no longer read.
 //! - **The decode tier** (ADR 0004, condition 5): a raw copy of the adjacency, decoded
 //!   into the budget, is built only when the caller forces it ([`Force::tier`]). A BFS
 //!   of the whole graph reads a copy the session already holds, when its plan on the

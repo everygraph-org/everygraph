@@ -89,8 +89,8 @@ pub(super) struct HeldRep {
     /// The most that rounding its arrays to pages adds; 0 when the session kept it, whose
     /// count is rounded.
     pub pages: u64,
-    /// Whether the run holds it to its end and the session keeps it; else the run frees it
-    /// after the last stage that reads it.
+    /// Whether the run holds it to its end and the session keeps it; else the run frees
+    /// what its stages no longer read.
     pub kept: bool,
 }
 
@@ -138,8 +138,8 @@ pub(super) struct On<'a> {
 impl Cost {
     /// The cost of `call`, which `needs` what it says, on what `on` says, with the
     /// derived representations of `supplies`. Each stage holds, besides its own state,
-    /// every representation the run takes from the session or has built before it, but one
-    /// of this call alone that no stage reads from there on.
+    /// every representation the run takes from the session or has built before it; of one
+    /// of this call alone, what the kernel's stage says is left.
     pub(super) fn of(call: &Call, needs: &Needs, on: &On<'_>, supplies: &Supplies) -> Self {
         let On { graph, pages, .. } = *on;
         let mut data = graph.data_bytes;
@@ -189,14 +189,16 @@ impl Cost {
             Some(b) => PlanHolder::exact(h.name, b.max(h.least(counts))),
             None => PlanHolder::of(h, counts, ahead),
         };
-        let stage = |(i, s): (usize, &Stage)| {
+        let alone = held.iter().any(|h| !h.kept);
+        let stage = |s: &Stage| {
             let words = (s.name.unwrap_or(call.name()), s.step);
-            let mut stage = reader.stage(words, &s.holders, plan, s.readers, &s.passes);
-            let read = work.stages[i..].iter().any(|s| s.reads_own);
-            stage.hold(held.iter().filter(|h| h.kept || read));
+            let left = s.left_of_own.iter().filter(|_| alone);
+            let holders: Vec<Holder> = s.holders.iter().chain(left).copied().collect();
+            let mut stage = reader.stage(words, &holders, plan, s.readers, &s.passes);
+            stage.hold((held.iter()).filter(|h| h.kept || s.left_of_own.is_none()));
             stage
         };
-        let mut stages: Vec<StageCost> = work.stages.iter().enumerate().map(stage).collect();
+        let mut stages: Vec<StageCost> = work.stages.iter().map(stage).collect();
         // A column is built once the kernel is done, in its last stage: it holds its
         // buffers beside the readers'.
         if let Some(last) = stages.last_mut() {

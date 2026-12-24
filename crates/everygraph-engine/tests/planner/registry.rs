@@ -555,6 +555,9 @@ fn every_entry_declares_what_the_engine_reads() {
                     assert!(!names.contains(&name), "{} {name}", e.name);
                     names.push(name);
                 }
+                // What a stage says it no longer reads, no later stage reads.
+                let whole = work.stages.iter().map(|s| s.left_of_own.is_none());
+                assert!(whole.is_sorted_by(|a, b| a >= b), "{}", e.name);
                 for h in work.holders() {
                     // An exact holder names the reservations it is checked against.
                     assert!(

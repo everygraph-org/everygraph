@@ -26,7 +26,7 @@ pub enum Supply {
     /// The run builds it first, and the session keeps it.
     Build,
     /// The run builds it for its call alone: a column of the result, or what an entry
-    /// declares of its own, which the run frees after the last stage that reads it.
+    /// declares of its own, of which the run frees what its stages no longer read.
     Alone,
 }
 

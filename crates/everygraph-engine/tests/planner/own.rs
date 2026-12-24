@@ -219,11 +219,12 @@ fn forward_lists_that_do_not_fit_to_the_end_are_freed_once_read() {
         ..ONE()
     };
     let reference = bits(&s.in_memory(&op).unwrap());
-    let lists = |plan: &Plan, name| {
+    let holds = |plan: &Plan, name, holder| {
         let stage = plan.stages().iter().find(|s| s.name == name).unwrap();
-        let lists = stage.holders.iter().find(|h| h.name == "forward lists");
-        lists.map(planner::PlanHolder::planned)
+        let held = stage.holders.iter().find(|h| h.name == holder);
+        held.map(planner::PlanHolder::planned)
     };
+    let lists = |plan: &Plan, name| holds(plan, name, "forward lists");
     let mut session = Session::new();
     let (keeps, got, _) = planned(&s, &op, PLENTY, force, &mut session);
     assert_eq!(got.unwrap(), reference);
@@ -231,8 +232,8 @@ fn forward_lists_that_do_not_fit_to_the_end_are_freed_once_read() {
     assert!(lists(&keeps, "triangles").is_some());
     assert_eq!(lists(&keeps, "clustering"), lists(&keeps, "triangles"));
     let enough = keeps.peak_bytes();
-    // The counters, the neighbours and the lists, against the result, the neighbours and
-    // the lists.
+    // The result and the lists, 16 bytes a node and what the lists hold, against the
+    // counters, 8 bytes a node, and the lists.
     let least = named_budget_runs("triangles", &s, &op, force, &reference);
     assert!(enough - least > 7 * n, "{enough} {least}");
     for (budget, kept) in [(enough - 1, None), (least, None), (enough, Some(forward))] {
@@ -249,6 +250,8 @@ fn forward_lists_that_do_not_fit_to_the_end_are_freed_once_read() {
         assert_eq!(plan.supply(forward), Some(supply));
         assert_eq!(lists(&plan, "triangles"), lists(&keeps, "triangles"));
         assert_eq!(lists(&plan, "clustering").is_none(), alone);
+        let left = holds(&plan, "clustering", "neighbours");
+        assert_eq!(left, alone.then_some(4 * n));
         let how = if alone {
             json!({"code": "passes", "low": 2, "high": 2})
         } else {
