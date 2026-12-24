@@ -116,7 +116,8 @@ def run(corpus: Path, jobs: int, memory_gib: float = 3.0, max_rows: int = 2_000_
         return 2
     t0 = time.monotonic()
     with ProcessPoolExecutor(max_workers=jobs, initializer=_init_worker, initargs=(memory_gib, max_rows)) as ex:
-        summaries = list(ex.map(one, dirs, chunksize=4))
+        # One by one: graphs that follow each other are alike, and so are the slow ones.
+        summaries = list(ex.map(one, dirs))
     peak = max(summaries, key=lambda s: s["peak_mib"])
     kernels = sum(s["kernels"] for s in summaries)
     rust_only = sum(1 for s in summaries if s.get("skipped"))

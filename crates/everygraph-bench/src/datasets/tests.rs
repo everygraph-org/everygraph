@@ -150,6 +150,35 @@ fn a_dropped_connection_is_retried_from_where_it_stopped() {
 }
 
 #[test]
+fn a_first_request_refused_for_a_moment_is_retried_and_one_refused_for_good_is_not() {
+    let data = bytes(100_000, 5);
+    let dir = TempDir::new("refused");
+    let root = DataRoot::new(dir.path());
+    let fetch = |refusals: &[u16]| {
+        let server = Server::start(
+            data.clone(),
+            ServerConfig {
+                refusals: refusals.to_vec(),
+                ..ServerConfig::default()
+            },
+        );
+        let registry = registry_for(&server.url(), data.len(), Some(&sha256_of(&data)));
+        let done = run(&root, &registry, &options(1));
+        (done, server.seen().len())
+    };
+    let (done, requests) = fetch(&[403, 503]);
+    assert!(done.expect_err("403").to_string().contains("403"));
+    assert_eq!(requests, 1);
+    // `options` allows 3 retries.
+    let (done, requests) = fetch(&[503; 9]);
+    assert!(done.expect_err("503").to_string().contains("503"));
+    assert_eq!(requests, 4);
+    let (done, requests) = fetch(&[503, 429]);
+    done.expect("fetch survives two refusals");
+    assert_eq!(requests, 4);
+}
+
+#[test]
 fn an_interrupted_download_resumes_in_a_later_run() {
     let data = bytes(4 << 20, 4);
     let sha = sha256_of(&data);
@@ -212,6 +241,25 @@ fn a_server_without_range_support_still_gives_a_verified_file() {
     assert_eq!(server.seen().len(), 1, "one plain request");
     let ds = registry.get("toy").expect("toy");
     assert_eq!(root.status(ds, &ds.files[0]), FileStatus::Verified);
+}
+
+#[test]
+fn a_whole_file_cut_short_is_asked_for_again() {
+    let data = bytes(1 << 20, 16);
+    let server = Server::start(
+        data.clone(),
+        ServerConfig {
+            ignore_ranges: true,
+            cut_responses: 2,
+            cut_after: 300_000,
+            ..ServerConfig::default()
+        },
+    );
+    let dir = TempDir::new("whole-cut");
+    let root = DataRoot::new(dir.path());
+    let registry = registry_for(&server.url(), data.len(), Some(&sha256_of(&data)));
+    run(&root, &registry, &options(1)).expect("fetch survives two drops");
+    assert_eq!(server.seen().len(), 3);
 }
 
 #[test]

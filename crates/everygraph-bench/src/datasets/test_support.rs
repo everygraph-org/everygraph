@@ -43,6 +43,8 @@ impl Drop for TempDir {
 /// How the server behaves.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ServerConfig {
+    /// The statuses of the first requests, with no body; the later ones are served.
+    pub(crate) refusals: Vec<u16>,
     /// Ignore `Range` and always send the whole body with 200.
     pub(crate) ignore_ranges: bool,
     /// For the first this-many body responses (the probe is not counted), send only
@@ -173,9 +175,17 @@ fn serve(
         out.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
         return Ok(());
     }
-    seen.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(range.clone());
+    let refusal = {
+        let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.push(range.clone());
+        config.refusals.get(seen.len() - 1)
+    };
+    if let Some(status) = refusal {
+        return write!(
+            out,
+            "HTTP/1.1 {status} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+    }
     let total = body.len();
     let parsed = range.as_deref().and_then(|r| {
         let (a, b) = r.strip_prefix("bytes=")?.split_once('-')?;
@@ -187,7 +197,7 @@ fn serve(
         };
         (a <= b && b < total).then_some((a, b))
     });
-    let is_probe = range.as_deref() == Some("bytes=0-0");
+    let is_probe = range.as_deref() == Some("bytes=0-0") && !config.ignore_ranges;
     // Lies are told to chunk requests only: the probe stays honest, so that a test of
     // the chunk checks really reaches them.
     let lie = if is_probe { None } else { config.chunk_lie };

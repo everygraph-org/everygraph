@@ -318,9 +318,10 @@ impl Toy {
         built
     }
 
-    /// Runs `f` on every chunk on `threads` threads; results in chunk order.
+    /// Runs `f` on every chunk on `threads` threads, fewer below 16 chunks each (starting
+    /// the threads would take most of the time); results in chunk order.
     fn per_chunk<T: Send>(threads: usize, n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-        let threads = threads.clamp(1, n.max(1));
+        let threads = threads.clamp(1, n.div_ceil(16).max(1));
         if threads == 1 {
             return (0..n).map(f).collect();
         }
@@ -424,7 +425,12 @@ impl Toy {
                     })
                     .collect()
             });
-            x = next.into_iter().flatten().collect();
+            let next: Vec<f64> = next.into_iter().flatten().collect();
+            // Every later step would give the same values.
+            if next == x {
+                break;
+            }
+            x = next;
         }
         let total = self.sum_nodes(threads, &x);
         x.iter().map(|r| r / total).collect()

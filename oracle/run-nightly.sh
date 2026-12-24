@@ -27,6 +27,8 @@ JOBS="${ORACLE_JOBS:-2}"
 MEM="${ORACLE_MEMORY_GIB:-3}"
 step() { printf '\n== %s (%s, %d s)\n' "$1" "$(date +%T)" "$((SECONDS - START))"; }
 START=$SECONDS
+# The oracle checks answers, not speed: fat LTO would cost most of the build time.
+export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 
 step "Rust: property-based tests with 2,000 cases each"
 EVERYGRAPH_TIER=release cargo test -p everygraph-oracle --release --locked
@@ -42,8 +44,16 @@ step "Python: references"
 cd "$ROOT/oracle"
 uv sync --locked --quiet
 uv run --locked oracle-ref run "$WORK/nightly" --jobs "$JOBS" --max-memory-gib "$MEM"
+cd "$ROOT"
+
+# Before the downloads: a host that does not answer does not hide what these find.
+step "In-process references, toy kernel and seeded bugs on the nightly corpus"
+"$ORACLE" check --corpus "$WORK/nightly" --plugin reference --require-python
+"$ORACLE" check --corpus "$WORK/nightly" --plugin toy --require-python
+"$ORACLE" seeded-bugs --corpus "$WORK/nightly"
 
 step "Golden files: tier 1 of the registry and the extra SNAP graphs (downloads, checksums verified)"
+cd "$ROOT/oracle"
 "$ROOT/target/release/everygraph-bench" fetch tier1 --data "$DATA"
 uv run --locked oracle-ref golden --fetch
 uv run --locked oracle-ref golden --check --data-root "$DATA"
@@ -52,11 +62,6 @@ cd "$ROOT"
 # on the graphs above the Python cap (com-youtube, roadnet-ca), which no Python
 # reference checks.
 "$ORACLE" golden --dir "$ROOT/oracle/golden" --data-root "$DATA" --require-all --relations --max-memory 7
-
-step "In-process references, toy kernel and seeded bugs on the nightly corpus"
-"$ORACLE" check --corpus "$WORK/nightly" --plugin reference --require-python
-"$ORACLE" check --corpus "$WORK/nightly" --plugin toy --require-python
-"$ORACLE" seeded-bugs --corpus "$WORK/nightly"
 
 step "LDBC Graphalytics: test graphs, graph500-22 and dota-league against their reference outputs (330 MB)"
 . "$ROOT/oracle/ldbc-unpack.sh"
