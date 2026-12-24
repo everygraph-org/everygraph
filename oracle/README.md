@@ -134,7 +134,7 @@ target/release/everygraph-oracle golden --dir oracle/golden --data-root ROOT   #
   - the CI corpus through the Python references, the in-process references, the toy and
     the seeded bugs;
   - the semantics probe;
-  - the golden files of karate and of the nine generated tier-1 datasets;
+  - the golden files of karate and of the 11 generated tier-1 datasets;
   - the 14 LDBC Graphalytics test graphs against their reference outputs (§ LDBC
     Graphalytics below).
 
@@ -143,15 +143,15 @@ target/release/everygraph-oracle golden --dir oracle/golden --data-root ROOT   #
   checksums). The seeded-bug tests
   (`tests/seeded_bugs.rs`) run here, in release, on the CI corpus with the Python
   references. The oracle's other Rust tests (unit tests, 5 properties at 96 cases each,
-  the karate golden file) run in the `test` job with the rest of the workspace; run
-  locally, `run-ci.sh` runs them too.
+  the karate golden file) run with the rest of the workspace, in the gate's step
+  `nextest`.
 - **Nightly**, `run-nightly.sh`, in `.github/workflows/oracle.yml` (a failed night opens
   an issue), or by hand:
   - the nightly corpus: 1,598 graphs, up to 100,000 rows, hubs with 2^16 neighbours, and
     sparse ids up to n = 2^24. It gets the same checks as CI;
   - 2,000 cases per property;
-  - all 17 tier-1 edge-list datasets of the registry and the three extra SNAP graphs,
-    fetched and verified, with all 21 golden files checked, and the relations
+  - all 20 tier-1 graphs of the registry and the three extra SNAP graphs,
+    fetched and verified, with all 24 golden files checked, and the relations
     (`golden --relations`) on the two above the Python cap, com-youtube and roadnet-ca;
   - LDBC Graphalytics graph500-22 and dota-league against their reference outputs.
 
@@ -266,8 +266,8 @@ bit.
 
 ## Golden files
 
-`golden/*.json` hold known answers on real graphs: Zachary's karate club, **all 17 tier-1
-datasets of the registry** (`datasets/datasets.toml`, #5), and three small SNAP graphs the
+`golden/*.json` hold known answers on real graphs: Zachary's karate club, **all 20 tier-1
+graphs of the registry** (`datasets/datasets.toml`, #5), and three small SNAP graphs the
 registry does not list. Each file is about 2–3 KB. Values are compact:
 
 - counts: nodes, rows, self-loop and duplicate rows, pairs or arcs (`m`), the maximum
@@ -306,7 +306,8 @@ Node ids are the rank of the original id among those that appear in a row.
 | com-youtube | registry | u | 1,134,890 | 2,987,624 | 3,056,386 | yes | 51 | igraph, scipy |
 | roadnet-ca | registry | u | 1,965,206 | 2,766,607 | 120,676 | yes | 3 | igraph, scipy |
 | web-google | registry | d | 875,713 | 5,105,039 | 13,391,903 | yes | 44 | igraph, scipy |
-| 9 generated `synth-*` | registry (made by `everygraph-bench`, no network) | u | 20–1,000 | 91–5,000 | 0–1,140 | – | 1–19 | all three |
+| usa-road-d-ny | registry (DIMACS: the `a` lines) | d | 264,346 | 730,100 | 6,529 | – | 3 | all three |
+| 11 generated `synth-*` | registry (made by `everygraph-bench`, no network) | u | 20–4,096 | 91–26,794 | 0–138,027 | – | 1–43 | all three |
 
 - **Up to 600,000 pairs**, NetworkX, igraph and scipy must agree on every value.
 - **Above that**, NetworkX is not run (its graph objects take several GB). igraph and
@@ -317,8 +318,8 @@ Node ids are the rank of the original id among those that appear in a row.
 
 Measured on this machine, under `MemoryMax=8G`:
 
-- writing all 21 files: 30 s, largest resident set 1.66 GB (web-google);
-- the Rust check of all 21: 13.8 s, 1.76 GB.
+- writing 21 of the files: 30 s, largest resident set 1.66 GB (web-google);
+- the Rust check of those 21: 13.8 s, 1.76 GB.
 
 The SNAP figures confirm every published triangle count, largest WCC and largest SCC.
 Where SNAP's edge count differs it is because SNAP counts self-loops as edges
@@ -334,8 +335,8 @@ Where SNAP's edge count differs it is because SNAP counts self-loops as edges
 - Karate is vendored.
 
 A golden file whose source is missing is skipped, not failed; `--require-all` fails it.
-CI checks karate and the nine generated datasets, which need no network. Nightly fetches
-tier 1 and checks all 21.
+CI checks karate and the 11 generated datasets, which need no network. Nightly fetches
+tier 1 and checks all 24.
 
 Commands:
 
