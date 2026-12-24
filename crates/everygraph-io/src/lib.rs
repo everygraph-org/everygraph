@@ -119,7 +119,7 @@ pub use machine::{physical_cores, storage};
 pub use memory_probe::{PeakKind, ProcessPeak, SystemMemoryProbe, memory_backed, process_peak};
 pub use mmap::MmapSource;
 pub use monitor::{Monitor, Reading, Seen, own_anon, own_group};
-pub use pages::{KEPT_BLOCKS, LARGE_BLOCK, PAGES};
+pub use pages::{KEPT_BLOCKS, LARGE_BLOCK, PAGES, kept_blocks};
 pub use sink::{AppendSink, BlockWriter, FileSink, ScratchFile, SpillLogs, persist};
 pub use system::{KernelHeld, System};
 pub use written::{WRITE_PIECE, unsynced};

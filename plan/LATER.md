@@ -23,6 +23,7 @@ writes the next wave, and moves each line it takes into an issue.
 - `plan/status.py` flags a scheduled workflow not started 2 hours after its cron, and the tick starts it with `gh workflow run` (the sweep of PR #869: since 2026-12-05 the nightly runs start 8 to 11 hours after their crons, so a nightly defect is seen half a day late) (from `f2-46-process-register-and-status`, 2026-12-24)
 - When a cadence job of the long-run queue is due and not queued, `plan/status.py` prints its `tools/longrun.sh add` line (the sweep of PR #869: the queue sat idle from 06:17 to 09:49 on 2026-12-09 while two jobs were due) (from `f2-46-process-register-and-status`, 2026-12-24)
 - A pull request that fixes a reporter issue says so on a `Fixes #N` line, and `tools/merge.sh` closes that issue with the merge (`docs/WORKER.md` § 6; the sweep of PR #869: #853 stayed open and counted as a defect after PR #855 fixed it) (from `f2-46-process-register-and-status`, 2026-12-24)
+- `everygraph-memtest/src/cgroup.rs`, `child()`: a panic of the operation leaves its sampler running, and `cgroup::run` has no timeout, so the run hangs instead of failing: the drop guard of `everygraph-bench`'s `matrix/cell.rs` (the review of PR #955)
 
 ## area:format (the graph file and its readers)
 
@@ -90,3 +91,4 @@ writes the next wave, and moves each line it takes into an issue.
 - The matrix report's `first_round` matches a second run to its first by `cell_key` alone: one report over two runs of a subset, or two first runs of one cell at one budget, can mix them up (match the row before it, or a run id); `--check` exits ok with cells left unchecked, so "every tight-limit run complete" is read from the report's count (the review of PR #949)
 - The matrix report pairs regret by round (the paired-round statistics of #529), not an unpaired bootstrap. (from `f2-18-matrix-extensions`, 2026-12-24)
 - The slow-drive shape throttles mapped reads too (or evicts the file before each mapped run), and the report says which. (from `f2-18-matrix-extensions`, 2026-12-24)
+- The text above the cells table of the matrix report says that `-` means a run that did not sample the kept blocks, as `bench/README.md` does (the review of PR #955)

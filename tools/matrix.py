@@ -768,6 +768,8 @@ class Runner:
         argv = [str(BENCH), "matrix", "cell", str(lane.path if cold else lane.source), "--op", op,
                 "--repetitions", str(reps)]
         argv += work_args(base)
+        if base["kind"] == "thresholds":  # a grid subset is timed: nothing samples beside its runs
+            argv.append("--held-peaks")
         if budget is not None:
             argv += ["--memory", str(budget)]
         if cap:

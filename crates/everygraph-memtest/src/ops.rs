@@ -33,24 +33,26 @@ use crate::graphs::Recipe;
 /// Threads of every operation, so that per-thread buffers are the same at every size.
 pub const THREADS: NonZeroUsize = NonZeroUsize::new(4).unwrap();
 
-/// An ingest on 16 threads: its blocks in flight, one per thread, are most of its
-/// smallest budget.
-pub const WIDE_INGEST: Op = Op::Ingest {
-    threads: NonZeroUsize::new(16).unwrap(),
-    directed: false,
-};
+/// An ingest on `threads` threads, of a directed graph or not.
+const fn ingest(threads: usize, directed: bool) -> Op {
+    Op::Ingest {
+        threads: NonZeroUsize::new(threads).unwrap(),
+        directed,
+    }
+}
 
-/// The ingests of a directed graph, whose in-adjacency reads blocks of out-lists, one
-/// per thread, after the out-adjacency is written: on [`THREADS`] and on 16 threads.
-pub const DIRECTED_INGESTS: [Op; 2] = [
-    Op::Ingest {
-        threads: THREADS,
-        directed: true,
-    },
-    Op::Ingest {
-        threads: NonZeroUsize::new(16).unwrap(),
-        directed: true,
-    },
+/// The ingests beside that of [`ops`], which runs on [`THREADS`] threads: on the other
+/// thread counts from 1 to 16, since what the threads free must go back whatever their
+/// number, and on 16 threads the blocks in flight, one per thread, are most of the
+/// smallest budget; and of a directed graph, whose in-adjacency reads blocks of
+/// out-lists, one per thread, after the out-adjacency is written.
+pub const INGESTS: [Op; 6] = [
+    ingest(1, false),
+    ingest(2, false),
+    ingest(8, false),
+    ingest(16, false),
+    ingest(THREADS.get(), true),
+    ingest(16, true),
 ];
 
 /// Rows per chunk of the dictionary's key source.
@@ -660,11 +662,7 @@ pub fn ops() -> Vec<Op> {
             }
             calls
         });
-    let ingest = Op::Ingest {
-        threads: THREADS,
-        directed: false,
-    };
-    [ingest, Op::Dictionary]
+    [ingest(THREADS.get(), false), Op::Dictionary]
         .into_iter()
         .chain(calls)
         .chain([Regime::Mapped, Regime::Streamed].map(Op::Sssp))
@@ -698,8 +696,7 @@ impl Op {
     pub fn named(name: &str) -> Option<Self> {
         ops()
             .into_iter()
-            .chain([WIDE_INGEST])
-            .chain(DIRECTED_INGESTS)
+            .chain(INGESTS)
             .find(|op| op.name() == name)
     }
 
