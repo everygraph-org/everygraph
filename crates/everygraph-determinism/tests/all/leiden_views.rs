@@ -9,7 +9,7 @@
 //!   `clamp(next_pow2(m / 65,536), 4, 1,024)`: `m` counts the nodes with edges;
 //! - `compact` keeps the communities of a graph file.
 //!
-//! The same graph with its ids in another order (`compact --order`, m2-24) is another
+//! The same graph with its ids in another order (`compact --order`, #179) is another
 //! input: D14 does not promise its communities.
 //!
 //! The views are compared on the communities of the view's nodes, numbered in the

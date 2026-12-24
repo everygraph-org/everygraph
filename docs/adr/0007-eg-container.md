@@ -53,7 +53,7 @@ PMTiles v3 file.
 - A process commits to a graph file only when it holds no memory map of it (the sinks
   refuse, `design/DECISIONS.md`); the protocol never writes bytes a reader of an earlier
   commit can see between offset 8192 and its committed end, so mapping that range only
-  would lift the restriction (issue `m2-21-range-maps`).
+  would lift the restriction (issue #204).
 - Formats inside sections are specified separately (codec #30, `docs/spec/eg-adjacency.md`;
   columns #37); they do not refer to the container.
 

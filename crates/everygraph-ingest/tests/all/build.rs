@@ -338,7 +338,7 @@ fn the_ci_corpus_is_stored_the_same_with_spills() {
     assert!(spilled > 0, "no graph spilled");
 }
 
-/// Negative identifiers (m2-33): each CI graph with its ids shifted down, across zero
+/// Negative identifiers: each CI graph with its ids shifted down, across zero
 /// and far below it, builds the graph of the unshifted ids in the same graph order,
 /// with the identifiers given back as `int64`; the files pass the deep check.
 #[test]

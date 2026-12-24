@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Components (#48, plan/issues/m3-05-components.md) and core numbers (#50,
-# plan/issues/m3-07-kcore-degrees.md), kernel time inside the process (5
+# Components (#48) and core numbers (#50), kernel time inside the process (5
 # iterations in one process, their median and minimum; loading is reported apart). The comparison with the best
 # known codes (ConnectIt, Parallel-KCore) is in references.toml.
 #
@@ -31,7 +30,7 @@
 schema = 1
 name = "components-kcore"
 description = "Components and core numbers on the edge-map framework"
-reference = "plan/issues/m3-05-components.md; plan/issues/m3-07-kcore-degrees.md; docs/research/sota-kernels.md challenges 3 and 6"
+reference = "#48; #50; docs/research/sota-kernels.md challenges 3 and 6"
 binaries = ["{bench}"]
 
 [defaults]

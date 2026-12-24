@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""Lines of a crate's `src/` per module, as the milestone reports count them (CLAUDE.md § 10).
+"""Lines of a crate's `src/` per module, as the milestone reports count them (docs/close.md, step 11).
 
 Non-blank lines in four kinds: code; doc comments (`///`, `//!`); other comments; and
 in-file tests (a `#[cfg(test)]` item, or a file declared by `#[cfg(test)] mod x;`).

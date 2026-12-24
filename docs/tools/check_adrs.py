@@ -10,7 +10,7 @@ Checks:
      sections; an ADR whose status is not `accepted` has a "Closed by" section citing #N.
   3. Each decision row D1..D25 of the table in docs/DESIGN.md links to its ADR.
   4. The index in docs/adr/README.md links every ADR, with the status the ADR states.
-  5. Every #N cited in docs/adr/ is an issue in plan/published.json.
+  5. With --github only: every #N cited in docs/adr/ is an issue.
   6. Every lab/... path cited in docs/adr/ exists in the repository. A path pinned to a
      commit (`REV:lab/...`, git's revision syntax, for deleted lab code and results) is
      checked at that commit when the clone has it; a glob matches a file at that commit.
@@ -20,11 +20,9 @@ Checks:
   8. No DESIGN.md status cell calls an accepted ADR proposed: the row of ADR N (N <= 25),
      or a cell that links to or names the ADR, says "proposed" only while it is proposed.
 
-Checks 1 to 6 and 8 read the tree alone, so they fail only on a change of the tree: they
-run in every gate, in docs.yml and in the pre-commit hook. Check 7 reads GitHub's closed
-issues (`gh issue list --state closed`), which change with no change of the tree, so it
-runs only with --github: in the coordinator's record step after closing issues, and in
-plan/publish.py.
+The other checks read the tree alone, so they fail only on a change of the tree: they run
+in every gate, in docs.yml and in the pre-commit hook. The issues change with no change of
+the tree, so checks 5 and 7 run only with --github, after a merge (tools/merge.sh).
 
 Usage: python3 docs/tools/check_adrs.py [--root REPO] [--github]
 Exit status 0 when every check passes, 1 otherwise.
@@ -33,11 +31,13 @@ Exit status 0 when every check passes, 1 otherwise.
 import argparse
 import fnmatch
 import glob
-import json
 import pathlib
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
+import issues  # noqa: E402
 
 N_DECISIONS = 25
 STATUSES = ("accepted", "accepted, partly validated", "open — needs experiment", "proposed")
@@ -60,8 +60,9 @@ def section_body(text, title):
     return m.group(1) if m else ""
 
 
-def check(root, closed=None):
-    """Errors and a summary. `closed` is the set of closed issues for check 7; None skips it."""
+def check(root, states=None):
+    """Errors and a summary. `states` is the state of each issue, for checks 5 and 7; None
+    skips them."""
     errors = []
     adr_dir = root / "docs" / "adr"
     files = {}
@@ -155,13 +156,7 @@ def check(root, closed=None):
     lab_paths += [("README.md", x) for x in LAB_PATH.findall(readme)]
     pinned += [("README.md", rev, x) for rev, x in PINNED_LAB_PATH.findall(readme)]
 
-    # 5. issue references
-    published = set(json.loads((root / "plan" / "published.json").read_text()).values())
-    for name, n in issue_refs:
-        if n not in published:
-            errors.append(f"{name}: #{n} is not an issue in plan/published.json")
-
-    # 7. closed issues where the remaining work is named; 8. accepted ADRs still called proposed
+    # 8. accepted ADRs still called proposed; 5. and 7. the issues cited
     for m in re.finditer(r"^\| \[D(\d+)\]\(adr/[^)]+\) \|.*\| ([^|]*) \|$", design, re.M):
         k, cell = int(m.group(1)), m.group(2)
         pending_refs += [(f"DESIGN.md (status of D{k})", int(n)) for n in ISSUE_REF.findall(cell)]
@@ -172,9 +167,10 @@ def check(root, closed=None):
                 if num == k or f"adr/{num:04d}-" in cell or f"ADR {num:04d}" in cell:
                     errors.append(f"DESIGN.md: the status of D{k} says 'proposed', "
                                   f"but ADR {num:04d} is '{status}'")
-    for name, n in pending_refs:
-        if closed is not None and n in closed:
-            errors.append(f"{name}: #{n} is closed; name the open issue that holds the rest")
+    if states is not None:
+        errors += [f"{name}: #{n} is no issue" for name, n in issue_refs if n not in states]
+        errors += [f"{name}: #{n} is closed; name the open issue that holds the rest"
+                   for name, n in pending_refs if states.get(n) == "CLOSED"]
 
     # 6. lab paths
     for name, raw in lab_paths:
@@ -201,27 +197,8 @@ def check(root, closed=None):
     summary = (f"{len(files)} ADRs, {linked} decision rows linked from DESIGN.md, "
                f"{len(index)} index entries, {len(issue_refs)} issue references, "
                f"{len(lab_paths)} lab paths, {len(pinned)} pinned lab paths, "
-               + (f"{len(closed)} closed issues" if closed is not None else "the tree only"))
+               + ("the tree only" if states is None else f"{len(states)} issues on GitHub"))
     return errors, summary
-
-
-def closed_issues(root):
-    """The numbers of the closed GitHub issues. Exits when `gh` cannot list them (offline,
-    or not logged in): --github asks for exactly that state."""
-    limit = 5000
-    cmd = ["gh", "issue", "list", "--state", "closed", "--json", "number", "-L", str(limit)]
-    try:
-        r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=60)
-        if r.returncode == 0:
-            closed = {i["number"] for i in json.loads(r.stdout)}
-            if len(closed) < limit:
-                return closed
-            why = f"{limit} closed issues or more: the list may be cut; raise the limit"
-        else:
-            why = (r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[0]
-    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
-        why = str(e)
-    raise SystemExit(f"FAIL `gh issue list` failed ({why}); --github needs GitHub's closed issues")
 
 
 def main():
@@ -230,10 +207,11 @@ def main():
                     default=pathlib.Path(__file__).resolve().parents[2],
                     help="repository root (default: two levels above this script)")
     ap.add_argument("--github", action="store_true",
-                    help="also check 7, on GitHub's closed issues")
+                    help="also checks 5 and 7, which read the issues on GitHub")
     args = ap.parse_args()
     root = args.root.resolve()
-    errors, summary = check(root, closed_issues(root) if args.github else None)
+    states = {i["number"]: i["state"] for i in issues.fetch(root)} if args.github else None
+    errors, summary = check(root, states)
     for e in errors:
         print(f"FAIL {e}")
     if errors:
@@ -244,4 +222,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except issues.Failed as e:
+        sys.exit(f"FAIL {e}")

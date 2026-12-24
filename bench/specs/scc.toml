@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Strong components (#223, plan/issues/m3-20-scc.md): BGSS on the edge-map framework
+# Strong components (#223): BGSS on the edge-map framework
 # against a sequential Tarjan, kernel time inside the process (`scc` on twitter-2010 one
 # run per process; the other rows, `tarjan` on twitter-2010 too, 3 iterations in one
 # process, their median and minimum; loading is reported apart), both through the example `edge_map_bench` on raw
@@ -22,7 +22,7 @@
 schema = 1
 name = "scc"
 description = "Strong components by BGSS against a sequential Tarjan"
-reference = "plan/issues/m3-20-scc.md; docs/research/sota-kernels.md § 3"
+reference = "#223; docs/research/sota-kernels.md § 3"
 binaries = ["{bench}"]
 
 [defaults]

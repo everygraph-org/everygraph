@@ -431,12 +431,7 @@ static MIXED: Entry = Entry::new(
         ColumnSpec::new("node", ResultColumnType::Node, "a node").nullable(),
         ColumnSpec::new("none", ResultColumnType::Node, "no node").nullable(),
     ])),
-    |_, _| Work {
-        step: "mix",
-        holders: Vec::new(),
-        readers: 0,
-        passes: Vec::new(),
-    },
+    |_, _| Work::one("mix", Vec::new(), 0, Vec::new()),
     &Mixed,
 );
 

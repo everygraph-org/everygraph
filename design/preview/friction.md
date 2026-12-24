@@ -1,7 +1,7 @@
 # Preview — two frictions of the command line
 
 **Approved by the owner on 2026-12-09:** A of F1 and A of F2, the ★ forms
-(`design/DECISIONS.md`; #837, `plan/issues/f2-53-dogfood-friction.md`). The dogfood
+(`design/DECISIONS.md`; #837). The dogfood
 pass of the F1 close met two places where a user trips and where no approved page said
 what the command should do. Each choice draws two or three forms; the recommended one is
 first, marked ★, with its reason.

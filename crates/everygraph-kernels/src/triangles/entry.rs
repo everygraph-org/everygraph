@@ -5,15 +5,36 @@
 
 use everygraph_core::Memory;
 
-use super::{GRAIN, directed_clustering, triangles};
+use super::{Forward, GRAIN, coefficients, count, directed_clustering, orient};
 use crate::edge_map::{Error, Source, blocks};
 use crate::operation::{
-    Args, Bytes, Category, Column, ColumnSpec, Counts, Entry, Fact, FactSpec, FactType, Holder,
-    Kernel, KernelInput, Literal, Needs, Output, Pass, Representation, ResultColumnType, Returns,
-    Schema, Times, Unsupported, Usage, Work,
+    Args, Building, BuiltValue, Bytes, Category, Column, ColumnSpec, Counts, Derived, Entry, Fact,
+    FactSpec, FactType, Holder, Kernel, KernelInput, Literal, Needs, Output, Pass, Representation,
+    ResultColumnType, Returns, Schema, Stage, Times, Unsupported, Usage, Work,
 };
 
 const CLUSTERING: &str = "clustering";
+
+const FORWARD_LISTS: &str = "forward lists";
+const ORIENTING: &str = "orienting";
+const ORIENT: &str = "orient the edges into memory";
+
+/// The forward lists of the undirected projection ([`Forward`]).
+const FORWARD: Derived = Derived {
+    name: "forward",
+    phase: ORIENTING,
+    step: ORIENT,
+    holds: FORWARD_LISTS,
+    reused_by: "calls",
+    needs: Needs::OUT.with(Representation::Projection, Usage::Needs),
+    work: |c| Building {
+        holders: vec![orienting(c, 2)],
+        readers: 1,
+        passes: orientation(),
+        held: lists(2),
+    },
+    build: &Orient,
+};
 
 /// Triangles and clustering coefficients of the undirected projection (`docs/spec/
 /// graph-semantics.md` § 5.3, § 5.4).
@@ -50,10 +71,26 @@ pub(crate) static ENTRY: Entry = Entry::new(
             ),
         ]),
     ),
-    |_, c| work(c, 2),
+    |_, c| Work {
+        stages: vec![
+            counting(c, None),
+            Stage {
+                left_of_own: Some(neighbours()),
+                ..clustering(vec![
+                    // The counters, then the coefficients in their place.
+                    Holder::exact(
+                        "triangles and clustering",
+                        Bytes::nodes(16),
+                        &["triangles", CLUSTERING],
+                    ),
+                    Holder::upper("partial sums", Bytes::fixed(sums(c))),
+                ])
+            },
+        ],
+    },
     &Count,
 )
-.needs(|_, _| Ok(Needs::OUT.with(Representation::Projection, Usage::Needs)));
+.needs(|_, _| Ok(Needs::OUT.own(&[&FORWARD])));
 
 /// The local clustering coefficient of LDBC Graphalytics on a directed graph: the arcs
 /// among each node's neighbours in either direction.
@@ -68,7 +105,27 @@ pub(crate) static DIRECTED: Entry = Entry::new(
         "the arcs among the node's neighbours in either direction, over their ordered \
          pairs; 0 below two neighbours",
     )])),
-    |_, c| work(c, 5),
+    |_, c| Work {
+        stages: vec![
+            Stage {
+                name: Some(ORIENTING),
+                step: ORIENT,
+                holders: vec![orienting(c, 5)],
+                readers: 1,
+                passes: orientation(),
+                left_of_own: None,
+            },
+            counting(c, Some(planned_lists(c, 5))),
+            clustering(vec![
+                neighbours(),
+                Holder::exact(
+                    "counters and clustering",
+                    Bytes::nodes(16),
+                    &["triangle counts", CLUSTERING],
+                ),
+            ]),
+        ],
+    },
     &Directed,
 )
 .flag("use_direction")
@@ -85,53 +142,106 @@ pub(crate) static DIRECTED: Entry = Entry::new(
     }
 });
 
-/// Each node's neighbours (4 bytes) to the end. Then, at different times, and at most
-/// at once: the node of each rank (4) with the forward lists (8 a node, and `per_entry`
-/// bytes an entry: 4 per pair and, on a directed graph, its arcs, with as many pairs as
-/// entries of the out-lists, or half the entries of symmetric lists) and the counters
-/// (8) while they are counted; before, the ranks (4) in place of the counters, or the
-/// degrees and their counting sort (8) with the nodes of the ranks; after, the counters
-/// or the result columns (16). A worker counts the triangles of each position of a
-/// forward list (8), and a forward list holds at most `√Σ d` nodes, each of degree `d`
-/// at least its length (`Σ d` being the entries, or twice the entries on a directed
-/// graph, whose rank adds in- and out-degrees); undirected, no more than the longest
-/// list. Besides: 8 bytes per reduction block, the ends of the scans' chunks and later
-/// the block starts of the forward lists' plan, and 16 per [`GRAIN`] nodes for the
-/// partial sums. The count phase needs at least the forward
-/// offsets, the node of each rank and the counters.
-///
-/// On a directed graph the pairs are between half the out-entries, when every arc has
-/// its reverse, and all of them. No count known before the run tells them apart, so the
-/// bound takes all of them: on a graph whose arcs all have their reverse, the forward
-/// lists hold half of what it counts for them. So does the projection, whose entries the
-/// planner counts as the out-entries and the in-entries.
-fn work(c: &Counts, per_entry: u64) -> Work {
+/// The forward lists once built: 16 bytes a node and one offset more, and `per_entry`
+/// bytes an entry of the lists they are built from: 4 a pair, one per two entries of
+/// symmetric lists; 5 with its arcs, as many pairs as entries of the out-lists of a
+/// directed graph at the most.
+fn lists(per_entry: u64) -> Holder {
+    Holder::upper(
+        FORWARD_LISTS,
+        Bytes::nodes(16).and_entries(per_entry).and(8),
+    )
+    .at_least(Bytes::nodes(16).and(8))
+}
+
+/// The forward lists as state of a call that reads the graph's own lists too: beside them,
+/// the starts of the reduction blocks of their edge map and the end (4 bytes each). The
+/// planner counts those of the maps of the lists a run gives its kernel, which holds them
+/// to its end.
+fn planned_lists(c: &Counts, per_entry: u64) -> Holder {
+    let starts = Bytes::nodes(16).and(8 + (u64::from(blocks(c.nodes)) + 1) * 4);
+    Holder::upper(FORWARD_LISTS, starts.and_entries(per_entry)).at_least(starts)
+}
+
+/// The forward lists while they are built: beside them, the rank of each node (4 bytes),
+/// and the ends of the scans' chunks, no more than the reduction blocks and one (8 bytes
+/// each). Before their offsets are made, the degrees and their counting sort take less.
+fn orienting(c: &Counts, per_entry: u64) -> Holder {
+    let ends = (u64::from(blocks(c.nodes)) + 1) * 8;
+    let built = Bytes::nodes(20).and_entries(per_entry).and(8 + ends);
+    Holder::upper(FORWARD_LISTS, built).at_least(Bytes::nodes(20).and(8))
+}
+
+/// A scan counts each forward list, a scan writes it.
+fn orientation() -> Vec<Pass> {
+    vec![Pass::scan("orientation", Times::exactly(2))]
+}
+
+/// The stage that counts, with the forward `lists` when they are state of the call. A
+/// worker counts the triangles of each position of a forward list (8 bytes): it holds at
+/// most `√Σ d` nodes, each of degree `d` at least its length. `Σ d` is the entries, or
+/// twice the out-entries of a directed graph, whose two lists are merged; undirected, a
+/// list is no longer than the longest list too. A kernel that is given the forward lists
+/// makes an edge map of them alone, whose blocks are the planner's partial values; one that
+/// built them holds the maps of the graph's lists too ([`planned_lists`]).
+fn counting(c: &Counts, lists: Option<Holder>) -> Stage {
     let longest = if c.directed {
         (2 * c.entries).isqrt()
     } else {
         c.entries.isqrt().min(c.max_degree.into())
     };
-    let sums = u64::from(c.nodes).div_ceil(GRAIN.get() as u64) * 16;
-    let chunks = (u64::from(blocks(c.nodes)) + 1) * 8;
-    Work {
+    let own = [
+        Holder::exact("counters", Bytes::nodes(8), &["triangle counts"]),
+        Holder::upper(
+            "counts per list position",
+            Bytes::ZERO.and_workers(8 * longest),
+        ),
+    ];
+    Stage {
+        name: None,
         step: "count triangles",
-        holders: vec![
-            Holder::exact("neighbours", Bytes::nodes(4), &["triangle neighbours"]),
-            Holder::upper(
-                "forward lists and counters, then the result",
-                Bytes::nodes(20)
-                    .and_entries(per_entry)
-                    .and(8 + sums + chunks),
-            )
-            .at_least(Bytes::nodes(20).and(8)),
-            Holder::upper(
-                "counts per list position",
-                Bytes::ZERO.and_workers(8 * longest),
-            ),
-        ],
-        readers: 1,
-        // A scan counts each forward list, a scan writes it.
-        passes: vec![Pass::scan("orientation", Times::exactly(2))],
+        holders: lists.into_iter().chain(own).collect(),
+        readers: 0,
+        passes: Vec::new(),
+        left_of_own: None,
+    }
+}
+
+/// Each node's neighbours, all that is read of the forward lists once their triangles are
+/// counted.
+fn neighbours() -> Holder {
+    Holder::exact("neighbours", Bytes::nodes(4), &["triangle neighbours"])
+}
+
+/// The stage that turns the counts into coefficients.
+fn clustering(holders: Vec<Holder>) -> Stage {
+    Stage {
+        name: Some(CLUSTERING),
+        step: "compute clustering",
+        holders,
+        readers: 0,
+        passes: Vec::new(),
+        left_of_own: None,
+    }
+}
+
+/// The partial sums of the paths of two edges, 16 bytes per [`GRAIN`] nodes.
+fn sums(c: &Counts) -> u64 {
+    u64::from(c.nodes).div_ceil(GRAIN.get() as u64) * 16
+}
+
+struct Orient;
+
+impl Kernel<BuiltValue> for Orient {
+    fn run<S: Source>(
+        &self,
+        _: &Args,
+        lanes: &KernelInput<'_, '_, '_, S>,
+        memory: &Memory,
+    ) -> Result<BuiltValue, Error> {
+        let forward = orient(lanes.out, None, memory, lanes.settings.batch_entries)?;
+        let held = forward.reserved_bytes();
+        Ok((Box::new(forward), held))
     }
 }
 
@@ -144,7 +254,10 @@ impl Kernel for Count {
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
     ) -> Result<Output, Error> {
-        let t = triangles(lanes.out, memory, lanes.settings)?;
+        let forward = lanes.own::<Forward>(&FORWARD)?;
+        let counted = count(&forward, memory, lanes.settings)?;
+        let neighbours = forward.part(|f| &f.neighbours, Forward::into_neighbours);
+        let t = coefficients(counted, &neighbours, memory)?;
         Ok(Output::columns(vec![
             ("triangles", Column::U64(t.triangles)),
             (CLUSTERING, Column::F64(t.clustering)),

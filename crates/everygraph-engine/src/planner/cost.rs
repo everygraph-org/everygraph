@@ -14,11 +14,12 @@
 //! bound is checked against `Budget::peak` on the oracle corpus for every entry
 //! (`tests/planner/bits.rs`).
 //!
-//! The memory is a list of holders ([`PlanHolder`]) for the kernel's phase
-//! ([`Cost::holders`]), and one for each build before it ([`Build::holds`]): the planner
-//! makes each a stage. The representations are counted from their declarations
-//! (`represent::DERIVED`), in their order, with no code for any one of them.
+//! The memory is a list of holders ([`PlanHolder`]) for each stage of the run
+//! ([`StageCost`]): each build before the kernel, and each stage that the entry declares of
+//! its work. The representations are counted from their declarations
+//! (`represent::declared`), in their order, with no code for any one of them.
 
+use std::borrow::Cow;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
@@ -28,11 +29,13 @@ use everygraph_kernels::edge_map::{
     Compressed, Error, FRONTIER_GRAIN, PART_ENTRIES, RUN_ENTRIES, Raw, Settings, Traversed as Done,
     block_nodes, blocks,
 };
-use everygraph_kernels::operation::{Access, Call, Counts, Needs, Representation, Shape, Times};
+use everygraph_kernels::operation::{
+    Access, Call, Counts, Holder, Needs, Pass, Representation, Shape, Stage, Times,
+};
 
 use super::choose::Supplies;
-use super::{GraphFacts, InLists, PlanHolder, Regime, Supply, Tier};
-use crate::represent::{self, Built, Read};
+use super::{Estimate, GraphFacts, InLists, PlanHolder, Regime, Supply, Tier};
+use crate::represent::{Builder, Built, Derived, Kept, Read};
 
 // ---- Memory -------------------------------------------------------------------------
 
@@ -41,45 +44,28 @@ use crate::represent::{self, Built, Read};
 pub(super) struct Cost {
     /// The phase's name: the operation's.
     pub phase: &'static str,
-    /// What the kernel does, for `explain`.
-    pub step: &'static str,
-    /// How it reads.
+    /// How the run reads: by frontiers when its kernel or a build does.
     pub access: Access,
     /// Nodes.
     pub nodes: u64,
-    /// The kernel's holders, as its entry declares them, and the drivers' partial
-    /// values.
-    pub kernel: Vec<PlanHolder>,
-    /// The readers' buffers (P-14's fixed buffers), and the buffers of a build inside the
-    /// kernel's phase.
-    pub buffers: u64,
-    /// The readers of the out-lists at once: those of a stream (`streamed`), which reads
-    /// no other lists.
-    pub readers: u64,
-    /// The bytes each reader holds, when `buffers` is the readers' alone; else 0.
-    pub per_reader: u64,
-    /// The representations the kernel's phase holds, built first or kept by the session,
-    /// in the order of their declarations.
-    pub held: Vec<(Representation, PlanHolder)>,
+    /// The representations the run builds first, unless it serves a kept result.
+    pub builds: Vec<Build>,
+    /// The stages of the kernel's phase, in order: one at least.
+    pub stages: Vec<StageCost>,
+    /// The representations that they hold, built first or kept by the session, in the order
+    /// of their declarations.
+    pub held: Vec<HeldRep>,
     /// Bytes of the result kept in the graph file.
     pub output: u64,
-    /// The most the page backend adds to the arrays above by rounding their blocks to
-    /// whole pages (`Rounding::most`), as the ledger counts them.
-    pub pages: u64,
-    /// The part of `pages` that the raw copy's arrays take, which every stage that holds
-    /// the copy counts; 0 on the compressed lists.
-    pub copy_pages: u64,
     /// Bytes of the compressed data parts the run reads from the file.
     pub data: u64,
-    /// The kernel's passes over the lists.
-    pub passes: Times,
+    /// The edge bytes the kernel reads ([`Reader::reads`]).
+    pub reads: Option<Estimate>,
     /// The first holder without a bound, and the purposes its reservations are made
     /// under; `None` when every holder of the kernel has a bound.
     pub unknown: Option<(&'static str, &'static [&'static str])>,
     /// The most the elastic holders write to scratch.
     pub scratch: u64,
-    /// The representations the run builds first, unless it serves a kept result.
-    pub builds: Vec<Build>,
 }
 
 /// A representation a run may build before its kernel.
@@ -87,10 +73,54 @@ pub(super) struct Cost {
 pub(super) struct Build {
     /// Which.
     pub rep: Representation,
-    /// Its counted work.
-    pub work: Built,
-    /// What its stage holds in the ledger, besides what every stage holds.
-    pub holds: Vec<PlanHolder>,
+    /// The edge bytes it reads.
+    pub reads: Option<Estimate>,
+    /// What its stage holds.
+    pub stage: StageCost,
+}
+
+/// A representation that the kernel's phase holds.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HeldRep {
+    /// Which.
+    pub rep: Representation,
+    /// What it holds.
+    pub holder: PlanHolder,
+    /// The most that rounding its arrays to pages adds; 0 when the session kept it, whose
+    /// count is rounded.
+    pub pages: u64,
+    /// Whether the run holds it to its end and the session keeps it; else the run frees
+    /// what its stages no longer read.
+    pub kept: bool,
+}
+
+/// What a stage of a run holds in the ledger, besides what every stage holds.
+#[derive(Clone, Debug)]
+pub(super) struct StageCost {
+    /// Its name.
+    pub name: &'static str,
+    /// What it does, for `explain`.
+    pub step: &'static str,
+    /// How it reads.
+    pub access: Access,
+    /// The holders its entry declares for it, and the drivers' partial values.
+    pub state: Vec<PlanHolder>,
+    /// The readers' buffers (P-14's fixed buffers), and the buffers of a column built in
+    /// the stage.
+    pub buffers: u64,
+    /// The readers of the out-lists at once: those of a stream (`streamed`), which reads
+    /// no other lists.
+    pub readers: u64,
+    /// The bytes each reader holds, when `buffers` is the readers' alone; else 0.
+    pub per_reader: u64,
+    /// The representations it holds.
+    pub held: Vec<PlanHolder>,
+    /// The most the page backend adds to the arrays above by rounding their blocks to
+    /// whole pages (`Rounding::most`), as the ledger counts them. What the session kept
+    /// is counted rounded.
+    pub pages: u64,
+    /// Its passes over the lists.
+    pub passes: Times,
 }
 
 /// What a cost is counted on: the graph, the threads of the run, the tier it reads, how
@@ -107,107 +137,269 @@ pub(super) struct On<'a> {
 
 impl Cost {
     /// The cost of `call`, which `needs` what it says, on what `on` says, with the
-    /// derived representations of `supplies`. A run on the raw copy reads it alone: it
-    /// reads no other representation (such a plan is refused); a run on the compressed
-    /// lists reads every other one supplied.
-    pub(super) fn of(call: &Call, needs: &Needs, on: &On<'_>, supplies: Supplies) -> Self {
-        let On {
-            graph,
-            threads,
-            tier,
-            pages,
-            ..
-        } = *on;
-        let in_counts = graph
-            .inn
-            .unwrap_or_else(|| represent::in_lists_bound(graph));
-        let mut held: Vec<(Representation, PlanHolder)> = Vec::new();
-        let mut builds = Vec::new();
+    /// derived representations of `supplies`. Each stage holds, besides its own state,
+    /// every representation the run takes from the session or has built before it; of one
+    /// of this call alone, what the kernel's stage says is left.
+    pub(super) fn of(call: &Call, needs: &Needs, on: &On<'_>, supplies: &Supplies) -> Self {
+        let On { graph, pages, .. } = *on;
         let mut data = graph.data_bytes;
-        let mut lists = None;
-        let mut beside = false;
+        let mut held: Vec<HeldRep> = supplies.kept().collect();
+        let mut builds: Vec<Build> = Vec::new();
         let mut columns = Vec::new();
-        // The raw copy's offsets and the parts of its targets (`Raw::decode`). A part ends
-        // at a list, so two parts in a row hold more than `PART_ENTRIES` entries.
-        let copy_pages = match tier {
-            Tier::Raw => pages.most(2 * graph.entries.div_ceil(Raw::PART_ENTRIES).max(1)),
-            Tier::Compressed => 0,
-        };
-        let read = supplies
-            .iter()
-            .filter(|(d, _)| (d.rep == Representation::Raw) == (tier == Tier::Raw));
-        for (d, supply) in read {
-            let work = (d.work)(graph, threads.get(), in_counts);
-            match d.read {
-                Read::Lists(facts) => lists = facts.map(|f| f(graph, in_counts)),
-                Read::Beside => beside = true,
-                Read::Column => columns.push((work, d.arrays)),
-            }
-            if supply == Supply::File {
-                data += (d.in_file)(graph).unwrap_or(0);
-            } else if d.kept.is_some() {
-                if supply == Supply::Build {
-                    // Its stage holds what it is built from, and its build.
-                    let mut holds: Vec<PlanHolder> = held
-                        .iter()
-                        .filter(|(rep, _)| d.from.contains(rep))
-                        .map(|&(_, h)| h)
-                        .collect();
-                    let peak = work.peak + pages.most(d.arrays);
-                    holds.push(PlanHolder::built(d.rep, peak, &work));
-                    holds.push(PlanHolder::upper(PAGE_ROUNDING, copy_pages));
+        for (d, supply) in supplies.iter() {
+            match (supply, d.built) {
+                (Supply::Held, _) => {}
+                (Supply::File, _) => data += (d.in_file)(graph).unwrap_or(0),
+                (_, Built::Column(work)) => columns.push(work(graph, on.threads.get())),
+                (_, Built::Kept(kept)) => {
+                    let made = Made::of(d, &kept, on, supplies);
+                    let mut stage = made.stage;
+                    stage.hold(&held);
                     builds.push(Build {
                         rep: d.rep,
-                        work,
-                        holds,
+                        reads: made.reads,
+                        stage,
+                    });
+                    held.push(HeldRep {
+                        rep: d.rep,
+                        holder: made.held,
+                        pages: made.pages,
+                        kept: supply == Supply::Build,
                     });
                 }
-                held.push((d.rep, PlanHolder::built(d.rep, work.held, &work)));
             }
         }
-        // A kernel that reads a representation in place of the lists reads it as a graph
-        // of its own; else it reads the in-lists beside the lists when they are supplied.
-        let mut cost = match &lists {
-            Some(both) => Self::lists(call, needs, &On { graph: both, ..*on }, None),
-            None => Self::lists(call, needs, on, beside.then_some(in_counts)),
+        let reader = Reader::of(needs, on, supplies);
+        let counts = &reader.counts;
+        let work = call.work(counts);
+        // A holder the run has counted at its checkpoint holds exactly that; before, its
+        // kernel has the checkpoint ahead. A count is no less than the holder's least:
+        // the bytes a run holds until its checkpoint (`Plan::counting_bytes`) are then a
+        // lower bound of the plan of whatever it counts, so a refusal before any work
+        // never refuses a run that would have fitted.
+        let counted = |name| {
+            on.counted?
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, b)| *b)
         };
-        // A column built in the kernel's phase holds its buffers beside the readers'.
-        for (work, arrays) in columns {
-            cost.buffers += work.peak;
-            cost.per_reader = 0;
-            cost.pages += pages.most(arrays);
+        let ahead = call.entry().checkpoint.is_some() && on.counted.is_none();
+        let plan = |h: &Holder| match counted(h.name) {
+            Some(b) => PlanHolder::exact(h.name, b.max(h.least(counts))),
+            None => PlanHolder::of(h, counts, ahead),
+        };
+        let alone = held.iter().any(|h| !h.kept);
+        let stage = |s: &Stage| {
+            let words = (s.name.unwrap_or(call.name()), s.step);
+            let left = s.left_of_own.iter().filter(|_| alone);
+            let holders: Vec<Holder> = s.holders.iter().chain(left).copied().collect();
+            let mut stage = reader.stage(words, &holders, plan, s.readers, &s.passes);
+            stage.hold((held.iter()).filter(|h| h.kept || s.left_of_own.is_none()));
+            stage
+        };
+        let mut stages: Vec<StageCost> = work.stages.iter().map(stage).collect();
+        // A column is built once the kernel is done, in its last stage: it holds its
+        // buffers beside the readers'.
+        if let Some(last) = stages.last_mut() {
+            for work in columns {
+                last.buffers += work.peak;
+                last.per_reader = 0;
+                last.pages += pages.most(work.arrays);
+            }
         }
+        let output = call.result(Shape {
+            directed: graph.directed,
+            in_lists: counts.in_lists,
+        });
+        let open = |h: &&Holder| counted(h.name).is_none();
+        let scratch = |s: &Stage| -> u64 {
+            let open = s.holders.iter().filter(open);
+            open.map(|h| h.scratch(counts)).fold(0, u64::saturating_add)
+        };
+        let mut every = builds.iter().map(|b| &b.stage).chain(&stages);
         Self {
-            held,
+            phase: call.name(),
+            access: if every.all(|s| s.access == Access::Scan) {
+                Access::Scan
+            } else {
+                Access::Mixed
+            },
+            nodes: graph.nodes.into(),
+            // A kept column, and the validity of a nullable one, is read into an array.
+            output: output.bytes(graph.nodes) + pages.most(2 * output.columns.len() as u64),
+            // A run whose kernel reads only what its session kept reads no lists.
+            data: if work.passes().next().is_none() && builds.is_empty() {
+                0
+            } else {
+                data
+            },
+            reads: reader.reads(work.times()),
+            unknown: (work.holders().filter(open))
+                .find(|h| h.most.is_none())
+                .map(|h| (h.name, h.purposes)),
+            scratch: work.stages.iter().map(scratch).max().unwrap_or(0),
             builds,
-            data,
-            pages: cost.pages + copy_pages,
-            copy_pages,
-            ..cost
+            stages,
+            held,
         }
     }
 
-    /// The cost of `call` on the out-lists of the graph of `on`, and on the in-lists
-    /// `inn` when it reads them.
-    fn lists(call: &Call, needs: &Needs, on: &On<'_>, inn: Option<InLists>) -> Self {
-        let On {
+    /// The stage of the kernel's phase that holds the most state.
+    pub(super) fn largest(&self) -> &StageCost {
+        (self.stages.iter().rev())
+            .max_by_key(|s| s.bytes())
+            .expect("a kernel's work has a stage")
+    }
+
+    /// What the elastic holders of one of its stages take, at the most, beyond their least
+    /// when the budget has room.
+    pub(super) fn more(&self) -> u64 {
+        self.stages.iter().map(StageCost::more).max().unwrap_or(0)
+    }
+
+    /// The representations that the session keeps of the run.
+    pub(super) fn kept(&self) -> impl Iterator<Item = &HeldRep> {
+        self.held.iter().filter(|h| h.kept)
+    }
+}
+
+/// What the build of a representation costs, for a session to keep it.
+struct Made {
+    /// The edge bytes it reads.
+    reads: Option<Estimate>,
+    /// Its stage, without what the run held before it.
+    stage: StageCost,
+    /// The representation, once built.
+    held: PlanHolder,
+    /// The most that the pages of its arrays add.
+    pages: u64,
+}
+
+impl Made {
+    /// The build of `d`, which a session keeps as `kept` says, on what `on` says, in a run
+    /// with the representations of `supplies`.
+    fn of(d: &Derived, kept: &Kept, on: &On<'_>, supplies: &Supplies) -> Self {
+        let words = (kept.phase, kept.step);
+        match kept.build {
+            Builder::Lists(work, _) => {
+                let work = work(on.graph, on.threads.get());
+                let holder = |bytes| {
+                    if work.exact {
+                        PlanHolder::exact(kept.holds, bytes)
+                    } else {
+                        PlanHolder::upper(kept.holds, bytes)
+                    }
+                };
+                let pages = on.pages.most(work.held_arrays);
+                Self {
+                    reads: Some(Estimate::exact(work.bytes_read)),
+                    stage: StageCost {
+                        held: vec![holder(work.peak + on.pages.most(work.arrays))],
+                        pages,
+                        ..StageCost::empty(words)
+                    },
+                    held: holder(work.held),
+                    pages,
+                }
+            }
+            Builder::Own(own) => {
+                let reader = Reader::of(&d.from, on, supplies);
+                let work = (own.work)(&reader.counts);
+                let plan = |h: &Holder| PlanHolder::of(h, &reader.counts, false);
+                let stage = reader.stage(words, &work.holders, plan, work.readers, &work.passes);
+                Self {
+                    reads: reader.reads(stage.passes),
+                    stage,
+                    held: plan(&work.held),
+                    pages: (on.pages).most(work.held.blocks(&reader.counts, on.pages.from)),
+                }
+            }
+        }
+    }
+}
+
+/// What reads lists in a run: its kernel, or the build of a representation that an entry
+/// declares. It reads the lists that a run gives to a reader of its needs.
+struct Reader<'a> {
+    on: &'a On<'a>,
+    /// The graph of the lists it reads: the graph's own, or that of a representation read
+    /// in their place.
+    graph: Cow<'a, GraphFacts>,
+    /// The in-lists it reads beside them.
+    inn: Option<InLists>,
+    /// Bytes of the compressed data parts that hold those lists.
+    data: u64,
+    counts: Counts,
+}
+
+impl<'a> Reader<'a> {
+    /// The reader that `needs` what it says, in a run with the representations of
+    /// `supplies`.
+    fn of(needs: &Needs, on: &'a On<'a>, supplies: &Supplies) -> Self {
+        let mut graph = Cow::Borrowed(on.graph);
+        let mut inn = None;
+        for (d, _) in supplies.iter().filter(|(d, _)| needs.uses(d.rep)) {
+            match d.read {
+                Read::Lists(Some(facts)) => graph = Cow::Owned(facts(on.graph)),
+                Read::Beside(lists) => inn = Some(lists(on.graph)),
+                Read::Lists(None) | Read::Apart => {}
+            }
+        }
+        // Lists read in place of the graph's hold both directions.
+        let merged = matches!(graph, Cow::Owned(_));
+        let inn = inn.filter(|_| !merged);
+        let in_file = supplies.iter().filter(|(d, _)| merged || needs.uses(d.rep));
+        let in_file = in_file.filter_map(|(d, supply)| match supply {
+            Supply::File => (d.in_file)(on.graph),
+            Supply::Held | Supply::Build | Supply::Alone => None,
+        });
+        Self {
+            data: on.graph.data_bytes + in_file.sum::<u64>(),
+            counts: Counts {
+                nodes: graph.nodes,
+                entries: graph.entries,
+                max_degree: graph.max_degree,
+                directed: graph.directed,
+                in_lists: inn.is_some(),
+                repeats: graph.repeats && needs.uses(Representation::Events),
+                workers: on.threads.get() as u64,
+            },
+            on,
             graph,
-            threads,
-            tier,
-            pages,
-            counted,
-        } = *on;
-        let n = u64::from(graph.nodes);
-        let counts = Counts {
-            nodes: graph.nodes,
-            entries: graph.entries,
-            max_degree: graph.max_degree,
-            directed: graph.directed,
-            in_lists: inn.is_some(),
-            repeats: graph.repeats && needs.reads(Representation::Events),
-            workers: threads.get() as u64,
+            inn,
+        }
+    }
+
+    /// The edge bytes that `passes` over its lists read, as whole passes over the data
+    /// parts that hold them; `high` is a bound. None on the raw copy. `None` for a search:
+    /// a bottom-up step scans the lists again at each level, so its levels set its passes.
+    fn reads(&self, passes: Times) -> Option<Estimate> {
+        if self.on.tier == Tier::Raw {
+            return Some(Estimate::exact(0));
+        }
+        let Times::Between(low, high) = passes else {
+            return None;
         };
-        let work = call.work(&counts);
+        Some(Estimate {
+            value: high.saturating_mul(self.data),
+            low: low.saturating_mul(self.data),
+            high: high.saturating_mul(self.data),
+            basis: "model",
+        })
+    }
+
+    /// The stage of this reader, of these `words`, its name and its step: `holders`, each
+    /// planned by `plan`, with `readers` readers a worker on each list, in `passes`.
+    fn stage(
+        &self,
+        words: (&'static str, &'static str),
+        holders: &[Holder],
+        plan: impl Fn(&Holder) -> PlanHolder,
+        readers: u64,
+        passes: &[Pass],
+    ) -> StageCost {
+        let (graph, threads) = (&*self.graph, self.on.threads.get() as u64);
+        let n = u64::from(graph.nodes);
         // A reader per task running at once: the tasks of a scan hold `chunk_entries`
         // entries each but the last, and a frontier runs in runs of `RUN_ENTRIES`
         // entries or fewer (`runs` below).
@@ -218,14 +410,14 @@ impl Cost {
         let runs = 2 * (graph.entries + n) / RUN_ENTRIES as u64
             + 2 * graph.entries / PART_ENTRIES as u64
             + groups;
-        let access = work.access();
+        let access = Access::of(passes);
         let pieces = if access == Access::Mixed { runs } else { 0 };
-        let workers = (threads.get() as u64).min(tasks.max(pieces).max(1));
+        let readers = readers * threads.min(tasks.max(pieces).max(1));
         // A plan of the out-lists and one of the in-lists each keep their readers.
-        let reader = match tier {
+        let per_reader = match self.on.tier {
             Tier::Compressed => {
                 reader_bytes(graph, graph.max_degree)
-                    + inn.map_or(0, |i| reader_bytes(graph, i.max_degree))
+                    + (self.inn).map_or(0, |i| reader_bytes(graph, i.max_degree))
             }
             Tier::Raw => 0,
         };
@@ -234,9 +426,9 @@ impl Cost {
         // partial values are counted at half their size.
         // `PageRank` keeps its exact sums per worker (`Plan::scan_keep`). Each plan, of the
         // out-lists and of the in-lists, holds the start of each block (4 bytes) and the end.
-        let plans = 1 + u64::from(inn.is_some());
-        let mut partials =
-            u64::from(blocks(graph.nodes)) * 8 + plans * (u64::from(blocks(graph.nodes)) + 1) * 4;
+        let plans = 1 + u64::from(self.inn.is_some());
+        let blocks = u64::from(blocks(graph.nodes));
+        let mut partials = blocks * 8 + plans * (blocks + 1) * 4;
         // A frontier driver holds, per group, its result, and for a group that waits for
         // the waves its index, its count of runs and where its runs start; per run, its
         // range, its end while it is cut and the index of a long list (`Plan::drive`,
@@ -258,95 +450,85 @@ impl Cost {
             let group = result + 3 * size_of::<usize>();
             partials += runs * run as u64 + groups * group as u64;
         }
-        let output = call.result(Shape {
-            directed: graph.directed,
-            in_lists: inn.is_some(),
-        });
-        // A holder the run has counted at its checkpoint holds exactly that; before, its
-        // kernel has the checkpoint ahead. A count is no less than the holder's least:
-        // the bytes a run holds until its checkpoint (`Plan::counting_bytes`) are then a
-        // lower bound of the plan of whatever it counts, so a refusal before any work
-        // never refuses a run that would have fitted.
-        let count = |name| counted?.iter().find(|(n, _)| *n == name).map(|(_, b)| *b);
-        let ahead = call.entry().checkpoint.is_some() && counted.is_none();
-        let mut kernel: Vec<PlanHolder> = work
-            .holders
-            .iter()
-            .map(|h| {
-                count(h.name).map_or_else(
-                    || PlanHolder::of(h, &counts, ahead),
-                    |b| PlanHolder::exact(h.name, b.max(h.least(&counts))),
-                )
-            })
-            .collect();
-        kernel.push(PlanHolder::upper("partial values", partials));
-        Self {
-            phase: call.name(),
+        let mut state: Vec<PlanHolder> = holders.iter().map(plan).collect();
+        state.push(PlanHolder::upper("partial values", partials));
+        let blocks = |h: &Holder| h.blocks(&self.counts, self.on.pages.from);
+        StageCost {
             access,
-            nodes: n,
-            kernel,
-            buffers: work.readers * workers * reader,
-            readers: work.readers * workers,
-            per_reader: reader,
+            state,
+            buffers: readers * per_reader,
+            readers,
+            per_reader,
+            pages: self.on.pages.most(holders.iter().map(blocks).sum()),
+            passes: Times::of(passes),
+            ..StageCost::empty(words)
+        }
+    }
+}
+
+impl StageCost {
+    /// The stage of these `words`, its name and its step, that holds and reads nothing.
+    fn empty((name, step): (&'static str, &'static str)) -> Self {
+        Self {
+            name,
+            step,
+            access: Access::Scan,
+            state: Vec::new(),
+            buffers: 0,
+            readers: 0,
+            per_reader: 0,
             held: Vec::new(),
-            // A kept column, and the validity of a nullable one, is read into an array.
-            output: output.bytes(graph.nodes) + pages.most(2 * output.columns.len() as u64),
-            pages: pages.most(work.blocks(&counts, pages.from)),
-            copy_pages: 0,
-            data: graph.data_bytes,
-            passes: work.times(),
-            unknown: work
-                .holders
-                .iter()
-                .find(|h| h.most.is_none() && count(h.name).is_none())
-                .map(|h| (h.name, h.purposes)),
-            scratch: work
-                .holders
-                .iter()
-                .filter(|h| count(h.name).is_none())
-                .map(|h| h.scratch(&counts))
-                .fold(0, u64::saturating_add),
-            builds: Vec::new(),
-            step: work.step,
+            pages: 0,
+            passes: Times::exactly(0),
         }
     }
 
-    /// What the plan counts for the kernel's holders ([`PlanHolder::planned`]).
-    pub(super) fn kernel_bytes(&self) -> u64 {
-        self.kernel.iter().map(PlanHolder::planned).sum()
+    /// Holds `held` too, before what it holds.
+    fn hold<'h>(&mut self, held: impl IntoIterator<Item = &'h HeldRep>) {
+        let own = std::mem::take(&mut self.held);
+        for h in held {
+            self.held.push(h.holder);
+            self.pages += h.pages;
+        }
+        self.held.extend(own);
+    }
+
+    /// What the plan counts for its own holders ([`PlanHolder::planned`]).
+    pub(super) fn state_bytes(&self) -> u64 {
+        self.state.iter().map(PlanHolder::planned).sum()
+    }
+
+    /// Its state: its own and the representations it holds, with the pages their arrays
+    /// are rounded to.
+    pub(super) fn bytes(&self) -> u64 {
+        self.state_bytes() + self.held_bytes() + self.pages
+    }
+
+    /// What the plan counts for the representations it holds.
+    pub(super) fn held_bytes(&self) -> u64 {
+        self.held.iter().map(PlanHolder::planned).sum()
     }
 
     /// What the elastic holders take beyond their least when the budget has room.
-    pub(super) fn more(&self) -> u64 {
-        self.kernel
+    fn more(&self) -> u64 {
+        self.state
             .iter()
             .filter(|h| h.elastic)
             .map(|h| h.most.map_or(0, |most| most - h.least))
             .sum()
     }
 
-    /// The state: the kernel's and the representations it holds, with the pages their
-    /// arrays are rounded to.
-    pub(super) fn state(&self) -> u64 {
-        self.kernel_bytes() + self.held_bytes() + self.pages
-    }
-
-    /// What the plan counts for the representations the kernel's phase holds.
-    pub(super) fn held_bytes(&self) -> u64 {
-        self.held.iter().map(|(_, h)| h.planned()).sum()
-    }
-
-    /// What the kernel's phase holds in the ledger: the kernel's holders, the readers'
-    /// buffers, the representations it reads, and the pages their arrays are rounded to.
+    /// What it holds in the ledger: its own holders, the readers' buffers, the
+    /// representations, and the pages their arrays are rounded to.
     pub(super) fn holders(&self) -> Vec<PlanHolder> {
-        let mut phase = self.kernel.clone();
-        phase.push(
+        let mut holders = self.state.clone();
+        holders.push(
             PlanHolder::upper("read buffers", self.buffers)
                 .times(self.buffers / self.per_reader.max(1), self.per_reader),
         );
-        phase.extend(self.held.iter().map(|&(_, h)| h));
-        phase.push(PlanHolder::upper(PAGE_ROUNDING, self.pages));
-        phase
+        holders.extend(&self.held);
+        holders.push(PlanHolder::upper(PAGE_ROUNDING, self.pages));
+        holders
     }
 }
 
@@ -355,8 +537,8 @@ pub(super) const PAGE_ROUNDING: &str = "page rounding";
 
 /// `cost` with the readers of a stream (`Compressed::streamed`, the streamed regime) in place
 /// of decode readers, and their window: half of what `budget` leaves beside the open
-/// file, the state and the readers' smallest size, shared among them; or the window
-/// `reads` of a run under way, whose readers keep it.
+/// file, the state and the readers' smallest size, shared among them, in the stage that
+/// leaves the least; or the window `reads` of a run under way, whose readers keep it.
 pub(super) fn streamed(
     mut cost: Cost,
     graph: &GraphFacts,
@@ -374,15 +556,27 @@ pub(super) fn streamed(
             batch,
         )
     };
-    // What the readers hold besides their windows comes first.
-    let fixed = cost.readers.saturating_mul(each(0));
-    let left = budget
-        .saturating_sub(graph.held.saturating_add(cost.state()))
-        .saturating_sub(fixed);
-    let readers = usize::try_from(cost.readers).unwrap_or(usize::MAX);
-    let window = reads.unwrap_or_else(|| Compressed::window_for(left, readers));
-    cost.per_reader = each(window);
-    cost.buffers = cost.readers.saturating_mul(cost.per_reader);
+    let left = budget.saturating_sub(graph.held);
+    let window = |s: &StageCost| {
+        // What the readers hold besides their windows comes first.
+        let left = left
+            .saturating_sub(s.bytes())
+            .saturating_sub(s.readers.saturating_mul(each(0)));
+        Compressed::window_for(left, usize::try_from(s.readers).unwrap_or(usize::MAX))
+    };
+    let stages = || cost.builds.iter().map(|b| &b.stage).chain(&cost.stages);
+    // A run that reads no lists has a window too: what its largest stage leaves.
+    let reads_none = stages().all(|s| s.readers == 0);
+    let window = reads.unwrap_or_else(|| {
+        let read = stages().filter(|s| s.readers > 0 || reads_none);
+        let windows = read.map(window).min();
+        windows.expect("a kernel's work has a stage")
+    });
+    let builds = cost.builds.iter_mut().map(|b| &mut b.stage);
+    for s in builds.chain(&mut cost.stages) {
+        s.per_reader = each(window);
+        s.buffers = s.readers.saturating_mul(s.per_reader);
+    }
     (cost, window)
 }
 
@@ -404,7 +598,7 @@ fn reader_bytes(graph: &GraphFacts, max_degree: u32) -> u64 {
 /// segment: one value per node, and one weight per entry when it reads them. Only
 /// wasm32 limits it (ADR 0002).
 pub(super) fn one_segment(graph: &GraphFacts, needs: &Needs) -> bool {
-    let weighted = needs.reads(Representation::Events) || needs.reads(Representation::Property);
+    let weighted = needs.uses(Representation::Events) || needs.uses(Representation::Property);
     8 * (u64::from(graph.nodes) + 1) <= MAX_SEGMENT_BYTES
         && (!weighted || graph.entries.saturating_mul(8) <= MAX_SEGMENT_BYTES)
 }

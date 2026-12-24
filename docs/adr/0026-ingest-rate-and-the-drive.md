@@ -10,7 +10,7 @@
 - **Validated:** one machine and one drive (Samsung 990 PRO 2 TB, ext4), the lab prototype
   `glab` writing uncompressed arrays without `fsync`, three social graphs. Not validated:
   the product's build pipeline writing the default compressed format on Friendster
-  (`f2-06-ingest-product`), other drives, ingest with `fsync`.
+  (#439), other drives, ingest with `fsync`.
 
 ## Context
 
@@ -109,6 +109,6 @@ promise is restated with the product's numbers.
 
 ## Closed by
 
-`f2-06-ingest-product` measures the build pipeline on Friendster, writing the default
-format, under the warm-up protocol, with bytes written and the drive's state; #836 (`f2-52-ingest-buffers-reserved`)
+#439 (ingest product) measures the build pipeline on Friendster, writing the default
+format, under the warm-up protocol, with bytes written and the drive's state; #836 (ingest buffers reserved)
 bounds the first pass's memory.

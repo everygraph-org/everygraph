@@ -140,16 +140,16 @@ fn work(args: &Args, c: &Counts) -> Work {
     let (undirected, counted) = (u64::from(!c.directed), u64::from(edges(args)));
     let max_iter = u64::from(args.get(MAX_ITER));
     let first = if args.get(TOL) > 0.0 { 1 } else { max_iter }.min(max_iter);
-    Work {
-        step: "compute ranks",
+    Work::one(
+        "compute ranks",
         holders,
-        readers: 1,
-        passes: vec![
+        1,
+        vec![
             Pass::scan("strengths", Times::exactly(counted | undirected)),
             Pass::scan("loops", Times::exactly(counted * undirected)),
             Pass::scan("iterations", Times::Between(first, max_iter)),
         ],
-    }
+    )
 }
 
 struct Ranks;

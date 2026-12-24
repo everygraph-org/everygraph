@@ -9,19 +9,20 @@
 #   tools/merge.sh --dry-run --head REF...   the same on local refs, with no GitHub call
 #   tools/merge.sh --lock -- COMMAND...      run COMMAND under the merge lock: the
 #                                            coordinator's direct commits to dev
-#   tools/merge.sh --keywords < BODY         the closing keywords of a pull request body
-#                                            that count, one per line
 #
-# In order: tools/promote.sh; fetch, and record the tip of origin/dev; only open pull
-# requests of this repository's branches by the account the coordinator works as (`gh api
-# user`: the gate runs their code on this host); in the worktree, reset to the tip, then `git merge --squash` and one commit per
-# pull request (one that does not apply is left out); the gate on the result, unless
-# tools/green_tree.sh has that tree green with the flags it needs. Green and
-# origin/dev still at the tip: `gh pr merge --squash --match-head-commit` in the same
-# order (the commit is the title and the number, its body only the pull request's own
-# closing keywords), and tools/start.sh --release of each branch, then the tree of origin/dev must be the
-# tested tree, or the script stops and runs the gate on origin/dev. Red: a batch is
-# tested again as halves, so that only the failing pull requests stay out.
+# In order: tools/promote.sh; fetch, and record the tip of origin/dev; only open pull requests
+# of this repository's branches by the account the coordinator works as (`gh api user`: the
+# gate runs their code on this host) that close no issue with a box they do not tick
+# (tools/record.py --check, one pull request at a time); in the worktree, reset to the tip,
+# then `git merge --squash` and one commit per pull request (one that does not apply is left
+# out); the gate on the result, unless tools/green_tree.sh has that tree green with the flags
+# it needs. Green and origin/dev still at the tip: `gh pr merge --squash --match-head-commit`
+# in the same order (the commit is the title and the number, its body only the pull request's
+# own closing keywords), tools/start.sh --release of each branch, and the record in the issues
+# (tools/record.py: the ticked boxes, the new ones, the closed and the reopened issues), then
+# the tree of origin/dev must be the tested tree, or the script stops and runs the gate on
+# origin/dev. Last, the document checks that read GitHub, whose findings are printed. Red: a
+# batch is tested again as halves, so that only the failing pull requests stay out.
 #
 # EVERYGRAPH_MERGE_WT      the kept worktree (default merge-wt beside $EVERYGRAPH_DATA)
 # EVERYGRAPH_MERGE_GATE    the gate command, run in the worktree (default tools/gate.sh merge,
@@ -34,25 +35,19 @@
 # host does (tools/host_lock.sh). Logs go to
 # <common git dir>/everygraph-merge-logs/. The last line is one of
 #   merge: merged N... | merge: tested N... (dry run)    then any of
-#   red N log=PATH | conflict N... | refused N...
+#   red N log=PATH | conflict N... | refused N... | unmerged N |
+#   reopened N... (an issue is open that N closed, or was closed before a BOX line of N:
+#   its lines are above) |
+#   unrecorded N... (the record is not complete: read why, then run tools/record.py N...)
 #   merge: nothing | merge: busy | merge: moved | merge: mismatch ... log=PATH
 # Status 0 when every pull request asked for was merged (tested in a dry run).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 
-usage() { echo "usage: tools/merge.sh [--dry-run] N... | --dry-run --head REF... | --lock -- COMMAND... | --keywords" >&2; exit 2; }
+usage() { echo "usage: tools/merge.sh [--dry-run] N... | --dry-run --head REF... | --lock -- COMMAND..." >&2; exit 2; }
 common=$(git rev-parse --path-format=absolute --git-common-dir)
 lockfile=$common/everygraph-merge.lock
-
-# The closing keywords of the body on stdin, each once. Only a keyword that starts a line
-# counts (after a list mark or bold): a body that quotes `Closes #N` as an example must not
-# close #N.
-closing_keywords() {
-  grep -iE '^[[:space:]]*([-*][[:space:]]+)?(\*\*)?((close[sd]?|fix(e[sd])?|resolve[sd]?)|part of) #[0-9]+' |
-    grep -oiE '((close[sd]?|fix(e[sd])?|resolve[sd]?)|part of) #[0-9]+' | head -n 20 | awk '!seen[tolower($0)]++' || true
-}
-if [ "${1:-}" = --keywords ]; then [ $# = 1 ] || usage; closing_keywords; exit 0; fi
 
 if [ -n "${EVERYGRAPH_MERGE_LOCKED:-}" ]; then
   echo "merge: refused: already under the merge lock (a nested lock deadlocks)"; exit 2
@@ -144,20 +139,9 @@ for it in "${items[@]}"; do
   say "#$it head ${sha[$it]}"
   title[$it]="$(jq -r .title <<<"$json") (#$it)"
   branch[$it]=$(jq -r .headRefName <<<"$json")
-  keywords=$(jq -r .body <<<"$json" | closing_keywords)
-  body[$it]=$keywords
-  # An issue closes only when its file has no open box: each box is met (ticked, with its
-  # evidence, in a plan commit before the merge) or moved to an open issue. Otherwise the
-  # pull request says `Part of #N`.
-  open_boxes=""
-  for n in $(grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' <<<"$keywords" | grep -oE '[0-9]+$' || true); do
-    slug=$(git show origin/dev:plan/published.json | jq -r --argjson n "$n" 'to_entries[] | select(.value == $n) | .key' | head -1)
-    [ -n "$slug" ] || continue
-    k=$(git show "origin/dev:plan/issues/$slug.md" 2>/dev/null | grep -c '^- \[ \]' || true)
-    [ "${k:-0}" = 0 ] || open_boxes+=" #$n ($slug: $k open)"
-  done
-  if [ -n "$open_boxes" ]; then
-    say "refused #$it: it closes an issue with open boxes:$open_boxes; tick each met box with its evidence or move it, or write Part of"
+  body[$it]=$(jq -r .body <<<"$json" | python3 tools/record.py --keywords)
+  if ! python3 tools/record.py --check "$it" >&2; then
+    say "refused #$it: tick each met box in its body with its evidence, move the others to an open issue (BOX #N: ...), or write Part of; a BOX line names an issue"
     refused+=("$it"); continue
   fi
   labels+=("$it")
@@ -267,6 +251,13 @@ for l in "${accepted[@]}"; do
   done
 done
 [ ${#merged[@]} -gt 0 ] || { echo "merge: nothing$rest"; exit 1; }
+unrecorded=() reopened=()
+for l in "${merged[@]}"; do
+  code=0; python3 tools/record.py "$l" 9>&- >&2 || code=$?
+  case $code in 0) ;; 3) reopened+=("$l") ;; *) unrecorded+=("$l") ;; esac
+done
+[ ${#reopened[@]} = 0 ] || { rest+=" reopened ${reopened[*]}"; status=1; }
+[ ${#unrecorded[@]} = 0 ] || { rest+=" unrecorded ${unrecorded[*]}"; status=1; }
 
 # The tree GitHub made must be the tree the gate tested, prefix by prefix.
 git fetch -q origin dev
@@ -275,7 +266,10 @@ if [ "$(git rev-parse "origin/dev^{tree}")" != "$expected" ]; then
   say "the tree of origin/dev is not the tested tree; the gate runs on origin/dev"
   tip=$(git rev-parse origin/dev); apply
   verdict=green; run_gate || verdict=red
-  echo "merge: mismatch merged ${merged[*]} gate=$verdict log=$last_log"; exit 3
+  echo "merge: mismatch merged ${merged[*]} gate=$verdict$rest log=$last_log"; exit 3
 fi
+for check in check_adrs check_drift check_api_sketch; do
+  (cd "$wt" && python3 "docs/tools/$check.py" --github) 9>&- >&2 || say "$check finds the lines above"
+done
 echo "merge: merged ${merged[*]}$rest"
 exit $status

@@ -4,7 +4,7 @@
     "pr/oracle": "The oracle's PageRank is the fixed point (docs/spec/graph-semantics.md § 5.1, Q13); LDBC stops after the data set's iteration count (2 on the example graphs). The two agree where the count is large enough for the iteration to converge to 1e-4 (test-pr-*: 14 and 26 iterations).",
     "lcc/oracle": "The oracle's clustering is defined on the undirected projection (§ 5.3, S3): 2 T / (k (k - 1)). LDBC's directed LCC counts arcs between neighbours (specification § 2.3.5), so on a directed graph it lies between half of ours and ours, equal only where every linked pair of neighbours has both arcs. Equal on undirected graphs.",
     "cdlp/first-seen": "Label propagation with initial labels in order of first appearance in the edge file, not in vertex-id order: ties then go to a different label. Shows that design/DECISIONS.md 'Label propagation follows LDBC CDLP' holds only if 'original key order' is increasing id order for integer keys.",
-    "cdlp/oracle": "The oracle has no label propagation yet (m4-09)."
+    "cdlp/oracle": "The oracle has no label propagation yet (#65)."
   },
   "outcomes": {
     "dota-league/cdlp/first-seen": "match",

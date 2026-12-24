@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The in-adjacency of issue #38 (plan/issues/m2-11-in-adjacency.md): `add_in_adjacency`
+# The in-adjacency of issue #38: `add_in_adjacency`
 # on a graph file that holds only the out-adjacency of twitter-2010 (41.7 M nodes,
 # 1.47 B arcs), through the example `crates/everygraph-ingest/examples/transpose.rs`.
 # Timed inside the process: the out-adjacency's sections checked against their hashes,
@@ -19,7 +19,7 @@
 schema = 1
 name = "transpose"
 description = "add_in_adjacency: the in-adjacency of twitter-2010, in memory and with spills"
-reference = "plan/issues/m2-11-in-adjacency.md, Acceptance"
+reference = "#38, Acceptance"
 binaries = ["{transpose}"]
 
 [defaults]

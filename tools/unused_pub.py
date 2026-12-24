@@ -27,13 +27,13 @@ DEF = re.compile(
 SUPPORT = ("everygraph-determinism", "everygraph-fixtures", "everygraph-oracle", "everygraph-memtest")
 HOOKS = ("crates/everygraph-ingest/src/hooks.rs",)
 KEPT = {
-    # Locality renumbering (#179); m2-24-bp-ordering permutes the dictionary with it.
-    "renumber": "m2-24-bp-ordering",
+    # Locality renumbering (#179) permutes the dictionary with it.
+    "renumber": "#179",
     # A constant of the map file's specification (docs/spec/egmap.md § 3.1).
     "TILE_PX": "specification",
     # The point-query API of docs/api-sketch.md; the query crate has no product caller
-    # until f2-07-expose-kernels wires it.
-    "with_columns": "f2-07-expose-kernels",
+    # until #440 wires it.
+    "with_columns": "#440",
 }
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

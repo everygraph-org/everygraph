@@ -1,6 +1,6 @@
 # Graph semantics: direction, self-loops, repeated edges, weights, time
 
-Status: specification for 0.1, written by #36 (`plan/issues/m2-09-graph-semantics.md`);
+Status: specification for 0.1, written by #36 (graph semantics);
 § 2.3, § 2.4, § 2.5, § 2.7 and § 4.3 amended on 2026-11-25 by ADR 0028 (pairs in the
 adjacency, events beside it; rules for files built by appends).
 Every reader (#32, #33), the build (#35), the property columns (#37), the kernels (#44–#51),
@@ -146,8 +146,8 @@ Minimum and maximum of a weight per pair are not offered in 0.1 (`docs/api-sketc
 ### 2.5 The event model and storage order
 
 The adjacency stores one entry per pair, in increasing internal id of the neighbour.
-That is graph order until a renumbering (`plan/issues/m2-07-id-mapping.md`,
-`m2-24-bp-ordering.md`). The events of a pair are stored in the event columns, in
+That is graph order until a renumbering (#34,
+#179). The events of a pair are stored in the event columns, in
 **(time, input order)** order with nulls of time last, at the event offsets that the
 adjacency's `.events` section gives (`docs/spec/eg-adjacency.md` § 3.1). On an undirected
 graph each pair appears in the lists of both ends, with the same events in the same order
@@ -630,7 +630,7 @@ Points where this specification and its neighbours met. Items 1–6 were settled
 documents they concerned and are not kept here; the numbers of the others are cited.
 
 7. **Column types.** Exact token amounts of 256-bit integers need `decimal256` beside
-   `decimal128` (§ 2.6); #37 (`m2-10-property-columns.md`) lists both.
+   `decimal128` (§ 2.6); #37 (property columns) lists both.
 8. **Edge types.** Edge types are stored as a small categorical column (§ 2.6), but
    `docs/api-sketch.md` § 3.1 reads only the source, target, weight and time columns and
    lists the rest as ignored. The option to read such a column has no name and needs a

@@ -598,6 +598,12 @@ pub struct Args {
 }
 
 impl Args {
+    /// Those of no parameter: of the build of a representation that an entry declares.
+    pub const NONE: Self = Self {
+        params: &[],
+        values: Vec::new(),
+    };
+
     /// The value of `arg`.
     ///
     /// # Panics

@@ -1,6 +1,6 @@
 # The community hierarchy: layout, version 1
 
-Status: specification for 0.1, written by #62 (`plan/issues/m4-06-hierarchy-artifact.md`).
+Status: specification for 0.1, written by #62 (hierarchy artifact).
 Implemented by `crates/everygraph-community/src/hierarchy/`. It is a result kept in the
 graph file, with parts (`eg-container.md` § 6, "Results" and "Parts of a result"). The
 semantics it stores are those of `graph-semantics.md` § 5.5 (S5, S6).

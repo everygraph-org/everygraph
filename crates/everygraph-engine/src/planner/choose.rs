@@ -6,17 +6,15 @@ use std::num::NonZeroUsize;
 
 use everygraph_core::{AccessHint, FileBytes, ReadMode};
 use everygraph_kernels::edge_map::{Compressed, Settings};
-use everygraph_kernels::operation::{
-    Access, Call, Needs, Regime, Representation, Shape, Times, Usage,
-};
+use everygraph_kernels::operation::{Access, Call, Needs, Regime, Representation, Shape, Usage};
 
-use super::cost;
+use super::cost::{self, HeldRep};
 use super::read_mode::{ReadWhy, Resident, files, in_place, page_cache, read_mode};
 use super::{
     Estimate, GraphFacts, Machine, OPENING, Origin, Phase, Plan, PlanHolder, RESULT, Request,
     RunCounts, Stage, Tier, advice, total,
 };
-use crate::represent::{self, DERIVED, Derived};
+use crate::represent::{self, Derived};
 
 /// Where a plan takes a representation from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,84 +25,130 @@ pub enum Supply {
     Held,
     /// The run builds it first, and the session keeps it.
     Build,
+    /// The run builds it for its call alone: a column of the result, or what an entry
+    /// declares of its own, of which the run frees what its stages no longer read.
+    Alone,
 }
 
-/// Where a plan takes each derived representation from (`represent::DERIVED`); none
-/// for one it does not read.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Supplies([Option<Supply>; Representation::ALL.len()]);
+/// The derived representations that a plan reads, in the order of the declarations.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Supplies(Vec<Supplied>);
+
+/// A derived representation that a plan reads.
+#[derive(Clone, Copy, Debug)]
+struct Supplied {
+    declared: Derived,
+    from: Supply,
+    /// What the session holds of it.
+    held: u64,
+}
 
 impl Supplies {
-    /// Where it takes `rep` from.
+    /// Where it takes `rep` from; `None` for one it does not read.
     pub(super) fn get(&self, rep: Representation) -> Option<Supply> {
-        self.0[rep as usize]
+        let read = self.0.iter().find(|s| s.declared.rep == rep)?;
+        Some(read.from)
     }
 
-    /// The same, taking `rep` as `supply` says.
-    fn with(mut self, rep: Representation, supply: Option<Supply>) -> Self {
-        self.0[rep as usize] = supply;
-        self
+    /// Each with where it takes it from.
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&Derived, Supply)> {
+        self.0.iter().map(|s| (&s.declared, s.from))
     }
 
-    /// Whether it reads none.
-    pub(super) fn is_empty(&self) -> bool {
-        self.0.iter().all(Option::is_none)
-    }
-
-    /// Each representation it reads, with where from, in the order of the declarations.
-    pub(super) fn iter(&self) -> impl Iterator<Item = (&'static Derived, Supply)> + '_ {
-        DERIVED.iter().filter_map(|d| Some((d, self.get(d.rep)?)))
+    /// What it takes from the session, as the holder of a plan: what the session holds of
+    /// it, not what the graph's counts say, so that statistics that lie do not change it.
+    pub(super) fn kept(&self) -> impl Iterator<Item = HeldRep> + '_ {
+        let kept = |s: &Supplied| {
+            let holds = s.declared.kept().filter(|_| s.from == Supply::Held)?.holds;
+            Some(HeldRep {
+                rep: s.declared.rep,
+                holder: PlanHolder {
+                    before: true,
+                    per_node: false,
+                    ..PlanHolder::exact(holds, s.held)
+                },
+                pages: 0,
+                kept: true,
+            })
+        };
+        self.0.iter().filter_map(kept)
     }
 }
 
-/// Where a run of a call that `needs` what it says on `graph` takes the derived
-/// representations of a directed graph from, when the session keeps what `held` says.
-/// It reads what it needs, and what a representation it builds is built from: from the
-/// file, else from the session, else by a build. It reads what it reads only when it is
-/// there, from the file, or built for the call alone when the session does not keep it
-/// and what it is built from is supplied. The raw copy is the decode tier's
-/// ([`Choice::tier`]).
-fn supplies(needs: &Needs, graph: &GraphFacts, held: &dyn Fn(Representation) -> bool) -> Supplies {
-    let mut supplies = Supplies::default();
-    if !graph.directed {
-        return supplies;
-    }
+/// Whether a call that `needs` what it says reads the out-lists of `graph` alone, which is
+/// all that a stream holds: not the in-lists that it needs, or that it reads when the file
+/// has them. Its needs and the graph say so, never what a session keeps in their place.
+pub(super) fn out_lists_alone(needs: &Needs, graph: &GraphFacts) -> bool {
+    let requires_in = graph.directed && needs.requires_in();
+    let reads_in = graph.has_in() && needs.reads(Representation::InLists);
+    !(requires_in || reads_in)
+}
+
+/// Where a run on `tier` of a call that `needs` what it says on `graph` takes the derived
+/// representations from, when the session keeps what `request` says. It reads what it
+/// needs, and what a representation it builds is built from: from the file, else from the
+/// session, else by a build. It reads what it reads only when it is there, from the file,
+/// or built for the call alone when the session does not keep it and what it is built from
+/// is supplied. A run on the raw tier needs the raw copy, and reads no form of the lists
+/// that holds the in-lists too: such a call is refused there (`cannot_run`). With
+/// `own_alone`, the run builds what the entry declares of its own for the call alone.
+fn supplies(
+    needs: &Needs,
+    graph: &GraphFacts,
+    tier: Tier,
+    request: &Request,
+    own_alone: bool,
+) -> Supplies {
+    let column = |d: &Derived| d.kept().is_none();
+    let alone = |d: &Derived| column(d) || (own_alone && matches!(d.rep, Representation::Own(_)));
+    let held = |d: &Derived| usable(request, d.rep).filter(|_| !alone(d));
+    let both_ways = graph.directed && tier == Tier::Compressed;
+    let declared = || represent::declared(needs).filter(|d| both_ways || !d.both_ways);
     let in_file = |d: &Derived| (d.in_file)(graph).is_some();
-    let mut required = [false; Representation::ALL.len()];
-    for d in DERIVED.iter().rev() {
-        let at = d.rep as usize;
-        required[at] |= needs.get(d.rep) == Usage::Needs;
-        if required[at] && !in_file(d) && !held(d.rep) {
-            for &from in d.from {
-                required[from as usize] = true;
-            }
+    let mut needed = Vec::new();
+    if tier == Tier::Raw {
+        needed.push(Representation::Raw);
+    }
+    for d in declared().rev() {
+        if needs.get(d.rep) == Usage::Needs {
+            needed.push(d.rep);
+        }
+        if needed.contains(&d.rep) && !in_file(&d) && held(&d).is_none() {
+            needed.extend(Representation::ALL.iter().filter(|&&rep| d.from.uses(rep)));
         }
     }
-    for d in &DERIVED {
-        let supply = if in_file(d) && (required[d.rep as usize] || needs.reads(d.rep)) {
-            Some(Supply::File)
-        } else if required[d.rep as usize] {
-            Some(if held(d.rep) {
-                Supply::Held
+    let mut supplies = Supplies::default();
+    for d in declared() {
+        let (needed, held) = (needed.contains(&d.rep), held(&d));
+        let built_from = || {
+            let mut from = Representation::ALL.iter().filter(|&&rep| d.from.uses(rep));
+            from.all(|&rep| supplies.get(rep).is_some())
+        };
+        let from = if in_file(&d) && (needed || needs.uses(d.rep)) {
+            Supply::File
+        } else if needed && held.is_some() {
+            Supply::Held
+        } else if needed || (needs.uses(d.rep) && column(&d) && built_from()) {
+            if alone(&d) {
+                Supply::Alone
             } else {
                 Supply::Build
-            })
-        } else if needs.reads(d.rep)
-            && d.kept.is_none()
-            && d.from.iter().all(|&rep| supplies.get(rep).is_some())
-        {
-            Some(Supply::Build)
+            }
         } else {
-            None
+            continue;
         };
-        supplies = supplies.with(d.rep, supply);
+        supplies.0.push(Supplied {
+            declared: d,
+            from,
+            held: held.unwrap_or(0),
+        });
     }
     supplies
 }
 
 /// Whether a run reads what its session keeps of `rep`: what its `supplies` take from the
 /// session. A kept result is served without them.
-pub(super) fn reads_kept(kept_result: bool, supplies: Supplies, rep: Representation) -> bool {
+pub(super) fn reads_kept(kept_result: bool, supplies: &Supplies, rep: Representation) -> bool {
     !kept_result && supplies.get(rep) == Some(Supply::Held)
 }
 
@@ -127,15 +171,12 @@ struct Stream {
     budget: u64,
 }
 
-/// The plan of `call` on `threads` threads within `budget`, before the refusal. Its steps
-/// are the module's decisions, in order: what the call needs and where it takes it from
-/// ([`Choice::new`]), what a run costs on each tier ([`Choice::cost`]), the decode tier
-/// ([`Choice::tier`]), the stages in the ledger ([`Choice::stages`]), the plan on a
-/// stream and its read mode ([`Choice::stream`]), the regime ([`Choice::regime`]), how the
-/// run reads ([`Choice::settings`], [`Choice::resident`], the advice) and its phases
-/// ([`Choice::phases`]). `short` says that no plan fits on the fewest threads the call
-/// takes: a stream then reads direct when the budget does not hold it through the page
-/// cache.
+/// The plan of `call` on `threads` threads within `budget`, before the refusal. The session
+/// keeps what the entry declares of its own while the run that holds it to its end fits,
+/// in a regime as fast as that of the run that frees it; else the run builds it for the
+/// call alone, and what the session kept of it is dropped first. A run under way goes on as
+/// it was planned. `short` says that no plan fits on the fewest threads the call takes: a
+/// stream then reads direct when the budget does not hold it through the page cache.
 pub(super) fn choose(
     call: &Call,
     graph: &GraphFacts,
@@ -145,7 +186,41 @@ pub(super) fn choose(
     threads: NonZeroUsize,
     short: bool,
 ) -> Plan {
-    let c = Choice::new(call, graph, machine, request, budget, threads, short);
+    let mut c = Choice::new(call, graph, machine, request, budget, threads, short);
+    if let Some(counted) = c.counted() {
+        c.own_alone = counted.own_alone;
+        return planned(&c);
+    }
+    let kept = planned(&c);
+    let fits = kept.peak_bytes() <= budget;
+    if c.needs.declared().is_empty() || (fits && kept.regime == Regime::InMemory) {
+        return kept;
+    }
+    c.own_alone = true;
+    let alone = planned(&c);
+    let better = if fits {
+        alone.peak_bytes() <= budget && alone.regime < kept.regime
+    } else {
+        alone.peak_bytes() < kept.peak_bytes()
+    };
+    if better { alone } else { kept }
+}
+
+/// The plan of `c`. Its steps are the module's decisions, in order: what the call needs and
+/// where it takes it from ([`Choice::new`]), what a run costs on each tier
+/// ([`Choice::cost`]), the decode tier ([`Choice::tier`]), the stages in the ledger
+/// ([`Choice::stages`]), the plan on a stream and its read mode ([`Choice::stream`]), the
+/// regime ([`Choice::regime`]), how the run reads ([`Choice::settings`],
+/// [`Choice::resident`], the advice) and its phases ([`Choice::phases`]).
+fn planned(c: &Choice<'_>) -> Plan {
+    let Choice {
+        call,
+        graph,
+        machine,
+        request,
+        threads,
+        ..
+    } = *c;
     let (compressed, raw) = (c.cost(Tier::Compressed), c.cost(Tier::Raw));
     let tier = c.tier(&raw, &compressed);
     let cost = if tier == Tier::Raw { raw } else { compressed };
@@ -167,7 +242,7 @@ pub(super) fn choose(
         Tier::Raw => AccessHint::Normal,
         Tier::Compressed => advice(false, regime, cost.data, c.room(&stages)),
     });
-    let phases = c.phases(tier, &cost, advice);
+    let phases = c.phases(&cost, advice);
     // The process holds memory no ledger counts (P-21): each stage holds a reserve of its
     // own, so that a plan's peak is what the process holds.
     let reserve = everygraph_core::reserve(threads.get(), files, ledger(&stages));
@@ -192,7 +267,8 @@ pub(super) fn choose(
         threads_from: Origin::Default,
         regime,
         tier,
-        supplies: c.supplies_on(tier),
+        own_alone: c.own_alone,
+        supplies: c.supplies(tier),
         drops,
         settings,
         window,
@@ -218,6 +294,8 @@ struct Choice<'a> {
     threads: NonZeroUsize,
     /// Whether no plan fits on the fewest threads ([`choose`]).
     short: bool,
+    /// Whether the run builds what the entry declares of its own for the call alone.
+    own_alone: bool,
     /// The budget asked for.
     whole: u64,
     /// What a plan that reads the edges in place holds of the file ([`holds`]).
@@ -226,7 +304,6 @@ struct Choice<'a> {
     /// stream's is made in this.
     budget: u64,
     needs: Needs,
-    supplies: Supplies,
 }
 
 impl<'a> Choice<'a> {
@@ -248,7 +325,6 @@ impl<'a> Choice<'a> {
             everygraph_core::ledger_within(budget, threads.get(), files),
         );
         let needs = call.needs(graph.directed).unwrap_or(Needs::OUT);
-        let supplies = supplies(&needs, graph, &|rep| usable(request, rep));
         Self {
             call,
             graph,
@@ -256,11 +332,11 @@ impl<'a> Choice<'a> {
             request,
             threads,
             short,
+            own_alone: false,
             whole,
             files,
             budget,
             needs,
-            supplies,
         }
     }
 
@@ -269,24 +345,9 @@ impl<'a> Choice<'a> {
         self.request.counted.as_ref()
     }
 
-    /// Where a run on `tier` takes each representation from: a run on the raw copy reads
-    /// the copy the session keeps, or decodes it first.
-    fn supplies_on(&self, tier: Tier) -> Supplies {
-        let raw = (tier == Tier::Raw).then(|| {
-            if usable(self.request, Representation::Raw) {
-                Supply::Held
-            } else {
-                Supply::Build
-            }
-        });
-        self.supplies.with(Representation::Raw, raw)
-    }
-
-    /// Whether a run on `tier` reads what the session keeps of `rep`; the rest counts
-    /// beside the run when it fits, and is dropped first when it does not or is of
-    /// another graph.
-    fn uses(&self, tier: Tier, rep: Representation) -> bool {
-        reads_kept(self.graph.kept, self.supplies_on(tier), rep)
+    /// Where a run on `tier` takes each representation from.
+    fn supplies(&self, tier: Tier) -> Supplies {
+        supplies(&self.needs, self.graph, tier, self.request, self.own_alone)
     }
 
     /// What a run on `tier` costs.
@@ -298,27 +359,7 @@ impl<'a> Choice<'a> {
             pages: self.machine.pages,
             counted: self.counted().map(|c| c.holders.as_slice()),
         };
-        let mut cost = cost::Cost::of(self.call, &self.needs, &on, self.supplies_on(tier));
-        // What the run reads of what the session keeps holds what the session holds,
-        // not what the graph's counts say: statistics that lie do not change it.
-        for h in self
-            .request
-            .held
-            .iter()
-            .filter(|h| h.usable && self.uses(tier, h.rep))
-        {
-            let name = represent::kept(h.rep).holds;
-            for (_, read) in cost.held.iter_mut().filter(|(rep, _)| *rep == h.rep) {
-                *read = PlanHolder::exact(name, h.bytes);
-            }
-            // The stages that build another representation from it hold it too (the
-            // projection, merged from the kept in-lists).
-            let beside = cost.builds.iter_mut().flat_map(|b| b.holds.iter_mut());
-            for hold in beside.filter(|hold| hold.name == name) {
-                *hold = PlanHolder::exact(name, h.bytes);
-            }
-        }
-        cost
+        cost::Cost::of(self.call, &self.needs, &on, &self.supplies(tier))
     }
 
     /// The decode tier. The raw copy holds the out-lists only: a run that reads the
@@ -329,10 +370,10 @@ impl<'a> Choice<'a> {
     fn tier(&self, raw: &cost::Cost, compressed: &cost::Cost) -> Tier {
         self.request.force.tier.unwrap_or_else(|| {
             let reads = !self.graph.kept
-                && usable(self.request, Representation::Raw)
-                && self.needs.reads(Representation::Raw)
+                && usable(self.request, Representation::Raw).is_some()
+                && self.needs.uses(Representation::Raw)
                 && self.request.force.regime != Some(Regime::Streamed)
-                && self.supplies.is_empty()
+                && out_lists_alone(&self.needs, self.graph)
                 && cost::raw_fits(self.graph);
             let on_copy = reads && {
                 let on = |tier, cost| ledger(&self.stages(tier, cost, self.budget).0);
@@ -348,7 +389,6 @@ impl<'a> Choice<'a> {
     fn stages(&self, tier: Tier, cost: &cost::Cost, budget: u64) -> (Stages, Vec<Representation>) {
         let mut stages = self.run_stages(cost);
         let (beside, drops) = self.keep_beside(tier, cost, &stages, budget);
-        self.mark_read_before(tier, &mut stages);
         self.hold_in_every_stage(&mut stages, &beside);
         if self.graph.opened > 0 {
             let opening = PlanHolder::exact("opening the graph file", self.graph.opened);
@@ -358,7 +398,8 @@ impl<'a> Choice<'a> {
     }
 
     /// The stages of the run itself: the build of each representation it builds first,
-    /// and its kernel's phase. A kept result is read into the budget instead of computed.
+    /// and those of its kernel's work. A kept result is read into the budget instead of
+    /// computed.
     fn run_stages(&self, cost: &cost::Cost) -> Stages {
         let mut stages = Stages::new();
         if self.graph.kept {
@@ -368,9 +409,9 @@ impl<'a> Choice<'a> {
             ));
         } else {
             for b in &cost.builds {
-                stages.push((represent::kept(b.rep).phase, b.holds.clone()));
+                stages.push((b.stage.name, b.stage.holders()));
             }
-            stages.push((cost.phase, cost.holders()));
+            stages.extend(cost.stages.iter().map(|s| (s.name, s.holders())));
         }
         // Once the run is done its working memory is free: the session keeps the
         // representations, and the caller holds the result and takes its own bytes.
@@ -380,8 +421,9 @@ impl<'a> Choice<'a> {
                 PlanHolder::exact("rows", self.request.after),
             ];
             if !self.graph.kept {
-                after.extend(cost.held.iter().map(|&(_, h)| h));
-                after.push(PlanHolder::upper(cost::PAGE_ROUNDING, cost.copy_pages));
+                after.extend(cost.kept().map(|h| h.holder));
+                let pages = cost.kept().map(|h| h.pages).sum();
+                after.push(PlanHolder::upper(cost::PAGE_ROUNDING, pages));
             }
             stages.push((RESULT, after));
         }
@@ -389,8 +431,8 @@ impl<'a> Choice<'a> {
     }
 
     /// What the session keeps that counts beside the run of `stages` in a ledger of
-    /// `budget`, and what it drops first: what does not fit, and what is of another
-    /// graph. A run under way drops
+    /// `budget`, and what it drops first: what does not fit, and what is of another graph.
+    /// What the run builds for the call alone never fits beside it. A run under way drops
     /// nothing: the plan of what it counted counts all that its session keeps. So nothing
     /// is kept beside a run that has no bound until its checkpoint, where what it needs is
     /// not known. (A bounded run that goes to its checkpoint has its peak above the
@@ -407,10 +449,11 @@ impl<'a> Choice<'a> {
             && self.call.entry().checkpoint.is_some()
             && !under_way
             && cost.unknown.is_some();
+        let read = self.supplies(tier);
         let mut beside = Vec::new();
         let mut drops = Vec::new();
         for h in &self.request.held {
-            if h.usable && self.uses(tier, h.rep) {
+            if h.usable && reads_kept(self.graph.kept, &read, h.rep) {
                 continue;
             }
             let peak = stages
@@ -431,18 +474,6 @@ impl<'a> Choice<'a> {
             }
         }
         (beside, drops)
-    }
-
-    /// Marks in the run's `stages` what a run on `tier` reads of what the session keeps:
-    /// it is held before the run starts.
-    fn mark_read_before(&self, tier: Tier, stages: &mut Stages) {
-        let read: Vec<&str> = (self.supplies_on(tier).iter())
-            .filter(|(d, _)| self.uses(tier, d.rep))
-            .map(|(d, _)| represent::kept(d.rep).holds)
-            .collect();
-        for h in stages.iter_mut().flat_map(|(_, s)| s.iter_mut()) {
-            h.before = read.contains(&h.name);
-        }
     }
 
     /// Adds to each of the run's `stages` what they all hold: the open file's indexes and
@@ -486,8 +517,8 @@ impl<'a> Choice<'a> {
     /// count, and more again when it reads direct. A graph that was never written, and a
     /// file whose caller offers no stream, are read in place ([`in_place`]).
     fn stream(&self, tier: Tier, cost: &cost::Cost) -> Option<(Stream, ReadWhy)> {
-        let scans =
-            self.supplies.is_empty() && self.call.entry().sheet.regimes.contains(&Regime::Streamed);
+        let scans = out_lists_alone(&self.needs, self.graph)
+            && self.call.entry().sheet.regimes.contains(&Regime::Streamed);
         (tier == Tier::Compressed && scans).then(|| {
             let (false, Some(stored)) = (self.graph.in_memory, self.graph.stored) else {
                 let (mode, why) = in_place(self.graph);
@@ -597,26 +628,25 @@ impl<'a> Choice<'a> {
         }
     }
 
-    /// The phases of the run of `cost` on `tier`, as `explain` shows them: the build of
+    /// The phases of the run of `cost`, as `explain` shows them: the build of
     /// each representation it builds first, then its kernel's phase.
-    fn phases(&self, tier: Tier, cost: &cost::Cost, advice: AccessHint) -> Vec<Phase> {
+    fn phases(&self, cost: &cost::Cost, advice: AccessHint) -> Vec<Phase> {
         let mut phases = Vec::new();
         for b in cost.builds.iter().filter(|_| !self.graph.kept) {
-            let kept = represent::kept(b.rep);
             phases.push(Phase {
-                name: kept.phase,
+                name: b.stage.name,
                 kept: false,
-                bytes_read: Some(Estimate::exact(b.work.bytes_read)),
-                advice: kept.advice.unwrap_or(advice),
+                bytes_read: b.reads,
+                advice: represent::kept(b.rep).advice.unwrap_or(advice),
             });
         }
         phases.push(Phase {
             name: cost.phase,
             kept: self.graph.kept,
-            bytes_read: if self.graph.kept || tier == Tier::Raw {
+            bytes_read: if self.graph.kept {
                 Some(Estimate::exact(0))
             } else {
-                bytes_read(cost)
+                cost.reads
             },
             advice,
         });
@@ -641,9 +671,10 @@ fn shape(graph: &GraphFacts) -> Shape {
     }
 }
 
-/// Whether the session keeps `rep` of this graph.
-fn usable(request: &Request, rep: Representation) -> bool {
-    request.held.iter().any(|h| h.rep == rep && h.usable)
+/// The bytes that the session holds of `rep`, when it keeps it of this graph.
+fn usable(request: &Request, rep: Representation) -> Option<u64> {
+    let held = request.held.iter().find(|h| h.rep == rep && h.usable)?;
+    Some(held.bytes)
 }
 
 /// The most a run of `stages` holds in the ledger: its largest stage.
@@ -664,19 +695,4 @@ fn run_bytes(stages: &Stages) -> u64 {
         .map(|(_, s)| total(s.iter().filter(|h| !h.before).map(PlanHolder::planned)))
         .max()
         .unwrap_or(0)
-}
-
-/// The edge bytes the kernel of `cost` reads, as whole passes over the data parts it
-/// reads; `high` is a bound. `None` for a search: a bottom-up step scans the lists again
-/// at each level, so its levels set its passes.
-fn bytes_read(cost: &cost::Cost) -> Option<Estimate> {
-    let Times::Between(low, high) = cost.passes else {
-        return None;
-    };
-    Some(Estimate {
-        value: high.saturating_mul(cost.data),
-        low: low.saturating_mul(cost.data),
-        high: high.saturating_mul(cost.data),
-        basis: "model",
-    })
 }

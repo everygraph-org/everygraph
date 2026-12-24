@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The baseline of one commit (CLAUDE.md § 10, step 2): hashes that a change
+# The baseline of one commit (docs/close.md, step 2): hashes that a change
 # which must not change the product keeps equal. Two commits compare with `diff`.
 #
 #   tools/baseline.sh COMMIT      writes bench/results/close/<12-digit commit>.txt

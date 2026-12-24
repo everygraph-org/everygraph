@@ -7,7 +7,7 @@
   (`docs/research/planner-review-2026-12/review.md` § 1): admission in three bands with a
   checkpoint, holders per stage with a range, enforcement at allocation as the guarantee,
   no memory arbiter, and one formula for M. The same day, by
-  `f1-22-one-counted-allocator` (review § 1.6): one counted allocator in the command
+  #582 (review § 1.6): one counted allocator in the command
   line and the Python module, and the reserve checked as a count. On 2026-12-05, by the
   review of PR 625 (slice 2 of #424): M counts the page cache once, a data part the page
   cache holds is in memory only when S ≤ M, and the regime keeps the thread count
@@ -30,9 +30,9 @@
   serves every platform, the systems on which the guarantee is verified are a table
   of P-21, and a thrashing run is refused, not switched (Decision, "The reserve" and
   "The guarantee, per platform"; Consequences). On 2026-12-09, by
-  `f2-36-written-pages-leftovers`: what the count of written pages leaves out, and the
+  #617 (written pages leftovers): what the count of written pages leaves out, and the
   edges of its bound (Context, "Linux"; Decision, "Written pages"). The same day, by
-  the first slice of `f2-57-reserve-counts-what-the-plan-holds`: a stream counts no
+  the first slice of #851 (reserve counts what the plan holds): a stream counts no
   page tables for the data part, and the refused plan is the one that needs less
   (Decision, "The reserve"; step 2). The same day, by its slice of the index's term: a
   direct stream counts no index of the data part, and where no plan fits on the fewest
@@ -40,7 +40,7 @@
   through the page cache (the same places). The same day, by its slice of a process
   that keeps a graph open: a plan counts at least what the earlier runs of its session
   left held of the graph file (Decision, "The reserve"). The same day, by
-  `f2-66-freed-small-blocks-held`: the allocator serves the blocks from a page up to
+  #916 (freed small blocks held): the allocator serves the blocks from a page up to
   128 KiB from slabs of its own, whose freed pages go back to the system, and a fork
   holds the allocator's locks (Decision, "Allocators"; Evidence); a failed
   writeback is kept for its file, and the sealed map is gone (Decision, "Written
@@ -93,7 +93,7 @@ documentation):
   a page written back stays held by the client until the server commits it, which
   `sync_file_range` does not ask for: such pages are not counted. Other written pages
   not yet on the drive are counted with the ledger (Decision, "Written pages").
-- **macOS.** No limit can be set on a process, so the cgroup monitor (`f2-21-cgroup-monitor`) has nothing
+- **macOS.** No limit can be set on a process, so the cgroup monitor (#566) has nothing
   to read. The runner probe compared the engine's own peak with its estimate; that peak
   does not see memory outside the ledger.
 - **Windows.** The system does not overcommit. An allocation is charged against the
@@ -227,7 +227,7 @@ documents, nothing run):
     why. A process then has no limit of its own: no sum of budgets can be checked
     against a machine that states nothing. A build, whose smallest budget is not known
     before its input is read, asks for a budget until ingest plans through the same
-    holders (`f1-07-planner-v2`).
+    holders (#424).
   - The Python module sets the limit of the process's ledger when the package first
     needs it. The default of each call is the default of the figures the system states
     when the call starts, and at most what the ledger has left: a later call is bounded
@@ -269,9 +269,9 @@ documents, nothing run):
   `20261209T124652Z-stream-smallest-linux-x86_64`). That planner counted the whole
   file's index for a direct stream (24,685,660 bytes). The planner that counts the
   index by read mode names 2,289,484,998 bytes (a plan, pull request 948), and no cold
-  run has checked that budget yet (`f2-57-reserve-counts-what-the-plan-holds`). Today a
+  run has checked that budget yet (#851). Today a
   build does not count the page tables of the dictionary it maps
-  (`f2-57-reserve-counts-what-the-plan-holds`). The page
+  (#851). The page
   tables' term counts every level of
   them, `(m + l) / 511`: with the last level alone it was a page short for each GiB
   mapped (8,404,992 bytes held for a map of 4 GiB, 8,388,608 counted; same PR).
@@ -304,7 +304,7 @@ documents, nothing run):
   process holds: on Linux they are charged to its cgroup, and the kernel cannot drop
   them until the drive has them. On a drive slower than the writes they filled 61 MB
   beside a full ledger at a budget of 191 MB, and builds were killed (the nightly no-OOM
-  runs on the GitHub runners, `f2-33-written-pages-bounded`). Every file that
+  runs on the GitHub runners, #631). Every file that
   `everygraph-io` writes counts them, in one count for the process. The root budget
   counts them with the blocks the page backend keeps, so they live in the room the limit
   leaves beside the ledger: a reservation that would take the ledger and them above the
@@ -437,7 +437,7 @@ documents, nothing run):
      rather than streaming on fewer. This is provisional: it rests on one time ratio, of
      PageRank on livejournal at a 190 MB budget, where a stream on 15 threads took 2.09×
      [1.46, 2.71] the time of the map on 16 with equal bytes read (exploratory, 3 rounds,
-     load average 186, PR 625); the validation matrix (f1-09) checks it.
+     load average 186, PR 625); the validation matrix (#426) checks it.
 3. **Adaptation at pass boundaries.** During the first streamed pass the executor
    measures the read rate B, the compute time per pass C and the bytes per pass S, and
    the fixed cost of a call. A resident share exists only with direct reads (buffered
@@ -510,7 +510,7 @@ removes that loss.
   ledger in dictionary builds, removed for large blocks by the page backend (#167's
   evidence; `design/DECISIONS.md`, "Large buffers get pages of their own").
 
-- The allocator comparison of `f1-22-one-counted-allocator` (#582; the pull request
+- The allocator comparison of #582 (one counted allocator; the pull request
   holds the commands and every run): as global allocators, mimalloc and jemalloc were
   OOM-killed in 8 and 6 of 9 directed builds of the ptwiki clickstream ×4 at 16 threads
   and 250–298 MB, where glibc and the mapping allocator finished; their anonymous peaks
@@ -519,7 +519,7 @@ removes that loss.
   counts per thread the same way. The engine's own large blocks were already mapped,
   so the system allocator serves only small blocks, and in the command line its
   thresholds never move.
-- The blocks from a page up (`f2-66-freed-small-blocks-held`; exploratory, a loaded
+- The blocks from a page up (#916; exploratory, a loaded
   host; `docs/FINDINGS.md`, "Memory and native I/O", holds the runs). The build of
   dblp-author-paper on 8 threads held 39 to 57 MB of anonymous memory beyond its
   ledger's peak, in buffers of 16 to 32 KiB that its threads had freed, and was killed
@@ -566,19 +566,19 @@ macOS and Windows memory limits is from their documentation, not measured here.
 
 ## Consequences
 
-- The planner is rebuilt as `f1-07-planner-v2` (stages and holders, admission in three
+- The planner is rebuilt as #424 (stages and holders, admission in three
   bands, the obvious choice, the default budget, admission in the engine, `explain`,
-  ingest's plan through the same holders) on the registry (`f1-01-engine-registry`) and the sealed
-  source (`f1-04-source-seal`). Adaptation at pass boundaries is
-  `f2-14-planner-adaptation`; the frontier regime is `f2-15-frontier-out-of-core`. The
-  CLI plans through it (`f1-08-cli-planner`; audit D-14, D-16, D-17).
+  ingest's plan through the same holders) on the registry (#418) and the sealed
+  source (#421). Adaptation at pass boundaries is
+  #447 (planner adaptation); the frontier regime is #448 (frontier out of core). The
+  CLI plans through it (#425; audit D-14, D-16, D-17).
 - Kernel state with a fixed capacity, filled by count-then-fill, makes more holders
-  exact (`f2-29-tight-registry-bounds`).
+  exact (#583).
 - The plan and refusal schemas carry the holder shape `{least, most, elastic}` with no
   closed list of kinds, and a refusal carries `when` (before the run, or at a checkpoint).
 - The process-wide ledger, the reserve and the allocators are #167; the cgroup monitor
-  and the peaks of macOS and Windows as run facts are `f2-21-cgroup-monitor`.
-  Python's process-wide budget (`eg.config`) is `f5-01-python-core`.
+  and the peaks of macOS and Windows as run facts are #566 (cgroup monitor).
+  Python's process-wide budget (`eg.config`) is #464 (python core).
 - The F0 rework deletes the time model and its constants (REPORT § 6.13).
 - The executor measures every pass and writes the rates into the provenance and
   `explain`. The plan document of `docs/ux-contract.md` gains the read mode, the resident
@@ -623,6 +623,5 @@ macOS and Windows memory limits is from their documentation, not measured here.
 
 ## Closed by
 
-#53 (no OOM on the product sources); `f2-33-written-pages-bounded` (the written pages
-the drive has not taken yet); #296 (thrash refusal); `f1-07-planner-v2`;
-`f2-14-planner-adaptation`; `f2-15-frontier-out-of-core`; the matrix of ADR 0030.
+#53 (no OOM on the product sources); #296 (thrash refusal); #447 (adaptation at pass
+boundaries); #448 (frontier kernels out of core); the matrix of ADR 0030.

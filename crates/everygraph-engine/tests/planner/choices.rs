@@ -154,6 +154,28 @@ proptest! {
     }
 }
 
+/// A stream whose stages read no list has a window as any other: what its largest stage
+/// leaves of the budget, so the least at its smallest budget. `degrees` reads the lengths of
+/// the out-lists from their index.
+#[test]
+fn a_stream_that_reads_no_list_has_the_window_its_largest_stage_leaves() {
+    let g = counted_graph(1 << 20, 1 << 24, 1000, true, false);
+    let force = Force {
+        threads: Some(threads(1)),
+        regime: Some(Regime::Streamed),
+        ..Force::default()
+    };
+    let plan = |b| planner::plan(&degrees(), &g, &machine(), &request(b, force)).unwrap();
+    let shortfall = plan(1).refusal().unwrap().shortfall.clone().unwrap();
+    let smallest = shortfall.smallest_budget_bytes.unwrap();
+    let (least, more) = (plan(smallest), plan(smallest + (1 << 20)));
+    let mut holders = least.stages().iter().flat_map(|s| &s.holders);
+    assert!(holders.all(|h| h.name != "read buffers"));
+    assert_eq!(least.window(), 4096);
+    let left = more.ledger() - least.ledger();
+    assert_eq!(more.window() as u64, left / 2 / 4096 * 4096);
+}
+
 /// Where the system gives no memory figure, the budget stands for the memory the page
 /// cache could use: the edges are in memory when they fit beside the state.
 #[test]

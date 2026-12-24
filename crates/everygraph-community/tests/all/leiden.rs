@@ -317,16 +317,16 @@ fn reference_graphs() -> Vec<(&'static str, Pairs)> {
 }
 
 /// Within 3% of the best reference by default and in the fast mode, within 1% in the
-/// quality mode (the gates of `plan/issues/m4-05-quality-gates.md`).
+/// quality mode (the gates of #61).
 ///
 /// Except on `planted-20x100-80-8`, a planted partition near the limit of detection
 /// (two thirds of each node's edges leave its block): there the lab's stopping rule
 /// (local moving stops when a sweep gains at most 0.01 on level 0) stops local moving
-/// after too few sweeps (`plan/issues/m4-13-relative-tolerance.md`). The deterministic
+/// after too few sweeps (#260). The deterministic
 /// modes are pinned with a small margin: default 0.2588, quality 0.2792, against 0.2909.
 /// The fast mode is not deterministic (ADR 0014) and on this graph moves with the
 /// schedule: 0.2422-0.2849 in local runs, down to 0.216 on loaded and arm64 CI runners
-/// (`m4-13-relative-tolerance.md`). Its gate there asks only for two thirds of the best:
+/// (#260). Its gate there asks only for two thirds of the best:
 /// the structure is found, the last sweeps may not be.
 #[test]
 fn modularity_is_within_the_gates_of_networkx_and_igraph() {

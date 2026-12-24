@@ -35,7 +35,7 @@ shared algorithm base (r11 A3).
 The registry entry (ADR 0032) declares the schema from the parameters, before the run.
 
 **The run's facts are attached** to the result: iterations, whether it converged, the
-plan, the adaptations of the executor and the measured rates (`f1-02-result-model`). The facts never
+plan, the adaptations of the executor and the measured rates (#419). The facts never
 enter the cache key.
 
 **Each operation has its own version**, in its registry entry, and the version enters the
@@ -50,7 +50,7 @@ the 1.x format accepts both (`eg-container.md` § 6).
 **One stored key per result**, which names its columns. Ranking, top-k and the maximum
 are helpers on the shared type, written once.
 
-**The stored form** (`eg-container.md` § 6, decided by `f1-15-eg-identity-and-results`):
+**The stored form** (`eg-container.md` § 6, decided by #432):
 each column of a result is a property column (kinds 7–9, `eg-columns.md`) under the
 result's name, with a column descriptor (the Arrow field, and in the key the domain and
 each column's role: node id, group key or value) and a null rule (a null means "no value
@@ -77,7 +77,7 @@ would read it.
 
 ## Consequences
 
-- `f1-02-result-model` builds it, takes #248's run facts, and moves every result of the
+- #419 (result model) builds it, takes #248's run facts, and moves every result of the
   registry to it, in the stored form of `eg-container.md` § 6; a result written before
   is listed and never served. Results with parts (the hierarchy and the map of
   `eg-communities.md`) keep typed values (kind 10) until the `.eg` freeze (#273, in F5)
@@ -95,6 +95,4 @@ would read it.
 
 ## Closed by
 
-#273 (the `.eg` freeze fixes the stored form); `f1-02-result-model` (the result type and
-the run's facts, with the plan in the provenance); `f1-15-eg-identity-and-results` (the
-stored form).
+#273 (the `.eg` freeze fixes the stored form).

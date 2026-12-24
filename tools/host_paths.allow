@@ -1,6 +1,0 @@
-# SPDX-License-Identifier: Apache-2.0 OR MIT
-#
-# The tracked files that still name a host path (tools/check_host_paths.py), one per line.
-# The F1 close removed the rest; remove each line with its
-# fix. The check fails on a line whose file no longer names one.
-plan/issues/m0-07-lab-repro.md

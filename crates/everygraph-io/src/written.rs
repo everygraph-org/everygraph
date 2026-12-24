@@ -7,7 +7,7 @@
 //! hard limit (`MemoryMax`) leaves beside the ledger, and the kernel kills the process.
 //! In the nightly no-OOM runs on the GitHub runners, builds at a budget of 191 MB were
 //! killed with 18 MB dirty and 43 MB under writeback beside 194 MB of anonymous memory,
-//! and no other page to reclaim (exploratory, PR of `f2-33-written-pages-bounded`).
+//! and no other page to reclaim (exploratory).
 //!
 //! So every file that the sinks of this crate and [`ScratchFile`](crate::ScratchFile) write counts its bytes
 //! not yet written back, in one count for the process. [`PAGES`](crate::PAGES) counts

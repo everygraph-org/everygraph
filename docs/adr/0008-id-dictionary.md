@@ -41,7 +41,7 @@ From the identifier experiment (FINDINGS § F1; shared machine):
 
 - #34 builds the dictionary with a spilling dedupe; its results are below.
 - The ingest bottleneck for string-id inputs is the dedupe pass, not the lookup;
-  `f2-06-ingest-product` measures it on Friendster-shaped inputs (it takes #25's scope).
+  #439 (ingest product) measures it on Friendster-shaped inputs (it takes #25's scope).
 - A mapping by sorting was compared with this one and lost (amendment of 2026-12-05,
   below): the dictionary stays.
 
@@ -129,7 +129,7 @@ holds, and #34 is closed.
 ## Amendment (2026-12-05, #412): compared with a mapping by sorting; the dictionary stays
 
 The review of 2026-12 (REPORT § 6.13) asked whether a mapping by sorting, as some
-production loaders use, is simpler and meets the scale path (`x-scale-01-ingest-at-scale`:
+production loaders use, is simpler and meets the scale path (#500:
 scratch within about 1–2× the output).
 
 **Production loaders.** The single-node loaders hash: DuckDB (radix-partitioned hash
@@ -183,7 +183,7 @@ read equals scratch written in B; in A every file is read at least once.
   the dictionary's sections, which pass through the scratch (the key, about 20 bytes,
   and the id arrays): about 3–4 records per key, so about 4–6 bytes per edge at this
   shape. That is inside the requirement, with little margin. The change is
-  `x-scale-01-ingest-at-scale`'s.
+  #500's.
 - **Lines.** The stored dictionary (the hash function, the key store, the slot-ordered
   arrays: `mphf.rs`, `dict.rs`, phases B–D of `build.rs`) is part of the `.eg` file and of
   the byte-identity promise, so B cannot delete it; B could replace only the distinct-key
@@ -198,7 +198,7 @@ Consequences: `ids/` is kept (6,447 source lines before, 6,448 after). Its 1 GiB
 follow the segment rule of ADR 0002 (same pull request): the prefix index takes
 more than 2^26 keys (83 M text keys built and searched under a 4 GiB budget: heap peak
 4.16 GB). What the index reserves is in the amendment of 2026-12-09, below. The
-per-worker tables' scratch goes to `x-scale-01-ingest-at-scale`.
+per-worker tables' scratch goes to #500 (ingest at scale).
 
 ## Amendment (2026-12-09, #836): the prefix index as built, the key buffers of a check and of a renumbering, and the lists of the hash function
 
@@ -280,5 +280,5 @@ order of 0.1 do not have to change when they arrive.
 
 ## Closed by
 
-#33 (the Parquet reader); `f2-06-ingest-product` (string ids and compressed files at
-Friendster scale, the scope of `m1-11-real-inputs`).
+#33 (the Parquet reader); #439 (string ids and compressed files at
+Friendster scale).

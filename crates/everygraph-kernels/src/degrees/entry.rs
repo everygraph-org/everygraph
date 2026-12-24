@@ -84,16 +84,16 @@ fn result(_: &Args, shape: Shape) -> Schema {
 fn work(_: &Args, c: &Counts) -> Work {
     let columns = if c.directed && c.in_lists { 3 } else { 1 };
     let passes = u64::from(!c.directed || c.in_lists);
-    Work {
-        step: "count degrees",
-        holders: vec![Holder::exact(
+    Work::one(
+        "count degrees",
+        vec![Holder::exact(
             "degree columns",
             Bytes::nodes(4 * columns),
             &["degrees"],
         )],
-        readers: u64::from(!c.directed),
-        passes: vec![Pass::scan("degrees", Times::exactly(passes))],
-    }
+        u64::from(!c.directed),
+        vec![Pass::scan("degrees", Times::exactly(passes))],
+    )
 }
 
 struct Degrees;

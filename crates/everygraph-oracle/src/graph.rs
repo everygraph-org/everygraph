@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// What happens to an edge from a node to itself (`plan/issues/m2-09-graph-semantics.md`,
+/// What happens to an edge from a node to itself (`docs/spec/graph-semantics.md`,
 /// `design/preview/choices.md` A3). Either way the loops are counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

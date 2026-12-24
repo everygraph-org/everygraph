@@ -15,7 +15,7 @@ segment ends (`node-array`, with the number of segments). This script
 and requires both to print the same lines, with the two sources agreeing (a kernels
 hash of 0 means they did not). The toy also prints the golden digests of the core's
 numerics (crates/everygraph-core/tests/all/numerics_golden.rs); the native run checks them
-against the frozen values, so equal lines mean wasm32 has them too. Issue m3-11
+against the frozen values, so equal lines mean wasm32 has them too. Issue #54
 (determinism CI) replaces the toy.
 
 Usage: python3 tools/check_wasm_toy.py

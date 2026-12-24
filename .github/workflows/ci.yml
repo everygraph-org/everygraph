@@ -3,7 +3,7 @@
 # Continuous integration: every push to dev, nightly, weekly, and by hand. A pull request
 # gets no run here: tools/merge.sh runs tools/gate.sh on the merge result, and one branch
 # alone is checked with `gh workflow run ci.yml --ref <branch>`. The rules it follows are
-# in CONTRIBUTING.md, "CI".
+# in docs/checks.md, "CI".
 #
 # The Linux jobs run steps of tools/gate.sh on clean runners (`tools/gate.sh full --only
 # NAMES`, .github/actions/gate): the gate is the one list of the Linux checks, and a
@@ -34,7 +34,6 @@ on:
       - "**"
       - "!**.md"
       - "!docs/**"
-      - "!plan/**"
       - "!design/**"
       - "!lab/**"
       - "!bench/results/**"

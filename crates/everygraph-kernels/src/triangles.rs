@@ -12,7 +12,9 @@
 //!   least as many entries as the list. The forward lists are a raw copy in the budget,
 //!   built in two scans: one counts each list, one writes it. They hold ranks, sorted,
 //!   as GAP's lists after it relabels the graph by degree. A node's own entry (a kept
-//!   loop) is in no list: a loop is never a side of a triangle (§ 5).
+//!   loop) is in no list: a loop is never a side of a triangle (§ 5). The operation
+//!   declares them as a representation of the graph (`entry::FORWARD`), which a session
+//!   keeps: a later count reads no edges.
 //! - **Intersection.** Each triangle `v < u < w` in rank is found once, from `v`: `w`
 //!   is in the forward list of `u`, and after `u` in that of `v`. The two are
 //!   intersected by merge, or by galloping through the longer one when it is more than
@@ -69,10 +71,11 @@ pub struct Triangles {
 /// Triangles of the undirected graph whose lists `plan` reads, symmetric, one entry per
 /// pair, sorted by id.
 ///
-/// The state, besides the result's two columns: each node's neighbours (4 bytes), the
-/// ranks while the lists are oriented (12), the node of each rank (4), the forward lists
-/// (8 bytes a node and 4 per pair), a counter per node (8), and per worker a count per
-/// entry of the longest forward list (8). The entry's counted work adds it up by phase.
+/// The state, besides the result's two columns: the forward lists (`Forward`) until their
+/// triangles are counted, and each node's neighbours (4 bytes) to the end; the ranks while
+/// the lists are built (4); a counter per node (8); and per worker a count per entry of
+/// the longest forward list (8). The counted work of the entry and of its representation
+/// adds it up by stage.
 ///
 /// # Errors
 ///
@@ -82,13 +85,22 @@ pub fn triangles<S: Source>(
     memory: &Memory,
     settings: Settings,
 ) -> Result<Triangles, Error> {
-    let (forward, neighbours) = orient(plan, None, memory, settings.batch_entries)?;
-    let (counts, total) = count(&forward, memory, settings)?;
-    drop(forward);
+    let forward = orient(plan, None, memory, settings.batch_entries)?;
+    let counted = count(&forward, memory, settings)?;
+    coefficients(counted, &forward.into_neighbours(), memory)
+}
+
+/// The triangles of the undirected graph of these `neighbours`, `counts` through each node
+/// and `total` in all, and its clustering coefficients.
+fn coefficients(
+    (counts, total): (NodeArray<AtomicU64>, u64),
+    neighbours: &NodeArray<u32>,
+    memory: &Memory,
+) -> Result<Triangles, Error> {
     let c = one_segment(&counts)?;
     let triangles = NodeArray::try_from_fn(memory, "triangles", c.len(), |v| c[v].load(Relaxed))?;
     drop(counts);
-    let k = one_segment(&neighbours)?;
+    let k = one_segment(neighbours)?;
     let t = one_segment(&triangles)?;
     let clustering = NodeArray::try_from_fn(memory, "clustering", k.len(), |v| {
         ratio(2 * t[v], pairs(k[v]))
@@ -126,9 +138,9 @@ pub fn directed_clustering<'s, 'g, S: Source>(
     memory: &Memory,
     settings: Settings,
 ) -> Result<NodeArray<f64>, Error> {
-    let (forward, neighbours) = orient(out, Some(inn), memory, settings.batch_entries)?;
+    let forward = orient(out, Some(inn), memory, settings.batch_entries)?;
     let (counts, _) = count(&forward, memory, settings)?;
-    drop(forward);
+    let neighbours = forward.into_neighbours();
     let (c, k) = (one_segment(&counts)?, one_segment(&neighbours)?);
     Ok(NodeArray::try_from_fn(
         memory,
@@ -161,20 +173,39 @@ fn sum_chunks(
 }
 
 /// The forward lists, by node id: for each node, the ranks of its neighbours of higher
-/// rank, in increasing order, and on a directed graph the arcs of each pair.
+/// rank, in increasing order, and, merged from both lists of a directed graph, the arcs of
+/// each pair; with what a count needs of the graph besides, so that it reads no edges.
+/// They hold 16 bytes a node, and 4 a pair or 5 with its arcs.
 struct Forward {
     offsets: NodeArray<u64>,
     targets: NodeArray<u32>,
     arcs: Option<NodeArray<u8>>,
     /// The node of each rank.
     nodes: NodeArray<u32>,
+    /// Each node's neighbours other than itself, `k'`.
+    neighbours: NodeArray<u32>,
     /// The longest list.
     longest: u64,
 }
 
+impl Forward {
+    /// The bytes it holds of its budget.
+    fn reserved_bytes(&self) -> u64 {
+        self.offsets.reserved_bytes()
+            + self.targets.reserved_bytes()
+            + self.arcs.as_ref().map_or(0, NodeArray::reserved_bytes)
+            + self.nodes.reserved_bytes()
+            + self.neighbours.reserved_bytes()
+    }
+
+    /// Each node's neighbours, the rest freed.
+    fn into_neighbours(self) -> NodeArray<u32> {
+        self.neighbours
+    }
+}
+
 /// The forward lists of the lists `out` reads, merged with those `inn` reads on a
-/// directed graph; and each node's neighbours other than itself, `k'`. Readers decode in
-/// batches of about `batch` entries.
+/// directed graph. Readers decode in batches of about `batch` entries.
 ///
 /// The rank orders nodes by degree, then id; the degree is the entries of the out-lists,
 /// and of the in-lists when merged, at most `n`. A forward list holds ranks, sorted, so
@@ -185,7 +216,7 @@ fn orient<'s, 'g, S: Source>(
     inn: Option<&EdgeMap<'s, 'g, S>>,
     memory: &Memory,
     batch: usize,
-) -> Result<(Forward, NodeArray<u32>), Error> {
+) -> Result<Forward, Error> {
     let n = ix(out.nodes().into());
     let (ranked, nodes) = ranks(out, inn, memory)?;
     let (rank, by_rank) = (one_segment(&ranked)?, one_segment(&nodes)?);
@@ -263,15 +294,14 @@ fn orient<'s, 'g, S: Source>(
         read.by_nodes(rows, ends, |f, r, v, row| fill(f, r, v, row))?;
         None
     };
-    drop(ranked);
-    let forward = Forward {
+    Ok(Forward {
         offsets,
         targets,
         arcs,
         nodes,
+        neighbours,
         longest,
-    };
-    Ok((forward, neighbours))
+    })
 }
 
 /// Each node's rank, and the node of each rank: by degree, then id, a counting sort.

@@ -28,7 +28,7 @@ five.** It has, from its first version:
   targets; segments of at most 1 GiB on wasm32;
 - **placement:** first touch, which is right on one memory node. A place for a
   placement setting exists in the type; interleaved or replicated read-only placement
-  and huge pages are added by `m9-13-server-cartography` on many-core and NUMA
+  and huge pages are added by #309 (server cartography) on many-core and NUMA
   machines, where they can be measured (r8 § 4, from papers; not
   testable on this host). The ledger counts the rounding to the page size of whatever
   pages the array gets;
@@ -60,7 +60,7 @@ wasm32 with the new type. Eager commit on Windows is tested pass/fail (ADR 0002)
   per-entry array is one, and `SegVec` is only a vector that grows. `NodeCells` stays as
   a branded view over a `NodeArray<AtomicU32>`: it owns no other container, and it adds
   only the unchecked indexing by a node of its plan (`edge_map/node.rs`), as the other
-  branded views do. `m9-13-server-cartography` adds interleaved and replicated
+  branded views do. #309 adds interleaved and replicated
   placement and huge pages.
 - Page rounding has one rule, `Rounding` (`Pages::rounding`): a block of `from` bytes or
   more holds whole pages. The ledger counts each array's blocks so rounded. The planner
@@ -85,6 +85,5 @@ wasm32 with the new type. Eager commit on Windows is tested pass/fail (ADR 0002)
 
 ## Closed by
 
-#114 (u64 ids inside); `f1-03-node-array` (the type and the segment lift);
-`m9-13-server-cartography` (placement and huge pages, on rented machines when the owner
+#114 (u64 ids inside); #309 (placement and huge pages, on rented machines when the owner
 pays); #22 (memory bandwidth).

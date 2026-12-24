@@ -176,13 +176,13 @@ const SCATTER_BLOCK: u64 = 1024 * 24 + 64;
 ///   level-0 entries (12 bytes an entry), with the strengths, the positive entries, the
 ///   starts and the starting communities of the first (24 bytes a node, 32 with the node
 ///   counts of the Constant Potts Model). The planner learns their real size only when
-///   a level ends (`m4-04-ooc-leiden`);
+///   a level ends (#60);
 /// - the peak of one level ([`node_state`]), at most the nodes of level 0; with the
 ///   buckets of [`SCATTER_BLOCK`] and the framework's partial values of 16 bytes a block,
 ///   at most 1.25 blocks per 64 nodes (`edge_map::blocks`), at most 1 byte a node more;
 /// - a table per worker (`table::Tables`), as large as the most keys a row brings: a
 ///   list of level 0, or a row of a quotient graph, at most the nodes and the entries
-///   (`m4-19-leiden-thread-budget` makes it independent of the workers);
+///   (#316 makes it independent of the workers);
 /// - the number of edges of each entry, with weights.
 ///
 /// Each iteration reads the lists of level 0 in local moving (one sweep at least,
@@ -227,19 +227,19 @@ fn work(args: &Args, c: &Counts) -> Work {
         ));
     }
     let per = if c.entries == 0 { 0 } else { iterations };
-    Work {
-        step: "find communities",
+    Work::one(
+        "find communities",
         holders,
         // A worker reads its lists and, building a quotient graph, its members' lists.
-        readers: 2,
-        passes: vec![
+        2,
+        vec![
             Pass::scan("strengths", Times::exactly(1)),
             Pass::mixed(
                 "move nodes, refine and merge",
                 Times::Between(4 * per, (u64::from(MAX_SWEEPS) + 3) * per),
             ),
         ],
-    }
+    )
 }
 
 struct Communities;

@@ -48,7 +48,7 @@ a reused id would silently change what an old result describes (r9 R4).
   second instantiation. What keeps it small: the per-node array's index is u64-capable
   from its first version (ADR 0034), and public ids are u64-capable from 0.1.
 - Until #114, graphs with 2^32 nodes or more are unsupported. The ingest refuses such an
-  input with a clear error instead of overflowing (#34, `plan/issues/m2-07-id-mapping.md`).
+  input with a clear error instead of overflowing (#34).
 
 ## What would change our mind
 

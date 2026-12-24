@@ -296,6 +296,19 @@ pub enum Access {
     Mixed,
 }
 
+impl Access {
+    /// How `passes` read: by frontiers when one does.
+    #[must_use]
+    pub fn of<'a>(passes: impl IntoIterator<Item = &'a Pass>) -> Self {
+        let mut passes = passes.into_iter();
+        if passes.any(|p| p.access == Self::Mixed) {
+            Self::Mixed
+        } else {
+            Self::Scan
+        }
+    }
+}
+
 /// How many times a pass reads the lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Times {
@@ -311,6 +324,18 @@ impl Times {
     #[must_use]
     pub const fn exactly(n: u64) -> Self {
         Self::Between(n, n)
+    }
+
+    /// All `passes`: their sum, or the first that the structure sets.
+    #[must_use]
+    pub fn of<'a>(passes: impl IntoIterator<Item = &'a Pass>) -> Self {
+        passes
+            .into_iter()
+            .try_fold((0_u64, 0_u64), |(low, high), p| match p.times {
+                Self::Between(a, b) => Ok((low.saturating_add(a), high.saturating_add(b))),
+                open @ Self::Open(_) => Err(open),
+            })
+            .map_or_else(|open| open, |(low, high)| Self::Between(low, high))
     }
 }
 
@@ -347,45 +372,73 @@ impl Pass {
     }
 }
 
-/// The counted work of a call on a graph of given counts.
+/// The counted work of a call on a graph of given counts: its stages, in the order a run
+/// goes through them. Its memory is that of its largest stage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Work {
+    /// At least one.
+    pub stages: Vec<Stage>,
+}
+
+/// A stage of a kernel's work: the holders it holds at once, and the passes it makes
+/// meanwhile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stage {
+    /// Its name in a plan (`^[a-z]{1,11}$`), which no other stage of the run has; `None`:
+    /// the operation's.
+    pub name: Option<&'static str>,
     /// What it does, as `explain` writes it: `compute ranks`.
     pub step: &'static str,
-    /// The holders of its state.
+    /// The holders of its state. One that lives through several stages is a holder of
+    /// each, under one name.
     pub holders: Vec<Holder>,
     /// The readers each worker holds on each list it reads.
     pub readers: u64,
     /// Its passes over the lists it reads, in order.
     pub passes: Vec<Pass>,
+    /// What is left of the representations that the entry declares ([`Needs::own`]) when no
+    /// session keeps them: `None`, all of them. A stage that says less reads no more of
+    /// them, and no later stage does.
+    ///
+    /// [`Needs::own`]: super::Needs::own
+    pub left_of_own: Option<Holder>,
 }
 
 impl Work {
-    /// The most blocks of `from` bytes or more its holders hold ([`Holder::blocks`]).
+    /// Work of one stage, named after its operation, which does `step`.
     #[must_use]
-    pub fn blocks(&self, counts: &Counts, from: u64) -> u64 {
-        self.holders.iter().map(|h| h.blocks(counts, from)).sum()
+    pub fn one(step: &'static str, holders: Vec<Holder>, readers: u64, passes: Vec<Pass>) -> Self {
+        Self {
+            stages: vec![Stage {
+                name: None,
+                step,
+                holders,
+                readers,
+                passes,
+                left_of_own: None,
+            }],
+        }
+    }
+
+    /// The holders of its stages, in order.
+    pub fn holders(&self) -> impl Iterator<Item = &Holder> {
+        self.stages.iter().flat_map(|s| &s.holders)
+    }
+
+    /// The passes of its stages, in order.
+    pub fn passes(&self) -> impl Iterator<Item = &Pass> {
+        self.stages.iter().flat_map(|s| &s.passes)
     }
 
     /// How it reads: by frontiers when one pass does.
     #[must_use]
     pub fn access(&self) -> Access {
-        if self.passes.iter().any(|p| p.access == Access::Mixed) {
-            Access::Mixed
-        } else {
-            Access::Scan
-        }
+        Access::of(self.passes())
     }
 
     /// All its passes: their sum, or the first that the structure sets.
     #[must_use]
     pub fn times(&self) -> Times {
-        self.passes
-            .iter()
-            .try_fold((0_u64, 0_u64), |(low, high), p| match p.times {
-                Times::Between(a, b) => Ok((low.saturating_add(a), high.saturating_add(b))),
-                open @ Times::Open(_) => Err(open),
-            })
-            .map_or_else(|open| open, |(low, high)| Times::Between(low, high))
+        Times::of(self.passes())
     }
 }

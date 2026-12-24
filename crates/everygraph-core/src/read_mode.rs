@@ -51,7 +51,7 @@ impl fmt::Display for ReadMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NoDirect {
     /// Direct reads are used on Linux only: on macOS `F_NOCACHE` still serves cached
-    /// pages, and on Windows direct reads drop them (`rs-07-direct-reads-macos-windows`).
+    /// pages, and on Windows direct reads drop them (#480).
     Platform,
     /// The file is on a file system held in memory (tmpfs, ramfs): every byte is cached.
     MemoryBacked,

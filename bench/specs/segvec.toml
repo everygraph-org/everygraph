@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Issue #31 (plan/issues/m2-04-arrays-accountant.md), with the program
+# Issue #31, with the program
 # lab/m2-04-segvec (`segbench`), which this spec builds:
 #
 # - `ab`: SegVec against Vec in the PageRank inner loop. One process loads the graph
@@ -27,7 +27,7 @@
 schema = 1
 name = "segvec"
 description = "SegVec vs Vec in the PageRank inner loop (interleaved A/B), and the accountant under a hard memory limit"
-reference = "plan/issues/m2-04-arrays-accountant.md"
+reference = "#31"
 binaries = ["{segbench}"]
 
 [defaults]
@@ -69,8 +69,8 @@ metric = [
 ]
 primary = "seg_over_vec"
 reference = [
-  { match = { graph = "lj" }, metric = "seg_over_vec", max = 1.03, source = "plan/issues/m2-04-arrays-accountant.md: SegVec within 3% of Vec in the PageRank inner loop" },
-  { match = { graph = "orkut" }, metric = "seg_over_vec", max = 1.03, source = "plan/issues/m2-04-arrays-accountant.md: SegVec within 3% of Vec in the PageRank inner loop" },
+  { match = { graph = "lj" }, metric = "seg_over_vec", max = 1.03, source = "#31: SegVec within 3% of Vec in the PageRank inner loop" },
+  { match = { graph = "orkut" }, metric = "seg_over_vec", max = 1.03, source = "#31: SegVec within 3% of Vec in the PageRank inner loop" },
 ]
 
 [[benchmark]]
@@ -89,7 +89,7 @@ metric = [
 ]
 primary = "seg_over_vec"
 reference = [
-  { metric = "seg_over_vec", max = 1.03, source = "plan/issues/m2-04-arrays-accountant.md: SegVec within 3% of Vec in the PageRank inner loop" },
+  { metric = "seg_over_vec", max = 1.03, source = "#31: SegVec within 3% of Vec in the PageRank inner loop" },
 ]
 
 [[benchmark]]
