@@ -43,6 +43,8 @@ ENV = {
     **os.environ,
     "RUSTFLAGS": "-Zsanitizer=thread",
     "CARGO_TARGET_DIR": str(ROOT / "target" / "tsan"),
+    # A report of a race names the lines of its accesses.
+    "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
     # No colour: escape codes would split the messages searched for below.
     "CARGO_TERM_COLOR": "never",
     # More than one worker even on a one-core runner, so that chunks really overlap.

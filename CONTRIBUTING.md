@@ -324,10 +324,12 @@ needs the newer release. Lints run on current stable only.
 The release profile uses fat LTO and one codegen unit; benchmark numbers come from it
 (without LTO, PageRank took 1.6× the CPU time; exploratory, interleaved, 2026-11-26).
 Nothing sets `target-cpu=native`: code that wants AVX2 or NEON detects it at run time.
-The `dev` profile, which tests use, has `opt-level = 1` and line tables only (a quarter
-of the test CPU time of opt-level 0, and no LTO on rebuild): run tests without
-`--release`, and use `--release` for measurements only. `lab/` is outside the
-workspace and keeps its own flags.
+The `dev` profile, which tests use, has `opt-level = 1` (a quarter of the test CPU time of
+opt-level 0, and no LTO on rebuild) and no debug info, whose names made most of each test
+binary: run tests without `--release`, and use `--release` for measurements only. A panic
+names its file and line; for the lines of a backtrace, run the failing test with
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only`. `lab/` is outside the workspace and keeps its
+own flags.
 
 ## Dependencies and licences
 

@@ -87,16 +87,14 @@ collapsible_if = "allow"
 chunks_exact_to_as_chunks = "allow"
 
 [profile.dev]
-# Tests and debug builds (`test` inherits `dev`). On the lab machine, interleaved, 2026-11-26
-# (exploratory): with both settings, `cargo nextest run --workspace` took 0.27× the CPU
-# time of opt-level 0 with full debug info, and a rebuild after a one-line change in the
-# core 0.5×; a cold build took 2× and its target directory 0.5× the bytes. Overflow
-# checks and debug assertions stay on. Backtraces keep file and line; a debugger shows
-# no local variables.
+# Tests and debug builds (`test` inherits `dev`). Overflow checks and debug assertions stay
+# on. On the lab machine (exploratory): the workspace's tests took 0.27× the CPU time of
+# opt-level 0 (2026-11-26). Without line tables a rebuild of every test after a one-line
+# change took 0.46 to 0.63× the time and the target directory 0.13× the bytes (2026-12-24):
+# the names of inlined functions were 300 MB of a test binary. A panic still names its file
+# and line, and a backtrace its functions; for their lines, run the failing test with
+# CARGO_PROFILE_DEV_DEBUG=line-tables-only.
 opt-level = 1
-debug = "line-tables-only"
-
-[profile.dev.package."*"]
 debug = false
 
 [profile.release]
