@@ -27,8 +27,8 @@ zoom: regions and nodes as discs, and the labels chosen for it at build time. Be
 tiles, the file holds **arrays**: the region tree with its measures, node positions,
 per-node adjacency and the sibling matrices of the connections panel. A **section
 table** that standard PMTiles readers do not see lists the arrays. A viewer opens the
-file with one request for its first 16 KiB, then fetches one tile, or one chunk of an
-array, per request.
+file with one request for its first 16 KiB and one for its metadata, then fetches one
+tile, or one chunk of an array, per request.
 
 Contents: 1 Conventions · 2 The container · 3 What the map holds · 4 The tile payload ·
 5 Arrays · 6 Zoom consistency · 7 Summary maps · 8 Versions · 9 Hostile input ·
@@ -161,7 +161,7 @@ the view alone: the counts of the section table, the arrays, the measures and th
 
 | `from` | Other keys | The data are |
 |---|---|---|
-| `"result"` | `operation`; `column`, when they are one column of the result; `key` (32 digits), when the result is stored in the graph file (`eg-container.md` § 6, "Results") | computed by the engine on what the map shows; the map tree of the communities is operation `map` |
+| `"result"` | `operation`; `column`, when they are one column of the result; `key` (32 digits), when the result is stored in the graph file (`eg-container.md` § 6, "Results") | computed by the engine on what the map shows, never on another view (a writer refuses that); the map tree of the communities is operation `map` |
 | `"column"` | `name`, `digest` | a node column of the graph; `digest` is its column digest (`eg-container.md` § 6, "Column digests") |
 | `"outside"` | `name`, `type`, `digest` | one value per node that the user gave and the graph does not hold; `name` is a label the user gives, never a path |
 
@@ -175,7 +175,9 @@ a column of `type`, a type of `eg-columns.md` § 2 written as there (`int32`,
 node id order, null where no value was given. Someone who holds the values in another file
 or another type converts them to `type` and compares.
 
-**Digits.** An identity or a `digest` is 64 lowercase hexadecimal digits, a `key` 32.
+**Digits.** An identity or a `digest` is 64 lowercase hexadecimal digits, a `key` 32. A
+decimal string is an integer from −2^63 to 2^64 − 1: an optional `-`, then digits with no
+leading zero; zero is `"0"`.
 
 **A summary map** (§ 7) leaves out `source.graph`, and every `key` and `digest` of
 `source`, `measures` and `layers`, that of a `node_set` included: each is a fingerprint
@@ -216,8 +218,9 @@ or a type of measure, a type of layer, a step or a unit of a view, a `from` or a
 of an origin, a kind of layout, a region kind. The reader opens the map and says what it
 does not know. It shows a step, a unit or an origin by its keys and values, leaves out a
 measure (§ 5.3) or a layer (§ 5.6), and draws a layout (§ 3.5) or a region (§ 3.2) as
-those sections say. The check asks nothing of the other keys of such an object. A name
-skipped in silence would let the map claim more than it holds.
+those sections say. The check asks nothing of the other keys of such an object, except
+that a summary map has none of the keys that it leaves out. A name skipped in silence
+would let the map claim more than it holds.
 
 **What a reader shows.** The view beside the map's name and counts; where the grouping and
 each layer come from; and of data from outside, that the graph does not hold them.
@@ -665,7 +668,8 @@ A name has at most 1,024 bytes. A writer cuts a longer one after its last whole 
 within 1,021 bytes and adds `…`; a reader checks the offsets before it reads the bytes. A
 group's name is its value as text: text as it is; an integer in decimal; a decimal with
 exactly its scale's digits after the point (none for a scale of 0 or less); a float as the
-shortest decimal that reads back to the same bits; `true` or `false`; an instant as
+shortest decimal that reads back to the same bits, in the notation of ECMAScript's
+`Number::toString` (`1e+300`); `true` or `false`; an instant as
 `YYYY-MM-DDThh:mm:ss`, a point and the 3, 6 or 9 digits of its unit if it has any, and `Z`;
 bytes in lowercase hexadecimal. A label (§ 3.4) may be shorter than the name.
 
@@ -735,7 +739,7 @@ adding integers and decimals exactly:
 
 A measure whose `kind` or `type` a reader does not know, it leaves out and says so. If it
 is the main one, the reader shows the first that it knows, and does not use
-`regions.partner`.
+`regions.partner`. When it knows none, it shows the map with its counts of nodes only.
 
 **Nodes and links**, each optional (a map without `adjacency.*` draws no links), and
 never in a summary map:
@@ -998,7 +1002,7 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   append and a new hierarchy the order changes, and every stored result would be lost
   (`docs/research/review-2026-12/coherence.md` § 3.7).
 - **What a map says of its data** (ADR 0037): measures by name in place of one weight,
-  regions from any grouping, the layout's kind, the view, origins with a digest. Each is
+  regions from any grouping, the layout's kind, the view, the origins. Each is
   a name that a reader checks or shows; the arrays change only where a map counts more
   than one thing.
 - **Layers hold sufficient statistics** (§ 5.6), not means: a minor version cannot make
@@ -1022,7 +1026,7 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
 - **The form of a layer's `legend`**, and with it the count and the order of
   `layers.<name>.hist`; and **layers of text categories** (a column of a few kinds), which
   need codes, the text of each and other statistics. Until then a writer writes no
-  `legend` and no such layer. Decided with the code of the layers (#461), before the tile
-  builder (#69).
+  `legend`, and refuses a layer of text, of booleans or of times. Decided with the code of
+  the layers (#461), before the tile builder (#69).
 - **How `layers.<name>.region.m2` is rounded**, so that its bits follow from the values
   whatever the order and the threads: by the tile builder (#69).
