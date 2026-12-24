@@ -55,8 +55,8 @@ mod tests;
 
 pub(crate) use cache::cached_bytes;
 pub(crate) use file::{
-    create_temp, fadvise, map, open_uncached, preallocate, read_exact_at, read_up_to,
-    reopen_direct, write_all_at, write_back,
+    fadvise, map, open_uncached, preallocate, read_exact_at, read_up_to, reopen_direct,
+    write_all_at, write_back,
 };
 pub(crate) use lock::{
     is_sharing_violation, is_user_mapped, lock_holder, lock_options, same_file, try_lock, unlock,

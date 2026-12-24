@@ -575,7 +575,8 @@ fn every_map_tree_keeps_its_rules_and_matches_the_oracle() {
             let (partition, t) = tree(&lists, partition.as_deref(), &o);
             rules(&name, &lists, &partition, &t, &o);
             let s = &t.shape;
-            assert!(s.quantile(1.0) <= *o.fan_out.end(), "{name}");
+            let widest = s.fan_out.iter().copied().max().unwrap_or(0);
+            assert!(widest <= *o.fan_out.end(), "{name}");
             assert!((0.0..=1.0).contains(&s.share(o.fan_out.clone())), "{name}");
         }
     }

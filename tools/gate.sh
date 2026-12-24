@@ -243,6 +243,7 @@ s fast lint portability python3 tools/check_core_portability.py
 s fast lint lint-lists python3 tools/lints.py --check
 s fast lint deny cargo deny --locked check
 s fast lint host-paths python3 tools/check_host_paths.py
+s fast lint unused-pub python3 tools/unused_pub.py
 s fast lint toolchain tools/check_toolchain.sh
 s fast lint machete cargo machete crates tools bench/references
 s fast lint doc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked

@@ -16,8 +16,8 @@
 #   allows `unsafe`, the safe code it relies on, its Miri tests, or what they run with
 #   (UNSAFE_PATHS below), since the last push run that passed;
 # - nightly: the no-OOM nightly sizes and the performance gate (gate.yml, dev against the
-#   last commit it passed) and lint (new advisories); every other job too when dev's
-#   commit has no push run that passed;
+#   last commit it passed) and lint (new advisories); every other job too when dev
+#   differs from the last push run that passed by more than documents;
 # - weekly (Sunday): every job, Miri and TSan included;
 # - by hand: what a push runs, Miri and TSan included, or one group (input `only`).
 # `ci-ok` is the summary of the run; tools/promote.sh moves `main` only to a commit whose
@@ -121,6 +121,7 @@ jobs:
           SCHEDULE: ${{ github.event.schedule }}
           ONLY: ${{ inputs.only }}
           GH_TOKEN: ${{ github.token }}
+          DOCUMENTS: ^([A-Za-z_]+\.md|docs/[A-Z]+\.md|docs/(adr|research|reports)/.*|design/.*|lab/.*)$
           UNSAFE_PATHS: >-
             ^(Cargo\.(lock|toml)|tools/nightly-toolchain|tools/gate\.sh|\.config/nextest\.toml
             |\.github/workflows/ci\.yml|\.github/actions/gate/
@@ -135,20 +136,26 @@ jobs:
         run: |
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
           linux=true platforms=true sanitizers=true no_oom=false
+          # The files that differ from the last push run that passed, in changed.txt.
+          changed_since_green() {
+            local base
+            base="$(gh api "$runs?branch=dev&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')" || base=""
+            echo "last push run that passed: ${base:-none}"
+            [ -n "$base" ] && git fetch -q --depth=1 origin "$base" &&
+              git diff --name-only "$base" HEAD > "$RUNNER_TEMP/changed.txt"
+          }
           case $EVENT_NAME in
             schedule)
               no_oom=true
-              if [ "$SCHEDULE" != "41 3 * * 0" ]; then
-                n="$(gh api "$runs?head_sha=$GITHUB_SHA&event=push&status=success" --jq .total_count)" || n=0
-                echo "successful push runs of $GITHUB_SHA: $n"
-                [ "$n" = 0 ] || linux=false platforms=false sanitizers=false
+              # DOCUMENTS: files that start no push run (`paths` above) and no test reads.
+              if [ "$SCHEDULE" != "41 3 * * 0" ] && changed_since_green &&
+                ! grep -qvE "$DOCUMENTS" "$RUNNER_TEMP/changed.txt"; then
+                echo "only documents differ from it"
+                linux=false platforms=false sanitizers=false
               fi
               ;;
             push)
-              base="$(gh api "$runs?branch=dev&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')" || base=""
-              echo "last push run that passed: ${base:-none}"
-              if [ -n "$base" ] && git fetch -q --depth=1 origin "$base" &&
-                git diff --name-only "$base" HEAD > "$RUNNER_TEMP/changed.txt" &&
+              if changed_since_green &&
                 python3 docs/tools/check_drift.py --unsafe > "$RUNNER_TEMP/unsafe.txt"; then
                 if ! grep -qxF -f "$RUNNER_TEMP/unsafe.txt" "$RUNNER_TEMP/changed.txt" &&
                   ! grep -qE "${UNSAFE_PATHS// /}" "$RUNNER_TEMP/changed.txt"; then

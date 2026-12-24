@@ -4,12 +4,15 @@
 
 A name counts as used when it appears, as a word, anywhere in the non-test sources
 (crates/*/src, the examples a benchmark spec builds, the nested crates and the Python
-package) other than its definition. Test code does not count: `tests/` directories,
-`tests.rs` files and everything from `#[cfg(test)]` to the end of a file. Names defined
-more than once (`new`, `len`) are not checked: the text cannot tell their callers apart.
-Test-support code is not checked: the crates that only tests use (`SUPPORT`) and the
-hooks behind the `test-hooks` feature. An item kept without a caller is listed in `KEPT`
-with the reason. Prints `file:line kind name` per finding; exit status 1 if any.
+package) other than its definition. No use: a comment (a doc link), a string, a
+`pub use`, the head of an `impl`, and test code (`tests/` directories, `tests.rs` files
+and the tests module that ends a file). Not checked: a name defined more than once
+(`new`, `len`), whose callers the text cannot tell apart; a name used only in its own
+file; the crates that only tests use (`SUPPORT`) and the test hooks (`HOOKS`).
+
+An item kept without a caller is in `KEPT` with its reason: the open issue that gives it
+a caller or deletes it, or what names it. A name of `KEPT` that is used, or defined no
+more, is printed too. Prints `file:line kind name` per finding; exit status 1 if any.
 
     python3 tools/unused_pub.py
 """
@@ -25,22 +28,47 @@ DEF = re.compile(
     r"^\s*pub\s+(?:const\s+fn|async\s+fn|unsafe\s+fn|fn|struct|enum|trait|type|const|static)\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
 SUPPORT = ("everygraph-determinism", "everygraph-fixtures", "everygraph-oracle", "everygraph-memtest")
-HOOKS = ("crates/everygraph-ingest/src/hooks.rs",)
+HOOKS = ("crates/everygraph-ingest/src/hooks.rs", "crates/everygraph-io/src/faults.rs")
 KEPT = {
-    # Locality renumbering (#179) permutes the dictionary with it.
-    "renumber": "#179",
-    # A constant of the map file's specification (docs/spec/egmap.md § 3.1).
-    "TILE_PX": "specification",
-    # The point-query API of docs/api-sketch.md; the query crate has no product caller
-    # until #440 wires it.
-    "with_columns": "#440",
+    # The specifications name them: a map tile's pixels (docs/spec/egmap.md § 3.1) and the
+    # update of a damaged file on purpose (docs/spec/eg-container.md § 8).
+    "TILE_PX": "specification", "update_recovered": "specification",
+    # The engine's tests compare the registry's entries with it.
+    "RUN_FACTS": "the test of the registry",
+    # Locality renumbering permutes the dictionary with it.
+    "graph_position": "#179",
+    # The communities inside a community, for the levels in Python.
+    "descendants": "#281",
+    # What F2's close deletes, makes private or gives a caller.
+    "zip_pieces": "#451", "ScratchPool": "#451", "BlockWriter": "#451", "NUMERICS": "#451",
+    "LIBM_VERSION": "#451", "read_block": "#451",
+    # The point queries and the views, which no command and no Python call reaches yet.
+    "with_columns": "#840", "has_edge": "#840", "common_neighbors": "#840",
+    "edges_between": "#840", "with_events": "#840", "build_directed": "#840",
+    "pair_values": "#840", "multiplicity": "#840", "event_sums": "#840",
+    # The probe of a graph file goes on to the map of its range.
+    "with_source": "#874",
 }
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def strip_tests(text: str) -> str:
-    i = text.find("#[cfg(test)]")
-    return text if i < 0 else text[:i]
+# What names an item and does not use it: a comment (a doc link), a string, a re-export
+# and the head of its own `impl`. A quote as a character opens no string.
+NO_USE = re.compile(
+    r"""'(?:[^'\\]|\\.)'|//.*|r\#"(?s:.*?)"\#|"(?:[^"\\]|\\[\s\S])*"|^\s*pub\ use\ [^;]*;|^\s*impl\b[^{;]*\{""", re.M | re.X)
+
+
+# The tests module that ends a file.
+TESTS = re.compile(r"^#\[cfg\(test\)\]\n(?:#\[.*\]\n)*mod \w+ \{", re.M)
+
+
+def product_code(path: Path) -> str:
+    """The text of `path` before its tests, for Rust without what is no use of an item."""
+    text = path.read_text()
+    if path.suffix != ".rs":
+        return text
+    tests = TESTS.search(text)
+    return NO_USE.sub(lambda m: "\n" * m[0].count("\n"), text[: tests.start()] if tests else text)
 
 
 def examples_run() -> set[str]:
@@ -69,7 +97,7 @@ def main() -> int:
         others.extend(p for p in ROOT.glob(pattern) if "/tests/" not in str(p))
     defs, uses = [], Counter()
     for path in product + others:
-        text = strip_tests(path.read_text())
+        text = product_code(path)
         uses.update(WORD.findall(text))
         if path in product:
             for n, line in enumerate(text.splitlines(), 1):
@@ -80,7 +108,10 @@ def main() -> int:
     found = [d for d in defs if defined[d[3]] == 1 and uses[d[3]] <= 1 and d[3] not in KEPT]
     for path, n, kind, name in found:
         print(f"{path}:{n} {kind} {name}")
-    return 1 if found else 0
+    stale = [name for name in KEPT if defined[name] != 1 or uses[name] > 1]
+    for name in stale:
+        print(f"KEPT names {name}, which is used or is no single public item")
+    return 1 if found or stale else 0
 
 
 if __name__ == "__main__":
