@@ -459,7 +459,7 @@ fn the_peak_is_the_largest_stage() {
 /// every representation it derives, and no other.
 #[test]
 fn every_entry_declares_what_the_engine_reads() {
-    use everygraph_engine::represent::{DERIVED, derived};
+    use everygraph_engine::represent::{DERIVED, Derived, derived};
     use everygraph_kernels::operation::{Counts, Needs, Stability, Type};
     // A new representation fails to compile here until it is placed: its place, and
     // whether the engine derives it and keeps it.
@@ -542,7 +542,7 @@ fn every_entry_declares_what_the_engine_reads() {
                 // Its stages: each does something and holds something, and has a name that
                 // no other stage of its run has.
                 assert!(!work.stages.is_empty(), "{}", e.name);
-                let engine = DERIVED.iter().filter_map(|d| d.kept()).map(|k| k.phase);
+                let engine = DERIVED.iter().filter_map(Derived::kept).map(|k| k.phase);
                 let needs = call.needs(directed).unwrap_or(Needs::OUT);
                 let own = needs.declared().iter().map(|d| d.phase);
                 let taken = engine.chain(own).chain(["opening", "result"]);
@@ -660,7 +660,7 @@ fn exact_holders_equal_what_runs_reserve() {
 /// a plan's step names it.
 #[test]
 fn every_representation_an_entry_declares_is_one_and_counted() {
-    use everygraph_engine::represent::DERIVED;
+    use everygraph_engine::represent::{self, DERIVED};
     use everygraph_kernels::operation::{Counts, Derived, Needs};
     let counts = |scale: u32| Counts {
         nodes: 1000 * scale,
@@ -698,7 +698,10 @@ fn every_representation_an_entry_declares_is_one_and_counted() {
         assert!(DERIVED.iter().all(|e| e.name != name), "{name}");
         assert!((1..=11).contains(&d.phase.len()), "{name}");
         assert!(d.phase.bytes().all(|b| b.is_ascii_lowercase()), "{name}");
-        let phases = DERIVED.iter().filter_map(|e| e.kept()).map(|k| k.phase);
+        let phases = DERIVED
+            .iter()
+            .filter_map(represent::Derived::kept)
+            .map(|k| k.phase);
         let mut taken = phases.chain(entries.iter().map(|e| e.name));
         assert!(taken.all(|phase| phase != d.phase), "{name}");
         assert!(d.needs.declared().is_empty(), "{name}");
