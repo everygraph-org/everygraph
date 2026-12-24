@@ -26,12 +26,13 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **Merged on 2026-12-24:** #955 (`f2-66`: the no-OOM suite counts the freed blocks that the
   page backend keeps; its whole nightly test is green here), #956 (`f2-52`, #953: what
   decompresses an input is reserved, and a zstd group is bounded), #959 (no commit credits
-  an assistant). PR #954 (the oracle's golden files) waits for the nightly suite on its
-  branch.
+  an assistant), #958 (`f2-59`, #873: shorter builds and gates, Rust 1.101.0 pinned
+  everywhere, a job stopped at its limit is reported), #954 (#952: the oracle's missing
+  golden files).
 - **Building** (`tools/start.sh --list` has the crates and locks): PR #957 (`f2-30`: the
-  engine, the critical path) and PR #958 (`f2-59`: the time of builds, tests and CI, with
-  Rust 1.101.0 pinned everywhere), and the ingest lane's second pull request (`f2-52` with
-  `f2-41`), on the branch `f2-52-long-search`.
+  engine, the critical path), PR #961 (`f2-52` with `f2-41`: the text reader's long search
+  and the ingest boxes), and the oracle's nightly suite made shorter (`f2-59`, the branch
+  `f2-59-oracle-nightly`).
 - **No new lane starts** before these are merged and the rules and the plan are in their
   new form ("Next", 5).
 - **The memory model is closed** (ADR 0035 as amended by #949; `design/DECISIONS.md`,
@@ -48,19 +49,17 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   dblp-author-paper and osm-italy kills; PageRank and components 538; k-core 273).
   `sizes` red (below). No session ran between 2026-12-10 and 2026-12-24, so
   the weekly host runs after 2026-12-10 did not run; GitHub's nightly runs did.
-- **Red on 2026-12-24, each a box:**
-  - `sizes` here and GitHub's no-OOM sizes every night (#914): six cases hold 33 to 95 MB
-    beyond their ledger, inside their budget: `f2-66`, the io and memtest lane.
-  - Oracle's nightly suite (#952): the golden files' reader does not know the DIMACS file
-    of `usa-road-d-ny`, a tier-1 graph with no golden file; a tools pull request of the
-    coordinator.
-  - Fuzz, the text reader (#953): 84 MB held on 1,072 bytes: `f2-52`, the ingest lane.
-  - The determinism grid's large test stops at 600 s on slow runners (#899): `f2-59`.
-  - #892, #926, #950 and #951 are closed: the push run of f7d6a17df passed every job.
+- **Red on 2026-12-24, each fixed on `dev` and waiting for its check:** the no-OOM sizes
+  (#914, by #955), the fuzz of the text reader (#953, by #956), the determinism grid's
+  large test (#899) and the canary on Rust 1.101 (both by #958): GitHub's next night and
+  the next `sizes` of the long-run queue confirm them. Oracle's nightly suite (#952) has its
+  golden files, but one thread of it still ran after two hours of its limit of four: the
+  reference's eigenvector never meets its stopping rule and runs a million iterations,
+  a box of `f2-59`.
 
 ## Next
 
-1. **The lanes** go block by block as `docs/ROADMAP.md`, "F2's lanes", says. After 5: Packages (`m6-02`, after `f2-59` gives back `ci-yml`), Command line block 1
+1. **The lanes** go block by block as `docs/ROADMAP.md`, "F2's lanes", says. After 5: Packages (`m6-02`), Command line block 1
    (`f2-53` with `f2-49`), Storage blocks 2 and 3 (after `f2-66`), F4's Map lane (`f4-03`)
    and Viewer lane (`m5-05`), and `f2-26` after `f2-30`.
 2. **The pre-release goes out before F2 ends:** `f2-98` waits for `f2-07` with `f2-44`,
