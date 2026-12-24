@@ -247,11 +247,16 @@ expect "merge.sh under its own lock is refused, not deadlocked" \
 out=$(tools/merge.sh --dry-run 12 --head a 2>&1 || true)
 expect "numbers and --head do not mix" "usage:" "${out%% *}"
 
-# promote.sh, with a stub `gh` whose push run of dev passed at $GREEN.
+# promote.sh, with a stub `gh`: the push run 1 of dev, at $GREEN, has a green `ci-ok`; run
+# 2, newer, at $RED, has a red one.
 mkdir "$tmp/bin"
 cat >"$tmp/bin/gh" <<'STUB'
 #!/bin/sh
-echo "$GREEN"
+case "$1 $2 $3" in
+  "run list "*) [ -z "${RED:-}" ] || echo "2 $RED"; [ -z "$GREEN" ] || echo "1 $GREEN" ;;
+  "run view 1") echo success ;;
+  "run view 2") echo failure ;;
+esac
 STUB
 chmod +x "$tmp/bin/gh"
 export PATH=$tmp/bin:$PATH
@@ -274,6 +279,11 @@ expect "the pre-push hook refuses a commit that credits an assistant" \
 git switch -q dev
 expect "a dry run says where main would move" "promote: main would move $first -> $(git rev-parse dev)" \
   "$(GREEN=$(git rev-parse dev) tools/promote.sh --dry-run)"
+expect "a commit with a red ci-ok does not move main" "promote: main at $first" \
+  "$(GREEN=$first RED=$(git rev-parse dev) tools/promote.sh)"
+expect "no green ci-ok at all is refused" \
+  "promote: refused: no push run of ci.yml on dev with a green ci-ok in the last 20" \
+  "$(GREEN='' RED=$(git rev-parse dev) tools/promote.sh || true)"
 expect "promote moves main to the green commit" "promote: main $first -> $(git rev-parse dev)" \
   "$(GREEN=$(git rev-parse dev) tools/promote.sh)"
 expect "an older green commit leaves main" "promote: main at $(git rev-parse dev)" \

@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Moves the branch `main` to the newest commit of dev whose ci.yml push run passed:
-# fast-forward only, never forced. tools/merge.sh runs it first; nothing else pushes to
-# `main` (tools/hooks/pre-push refuses a push to it without EVERYGRAPH_PROMOTE=1).
+# Moves the branch `main` to the newest commit of dev whose ci.yml push run passed its job
+# `ci-ok`: fast-forward only, never forced. A job that never got a runner (macOS, most
+# often) makes GitHub call the whole run failed, but leaves `ci-ok` green, while a job that
+# failed or hit its time limit makes it red: `main` waits for the second, not for the first.
+# tools/merge.sh runs it first; nothing else pushes to `main` (tools/hooks/pre-push refuses
+# a push to it without EVERYGRAPH_PROMOTE=1).
 #
 #   tools/promote.sh [--dry-run]
 #
@@ -20,9 +23,14 @@ if [ $rc = 2 ]; then echo "promote: no main branch"; exit 0; fi
 [ $rc = 0 ] || { echo "promote: refused: git ls-remote failed"; exit 1; }
 git fetch -q origin main
 verified=$(git rev-parse FETCH_HEAD)
-green=$(gh run list --workflow ci.yml --branch dev --event push --status success -L 1 \
-  --json headSha -q '.[0].headSha // ""')
-[ -n "$green" ] || { echo "promote: refused: no successful push run of ci.yml on dev"; exit 1; }
+green=""
+while read -r id sha; do
+  if [ "$(gh run view "$id" --json jobs -q '.jobs[] | select(.name == "ci-ok") | .conclusion')" = success ]; then
+    green=$sha; break
+  fi
+done < <(gh run list --workflow ci.yml --branch dev --event push --status completed -L 20 \
+  --json databaseId,headSha -q '.[] | "\(.databaseId) \(.headSha)"')
+[ -n "$green" ] || { echo "promote: refused: no push run of ci.yml on dev with a green ci-ok in the last 20"; exit 1; }
 git cat-file -e "$green^{commit}" 2>/dev/null || git fetch -q origin "$green"
 if ! git merge-base --is-ancestor "$green" origin/dev; then
   echo "promote: refused: $green is not on dev"; exit 1
