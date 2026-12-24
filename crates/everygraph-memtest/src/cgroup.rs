@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
-use everygraph_core::{Budget, Memory, untracked};
+use everygraph_core::{Budget, Memory, untracked, widen};
 
 use crate::counting;
 use crate::ledger::Ledger;
@@ -202,8 +202,9 @@ pub fn available() -> bool {
 
 /// Runs `op` on the input in `input` (written by [`Input::prepare`]) with a budget of
 /// `budget` bytes (`None`: unlimited), in this test binary started again as test `test`
-/// inside a scope of `memory_max` bytes. The child holds `holder` bytes beside the
-/// operation that nothing counts: neither its ledger nor its allocator.
+/// inside a scope of `memory_max` bytes. Once the page backend keeps `holder` bytes of
+/// freed blocks, the child holds as many, to the operation's end, that nothing counts:
+/// neither its ledger nor its allocator.
 ///
 /// Returns the child's record and, when it printed none, its exit status and output
 /// beside the record the parent wrote for it.
@@ -425,17 +426,19 @@ pub fn child() -> bool {
     let untracked = untracked::Measure::start();
     let result = std::thread::scope(|s| {
         s.spawn(|| {
+            // From the system allocator itself: the test binary's own would count it.
+            let mut outside: Vec<u8, _> = Vec::new_in(System);
             while !done.load(Relaxed) {
+                if outside.is_empty() && everygraph_io::kept_blocks() >= widen(holder) {
+                    outside.resize(holder, 1);
+                }
                 sample_anon();
                 sample();
                 std::thread::sleep(Duration::from_millis(1));
             }
+            drop(std::hint::black_box(outside));
         });
-        // From the system allocator itself: the test binary's own would count it.
-        let mut outside: Vec<u8, _> = Vec::new_in(System);
-        outside.resize(holder, 1);
         let result = counting::scope(op.threads(), || op.run(&input, &memory, &scratch));
-        drop(std::hint::black_box(outside));
         done.store(true, Relaxed);
         result
     });

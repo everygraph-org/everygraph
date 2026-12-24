@@ -364,6 +364,10 @@ goes, and verified on named systems.**
 
 Not measured:
 
+- The kept blocks in the room of a call's reserve. The product's root holds back only the
+  process's 16 MiB, so the ledger and the kept blocks can take the threads' part and the
+  two terms. The suite's root holds back the whole reserve and cannot show it
+  (`f2-66-freed-small-blocks-held`).
 - Any file system but ext4, any Linux kernel but 6.12 at scale, pages above 4 KiB on
   Linux, a file above 10.7 GB.
 - What a streamed plan still maps (its indexes), and the index that a buffered window

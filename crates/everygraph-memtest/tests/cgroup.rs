@@ -42,7 +42,8 @@ static HEAP: everygraph_io::Heap = everygraph_io::Heap;
 /// ([`Record::gap`]: thread stacks, what the system allocator keeps, any holder outside
 /// the allocator), and the bytes the allocator counted beyond the ledger, less the input
 /// that the test keeps beside the operation. A known finding adds its own bounds
-/// ([`Known`](everygraph_memtest::ops::Known)).
+/// ([`Known`](everygraph_memtest::ops::Known)). The first check has a limit: bytes
+/// reserved or kept, and not resident, hide as many of a holder outside the allocator.
 ///
 /// The written pages not yet on the drive are counted, under a limit. With no limit the
 /// room is unbounded, and a file that ends leaves the count without a writeback: nothing
@@ -211,8 +212,8 @@ fn a_killed_child_has_a_record() {
 }
 
 /// Memory that nothing counts fails a run whatever the page backend keeps beside it:
-/// 64 bytes a node from the system allocator, beside an operation whose kept blocks
-/// reach more than that. The same run without the holder passes.
+/// 64 bytes a node from the system allocator, taken once the kept blocks reach as many.
+/// The same run without the holder passes.
 #[test]
 fn a_holder_that_nothing_counts_breaks_the_promise_beside_larger_kept_blocks() {
     if !cgroup::required() {
