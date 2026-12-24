@@ -224,6 +224,7 @@ jobs:
           - lane: readers
             only: readers
             timeout: 20
+            workspaces: . -> target/readers
             uv: |
               tools/check_columns_python.py
               tools/check_egmap_readers.py

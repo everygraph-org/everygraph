@@ -54,10 +54,11 @@
 # The steps run in lanes: the steps of one lane one after the other, in the order of the
 # list, and the lanes at once. A step's lane is its first job, except lane `tests`. It
 # holds the steps that run binaries and examples of the shared target directory (nextest,
-# the doctests, the readers, the Python package, the fuzz comparisons, MSRV), because a
-# build with other features writes the same paths, and the Miri runs, which use every
-# core. The oracle builds in a target directory of its own for the same reason; its two
-# parts, as CI splits them, have a lane each. The fuzz replay builds in one of its own too:
+# the doctests, the fuzz comparisons, MSRV), because a build with other features writes the
+# same paths, and the Miri runs, which use every core. The oracle, and the readers with the
+# Python package, build in a target directory of their own for the same reason, so that
+# they do not wait for nextest; the oracle's two parts, as CI splits them, have a lane
+# each. The fuzz replay builds in one of its own too:
 # it shares no build with the other steps, and so does not wait for their cargo locks.
 # Every cargo of the gate takes its jobs from one jobserver of $CARGO_BUILD_JOBS tokens
 # (default and most: one per core it may use), so steps at once compile on no more cores
@@ -185,7 +186,7 @@ s() {
   if [[ $1 == if:* ]]; then cond=${1#if:}; shift; fi
   if [ "$1" = locked ]; then lock=1; shift; fi
   case $job in
-    test,build | gate,test | doctests | readers | fuzz-release | msrv | sanitizers | miri-core) lane=tests ;;
+    test,build | gate,test | doctests | fuzz-release | msrv | sanitizers | miri-core) lane=tests ;;
     oracle) lane=$name ;;
     *) lane=${job%%,*} ;;
   esac
@@ -281,10 +282,10 @@ s full wasm clippy-map-wasm cargo clippy -p everygraph-map --target wasm32-unkno
 s full wasm clippy-query-wasm cargo clippy -p everygraph-query --target wasm32-unknown-unknown --locked -- -D warnings
 s full wasm wasm-toy python3 tools/check_wasm_toy.py
 s full wasm wasm-codec python3 tools/check_wasm_codec.py
-s merge readers container python3 tools/check_container_python.py
-s merge readers columns-python uv run -q --script tools/check_columns_python.py
-s merge readers egmap-readers uv run -q --script tools/check_egmap_readers.py
-s merge readers python-package tools/check_python_package.sh
+s merge readers container env CARGO_TARGET_DIR="$target/readers" python3 tools/check_container_python.py
+s merge readers columns-python env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_columns_python.py
+s merge readers egmap-readers env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_egmap_readers.py
+s merge readers python-package env CARGO_TARGET_DIR="$target/readers" tools/check_python_package.sh
 s full canary canary python3 tools/check_portability_canary.py
 s full i686 i686-core if:i686_libc cargo test -p everygraph-core --target i686-unknown-linux-gnu --locked
 s full i686 i686-core-nodefault if:i686_libc cargo test -p everygraph-core --target i686-unknown-linux-gnu --no-default-features --locked
