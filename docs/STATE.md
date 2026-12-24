@@ -37,17 +37,23 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   process within its budget, and a tight-limit second run of each cold cell of the
   planner's choice; refusals, forced in-memory, other thread counts and default cells run
   warm. No per-term check is left.
-- **Long-run queue** (queued at 02:40 on 2026-12-10, one job at a time): the build cells
-  on 66ea5e103 (before #949, running), then on dev after #949: `sizes`, `tier release`,
-  and the `validation` subset in three parts (`--ops build`; `pagerank wcc`; `kcore`,
-  the longest: k-core on the map may reach its timeouts). Their results decide the red
-  items below and f2-57's last box ("the `validation` subset green by the rule": read the
-  report's "not checked" count, `--check` exits ok with cells unchecked).
-- **Red items and where their fixes are:** #892 (Windows, fixed by #947) and #926 (fixed
-  by #938) close at the next green push run on dev; `tier release` and #899 (f2-59's
-  timeout tests, fixed by #948), `sizes` and #914 (the per-term check gone with #949; the
-  untracked-heap search fixed by #947), the build kills of f2-66 (dblp-author-paper,
-  osm-italy, the slab heap of #930) are decided by the queue's runs above.
+- **The safety runs of 2026-12-10, on dev at 99b8fab99:** `tier release` ok (1,445 of
+  1,445: f2-59's timeout tests fixed); the `validation` subset green by the new rule in
+  its three parts (builds 103 cells with no kill: the slab heap of #930 ended the
+  dblp-author-paper and osm-italy kills; PageRank and components 538; k-core 273).
+  `sizes` red on one case (below). No session ran between 2026-12-10 and 2026-12-24, so
+  the weekly host runs after 2026-12-10 did not run; GitHub's nightly runs did.
+- **Red on 2026-12-24, each needing a box and an owner:**
+  - `sizes` here and GitHub's nightly no-OOM sizes every night (#914):
+    `kcore on directed without in-lists/mapped` (random, 2^22 nodes) holds about 95 MB of
+    anonymous memory beyond its ledger (259 MB ledger, 354 MB anonymous during the run):
+    the in-lists build or k-core on it, a case that #938's suite added. A correctness box.
+  - Oracle's nightly suite (#951, #952) fails every night since 2026-12-10: its
+    references agree (0 disagreements) and a later step exits 1; read the log.
+  - Fuzz found a crash of the text reader on 2026-12-17 (#953; input of 1,002 bytes in
+    the run's artifacts): a reader of untrusted bytes, a correctness box of ingest.
+  - #950 (the push run of #947, `ci-ok` only), #892 and #926 still open: check the last
+    push runs on dev and close what is green.
 
 ## Next
 
