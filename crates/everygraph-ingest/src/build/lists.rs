@@ -9,18 +9,17 @@ use std::sync::{Mutex, PoisonError};
 
 use everygraph_core::{ByteSink, MAX_ALLOCATION_BYTES, Memory, MemoryKind, Reservation};
 use everygraph_format::adjacency::{
-    AdjacencyStats, InLists, IndexBuilder, ListCounts, STATS_HEAP_BYTES, encode_events,
-    events_section_bytes,
+    AdjacencyStats, DegreeProfile, InLists, IndexBuilder, ListCounts, STATS_HEAP_BYTES,
+    encode_events, events_section_bytes,
 };
 use everygraph_format::container::{Kind, Writer};
 
-use super::columns::{self, Item, Out, Stored};
+use super::columns::{self, Item, Layouts, Out, Stored};
 use super::fill::{self, Resident};
 use super::finish::{Finish, Multiplicities, Output, PairCounts, finish_round, multiplicities};
-use super::layout::{Costs, CutMemory, Layout, Sizing, Uncut, finish_bytes};
+use super::layout::{Costs, CutMemory, Layout, Sizing, Uncut};
 use super::needs::{Cut, Held, MappedRows, Shape, Sizes};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items, each_block};
-use super::transpose::in_costs;
 use super::{BuildError, BuildPhase, Duplicates, GraphOptions, Progress, Tuning, widen};
 use crate::ids::{Scratch, Working};
 
@@ -99,6 +98,12 @@ impl PendingStats {
     }
 }
 
+/// The most [`PendingStats`] holds of the statistics of `nodes` lists: its profile, then its
+/// bytes beside it.
+pub(super) fn stats_bytes(nodes: u32) -> u64 {
+    widen(DegreeProfile::heap_bytes_for(nodes) + AdjacencyStats::section_bytes(nodes))
+}
+
 /// Bytes per node of an index being built (`IndexBuilder`): a degree and a record end.
 pub(super) const INDEX_BYTES: u64 = 4 + 8;
 
@@ -132,8 +137,6 @@ pub(super) struct BeforeCut {
     pub(super) shape: Shape,
     /// A mapped row.
     pub(super) row: u64,
-    /// The text of a block in flight (`TextReader::text_bytes`).
-    pub(super) text_bytes: u64,
     /// The digests and the dictionary's resident part.
     pub(super) digests: u64,
     pub(super) dictionary: u64,
@@ -167,16 +170,16 @@ pub(super) fn count<T: Item, I: Items<T>>(
 }
 
 /// Passes 2 and 3 of the out-adjacency: the items of each of `nodes` nodes counted
-/// ([`count`]), cut into buckets within the budget, and sent to them. `columns` is the
-/// number of columns stored beside the lists, and `digest` the most the digest of one of
-/// them holds once the lists are written. The cut is the build's checkpoint: what it
-/// counted goes to [`Progress::checkpoint`], which may refuse it before it holds
-/// anything more, or have it give back the rows the counting pass kept.
+/// ([`count`]), cut into buckets within the budget, and sent to them. `columns` are the
+/// ones stored beside the lists. The cut is the build's checkpoint: what it counted goes
+/// to [`Progress::checkpoint`], which may refuse it before it holds anything more, or have
+/// it give back the rows the counting pass kept. The transposition that follows is checked
+/// here too, before the lists are written.
 pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
     items: &mut I,
     nodes: u32,
     ends: Ends,
-    (columns, transposition, digest): (usize, Option<u64>, u64),
+    columns: Layouts,
     before: &BeforeCut,
     cx: &Context<'_, Sc>,
 ) -> Result<Filled<T, Sc::Source>, BuildError> {
@@ -188,8 +191,7 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
     // The index is made once the counts are given back, after the cut.
     let index_bytes = INDEX_BYTES * u64::from(nodes);
     let events = graph.duplicates == Duplicates::Events;
-    let in_bucket = in_bucket(&counts, events, columns);
-    let costs = Costs::of::<T>(events, columns);
+    let costs = Costs::of::<T>(events, columns.columns);
     let uncut = Uncut {
         nodes,
         most: before.shape.most_items(graph.directed),
@@ -206,31 +208,29 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
             // What the reads hold is given back before the lists are finished.
             after: reading.saturating_add(items.held()),
             batches: batch_bytes::<T>(cx.threads, tuning),
-            lists: list_buffers(columns),
-            transposition: transposition.map(|columns| (columns, in_bucket)),
-            identity: Some(digest),
+            lists: list_buffers(columns.columns),
+            identity: Some(columns.digest()),
             rounding: memory.pages().rounding(),
         };
-        Sizing::of(|| counts.values(), uncut, work, tuning, cx.threads)
+        Sizing::of(counts.lengths(), uncut, work, tuning, cx.threads)
     };
     let room = memory.available() + counts.bytes();
     let mut sizing = cut_in(items, room)?;
     let cut = Cut {
-        counts: &counts,
+        lengths: counts.lengths(),
+        in_lengths: counts.in_lengths(),
         nodes,
         shape: before.shape,
         sizes: Sizes {
             costs,
             row: before.row,
             batch: batch_bytes::<T>(1, tuning),
-            columns,
+            columns: columns.columns,
         },
-        text_bytes: before.text_bytes,
+        columns,
         events,
         directed: graph.directed,
         in_adjacency: before.in_adjacency,
-        transposition: transposition.map(|columns| (columns, in_bucket)),
-        digest,
         tuning: *tuning,
         held: Held {
             ledger: before.ledger,
@@ -259,6 +259,7 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
         ),
         "the cut is the one its checkpoint planned"
     );
+    cut.check_transposition(cx.threads, before.ledger)?;
     let layout = laid_out(&counts, sizing, memory)?;
     drop(counts);
     fill_cut(items, layout, nodes, (pass, isolates), cx)
@@ -277,17 +278,6 @@ pub(super) fn laid_out(
 ) -> Result<Layout, BuildError> {
     let sizing = sizing.checked()?;
     Layout::new(counts.values(), sizing, memory)
-}
-
-/// What the in pass's bucket of its longest list takes at the least when it is loaded and
-/// finished, from the items `counts` counted that end at each node, with `columns` stored
-/// columns: 0 when they are not counted. Every event kept, the in pass has an item for
-/// each item of the out pass (`Reversed`).
-fn in_bucket(counts: &ItemCounts, events: bool, columns: usize) -> u64 {
-    counts.longest_in().map_or(0, |longest| {
-        let costs = in_costs(events, columns);
-        costs.item * longest + finish_bytes(longest, 1, costs)
-    })
 }
 
 /// Pass 3: the items sent to the buckets of `layout`, in memory or to spill files, once

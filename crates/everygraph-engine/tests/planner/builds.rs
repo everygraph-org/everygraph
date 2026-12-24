@@ -273,6 +273,19 @@ fn inputs() -> impl Strategy<Value = Case> {
         )
 }
 
+/// `text` with `rows` rows at its end to the first `hubs` identifiers in turn, each from
+/// the identifiers after them in order (named as [`Names::TEXT`] or integers): their lists
+/// are the longest, and are in no block of `text`, so that only the cut knows what the
+/// build holds to finish them.
+fn with_late_hubs(mut text: Vec<u8>, hubs: u64, rows: u64, text_keys: bool) -> Vec<u8> {
+    let name = if text_keys { "n" } else { "" };
+    for i in 0..rows {
+        let (hub, other) = (i % hubs, hubs + i / hubs);
+        text.extend_from_slice(format!("{name}{other} {name}{hub}\n").as_bytes());
+    }
+    text
+}
+
 /// How a build ends, run as the command line runs it: planned, admitted into a process
 /// ledger of its budget, and decided at its checkpoints.
 #[derive(Debug, PartialEq, Eq)]
@@ -1270,10 +1283,18 @@ fn long_identifiers_a_sketch_keeps_none_of_complete_at_the_budget_named() {
     }
 }
 
-/// Text whose first block of 64 KiB names 2 identifiers (`a b` repeated), then the
+/// `bytes` bytes of one row of the identifiers `a` and `b`, in lines of 1 KiB, most of it
+/// the spaces between them: as the first block of an input, it counts few rows and few
+/// identifiers, so that a build admitted at its least is decided at a checkpoint.
+fn sparse_block(a: char, b: char, bytes: usize) -> Vec<u8> {
+    let line = format!("{a}{b:>1022}\n").into_bytes();
+    line.repeat(bytes / line.len())
+}
+
+/// Text whose first block of 64 KiB names 2 identifiers ([`sparse_block`]), then the
 /// identifiers `k<i>` of `0..n` that `keep` keeps, `len(i)` bytes long, in rows of two.
 fn after_two(n: u64, len: impl Fn(u64) -> usize, mut keep: impl FnMut(&[u8]) -> bool) -> Vec<u8> {
-    let mut text = b"a b\n".repeat(16 << 10);
+    let mut text = sparse_block('a', 'b', 64 << 10);
     let mut row = Vec::new();
     for i in 0..n {
         let mut key = format!("k{i}").into_bytes();
@@ -1385,10 +1406,10 @@ fn sparse_after_a_dense_block() -> Vec<u8> {
     text
 }
 
-/// Integer identifiers whose first block of 64 KiB names 2 (`0 1` repeated), then `n`
+/// Integer identifiers whose first block of 64 KiB names 2 ([`sparse_block`]), then `n`
 /// more, `step` apart, in rows of two.
 fn integers_after_two(n: u64, step: u64) -> Vec<u8> {
-    let mut text = b"0 1\n".repeat(16 << 10);
+    let mut text = sparse_block('0', '1', 64 << 10);
     for i in (0..n).step_by(2) {
         text.extend_from_slice(format!("{} {}\n", i * step, (i + 1) * step).as_bytes());
     }
@@ -1403,10 +1424,10 @@ fn integers_after_two(n: u64, step: u64) -> Vec<u8> {
 /// 48 apart (the dense rule keeps their bitmap, of 12 MB) and 1,000 apart (hashed, from
 /// a set of 9 MB), which the admitted least does not hold: the identifiers are counted
 /// without it and the build is refused once they are read, naming a budget that holds
-/// the bitmap and reaches the cut. And 6,000 identifiers 65,536 apart among 16 MiB of
-/// `5 7` after a first block of it, in blocks of 4 MiB on one thread: the budget named
-/// once they are read is the one that holds a block, their bitmap and one worker, with
-/// nothing to spare, and reaches the cut.
+/// the bitmap and completes. And 6,000 identifiers 65,536 apart, in rows of 2 KB after a
+/// first block that names 2, in blocks of 4 MiB on one thread: the budget named once they
+/// are read is the one that holds a block, their bitmap and one worker, with nothing to
+/// spare, and completes.
 #[test]
 fn a_bitmap_larger_than_the_first_block_gives_is_decided_at_a_checkpoint() {
     for cores in [1, 4] {
@@ -1417,19 +1438,14 @@ fn a_bitmap_larger_than_the_first_block_gives_is_decided_at_a_checkpoint() {
     for step in [48, 1_000] {
         let text = integers_after_two(2_000_000, step);
         let refused = refused_from_its_least(&text, 64 << 10, 2, None, false);
-        assert_eq!(refused, [At::Identifiers, At::Cut], "{step} apart");
+        assert_eq!(refused, [At::Identifiers], "{step} apart");
     }
-    let mut text = b"5 7\n".repeat(1 << 20);
+    let mut text = sparse_block('5', '7', 4 << 20);
     for k in 1..=6_000_u64 {
-        text.extend_from_slice(&b"5 7\n".repeat(500));
-        text.extend_from_slice(format!("0 {}\n", k * 65_536).as_bytes());
+        text.extend_from_slice(format!("0{:>2000}\n", k * 65_536).as_bytes());
     }
     let refused = refused_from_its_least(&text, 4 << 20, 1, None, false);
-    assert_eq!(
-        refused,
-        [At::Identifiers, At::Cut],
-        "one worker beside a block"
-    );
+    assert_eq!(refused, [At::Identifiers], "one worker beside a block");
 }
 
 /// A budget above the machine is a usage error (P-16), the machine's whole memory is
@@ -1670,8 +1686,8 @@ fn gated_keeps(
 
 /// For each stage of [`MAPPING`], the least budget above `least` at which a build of
 /// `text` on `cores` threads holds mapped rows in it, as the plan of what a build within
-/// `least` counted says: the switches of the rule of the cut, searched up to 64 MiB
-/// above `least`.
+/// `least` counted says: the switches of the rule of the cut, searched up to 128
+/// MiB above `least`.
 fn keeps_from(
     text: &[u8],
     block: usize,
@@ -1683,7 +1699,7 @@ fn keeps_from(
     let at_cut = |cut: &everygraph_ingest::build::Cut<'_>| {
         *found.lock().unwrap() = [0, 1].map(|stage| {
             let keeps = |b| keeps_rows(input, cores, b, cut)[stage];
-            let (mut below, mut above) = (least, least + (64 << 20));
+            let (mut below, mut above) = (least, least + (128 << 20));
             if keeps(below) || !keeps(above) {
                 return None;
             }
@@ -1779,6 +1795,8 @@ fn builds_complete_at_every_budget_from_their_least() {
     // is refused with an exact budget that completes.
     let block = 4096;
     let (text, input) = build_keys(40_000, 16_133, block, false, true);
+    let text = with_late_hubs(text, 1, 400_000, true);
+    let input = input_of(&text, block, input.options);
     let at = gated(&text, block, &input, 4, admitted_least(&input, 4));
     let Built::AtCut(Named { one: Some(one), .. }) = at else {
         panic!("a lower bound on one thread: {at:?}");
@@ -1817,7 +1835,7 @@ fn a_build_whose_dictionary_binds_once_its_identifiers_are_read_completes_at_the
     use everygraph_ingest::hooks::open_with_chunk;
     use everygraph_ingest::ids::KeyKind;
     let (block, cores) = (64 << 10, 2);
-    let mut text = b"a b\n".repeat(block / 4);
+    let mut text = sparse_block('a', 'b', 64 << 10);
     for i in (0..100_000).step_by(2) {
         text.extend_from_slice(format!("n{i} n{}\n", i + 1).as_bytes());
     }
@@ -1852,101 +1870,76 @@ fn a_build_whose_dictionary_binds_once_its_identifiers_are_read_completes_at_the
     );
 }
 
-/// A directed build with its in-adjacency, the default, is decided at the transposition's
-/// cut, its second checkpoint: refused at its first cut, it names the least the
-/// out-adjacency needs and does not call it exact, counting the in pass's longest list
-/// (within 1 % of S below); there the transposition's cut refuses it with an exact
-/// smallest budget S, also one byte below S, and S completes, on one
-/// thread and on several, with the bytes of a build with no limit. At S the claim is
-/// lowered to the plan of what the transposition counted, which holds the graph
-/// identity's pass over the out-adjacency, as the format counts it. The inputs: in-lists
-/// far longer than the out-lists (2,000,000 rows from 1,000 nodes to node 0), on 1 and 4
-/// threads; and out-lists far longer than the in-lists (800,000 rows from 8 nodes), on 8
-/// threads, whose plan before any work holds the transposition already.
+/// A directed build with its in-adjacency, the default, whose in-lists are far longer
+/// than its out-lists, at the end of its input ([`with_late_hubs`]), on 1 and 4 threads:
+/// - with every event kept, its first cut counts the in-lists and decides the transposition
+///   too: it is refused there, not called exact, and completes at the budget named, which
+///   the transposition's cut admits; one byte below, its first cut refuses it again;
+/// - with its pairs collapsed, the in-lists are known only once the out-adjacency is
+///   written: at the budget its first cut names, the transposition's cut, its second
+///   checkpoint, refuses it with an exact smallest budget S, also one byte below S, and S
+///   completes.
+///
+/// A graph of out-lists far longer than its in-lists (800,000 rows from 8 nodes, on 8
+/// threads) completes in the least its plan before any work admits. Each has the bytes of a
+/// build with no limit, and there the claim is lowered to the plan of what the
+/// transposition counted, which holds the graph identity's pass over the out-adjacency, as
+/// the format counts it.
 #[test]
-fn a_build_with_its_in_adjacency_is_decided_at_the_transposition_cut() {
-    use everygraph_ingest::build::{BuildOptions, GraphOptions, Sample, Silent, build};
+fn a_build_with_its_in_adjacency_is_decided_at_its_cuts() {
+    use everygraph_ingest::build::{BuildOptions, Duplicates, GraphOptions, Silent, build};
     use everygraph_ingest::hooks::open_with_chunk;
     use everygraph_ingest::ids::MemoryScratch;
     let block = 1 << 20;
-    let in_hub: Vec<u8> = (0..2_000_000_u64)
-        .flat_map(|i| format!("{} 0\n", 1 + i % 1_000).into_bytes())
-        .collect();
-    let sample = {
-        let reader = open_with_chunk(
-            MemorySource::new(&in_hub[..]),
-            &text_options(&in_hub),
-            block,
-        );
-        Sample::of(&reader.unwrap()).unwrap().unwrap()
+    let directed = |duplicates| {
+        let graph = GraphOptions {
+            directed: true,
+            duplicates,
+            ..GraphOptions::default()
+        };
+        BuildOptions::new(graph, threads(1))
     };
-    let graph = GraphOptions {
-        directed: true,
-        ..GraphOptions::default()
-    };
-    let input = BuildInput {
-        sample,
-        options: BuildOptions::new(graph, threads(1)),
-    };
-    let in_hub = (in_hub, input);
+    let (random, _) = build_keys(300_000, 1_000, block, true, false);
+    let in_hub = with_late_hubs(random, 1, 1_000_000, false);
     let out_hubs: Vec<u8> = (0..800_000_u64)
         .flat_map(|i| format!("{} {}\n", i % 8, 8 + i / 8).into_bytes())
         .collect();
-    let sample = {
-        let reader = open_with_chunk(
-            MemorySource::new(&out_hubs[..]),
-            &text_options(&out_hubs),
-            block,
-        );
-        Sample::of(&reader.unwrap()).unwrap().unwrap()
-    };
-    let input = BuildInput {
-        sample,
-        options: BuildOptions::new(graph, threads(1)),
-    };
-    let out_hubs = (out_hubs, input);
-    // Each input, whether its in-lists are the long ones, and the threads.
-    for ((text, input), in_lists, cores) in [
-        (&in_hub, true, 1),
-        (&in_hub, true, 4),
-        (&out_hubs, false, 8),
+    // The refusals from the least admitted, each at the budget the one before names, and
+    // whether each is called exact.
+    for (text, duplicates, cores, refusals) in [
+        (&in_hub, Duplicates::Events, 1, &[false][..]),
+        (&in_hub, Duplicates::Events, 4, &[false]),
+        (&in_hub, Duplicates::Collapse, 1, &[false, true]),
+        (&in_hub, Duplicates::Collapse, 4, &[false, true]),
+        (&out_hubs, Duplicates::Events, 8, &[]),
     ] {
+        let input = &input_of(text, block, directed(duplicates));
         let reader =
             open_with_chunk(MemorySource::new(&text[..]), &text_options(text), block).unwrap();
-        let (named, least) = first_cut(text, block, input, cores);
-        let budget = match named {
-            Some(n) if !n.exact => n.needs,
-            _ => least,
-        };
-        let s = match gated(text, block, input, cores, budget) {
-            Built::AtCut(then) => {
-                assert!(then.exact, "{cores} threads: {then:?}");
-                // The out cut counted the in pass's longest list: the least it named falls
-                // short of the transposition's smallest budget only by what the in pass
-                // holds beside it (the out-adjacency's index and statistics).
-                let out = named.map_or(least, |n| n.needs);
-                assert!(
-                    then.needs - out <= then.needs / 100,
-                    "{cores} threads: {out} named at the out cut, {} at the transposition's",
-                    then.needs
-                );
-                let below = gated(text, block, input, cores, then.needs - 1);
-                assert!(
-                    matches!(below, Built::AtCut(n) if n.needs == then.needs && n.exact),
-                    "{cores} threads: {below:?}"
-                );
-                if let Some(one) = then.one {
-                    let alone = gated(text, block, input, 1, one);
-                    assert!(
-                        matches!(alone, Built::Done(..)),
-                        "1 thread at {one}: {alone:?}"
-                    );
-                }
-                then.needs
+        let what = format!("{cores} threads, {duplicates:?}");
+        let mut s = admitted_least(input, cores);
+        let mut refused = Vec::new();
+        while let Built::AtCut(named) = gated(text, block, input, cores, s) {
+            assert!(named.needs > s, "{what}: {named:?}");
+            s = named.needs;
+            if named.identifiers {
+                continue;
             }
-            Built::Done(..) if !in_lists => budget,
-            other => panic!("{cores} threads: not refused at the transposition's cut: {other:?}"),
-        };
+            refused.push(named.exact);
+            let below = gated(text, block, input, cores, s - 1);
+            assert!(
+                matches!(below, Built::AtCut(n) if n.needs == s && n.exact == named.exact),
+                "{what}: {below:?}"
+            );
+            if let Some(one) = named.one.filter(|_| named.exact) {
+                let alone = gated(text, block, input, 1, one);
+                assert!(
+                    matches!(alone, Built::Done(..)),
+                    "{what}, 1 thread at {one}: {alone:?}"
+                );
+            }
+        }
+        assert_eq!(refused, refusals, "{what}");
         let bytes = match gated(text, block, input, cores, s) {
             Built::Done(bytes) => bytes,
             other => panic!("{cores} threads at {s}: {other:?}"),
@@ -2659,11 +2652,14 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
 /// before the cut (`BuildPlan::first_one`): where the cut needs less on one thread than
 /// the admission or the identifiers do, the way is their least, and one byte below it
 /// the build on one thread is refused before its cut. A budget is called the smallest
-/// on one thread only when one byte less does not complete there; where it rests on the
-/// dictionary's working set, or is the budget given at the transposition's cut, it is
-/// one that works, and one byte less completes too.
+/// on one thread only when the cut binds there; where it rests on the dictionary's working
+/// set, or is the budget given at the transposition's cut, it is one that works. The cut
+/// binds on the long lists at the end of the input ([`with_late_hubs`]): one hub binds on
+/// any number of threads; eight take more on eight threads, which hash a list each, than
+/// on one.
 #[test]
 fn the_way_on_one_thread_at_a_cut_passes_the_checkpoints_before_it() {
+    use everygraph_ingest::build::Duplicates;
     use planner::WayNote;
 
     /// What one byte below the way does on one thread.
@@ -2675,79 +2671,114 @@ fn the_way_on_one_thread_at_a_cut_passes_the_checkpoints_before_it() {
         Before,
         Completes,
     }
-    for ((rows, nodes), text_keys, block, cores, transposed, smallest, below) in [
+    /// The random rows and the long lists at their end, the lengths added to the text
+    /// identifiers, blocks, threads, and whether the transposition's cut decides.
+    #[derive(Clone, Copy, Debug)]
+    struct Input {
+        rows: u64,
+        nodes: u64,
+        pad: Option<usize>,
+        hubs: (u64, u64),
+        block: usize,
+        cores: usize,
+        transposed: bool,
+    }
+    let integers = Input {
+        rows: 140_000,
+        nodes: 40_000,
+        pad: None,
+        hubs: (1, 400_000),
+        block: 4_096,
+        cores: 8,
+        transposed: false,
+    };
+    let text = Input {
+        nodes: 280_000,
+        pad: Some(0),
+        ..integers
+    };
+    for (case, smallest, below) in [
         // The cut binds on one thread too.
-        ((140_000, 2_000), false, 4 << 20, 2, false, true, Below::Cut),
         (
-            (140_000, 260_000),
-            true,
-            4 << 20,
-            8,
-            false,
+            Input {
+                nodes: 2_000,
+                block: 1 << 20,
+                cores: 4,
+                ..integers
+            },
             true,
             Below::Cut,
         ),
-        // The admission, then the identifiers, bind on one thread.
+        (integers, true, Below::Cut),
+        (text, true, Below::Cut),
+        // The dictionary's working set binds on one thread: once the identifiers are read,
+        // or at the cut.
         (
-            (140_000, 40_000),
+            Input {
+                pad: Some(60),
+                hubs: (8, 1_000_000),
+                ..text
+            },
             false,
-            4_096,
-            8,
-            false,
-            true,
             Below::Before,
         ),
         (
-            (140_000, 40_000),
-            true,
-            4_096,
-            8,
-            false,
-            true,
-            Below::Before,
-        ),
-        // The identifiers' stage is the largest on one thread, below the way: the
-        // dictionary's working set is not what binds.
-        (
-            (160_539, 269_269),
-            true,
-            38_948,
-            5,
-            false,
-            true,
-            Below::Before,
-        ),
-        // The dictionary's working set; the budget given at the transposition's cut.
-        (
-            (140_000, 280_000),
-            true,
-            4_096,
-            8,
-            false,
+            Input {
+                pad: Some(30),
+                hubs: (8, 900_000),
+                ..text
+            },
             false,
             Below::Completes,
         ),
+        // The budget given at the transposition's cut.
         (
-            (140_000, 2_000),
-            false,
-            4_096,
-            8,
-            true,
+            Input {
+                nodes: 2_000,
+                transposed: true,
+                ..integers
+            },
             false,
             Below::Completes,
         ),
     ] {
-        let (text, mut input) = build_keys(rows, nodes, block, transposed, text_keys);
-        input.options.in_adjacency = transposed;
-        let what = format!(
-            "{rows} rows of {nodes} nodes, text: {text_keys}, blocks of {block}, {cores} threads"
-        );
+        let Input {
+            block,
+            cores,
+            transposed,
+            ..
+        } = case;
+        let random = Case {
+            rows: case.rows,
+            nodes: case.nodes,
+            block,
+            directed: transposed,
+            in_adjacency: transposed,
+            names: case.pad.map_or(Names::INTEGERS, |pad| Names::Text {
+                long: case.rows,
+                pad,
+            }),
+            shape: InputShape {
+                duplicates: if transposed {
+                    Duplicates::Collapse
+                } else {
+                    Duplicates::Events
+                },
+                ..InputShape::PLAIN
+            },
+            cores,
+        };
+        let (text, input) = random.input();
+        let (hubs, rows) = case.hubs;
+        let text = with_late_hubs(text, hubs, rows, case.pad.is_some());
+        let input = input_of(&text, block, input.options);
+        let what = format!("{case:?}");
         // From the least the build is admitted in, the budgets its checkpoints name up
-        // to the first refusal that names one thread apart.
+        // to the first exact refusal that names one thread apart.
         let mut budget = admitted_least(&input, cores);
         let named = loop {
             match gated(&text, block, &input, cores, budget) {
-                Built::AtCut(named) if named.identifiers || named.one.is_none() => {
+                Built::AtCut(named) if !named.exact || named.one.is_none() => {
                     assert!(named.needs > budget, "{what}: {named:?}");
                     budget = named.needs;
                 }
@@ -2756,7 +2787,7 @@ fn the_way_on_one_thread_at_a_cut_passes_the_checkpoints_before_it() {
             }
         };
         let one = named.one.expect("a way on one thread");
-        assert!(named.exact && !named.identifiers, "{what}: {named:?}");
+        assert!(!named.identifiers, "{what}: {named:?}");
         let note = if smallest {
             WayNote::SmallestOnOne(one)
         } else {

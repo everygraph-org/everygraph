@@ -265,6 +265,36 @@ enum What {
     Last,
 }
 
+impl What {
+    /// Its column's name, from those of the weight and the time column, and `own` for a
+    /// name of its own (`docs/spec/graph-semantics.md` § 2.4).
+    fn name<N>(self, weight: N, time: N, own: impl FnOnce(&'static str) -> N) -> N {
+        match self {
+            Self::EventWeight | Self::PairSum | Self::Kept => weight,
+            Self::EventTime | Self::KeptTime => time,
+            Self::Edges => own("edges"),
+            Self::First => own("first"),
+            Self::Last => own("last"),
+        }
+    }
+
+    fn ty(self) -> ColumnType {
+        match self {
+            Self::EventWeight | Self::PairSum | Self::Kept => ColumnType::Float64,
+            Self::Edges => ColumnType::UInt64,
+            _ => ColumnType::Timestamp(TimeUnit::Microsecond),
+        }
+    }
+
+    /// The most bytes of the layout section of its column of at most `rows` rows, named
+    /// with `name` bytes: a header of 80 bytes, the name padded to 8 bytes, and 40 bytes a
+    /// batch (`docs/spec/eg-columns.md` § 4).
+    fn layout_bytes(self, name: usize, rows: u64) -> u64 {
+        let batches = rows.div_ceil(self.ty().default_batch_rows());
+        80 + widen(name.next_multiple_of(8)) + 40 * batches
+    }
+}
+
 /// One column the build stores for an adjacency.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Out {
@@ -278,11 +308,7 @@ impl Out {
     }
 
     fn ty(&self) -> ColumnType {
-        match self.what {
-            What::EventWeight | What::PairSum | What::Kept => ColumnType::Float64,
-            What::Edges => ColumnType::UInt64,
-            _ => ColumnType::Timestamp(TimeUnit::Microsecond),
-        }
+        self.what.ty()
     }
 }
 
@@ -298,19 +324,57 @@ pub(super) fn digest_bytes(layout: u64) -> u64 {
     2 * layout + DIGEST_ROWS * 8 + DIGEST_ROWS / 8 + 16
 }
 
-/// The most the digest of one of `columns` holds ([`digest_bytes`]) when each has at
-/// most `rows` rows: its layout section is a header of 80 bytes, its name padded to 8
-/// bytes, and 40 bytes a batch (`docs/spec/eg-columns.md` § 4). The digests are made one
-/// column at a time.
-pub(super) fn digests_bytes(columns: &[Out], rows: u64) -> u64 {
-    columns
-        .iter()
-        .map(|c| {
-            let batches = rows.div_ceil(c.ty().default_batch_rows());
-            digest_bytes(80 + widen(c.name.len().next_multiple_of(8)) + 40 * batches)
+/// What a plan needs of the columns stored beside the lists: their number, and the most
+/// bytes of their layout sections, of the largest one and of all.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Layouts {
+    pub(super) columns: usize,
+    largest: u64,
+    pub(super) all: u64,
+}
+
+impl Layouts {
+    fn of(columns: impl Iterator<Item = u64>) -> Self {
+        let none = Self {
+            columns: 0,
+            largest: 0,
+            all: 0,
+        };
+        columns.fold(none, |sum, layout| Self {
+            columns: sum.columns + 1,
+            largest: sum.largest.max(layout),
+            all: sum.all + layout,
         })
-        .max()
-        .unwrap_or(0)
+    }
+
+    /// Of `columns`, each of at most `rows` rows.
+    pub(super) fn of_outputs(columns: &[Out], rows: u64) -> Self {
+        Self::of((columns.iter()).map(|c| c.what.layout_bytes(c.name.len(), rows)))
+    }
+
+    /// Of the columns of [`outputs`] for a weight and a time column whose names have these
+    /// bytes, each of at most `rows` rows.
+    pub(super) fn of_names(
+        (weight, time): (Option<usize>, Option<usize>),
+        duplicates: Duplicates,
+        rows: u64,
+    ) -> Self {
+        let kinds = kinds(weight.is_some(), time.is_some(), duplicates);
+        Self::of(kinds.into_iter().map(|what| {
+            let name = what.name(weight.unwrap_or(0), time.unwrap_or(0), str::len);
+            what.layout_bytes(name, rows)
+        }))
+    }
+
+    /// The most the digest of one of them holds ([`digest_bytes`]): the digests are made one
+    /// column at a time.
+    pub(super) fn digest(self) -> u64 {
+        if self.columns == 0 {
+            0
+        } else {
+            digest_bytes(self.largest)
+        }
+    }
 }
 
 /// The columns stored for the weight and time columns of `layout` under `duplicates`,
@@ -329,35 +393,36 @@ pub(super) fn outputs_of(
     time: Option<&str>,
     duplicates: Duplicates,
 ) -> Vec<Out> {
-    let out = |what, name: &str| Out {
-        what,
-        name: name.to_owned(),
+    let kinds = kinds(weight.is_some(), time.is_some(), duplicates);
+    let (weight, time) = (weight.unwrap_or_default(), time.unwrap_or_default());
+    kinds
+        .into_iter()
+        .map(|what| Out {
+            what,
+            name: what.name(weight, time, |own| own).to_owned(),
+        })
+        .collect()
+}
+
+/// What the columns stored under `duplicates` hold, for a weight and a time column or
+/// not.
+fn kinds(weight: bool, time: bool, duplicates: Duplicates) -> Vec<What> {
+    let (of_weight, of_time): (&[What], &[What]) = match duplicates {
+        Duplicates::Events => (&[What::EventWeight, What::PairSum], &[What::EventTime]),
+        Duplicates::Collapse => (&[What::Kept], &[What::KeptTime]),
+        Duplicates::Sum => (&[What::PairSum], &[What::First, What::Last]),
     };
-    let mut columns = Vec::new();
-    match duplicates {
-        Duplicates::Events => {
-            if let Some(w) = &weight {
-                columns.extend([out(What::EventWeight, w), out(What::PairSum, w)]);
-            }
-            if let Some(t) = &time {
-                columns.push(out(What::EventTime, t));
-            }
-        }
-        Duplicates::Collapse => {
-            columns.extend(weight.iter().map(|w| out(What::Kept, w)));
-            columns.extend(time.iter().map(|t| out(What::KeptTime, t)));
-        }
-        Duplicates::Sum => {
-            if let Some(w) = &weight {
-                columns.push(out(What::PairSum, w));
-            }
-            columns.push(out(What::Edges, "edges"));
-            if time.is_some() {
-                columns.extend([out(What::First, "first"), out(What::Last, "last")]);
-            }
-        }
+    let mut kinds = Vec::new();
+    if weight {
+        kinds.extend(of_weight);
     }
-    columns
+    if duplicates == Duplicates::Sum {
+        kinds.push(What::Edges);
+    }
+    if time {
+        kinds.extend(of_time);
+    }
+    kinds
 }
 
 /// A name that two of `columns` would be stored under in the same scope: a weight

@@ -875,6 +875,113 @@ fn a_list_longer_than_a_segment_is_refused_before_any_work() {
     assert!(run.bytes(&text).is_ok());
 }
 
+/// A directed build that keeps every event is refused for its budget before it writes
+/// anything, also where its transposition is what does not fit: with 60,000 of its 100,000
+/// rows to one node (each pair twice), from half of the smallest budget that completes to
+/// one byte below it, on 1 and 4 threads.
+#[test]
+fn a_directed_build_is_refused_for_its_budget_before_it_writes() {
+    let mut text = mixed_text(40_000, 0);
+    for i in 0..60_000 {
+        text.extend_from_slice(format!("{}\t7\n", 100 + i / 2).as_bytes());
+    }
+    let graph = GraphOptions {
+        directed: true,
+        ..GraphOptions::default()
+    };
+    for threads in [1, 4] {
+        // Whether the build completes, and the bytes it wrote.
+        let build = |budget| {
+            let run = Run {
+                budget,
+                threads,
+                chunk: 1 << 16,
+                ..Run::new(graph)
+            };
+            let mut sink = MemorySource::new(Vec::new());
+            let built = run.build_into(MemorySource::new(&text[..]), &mut sink, &Silent);
+            let done = built.is_ok();
+            (done, sink.len())
+        };
+        let (mut below, mut least) = (0, 1 << 30);
+        while least - below > 1 {
+            let budget = u64::midpoint(below, least);
+            if build(budget).0 {
+                least = budget;
+            } else {
+                below = budget;
+            }
+        }
+        for back in (0..).map(|k| 1 << k).take_while(|b| b * 2 <= least) {
+            assert_eq!(
+                build(least - back),
+                (false, 0),
+                "{threads}: {least} - {back}"
+            );
+        }
+    }
+}
+
+/// A build whose blocks have few rows keeps them mapped only where the budget holds the
+/// lists of their pieces too: 20,000 rows in blocks of 8 bytes, about one row each, are
+/// not refused for them in any budget from 2 to 10 MiB.
+#[test]
+fn the_mapped_rows_of_many_small_pieces_fit_where_they_are_kept() {
+    let text: String = (0..20_000_u64)
+        .map(|i| format!("{}\t{}\n", 100 + i % 50, 100 + i % 70))
+        .collect();
+    let mut built = 0;
+    for budget in (8..=40).map(|k| k << 18) {
+        let run = Run {
+            budget,
+            threads: 1,
+            chunk: 8,
+            ..Run::new(GraphOptions::default())
+        };
+        match run.bytes(text.as_bytes()) {
+            Ok(_) => built += 1,
+            Err(e) => assert!(!e.to_string().contains("mapped rows"), "{budget}: {e}"),
+        }
+    }
+    assert!(built > 0, "no budget builds");
+}
+
+/// The plan before the read counts the longest list where the first block and the middle
+/// one both show it: 180,000 of 400,000 rows of one node take 14 bytes each at the least
+/// to load and finish, more than all the rest, and are planned when they are spread over
+/// the input, not when they come first, sorted, as the rows of each node do in many files.
+#[test]
+fn the_plan_counts_a_longest_list_seen_across_the_input() {
+    let finishing = |text: String| {
+        let run = Run::new(GraphOptions::default());
+        let reader = open_with_chunk(
+            MemorySource::new(text.as_bytes()),
+            &run.text_options(),
+            1 << 16,
+        )
+        .unwrap();
+        let sample = Sample::of(&reader).unwrap().unwrap();
+        let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+        let needs = needs(&sample, &options, 1 << 30);
+        let mut holders = needs.stages.iter().flat_map(|s| &s.needs);
+        let finishing = holders.find(|n| n.name == "lists being finished");
+        finishing.unwrap().least
+    };
+    let row = |i: u64| {
+        let source = if i % 20 < 9 { 5_000 } else { i % 1_013 };
+        (source, i % 1_009)
+    };
+    let text = |rows: Vec<(u64, u64)>| -> String {
+        rows.iter().map(|(u, v)| format!("{u:07}\t{v}\n")).collect()
+    };
+    let spread: Vec<_> = (0..400_000).map(row).collect();
+    let mut sorted = spread.clone();
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    let (spread, sorted) = (finishing(text(spread)), finishing(text(sorted)));
+    let list = 180_000 * 14;
+    assert!(sorted < list && list <= spread, "{sorted} {list} {spread}");
+}
+
 /// Invalid rows and identifiers that do not fit their kind are refused before anything
 /// is written.
 #[test]
@@ -1672,28 +1779,4 @@ fn a_build_resumed_from_its_keys_is_refused_before_it_reads_again() {
     );
     assert!(matches!(built, Err(BuildError::Budget(_))), "{built:?}");
     assert!(refusing.0.lock().unwrap().is_empty());
-}
-
-/// A build whose blocks have few rows keeps them mapped only where the budget holds the
-/// lists of their pieces too: 20,000 rows in blocks of 8 bytes, about one row each, are
-/// not refused for them in any budget from 2 to 10 MiB.
-#[test]
-fn the_mapped_rows_of_many_small_pieces_fit_where_they_are_kept() {
-    let text: String = (0..20_000_u64)
-        .map(|i| format!("{}\t{}\n", 100 + i % 50, 100 + i % 70))
-        .collect();
-    let mut built = 0;
-    for budget in (8..=40).map(|k| k << 18) {
-        let run = Run {
-            budget,
-            threads: 1,
-            chunk: 8,
-            ..Run::new(GraphOptions::default())
-        };
-        match run.bytes(text.as_bytes()) {
-            Ok(_) => built += 1,
-            Err(e) => assert!(!e.to_string().contains("mapped rows"), "{budget}: {e}"),
-        }
-    }
-    assert!(built > 0, "no budget builds");
 }

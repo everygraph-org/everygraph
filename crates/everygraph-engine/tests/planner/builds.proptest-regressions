@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 48d481063c5da8d8033885049a7f25ac923d50cfcd64aa04914ba35066c505e2 # shrinks to rows = 1, nodes = 1, block = 4096, directed = false, cores = 2, budget = 0
 cc d0d1476fa4a215a10915bc444e2d7030af0388470844ba39f7bd36d75b216722 # shrinks to rows = 1, nodes = 1, block = 4096, directed = false, cores = 13, budget = 46153810
+cc 8b456d36f24078663d6af7cbcb7c4c253c787e14d6c759a66e5db700485608dc # shrinks to rows = 6, nodes = 8, block = 29581, directed = false, cores = 2, budget = 0

@@ -13,6 +13,7 @@ use everygraph_core::{
 use xxhash_rust::xxh3::xxh3_64;
 
 use super::columns::FromRow;
+use super::layout::{self, Lengths};
 use super::needs::{Identifiers, TALLIES, tallies_bytes};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
 use crate::ids::{Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeySource};
@@ -34,6 +35,8 @@ pub(super) struct TextKeys<'r, S> {
     _tallies: Reservation,
     first_reads: AtomicUsize,
     rows: AtomicU64,
+    /// The rows from an identifier to itself.
+    loops: AtomicU64,
     progress: &'r dyn Progress,
 }
 
@@ -63,6 +66,7 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
             _tallies: reserved,
             first_reads: AtomicUsize::new(0),
             rows: AtomicU64::new(0),
+            loops: AtomicU64::new(0),
             progress,
         })
     }
@@ -98,6 +102,7 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
         let read = Identifiers {
             keys: *keys,
             rows: self.rows.load(Ordering::Relaxed),
+            loops: self.loops.load(Ordering::Relaxed),
             available: self.in_flight.memory.available(),
         };
         Ok(self.progress.identifiers(&read)?)
@@ -125,11 +130,14 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
             })?;
         let mut digest = Digest::default();
         let mut at = widen(chunk) << 32;
+        let mut loops = 0;
         while let Some(batch) = pieces.next() {
             digest.add(batch);
             for row in 0..batch.len() {
-                f(at, key(&batch.source, row))?;
-                f(at | 1, key(&batch.target, row))?;
+                let (source, target) = (key(&batch.source, row), key(&batch.target, row));
+                loops += u64::from(source == target);
+                f(at, source)?;
+                f(at | 1, target)?;
                 at += 2;
             }
         }
@@ -144,6 +152,7 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
             .unwrap_or_else(PoisonError::into_inner)
             .record(chunk, tally);
         if first {
+            self.loops.fetch_add(loops, Ordering::Relaxed);
             let total = self.rows.fetch_add(rows, Ordering::Relaxed) + rows;
             self.progress.advance(BuildPhase::Reading, 1);
             if self.first_reads.fetch_add(1, Ordering::Relaxed) + 1 == self.blocks {
@@ -743,8 +752,7 @@ pub(super) enum Ends {
     /// Whether each node is the target of an item, for the isolates.
     Marked,
     /// The items that end at each node: the length of its in-list when the in-adjacency
-    /// follows and every event is kept, so that the out cut checks the in pass's longest
-    /// list.
+    /// follows and every event is kept, so that the out cut plans the in pass too.
     Counted,
 }
 
@@ -851,7 +859,7 @@ impl ItemCounts {
 
     /// The counts in node order. They are wrong once [`checked`](Self::checked) fails.
     pub(super) fn values(&self) -> impl Iterator<Item = u32> + '_ {
-        self.counts.iter().map(|c| c.load(Ordering::Relaxed))
+        layout::values(&self.counts)
     }
 
     /// # Errors
@@ -865,15 +873,14 @@ impl ItemCounts {
         Ok(self)
     }
 
-    /// The most items that end at one node, when they are counted ([`Ends::Counted`]).
-    pub(super) fn longest_in(&self) -> Option<u64> {
-        (!self.into.is_empty()).then(|| {
-            self.into
-                .iter()
-                .map(|c| u64::from(c.load(Ordering::Relaxed)))
-                .max()
-                .unwrap_or(0)
-        })
+    /// The items of each node.
+    pub(super) fn lengths(&self) -> Lengths<'_> {
+        Lengths::Counted(&self.counts)
+    }
+
+    /// The items that end at each node, when they are counted ([`Ends::Counted`]).
+    pub(super) fn in_lengths(&self) -> Option<Lengths<'_>> {
+        (!self.into.is_empty()).then_some(Lengths::Counted(&self.into))
     }
 }
 
