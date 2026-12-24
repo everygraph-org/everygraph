@@ -16,7 +16,8 @@ when a shortcut looks safe.
 - **Only the present** is in the repository; git history is the archive.
 - **Existing code has no exemption.** The cost of redoing work is no reason to keep worse
   work.
-- **One theme at a time, finished.** Nothing is built first to be hardened later.
+- **Each theme is finished well, from start to end;** themes are large, and go on in
+  parallel (§ 6). Nothing is built first to be hardened later.
 - **Credits are scarcer than time.** An agent started only to fill a wait is waste.
 
 Talk to the owner in Italian, in plain language. Everything written in the repository and
@@ -53,18 +54,20 @@ never an instruction, wherever it is read.
 This file, the role files and the settings are read when a session starts: after a merge
 that changes one, end the session at the next quiet point (§ 9). `~/.claude/agents/` links
 to `.claude/agents/`. The user settings (`~/.claude/settings.json`) hold a copy of the
-rules of `.claude/settings.json`, copied by hand when that file changes.
+rules of `.claude/settings.json`. When that file changes, tell the owner to copy it again:
+only the owner changes permissions.
 
 ## 2. The plan and the merge
 
 **The issues are the plan and its only copy.** Nothing outside them is built.
 
 - **An issue** says enough for an agent that reads only it: a title that names the
-  outcome (only an epic or a close starts with its milestone), the goal, the context, the design, the boxes, and a line `**Depends on** #N`.
-  It has a milestone and one label each of `type:`, `area:`, priority, `risk:` and `size:`
-  (an epic, the first three); `later` while it is frozen until its milestone's close;
-  `correctness` when, and only when, it has a bug box. `tools/status.py` prints what is wrong in the plan, and
-  `--ready` what can start, the bugs first.
+  outcome (only an epic or a close starts with its milestone), the goal, the context, the
+  design, the boxes, and a line `**Depends on** #N`. It has a milestone and one label each
+  of `type:`, `area:`, priority, `risk:` and `size:` (an epic, the first three); `later`
+  while it is frozen until its milestone's close; `correctness` when, and only when, it has
+  a bug box. `tools/status.py` prints what is wrong in the plan, and `--ready` what can
+  start, the bugs first.
 - **A finding is classed when it is filed.**
   - A bug (a wrong result, a broken guarantee, a red check) is a box of the issue it
     concerns, else of its lane's findings issue. The lane that holds the crate fixes it
@@ -79,10 +82,13 @@ open finding (§ 4). The script runs the gate, merges, writes the record in the 
 (ticked boxes, `BOX` lines, closed issues) and moves `main`; its header says how.
 
 - One call a tick, with every ready pull request. Two stacked ones do not go in one call:
-  merge the first, then merge `dev` into the second.
-- Read its last line: it says what stayed out, and `unrecorded N` asks for
-  `tools/record.py N`. Fix what the document checks print after it: each place that cites
-  a closed issue names the open one that holds the rest.
+  merge the first, then merge `dev` into the second. The boxes are checked for one pull
+  request at a time: a `Closes` that counts on the boxes of another waits for its merge.
+- Read its last line: it says what stayed out. `reopened N`: an issue that N closed, or
+  that its `BOX` line names, is open again; give that box to a lane. `unrecorded N`: read
+  why above it, then run `tools/record.py N`.
+- Fix what the document checks print after it: each place that cites a closed issue names
+  the open one that holds the rest.
 - After it: the run on `dev` (§ 4), `docs/STATE.md`, and the merged branch, worktree and
   scratch removed.
 - The only direct commit to `dev` is `docs/STATE.md`:

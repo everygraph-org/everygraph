@@ -118,7 +118,8 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
   their evidence, and what is left. No table that no box asks for.
   - Copy each box in its own words, and tick it only with its evidence after ` — `: a test
     name, a result file, or a command and its output. `tools/record.py` finds the box by
-    those words; `tools/merge.sh` refuses a `Closes` that leaves one open.
+    those words, with nothing between them and the ` — `; `tools/merge.sh` refuses a
+    `Closes` that leaves one open.
   - A criterion you cannot meet is not relaxed: leave it open, with the measured value and
     the reason.
   - A finding you cannot fix here is a line `BOX #N: text`, which becomes a box of issue
