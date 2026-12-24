@@ -198,8 +198,7 @@ pub struct Boundary {
     pub step: u64,
 }
 
-/// What the planner's declared minimum says against the true one
-/// (`m3-02-planner`).
+/// What the planner's declared minimum says against the true one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Declared {
     /// Declared below the smallest budget that completes: the planner would accept a

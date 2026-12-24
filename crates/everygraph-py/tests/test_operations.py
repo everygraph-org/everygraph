@@ -274,7 +274,7 @@ NATIVE = {"NativeError", "Graph", "Table", "open", "operations", "process_budget
           "budget_above_machine"}
 NATIVE_GRAPH = {"num_nodes", "num_edges", "directed", "weight_column", "file", "pages", "bytes", "nodes", "lookup",
                 "run", "repeats"}
-# `degrees` adds the `nodes` and `weight` that its entry does not hold yet (f2-07-expose-kernels).
+# `degrees` adds the `nodes` and `weight` that its entry does not hold yet (#440).
 GRAPH = {"num_nodes", "num_edges", "directed", "file", "nodes", "degrees", "top", "explain"}
 
 

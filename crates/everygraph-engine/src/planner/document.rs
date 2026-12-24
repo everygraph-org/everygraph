@@ -892,7 +892,7 @@ impl Plan {
                 "ratio": self.ratio(),
                 "read_mode": self.read_mode.name(),
                 "read_mode_because": self.read_because(),
-                // A resident share is chosen at a pass boundary (`f2-14-planner-adaptation`).
+                // A resident share is chosen at a pass boundary (#447).
                 "resident_share": 0,
                 "resident": match self.resident {
                     Resident::Budget => "budget",
