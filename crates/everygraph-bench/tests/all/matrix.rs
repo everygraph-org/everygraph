@@ -205,6 +205,7 @@ fn run(
         read_rate: None,
         cold: false,
         plan_limit: None,
+        held_peaks: true,
         repetitions: 2,
     })
     .expect("cell")
@@ -364,6 +365,7 @@ fn the_sweep_names_the_plan_that_runs_at_each_threshold() {
             read_rate: None,
             cold: false,
             plan_limit: None,
+            held_peaks: false,
             repetitions: 1,
         })
         .expect("cell")
@@ -424,6 +426,7 @@ fn a_cell_with_a_plan_limit_plans_as_a_process_under_that_limit() {
             read_rate: None,
             cold: false,
             plan_limit,
+            held_peaks: false,
             repetitions: 1,
         })
         .expect("cell")
@@ -434,6 +437,8 @@ fn a_cell_with_a_plan_limit_plans_as_a_process_under_that_limit() {
     let within = at(limit, Some(limit));
     assert_eq!(within["status"], "ok", "{within}");
     assert_eq!(within["machine"]["total_bytes"], limit, "{within}");
+    // A cell that was not asked for them samples no peaks.
+    assert!(within["kept_peak_bytes"].is_null(), "{within}");
     assert_eq!(at(limit + 1, None)["status"], "ok");
 }
 
@@ -1111,6 +1116,7 @@ fn a_cold_cell_starts_every_run_with_the_file_out_of_the_page_cache() {
                 read_rate,
                 cold,
                 plan_limit: None,
+                held_peaks: false,
                 repetitions: 3,
             })
             .expect("cell")

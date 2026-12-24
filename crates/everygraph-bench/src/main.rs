@@ -215,6 +215,10 @@ struct CellArgs {
     /// run, under less than its budget.
     #[arg(long, value_name = "BYTES")]
     plan_limit: Option<u64>,
+    /// Record the peaks of the ledger and of the freed blocks that the page backend keeps,
+    /// sampled every millisecond: not for a cell whose seconds are a result.
+    #[arg(long)]
+    held_peaks: bool,
     /// Runs in the process, each timed and hashed.
     #[arg(long, value_name = "N", default_value_t = 1)]
     repetitions: u32,
@@ -1070,6 +1074,7 @@ fn matrix(cmd: MatrixCmd) -> Result<ExitCode, String> {
                 read_rate: a.read_rate,
                 cold: a.cold,
                 plan_limit: a.plan_limit,
+                held_peaks: a.held_peaks,
                 repetitions: a.repetitions,
             })?;
             out!("{record}");

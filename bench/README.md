@@ -657,10 +657,7 @@ is in a job object whose limit on the commit charge of all its
 processes (`JOB_OBJECT_LIMIT_JOB_MEMORY`) is its budget plus `--slack`: the system refuses
 an allocation beyond it, as the kernel does beyond `MemoryMax`, and such a cell exits with
 an error, a broken guarantee. A default cell's holder and its cell share one job, as
-they share one scope on Linux. The cell adds the ledger's peak, the plan's estimate, the
-peak of the freed blocks that the page backend kept while it ran (`cell.kept_peak_bytes`)
-and of the ledger and them at one moment (`cell.held_peak_bytes`), both sampled every
-millisecond, and, in
+they share one scope on Linux. The cell adds the ledger's peak, the plan's estimate, and in
 `cell.process`, the peak it read of itself at its end (`everygraph_io::process_peak`:
 `VmHWM` on Linux, `task_info` on macOS, `PeakPagefileUsage` on Windows) and on Linux its
 page tables (`VmPTE`); and on Linux the same three figures of its own control group at its
@@ -668,7 +665,10 @@ start and at the end of its run, its maps still open (`cell.kernel`), the reserv
 plan (`cell.reserve`: the reserve, its page tables' term and its index's term, taken from
 `everygraph_core::reserve`) and the system it ran on (`cell.system`: the
 kernel's release, the file systems of its data and scratch, the page size, the cgroup
-version, the hard limit on its group, and whether it is alone there). The kernel's
+version, the hard limit on its group, and whether it is alone there). A cell of a
+`thresholds` subset also samples, every millisecond, the peak of the freed blocks that the
+page backend keeps (`cell.kept_peak_bytes`) and of the ledger and them at one moment
+(`cell.held_peak_bytes`); a `grid` subset is timed, and nothing samples beside its runs. The kernel's
 figures and the reserve's terms are run facts, for the reader of a failed run: the
 report checks none against another. The report checks against the budget the part of the peak that
 the budget covers (ADR 0030, "What the budget bounds"): the anonymous peak on Linux, the
