@@ -4,8 +4,9 @@
 Checks:
   1. Code under crates/, tools/ and bench/ names no closed issue: a `TODO(#N)` tag, a #N
      in a string literal or an `issues/N` link fails when N is closed and the same line
-     names no other issue. Closed issues are those that --closes names ("Closes #N" in a
-     pull request) and, with --github, those GitHub lists as closed. A `reference` or
+     names no other issue: with --github, no open one. Closed issues are those that
+     --closes names ("Closes #N" in a pull request) and, with --github, those GitHub lists
+     as closed. A `reference` or
      `source` of a benchmark spec says where a number comes from: it may be closed. The
      tests of the tools (tools/test_*) hold made-up numbers.
   2. No file outside the records (lab/, bench/results/, docs/research/) names an issue in
@@ -67,8 +68,10 @@ import issues  # noqa: E402
 CODE_DIRS = ("crates", "tools", "bench")
 CODE_EXT = {".rs", ".py", ".pyi", ".sh", ".toml", ".yml", ".yaml", ".js", ".mjs", ".ts"}
 PROVENANCE = re.compile(r'\b(?:reference|source) = "')
-OLD_NAME = re.compile(r"(?<![\w/:.-])(?:(?:\.\.?/)*plan(?=/)[\w./-]*[\w/]"
-                      r"|(?:[fm]\d|g|rs|v02|x-(?:an|dyn|proj|scale|ui))-\d\d[a-z]?(?:-[a-z0-9]+)*(?![\w-]))")
+OLD_NAME = re.compile(r"(?<![\w.-])(?:(?:\.\.?/)*plan(?=/)[\w./-]*[\w/]"
+                      r"|(?:[fm]\d|g|rs|v02|x-(?:an|dyn|proj|scale|ui))-\d\d[a-z]?(?:-[a-z0-9]+)*(?![A-Za-z0-9-]))")
+# What makes an old name the name of something else: a path of lab/, or a commit.
+KEEPS_NAME = re.compile(r"(?:^|[/:])lab/\S*$|\b[0-9a-f]{7,40}:\S*$")
 TODO_REF = re.compile(r"\b(?:TODO|FIXME)\(#(\d+)\)")
 LINK_REF = re.compile(r"\bissues/(\d+)\b")
 ISSUE_REF = re.compile(r"(?<![\w/&#])#(\d+)\b")
@@ -118,8 +121,8 @@ def read(path):
         return ""
 
 
-def check_code(root, files, closed):
-    """Findings as (place, message), like every check."""
+def check_code(root, files, closed, opened):
+    """Findings as (place, message), like every check. OPENED is None when it is not known."""
     out = []
     for rel in files:
         if (not rel.startswith(tuple(d + "/" for d in CODE_DIRS))
@@ -132,7 +135,8 @@ def check_code(root, files, closed):
                 for s in STRING.findall(line):
                     if " " in s:  # prose; a bare "#1" is data
                         refs |= set(ISSUE_REF.findall(s))
-            if {int(n) for n in ISSUE_REF.findall(line) + LINK_REF.findall(line)} - closed:
+            others = {int(n) for n in ISSUE_REF.findall(line) + LINK_REF.findall(line)} - closed
+            if others if opened is None else others & opened:
                 continue
             out += [(f"{rel}:{k}", f"#{n} is closed; name the open issue that holds the rest, "
                                    f"or remove the reference")
@@ -145,7 +149,8 @@ def check_old_names(root, files):
                            f"(docs/research/issue-names.md)")
             for rel in files if not rel.startswith(RECORDS)
             for k, line in enumerate(read(root / rel).splitlines(), 1)
-            for m in OLD_NAME.finditer(line)]
+            for m in OLD_NAME.finditer(line)
+            if not KEEPS_NAME.search(re.split(r"[\s`'\"(|]", line[:m.start()])[-1])]
 
 
 def check_line_numbers(files, bodies):
@@ -301,12 +306,13 @@ def check_citations(root, files, bodies):
     return out
 
 
-def check(root, closes="", closed=None, bodies=None):
-    """The errors. With --github, `closed` holds GitHub's closed issues and `bodies` the
-    text of the open ones as {"#N": body}; without it the checks read the tree alone."""
+def check(root, closes="", closed=None, opened=None, bodies=None):
+    """The errors. With --github, `closed` and `opened` hold the numbers of GitHub's issues
+    and `bodies` the text of the open ones as {"#N": body}; without it the checks read the
+    tree alone."""
     files, bodies = tracked(root), bodies or {}
     closed = set(closed or ()) | {int(n) for n in CLOSING.findall(closes or "")}
-    findings = (check_code(root, files, closed) + check_old_names(root, files)
+    findings = (check_code(root, files, closed, opened) + check_old_names(root, files)
                 + check_line_numbers(files, bodies) + check_unsafe(root, files)
                 + check_card_ids(root, files, bodies) + check_citations(root, files, bodies))
     return [f"{place}: {message}" for place, message in findings]
@@ -327,13 +333,14 @@ def main():
     if args.unsafe:
         print("\n".join(unsafe_modules(args.root.resolve(), tracked(args.root.resolve()))))
         return 0
-    root, closed, bodies = args.root.resolve(), None, None
+    root, closed, opened, bodies = args.root.resolve(), None, None, None
     if args.github:
         listed = issues.fetch(root)
         closed = {i["number"] for i in listed if i["state"] == "CLOSED"}
+        opened = {i["number"] for i in listed} - closed
         bodies = {f"#{n}": i["body"] for n, i in issues.plan(listed, issues.owner()).items()
                   if n not in closed}
-    errors = check(root, args.closes, closed, bodies)
+    errors = check(root, args.closes, closed, opened, bodies)
     for e in errors:
         print(f"FAIL {e}")
     read_too = f"the tree and {len(bodies)} open issues" if args.github else "the tree only"

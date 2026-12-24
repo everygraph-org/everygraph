@@ -10,7 +10,7 @@
 # resident memory, and the hash of the result, which is the same for the mask and the
 # view materialized.
 #
-# The planner's rule (`planner::view_form`, provisional) is then written from the
+# The planner's rule (`planner::view_form`) is then written from the
 # crossover: the number of passes after which the materialized view, its build
 # included, is faster than the mask, by selectivity, and what each form holds.
 #

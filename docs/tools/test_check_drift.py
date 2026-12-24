@@ -5,6 +5,7 @@ Usage: python3 docs/tools/test_check_drift.py
 """
 
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ import check_drift  # noqa: E402
 
 
 class Repo:
-    """A tiny repository: issue 5 closed, issue 8 open with the text `issue`."""
+    """A tiny repository: issue 5 closed, issues 7 and 8 open, 8 with the text `issue`."""
 
     def __init__(self, path):
         self.root = pathlib.Path(path)
@@ -30,7 +31,7 @@ class Repo:
     def errors(self, closes="", github=True):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
-        return check_drift.check(self.root, closes, *(({5}, {"#8": self.issue}) if github else ()))
+        return check_drift.check(self.root, closes, *(({5}, {7, 8}, {"#8": self.issue}) if github else ()))
 
 
 class Drift(unittest.TestCase):
@@ -69,6 +70,9 @@ class Drift(unittest.TestCase):
     def test_an_open_issue_on_the_line_keeps_it(self):
         self.repo.write("crates/a/src/y.rs", "// TODO(#5): the rest is #7\n")
         self.assertEqual(self.repo.errors(), [])
+        # A number that is no open issue (a pull request, a wrong one) keeps nothing.
+        self.repo.write("crates/a/src/y.rs", "// TODO(#5): the rest is #6\n")
+        self.assertFails("crates/a/src/y.rs:1: #5 is closed")
 
     def test_the_pull_request_closes_count_as_closed(self):
         self.repo.write("crates/a/src/y.rs", "// TODO(#7): grow the buffer\n")
@@ -89,14 +93,16 @@ class Drift(unittest.TestCase):
         # Built from parts, so that this file cites none itself.
         plan, name = "pl" "an/", "f2" "-59"
         for cite in [name, f"`{name}-test-suite-time`", f"`{plan}issues/{name}-x.md`",
-                     f"../{plan}LATER.md", f"`{plan}`", "x-an" "-03", "v02" "-05", "g" "-01"]:
+                     f"../{plan}LATER.md", f"`{plan}`", "x-an" "-03", "v02" "-05", "g" "-01",
+                     f"`https://github.com/o/r/blob/dev/{plan}issues`", f"issues/{name}-x", f"see:{name}"]:
             for rel in ["docs/x.md", "crates/a/src/y.rs", "tools/hooks/pre-commit"]:
                 with self.subTest(cite=cite, rel=rel):
                     self.repo.write(rel, f"See {cite}.\n")
-                    self.assertFails(f"{rel}:1: cites '{cite.strip('`')}' of the old plan")
+                    found = re.sub("^(?:https.*dev/|issues/|see:)", "", cite.strip("`"))
+                    self.assertFails(f"{rel}:1: cites '{found}' of the old plan")
                     (self.repo.root / rel).unlink()
         self.repo.write("docs/x.md", f"`lab/{name}-x/run.py`, `0123abcd:{plan}LATER.md`, "
-                                     f"ring-30x5, a/{plan}x.\n")
+                                     f"ring-30x5, `{{repo}}/lab/{name}-x/a.py`, 0123abcd:lab/{name}.\n")
         for record in ["lab/p/README.md", "bench/results/r.md", "docs/research/n.md"]:
             self.repo.write(record, f"See {name}.\n")
         self.assertEqual(self.repo.errors(), [])
