@@ -659,12 +659,15 @@ fn modularity_in_range() {
         weighted: false,
     };
     good(&g, &k2);
+    // Rounding can take a value just out of the range.
     let p = Projection::new(&g);
-    assert!(
-        !check(&k2, &p, g.partition.as_deref(), &Output::Real(-1.2))
-            .iter()
-            .any(|v| v.invariant == "modularity_in_range")
-    );
+    for (k, q) in [(&k2, -1.2), (&k, -0.500_000_000_000_000_2)] {
+        assert!(
+            !check(k, &p, g.partition.as_deref(), &Output::Real(q))
+                .iter()
+                .any(|v| v.invariant == "modularity_in_range")
+        );
+    }
     rejects(&g, &k2, &Output::Real(-1.6), "modularity_in_range");
 }
 
