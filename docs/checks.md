@@ -211,7 +211,8 @@ window) cannot become memory, and an input that runs for more than 10 seconds. A
 every target, `tools/fuzz-harness` checks two more bounds on each input: the units of
 work the target counts (values decoded, lines read) and the heap bytes held (counted
 by a global allocator) stay under `a × input length + b`, with `a` and
-`b` set per target from its format. It also digests what the target saw: `tools/fuzz.sh
+`b` set per target from its format, the heap beside what the target's ledger counted
+(`Outcome::counted`). It also digests what the target saw: `tools/fuzz.sh
 compare` replays each corpus in a release build, which has no overflow checks, and in a
 build that has them, and requires the same digest for every input. Each package's
 `examples/replay.rs` runs a corpus outside libFuzzer on any toolchain; Miri runs the

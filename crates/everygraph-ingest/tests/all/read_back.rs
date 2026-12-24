@@ -38,10 +38,11 @@ fn a_compressed_input_decompresses_to_its_text() {
     let gzip = crate::support::gzip(&text);
     let reader = TextReader::open(MemorySource::new(&gzip[..]), &TextOptions::default()).unwrap();
     let mut plain = Vec::new();
-    assert_eq!(
-        reader.decompress_into(&mut plain).unwrap(),
-        text.len() as u64
-    );
+    let copied: Result<(), TextError> = reader.decompress_into(|piece| {
+        plain.extend_from_slice(piece);
+        Ok(())
+    });
+    copied.unwrap();
     assert!(plain == text, "the plain text differs");
 }
 

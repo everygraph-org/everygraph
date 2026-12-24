@@ -407,27 +407,27 @@ fn room() -> u64 {
 }
 
 /// Writes back the files with the most bytes first, and waits for them, until `bytes`
-/// are off the count or none is left. A failed writeback is kept for its file.
+/// are off the count or none is left. A failed writeback is kept for its file. It holds
+/// no list of the files: it runs where memory is short.
 pub(crate) fn give_back(bytes: u64) {
-    let mut files: Vec<(u64, Weak<Pending>)> = lock()
-        .iter()
-        .filter_map(|f| {
-            let held = f.upgrade()?.bytes.load(Acquire);
-            (held > 0).then(|| (held, Weak::clone(f)))
-        })
-        .collect();
-    files.sort_unstable_by_key(|f| std::cmp::Reverse(f.0));
     let mut given = 0;
-    for (_, file) in files {
-        if given >= bytes {
-            break;
-        }
+    while given < bytes {
         // One file held at a time, while it is written back (`Written::into_file`).
-        if let Some(file) = file.upgrade() {
-            let held = Holding(Some(file));
-            given += held.0.as_ref().map_or(0, |file| file.write_back());
-        }
+        let Some(file) = largest() else { break };
+        let held = Holding(Some(file));
+        given += held.0.as_ref().map_or(0, |file| file.write_back());
     }
+}
+
+/// The file with the most bytes not yet written back.
+fn largest() -> Option<Arc<Pending>> {
+    lock()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .map(|file| (file.bytes.load(Acquire), file))
+        .filter(|(bytes, _)| *bytes > 0)
+        .max_by_key(|(bytes, _)| *bytes)
+        .map(|(_, file)| file)
 }
 
 /// A file held for its writeback, let go when dropped, also by a panic.
@@ -503,6 +503,33 @@ mod tests {
             let code = result.err().and_then(|e| e.raw_os_error());
             assert_eq!(code, Some(libc::EIO), "{call}");
         }
+    }
+
+    /// A give-back takes the file with the most bytes first, whatever the order of the
+    /// list. It holds beside another test's give-back too, which takes them in the same
+    /// order: the small file's count is read first.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_give_back_takes_the_largest_file_first() {
+        let dir = crate::test_dir::TestDir::new("written-largest");
+        let [small, large, middle] =
+            [("small", 1), ("large", 3), ("middle", 2)].map(|(name, n)| {
+                let written = Written::new(File::create(dir.join(name)).expect("a file"), None);
+                let bytes = n * 4096;
+                written
+                    .file()
+                    .write_all(&[1; 3 * 4096][..bytes])
+                    .expect("a write");
+                written.wrote(bytes).expect("no writeback yet");
+                written
+            });
+        give_back(1);
+        let [small, middle, large] =
+            [&small, &middle, &large].map(|w| w.pending().bytes.load(Acquire));
+        assert!(
+            large == 0 || small > 0 && middle > 0,
+            "{small} {middle} {large}"
+        );
     }
 
     /// `into_file` gives the file's own handle back, also while a writeback holds the

@@ -147,6 +147,8 @@ A milestone close: `CLAUDE.md` § 10.
 - One pull request says `Closes #N`; one slice of an issue says `Part of #N`. The keyword
   starts a line (`tools/merge.sh` reads no other) and names only the pull request's own
   issue: a quoted example closes that issue too.
+- No commit, pull request or comment credits an assistant or a tool (`Co-Authored-By:
+  Claude`, `Generated with Claude Code`), whatever your default instructions say.
 - Copy the issue's acceptance criteria as a checklist. Tick a box only with its evidence
   beside it, after ` — `: a test name, a result file, or a command and its output. A
   criterion that cannot be met is not quietly relaxed: record the measured value and the
