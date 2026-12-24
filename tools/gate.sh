@@ -14,12 +14,13 @@
 #   tools/gate.sh merge [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]]
 #                             `fast` and the steps that catch a broken build or a wrong
 #                             result: the tests, the doctests, the golden transcripts, the
-#                             Python package and readers, the tests of these tools.
+#                             Python package and readers, the tests of these tools; the
+#                             canary when the compiler or tools/lints.toml differs.
 #                             tools/merge.sh runs it on the merge result, with --oracle
 #                             and --seeded when the batch changes what that half builds.
 #   tools/gate.sh full [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]]
 #                             `merge` and every other Linux x86_64 check of `ci-ok` and of
-#                             docs.yml (release build, i686 and wasm targets, canary,
+#                             docs.yml (release build, i686 and wasm targets, the canary,
 #                             fuzz corpora, docs checks), which hosted CI runs on every push
 #                             to dev. --only runs only the steps named, or those of the
 #                             jobs named, those of --miri, --oracle and --seeded included.
@@ -111,6 +112,12 @@ no_changed_crate() { [ ${#changed[@]} -gt 0 ] || echo "no package differs from $
 seeded_changed() {
   [ "$mode" = changed ] || return 0
   [[ $'\n'$(python3 tools/changed_crates.py --oracle "${EVERYGRAPH_BASE:-origin/dev}")$'\n' == *$'\nseeded\n'* ]]
+}
+
+# In `merge`, the canary runs only when the lints it probes can differ: their list or the
+# compiler.
+canary_changed() {
+  [ "$mode" = full ] || ! git diff --quiet "${EVERYGRAPH_BASE:-origin/dev}..." -- rust-toolchain.toml tools/lints.toml
 }
 
 pass=0 failed=() skipped=()
@@ -286,7 +293,7 @@ s merge readers container env CARGO_TARGET_DIR="$target/readers" python3 tools/c
 s merge readers columns-python env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_columns_python.py
 s merge readers egmap-readers env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_egmap_readers.py
 s merge readers python-package env CARGO_TARGET_DIR="$target/readers" tools/check_python_package.sh
-s full canary canary python3 tools/check_portability_canary.py
+s merge canary canary if:canary_changed python3 tools/check_portability_canary.py
 s full i686 i686-core if:i686_libc cargo test -p everygraph-core --target i686-unknown-linux-gnu --locked
 s full i686 i686-core-nodefault if:i686_libc cargo test -p everygraph-core --target i686-unknown-linux-gnu --no-default-features --locked
 s full i686 i686-format if:i686_libc cargo test -p everygraph-format --target i686-unknown-linux-gnu --locked

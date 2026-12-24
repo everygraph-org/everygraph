@@ -15,9 +15,8 @@
 #         with: {persist-credentials: false, sparse-checkout: .github/actions}
 #       - uses: ./.github/actions/report-failure
 #
-# A job that hit its `timeout-minutes` has the result `cancelled`, so `failure()` alone
-# misses it. A cancelled run reports nothing: `cancelled()` is true there, and
-# failed-jobs.sh, which picks the jobs, leaves out a job cancelled with its run.
+# A job that hit its `timeout-minutes` or never got a runner has the result `cancelled`, so
+# `failure()` alone misses it. A cancelled run reports nothing: `cancelled()` is true there.
 #
 # One issue per failed job, titled "WORKFLOW: JOB failed" (and "on BRANCH" off dev):
 # the first failure opens it, each later one comments on it. Closing the issue with the
@@ -82,9 +81,14 @@ runs:
         else
           cat "$RUNNER_TEMP/all-failed.tsv"
         fi | pick "$IGNORE" -v | pick "$OTHERS" -v > "$RUNNER_TEMP/failed.tsv"
+        # Nothing of this reporter's own: the run itself, unless a group reporter, or
+        # another reporter's job, covers the failure.
         if [ ! -s "$RUNNER_TEMP/failed.tsv" ]; then
-          echo "no failed job for this reporter"
-          exit 0
+          if [ -n "$JOBS" ] || [ -n "$(pick "$OTHERS" < "$RUNNER_TEMP/all-failed.tsv")" ]; then
+            echo "no failed job for this reporter"
+            exit 0
+          fi
+          printf 'run\t%s\n' "$run" > "$RUNNER_TEMP/failed.tsv"
         fi
         extra=""
         if [ "$SUSPECTS" = true ]; then

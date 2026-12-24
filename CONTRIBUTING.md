@@ -32,7 +32,7 @@ conduct and the security policy are in the last section, "Licensing and review".
 
 ## Checks
 
-`tools/gate.sh` is the one list of the Linux checks, on current stable Rust; each step
+`tools/gate.sh` is the one list of the Linux checks, on the pinned Rust release; each step
 names the CI job that runs it, and hosted CI runs its steps with `--only`:
 
 ```sh
@@ -315,10 +315,10 @@ glue).
 tested with, on every machine and in every workflow, and `rust-version` in the workspace
 manifest is the same release: while nothing is published, one version is simpler than a
 minimum of its own (`tools/check_toolchain.sh`). A newer release is a pull request of its
-own, with the fixes its lints ask for and `tools/gate.sh full --only canary` green: a
-release can rename a function that `tools/lints.toml` names, and the lint then sees
-nothing. The code needs 1.100 or newer: it stabilizes `std::alloc::Allocator` and
-`Vec::new_in`, which `SegVec` segments need without `unsafe`.
+own, with the fixes its lints ask for; its merge gate runs the canary, since a release can
+rename a function that `tools/lints.toml` names, and the lint then sees nothing. The code
+needs 1.100 or newer: it stabilizes `std::alloc::Allocator` and `Vec::new_in`, which
+`SegVec` segments need without `unsafe`.
 The threaded browser build (#108) will pin its own nightly in its script.
 
 ## Builds

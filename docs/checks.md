@@ -41,9 +41,10 @@ page says how.
   `--seeded` (the seeded half, about 200 s) for each half the batch reaches:
   `tools/changed_crates.py --oracle` names a half when a changed file is in a package that
   its run of `oracle/run-ci.sh` builds or tests, in a workspace package those depend on
-  (from `cargo metadata`), or in `Cargo.lock`, `Cargo.toml`, `datasets/` or `oracle/`. The
-  corpus half then follows most product crates (io, ingest, fixtures, bench and host
-  included); the seeded half, the oracle itself. Then the coordinator's record step (`CLAUDE.md`
+  (from `cargo metadata`), or in `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml`,
+  `datasets/` or `oracle/`. The corpus half then follows most product crates (io, ingest,
+  fixtures, bench and host included); the seeded half, the oracle itself. The gate runs the
+  canary too when `rust-toolchain.toml` or `tools/lints.toml` differs. Then the coordinator's record step (`CLAUDE.md`
   § 2) runs, after it closes issues, the document checks of GitHub's state:
   `docs/tools/check_adrs.py --github` and `docs/tools/check_drift.py --github` (a closed
   issue still cited; the line numbers and citations of the open issues). `plan/publish.py`
