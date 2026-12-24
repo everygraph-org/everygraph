@@ -2,7 +2,7 @@
 
 **§§ 1–9 were approved on 2026-12-05 and [§ 10](#10-what-the-text-does-not-show-yet) on
 2026-12-06 (#700); [§ 10.18](#1018-a-direct-read-that-the-budget-asks-for-851) is new and
-for the owner's eye (#851).** Slice 6 of #424 (`plan/issues/f1-07-planner-v2.md`,
+for the owner's eye (#851).** Slice 6 of #424 (planner v2,
 Design step 7). It shows `explain` with what the planner now knows: stages, holders with
 their least and most, derived representations, the regime and its reason, the read mode
 and its reason, the counted passes, and the two budgets of a refusal. §§ 1–9 are
@@ -271,7 +271,7 @@ calls in Python:
 ## 5. A plan decided after counting, and a refusal there
 
 Some sizes are known only after the run has counted them. Triangles will count their
-forward lists first (#424 slice 5b, `f2-29-tight-registry-bounds`). With 7 GB the run
+forward lists first (#424 slice 5b, #583). With 7 GB the run
 can count them (2.1 GB), but what comes after can reach 9.0 GB, so it goes on only if
 the counted figure fits. The plan says that in plain words.
 
@@ -394,13 +394,13 @@ A run that streamed shows the bytes it read, the read rate and the compute per b
 - `21 passes · 10.1 GB read` is PR #625's figure for this case; the rate, the compute per
   byte and the elapsed times are invented.
 - A `changes` line appears only when the run changed something at a pass boundary
-  (`f2-14-planner-adaptation`), as `notebook.html` shows it.
+  (#447), as `notebook.html` shows it.
 
 ## 7. Leiden (experimental)
 
 Leiden's entry (`crates/everygraph-community/src/entry.rs`) declares every holder as an
 upper bound from the counts; on lj and orkut a run reserved a tenth to a sixth of it
-(`plan/issues/f3-01-leiden-registry.md`). The same form shows that:
+(#453). The same form shows that:
 
 ```diff
  >>> g.explain("communities")
@@ -501,7 +501,7 @@ two numbered ways forward. After a run the card adds the `measured` rows of
 ## 9. Ranges: how a holder with a least and a most is written
 
 `least … most` appears where a holder has a known least: triangles' forward lists, and
-Leiden's holders once `f2-29-tight-registry-bounds` gives them one.
+Leiden's holders once #583 (tight registry bounds) gives them one.
 
 > **E4 — the form of a range.**
 > ★ **A.** `1.3 GB … 8.1 GB`, and `≤ 481 kB` when no least is known, in the figure column
@@ -533,10 +533,10 @@ The other alternatives stay on this page only as the record of what was compared
 
 ## 10. What the text does not show yet
 
-**For the owner's eye** (#700, `plan/issues/f1-37-explain-preview-gaps.md`). The text built
+**For the owner's eye** (#700). The text built
 from §§ 1–9 (PRs #673, #674) meets cases that this page gives no form for: the list in
 PR #673's body, the cause of a build's regime (review of PR #712), and two cases of other
-issues that need approved words first (`f2-31-read-advice`, `f2-07-expose-kernels`). Each
+issues that need approved words first (#585, #440). Each
 choice draws two or three forms. The recommended one is first, marked ★, with its reason.
 
 **The figures are from real runs** of the command built from `dev` on 2026-12-06, on a
@@ -681,7 +681,7 @@ pair: 2,987,624 entries for 1,134,890 nodes (real counts). The counted 94.6 MB i
 > **E10 — the sentence of what was counted.**
 > ★ **A.** The kernel reports its counts at the checkpoint, and the approved sentence is
 > printed. *The reason for a figure is the count behind it (row of 2026-12-01), and
-> `f2-29-tight-registry-bounds` needs the same channel.*
+> #583 needs the same channel.*
 
 ```text
 $ everygraph run triangles com-youtube.eg --memory 90MB
@@ -1180,12 +1180,12 @@ Plan for bfs() on roadnet-ca.eg — source 0
 
 ### 10.14 The advice "warmed ahead"
 
-One `MADV_WILLNEED` call reads at most the device's read-ahead (`f2-31-read-advice`), so
+One `MADV_WILLNEED` call reads at most the device's read-ahead (#585), so
 `warmed ahead` claims a result the engine does not check. Today: `threads  16 · reads:
 bfs warmed ahead`.
 
 > **E21 — the words of the advice.**
-> ★ **A.** `read-ahead asked`: what the engine does; `read ahead` once f2-31 checks that
+> ★ **A.** `read-ahead asked`: what the engine does; `read ahead` once #585 checks that
 > the bytes are resident. *It is true now, and two phases still fit 80 columns.*
 
 ```text
@@ -1200,7 +1200,7 @@ bfs warmed ahead`.
   threads  16 · reads: bfs asks the system to read ahead
 ```
 
-> **C.** No word until it is checked: the phase is left out of the line until f2-31
+> **C.** No word until it is checked: the phase is left out of the line until #585
 > makes the bytes resident, then `bfs read ahead`.
 
 ```text
@@ -1262,7 +1262,7 @@ them; and for each source, the nodes at each distance. On USA-road-d.NY from nod
 > **E23 — the name, the columns and the sources.**
 > ★ **A.** `reach`, with the columns `reached_by` and `distance_sum`; the nodes at each
 > distance, per source, in `meta["levels"]`. On the command line the sources come from a
-> file, as `--personalize FILE` (`f2-07-expose-kernels`). *Named for what you get, and one
+> file, as `--personalize FILE` (#440). *Named for what you get, and one
 > call has one table shape.*
 
 ```text
@@ -1287,7 +1287,7 @@ node   reached_by   distance_sum
 ```
 
 > **C.** No public name: it stays inside `g.closeness()` (sampled) and an estimate of
-> the diameter, and the box of f2-07 changes.
+> the diameter, and the box of #440 changes.
 
 ```text
 >>> c = g.closeness(sample=64)
@@ -1405,7 +1405,7 @@ Plan for pagerank() on com-orkut.eg
   number in the graph, not the identifier as typed; NY's identifiers start at 1.
 - The refusal of a default budget of 0 offers a budget larger than the container, and
   says `Nothing was written.` (§ 10.4).
-- `ingest`'s refusal breaks `8.5` from `MB` across two lines (`f1-38-size-rounding`).
+- `ingest`'s refusal breaks `8.5` from `MB` across two lines (#701).
 
 ### The choices of § 10, in short
 

@@ -1,6 +1,6 @@
 # Preview — refusals and ways forward the contract does not draw yet
 
-**For the owner's eye** (#833, `plan/issues/f2-49-refusal-words.md`). Seven cases where the
+**For the owner's eye** (#833). Seven cases where the
 command line or Python prints words that no approved page gives, so the code prints the
 nearest approved form today, which is wrong or misleading in each. Each choice draws two
 or three forms; the recommended one is first, marked ★, with its reason. Nothing here is

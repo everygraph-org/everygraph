@@ -6,8 +6,8 @@ What this covers
   written) and the images under docs/img/.
 - Everything under design/, except design/system/ (below).
 - Markdown files anywhere else in the repository (README.md, CONTRIBUTING.md,
-  GOVERNANCE.md, SECURITY.md, CLAUDE.md, plan/issues/, .claude/agents/), except those
-  under crates/ and lab/ and except CODE_OF_CONDUCT.md, which is adapted from the
+  GOVERNANCE.md, SECURITY.md, CLAUDE.md, .claude/agents/), except those under crates/
+  and lab/ and except CODE_OF_CONDUCT.md, which is adapted from the
   Contributor Covenant 2.1 and attributed in the file.
 
 What this does not cover

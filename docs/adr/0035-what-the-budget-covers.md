@@ -3,7 +3,7 @@
 - **Status:** accepted, partly validated
 - **Decision:** § 4 in [DESIGN.md](../DESIGN.md#4-decisions), row D30, and the wording of promise 2 in DESIGN § 2 (where the guarantee is verified). Amends ADR 0031 (what the reserve's terms count, the guarantee per platform) and ADR 0011 (a thrashing run)
 - **Date:** 2026-12-08
-- **Amended:** 2026-12-09, by the third slice of `f2-57-reserve-counts-what-the-plan-holds`: the plan counts no room for file pages (decision 9; Evidence, "A run on the map at its smallest budget"). The same day, by its slice of the index's term: where no plan fits on the fewest threads, a stream reads direct when its budget does not hold the stream that reads through the page cache, and what differs where direct reads are not possible or are served through the page cache (decision 7; Evidence, "A direct stream at its smallest budget"). The same day, by its slice of the build: a build maps only the kept copy of its identifier dictionary, and reads its other files by positional reads (decisions 3 and 4; Evidence, "A build's page tables"). The same day, by its slice of a
+- **Amended:** 2026-12-09, by the third slice of #851 (reserve counts what the plan holds): the plan counts no room for file pages (decision 9; Evidence, "A run on the map at its smallest budget"). The same day, by its slice of the index's term: where no plan fits on the fewest threads, a stream reads direct when its budget does not hold the stream that reads through the page cache, and what differs where direct reads are not possible or are served through the page cache (decision 7; Evidence, "A direct stream at its smallest budget"). The same day, by its slice of the build: a build maps only the kept copy of its identifier dictionary, and reads its other files by positional reads (decisions 3 and 4; Evidence, "A build's page tables"). The same day, by its slice of a
 process that keeps a graph open: a plan counts what the earlier runs of its session left
 held of the graph file, and a stream that reads direct for its budget runs on one thread
 (decisions 3 and 7). 2026-12-10, by the planner's slice: a kept result and a graph that
@@ -11,7 +11,7 @@ was never written count what they hold (decision 3). The same day, by the owner'
 decision that closes the model: a term of the reserve needs a measured kill, no figure
 of the kernel is checked against a term, and a run under a tight limit checks the whole
 (decisions 2, 3, 5, 6 and 8; Evidence, "The check of each term" and "The tight-limit
-run"). 2026-12-24, by `f2-66-freed-small-blocks-held`: the no-OOM suite compares the
+run"). 2026-12-24, by #916 (freed small blocks held): the no-OOM suite compares the
 process's anonymous memory with the ledger and the kept blocks at the same moment
 (decision 5)
 
@@ -77,7 +77,7 @@ neither charges a process for the page cache's index.
 
 **The monitor reads the kernel's figures and uses one.** Every 100 ms it reads the
 control group's memory, and acts only on anonymous memory beyond the ledger
-(`f2-21-cgroup-monitor`). A run that the kernel is about to kill gets no message.
+(#566). A run that the kernel is about to kill gets no message.
 
 ## Decision
 
@@ -177,7 +177,7 @@ goes, and verified on named systems.**
    - *One stop rule.* When the process is alone in a control group with a hard limit,
      and the group holds more than the plan's reserve outside the ledger (the kernel's
      memory, and anonymous memory beyond the ledger and its kept blocks), the monitor
-     raises the run's stop (`f2-44-progress-and-stop-checks`). The run ends with a
+     raises the run's stop (#719). The run ends with a
      refusal that names the excess and a budget that holds it, as a lower bound. The
      rule is best effort: a reading every 100 ms cannot promise to come before the
      kernel.
@@ -233,7 +233,7 @@ goes, and verified on named systems.**
    limit), so that a report from another system carries its evidence.
 9. **A thrashing run is refused, not switched.** When the monitor sees a mapped run
    read its data again beyond what its plan reads by design, the run stops with a
-   refusal that names what works (`m3-30-thrashing-refusal`). A run does not change its
+   refusal that names what works (#296). A run does not change its
    regime while it goes. **The plan counts no room for file pages:** they get what the
    run leaves unused of the limit. A scan on the map needs no more: at its smallest
    budget it read the pages of its lists once a pass (Evidence). A kernel that reads
@@ -302,7 +302,7 @@ goes, and verified on named systems.**
   2,664 bytes of slab after a direct read and 4,924,848 after a buffered read, against
   4,936,745 in the term (PR 908).
 - **A build's page tables** (exploratory, the pull request of the build's slice of
-  `f2-57-reserve-counts-what-the-plan-holds`; a loaded host, 8 threads, one process
+  #851; a loaded host, 8 threads, one process
   alone in a control group whose limit is the budget, its input out of the page cache).
   The validation matrix killed the builds of com-friendster and wdc-host-2012 at
   86.8 MB with 42.0 and 39.9 MB of page tables, those of the mapped plain copy of their
@@ -355,7 +355,7 @@ goes, and verified on named systems.**
   the index).
 - **The monitor's readings come early.** On the tracer's Leiden case under 16 GiB the
   file refaults passed the file's size at 65.6 s and the kill came at 559.8 s
-  (`f2-21-cgroup-monitor`, the replay of 2026-12-06; one run).
+  (#566, the replay of 2026-12-06; one run).
 - **Other platforms.** macOS, Darwin 25.6 on arm64 with pages of 16 KiB: no footprint
   peak above the budget in 846 cells that ran, 3 graphs, 1 and 3 threads
   (`20261206T152248Z-runner-footprint-macos-latest`). Windows Server 2025: no peak
@@ -367,7 +367,7 @@ Not measured:
 - The kept blocks in the room of a call's reserve. The product's root holds back only the
   process's 16 MiB, so the ledger and the kept blocks can take the threads' part and the
   two terms. The suite's root holds back the whole reserve and cannot show it
-  (`f2-66-freed-small-blocks-held`).
+  (#916).
 - Any file system but ext4, any Linux kernel but 6.12 at scale, pages above 4 KiB on
   Linux, a file above 10.7 GB.
 - What a streamed plan still maps (its indexes), and the index that a buffered window
@@ -382,7 +382,7 @@ Not measured:
   com-friendster held at most 3.75 MB of reclaimable slab at 86.8 MB while it wrote and
   read the plain copy of its input (PR 915: one run, and 3.74 MB at the kill in the
   long-run queue's run of 2026-12-09). A build does not yet count the page tables of
-  the dictionary it maps (`f2-57-reserve-counts-what-the-plan-holds`).
+  the dictionary it maps (#851).
 - A tight-limit run where the two terms pass the margin: a cell of the planner's choice
   maps its file, or reads it through the page cache, from a budget above the bytes of
   its edges, so the terms pass the margin only in cells above about 8 GB (the
@@ -392,7 +392,7 @@ Not measured:
   writes back what the file still holds and waits (ADR 0031, "Written pages"); a map
   kept the count and did not wait. The pairs of the Evidence are on one NVMe drive. A
   positional source that keeps its count without the wait is a box of
-  `f2-36-written-pages-leftovers`.
+  #617 (written pages leftovers).
 - The runs file of the dictionary's pass, read by spans from its last run back, at a
   smallest budget that makes many runs.
 - A scan on the map where the device's read-ahead is above 128 KiB, or on more than 16
@@ -408,14 +408,14 @@ Not measured:
 - `everygraph_core::reserve` stays the one function. It takes what the plan maps and
   what it reads through the page cache, in place of the file's size; a build calls it
   too. Every plan document of a stream changes, so the baseline changes with that pull
-  request (`f2-57-reserve-counts-what-the-plan-holds`).
+  request (#851).
 - P-21 holds the two statements and the table; promise 2 of DESIGN § 2 cites it.
 - The validation matrix runs its cells of the planner's choice on a cold file, each
   with its tight-limit run, and cells that build. It and the no-OOM suite record the
   kernel's figures and compare none with a term
-  (`f2-57-reserve-counts-what-the-plan-holds`).
-- The monitor gains the run facts and the stop rule (`f2-21-cgroup-monitor`), after
-  the stop checks exist (`f2-44-progress-and-stop-checks`). The refusal's words need a
+  (#851).
+- The monitor gains the run facts and the stop rule (#566), after
+  the stop checks exist (#719). The refusal's words need a
   preview (`CLAUDE.md` § 8).
 - Not built: a term for a kind of the kernel's memory that killed no run; a check of
   one figure of the kernel against one term; a count of what readers outside a session
@@ -433,8 +433,8 @@ Not measured:
   it, the fixed part changes, by an amendment.
 - The kernel caps the page cache's index by the memory of the control group, at files
   16 to 200 times the limit, on the verified systems: the index's term becomes a share
-  of the budget, and the read mode no longer moves the smallest budget (decision 7;
-  `plan/LATER.md`).
+  of the budget, and the read mode no longer moves the smallest budget (decision 7; a
+  line of the polish list).
 - A matrix run on another kernel, file system or page size finds a constant that is not
   a bound there: the constant becomes the largest measured, for every platform. If the
   systems then differ by more than the fixed part on common graphs, constants per
@@ -444,7 +444,7 @@ Not measured:
   have ended is removed.
 - The matrix records runs that the thrash refusal stops and that a change to a direct
   stream would have finished: the change of regime at a pass boundary enters
-  (`plan/LATER.md`).
+  (a line of the polish list).
 - An interleaved A/B shows that a direct stream on the most threads it fits on is no
   slower than the stream through the page cache on the threads that fit, with the
   edges in the page cache and on a slow drive: a stream then reads direct before its
@@ -457,8 +457,8 @@ Not measured:
 
 ## Closed by
 
-`f2-57-reserve-counts-what-the-plan-holds` (`m` for a run and a build, the
+#851 (`m` for a run and a build, the
 measurement of decision 9, and the tight-limit run on the validation subset); #879 (the build cells of every validation
 graph); #525 (the hard limit in the matrix's cells); #566 (the run facts); #719 (the
 stop checks); #296 (the stop rule and the thrash refusal). The footprint on macOS is a line
-of `plan/LATER.md`.
+of the polish list.

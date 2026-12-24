@@ -18,7 +18,7 @@ fn share(total: u64) -> u64 {
     u64::try_from(u128::from(total) * 4 / 5).unwrap()
 }
 
-/// The cases the issue names (f1-07, "The default budget").
+/// The cases that define the default budget.
 #[test]
 fn the_default_budget_is_the_smaller_of_the_share_and_what_is_available() {
     let r = reserve(8, FileBytes::NONE, 0);

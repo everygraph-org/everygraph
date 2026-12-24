@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Check the structure of docs/api-sketch.md against the plan.
 
-usage: python3 docs/tools/check_api_sketch.py [FILE] [--usage JSON]
+usage: python3 docs/tools/check_api_sketch.py [FILE] [--usage JSON] [--github]
        (from the repository root; FILE defaults to the sketch; JSON is the output of
-       `everygraph --json-usage`, which crates/everygraph-cli/tests/all/commands.rs passes)
+       `everygraph --json-usage`, which crates/everygraph-cli/tests/all/commands.rs passes;
+       --github also reads the issues, after a merge: tools/merge.sh)
 
   * there are ten stories, each with Python code, a command-line session
     and a line naming its issues;
   * the Python blocks parse, and the JSON blocks parse;
-  * every issue number cited exists in plan/published.json;
-  * in the table "story -> milestone", whose columns are milestones of
-    plan/milestones.json (the part of the title before " · "), every issue
-    (#N, or an issue file's name in backticks) sits under the milestone its
-    file declares, and every story has at least one issue;
+  * in the table "story -> milestone" every story has at least one issue; with
+    --github, every issue number cited exists, the columns of that table are
+    milestones (the part of the title before " · ") and every issue sits
+    under its own;
   * every function, method and attribute of the stubs in section 3 is named
     in the tables of section 6 by its qualified name (`g.top(`,
     `Table.top(`, `c.of(`, `Hierarchy.of(`), every exception class by its
@@ -30,12 +30,14 @@ usage: python3 docs/tools/check_api_sketch.py [FILE] [--usage JSON]
 Exit status 0 when all hold. No third-party imports.
 """
 import ast
-import glob
 import html
 import json
-import os
+import pathlib
 import re
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
+import issues  # noqa: E402
 
 DOC = "docs/api-sketch.md"
 PREVIEWS = ["design/preview/api.md", "design/preview/cli.md",
@@ -140,20 +142,9 @@ def usage_problems(usage, names):
     return problems
 
 
-def main(doc, usage=None):
+def main(doc, usage=None, milestones=None):
+    """`milestones` is the short name of each issue's milestone; None checks the tree alone."""
     text = open(doc, encoding="utf-8").read()
-    published = json.load(open("plan/published.json", encoding="utf-8"))
-    short = {m["title"]: m["title"].split(" · ")[0]
-             for m in json.load(open("plan/milestones.json", encoding="utf-8"))}
-    milestone, by_slug = {}, {}
-    for path in glob.glob("plan/issues/*.md"):
-        key = os.path.basename(path)[:-3]
-        m = re.search(r"^milestone: (.+?)\s*$", open(path, encoding="utf-8").read(),
-                      re.M)
-        if m:
-            by_slug[key] = short.get(m.group(1))
-            if key in published:
-                milestone[published[key]] = by_slug[key]
     problems = []
 
     stories = re.split(r"^### Story ", section(
@@ -182,33 +173,26 @@ def main(doc, usage=None):
             problems.append(f"json block {i + 1} does not parse: {e}")
 
     cited = sorted({int(n) for n in re.findall(r"#(\d+)", text)})
-    unknown = [n for n in cited if n not in published.values()]
+    unknown = [n for n in cited if n not in milestones] if milestones is not None else []
     if unknown:
-        problems.append(f"issues cited but not in the plan: {unknown}")
+        problems.append(f"issues cited that do not exist: {unknown}")
 
     table = text[text.index("\n| Story | ") + 1:]
     table = table[:table.index("\n\n")]
     columns = [c.strip() for c in table.split("\n")[0].split("|")[2:-1]]
     for column in columns:
-        if column not in short.values():
+        if milestones is not None and column not in milestones.values():
             problems.append(f"story table: column {column!r} is not a milestone")
     rows = table.split("\n")[2:]
     for row in rows:
         cells = [c.strip() for c in row.split("|")[1:-1]]
-        found = 0
-        for column, cell in zip(columns, cells[1:]):
-            refs = [(f"#{n}", milestone.get(int(n))) for n in re.findall(r"#(\d+)", cell)]
-            for slug in re.findall(r"`([a-z0-9-]+)`", cell):
-                if slug not in by_slug:
-                    problems.append(f"story {cells[0]!r}: no issue file {slug}")
-                refs.append((slug, by_slug.get(slug)))
-            for name, actual in refs:
-                found += 1
-                if actual != column:
-                    problems.append(f"story {cells[0]!r}: {name} is in "
-                                    f"{actual}, not {column}")
-        if not found:
+        refs = [(int(n), column) for column, cell in zip(columns, cells[1:])
+                for n in re.findall(r"#(\d+)", cell)]
+        if not refs:
             problems.append(f"story {cells[0]!r} maps to no issue")
+        for n, column in refs:
+            if milestones is not None and milestones.get(n) != column:
+                problems.append(f"story {cells[0]!r}: #{n} is in {milestones.get(n)}, not {column}")
 
     stubs = "\n".join(re.findall(r"```python\n(.*?)\n```", section(
         text, "## 3. The object model", "## 4. The Rust"), re.S))
@@ -216,7 +200,7 @@ def main(doc, usage=None):
     names = "\n".join(line for line in section(
         text, "## 6. Every public name", "## 7. Gaps").split("\n")
         if line.startswith("|"))
-    decided = text[text.index("**B. Names taken from issue files**"):]
+    decided = text[text.index("**B. Names taken from issues**"):]
     previews = preview_text()
 
     missing, positional, undecided = [], [], []
@@ -299,9 +283,16 @@ def main(doc, usage=None):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    usage = None
+    usage = milestones = None
+    if "--github" in args:
+        args.remove("--github")
+        try:
+            milestones = {i["number"]: (i["milestone"] or {}).get("title", "").split(" · ")[0]
+                          for i in issues.fetch()}
+        except issues.Failed as e:
+            sys.exit(f"FAIL {e}")
     if "--usage" in args:
         at = args.index("--usage")
         usage = json.load(open(args[at + 1], encoding="utf-8"))
         del args[at:at + 2]
-    sys.exit(main(args[0] if args else DOC, usage))
+    sys.exit(main(args[0] if args else DOC, usage, milestones))

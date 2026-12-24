@@ -3,15 +3,15 @@
 # The document checks: ADR headers and index, the drift checks (the module comment of
 # each `unsafe` module, the card ids and paths that documents cite, the issues that a pull
 # request closes named in code), the API sketch, graph semantics, the transcripts of the UX
-# contract, the JSON Schemas of the UX contract and the API sketch, the plan
-# (`publish.py --dry-run`, offline), and the design system (generated files match
-# `tokens.css`, contrast and palette measured, no literal colours in product stylesheets).
+# contract, the JSON Schemas of the UX contract and the API sketch, and the design system
+# (generated files match `tokens.css`, contrast and palette measured, no literal colours in
+# product stylesheets).
 # Python standard library and the runner's Node only, except the schema check, which needs
 # `jsonschema`; about a minute. They run on every pull request and push to dev, including
 # documentation-only ones, which ci.yml skips. A push to dev is never cancelled, and its
 # failure opens an issue (job `issue`). They read the tree alone, so a run is red only for
-# what its commits changed: the checks of GitHub's closed issues (`--github`) run in
-# plan/publish.py and the coordinator's record step (CLAUDE.md § 2).
+# what its commits changed: the checks that read GitHub (`--github`) run at the end of
+# tools/merge.sh.
 
 name: Docs
 
@@ -49,7 +49,6 @@ jobs:
         with:
           version: "0.13.13"
       - run: uv run --no-project --with jsonschema==4.26.0 python3 docs/tools/check_schemas.py docs/ux-contract.md docs/api-sketch.md
-      - run: python3 plan/publish.py everygraph-org/everygraph --dry-run
       - run: python3 design/system/tools/build.py --check
       - run: node design/system/tools/measure.mjs
       - run: python3 design/system/tools/lint_colours.py

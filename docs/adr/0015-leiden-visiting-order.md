@@ -3,9 +3,9 @@
 - **Status:** accepted, partly validated
 - **Decision:** D15 in [DESIGN.md](../DESIGN.md#4-decisions)
 - **Date:** 2026-11-25
-- **Amended:** 2026-12-01, by #454 (`f3-02-leiden-schedule`): the schedule of the
+- **Amended:** 2026-12-01, by #454 (leiden schedule): the schedule of the
   deterministic mode, chosen from r3 E1 ("Amendment" below); 2026-12-01, by #532
-  (`f3-05-refinement-out-of-core`): refinement in blocks, option B ("Second amendment"
+  (#532): refinement in blocks, option B ("Second amendment"
   below).
 
 ## Context
@@ -50,7 +50,7 @@ All idle, 16 threads, async mode unless noted (FINDINGS § B2 and "Idle-machine 
   storage-order visits (L1) was measured promising on Friendster (async, 1 iteration, 16
   threads, idle: Q 0.611 against 0.605, and level-0 local moving at its in-RAM cost under
   8 and 4 GiB; `bench/results/ooc-leiden/20261125T160906Z-e501e2cf5727.jsonl`). #146
-  (`plan/issues/m1-14-relabel-at-ingest.md`) rejected it: a random relabelling
+  (#146) rejected it: a random relabelling
   costs 5–31% of storage and slows every kernel, and Leiden's quality does not need it.
   The decision is unchanged.
 
@@ -68,7 +68,7 @@ All idle, 16 threads, async mode unless noted (FINDINGS § B2 and "Idle-machine 
   against the best references (#61).
 - Three iterations fall below the best reference on a family by more than the spread
   from seed to seed (#61 records the comparison). The schedule chosen by r3 E1
-  (`f3-02-leiden-schedule`) may amend this ADR: done, "Amendment" below.
+  (#454) may amend this ADR: done, "Amendment" below.
 
 ## Amendment (2026-12-01, #454): the schedule of the deterministic mode
 
@@ -91,7 +91,7 @@ block of entries (option A) and swap prevention (Krause et al. 2025, § 6).
    today's spread on all five E1 graphs, at 0.95–1.08× of today's time (E1 § 4): it is
    adopted for local moving (in the form below, measured again in this issue). For
    refinement, option D was not measured (r3 E4, owned by
-   `rs-01-io-aware-leiden`), so refinement keeps its draw per node.
+   #474), so refinement keeps its draw per node.
 3. *Swap prevention* lowers the sweeps: it removes the 20-sweep cap on four of five E1
    graphs (E1 § 3), and blocks need it (without it, blocks in local moving give Q
    0.69–0.72 on roadNet-CA, E1 § 4). It stays. E1's form cancels every move to the
@@ -107,7 +107,7 @@ block of entries (option A) and swap prevention (Krause et al. 2025, § 6).
    block holds at most 1/32 of an average sub-round's entries, and at most 2^14 entries, the largest
    size measured. With `R` sub-rounds and `M` entries of positive weight on a level,
    `E = 2^min(14, floor(log2(M / 32R)))`, at least 1. The 32 is a choice, not a
-   measurement; `m4-12-performance-pass` measures 8, 32 and 128. Large levels read runs of 2^14
+   measurement; #259 (performance pass) measures 8, 32 and 128. Large levels read runs of 2^14
    entries (64 KiB raw); small levels decide almost node by node.
 
 **Decision.** In the deterministic mode, local moving draws a sub-round for each block:
@@ -134,12 +134,12 @@ twitter-sym 3 seeds and one iteration only).
   7 seeds, the median of after (0.68790) is below before's range (0.68852–0.69739). The
   decision overrides it: over seeds 1–14 the median is inside the range (mean 0.0022
   lower), the miss is smaller than orkut's seed spread, and every other E1 cell is in
-  or above. The cause is not measured; `m4-12-performance-pass` runs orkut and
+  or above. The cause is not measured; #259 runs orkut and
   twitter-sym at three iterations with 14 seeds, swap prevention on and off.
   twitter-sym has 3 seeds and no 3-iteration run.
 - graph500-22 at one iteration is about 1% below on every seed: swap prevention cancels
   useful moves on a graph with little community structure. Its cost and an alternative
-  (the afterburner) go to `m4-12-performance-pass`.
+  (the afterburner) go to #259.
 - One hash per graph at 1, 4 and 16 threads (seed 1); on four graphs also over the
   streamed, mapped, compressed and cached sources and under a budget near the peak
   (FINDINGS § F3-02).
@@ -156,13 +156,13 @@ twitter-sym 3 seeds and one iteration only).
   21.8 stores per pass (224.8 GB). The hash at 8 GiB through the cache equals the hash at
   16 GiB through a memory map, which read the store once (`d6e3ae5f3626bed9`). Times,
   loaded machine (load 35–48): 0.77–0.81× of before, paired by round. Option B or D
-  for refinement (r3 E4, `rs-01-io-aware-leiden`), or option E, is what
-  `m4-04-ooc-leiden` still needs.
+  for refinement (r3 E4, #474), or option E, is what
+  #60 (out-of-core Leiden) still needs.
 - The deterministic schedule has no other form in the code: the group-of-16 rule and
   the per-node draws of local moving are gone.
 - A node woken by a move that swap prevention then cancels stays woken. This is
   intended (the cancelled node stays active too); its cost in sweeps and bytes is
-  measured in `m4-12-performance-pass`.
+  measured in #259.
 
 ## Second amendment (2026-12-01, #532): refinement drawn per block (option B)
 
@@ -212,15 +212,15 @@ refinement, deterministic mode).
   full runs through the block cache give the raw source's hash on web-google,
   roadNet-CA, lj and orkut (seed 1, every level, 16 threads, and 4 threads for B).
 
-**Decision.** Measured for greedy refinement on undirected graphs only; `m4-04-ooc-leiden`
+**Decision.** Measured for greedy refinement on undirected graphs only; #60
 measures randomized and directed refinement before they take B. In the deterministic
 mode refinement draws a sub-round for each block of
 local moving's schedule and runs it block-sequentially as option B above, in RAM and out
 of core: one schedule, so the result does not depend on the budget, the thread count or
 the source, and D14 holds unnarrowed. Every deterministic hash changes once, when the
-product implements it (`m4-04-ooc-leiden`). Option D is rejected: lower quality on most
+product implements it (#60). Option D is rejected: lower quality on most
 cells, two scans per pass instead of one, and a larger quotient. Option E (a seeded
-relabelled working copy) stays the escape hatch of `m4-04-ooc-leiden` if bytes out of
+relabelled working copy) stays the escape hatch of #60 if bytes out of
 core do not follow the model.
 
 **Consequences.**
@@ -230,7 +230,7 @@ core do not follow the model.
   moving).
 - The bytes refinement reads become one more sweep's worth; the remaining large share is
   local moving's sweeps and the whole scans, the target of the resident share
-  (`m4-04-ooc-leiden`, r3 E3).
+  (#60, r3 E3).
 - In RAM, B's time is close to today's: medians per cell 0.89–1.04×, per seed 0.71–1.28×
   (paired by seed, loaded machine, exploratory).
 

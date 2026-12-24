@@ -1,8 +1,8 @@
 # The `.eg` container: byte layout, version 1.0
 
-Status: specification for 0.1, written by #28 (`plan/issues/m2-01-container-spec.md`;
+Status: specification for 0.1, written by #28 (container spec;
 "v0" of the specification, format version 1.0); the graph identity, the column digests
-and the stored form of results by #432 (`plan/issues/f1-15-eg-identity-and-results.md`).
+and the stored form of results by #432 (eg identity and results).
 Implemented by `crates/everygraph-format/src/container/` and `src/identity.rs`; an
 independent reader written from this text alone is `tools/eg_container.py`. The decision it implements is DESIGN D7 with ADR 0007,
 and ADR 0027 for single file against directory bundle.
@@ -454,7 +454,7 @@ be read is listed as damaged, and the other results are listed still. `everygrap
 
 **Typed values (kind 10).** A section of kind 10 holds the section of a result with parts
 and its typed parts (below), whose specification (`eg-communities.md`) keeps this form
-until the 1.0 freeze (`m2-36-format-freeze`) decides it. A section of kind 10 named
+until the 1.0 freeze (#273) decides it. A section of kind 10 named
 `<result>`, with no part, is a result in the form written before the stored form: its key
 has no descriptor, so no key a reader of this version asks for names it. Such a result
 is listed (`everygraph info` shows it as of another version, stale) and never served;
@@ -853,7 +853,7 @@ so a crash leaves no stale lock.
   numbers survive rewrites.
 - **Segments are reserved now, built later** (§ 13): required bit 0, the `seg/` names,
   kind 6 and the identity chain cost nothing in an unsegmented file, and let
-  appends (m9-04) arrive without a new major version
+  appends (#111) arrive without a new major version
   (`docs/research/sota-dynamic.md` § 0.2). One commit may add a segment and drop the
   runs a merge replaced; a reader of an earlier commit keeps reading those runs (§ 11).
 

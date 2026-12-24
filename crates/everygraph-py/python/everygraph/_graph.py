@@ -398,7 +398,7 @@ class Graph(Operations):
 
             >>> g.degrees().top(3, by="degree")
         """
-        # `weight` is not in the registry's entry yet (`f2-07-expose-kernels`), and the
+        # `weight` is not in the registry's entry yet (#440), and the
         # command has no `--weight` for it. A weight changes nothing of a count of
         # distinct neighbors, so a declared column is not refused and `meta` records
         # none, as the command's does; a column named is refused.

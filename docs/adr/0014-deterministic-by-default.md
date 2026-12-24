@@ -6,7 +6,7 @@
 - **Amended:** 2026-11-30, by the review of 2026-12 (`docs/research/review-2026-12/REPORT.md`
   § 4.3, § 4.7; audit D-12; r7 § 2.3): three kernel classes; stale rows corrected; the
   cost cites our own measurements; the trigger on Leiden's cost is judged after r3 E1.
-  2026-12-01, by #454 (`f3-02-leiden-schedule`; ADR 0015, "Amendment"): the phase
+  2026-12-01, by #454 (leiden schedule; ADR 0015, "Amendment"): the phase
   profile of r3 E1 places the cost, and the trigger on Leiden's cost is judged (not
   fired).
 
@@ -44,8 +44,8 @@ narrowing, the rungs give way in this order, each by an amendment with its measu
 A rung is given up only for Leiden, never for the kernels of the other classes.
 
 **Float scans: order-free sums first.** Before any lane layout is fixed for float scans
-(PageRank's partition-centric form, `m1-08-memory-bandwidth`; the fully external form,
-`rs-04-fully-external-form`), fixed-point integer accumulation is evaluated: each term
+(PageRank's partition-centric form, #22; the fully external form,
+#477), fixed-point integer accumulation is evaluated: each term
 converted once to a scaled integer and summed exactly, so the sum does not depend on
 the order of additions. Leiden's weights already work this way (#58), as do
 decomposition-invariant sums in climate models (Hallberg–Adcroft 2014). If it costs less
@@ -56,7 +56,7 @@ in the fully external forms (r8 § 2).
 
 "The same input" is the same stored graph, **its stored order included**: the ids and
 the order of the lists. The same graph with its ids renumbered (`compact --order`,
-m2-24) is another input, and its communities may differ. A view is the same input
+#179) is another input, and its communities may differ. A view is the same input
 whichever way it runs: a mask over its graph or materialized, its nodes numbered in
 view order. Nodes without edges change no community. A map rebuilt with the previous
 map's super-level decision (ADR 0016) depends on that decision: it is an input of the
@@ -231,7 +231,7 @@ memory budgets and storage tiers, out of core.
   in the rounds' barriers and commits. The road graph is the exception (3.06×, 2.4× with
   swap prevention, which the schedule now has; ADR 0015, "Amendment"). Its cost and the
   time of the rest of a level (37–70% of the run on the large graphs) go to
-  `m4-12-performance-pass`. The lab's 2.4–3.0× on lj and orkut would have fired the
+  #259 (performance pass). The lab's 2.4–3.0× on lj and orkut would have fired the
   earlier fixed-ratio form of the trigger; it came from a loaded machine.
 - #54 finds float results that cannot be made identical across x86-64 and ARM without a
   cost larger than the order-sensitive class pays today.

@@ -3,7 +3,7 @@
 # The ThreadSanitizer canary: a deliberately racy program built on the parallel facade
 # of everygraph-core. It is not a member of the workspace (it has its own `[workspace]`
 # table), so no normal build, test or lint compiles it. `tools/check_tsan.py` runs it
-# under ThreadSanitizer and requires the race to be reported. See CONTRIBUTING.md, "CI".
+# under ThreadSanitizer and requires the race to be reported. See docs/checks.md, "CI".
 
 [package]
 name = "everygraph-tsan-canary"

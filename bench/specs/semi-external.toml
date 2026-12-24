@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The semi-external regime (issue #46, plan/issues/m3-03-semi-external.md): the kernels on
+# The semi-external regime (issue #46): the kernels on
 # the compressed format read through `Compressed::streamed`, the O(n) state and the index in
 # memory, the data part read by positional reads, under hard memory limits below its size.
 # Kernel time inside the process (`edge_map_bench`); bytes read are the process's own
@@ -32,7 +32,7 @@
 schema = 1
 name = "semi-external"
 description = "Kernels on the compressed format streamed under memory limits below its size"
-reference = "plan/issues/m3-03-semi-external.md; docs/FINDINGS.md § B1"
+reference = "#46; docs/FINDINGS.md § B1"
 binaries = ["{bench}"]
 
 [defaults]

@@ -35,20 +35,16 @@ follow [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Architecture and product.** [docs/DESIGN.md](docs/DESIGN.md) lists the decisions with
   the evidence behind each. A decision changes only through an architecture decision record
   under `docs/adr/` (context, measurement, decision, consequences), with `DESIGN.md`
-  updated in the same pull request and the change noted in `docs/STATE.md`
-  ([CLAUDE.md § 5](CLAUDE.md)). The three product promises in `DESIGN.md` § 2 change
+  updated in the same pull request ([CLAUDE.md § 5](CLAUDE.md)). The three product promises in `DESIGN.md` § 2 change
   only with evidence and such a record.
 - **What users see and type** (viewer, API names, commands, visual identity) is built to
   the previews under `design/preview/`; the choices made on them are recorded with their
   date in [design/DECISIONS.md](design/DECISIONS.md).
-- **The work** is the set of issue files under `plan/issues/`, published as GitHub
-  issues. New ideas become issue files before they become code.
-- **Changes** reach the `dev` branch through pull requests, one per issue. The
-  coordinator merges them with `tools/merge.sh` when the review required by
-  [CLAUDE.md § 4](CLAUDE.md) has no open findings and the checks pass on the merged
-  result. `tools/promote.sh` then moves `main` to the newest `dev` commit whose CI run is
-  green.
-  Rules for contributors are in [CONTRIBUTING.md](CONTRIBUTING.md).
+- **The work** is the issues on GitHub. New ideas become issues before they become code.
+- **Changes** reach the `dev` branch through pull requests. The coordinator
+  merges them with `tools/merge.sh` when the review required by [CLAUDE.md § 4](CLAUDE.md)
+  has no open findings and the checks pass on the merged result. `tools/promote.sh` then
+  moves `main` to the newest `dev` commit whose CI run is green. Rules for contributors are in [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Conduct** follows [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Its "community leaders"
   are, today, the owner.
 
@@ -111,7 +107,7 @@ its own. Funding, partnerships and the choice among these are the subject of iss
 Today the bus factor is one: if the owner is unavailable, nobody else can merge, publish
 or administer the repository. What reduces the loss meanwhile is that the project's state
 lives in the repository rather than in anyone's head — decisions with their evidence,
-the full plan as issue files, `docs/STATE.md`, and the scripts that reproduce the lab's
+the full plan as issues, `docs/STATE.md`, and the scripts that reproduce the lab's
 measurements. The remedy — a second person with administrator and release rights before
 0.1 — is planned in issue #115 and is a condition of that release above.
 

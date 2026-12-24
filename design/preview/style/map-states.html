@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Everygraph style — viewer states not drawn yet (preview, approved 2026-12-09)</title>
 <!--
-  STYLE PREVIEW — NOT PRODUCT CODE. Issue #458 (plan/issues/f4-00-epic.md).
+  STYLE PREVIEW — NOT PRODUCT CODE. Issue #458.
   Adds to the approved viewer (viewer.html) three things it does not show: the focus context for magnifier
-  users (m5-06, A3), what the keyboard and a screen reader get (m5-16), and the states with no map to draw
-  (m5-06, m5-09). Static drawings with invented data; colours and sizes come from design/system/tokens.css.
+  users (#72, A3), what the keyboard and a screen reader get (#197), and the states with no map to draw
+  (#72, #75). Static drawings with invented data; colours and sizes come from design/system/tokens.css.
   Each choice draws the recommended form first, marked with a star. Nothing here is built before its row
   in design/DECISIONS.md.
 -->
@@ -60,7 +60,7 @@ tr.cur td { background: var(--accent-soft); }
 <p class="muted">Approved by the owner on 2026-12-09: the A forms. Three additions to the approved viewer (<a href="viewer.html">viewer.html</a>), each with the choice it asks. The star marks the recommended form. The data are invented. The command-line and Python choices of the map are in <a href="../map.md">map.md</a>.</p>
 
 <h2>V1. The focus context, for a magnified screen</h2>
-<p>A person who magnifies the screen sees a small part of it: the legend, the panel and the breadcrumb are out of view (r10 A3). The viewer should say what is under the keyboard focus or the pointer next to it. Issue: <code>m5-06-viewer-ux</code>.</p>
+<p>A person who magnifies the screen sees a small part of it: the legend, the panel and the breadcrumb are out of view (r10 A3). The viewer should say what is under the keyboard focus or the pointer next to it. Issue: #72.</p>
 <div class="ask"><b>V1 — where the name and the count of the focused region show.</b> A: a tag beside the focus, always when a region has the keyboard focus, and on hover after a short rest. B: only in the caption strip at the bottom.</div>
 <div class="pair">
 <figure>
@@ -87,7 +87,7 @@ tr.cur td { background: var(--accent-soft); }
 </div>
 
 <h2>V2. The map for the keyboard and a screen reader</h2>
-<p>Every region must be reachable and described without the picture (issue <code>m5-16-nonvisual-navigation</code>). The keys are decided (arrows move through the structure, Enter zooms in, Esc goes up). Not drawn: what is visible while doing so, what is said, and one key.</p>
+<p>Every region must be reachable and described without the picture (issue #197). The keys are decided (arrows move through the structure, Enter zooms in, Esc goes up). Not drawn: what is visible while doing so, what is said, and one key.</p>
 <div class="ask"><b>V2a — what a sighted keyboard user sees.</b> A: the focus ring on the map and a list of the focused region's siblings in the panel, sortable, the current one marked. B: the focus ring only.</div>
 <div class="pair">
 <figure>
@@ -129,7 +129,7 @@ tr.cur td { background: var(--accent-soft); }
 <div class="ask"><b>V2c — the Home key.</b> A: Home and End go to the first and the last sibling, as the tree pattern of the WAI-ARIA practices and Chart Reader do; the root is reached with Esc, level by level, or with the breadcrumb. B: Home goes to the whole graph, as the keyboard row of 2026-11-25 says. <span class="muted">The star is on A: one meaning with every other tree a screen-reader user knows; the row of 2026-11-25 is amended.</span></div>
 
 <h2>V3. When there is no map to draw</h2>
-<p>The approved viewer has a first-open screen, a plan and a progress screen, and the decided WebGL 2 text. It has no state for a file that cannot be read. Issues: <code>m5-06-viewer-ux</code>, <code>m5-09-static-export</code>. Each state has one sentence of what happened, one of what to do, and no blank canvas.</p>
+<p>The approved viewer has a first-open screen, a plan and a progress screen, and the decided WebGL 2 text. It has no state for a file that cannot be read. Issues: #72, #75. Each state has one sentence of what happened, one of what to do, and no blank canvas.</p>
 <div class="ask"><b>V3 — the form of these states.</b> A: in place of the map, in the canvas's colours, a headline, one sentence, one action. B: a banner over an empty map. The words below are part of the choice.</div>
 <div class="pair">
 <figure>

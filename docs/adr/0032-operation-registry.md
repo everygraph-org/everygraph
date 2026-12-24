@@ -142,9 +142,9 @@ once per call, not per entry).
 
 ## Consequences
 
-- `f1-01-engine-registry` builds the crate and ports every wired operation and Leiden.
-  `f2-07-expose-kernels` adds entries for SSSP, eigenvector centrality, multi-source BFS,
-  SCC in the CLI, k-hop, point queries and views. `f3-01-leiden-registry` gives Leiden's
+- #418 (engine registry) builds the crate and ports every wired operation and Leiden.
+  #440 (expose kernels) adds entries for SSSP, eigenvector centrality, multi-source BFS,
+  SCC in the CLI, k-hop, point queries and views. #453 (leiden registry) gives Leiden's
   entry its parameters, facts and counted work: every holder is an upper bound.
 - The determinism grid (#54), the monotone-estimate test and the validation matrix pick up
   every entry without per-operation code.
@@ -165,8 +165,6 @@ once per call, not per entry).
 
 ## Closed by
 
-#54 (the determinism grid driven by the registry); the CLI derived from the registry is
-built (`f1-08-cli-planner`); one declaration per operation everywhere: #641
-(`f2-39-one-declaration-per-operation`).
-Reading an edge property from a graph file is `f2-07-expose-kernels`'s, with the
-first operation that needs one.
+#54 (the determinism grid driven by the registry); one declaration per operation
+everywhere: #641. Reading an edge property from a graph file is #440's, with the first
+operation that needs one.

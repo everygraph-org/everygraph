@@ -258,13 +258,12 @@ s merge gate longrun-test tools/test_longrun.sh
 s merge docs docs-adrs python3 docs/tools/check_adrs.py
 s merge docs docs-drift python3 docs/tools/check_drift.py
 s merge docs docs-drift-tests python3 docs/tools/test_check_drift.py
-s merge docs plan-status-tests python3 plan/test_status.py
-s merge docs plan-record-tests python3 plan/test_record.py
+s merge docs status-tests python3 tools/test_status.py
+s merge docs record-tests python3 tools/test_record.py
 s merge docs docs-api-sketch python3 docs/tools/check_api_sketch.py
 s merge docs docs-graph-semantics python3 docs/tools/check_graph_semantics.py
 s merge docs docs-transcripts python3 docs/tools/check_transcripts.py docs/ux-contract.md
 s full docs docs-schemas uv run -q --no-project --with jsonschema==4.26.0 python3 docs/tools/check_schemas.py docs/ux-contract.md docs/api-sketch.md
-s full docs plan-publish python3 plan/publish.py everygraph-org/everygraph --dry-run
 s full docs design-build python3 design/system/tools/build.py --check
 s full docs design-measure node design/system/tools/measure.mjs
 s full docs design-colours python3 design/system/tools/lint_colours.py
