@@ -33,11 +33,15 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import http.client
 import json
 import os
 import resource
 import shutil
+import time
 import tomllib
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -174,6 +178,22 @@ def source_path(e: dict, cache: Path, data_root: Path | None) -> Path | None:
     return data_root / s["dataset"] / s["file"]
 
 
+def download(url: str, to: Path, tries: int = 6) -> None:
+    """Writes `url` to `to`. A refusal that can pass (a 5xx or 429 answer, a broken or
+    silent connection) is tried again after 1, 2, 4, ... s, as `everygraph-bench` does."""
+    for wait in [2**i for i in range(tries - 1)] + [None]:
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r, to.open("wb") as f:
+                shutil.copyfileobj(r, f)
+            return
+        except (OSError, http.client.HTTPException) as e:
+            passing = not isinstance(e, urllib.error.HTTPError) or e.code >= 500 or e.code == 429
+            if wait is None or not passing:
+                raise SystemExit(f"{urllib.parse.urlsplit(url).hostname} did not send {url}: {e}") from e
+            print(f"  {e}: again in {wait} s")
+            time.sleep(wait)
+
+
 def fetch(cache: Path) -> int:
     """Downloads the non-registry sources; registry ones come from `everygraph-bench fetch`."""
     cache.mkdir(parents=True, exist_ok=True)
@@ -186,8 +206,7 @@ def fetch(cache: Path) -> int:
         if not path.exists() or sha256_file(path) != s["sha256_of_download"]:
             print(f"fetching {s['url']}")
             tmp = path.with_suffix(".part")
-            with urllib.request.urlopen(s["url"], timeout=60) as r, tmp.open("wb") as f:
-                shutil.copyfileobj(r, f)
+            download(s["url"], tmp)
             tmp.rename(path)
         if sha256_file(path) != s["sha256_of_download"]:
             print(f"{path}: SHA-256 {sha256_file(path)}, expected {s['sha256_of_download']}")

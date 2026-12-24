@@ -41,7 +41,7 @@ pub struct DownloadOptions {
     /// Parallel connections per file. SNAP serves about 0.7 MB/s per connection; the
     /// lab measured about 17 MB/s with 8.
     pub connections: usize,
-    /// Retries of one chunk after a failed request, before the download gives up.
+    /// Retries of the first request, and of one chunk, before the download gives up.
     pub retries: u32,
     /// Wait before the first retry; doubled for each further one, at most 30 s.
     pub backoff: Duration,
@@ -210,7 +210,7 @@ pub fn download(
     options: &DownloadOptions,
     log: &mut dyn Write,
 ) -> Result<u64> {
-    match probe(agent, url)? {
+    match probe(agent, url, options)? {
         Probe::Ranges { total } => {
             if let Some(expected) = expected_size {
                 if expected != total {
@@ -229,12 +229,21 @@ pub fn download(
     }
 }
 
-fn probe(agent: &Agent, url: &str) -> Result<Probe> {
-    let response = agent
-        .get(url)
-        .header("Range", "bytes=0-0")
-        .call()
-        .context(|| format!("GET {url}"))?;
+/// The first request, tried again unless the server refuses it for good (a 4xx but 429).
+fn probe(agent: &Agent, url: &str, options: &DownloadOptions) -> Result<Probe> {
+    let mut failures = 0;
+    let response = loop {
+        match agent.get(url).header("Range", "bytes=0-0").call() {
+            Ok(response) => break response,
+            Err(e) => {
+                failures += 1;
+                let refused = matches!(e, ureq::Error::StatusCode(s) if s < 500 && s != 429);
+                if refused || !wait_to_retry(failures, options) {
+                    return Err(e).context(|| format!("GET {url}"));
+                }
+            }
+        }
+    };
     match response.status().as_u16() {
         206 => {
             let total = content_range(&response)
@@ -245,6 +254,19 @@ fn probe(agent: &Agent, url: &str) -> Result<Probe> {
         200 => Ok(Probe::Whole(response)),
         other => Err(Error::new(format!("GET {url}: unexpected status {other}"))),
     }
+}
+
+/// Waits before the next try after `failures` in a row; `false` if the retries are used up.
+fn wait_to_retry(failures: u32, options: &DownloadOptions) -> bool {
+    if failures > options.retries {
+        return false;
+    }
+    let wait = options
+        .backoff
+        .saturating_mul(1 << (failures - 1).min(5))
+        .min(Duration::from_secs(30));
+    std::thread::sleep(wait);
+    true
 }
 
 /// Parses `Content-Range: bytes a-b/total` (total may be `*`).
@@ -530,7 +552,7 @@ fn worker(
                         failures = 0;
                     }
                     failures += 1;
-                    if failures > options.retries {
+                    if !wait_to_retry(failures, options) {
                         return record(
                             shared,
                             Error::new(format!(
@@ -539,11 +561,6 @@ fn worker(
                             )),
                         );
                     }
-                    let wait = options
-                        .backoff
-                        .saturating_mul(1 << (failures - 1).min(5))
-                        .min(Duration::from_secs(30));
-                    std::thread::sleep(wait);
                 }
             }
         }

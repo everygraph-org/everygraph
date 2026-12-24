@@ -1,6 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 """Tests of the Python side of the oracle: projection, comparators, runners."""
 
+import http.server
+import threading
+
+import pytest
+
+from everygraph_oracle_ref import golden
 from everygraph_oracle_ref.compare import canonical_labels, close, compare, tolerance
 from everygraph_oracle_ref.graph import Graph, project
 from everygraph_oracle_ref.refs import compute
@@ -92,3 +98,32 @@ def test_duplicates_modes_and_the_ingest_report():
         assert r["counts.edges"] == r["counts.pairs"] + r["counts.repeated"]
         assert (r["counts.pairs"], r["counts.isolates"]) == (2, 1)
     assert seen == {"events": (3, 7.0, 1.0, 8.0), "collapse": (1, 4.0, 4.0, 3.0), "sum": (3, 7.0, 7.0, 8.0)}
+
+
+def test_a_refused_download_is_tried_again(tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(golden.time, "sleep", waits.append)
+    answers = [503, 429, 200, 404, 503, 503]
+
+    class Host(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            status = answers.pop(0)
+            self.send_response(status)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *_):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Host) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/f"
+        golden.download(url, tmp_path / "f")
+        assert (tmp_path / "f").read_bytes() == b"ok" and waits == [1, 2]
+        # A 404 does not pass; two tries that both fail name the host.
+        for tries in [6, 2]:
+            with pytest.raises(SystemExit, match="127.0.0.1 did not send"):
+                golden.download(url, tmp_path / "g", tries=tries)
+        assert answers == [] and waits == [1, 2, 1]
+        server.shutdown()
