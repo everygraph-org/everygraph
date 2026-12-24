@@ -426,12 +426,12 @@ impl<'a> Choice<'a> {
     }
 
     /// What the session keeps that counts beside the run of `stages` in a ledger of
-    /// `budget`, and what it drops first: what does not fit, what is of another graph, and
-    /// what the run builds for the call alone. A run under way drops nothing: the plan of
-    /// what it counted counts all that its session keeps. So nothing is kept beside a run
-    /// that has no bound until its checkpoint, where what it needs is not known. (A
-    /// bounded run that goes to its checkpoint has its peak above the budget: nothing fits
-    /// beside it either.)
+    /// `budget`, and what it drops first: what does not fit, and what is of another graph.
+    /// What the run builds for the call alone never fits beside it. A run under way drops
+    /// nothing: the plan of what it counted counts all that its session keeps. So nothing
+    /// is kept beside a run that has no bound until its checkpoint, where what it needs is
+    /// not known. (A bounded run that goes to its checkpoint has its peak above the
+    /// budget: nothing fits beside it either.)
     fn keep_beside(
         &self,
         tier: Tier,
@@ -458,7 +458,7 @@ impl<'a> Choice<'a> {
                 .unwrap_or(0)
                 .saturating_add(self.graph.held);
             let fits = under_way || (!undecided && peak.saturating_add(h.bytes) <= budget);
-            if h.usable && fits && read.get(h.rep) != Some(Supply::Alone) {
+            if h.usable && fits {
                 beside.push(PlanHolder {
                     reclaimable: true,
                     before: true,

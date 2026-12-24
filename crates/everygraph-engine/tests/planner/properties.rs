@@ -633,7 +633,8 @@ proptest! {
     /// its threads, a byte less does not fit on them so, a written graph with edges is
     /// never planned in memory, and
     /// a graph never written is. It is the peak of the plan with no limit, or less where
-    /// a scan's stream, which does not read the data part through the map, needs less.
+    /// a scan's stream, which does not read the data part through the map, needs less, and
+    /// where a run frees what its entry declares once it has read it.
     #[test]
     fn the_default_budget_follows_the_figures_or_is_the_smallest_that_fits(
         g in counts(),
@@ -677,7 +678,10 @@ proptest! {
         prop_assert_eq!(p.fits(), unlimited.fits(), "{:?}", p);
         if p.fits() {
             prop_assert_eq!(p.peak_bytes(), p.budget(), "{:?}", p);
-            if p.regime() != Regime::Streamed {
+            let frees = p.needs().declared().iter().any(|&d| {
+                p.supply(Representation::Own(d)) == Some(planner::Supply::Alone)
+            });
+            if p.regime() != Regime::Streamed && !frees {
                 prop_assert_eq!(p.budget(), unlimited.peak_bytes(), "{:?}", p);
             }
             let fixed = Force {

@@ -158,6 +158,8 @@ fn a_work_of_two_stages_is_planned_at_the_larger() {
             Some(json!({"code": "passes", "low": 0, "high": 0}))
         );
     }
+    let state = json(&two.to_json())["steps"][0]["memory_bytes"].as_u64();
+    assert!(state >= Some(24 * n), "{state:?}");
     assert_eq!(plan(&hoarding).peak_bytes(), smallest);
     let (_, got, _) = planned_budget(&s, &hoarding, smallest, force, &mut Session::new());
     assert!(matches!(got, Err(RunError::Kernel(_))), "{got:?}");
@@ -254,6 +256,13 @@ fn forward_lists_that_do_not_fit_to_the_end_are_freed_once_read() {
         };
         assert_eq!(step(&plan, "orient the edges into memory"), Some(how));
         check_schema("plan:1", &json(&plan.to_json()));
+        // Nor does a caller that then holds rows hold the lists beside them.
+        let ask = Request {
+            after: 1,
+            ..request(budget, force)
+        };
+        let shown = planner::plan(&op, &s.graph(), &machine(), &ask).unwrap();
+        assert_eq!(lists(&shown, "result").is_none(), alone, "{budget}");
         let under_way = plan.counted(counting::said(&[]));
         assert!(under_way.fits(), "{under_way:?}");
         assert_eq!(under_way.supply(forward), Some(supply));
