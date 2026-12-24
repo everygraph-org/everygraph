@@ -206,8 +206,9 @@ pub enum TextError {
     },
     /// Rows were invalid and [`OnInvalid::Refuse`] was in force.
     InvalidRows(Box<Summary>),
-    /// The budget does not hold the sample the layout is settled from
-    /// ([`TextReader::open_within`]).
+    /// The budget the reader was opened within ([`TextReader::open_within`]) does not
+    /// hold the sample the layout is settled from, or what the source is decompressed
+    /// through.
     Budget(InsufficientBudget),
 }
 

@@ -28,7 +28,7 @@ use crate::build::{
     self, BuildError, BuildOptions, BuildPhase, Checked, Keys, PROVENANCE, Progress, Report,
 };
 use crate::ids::Scratch;
-use crate::text::TextReader;
+use crate::text::{TextError, TextReader};
 
 /// Spill files in a directory. On Unix every file is unlinked as soon as it is made, so
 /// a hard stop leaves none behind. A [`Job`] spills in its own directory; on its own, a
@@ -366,6 +366,12 @@ pub enum WriteError {
 impl From<BuildError> for WriteError {
     fn from(e: BuildError) -> Self {
         Self::Build(e)
+    }
+}
+
+impl From<TextError> for WriteError {
+    fn from(e: TextError) -> Self {
+        Self::Build(e.into())
     }
 }
 

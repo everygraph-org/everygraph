@@ -10,8 +10,9 @@
 //!   or spin on a short input (`docs/research/review-2026-12/r7-trust`, § 4.1). The
 //!   bound is deterministic: it does not depend on the machine or on time.
 //! - **heap**: the most bytes the program holds while the target runs stay within a
-//!   linear bound of the input size. The counts are the sizes requested from the
-//!   allocator ([`Counting`]), so they do not depend on the allocator either.
+//!   linear bound of the input size and what the target's ledger counted. The counts are
+//!   the sizes requested from the allocator ([`Counting`]), so they do not depend on the
+//!   allocator either.
 //!
 //! The target also feeds what it saw into a digest. [`replay`] prints the digest of each
 //! input of a corpus, so two builds can be compared input by input (`tools/fuzz.sh
@@ -49,7 +50,8 @@ pub struct Target {
     pub run: fn(&[u8], &mut Outcome),
     /// Units of [`Outcome::work`].
     pub work: Linear,
-    /// Bytes held from the allocator, above what was held before.
+    /// Bytes held from the allocator, above what was held before and what
+    /// [`Outcome::counted`] allows.
     pub heap: Linear,
     /// The whole file an input reaches, for the targets that read files: the readers of
     /// other languages read it too (`tools/check_fuzz_readers.py`).
@@ -61,6 +63,7 @@ pub struct Target {
 pub struct Outcome {
     digest: DefaultHasher,
     work: u64,
+    counted: u64,
 }
 
 impl Outcome {
@@ -80,6 +83,11 @@ impl Outcome {
     pub fn work(&mut self, units: usize) {
         self.work = self.work.saturating_add(units as u64);
     }
+
+    /// Allows the heap `bytes` beside its bound: the peak of the ledger the target ran in.
+    pub fn counted(&mut self, bytes: u64) {
+        self.counted = self.counted.saturating_add(bytes);
+    }
 }
 
 /// What [`check`] measured on one input.
@@ -87,8 +95,10 @@ impl Outcome {
 pub struct Run {
     pub digest: u64,
     pub work: u64,
-    /// The most heap bytes held above what was held before.
+    /// The most heap bytes held above what was held before, and how many of them the
+    /// target's ledger counted at its peak.
     pub held: u64,
+    pub counted: u64,
 }
 
 /// Runs `target` on `input` and checks its work and heap against their bounds.
@@ -106,7 +116,7 @@ pub fn check(target: &Target, input: &[u8]) -> Run {
         run.work,
         input.len()
     );
-    let heap = target.heap.cap(input.len());
+    let heap = target.heap.cap(input.len()).saturating_add(run.counted);
     assert!(
         run.held <= heap,
         "{} heap bytes held on {} input bytes, above the bound of {heap}",
@@ -126,6 +136,7 @@ fn measure(target: &Target, input: &[u8]) -> Run {
         digest: outcome.digest.finish(),
         work: outcome.work,
         held,
+        counted: outcome.counted,
     }
 }
 
