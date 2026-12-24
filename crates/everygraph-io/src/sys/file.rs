@@ -3,8 +3,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 
 use everygraph_core::AccessHint;
 use memmap2::Mmap;
@@ -298,32 +297,4 @@ pub(crate) fn map(file: &File, offset: u64, len: usize) -> io::Result<Mmap> {
     // claim's lock, so that `offset + len` is inside the file and no sink of this
     // process can shorten the file into the range from then on.
     unsafe { options.map(file) }
-}
-
-/// Creates a new, empty file in `dir`, open for reading and writing, that the operating
-/// system deletes when it is closed: unlinked at once on Unix, `FILE_FLAG_DELETE_ON_CLOSE`
-/// on Windows. Nothing is left behind, even if the process is killed.
-pub(crate) fn create_temp(dir: &Path) -> io::Result<File> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_DELETE_ON_CLOSE | FILE_ATTRIBUTE_TEMPORARY (winbase.h, winnt.h).
-        options.custom_flags(0x0400_0000).attributes(0x100);
-    }
-    loop {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path: PathBuf = dir.join(format!(".everygraph-spill-{}-{n}", std::process::id()));
-        match options.open(&path) {
-            Ok(file) => {
-                #[cfg(not(windows))]
-                std::fs::remove_file(&path)?;
-                return Ok(file);
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-    }
 }

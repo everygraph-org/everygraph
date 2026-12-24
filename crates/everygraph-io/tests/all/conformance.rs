@@ -18,7 +18,7 @@ use everygraph_core::{
     AccessHint, AlignedBuf, ByteSource, MemorySource, ReadError, ReadMode, ReadModes,
     SEGMENT_ALIGN, SegmentReader, Segments,
 };
-use everygraph_io::{AppendSink, BlockWriter, FileRange, FileSource, MmapSource, SpillLogs};
+use everygraph_io::{AppendSink, BlockWriter, FileRange, FileSource, MmapSource};
 use everygraph_oracle::rng::SplitMix64;
 // Only the guard test uses it, and the guard is Unix only.
 #[cfg(unix)]
@@ -33,6 +33,10 @@ const LENGTHS: [usize; 7] = [0, 1, A - 1, A, A + 1, 3 * A + 17, (2 << 20) + 333]
 /// A number in `0..=n`.
 fn up_to(rng: &mut SplitMix64, n: usize) -> usize {
     usize::try_from(rng.below(n as u64 + 1)).unwrap()
+}
+
+fn range_map(path: &Path, range: Range<u64>) -> std::io::Result<MmapSource> {
+    MmapSource::from_file_range(&File::open(path)?, range)
 }
 
 fn write_file(path: &Path, bytes: &[u8]) {
@@ -222,13 +226,13 @@ fn every_backend(dir: &Path, bytes: &[u8]) {
     // Range maps: the whole file, an unaligned middle, nothing, each half.
     let n = bytes.len() as u64;
     for range in [0..n, n / 3..n - n / 5, n / 2..n / 2, 0..n / 2, n / 2..n] {
-        let map = MmapSource::open_range(&path, range.clone()).unwrap();
+        let map = range_map(&path, range.clone()).unwrap();
         let (start, end) = (to_usize(range.start), to_usize(range.end));
         assert_eq!(map.mapped(), &bytes[start..end]);
         assert_eq!(map.slice(range.clone()), Some(&bytes[start..end]));
         check(&format!("mmap of {range:?}"), &map, bytes);
     }
-    let too_far = MmapSource::open_range(&path, 0..n + 1).unwrap_err();
+    let too_far = range_map(&path, 0..n + 1).unwrap_err();
     assert_eq!(too_far.kind(), std::io::ErrorKind::InvalidInput);
     // The streams of a file range, in each read mode: the whole file, a range from a
     // block boundary, an unaligned middle, nothing.
@@ -449,71 +453,6 @@ fn a_block_writer_refuses_writes_that_break_the_block_rule() {
     }
 }
 
-/// Threads append records to shards; each shard reads back exactly its records, and on
-/// Unix the files are gone from the directory from the start.
-#[test]
-fn spill_logs_read_back_per_shard_and_leave_nothing_behind() {
-    let dir = scratch("spill");
-    // Files left under the names this process would pick first (by a process that had
-    // its id and was killed) are passed over; a directory that does not exist is an
-    // error.
-    let left = 8;
-    for n in 0..left {
-        fs::write(
-            dir.join(format!(".everygraph-spill-{}-{n}", std::process::id())),
-            b"",
-        )
-        .unwrap();
-    }
-    let shards = 5;
-    let logs = SpillLogs::create(&dir, shards).unwrap();
-    assert_eq!(logs.shards(), shards);
-    assert!(SpillLogs::create(dir.join("missing"), 1).is_err());
-    if cfg!(unix) {
-        assert_eq!(
-            fs::read_dir(&dir).unwrap().count(),
-            left,
-            "spill files are unlinked at creation"
-        );
-    }
-    std::thread::scope(|s| {
-        for t in 0..4_u32 {
-            let logs = &logs;
-            s.spawn(move || {
-                for i in 0..2000_u32 {
-                    let record = [t.to_le_bytes(), i.to_le_bytes()].concat();
-                    logs.append(usize::try_from(i).unwrap() % shards, &record)
-                        .unwrap();
-                }
-            });
-        }
-    });
-    let sources = logs.finish().unwrap();
-    assert_eq!(sources.len(), shards);
-    for (shard, source) in sources.iter().enumerate() {
-        let mut reader = SegmentReader::new();
-        let bytes = reader.read(source, 0..source.len()).unwrap();
-        let mut records: Vec<(u32, u32)> = bytes
-            .chunks_exact(8)
-            .map(|r| {
-                let word = |k: usize| u32::from_le_bytes(r[k..k + 4].try_into().unwrap());
-                (word(0), word(4))
-            })
-            .collect();
-        records.sort_unstable();
-        let expected: Vec<(u32, u32)> = (0..4)
-            .flat_map(|t| {
-                (0..2000)
-                    .filter(move |i| usize::try_from(i % 5).unwrap() == shard)
-                    .map(move |i| (t, i))
-            })
-            .collect();
-        assert_eq!(records, expected, "shard {shard}");
-    }
-    drop(sources);
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), left);
-}
-
 /// A file is mapped and its slice borrowed, then this crate's sinks are pointed at it,
 /// under its own path and through a hard link. Each is refused before anything changes,
 /// so the borrowed bytes stay the same, while another file is written freely; once the
@@ -615,7 +554,7 @@ fn a_file_sink_writes_beside_a_range_map_and_never_into_it() {
     let a = A as u64;
     write_file(&path, &[7; 4 * A]);
     let (start, end) = (a + 100, 3 * a - 5);
-    let map = MmapSource::open_range(&path, start..end).unwrap();
+    let map = range_map(&path, start..end).unwrap();
     let mut sink = FileSink::open(&path).unwrap();
     for (offset, len) in [(start - 1, 2), (end - 1, 1), (0, 4 * A), (start + 7, 1)] {
         assert_eq!(
@@ -642,7 +581,7 @@ fn a_file_sink_writes_beside_a_range_map_and_never_into_it() {
     assert_eq!(map.mapped().len() as u64, end - start);
 
     // A second map, taken while the sink is open, guards its range too.
-    let head = MmapSource::open_range(&path, 0..10).unwrap();
+    let head = range_map(&path, 0..10).unwrap();
     assert_eq!(kind(sink.write_at(5, &[3])), ResourceBusy);
     drop((map, head));
     sink.write_at(start, &[4]).unwrap();

@@ -24,9 +24,8 @@
 //! zero-copy backends serve in place and direct backends fill without a bounce copy.
 //!
 //! **Sinks:** [`AppendSink`] (buffered, front to back), [`BlockWriter`] (a preallocated
-//! file filled in aligned blocks by many threads), [`SpillLogs`] (sharded temporary
-//! logs read back as [`FileSource`]s), [`FileSink`] (a file read and written in
-//! place, with `fsync`: the `ByteSink` of formats updated in place, such as the `.eg`
+//! file filled in aligned blocks by many threads), [`FileSink`] (a file read and written
+//! in place, with `fsync`: the `ByteSink` of formats updated in place, such as the `.eg`
 //! container), and [`persist`], the rename that makes a finished file take its name
 //! durably. See the [`sink`] module for which lab result each answers.
 //!
@@ -120,7 +119,7 @@ pub use memory_probe::{PeakKind, ProcessPeak, SystemMemoryProbe, memory_backed, 
 pub use mmap::MmapSource;
 pub use monitor::{Monitor, Reading, Seen, own_anon, own_group};
 pub use pages::{KEPT_BLOCKS, LARGE_BLOCK, PAGES, kept_blocks};
-pub use sink::{AppendSink, BlockWriter, FileSink, ScratchFile, SpillLogs, persist};
+pub use sink::{AppendSink, BlockWriter, FileSink, ScratchFile, persist};
 pub use system::{KernelHeld, System};
 pub use written::{WRITE_PIECE, unsynced};
 

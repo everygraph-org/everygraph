@@ -74,8 +74,8 @@ has `[lints] workspace = true`. A lower level at a crate's root, and every `allo
 its reason beside it.
 
 **Nothing unused, nothing duplicated.** No unused dependency (`cargo machete`), no public
-item whose only caller is a test, no second copy of a helper, no old implementation
-beside its replacement. Each crate says what it owns in its crate docs. A `lab/`
+item whose only caller is a test (`tools/unused_pub.py`), no second copy of a helper, no
+old implementation beside its replacement. Each crate says what it owns in its crate docs. A `lab/`
 directory stays, frozen, only while a benchmark spec or a tool builds or runs its code;
 then it is deleted, and its evidence is cited as `COMMIT:path`, the last commit that
 holds it. The repository names no host path (`tools/check_host_paths.py`). There is no

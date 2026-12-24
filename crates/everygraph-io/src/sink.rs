@@ -2,17 +2,13 @@
 
 //! Sinks: where graphs and spill files are written.
 //!
-//! Three shapes, one per way the lab wrote files, and one for formats updated in place:
+//! Two shapes, one per way the lab wrote files, and one for formats updated in place:
 //!
 //! - [`AppendSink`]: one writer, front to back, through a large buffer.
 //! - [`BlockWriter`]: a file of known length filled in place by many threads, in aligned
 //!   blocks, after preallocating it. In the lab, 32 threads `pwrite`-ing into one output
 //!   file did not scale (FINDINGS § B1); this writer is the proposed fix and has not
 //!   been measured yet.
-//! - [`SpillLogs`]: sharded temporary logs for an out-of-core build, read back as
-//!   [`FileSource`]s. Through the page cache, never direct: for small appending temp
-//!   writes `O_DIRECT` cost 74.6–81.4 s against 33.2–45.3 s (Friendster, 8 GB budget;
-//!   FINDINGS § B1).
 //! - [`FileSink`]: a file read and written at any offset, with durable syncs: the
 //!   [`ByteSink`] of the `.eg` container's update protocol
 //!   (`docs/spec/eg-container.md` § 8).
@@ -20,13 +16,12 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
-use std::sync::Mutex;
 
 use everygraph_core::{ByteSink, ByteSource, ReadError, SEGMENT_ALIGN, WriteError};
 
 use crate::claim::{Claim, Use};
 use crate::written::{WRITE_PIECE, Written};
-use crate::{Bounce, FileSource, backend_error, check_bounds, sys};
+use crate::{Bounce, backend_error, check_bounds, sys};
 
 /// The two header blocks of a container (`docs/spec/eg-container.md` § 2).
 const HEADER_BLOCKS: u64 = 8192;
@@ -568,82 +563,11 @@ pub fn persist(partial: impl AsRef<Path>, destination: impl AsRef<Path>) -> io::
     Ok(())
 }
 
-/// Sharded temporary logs: append-only files that an out-of-core build spills into and
-/// reads back.
-///
-/// Each shard is one temporary file behind its own lock, so workers appending to
-/// different shards do not wait for each other; a worker is expected to batch its
-/// records and append large pieces, as the lab's ingest did (8 MiB per spill chunk).
-/// The files are deleted by the operating system when the last handle to them closes
-/// (unlinked at creation on Unix), so nothing is left behind, even after a crash.
-#[derive(Debug)]
-pub struct SpillLogs {
-    shards: Vec<Mutex<AppendSink>>,
-}
-
-impl SpillLogs {
-    /// Creates `shards` empty logs in `dir`.
-    ///
-    /// # Errors
-    ///
-    /// A file cannot be created in `dir`.
-    pub fn create(dir: impl AsRef<Path>, shards: usize) -> io::Result<Self> {
-        let shards = (0..shards)
-            .map(|_| {
-                Ok(Mutex::new(AppendSink::from_file(sys::create_temp(
-                    dir.as_ref(),
-                )?)?))
-            })
-            .collect::<io::Result<_>>()?;
-        Ok(Self { shards })
-    }
-
-    /// Number of shards.
-    #[must_use]
-    pub fn shards(&self) -> usize {
-        self.shards.len()
-    }
-
-    /// Appends `bytes` to shard `shard`.
-    ///
-    /// # Errors
-    ///
-    /// The write failed, or a thread panicked while appending to this shard (its
-    /// contents are then unknown).
-    ///
-    /// # Panics
-    ///
-    /// If `shard` is not below [`shards`](Self::shards).
-    pub fn append(&self, shard: usize, bytes: &[u8]) -> io::Result<()> {
-        self.shards[shard]
-            .lock()
-            .map_err(|_| io::Error::other("a writer panicked while appending to this spill shard"))?
-            .write_all(bytes)
-    }
-
-    /// Flushes every shard and returns them, in shard order, as sources to read back.
-    /// Each file is deleted when its source is dropped.
-    ///
-    /// # Errors
-    ///
-    /// A final write failed, or a writer had panicked (see [`append`](Self::append)).
-    pub fn finish(self) -> io::Result<Vec<FileSource>> {
-        self.shards
-            .into_iter()
-            .map(|shard| {
-                let sink = shard.into_inner().map_err(|_| {
-                    io::Error::other("a writer panicked while appending to this spill shard")
-                })?;
-                FileSource::from_file(sink.finish()?)
-            })
-            .collect()
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::MetadataExt as _;
     use std::path::PathBuf;
+    use std::sync::Mutex;
 
     use super::*;
     use crate::test_dir::TestDir;

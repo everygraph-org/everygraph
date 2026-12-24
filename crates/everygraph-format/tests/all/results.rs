@@ -671,7 +671,7 @@ fn a_damaged_result_is_found_but_fails_its_check() {
     w.commit().unwrap();
     let file = reopen(w);
     let stored = file.find_result(&key).unwrap().unwrap();
-    file.verify_result(&stored).unwrap();
+    file.verify(stored.name()).unwrap();
     let offset = file
         .entries()
         .iter()
@@ -684,7 +684,7 @@ fn a_damaged_result_is_found_but_fails_its_check() {
     // Found without reading the values (spec § 12), refused by the check.
     let stored = file.find_result(&key).unwrap().unwrap();
     assert!(matches!(
-        file.verify_result(&stored),
+        file.verify(stored.name()),
         Err(ContainerError::Damaged { .. })
     ));
 }

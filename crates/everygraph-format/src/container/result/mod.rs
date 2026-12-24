@@ -231,8 +231,7 @@ impl<S: ByteSource> Container<S> {
     /// read, or a result it was computed from (spec § 6). Reads the provenance record
     /// (checked against its hash), the records of the columns it read, and the
     /// section's first 16 bytes, not the values: like every section, a result is checked
-    /// against its hash by [`verify_result`](Self::verify_result) or
-    /// [`verify`](Self::verify), not by reading it (spec § 12).
+    /// against its hash by [`verify`](Self::verify), not by reading it (spec § 12).
     ///
     /// # Errors
     ///
@@ -467,17 +466,6 @@ impl<S: ByteSource> Container<S> {
         listed: &ListedResult,
     ) -> Result<StoredResult<'_, S>, ContainerError> {
         self.typed(listed.name.clone(), listed.provenance.clone())
-    }
-
-    /// Checks a result found by [`find_result`](Self::find_result) against its hash,
-    /// reading all of it.
-    ///
-    /// # Errors
-    ///
-    /// As [`verify`](Self::verify): [`ContainerError::Damaged`] when the bytes do not
-    /// match.
-    pub fn verify_result(&self, result: &StoredResult<'_, S>) -> Result<(), ContainerError> {
-        self.verify(&result.name)
     }
 }
 
