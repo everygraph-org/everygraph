@@ -450,5 +450,6 @@ Not measured:
 
 `f2-57-reserve-counts-what-the-plan-holds` (`m` for a run and a build, the
 measurement of decision 9, and the tight-limit run on the validation subset); #879 (the build cells of every validation
-graph) and #878 (the system in the record); #566 (the run facts and the stop rule, the footprint on macOS);
-#719 (the stop checks); #296 (the thrash refusal).
+graph); #525 (the hard limit in the matrix's cells); #566 (the run facts); #719 (the
+stop checks); #296 (the stop rule and the thrash refusal). The footprint on macOS is a line
+of `plan/LATER.md`.

@@ -8,9 +8,10 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **Repository** `everygraph-org/everygraph` (public; moved from the owner's account on
   2026-12-09, the old URL redirects). `dev` is the fast default branch;
   `main` is the verified branch (`CLAUDE.md` § 2).
-- **F1 is closed** (#429, #417): the report is `docs/reports/F1.md`. F2 is next: its lane
-  map is `docs/ROADMAP.md`, "F2's lanes"; `python3 plan/next.py` lists the ready issues,
-  correctness first (f2-48, f2-49, f2-52, f2-36, then the Exposure lane's critical path).
+- **F1 is closed** (#429, #417): the report is `docs/reports/F1.md`. **F2 is running**,
+  planned again on 2026-12-24: seven lanes of whole themes and the order of their blocks
+  are in `docs/ROADMAP.md`, "F2's lanes"; `python3 plan/next.py` lists the ready issues,
+  correctness first.
 - **Plan** in waves: issues labelled `later` are frozen until their milestone's close;
   ideas go to `plan/LATER.md`.
 - **Rules:** `CLAUDE.md` (coordinator, and § 1 says where every other rule lives),
@@ -22,13 +23,10 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## In flight
 
-- **Nothing is building: no open pull request, no lane.** The session of 2026-12-09/10
-  merged #927 (dogfood frictions), #930 (the slab heap that gives freed small blocks
-  back), #938 (one declaration per operation: the no-OOM suite, the oracle and the
-  determinism grid iterate the registry; two heap bugs of the in-lists and the merge),
-  #939 (F3 and F4 planned; their previews approved by the owner), #940 (Fable only where
-  it pays), #947 (ingest: the Windows job lock, rounds and scatters reserved, the missed
-  mutants), #948 (the planner's slice of f2-57), #949 (the memory model closed by rule).
+- **Building** (`tools/start.sh --list` has the crates and locks): `f2-66` (#916, PR #955:
+  io, memtest, bench), `f2-52` (#836: ingest), `f2-59` (#866: the time of builds, tests and
+  CI), `f2-30` (#584: the engine and the kernels, the critical path). PR #954 (the oracle's
+  golden files) waits for the oracle's whole suite on GitHub.
 - **The memory model is closed** (ADR 0035 as amended by #949; `design/DECISIONS.md`,
   2026-12-10): the engine's ledger is exact; the reserve has the fixed part and two
   kernel terms (the page tables, the page cache's index by read mode with the session's
@@ -41,7 +39,7 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   1,445: f2-59's timeout tests fixed); the `validation` subset green by the new rule in
   its three parts (builds 103 cells with no kill: the slab heap of #930 ended the
   dblp-author-paper and osm-italy kills; PageRank and components 538; k-core 273).
-  `sizes` red on one case (below). No session ran between 2026-12-10 and 2026-12-24, so
+  `sizes` red (below). No session ran between 2026-12-10 and 2026-12-24, so
   the weekly host runs after 2026-12-10 did not run; GitHub's nightly runs did.
 - **Red on 2026-12-24, each a box:**
   - `sizes` here and GitHub's no-OOM sizes every night (#914): six cases hold 33 to 95 MB
@@ -55,31 +53,35 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## Next
 
-A **fresh session re-plans** from this state (the owner's decision): F2's priorities and
-critical path after #938 and #949, the open boxes of f2-57, f2-13, f2-52, f2-49, f2-53,
-f2-66 and the findings issues, then F4's lanes (Map `f4-03`, Viewer `m5-05`; previews
-approved) and F3's. Known items for it:
-
-1. The critical path: the planner side of f2-39 and f2-30 (the closed `Representation`
-   enum, derived representations, stages; the planner lock is free), then f2-07 with
-   f2-44, then f2-26 (architecture review, which also answers "can the code be smaller").
-2. Command line: f2-49's bugs, then the rest of f2-53.
-3. New correctness box of f2-52: phases B and C of the dictionary build reserve exact
-   sizes while the pages round their blocks (the review of PR #947).
-4. Process: merge every ready pull request in one batch (§ 2), never one at a time;
-   start a review as soon as a pull request leaves draft; an agent's fix round goes back
-   to it while its context lasts.
-5. Scratch left from earlier sessions to keep or delete: `bench-work` (8.4 G),
-   `competitors` (5.5 G), `m3-12-reference-runs` (112 G), `audit`, `coord`,
-   `coverage-87465c446.json` under `~/everygraph-work/scratch/`.
+1. **The lanes** go block by block as `docs/ROADMAP.md`, "F2's lanes", says. When a slot
+   frees: Packages (`m6-02`, after `f2-59` gives back `ci-yml`), Command line block 1
+   (`f2-53` with `f2-49`), Storage blocks 2 and 3 (after `f2-66`), F4's Map lane (`f4-03`)
+   and Viewer lane (`m5-05`), and `f2-26` after `f2-30`.
+2. **The pre-release goes out before F2 ends:** `f2-98` waits for `f2-07` with `f2-44`,
+   `f2-41`, `m2-06`, `m6-02` and the four issues labelled `correctness` (`f2-66`, `f2-52`,
+   `f2-13`, `f2-61`).
+3. **Previews to prepare:** the names of SSSP and multi-source BFS (`f2-07`), R2's variant
+   for an input that hardly compresses (`f2-49`), explain's words for an elastic holder
+   (`f2-53`).
+4. **The map's format:** a study of 2026-12-24 proposes five decisions to write in
+   `docs/spec/egmap.md` before `.egmap` is built, and the `map` command (`f4-04`) before the
+   freeze (`f4-01`). The owner's answer on the direction comes first.
+5. **The rules** follow the owner's decisions of 2026-12-24 (Opus 5.6 does every lane, plan
+   and review, Fable only what Opus has failed; a pull request is a whole theme): with the
+   sweep, which is due.
+6. **Scratch:** `m3-12-reference-runs` (112 G) stays for F2's official window, and
+   `audit/ingest-partial` for `f2-59`; the rest was deleted on 2026-12-24.
 
 ## Announced, to be done in a later session
 
+- The pre-release (`f2-98`): on TestPyPI first, then on PyPI and crates.io, when the issues
+  it waits for close (announced on 2026-12-24).
 - New repositories of `everygraph-org` (ADR 0036): `everygraph-bench` and the private
   `everygraph-research` at the F2 close. `everygraph-site` exists (private, 2026-12-09).
 
 ## Waiting on the owner's hands
 
+- A TestPyPI project with its trusted publisher (`m6-02` says exactly what to set).
 - The site at everygraph.org (repository `everygraph-site`): import it in Vercel, add the
   domain and its DNS records, then answer PyPI's request for the organization's URL.
 
