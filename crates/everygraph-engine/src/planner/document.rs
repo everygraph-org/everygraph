@@ -11,7 +11,9 @@ pub(super) use everygraph_core::to_f64;
 use everygraph_core::{AccessHint, NoDirect, SystemMemory};
 use serde_json::{Map, Value, json};
 
-use everygraph_kernels::operation::{Call, Literal, Stability, Times, Value as Arg};
+use everygraph_kernels::operation::{
+    Call, Literal, Representation, Stability, Times, Value as Arg,
+};
 use everygraph_kernels::result::regime_name;
 
 use super::{
@@ -556,7 +558,7 @@ impl Plan {
     /// The state the kernel holds, with the pages its arrays are rounded to: the first
     /// step, without the representations it reads.
     fn state_bytes(&self) -> u64 {
-        self.cost.state() - self.cost.held_bytes()
+        self.cost.kernel.bytes() - self.cost.held_bytes()
     }
 
     /// The state of P-13's arithmetic: with the representations the run holds, or the
@@ -565,36 +567,44 @@ impl Plan {
         if self.graph.kept {
             self.peak_bytes()
         } else {
-            self.cost.state()
+            self.cost.kernel.bytes()
         }
+    }
+
+    /// The holders of the kernel's state: its own, and the representations that its entry
+    /// declares, which are state of its calls. The forms of the lists it holds are not.
+    fn state<'a>(&'a self) -> impl Iterator<Item = &'a PlanHolder> {
+        let declared = |(rep, h): &'a (Representation, PlanHolder)| {
+            matches!(rep, Representation::Own(_)).then_some(h)
+        };
+        let held = self.cost.held.iter().filter_map(declared);
+        self.cost.kernel.state.iter().chain(held)
     }
 
     /// Whether the kernel's state grows with the nodes alone, so that `nodes × bytes`
     /// says what it is.
     fn per_node(&self) -> bool {
-        self.graph.kept || self.cost.kernel.iter().all(|h| h.per_node)
+        self.graph.kept || self.state().all(|h| h.per_node)
     }
 
     /// Whether the kernel's holders that grow with the entries or the threads hold at
     /// most half of its state.
     fn mostly_per_node(&self) -> bool {
-        let kernel = &self.cost.kernel;
-        let grows: u64 = kernel
-            .iter()
-            .filter(|h| !h.per_node)
-            .map(PlanHolder::planned)
-            .sum();
-        self.graph.kept || 2 * grows <= self.cost.kernel_bytes()
+        let planned = |per_node: bool| -> u64 {
+            let holders = self.state().filter(|h| h.per_node == per_node);
+            holders.map(PlanHolder::planned).sum()
+        };
+        self.graph.kept || planned(false) <= planned(true)
     }
 
     /// Whether the figures of an experimental operation are upper bounds: each holder its
     /// entry declares has a bound and no known least, so a run holds less, often far less
     /// (`design/preview/explain.md` § 7).
     fn upper_bounds(&self) -> bool {
-        let kernel = &self.cost.kernel;
+        let state = &self.cost.kernel.state;
         self.call.entry().sheet.stability == Stability::Experimental
-            && !kernel.is_empty()
-            && kernel.iter().all(|h| h.least == 0 && h.most.is_some())
+            && !state.is_empty()
+            && state.iter().all(|h| h.least == 0 && h.most.is_some())
     }
 
     /// The stage of the peak: the largest, the first of those.
@@ -610,13 +620,12 @@ impl Plan {
     pub(super) fn parts(&self) -> Breakdown {
         let stage = self.peak_stage().map(|i| &self.stages[i]);
         if self.mostly_per_node() && stage.is_none_or(|s| s.name != super::RESULT) {
-            // The last it holds: what those before it were built for.
-            let with = (self.cost.held.iter().rev())
-                .find(|(_, h)| h.planned() > 0)
-                .map(|&(rep, _)| rep);
+            // The last form of the lists it holds: what those before it were built for.
+            let mut held = self.cost.held.iter().rev().filter(|(_, h)| h.planned() > 0);
+            let with = held.find(|(rep, _)| !matches!(rep, Representation::Own(_)));
             return Breakdown::PerNode {
                 bytes: self.held_state(),
-                with,
+                with: with.map(|&(rep, _)| rep),
             };
         }
         Breakdown::Holders(stage.map_or_else(Vec::new, |s| largest(s, false)))
@@ -638,9 +647,9 @@ impl Plan {
             memory: Some(self.state_bytes()),
             how: match self.unbounded() {
                 Some((name, _)) => json!({"code": "unbounded", "holder": name}),
-                None if cost.more() > 0 => json!({
+                None if cost.kernel.more() > 0 => json!({
                     "code": "grows",
-                    "more_bytes": cost.more(),
+                    "more_bytes": cost.kernel.more(),
                     "scratch_bytes": cost.scratch,
                 }),
                 None => Value::Null,
@@ -668,10 +677,10 @@ impl Plan {
             "memory"
         };
         steps.push(Step {
-            what: cost.step,
+            what: cost.kernel.step,
             place,
-            memory: Some(cost.buffers),
-            how: match cost.passes {
+            memory: Some(cost.kernel.buffers),
+            how: match cost.kernel.passes {
                 Times::Between(low, high) => json!({"code": "passes", "low": low, "high": high}),
                 Times::Open(words) => json!({"code": "open", "words": words}),
             },

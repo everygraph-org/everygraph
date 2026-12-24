@@ -296,6 +296,19 @@ pub enum Access {
     Mixed,
 }
 
+impl Access {
+    /// How `passes` read: by frontiers when one does.
+    #[must_use]
+    pub fn of<'a>(passes: impl IntoIterator<Item = &'a Pass>) -> Self {
+        let mut passes = passes.into_iter();
+        if passes.any(|p| p.access == Self::Mixed) {
+            Self::Mixed
+        } else {
+            Self::Scan
+        }
+    }
+}
+
 /// How many times a pass reads the lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Times {
@@ -311,6 +324,18 @@ impl Times {
     #[must_use]
     pub const fn exactly(n: u64) -> Self {
         Self::Between(n, n)
+    }
+
+    /// All `passes`: their sum, or the first that the structure sets.
+    #[must_use]
+    pub fn of<'a>(passes: impl IntoIterator<Item = &'a Pass>) -> Self {
+        passes
+            .into_iter()
+            .try_fold((0_u64, 0_u64), |(low, high), p| match p.times {
+                Self::Between(a, b) => Ok((low.saturating_add(a), high.saturating_add(b))),
+                open @ Self::Open(_) => Err(open),
+            })
+            .map_or_else(|open| open, |(low, high)| Self::Between(low, high))
     }
 }
 
@@ -370,22 +395,12 @@ impl Work {
     /// How it reads: by frontiers when one pass does.
     #[must_use]
     pub fn access(&self) -> Access {
-        if self.passes.iter().any(|p| p.access == Access::Mixed) {
-            Access::Mixed
-        } else {
-            Access::Scan
-        }
+        Access::of(&self.passes)
     }
 
     /// All its passes: their sum, or the first that the structure sets.
     #[must_use]
     pub fn times(&self) -> Times {
-        self.passes
-            .iter()
-            .try_fold((0_u64, 0_u64), |(low, high), p| match p.times {
-                Times::Between(a, b) => Ok((low.saturating_add(a), high.saturating_add(b))),
-                open @ Times::Open(_) => Err(open),
-            })
-            .map_or_else(|open| open, |(low, high)| Times::Between(low, high))
+        Times::of(&self.passes)
     }
 }

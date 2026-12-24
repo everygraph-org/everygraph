@@ -148,11 +148,17 @@ impl Needs {
         }
     }
 
+    /// Whether its kernel reads `rep` at all.
+    #[must_use]
+    pub fn uses(&self, rep: Representation) -> bool {
+        self.get(rep) != Usage::Never
+    }
+
     /// Whether it reads `rep` at all: its kernel, or the build of a representation that
     /// its entry declares.
     #[must_use]
     pub fn reads(&self, rep: Representation) -> bool {
-        self.get(rep) != Usage::Never || self.own.iter().any(|d| d.needs.reads(rep))
+        self.uses(rep) || self.own.iter().any(|d| d.needs.reads(rep))
     }
 
     /// Whether a run on a directed graph reads its in-lists, or the projection made with

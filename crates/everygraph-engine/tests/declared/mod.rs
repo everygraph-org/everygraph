@@ -266,3 +266,102 @@ pub mod counting {
         }
     }
 }
+
+/// An operation whose entry declares a representation, as a crate of algorithms declares
+/// one: the length of each node's list. Its kernel reads that alone, and no list.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "counts of a test graph far below 2^53"
+)]
+pub mod rating {
+    use everygraph_core::{Memory, NodeArray};
+    use everygraph_kernels::edge_map::{Error, Source, all, one_segment_mut};
+    use everygraph_kernels::operation::{
+        Args, Building, BuiltValue, Bytes, Category, Column, ColumnSpec, Derived, Entry, Holder,
+        Kernel, KernelInput, Needs, Output, Pass, ResultColumnType, Returns, Schema, Times, Work,
+    };
+
+    /// The length of each node's list: built in one scan, 8 bytes a node, with as many
+    /// again while it is built.
+    pub const LENGTHS: Derived = Derived {
+        name: "lengths",
+        phase: "measuring",
+        step: "measure each list",
+        holds: "length of each list",
+        reused_by: "calls",
+        needs: Needs::OUT,
+        work: |_| Building {
+            holders: vec![Holder::exact(
+                "measured lengths",
+                Bytes::nodes(16),
+                &["lengths", "measuring"],
+            )],
+            readers: 1,
+            passes: vec![Pass::scan("lengths", Times::exactly(1))],
+            held: Holder::exact("length of each list", Bytes::nodes(8), &["lengths"]),
+        },
+        build: &Measure,
+    };
+
+    struct Measure;
+
+    impl Kernel<BuiltValue> for Measure {
+        fn run<S: Source>(
+            &self,
+            _: &Args,
+            lanes: &KernelInput<'_, '_, '_, S>,
+            memory: &Memory,
+        ) -> Result<BuiltValue, Error> {
+            let n = lanes.out.nodes() as usize;
+            let mut measured = NodeArray::try_from_fn(memory, "measuring", n, |_| 0_u64)?;
+            lanes.out.scan(
+                one_segment_mut(&mut measured)?,
+                all,
+                |(): &mut (), o, i, row, _| o[i] = row.list.len() as u64,
+            )?;
+            let lengths = NodeArray::try_from_fn(memory, "lengths", n, |v| measured[v])?;
+            let held = lengths.reserved_bytes();
+            Ok((Box::new(lengths), held))
+        }
+    }
+
+    static RATES: [ColumnSpec; 1] = [ColumnSpec::new(
+        "rate",
+        ResultColumnType::F64,
+        "the length of the node's list over the longest",
+    )];
+
+    /// Each node's list as a share of the longest.
+    pub static RATING: Entry = Entry::new(
+        "rating",
+        Category::Structure,
+        "the length of each list over the longest",
+        Returns::Fixed(Schema::nodes(&RATES)),
+        |_, _| Work {
+            step: "rate the lists",
+            holders: vec![Holder::exact("rates", Bytes::nodes(8), &["rates"])],
+            readers: 0,
+            passes: Vec::new(),
+        },
+        &Rate,
+    )
+    .needs(|_, _| Ok(Needs::OUT.own(&[&LENGTHS])));
+
+    struct Rate;
+
+    impl Kernel for Rate {
+        fn run<S: Source>(
+            &self,
+            _: &Args,
+            lanes: &KernelInput<'_, '_, '_, S>,
+            memory: &Memory,
+        ) -> Result<Output, Error> {
+            let lengths: &NodeArray<u64> = lanes.own(&LENGTHS)?;
+            let longest = lengths.iter().fold(1, |a, &b| a.max(b)) as f64;
+            let rates = NodeArray::try_from_fn(memory, "rates", lengths.len(), |v| {
+                lengths[v] as f64 / longest
+            })?;
+            Ok(Output::column("rate", Column::F64(rates)))
+        }
+    }
+}

@@ -9,7 +9,7 @@ use everygraph_core::Memory;
 use super::param::same;
 use super::{
     ArgError, Args, Capabilities, Category, Counts, DETERMINISTIC, KernelInput, KernelRunner,
-    KernelSource, Key, Needs, Output, Param, Schema, Type, Unsupported, Value, Work,
+    KernelSource, Key, Needs, Output, Own, Param, Schema, Type, Unsupported, Value, Work,
 };
 use crate::edge_map::Error;
 
@@ -355,11 +355,12 @@ impl Call {
         (self.entry.work)(&self.args, counts)
     }
 
-    /// Runs its kernel on `lanes`, as [`Kernel::run`].
+    /// Runs its kernel on `lanes`, as [`Kernel::run`]. A representation that its entry
+    /// declares and `lanes` lack is built from them first, for this call alone.
     ///
     /// # Errors
     ///
-    /// The kernel's.
+    /// The kernel's and the builds'.
     ///
     /// [`Kernel::run`]: super::Kernel::run
     pub fn run<S: KernelSource>(
@@ -367,7 +368,21 @@ impl Call {
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
     ) -> Result<Output, Error> {
-        S::run(self.entry.kernel, &self.args, lanes, memory)
+        let needs = self.needs(lanes.directed).unwrap_or(Needs::OUT);
+        let mut built = Vec::new();
+        for &d in needs.declared() {
+            if lanes.own.iter().all(|(given, _)| *given != d) {
+                let (value, _) = S::run(d.build, &Args::NONE, lanes, memory)?;
+                built.push((d, value));
+            }
+        }
+        let built = built.iter().map(|(d, value)| (*d, &**value));
+        let own: Vec<Own<'_>> = lanes.own.iter().copied().chain(built).collect();
+        let lanes = KernelInput {
+            own: &own,
+            ..*lanes
+        };
+        S::run(self.entry.kernel, &self.args, &lanes, memory)
     }
 }
 

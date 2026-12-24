@@ -37,18 +37,19 @@ use everygraph_core::{
 };
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
 use everygraph_format::container::{Container, ContainerError, GraphIdentity};
-use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw, Settings};
+use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw};
 pub use everygraph_kernels::operation::Unsupported;
-pub use everygraph_kernels::operation::{Call, KernelInput};
 use everygraph_kernels::operation::{
-    Checkpoint, Counted, KernelSource as Source, Representation, Shape,
+    Args, BuiltValue, Checkpoint, Counted, KernelRunner, KernelSource as Source, Needs, Own,
+    Representation, Shape,
 };
+pub use everygraph_kernels::operation::{Call, KernelInput};
 pub use everygraph_kernels::result::{
     Column, ColumnSpec, Output, RunFacts, Schema, Table, Validity,
 };
 
 use crate::planner::{self, CannotRun, Request, Supply, Tier};
-use crate::represent::{self, DERIVED, Encoded};
+use crate::represent::{self, Build, DERIVED, Encoded};
 pub use results::{kept, key, run_json, store, stored};
 use timed::Timed;
 
@@ -137,13 +138,18 @@ pub struct FileAdjacency<'a, S: ByteSource> {
 }
 
 impl<S: ByteSource> FileAdjacency<'_, S> {
-    /// The data part of `rep` in the graph file, its index and its bytes in memory, when
-    /// the file holds it ([`represent::Derived::in_file`]).
-    fn part(&self, rep: Representation) -> Option<(&AdjacencyIndex, &(dyn ByteSource + Sync))> {
-        match rep {
+    /// The lists of `rep` in the graph file, their index and their data part in memory,
+    /// when a run of `plan` reads them there ([`represent::Derived::in_file`]).
+    fn supplied(
+        &self,
+        plan: &planner::Plan,
+        rep: Representation,
+    ) -> Option<(&AdjacencyIndex, &(dyn ByteSource + Sync))> {
+        let held = match rep {
             Representation::InLists => self.inn,
             _ => None,
-        }
+        };
+        held.filter(|_| plan.supply(rep) == Some(Supply::File))
     }
 }
 
@@ -220,15 +226,20 @@ impl Session {
         self.held().map(|(_, bytes)| bytes).sum()
     }
 
+    /// What it keeps of `rep`, as its build made it.
+    fn value(&self, rep: Representation) -> Option<&(dyn Any + Send + Sync)> {
+        let kept = self.kept.iter().find(|k| k.rep == rep)?;
+        Some(&*kept.value)
+    }
+
     /// What it keeps of `rep`, as the value its build made.
     fn get<T: 'static>(&self, rep: Representation) -> Option<&T> {
-        let kept = self.kept.iter().find(|k| k.rep == rep)?;
-        kept.value.downcast_ref()
+        self.value(rep)?.downcast_ref()
     }
 
     /// Keeps `value` of `rep`, which holds `held` bytes of its budget, in place of what it
     /// kept of it.
-    fn keep(&mut self, rep: Representation, (value, held): represent::Value) {
+    fn keep(&mut self, rep: Representation, (value, held): BuiltValue) {
         self.kept.retain(|k| k.rep != rep);
         let place = |rep| DERIVED.iter().position(|d| d.rep == rep);
         let at = match place(rep) {
@@ -295,7 +306,7 @@ impl Session {
 /// process's ledger is lowered to its peak. When it does not, the run is refused there.
 ///
 /// A plan made for another session reads what that session keeps, which this one may
-/// not: its run fails ([`Error::Invalid`], `no raw copy` for a run on the raw tier).
+/// not: its run then fails ([`Error::Invalid`]), with `no raw copy` on the raw tier.
 ///
 /// A run that fails, at its checkpoint or at any reservation that is refused, or that
 /// panics, leaves no trace: the session drops what the run built, so the ledger holds
@@ -526,32 +537,125 @@ struct Ran {
     passes: u64,
 }
 
-/// Runs `call` on the lists `source` of a graph that is `directed` or not, with
-/// `weights` for its out-lists, in the run whose checkpoint is `gate`; also gives the
-/// passes it made.
-fn single<S: Source>(
-    call: &Call,
-    source: &S,
-    directed: bool,
-    weights: Option<&NodeArray<f64>>,
-    memory: &Memory,
-    settings: Settings,
-    gate: &Gate<'_>,
-) -> Result<(Output, u64), RunError> {
-    EdgeMap::with(source, memory, settings, |p| {
-        let lanes = KernelInput::out(&p, directed)
-            .with_settings(settings)
-            .with_checkpoint(gate)
-            .weighted([weights, None]);
-        Ok((run(call, &lanes, memory)?, p.scans()))
-    })
+/// What a run reads its lists through: its plan, the graph file, and the out-lists as the
+/// plan reads them.
+struct Lists<'a, S: ByteSource> {
+    plan: &'a planner::Plan,
+    file: &'a FileAdjacency<'a, S>,
+    /// The compressed out-lists, in place or as a stream; `None` on the raw tier, which
+    /// reads the copy the session keeps.
+    out: Option<Compressed<'a>>,
+    memory: &'a Memory,
+    gate: &'a Gate<'a>,
 }
 
-/// Runs the kernel of `plan` on its tier: the raw copy of the out-lists, built first if
-/// the plan builds it, or the compressed lists of `lists`, held in memory or streamed in
-/// the plan's read mode, with the in-lists and the projection from the file, the
-/// session, or built. `begin` is called as each phase starts; a stream's reads are timed
-/// by `clock`; the kernel says what it counted to `gate`.
+impl<S: ByteSource> Lists<'_, S> {
+    /// Whether a reader of these `needs` reads `rep`, one that the plan supplies.
+    fn reads(&self, needs: &Needs, rep: Representation) -> bool {
+        needs.uses(rep) && self.plan.supply(rep).is_some()
+    }
+
+    /// Whether a reader of these `needs` reads the lists of the file where they are: not
+    /// what the session keeps in their place, and not as a stream, which advises its own
+    /// reads.
+    fn in_place(&self, needs: &Needs) -> bool {
+        self.out.is_some()
+            && self.plan.regime() != planner::Regime::Streamed
+            && !self.reads(needs, Representation::Projection)
+    }
+
+    /// The lists of `rep`, held in memory: the file's, when the plan supplies them from
+    /// it, else those that `session` keeps.
+    fn lists<'l>(
+        &'l self,
+        rep: Representation,
+        session: &'l Session,
+    ) -> Result<Adjacency<'l>, Error> {
+        match self.file.supplied(self.plan, rep) {
+            Some((index, data)) => adjacency(index, data),
+            None => {
+                let kept = session.get::<Encoded>(rep);
+                kept.ok_or(Error::Invalid("lists that the session does not keep"))?
+                    .adjacency()
+            }
+        }
+    }
+
+    /// Runs `kernel` with `args` on the lists that the plan gives to a reader of these
+    /// `needs`, from the file and from `session`, with the representations `own` of its
+    /// entry: the raw copy; or the projection, as the lists of an undirected graph; or the
+    /// out-lists, with the in-lists beside them. Also gives the passes it made.
+    fn run<T>(
+        &self,
+        (needs, kernel, args): (&Needs, &dyn KernelRunner<T>, &Args),
+        own: &[Own<'_>],
+        session: &Session,
+    ) -> Result<(T, u64), Error> {
+        let (settings, directed) = (self.plan.settings(), self.file.directed);
+        let weights = |events| {
+            let counted = needs.uses(Representation::Events);
+            edge_weights(counted, events, self.memory)
+        };
+        let Some(out) = &self.out else {
+            let copy = session.get::<Raw<'static>>(Representation::Raw);
+            let copy = copy.ok_or(Error::Invalid("no raw copy"))?;
+            let weights = weights(self.file.events[0])?;
+            return self.alone((kernel, args), copy, directed, weights.as_ref(), own);
+        };
+        if self.reads(needs, Representation::Projection) {
+            let both = self.lists(Representation::Projection, session)?;
+            return self.alone((kernel, args), &Compressed::new(both), false, None, own);
+        }
+        let weights_out = weights(self.file.events[0])?;
+        if !self.reads(needs, Representation::InLists) {
+            return self.alone((kernel, args), out, directed, weights_out.as_ref(), own);
+        }
+        let weights_in = weights(self.file.events[1])?;
+        let inn = match self.file.supplied(self.plan, Representation::InLists) {
+            Some((index, data)) => Compressed::mapped(index, data)?,
+            None => Compressed::new(self.lists(Representation::InLists, session)?),
+        };
+        EdgeMap::with_pair(out, &inn, self.memory, settings, |o, i| {
+            let lanes = KernelInput {
+                inn: Some(&i),
+                ..KernelInput::out(&o, directed)
+                    .with_settings(settings)
+                    .with_checkpoint(self.gate)
+                    .with_own(own)
+                    .weighted([weights_out.as_ref(), weights_in.as_ref()])
+            };
+            let made = kernel.compressed(args, &lanes, self.memory)?;
+            Ok((made, o.scans() + i.scans()))
+        })?
+    }
+
+    /// Runs `kernel` with `args` on the lists `source` of a graph that is `directed` or
+    /// not, with their `weights`; also gives the passes it made.
+    fn alone<T, L: Source>(
+        &self,
+        (kernel, args): (&dyn KernelRunner<T>, &Args),
+        source: &L,
+        directed: bool,
+        weights: Option<&NodeArray<f64>>,
+        own: &[Own<'_>],
+    ) -> Result<(T, u64), Error> {
+        let settings = self.plan.settings();
+        EdgeMap::with(source, self.memory, settings, |p| {
+            let lanes = KernelInput::out(&p, directed)
+                .with_settings(settings)
+                .with_checkpoint(self.gate)
+                .with_own(own)
+                .weighted([weights, None]);
+            Ok((L::run(kernel, args, &lanes, self.memory)?, p.scans()))
+        })
+    }
+}
+
+/// Runs the kernel of `plan` on its tier: the raw copy of the out-lists, or the compressed
+/// lists of `lists`, held in memory or streamed in the plan's read mode; after the builds
+/// of the representations the plan builds first, for the session to keep. `begin` is
+/// called as each phase starts; a stream's reads are timed by `clock`; the kernel says
+/// what it counted to `gate`.
 fn compute<S: ByteSource + Sync>(
     plan: &planner::Plan,
     lists: &FileAdjacency<'_, S>,
@@ -561,189 +665,117 @@ fn compute<S: ByteSource + Sync>(
     clock: Option<&dyn Clock>,
     gate: &Gate<'_>,
 ) -> Result<Ran, RunError> {
-    let (call, directed, settings) = (plan.call(), lists.directed, plan.settings());
-    let counted = plan.needs().reads(Representation::Events);
-    let in_file = |rep| {
-        lists
-            .part(rep)
-            .filter(|_| plan.supply(rep) == Some(Supply::File))
-    };
-    let file_inn = in_file(Representation::InLists);
+    let call = plan.call();
     let advise = |hint| {
         lists.data.advise(0..lists.data.len(), hint);
-        if let Some((_, data)) = file_inn {
+        for (_, data) in Representation::ALL
+            .iter()
+            .filter_map(|&rep| lists.supplied(plan, rep))
+        {
             data.advise(0..data.len(), hint);
         }
     };
     let mut phases = plan.phases().iter();
-    let mut next = |advice: bool| {
-        let phase = phases.next();
-        if let Some(p) = phase {
+    // The next phase begins; its reads of the file's lists where they are get its advice.
+    let mut next = |in_place: bool| {
+        if let Some(p) = phases.next() {
             begin(p);
-            if advice {
+            if in_place && p.bytes_read.is_none_or(|b| b.high > 0) {
                 advise(p.advice);
             }
         }
-        phase
     };
-    // What the plan builds before the kernel's phase, in the order of the declarations,
-    // each from the out-lists and the lists it is built from, for the session to keep. A
-    // representation the session does not keep is built in the kernel's phase.
-    let builds = DERIVED.iter().filter(|d| plan.builds(d.rep));
-    for (d, kept) in builds.filter_map(|d| Some((d, d.kept?))) {
-        next(true);
-        session.kept.retain(|k| k.rep != d.rep);
-        let built = {
-            let out = adjacency(lists.index, lists.data)?;
-            let from = (d.from.iter())
-                .map(|&rep| match in_file(rep) {
-                    Some((index, data)) => adjacency(index, data),
-                    None => session
-                        .get::<Encoded>(rep)
-                        .ok_or(Error::Invalid("a representation not built"))?
-                        .adjacency(),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            (kept.build)(&out, &from, memory)
+    // The stream advises its own reads, by phase. Opening it for direct reads opens
+    // the file again: part of the fixed cost, before the first phase.
+    // Invariant: the caller gives `lists.stream` for a graph whose facts say it is
+    // stored (`planner::GraphFacts::stored`), so a plan whose read mode is not mapped
+    // reads the data part through that stream alone, never through `lists.data`. Its
+    // reserve counts no page tables for that part, and no index of it when the read
+    // is direct (`planner::Plan::files`).
+    let streams = plan.regime() == planner::Regime::Streamed;
+    let (data, mode) = match lists.stream {
+        Some(part) if streams && plan.read_mode() != ReadMode::Mapped => {
+            part.stream(plan.read_mode())
+        }
+        _ => (lists.data, ReadMode::Mapped),
+    };
+    let timed = clock
+        .filter(|_| mode != ReadMode::Mapped)
+        .map(|c| Timed::new(data, c));
+    let data = (timed.as_ref()).map_or(data, |t| t as &(dyn ByteSource + Sync));
+    let edges = Lists {
+        plan,
+        file: lists,
+        out: match plan.tier() {
+            Tier::Raw => None,
+            Tier::Compressed if streams => {
+                Some(Compressed::streamed(lists.index, data, plan.window())?)
+            }
+            Tier::Compressed => Some(Compressed::mapped(lists.index, lists.data)?),
+        },
+        memory,
+        gate,
+    };
+    let mut passes = 0;
+    for (d, kept) in plan.builds_first() {
+        let in_place = match kept.build {
+            Build::Lists(_) => true,
+            Build::Own(_) => edges.in_place(&d.from),
         };
-        advise(AccessHint::Normal);
+        next(in_place);
+        session.kept.retain(|k| k.rep != d.rep);
+        let built = match kept.build {
+            Build::Lists(build) => {
+                let out = adjacency(lists.index, lists.data)?;
+                let from = Representation::ALL.iter().filter(|&&rep| d.from.uses(rep));
+                let from = from
+                    .map(|&rep| edges.lists(rep, session))
+                    .collect::<Result<Vec<_>, _>>()?;
+                build(&out, &from, memory)
+            }
+            Build::Own(build) => {
+                let built = edges.run((&d.from, build, &Args::NONE), &[], session);
+                built.map(|(value, made)| {
+                    passes += made;
+                    value
+                })
+            }
+        };
+        if in_place {
+            advise(AccessHint::Normal);
+        }
         session.keep(d.rep, built?);
     }
-    if plan.tier() == Tier::Raw {
-        next(false);
-        let source = (session.get::<Raw<'static>>(Representation::Raw))
-            .ok_or(Error::Invalid("no raw copy"))?;
-        let weights = edge_weights(counted, lists.events[0], memory)?;
-        let (output, passes) = single(
-            call,
-            source,
-            directed,
-            weights.as_ref(),
-            memory,
-            settings,
-            gate,
-        )?;
-        return Ok(Ran {
-            output,
-            reads: IN_PLACE,
-            passes,
-        });
+    let needs = plan.needs();
+    let in_place = edges.in_place(needs);
+    next(in_place);
+    let own = (needs.declared().iter())
+        .map(|&d| Some((d, session.value(Representation::Own(d))?)))
+        .collect::<Option<Vec<_>>>()
+        .ok_or(Error::Invalid("a representation not built"))?;
+    let kernel = (needs, call.entry().kernel, call.args());
+    let (mut output, made) = edges.run(kernel, &own, session)?;
+    if plan.builds(Representation::Degrees) {
+        let out = adjacency(lists.index, lists.data)?;
+        let inn = edges.lists(Representation::InLists, session)?;
+        let degrees = represent::projection_degrees(&out, &inn, memory)?;
+        let degrees = (Representation::DEGREE, Column::U32(degrees));
+        output.columns.push(degrees);
     }
-    if plan.regime() == planner::Regime::Streamed {
-        // The stream advises its own reads, by phase. Opening it for direct reads opens
-        // the file again: part of the fixed cost, before the first phase.
-        // Invariant: the caller gives `lists.stream` for a graph whose facts say it is
-        // stored (`planner::GraphFacts::stored`), so a plan whose read mode is not mapped
-        // reads the data part through that stream alone, never through `lists.data`. Its
-        // reserve counts no page tables for that part, and no index of it when the read
-        // is direct (`planner::Plan::files`).
-        let (data, mode) = match lists.stream {
-            Some(part) if plan.read_mode() != ReadMode::Mapped => part.stream(plan.read_mode()),
-            _ => (lists.data, ReadMode::Mapped),
-        };
-        next(false);
-        let timed = clock
-            .filter(|_| mode != ReadMode::Mapped)
-            .map(|c| Timed::new(data, c));
-        let data = timed
-            .as_ref()
-            .map_or(data, |t| t as &(dyn ByteSource + Sync));
-        let source = Compressed::streamed(lists.index, data, plan.window())?;
-        let weights = edge_weights(counted, lists.events[0], memory)?;
-        let (output, passes) = single(
-            call,
-            &source,
-            directed,
-            weights.as_ref(),
-            memory,
-            settings,
-            gate,
-        )?;
-        let reads = match mode {
-            ReadMode::Mapped => IN_PLACE,
-            _ => Reads {
-                mode,
-                bytes: Some(source.bytes_read()),
-                ns: timed.as_ref().and_then(Timed::ns),
-            },
-        };
-        return Ok(Ran {
-            output,
-            reads,
-            passes,
-        });
+    if in_place {
+        advise(AccessHint::Normal);
     }
-    let out_lists = adjacency(lists.index, lists.data)?;
-    let in_lists = match (plan.supply(Representation::InLists), file_inn) {
-        (Some(Supply::File), Some((index, data))) => Some(adjacency(index, data)?),
-        (Some(Supply::Held | Supply::Build), _) => (session
-            .get::<Encoded>(Representation::InLists))
-        .map(Encoded::adjacency)
-        .transpose()?,
-        _ => None,
-    };
-    if plan.supply(Representation::Projection).is_some() {
-        next(false);
-        let projection = (session.get::<Encoded>(Representation::Projection))
-            .ok_or(Error::Invalid("no projection"))?;
-        let both = Compressed::new(projection.adjacency()?);
-        let (output, passes) = single(call, &both, false, None, memory, settings, gate)?;
-        return Ok(Ran {
-            output,
-            reads: IN_PLACE,
-            passes,
-        });
-    }
-    let out = Compressed::mapped(lists.index, lists.data)?;
-    let (output, passes) = match &in_lists {
-        Some(inn) => {
-            next(true);
-            let weights = [
-                edge_weights(counted, lists.events[0], memory)?,
-                edge_weights(counted, lists.events[1], memory)?,
-            ];
-            let back = match file_inn {
-                Some((index, data)) => Compressed::mapped(index, data)?,
-                None => Compressed::new(*inn),
-            };
-            let (mut output, passes) =
-                EdgeMap::with_pair(&out, &back, memory, settings, |o, i| {
-                    let lanes = KernelInput {
-                        inn: Some(&i),
-                        ..KernelInput::out(&o, directed)
-                            .with_settings(settings)
-                            .with_checkpoint(gate)
-                            .weighted([weights[0].as_ref(), weights[1].as_ref()])
-                    };
-                    run(call, &lanes, memory).map(|output| (output, o.scans() + i.scans()))
-                })??;
-            if plan.builds(Representation::Degrees) {
-                let degrees = represent::projection_degrees(&out_lists, inn, memory)?;
-                output
-                    .columns
-                    .push((Representation::DEGREE, Column::U32(degrees)));
-            }
-            (output, passes)
-        }
-        None => {
-            next(true);
-            let weights = edge_weights(counted, lists.events[0], memory)?;
-            single(
-                call,
-                &out,
-                directed,
-                weights.as_ref(),
-                memory,
-                settings,
-                gate,
-            )?
-        }
-    };
-    advise(AccessHint::Normal);
     Ok(Ran {
         output,
-        reads: IN_PLACE,
-        passes,
+        reads: match (mode, &edges.out) {
+            (ReadMode::Mapped, _) | (_, None) => IN_PLACE,
+            (mode, Some(stream)) => Reads {
+                mode,
+                bytes: Some(stream.bytes_read()),
+                ns: timed.as_ref().and_then(Timed::ns),
+            },
+        },
+        passes: passes + made,
     })
 }
 

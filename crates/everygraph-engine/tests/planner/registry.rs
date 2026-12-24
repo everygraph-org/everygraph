@@ -647,6 +647,69 @@ fn exact_holders_equal_what_runs_reserve() {
     assert!(checked > 10, "{checked}");
 }
 
+/// What the entries declare of their own representations (`operation::Derived`): one
+/// declaration a name, which no representation of the engine has; a phase that no build
+/// of the engine and no operation has; the lists of the engine alone to build it from; a
+/// build that a plan counts in full, on any graph; and what it holds once built named as
+/// a plan's step names it.
+#[test]
+fn every_representation_an_entry_declares_is_one_and_counted() {
+    use everygraph_engine::represent::DERIVED;
+    use everygraph_kernels::operation::{Counts, Derived, Needs};
+    let counts = |scale: u32| Counts {
+        nodes: 1000 * scale,
+        entries: 9000 * u64::from(scale),
+        max_degree: 900,
+        directed: false,
+        in_lists: false,
+        repeats: false,
+        workers: 4,
+    };
+    let says = |d: &Derived| {
+        let words = (d.phase, d.step, d.holds, d.reused_by);
+        (words, d.needs, [1, 1000].map(|s| (d.work)(&counts(s))))
+    };
+    let one_a_name = |all: &[&Derived]| {
+        all.iter()
+            .all(|a| all.iter().all(|b| a.name != b.name || says(a) == says(b)))
+    };
+    let mut entries = everygraph_engine::operations();
+    entries.push(&rating::RATING);
+    let mut declared: Vec<&Derived> = Vec::new();
+    for call in entries.iter().flat_map(|e| e.variants(0)) {
+        let needs = [false, true].map(|directed| call.needs(directed));
+        declared.extend(needs.iter().flatten().flat_map(Needs::declared));
+    }
+    assert!(declared.contains(&&rating::LENGTHS));
+    assert!(one_a_name(&declared));
+    let other = Derived {
+        holds: "something else",
+        ..rating::LENGTHS
+    };
+    assert!(!one_a_name(&[&rating::LENGTHS, &other]));
+    for d in declared {
+        let name = d.name;
+        assert!(DERIVED.iter().all(|e| e.name != name), "{name}");
+        assert!((1..=11).contains(&d.phase.len()), "{name}");
+        assert!(d.phase.bytes().all(|b| b.is_ascii_lowercase()), "{name}");
+        let phases = DERIVED.iter().filter_map(|e| e.kept).map(|k| k.phase);
+        let mut taken = phases.chain(entries.iter().map(|e| e.name));
+        assert!(taken.all(|phase| phase != d.phase), "{name}");
+        assert!(d.needs.declared().is_empty(), "{name}");
+        for rep in Representation::ALL {
+            let lists = [Representation::InLists, Representation::Projection];
+            let how = d.needs.get(rep);
+            let built_from = how == Usage::Needs && lists.contains(&rep);
+            assert!(how == Usage::Never || built_from, "{name} {rep:?}");
+        }
+        let work = (d.work)(&counts(1));
+        assert_eq!(work.held.name, d.holds, "{name}");
+        for h in work.holders.iter().chain([&work.held]) {
+            assert!(h.most.is_some() && h.elastic.is_none(), "{name} {}", h.name);
+        }
+    }
+}
+
 /// The estimate is monotone in the budget (r7 E4a): as the budget rises, a plan that
 /// fits keeps fitting, its thread count never falls, and every refusal below the
 /// smallest budget names the same one.

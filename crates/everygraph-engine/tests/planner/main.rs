@@ -73,7 +73,7 @@ mod support;
 
 #[path = "../declared/mod.rs"]
 mod declared;
-use declared::counting;
+use declared::{counting, rating};
 
 #[path = "../schema/mod.rs"]
 mod schema;
@@ -86,6 +86,7 @@ mod checkpoints;
 mod choices;
 mod documents;
 mod faults;
+mod own;
 mod properties;
 mod read_mode;
 mod real_graphs;

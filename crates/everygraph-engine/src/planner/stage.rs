@@ -3,11 +3,10 @@
 //! The stages of a run, the holders of each, and its phases.
 
 use everygraph_core::{AccessHint, FileBytes};
-use everygraph_kernels::operation::{Bytes, Counts, Representation};
+use everygraph_kernels::operation::{Bytes, Counts};
 
 #[cfg(doc)]
 use super::Request;
-use crate::represent;
 
 /// An estimate of a count of bytes: a value, an interval, and its basis (ux-contract
 /// P-7).
@@ -136,16 +135,6 @@ impl PlanHolder {
         Self {
             each: (each > 0 && count.checked_mul(each) == self.most).then_some((count, each)),
             ..self
-        }
-    }
-
-    /// `bytes` of a representation, as exact as the build of `built` says.
-    pub(super) fn built(rep: Representation, bytes: u64, built: &represent::Built) -> Self {
-        let name = represent::kept(rep).holds;
-        if built.exact {
-            Self::exact(name, bytes)
-        } else {
-            Self::upper(name, bytes)
         }
     }
 

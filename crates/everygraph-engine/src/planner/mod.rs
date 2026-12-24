@@ -135,7 +135,7 @@ use everygraph_kernels::result::RunFacts;
 pub use admit::{Band, Grant, process_ledger};
 pub use build::{BuildInput, BuildPlan, BuildSite, Checkpoint, build};
 pub use choose::Supply;
-use choose::{Supplies, choose, reads_kept};
+use choose::{Supplies, choose, reads_kept, supplies};
 pub use cost::advice;
 pub use document::{rounded, rounded_down};
 use read_mode::{ReadWhy, Resident};
@@ -149,7 +149,7 @@ pub use stage::{Estimate, Phase, PlanHolder, Stage};
 use stage::{OPENING, RESULT, total};
 pub use view::{ViewForm, materialized_bytes, view_form};
 
-use crate::represent;
+use crate::represent::{self, Derived, Kept};
 use crate::run;
 
 /// A plan (ux-contract § 3.2): what an operation will do and cost, or why it cannot.
@@ -301,7 +301,7 @@ fn cannot_run(call: &Call, graph: &GraphFacts, plan: &Plan) -> Option<CannotRun>
         Some(CannotRun::Segmented)
     } else if !plan.bounded() && call.entry().sheet.stability == Stability::Stable {
         Some(CannotRun::NoBound)
-    } else if plan.needs.reads(Representation::Property) {
+    } else if plan.needs.uses(Representation::Property) {
         Some(CannotRun::NoProperty)
     } else if plan.tier == Tier::Raw && !cost::raw_fits(graph) {
         Some(CannotRun::NoRawCopy)
@@ -315,7 +315,7 @@ fn cannot_run(call: &Call, graph: &GraphFacts, plan: &Plan) -> Option<CannotRun>
         Some(CannotRun::NoRegime)
     } else if builds_in && !represent::transposable(graph) {
         Some(CannotRun::NoTranspose)
-    } else if builds_in && plan.needs.reads(Representation::Events) && graph.repeats {
+    } else if builds_in && plan.needs.uses(Representation::Events) && graph.repeats {
         Some(CannotRun::NoBuiltWeights)
     } else {
         None
@@ -439,6 +439,13 @@ impl Plan {
     #[must_use]
     pub fn builds(&self, rep: Representation) -> bool {
         !self.graph.kept && self.supply(rep) == Some(Supply::Build)
+    }
+
+    /// The representations that the run builds first, for the session to keep, each after
+    /// those it is built from.
+    pub(crate) fn builds_first(&self) -> impl Iterator<Item = (&Derived, Kept)> {
+        let built = self.supplies.iter().filter(|(_, s)| *s == Supply::Build);
+        built.filter_map(|(d, _)| Some((d, d.kept?)))
     }
 
     /// Whether the run drops what the session keeps of `rep` first: it does not fit
@@ -573,16 +580,17 @@ impl Plan {
         self.cost.scratch
     }
 
-    /// Whether the run reads a directed graph's in-lists, or the projection made with
-    /// them.
+    /// Whether the call reads a directed graph's in-lists, or the projection made with
+    /// them, on the lists that hold them: the raw copy does not.
     fn reads_in(&self) -> bool {
-        let reads = |rep| self.supplies.get(rep).is_some();
+        let supplies = supplies(&self.needs, &self.graph, Tier::Compressed, &self.request);
+        let reads = |rep| supplies.get(rep).is_some();
         reads(Representation::Projection)
             || (reads(Representation::InLists) && self.needs.reads_in())
     }
 
     /// Whether the run reads the out-lists alone, which a stream can.
     fn streams(&self) -> bool {
-        self.supplies.is_empty()
+        self.supplies.out_lists_alone()
     }
 }
