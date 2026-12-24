@@ -555,10 +555,10 @@ struct Step {
 }
 
 impl Plan {
-    /// The state the kernel holds, with the pages its arrays are rounded to: the first
-    /// step, without the representations it reads.
+    /// The state the kernel holds at the most, with the pages its arrays are rounded to:
+    /// the first step, without the representations it reads.
     fn state_bytes(&self) -> u64 {
-        self.cost.kernel.bytes() - self.cost.held_bytes()
+        self.cost.largest().bytes() - self.cost.held_bytes()
     }
 
     /// The state of P-13's arithmetic: with the representations the run holds, or the
@@ -567,18 +567,19 @@ impl Plan {
         if self.graph.kept {
             self.peak_bytes()
         } else {
-            self.cost.kernel.bytes()
+            self.cost.largest().bytes()
         }
     }
 
-    /// The holders of the kernel's state: its own, and the representations that its entry
-    /// declares, which are state of its calls. The forms of the lists it holds are not.
+    /// The holders of the kernel's state at its most: its own, and the representations that
+    /// its entry declares, which are state of its calls. The forms of the lists it holds
+    /// are not.
     fn state<'a>(&'a self) -> impl Iterator<Item = &'a PlanHolder> {
         let declared = |(rep, h): &'a (Representation, PlanHolder)| {
             matches!(rep, Representation::Own(_)).then_some(h)
         };
         let held = self.cost.held.iter().filter_map(declared);
-        self.cost.kernel.state.iter().chain(held)
+        self.cost.largest().state.iter().chain(held)
     }
 
     /// Whether the kernel's state grows with the nodes alone, so that `nodes × bytes`
@@ -601,10 +602,9 @@ impl Plan {
     /// entry declares has a bound and no known least, so a run holds less, often far less
     /// (`design/preview/explain.md` § 7).
     fn upper_bounds(&self) -> bool {
-        let state = &self.cost.kernel.state;
+        let mut state = self.cost.stages.iter().flat_map(|s| &s.state);
         self.call.entry().sheet.stability == Stability::Experimental
-            && !state.is_empty()
-            && state.iter().all(|h| h.least == 0 && h.most.is_some())
+            && state.all(|h| h.least == 0 && h.most.is_some())
     }
 
     /// The stage of the peak: the largest, the first of those.
@@ -647,9 +647,9 @@ impl Plan {
             memory: Some(self.state_bytes()),
             how: match self.unbounded() {
                 Some((name, _)) => json!({"code": "unbounded", "holder": name}),
-                None if cost.kernel.more() > 0 => json!({
+                None if cost.more() > 0 => json!({
                     "code": "grows",
-                    "more_bytes": cost.kernel.more(),
+                    "more_bytes": cost.more(),
                     "scratch_bytes": cost.scratch,
                 }),
                 None => Value::Null,
@@ -671,20 +671,20 @@ impl Plan {
                 });
             }
         }
-        let place = if self.regime != Regime::InMemory && self.tier == Tier::Compressed {
-            "edges from disk"
-        } else {
-            "memory"
-        };
-        steps.push(Step {
-            what: cost.kernel.step,
-            place,
-            memory: Some(cost.kernel.buffers),
-            how: match cost.kernel.passes {
+        let on_disk = self.regime != Regime::InMemory && self.tier == Tier::Compressed;
+        steps.extend(cost.stages.iter().map(|s| Step {
+            what: s.step,
+            place: if on_disk && s.passes != Times::exactly(0) {
+                "edges from disk"
+            } else {
+                "memory"
+            },
+            memory: Some(s.buffers),
+            how: match s.passes {
                 Times::Between(low, high) => json!({"code": "passes", "low": low, "high": high}),
                 Times::Open(words) => json!({"code": "open", "words": words}),
             },
-        });
+        }));
         if self.stored && self.graph.path.is_some() {
             steps.push(Step {
                 what: "write the result",

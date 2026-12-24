@@ -895,35 +895,35 @@ impl Hook for Failing {
     }
 }
 
-/// Each stage a run went through, as `accountant` measured it, held no more than the plan
-/// counts for it in the ledger, and its elastic holders' most beside, with `held` bytes
-/// of the open graph beside it; and the run went through every stage of the plan after
-/// the opening.
+/// Each phase a run went through, as `accountant` measured it, held no more than the plan
+/// counts for its stage in the ledger, and its elastic holders' most beside, with `held`
+/// bytes of the open graph beside it: a build is a stage, and the kernel's phase, the
+/// last, is every stage of its work, so it held no more than the largest.
 fn check_stages(plan: &Plan, accountant: &Apart, held: u64, what: &str) {
     let peaks = accountant.stage_peaks();
     let ran: Vec<&str> = peaks.iter().map(|(name, _)| *name).collect();
-    let planned: Vec<&str> = plan
-        .stages()
-        .iter()
-        .map(|s| s.name)
-        .filter(|name| *name != "opening")
-        .collect();
-    assert_eq!(ran, planned, "{what}");
-    for ((name, peak), stage) in peaks
-        .iter()
-        .zip(plan.stages().iter().filter(|s| s.name != "opening"))
-    {
+    let phases: Vec<&str> = plan.phases().iter().map(|p| p.name).collect();
+    assert_eq!(ran, phases, "{what}");
+    let counted = |stage: &Stage| {
         let (_, ledger) = stage.holders.split_last().unwrap();
-        let counted = ledger
-            .iter()
-            .map(|h| match h.most {
-                Some(most) if h.elastic => most,
-                _ => h.planned(),
-            })
-            .fold(0, u64::saturating_add);
+        let most = |h: &planner::PlanHolder| match h.most {
+            Some(most) if h.elastic => most,
+            _ => h.planned(),
+        };
+        ledger.iter().map(most).fold(0, u64::saturating_add)
+    };
+    let of_run = plan.stages().iter().filter(|s| s.name != "opening");
+    let mut stages = of_run.map(counted);
+    for (i, (name, peak)) in peaks.iter().enumerate() {
+        let counted = if i + 1 < peaks.len() {
+            stages.next()
+        } else {
+            stages.by_ref().max()
+        };
+        let counted = counted.unwrap_or_else(|| panic!("{what}: no stage of {name}"));
         assert!(
             peak + held <= counted,
-            "{what}: stage {name} reserved {peak} beside {held}, planned {counted}"
+            "{what}: phase {name} reserved {peak} beside {held}, planned {counted}"
         );
     }
 }

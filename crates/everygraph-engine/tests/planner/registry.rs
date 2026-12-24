@@ -57,10 +57,7 @@ mod toy {
             ResultColumnType::F64,
             "a toy",
         )])),
-        |_, _| Work {
-            holders: vec![Holder::unknown("anything", &["toy"])],
-            ..work_of(1)
-        },
+        |_, _| work_of(vec![Holder::unknown("anything", &["toy"])]),
         &Toy,
     );
 
@@ -81,33 +78,29 @@ mod toy {
             ResultColumnType::F64,
             "a toy",
         )])),
-        |_, _| Work {
-            holders: vec![Holder::elastic(
+        |_, _| {
+            work_of(vec![Holder::elastic(
                 "runs",
                 Bytes::nodes(4),
                 Bytes::nodes(40),
                 Bytes::nodes(400),
                 &["toy"],
-            )],
-            ..work_of(1)
+            )])
         },
         &Toy,
     );
 
-    fn work(_: &Args, c: &Counts) -> Work {
-        work_of(c.workers)
+    fn work(_: &Args, _: &Counts) -> Work {
+        work_of(vec![
+            Holder::exact("column", Bytes::nodes(8), &["toy"]),
+            Holder::upper("sums", Bytes::ZERO.and_workers(PER_WORKER)),
+        ])
     }
 
-    fn work_of(_workers: u64) -> Work {
-        Work {
-            step: "count",
-            holders: vec![
-                Holder::exact("column", Bytes::nodes(8), &["toy"]),
-                Holder::upper("sums", Bytes::ZERO.and_workers(PER_WORKER)),
-            ],
-            readers: 1,
-            passes: vec![Pass::scan("degrees", Times::exactly(1))],
-        }
+    /// The toy's one scan, holding `holders`.
+    fn work_of(holders: Vec<Holder>) -> Work {
+        let passes = vec![Pass::scan("degrees", Times::exactly(1))];
+        Work::one("count", holders, 1, passes)
     }
 
     struct Toy;
@@ -466,8 +459,8 @@ fn the_peak_is_the_largest_stage() {
 /// every representation it derives, and no other.
 #[test]
 fn every_entry_declares_what_the_engine_reads() {
-    use everygraph_engine::represent::derived;
-    use everygraph_kernels::operation::{Counts, Stability, Type};
+    use everygraph_engine::represent::{DERIVED, derived};
+    use everygraph_kernels::operation::{Counts, Needs, Stability, Type};
     // A new representation fails to compile here until it is placed: its place, and
     // whether the engine derives it and keeps it.
     let place = |rep: Representation| match rep {
@@ -546,12 +539,23 @@ fn every_entry_declares_what_the_engine_reads() {
                     workers: 2,
                 };
                 let work = call.work(&counts);
-                assert!(
-                    !work.holders.is_empty() && !work.step.is_empty(),
-                    "{}",
-                    e.name
-                );
-                for h in &work.holders {
+                // Its stages: each does something and holds something, and has a name that
+                // no other stage of its run has.
+                assert!(!work.stages.is_empty(), "{}", e.name);
+                let engine = DERIVED.iter().filter_map(|d| d.kept).map(|k| k.phase);
+                let needs = call.needs(directed).unwrap_or(Needs::OUT);
+                let own = needs.declared().iter().map(|d| d.phase);
+                let taken = engine.chain(own).chain(["opening", "result"]);
+                let mut names: Vec<&str> = taken.collect();
+                for s in &work.stages {
+                    assert!(!s.holders.is_empty() && !s.step.is_empty(), "{}", e.name);
+                    let name = s.name.unwrap_or(e.name);
+                    assert!((1..=11).contains(&name.len()), "{} {name}", e.name);
+                    assert!(name.bytes().all(|b| b.is_ascii_lowercase()), "{name}");
+                    assert!(!names.contains(&name), "{} {name}", e.name);
+                    names.push(name);
+                }
+                for h in work.holders() {
                     // An exact holder names the reservations it is checked against.
                     assert!(
                         h.most != Some(h.least) || !h.purposes.is_empty(),
@@ -622,8 +626,7 @@ fn exact_holders_equal_what_runs_reserve() {
             let report = budget.report();
             for h in op
                 .work(&counts)
-                .holders
-                .iter()
+                .holders()
                 .filter(|h| h.most == Some(h.least))
             {
                 let reserved: u64 = report
@@ -848,7 +851,7 @@ fn leiden_within_its_plan(s: &Stored) {
 /// nodes, the entries or the longest list fall, or when no pair repeats.
 #[test]
 fn a_view_never_needs_more_than_its_parent() {
-    use everygraph_kernels::operation::Counts;
+    use everygraph_kernels::operation::{Counts, Holder, Stage};
     let parent = Counts {
         nodes: 1 << 20,
         entries: 1 << 24,
@@ -886,10 +889,9 @@ fn a_view_never_needs_more_than_its_parent() {
         for call in e.variants(0) {
             let most = |c: &Counts| -> u64 {
                 let work = call.work(c);
-                work.holders
-                    .iter()
-                    .map(|h| h.most(c).unwrap_or_else(|| h.least(c)))
-                    .sum()
+                let most = |h: &Holder| h.most(c).unwrap_or_else(|| h.least(c));
+                let stage = |s: &Stage| s.holders.iter().map(most).sum();
+                work.stages.iter().map(stage).max().unwrap()
             };
             for v in &views {
                 assert!(

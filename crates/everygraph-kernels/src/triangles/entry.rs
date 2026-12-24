@@ -113,9 +113,9 @@ fn work(c: &Counts, per_entry: u64) -> Work {
     };
     let sums = u64::from(c.nodes).div_ceil(GRAIN.get() as u64) * 16;
     let chunks = (u64::from(blocks(c.nodes)) + 1) * 8;
-    Work {
-        step: "count triangles",
-        holders: vec![
+    Work::one(
+        "count triangles",
+        vec![
             Holder::exact("neighbours", Bytes::nodes(4), &["triangle neighbours"]),
             Holder::upper(
                 "forward lists and counters, then the result",
@@ -129,10 +129,10 @@ fn work(c: &Counts, per_entry: u64) -> Work {
                 Bytes::ZERO.and_workers(8 * longest),
             ),
         ],
-        readers: 1,
+        1,
         // A scan counts each forward list, a scan writes it.
-        passes: vec![Pass::scan("orientation", Times::exactly(2))],
-    }
+        vec![Pass::scan("orientation", Times::exactly(2))],
+    )
 }
 
 struct Count;

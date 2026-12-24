@@ -336,16 +336,15 @@ proptest! {
 
     /// The counted work of every call of every entry, on any counts: a holder never
     /// reaches less than it needs, its blocks of `from` bytes are at most its bytes over
-    /// `from`, it writes scratch only when it works in less; the work's blocks are its
-    /// holders', its passes add up, and it reads by frontiers when one pass does. A node
-    /// set holds a word per 64 nodes and less than as many again for its marks.
+    /// `from`, it writes scratch only when it works in less; the passes of the work's
+    /// stages add up, and it reads by frontiers when one pass does. A node set holds a word
+    /// per 64 nodes and less than as many again for its marks.
     #[test]
     fn every_entry_counts_its_work_consistently(c in counts(), from in 1..=1_u64 << 22) {
         for entry in everygraph_kernels::operations() {
             for call in entry.variants(0) {
                 let work = call.work(&c);
-                let mut total = 0;
-                for h in &work.holders {
+                for h in work.holders() {
                     let (least, most) = (h.least(&c), h.most(&c));
                     prop_assert!(most.is_none_or(|m| m >= least), "{}: {}", entry.name, h.name);
                     let bytes = most.unwrap_or(least).max(least);
@@ -354,12 +353,10 @@ proptest! {
                     if h.elastic.is_none() {
                         prop_assert_eq!(h.scratch(&c), 0);
                     }
-                    total += blocks;
                 }
-                prop_assert_eq!(work.blocks(&c, from), total);
-                let mixed = work.passes.iter().any(|p| p.access == Access::Mixed);
+                let mixed = work.passes().any(|p| p.access == Access::Mixed);
                 prop_assert_eq!(work.access() == Access::Mixed, mixed);
-                let open = work.passes.iter().find_map(|p| match p.times {
+                let open = work.passes().find_map(|p| match p.times {
                     Times::Open(why) => Some(why),
                     Times::Between(..) => None,
                 });
@@ -367,7 +364,7 @@ proptest! {
                     (Times::Open(why), Some(first)) => prop_assert_eq!(why, first),
                     (Times::Between(low, high), None) => {
                         let sum = |f: fn(u64, u64) -> u64| {
-                            work.passes.iter().map(|p| match p.times {
+                            work.passes().map(|p| match p.times {
                                 Times::Between(a, b) => f(a, b),
                                 Times::Open(_) => 0,
                             }).fold(0_u64, u64::saturating_add)

@@ -344,7 +344,8 @@ impl<'a> Choice<'a> {
     }
 
     /// The stages of the run itself: the build of each representation it builds first,
-    /// and its kernel's phase. A kept result is read into the budget instead of computed.
+    /// and those of its kernel's work. A kept result is read into the budget instead of
+    /// computed.
     fn run_stages(&self, cost: &cost::Cost) -> Stages {
         let mut stages = Stages::new();
         if self.graph.kept {
@@ -356,7 +357,7 @@ impl<'a> Choice<'a> {
             for b in &cost.builds {
                 stages.push((b.stage.name, b.stage.holders()));
             }
-            stages.push((cost.kernel.name, cost.kernel.holders()));
+            stages.extend(cost.stages.iter().map(|s| (s.name, s.holders())));
         }
         // Once the run is done its working memory is free: the session keeps the
         // representations, and the caller holds the result and takes its own bytes.

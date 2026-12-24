@@ -35,17 +35,19 @@ pub static RANKING: Entry = Entry::new(
     Category::Centrality,
     "a rank for each node",
     Returns::Fixed(Schema::nodes(&RANKS)),
-    |args, _| Work {
-        step: "compute ranks",
-        holders: vec![
-            Holder::exact("strengths", Bytes::nodes(8), &["strengths"]),
-            Holder::exact("ranks", Bytes::nodes(24), &["ranks"]),
-        ],
-        readers: 1,
-        passes: vec![Pass::scan(
-            "ranks",
-            Times::Between(1, 1 + u64::from(args.get(MAX_ITER))),
-        )],
+    |args, _| {
+        Work::one(
+            "compute ranks",
+            vec![
+                Holder::exact("strengths", Bytes::nodes(8), &["strengths"]),
+                Holder::exact("ranks", Bytes::nodes(24), &["ranks"]),
+            ],
+            1,
+            vec![Pass::scan(
+                "ranks",
+                Times::Between(1, 1 + u64::from(args.get(MAX_ITER))),
+            )],
+        )
     },
     &Planned,
 )
@@ -68,15 +70,17 @@ pub static JOINING: Entry = Entry::new(
     Category::Community,
     "a label for each node",
     Returns::Fixed(Schema::nodes(&LABELS)),
-    |_, _| Work {
-        step: "join labels",
-        holders: vec![Holder::exact(
-            "labels and roots",
-            Bytes::nodes(12).and(24),
-            &["labels"],
-        )],
-        readers: 1,
-        passes: vec![Pass::scan("labels", Times::exactly(1))],
+    |_, _| {
+        Work::one(
+            "join labels",
+            vec![Holder::exact(
+                "labels and roots",
+                Bytes::nodes(12).and(24),
+                &["labels"],
+            )],
+            1,
+            vec![Pass::scan("labels", Times::exactly(1))],
+        )
     },
     &Planned,
 )
@@ -91,15 +95,17 @@ pub static GROUPING: Entry = Entry::new(
     Category::Community,
     "a group for each node",
     Returns::Fixed(Schema::nodes(&GROUPS)),
-    |_, _| Work {
-        step: "find groups",
-        holders: vec![
-            Holder::upper("levels", Bytes::nodes(36)),
-            Holder::upper("quotient graphs", Bytes::ZERO.and_entries(24)),
-            Holder::upper("group tables", Bytes::ZERO.and_workers(200_000_000)),
-        ],
-        readers: 2,
-        passes: vec![Pass::scan("groups", Times::Between(1, 24))],
+    |_, _| {
+        Work::one(
+            "find groups",
+            vec![
+                Holder::upper("levels", Bytes::nodes(36)),
+                Holder::upper("quotient graphs", Bytes::ZERO.and_entries(24)),
+                Holder::upper("group tables", Bytes::ZERO.and_workers(200_000_000)),
+            ],
+            2,
+            vec![Pass::scan("groups", Times::Between(1, 24))],
+        )
     },
     &Planned,
 );
@@ -181,16 +187,16 @@ pub mod counting {
 
     /// The work of a run that holds `kept` for the entries it keeps.
     fn work(kept: Holder) -> Work {
-        Work {
-            step: "count and keep",
-            holders: vec![
+        Work::one(
+            "count and keep",
+            vec![
                 Holder::exact("counts", Bytes::nodes(8), &["counts"]),
                 kept,
                 Holder::upper("spare", Bytes::nodes(64)),
             ],
-            readers: 1,
-            passes: vec![Pass::scan("entries", Times::exactly(1))],
-        }
+            1,
+            vec![Pass::scan("entries", Times::exactly(1))],
+        )
     }
 
     /// What a kernel of these entries says at its checkpoint: `holders`, of the lists of
@@ -216,7 +222,7 @@ pub mod counting {
         let kept = Holder::upper(KEPT, Bytes::nodes(8).and_entries(8)).at_least(Bytes::nodes(8));
         let mut work = work(kept);
         let tables = Holder::upper("tables", Bytes::ZERO.and_workers(1 << 24));
-        work.holders.push(tables);
+        work.stages[0].holders.push(tables);
         work
     });
 
@@ -268,7 +274,8 @@ pub mod counting {
 }
 
 /// An operation whose entry declares a representation, as a crate of algorithms declares
-/// one: the length of each node's list. Its kernel reads that alone, and no list.
+/// one: the length of each node's list. Its kernel reads that alone, and no list, in two
+/// stages whose holders differ.
 #[allow(
     clippy::cast_precision_loss,
     reason = "counts of a test graph far below 2^53"
@@ -277,8 +284,9 @@ pub mod rating {
     use everygraph_core::{Memory, NodeArray};
     use everygraph_kernels::edge_map::{Error, Source, all, one_segment_mut};
     use everygraph_kernels::operation::{
-        Args, Building, BuiltValue, Bytes, Category, Column, ColumnSpec, Derived, Entry, Holder,
-        Kernel, KernelInput, Needs, Output, Pass, ResultColumnType, Returns, Schema, Times, Work,
+        Arg, Args, Building, BuiltValue, Bytes, Category, Column, ColumnSpec, Derived, Entry,
+        Holder, Kernel, KernelInput, Needs, Output, Param, Pass, ResultColumnType, Returns, Schema,
+        Stage, Times, Work, kind,
     };
 
     /// The length of each node's list: built in one scan, 8 bytes a node, with as many
@@ -331,20 +339,42 @@ pub mod rating {
         "the length of the node's list over the longest",
     )];
 
-    /// Each node's list as a share of the longest.
+    static PARAMS: [Param; 1] = [Param::flag(
+        "hoards",
+        false,
+        "whether it keeps what its first stage holds to its end, which its work does not say",
+    )];
+
+    const HOARDS: Arg<kind::Flag> = Arg::new(&PARAMS, "hoards");
+
+    /// Each node's list as a share of the longest: it holds 24 bytes a node to find the
+    /// longest, then the 8 of the result.
     pub static RATING: Entry = Entry::new(
         "rating",
         Category::Structure,
         "the length of each list over the longest",
         Returns::Fixed(Schema::nodes(&RATES)),
         |_, _| Work {
-            step: "rate the lists",
-            holders: vec![Holder::exact("rates", Bytes::nodes(8), &["rates"])],
-            readers: 0,
-            passes: Vec::new(),
+            stages: vec![
+                Stage {
+                    name: Some("comparing"),
+                    step: "find the longest list",
+                    holders: vec![Holder::exact("copies", Bytes::nodes(24), &["copies"])],
+                    readers: 0,
+                    passes: Vec::new(),
+                },
+                Stage {
+                    name: None,
+                    step: "rate the lists",
+                    holders: vec![Holder::exact("rates", Bytes::nodes(8), &["rates"])],
+                    readers: 0,
+                    passes: Vec::new(),
+                },
+            ],
         },
         &Rate,
     )
+    .params(&PARAMS)
     .needs(|_, _| Ok(Needs::OUT.own(&[&LENGTHS])));
 
     struct Rate;
@@ -352,15 +382,17 @@ pub mod rating {
     impl Kernel for Rate {
         fn run<S: Source>(
             &self,
-            _: &Args,
+            args: &Args,
             lanes: &KernelInput<'_, '_, '_, S>,
             memory: &Memory,
         ) -> Result<Output, Error> {
             let lengths: &NodeArray<u64> = lanes.own(&LENGTHS)?;
-            let longest = lengths.iter().fold(1, |a, &b| a.max(b)) as f64;
-            let rates = NodeArray::try_from_fn(memory, "rates", lengths.len(), |v| {
-                lengths[v] as f64 / longest
-            })?;
+            let n = lengths.len();
+            let copies = NodeArray::try_from_fn(memory, "copies", 3 * n, |i| lengths[i % n])?;
+            let longest = copies.iter().fold(1, |a, &b| a.max(b)) as f64;
+            let _hoard = args.get(HOARDS).then_some(copies);
+            let rates =
+                NodeArray::try_from_fn(memory, "rates", n, |v| lengths[v] as f64 / longest)?;
             Ok(Output::column("rate", Column::F64(rates)))
         }
     }

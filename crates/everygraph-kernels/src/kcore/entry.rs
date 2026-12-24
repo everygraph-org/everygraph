@@ -64,17 +64,17 @@ fn work(_: &Args, c: &Counts) -> Work {
             Bytes::nodes(8).and(16 * hubs),
         ));
     }
-    Work {
-        step: "peel cores",
+    Work::one(
+        "peel cores",
         holders,
-        readers: 2,
+        2,
         // The degrees, then the lists of each subround's nodes, and of those its local
         // queues take one at a time.
-        passes: vec![
+        vec![
             Pass::scan("degrees", Times::exactly(1)),
             Pass::mixed("peeling", Times::Open("a peel round at a time")),
         ],
-    }
+    )
 }
 
 struct Cores;

@@ -65,7 +65,7 @@ fn a_declared_representation_is_built_once_in_a_session() {
         };
         let (first, read) = run();
         assert_eq!(first.supply(LENGTHS), Some(planner::Supply::Build));
-        assert_eq!(stages(&first).last_chunk(), Some(&["measuring", "rating"]));
+        assert!(stages(&first).ends_with(&["measuring", "comparing", "rating"]));
         assert_eq!(
             step(&first, "measure each list"),
             Some(json!({"code": "built", "for": "calls"}))
@@ -75,7 +75,7 @@ fn a_declared_representation_is_built_once_in_a_session() {
         assert_eq!(read, stream.then_some(edges));
         let (second, read) = run();
         assert_eq!(second.supply(LENGTHS), Some(planner::Supply::Held));
-        assert_eq!(stages(&second), ["rating"]);
+        assert_eq!(stages(&second), ["comparing", "rating"]);
         assert_eq!(
             step(&second, "measure each list"),
             Some(json!({"code": "held", "for": "calls"}))
@@ -116,4 +116,49 @@ fn a_kept_declared_representation_is_dropped_when_it_does_not_fit_or_is_of_anoth
     assert!(plan.drops(LENGTHS));
     assert_eq!(got.unwrap()[2..], rates(&other));
     assert_eq!(kept(&session).len(), 1);
+}
+
+/// A kernel whose work has two stages of different holders is planned at its larger stage,
+/// not at their sum, and shows a step for each: a run that frees the first stage's state
+/// completes at the smallest budget, and one that holds both at once does not, though its
+/// plan is the same.
+#[test]
+fn a_work_of_two_stages_is_planned_at_the_larger() {
+    const N: u32 = 20_001;
+    let s = path(N);
+    let n = u64::from(N);
+    let of = |hoards| {
+        rating::RATING
+            .call([("hoards", Arg::Bool(hoards))])
+            .unwrap()
+    };
+    let (op, hoarding) = (of(false), of(true));
+    let force = Force {
+        tier: Some(Tier::Compressed),
+        ..ONE()
+    };
+    let reference = bits(&s.in_memory(&op).unwrap());
+    let smallest = named_budget_runs("two stages", &s, &op, force, &reference);
+    let plan = |op| planner::plan(op, &s.graph(), &machine(), &request(smallest, force)).unwrap();
+    let two = plan(&op);
+    let holders = |name| -> Vec<(&str, u64)> {
+        let stage = two.stages().iter().find(|s| s.name == name).unwrap();
+        let held = stage.holders.iter().filter(|h| h.most == Some(h.least));
+        held.map(|h| (h.name, h.least))
+            .filter(|(name, _)| *name != "graph indexes")
+            .collect()
+    };
+    let kept = ("length of each list", 8 * n);
+    assert_eq!(holders("comparing"), [("copies", 24 * n), kept]);
+    assert_eq!(holders("rating"), [("rates", 8 * n), kept]);
+    let steps = ["find the longest list", "rate the lists"];
+    for name in steps {
+        assert_eq!(
+            step(&two, name),
+            Some(json!({"code": "passes", "low": 0, "high": 0}))
+        );
+    }
+    assert_eq!(plan(&hoarding).peak_bytes(), smallest);
+    let (_, got, _) = planned_budget(&s, &hoarding, smallest, force, &mut Session::new());
+    assert!(matches!(got, Err(RunError::Kernel(_))), "{got:?}");
 }

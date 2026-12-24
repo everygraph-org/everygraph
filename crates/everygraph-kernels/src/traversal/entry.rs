@@ -92,9 +92,9 @@ fn needs(args: &Args, _: bool) -> Result<Needs, Unsupported> {
 /// (`Plan::scan_until`).
 fn work(_: &Args, c: &Counts) -> Work {
     let bottom_up = !c.directed || c.in_lists;
-    Work {
-        step: "search from the source",
-        holders: vec![
+    Work::one(
+        "search from the source",
+        vec![
             Holder::exact(
                 "distances, parents and frontier",
                 Bytes::nodes(8).and(2 * c.node_set()),
@@ -102,9 +102,9 @@ fn work(_: &Args, c: &Counts) -> Work {
             ),
             Holder::upper("node set tasks", Bytes::fixed(traversal_tasks(c.nodes))),
         ],
-        readers: if bottom_up { 2 } else { 1 },
-        passes: vec![Pass::mixed("levels", Times::Open("a level at a time"))],
-    }
+        if bottom_up { 2 } else { 1 },
+        vec![Pass::mixed("levels", Times::Open("a level at a time"))],
+    )
 }
 
 struct Search;

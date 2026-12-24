@@ -372,12 +372,25 @@ impl Pass {
     }
 }
 
-/// The counted work of a call on a graph of given counts.
+/// The counted work of a call on a graph of given counts: its stages, in the order a run
+/// goes through them. Its memory is that of its largest stage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Work {
+    /// At least one.
+    pub stages: Vec<Stage>,
+}
+
+/// A stage of a kernel's work: the holders it holds at once, and the passes it makes
+/// meanwhile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stage {
+    /// Its name in a plan (`^[a-z]{1,11}$`), which no other stage of the run has; `None`:
+    /// the operation's.
+    pub name: Option<&'static str>,
     /// What it does, as `explain` writes it: `compute ranks`.
     pub step: &'static str,
-    /// The holders of its state.
+    /// The holders of its state. One that lives through several stages is a holder of
+    /// each, under one name.
     pub holders: Vec<Holder>,
     /// The readers each worker holds on each list it reads.
     pub readers: u64,
@@ -386,21 +399,39 @@ pub struct Work {
 }
 
 impl Work {
-    /// The most blocks of `from` bytes or more its holders hold ([`Holder::blocks`]).
+    /// Work of one stage, named after its operation, which does `step`.
     #[must_use]
-    pub fn blocks(&self, counts: &Counts, from: u64) -> u64 {
-        self.holders.iter().map(|h| h.blocks(counts, from)).sum()
+    pub fn one(step: &'static str, holders: Vec<Holder>, readers: u64, passes: Vec<Pass>) -> Self {
+        Self {
+            stages: vec![Stage {
+                name: None,
+                step,
+                holders,
+                readers,
+                passes,
+            }],
+        }
+    }
+
+    /// The holders of its stages, in order.
+    pub fn holders(&self) -> impl Iterator<Item = &Holder> {
+        self.stages.iter().flat_map(|s| &s.holders)
+    }
+
+    /// The passes of its stages, in order.
+    pub fn passes(&self) -> impl Iterator<Item = &Pass> {
+        self.stages.iter().flat_map(|s| &s.passes)
     }
 
     /// How it reads: by frontiers when one pass does.
     #[must_use]
     pub fn access(&self) -> Access {
-        Access::of(&self.passes)
+        Access::of(self.passes())
     }
 
     /// All its passes: their sum, or the first that the structure sets.
     #[must_use]
     pub fn times(&self) -> Times {
-        Times::of(&self.passes)
+        Times::of(self.passes())
     }
 }

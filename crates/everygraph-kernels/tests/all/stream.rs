@@ -569,8 +569,7 @@ fn every_operation_reads_its_counted_passes() {
                 let (read_in, data_in) =
                     inn.map_or((0, 0), |i| (i.counted.take(), i.counted.len()));
                 let fixed: u64 = work
-                    .passes
-                    .iter()
+                    .passes()
                     .filter_map(|pass| match pass.times {
                         Times::Between(a, b) if a == b => Some(a),
                         _ => None,
