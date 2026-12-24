@@ -174,6 +174,13 @@ pub(crate) struct Written {
 }
 
 impl Written {
+    /// The most heap that a file being written holds, beside the value itself: its count,
+    /// shared with the writer that gives it back, and its entry in the list of the files,
+    /// which has room for four at first and holds two copies of itself while it doubles. They
+    /// stay after the file closes, until the next one is made.
+    pub(crate) const HEAP_BYTES: usize =
+        2 * size_of::<usize>() + size_of::<Pending>() + 4 * size_of::<Weak<Pending>>();
+
     /// The count of `file`, which it now owns with the claim of its sink, if any.
     pub(crate) fn new(file: File, claim: Option<Claim>) -> Self {
         let counted = cfg!(target_os = "linux") && file.metadata().is_ok_and(|m| has_pages(&m));
@@ -407,27 +414,27 @@ fn room() -> u64 {
 }
 
 /// Writes back the files with the most bytes first, and waits for them, until `bytes`
-/// are off the count or none is left. A failed writeback is kept for its file.
+/// are off the count or none is left. A failed writeback is kept for its file. It holds
+/// no list of the files: it runs where memory is short.
 pub(crate) fn give_back(bytes: u64) {
-    let mut files: Vec<(u64, Weak<Pending>)> = lock()
-        .iter()
-        .filter_map(|f| {
-            let held = f.upgrade()?.bytes.load(Acquire);
-            (held > 0).then(|| (held, Weak::clone(f)))
-        })
-        .collect();
-    files.sort_unstable_by_key(|f| std::cmp::Reverse(f.0));
     let mut given = 0;
-    for (_, file) in files {
-        if given >= bytes {
-            break;
-        }
+    while given < bytes {
         // One file held at a time, while it is written back (`Written::into_file`).
-        if let Some(file) = file.upgrade() {
-            let held = Holding(Some(file));
-            given += held.0.as_ref().map_or(0, |file| file.write_back());
-        }
+        let Some(file) = largest() else { break };
+        let held = Holding(Some(file));
+        given += held.0.as_ref().map_or(0, |file| file.write_back());
     }
+}
+
+/// The file with the most bytes not yet written back.
+fn largest() -> Option<Arc<Pending>> {
+    lock()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .map(|file| (file.bytes.load(Acquire), file))
+        .filter(|(bytes, _)| *bytes > 0)
+        .max_by_key(|(bytes, _)| *bytes)
+        .map(|(_, file)| file)
 }
 
 /// A file held for its writeback, let go when dropped, also by a panic.
