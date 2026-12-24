@@ -159,10 +159,10 @@ fn block_bytes<const N: usize>(
     Ok((bytes, n))
 }
 
-/// A block that declares more than [`MAX_BLOCK`] bytes, in its size or in its literals
-/// and sequences.
-fn larger() -> FrameError {
-    FrameError::Damaged("a zstd block declares more than 128 KiB".to_owned())
+/// A block that declares, or decodes to, more than the `most` bytes a block of its frame
+/// may.
+fn larger(most: u64) -> FrameError {
+    FrameError::Damaged(format!("a zstd block of more than {most} bytes"))
 }
 
 /// Checks the headers of the compressed block `block`: one whose literals (RFC 8878
@@ -204,7 +204,7 @@ fn sections(source: &impl ByteSource, block: Range<u64>) -> Result<(), FrameErro
     };
     // Each sequence copies a match of 3 bytes or more (RFC 8878 § 3.1.1.3.2.1.1).
     if literals + 3 * sequences > MAX_BLOCK {
-        return Err(larger());
+        return Err(larger(MAX_BLOCK));
     }
     if kind == 2 {
         // The weights of a Huffman table, under 128 bytes of FSE (RFC 8878 § 4.2.1.2).
@@ -394,7 +394,7 @@ pub(crate) fn walk_frame(
         let size = u64::from(block >> 3);
         let kind = (block >> 1) & 3;
         if size > MAX_BLOCK {
-            return Err(larger());
+            return Err(larger(MAX_BLOCK));
         }
         pos += 3 + if kind == 1 { 1 } else { size };
         frame.decoded += match kind {
@@ -482,8 +482,9 @@ impl<R: Read> FrameReader<R> {
             )
             .map_err(io::Error::other)?;
         let decoded = widen(self.decoder.can_collect() - held);
-        if decoded > MAX_BLOCK.min(widen(self.history)) {
-            return Err(larger());
+        let most = MAX_BLOCK.min(widen(self.history));
+        if decoded > most {
+            return Err(larger(most));
         }
         Ok(())
     }
@@ -608,7 +609,11 @@ mod tests {
             assert!(literals.iter().all(|&b| b == b'x'));
 
             let past = frame(window, most - MATCH + 1);
-            assert!(matches!(decode(&past), Err(FrameError::Damaged(_))));
+            let refused = decode(&past).unwrap_err().to_string();
+            assert!(
+                refused.contains(&format!("more than {most} bytes")),
+                "{refused}"
+            );
             let mut content = Vec::new();
             ruzstd::decoding::StreamingDecoder::new(&past[..])
                 .unwrap()
