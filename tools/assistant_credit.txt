@@ -1,0 +1,2 @@
+^[[:space:]]*co-authored-by:.*(claude|anthropic)
+^[^[:alnum:]]*generated with .{0,3}claude

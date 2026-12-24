@@ -29,7 +29,8 @@ cd "$tmp/repo"
 git config user.name test; git config user.email test@example.org
 mkdir -p tools/hooks
 cp "$src/tools/merge.sh" "$src/tools/promote.sh" "$src/tools/green_tree.sh" "$src/tools/changed_crates.py" tools/
-cp "$src/tools/hooks/pre-push" tools/hooks/
+cp "$src/tools/hooks/pre-push" "$src/tools/hooks/commit-msg" tools/hooks/
+cp "$src/tools/assistant_credit.txt" tools/
 printf 'one\ntwo\n' >base.txt
 git add -A; git commit -q -m base; git push -q origin dev
 for b in a b bad d; do
@@ -188,6 +189,16 @@ expect "no main branch: promote says so" "promote: no main branch" "$(GREEN=$fir
 git push -q --no-verify origin "$first:refs/heads/main"
 out=$(git push -q origin dev:main 2>&1 | head -n 1 || true)
 expect "the pre-push hook refuses a push to main" "pre-push: only tools/promote.sh pushes to main" "$out"
+git switch -q -c credit; echo c >c.txt; git add c.txt
+msg=$'credit\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nCo-Authored-By: A Person <a@example.org>'
+git commit -q -m "$msg"
+expect "the commit-msg hook takes out an assistant's credit and keeps a person's" \
+  $'credit\n\nCo-Authored-By: A Person <a@example.org>' "$(git log -1 --format=%B)"
+git commit -q --amend --no-verify -m "$msg"
+out=$(git push -q origin credit 2>&1 | head -n 1 || true)
+expect "the pre-push hook refuses a commit that credits an assistant" \
+  "pre-push: the message of $(git rev-parse HEAD) credits an assistant: take the line out" "$out"
+git switch -q dev
 expect "a dry run says where main would move" "promote: main would move $first -> $(git rev-parse dev)" \
   "$(GREEN=$(git rev-parse dev) tools/promote.sh --dry-run)"
 expect "promote moves main to the green commit" "promote: main $first -> $(git rev-parse dev)" \

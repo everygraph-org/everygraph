@@ -4,7 +4,8 @@
 # Before a push: `tools/gate.sh fast` when a pushed ref changes code (any file outside the
 # paths that ci.yml ignores: *.md, docs/, plan/, design/, lab/, bench/results/, LICENSE*),
 # or has no base in origin/dev, on the working tree. A push to `main` is refused unless
-# tools/promote.sh makes it.
+# tools/promote.sh makes it, and so is a push of a new commit whose message credits an
+# assistant (tools/assistant_credit.txt).
 # Enabled for every worktree by `git config core.hooksPath tools/hooks`.
 set -euo pipefail
 zero=0000000000000000000000000000000000000000
@@ -18,6 +19,11 @@ while read -r _ local_sha remote_ref remote_sha; do
   if [ "$remote_sha" = $zero ] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
     remote_sha=$(git merge-base origin/dev "$local_sha" 2>/dev/null) || { code=1; continue; }
   fi
+  for commit in $(git rev-list "$local_sha" --not --remotes=origin); do
+    if git log -1 --format=%B "$commit" | grep -qiEf tools/assistant_credit.txt; then
+      echo "pre-push: the message of $commit credits an assistant: take the line out" >&2; exit 1
+    fi
+  done
   files=$(git diff --name-only "$remote_sha" "$local_sha")
   if [ -n "$files" ] && grep -qvE '(\.md$|^docs/|^plan/|^design/|^lab/|^bench/results/|^LICENSE)' <<<"$files"; then
     code=1
