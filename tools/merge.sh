@@ -13,16 +13,16 @@
 # In order: tools/promote.sh; fetch, and record the tip of origin/dev; only open pull requests
 # of this repository's branches by the account the coordinator works as (`gh api user`: the
 # gate runs their code on this host) that close no issue with a box they do not tick
-# (tools/record.py --check); in the worktree, reset to the tip, then `git merge --squash` and
-# one commit per pull request (one that does not apply is left out); the gate on the result,
-# unless tools/green_tree.sh has that tree green with the flags it needs. Green and origin/dev
-# still at the tip: `gh pr merge --squash --match-head-commit` in the same order (the commit is
-# the title and the number, its body only the pull request's own closing keywords),
-# tools/start.sh --release of each branch, and the record in the issues (tools/record.py: the
-# ticked boxes, the new ones, the closed issues), then the tree of origin/dev must be the
-# tested tree, or the script stops and runs the gate on origin/dev. Last, the document checks
-# that read GitHub, whose findings are printed. Red: a batch is tested again as halves, so that
-# only the failing pull requests stay out.
+# (tools/record.py --check, one pull request at a time); in the worktree, reset to the tip,
+# then `git merge --squash` and one commit per pull request (one that does not apply is left
+# out); the gate on the result, unless tools/green_tree.sh has that tree green with the flags
+# it needs. Green and origin/dev still at the tip: `gh pr merge --squash --match-head-commit`
+# in the same order (the commit is the title and the number, its body only the pull request's
+# own closing keywords), tools/start.sh --release of each branch, and the record in the issues
+# (tools/record.py: the ticked boxes, the new ones, the closed and the reopened issues), then
+# the tree of origin/dev must be the tested tree, or the script stops and runs the gate on
+# origin/dev. Last, the document checks that read GitHub, whose findings are printed. Red: a
+# batch is tested again as halves, so that only the failing pull requests stay out.
 #
 # EVERYGRAPH_MERGE_WT      the kept worktree (default merge-wt beside $EVERYGRAPH_DATA)
 # EVERYGRAPH_MERGE_GATE    the gate command, run in the worktree (default tools/gate.sh merge,
@@ -36,7 +36,9 @@
 # <common git dir>/everygraph-merge-logs/. The last line is one of
 #   merge: merged N... | merge: tested N... (dry run)    then any of
 #   red N log=PATH | conflict N... | refused N... | unmerged N |
-#   unrecorded N... (GitHub failed: run tools/record.py N... again)
+#   reopened N... (an issue is open that N closed, or was closed before a BOX line of N:
+#   its lines are above) |
+#   unrecorded N... (the record is not complete: read why, then run tools/record.py N...)
 #   merge: nothing | merge: busy | merge: moved | merge: mismatch ... log=PATH
 # Status 0 when every pull request asked for was merged (tested in a dry run).
 set -euo pipefail
@@ -139,7 +141,7 @@ for it in "${items[@]}"; do
   branch[$it]=$(jq -r .headRefName <<<"$json")
   body[$it]=$(jq -r .body <<<"$json" | python3 tools/record.py --keywords)
   if ! python3 tools/record.py --check "$it" >&2; then
-    say "refused #$it: tick each met box in its body with its evidence, move the others to an open issue (BOX #N: ...), or write Part of"
+    say "refused #$it: tick each met box in its body with its evidence, move the others to an open issue (BOX #N: ...), or write Part of; a BOX line names an issue"
     refused+=("$it"); continue
   fi
   labels+=("$it")
@@ -249,7 +251,13 @@ for l in "${accepted[@]}"; do
   done
 done
 [ ${#merged[@]} -gt 0 ] || { echo "merge: nothing$rest"; exit 1; }
-python3 tools/record.py "${merged[@]}" 9>&- >&2 || { rest+=" unrecorded ${merged[*]}"; status=1; }
+unrecorded=() reopened=()
+for l in "${merged[@]}"; do
+  code=0; python3 tools/record.py "$l" 9>&- >&2 || code=$?
+  case $code in 0) ;; 3) reopened+=("$l") ;; *) unrecorded+=("$l") ;; esac
+done
+[ ${#reopened[@]} = 0 ] || { rest+=" reopened ${reopened[*]}"; status=1; }
+[ ${#unrecorded[@]} = 0 ] || { rest+=" unrecorded ${unrecorded[*]}"; status=1; }
 
 # The tree GitHub made must be the tree the gate tested, prefix by prefix.
 git fetch -q origin dev

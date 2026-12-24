@@ -55,7 +55,7 @@ def plan(issues: list[dict], owner: str) -> dict[int, dict]:
 
 
 def open_boxes(body: str) -> list[str]:
-    return [m.group(2) for m in map(BOX.match, body.splitlines()) if m and m.group(1) == " "]
+    return [m.group(2) for m in map(BOX.match, body.split("\n")) if m and m.group(1) == " "]
 
 
 def labels(issue: dict) -> set[str]:
@@ -68,5 +68,5 @@ def priority(issue: dict) -> str:
 
 def waits_on(body: str) -> list[int]:
     """The issues that the "**Depends on**" lines of BODY name."""
-    return sorted({int(n) for line in body.splitlines() if line.startswith(DEPENDS)
+    return sorted({int(n) for line in body.split("\n") if line.startswith(DEPENDS)
                    for n in re.findall(r"(?<!PR )(?<![\w/&#])#(\d+)\b", line)})
