@@ -162,3 +162,41 @@ fn a_work_of_two_stages_is_planned_at_the_larger() {
     let (_, got, _) = planned_budget(&s, &hoarding, smallest, force, &mut Session::new());
     assert!(matches!(got, Err(RunError::Kernel(_))), "{got:?}");
 }
+
+/// The forward lists of triangles on a directed graph whose file lacks its in-lists: the
+/// first call builds the in-lists, the projection from them, and the forward lists from
+/// it. A second call reads the forward lists alone: it builds nothing, supplies no list,
+/// and completes in a budget that drops the others, whose bits are the same.
+#[test]
+fn a_second_count_of_triangles_reads_the_forward_lists_alone() {
+    let full = directed(300, 6000, 6);
+    let mut s = directed(300, 6000, 6);
+    s.inn = None;
+    let op = call("triangles", Vec::new());
+    let forward = Representation::Own(op.needs(true).unwrap().declared()[0]);
+    let lists = [Representation::InLists, Representation::Projection];
+    let reference = bits(&full.in_memory(&op).unwrap());
+    let mut session = Session::new();
+    let (first, got, _) = planned(&s, &op, PLENTY, ONE(), &mut session);
+    assert_eq!(got.unwrap(), reference);
+    let built = ["transposing", "merging", "orienting"];
+    let counted = ["triangles", "clustering"];
+    assert_eq!(stages(&first), [&built[..], &counted[..]].concat());
+    assert!(first.builds(forward) && lists.iter().all(|&rep| first.builds(rep)));
+    let held = |session: &Session| session.held().map(|(rep, _)| rep).collect::<Vec<_>>();
+    assert_eq!(held(&session), [lists[0], lists[1], forward]);
+    let beside = session.held_bytes() - session.held().last().unwrap().1;
+    let mut again = |budget| {
+        let (plan, got, _) = planned(&s, &op, budget, ONE(), &mut session);
+        assert_eq!(got.unwrap(), reference);
+        assert_eq!(stages(&plan), counted);
+        assert_eq!(plan.supply(forward), Some(planner::Supply::Held));
+        assert!(lists.iter().all(|&rep| plan.supply(rep).is_none()));
+        (plan, held(&session))
+    };
+    let (second, kept) = again(PLENTY);
+    assert_eq!(kept.len(), 3);
+    let alone = second.peak_bytes() - beside;
+    let (_, kept) = again(alone);
+    assert_eq!(kept, [forward]);
+}

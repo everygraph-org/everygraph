@@ -24,7 +24,7 @@ use everygraph_io::FileRange;
 use everygraph_kernels::components::{WccOptions, wcc};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, FRONTIER_GRAIN, Node, Settings, Source};
 use everygraph_kernels::operation::{
-    Call, Counts, Fact, KernelInput, Output, Representation, Times, Usage,
+    Call, Counts, Fact, KernelInput, Output, Pass, Representation, Times, Usage,
 };
 use everygraph_oracle::generators::{Decorations, Family, GraphSpec, generate};
 use everygraph_oracle::graph::{Duplicates, SelfLoops, Semantics};
@@ -559,8 +559,15 @@ fn every_operation_reads_its_counted_passes() {
                     repeats: false,
                     workers: 4,
                 };
+                // What it reads: the builds of the representations its entry declares, then
+                // its kernel.
+                let builds = needs
+                    .declared()
+                    .iter()
+                    .flat_map(|d| (d.work)(&counts).passes);
                 let work = call.work(&counts);
-                let Times::Between(low, high) = work.times() else {
+                let passes: Vec<Pass> = builds.chain(work.passes().copied()).collect();
+                let Times::Between(low, high) = Times::of(&passes) else {
                     continue;
                 };
                 let weighted = needs.reads(Representation::Events);
@@ -568,8 +575,8 @@ fn every_operation_reads_its_counted_passes() {
                 let (read_out, data_out) = (out.counted.take(), out.counted.len());
                 let (read_in, data_in) =
                     inn.map_or((0, 0), |i| (i.counted.take(), i.counted.len()));
-                let fixed: u64 = work
-                    .passes()
+                let fixed: u64 = passes
+                    .iter()
                     .filter_map(|pass| match pass.times {
                         Times::Between(a, b) if a == b => Some(a),
                         _ => None,

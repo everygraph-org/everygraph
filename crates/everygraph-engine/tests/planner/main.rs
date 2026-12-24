@@ -1044,29 +1044,8 @@ fn check_call(name: &str, s: &Stored, full: &Stored, op: &Call) -> usize {
             }
         }
     }
-    // The smallest budget is the one of a single thread, on the map or, where a
-    // scan's stream needs less (it does not read the data part through the map), on
-    // that stream: it runs; a byte less is refused before any reservation, naming it.
-    let one = Force {
-        threads: Some(threads(1)),
-        ..Force::default()
-    };
-    let peak = |budget, force| {
-        let (plan, _, _) = planned(s, op, budget, force, &mut Session::new());
-        (plan.peak_bytes(), plan.regime())
-    };
-    let (on_map, _) = peak(PLENTY, one);
-    let smallest = if peak(1, Force::default()).1 == Regime::Streamed {
-        let stream = Force {
-            regime: Some(Regime::Streamed),
-            ..one
-        };
-        let (on_stream, _) = peak(1, stream);
-        assert!(on_stream < on_map, "{name} {}", op.name());
-        on_stream
-    } else {
-        on_map
-    };
+    // The smallest budget runs; a byte less is refused before any reservation, naming it.
+    let smallest = smallest_budget(s, op);
     let (plan, _, _) = planned(s, op, smallest, Force::default(), &mut Session::new());
     assert!(plan.fits(), "{name} {}", op.name());
     if plan.bounded() {
@@ -1083,6 +1062,29 @@ fn check_call(name: &str, s: &Stored, full: &Stored, op: &Call) -> usize {
         "{name}"
     );
     1
+}
+
+/// The smallest budget of `op` on `s`: the one of a single thread, on the map or, where a
+/// scan's stream needs less (it does not read the data part through the map), on that
+/// stream.
+fn smallest_budget(s: &Stored, op: &Call) -> u64 {
+    let plan =
+        |budget, force| planner::plan(op, &s.graph(), &machine(), &request(budget, force)).unwrap();
+    let one = Force {
+        threads: Some(threads(1)),
+        ..Force::default()
+    };
+    let on_map = plan(PLENTY, one).peak_bytes();
+    if plan(1, Force::default()).regime() != Regime::Streamed {
+        return on_map;
+    }
+    let stream = Force {
+        regime: Some(Regime::Streamed),
+        ..one
+    };
+    let on_stream = plan(1, stream).peak_bytes();
+    assert!(on_stream < on_map, "{}", op.name());
+    on_stream
 }
 
 /// The refusal of `op` on `s` with `force` names a smallest budget, and so does the

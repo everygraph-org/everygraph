@@ -731,15 +731,7 @@ fn the_estimate_is_monotone_in_the_budget() {
             let plan = |b| {
                 planner::plan(&op, &s.graph(), &machine(), &request(b, Force::default())).unwrap()
             };
-            let smallest = {
-                let one = Force {
-                    threads: Some(threads(1)),
-                    ..Force::default()
-                };
-                planner::plan(&op, &s.graph(), &machine(), &request(PLENTY, one))
-                    .unwrap()
-                    .peak_bytes()
-            };
+            let smallest = smallest_budget(&s, &op);
             let mut last: Option<Plan> = None;
             for k in 1..=64 {
                 let budget = smallest / 2 + smallest * k / 16;
