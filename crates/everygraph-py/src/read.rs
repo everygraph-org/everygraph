@@ -618,12 +618,14 @@ fn make(
                 memory.reserve(purpose, MemoryKind::Anonymous, plain_bytes)
             })
             .transpose()
-            .map_err(|refused| error::budget(&refused, limit).text("temp_dir", root.display()))?;
+            .map_err(|refused| {
+                Fail::from(error::budget(&refused, limit).text("temp_dir", root.display())).begun()
+            })?;
         // The copy is opened within the read's ledger, which the plan holds no more.
         let plain = TextReader::open_within(copy, &ask.text, &memory)
             .map_err(|e| build.end(&job, WriteError::Build(e.into())))?;
         let sample = take_sample(&plain, &sampling)
-            .map_err(|e| error::text(input, limit, e))?
+            .map_err(|e| build.end(&job, WriteError::Build(e.into())))?
             .unwrap_or_else(|| Sample::new(&plain, 0, 0));
         let admitted = build.admit(&sample, Admission::Copied(plain_bytes))?;
         build.write(&job, &plain, admitted, target)?
@@ -633,9 +635,10 @@ fn make(
     let wrote = native::written(&job.wrote(), report.edges).to_string();
     drop(job);
     let graph = match written {
-        Written::File(path, _) => graph::open_path(&path, Arc::clone(&run.budget), limit)?,
-        Written::Memory(bytes) => graph::in_memory(bytes, Arc::clone(&run.budget), limit)?,
-    };
+        Written::File(path, _) => graph::open_path(&path, Arc::clone(&run.budget), limit),
+        Written::Memory(bytes) => graph::in_memory(bytes, Arc::clone(&run.budget), limit),
+    }
+    .map_err(Fail::begun)?;
     Ok((graph, Some((report, wrote))))
 }
 

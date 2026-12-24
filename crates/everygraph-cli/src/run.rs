@@ -915,7 +915,7 @@ fn kernel_failure(
         RunError::Threads(e) => failure::threads(&e),
         RunError::Refused(r) => refused(&r, op, graph),
         RunError::Kernel(Error::Memory(MemoryError::Budget(refused))) => match plan {
-            Some(plan) => failure::overrun(op.name(), limits, &refused, plan, graph),
+            Some(plan) => failure::overrun(op.name(), limits, &refused, Some((plan, graph))),
             None => failure::memory(op.name(), limits, &refused).key("when", "checkpoint"),
         }
         .on_existing_file(),

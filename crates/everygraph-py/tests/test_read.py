@@ -7,6 +7,7 @@ import base64
 import gzip
 import pathlib
 import random
+import tempfile
 
 import pyarrow as pa
 import pytest
@@ -456,9 +457,12 @@ def test_a_read_refused_at_its_cut_ends_its_events_with_the_refusal(tmp_path, va
     cut, ends its events with the refusal at the checkpoint: the exact smallest budget of an
     undirected graph, which works, and none for a directed one, whose in-adjacency is
     counted once its out-adjacency is written."""
-    rows = [(i, i + 1_000_000) for i in range(250_000)]
+    # The first rows show no node with many edges, and 1,500,000 rows of node 0 follow:
+    # only the cut knows its list, the longest.
+    rows = [(i % 100_000, (i * 7_919 + 1) % 100_000) for i in range(250_000)]
+    rows += [(0, i % 100_000) for i in range(1_500_000)]
+    path = write_edges(tmp_path / "hub.csv", rows)
     for directed in (False, True):
-        path = write_edges(tmp_path / f"directed-{directed}.csv", rows)
 
         def read(memory):
             events = []
@@ -468,21 +472,12 @@ def test_a_read_refused_at_its_cut_ends_its_events_with_the_refusal(tmp_path, va
                 return e, events
             return None, events
 
-        # Refused before any work below the least admitted, and complete from the smallest
-        # budget that works: between the two, refused at the cut.
+        # Refused before any work, and at the cut in the least admitted.
         refused, _ = read(10**6)
-        low, budget = 10**6, refused.ways_forward[-1].needs_bytes
-        high = budget
-        while True:
-            refused, events = read(budget)
-            if refused is not None and refused.when == "checkpoint":
-                break
-            if refused is None:
-                high = budget
-            else:
-                low = budget
-            assert high - low > 1, "no budget reaches the cut and is refused there"
-            budget = (low + high) // 2
+        assert "when" not in refused.to_dict()
+        budget = refused.ways_forward[-1].needs_bytes
+        refused, events = read(budget)
+        assert refused.when == "checkpoint"
         for event in events:
             validate(event, "urn:everygraph:schema:event:1")
         assert (events[0]["event"], events[-1]["event"]) == ("plan", "error")
@@ -494,6 +489,54 @@ def test_a_read_refused_at_its_cut_ends_its_events_with_the_refusal(tmp_path, va
         else:
             assert error["smallest_budget_bytes"] == error["needs_bytes"] > budget
             assert read(error["smallest_budget_bytes"])[0] is None
+
+
+def test_a_reservation_refused_during_a_read_is_a_refusal_at_a_checkpoint(tmp_path, validate):
+    """P-22, M-5: memory that the ledger refuses once the read has begun has the document of
+    a refusal at a checkpoint, of the operation `ingest`: what the build held and asked for,
+    and no smallest budget, which the run does not know. Nothing is written."""
+    from everygraph import _errors, _native
+
+    fields = {"step": "item counts", "needs_bytes": 4_000_000, "available_bytes": 1_000_000,
+              "budget_bytes": 40_000_000, "kind": "overrun", "operation": "ingest"}
+    with pytest.raises(eg.InsufficientBudget) as e:
+        _errors.raise_native(_native.NativeError("InsufficientBudget", fields), "read", 'eg.read("e.csv")',
+                             written=True)
+    document = e.value.to_dict()
+    validate(document, "urn:everygraph:schema:error:1")
+    assert e.value.when == document["when"] == "checkpoint"
+    assert (document["step"], document["needs_bytes"], document["budget_bytes"]) == ("ingest", 43_000_000, 40_000_000)
+    assert document["smallest_budget_bytes"] is None and document["changed"] is False
+    assert document["message"] == "read() needs at least 43.0 MB; the budget is 40.0 MB."
+    (way,) = e.value.ways_forward
+    assert way.python == 'eg.read("e.csv", memory="100MB")' and way.needs_bytes >= 43_000_000
+    assert str(e.value).splitlines()[-1] == "Nothing was written."
+
+
+@pytest.mark.skipif(not pathlib.Path("/dev/shm").is_dir(), reason="needs a file system held in memory")
+def test_a_plain_copy_that_its_budget_cannot_hold_is_refused_at_a_checkpoint(tmp_path, validate):
+    """P-18, P-22: scratch in memory counts against the budget. The plain copy of a compressed
+    input is known only once it is written, so a read that cannot hold it is refused then, with
+    a disk as the first way forward, and leaves nothing there."""
+    path = tmp_path / "repeated.csv.gz"
+    path.write_bytes(gzip.compress(b"1,2\n" * 10_000_000))
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as scratch:
+
+        def refused(memory):
+            events = []
+            with pytest.raises(eg.InsufficientBudget) as e:
+                eg.read(path, memory=memory, threads=1, temp_dir=scratch, progress=events.append)
+            assert events[-1]["error"] == e.value.to_dict()
+            validate(events[-1], "urn:everygraph:schema:event:1")
+            return events[-1]["error"]
+
+        before = refused("1MB")
+        assert "when" not in before
+        document = refused(before["ways_forward"][-1]["needs_bytes"])
+        assert document["when"] == "checkpoint" and document["needs_bytes"] == 40_000_000
+        assert "the plain copy of the input" in document["step"]
+        assert "temp_dir=" in document["ways_forward"][0]["python"]
+        assert not list(pathlib.Path(scratch).iterdir())
 
 
 def test_ctrl_c_is_a_plain_keyboard_interrupt_and_leaves_no_file(tmp_path, monkeypatch, capsys):

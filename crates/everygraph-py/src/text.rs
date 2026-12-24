@@ -192,7 +192,7 @@ pub(crate) fn message(
         ("InsufficientBudget", Some("overrun")) => catalogue::overrun(
             Surface::Python,
             &Shortfall {
-                step: operation,
+                step: f["operation"].as_str().unwrap_or(operation),
                 ..shortfall
             },
             f["counted_bytes"].as_u64(),
