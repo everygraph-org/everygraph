@@ -75,6 +75,7 @@ use everygraph_core::{
 };
 
 use crate::text::{Batch, Ids, OnInvalid, Strings, TimeUnit, truncate};
+use crate::zstd::decoder_bytes;
 use cells::{id, push_id, time, weight};
 use decode::{Cell, column_bytes, value_bytes};
 use meta::{Codec, Footer, MAGIC, Physical, Unit};
@@ -93,12 +94,12 @@ const DECODER: u64 = 32 << 10;
 
 /// Bytes a decompressor holds beside its output, for pages (the dictionary's too) of at
 /// most `page` bytes and `compressed` compressed bytes: zlib-rs's state and window and
-/// the buffer of `flate2`'s reader for gzip; [`pages::zstd_decoder`] for zstd.
+/// the buffer of `flate2`'s reader for gzip; [`decoder_bytes`] for zstd.
 fn codec_bytes(codec: Codec, page: usize, compressed: usize) -> u64 {
     match codec {
         Codec::Uncompressed | Codec::Snappy => 0,
         Codec::Gzip => 256 << 10,
-        Codec::Zstd => pages::zstd_decoder(page, compressed),
+        Codec::Zstd => decoder_bytes(widen(page), widen(compressed)),
     }
 }
 

@@ -73,7 +73,6 @@ use std::ops::Range;
 
 use everygraph_core::{ByteSource, Memory, MemoryKind, Pages, ReadError, Reservation, par, widen};
 
-pub(crate) use decompress::{Frame, check_checksum, walk_frame, zstd_decoder};
 pub use options::{
     ColumnSelector, Compression, Delimiter, Header, IdType, Layout, OnInvalid, TextOptions,
     TimeUnit,

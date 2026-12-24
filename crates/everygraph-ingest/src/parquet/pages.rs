@@ -18,14 +18,13 @@ use flate2::read::MultiGzDecoder;
 use parquet::basic::Encoding;
 use parquet::column::page::{Page, PageMetadata, PageReader};
 use parquet::errors::ParquetError as DecodeError;
-use ruzstd::decoding::StreamingDecoder;
 
 use super::check::{self, Checked};
 use super::meta::{Chunk, Codec, Leaf, Physical};
 use super::thrift::{Input, Malformed};
 use super::{ParquetError, invalid, unsupported};
 use crate::ids::{self, Buf};
-use crate::text::{Frame, check_checksum, walk_frame};
+use crate::zstd::{Frame, FrameReader, walk_frame};
 
 /// The kinds of page (`PageType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -789,24 +788,20 @@ fn decompress(codec: Codec, input: &[u8], out: &mut [u8]) -> Result<(), ParquetE
             let source = MemorySource::new(input);
             let (mut at, mut filled) = (0_u64, 0_usize);
             while at < source.len() {
-                let end = match walk_frame(&source, at, u64::MAX).map_err(|_| damaged("zstd"))? {
+                let frame = match walk_frame(&source, at, u64::MAX).map_err(|_| damaged("zstd"))? {
                     Frame::Skippable(end) => {
                         at = end;
                         continue;
                     }
-                    Frame::Data(end, _) => end,
+                    Frame::Data(frame) => frame,
                     Frame::Larger => unreachable!("no frame is larger than u64::MAX"),
                 };
-                let frame = &input[index(at)..index(end)];
-                let room = out.len() - filled;
-                let mut decoder =
-                    StreamingDecoder::new(within(frame, room)).map_err(|_| damaged("zstd"))?;
-                if decoder.decoder.content_size() > widen(room) {
-                    return Err(wrong());
-                }
-                filled += fill(&mut decoder, &mut out[filled..], || damaged("zstd"))?;
-                check_checksum(&decoder.decoder).map_err(|_| damaged("zstd"))?;
-                at = end;
+                let blocks = &input[index(frame.blocks.start)..index(frame.blocks.end)];
+                let out = &mut out[filled..];
+                let mut content = FrameReader::new(blocks, &frame, widen(out.len()))
+                    .map_err(|_| damaged("zstd"))?;
+                filled += fill(&mut content, out, || damaged("zstd"))?;
+                at = frame.blocks.end;
             }
             if filled != out.len() {
                 return Err(wrong());
@@ -814,44 +809,6 @@ fn decompress(codec: Codec, input: &[u8], out: &mut [u8]) -> Result<(), ParquetE
         }
     }
     Ok(())
-}
-
-/// The zstd frame `frame` with a window of at most `room` bytes, rounded up to a window
-/// a frame header can state: a valid frame decodes to `room` bytes or fewer and no match
-/// reaches before its start, so a larger window changes nothing it decodes to, and only
-/// lets the decoder hold more of a damaged one (libzstd's one-shot decoder keeps no
-/// history beyond its output either). A frame of one segment states its content size as
-/// its window: the caller checks it.
-fn within(frame: &[u8], room: usize) -> impl Read + '_ {
-    let mut head = [0; 6];
-    head.copy_from_slice(&frame[..6]);
-    if head[4] & 0x20 == 0 {
-        head[5] = head[5].min(window(room));
-    }
-    std::io::Cursor::new(head).chain(&frame[6..])
-}
-
-/// The smallest window descriptor of `bytes` or more (RFC 8878 § 3.1.1.1.2): a power of
-/// two from 2^10 in its high five bits, and eighths of it in its low three. Descriptors
-/// order as the windows they state.
-fn window(bytes: usize) -> u8 {
-    let bytes = bytes.max(1 << 10);
-    let exponent = bytes.ilog2() - 10;
-    let eighths = (bytes - (1 << (exponent + 10))).div_ceil(1 << (exponent + 7));
-    // Eight eighths make the next exponent.
-    u8::try_from((exponent << 3) as usize + eighths).expect("pages are below 2 GiB")
-}
-
-/// The bytes the window descriptor `descriptor` states.
-fn window_bytes(descriptor: u8) -> u64 {
-    let base = 1_u64 << (10 + (descriptor >> 3));
-    base + base / 8 * u64::from(descriptor & 7)
-}
-
-/// What a zstd decoder holds for a page of at most `page` bytes and `compressed`
-/// compressed bytes: one of the window [`within`] leaves.
-pub(super) fn zstd_decoder(page: usize, compressed: usize) -> u64 {
-    crate::text::zstd_decoder(window_bytes(window(page)), widen(compressed))
 }
 
 /// Reads all of `reader` into `out`, which it must fill exactly.
@@ -946,31 +903,5 @@ mod tests {
         assert_eq!(most_from(Codec::Snappy, 3), 64);
         assert_eq!(most_from(Codec::Gzip, 2), 2064);
         assert_eq!(most_from(Codec::Zstd, 4), 128 << 10);
-    }
-
-    /// A page's window is the smallest a frame header states that holds the page, and
-    /// 1 KiB, the least a header states (RFC 8878 § 3.1.1.1.2).
-    #[test]
-    fn a_page_has_the_least_window_that_holds_it() {
-        assert_eq!(window(0), 0);
-        assert_eq!(window(1 << 10), 0);
-        assert_eq!(window_bytes(window(1025)), 1152);
-        assert_eq!(window(256 << 10), 0x40);
-        assert_eq!(window_bytes(0x88), 128 << 20);
-        for bytes in (1..30).flat_map(|k| [(1 << k) / 7 * 9, (1 << k) + 1, 3 << k]) {
-            let w = window(bytes);
-            assert!(window_bytes(w) >= widen(bytes), "{bytes}");
-            assert!(w == 0 || window_bytes(w - 1) < widen(bytes), "{bytes}");
-        }
-    }
-
-    /// ruzstd refuses a window above 128 MiB, so a larger page reserves no more window.
-    #[test]
-    fn a_zstd_window_stops_at_128_mib() {
-        assert_eq!(
-            zstd_decoder(512 << 20, 1 << 20),
-            zstd_decoder(128 << 20, 1 << 20)
-        );
-        assert!(zstd_decoder(64 << 20, 1 << 20) < zstd_decoder(128 << 20, 1 << 20));
     }
 }
