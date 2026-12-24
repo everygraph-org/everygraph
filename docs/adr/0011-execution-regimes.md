@@ -54,7 +54,7 @@ The planner (ADR 0031) runs an operation in one of these regimes:
 
 The regime, the read mode and the resident share change time and bytes read, never the
 result (ADR 0014). A switch happens only at a pass boundary and is recorded in the
-result's run facts (`f1-02-result-model`).
+result's run facts (#419).
 
 **The memory ledger** backs the no-OOM guarantee. It counts every holder, exactly or by
 a declared upper bound (ADR 0032). **Mapped file pages are not holders:** the operating
@@ -209,9 +209,9 @@ drives, a page cache shared with other programs.
 
 - The planner (ADR 0031) counts the declared bytes of every holder and refuses with the
   smallest budget that fits. The streamed source exists (#46), with its read modes
-  chosen by the plan (#421). The resident share is `f2-01-read-mode-residency`, its
-  decision at pass boundaries `f2-14-planner-adaptation`, and active-list reads for
-  frontier kernels `f2-15-frontier-out-of-core`. The no-OOM suite tests the product sources (#53).
+  chosen by the plan (#421). The resident share is #434 (read mode residency), its
+  decision at pass boundaries #447 (planner adaptation), and active-list reads for
+  frontier kernels #448 (frontier out of core). The no-OOM suite tests the product sources (#53).
 - For community detection the planner counts the level-1 graph (22–44% of input entries
   in the lab) — part of #60 — and, for the map hierarchy, every level's quotient graph
   unless they are streamed to disk.
@@ -244,6 +244,6 @@ drives, a page cache shared with other programs.
 
 ## Closed by
 
-#60 (production out-of-core Leiden) for community detection; #296 (thrash refusal); `f1-04-source-seal` for the read modes;
-`f2-01-read-mode-residency` and `f2-14-planner-adaptation` for the resident share;
-`f2-15-frontier-out-of-core` for frontier kernels; #525 and ADR 0030 for graphs beyond the four social ones.
+#60 (production out-of-core Leiden) for community detection; #296 (thrash refusal);
+#434 and #447 for the resident share; #448 for frontier kernels; #525 and ADR 0030 for
+graphs beyond the four social ones.

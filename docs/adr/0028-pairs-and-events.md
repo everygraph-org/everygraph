@@ -205,7 +205,7 @@ format, and the earlier measurement that still carries D9.
 
 ## What would change our mind
 
-- The product build (`f2-06-ingest-product`), on a temporal graph with repeated pairs,
+- The product build (#439), on a temporal graph with repeated pairs,
   measures the `.events` section above
   `3 + log2 r` bits per pair, or a window over it slower than scanning a per-entry event
   list by more than the kernels gain.
@@ -215,6 +215,6 @@ format, and the earlier measurement that still carries D9.
 
 ## Closed by
 
-`f2-06-ingest-product` measures the cost of the `.events` section in the build; #94 measures
+#439 (ingest product) measures the cost of the `.events` section in the build; #94 measures
 a window through it on a temporal multigraph of the validation matrix; #111 builds
 segments with S1–S8.

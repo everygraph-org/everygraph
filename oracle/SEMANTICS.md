@@ -13,7 +13,7 @@ conventions show. The Everygraph column is the oracle's reference answer on the 
 graph, the answer every Everygraph kernel is checked against. `uv run oracle-ref probe
 --check` fails if a library upgrade changes any value (reals rounded to 6 decimals).
 
-**Where the rules come from.** `plan/issues/m2-09-graph-semantics.md` and the approved
+**Where the rules come from.** #36 (graph semantics) and the approved
 defaults in `design/preview/choices.md`:
 
 - **A1.** Repeated pairs are kept as events and analysed once per pair. The pair's
@@ -67,7 +67,7 @@ it.
 
 | Case | NetworkX | igraph | Everygraph | Rule |
 |---|---|---|---|---|
-| degree | [3, 3, 3, 1] | [3, 3, 3, 1] | [2, 2, 3, 1] | A1: distinct neighbours. The number of events is the weighted degree with weight = count (m3-07) |
+| degree | [3, 3, 3, 1] | [3, 3, 3, 1] | [2, 2, 3, 1] | A1: distinct neighbours. The number of events is the weighted degree with weight = count (#50) |
 | core numbers | refuses | [2, 2, 2, 1] | [2, 2, 2, 1] | A1 |
 | triangles | [1, 1, 1, 0] | [1, 1, 1, 0] | [1, 1, 1, 0] | agree |
 | clustering | refuses | [1, 1, 0.333, 0] | [1, 1, 0.333, 0] | A1 (igraph ignores the multiplicity too) |
@@ -105,7 +105,7 @@ it.
 NetworkX stops when the L1 change between two iterates is below `n · tol` (default
 `tol = 1e-6`), so its default answer gets less accurate as the graph grows. For n > 2·10⁶
 the bound exceeds 2, the largest possible L1 change, and NetworkX stops after one
-iteration (`m3-04`). On a random directed graph with 3,000 nodes, the default answer is up
+iteration (#47). On a random directed graph with 3,000 nodes, the default answer is up
 to 8·10⁻⁶ away from igraph's PRPACK solution. With `tol = 1e-15` the gap is about 8·10⁻¹⁵ (the probe records it as below 10⁻¹³, since the last digit varies between runs)
 (`pagerank-convergence` in the probe). igraph solves the linear system directly.
 

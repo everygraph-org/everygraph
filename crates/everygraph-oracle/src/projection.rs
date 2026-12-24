@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The analytic graph: what kernels see after the semantics of
-//! `plan/issues/m2-09-graph-semantics.md` are applied to the events.
+//! `docs/spec/graph-semantics.md` are applied to the events.
 //!
 //! Built here by the most direct method there is (an ordered map of pairs), so that it can
 //! serve as the reference for every adjacency an engine builds. The Python references

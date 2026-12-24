@@ -1,7 +1,7 @@
 # ADR 0029 — Random access under a budget: per-phase advice, not plain mmap
 
 - **Status:** accepted, partly validated
-- **Accepted:** 2026-11-26, on the load-independent byte counts of m1-15.
+- **Accepted:** 2026-11-26, on the load-independent byte counts of #172.
 - **Amended:** 2026-11-30, by the review of 2026-12 (audit D-21;
   `docs/research/review-2026-12/REPORT.md` § 3.3, § 6.13): the premise of the cache
   failed. At equal memory it read more bytes than per-phase `MADV_RANDOM`, and no product
@@ -28,8 +28,8 @@ of the file cached it never stops. Under `memory.max` the extra pages push out p
 are still needed.
 
 The research proposed two fixes: a budgeted block cache over `ByteSource` (C1) and better
-mmap hints now (C5). Experiment m1-15 (#172) tested both on Friendster.
-This ADR records what it found and what we do now. Every run of m1-15 was on a shared
+mmap hints now (C5). Experiment #172 tested both on Friendster.
+This ADR records what it found and what we do now. Every run of #172 was on a shared
 machine. The decision rests on the bytes read, which do not depend on the load; the times
 are exploratory, and no document quotes them. No official run is planned: the decision
 needs only the byte counts.
@@ -155,19 +155,19 @@ asynchronous read-ahead, no batching across blocks, no io_uring.
 
 ## Consequences
 
-- **m2-23 (#178), the block cache,** was built, with asynchronous read-ahead of the next
+- **#178, the block cache,** was built, with asynchronous read-ahead of the next
   blocks (a pool of `pread` threads); at equal memory it read more bytes than the advice,
   and no product path used it (audit; REPORT § 6.13). #411 deleted it; the last commit
   that holds it is `1939e9c28c59c15d567c7aec87908f33dcba09ae`.
-- **Advice is chosen per phase.** The callers of `advise()` that m2-02 (#29) provided —
+- **Advice is chosen per phase.** The callers of `advise()` that #29 provided —
   the edge-map framework, out-of-core Leiden, the layout, the tile builder, point queries
-  — take the advice from the plan for each phase. The planner (m3-02, #45) sets
+  — take the advice from the plan for each phase. The planner (#45) sets
   `MADV_RANDOM` only for a random-access phase whose working set exceeds its budget,
   resets `MADV_NORMAL` for scans, and never advises random when the working set fits.
 - **Access order is the bigger lever.** Every variant still reads the whole store once per
   sweep: about 62 GB, six reads of the 10.4 GB store for five sweeps and refinement. Only
   an order that reuses data across sweeps reads less: storage-order visits on relabelled
-  ids (m1-14, #146) for Leiden, and a store renumbered by the hierarchy for the layout
+  ids (#146) for Leiden, and a store renumbered by the hierarchy for the layout
   (`docs/research/memory-bounded-algorithms.md`, addendum § E). The cache does not replace
   that work.
 - The documentation must not say "mmap under pressure" for random access. It says:
@@ -180,7 +180,7 @@ asynchronous read-ahead, no batching across blocks, no io_uring.
   `io-uring` crate, kept only on the evidence of #263 and with a fallback to the pool on
   `EPERM` or `ENOSYS`.
 - A comment in the M1-02 lab code (`leiden.rs`) says `/proc/self/io` does not count page
-  faults on a mapped file. The m1-15 rows show it does. The lab is frozen; the product's
+  faults on a mapped file. The #172 rows show it does. The lab is frozen; the product's
   measurement code must not repeat the claim.
 
 ## The cache that was measured (#178, deleted by #411)

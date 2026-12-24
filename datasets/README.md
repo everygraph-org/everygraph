@@ -188,7 +188,7 @@ A constant or a model is fitted on the calibration subset and judged on the rest
 - **CI:** tier 1, every family but citation, at 10^2 to 6 x 10^6 edges.
 - **Above 2^27 nodes:** no registered graph. A text edge list of an R-MAT graph at
   2^28 to 2^29 nodes would be hundreds of GB; it comes from a generator streamed into the
-  ingest (`x-an-01-generators`), for the matrix harness.
+  ingest (#488), for the matrix harness.
 
 ## The registry
 

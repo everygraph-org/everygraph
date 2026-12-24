@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Issue #29 (m2-02), acceptance: "Sequential scan through the O_DIRECT backend reaches
+# Issue #29, acceptance: "Sequential scan through the O_DIRECT backend reaches
 # >= 80% of the device's sequential bandwidth on the lab NVMe".
 #
 # One file read front to back, every byte summed as 64-bit words:
@@ -38,7 +38,7 @@
 schema = 1
 name = "io"
 description = "Sequential O_DIRECT scan through everygraph-io against raw O_DIRECT and dd"
-reference = "plan/issues/m2-02-io-layer.md, acceptance"
+reference = "#29, acceptance"
 binaries = ["{scan}"]
 
 [defaults]

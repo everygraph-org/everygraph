@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Issue #57 (plan/issues/m4-01-leiden-production.md): production Leiden
+# Issue #57: production Leiden
 # (crates/everygraph-community, example `leiden_bench`) against the lab prototype it
 # replaces (lab/b2-leiden, `b2`), same algorithm, same build profile (release, fat LTO,
 # no target-cpu=native in either), in-process kernel time (both exclude loading the
@@ -36,7 +36,7 @@
 schema = 1
 name = "leiden"
 description = "Production Leiden against lab/b2-leiden, det and fast, lj and orkut; quality experiments; Friendster in RAM"
-reference = "plan/issues/m4-01-leiden-production.md; 9f0476a5d069:lab/m1-04-det-leiden-scaling/README.md; docs/FINDINGS.md § B2"
+reference = "#57; 9f0476a5d069:lab/m1-04-det-leiden-scaling/README.md; docs/FINDINGS.md § B2"
 binaries = ["{bench}", "{b2}"]
 
 [defaults]

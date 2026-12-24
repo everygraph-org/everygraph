@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Everygraph's kernels next to the best-known codes on this machine (#55, the reference
-# runs of plan/issues/m3-12-perf-tracking.md; #265, plan/issues/m3-26-benchmark-validity.md):
+# Everygraph's kernels next to the best-known codes on this machine (#55 and #265):
 # GAP, GBBS, ConnectIt, Parallel-KCore, PASGAL, the COST line (McSherry's single-thread
 # code), NetworKit, python-igraph, GVE-Leiden, and the lab's Leiden (lab/b2-leiden).
 #
@@ -85,7 +84,7 @@
 schema = 1
 name = "references"
 description = "Everygraph's kernels against GAP, GBBS, ConnectIt, Parallel-KCore, PASGAL, COST, NetworKit, igraph and GVE-Leiden, validated, measured alike"
-reference = "plan/issues/m3-12-perf-tracking.md; plan/issues/m3-26-benchmark-validity.md; plan/issues/m8-03-public-benchmarks.md; lab/m3-12-reference-runs"
+reference = "#55; #265; #100; lab/m3-12-reference-runs"
 binaries = ["{eg}", "{egb}", "{cost}", "{py}", "{runners}/run.py", "{repo}/bench/references/build.sh", "{pin}"]
 
 [defaults]
@@ -198,8 +197,8 @@ metric = [
 ]
 primary = "invalid"
 reference = [
-  { metric = "invalid", value = 0, tolerance = 0, source = "plan/issues/m3-26-benchmark-validity.md: a tool whose output differs is not reported" },
-  { metric = "skipped", value = 0, tolerance = 0, source = "plan/issues/m3-26-benchmark-validity.md: a check not run is not a pass" },
+  { metric = "invalid", value = 0, tolerance = 0, source = "#265: a tool whose output differs is not reported" },
+  { metric = "skipped", value = 0, tolerance = 0, source = "#265: a check not run is not a pass" },
 ]
 
 [[benchmark]]
@@ -221,8 +220,8 @@ metric = [
 ]
 primary = "invalid"
 reference = [
-  { metric = "invalid", value = 0, tolerance = 0, source = "plan/issues/m3-26-benchmark-validity.md: a tool whose output differs is not reported" },
-  { metric = "skipped", value = 0, tolerance = 0, source = "plan/issues/m3-26-benchmark-validity.md: a check not run is not a pass" },
+  { metric = "invalid", value = 0, tolerance = 0, source = "#265: a tool whose output differs is not reported" },
+  { metric = "skipped", value = 0, tolerance = 0, source = "#265: a check not run is not a pass" },
 ]
 
 # --- PageRank: f64, damping 0.85, 20 iterations, tol 0 -------------------------------------

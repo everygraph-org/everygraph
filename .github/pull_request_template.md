@@ -1,26 +1,18 @@
 Closes #
 
-## What this does
+## What changes
 
 
-## Acceptance criteria
+## Boxes
 
-Copy the issue's criteria. Tick a box only with its evidence on the same line
-(test name, result file, or command and output).
+<!-- Each box of the issue in its own words. Tick it only with its evidence on the same line:
+     a test name, a result file, or a command and its output. A number is exploratory unless
+     an official run gave it, and says its graph, threads, memory limit and precision
+     (docs/WORKER.md § 1, § 6). -->
 
-- [ ] …
-- [ ] The places that cite the issue say what this changes: `grep -rn '#N\b' docs/DESIGN.md docs/adr/ docs/FINDINGS.md README.md lab/README.md plan/issues/`
+- [ ] … — evidence
 
-## Not done / deviations
+## What is left
 
-
-## For the reviewer
-
-Where to look first, and what was hardest to get right.
-
-## Measurements
-
-State graph, threads, memory limit, precision, storage format, warm/cold, and whether the
-machine was idle. Link the result files. Numbers are exploratory unless they come from an
-official run. There are no numeric targets: a gap to the best known implementation is
-recorded with its cause in an issue (`docs/WORKER.md` § 1).
+<!-- What was not done and why; `BOX #N: text` for a finding that another issue holds;
+     where the review should look first. -->

@@ -133,7 +133,7 @@ pub enum SplitAt {
 }
 
 /// The variants of a run that open issues compare against the default
-/// (`f3-03-quality-mode`, `m4-12-performance-pass`) and that no interface exposes. Only
+/// (#455, #259) and that no interface exposes. Only
 /// the `arms` feature, for tests and benchmarks, lets a caller set them; elsewhere every
 /// run takes the defaults.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

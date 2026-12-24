@@ -34,7 +34,7 @@ and cached in the `.eg` file, its in-adjacency.
 ## Consequences
 
 - It is a derived artifact (#38). Its build time on twitter-2010 is measured with the
-  product ingest (`f2-06-ingest-product`) and compared with the lab's transpose (12.3 s at
+  product ingest (#439) and compared with the lab's transpose (12.3 s at
   32 threads, shared machine).
 - Undirected graphs store one symmetric adjacency and no transpose.
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The acceptance numbers of the edge-map framework (issue #44, plan/issues/m3-01-edge-map.md),
+# The acceptance numbers of the edge-map framework (issue #44),
 # on orkut, kernel time inside the process (5 iterations in one process, their median and
 # minimum; loading is reported apart):
 #
@@ -31,7 +31,7 @@
 schema = 1
 name = "edge-map"
 description = "The kernels on the edge-map framework, raw and compressed"
-reference = "plan/issues/m3-01-edge-map.md; docs/FINDINGS.md § B1, § M1-13"
+reference = "#44; docs/FINDINGS.md § B1, § M1-13"
 binaries = ["{bench}"]
 
 [defaults]

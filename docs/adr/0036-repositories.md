@@ -29,7 +29,7 @@ The organisation `everygraph-org` has these repositories, each with one purpose:
 | `everygraph-site` (private; made 2026-12-09) | The site of everygraph.org: the landing page, the rendered user documentation built from this repository's sources at a release, the showcase, later the visitors' gallery | The documentation's sources |
 | `everygraph-research` (new, private) | The reviews, notes and the owner's handoff under `docs/research`, the library's index; kept private because it holds working material and third-party texts, not a product | Anything a decision of this repository rests on: what an ADR or a spec cites is quoted into that ADR or spec before the move |
 
-What moves, and when: at the F2 close (`f2-99-close`) an audit lists, for every file under
+What moves, and when: at the F2 close (#451) an audit lists, for every file under
 `docs/research`, `lab/`, `bench/references`, `bench/runners`, `bench/results` and
 `design/preview`, who cites it in the present tree; what nothing cites is deleted (git
 keeps it), what only the benchmark work needs goes to `everygraph-bench`, what only
@@ -76,5 +76,5 @@ the site from the private repository, and its page says the project's state as i
 
 ## Closed by
 
-#451 (`f2-99-close`, the audit and the moves); `everygraph-site` by F5's documentation
+#451 (F2's close, the audit and the moves); `everygraph-site` by F5's documentation
 issues.

@@ -175,7 +175,7 @@ fn shortfall(l: &Lists, o: &Options, reference: f64, what: &str) -> f64 {
 /// Modularity at each resolution against igraph's Leiden, and CPM against leidenalg's,
 /// on weighted graphs with loops: the mean over ten seeds within 1% of the reference's
 /// mean in the quality mode, and within 3% by default (the gates of
-/// `plan/issues/m4-05-quality-gates.md`, there against a best). The margins are printed.
+/// #61, there against a best). The margins are printed.
 ///
 /// Except `w-karate`, 34 nodes, where the deterministic sub-rounds stop at weaker local
 /// optima: on this head its means are 5.0% (modularity, default), 0.9% (modularity,

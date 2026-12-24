@@ -25,7 +25,7 @@ use everygraph_io::FileSource;
 
 /// A compressed edge list holds about this many times its size in text, in lines of
 /// about this many bytes: placeholders until a compressed input is sampled before it is
-/// decompressed (`f1-39-ingest-holds-what-it-plans`).
+/// decompressed.
 pub const MODEL_COMPRESSION_RATIO: u64 = 4;
 const MODEL_LINE_BYTES: u64 = 15;
 

@@ -1,8 +1,8 @@
 # Compressed adjacency: byte layout, version 1
 
-Status: specification for 0.1, written by #30 (`plan/issues/m2-03-adjacency-codec.md`);
-the `.stats` section (§ 3.3) by #422 (`plan/issues/f1-05-graph-stats.md`), its version 2
-(the size of the in-lists) by #424 (`plan/issues/f1-07-planner-v2.md`).
+Status: specification for 0.1, written by #30 (adjacency codec);
+the `.stats` section (§ 3.3) by #422 (graph stats), its version 2
+(the size of the in-lists) by #424 (planner v2).
 **Revision 2, 2026-11-25 (ADR 0028):** an adjacency stores pairs, and the events of a pair
 are found through a third byte string, the `.events` section (§ 3.1), announced by index
 flag bit 1 (§ 3); flag bit 0 is reserved (§ 3); the block rule no longer fixes the order of
@@ -129,7 +129,7 @@ and a reader refuses it as it refuses every flag (§ 6).
 An adjacency stores **pairs**: the list of `v` holds each neighbour once, whatever the
 number of events (input rows stored as edges, `docs/spec/graph-semantics.md` § 1) of the
 pair, in increasing internal id of the neighbour (§ 1) — which is graph order until a
-renumbering (`plan/issues/m2-07-id-mapping.md`, `m2-24-bp-ordering.md`). When the graph
+renumbering (#34, #179). When the graph
 has more than one event for some pair, the index sets flag bit 1 and the section
 `<name>.events`
 (container kind 5, or 13 for the adjacency of a result part, `eg-container.md` § 6;
@@ -270,13 +270,13 @@ Each field names its reader (a field without one is not written):
 
 | Field | Reader |
 |---|---|
-| `nodes`, `entries` | they bind the record to its index; their ratio, the entries per node, chooses a flat index (`m7-08-query-performance`) |
-| `max_degree` | the registry's memory formulas: a reader's longest batch, a merge task, the long lists of a wave (`f1-01-engine-registry`, `f1-07-planner-v2`) |
-| `lists`, `bucket_entries` | the graph profile's degree histogram (`m6-09-api-gaps`); the registry's formulas over the lists and entries above a degree (`f2-11-pass-counts`, `f3-01-leiden-registry`); hub residency |
+| `nodes`, `entries` | they bind the record to its index; their ratio, the entries per node, chooses a flat index (#337) |
+| `max_degree` | the registry's memory formulas: a reader's longest batch, a merge task, the long lists of a wave (#418, #424) |
+| `lists`, `bucket_entries` | the graph profile's degree histogram (#183); the registry's formulas over the lists and entries above a degree (#444, #453); hub residency |
 | `loops` | the graph profile; `verify` against the provenance `self_loops` |
-| `gap_bits`, `hubs`, `hub_lines` | the choice to offer a reorder, and its line in `explain` (`m2-24-bp-ordering`) |
-| `range_entries` | partition-centric layouts (`m1-08-memory-bandwidth`) |
-| `in_max_degree`, `in_data_bytes` | the planner's bound of the in-lists a directed file does not hold, which a call builds: their readers and the bytes they hold (`f1-07-planner-v2`) |
+| `gap_bits`, `hubs`, `hub_lines` | the choice to offer a reorder, and its line in `explain` (#179) |
+| `range_entries` | partition-centric layouts (#22) |
+| `in_max_degree`, `in_data_bytes` | the planner's bound of the in-lists a directed file does not hold, which a call builds: their readers and the bytes they hold (#424) |
 
 Not stored, because the file already holds them: the bytes of each section (the table of
 contents), the bytes of each block (the byte offsets at the block starts, § 3), the

@@ -300,7 +300,7 @@ no hand-written SIMD. The machine was never quiet (load 10–45): the same orkut
     of it. Under that protocol: 29.06 s at 32 GB and 36.97 s at 8 GB (§ Idle-machine
     re-runs). The lab's single Friendster runs (21.1 s and 52.4 s) had no such control.
   - Not measured: another drive, or the same ingest with `fsync`. What it implies: the
-    ingest's speed on large graphs depends on bytes written, so the m2-08 reductions of
+    ingest's speed on large graphs depends on bytes written, so the #35 reductions of
     temp traffic (no spill pass, 6-byte bucket entries) are speed work, not only space work.
 
 **Kernels in RAM (orkut, 32 threads):** PageRank 20 it. 0.40–0.46 s (NetworKit 3.42 s);
@@ -1135,7 +1135,7 @@ lj; `results/stores.jsonl`) and, in exploratory runs (`results/orders.jsonl`), i
 Friendster's original ids is unstable (Q 0.558–0.612, 3 exploratory runs,
 `results/friendster_idorder.jsonl`). L1's comparison is confounded (ids and order change
 together; one graph, one seed; deterministic mode not measured); it is under study in
-`plan/issues/m1-14-relabel-at-ingest.md` (#146), and ADR 0015 is unchanged. Windowed permutation
+#146, and ADR 0015 is unchanged. Windowed permutation
 (L2) loses the quality of block order unless the window covers the graph; at level 0, L3
 finds no inactive blocks (`results/orders.jsonl`); never building level 1 (L4) would cost
 about 3× the spill path (arithmetic on official numbers, not measured). L5 not tested.
@@ -1200,7 +1200,7 @@ Causes of every mismatch:
 **PageRank precision.** f32 passes the 1e-4 rule by value on the graphs measured (largest
 relative error 6.5e-6 on com-friendster), but the specification forbids
 single precision outright (§ 2.2.1: "We explicitly do not allow the single precision
-format"). So the f32 default of m3-04 does not qualify, whatever its error.
+format"). So the f32 default of #47 does not qualify, whatever its error.
 
 **Data-set defects found.** test-sssp-undirected and test-wcc-directed (archives of
 2023-03-05) name the vertex file as the edge file in their `.properties`; the reader
@@ -1220,7 +1220,7 @@ and 2.9e-14). Not run: the `spec` sequential BFS on the mapped CSR under 8 GB, w
 visits lists in queue order; it read 175 GB in 10 minutes without finishing, and was
 killed.
 
-**Proposed `ldbc` profile for m3-11.** CI (every pull request, in the oracle job): the 14
+**Proposed `ldbc` profile for #54.** CI (every pull request, in the oracle job): the 14
 test graphs, all six algorithms, the `spec` and oracle references, expected outcomes
 pinned in `oracle/ldbc-expected.json`; about 1 s of compute after a 10 kB download.
 Nightly: graph500-22 and dota-league, all six algorithms (about 5 min on the shared
@@ -1703,7 +1703,7 @@ a function of the current level's vertex count only. It is the rule of
 - **1 thread:** det/async 0.95 (lj) and 1.24 (orkut), one round, loaded.
 
 **Not done.** No idle-machine run: the official table (`79446ebc88b2:bench/specs/det-leiden.toml`)
-was never run and is owned by #259 (m4-12-performance-pass). No per-phase profile
+was never run and is owned by #259 (performance pass). No per-phase profile
 (barrier wait, decide, commit); the afterburner and colouring candidates were not tried.
 
 ---
@@ -1747,7 +1747,7 @@ prototyped; ego-edge bytes were not measured.
 
 **Quality metrics and areas are deterministic; times are exploratory** (load 6–147).
 Write-up and every row: `9f0476a5d069:lab/m1-07-layout-area/results/README.md` (PR #258). Code:
-`9f0476a5d069:lab/e-map/gmap`; lj and orkut, the m1-18 hierarchy, 8 threads, f32 positions.
+`9f0476a5d069:lab/e-map/gmap`; lj and orkut, the #175 hierarchy, 8 threads, f32 positions.
 
 | Measure (lj, orkut) | `hcls` (disc packing + stress) | `cells` (power-diagram cells) | `cellsd` (cells inside bubbles) |
 |---|---|---|---|
@@ -1835,8 +1835,8 @@ with a display: this host has none. Moved to #77.
 
 ## M1-14 — seeded relabelling at ingest (#146; 2026-11-26, shared machine)
 
-**Answered in part** by the m1-09 runs (PR #241; `9f0476a5d069:lab/m1-09-hierarchy-order/results/README.md`,
-section "#146 (m1-14)"). Sizes and modularity are load-independent; kernel ratios are
+**Answered in part** by the #23 runs (PR #241; `9f0476a5d069:lab/m1-09-hierarchy-order/results/README.md`,
+section "#146"). Sizes and modularity are load-independent; kernel ratios are
 exploratory, as in § M1-09.
 
 - **A random relabelling costs storage:** codec 0 +25.8% (lj), +16.0% (orkut), +31.3%
@@ -1859,7 +1859,7 @@ exploratory, as in § M1-09.
 - **Decision:** no relabelling at ingest; ADR 0015's order stays.
 
 **Not done.** The out-of-core arm at 16, 8 and 4 GiB, the issue's motivating case, was never
-run; it moved to #60 (m4-04-ooc-leiden). "Leiden's quality does not need relabelling"
+run; it moved to #60 (out-of-core Leiden). "Leiden's quality does not need relabelling"
 rests on lj only. The web and road families and three seeds were not run.
 
 ---
@@ -1888,7 +1888,7 @@ Code: `9f0476a5d069:lab/e-map/gmap`, `9f0476a5d069:lab/m1-02-ooc-leiden` (`src/b
   8 GiB within 1.5× of in RAM. Measured: 1.9–2.2× (80.9–91.3 s against 42.0 s in RAM, same
   session, exploratory). Its reads are synchronous.
 - The product block cache built later read more bytes than `MADV_RANDOM` at equal memory
-  (§ Review 2026-12, N6) and is deleted (#411, f0-06-block-cache).
+  (§ Review 2026-12, N6) and is deleted (#411).
 
 **Not done.** No official run: the `mmap-hints` run
 (`79446ebc88b2:bench/specs/mmap-hints.toml`) is dropped, because the cache it compared is
@@ -1928,11 +1928,10 @@ processes (`bench/results/README.md`). Target: GAP's time. Everygraph ÷ GAP:
 | PageRank, f64, 20 iterations | 1.11× (0.505 s against 0.456 s) |
 
 Causes and work: REPORT § 4.2 (`docs/research/review-2026-12/REPORT.md`), #437
-(f2-04-bfs-parents) and #438 (f2-05-kernel-gaps). One graph, one host.
+(#437) and #438 (kernel gaps). One graph, one host.
 
 **Promised official runs that were not run** (D-23): the `det-leiden` table (§ M1-04) is
-owned by #259 (m4-12-performance-pass); the product build on Friendster of m2-08 by #439
-(f2-06-ingest-product); `mmap-hints` (§ M1-15) is dropped.
+owned by #259; the product build on Friendster of #35 by #439; `mmap-hints` (§ M1-15) is dropped.
 
 ---
 
@@ -1948,7 +1947,7 @@ graph and machine; **S** a ratio from the named graphs and this host only.
 
 | # | Old figure or claim | Where it was | What holds now | Evidence |
 |---|---|---|---|---|
-| N1 | Compressed neighbour throughput 2.1–2.5× slower than raw at 16 threads on orkut | #307, m7-08, ADR 0004 | **Refuted.** At the query level: 1.06× (orkut) and 0.98× (twitter-sym) with the Elias–Fano index; p50 at 16 concurrent queries passes ADR 0004's 1.5× on twitter-sym only with a flat index. Single-list latency fails it on both (1.66×, 2.18×). The source of #307's numbers is unknown. S | [r5 E1](research/review-2026-12/r5-storage/experiments/e1.md) |
+| N1 | Compressed neighbour throughput 2.1–2.5× slower than raw at 16 threads on orkut | #307, #337, ADR 0004 | **Refuted.** At the query level: 1.06× (orkut) and 0.98× (twitter-sym) with the Elias–Fano index; p50 at 16 concurrent queries passes ADR 0004's 1.5× on twitter-sym only with a flat index. Single-list latency fails it on both (1.66×, 2.18×). The source of #307's numbers is unknown. S | [r5 E1](research/review-2026-12/r5-storage/experiments/e1.md) |
 | N2 | Out of core "close to in-RAM cost" (lab raw stream 1.08×, § Idle re-runs) | DESIGN § 2, promise 2 | **Lab only.** Product, official: 1.35–1.47× at 2 GiB, Friendster PageRank (`bench/results/semi-external/20261127T002845Z-2510b9c16c0a.jsonl`). The gap is buffered reads: direct reads give 1.07–1.11× for this compute-bound kernel (exploratory). A drive-bound kernel is not close: components 3.40× with direct reads, 1.44× fully resident. M (mechanism), S (ratios) | [r1 P1–P3](research/review-2026-12/r1-ooc/experiments/p1-p3.md), [r1 P2](research/review-2026-12/r1-ooc/experiments/p2.md), [r1 E4](research/review-2026-12/r1-ooc/experiments/e4.md), [r11 E2](research/review-2026-12/r11-architecture/experiments/e2.md) |
 | N3 | No deterministic parallel Leiden exists (§ R item 3) | README, DESIGN | **Narrowed.** Thread- and platform-identical Leiden exists in RAM (clust-libreville-rs). Ours: identical also across budgets and storage tiers, out of core | REPORT § 4.3 (r3 T11) |
 | N4 | No competitor offers partial residency | README, DESIGN | **Narrowed.** GraphMP, NXgraph, G-Store, ChunkGraph and TurboGraph++ size a resident set from the budget. Ours: out of core under a hard budget with results that do not depend on it | REPORT § 4.1 (r1 T14) |
@@ -2166,9 +2165,9 @@ stores read by refinement in its pass, and in total:
 - **Same bits.** One hash per graph and arm at 1, 4 and 16 threads (seed 1; twitter-sym
   today and B). Full runs through the block cache give the raw source's hash in all 20
   cases (web-google, roadNet-CA, lj, orkut × today, B at 16 and 4 threads, D, dbest).
-- **Decision:** option B (ADR 0015, second amendment); `m4-04-ooc-leiden` implements it.
+- **Decision:** option B (ADR 0015, second amendment); #60 implements it.
   Not done: greedy refinement only (randomized and directed refinement go to
-  `m4-04-ooc-leiden`), option E built, twitter-sym at three iterations, sk-2005, budgets below a
+  #60), option E built, twitter-sym at three iterations, sk-2005, budgets below a
   quarter of the store.
 
 ## F2-22 — SSSP's relaxation waited on a row copy (#553; 2026-12-01, shared machine)
@@ -2515,7 +2514,7 @@ cites this section where a choice rests on one of them.
   5 to 54, the run with `MADV_RANDOM` took 0.43× the time on com-orkut (1 pair), 0.34×
   to 1.39× on rmat-20-a450 (5 pairs), 0.86× on ldbc-graph500-22 (1 pair) and 1.01× to
   1.16× on europe-osm (3 pairs). Whether the advice is a gain is undecided until paired
-  runs on an idle host (`f2-15-frontier-out-of-core`). Room short of the lists lowers
+  runs on an idle host (#448). Room short of the lists lowers
   the second reads: at 388,555,006 bytes, 240 MB above its smallest budget, com-orkut
   k-core kept 310 MB of file pages at its end and read again 4,345,066 pages, 37 times
   its lists, in 41 s, against 198 times and 223 s at 148,555,006 (the review of PR #906,

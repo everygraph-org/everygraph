@@ -488,7 +488,7 @@ impl Output {
     }
 }
 
-/// A change the executor made at a pass boundary (`f1-07-planner-v2` emits them).
+/// A change the executor made at a pass boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adaptation {
     /// The pass after which it changed.
@@ -507,7 +507,7 @@ pub struct RunFacts {
     pub regime: Option<Regime>,
     /// How its data part was read: mapped, or streamed buffered or direct.
     pub read_mode: Option<ReadMode>,
-    /// The share of the data part that was resident in memory when it began (`f2-01`).
+    /// The share of the data part that was resident in memory when it began (#434).
     pub resident_share: Option<f64>,
     /// The threads it ran on.
     pub threads: Option<u32>,

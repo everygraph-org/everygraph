@@ -120,7 +120,7 @@ const ORDER_BLOCK: u32 = 64;
 /// [`block_shift`]: schedule::block_shift
 const MAX_BLOCK_SHIFT: u32 = 14;
 /// A block holds at most `1 / BLOCKS_PER_ROUND` of the entries of an average sub-round
-/// ([`block_shift`]). A choice, not a measurement: `m4-12-performance-pass` measures 8,
+/// ([`block_shift`]). A choice, not a measurement: #259 measures 8,
 /// 32 and 128.
 ///
 /// [`block_shift`]: schedule::block_shift

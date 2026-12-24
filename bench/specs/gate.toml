@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The regression gate (#55, plan/issues/m3-12-perf-tracking.md): a base build against the
+# The regression gate (#55): a base build against the
 # head build of the same work, in paired and interleaved rounds of one run. Each process
 # is `everygraph-bench matrix cell`: it opens the .eg file, plans the operation at the
 # planner's default budget and runs it 3 times, as the Python package does; the metric is
@@ -27,7 +27,7 @@
 schema = 1
 name = "gate"
 description = "The regression gate, a base build against the head build in paired, interleaved rounds"
-reference = "plan/issues/m3-12-perf-tracking.md"
+reference = "#55"
 binaries = ["{gate}/{build}/layout-{layout}/everygraph-bench"]
 
 [defaults]

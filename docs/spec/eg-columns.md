@@ -1,6 +1,6 @@
 # Property columns: byte layout, version 1
 
-Status: specification for 0.1, written by #37 (`plan/issues/m2-10-property-columns.md`).
+Status: specification for 0.1, written by #37 (property columns).
 Implemented by `crates/everygraph-format/src/columns/`. Checked from outside by
 `tools/check_columns_python.py`: pyarrow and Polars read the column sections of a file
 written by Rust, without Everygraph, and a reader of the layout and statistics records
@@ -292,7 +292,7 @@ column name can make one section's name equal another's.
   sums in a time window (§ 6 there), and the multiplicity under `duplicates="events"`,
   which is `ev[e + 1] − ev[e]` of the `.events` section (1 without one). Whether a
   per-pair multiplicity column would make kernels faster than decoding `.events` is to
-  be measured with the first weighted kernel (#47, `m3-04-pagerank`); kernels never
+  be measured with the first weighted kernel (#47); kernels never
   read per-event columns (ADR 0028).
 - **Edge types** are dictionary-encoded: `uint8` codes up to 256 values, `uint16` up to
   65,536, `uint32` beyond (`graph-semantics.md` § 2.6): this format stores text only
@@ -309,7 +309,7 @@ column name can make one section's name equal another's.
   section belongs to a column.
 - **No degree histogram.** The degree of a node is `entry[v + 1] − entry[v]` of its
   index (`eg-adjacency.md` § 3), so the exact histogram is one pass over the index, made
-  on read (`m6-09-api-gaps`); a stored one would cost six sections per graph and a
+  on read (#183); a stored one would cost six sections per graph and a
   check of its own.
 
 ## 7. Reading
@@ -408,5 +408,5 @@ statistics do not change it.
   a decimal's sum is scaled by 10^−s, exactly, before its one rounding. Both are
   independent of the order of the values.
 - **Not built here**: per-block minimum and maximum of time and weight (zone maps,
-  B18), which `m7-04-views` specifies and builds for the views of #93 and #94; and the
+  B18), which #93 (views) specifies and builds for the views of #93 and #94; and the
   reading of columns from text and Parquet (#32, #33, #35).

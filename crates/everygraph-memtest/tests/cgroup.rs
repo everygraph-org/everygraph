@@ -62,7 +62,7 @@ fn breaks(op: Op, input: &Input, budget: Option<u64>, r: &Record) -> bool {
 /// process's own count ([`Record::uncounted_peak`]), for an operation on `threads`
 /// threads. The root budget holds the count within the room beside its ledger
 /// (`everygraph-io`, `tests/written.rs`). Before the count, builds held 61 MB of such
-/// pages beside a full ledger and were killed (PR of `f2-33-written-pages-bounded`).
+/// pages beside a full ledger and were killed.
 /// The figure may pass the count by:
 ///
 /// - a write per thread between the write and its count (`everygraph_io::WRITE_PIECE`);
@@ -72,7 +72,7 @@ fn breaks(op: Op, input: &Input, budget: Option<u64>, r: &Record) -> bool {
 ///   `memcg_vmstats_needs_flush` in `mm/memcontrol.c`, Linux 6.8 to 7.0), so up to
 ///   2 × 64 pages per online processor. On Linux 6.12, 32 processors, 7.2 to 8.4 MB of
 ///   `file_writeback` read with nothing counted fell to one page once a read of
-///   `cpu.stat` flushed them (exploratory, the PR of `f1-33-nightly-no-oom-green`);
+///   `cpu.stat` flushed them (exploratory);
 /// - whole pages for counted bytes (a part page at each end of what a file holds since
 ///   its writeback), and the job's lock files that no sink writes: about 5 pages beyond
 ///   one piece in every ingest record (279 052 to 283 148 B), 16 pages here.

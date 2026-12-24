@@ -14,7 +14,7 @@
 //! | [`generators`], [`corpus`] | deterministic graph generators (seeded by [`rng`], whose output never changes) and the fixed CI and nightly corpora |
 //! | [`strategies`] | `proptest` strategies over the generators |
 //! | [`exchange`] | the on-disk exchange form shared with Python and external programs |
-//! | [`projection`] | the analytic graph: the semantics of `m2-09` applied to the events |
+//! | [`projection`] | the analytic graph: the semantics of `docs/spec/graph-semantics.md` applied to the events |
 //! | [`kernel`] | the kernels that can be asked for and the canonical form of answers |
 //! | [`reference`](mod@reference) | sequential in-process reference kernels |
 //! | [`compare`] | comparators and tolerances |
