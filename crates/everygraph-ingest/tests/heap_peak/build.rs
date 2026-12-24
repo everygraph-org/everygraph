@@ -374,8 +374,8 @@ fn every_reservation_of_a_build_covers_its_heap() {
             threads: 3,
             ..plain
         },
-        // Rounds of a few hundred buckets, each finished with its entry in the round's
-        // lists.
+        // About 800 buckets in rounds of a few hundred: the directory, and in the lists of
+        // a round an entry each.
         Build {
             ledger: Some(30_000_000),
             repeats: 8,
@@ -390,10 +390,16 @@ fn every_reservation_of_a_build_covers_its_heap() {
         {
             eprintln!("{build:?}: beyond the ledger by phase {phases:?}");
         }
+        // Neither a weight nor a time, whose metadata is most of the unreserved vectors:
+        // the bucket directory alone would pass this.
+        let most = match build.ledger {
+            Some(_) => UNRESERVED / 2,
+            None => UNRESERVED,
+        };
         failures.extend(
             phases
                 .iter()
-                .filter(|p| p.1 > UNRESERVED)
+                .filter(|p| p.1 > most)
                 .map(|p| format!("{build:?}: {} B beyond the ledger in {:?}", p.1, p.0)),
         );
         failures.extend(unplanned.into_iter().map(|u| format!("{build:?}: {u}")));

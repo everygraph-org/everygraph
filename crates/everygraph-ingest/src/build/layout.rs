@@ -7,7 +7,10 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use everygraph_core::{InsufficientBudget, MemoryError, Rounding, usize_of, widen};
+use everygraph_core::{
+    InsufficientBudget, Memory, MemoryError, MemoryKind, Reservation, Rounding, index, usize_of,
+    widen,
+};
 use everygraph_format::adjacency::{
     BLOCK_ENTRIES, BLOCK_NODES, events_section_bytes, index_bytes_bound, record_bound,
 };
@@ -16,6 +19,7 @@ use everygraph_format::identity;
 use super::columns::Item;
 use super::fill::{SPILL_BUFFER, SPILL_BUFFERS, record};
 use super::finish::ROUND_ENTRY;
+use super::needs::DIRECTORY;
 use super::transpose::block_bytes;
 use super::{BuildError, Regime, SLACK_SHIFT, Tuning};
 
@@ -86,6 +90,8 @@ pub(super) struct CutMemory {
 /// holders of `needs::Cut`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Holders {
+    /// Until the lists are finished: where each bucket starts.
+    pub(super) directory: u64,
     /// While the items are read: the spill files' write buffers and each thread's batch,
     /// when a round spills.
     pub(super) spill: u64,
@@ -99,16 +105,147 @@ pub(super) struct Holders {
     pub(super) finishing: u64,
 }
 
-/// The cut of the items.
-#[derive(Debug)]
-pub(super) struct Layout {
-    /// First node of each bucket, then the node count.
-    pub(super) starts: Vec<u32>,
-    /// Items before each bucket, then the total.
-    pub(super) offsets: Vec<u64>,
-    /// First bucket of each round, then the bucket count.
-    pub(super) rounds: Vec<usize>,
-    /// Rounds below this are filled in memory; the others go to spill files.
+/// The items to cut.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Uncut {
+    pub(super) nodes: u32,
+    /// The most items there are, known before they are counted.
+    pub(super) most: u64,
+    /// The blocks they are read in.
+    pub(super) blocks: usize,
+    pub(super) events: bool,
+    pub(super) costs: Costs,
+}
+
+/// The most a bucket holds, unless one node has more items.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Limits {
+    items: u64,
+    nodes: u64,
+}
+
+impl Limits {
+    /// The limits of a cut with `reading` bytes free while the items are read, of which
+    /// a quarter finishes a round: about eight buckets.
+    pub(super) fn new(reading: u64, costs: Costs, tuning: &Tuning) -> Self {
+        let per_item = finish_bytes(1 << 20, 0, costs) >> 20;
+        Self {
+            // A bucket is lent as one slice of the bucket columns, so it is cut at a
+            // segment's rows unless one node has more.
+            items: (kept(reading) / 32 / per_item)
+                .max(MIN_BUCKET_ITEMS)
+                .min(1 << tuning.segment_bits),
+            nodes: u64::from(tuning.bucket_nodes),
+        }
+    }
+
+    /// The most buckets that at most `items` items of `nodes` nodes are cut in: a bucket
+    /// closed by its items holds more than the limit together with the next one.
+    fn buckets(self, nodes: u32, items: u64) -> u64 {
+        let nodes = u64::from(nodes);
+        let most = nodes / self.nodes + items.saturating_mul(2) / self.items + 1;
+        most.min(nodes)
+    }
+
+    /// Bytes of the bucket directory ([`Layout`]) of at most `items` items of `nodes`
+    /// nodes.
+    pub(super) fn directory_bytes(self, nodes: u32, items: u64) -> u64 {
+        const ENTRY: u64 = widen(size_of::<u32>() + size_of::<u64>() + size_of::<usize>());
+        (self.buckets(nodes, items) + 1) * ENTRY + windows(nodes) * widen(size_of::<u32>())
+    }
+
+    /// Calls `f` with each bucket of the nodes that have these item counts, in order.
+    fn each_bucket(self, counts: impl Iterator<Item = u32>, mut f: impl FnMut(Bucket)) {
+        let mut bucket = Bucket::default();
+        for d in counts {
+            let d = u64::from(d);
+            let nodes = bucket.nodes;
+            if nodes == self.nodes || (nodes > 0 && bucket.items + d > self.items) {
+                let (first, before) = (bucket.first + nodes, bucket.before + bucket.items);
+                f(bucket);
+                bucket = Bucket {
+                    first,
+                    before,
+                    ..Bucket::default()
+                };
+            }
+            bucket.nodes += 1;
+            bucket.items += d;
+        }
+        if bucket.nodes > 0 {
+            f(bucket);
+        }
+    }
+}
+
+/// Consecutive source nodes whose items are held, spilled and finished together.
+#[derive(Clone, Copy, Debug, Default)]
+struct Bucket {
+    first: u64,
+    nodes: u64,
+    /// The items of the buckets before it.
+    before: u64,
+    items: u64,
+}
+
+impl Bucket {
+    /// Bytes to finish it.
+    fn finish_bytes(self, costs: Costs) -> u64 {
+        finish_bytes(self.items, self.nodes, costs)
+    }
+
+    /// Bytes to load it from a spill file and finish it, with nothing resident.
+    fn spilled_bytes(self, costs: Costs) -> u64 {
+        costs.item * self.items + self.finish_bytes(costs)
+    }
+}
+
+/// Rounds of consecutive buckets: each holds as many as its limit does, and one at least.
+#[derive(Clone, Copy, Debug)]
+struct Rounds {
+    limit: u64,
+    count: usize,
+    /// Bytes of the last round.
+    last: u64,
+    /// Bytes of the largest one.
+    largest: u64,
+}
+
+impl Rounds {
+    fn within(limit: u64) -> Self {
+        Self {
+            limit,
+            count: 0,
+            last: 0,
+            largest: 0,
+        }
+    }
+
+    /// Adds a bucket of `bytes`, and says whether it starts a round.
+    fn add(&mut self, bytes: u64) -> bool {
+        let starts = self.count == 0 || self.last + bytes > self.limit;
+        if starts {
+            self.count += 1;
+            self.last = 0;
+        }
+        self.last += bytes;
+        self.largest = self.largest.max(self.last);
+        starts
+    }
+}
+
+/// How the items are cut, but for where each bucket starts: what a plan of the build
+/// needs of its cut.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Sizing {
+    items: Uncut,
+    limits: Limits,
+    /// The most a round of resident buckets is finished in, and one of spilled buckets
+    /// loaded and finished in.
+    round_limits: (u64, u64),
+    /// Buckets below this are filled in memory; the others go to spill files.
+    resident: usize,
+    /// The rounds they are finished in.
     pub(super) resident_rounds: usize,
     /// Text blocks per block of the scatter.
     pub(super) group: usize,
@@ -116,24 +253,17 @@ pub(super) struct Layout {
     /// them: what is free for them once the reads are given back, beside the list
     /// buffers.
     pub(super) largest_step: u64,
-    /// What [`fill`](super::fill) reserves for the spill files and the batches.
-    pub(super) spill_bytes: u64,
     /// What the cut holds, and what it found too large for its memory.
     holders: Holders,
     refused: Option<InsufficientBudget>,
-    /// The first bucket of each window of `2^WINDOW_BITS` nodes.
-    windows: Vec<u32>,
-    /// Bytes per item.
-    pub(super) costs: Costs,
 }
 
-const WINDOW_BITS: u32 = 16;
-
-impl Layout {
-    /// Cuts `nodes` nodes with these item counts for `blocks` text blocks, within the
-    /// memory of `work` on `threads` threads, and checks every later step that could be
-    /// refused for memory, so that a refusal comes before any work: the cut keeps the
-    /// first step too large for its memory ([`checked`](Self::checked)).
+impl Sizing {
+    /// Cuts `items`, `counts` of each node, within the memory of `work` on `threads`
+    /// threads, and checks every later step that could be refused for memory, so that a
+    /// refusal comes before any work: it keeps the first step too large for its memory
+    /// ([`checked`](Self::checked)). It reads the counts twice and holds nothing that
+    /// grows with them.
     ///
     /// # Errors
     ///
@@ -141,34 +271,30 @@ impl Layout {
     /// columns holds (its list could not be lent as one slice);
     /// [`BuildError::TooLarge`] for an index or `.events` section larger than one buffer
     /// of this target.
-    pub(super) fn cut(
-        counts: impl Iterator<Item = u32>,
-        nodes: u32,
-        blocks: usize,
+    pub(super) fn of<I: Iterator<Item = u32>>(
+        counts: impl Fn() -> I,
+        items: Uncut,
         work: CutMemory,
-        (events, costs): (bool, Costs),
         tuning: &Tuning,
         threads: usize,
     ) -> Result<Self, BuildError> {
-        let kept = |room: u64| room - (room >> SLACK_SHIFT);
-        let after = kept(work.after).saturating_sub(work.lists);
-        let reading = kept(work.reading).saturating_sub(work.batches + work.lists);
+        let Uncut {
+            nodes,
+            most,
+            blocks,
+            events,
+            costs,
+        } = items;
+        let limits = Limits::new(work.reading, costs, tuning);
+        let directory = limits.directory_bytes(nodes, most);
+        let after = kept(work.after.saturating_sub(directory)).saturating_sub(work.lists);
+        let free = work.reading.saturating_sub(directory);
+        let reading = kept(free).saturating_sub(work.batches + work.lists);
         let (transposition, rounding) = (work.transposition, work.rounding);
-        let round_bytes = reading / 4;
-        let per_item = finish_bytes(1 << 20, 0, costs) >> 20;
-        let round_items = (round_bytes / per_item.max(1)).max(MIN_BUCKET_ITEMS);
-        // A bucket is lent as one slice of the bucket columns, so it is cut at a
-        // segment's rows unless one node has more.
-        let bucket_items = (round_items / 8)
-            .max(MIN_BUCKET_ITEMS)
-            .min(1 << tuning.segment_bits);
-        let max_nodes = u64::from(tuning.bucket_nodes);
 
-        let (mut starts, mut offsets) = (vec![0_u32], vec![0_u64]);
-        let (mut in_bucket, mut items, mut first) = (0_u64, 0_u64, 0_u32);
         // The `threads` longest lists, at most, for the graph identity's pass.
         let mut longest = BinaryHeap::with_capacity(threads + 1);
-        for (v, d) in (0..nodes).zip(counts) {
+        let listed = counts().inspect(|&d| {
             let d = u64::from(d);
             if longest.len() < threads || longest.peek().is_some_and(|&Reverse(l)| l < d) {
                 longest.push(Reverse(d));
@@ -176,31 +302,24 @@ impl Layout {
                     longest.pop();
                 }
             }
-            let size = u64::from(v - first);
-            if size == max_nodes || (size > 0 && in_bucket + d > bucket_items) {
-                starts.push(v);
-                offsets.push(items);
-                (first, in_bucket) = (v, 0);
+        });
+        let (mut total, mut largest, mut one_node) = (0, 0, None);
+        // The rounds when nothing is resident.
+        let mut all_spilled = Rounds::within(after);
+        limits.each_bucket(listed, |bucket| {
+            total += bucket.items;
+            if bucket.items > 1 << tuning.segment_bits {
+                one_node = one_node.or(Some(bucket.items));
             }
-            in_bucket += d;
-            items += d;
-        }
-        if nodes > 0 {
-            starts.push(nodes);
-            offsets.push(items);
-        }
-        let buckets = starts.len() - 1;
-        let size = |b: usize| {
-            (
-                offsets[b + 1] - offsets[b],
-                u64::from(starts[b + 1] - starts[b]),
-            )
-        };
-
-        if let Some(b) = (0..buckets).find(|&b| size(b).0 > 1 << tuning.segment_bits) {
+            let bytes = bucket.spilled_bytes(costs);
+            largest = largest.max(bytes);
+            all_spilled.add(bytes);
+        });
+        debug_assert!(total <= most, "{total} items of at most {most}");
+        if let Some(items) = one_node {
             return Err(BuildError::Memory(MemoryError::AllocationFailed {
                 purpose: "the items of one node",
-                bytes: costs.item * size(b).0,
+                bytes: costs.item * items,
             }));
         }
         // After the lists: the index, then the `.events` section built in memory and
@@ -208,12 +327,12 @@ impl Layout {
         // `⌈d/4⌉ + 4d` bytes per list.
         let index = index_bytes_bound(
             u64::from(nodes),
-            items,
-            record_bound(items) + u64::from(nodes),
+            total,
+            record_bound(total) + u64::from(nodes),
         )
         .unwrap_or(u64::MAX);
         let events_section = if events {
-            events_section_bytes(items, items).map_or(u64::MAX, |b| b.saturating_mul(2))
+            events_section_bytes(total, total).map_or(u64::MAX, |b| b.saturating_mul(2))
         } else {
             0
         };
@@ -222,9 +341,9 @@ impl Layout {
         let identity = if work.identity.is_some() {
             identity::pass_bytes(
                 u64::from(nodes),
-                items,
-                record_bound(items) + u64::from(nodes),
-                events.then_some(items),
+                total,
+                record_bound(total) + u64::from(nodes),
+                events.then_some(total),
                 &longest,
                 rounding,
             )
@@ -247,18 +366,12 @@ impl Layout {
         let in_bucket = transposition.map_or(0, |(_, bucket)| bucket);
         let transposition = transposition.map_or(0, |(columns, _)| {
             let list = longest.iter().max().map_or(0, |&l| l.min(u64::from(nodes)));
-            let entries = items.min(BLOCK_ENTRIES.max(list));
+            let entries = total.min(BLOCK_ENTRIES.max(list));
             let lists = u64::from(nodes).min(widen(BLOCK_NODES));
             let read = record_bound(entries) + lists;
             let block = block_bytes(entries, lists, read, columns, rounding);
             block + 3 * index + events_section / 2 * 3 + 4 * u64::from(nodes)
         });
-        // A bucket spilled is loaded and finished after the reads, with nothing resident.
-        let spilled_cost = |b: usize| {
-            let (items, nodes) = size(b);
-            costs.item * items + finish_bytes(items, nodes, costs)
-        };
-        let largest = (0..buckets).map(spilled_cost).max().unwrap_or(0);
         let steps = [
             ("the largest bucket of lists", largest),
             ("the adjacency index", index),
@@ -274,125 +387,61 @@ impl Layout {
             .iter()
             .find(|&&(_, needed)| needed > after)
             .map(|&(purpose, needed)| InsufficientBudget::new(purpose, needed, after));
-        // Spilled rounds, as many as the buckets from `from` on make when each is loaded
-        // and finished after the reads.
-        let spilled_rounds = |from: usize| {
-            let (mut rounds, mut in_round) = (0, 0);
-            for b in from..buckets {
-                let cost = spilled_cost(b);
-                if b == from || in_round + cost > after {
-                    (rounds, in_round) = (rounds + 1, 0);
-                }
-                in_round += cost;
-            }
-            rounds
-        };
-
         // The longest prefix of buckets that fits in memory with its scatter table and
         // one round of finishing, beside a write buffer for each round that spills when
         // nothing is resident: the rounds of a part of the buckets are no more.
-        let write_buffers = widen(spilled_rounds(0)) * SPILL_BUFFER;
-        let resident_limit = reading.saturating_sub(round_bytes.max(largest) + write_buffers);
-        let mut resident = 0;
-        while resident < buckets {
-            let next = resident + 1;
-            let table = scatter_table(blocks, next).1
-                + scatter_rest(offsets[next], next, tuning.segment_bits);
-            if costs.item * offsets[next] + table > resident_limit
-                || offsets[next] > tuning.resident_items
-            {
-                break;
+        let round_bytes = (reading / 4).max(largest);
+        let write_buffers = widen(all_spilled.count) * SPILL_BUFFER;
+        let resident_limit = reading.saturating_sub(round_bytes + write_buffers);
+        let (mut resident, mut resident_items, mut items_bytes) = (0, 0, 0);
+        let mut finished = Rounds::within(round_bytes);
+        let mut spilled = Rounds::within(after);
+        limits.each_bucket(counts(), |bucket| {
+            if spilled.count == 0 {
+                let (next, items) = (resident + 1, bucket.before + bucket.items);
+                let bytes = costs.item * items
+                    + scatter_table(blocks, next).1
+                    + scatter_rest(items, next, tuning.segment_bits);
+                if bytes <= resident_limit && items <= tuning.resident_items {
+                    (resident, resident_items, items_bytes) = (next, items, bytes);
+                    finished.add(bucket.finish_bytes(costs));
+                    return;
+                }
             }
-            resident = next;
-        }
+            spilled.add(bucket.spilled_bytes(costs));
+        });
 
-        let mut rounds = vec![0];
-        let (mut in_round, mut round_start) = (0_u64, 0);
-        let (mut resident_round, mut spilled_round) = (0, 0);
-        for b in 0..buckets {
-            let (items, nodes) = size(b);
-            let spilled = b >= resident;
-            let cost = if spilled {
-                spilled_cost(b)
-            } else {
-                finish_bytes(items, nodes, costs)
-            };
-            let limit = if spilled {
-                after
-            } else {
-                round_bytes.max(largest)
-            };
-            let boundary = b == resident && b > round_start;
-            if boundary || (b > round_start && in_round + cost > limit) {
-                rounds.push(b);
-                (round_start, in_round) = (b, 0);
-            }
-            in_round += cost;
-            // A spilled round is loaded whole, and its buckets are finished together.
-            if spilled {
-                spilled_round = spilled_round.max(in_round);
-            } else {
-                resident_round = resident_round.max(in_round);
-            }
-        }
-        if buckets > 0 {
-            rounds.push(buckets);
-        }
-        let resident_rounds = rounds.partition_point(|&r| r < resident);
-        let spilled = rounds.len().saturating_sub(1) - resident_rounds;
-        debug_assert_eq!(spilled, spilled_rounds(resident));
-
-        let resident_items = costs.item * offsets[resident];
-        let items_bytes = match resident {
+        // A spilled round is loaded whole, and its buckets are finished together.
+        let step = steps.iter().map(|&(_, needed)| needed).max().unwrap_or(0);
+        let step = step.max(spilled.largest);
+        let spill = match spilled.count {
             0 => 0,
-            _ => {
-                resident_items
-                    + scatter_table(blocks, resident).1
-                    + scatter_rest(offsets[resident], resident, tuning.segment_bits)
-            }
+            rounds => widen(rounds) * SPILL_BUFFER + work.batches,
         };
-        let spill_bytes = match spilled {
-            0 => 0,
-            _ => widen(spilled) * SPILL_BUFFER + work.batches,
-        };
-        if spill_bytes + items_bytes > work.reading {
+        if spill + items_bytes > free {
             refused = refused.or(Some(InsufficientBudget::new(
                 SPILL_BUFFERS,
-                spill_bytes,
-                work.reading.saturating_sub(items_bytes),
+                spill,
+                free.saturating_sub(items_bytes),
             )));
         }
-        let step = steps.iter().map(|&(_, needed)| needed).max().unwrap_or(0);
-        let step = step.max(spilled_round);
-        let holders = Holders {
-            spill: spill_bytes,
-            items: items_bytes,
-            lists: work.lists,
-            finishing: (room_for(step + work.lists) - work.lists)
-                .max(resident_items + resident_round),
-        };
-
-        let windows = (0..=(u64::from(nodes) >> WINDOW_BITS))
-            .map(|w| {
-                let node = w << WINDOW_BITS;
-                let b = starts
-                    .partition_point(|&s| u64::from(s) <= node)
-                    .saturating_sub(1);
-                u32::try_from(b).expect("fewer buckets than nodes")
-            })
-            .collect();
         Ok(Self {
+            items,
+            limits,
+            round_limits: (round_bytes, after),
+            resident,
+            resident_rounds: finished.count,
             group: scatter_table(blocks, resident).0,
             largest_step: step,
-            spill_bytes,
-            holders,
+            holders: Holders {
+                directory,
+                spill,
+                items: items_bytes,
+                lists: work.lists,
+                finishing: (room_for(step + work.lists) - work.lists)
+                    .max(costs.item * resident_items + finished.largest),
+            },
             refused,
-            starts,
-            offsets,
-            rounds,
-            resident_rounds,
-            windows,
-            costs,
         })
     }
 
@@ -413,9 +462,96 @@ impl Layout {
         }
     }
 
+    /// What each item costs.
+    pub(super) fn costs(&self) -> Costs {
+        self.items.costs
+    }
+
     /// What the cut holds beside what the build held before it.
     pub(super) fn holders(&self) -> Holders {
         self.holders
+    }
+}
+
+/// The cut of the items: its [`Sizing`], and the directory of its buckets.
+#[derive(Debug)]
+pub(super) struct Layout {
+    pub(super) sizing: Sizing,
+    /// First node of each bucket, then the node count.
+    pub(super) starts: Vec<u32>,
+    /// Items before each bucket, then the total.
+    pub(super) offsets: Vec<u64>,
+    /// First bucket of each round, then the bucket count.
+    pub(super) rounds: Vec<usize>,
+    /// The first bucket of each window of `2^WINDOW_BITS` nodes.
+    windows: Vec<u32>,
+    _directory: Reservation,
+}
+
+const WINDOW_BITS: u32 = 16;
+
+/// Windows of `2^WINDOW_BITS` nodes, the end of `nodes` nodes in the last.
+fn windows(nodes: u32) -> u64 {
+    u64::from(nodes >> WINDOW_BITS) + 1
+}
+
+impl Layout {
+    /// The buckets of `sizing`, made of the same `counts`, their directory held in
+    /// `memory`.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Budget`] when `memory` does not hold the directory.
+    pub(super) fn new(
+        counts: impl Iterator<Item = u32>,
+        sizing: Sizing,
+        memory: &Memory,
+    ) -> Result<Self, BuildError> {
+        let Uncut {
+            nodes, most, costs, ..
+        } = sizing.items;
+        let directory =
+            memory.reserve(DIRECTORY, MemoryKind::Anonymous, sizing.holders.directory)?;
+        let entries = index(sizing.limits.buckets(nodes, most)) + 1;
+        let mut starts = Vec::with_capacity(entries);
+        let mut offsets = Vec::with_capacity(entries);
+        let mut rounds = Vec::with_capacity(entries);
+        let (resident, spilled) = sizing.round_limits;
+        let mut finished = Rounds::within(resident);
+        let mut spilled = Rounds::within(spilled);
+        let mut total = 0;
+        sizing.limits.each_bucket(counts, |bucket| {
+            let b = starts.len();
+            let starts_round = if b < sizing.resident {
+                finished.add(bucket.finish_bytes(costs))
+            } else {
+                spilled.add(bucket.spilled_bytes(costs))
+            };
+            if starts_round {
+                rounds.push(b);
+            }
+            starts.push(u32::try_from(bucket.first).expect("a node"));
+            offsets.push(bucket.before);
+            total = bucket.before + bucket.items;
+        });
+        rounds.push(starts.len());
+        starts.push(nodes);
+        offsets.push(total);
+        debug_assert!(starts.len() <= entries, "the directory holds every bucket");
+        let mut first_buckets = Vec::with_capacity(index(windows(nodes)));
+        first_buckets.extend((0..=(nodes >> WINDOW_BITS)).map(|w| {
+            let node = w << WINDOW_BITS;
+            let b = starts.partition_point(|&s| s <= node).saturating_sub(1);
+            u32::try_from(b).expect("fewer buckets than nodes")
+        }));
+        Ok(Self {
+            sizing,
+            starts,
+            offsets,
+            rounds,
+            windows: first_buckets,
+            _directory: directory,
+        })
     }
 
     /// Number of buckets.
@@ -437,7 +573,7 @@ impl Layout {
 
     /// Buckets `..resident()` are filled in memory.
     pub(super) fn resident(&self) -> usize {
-        self.rounds[self.resident_rounds]
+        self.sizing.resident
     }
 
     /// Items of the resident buckets.
@@ -458,6 +594,11 @@ impl Layout {
             Regime::OnDisk
         }
     }
+}
+
+/// What a plan uses of `room` bytes free: all but the part kept free of every plan.
+fn kept(room: u64) -> u64 {
+    room - (room >> SLACK_SHIFT)
 }
 
 /// The least memory free of which what is kept free of every plan leaves `bytes`.
@@ -546,18 +687,17 @@ mod tests {
                 rounding: Rounding::NONE,
             };
             let costs = Costs::of::<u32>(false, 1);
-            Layout::cut(
-                [1_u32; 4].into_iter(),
-                4,
-                1,
-                work,
-                (false, costs),
-                &tuning,
-                1,
-            )
-            .unwrap()
+            let items = Uncut {
+                nodes: 4,
+                most: 4,
+                blocks: 1,
+                events: false,
+                costs,
+            };
+            Sizing::of(|| [1_u32; 4].into_iter(), items, work, &tuning, 1).unwrap()
         };
-        let room = room_for(digest);
+        let directory = cut(1 << 30).holders().directory;
+        let room = room_for(digest) + directory;
         let refused = cut(room - 1).checked().unwrap_err();
         assert!(
             matches!(&refused, BuildError::Budget(b) if b.purpose == "a column digest"),

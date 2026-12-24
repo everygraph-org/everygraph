@@ -17,7 +17,7 @@ use everygraph_format::container::{Kind, Writer};
 use super::columns::{self, Item, Out, Stored};
 use super::fill::{self, Resident};
 use super::finish::{Finish, Multiplicities, Output, PairCounts, finish_round, multiplicities};
-use super::layout::{Costs, CutMemory, Layout, finish_bytes};
+use super::layout::{Costs, CutMemory, Layout, Sizing, Uncut, finish_bytes};
 use super::needs::{Cut, Held, MappedRows, Shape, Sizes};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items, each_block};
 use super::transpose::in_costs;
@@ -163,7 +163,7 @@ pub(super) fn count<T: Item, I: Items<T>>(
             }
         })
     })?;
-    Ok((counts, pass))
+    Ok((counts.checked()?, pass))
 }
 
 /// Passes 2 and 3 of the out-adjacency: the items of each of `nodes` nodes counted
@@ -190,6 +190,13 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
     let events = graph.duplicates == Duplicates::Events;
     let in_bucket = in_bucket(&counts, events, columns);
     let costs = Costs::of::<T>(events, columns);
+    let uncut = Uncut {
+        nodes,
+        most: before.shape.most_items(graph.directed),
+        blocks: items.blocks(),
+        events,
+        costs,
+    };
     // The cut in `room`, the ledger's room beside the digests, the dictionary and what
     // the reads hold.
     let cut_in = |items: &I, room: u64| {
@@ -204,21 +211,10 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
             identity: Some(digest),
             rounding: memory.pages().rounding(),
         };
-        let values = counts
-            .values()
-            .ok_or(BuildError::TooLarge("a node with 2^32 items or more"))?;
-        Layout::cut(
-            values,
-            nodes,
-            items.blocks(),
-            work,
-            (events, costs),
-            tuning,
-            cx.threads,
-        )
+        Sizing::of(|| counts.values(), uncut, work, tuning, cx.threads)
     };
     let room = memory.available() + counts.bytes();
-    let mut layout = cut_in(items, room)?;
+    let mut sizing = cut_in(items, room)?;
     let cut = Cut {
         counts: &counts,
         nodes,
@@ -252,10 +248,10 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
         items.give_back_kept();
         // The checkpoint may have lowered the claim to the plan: the cut is made in
         // the room that plan counted, the rows given back added.
-        layout = cut_in(items, room + kept - items.held())?;
+        sizing = cut_in(items, room + kept - items.held())?;
     }
     debug_assert_eq!(
-        layout.holders(),
+        sizing.holders(),
         cut.holders(
             cx.threads,
             before.ledger,
@@ -263,9 +259,24 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
         ),
         "the cut is the one its checkpoint planned"
     );
-    let layout = layout.checked()?;
+    let layout = laid_out(&counts, sizing, memory)?;
     drop(counts);
     fill_cut(items, layout, nodes, (pass, isolates), cx)
+}
+
+/// The buckets of the cut `sizing` that was made of `counts`. The directory is made while
+/// the counts are held, in the room of the index, which is larger than they are.
+///
+/// # Errors
+///
+/// [`BuildError::Budget`] for a step the cut found too large for its memory.
+pub(super) fn laid_out(
+    counts: &ItemCounts,
+    sizing: Sizing,
+    memory: &Memory,
+) -> Result<Layout, BuildError> {
+    let sizing = sizing.checked()?;
+    Layout::new(counts.values(), sizing, memory)
 }
 
 /// What the in pass's bucket of its longest list takes at the least when it is loaded and
@@ -343,7 +354,7 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
         graph: cx.graph,
         columns,
     };
-    for round in 0..layout.resident_rounds {
+    for round in 0..layout.sizing.resident_rounds {
         super::go_on(cx.progress)?;
         let (buckets, _lists) = finish_round(&mut resident, 0, &layout, round, how, memory)?;
         for bucket in buckets {
@@ -355,12 +366,12 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
     // The largest step after the reads, a spilled round among them, has its room: the
     // reads, the resident buckets and the spill writers are given back.
     debug_assert!(
-        memory.available() >= layout.largest_step,
+        memory.available() >= layout.sizing.largest_step,
         "{} available, {} expected",
         memory.available(),
-        layout.largest_step
+        layout.sizing.largest_step
     );
-    for (round, spill) in (layout.resident_rounds..layout.round_count()).zip(&spills) {
+    for (round, spill) in (layout.sizing.resident_rounds..layout.round_count()).zip(&spills) {
         super::go_on(cx.progress)?;
         let mut items = fill::load_round::<T, _>(spill, &layout, round, memory, tuning)?;
         let held_from = layout.offsets[layout.rounds[round]];

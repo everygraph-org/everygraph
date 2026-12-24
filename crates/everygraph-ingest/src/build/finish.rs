@@ -231,7 +231,7 @@ pub(super) fn finish_round<T: Item>(
     for b in first..end {
         let items = layout.offsets[b + 1] - layout.offsets[b];
         let nodes = u64::from(layout.starts[b + 1] - layout.starts[b]);
-        let bytes = finish_bytes(items, nodes, layout.costs);
+        let bytes = finish_bytes(items, nodes, layout.sizing.costs());
         planned += bytes;
         held.push(Some(memory.reserve(
             FINISHING,

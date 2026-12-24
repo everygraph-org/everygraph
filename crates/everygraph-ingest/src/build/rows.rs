@@ -849,11 +849,20 @@ impl ItemCounts {
         isolates
     }
 
-    /// The counts in node order; `None` if a node has 2^32 items or more, or 2^32 items
-    /// end at it.
-    pub(super) fn values(&self) -> Option<impl Iterator<Item = u32> + '_> {
-        (!self.overflow.load(Ordering::Relaxed))
-            .then(|| self.counts.iter().map(|c| c.load(Ordering::Relaxed)))
+    /// The counts in node order. They are wrong once [`checked`](Self::checked) fails.
+    pub(super) fn values(&self) -> impl Iterator<Item = u32> + '_ {
+        self.counts.iter().map(|c| c.load(Ordering::Relaxed))
+    }
+
+    /// # Errors
+    ///
+    /// [`BuildError::TooLarge`] when a node has 2^32 items or more, or 2^32 items end at
+    /// it.
+    pub(super) fn checked(self) -> Result<Self, BuildError> {
+        if self.overflow.load(Ordering::Relaxed) {
+            return Err(BuildError::TooLarge("a node with 2^32 items or more"));
+        }
+        Ok(self)
     }
 
     /// The most items that end at one node, when they are counted ([`Ends::Counted`]).

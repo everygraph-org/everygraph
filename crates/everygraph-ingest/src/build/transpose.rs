@@ -37,11 +37,12 @@ use everygraph_format::container::{Container, ContainerError, Entry, Writer};
 use everygraph_format::identity;
 
 use super::columns::{Copied, Item, Out, digest_bytes, outputs_of};
-use super::layout::{Costs, CutMemory, Holders, Layout};
+use super::layout::{Costs, CutMemory, Holders, Sizing, Uncut};
 use super::lists::{
-    Context, INDEX_BYTES, Names, batch_bytes, count, fill_cut, list_buffers, tuned, write_lists,
+    Context, INDEX_BYTES, Names, batch_bytes, count, fill_cut, laid_out, list_buffers, tuned,
+    write_lists,
 };
-use super::needs::{BuildNeed, BuildNeeds, BuildStage};
+use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items};
 use super::{
     BuildError, BuildPhase, DICTIONARY_COPY, Duplicates, GraphOptions, IN_DATA, IN_EVENTS,
@@ -732,13 +733,13 @@ where
             available: memory.available(),
         };
         // A cut fails on counts alone, before the checkpoint, never on a budget.
-        let (sets, layout) = cut.filling(cx.threads, out.ledger)?;
+        let (sets, sizing) = cut.filling(cx.threads, out.ledger)?;
         cx.progress.transposition(&cut)?;
         let planned = cut.reading.1 + cut.columns.1;
         // The columns are opened beside what the items' pass holds (the filling stage),
         // not beside the counting pass's blocks and the counts.
         lists.keep(sets);
-        let layout = layout.checked()?;
+        let layout = laid_out(&counts, sizing, memory)?;
         drop(counts);
         let shape = (entries, out.events.map_or(entries, AdjacencyEvents::events));
         lists.columns = columns
@@ -851,7 +852,7 @@ impl Transposition<'_> {
 
     /// The cut of the items on `threads` threads within a ledger of `ledger` bytes, with
     /// `sets` blocks of out-lists in flight.
-    fn layout(&self, threads: usize, ledger: u64, sets: usize) -> Result<Layout, BuildError> {
+    fn sizing(&self, threads: usize, ledger: u64, sets: usize) -> Result<Sizing, BuildError> {
         let reading = self
             .room(ledger, sets)
             .saturating_sub(INDEX_BYTES * u64::from(self.nodes));
@@ -865,19 +866,15 @@ impl Transposition<'_> {
             identity: None,
             rounding: self.rounding,
         };
-        let values = self
-            .counts
-            .values()
-            .ok_or(BuildError::TooLarge("a node with 2^32 items or more"))?;
-        Layout::cut(
-            values,
-            self.nodes,
-            self.blocks,
-            work,
-            (self.events, self.costs),
-            &self.tuning,
-            threads,
-        )
+        let (entries, _, events) = self.identity;
+        let uncut = Uncut {
+            nodes: self.nodes,
+            most: events.unwrap_or(entries),
+            blocks: self.blocks,
+            events: self.events,
+            costs: self.costs,
+        };
+        Sizing::of(|| self.counts.values(), uncut, work, &self.tuning, threads)
     }
 
     /// The blocks of out-lists in flight while the items are sent to their buckets on
@@ -889,12 +886,12 @@ impl Transposition<'_> {
     /// # Errors
     ///
     /// Those of a cut that fail on the counts alone, whatever the ledger.
-    fn filling(&self, threads: usize, ledger: u64) -> Result<(usize, Layout), BuildError> {
+    fn filling(&self, threads: usize, ledger: u64) -> Result<(usize, Sizing), BuildError> {
         let mut sets = self.counting(threads, ledger);
         loop {
-            let layout = self.layout(threads, ledger, sets)?;
-            if layout.fits() || sets == 1 {
-                return Ok((sets, layout));
+            let sizing = self.sizing(threads, ledger, sets)?;
+            if sizing.fits() || sets == 1 {
+                return Ok((sets, sizing));
             }
             sets -= 1;
         }
@@ -904,10 +901,10 @@ impl Transposition<'_> {
     /// the build made before its checkpoint: a cut fails only on counts, never on a
     /// budget.
     fn holders(&self, threads: usize, ledger: u64) -> (usize, Holders) {
-        let (sets, layout) = self
+        let (sets, sizing) = self
             .filling(threads, ledger)
             .expect("the build made a cut of these counts");
-        (sets, layout.holders())
+        (sets, sizing.holders())
     }
 
     /// What the transposition holds on `threads` threads within a ledger of `ledger`
@@ -922,6 +919,7 @@ impl Transposition<'_> {
         let held = BuildNeed::exact(HELD, self.held);
         let read = self.reading.1 + self.columns.1;
         let index = BuildNeed::exact(INDEX, INDEX_BYTES * u64::from(self.nodes));
+        let directory = BuildNeed::exact(DIRECTORY, cut.directory);
         let in_flight = |sets: usize| BuildNeed::exact(IN_FLIGHT, self.block * widen(sets));
         let (entries, data_bytes, events) = self.identity;
         let longest = &self.longest[..threads.min(self.longest.len())];
@@ -965,6 +963,7 @@ impl Transposition<'_> {
                         BuildNeed::exact(OUT, read),
                         in_flight(sets),
                         index,
+                        directory,
                         BuildNeed::exact(SPILLS, cut.spill),
                         BuildNeed::exact(ITEMS, cut.items),
                     ],
@@ -976,6 +975,7 @@ impl Transposition<'_> {
                         held,
                         BuildNeed::exact(OUT, read),
                         index,
+                        directory,
                         BuildNeed::exact(LISTS, cut.lists),
                         BuildNeed::exact("lists being finished", cut.finishing),
                     ],
@@ -990,12 +990,7 @@ impl Transposition<'_> {
 
     /// The items of every node together.
     fn counts_total(&self) -> u64 {
-        self.counts
-            .values()
-            .into_iter()
-            .flatten()
-            .map(u64::from)
-            .sum()
+        self.counts.values().map(u64::from).sum()
     }
 }
 

@@ -13,7 +13,7 @@ use everygraph_core::{
 use super::columns::{FromRow, Tagged};
 use super::fill::SPILL_BUFFER;
 use super::keys_at_most;
-use super::layout::{Costs, CutMemory, Holders, Layout};
+use super::layout::{Costs, CutMemory, Holders, Limits, Sizing, Uncut};
 use super::lists::{INDEX_BYTES, batch_bytes, list_buffers};
 use super::rows::{Ends, ItemCounts, cache_bytes_per_row, keeps_rows, kept_bytes};
 use super::{BuildOptions, Duplicates, SLACK_SHIFT, TUNING, Tuning};
@@ -380,6 +380,8 @@ const SPILLS: &str = "spill buffers";
 const LISTS: &str = "list buffers";
 const COUNTS: &str = "item counts";
 const INDEX: &str = "index";
+/// Where each bucket of the items starts (`layout::Layout`).
+pub(super) const DIRECTORY: &str = "bucket directory";
 
 /// What the first pass holds for the tallies of `blocks` blocks (`rows::TextKeys`),
 /// `tally` bytes of counts each, and their problems, `problems` bytes a block at most:
@@ -462,6 +464,11 @@ impl Shape {
         } else {
             0
         }
+    }
+
+    /// The most items of the rows: one a row, or two on an undirected graph.
+    pub(super) fn most_items(&self, directed: bool) -> u64 {
+        self.rows.saturating_mul(if directed { 1 } else { 2 })
     }
 
     /// The most pieces the blocks are read in (`TextReader::block_pieces`).
@@ -657,10 +664,15 @@ fn staged(
     );
     counting.needs.push(per_node(COUNTS, counts));
     counting.arrays += 2;
-    let items = sample.rows.saturating_mul(if directed { 1 } else { 2 });
+    let items = shape.most_items(directed);
     let working_bytes = items.saturating_mul(sizes.costs.item);
+    let reading = ledger.saturating_sub(beside - counts + index.least + mapped);
+    let limits = Limits::new(reading, sizes.costs, &TUNING);
+    let nodes = u32::try_from(nodes).unwrap_or(u32::MAX);
+    let directory = per_node(DIRECTORY, limits.directory_bytes(nodes, items));
     filling.needs.extend([
         index,
+        directory,
         BuildNeed::exact(SPILLS, widen(threads) * sizes.batch + SPILL_BUFFER),
         BuildNeed {
             name: ITEMS,
@@ -670,9 +682,11 @@ fn staged(
         },
     ]);
     filling.arrays += 2 + widen(threads);
-    writing
-        .needs
-        .extend([index, BuildNeed::exact(LISTS, list_buffers(sizes.columns))]);
+    writing.needs.extend([
+        index,
+        directory,
+        BuildNeed::exact(LISTS, list_buffers(sizes.columns)),
+    ]);
     writing.arrays += 3;
     BuildNeeds {
         stages: vec![identifiers, counting, filling, writing],
@@ -874,13 +888,16 @@ impl Cut<'_> {
         let sets = shape.sets(threads);
         let pieces = shape.piece_rows * sizes.row;
         let pages = self.text_bytes + pieces + shape.rounding.most(2);
+        let directory = BuildNeed::exact(DIRECTORY, cut.directory);
         filling.needs.extend([
             index,
+            directory,
             BuildNeed::exact(SPILLS, cut.spill),
             BuildNeed::exact(ITEMS, cut.items),
         ]);
         writing.needs.extend([
             index,
+            directory,
             // The heap of the blocks' rows, which the cut does not count as given back.
             BuildNeed::exact(READING, sets * (shape.set(pieces) - pages)),
             BuildNeed::exact(LISTS, cut.lists),
@@ -942,32 +959,26 @@ impl Cut<'_> {
             identity: Some(self.digest),
             rounding: shape.rounding,
         };
-        Layout::cut(
-            self.counts.values().into_iter().flatten(),
-            self.nodes,
-            usize::try_from(shape.blocks).unwrap_or(usize::MAX),
-            work,
-            (self.events, sizes.costs),
-            &self.tuning,
-            threads,
-        )
-        .expect("the build made a cut of these counts")
-        .holders()
+        let uncut = Uncut {
+            nodes: self.nodes,
+            most: shape.most_items(self.directed),
+            blocks: usize::try_from(shape.blocks).unwrap_or(usize::MAX),
+            events: self.events,
+            costs: sizes.costs,
+        };
+        Sizing::of(|| self.counts.values(), uncut, work, &self.tuning, threads)
+            .expect("the build made a cut of these counts")
+            .holders()
     }
 
     /// The items of every node together.
     fn counts_total(&self) -> u64 {
-        self.counts
-            .values()
-            .into_iter()
-            .flatten()
-            .map(u64::from)
-            .sum()
+        self.counts.values().map(u64::from).sum()
     }
 }
 
 /// The items a build holds in memory when `room` bytes of its ledger are left beside
-/// the other holders of `filling`, as `Layout::cut` cuts them: a sixteenth is kept free
+/// the other holders of `filling`, as `Sizing::of` cuts them: a sixteenth is kept free
 /// of every plan, a quarter of the rest finishes a round, and the rest holds items.
 #[must_use]
 pub fn resident_bytes(room: u64) -> u64 {
