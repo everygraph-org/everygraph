@@ -33,7 +33,7 @@ const LINES: usize = 1 << 20;
 pub const TARGET: Target = Target {
     name: "text",
     run,
-    // Work: lines read, over both passes. A zstd block of 4 bytes (an RLE block) may
+    // Work: lines read, over one pass or two. A zstd block of 4 bytes (an RLE block) may
     // decode to 128 KiB, a line per byte (RFC 8878 § 3.1.1.2), and DEFLATE expands less.
     // Heap: what decompresses the input is counted by the ledger: a valid frame of 1 KB
     // may need 50 MB of it (corpus entry bd7466d2…: a window of 120 MiB and 19 MB of line
@@ -118,13 +118,17 @@ fn read(input: Vec<u8>, memory: &Memory, seen: &mut Outcome) {
         return;
     };
     // The plain copy that a build makes of a compressed input.
-    let (mut copied, mut lines) = (0, 0);
+    let (mut copied, mut lines, mut ends) = (0, 0, 0);
+    let (mut head, mut last) = (Vec::<u8>::new(), b'\n');
     let copy = reader.decompress_into(|piece| {
         copied += piece.len();
-        lines += piece
-            .split(|&b| b == b'\n')
-            .filter(|l| !l.is_empty())
-            .count();
+        for line in piece.split(|&b| b == b'\n') {
+            lines += usize::from(!line.is_empty());
+            ends += 1;
+        }
+        ends -= 1;
+        head.extend(piece.iter().take(4 - head.len()));
+        last = *piece.last().expect("a piece is not empty");
         if copied > DECODED || lines > LINES {
             return Err(Stopped);
         }
@@ -142,6 +146,21 @@ fn read(input: Vec<u8>, memory: &Memory, seen: &mut Outcome) {
         read
     };
     let first = pass();
+    // The lines of the copy, the last one with or without its end. A byte order mark alone
+    // is a text without lines.
+    let of_copy = if head == b"\xEF\xBB\xBF" {
+        0
+    } else {
+        ends + u64::from(last != b'\n')
+    };
+    let of_pass = match &first {
+        Ok(summary) => Some(summary.lines),
+        Err(TextError::InvalidRows(summary)) => Some(summary.lines),
+        Err(_) => None,
+    };
+    if let (Ok(()), Some(of_pass)) = (&copy, of_pass) {
+        assert_eq!(of_pass, of_copy, "lines read, and lines of the plain copy");
+    }
     // A second pass must give the same rows: a `ByteSource` is re-readable.
     if copied <= DECODED / 8 {
         assert_eq!(first.as_ref().ok(), pass().as_ref().ok());
