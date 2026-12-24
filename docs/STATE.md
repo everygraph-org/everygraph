@@ -3,7 +3,7 @@
 Read this first. It says where the project is now; it is not a journal: what was merged
 is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
-## Where we are (2026-12-09)
+## Where we are (2026-12-24)
 
 - **Repository** `everygraph-org/everygraph` (public; moved from the owner's account on
   2026-12-09, the old URL redirects). `dev` is the fast default branch;
@@ -43,17 +43,15 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   dblp-author-paper and osm-italy kills; PageRank and components 538; k-core 273).
   `sizes` red on one case (below). No session ran between 2026-12-10 and 2026-12-24, so
   the weekly host runs after 2026-12-10 did not run; GitHub's nightly runs did.
-- **Red on 2026-12-24, each needing a box and an owner:**
-  - `sizes` here and GitHub's nightly no-OOM sizes every night (#914):
-    `kcore on directed without in-lists/mapped` (random, 2^22 nodes) holds about 95 MB of
-    anonymous memory beyond its ledger (259 MB ledger, 354 MB anonymous during the run):
-    the in-lists build or k-core on it, a case that #938's suite added. A correctness box.
-  - Oracle's nightly suite (#951, #952) fails every night since 2026-12-10: its
-    references agree (0 disagreements) and a later step exits 1; read the log.
-  - Fuzz found a crash of the text reader on 2026-12-17 (#953; input of 1,002 bytes in
-    the run's artifacts): a reader of untrusted bytes, a correctness box of ingest.
-  - #950 (the push run of #947, `ci-ok` only), #892 and #926 still open: check the last
-    push runs on dev and close what is green.
+- **Red on 2026-12-24, each a box:**
+  - `sizes` here and GitHub's no-OOM sizes every night (#914): six cases hold 33 to 95 MB
+    beyond their ledger, inside their budget: `f2-66`, the io and memtest lane.
+  - Oracle's nightly suite (#952): the golden files' reader does not know the DIMACS file
+    of `usa-road-d-ny`, a tier-1 graph with no golden file; a tools pull request of the
+    coordinator.
+  - Fuzz, the text reader (#953): 84 MB held on 1,072 bytes: `f2-52`, the ingest lane.
+  - The determinism grid's large test stops at 600 s on slow runners (#899): `f2-59`.
+  - #892, #926, #950 and #951 are closed: the push run of f7d6a17df passed every job.
 
 ## Next
 

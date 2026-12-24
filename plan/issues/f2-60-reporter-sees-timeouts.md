@@ -12,5 +12,6 @@ labels: type:infra, area:foundations, P1, risk:low, size:S
 **Acceptance criteria**
 - [ ] A job stopped at its time limit opens or updates the reporter issue of its workflow, in `ci.yml`, `determinism.yml`, `fuzz.yml` and `matrix.yml`; a run cancelled by a newer one does not
 - [ ] Shown on a test run of the selection on the jobs of run 48086953994 and of one superseded push run
+- [ ] A push run that a newer push cancelled opens no reporter issue (#950: `ci-ok` fails when a job it needs is cancelled, and the job `run` reported it)
 
 **Depends on** nothing.
