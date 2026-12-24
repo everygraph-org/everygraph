@@ -30,7 +30,18 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## In flight
 
-- **No lane is open** and no pull request waits.
+- **Four lanes,** each started by `tools/start.sh` (its `--list` says what each holds; the
+  worktree is `wt-` and the branch's name, in the scratch space):
+  - `916-freed-small-blocks-are-not-kept`: the last box of #916 (xhigh), with #972 (the
+    i686 gate, red since #961) as its first commit. It holds core and the engine: the
+    Engine lane's block 2 (#440) starts when it is in review.
+  - `702-an-ingest-its-plan-admits-completes`: the rest of #702 and the callers' boxes of
+    #836; #33 follows it.
+  - `82-wheels-two-stable-abi-wheels-per`: #82.
+  - `969-the-egmap-specification-fits-any-graph`: #969, documents; #461 follows it.
+- **Pull request #973:** the previews that #440, #833 and #837 wait for
+  (`design/preview/operations.md`, O1 to O7). It waits for the owner's eyes; then the
+  chosen forms get their rows in `design/DECISIONS.md` there, and it merges.
 - **In the long-run queue,** each on `dev` as it is when the job starts: `sizes`, the
   build cells of the matrix, `tier release`, and the k-core cells. Read them first
   (`tools/longrun.sh list`): a green `sizes` ticks the long-search box of #836; the build cells of
@@ -41,20 +52,16 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## Next
 
-1. **First a fix lane, at xhigh: a mapped run can be killed at a budget that the planner
-   names** (#916, its last box; `everygraph-core` and the planner's `admit`). The freed
-   blocks that the page backend keeps take the room of the reserve. PageRank on
-   wdc-host-2012 at 3,425,599,097 B was killed in the queue's run of 2026-12-24 (1 of 475
-   cells) and in 2 of 12 repeats at the version of 2026-12-10: no regression. The box has
-   the figures and the command.
+1. **The fix lane of #916 comes first,** then the review of its pull request: a mapped run
+   can be killed at a budget that the planner names. The box has the figures and the
+   command.
 2. **Beside it the first themes,** each finished before the next on its files:
    Engine block 2 (#440 with #719 and the boxes of #641), the critical path; Ingest (the
    rest of #702, then #33 with the rest of #836); Packages (#82); and the map's format:
    #969 (documents), then #461. After them the Command line's block 1 (#837 with #833),
    Storage's blocks 2 and 3 (#566 with #442, #446 with #41) and the documents (#569).
-3. **Previews first,** in one pull request at the start of the session: the names and
-   the printed forms of SSSP and multi-source BFS (#440), R2's variant for an input that
-   hardly compresses (#833), explain's words for an elastic holder (#837).
+3. **After the previews' approval** (#973): #440's public names, the boxes of #833 and #837
+   that wait on O4 to O7.
 4. **Ingest's memory:** Friendster builds with 4.42 GB in 256 s on 16 threads, and the
    end of the build sets that figure; its `.events` section written in parts would need
    about 1.6 GB (estimate; #439).
