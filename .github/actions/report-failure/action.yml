@@ -2,16 +2,22 @@
 #
 # A failed run on dev, or a failed scheduled run, opens an issue, or comments on the
 # open one (docs/checks.md, "CI"). Each workflow that reports calls it from a last job,
-# `issue`, with `if: failure()` and `issues: write` on that job only:
+# `issue`, with `issues: write` on that job only:
 #
 #   issue:
 #     needs: [...every other job...]
-#     if: failure() && (github.event_name == 'schedule' || github.ref == 'refs/heads/dev')
-#     permissions: {contents: read, actions: read, issues: write}
+#     if: >-
+#       !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) &&
+#       (github.event_name == 'schedule' || github.ref == 'refs/heads/dev')
+#     permissions: {contents: read, actions: read, checks: read, issues: write}
 #     steps:
 #       - uses: actions/checkout@...
 #         with: {persist-credentials: false, sparse-checkout: .github/actions}
 #       - uses: ./.github/actions/report-failure
+#
+# A job that hit its `timeout-minutes` has the result `cancelled`, so `failure()` alone
+# misses it. A cancelled run reports nothing: `cancelled()` is true there, and
+# failed-jobs.sh, which picks the jobs, leaves out a job cancelled with its run.
 #
 # One issue per failed job, titled "WORKFLOW: JOB failed" (and "on BRANCH" off dev):
 # the first failure opens it, each later one comments on it. Closing the issue with the
@@ -62,9 +68,7 @@ runs:
         file="${file%@*}"
         where=""
         [ "$GITHUB_REF" = refs/heads/dev ] || where=" on $GITHUB_REF_NAME"
-        # The failed jobs of this attempt of the run so far, as NAME TAB URL.
-        gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-          --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | [.name, .html_url] | @tsv' \
+        "$GITHUB_ACTION_PATH/failed-jobs.sh" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
           > "$RUNNER_TEMP/all-failed.tsv"
         # Those that start with a prefix of the list $1, or (with -v) the others.
         pick() {
@@ -78,14 +82,9 @@ runs:
         else
           cat "$RUNNER_TEMP/all-failed.tsv"
         fi | pick "$IGNORE" -v | pick "$OTHERS" -v > "$RUNNER_TEMP/failed.tsv"
-        # Nothing of this reporter's own: the run itself, unless a group reporter, or
-        # another reporter's job, covers the failure.
         if [ ! -s "$RUNNER_TEMP/failed.tsv" ]; then
-          if [ -n "$JOBS" ] || [ -n "$(pick "$OTHERS" < "$RUNNER_TEMP/all-failed.tsv")" ]; then
-            echo "no failed job for this reporter"
-            exit 0
-          fi
-          printf 'run\t%s\n' "$run" > "$RUNNER_TEMP/failed.tsv"
+          echo "no failed job for this reporter"
+          exit 0
         fi
         extra=""
         if [ "$SUSPECTS" = true ]; then

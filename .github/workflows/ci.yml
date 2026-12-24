@@ -540,12 +540,13 @@ jobs:
   issue-linux:
     name: open or update an issue (failed lint or Linux job)
     needs: [plan, lint, linux]
-    if: failure() && github.ref == 'refs/heads/dev'
+    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read
+      checks: read
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -563,12 +564,13 @@ jobs:
   issue-sanitizers:
     name: open or update an issue (failed sanitizer job)
     needs: [sanitizers]
-    if: failure() && needs.sanitizers.result == 'failure' && github.ref == 'refs/heads/dev'
+    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read
+      checks: read
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -583,12 +585,13 @@ jobs:
   issue:
     name: open or update an issue (failed run)
     needs: [ci-ok, gate]
-    if: failure() && github.ref == 'refs/heads/dev'
+    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read
+      checks: read
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
