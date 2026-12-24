@@ -94,16 +94,23 @@ values change by less than `tol`. That is not the same as being right to `tol`: 
 of 32 nodes the last change was 8.2e-7 and the error 6.5e-4 (#440). `pagerank` does not
 have this problem: its damping bounds the error by the change.
 
+The changes can give an estimate of the error, not a proof. When the two largest
+eigenvalues are equal to rounding, the values settle at once on a wrong mixture of two
+answers, and no change shows it (`eigenvalues_equal_to_rounding_give_no_answer`, in
+`crates/everygraph-oracle/src/reference.rs`).
+
 > **O3 — what the result says about its own error.**
-> ★ **A.** `tol` bounds the error, not the change: the run goes on until the bound
-> that its changes give is below `tol`, and the summary prints the bound. When
-> `max_iter` ends it first, the summary says that the values are not settled. *The number
-> is what a user means by "to six digits", and it is never claimed when it is not known.*
+> ★ **A.** `tol` is compared with an estimate of the error, not with the change: the run
+> goes on until the estimate that its changes give is below `tol`. The summary prints it
+> as an estimate, and the documentation says what it cannot see. When `max_iter` ends the
+> run first, the summary says that the values are not settled. *The estimate is nearer to
+> what a user means by "to six digits" than the change is, and the word does not claim a
+> proof.*
 
 ```text
 >>> e = g.eigenvector()                 # tol=1e-6, max_iter=100, weight=True
 $ everygraph run eigenvector lj.eg --top 3
-34 iterations · error at most 7.1e-7
+34 iterations · estimated error 7.1e-7
 
 node      eigenvector   rank
 8737        0.0213847      1
@@ -113,14 +120,20 @@ node      eigenvector   rank
 
 ```text
 $ everygraph run eigenvector path.eg --top 3
-100 iterations · not settled: the last change was 3.1e-7, and the error may be
-larger than 1.0e-6
+100 iterations · not settled: the last change was 3.1e-7, the estimated error
+2.4e-4
   to go further: everygraph run eigenvector path.eg --top 3 --max-iter 1000
 ```
 
-> **B.** `tol` bounds the last change, as in NetworkX, and the documentation says so.
-> *Fewer iterations; but `converged` is then true for values that are wrong in the
-> fourth digit.*
+> **B.** `tol` is compared with the last change, as in NetworkX, and the documentation
+> says so. *Fewer iterations; but `converged` is then true for values that are wrong in
+> the fourth digit.*
+
+- If a cheap check can recognize two equal eigenvalues, the summary says
+  `no single answer: two groups of nodes weigh the same` in place of the estimate. The
+  lane of #440 finds out; without the check, the documentation names the case.
+- Both graphs are tests of the operation: the path of 32 nodes with kept loops at 11 and
+  23, and the path with two equal heavy edges.
 
 ## O4. Which rows `--top N` shows
 
@@ -150,7 +163,8 @@ These are the nodes of the smallest group, and the farthest nodes. `triangles` r
 | `kcore` | the highest core (as today) |
 | `degrees` | the highest `degree` (as today); with a weight column too, still `degree` |
 | `triangles` | the most `triangles`; with `use_direction`, the highest `clustering` |
-| `components` | the largest component: number 0, then 1 |
+| `components`, `components --strong` | the largest component: number 0, then 1 |
+| `communities` | its table has a row for each community: the largest first (as today) |
 | `bfs`, `distances` | the nearest to the source, the source first |
 | `reach` | the highest `reached_by`; among equals, the smallest `distance_sum` |
 
@@ -161,6 +175,9 @@ node  distance  parent  rank
 2     1         1       2
 3     1         1       3
 ```
+
+- The declaration has no default: a test over the registry fails for an operation that
+  names no column and end. Label propagation (#65) gives its own when it comes.
 
 > **B.** `--top` stays on the largest value of the last column, and a new `--by COLUMN`
 > changes it. *One rule with no exception; but the default stays wrong for three
@@ -249,7 +266,7 @@ Nothing was written.
 |---|---|
 | O1 the parameters of `distances` | `source`, `weight`, `direction`; no weight column: refused, with `bfs` named |
 | O2 the sources of `reach` | `--sources FILE`; one that is not in the graph stops the call |
-| O3 what `eigenvector` says of its error | `tol` bounds the error; the summary prints the bound, or that it is not settled |
+| O3 what `eigenvector` says of its error | `tol` is compared with an estimated error; the summary prints the estimate, or that the values are not settled |
 | O4 the rows of `--top N` | the column and the end that each operation declares |
 | O5 a holder with no scratch | `up to 189 MB more if the budget has room` |
 | O6 a call that reads no edges | `it reads no edges`; `the lists it needs are kept from earlier calls` |
