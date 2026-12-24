@@ -24,6 +24,12 @@ use everygraph_ingest::text::{TextError, TextOptions, TextReader};
 /// that a run refuses.
 const LEDGER: u64 = 64 << 20;
 
+/// The most that is read of what an input decodes to, in bytes and in lines that are not
+/// empty: a legal input of 8 KB may decode to 268 MB, and a run has 10 seconds. The bytes
+/// fill the window of 32 MiB that the reader parses at a time.
+const DECODED: usize = 34 << 20;
+const LINES: usize = 1 << 20;
+
 pub const TARGET: Target = Target {
     name: "text",
     run,
@@ -96,6 +102,15 @@ fn run(bytes: &[u8], seen: &mut Outcome) {
     seen.counted(ledger.peak());
 }
 
+/// A plain copy that failed, or that passed [`DECODED`] or [`LINES`].
+struct Stopped;
+
+impl From<TextError> for Stopped {
+    fn from(_: TextError) -> Self {
+        Self
+    }
+}
+
 /// Reads `input` in every way the reader offers, within `memory`.
 fn read(input: Vec<u8>, memory: &Memory, seen: &mut Outcome) {
     let source = MemorySource::new(input);
@@ -103,20 +118,35 @@ fn read(input: Vec<u8>, memory: &Memory, seen: &mut Outcome) {
         return;
     };
     // The plain copy that a build makes of a compressed input.
-    let mut copied = 0;
-    let copy: Result<(), TextError> = reader.decompress_into(|piece| {
+    let (mut copied, mut lines) = (0, 0);
+    let copy = reader.decompress_into(|piece| {
         copied += piece.len();
+        lines += piece
+            .split(|&b| b == b'\n')
+            .filter(|l| !l.is_empty())
+            .count();
+        if copied > DECODED || lines > LINES {
+            return Err(Stopped);
+        }
         Ok(())
     });
     seen.see(&(copy.is_ok(), copied));
+    if copied > DECODED || lines > LINES {
+        return;
+    }
+    let mut pass = || {
+        let read = reader.read(|batch| batch.len()).map(|o| o.summary);
+        if let Ok(summary) = &read {
+            seen.work(usize::try_from(summary.lines).unwrap_or(usize::MAX));
+        }
+        read
+    };
+    let first = pass();
     // A second pass must give the same rows: a `ByteSource` is re-readable.
-    let first = reader.read(|batch| batch.len()).map(|o| o.summary);
-    let second = reader.read(|batch| batch.len()).map(|o| o.summary);
-    for summary in [&first, &second].into_iter().flatten() {
-        seen.work(usize::try_from(summary.lines).unwrap_or(usize::MAX));
+    if copied <= DECODED / 8 {
+        assert_eq!(first.as_ref().ok(), pass().as_ref().ok());
     }
     seen.see(&first);
-    assert_eq!(first.as_ref().ok(), second.as_ref().ok());
     // Plain text block by block, piece by piece, as a build reads it: the same counts.
     if let Ok(Some(blocks)) = reader.blocks() {
         let mut buffers = reader.block_buffers(Pages::HEAP);

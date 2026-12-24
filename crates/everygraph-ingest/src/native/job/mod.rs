@@ -229,7 +229,7 @@ pub struct PhaseWrite {
 #[must_use]
 pub fn written(wrote: &[PhaseWrite], edges: u64) -> Value {
     #[expect(clippy::cast_precision_loss, reason = "a printed rate")]
-    let ratio = |bytes: u64, of: f64| (of > 0.0).then(|| bytes as f64 / of);
+    let ratio = |bytes: u64, of: f64| (of > 0.0).then_some(bytes as f64 / of);
     let total: u64 = wrote.iter().map(|w| w.bytes).sum();
     #[expect(clippy::cast_precision_loss, reason = "a count of edges, for a ratio")]
     let edges = edges as f64;

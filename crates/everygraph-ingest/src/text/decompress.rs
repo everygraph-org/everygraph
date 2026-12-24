@@ -155,16 +155,23 @@ pub(super) fn fill<A: Allocator>(
     Ok(())
 }
 
-/// Appends everything `reader` yields to `buf`.
-pub(super) fn read_all(
-    reader: &mut dyn Read,
+/// Appends everything `reader` yields, up to its limit, to `buf`, which doubles as it
+/// fills but takes no more room than the limit asks: `read_to_end` doubles a buffer that
+/// is exactly full to look for the end.
+pub(super) fn read_all<R: Read>(
+    reader: &mut io::Take<R>,
     buf: &mut Vec<u8>,
     compression: Compression,
 ) -> Result<(), TextError> {
-    reader
-        .read_to_end(buf)
-        .map(|_| ())
-        .map_err(|e| error(e, compression))
+    let most = buf.len() + index(reader.limit());
+    loop {
+        let len = most.min((2 * buf.len()).max(1 << 10));
+        buf.reserve_exact(len - buf.len());
+        fill(reader, buf, len, compression)?;
+        if buf.len() < len || len == most {
+            return Ok(());
+        }
+    }
 }
 
 /// Reads at least one byte into `buf` unless the stream has ended; returns how many.

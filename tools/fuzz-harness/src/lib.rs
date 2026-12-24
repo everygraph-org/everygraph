@@ -10,8 +10,9 @@
 //!   or spin on a short input (`docs/research/review-2026-12/r7-trust`, § 4.1). The
 //!   bound is deterministic: it does not depend on the machine or on time.
 //! - **heap**: the most bytes the program holds while the target runs stay within a
-//!   linear bound of the input size. The counts are the sizes requested from the
-//!   allocator ([`Counting`]), so they do not depend on the allocator either.
+//!   linear bound of the input size and what the target's ledger counted. The counts are
+//!   the sizes requested from the allocator ([`Counting`]), so they do not depend on the
+//!   allocator either.
 //!
 //! The target also feeds what it saw into a digest. [`replay`] prints the digest of each
 //! input of a corpus, so two builds can be compared input by input (`tools/fuzz.sh
