@@ -63,9 +63,13 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 3. **Previews to prepare:** the names of SSSP and multi-source BFS (`f2-07`), R2's variant
    for an input that hardly compresses (`f2-49`), explain's words for an elastic holder
    (`f2-53`).
-4. **The map's format:** a study of 2026-12-24 proposes five decisions to write in
-   `docs/spec/egmap.md` before `.egmap` is built, and the `map` command (`f4-04`) before the
-   freeze (`f4-01`). The owner's answer on the direction comes first.
+4. **The viewer is general** (the owner, 2026-12-24): a diagnostic tool for any graph, not
+   for one use such as following payments. The engine, its runs under stress and its speed
+   come first; then the map's base, then one feature at a time. Before `m4-07` and `f4-03`
+   are built, five decisions of the study of 2026-12-24 go to `docs/spec/egmap.md`: named,
+   directed and exact measures; regions from any grouping; the kind of layout; the view a
+   map shows; layers from outside. The `map` command (`f4-04`) comes before the freeze
+   (`f4-01`).
 5. **The rules** follow the owner's decisions of 2026-12-24 (Opus 5.6 does every lane, plan
    and review, Fable only what Opus has failed; a pull request is a whole theme): with the
    sweep, which is due.
