@@ -114,7 +114,7 @@ impl Sample {
 
     /// The sample of a plain-text input: its first block, as the build reads it, and as
     /// many rows in each block; and of its middle block, how often the identifiers most
-    /// often seen in the first come back ([`Hubs`]). `None` for a compressed input, which
+    /// often seen in the first come back (`Hubs`). `None` for a compressed input, which
     /// has no blocks until it is decompressed. The blocks are read into buffers of their
     /// own and the identifiers of the first kept, 8 bytes each, both reserved in `memory`.
     ///
@@ -631,7 +631,7 @@ impl Shape {
 /// as the cut plans it, from the items of the rows and the longest list the sample shows:
 /// only the cut knows a longer one. Where the in-adjacency of a directed graph follows and
 /// its transposition holds more than one of the last two stages, that stage is the
-/// transposition's ([`Transposition::ahead`]).
+/// transposition's (`Transposition::ahead`).
 #[must_use]
 pub fn needs(sample: &Sample, options: &BuildOptions, ledger: u64) -> BuildNeeds {
     staged(sample, options, ledger, None)
