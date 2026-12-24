@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The acceptance numbers of PageRank and eigenvector centrality (#47,
-# plan/issues/m3-04-pagerank.md) and of BFS, multi-source BFS and SSSP (#49,
-# plan/issues/m3-06-traversal.md), kernel time inside the process (5 iterations in one
+# The acceptance numbers of PageRank and eigenvector centrality (#47)
+# and of BFS, multi-source BFS and SSSP (#49), kernel time inside the process (5 iterations in one
 # process, their median and minimum; loading is reported apart), through the example
 # `edge_map_bench`:
 #
@@ -37,7 +36,7 @@
 #   `bfs` is dominated by work, not by levels (compare with `bfs` at 1 thread);
 #   `friendster-ooc` ≤ 3 × `friendster-read`.
 # The out-of-core cost of PageRank (#47, D11's "~10%") needs interleaved in-RAM and
-# out-of-core rounds (#m3-19), which the harness does not do yet.
+# out-of-core rounds (#195), which the harness does not do yet.
 #
 # Run (about 25 minutes, an estimate: 90 orkut and roadnet-ca cases of a few seconds
 # each, plus the Friendster store, encoded once under {work}/stores in about 5 minutes
@@ -47,7 +46,7 @@
 schema = 1
 name = "kernels"
 description = "PageRank, eigenvector, BFS, multi-source BFS and SSSP on the edge-map framework"
-reference = "plan/issues/m3-04-pagerank.md; plan/issues/m3-06-traversal.md; docs/FINDINGS.md § B1"
+reference = "#47; #49; docs/FINDINGS.md § B1"
 binaries = ["{bench}", "{py}", "{runners}/run.py"]
 
 [defaults]

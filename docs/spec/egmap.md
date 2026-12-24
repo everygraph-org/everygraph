@@ -1,6 +1,6 @@
 # The `.egmap` map file: version 1.0
 
-Status: specification for 0.1, written by #68 (`plan/issues/m5-02-tile-format.md`).
+Status: specification for 0.1, written by #68 (tile format).
 Implemented by `crates/everygraph-map/src/egmap/`. An independent reader written from
 this text alone is `tools/egmap.py`; `tools/check_egmap_readers.py` compares it with the
 Rust reader and opens the file with the official PMTiles readers for Python and
@@ -16,8 +16,8 @@ this text: element codes and skipping (§ 5.1), second-level tables (§ 5.4), ma
 adjacency arrays (§ 5.3), u32 ids (§ 1), two levels of leaves (§ 2.3), radius as geometry
 (§ 3.3), an optional layer block (§ 4.2), the validator's memory (§ 9) and the writer's
 parallelism (§ 10). The code implements the version before them, except that both
-readers skip arrays of unknown element codes (§ 5.1); `f4-03-egmap-code-to-spec` brings
-it to this text. Open before the freeze, decided by `f4-01-egmap-freeze`: § 11.
+readers skip arrays of unknown element codes (§ 5.1); #461 (egmap code to spec) brings
+it to this text. Open before the freeze, decided by #459 (egmap freeze): § 11.
 
 A map file is a **PMTiles v3 archive** of data tiles. A tile holds what is drawn at its
 zoom: regions and nodes as discs, and the labels chosen for it at build time. Besides the
@@ -265,7 +265,7 @@ zoom from `z_on` up to, not including, `z_off`.
 
 - A label is anchored to its entity: `centre` (the text centred on the disc's centre) or
   `below` (centred under the disc, its top on the disc's lowest point). Its box is the
-  text's box in the viewer's font metrics (#121, `m5-14-design-system`), in pixels.
+  text's box in the viewer's font metrics (#121), in pixels.
 - The builder visits zooms from 0 to `zmax`. At zoom `z` the candidates are the entities
   drawn at `z` that have a text, in a fixed order: depth (regions before nodes, shallow
   before deep), then node count or degree (larger first), then id. A candidate already
@@ -639,7 +639,7 @@ lj and orkut). For scale: the lab's per-tile top-k selection makes 36,293 lj nod
 
 ## 7. Summary maps
 
-A map built with `reveal="summary"` (#196, `m5-15-summary-export`) has `summary k ≥ 1`
+A map built with `reveal="summary"` (#196) has `summary k ≥ 1`
 in its section table, and:
 
 - no node entities in any tile, and no `positions`, `adjacency.*` or `search.*`

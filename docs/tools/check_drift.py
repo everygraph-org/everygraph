@@ -4,26 +4,28 @@
 Checks:
   1. Code under crates/, tools/ and bench/ names no closed issue: a `TODO(#N)` tag, a #N
      in a string literal or an `issues/N` link fails when N is closed and the same line
-     names no open issue. Closed issues are those that --closes names ("Closes #N" in a
-     pull request) and, with --github, those GitHub lists as closed.
-  2. With --github only: no open issue under plan/issues/ cites a line number of a file
-     in the repository ("l. 85", "lines 3-4", "path.rs:447", "#L12"): line numbers go
-     stale after a refactor, so cite the item (function, type, section) instead. A line
-     of code outside the repository (a cited paper's code) may keep its number.
-  4. Every card id of the review of 2026-12 that a tracked text file cites names a card:
-     a word shaped like an id (`zheng-2015-flashgraph`: a name, a year, a word) is a
-     `## <id>` heading of some `docs/research/review-2026-12/*/cards.md`, unless
-     NOT_CARDS lists it; a link `cards.md#<id>` names a heading of the file it points to.
+     names no other issue. Closed issues are those that --closes names ("Closes #N" in a
+     pull request) and, with --github, those GitHub lists as closed. A `reference` or
+     `source` of a benchmark spec says where a number comes from: it may be closed. The
+     tests of the tools (tools/test_*) hold made-up numbers.
+  2. No file outside the records (lab/, bench/results/, docs/research/) names an issue in
+     the old way: a path under the plan's old directory, or a name shaped like the old
+     ones (a milestone or a track, two digits). An issue is `#N`;
+     docs/research/issue-names.md has the number of each old name. A path of lab/ and a
+     path pinned to a commit (`COMMIT:path`) keep their words.
   3. Every Rust file outside lab/ that allows `unsafe_code` says in its module comment
      (`//!`) why safe code is not enough ("Why safe code is not enough" or "Why
      `unsafe`") and which Miri test reaches its `unsafe` code ("Miri test", or why none
      is possible). These files are the list of `unsafe` modules: --unsafe prints it.
+  4. Every card id of the review of 2026-12 that a tracked text file or an open issue
+     cites names a card: a word shaped like an id (`zheng-2015-flashgraph`: a name, a
+     year, a word) is a `## <id>` heading of some
+     `docs/research/review-2026-12/*/cards.md`, unless NOT_CARDS lists it; a link
+     `cards.md#<id>` names a heading of the file it points to.
   5. No document cites in backticks a repository path or a test that is gone. The
-     documents are the tracked Markdown files outside the records (lab/, bench/results/,
-     docs/research/, docs/reports/, plan/) and, with --github, the open issues under
-     plan/issues/ (those not yet published too). Only inline code spans count: fenced
-     blocks hold commands and outputs, and a ticked box (`- [x]`) is a record of what was
-     done.
+     documents are the tracked Markdown files outside the records and docs/reports/, and
+     the open issues. Only inline code spans count: fenced blocks hold commands and
+     outputs, and a ticked box (`- [x]`) is a record of what was done.
      - A path is a word of a span made of names joined by `/`, or one file name with a
        known extension (FILE_EXT). A word with a variable, a glob or a placeholder (`$`,
        `*`, `?`, `{`, `<`, `…`, `~`), an absolute path and a URL are not paths; a
@@ -39,40 +41,34 @@ Checks:
        creates (`results.txt`, `.env.local`), a path of the data root, a file or test
        that an open issue will add. A shallow clone sees less history, so it finds
        less, never more.
+  6. No open issue cites a line number of a file in the repository ("l. 85", "lines 3-4",
+     "path.rs:447", "#L12"): it goes stale after a refactor, so cite the item (function,
+     type, section) instead. Code outside the repository may keep its line numbers.
 
 Without --github the checks read the tree (and --closes) alone, so they fail only on a
-change of the tree: they run in every gate, in docs.yml and in the pre-commit hook. Which
-issues are closed changes with no change of the tree, so what depends on it (check 1 for
-GitHub's closed issues, check 2, check 5 on the open issues) runs only with --github: in
-the coordinator's record step after closing issues, and in plan/publish.py. The plan's
-issue files are the coordinator's, so their findings are fixed in that step.
-
-A finding that an open pull request fixes, in a file that pull request changes, is listed
-in WAITING with the pull request's number. An entry that no longer matches a finding
-fails, so the list empties as those pull requests merge.
+change of the tree: they run in every gate, in docs.yml and in the pre-commit hook. What
+needs the issues (the closed ones, the text of the open ones) runs with --github, after a
+merge (tools/merge.sh). Only the issues that the owner's account wrote are read as text.
 
 Usage: python3 docs/tools/check_drift.py [--root REPO] [--closes TEXT] [--github] [--unsafe]
 Exit status 0 when every check passes, 1 otherwise.
 """
 
 import argparse
-import json
 import pathlib
 import posixpath
 import re
 import subprocess
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import check_adrs  # noqa: E402  (the closed issues, from GitHub, with --github)
-
-# (path, issue number or cited text) -> the open pull request that removes it.
-# PR #827 adds check 5; the coordinator fixes these plan citations when it merges it.
-WAITING = {}
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
+import issues  # noqa: E402
 
 CODE_DIRS = ("crates", "tools", "bench")
 CODE_EXT = {".rs", ".py", ".pyi", ".sh", ".toml", ".yml", ".yaml", ".js", ".mjs", ".ts"}
-SKIP_DIRS = ("bench/results/",)
+PROVENANCE = re.compile(r'\b(?:reference|source) = "')
+OLD_NAME = re.compile(r"(?<![\w/:.-])(?:(?:\.\.?/)*plan(?=/)[\w./-]*"
+                      r"|(?:[fm]\d|g|rs|v02|x-(?:an|dyn|proj|scale|ui))-\d\d[a-z]?(?:-[a-z0-9]+)*(?![\w-]))")
 TODO_REF = re.compile(r"\b(?:TODO|FIXME)\(#(\d+)\)")
 LINK_REF = re.compile(r"\bissues/(\d+)\b")
 ISSUE_REF = re.compile(r"(?<![\w/&#])#(\d+)\b")
@@ -91,8 +87,7 @@ CARD_ID = re.compile(r"(?<![\w/.#-])[a-z][a-z0-9]*-(?:19|20)\d\d-[a-z][a-z0-9]*(
                      r"(?![\w-]|\.[a-z])")
 CARD_LINK = re.compile(r"\]\(((?:[\w.-]+/)*cards\.md)#([^)]+)\)")
 TEXT_EXT = {".md", ".py", ".rs", ".toml", ".yml", ".yaml", ".txt", ".sh", ".html", ".js", ".mjs"}
-DOC_RECORDS = ("lab/", "bench/results/", "docs/research/", "docs/reports/", "plan/")
-CODE_RECORDS = ("lab/", "bench/results/", "docs/research/")
+RECORDS = ("lab/", "bench/results/", "docs/research/")
 FENCE = re.compile(r"^\s*(```|~~~)")
 TICKED = re.compile(r"^\s*[-*] \[[xX]\]")
 PATH_WORD = re.compile(r"[\w.+-]+(?:/[\w.+-]+)*/?")
@@ -115,61 +110,57 @@ def tracked(root):
         return [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
 
 
-def issue_sets(root, closes, closed):
-    """The published issues, the closed ones (`closed`, None for none, with those `closes`
-    names) and the open ones."""
-    published = json.loads((root / "plan" / "published.json").read_text())
-    closed = set(closed or ()) | {int(n) for n in CLOSING.findall(closes or "")}
-    open_ = {n for n in published.values() if n not in closed}
-    return published, closed, open_
+def read(path):
+    """The text of a file; empty when it is binary, or gone from the working tree."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
+        return ""
 
 
-def check_code(root, files, closed, open_):
-    """Findings as (path, line number, issue number as text, message)."""
+def check_code(root, files, closed):
+    """Findings as (place, message), like every check."""
     out = []
     for rel in files:
-        if not rel.startswith(tuple(d + "/" for d in CODE_DIRS)) or rel.startswith(SKIP_DIRS):
+        if (not rel.startswith(tuple(d + "/" for d in CODE_DIRS))
+                or rel.startswith((*RECORDS, "tools/test_"))
+                or pathlib.PurePath(rel).suffix not in CODE_EXT):
             continue
-        if pathlib.PurePath(rel).suffix not in CODE_EXT:
-            continue
-        try:
-            text = (root / rel).read_text(encoding="utf-8")
-        except (UnicodeDecodeError, FileNotFoundError):
-            continue
-        for k, line in enumerate(text.splitlines(), 1):
+        for k, line in enumerate(read(root / rel).splitlines(), 1):
             refs = set(TODO_REF.findall(line)) | set(LINK_REF.findall(line))
-            for s in STRING.findall(line):
-                if " " in s:  # prose; a bare "#1" is data
-                    refs |= set(ISSUE_REF.findall(s))
-            stale = sorted(n for n in refs if int(n) in closed)
-            if not stale:
+            if not (rel.startswith("bench/specs/") and PROVENANCE.search(line)):
+                for s in STRING.findall(line):
+                    if " " in s:  # prose; a bare "#1" is data
+                        refs |= set(ISSUE_REF.findall(s))
+            if {int(n) for n in ISSUE_REF.findall(line) + LINK_REF.findall(line)} - closed:
                 continue
-            named = {int(n) for n in ISSUE_REF.findall(line) + LINK_REF.findall(line)}
-            if named & open_:
-                continue
-            for n in stale:
-                out.append((rel, k, n, f"#{n} is closed; name the open issue that holds "
-                                       f"the rest, or remove the reference"))
+            out += [(f"{rel}:{k}", f"#{n} is closed; name the open issue that holds the rest, "
+                                   f"or remove the reference")
+                    for n in sorted(refs) if int(n) in closed]
     return out
 
 
-def check_issue_lines(root, files, published, closed):
+def check_old_names(root, files):
+    return [(f"{rel}:{k}", f"cites '{m.group()}' of the old plan; an issue is #N "
+                           f"(docs/research/issue-names.md)")
+            for rel in files if not rel.startswith(RECORDS)
+            for k, line in enumerate(read(root / rel).splitlines(), 1)
+            for m in OLD_NAME.finditer(line)]
+
+
+def check_line_numbers(files, bodies):
     basenames = {pathlib.PurePath(f).name for f in files}
     out = []
-    for p in sorted((root / "plan" / "issues").glob("*.md")):
-        if published.get(p.stem) in closed:
-            continue
-        rel = f"plan/issues/{p.name}"
-        for k, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+    for place, body in bodies.items():
+        for k, line in enumerate(body.splitlines(), 1):
             for m in LINE_CITE.finditer(line):
                 before = BACKTICK.findall(line[:m.start()])
                 cited = before[-1] if before else ""
                 name = pathlib.PurePath(cited.split(":")[0]).name
                 if "." in name and " " not in cited and name not in basenames:
                     continue  # a file outside the repository: its lines do not move
-                out.append((rel, k, m.group(0).strip(),
-                            f"cites a line number ('{m.group(0).strip()}'); "
-                            f"cite the item instead"))
+                out.append((f"{place}:{k}", f"cites a line number ('{m.group(0).strip()}'); "
+                                            f"cite the item instead"))
     return out
 
 
@@ -179,11 +170,7 @@ def unsafe_modules(root, files):
     for rel in files:
         if not rel.endswith(".rs") or rel.startswith("lab/"):
             continue
-        try:
-            text = (root / rel).read_text(encoding="utf-8")
-        except (UnicodeDecodeError, FileNotFoundError):
-            continue
-        code = (line for line in text.splitlines() if not line.lstrip().startswith("//"))
+        code = (line for line in read(root / rel).splitlines() if not line.lstrip().startswith("//"))
         if any(ALLOW_UNSAFE.search(line) for line in code):
             out.append(rel)
     return sorted(out)
@@ -199,45 +186,31 @@ def check_unsafe(root, files):
         for pattern, what in ((UNSAFE_REASON, "why safe code is not enough"),
                               (MIRI_TEST, "its Miri test")):
             if not pattern.search(doc):
-                out.append((rel, 0, what, f"allows `unsafe_code`; its module comment (//!) "
-                                          f"must say {what} ('{pattern.pattern}')"))
+                out.append((rel, f"allows `unsafe_code`; its module comment (//!) must say "
+                                 f"{what} ('{pattern.pattern}')"))
     return out
 
 
-def check_card_ids(root, files):
-    cards = {rel: set(CARD_HEAD.findall((root / rel).read_text(encoding="utf-8")))
+def check_card_ids(root, files, bodies):
+    cards = {rel: set(CARD_HEAD.findall(read(root / rel)))
              for rel in files if rel.startswith(REVIEW + "/") and rel.endswith("/cards.md")}
     ids = set().union(*cards.values())
+    texts = {rel: read(root / rel) for rel in files
+             if pathlib.PurePath(rel).suffix in TEXT_EXT}
     out = []
-    for rel in files:
-        if pathlib.PurePath(rel).suffix not in TEXT_EXT:
-            continue
-        try:
-            text = (root / rel).read_text(encoding="utf-8")
-        except (UnicodeDecodeError, FileNotFoundError):
-            continue
+    for place, text in {**texts, **bodies}.items():
         for k, line in enumerate(text.splitlines(), 1):
-            if rel in cards and CARD_HEAD.fullmatch(line):
+            if place in cards and CARD_HEAD.fullmatch(line):
                 continue
             for key in CARD_ID.findall(line):
                 if key not in ids and key not in NOT_CARDS:
-                    out.append((rel, k, key, f"cites '{key}', which is no card of the review "
-                                             f"of 2026-12 (a `## {key}` in a cards.md)"))
+                    out.append((f"{place}:{k}", f"cites '{key}', which is no card of the review "
+                                                f"of 2026-12 (a `## {key}` in a cards.md)"))
             for target, key in CARD_LINK.findall(line):
-                path = posixpath.normpath(posixpath.join(posixpath.dirname(rel), target))
+                path = posixpath.normpath(posixpath.join(posixpath.dirname(place), target))
                 if key not in cards.get(path, ()):
-                    out.append((rel, k, key, f"links {target}#{key}, which is no heading "
-                                             f"of {path}"))
-    return out
-
-
-def documents(root, files, published, closed):
-    """The documents of check 5: Markdown outside the records, and the open issues (none
-    when `closed`, GitHub's closed issues, is None)."""
-    out = [f for f in files if f.endswith(".md") and not f.startswith(DOC_RECORDS)]
-    if closed is not None:
-        out += [f for f in files if f.startswith("plan/issues/") and f.endswith(".md")
-                and published.get(pathlib.PurePath(f).stem) not in closed]
+                    out.append((f"{place}:{k}", f"links {target}#{key}, which is no heading "
+                                                f"of {path}"))
     return out
 
 
@@ -290,30 +263,28 @@ def suffixes(paths):
     return out
 
 
-def check_citations(root, files, docs):
+def check_citations(root, files, bodies):
     deleted, removed = history(root)
     live = [f for f in files if not f.startswith("lab/")]
     present = suffixes(live)
     gone = suffixes(p for p in deleted if not p.startswith("lab/"))
     words = set()
     for rel in live:
-        if rel.startswith(CODE_RECORDS) or pathlib.PurePath(rel).suffix not in CODE_EXT:
-            continue
-        try:
-            words |= set(WORD.findall((root / rel).read_text(encoding="utf-8")))
-        except (UnicodeDecodeError, FileNotFoundError):
-            continue
+        if not rel.startswith(RECORDS) and pathlib.PurePath(rel).suffix in CODE_EXT:
+            words |= set(WORD.findall(read(root / rel)))
     crates = {f.split("/")[1][len("everygraph-"):] for f in live
               if f.startswith("crates/everygraph-")}
+    docs = {f: read(root / f) for f in files
+            if f.endswith(".md") and not f.startswith((*RECORDS, "docs/reports/"))}
     out = []
-    for rel in docs:
-        here = posixpath.dirname(rel)
-        for k, span in spans((root / rel).read_text(encoding="utf-8")):
+    for place, text in {**docs, **bodies}.items():
+        here = posixpath.dirname(place)
+        for k, span in spans(text):
             name = re.sub(r"^(?:[\w./-]+::)+|\(\)$", "", span)
             if TEST_NAME.fullmatch(name):
                 if name in removed and name not in words:
-                    out.append((rel, k, name, f"cites the test `{name}`, which no code "
-                                              f"names any more"))
+                    out.append((f"{place}:{k}", f"cites the test `{name}`, which no code "
+                                                f"names any more"))
                 continue
             for word in span.split():
                 path = cited_path(word)
@@ -326,37 +297,19 @@ def check_citations(root, files, docs):
                 elif path.split("/")[0] in crates:
                     forms.add(f"everygraph-{path}")
                 if not forms & present and forms & gone:
-                    out.append((rel, k, path, f"cites `{path}`, which no longer exists"))
+                    out.append((f"{place}:{k}", f"cites `{path}`, which no longer exists"))
     return out
 
 
-def check(root, closes="", waiting=WAITING, closed=None):
-    """Errors and a summary. `closed` is GitHub's set of closed issues; None checks the
-    tree alone."""
-    files = tracked(root)
-    github = closed is not None
-    published, closed, open_ = issue_sets(root, closes, closed)
-    findings = check_code(root, files, closed, open_)
-    if github:
-        findings += check_issue_lines(root, files, published, closed)
-    findings += (check_unsafe(root, files) + check_card_ids(root, files)
-                 + check_citations(root, files, documents(root, files, published,
-                                                          closed if github else None)))
-    errors, used = [], set()
-    for path, line, key, msg in findings:
-        if (path, key) in waiting:
-            used.add((path, key))
-            continue
-        errors.append(f"{path}:{line}: {msg}" if line else f"{path}: {msg}")
-    for path, key in sorted(waiting.keys() - used):
-        if not github and path.startswith("plan/issues/"):
-            continue  # an open issue's findings are checked with --github only
-        errors.append(f"{path}: WAITING lists '{key}' (PR #{waiting[path, key]}), which is "
-                      f"no longer found; remove the entry")
-    issues = (f"{len(open_)} open and {len(closed)} closed issues" if github
-              else f"the tree only ({len(closed)} closed by --closes)")
-    summary = f"{issues}, {len(used)} findings waiting on open pull requests"
-    return errors, summary
+def check(root, closes="", closed=None, bodies=None):
+    """The errors. With --github, `closed` holds GitHub's closed issues and `bodies` the
+    text of the open ones as {"#N": body}; without it the checks read the tree alone."""
+    files, bodies = tracked(root), bodies or {}
+    closed = set(closed or ()) | {int(n) for n in CLOSING.findall(closes or "")}
+    findings = (check_code(root, files, closed) + check_old_names(root, files)
+                + check_line_numbers(files, bodies) + check_unsafe(root, files)
+                + check_card_ids(root, files, bodies) + check_citations(root, files, bodies))
+    return [f"{place}: {message}" for place, message in findings]
 
 
 def main():
@@ -367,24 +320,29 @@ def main():
     ap.add_argument("--closes", default="",
                     help="text whose 'Closes #N' issues count as closed (a pull request body)")
     ap.add_argument("--github", action="store_true",
-                    help="also the checks that read GitHub's closed issues")
+                    help="also the checks that read the issues on GitHub")
     ap.add_argument("--unsafe", action="store_true",
                     help="print the Rust files that allow `unsafe_code`, and nothing else")
     args = ap.parse_args()
     if args.unsafe:
         print("\n".join(unsafe_modules(args.root.resolve(), tracked(args.root.resolve()))))
         return 0
-    root = args.root.resolve()
-    closed = check_adrs.closed_issues(root) if args.github else None
-    errors, summary = check(root, args.closes, closed=closed)
+    root, closed, bodies = args.root.resolve(), None, None
+    if args.github:
+        listed = issues.fetch(root)
+        closed = {i["number"] for i in listed if i["state"] == "CLOSED"}
+        bodies = {f"#{n}": i["body"] for n, i in issues.plan(listed, issues.owner()).items()
+                  if n not in closed}
+    errors = check(root, args.closes, closed, bodies)
     for e in errors:
         print(f"FAIL {e}")
-    if errors:
-        print(f"{len(errors)} problem(s); checked {summary}")
-        return 1
-    print(f"OK: {summary}")
-    return 0
+    read_too = f"the tree and {len(bodies)} open issues" if args.github else "the tree only"
+    print(f"{len(errors)} problem(s)" if errors else "OK", f"({read_too})")
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except issues.Failed as e:
+        sys.exit(f"FAIL {e}")

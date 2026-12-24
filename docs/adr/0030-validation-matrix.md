@@ -306,7 +306,7 @@ through the product. Above 2^27 nodes the `scale` subset has run once (explorato
 
 ## Consequences
 
-- The matrix harness is `f1-09-validation-matrix`: datasets (`datasets/datasets.toml`),
+- The matrix harness is #426 (validation matrix): datasets (`datasets/datasets.toml`),
   generators, budget sweeps, regret and step metrics, scheduled workflows on free GitHub
   runners within the free quota (no self-hosted runner: the repository is public). It is
   `bench/matrix.toml` (the subsets, calibration and validation among them, and the
@@ -356,7 +356,7 @@ through the product. Above 2^27 nodes the `scale` subset has run once (explorato
 
 ## Closed by
 
-The F1 close (`docs/reports/F1.md`: the guarantees in every cell of the validation subset, 0 broken) met its first part; the rest: #702 (`f2-41-dictionary-leftovers`: no OOM under
-`MemoryMax` = the budget at every thread count); #566 (`f2-21-cgroup-monitor`: the monitor
+The F1 close (`docs/reports/F1.md`: the guarantees in every cell of the validation subset, 0 broken) met its first part; the rest: #702 (dictionary leftovers: no OOM under
+`MemoryMax` = the budget at every thread count); #566 (cgroup monitor: the monitor
 and the peaks of macOS and Windows); #447
 (the resident share's three ways); #451 (the official runs of the paired-round gate and the references).

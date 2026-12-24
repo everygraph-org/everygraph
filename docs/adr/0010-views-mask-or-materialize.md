@@ -74,4 +74,4 @@ memory, and the planner rule is written from it.
 ## Closed by
 
 #713 (the measurement above and the planner rule written from it, before views ship in 0.1;
-`plan/issues/f2-42-planner-evidence.md`). #93 builds saved views and views that skip work.
+#713). #93 builds saved views and views that skip work.

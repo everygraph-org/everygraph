@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The graph build of issue #35 (plan/issues/m2-08-csr-build.md): `everygraph ingest`, a
+# The graph build of issue #35: `everygraph ingest`, a
 # plain-text edge list to a `.eg` graph in the default compressed format, committed with
 # fsync, read back and checked, then renamed. Each repetition is a separate process.
 #
@@ -21,7 +21,7 @@
 schema = 1
 name = "build"
 description = "everygraph ingest: text edge list to .eg, in memory and with spills"
-reference = "plan/issues/m2-08-csr-build.md, Acceptance"
+reference = "#35, Acceptance"
 
 binaries = ["{everygraph}"]
 

@@ -12,7 +12,7 @@
 - **Validated:** four social graphs in RAM (lj, orkut, twitter-sym, Friendster; idle
   machine); point queries at the query level on orkut and twitter-sym (exploratory, r5 E1).
   Not validated: web graphs, weighted or directed kernels (#713, ADR 0030); the read modes
-  of the streamed source on the format (`f2-01-read-mode-residency`).
+  of the streamed source on the format (#434).
 
 ## Context
 
@@ -39,7 +39,7 @@ measured by #118:
    that does not touch the data (#30).
 5. **A raw CSR is an in-RAM decode cache, a planner tier (#45)**, built only by the rule
    in "Result of #118", with its break-even. Amended by the review of 2026-12 (ADR 0031):
-   the break-even is not computed from time constants. Until `f1-07-planner-v2` takes it
+   the break-even is not computed from time constants. Until #424 (planner v2) takes it
    from rates measured during the run, the copy is built only when the caller asks for
    it.
 6. **A flat index is a derived representation**, 16 bytes per node, built under the
@@ -175,9 +175,9 @@ Friendster WCC slowdown of 1.36–1.57× (not explained).
   `crates/everygraph-query/src/graph.rs`). Their throughput at 16 threads on the default
   storage, the flat-index tier and a leaner single-list decode are #337's.
 - The streamed source reads the compressed format through `ByteSource` (built by #46). Its
-  read modes, buffered and direct, are ADR 0011's and `f2-01-read-mode-residency`'s.
+  read modes, buffered and direct, are ADR 0011's and #434's.
 - Ingest (#35) writes the format with a streaming encoder under the memory budget (tests);
-  its speed on Friendster is `f2-06-ingest-product`'s.
+  its speed on Friendster is #439's.
 - Public performance claims (#100) may quote the default-storage numbers of FINDINGS
   § M1-13 with their conditions; raw-array numbers are quoted as such. "Compressed is
   faster than raw" is said only with its conditions: our codec, batched decode, 16
@@ -187,13 +187,13 @@ Friendster WCC slowdown of 1.36–1.57× (not explained).
   - a chunk layout of the whole graph (ChunkGraph). It fixes raw 4-byte lists read through
     4 KiB pages; our records are compressed and an average Friendster record (about
     157 B, arithmetic) crosses a page boundary about 4% of the time. Restart points inside
-    long hub records are a separate question (m1-17, #174);
+    long hub records are a separate question (#174);
   - KedaGraph's codec (XOR deltas in Simple-8b words). For a sorted list the XOR of two
     neighbours is never smaller than their gap, and Simple-8b wastes about half a 64-bit
     word per list under per-list random access (arithmetic);
   - FrontOrder as a storage order. It groups nodes that are active in the same BFS
     frontiers and spreads each group over partitions, which works against gap compression
-    (inference from its code). BFS order is already measured in m1-09 (#23).
+    (inference from its code). BFS order is already measured in #23.
 
 ## Review of 2026-12: the trigger and the flat index
 
@@ -256,5 +256,5 @@ for point queries at the query level on orkut and twitter-sym.
 
 #713 (compressed against raw on the web, weighted and directed graphs of the validation matrix; the datasets are in `datasets/`); #337
 (point queries: the flat-index tier, a leaner single-list decode, the official run). The
-read modes of the streamed source are `f2-01-read-mode-residency`; the speed of ingest
-writing the format is `f2-06-ingest-product`.
+read modes of the streamed source are #434 (read mode residency); the speed of ingest
+writing the format is #439 (ingest product).

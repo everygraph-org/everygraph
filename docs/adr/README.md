@@ -10,7 +10,7 @@ a decision row or a section) instead of `DN`. ADRs 0030–0033 are the rows D26�
 `docs/DESIGN.md` § 4; ADR 0034 records the array type of D2; ADR 0035 is row D30.
 
 A decision changes only through a new or amended ADR, with `docs/DESIGN.md` updated in the
-same pull request and the change noted in `docs/STATE.md` (`CLAUDE.md` § 5). Implementing
+same pull request (`CLAUDE.md` § 5). Implementing
 something different without one is drift.
 
 ## Status vocabulary
@@ -104,16 +104,15 @@ A measurable condition.
 | [0028](0028-pairs-and-events.md) | Pairs in the adjacency, events beside it (amends 0009; rules for appends; identity chain and stable edge ids) | accepted, partly validated | #439, #94, #111 |
 | [0029](0029-random-access-under-a-budget.md) | Random access under a budget: per-phase advice, not plain mmap (amends 0011, regime 2) | accepted, partly validated | #60 |
 | [0030](0030-validation-matrix.md) | Every graph, every machine: the validation matrix | accepted, partly validated | #702, #566, #447, #451 |
-| [0031](0031-planner-v2.md) | The planner: exact memory, the obvious choice, adaptation from measured rates; what promise 2 bounds | accepted, partly validated | #53, `f2-33-written-pages-bounded`, #296 |
+| [0031](0031-planner-v2.md) | The planner: exact memory, the obvious choice, adaptation from measured rates; what promise 2 bounds | accepted, partly validated | #53, #296, #447, #448 |
 | [0032](0032-operation-registry.md) | The operation registry and the engine crate | accepted, partly validated | #54 |
 | [0033](0033-result-model.md) | The result model | accepted, partly validated | #273 |
 | [0034](0034-per-node-array.md) | One per-node array type, with placement | accepted, partly validated | #114, #22 |
-| [0035](0035-what-the-budget-covers.md) | What the budget covers: exact inside, bounded outside, watched, and where it is verified (amends 0031 and 0011) | accepted, partly validated | `f2-57-reserve-counts-what-the-plan-holds`, #879, #525, #566, #719, #296 |
-| [0036](0036-repositories.md) | The organisation's repositories: the product here, the rest beside it | accepted | `f2-99-close` |
+| [0035](0035-what-the-budget-covers.md) | What the budget covers: exact inside, bounded outside, watched, and where it is verified (amends 0031 and 0011) | accepted, partly validated | #851 (reserve counts what the plan holds), #879, #525, #566, #719, #296 |
+| [0036](0036-repositories.md) | The organisation's repositories: the product here, the rest beside it | accepted | #451 (F2's close) |
 
 `docs/tools/check_adrs.py` checks that this index, the ADR files and the decision table of
 `docs/DESIGN.md` agree, that each ADR has the required sections and a known status, that
-every cited issue exists in `plan/published.json` and every cited `lab/` path exists. It
-also fails when a closed issue (`gh issue list --state closed`; skipped with a notice
-when `gh` is offline) is still cited in a "Closed by" or in a DESIGN.md status cell, and
-when a DESIGN.md status cell calls an accepted ADR proposed.
+every cited `lab/` path exists and that no DESIGN.md status cell calls an accepted ADR
+proposed. With `--github` it also fails when a cited issue does not exist, or when a
+closed one is still cited in a "Closed by" or in a DESIGN.md status cell.

@@ -913,7 +913,7 @@ const REGION = (function () {
 })();
 /* An aggregate, and a region whose most common label is "none", takes the neutral: colour does not name what has no name. */
 root.kids.forEach(c => { c.neutral = c.kind === 'aggregate' || c.cat === 4; });
-/* Weak splits: the stored flag of a split whose parts do not shorten the description length (plan/issues/f3-04-level-strength.md).
+/* Weak splits: the stored flag of a split whose parts do not shorten the description length (#456).
    The invented weak splits are those of the three unlabelled clusters; the invented lengths, in bits, are not shorter with the split. */
 root.kids.forEach(c => { c.weakSplit = /^Unlabelled cluster/.test(c.name); });
 const weakChild = n => !!n.parent && !!n.parent.weakSplit && n.kind !== 'address' && n.kind !== 'more';

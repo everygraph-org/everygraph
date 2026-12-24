@@ -1,6 +1,6 @@
 # Preview — the map from the command line and Python: names, layers, summaries, sharing
 
-**Approved by the owner on 2026-12-09: the ★ forms** (#458, `plan/issues/f4-00-epic.md`; `design/DECISIONS.md`). Seven places where building
+**Approved by the owner on 2026-12-09: the ★ forms** (#458; `design/DECISIONS.md`). Seven places where building
 the map of F4 needs words or options that no approved page gives. Each choice draws two
 or three forms; the recommended one is first, marked ★, with its reason. The viewer's states that `style/viewer.html` does not
 show are drawn in [`style/map-states.html`](style/map-states.html).
@@ -13,13 +13,13 @@ result block of `map` (`docs/ux-contract.md` § 4.1, § 4.4), the notice of `ope
 
 | | Choice | Issue that waits for it |
 |---|---|---|
-| [M1](#m1-the-names-of-regions) | how a region gets its name, and the option that chooses a column | `m4-16-community-summary-stats`, `m5-03-tile-builder` |
-| [M2](#m2-layers-colour-by-a-result-or-a-property) | how a result or a property becomes a colour of the map | `m5-03-tile-builder` |
-| [M3](#m3-a-summary-map-the-smallest-group) | the smallest group of a summary map: its option, its default, its words | `m5-15-summary-export` |
-| [M4](#m4-what-an-export-prints-and-detail-presets) | what an export prints, and whether it has detail presets | `m5-09-static-export` |
-| [M5](#m5-open-when-there-is-no-map-an-old-map-a-shared-folder) | `open` with no map, with a map older than its graph, on a shared folder | `f4-04-map-entry-points`, `m5-09-static-export` |
-| [M6](#m6-the-embed) | the element that embeds a map in a page | `m5-09-static-export` |
-| [M7](#m7-the-map-in-python-after-an-export) | `Map`'s text form once it has layers and exports | `f4-04-map-entry-points` |
+| [M1](#m1-the-names-of-regions) | how a region gets its name, and the option that chooses a column | #279 (community summary stats), #69 (tile builder) |
+| [M2](#m2-layers-colour-by-a-result-or-a-property) | how a result or a property becomes a colour of the map | #69 |
+| [M3](#m3-a-summary-map-the-smallest-group) | the smallest group of a summary map: its option, its default, its words | #196 (summary export) |
+| [M4](#m4-what-an-export-prints-and-detail-presets) | what an export prints, and whether it has detail presets | #75 (static export) |
+| [M5](#m5-open-when-there-is-no-map-an-old-map-a-shared-folder) | `open` with no map, with a map older than its graph, on a shared folder | #722 (map entry points), #75 |
+| [M6](#m6-the-embed) | the element that embeds a map in a page | #75 |
+| [M7](#m7-the-map-in-python-after-an-export) | `Map`'s text form once it has layers and exports | #722 |
 
 ---
 
@@ -133,7 +133,7 @@ Approved: a map written for sharing says what it reveals; `--reveal summary` hol
 regions and counts only (`design/DECISIONS.md`, "What a shared map reveals"). The rule
 that makes it safe merges every group of fewer than **k** addresses into a larger one,
 so no shown number can be subtracted to find a hidden one
-(`plan/issues/m5-15-summary-export.md`). Not drawn: k's default, its option, and the
+(#196). Not drawn: k's default, its option, and the
 words.
 
 > **M3a — the default smallest group.**
@@ -183,7 +183,7 @@ no links drawn until you select something        the caption of a summary map
 
 ## M4. What an export prints, and detail presets
 
-`plan/issues/m5-09-static-export.md` asked for "detail presets with the output size
+#75 asked for "detail presets with the output size
 shown before export". The plan block already shows the size before anything is written
 (`needs … result 212 MB`), and the two values of `--reveal` are already a small and a
 whole file.
@@ -262,7 +262,7 @@ Ctrl-C to stop.
 ## M6. The embed
 
 Approved: the share dialog's `<iframe>` snippet and the look of an embedded map
-(`style/export.html` § 4). `plan/issues/m5-09-static-export.md` adds a web component
+(`style/export.html` § 4). #75 adds a web component
 for pages that load the viewer as a module. Not drawn: its name.
 
 > **M6 — the element.**

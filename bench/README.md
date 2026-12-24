@@ -736,7 +736,7 @@ broken outside the known list; `tools/matrix.py` passes that status on only with
 Times are ratios inside one run; a matrix run is exploratory (docs/WORKER.md § 1). A large
 regret, a step or a gap is a finding with an issue and a named cause.
 
-Not built yet: the resident share's three ways (`f2-14-planner-adaptation`), a view's run
+Not built yet: the resident share's three ways (#447), a view's run
 against its parent's (the sweep checks the planner's estimates only), and the sweeps of
 fixed constants (no product setting overrides them yet).
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The acceptance numbers of the adjacency codec (issue #30, plan/issues/m2-03-adjacency-codec.md),
+# The acceptance numbers of the adjacency codec (issue #30),
 # measured with the production codec (crates/everygraph-format) through the lab tool
 # lab/m2-03-codec, built with the workspace's release profile and without
 # target-cpu=native (the SIMD decoder is chosen at run time, as it ships).
@@ -24,7 +24,7 @@
 schema = 1
 name = "codec"
 description = "the adjacency codec: size, warm scan, random list decode"
-reference = "plan/issues/m2-03-adjacency-codec.md; docs/spec/eg-adjacency.md § 7"
+reference = "#30; docs/spec/eg-adjacency.md § 7"
 binaries = ["{m203}"]
 
 [defaults]

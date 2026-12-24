@@ -257,7 +257,7 @@ bit.
 
 | Quantity | Tolerance | Why |
 |---|---|---|
-| PageRank, per node | `rel = 1e-9`, `abs_over_n = 1e-9` | The references are at the fixed point to about 10⁻¹¹ relative or better (PRPACK; NetworkX at `tol = 1e-14 / n`, see SEMANTICS.md; the in-process power iteration shrinks the initial error by 10⁻¹⁷). Values scale as 1/n, so a bare absolute bound would be loose on large graphs and meaningless on small ones: the bound is 10⁻⁹ relative, floored at 10⁻⁹ of the uniform value 1/n. m3-04 asks for agreement "within 1e-9"; this is that, made scale-free. On the CI corpus every comparison passes, including those of the lab prototype, which runs a fixed 300 iterations |
+| PageRank, per node | `rel = 1e-9`, `abs_over_n = 1e-9` | The references are at the fixed point to about 10⁻¹¹ relative or better (PRPACK; NetworkX at `tol = 1e-14 / n`, see SEMANTICS.md; the in-process power iteration shrinks the initial error by 10⁻¹⁷). Values scale as 1/n, so a bare absolute bound would be loose on large graphs and meaningless on small ones: the bound is 10⁻⁹ relative, floored at 10⁻⁹ of the uniform value 1/n. #47 asks for agreement "within 1e-9"; this is that, made scale-free. On the CI corpus every comparison passes, including those of the lab prototype, which runs a fixed 300 iterations |
 | PageRank, sum | `abs = 1e-9` | n additions of values that sum to 1 in exact arithmetic |
 | local clustering | `abs = 1e-12` | `2t / (d(d−1))` is one division of exact integers, so every correct implementation gives the same correctly rounded double. The slack only covers a different but equivalent formula |
 | transitivity | `abs = 1e-12` | same reason, one division |

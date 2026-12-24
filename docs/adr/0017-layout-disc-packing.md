@@ -107,7 +107,7 @@ global gain. #67 adopts it.
 measures, each against DRGraph: NP@10 per quotient level, ground-truth 10-NN agreement,
 Spearman, and the length of edges between top regions.
 
-**Area and the global gap (m1-07, `9f0476a5d069:lab/m1-07-layout-area/results/README.md`,
+**Area and the global gap (#21, `9f0476a5d069:lab/m1-07-layout-area/results/README.md`,
 exploratory).** Power-diagram cells give node discs 39–40× the area of nested discs and
 3.1–3.4× smaller tile sets, but cost 2.4–2.9× the time at 1 thread and lower NP₁, NP@10
 and 10-NN on lj and orkut; they do not fit the approved bubble style. The global gap does
@@ -119,4 +119,4 @@ claim above stands.
 
 ## Closed by
 
-m5-01 (#67), the production layout.
+#67, the production layout.

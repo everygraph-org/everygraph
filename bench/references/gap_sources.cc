@@ -5,7 +5,7 @@
 // draws node ids uniformly and skips nodes of degree 0. Every tool of
 // bench/specs/references.toml starts from this list, so all run the same 64 searches
 // that `bfs -n 64` and `sssp -n 64` run (comparison protocol rule 3,
-// plan/issues/m8-03-public-benchmarks.md).
+// #100).
 //
 // Built against GAP's sources: g++ -O3 -fopenmp -I gapbs/src gap_sources.cc
 // Usage: gap_sources -f GRAPH.sg -n K

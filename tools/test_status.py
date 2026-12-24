@@ -131,8 +131,8 @@ class Defects(unittest.TestCase):
 
     def test_a_red_item_is_owned_by_the_holder_of_a_crate_its_text_names(self):
         held = status.holders([
-            "PR #12 f2-39-x (started #641) [in review]: crates everygraph-engine everygraph-kernels; locks engine-run",
-            "#702 f2-41-y (started) [building]: crates everygraph-ingest; locks ingest-dict",
+            "PR #12 641-one-declaration (started #641) [in review]: crates everygraph-engine everygraph-kernels; locks engine-run",
+            "#702 702-dictionary (started) [building]: crates everygraph-ingest; locks ingest-dict",
             "PR #13 docs [in review]: crates none; locks none"])
         self.assertEqual(held, [("PR #12", {"everygraph-engine", "everygraph-kernels"}),
                                 ("#702", {"everygraph-ingest"}), ("PR #13", set())])
