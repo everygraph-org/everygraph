@@ -227,13 +227,16 @@ jobs:
             uv: |
               tools/check_columns_python.py
               tools/check_egmap_readers.py
-          # The nested crates, the 32-bit tests (they link with the 32-bit C runtime),
-          # the release build and the tests of the gate's own tools.
-          - lane: builds
-            only: nested,i686,release,gate
-            timeout: 20
+          # The 32-bit tests (they link with the 32-bit C runtime).
+          - lane: i686
+            only: i686
+            timeout: 30
             targets: i686-unknown-linux-gnu
             multilib: true
+          # The nested crates, the release build and the tests of the gate's own tools.
+          - lane: builds
+            only: nested,release,gate
+            timeout: 20
             workspaces: |
               . -> target
               . -> target/nested
@@ -363,17 +366,20 @@ jobs:
             title: "I/O, codec, ingest"
             only: miri-io-allocation,miri-io-pages-lib,miri-io-pages,miri-io-page-blocks,miri-codec-scalar,miri-codec-ssse3,miri-ingest-heap
           - part: fill
-            title: "NodeArray fill"
-            only: miri-fill
+            title: "NodeArray fill, memtest"
+            only: miri-fill,miri-memtest,kernels-doc-nightly
           - part: kernels
-            title: "edge map, memtest"
-            only: miri-edge-map,miri-memtest,kernels-doc-nightly
+            title: "edge map"
+            only: miri-edge-map
           - part: tsan
             title: "TSan"
             only: tsan
           - part: core
-            title: "core, no default features, x86_64 and i686"
-            only: miri-core-nodefault,miri-core-nodefault-doc,miri-core-i686,miri-core-i686-doc
+            title: "core, no default features, x86_64"
+            only: miri-core-nodefault,miri-core-nodefault-doc
+          - part: core-i686
+            title: "core, no default features, i686"
+            only: miri-core-i686,miri-core-i686-doc
           - part: rayon
             title: "core, rayon, Tree Borrows"
             only: miri-core-rayon,miri-core-rayon-doc
