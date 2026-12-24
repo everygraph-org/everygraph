@@ -23,6 +23,7 @@
 # repository; one that ends in / is a directory, and `*` matches across directories.
 # Refused when a lock is held; when a crate is held without --paths, or by a builder, or
 # by two holders already; or when a path meets a file of the holder's diff.
+# Refused too when the open pull requests cannot be read: what is held is not known then.
 # The last line is `start: BRANCH at PATH` or `start: refused ...`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -50,9 +51,9 @@ under() {
   [[ $1 == $pat ]]
 }
 
-# The locks whose paths the diff of pull request $1 touches; $2 holds its file names.
+# The locks whose paths the diff of the commit $1 touches; $2 holds its file names.
 pr_locks() {
-  local lock pat file patch="" out=() pats
+  local lock pat file patch out=() pats
   for lock in "${!lockpaths[@]}"; do
     read -ra pats <<<"${lockpaths[$lock]}"
     for pat in "${pats[@]}"; do
@@ -61,11 +62,8 @@ pr_locks() {
       for file in $2; do
         under "$file" "$pat" || continue
         if [ -n "$word" ]; then
-          [ -n "$patch" ] || patch=$(gh pr diff "$1")
-          awk -v f="$file" -v w="$word" '
-            /^diff --git / { on = ($NF == "b/" f) }
-            on && /^[-+][^-+]/ && index($0, w) { found = 1 }
-            END { exit !found }' <<<"$patch" || continue
+          patch=$(git diff --no-renames "origin/dev...$1" -- "$file") || return 1
+          awk -v w="$word" '/^[-+][^-+]/ && index($0, w) { found = 1 } END { exit !found }' <<<"$patch" || continue
         fi
         out+=("$lock"); continue 3
       done
@@ -75,13 +73,23 @@ pr_locks() {
 }
 
 # Every holder: one line each of `LABEL|CRATES|LOCKS|STATE|FILES`, STATE `building` or
-# `in review`, FILES the names of its pull request's diff.
+# `in review`, FILES the names of its pull request's diff, both names of a rename. The diff
+# comes from git: GitHub gives none above 300 files. Its status is 1 when one is not read
+# (`set -e` does not hold in the substitution that calls it).
 holders() {
   local -A seen
-  local n branch draft r names files crates locks state
-  while read -r n branch draft; do
+  local prs n branch draft head r names files crates locks state missing=()
+  prs=$(gh pr list --state open -L 200 --json number,headRefName,isDraft,headRefOid \
+    -q '.[] | "\(.number) \(.headRefName) \(.isDraft) \(.headRefOid)"') || return 1
+  while read -r n branch draft head; do
+    [ -z "$n" ] || git cat-file -e "$head^{commit}" 2>/dev/null || missing+=("refs/pull/$n/head")
+  done <<<"$prs"
+  if [ ${#missing[@]} -gt 0 ]; then
+    git fetch -q --refmap= --no-write-fetch-head origin "${missing[@]}" || return 1
+  fi
+  while read -r n branch draft head; do
     [ -n "$n" ] || continue
-    names=$(gh pr diff "$n" --name-only)
+    names=$(git diff --name-only --no-renames "origin/dev...$head") || return 1
     files=$(tr '\n' ' ' <<<"$names")
     crates=$(sed -n 's|^crates/\([^/]*\)/.*|\1|p' <<<"$names" | sort -u | tr '\n' ' ')
     state="in review"; [ "$draft" != true ] || state=building
@@ -92,9 +100,10 @@ holders() {
       locks=$(field "$r" locks)
       echo "PR #$n $branch (started #$(field "$r" issue))|$crates|$locks|$state|$files"
     else
-      echo "PR #$n $branch|$crates|$(pr_locks "$n" "$names")|$state|$files"
+      locks=$(pr_locks "$head" "$names") || return 1
+      echo "PR #$n $branch|$crates|$locks|$state|$files"
     fi
-  done < <(gh pr list --state open -L 200 --json number,headRefName,isDraft -q '.[] | "\(.number) \(.headRefName) \(.isDraft)"')
+  done <<<"$prs"
   for r in "$records"/*; do
     [ -f "$r" ] || continue
     branch=${r##*/}
@@ -103,13 +112,16 @@ holders() {
   done
 }
 
+unread="the open pull requests cannot be read"
 case ${1:-} in
   --list)
     [ $# = 1 ] || usage
-    holders | while IFS='|' read -r who crates locks state _; do
+    held=$(holders) || { echo "start: refused: $unread" >&2; exit 1; }
+    while IFS='|' read -r who crates locks state _; do
+      [ -n "$who" ] || continue
       read -ra c <<<"$crates"; read -ra l <<<"$locks"
       echo "$who [$state]: crates ${c[*]:-none}; locks ${l[*]:-none}"
-    done
+    done <<<"$held"
     exit 0 ;;
   --release)
     [ $# = 2 ] || usage
@@ -153,6 +165,7 @@ for r in "$records"/*; do
     { echo "start: refused: #$issue is already started (${r##*/})"; exit 1; }
 done
 
+held=$(holders) || { echo "start: refused: $unread"; exit 1; }
 conflicts=()
 declare -A sharing=()
 read -ra globs <<<"$paths"
@@ -169,7 +182,7 @@ while IFS='|' read -r who held_crates held_locks state files; do
     done
   done
   for l in $locks; do [[ " $held_locks " != *" $l "* ]] || conflicts+=("lock $l by $who"); done
-done < <(holders)
+done <<<"$held"
 for c in "${!sharing[@]}"; do
   [ "${sharing[$c]}" -lt 2 ] || conflicts+=("crate $c by ${sharing[$c]} pull requests in review")
 done

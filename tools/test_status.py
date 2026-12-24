@@ -206,16 +206,21 @@ class Cadence(unittest.TestCase):
 
     def test_a_sweep_is_due_a_week_after_the_last_when_anything_merged_since(self):
         def merged(n, head, t, path):
-            return {"number": n, "headRefName": head, "mergedAt": t, "files": [{"path": path}]}
+            files[f"c{n}"] = [path]
+            return {"number": n, "headRefName": head, "mergedAt": t, "mergeCommit": {"oid": f"c{n}"}}
+        files = {}
+        real, status.run = status.run, lambda *argv: "\0c1\n\ndocs/a.md\ncrates/b.rs\n\0c2\n"
+        self.addCleanup(setattr, status, "run", real)
+        self.assertEqual(status.changed_files(["c1", "c2"]), {"c1": ["docs/a.md", "crates/b.rs", ""], "c2": []})
         prs = [merged(1, "sweep-x", "2026-12-03T11:00:00Z", "docs/a.md")]
-        self.assertEqual(status.sweep(prs, NOW), "  sweep: #1 7d ago; 0 product merges since")
+        self.assertEqual(status.sweep(prs, files, NOW), "  sweep: #1 7d ago; 0 product merges since")
         prs.append(merged(20, "c", "2026-12-09T13:00:00Z", "crates/everygraph-bench/src/a.rs"))
-        self.assertEqual(status.sweep(prs, NOW), "  sweep: #1 7d ago; 0 product merges since - due")
+        self.assertEqual(status.sweep(prs, files, NOW), "  sweep: #1 7d ago; 0 product merges since - due")
         prs.append(merged(21, "d", "2026-12-10T08:00:00Z", "crates/everygraph-cli/src/a.rs"))
-        self.assertEqual(status.sweep(prs, NOW), "  sweep: #1 7d ago; 1 product merges since - due")
-        self.assertEqual(status.sweep(prs[1:], NOW), f"  sweep: none in the last {len(prs) - 1} merges; 1 product merges - due")
+        self.assertEqual(status.sweep(prs, files, NOW), "  sweep: #1 7d ago; 1 product merges since - due")
+        self.assertEqual(status.sweep(prs[1:], files, NOW), f"  sweep: none in the last {len(prs) - 1} merges; 1 product merges - due")
         prs[0]["mergedAt"] = "2026-12-04T01:00:00Z"
-        self.assertEqual(status.sweep(prs, NOW), "  sweep: #1 6d ago; 1 product merges since")
+        self.assertEqual(status.sweep(prs, files, NOW), "  sweep: #1 6d ago; 1 product merges since")
 
 
 class Plan(unittest.TestCase):

@@ -291,17 +291,25 @@ def cadence(last: dict, now: dt.datetime, changed_since) -> list[str]:
     return out
 
 
-def sweep(merged: list[dict], now: dt.datetime) -> str:
+def sweep(merged: list[dict], files: dict[str, list[str]], now: dt.datetime) -> str:
+    """FILES has the paths of each merge commit."""
     merged = sorted(merged, key=lambda p: p["mergedAt"])
     last = max((p for p in merged if p["headRefName"].startswith("sweep")), key=lambda p: p["mergedAt"], default=None)
     since = [p for p in merged if last is None or p["mergedAt"] > last["mergedAt"]]
-    product = [p for p in since if any(product_path(f["path"]) for f in p.get("files", []))]
+    product = [p for p in since if any(map(product_path, files[p["mergeCommit"]["oid"]]))]
     if last is None:
         return f"  sweep: none in the last {len(merged)} merges; {len(product)} product merges - due"
     hours = (now - when(last["mergedAt"])).total_seconds() / 3600
     due = hours > 7 * 24 and len(since) > 0
     return f"  sweep: #{last['number']} {age(hours * 3600)} ago; {len(product)} product merges since" + (
         " - due" if due else "")
+
+
+def changed_files(commits: list[str]) -> dict[str, list[str]]:
+    """The paths that each commit changes, from git: GitHub cuts its list at 100."""
+    log = run("git", "log", "--no-walk", "--diff-merges=first-parent", "--no-renames", "--name-only",
+              "--format=%x00%H", *commits)
+    return {paths[0]: paths[2:] for paths in (x.split("\n") for x in log.split("\0")[1:])}
 
 
 def product_path(path: str) -> bool:
@@ -389,7 +397,7 @@ def main(argv: list[str]) -> int:
             "prs": pool.submit(gh_json, "pr", "list", "--state", "open", "-L", "40", "--json",
                                "number,title,author,isDraft,createdAt,comments,commits"),
             "merged": pool.submit(gh_json, "pr", "list", "--state", "merged", "-L", "60", "--json",
-                                  "number,headRefName,mergedAt,files"),
+                                  "number,headRefName,mergedAt,mergeCommit"),
             "runs": pool.submit(gh_json, "run", "list", "-w", "ci.yml", "-b", "dev", "-e", "push", "-L", "1",
                                 "--json", "headSha,status,conclusion"),
             "held": pool.submit(run, str(ROOT / "tools" / "start.sh"), "--list"),
@@ -462,6 +470,11 @@ def screen(get: dict, now: dt.datetime) -> list[str]:
             jobs = []
         return out + [(a, line, failures(log)) for a, line, log in jobs]
 
+    def the_sweep():
+        get["fetch"]()
+        merged = get["merged"]()
+        return [sweep(merged, changed_files([p["mergeCommit"]["oid"] for p in merged]), now)]
+
     def the_red():
         crates = {p.name for p in (ROOT / "crates").iterdir() if p.is_dir()}
         return red_now(red(), holders(get["held"]().splitlines()), crates)
@@ -478,7 +491,7 @@ def screen(get: dict, now: dt.datetime) -> list[str]:
         ("ready issues (all: tools/status.py --ready)", the_ready),
         ("the plan", the_plan),
         ("long-run queue", queue),
-        ("sweep", lambda: [sweep(get["merged"](), now)]),
+        ("sweep", the_sweep),
         ("red now", the_red),
         ("open defects", open_defects),
     ) for line in part(title, make)]

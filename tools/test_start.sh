@@ -3,8 +3,9 @@
 #
 # Tests of tools/start.sh and its release by tools/merge.sh, in a scratch repository with
 # a local origin and a stub `gh`: no network, no GitHub. The stub's open pull requests are
-# the lines `N BRANCH DRAFT` of $STUB/prs; the diff of N is $STUB/names-N and $STUB/patch-N;
+# the lines `N BRANCH DRAFT` of $STUB/prs, with their heads in the origin (`pull` makes one);
 # its issue N is $STUB/issue-N, by default an open one of the owner's account titled "I N".
+# While $STUB/down exists, the list of pull requests fails.
 #
 #   tools/test_start.sh
 set -euo pipefail
@@ -30,19 +31,26 @@ touch docs/tools/check_adrs.py docs/tools/check_drift.py docs/tools/check_api_sk
 for c in a b c; do echo "$c" >"crates/$c/lib.rs"; done
 git add -A; git commit -q -m base; git push -q origin dev
 
-export STUB=$tmp/stub
+pull() {  # pull N FILE[=LINE]...: the head of pull request N adds or changes these files
+  local n=$1 f; shift
+  git switch -q --detach origin/dev
+  for f in "$@"; do mkdir -p "$(dirname "${f%%=*}")"; echo "${f#*=}" >>"${f%%=*}"; done
+  git add -A; git commit -q --allow-empty -m "pull $n"; git push -q -f origin "HEAD:refs/pull/$n/head"
+  git switch -q dev
+}
+export STUB=$tmp/stub ORIGIN=$tmp/origin.git
 mkdir -p "$STUB" "$tmp/bin"
 : >"$STUB/prs"
 cat >"$tmp/bin/gh" <<'EOF'
 #!/bin/sh
 case "$1 $2" in
-  "pr list") cat "$STUB/prs" ;;
-  "pr diff") if [ "${4:-}" = --name-only ]; then cat "$STUB/names-$3"; else cat "$STUB/patch-$3"; fi ;;
+  "pr list") [ ! -e "$STUB/down" ] || exit 1
+    while read -r n rest; do echo "$n $rest $(git -C "$ORIGIN" rev-parse "refs/pull/$n/head")"; done <"$STUB/prs" ;;
   "repo view") echo test ;;
   "api user") echo test ;;
   "issue view") cat "$STUB/issue-$3" 2>/dev/null ||
     printf '{"author":{"login":"test"},"state":"OPEN","title":"I %s","url":"https://github.com/o/r/issues/%s"}' "$3" "$3" ;;
-  "pr view") printf '{"author":{"login":"test"},"headRepositoryOwner":{"login":"test"},"isCrossRepository":false,"state":"%s","baseRefName":"dev","headRefName":"%s","title":"t","body":"","comments":[]}' \
+  "pr view") printf '{"author":{"login":"test"},"headRepositoryOwner":{"login":"test"},"isCrossRepository":false,"state":"%s","baseRefName":"dev","headRefName":"%s","title":"t","body":"","comments":[],"url":"","mergedAt":"","closingIssuesReferences":[]}' \
     "$(cat "$STUB/state" 2>/dev/null || echo OPEN)" \
     "$(awk -v n="$3" '$1 == n { print $2 }' "$STUB/prs")" ;;
   "pr merge") git -C "$EVERYGRAPH_MERGE_WT" push -q origin HEAD:dev && echo MERGED >"$STUB/state" ;;
@@ -77,16 +85,36 @@ expect "the same issue is not started twice" "start: refused: #$issue is already
 # An open pull request not started with start.sh: its locks come from the paths of its diff.
 pr=7  # in variables: docs/tools/check_drift.py reads a literal number sign as an issue
 echo "7 other false" >"$STUB/prs"
-printf 'crates/b/lib.rs\nCargo.lock\nCargo.toml\n' >"$STUB/names-7"
-printf 'diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n-rust-version = "1.99"\n+rust-version = "1.100"\n' >"$STUB/patch-7"
+pull 7 crates/b/lib.rs Cargo.lock 'Cargo.toml=rust-version = "1.100"'
 expect "a lock held by an open pull request is refused" "held: lock cargo-lock by PR #$pr other" \
   "$(tools/start.sh 102 --crates c --locks cargo-lock 2>&1 >/dev/null || true)"
 expect "--list names each holder" \
   "PR #$pr other [in review]: crates b; locks cargo-lock toolchain|#$issue 101-i-101 (started) [building]: crates a; locks planner" \
   "$(tools/start.sh --list | tr '\n' '|' | sed 's/|$//')"
-printf 'diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n-version = "1"\n+version = "2"\n' >"$STUB/patch-7"
+pull 7 crates/b/lib.rs Cargo.lock 'Cargo.toml=version = "2"'
 expect "Cargo.toml without a rust-version line holds no toolchain lock" "PR #$pr other [in review]: crates b; locks cargo-lock" \
   "$(tools/start.sh --list | head -n 1)"
+
+# What is held is not known: no start, and no list that looks empty.
+unread() { echo "$(tools/start.sh 102 --crates c --worktree "$tmp/w2" 2>/dev/null) $(tools/start.sh --list 2>/dev/null) $([ -e "$tmp/w2" ] && echo made)"; }
+touch "$STUB/down"
+expect "a start is refused when GitHub gives no list of pull requests" \
+  "start: refused: the open pull requests cannot be read  " "$(unread)"
+rm "$STUB/down"
+echo "12 gone false" >>"$STUB/prs"
+expect "and when the head of one is not found" \
+  "start: refused: the open pull requests cannot be read  " "$(unread)"
+echo "7 other false" >"$STUB/prs"
+
+# More files than GitHub gives (300), and the old place of a renamed file.
+git switch -q --detach origin/dev
+mkdir many; for k in $(seq 350); do echo "$k" >"many/$k"; done
+git mv crates/c/lib.rs many/lib.rs
+git add -A; git commit -q -m "many files"; git push -q origin HEAD:refs/pull/8/head; git switch -q dev
+echo "8 many false" >>"$STUB/prs"
+expect "a pull request of 351 files that moves a file out of a crate holds the crate" "held: crate c by PR #8 many" \
+  "$(tools/start.sh 102 --crates c --worktree "$tmp/w2" 2>&1 >/dev/null | head -n 1 || true)"
+echo "7 other false" >"$STUB/prs"
 
 # A crate in review takes one more lane whose paths meet no file of the diff in review.
 refused() { tools/start.sh "$@" 2>&1 >/dev/null | head -n 1 || true; }
@@ -110,7 +138,7 @@ expect "a lane that shares a crate is building: no third lane" "held: crate b by
   "$(refused 105 --crates b --paths crates/b/y/ --worktree "$tmp/w5")"
 tools/start.sh --release 104-i-104 >/dev/null
 printf '7 other false\n8 more false\n' >"$STUB/prs"
-printf 'crates/b/run/a.rs\n' >"$STUB/names-8"
+pull 8 crates/b/run/a.rs
 expect "at most two holders of a crate" "held: crate b by 2 pull requests in review" \
   "$(tools/start.sh 105 --crates b --paths crates/b/y/ --worktree "$tmp/w5" 2>&1 >/dev/null | grep -v meets | head -n 1 || true)"
 git worktree remove "$tmp/w4"; git branch -q -D 104-i-104
@@ -119,7 +147,6 @@ git worktree remove "$tmp/w4"; git branch -q -D 104-i-104
 echo change >"$tmp/w1/crates/a/lib.rs"; git -C "$tmp/w1" commit -q -am "change a"
 git -C "$tmp/w1" push -q origin "HEAD:refs/pull/9/head"
 echo "9 101-i-101 false" >"$STUB/prs"
-: >"$STUB/names-9"
 export EVERYGRAPH_MERGE_WT=$tmp/mwt EVERYGRAPH_MERGE_GATE=true
 expect "merge.sh merges" "merge: merged 9" "$(tools/merge.sh 9 2>/dev/null | tail -n 1)"
 : >"$STUB/prs"
