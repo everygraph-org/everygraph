@@ -300,6 +300,9 @@ fn a_cell_gives_one_result_at_every_budget_regime_thread_count_and_read_mode() {
                                 r["ledger_peak_bytes"].as_u64() <= r["budget_bytes"].as_u64(),
                                 "{r}"
                             );
+                            let (held, kept) =
+                                (r["held_peak_bytes"].as_u64(), r["kept_peak_bytes"].as_u64());
+                            assert!(kept.is_some() && held >= kept, "{r}");
                             regimes.insert(ran);
                             hashes.insert(r["hash"].as_str().expect("hash").to_owned());
                         }
@@ -838,7 +841,14 @@ fn a_cold_cell_of_the_planners_choice_runs_under_its_peak_plus_its_reserve() {
         Vec::<String>::new()
     );
 
-    let killed = rows(&|_| {}, Some(&|r| r["process"]["oom_kills"] = json!(1)));
+    let killed = rows(
+        &|_| {},
+        Some(&|r| {
+            r["process"]["oom_kills"] = json!(1);
+            r["cell"]["kept_peak_bytes"] = json!(4 << 20);
+            r["cell"]["held_peak_bytes"] = json!(94 << 20);
+        }),
+    );
     let report = text(&killed, &[], &Matrix::default());
     assert!(
         report.contains("tight: killed for memory under a limit of 150 MiB"),
@@ -849,7 +859,7 @@ fn a_cold_cell_of_the_planners_choice_runs_under_its_peak_plus_its_reserve() {
         "{report}"
     );
     assert!(
-        report.contains("| 3 MiB (1 MiB, 2 MiB) | 40 MiB (1 MiB, 2 MiB) |"),
+        report.contains("| 4 MiB | 6 MiB | 3 MiB (1 MiB, 2 MiB) | 40 MiB (1 MiB, 2 MiB) |"),
         "{report}"
     );
 }

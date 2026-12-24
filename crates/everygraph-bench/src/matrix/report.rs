@@ -923,6 +923,15 @@ fn estimate_error(cell: &Value) -> String {
     }
 }
 
+/// What the process's peak `peak` holds beyond the peak of its ledger and the freed blocks
+/// that the page backend keeps; `-` when a figure is missing.
+fn beyond_held(cell: &Value, peak: Option<u64>) -> String {
+    match (peak, cell["held_peak_bytes"].as_u64()) {
+        (Some(peak), Some(held)) => human_size(peak.saturating_sub(held)),
+        _ => "-".into(),
+    }
+}
+
 /// How cold the runs of one cold cell and role started, from the `cache` of their
 /// records: the most of the file still cached after eviction, over every round and
 /// repetition.
@@ -1078,7 +1087,7 @@ pub fn text(rows: &[Value], references: &[Row], matrix: &Matrix) -> String {
     }
     let _ = writeln!(
         out,
-        "\n## Cells\n\nThe estimate's error is (ledger peak − estimate) / ledger peak (ux-contract P-9).\n\nThe limit is the hard limit of the cell's process: its budget, or in a tight-limit run (role `tight`) the peak of the cell's first run plus its plan's reserve. The kernel's column is the peaks of `kernel`, `pagetables` and `slab_reclaimable` in the cell's `memory.stat` (Linux), each sampled on its own; the reserve's is the reserve of the cell's plan and its terms for the page tables and the page cache's index (ux-contract P-21). Both are run facts: no figure is checked against a term (ADR 0035, decision 6).\n\n| cell | role | threshold | status | regime | threads | budget | limit | estimate | ledger peak | error | process peak | kernel (page tables, reclaimable slab) | reserve (page tables, index) | read |\n|---|---|---|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
+        "\n## Cells\n\nThe estimate's error is (ledger peak − estimate) / ledger peak (ux-contract P-9). The kept blocks are the peak of the freed blocks that the page backend kept during the run. No plan estimates them: the ledger counts them as held and has them given back before a reservation passes its limit, so a process's peak may pass its estimate by them. The column after them is what the process's peak holds beyond the most that its ledger and they held at one moment.\n\nThe limit is the hard limit of the cell's process: its budget, or in a tight-limit run (role `tight`) the peak of the cell's first run plus its plan's reserve. The kernel's column is the peaks of `kernel`, `pagetables` and `slab_reclaimable` in the cell's `memory.stat` (Linux), each sampled on its own; the reserve's is the reserve of the cell's plan and its terms for the page tables and the page cache's index (ux-contract P-21). Both are run facts: no figure is checked against a term (ADR 0035, decision 6).\n\n| cell | role | threshold | status | regime | threads | budget | limit | estimate | ledger peak | error | process peak | kept blocks | beyond ledger and kept | kernel (page tables, reclaimable slab) | reserve (page tables, index) | read |\n|---|---|---|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"
     );
     let mut cells: Vec<&Value> = rows.iter().filter(|r| r["kind"] == "cell").collect();
     cells.sort_by_key(|r| {
@@ -1101,7 +1110,7 @@ pub fn text(rows: &[Value], references: &[Row], matrix: &Matrix) -> String {
         let (peak_kind, peak) = process_peak(r);
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {state} | {} | {} | {} | {} | {} | {} | {} | {} {} | {} | {} |",
+            "| {} | {} | {} | {state} | {} | {} | {} | {} | {} | {} | {} | {} {} | {} | {} | {} | {} |",
             cell_key(r),
             r["role"].as_str().unwrap_or(""),
             match (
@@ -1121,6 +1130,8 @@ pub fn text(rows: &[Value], references: &[Row], matrix: &Matrix) -> String {
             estimate_error(c),
             peak_kind,
             peak.map_or_else(|| "-".into(), human_size),
+            opt_size(&c["kept_peak_bytes"]),
+            beyond_held(c, peak),
             kernel(r),
             opt_size(&c["read"]["bytes"]),
         );
