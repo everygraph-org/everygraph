@@ -257,8 +257,6 @@ jobs:
             timeout: 20
             fuzz: true
     env:
-      # The `tests` job runs the oracle crate's Rust tests.
-      ORACLE_SKIP_RUST_TESTS: "1"
       ORACLE_JOBS: "2"
       ORACLE_MEMORY_GIB: "2"
     steps:

@@ -143,8 +143,8 @@ target/release/everygraph-oracle golden --dir oracle/golden --data-root ROOT   #
   checksums). The seeded-bug tests
   (`tests/seeded_bugs.rs`) run here, in release, on the CI corpus with the Python
   references. The oracle's other Rust tests (unit tests, 5 properties at 96 cases each,
-  the karate golden file) run in the `test` job with the rest of the workspace; run
-  locally, `run-ci.sh` runs them too.
+  the karate golden file) run with the rest of the workspace, in the gate's step
+  `nextest`.
 - **Nightly**, `run-nightly.sh`, in `.github/workflows/oracle.yml` (a failed night opens
   an issue), or by hand:
   - the nightly corpus: 1,598 graphs, up to 100,000 rows, hubs with 2^16 neighbours, and

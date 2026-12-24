@@ -323,7 +323,7 @@ s miri miri-core miri-core-rayon-doc env MIRIFLAGS="$tree_borrows" cargo "+$nigh
 
 s oracle oracle oracle-corpus env CARGO_TARGET_DIR="$target/oracle" ORACLE_PART=corpus oracle/run-ci.sh
 s seeded oracle oracle-seeded if:seeded_changed env CARGO_TARGET_DIR="$target/oracle" \
-  ORACLE_PART=seeded ORACLE_SKIP_RUST_TESTS=1 oracle/run-ci.sh
+  ORACLE_PART=seeded oracle/run-ci.sh
 }
 
 phase=$mode
