@@ -14,11 +14,12 @@
 //! machine, or by a signal) still gets a record: the parent writes it from the exit
 //! status and `oom_kill` of the slice's `memory.events`.
 
+use std::alloc::System;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use everygraph_core::{Budget, Memory, untracked};
@@ -33,6 +34,7 @@ const INPUT: &str = "EVERYGRAPH_MEMTEST_INPUT";
 const BUDGET: &str = "EVERYGRAPH_MEMTEST_BUDGET";
 const SCRATCH: &str = "EVERYGRAPH_MEMTEST_SCRATCH";
 const MEMORY_MAX: &str = "EVERYGRAPH_MEMTEST_MEMORY_MAX";
+const HOLDER: &str = "EVERYGRAPH_MEMTEST_HOLDER";
 
 /// Set to `1` to skip the control-group tests where `systemd-run --user` does not work.
 /// CI never sets it: there, a scope that cannot be made is a failure.
@@ -53,6 +55,18 @@ pub struct Record {
     pub anon_before: u64,
     /// The largest `anon` sampled while it ran (every millisecond).
     pub anon_peak: u64,
+    /// The most, sampled at the same moments, of the anonymous memory above
+    /// [`anon_before`](Self::anon_before) beyond what the ledger held and the freed
+    /// blocks that the page backend kept. A root ledger counts those blocks as held and
+    /// has them given back before a reservation passes its limit, so they are inside the
+    /// budget (ADR 0035, decision 5); what is left is held outside every count, less what
+    /// is reserved or kept and not resident. Each count is read on both sides of the
+    /// memory and the larger taken: a buffer is reserved before it is mapped, and
+    /// unmapped or kept before it is released.
+    pub gap: i64,
+    /// The most bytes of freed blocks that the page backend kept, sampled at the same
+    /// moments.
+    pub kept_peak: u64,
     /// `memory.peak`: the largest total since the scope began, page cache included.
     pub memory_peak: u64,
     /// `pagetables` of `memory.stat` just before the operation.
@@ -86,14 +100,6 @@ pub struct Record {
 }
 
 impl Record {
-    /// Anonymous memory the operation held at its peak beyond the ledger's peak (the
-    /// "untracked memory" of issue #53; negative when the ledger held more).
-    #[must_use]
-    pub fn gap(&self) -> i64 {
-        let s = |b: u64| i64::try_from(b).unwrap_or(i64::MAX);
-        s(self.anon_peak) - s(self.anon_before) - s(self.ledger_peak)
-    }
-
     /// Whether the run's memory was seen: a run that reserved something grew its
     /// anonymous memory. One that did not was not measured, and its gap says nothing.
     #[must_use]
@@ -103,7 +109,8 @@ impl Record {
 
     fn line(&self) -> String {
         format!(
-            "{MARK} outcome={} ledger_peak={} anon_before={} anon_peak={} memory_peak={} \
+            "{MARK} outcome={} ledger_peak={} anon_before={} anon_peak={} gap={} \
+             kept_peak={} memory_peak={} \
              pagetables_before={} pagetables_peak={} slab_reclaimable_before={} \
              slab_reclaimable_peak={} kernel_peak={} shmem={} oom_kill={} untracked={} \
              unsynced_peak={} uncounted_peak={}",
@@ -111,6 +118,8 @@ impl Record {
             self.ledger_peak,
             self.anon_before,
             self.anon_peak,
+            self.gap,
+            self.kept_peak,
             self.memory_peak,
             self.pagetables_before,
             self.pagetables_peak,
@@ -137,6 +146,8 @@ impl Record {
             ledger_peak: n("ledger_peak")?,
             anon_before: n("anon_before")?,
             anon_peak: n("anon_peak")?,
+            gap: fields.get("gap")?.parse().ok()?,
+            kept_peak: n("kept_peak")?,
             memory_peak: n("memory_peak")?,
             pagetables_before: n("pagetables_before")?,
             pagetables_peak: n("pagetables_peak")?,
@@ -191,7 +202,8 @@ pub fn available() -> bool {
 
 /// Runs `op` on the input in `input` (written by [`Input::prepare`]) with a budget of
 /// `budget` bytes (`None`: unlimited), in this test binary started again as test `test`
-/// inside a scope of `memory_max` bytes.
+/// inside a scope of `memory_max` bytes. The child holds `holder` bytes beside the
+/// operation that nothing counts: neither its ledger nor its allocator.
 ///
 /// Returns the child's record and, when it printed none, its exit status and output
 /// beside the record the parent wrote for it.
@@ -205,6 +217,7 @@ pub fn run(
     input: &Path,
     budget: Option<u64>,
     memory_max: u64,
+    holder: usize,
 ) -> (Record, Option<String>) {
     static RUNS: AtomicUsize = AtomicUsize::new(0);
     let exe = std::env::current_exe().expect("the test binary");
@@ -222,6 +235,7 @@ pub fn run(
         .env(INPUT, input)
         .env(SCRATCH, &scratch)
         .env(MEMORY_MAX, memory_max.to_string())
+        .env(HOLDER, holder.to_string())
         .env(
             BUDGET,
             budget.map_or_else(|| "none".into(), |b| b.to_string()),
@@ -348,6 +362,10 @@ pub fn child() -> bool {
         .ok()
         .and_then(|m| m.parse().ok())
         .expect("the scope's limit");
+    let holder: usize = std::env::var(HOLDER)
+        .ok()
+        .and_then(|h| h.parse().ok())
+        .expect("the holder's bytes");
     let applied: u64 = read(&group.join("memory.max"))
         .trim()
         .parse()
@@ -378,6 +396,17 @@ pub fn child() -> bool {
     // child is alone in its scope.
     let anon_before = rss_anon();
     let peak = AtomicU64::new(anon_before);
+    let (gap, kept_peak) = (AtomicI64::new(i64::MIN), AtomicU64::new(0));
+    let sample_anon = || {
+        let held = || (ledger.budget().used(), everygraph_io::kept_blocks());
+        let (used_first, kept_first) = held();
+        let anon = rss_anon();
+        let (used, kept) = held();
+        let (used, kept) = (used.max(used_first), kept.max(kept_first));
+        peak.fetch_max(anon, Relaxed);
+        kept_peak.fetch_max(kept, Relaxed);
+        gap.fetch_max(signed(anon) - signed(anon_before + used + kept), Relaxed);
+    };
     let before = stat(&group);
     let (unsynced_peak, uncounted_peak) = (AtomicU64::new(0), AtomicU64::new(0));
     let kernel_peaks = KERNEL_FIGURES.map(|k| AtomicU64::new(figure(&before, k)));
@@ -397,12 +426,16 @@ pub fn child() -> bool {
     let result = std::thread::scope(|s| {
         s.spawn(|| {
             while !done.load(Relaxed) {
-                peak.fetch_max(rss_anon(), Relaxed);
+                sample_anon();
                 sample();
                 std::thread::sleep(Duration::from_millis(1));
             }
         });
+        // From the system allocator itself: the test binary's own would count it.
+        let mut outside: Vec<u8, _> = Vec::new_in(System);
+        outside.resize(holder, 1);
         let result = counting::scope(op.threads(), || op.run(&input, &memory, &scratch));
+        drop(std::hint::black_box(outside));
         done.store(true, Relaxed);
         result
     });
@@ -411,6 +444,7 @@ pub fn child() -> bool {
         Err(Failure::Budget(_)) => "refused",
         Err(Failure::Other(_)) => "failed",
     };
+    sample_anon();
     sample();
     let end = stat(&group);
     let [pagetables_peak, slab_reclaimable_peak, kernel_peak] =
@@ -420,7 +454,9 @@ pub fn child() -> bool {
         outcome: outcome.into(),
         ledger_peak: ledger.budget().peak(),
         anon_before,
-        anon_peak: peak.into_inner().max(rss_anon()),
+        anon_peak: peak.into_inner(),
+        gap: gap.into_inner(),
+        kept_peak: kept_peak.into_inner(),
         memory_peak: read(&group.join("memory.peak")).trim().parse().unwrap_or(0),
         pagetables_before: figure(&before, "pagetables"),
         pagetables_peak,
@@ -447,6 +483,10 @@ pub fn child() -> bool {
 
 /// The kernel's figures of `memory.stat` whose peaks a record holds, in its order.
 const KERNEL_FIGURES: [&str; 3] = ["pagetables", "slab_reclaimable", "kernel"];
+
+fn signed(bytes: u64) -> i64 {
+    i64::try_from(bytes).unwrap_or(i64::MAX)
+}
 
 /// The figure `key` of a `memory.stat`, 0 where it is absent.
 fn figure(stat: &BTreeMap<String, u64>, key: &str) -> u64 {
@@ -496,6 +536,8 @@ mod tests {
             ledger_peak: 1,
             anon_before: 2,
             anon_peak: 30,
+            gap: -27,
+            kept_peak: 11,
             memory_peak: 4,
             pagetables_before: 5,
             pagetables_peak: 50,
@@ -508,8 +550,7 @@ mod tests {
             unsynced_peak: 9,
             uncounted_peak: 10,
         };
-        assert_eq!(Record::parse(&r.line()), Some(r.clone()));
-        assert_eq!(r.gap(), 27);
+        assert_eq!(Record::parse(&r.line()), Some(r));
         assert_eq!(Record::parse("other"), None);
     }
 }

@@ -11,7 +11,9 @@ was never written count what they hold (decision 3). The same day, by the owner'
 decision that closes the model: a term of the reserve needs a measured kill, no figure
 of the kernel is checked against a term, and a run under a tight limit checks the whole
 (decisions 2, 3, 5, 6 and 8; Evidence, "The check of each term" and "The tight-limit
-run")
+run"). 2026-12-24, by `f2-66-freed-small-blocks-held`: the no-OOM suite compares the
+process's anonymous memory with the ledger and the kept blocks at the same moment
+(decision 5)
 
 ## Context
 
@@ -143,9 +145,12 @@ goes, and verified on named systems.**
    pages it cannot drop, are checked by a run under its tight limit (decision 6). The
    process's own anonymous memory beyond the ledger (what the allocators keep, the
    stacks) is not: the tight limit starts from the anonymous peak that was measured.
-   That part is checked by the no-OOM suite's count of the heap beyond the ledger
-   against the fixed part, and in every cell of the validation matrix by the anonymous
-   peak against the budget ("the process within its budget").
+   That part is checked by the no-OOM suite against the fixed part, twice: the heap
+   that the allocator counts beyond the ledger, and at each moment the process's
+   anonymous memory beyond the ledger and the freed blocks that the page backend keeps.
+   Those blocks are inside the budget: the root ledger has them given back before a
+   reservation would pass its limit. In every cell of the validation matrix it is
+   checked by the anonymous peak against the budget ("the process within its budget").
 6. **Checked as a whole, and watched.** On Linux:
    - *The tight-limit run.* The validation matrix runs each cold cell of the planner's
      choice (ADR 0030 says which cells are cold) a second time, at the same budget and

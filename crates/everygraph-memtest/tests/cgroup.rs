@@ -5,10 +5,11 @@
 //! with its buffers from the page backend and its ledger the budget less the reserve, as
 //! the command line runs it (`docs/ux-contract.md` P-21). The scope also holds the
 //! input's own arrays, which the test keeps beside the operation as a host program would.
-//! Each run must complete or refuse, never be killed, and its anonymous memory must stay
-//! within the ledger's peak plus a fixed gap. Every record is printed with its verdict
-//! (`verdict=pass` or `verdict=fail`), a killed child's included, and appended to the
-//! file `EVERYGRAPH_MEMTEST_RECORDS` names when it is set.
+//! Each run must complete or refuse, never be killed, and at every moment its anonymous
+//! memory beyond its ledger and the freed blocks that the page backend keeps, which its
+//! root counts as held, must stay within the reserve's fixed part. Every record is
+//! printed with its verdict (`verdict=pass` or `verdict=fail`), a killed child's
+//! included, and appended to the file `EVERYGRAPH_MEMTEST_RECORDS` names when it is set.
 //!
 //! Where `systemd-run --user` does not work (no systemd user session) the tests fail,
 //! unless `EVERYGRAPH_MEMTEST_NO_CGROUP=1` skips them. The pull-request set is one graph
@@ -33,12 +34,28 @@ use everygraph_memtest::ops::{DIRECTED_INGESTS, Input, Op, WIDE_INGEST, known, o
 #[global_allocator]
 static HEAP: everygraph_io::Heap = everygraph_io::Heap;
 
-/// Most anonymous bytes above the ledger's peak (the "untracked" gap): what the counting
-/// allocator allows (512 KiB in `no_oom.rs`), what the allocator keeps after frees,
-/// thread stacks and page rounding. A known finding adds its own bound
-/// ([`Known::bound`](everygraph_memtest::ops::Known::bound)). One run of the nightly
-/// matrix saw at most 9 MB outside ingest (exploratory, the records in PR #251).
-const GAP: i64 = 32 << 20;
+/// Whether `r`, a run of `op` on `input` within `budget`, breaks the promise.
+///
+/// Two of its checks compare with the reserve's part outside the terms that grow with the
+/// graph (`docs/ux-contract.md` P-21), as the memory model bounds the process's own memory
+/// beyond the ledger (ADR 0035, decision 5): the anonymous memory that nothing counts
+/// ([`Record::gap`]: thread stacks, what the system allocator keeps, any holder outside
+/// the allocator), and the bytes the allocator counted beyond the ledger, less the input
+/// that the test keeps beside the operation. A known finding adds its own bounds
+/// ([`Known`](everygraph_memtest::ops::Known)).
+///
+/// The written pages not yet on the drive are counted, under a limit. With no limit the
+/// room is unbounded, and a file that ends leaves the count without a writeback: nothing
+/// is written back and nothing waits (ADR 0031, "Written pages").
+fn breaks(op: Op, input: &Input, budget: Option<u64>, r: &Record) -> bool {
+    let fixed = reserve(op.threads().get(), FileBytes::NONE, 0);
+    let (gap, untracked) = known(op).map_or((0, 0), |k| (k.bound, k.untracked));
+    !matches!(r.outcome.as_str(), "done" | "refused")
+        || r.oom_kill > 0
+        || u64::try_from(r.gap).unwrap_or(0) > fixed + gap
+        || r.untracked.saturating_sub(input.heap_bytes()) > fixed + untracked
+        || budget.is_some() && r.uncounted_peak > uncounted_allowed(op.threads().get())
+}
 
 /// Most bytes written and not yet on the drive, as the kernel counts them, beyond the
 /// process's own count ([`Record::uncounted_peak`]), for an operation on `threads`
@@ -97,7 +114,7 @@ fn child() {
 fn record(op: Op, recipe: &Recipe, budget: Option<u64>, r: &Record, pass: bool) {
     let line = format!(
         "{} {} n={} budget={} verdict={} outcome={} ledger_peak={} anon_peak={} gap={} \
-         memory_peak={} pagetables={} slab_reclaimable={} kernel_peak={} shmem={} \
+         kept_peak={} memory_peak={} pagetables={} slab_reclaimable={} kernel_peak={} shmem={} \
          oom_kill={} untracked={} unsynced_peak={} uncounted_peak={}",
         op.name(),
         recipe.name.replace(' ', "-"),
@@ -107,7 +124,8 @@ fn record(op: Op, recipe: &Recipe, budget: Option<u64>, r: &Record, pass: bool) 
         r.outcome,
         r.ledger_peak,
         r.anon_peak - r.anon_before,
-        r.gap(),
+        r.gap,
+        r.kept_peak,
         r.memory_peak,
         r.pagetables_peak.saturating_sub(r.pagetables_before),
         r.slab_reclaimable_peak
@@ -144,31 +162,13 @@ fn matrix(
     let mut outcomes = Vec::new();
     let mut one = |budget: Option<u64>| {
         let scope = budget.map_or(UNLIMITED_SCOPE, |b| b + input.heap_bytes());
-        let (r, output) = cgroup::run(CHILD, op, &input.dir, budget, scope);
+        let (r, output) = cgroup::run(CHILD, op, &input.dir, budget, scope, 0);
         let printed = output.is_none();
-        let clean = matches!(r.outcome.as_str(), "done" | "refused");
-        let allowed = GAP + known(op).map_or(0, |k| i64::try_from(k.bound).unwrap_or(i64::MAX));
-        let gap = r.gap() > allowed;
-        // What the allocator counted beyond the ledger, less the input the test keeps
-        // beside the operation, is within the reserve's part outside page tables
-        // (`docs/ux-contract.md` P-21). That part also holds the stacks and what glibc
-        // keeps: the check is looser than the heap's own share. A known finding adds its
-        // own bound, with its issue
-        // ([`Known::untracked`](everygraph_memtest::ops::Known::untracked)).
-        let untracked = r.untracked.saturating_sub(input.heap_bytes())
-            > reserve(op.threads().get(), FileBytes::NONE, 0)
-                + known(op).map_or(0, |k| k.untracked);
-        // The written pages not yet on the drive are counted, under a limit. With no
-        // limit the room is unbounded, and a file that ends leaves the count without a
-        // writeback: nothing is written back and nothing waits (ADR 0031, "Written
-        // pages"; `docs/ux-contract.md` P-21).
-        let uncounted =
-            budget.is_some() && r.uncounted_peak > uncounted_allowed(op.threads().get());
         let failure = if let Some(output) = output {
             Some(output)
         } else if !r.measured() {
             Some(format!("{} at {budget:?}: not measured: {r:?}", op.name()))
-        } else if !clean || r.oom_kill > 0 || gap || untracked || uncounted {
+        } else if breaks(op, input, budget, &r) {
             Some(format!("{} at {budget:?}: {r:?}", op.name()))
         } else {
             None
@@ -203,11 +203,33 @@ fn a_killed_child_has_a_record() {
         .join(format!("everygraph-memtest-killed-{}", std::process::id()));
     let input = Input::prepare(&FAMILIES[0].at(1 << 10), &dir);
     // Less than the test binary needs to start.
-    let (r, output) = cgroup::run(CHILD, ops()[0], &input.dir, None, 1 << 20);
+    let (r, output) = cgroup::run(CHILD, ops()[0], &input.dir, None, 1 << 20, 0);
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(r.outcome, "killed", "{output:?}");
     assert!(r.oom_kill > 0, "{r:?}");
     assert!(output.is_some_and(|o| o.contains("SIGKILL")));
+}
+
+/// Memory that nothing counts fails a run whatever the page backend keeps beside it: a
+/// holder just above the reserve's fixed part, from the system allocator, beside an
+/// operation whose kept blocks reach more than the holder. The same run without the
+/// holder passes.
+#[test]
+fn a_holder_that_nothing_counts_breaks_the_promise_beside_larger_kept_blocks() {
+    if !cgroup::required() {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("everygraph-memtest-holder-{}", std::process::id()));
+    let input = Input::prepare(&FAMILIES[1].at(1 << 19), &dir);
+    let op = Op::named("components strong on directed/mapped").expect("strong components");
+    let holder = reserve(op.threads().get(), FileBytes::NONE, 0) as usize + (1 << 20);
+    let [clean, held] = [0, holder]
+        .map(|holder| cgroup::run(CHILD, op, &input.dir, None, UNLIMITED_SCOPE, holder).0);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(clean.kept_peak > holder as u64, "{clean:?}");
+    assert!(!breaks(op, &input, None, &clean), "{clean:?}");
+    assert!(breaks(op, &input, None, &held), "{held:?}");
 }
 
 #[test]
