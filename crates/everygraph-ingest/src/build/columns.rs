@@ -286,12 +286,12 @@ impl What {
         }
     }
 
-    /// The most bytes of the layout section of its column of at most `rows` rows, named
-    /// with `name` bytes: a header of 80 bytes, the name padded to 8 bytes, and 40 bytes a
-    /// batch (`docs/spec/eg-columns.md` § 4).
-    fn layout_bytes(self, name: usize, rows: u64) -> u64 {
-        let batches = rows.div_ceil(self.ty().default_batch_rows());
-        80 + widen(name.next_multiple_of(8)) + 40 * batches
+    /// The layout section of its column, named with `name` bytes.
+    fn layout(self, name: usize) -> ColumnLayout {
+        ColumnLayout {
+            header: 80 + widen(name.next_multiple_of(8)),
+            batch_rows: self.ty().default_batch_rows(),
+        }
     }
 }
 
@@ -324,32 +324,58 @@ pub(super) fn digest_bytes(layout: u64) -> u64 {
     2 * layout + DIGEST_ROWS * 8 + DIGEST_ROWS / 8 + 16
 }
 
-/// What a plan needs of the columns stored beside the lists: their number, and the most
-/// bytes of their layout sections, of the largest one and of all.
+/// The bytes of the layout section of a column: a header of 80 bytes, the name padded to 8
+/// bytes, and 40 bytes a batch (`docs/spec/eg-columns.md` § 4).
+#[derive(Clone, Copy, Debug)]
+struct ColumnLayout {
+    /// The header and the name.
+    header: u64,
+    batch_rows: u64,
+}
+
+/// The most columns that [`kinds`] gives.
+const MOST_COLUMNS: usize = 4;
+
+/// What a plan needs of the columns stored beside the lists: their layout sections, each
+/// of a column of `rows` rows.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Layouts {
-    pub(super) columns: usize,
-    largest: u64,
-    pub(super) all: u64,
+    layouts: [Option<ColumnLayout>; MOST_COLUMNS],
+    rows: u64,
 }
 
 impl Layouts {
-    fn of(columns: impl Iterator<Item = u64>) -> Self {
-        let none = Self {
-            columns: 0,
-            largest: 0,
-            all: 0,
-        };
-        columns.fold(none, |sum, layout| Self {
-            columns: sum.columns + 1,
-            largest: sum.largest.max(layout),
-            all: sum.all + layout,
-        })
+    fn of(columns: impl Iterator<Item = ColumnLayout>, rows: u64) -> Self {
+        let mut columns = columns.fuse();
+        let layouts = std::array::from_fn(|_| columns.next());
+        debug_assert!(columns.next().is_none(), "more than {MOST_COLUMNS} columns");
+        Self { layouts, rows }
+    }
+
+    /// The same columns, of `rows` rows.
+    pub(super) fn of_rows(self, rows: u64) -> Self {
+        Self { rows, ..self }
+    }
+
+    /// The bytes of each layout section.
+    fn each(&self) -> impl Iterator<Item = u64> + '_ {
+        let layouts = self.layouts.iter().flatten();
+        layouts.map(|l| l.header + 40 * self.rows.div_ceil(l.batch_rows))
+    }
+
+    /// The number of the columns.
+    pub(super) fn columns(&self) -> usize {
+        self.each().count()
+    }
+
+    /// The bytes of all the layout sections.
+    pub(super) fn all(&self) -> u64 {
+        self.each().sum()
     }
 
     /// Of `columns`, each of at most `rows` rows.
     pub(super) fn of_outputs(columns: &[Out], rows: u64) -> Self {
-        Self::of((columns.iter()).map(|c| c.what.layout_bytes(c.name.len(), rows)))
+        Self::of(columns.iter().map(|c| c.what.layout(c.name.len())), rows)
     }
 
     /// Of the columns of [`outputs`] for a weight and a time column whose names have these
@@ -360,20 +386,17 @@ impl Layouts {
         rows: u64,
     ) -> Self {
         let kinds = kinds(weight.is_some(), time.is_some(), duplicates);
-        Self::of(kinds.into_iter().map(|what| {
+        let layouts = kinds.into_iter().map(|what| {
             let name = what.name(weight.unwrap_or(0), time.unwrap_or(0), str::len);
-            what.layout_bytes(name, rows)
-        }))
+            what.layout(name)
+        });
+        Self::of(layouts, rows)
     }
 
     /// The most the digest of one of them holds ([`digest_bytes`]): the digests are made one
     /// column at a time.
     pub(super) fn digest(self) -> u64 {
-        if self.columns == 0 {
-            0
-        } else {
-            digest_bytes(self.largest)
-        }
+        self.each().max().map_or(0, digest_bytes)
     }
 }
 

@@ -191,7 +191,7 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
     // The index is made once the counts are given back, after the cut.
     let index_bytes = INDEX_BYTES * u64::from(nodes);
     let events = graph.duplicates == Duplicates::Events;
-    let costs = Costs::of::<T>(events, columns.columns);
+    let costs = Costs::of::<T>(events, columns.columns());
     let uncut = Uncut {
         nodes,
         most: before.shape.most_items(graph.directed),
@@ -208,7 +208,7 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
             // What the reads hold is given back before the lists are finished.
             after: reading.saturating_add(items.held()),
             batches: batch_bytes::<T>(cx.threads, tuning),
-            lists: list_buffers(columns.columns),
+            lists: list_buffers(columns.columns()),
             identity: Some(columns.digest()),
             rounding: memory.pages().rounding(),
         };
@@ -225,7 +225,7 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
             costs,
             row: before.row,
             batch: batch_bytes::<T>(1, tuning),
-            columns: columns.columns,
+            columns: columns.columns(),
         },
         columns,
         events,

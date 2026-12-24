@@ -7,13 +7,13 @@
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use everygraph_core::{
-    ByteSource, InsufficientBudget, Memory, MemoryKind, ReadError, Rounding, widen,
+    ByteSource, InsufficientBudget, Memory, MemoryKind, ReadError, Rounding, usize_of, widen,
 };
 
 use super::columns::{FromRow, Layouts, Tagged};
 use super::fill::SPILL_BUFFER;
 use super::keys_at_most;
-use super::layout::{Bounds, Costs, CutMemory, Holders, Lengths, Sizing, Uncut, arrays};
+use super::layout::{Bounds, Costs, CutMemory, Holders, Lengths, Sizing, Uncut, arrays, values};
 use super::lists::{INDEX_BYTES, batch_bytes, list_buffers, stats_bytes, tuned};
 use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
 use super::transpose::{OutPass, Transposition};
@@ -96,6 +96,11 @@ impl Sample {
             bitmap: SetBytes::default(),
             lengths: KeyLengths::default(),
         }
+    }
+
+    /// Whether the rows sampled are the whole input, not a guess, which has no identifier.
+    fn whole(&self) -> bool {
+        self.blocks <= 1 && self.distinct > 0
     }
 
     /// The sample of [`within`](Self::within), on the heap and reserved in no budget, so
@@ -522,7 +527,7 @@ pub struct BuildStage {
 
 impl BuildStage {
     /// What it holds, each holder at its least and its arrays rounded as `rounding` says.
-    fn held(&self, rounding: Rounding) -> u64 {
+    pub(super) fn held(&self, rounding: Rounding) -> u64 {
         let rounded = rounding.most(self.arrays);
         (self.needs.iter()).fold(rounded, |sum, need| sum.saturating_add(need.least))
     }
@@ -544,7 +549,7 @@ pub struct BuildNeeds {
 
 impl BuildNeeds {
     /// The most a stage holds ([`BuildStage::held`]).
-    fn most_held(&self, rounding: Rounding) -> u64 {
+    pub(super) fn most_held(&self, rounding: Rounding) -> u64 {
         let held = self.stages.iter().map(|stage| stage.held(rounding));
         held.max().unwrap_or(0)
     }
@@ -717,6 +722,7 @@ pub fn needs(sample: &Sample, options: &BuildOptions, ledger: u64) -> BuildNeeds
 #[derive(Clone, Copy, Debug)]
 pub struct Identifiers {
     pub(super) keys: Collected,
+    pub(super) blocks: u64,
     pub(super) rows: u64,
     /// The rows from an identifier to itself.
     pub(super) loops: u64,
@@ -741,7 +747,7 @@ impl Identifiers {
 
     /// What the build of this input, sampled as `sample`, holds with `options` within a
     /// ledger of `ledger` bytes, stage by stage, as [`needs`](crate::build::needs()) but
-    /// from what its read found: its rows, and its distinct identifiers and their
+    /// from what its read found: its blocks, its rows, and its distinct identifiers and their
     /// lengths, which size the dictionary's passes from here and its resident part, the
     /// item counts and the index. A sample that was the whole input gives them exactly.
     /// The blocks the dictionary read are given back; its working set is no less than
@@ -750,7 +756,7 @@ impl Identifiers {
     /// held).
     #[must_use]
     pub fn needs(&self, sample: &Sample, options: &BuildOptions, ledger: u64) -> BuildNeeds {
-        let keys = if sample.blocks <= 1 {
+        let keys = if sample.whole() {
             self.keys.with(sample.nodes, lengths(sample, options))
         } else {
             self.keys
@@ -758,10 +764,11 @@ impl Identifiers {
         // The planner rounds the arrays of each stage.
         let (resident, working) = keys.needs(Rounding::NONE);
         let read = Sample {
+            blocks: self.blocks,
             rows: self.rows,
             loops: self.loops,
             // An estimate, unless the sample is the input.
-            hubs: if sample.blocks <= 1 {
+            hubs: if sample.whole() {
                 sample.hubs
             } else {
                 Hubs::default()
@@ -850,10 +857,10 @@ fn staged_in(
     let events = graph.duplicates == Duplicates::Events;
     let columns = Layouts::of_names(sample.names, graph.duplicates, most_rows(sample.rows));
     let (sizes, tuning) = if sample.names == (None, None) {
-        let sizes = Sizes::of::<u32>(events, columns.columns);
+        let sizes = Sizes::of::<u32>(events, columns.columns());
         (sizes, tuned::<u32>(&TUNING))
     } else {
-        let sizes = Sizes::of::<Tagged>(events, columns.columns);
+        let sizes = Sizes::of::<Tagged>(events, columns.columns());
         (sizes, tuned::<Tagged>(&TUNING))
     };
     let shape = Shape {
@@ -879,7 +886,7 @@ fn staged_in(
     };
     // The sample is the input when it is the only block.
     let resident = found.map_or_else(
-        || resident_least(nodes, largest, sample.blocks <= 1),
+        || resident_least(nodes, largest, sample.whole()),
         |f| f.resident,
     );
     let dictionary = per_node(RESIDENT, resident);
@@ -909,7 +916,7 @@ fn staged_in(
         }
         None => {
             let lengths = lengths(sample, options);
-            let all = sample.blocks <= 1;
+            let all = sample.whole();
             let layout = options.ids.layout;
             let built = working_for(&lengths, largest, tried, all, layout, shape.rounding);
             (
@@ -938,8 +945,9 @@ fn staged_in(
     );
     counting.needs.push(per_node(COUNTS, counts));
     counting.arrays += 2;
-    // An input that was not sampled, only guessed at, has no items to count on.
-    let sampled = if sample.distinct > 0 {
+    // Before the read, an input that was not sampled, only guessed at, has no items to
+    // count on.
+    let sampled = if found.is_some() || sample.distinct > 0 {
         shape.items(graph.directed, sample.loops, graph.self_loops)
     } else {
         0
@@ -1304,28 +1312,54 @@ impl Cut<'_> {
     }
 
     /// The transposition that writes the in-adjacency, if it follows, on `threads` threads
-    /// ([`Transposition::ahead`]), stage by stage. When the lists of the in pass are not
-    /// counted, only its first stages: the others grow with its items, the pairs, which may
-    /// be few.
-    fn transposition(&self, threads: usize, ledger: u64) -> Vec<BuildStage> {
+    /// ([`Transposition::ahead`]), stage by stage. When the pairs are collapsed, its items
+    /// are not known: it is counted for the least there are.
+    pub(super) fn transposition(&self, threads: usize, ledger: u64) -> Vec<BuildStage> {
         if !self.in_adjacency() {
             return Vec::new();
         }
+        let (items, longest, in_lengths, columns) = if let Some(lengths) = self.in_lengths {
+            let longest = self.lengths.longest(self.nodes, threads);
+            (self.lengths.items(), longest, lengths, self.columns)
+        } else {
+            let (pairs, longest) = self.least_pairs();
+            // The identity reads as many lists at once as the build has threads.
+            let mut lists = vec![0; threads.min(usize_of(self.nodes))];
+            lists.iter_mut().take(1).for_each(|first| *first = longest);
+            (
+                pairs,
+                lists,
+                Lengths::Least(pairs),
+                self.columns.of_rows(pairs),
+            )
+        };
         let next = Transposition::ahead(OutPass {
             nodes: self.nodes,
-            items: self.lengths.items(),
-            longest: self.lengths.longest(self.nodes, threads),
-            in_lengths: self.in_lengths,
-            columns: self.columns,
+            events: self.in_lengths.is_some(),
+            items,
+            longest,
+            in_lengths,
+            columns,
             tuning: self.tuning,
             rounding: self.shape.rounding,
             held: self.held.digests + self.held.dictionary + stats_bytes(self.nodes),
         });
-        let mut stages = next.needs(threads, ledger).stages;
-        if self.in_lengths.is_none() {
-            stages.truncate(2);
-        }
-        stages
+        next.needs(threads, ledger).stages
+    }
+
+    /// The least pairs of a directed graph that its items make, and the least that the
+    /// longest list of them has: every node is an end of one, but those whose rows are all
+    /// loops, dropped, and a node with an item is the source of one.
+    fn least_pairs(&self) -> (u64, u64) {
+        let items = self.lengths.items();
+        let loops = self.shape.rows.saturating_sub(items);
+        let ends = u64::from(self.nodes).saturating_sub(loops);
+        let sources = match self.lengths {
+            Lengths::Counted(counts) => widen(values(counts).filter(|&d| d > 0).count()),
+            Lengths::Known(_) | Lengths::Least(_) => ends.div_ceil(2),
+        };
+        let pairs = sources.max(ends.saturating_sub(sources)).min(items);
+        (pairs, pairs.div_ceil(sources.max(1)))
     }
 
     /// Checks the transposition that follows, on `threads` threads within a ledger of
@@ -1406,4 +1440,52 @@ impl Cut<'_> {
 pub fn resident_bytes(room: u64) -> u64 {
     let work = room - (room >> SLACK_SHIFT);
     work - work / 4
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use everygraph_core::MemorySource;
+    use everygraph_format::{adjacency::record_bound, identity};
+
+    use super::*;
+    use crate::build::GraphOptions;
+    use crate::ids::Layout;
+    use crate::text::TextOptions;
+
+    /// The plan of a compressed input once it is read rests on nothing of its guess: at
+    /// com-friendster's counts, guessed as 2.5 billion rows in too few blocks or as 4 rows
+    /// in one block, it holds the pass that computes the identity of the graph's lists,
+    /// most of what the build needs, beside the digests of the blocks read.
+    #[test]
+    fn a_guess_of_the_input_counts_nothing_once_it_is_read() {
+        let text = MemorySource::new(&b"101\t102\n101\t104\n"[..]);
+        let reader = TextReader::open(text, &TextOptions::default()).unwrap();
+        let (blocks, rows, nodes) = (7_454, 1_806_067_135, 65_608_366);
+        let (items, records) = (2 * rows, record_bound(2 * rows) + nodes);
+        let graph = GraphOptions::default();
+        for threads in [1, 16] {
+            let longest = vec![0; threads];
+            let identity =
+                identity::pass_bytes(nodes, items, records, Some(items), &longest, Rounding::NONE);
+            let options = BuildOptions::new(graph, NonZeroUsize::new(threads).unwrap());
+            let read = Identifiers {
+                keys: Collected::of_read(KeyLengths::uniform(nodes, 8), Layout::default()),
+                blocks,
+                rows,
+                loops: 0,
+                rounding: Rounding::NONE,
+                available: 0,
+            };
+            let plans = [(2_499_019_314, 5_000), (4, 1)].map(|(rows, blocks)| {
+                let guess = Sample::new(&reader, rows, blocks);
+                read.needs(&guess, &options, 4_000_000_000)
+            });
+            assert_eq!(plans[0], plans[1]);
+            let writing = plans[0].stages.last().unwrap();
+            let held = writing.held(Rounding::NONE);
+            assert!(held >= identity + 8 * blocks, "{held} of {identity}");
+        }
+    }
 }

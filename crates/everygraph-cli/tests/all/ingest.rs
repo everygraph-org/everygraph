@@ -603,6 +603,63 @@ fn a_compressed_input_gives_the_same_graph() {
     );
 }
 
+/// A compressed input is planned from a guess, and once its plain copy is read, from what
+/// was read (P-22): refused there, it completes at the budget it names, with the graph of
+/// the plain text. gzip, and zstd in raw blocks.
+#[test]
+fn a_compressed_input_completes_at_the_budget_named_once_it_is_read() {
+    let dir = dir("ingest", "compressed-budget");
+    let text: Vec<u8> = (0..300_000_u64)
+        .flat_map(|i| format!("{i} {}\n", i + 1).into_bytes())
+        .collect();
+    std::fs::write(dir.join("plain.txt"), &text).unwrap();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(&text).unwrap();
+    std::fs::write(dir.join("gzip.txt.gz"), gz.finish().unwrap()).unwrap();
+    // A frame with a window of 128 KiB (RFC 8878, § 3.1.1), each block its bytes as they are.
+    let mut zstd = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 7 << 3];
+    let blocks = text.chunks(100_000);
+    let last = blocks.len() - 1;
+    for (i, block) in blocks.enumerate() {
+        let header = u32::try_from(block.len()).unwrap() << 3 | u32::from(i == last);
+        zstd.extend_from_slice(&header.to_le_bytes()[..3]);
+        zstd.extend_from_slice(block);
+    }
+    std::fs::write(dir.join("zstd.txt.zst"), zstd).unwrap();
+    let out = run(&dir, &["ingest", "plain.txt"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let plain = graph_sections(&dir.join("plain.eg"));
+    for (input, graph) in [("gzip.txt.gz", "gzip.eg"), ("zstd.txt.zst", "zstd.eg")] {
+        let ingest = |memory: u64| {
+            let memory = format!("{memory}B");
+            let args = [
+                "ingest",
+                input,
+                "--memory",
+                &memory,
+                "--threads",
+                "1",
+                "--json",
+            ];
+            let out = run(&dir, &args);
+            let document = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
+            (out, document)
+        };
+        let needs = |memory: u64| {
+            let (out, document) = ingest(memory);
+            assert_eq!(out.status.code(), Some(4), "{input}: {}", stderr(&out));
+            (document["needs_bytes"].as_u64().unwrap(), document)
+        };
+        let (guessed, _) = needs(1_000_000);
+        let (read, document) = needs(guessed);
+        assert_eq!(document["when"], "checkpoint", "{input}: {document}");
+        assert_eq!(document["cause"]["named"], "identifiers", "{document}");
+        let (out, _) = ingest(read);
+        assert_eq!(out.status.code(), Some(0), "{input}: {}", stderr(&out));
+        assert_eq!(graph_sections(&dir.join(graph)), plain, "{input}");
+    }
+}
+
 /// `kill -9` at drifting moments: `NAME.eg` is never there unless whole, and the next
 /// run continues from what was kept to the graph of an uninterrupted one (C-1, R-8).
 #[cfg(unix)]

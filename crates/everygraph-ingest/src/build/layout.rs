@@ -107,6 +107,9 @@ pub(super) enum Lengths<'a> {
     /// Before they are counted: what bounds them. A memory that fits the cut of these fits
     /// the cut of any such lists.
     Known(Bounds),
+    /// At least this many items, in lists of any lengths: the least that a cut of them
+    /// holds.
+    Least(u64),
 }
 
 /// What bounds lists that are not counted yet.
@@ -127,6 +130,7 @@ impl Lengths<'_> {
         match self {
             Self::Counted(counts) => values(counts).map(u64::from).sum(),
             Self::Known(bounds) => bounds.items,
+            Self::Least(items) => items,
         }
     }
 
@@ -141,6 +145,7 @@ impl Lengths<'_> {
                 }
                 lists
             }
+            Self::Least(_) => Vec::new(),
         }
     }
 }
@@ -372,7 +377,7 @@ struct Lists {
     one_node: u64,
     /// Bytes to load the largest bucket from a spill file and finish it.
     largest: u64,
-    /// The rounds when nothing is resident, or the most of them.
+    /// The rounds when nothing is resident, or the most of them, or the least.
     rounds: u64,
 }
 
@@ -397,6 +402,18 @@ impl Lists {
                 let (largest, rounds) = limits.most_rounds(items.nodes, bounds, costs, after);
                 (bounds.items, largest, rounds)
             }
+            // The largest bucket is no less than the mean of the most there are.
+            Lengths::Least(total) => {
+                let nodes = u64::from(items.nodes);
+                let buckets = limits.buckets(items.nodes, total).max(1);
+                let mean = Bucket::whole(total / buckets, nodes / buckets);
+                let bytes = Bucket::whole(total, nodes).spilled_bytes(costs);
+                (
+                    total,
+                    mean.spilled_bytes(costs),
+                    bytes.div_ceil(after.max(1)),
+                )
+            }
         };
         Self {
             items: total,
@@ -419,7 +436,7 @@ struct Placed {
     finishing: u64,
     finished: Rounds,
     /// When the items are not counted, the most rounds there are, unless every item is
-    /// resident for sure.
+    /// resident for sure; or one, unless every item may be.
     spilled: Rounds,
 }
 
@@ -469,6 +486,7 @@ impl Placed {
                     spilled.count = usize::try_from(rounds).unwrap_or(usize::MAX);
                 }
             }
+            Lengths::Least(items) => spilled.count = usize::from(!fits(items, bytes_of(items, 1))),
         }
         Self {
             resident,
@@ -952,6 +970,11 @@ mod tests {
         }
     }
 
+    /// The cut counts what core's `scatter` reserves beside its table: one bucket of
+    /// 1,024 items over segments of 16 rows crosses 63 segment ends, a further part each
+    /// in one list that grows by one. The ledger's peak, with the bucket offsets that
+    /// `fill` reserves, stays within the cut's count, and passes it without the further
+    /// parts or with them counted once.
     #[test]
     fn the_cut_counts_the_further_parts_of_the_scatter() {
         use everygraph_core::{Budget, Memory, SegColumns, SegVec, par};

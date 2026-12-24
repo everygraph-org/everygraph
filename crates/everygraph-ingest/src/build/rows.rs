@@ -101,6 +101,7 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
     fn collected(&self, keys: &Collected) -> Result<(), DictionaryError> {
         let read = Identifiers {
             keys: *keys,
+            blocks: widen(self.blocks),
             rows: self.rows.load(Ordering::Relaxed),
             loops: self.loops.load(Ordering::Relaxed),
             rounding: self.in_flight.memory.pages().rounding(),

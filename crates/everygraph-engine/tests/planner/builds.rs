@@ -1178,10 +1178,11 @@ fn the_inputs_that_failed_once_are_decided_at_their_cut() {
 /// their end, which only the cut knows. On 1, 4 and 16 threads, [`decided`]: one byte below
 /// each budget named the build is refused, there it goes on, and at every larger one it
 /// completes. Where no list is long, no cut refuses what the checkpoint of the identifiers
-/// lets through.
+/// lets through. The same of an input that was not sampled.
 #[test]
 fn the_budgets_a_build_names_hold_whatever_the_lists() {
-    use everygraph_ingest::build::{BuildOptions, Duplicates, GraphOptions};
+    use everygraph_ingest::build::{BuildOptions, Duplicates, GraphOptions, Sample};
+    use everygraph_ingest::hooks::open_with_chunk;
     let rows = |rows: &mut dyn Iterator<Item = (u64, u64)>, name: &str| {
         rows.flat_map(|(s, t)| format!("{name}{s}\t{name}{t}\n").into_bytes())
             .collect::<Vec<u8>>()
@@ -1211,6 +1212,7 @@ fn the_budgets_a_build_names_hold_whatever_the_lists() {
         ("text", &text, false, events, false),
         ("hub", &hub, true, events, true),
         ("hub, collapsed", &hub, true, Duplicates::Collapse, true),
+        ("hub, summed", &hub, true, Duplicates::Sum, true),
     ] {
         let graph = GraphOptions {
             directed,
@@ -1219,13 +1221,77 @@ fn the_budgets_a_build_names_hold_whatever_the_lists() {
         };
         let block = 1 << 20;
         let input = input_of(text, block, BuildOptions::new(graph, threads(1)));
-        for host in [1, 4, 16].into_iter().flat_map(Host::both) {
-            let refused = decided(text, &input, block, host, (500, 150_000));
+        let check = |input: &BuildInput, host| {
+            let refused = decided(text, input, block, host, (500, 150_000));
             let refused = refused.unwrap_or_else(|e| panic!("{name}, {host:?}: {e}"));
             assert!(
                 long || refused.iter().all(|&at| at == At::Identifiers),
                 "{name}, {host:?}: {refused:?}"
             );
+            refused
+        };
+        for host in [1, 4, 16].into_iter().flat_map(Host::both) {
+            check(&input, host);
+        }
+        // A compressed input is not sampled: its rows and its blocks are a guess, that it
+        // is one block too, and the read finds the real ones.
+        let reader = open_with_chunk(MemorySource::new(&text[..]), &text_options(text), block);
+        let reader = reader.unwrap();
+        for (cores, rows, blocks) in [(1, 1_000, 1), (16, 5_000_000, 64)] {
+            let guessed = BuildInput {
+                sample: Sample::new(&reader, rows, blocks),
+                ..input.clone()
+            };
+            for host in Host::both(cores) {
+                let refused = check(&guessed, host);
+                // The blocks read at once on 16 threads may be more than all the rest.
+                let found = refused.first() == Some(&At::Identifiers);
+                assert!(found || cores > 1, "{name}, {host:?}: {refused:?}");
+            }
+        }
+    }
+}
+
+/// A build whose pairs are collapsed or summed writes no byte of a graph that it then
+/// refuses for a reason its first cut knew: where the lists counted there give the pairs
+/// (one row, once or many times; rows from one node), no budget is refused at the cut of
+/// its transposition, from the least it is admitted in to the one it completes in.
+#[test]
+fn a_build_of_pairs_is_not_refused_late_for_what_its_cut_knew() {
+    use everygraph_ingest::build::{BuildOptions, Duplicates, GraphOptions};
+    let rows = |rows: &mut dyn Iterator<Item = (u64, u64)>| {
+        rows.flat_map(|(s, t)| format!("{s}\t{t}\n").into_bytes())
+            .collect::<Vec<u8>>()
+    };
+    let block = 1 << 20;
+    for (name, text) in [
+        ("one row", rows(&mut std::iter::once((1, 2)))),
+        ("one row, repeated", rows(&mut (0..400_000).map(|_| (1, 2)))),
+        ("one source", rows(&mut (1..400_000).map(|i| (0, i)))),
+    ] {
+        for duplicates in [Duplicates::Collapse, Duplicates::Sum] {
+            let graph = GraphOptions {
+                directed: true,
+                duplicates,
+                ..GraphOptions::default()
+            };
+            let input = input_of(&text, block, BuildOptions::new(graph, threads(1)));
+            for host in [1, 4, 16].into_iter().flat_map(Host::both) {
+                let what = format!("{name}, {duplicates:?}, {host:?}");
+                let least = admitted_least(&input, host);
+                let mut budget = least;
+                while let Built::AtCut(named) = gated(&text, block, &input, host, budget) {
+                    assert!(!named.exact && named.needs > budget, "{what}: {named:?}");
+                    budget = named.needs;
+                }
+                for above in [0, 1, 1 << 12, 1 << 16, 1 << 18, 1 << 20, 1 << 22] {
+                    let built = gated(&text, block, &input, host, budget + above);
+                    assert!(
+                        matches!(built, Built::Done(_)),
+                        "{what}, {budget} + {above}"
+                    );
+                }
+            }
         }
     }
 }

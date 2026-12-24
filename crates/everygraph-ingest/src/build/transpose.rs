@@ -37,7 +37,7 @@ use everygraph_format::container::{Container, ContainerError, Entry, Writer};
 use everygraph_format::identity;
 
 use super::columns::{Copied, Item, Layouts, Out, digest_bytes, outputs_of};
-use super::layout::{Bounds, Costs, CutMemory, Holders, Lengths, Sizing, Uncut, arrays, longest};
+use super::layout::{Costs, CutMemory, Holders, Lengths, Sizing, Uncut, arrays, longest};
 use super::lists::{
     Context, INDEX_BYTES, Names, batch_bytes, count, fill_cut, laid_out, list_buffers, tuned,
     write_lists,
@@ -779,12 +779,16 @@ impl InSizes {
 /// planned ([`Transposition::ahead`]).
 pub(super) struct OutPass<'a> {
     pub(super) nodes: u32,
-    /// Its items, and its longest lists, longest first, one per thread of the build.
+    /// Whether every event is kept: then its items are those of the in pass, and what is
+    /// planned of them is the most they need. Else they are the least pairs that its items
+    /// make, and what is planned is the least that any such pairs need.
+    pub(super) events: bool,
+    /// Its items, and its longest lists, longest first, at most one per thread of the
+    /// build.
     pub(super) items: u64,
     pub(super) longest: Vec<u64>,
-    /// The items that end at each node, when every event is kept: the in pass has an item
-    /// for each of them. Else the pairs, no more than they are, are not known.
-    pub(super) in_lengths: Option<Lengths<'a>>,
+    /// The items that end at each node.
+    pub(super) in_lengths: Lengths<'a>,
     pub(super) columns: Layouts,
     pub(super) tuning: Tuning,
     pub(super) rounding: Rounding,
@@ -861,12 +865,19 @@ fn index_bytes(nodes: u32, entries: u64, records: u64) -> (u64, u64) {
 
 impl<'a> Transposition<'a> {
     /// The transposition that follows `out`, planned before the out-adjacency is written:
-    /// its entries, events and records at the most that the out pass's items leave, so
-    /// that it holds no more once it is counted.
+    /// where every event is kept, its entries, events and records at the most that the out
+    /// pass's items leave, so that it holds no more once it is counted; else at the least,
+    /// so that nothing is refused that would fit.
     pub(super) fn ahead(out: OutPass<'a>) -> Self {
         let nodes = u64::from(out.nodes);
-        let events = out.in_lengths.is_some();
-        let records = record_bound(out.items) + nodes;
+        let events = out.events;
+        // An entry's record takes a byte at least, and a control byte for four of them.
+        let least = |entries: u64| entries + entries.div_ceil(4);
+        let records = if events {
+            record_bound(out.items) + nodes
+        } else {
+            least(out.items)
+        };
         let (section, index) = index_bytes(out.nodes, out.items, records);
         let events_section = if events {
             events_section_bytes(out.items, out.items).unwrap_or(u64::MAX / 4)
@@ -875,15 +886,21 @@ impl<'a> Transposition<'a> {
         };
         // A block of the index: at most `BLOCK_ENTRIES` entries, or one list, in at most
         // `BLOCK_NODES` lists, whose records take at most a byte per list beyond their
-        // bound.
+        // bound; and at the least the mean of the most blocks there are.
         let list = out.longest.first().map_or(0, |&list| list.min(nodes));
-        let entries = out.items.min(BLOCK_ENTRIES.max(list));
-        let lists = nodes.min(widen(BLOCK_NODES));
-        let columns = out.columns.columns;
-        let read = record_bound(entries) + lists;
+        let (entries, lists, read) = if events {
+            let entries = out.items.min(BLOCK_ENTRIES.max(list));
+            let lists = nodes.min(widen(BLOCK_NODES));
+            (entries, lists, record_bound(entries) + lists)
+        } else {
+            let blocks = 2 * out.items / BLOCK_ENTRIES + nodes / widen(BLOCK_NODES) + 1;
+            let entries = (out.items / blocks).max(list);
+            (entries, nodes / blocks, least(entries))
+        };
+        let columns = out.columns.columns();
         let blocks = out.items / out.tuning.transpose_block + 1;
         Self {
-            lengths: out.in_lengths.unwrap_or(Lengths::Known(Bounds::default())),
+            lengths: out.in_lengths,
             counts: ItemCounts::bytes_for(nodes, Ends::None) + out.rounding.most(1),
             nodes: out.nodes,
             blocks: usize::try_from(blocks).unwrap_or(usize::MAX),
@@ -893,7 +910,7 @@ impl<'a> Transposition<'a> {
                 (3 * section).max(index + 3 * events_section),
                 index + 3 * events_section,
             ),
-            columns: (columns, 3 * out.columns.all),
+            columns: (columns, 3 * out.columns.all()),
             events,
             sizes: InSizes::with(columns, events, &out.tuning),
             rounding: out.rounding,
@@ -1153,9 +1170,15 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use everygraph_core::{InsufficientBudget, MemorySource, ReadError, WriteError};
     use everygraph_format::adjacency::IndexBuilder;
 
     use super::*;
+    use crate::build::{BuildOptions, Cut, MappedRows, build};
+    use crate::ids::MemoryScratch;
+    use crate::text::{TextOptions, TextReader};
 
     /// The index of lists written, and the one parsed from it, take no more than
     /// [`index_bytes`] says of their numbers, and no less than half: no list with an entry,
@@ -1188,6 +1211,138 @@ mod tests {
                 let what = format!("{nodes} nodes, {entries} entries, {records} bytes");
                 assert!(len <= section && held <= heap, "{what}: {len}, {held}");
                 assert!(section <= 2 * len + 256 && heap <= 2 * held + 256, "{what}");
+            }
+        }
+    }
+
+    /// A graph file that lends no slice, as a file on disk.
+    struct OnDisk(MemorySource<Vec<u8>>);
+
+    impl ByteSource for OnDisk {
+        fn len(&self) -> u64 {
+            self.0.len()
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+            self.0.read_at(offset, buf)
+        }
+    }
+
+    impl ByteSink for OnDisk {
+        fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), WriteError> {
+            self.0.write_at(offset, data)
+        }
+
+        fn set_len(&mut self, len: u64) -> Result<(), WriteError> {
+            self.0.set_len(len)
+        }
+
+        fn sync(&mut self) -> Result<(), WriteError> {
+            self.0.sync()
+        }
+    }
+
+    /// The transposition as the build's first cut plans it, ledger by ledger, held against
+    /// what it is once counted.
+    struct Certain {
+        threads: usize,
+        ahead: Mutex<Vec<(u64, bool)>>,
+        fits: Mutex<(u64, u64)>,
+    }
+
+    impl Progress for Certain {
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<MappedRows, InsufficientBudget> {
+            // From 64 KiB to 64 MiB, each a 32nd above the one before.
+            let ledgers = std::iter::successors(Some(1_u64 << 16), |l| Some(l + l / 32));
+            *self.ahead.lock().unwrap() = ledgers
+                .take_while(|&ledger| ledger < 1 << 26)
+                .map(|ledger| {
+                    let stages = cut.transposition(self.threads, ledger);
+                    let fits = |stage: &BuildStage| stage.held(Rounding::NONE) <= ledger;
+                    (ledger, stages.iter().all(fits))
+                })
+                .collect();
+            Ok(MappedRows::GiveBack)
+        }
+
+        fn transposition(&self, cut: &Transposition<'_>) -> Result<(), InsufficientBudget> {
+            let ahead = self.ahead.lock().unwrap();
+            let least = |fits: &dyn Fn(u64, bool) -> bool| {
+                (ahead.iter().find(|&&(ledger, ahead)| fits(ledger, ahead))).map_or(0, |l| l.0)
+            };
+            let counted =
+                |ledger| cut.needs(self.threads, ledger).most_held(Rounding::NONE) <= ledger;
+            *self.fits.lock().unwrap() = (
+                least(&|_, ahead| ahead),
+                least(&|ledger, _| counted(ledger)),
+            );
+            for &(ledger, ahead) in ahead.iter() {
+                assert!(
+                    ahead || !counted(ledger),
+                    "refused at {ledger}, where it fits"
+                );
+            }
+            Ok(())
+        }
+    }
+
+    /// Where pairs are collapsed or summed, the first cut refuses no budget that holds the
+    /// transposition once its pairs are counted: random rows with few repeats or many, a
+    /// path, one node's rows as its source or as its target. It counts what they all hold:
+    /// of one row, repeated or not, all there is, and of the others no less.
+    #[test]
+    fn a_transposition_of_pairs_not_counted_is_planned_at_the_least() {
+        let random = |n: u64, nodes: u64| -> Vec<(u64, u64)> {
+            let mut x = n;
+            let mut next = || {
+                x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (x >> 33) % nodes
+            };
+            (0..n).map(|_| (next(), next())).collect()
+        };
+        let mut of_one_row = BTreeMap::new();
+        for (name, rows) in [
+            ("one row", vec![(1, 2)]),
+            ("one row, repeated", vec![(1, 2); 100_000]),
+            ("random", random(200_000, 20_000)),
+            ("repeated", random(200_000, 100)),
+            ("sparse", random(60_000, 1_000_000)),
+            ("path", (0..200_000).map(|i| (i, i + 1)).collect()),
+            ("one source", (0..200_000).map(|i| (0, i)).collect()),
+            ("one target", (0..200_000).map(|i| (i, 0)).collect()),
+        ] {
+            let text: Vec<u8> = (rows.iter())
+                .flat_map(|(s, t)| format!("{s} {t}\n").into_bytes())
+                .collect();
+            let options = TextOptions::default();
+            let reader = TextReader::open(MemorySource::new(text), &options).unwrap();
+            for duplicates in [Duplicates::Collapse, Duplicates::Sum] {
+                for threads in [1, 4, 16] {
+                    let graph = GraphOptions {
+                        directed: true,
+                        duplicates,
+                        ..GraphOptions::default()
+                    };
+                    let threads = NonZeroUsize::new(threads).unwrap();
+                    let options = BuildOptions::new(graph, threads);
+                    let certain = Certain {
+                        threads: threads.get(),
+                        ahead: Mutex::default(),
+                        fits: Mutex::default(),
+                    };
+                    let memory = Memory::unlimited();
+                    let sink = OnDisk(MemorySource::new(Vec::new()));
+                    build(&reader, &options, &memory, &MemoryScratch, sink, &certain).unwrap();
+                    let (ahead, counted) = *certain.fits.lock().unwrap();
+                    let what = format!("{name}, {duplicates:?}, {threads} threads");
+                    let of_one = of_one_row.entry((duplicates == Duplicates::Sum, threads));
+                    let of_one = *of_one.or_insert(counted);
+                    assert!(ahead >= of_one, "{what}: {ahead} of {of_one}");
+                    assert!(
+                        ahead == counted || !name.starts_with("one row"),
+                        "{what}: {counted}"
+                    );
+                }
             }
         }
     }
