@@ -449,7 +449,7 @@ impl Plan {
     /// it is built from.
     pub(crate) fn builds_first(&self) -> impl Iterator<Item = (&Derived, Kept)> {
         let built = self.supplies.iter().filter(|(d, _)| self.builds(d.rep));
-        built.filter_map(|(d, _)| Some((d, d.kept?)))
+        built.filter_map(|(d, _)| Some((d, d.kept()?)))
     }
 
     /// Whether the run drops what the session keeps of `rep` first: it does not fit

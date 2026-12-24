@@ -35,7 +35,7 @@ use everygraph_kernels::operation::{
 
 use super::choose::Supplies;
 use super::{Estimate, GraphFacts, InLists, PlanHolder, Regime, Supply, Tier};
-use crate::represent::{Derived, Kept, Read, Work};
+use crate::represent::{Builder, Built, Derived, Kept, Read};
 
 // ---- Memory -------------------------------------------------------------------------
 
@@ -147,12 +147,11 @@ impl Cost {
         let mut builds: Vec<Build> = Vec::new();
         let mut columns = Vec::new();
         for (d, supply) in supplies.iter() {
-            match (supply, d.kept, d.work) {
-                (Supply::Held, ..) => {}
-                (Supply::File, ..) => data += (d.in_file)(graph).unwrap_or(0),
-                (_, None, Work::Lists(work)) => columns.push(work(graph, on.threads.get())),
-                (_, None, Work::Own(_)) => {}
-                (_, Some(kept), _) => {
+            match (supply, d.built) {
+                (Supply::Held, _) => {}
+                (Supply::File, _) => data += (d.in_file)(graph).unwrap_or(0),
+                (_, Built::Column(work)) => columns.push(work(graph, on.threads.get())),
+                (_, Built::Kept(kept)) => {
                     let made = Made::of(d, &kept, on, supplies);
                     let mut stage = made.stage;
                     stage.hold(&held);
@@ -281,8 +280,8 @@ impl Made {
     /// with the representations of `supplies`.
     fn of(d: &Derived, kept: &Kept, on: &On<'_>, supplies: &Supplies) -> Self {
         let words = (kept.phase, kept.step);
-        match d.work {
-            Work::Lists(work) => {
+        match kept.build {
+            Builder::Lists(work, _) => {
                 let work = work(on.graph, on.threads.get());
                 let holder = |bytes| {
                     if work.exact {
@@ -303,9 +302,9 @@ impl Made {
                     pages,
                 }
             }
-            Work::Own(work) => {
+            Builder::Own(own) => {
                 let reader = Reader::of(&d.from, on, supplies);
-                let work = work(&reader.counts);
+                let work = (own.work)(&reader.counts);
                 let plan = |h: &Holder| PlanHolder::of(h, &reader.counts, false);
                 let stage = reader.stage(words, &work.holders, plan, work.readers, &work.passes);
                 Self {
@@ -343,7 +342,7 @@ impl<'a> Reader<'a> {
             match d.read {
                 Read::Lists(Some(facts)) => graph = Cow::Owned(facts(on.graph)),
                 Read::Beside(lists) => inn = Some(lists(on.graph)),
-                Read::Lists(None) | Read::Column | Read::Value => {}
+                Read::Lists(None) | Read::Apart => {}
             }
         }
         // Lists read in place of the graph's hold both directions.

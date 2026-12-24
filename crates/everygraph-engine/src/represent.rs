@@ -37,15 +37,13 @@ use everygraph_format::adjacency::{
     index_bytes_bound, merge, record_bytes, union_degrees,
 };
 use everygraph_kernels::edge_map::{Error, Raw, one_segment, one_segment_mut};
-use everygraph_kernels::operation::{
-    self, Building, BuiltValue, Counts, KernelRunner, Needs, Representation, Usage,
-};
+use everygraph_kernels::operation::{self, BuiltValue, Needs, Representation, Usage};
 
 use crate::planner::{GraphFacts, InLists};
 
-/// The counted work of the build of a form of the lists, on a graph.
+/// What the build of a form of the lists costs on a graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Built {
+pub struct Work {
     /// Bytes the representation holds once built.
     pub held: u64,
     /// The most the build holds, the representation included.
@@ -73,25 +71,36 @@ pub struct Derived {
     pub both_ways: bool,
     /// What its build reads besides the out-lists, declared before it.
     pub from: Needs,
-    /// The counted work of its build.
-    pub work: Work,
     /// The bytes of its data part in the graph file, when the file holds it.
     pub in_file: fn(&GraphFacts) -> Option<u64>,
     /// How a kernel reads it.
     pub read: Read,
-    /// How a session keeps it; `None`: the run builds it in the kernel's phase, for its
-    /// call alone.
-    pub kept: Option<Kept>,
+    /// How a run builds it.
+    pub built: Built,
 }
 
-/// The counted work of a build, as its declaration gives it.
-#[derive(Clone, Copy, Debug)]
-pub enum Work {
-    /// Of a form of the lists: on the graph, on so many threads.
-    Lists(fn(&GraphFacts, usize) -> Built),
-    /// Of one that an entry declares: on the counts of the lists its build reads.
-    Own(fn(&Counts) -> Building),
+impl Derived {
+    /// How a session keeps it; `None` for a column of a call's result.
+    #[must_use]
+    pub fn kept(&self) -> Option<Kept> {
+        match self.built {
+            Built::Kept(kept) => Some(kept),
+            Built::Column(_) => None,
+        }
+    }
 }
+
+/// How a run builds a derived representation.
+#[derive(Clone, Copy, Debug)]
+pub enum Built {
+    /// In a stage of its own, for a session to keep.
+    Kept(Kept),
+    /// At this counted work in the last stage of the kernel's, for its call alone.
+    Column(CountedWork),
+}
+
+/// The counted work of the build of a form of the lists: on the graph, on so many threads.
+pub type CountedWork = fn(&GraphFacts, usize) -> Work;
 
 /// How a kernel reads a derived representation.
 #[derive(Clone, Copy, Debug)]
@@ -101,10 +110,10 @@ pub enum Read {
     Lists(Option<fn(&GraphFacts) -> GraphFacts>),
     /// Beside the out-lists, as lists of this size.
     Beside(fn(&GraphFacts) -> InLists),
-    /// As a column of the result.
-    Column,
-    /// As a value of its input ([`KernelInput::own`](operation::KernelInput::own)).
-    Value,
+    /// Not as lists: as a value of its input
+    /// ([`KernelInput::own`](operation::KernelInput::own)), or never, a column that the
+    /// engine adds to its result.
+    Apart,
 }
 
 /// A derived representation that a session keeps, built in a stage of its own.
@@ -121,23 +130,27 @@ pub struct Kept {
     /// The advice of its build's reads; `None`: the plan's.
     pub advice: Option<AccessHint>,
     /// Its build.
-    pub build: Build,
+    pub build: Builder,
 }
+
+/// The build of a form of the lists.
+pub type BuildLists = fn(&Adjacency<'_>, &[Adjacency<'_>], &Memory) -> Result<BuiltValue, Error>;
 
 /// The build of a representation that a session keeps.
 #[derive(Clone, Copy)]
-pub enum Build {
-    /// Of a form of the lists: from the out-lists and the lists of each representation it
-    /// is built from, in the order of the declarations, held in memory.
-    Lists(fn(&Adjacency<'_>, &[Adjacency<'_>], &Memory) -> Result<BuiltValue, Error>),
-    /// Of one that an entry declares: on the lists as the run gives them to a kernel.
-    Own(&'static dyn KernelRunner<BuiltValue>),
+pub enum Builder {
+    /// Of a form of the lists, at this counted work: from the out-lists and the lists of
+    /// each representation it is built from, in the order of the declarations, held in
+    /// memory.
+    Lists(CountedWork, BuildLists),
+    /// Of one that an entry declares, as its declaration says.
+    Own(&'static operation::Derived),
 }
 
-impl fmt::Debug for Build {
+impl fmt::Debug for Builder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Lists(_) => "Lists",
+            Self::Lists(..) => "Lists",
             Self::Own(_) => "Own",
         })
     }
@@ -150,16 +163,15 @@ pub const DERIVED: [Derived; 4] = [
         name: "raw",
         both_ways: false,
         from: Needs::OUT,
-        work: Work::Lists(raw_work),
         in_file: |_| None,
         read: Read::Lists(None),
-        kept: Some(Kept {
+        built: Built::Kept(Kept {
             phase: "decoding",
             step: "decode the edges into memory",
             holds: "raw copy of the edges",
             reused_by: "searches",
             advice: Some(AccessHint::Sequential),
-            build: Build::Lists(|out, _, memory| {
+            build: Builder::Lists(raw_work, |out, _, memory| {
                 let raw = Raw::decode(out, memory)?;
                 let held = raw.held();
                 Ok((Box::new(raw), held))
@@ -171,16 +183,17 @@ pub const DERIVED: [Derived; 4] = [
         name: "in_lists",
         both_ways: true,
         from: Needs::OUT,
-        work: Work::Lists(in_lists_work),
         in_file: |g| g.inn.map(|i| i.data_bytes),
         read: Read::Beside(in_lists),
-        kept: Some(Kept {
+        built: Built::Kept(Kept {
             phase: "transposing",
             step: "transpose the edges into memory",
             holds: "edges turned around",
             reused_by: "calls",
             advice: None,
-            build: Build::Lists(|out, _, memory| Ok(encoded(transpose(out, memory)?))),
+            build: Builder::Lists(in_lists_work, |out, _, memory| {
+                Ok(encoded(transpose(out, memory)?))
+            }),
         }),
     },
     Derived {
@@ -188,16 +201,15 @@ pub const DERIVED: [Derived; 4] = [
         name: "projection",
         both_ways: true,
         from: Needs::OUT.with(Representation::InLists, Usage::Needs),
-        work: Work::Lists(projection_work),
         in_file: |_| None,
         read: Read::Lists(Some(projection_graph)),
-        kept: Some(Kept {
+        built: Built::Kept(Kept {
             phase: "merging",
             step: "merge both directions into memory",
             holds: "edges of both directions merged",
             reused_by: "calls",
             advice: None,
-            build: Build::Lists(|out, from, memory| {
+            build: Builder::Lists(projection_work, |out, from, memory| {
                 let inn = from
                     .first()
                     .ok_or(Error::Invalid("a projection without in-lists"))?;
@@ -210,10 +222,9 @@ pub const DERIVED: [Derived; 4] = [
         name: "degrees",
         both_ways: true,
         from: Needs::OUT.with(Representation::InLists, Usage::Needs),
-        work: Work::Lists(degrees_work),
         in_file: |_| None,
-        read: Read::Column,
-        kept: None,
+        read: Read::Apart,
+        built: Built::Column(degrees_work),
     },
 ];
 
@@ -225,16 +236,15 @@ impl From<&'static operation::Derived> for Derived {
             name: d.name,
             both_ways: false,
             from: d.needs,
-            work: Work::Own(d.work),
             in_file: |_| None,
-            read: Read::Value,
-            kept: Some(Kept {
+            read: Read::Apart,
+            built: Built::Kept(Kept {
                 phase: d.phase,
                 step: d.step,
                 holds: d.holds,
                 reused_by: d.reused_by,
                 advice: None,
-                build: Build::Own(d.build),
+                build: Builder::Own(d),
             }),
         }
     }
@@ -259,7 +269,7 @@ pub fn derived(rep: Representation) -> Option<Derived> {
 /// How a session keeps `rep`, a derived representation it keeps.
 pub(crate) fn kept(rep: Representation) -> Kept {
     derived(rep)
-        .and_then(|d| d.kept)
+        .and_then(|d| d.kept())
         .expect("a representation a plan holds is kept")
 }
 
@@ -275,9 +285,9 @@ const MERGE_GRAIN: u64 = 1 << 12;
 /// The offsets and targets of the copy (`edge_map::Raw`). A part of the targets ends at a
 /// list, so two parts in a row hold more than `PART_ENTRIES` entries: with the offsets
 /// there are at most twice as many arrays as full parts.
-fn raw_work(g: &GraphFacts, _: usize) -> Built {
+fn raw_work(g: &GraphFacts, _: usize) -> Work {
     let bytes = 8 * (u64::from(g.nodes) + 1) + 4 * g.entries;
-    Built {
+    Work {
         held: bytes,
         peak: bytes,
         exact: true,
@@ -313,7 +323,7 @@ fn in_lists(g: &GraphFacts) -> InLists {
 /// Then, the batch freed, their encoding: the records' lengths (8 per node), the data
 /// part and the index. Then the data part and the index, parsed beside its bytes
 /// ([`parsed`]).
-fn in_lists_work(g: &GraphFacts, _: usize) -> Built {
+fn in_lists_work(g: &GraphFacts, _: usize) -> Work {
     let (n, inn) = (u64::from(g.nodes), in_lists(g));
     let index = index_bytes_bound(n, g.entries, inn.data_bytes).unwrap_or(u64::MAX);
     let arrays = 8 * (n + 1) + 4 * g.entries;
@@ -322,7 +332,7 @@ fn in_lists_work(g: &GraphFacts, _: usize) -> Built {
     let block = Batch::bytes_for(1, 0) as u64 * entries + Batch::bytes_for(0, 1) as u64 * lists;
     let encoding = (arrays + 8 * (n + 1) + inn.data_bytes).saturating_add(index);
     let held = inn.data_bytes.saturating_add(index.saturating_mul(3));
-    Built {
+    Work {
         held,
         peak: (arrays + block).max(encoding).max(held),
         exact: false,
@@ -361,13 +371,13 @@ fn projection_graph(g: &GraphFacts) -> GraphFacts {
 /// The entry and byte offsets (16 per node), the data, the index while it is built, and
 /// a task's three lists on each thread; then the data, the index, and its parse beside
 /// it ([`project`]), which holds more than the merge where the index is most of it.
-fn projection_work(g: &GraphFacts, threads: usize) -> Built {
+fn projection_work(g: &GraphFacts, threads: usize) -> Work {
     let n = u64::from(g.nodes);
     let both = projection_graph(g);
     let index = index_bytes_bound(n, both.entries, both.data_bytes).unwrap_or(u64::MAX);
     let merging = merging(n, &both, union_buffers(g, threads));
     let held = both.data_bytes.saturating_add(index.saturating_mul(3));
-    Built {
+    Work {
         held,
         peak: merging.max(held),
         exact: false,
@@ -388,8 +398,8 @@ fn merging(n: u64, both: &GraphFacts, buffers: u64) -> u64 {
 
 /// A task's lists on each thread, while [`projection_degrees`] counts; its column is
 /// the call's. It reads both lists once.
-fn degrees_work(g: &GraphFacts, threads: usize) -> Built {
-    Built {
+fn degrees_work(g: &GraphFacts, threads: usize) -> Work {
+    Work {
         held: 0,
         peak: union_buffers(g, threads),
         exact: false,

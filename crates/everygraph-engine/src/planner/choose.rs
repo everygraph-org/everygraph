@@ -59,7 +59,7 @@ impl Supplies {
     /// it, not what the graph's counts say, so that statistics that lie do not change it.
     pub(super) fn kept(&self) -> impl Iterator<Item = HeldRep> + '_ {
         let kept = |s: &Supplied| {
-            let holds = s.declared.kept.filter(|_| s.from == Supply::Held)?.holds;
+            let holds = s.declared.kept().filter(|_| s.from == Supply::Held)?.holds;
             Some(HeldRep {
                 rep: s.declared.rep,
                 holder: PlanHolder {
@@ -96,8 +96,8 @@ pub(super) fn supplies(
     request: &Request,
     own_alone: bool,
 ) -> Supplies {
-    let alone =
-        |d: &Derived| d.kept.is_none() || (own_alone && matches!(d.rep, Representation::Own(_)));
+    let column = |d: &Derived| d.kept().is_none();
+    let alone = |d: &Derived| column(d) || (own_alone && matches!(d.rep, Representation::Own(_)));
     let held = |d: &Derived| usable(request, d.rep).filter(|_| !alone(d));
     let both_ways = graph.directed && tier == Tier::Compressed;
     let declared = || represent::declared(needs).filter(|d| both_ways || !d.both_ways);
@@ -125,7 +125,7 @@ pub(super) fn supplies(
             Supply::File
         } else if needed && held.is_some() {
             Supply::Held
-        } else if needed || (needs.uses(d.rep) && d.kept.is_none() && built_from()) {
+        } else if needed || (needs.uses(d.rep) && column(&d) && built_from()) {
             if alone(&d) {
                 Supply::Alone
             } else {

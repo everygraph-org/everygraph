@@ -49,7 +49,7 @@ pub use everygraph_kernels::result::{
 };
 
 use crate::planner::{self, CannotRun, Request, Supply, Tier};
-use crate::represent::{self, Build, DERIVED, Encoded};
+use crate::represent::{self, Builder, DERIVED, Encoded};
 pub use results::{kept, key, run_json, store, stored};
 use timed::Timed;
 
@@ -676,14 +676,17 @@ fn compute<S: ByteSource + Sync>(
         }
     };
     let mut phases = plan.phases().iter();
-    // The next phase begins; its reads of the file's lists where they are get its advice.
+    // The next phase begins; its reads of the file's lists where they are get its advice,
+    // which ends with the phase. Gives whether there are any.
     let mut next = |in_place: bool| {
-        if let Some(p) = phases.next() {
+        phases.next().is_some_and(|p| {
             begin(p);
-            if in_place && p.bytes_read.is_none_or(|b| b.high > 0) {
+            let advised = in_place && p.bytes_read.is_none_or(|b| b.high > 0);
+            if advised {
                 advise(p.advice);
             }
-        }
+            advised
+        })
     };
     // The stream advises its own reads, by phase. Opening it for direct reads opens
     // the file again: part of the fixed cost, before the first phase.
@@ -719,14 +722,13 @@ fn compute<S: ByteSource + Sync>(
     let mut passes = 0;
     let mut own = Vec::new();
     for (d, kept) in plan.builds_first() {
-        let in_place = match kept.build {
-            Build::Lists(_) => true,
-            Build::Own(_) => edges.in_place(&d.from),
-        };
-        next(in_place);
+        let advised = next(match kept.build {
+            Builder::Lists(..) => true,
+            Builder::Own(_) => edges.in_place(&d.from),
+        });
         session.kept.retain(|k| k.rep != d.rep);
         let built = match kept.build {
-            Build::Lists(build) => {
+            Builder::Lists(_, build) => {
                 let out = adjacency(lists.index, lists.data)?;
                 let from = Representation::ALL.iter().filter(|&&rep| d.from.uses(rep));
                 let from = from
@@ -734,15 +736,15 @@ fn compute<S: ByteSource + Sync>(
                     .collect::<Result<Vec<_>, _>>()?;
                 build(&out, &from, memory)
             }
-            Build::Own(build) => {
-                let built = edges.run((&d.from, build, &Args::NONE), &[], session);
+            Builder::Own(own) => {
+                let built = edges.run((&d.from, own.build, &Args::NONE), &[], session);
                 built.map(|(value, made)| {
                     passes += made;
                     value
                 })
             }
         };
-        if in_place {
+        if advised {
             advise(AccessHint::Normal);
         }
         let built = built?;
@@ -754,8 +756,7 @@ fn compute<S: ByteSource + Sync>(
         }
     }
     let needs = plan.needs();
-    let in_place = edges.in_place(needs);
-    next(in_place);
+    let advised = next(edges.in_place(needs));
     for &d in needs.declared() {
         own.extend((session.value(Representation::Own(d))).map(|value| Own::kept(d, value)));
     }
@@ -768,7 +769,7 @@ fn compute<S: ByteSource + Sync>(
         let degrees = (Representation::DEGREE, Column::U32(degrees));
         output.columns.push(degrees);
     }
-    if in_place {
+    if advised {
         advise(AccessHint::Normal);
     }
     Ok(Ran {

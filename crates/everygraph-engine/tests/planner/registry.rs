@@ -476,7 +476,7 @@ fn every_entry_declares_what_the_engine_reads() {
     for (i, rep) in Representation::ALL.into_iter().enumerate() {
         let (at, kept) = place(rep);
         assert_eq!(at, i);
-        let declared = derived(rep).map(|d| (d.rep, d.kept.is_some()));
+        let declared = derived(rep).map(|d| (d.rep, d.kept().is_some()));
         assert_eq!(declared, kept.map(|k| (rep, k)));
     }
     let entries = everygraph_engine::operations();
@@ -542,7 +542,7 @@ fn every_entry_declares_what_the_engine_reads() {
                 // Its stages: each does something and holds something, and has a name that
                 // no other stage of its run has.
                 assert!(!work.stages.is_empty(), "{}", e.name);
-                let engine = DERIVED.iter().filter_map(|d| d.kept).map(|k| k.phase);
+                let engine = DERIVED.iter().filter_map(|d| d.kept()).map(|k| k.phase);
                 let needs = call.needs(directed).unwrap_or(Needs::OUT);
                 let own = needs.declared().iter().map(|d| d.phase);
                 let taken = engine.chain(own).chain(["opening", "result"]);
@@ -698,7 +698,7 @@ fn every_representation_an_entry_declares_is_one_and_counted() {
         assert!(DERIVED.iter().all(|e| e.name != name), "{name}");
         assert!((1..=11).contains(&d.phase.len()), "{name}");
         assert!(d.phase.bytes().all(|b| b.is_ascii_lowercase()), "{name}");
-        let phases = DERIVED.iter().filter_map(|e| e.kept).map(|k| k.phase);
+        let phases = DERIVED.iter().filter_map(|e| e.kept()).map(|k| k.phase);
         let mut taken = phases.chain(entries.iter().map(|e| e.name));
         assert!(taken.all(|phase| phase != d.phase), "{name}");
         assert!(d.needs.declared().is_empty(), "{name}");

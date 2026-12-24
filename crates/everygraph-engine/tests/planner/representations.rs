@@ -470,7 +470,7 @@ fn representations_a_file_lacks_are_built_shown_and_kept() {
     for (rep, bytes) in fresh.held() {
         let name = everygraph_engine::represent::derived(rep)
             .unwrap()
-            .kept
+            .kept()
             .unwrap()
             .holds;
         let counted: u64 = kernel
