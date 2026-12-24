@@ -29,61 +29,65 @@ pub enum Supply {
     Build,
 }
 
-/// Where a plan takes each derived representation from (`represent::DERIVED`); none
-/// for one it does not read.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Supplies([Option<Supply>; Representation::ALL.len()]);
+/// Each derived representation that a plan reads, with where it takes it from, in the
+/// order of the declarations.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Supplies(Vec<(Representation, Supply)>);
 
 impl Supplies {
-    /// Where it takes `rep` from.
+    /// Where it takes `rep` from; `None` for one it does not read.
     pub(super) fn get(&self, rep: Representation) -> Option<Supply> {
-        self.0[rep as usize]
-    }
-
-    /// The same, taking `rep` as `supply` says.
-    fn with(mut self, rep: Representation, supply: Option<Supply>) -> Self {
-        self.0[rep as usize] = supply;
-        self
+        let (_, supply) = self.0.iter().find(|(r, _)| *r == rep)?;
+        Some(*supply)
     }
 
     /// Whether it reads none.
     pub(super) fn is_empty(&self) -> bool {
-        self.0.iter().all(Option::is_none)
+        self.0.is_empty()
     }
 
-    /// Each representation it reads, with where from, in the order of the declarations.
+    /// Each with its declaration.
     pub(super) fn iter(&self) -> impl Iterator<Item = (&'static Derived, Supply)> + '_ {
-        DERIVED.iter().filter_map(|d| Some((d, self.get(d.rep)?)))
+        let declared = |&(rep, supply)| Some((represent::derived(rep)?, supply));
+        self.0.iter().filter_map(declared)
     }
 }
 
-/// Where a run of a call that `needs` what it says on `graph` takes the derived
-/// representations of a directed graph from, when the session keeps what `held` says.
-/// It reads what it needs, and what a representation it builds is built from: from the
-/// file, else from the session, else by a build. It reads what it reads only when it is
-/// there, from the file, or built for the call alone when the session does not keep it
-/// and what it is built from is supplied. The raw copy is the decode tier's
-/// ([`Choice::tier`]).
-fn supplies(needs: &Needs, graph: &GraphFacts, held: &dyn Fn(Representation) -> bool) -> Supplies {
-    let mut supplies = Supplies::default();
-    if !graph.directed {
-        return supplies;
-    }
+/// Where a run on `tier` of a call that `needs` what it says on `graph` takes the derived
+/// representations from, when the session keeps what `held` says. It reads what it needs,
+/// and what a representation it builds is built from: from the file, else from the
+/// session, else by a build. It reads what it reads only when it is there, from the file,
+/// or built for the call alone when the session does not keep it and what it is built from
+/// is supplied. A run on the raw tier needs the raw copy.
+fn supplies(
+    needs: &Needs,
+    graph: &GraphFacts,
+    tier: Tier,
+    held: &dyn Fn(Representation) -> bool,
+) -> Supplies {
+    let declared = || {
+        let all = DERIVED.iter();
+        all.filter(|d| graph.directed || d.rep == Representation::Raw)
+    };
     let in_file = |d: &Derived| (d.in_file)(graph).is_some();
-    let mut required = [false; Representation::ALL.len()];
-    for d in DERIVED.iter().rev() {
-        let at = d.rep as usize;
-        required[at] |= needs.get(d.rep) == Usage::Needs;
-        if required[at] && !in_file(d) && !held(d.rep) {
-            for &from in d.from {
-                required[from as usize] = true;
-            }
+    let mut required = Vec::new();
+    if tier == Tier::Raw {
+        required.push(Representation::Raw);
+    }
+    for d in declared().rev() {
+        if needs.get(d.rep) == Usage::Needs {
+            required.push(d.rep);
+        }
+        if required.contains(&d.rep) && !in_file(d) && !held(d.rep) {
+            required.extend(d.from);
         }
     }
-    for d in &DERIVED {
-        let supply = if in_file(d) && (required[d.rep as usize] || needs.reads(d.rep)) {
+    let mut supplies = Supplies::default();
+    for d in declared() {
+        let needed = required.contains(&d.rep);
+        let supply = if in_file(d) && (needed || needs.reads(d.rep)) {
             Some(Supply::File)
-        } else if required[d.rep as usize] {
+        } else if needed {
             Some(if held(d.rep) {
                 Supply::Held
             } else {
@@ -97,14 +101,14 @@ fn supplies(needs: &Needs, graph: &GraphFacts, held: &dyn Fn(Representation) -> 
         } else {
             None
         };
-        supplies = supplies.with(d.rep, supply);
+        supplies.0.extend(supply.map(|s| (d.rep, s)));
     }
     supplies
 }
 
 /// Whether a run reads what its session keeps of `rep`: what its `supplies` take from the
 /// session. A kept result is served without them.
-pub(super) fn reads_kept(kept_result: bool, supplies: Supplies, rep: Representation) -> bool {
+pub(super) fn reads_kept(kept_result: bool, supplies: &Supplies, rep: Representation) -> bool {
     !kept_result && supplies.get(rep) == Some(Supply::Held)
 }
 
@@ -226,6 +230,7 @@ struct Choice<'a> {
     /// stream's is made in this.
     budget: u64,
     needs: Needs,
+    /// Where a run on the compressed lists takes each representation from.
     supplies: Supplies,
 }
 
@@ -248,7 +253,8 @@ impl<'a> Choice<'a> {
             everygraph_core::ledger_within(budget, threads.get(), files),
         );
         let needs = call.needs(graph.directed).unwrap_or(Needs::OUT);
-        let supplies = supplies(&needs, graph, &|rep| usable(request, rep));
+        let held = |rep| usable(request, rep);
+        let supplies = supplies(&needs, graph, Tier::Compressed, &held);
         Self {
             call,
             graph,
@@ -269,24 +275,17 @@ impl<'a> Choice<'a> {
         self.request.counted.as_ref()
     }
 
-    /// Where a run on `tier` takes each representation from: a run on the raw copy reads
-    /// the copy the session keeps, or decodes it first.
+    /// Where a run on `tier` takes each representation from.
     fn supplies_on(&self, tier: Tier) -> Supplies {
-        let raw = (tier == Tier::Raw).then(|| {
-            if usable(self.request, Representation::Raw) {
-                Supply::Held
-            } else {
-                Supply::Build
-            }
-        });
-        self.supplies.with(Representation::Raw, raw)
+        let held = |rep| usable(self.request, rep);
+        supplies(&self.needs, self.graph, tier, &held)
     }
 
     /// Whether a run on `tier` reads what the session keeps of `rep`; the rest counts
     /// beside the run when it fits, and is dropped first when it does not or is of
     /// another graph.
     fn uses(&self, tier: Tier, rep: Representation) -> bool {
-        reads_kept(self.graph.kept, self.supplies_on(tier), rep)
+        reads_kept(self.graph.kept, &self.supplies_on(tier), rep)
     }
 
     /// What a run on `tier` costs.
@@ -298,7 +297,7 @@ impl<'a> Choice<'a> {
             pages: self.machine.pages,
             counted: self.counted().map(|c| c.holders.as_slice()),
         };
-        let mut cost = cost::Cost::of(self.call, &self.needs, &on, self.supplies_on(tier));
+        let mut cost = cost::Cost::of(self.call, &self.needs, &on, &self.supplies_on(tier));
         // What the run reads of what the session keeps holds what the session holds,
         // not what the graph's counts say: statistics that lie do not change it.
         for h in self

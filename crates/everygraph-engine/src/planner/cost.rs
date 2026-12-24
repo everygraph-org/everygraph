@@ -110,7 +110,7 @@ impl Cost {
     /// derived representations of `supplies`. A run on the raw copy reads it alone: it
     /// reads no other representation (such a plan is refused); a run on the compressed
     /// lists reads every other one supplied.
-    pub(super) fn of(call: &Call, needs: &Needs, on: &On<'_>, supplies: Supplies) -> Self {
+    pub(super) fn of(call: &Call, needs: &Needs, on: &On<'_>, supplies: &Supplies) -> Self {
         let On {
             graph,
             threads,

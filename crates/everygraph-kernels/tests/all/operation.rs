@@ -9,10 +9,11 @@
 #![forbid(unsafe_code)]
 
 use everygraph_core::{InsufficientBudget, Memory};
-use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings};
+use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, Source};
 use everygraph_kernels::operation::{
-    Access, ArgError, Bytes, Checkpoint, Counted, Counts, Entry, KernelInput, Key, ListCounts,
-    Param, Range, Times, Type, Value,
+    Access, ArgError, Args, Building, BuiltValue, Bytes, Checkpoint, Counted, Counts, Derived,
+    Entry, Holder, Kernel, KernelInput, Key, ListCounts, Needs, Param, Range, Representation,
+    Times, Type, Usage, Value,
 };
 use proptest::prelude::*;
 
@@ -252,6 +253,82 @@ fn counts() -> impl Strategy<Value = Counts> {
                 workers,
             },
         )
+}
+
+/// The number of nodes, as a representation an entry declares.
+struct Nodes;
+
+impl Kernel<BuiltValue> for Nodes {
+    fn run<S: Source>(
+        &self,
+        _: &Args,
+        lanes: &KernelInput<'_, '_, '_, S>,
+        _: &Memory,
+    ) -> Result<BuiltValue, Error> {
+        Ok((Box::new(lanes.out.nodes()), 0))
+    }
+}
+
+const NODES: Derived = Derived {
+    name: "nodes",
+    phase: "counting",
+    step: "count the nodes",
+    holds: "count of the nodes",
+    reused_by: "calls",
+    needs: Needs::OUT,
+    work: |_| Building {
+        holders: Vec::new(),
+        readers: 0,
+        passes: Vec::new(),
+        held: Holder::exact("count of the nodes", Bytes::ZERO, &[]),
+    },
+    build: &Nodes,
+};
+
+/// The same representation, from the in-lists.
+const TURNED: Derived = Derived {
+    needs: Needs::OUT.with(Representation::InLists, Usage::Needs),
+    ..NODES
+};
+
+/// Another, from the projection.
+const MERGED: Derived = Derived {
+    name: "merged",
+    needs: Needs::OUT.with(Representation::Projection, Usage::Needs),
+    ..NODES
+};
+
+/// A representation that an entry declares is keyed by its name. A call that names one
+/// needs it, and reads what its build reads, while its kernel uses only what the entry
+/// says besides.
+#[test]
+fn a_declared_representation_is_a_need_of_its_call() {
+    let (nodes, turned) = (Representation::Own(&NODES), Representation::Own(&TURNED));
+    let merged = Representation::Own(&MERGED);
+    assert_eq!(nodes, turned);
+    assert_ne!(nodes, merged);
+    assert!(Representation::ALL.iter().all(|&rep| rep != nodes));
+    let of = |own| Needs::OUT.with(Representation::Raw, Usage::Helps).own(own);
+    let (plain, both) = (of(&[&NODES]), of(&[&NODES, &MERGED]));
+    for (needs, rep, usage) in [
+        (plain, nodes, Usage::Needs),
+        (plain, merged, Usage::Never),
+        (plain, Representation::Raw, Usage::Helps),
+        (both, nodes, Usage::Needs),
+        (both, merged, Usage::Needs),
+        (both, Representation::Projection, Usage::Never),
+    ] {
+        assert_eq!(needs.get(rep), usage, "{rep:?} of {needs:?}");
+    }
+    assert!(both.reads(Representation::Projection) && !plain.reads(Representation::Projection));
+    // The lists of a directed graph that each needs to have: none, those both ways, and
+    // the in-lists.
+    let lists = |needs: Needs| (needs.reads_in(), needs.requires_in());
+    assert_eq!(lists(plain), (false, false));
+    assert_eq!(lists(both), (true, true));
+    assert_eq!(lists(of(&[&TURNED])), (true, true));
+    let with = || Needs::OUT.with(Representation::Own(&NODES), Usage::Needs);
+    assert!(std::panic::catch_unwind(with).is_err());
 }
 
 proptest! {

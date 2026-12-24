@@ -6,13 +6,14 @@ use std::fmt;
 
 use everygraph_core::{InsufficientBudget, Memory, NodeArray};
 
-use super::{Args, Output};
+use super::{Args, Derived, Output, Own};
 use crate::edge_map::{Compressed, EdgeMap, Error, Raw, Settings, Source, View};
 
 /// The lists a kernel reads, by plans of one brand: the out-lists, and the in-lists of a
 /// directed graph when the call reads them; with one weight per entry of each, when the
-/// call reads [`Representation::Events`] or [`Representation::Property`]; the settings the
-/// plans were made with; and the checkpoint of the run.
+/// call reads [`Representation::Events`] or [`Representation::Property`]; the
+/// representations its entry declares; the settings the plans were made with; and the
+/// checkpoint of the run.
 ///
 /// [`Representation::Events`]: super::Representation::Events
 /// [`Representation::Property`]: super::Representation::Property
@@ -27,6 +28,8 @@ pub struct KernelInput<'p, 's, 'g, S: Source> {
     /// The weight of each entry of `out` and of `inn`: its events, or its value of the
     /// edge property the call names.
     pub weights: [Option<&'p NodeArray<f64>>; 2],
+    /// The representations that the call's entry declares: [`own`](Self::own).
+    pub own: &'p [Own<'p>],
     /// How the plans cut and read, for a kernel that makes plans of its own.
     pub settings: Settings,
     /// Where a kernel whose entry declares a checkpoint says what it counted.
@@ -90,6 +93,7 @@ impl<'p, 's, 'g, S: Source> KernelInput<'p, 's, 'g, S> {
             inn: None,
             directed,
             weights: [None; 2],
+            own: &[],
             settings: Settings::default(),
             checkpoint: &Unplanned,
         }
@@ -99,6 +103,12 @@ impl<'p, 's, 'g, S: Source> KernelInput<'p, 's, 'g, S> {
     #[must_use]
     pub fn weighted(self, weights: [Option<&'p NodeArray<f64>>; 2]) -> Self {
         Self { weights, ..self }
+    }
+
+    /// The same, with `own`, the representations that the call's entry declares.
+    #[must_use]
+    pub fn with_own(self, own: &'p [Own<'p>]) -> Self {
+        Self { own, ..self }
     }
 
     /// The same, made with `settings`.
@@ -112,10 +122,24 @@ impl<'p, 's, 'g, S: Source> KernelInput<'p, 's, 'g, S> {
     pub fn with_checkpoint(self, checkpoint: &'p dyn Checkpoint) -> Self {
         Self { checkpoint, ..self }
     }
+
+    /// The representation that `declaration` declares, as its build made it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] when the input has none, or one of another type: the needs of
+    /// the call do not name it.
+    pub fn own<T: 'static>(&self, declaration: &Derived) -> Result<&'p T, Error> {
+        (self.own.iter())
+            .find(|(d, _)| *d == declaration)
+            .and_then(|(_, value)| value.downcast_ref())
+            .ok_or(Error::Invalid("a representation the call did not name"))
+    }
 }
 
-/// The call into a kernel, on any source.
-pub trait Kernel: Sync {
+/// The call into a kernel, on any source, which gives a `T`: an operation's [`Output`], or
+/// the value of a representation that an entry declares ([`Derived::build`]).
+pub trait Kernel<T = Output>: Sync {
     /// Runs the kernel with `args` on `lanes` within `memory`. The engine has checked
     /// the call against its [`Needs`]: a directed graph's lanes hold the in-lists when
     /// it needs them, and a call that reads the projection gets it as the lists of an
@@ -131,12 +155,12 @@ pub trait Kernel: Sync {
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
-    ) -> Result<Output, Error>;
+    ) -> Result<T, Error>;
 }
 
 /// A [`Kernel`] for each source the engine reads, so that an entry holds its kernel as a
 /// value. Every kernel has it.
-pub trait KernelRunner: Sync {
+pub trait KernelRunner<T = Output>: Sync {
     /// [`Kernel::run`] on raw arrays.
     ///
     /// # Errors
@@ -147,7 +171,7 @@ pub trait KernelRunner: Sync {
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, Raw<'_>>,
         memory: &Memory,
-    ) -> Result<Output, Error>;
+    ) -> Result<T, Error>;
 
     /// [`Kernel::run`] on the compressed lists.
     ///
@@ -159,7 +183,7 @@ pub trait KernelRunner: Sync {
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, Compressed<'_>>,
         memory: &Memory,
-    ) -> Result<Output, Error>;
+    ) -> Result<T, Error>;
 
     /// [`Kernel::run`] on a view of raw arrays.
     ///
@@ -171,7 +195,7 @@ pub trait KernelRunner: Sync {
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, View<'_, Raw<'_>>>,
         memory: &Memory,
-    ) -> Result<Output, Error>;
+    ) -> Result<T, Error>;
 
     /// [`Kernel::run`] on a view of the compressed lists.
     ///
@@ -183,16 +207,16 @@ pub trait KernelRunner: Sync {
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, View<'_, Compressed<'_>>>,
         memory: &Memory,
-    ) -> Result<Output, Error>;
+    ) -> Result<T, Error>;
 }
 
-impl<K: Kernel> KernelRunner for K {
+impl<T, K: Kernel<T>> KernelRunner<T> for K {
     fn raw(
         &self,
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, Raw<'_>>,
         memory: &Memory,
-    ) -> Result<Output, Error> {
+    ) -> Result<T, Error> {
         self.run(args, lanes, memory)
     }
 
@@ -201,7 +225,7 @@ impl<K: Kernel> KernelRunner for K {
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, Compressed<'_>>,
         memory: &Memory,
-    ) -> Result<Output, Error> {
+    ) -> Result<T, Error> {
         self.run(args, lanes, memory)
     }
 
@@ -210,7 +234,7 @@ impl<K: Kernel> KernelRunner for K {
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, View<'_, Raw<'_>>>,
         memory: &Memory,
-    ) -> Result<Output, Error> {
+    ) -> Result<T, Error> {
         self.run(args, lanes, memory)
     }
 
@@ -219,7 +243,7 @@ impl<K: Kernel> KernelRunner for K {
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, View<'_, Compressed<'_>>>,
         memory: &Memory,
-    ) -> Result<Output, Error> {
+    ) -> Result<T, Error> {
         self.run(args, lanes, memory)
     }
 }
@@ -239,12 +263,12 @@ pub trait KernelSource: Source + Sized + sealed::Sealed {
     /// # Errors
     ///
     /// The kernel's.
-    fn run(
-        kernel: &dyn KernelRunner,
+    fn run<T>(
+        kernel: &dyn KernelRunner<T>,
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, Self>,
         memory: &Memory,
-    ) -> Result<Output, Error>;
+    ) -> Result<T, Error>;
 }
 
 impl sealed::Sealed for Raw<'_> {}
@@ -253,45 +277,45 @@ impl sealed::Sealed for View<'_, Raw<'_>> {}
 impl sealed::Sealed for View<'_, Compressed<'_>> {}
 
 impl KernelSource for Raw<'_> {
-    fn run(
-        kernel: &dyn KernelRunner,
+    fn run<T>(
+        kernel: &dyn KernelRunner<T>,
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, Self>,
         memory: &Memory,
-    ) -> Result<Output, Error> {
+    ) -> Result<T, Error> {
         kernel.raw(args, lanes, memory)
     }
 }
 
 impl KernelSource for Compressed<'_> {
-    fn run(
-        kernel: &dyn KernelRunner,
+    fn run<T>(
+        kernel: &dyn KernelRunner<T>,
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, Self>,
         memory: &Memory,
-    ) -> Result<Output, Error> {
+    ) -> Result<T, Error> {
         kernel.compressed(args, lanes, memory)
     }
 }
 
 impl KernelSource for View<'_, Raw<'_>> {
-    fn run(
-        kernel: &dyn KernelRunner,
+    fn run<T>(
+        kernel: &dyn KernelRunner<T>,
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, Self>,
         memory: &Memory,
-    ) -> Result<Output, Error> {
+    ) -> Result<T, Error> {
         kernel.raw_view(args, lanes, memory)
     }
 }
 
 impl KernelSource for View<'_, Compressed<'_>> {
-    fn run(
-        kernel: &dyn KernelRunner,
+    fn run<T>(
+        kernel: &dyn KernelRunner<T>,
         args: &Args,
         lanes: &KernelInput<'_, '_, '_, Self>,
         memory: &Memory,
-    ) -> Result<Output, Error> {
+    ) -> Result<T, Error> {
         kernel.compressed_view(args, lanes, memory)
     }
 }

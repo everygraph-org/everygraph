@@ -161,7 +161,8 @@ impl<S: ByteSource> FileAdjacency<'_, S> {
 pub struct Session {
     graph: Option<GraphIdentity>,
     left: FileBytes,
-    /// What it keeps, in the order of the declarations (`represent::DERIVED`).
+    /// What it keeps, in the order of the engine's declarations, then of the builds of
+    /// those that an entry declares.
     kept: Vec<Kept>,
 }
 
@@ -229,9 +230,11 @@ impl Session {
     /// kept of it.
     fn keep(&mut self, rep: Representation, (value, held): represent::Value) {
         self.kept.retain(|k| k.rep != rep);
-        let at = self
-            .kept
-            .partition_point(|k| (k.rep as usize) < rep as usize);
+        let place = |rep| DERIVED.iter().position(|d| d.rep == rep);
+        let at = match place(rep) {
+            Some(p) => (self.kept).partition_point(|k| place(k.rep).is_some_and(|q| q < p)),
+            None => self.kept.len(),
+        };
         self.kept.insert(at, Kept { rep, value, held });
     }
 

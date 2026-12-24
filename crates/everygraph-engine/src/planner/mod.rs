@@ -452,7 +452,7 @@ impl Plan {
     /// and the run neither reads nor drops is counted beside the run.
     #[must_use]
     pub fn reads_kept(&self, rep: Representation) -> bool {
-        reads_kept(self.graph.kept, self.supplies, rep)
+        reads_kept(self.graph.kept, &self.supplies, rep)
     }
 
     /// Whether the run serves the result the file keeps instead of computing it.

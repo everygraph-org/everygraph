@@ -477,6 +477,7 @@ fn every_entry_declares_what_the_engine_reads() {
         Representation::Degrees => (3, Some(false)),
         Representation::Events => (4, None),
         Representation::Property => (5, None),
+        Representation::Own(_) => (6, None),
     };
     assert_eq!(Representation::ALL.len(), 6);
     for (i, rep) in Representation::ALL.into_iter().enumerate() {

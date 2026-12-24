@@ -2,10 +2,13 @@
 
 //! What an operation reads.
 
-use super::Literal;
+use super::{Derived, Literal};
 
 /// A representation of a graph that a call reads besides its out-lists. The engine
 /// provides it from the file, from what the session keeps, or by building it.
+///
+/// It is a key: two [`Representation::Own`] are equal when their declarations have one
+/// name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Representation {
     /// A raw copy of the out-lists, decoded into the budget (ADR 0004).
@@ -29,10 +32,15 @@ pub enum Representation {
     /// [`Type::Property`]: super::Type::Property
     /// [`KernelInput::weights`]: super::KernelInput::weights
     Property,
+    /// One that an entry declares ([`Needs::own`]), which only its kernels understand:
+    /// [`KernelInput::own`].
+    ///
+    /// [`KernelInput::own`]: super::KernelInput::own
+    Own(&'static Derived),
 }
 
 impl Representation {
-    /// Every representation.
+    /// Every representation that the engine declares.
     pub const ALL: [Self; 6] = [
         Self::Raw,
         Self::InLists,
@@ -45,6 +53,19 @@ impl Representation {
     /// The column of [`Representation::Degrees`] (`docs/spec/graph-semantics.md` § 9:
     /// `degree` of a directed graph).
     pub const DEGREE: &'static str = "degree";
+
+    /// Its place in [`Representation::ALL`]; `None` for one that an entry declares.
+    const fn place(self) -> Option<usize> {
+        match self {
+            Self::Raw => Some(0),
+            Self::InLists => Some(1),
+            Self::Projection => Some(2),
+            Self::Degrees => Some(3),
+            Self::Events => Some(4),
+            Self::Property => Some(5),
+            Self::Own(_) => None,
+        }
+    }
 }
 
 /// How a call uses a representation.
@@ -73,32 +94,65 @@ pub struct Unsupported {
     pub gives: &'static str,
 }
 
-/// What a call reads of a graph besides its out-lists: how it uses each [`Representation`].
+/// What a call reads of a graph besides its out-lists: how its kernel uses each
+/// [`Representation`], and those that its entry declares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Needs([Usage; Representation::ALL.len()]);
+pub struct Needs {
+    /// By [`Representation::place`].
+    uses: [Usage; Representation::ALL.len()],
+    own: &'static [&'static Derived],
+}
 
 impl Needs {
     /// The out-lists alone.
-    pub const OUT: Self = Self([Usage::Never; Representation::ALL.len()]);
+    pub const OUT: Self = Self {
+        uses: [Usage::Never; Representation::ALL.len()],
+        own: &[],
+    };
 
     /// The same, using `rep` as `how` says.
+    ///
+    /// # Panics
+    ///
+    /// When `rep` is one that an entry declares, which [`own`](Self::own) names.
     #[must_use]
     pub const fn with(self, rep: Representation, how: Usage) -> Self {
-        let mut uses = self.0;
-        uses[rep as usize] = how;
-        Self(uses)
+        let mut uses = self.uses;
+        match rep.place() {
+            Some(i) => uses[i] = how,
+            None => panic!("a representation that an entry declares is named by `own`"),
+        }
+        Self { uses, ..self }
     }
 
-    /// How it uses `rep`.
+    /// The same, with `own`, the representations that its entry declares and its kernel
+    /// needs ([`Usage::Needs`]).
     #[must_use]
-    pub const fn get(&self, rep: Representation) -> Usage {
-        self.0[rep as usize]
+    pub const fn own(self, own: &'static [&'static Derived]) -> Self {
+        Self { own, ..self }
     }
 
-    /// Whether it reads `rep` at all.
+    /// The representations that its entry declares and its kernel needs.
     #[must_use]
-    pub const fn reads(&self, rep: Representation) -> bool {
-        !matches!(self.get(rep), Usage::Never)
+    pub const fn declared(&self) -> &'static [&'static Derived] {
+        self.own
+    }
+
+    /// How its kernel uses `rep`.
+    #[must_use]
+    pub fn get(&self, rep: Representation) -> Usage {
+        match (rep, rep.place()) {
+            (Representation::Own(d), _) if self.own.contains(&d) => Usage::Needs,
+            (_, Some(i)) => self.uses[i],
+            _ => Usage::Never,
+        }
+    }
+
+    /// Whether it reads `rep` at all: its kernel, or the build of a representation that
+    /// its entry declares.
+    #[must_use]
+    pub fn reads(&self, rep: Representation) -> bool {
+        self.get(rep) != Usage::Never || self.own.iter().any(|d| d.needs.reads(rep))
     }
 
     /// Whether a run on a directed graph reads its in-lists, or the projection made with
@@ -110,11 +164,14 @@ impl Needs {
                 self.get(Representation::InLists),
                 Usage::Reads | Usage::Needs
             )
+            || self.own.iter().any(|d| d.needs.reads_in())
     }
 
     /// Whether a run on a directed graph cannot do without its in-lists.
     #[must_use]
     pub fn requires_in(&self) -> bool {
-        self.reads(Representation::Projection) || self.get(Representation::InLists) == Usage::Needs
+        self.reads(Representation::Projection)
+            || self.get(Representation::InLists) == Usage::Needs
+            || self.own.iter().any(|d| d.needs.requires_in())
     }
 }

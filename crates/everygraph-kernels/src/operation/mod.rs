@@ -11,8 +11,8 @@
 //!   with their types and ranges, and its result columns ([`Schema`]);
 //! - what it can do: its capability [`Capabilities`];
 //! - what it reads of a graph besides its out-lists ([`Needs`]): a set of
-//!   representations ([`Representation`]), each with how it is used ([`Usage`]). The engine builds
-//!   what the file lacks;
+//!   representations ([`Representation`]), each with how it is used ([`Usage`]), and
+//!   those it declares itself ([`Derived`]). The engine builds what the file lacks;
 //! - what it costs ([`Work`]): the bytes each [`Holder`] of its state needs at the least
 //!   and can reach, per node, per entry and per worker, whether it works in less, and its
 //!   [`Pass`]es over the lists. These are formulas over the graph's counts ([`Counts`]), never machine
@@ -30,6 +30,7 @@
 //! without depending on the engine.
 
 mod capabilities;
+mod derived;
 mod entry;
 mod needs;
 mod param;
@@ -41,6 +42,7 @@ pub use crate::result::{
 };
 
 pub use capabilities::{Capabilities, Category, DETERMINISTIC, REGIMES, Regime, Stability};
+pub use derived::{Building, BuiltValue, Derived, Own};
 pub use entry::{Call, Entry, Returns, Shape};
 pub use needs::{Needs, Representation, Unsupported, Usage};
 pub use param::{Arg, ArgError, Args, Key, Kind, Literal, Param, Range, Type, Value, Wants, kind};
