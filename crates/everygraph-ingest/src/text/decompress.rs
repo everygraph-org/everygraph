@@ -131,32 +131,6 @@ impl<R: Read> Read for Reserved<R> {
     }
 }
 
-/// The window of the data frame at `at` (RFC 8878 § 3.1.1.1.2): the content of a frame
-/// that is one segment. A window above the 128 MiB that ruzstd decodes, as the `zstd`
-/// command does by default, is refused before a decoder of it is reserved.
-fn window(source: &impl ByteSource, at: u64) -> Result<u64, FrameError> {
-    let [descriptor] = read_bytes::<1>(source, at + 4)?;
-    let window = if (descriptor >> 5) & 1 == 0 {
-        let [window] = read_bytes::<1>(source, at + 5)?;
-        let base = 1_u64 << (10 + (window >> 3));
-        base + base / 8 * u64::from(window & 7)
-    } else {
-        let content = at + 5 + [0, 1, 2, 4][usize::from(descriptor & 3)];
-        match descriptor >> 6 {
-            0 => u64::from(read_bytes::<1>(source, content)?[0]),
-            1 => 256 + u64::from(u16::from_le_bytes(read_bytes::<2>(source, content)?)),
-            2 => u64::from(u32::from_le_bytes(read_bytes::<4>(source, content)?)),
-            _ => u64::from_le_bytes(read_bytes::<8>(source, content)?),
-        }
-    };
-    if window > DEFAULT_MAX_WINDOW_SIZE {
-        return Err(FrameError::Damaged(
-            "a zstd frame declares a window of more than 128 MiB".to_owned(),
-        ));
-    }
-    Ok(window)
-}
-
 /// Reads from `reader` until `buf` holds `len` bytes or the stream ends, into the room
 /// `buf` has.
 pub(super) fn fill<A: Allocator>(
@@ -320,10 +294,13 @@ const FRAME_ENTRY: u64 = widen(
 
 impl<S: ByteSource + Sync> ZstdReader<'_, S> {
     /// Decodes the next group of frames into `ready`. A frame joins the group when its
-    /// decoder keeps no more than [`expansion_cap`] and `held` takes it beside the ones
-    /// before, so that what a group holds is bounded by its compressed size, whatever
-    /// its frames declare, and by the budget. A first frame that does not is streamed.
+    /// decoder keeps no more than [`expansion_cap`], the contents stay within that of a
+    /// whole group, and `held` takes it beside the ones before: what a group holds is
+    /// bounded by its compressed size and by the budget, whatever its frames declare. A
+    /// first frame that does not join is streamed.
     fn refill(&mut self) -> Result<(), FrameError> {
+        // The list of the last group, which `held` covers.
+        self.ready = Vec::new().into_iter();
         self.held.shrink(self.held.bytes());
         let threads = par::sum_over_threads(|| Some(1)).unwrap_or(1);
         let mut frames = Vec::new();
@@ -339,15 +316,22 @@ impl<S: ByteSource + Sync> ZstdReader<'_, S> {
                 Frame::Data(end, decoded) => (end, decoded),
                 Frame::Larger => break,
             };
-            let (compressed, window) = (end - start, window(self.source, start)?);
+            // As the `zstd` command does by default, and before a decoder is reserved.
+            if decoded.window > DEFAULT_MAX_WINDOW_SIZE {
+                return Err(FrameError::Damaged(
+                    "a zstd frame declares a window of more than 128 MiB".to_owned(),
+                ));
+            }
+            let compressed = end - start;
             let cap = expansion_cap(compressed);
             let room = decoded.most.min(cap);
             let its_decoder =
-                block_of(compressed) + zstd_decoder(window.min(decoded.most), compressed);
+                block_of(compressed) + zstd_decoder(decoded.window.min(decoded.most), compressed);
             let with = (contents + room + FRAME_ENTRY, decoder.max(its_decoder));
             let workers = threads.min(widen(frames.len()) + 1);
             let joins = compressed <= budget
-                && window.min(decoded.valid) <= cap
+                && decoded.window.min(decoded.valid) <= cap
+                && with.0 <= expansion_cap(self.group)
                 && self.held.try_resize(with.0 + workers * with.1).is_ok();
             if !joins && frames.is_empty() {
                 self.held.try_resize(its_decoder)?;
@@ -481,8 +465,9 @@ pub(crate) fn check_checksum(decoder: &ruzstd::decoding::FrameDecoder) -> Result
     }
 }
 
-/// Most bytes a frame of `compressed` bytes may decode to in a parallel group. Text
-/// compresses about 3–10× (an estimate); a frame that expands more is streamed instead.
+/// Most bytes a frame of `compressed` bytes may decode to in a parallel group, and the
+/// frames of a group of `compressed` bytes together. Text compresses about 3–10× (an
+/// estimate); a frame that expands more is streamed instead.
 const fn expansion_cap(compressed: u64) -> u64 {
     16 * compressed + (64 << 10)
 }
@@ -680,10 +665,14 @@ pub(crate) enum Frame {
     Larger,
 }
 
-/// The most bytes the blocks of a frame decode to: a raw or RLE block its size, a
-/// compressed one [`MAX_BLOCK`] if it is valid.
-#[derive(Clone, Copy, Default)]
+/// What a frame of data decodes to, at most.
+#[derive(Clone, Copy)]
 pub(crate) struct Decoded {
+    /// The window its header declares (RFC 8878 § 3.1.1.1.2): the content of a frame that
+    /// is one segment.
+    window: u64,
+    /// The bytes of its blocks: of a raw or RLE one its size, of a compressed one
+    /// [`MAX_BLOCK`] if it is valid.
     valid: u64,
     /// With twice [`MAX_BLOCK`] for a compressed block: `ruzstd` 0.9.1 checks a block's
     /// size after each sequence, not after the literals that follow the last one.
@@ -718,17 +707,31 @@ pub(crate) fn walk_frame(
     }
     let [descriptor] = read_bytes::<1>(source, at + 4)?;
     let single_segment = (descriptor >> 5) & 1 == 1;
-    let header = 1
-        + u64::from(!single_segment)
-        + [0, 1, 2, 4][usize::from(descriptor & 3)]
-        + match descriptor >> 6 {
-            0 => u64::from(single_segment),
-            1 => 2,
-            2 => 4,
-            _ => 8,
-        };
-    let mut pos = at + 4 + header;
-    let mut decoded = Decoded::default();
+    let mut pos = at + 5;
+    let mut window = 0;
+    if !single_segment {
+        let [byte] = read_bytes::<1>(source, pos)?;
+        let base = 1_u64 << (10 + (byte >> 3));
+        window = base + base / 8 * u64::from(byte & 7);
+        pos += 1;
+    }
+    pos += [0, 1, 2, 4][usize::from(descriptor & 3)];
+    let (content, len) = match descriptor >> 6 {
+        0 if !single_segment => (0, 0),
+        0 => (u64::from(read_bytes::<1>(source, pos)?[0]), 1),
+        1 => {
+            let size = u16::from_le_bytes(read_bytes::<2>(source, pos)?);
+            (256 + u64::from(size), 2)
+        }
+        2 => (u32::from_le_bytes(read_bytes::<4>(source, pos)?).into(), 4),
+        _ => (u64::from_le_bytes(read_bytes::<8>(source, pos)?), 8),
+    };
+    pos += len;
+    let mut decoded = Decoded {
+        window: if single_segment { content } else { window },
+        valid: 0,
+        most: 0,
+    };
     loop {
         let [b0, b1, b2] = read_bytes::<3>(source, pos)?;
         let block = u32::from_le_bytes([b0, b1, b2, 0]);

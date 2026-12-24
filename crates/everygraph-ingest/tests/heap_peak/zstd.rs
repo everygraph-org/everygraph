@@ -2,7 +2,8 @@
 
 //! The zstd decoder of the text and Parquet readers.
 
-use everygraph_core::widen;
+use everygraph_core::{Memory, MemorySource, Pages, widen};
+use everygraph_ingest::text::{TextError, TextOptions, TextReader};
 
 use crate::counting::peak_of;
 use crate::{alone, counting, ledger, scope};
@@ -108,8 +109,6 @@ fn zstd_frames_that_declare_a_large_window_do_not_get_it() {
     let _alone = alone();
     use std::io::Read;
 
-    use everygraph_core::MemorySource;
-    use everygraph_ingest::text::{TextOptions, TextReader};
     use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
     if cfg!(miri) {
@@ -163,8 +162,6 @@ fn zstd_blocks_that_declare_more_than_they_hold_get_no_decoder() {
     let _alone = alone();
     use std::io::Read;
 
-    use everygraph_core::MemorySource;
-    use everygraph_ingest::text::{TextError, TextOptions, TextReader};
     use ruzstd::decoding::StreamingDecoder;
 
     if cfg!(miri) {
@@ -228,21 +225,84 @@ fn zstd_blocks_that_declare_more_than_they_hold_get_no_decoder() {
     });
 }
 
+/// Gives `take` the plain copy of `bytes` made within `limit` bytes, and returns its
+/// result and the most it reserved: it holds no more than it reserves, but for the lists
+/// of a few entries of the reader and of the thread pool.
+fn plain_copy(
+    name: &str,
+    bytes: &[u8],
+    limit: Option<u64>,
+    mut take: impl FnMut(&[u8]),
+) -> (Result<(), TextError>, u64) {
+    const UNRESERVED: u64 = 16 << 10;
+
+    let ledger = std::sync::Arc::new(ledger::Ledger::new(limit, Pages::HEAP, None));
+    let memory = Memory::from(ledger.clone());
+    counting::start();
+    let source = MemorySource::new(bytes);
+    let copied =
+        TextReader::open_within(source, &TextOptions::default(), &memory).and_then(|reader| {
+            reader.decompress_into(|piece| {
+                take(piece);
+                Ok(())
+            })
+        });
+    let phases = counting::untracked_by_phase();
+    assert!(
+        phases.iter().all(|p| p.1 <= UNRESERVED),
+        "{name}: beyond the ledger {phases:?}"
+    );
+    assert_eq!(ledger.budget().used(), 0, "{name}");
+    (copied, ledger.budget().peak())
+}
+
+/// A plain copy of many tiny frames: it counts the lists of its groups, the last one's
+/// until the next is made (100,000 empty frames, more than one group in 16 MiB), and a
+/// group decodes to 256 MiB and 64 KiB at most, whatever its frames expand to (5,000 of
+/// 12 bytes that decode to 64 KiB each).
+#[test]
+fn a_group_of_tiny_zstd_frames_is_bounded_and_counted() {
+    let _alone = alone();
+
+    if cfg!(miri) {
+        return;
+    }
+    let threads = 2;
+    counting::scope(threads.try_into().unwrap(), || {
+        let rows = raw_frame(0x88, b"1 2\n");
+        let mut empty = rows.clone();
+        for _ in 0..100_000 {
+            empty.extend(zstd_frame(&[0, 0], &[(0, 0, b"")]));
+        }
+        let mut copied = Vec::new();
+        let (result, _) = plain_copy("empty frames", &empty, Some(16 << 20), |piece| {
+            copied.extend_from_slice(piece);
+        });
+        result.unwrap();
+        assert_eq!(copied, b"1 2\n");
+
+        let line_ends = zstd_frame(&[0, 0x30], &[(1, 64 << 10, b"\n")]);
+        let bytes = [rows, line_ends.repeat(5_000)].concat();
+        let mut len = 0;
+        let (result, peak) = plain_copy("frames of line ends", &bytes, None, |piece| {
+            len += piece.len();
+        });
+        result.unwrap();
+        assert_eq!(len, 4 + (5_000 << 16));
+        let decoders = threads as u64 * (4 << 20);
+        assert!(peak < (257 << 20) + decoders, "{peak} bytes reserved");
+    });
+}
+
 /// A plain copy holds what its ledger counts, whatever the frames of its input: a frame
-/// of a window of 120 MiB and about 1 KB that decodes to 19 MB (the three inputs of #953,
-/// frames the `zstd` command decodes); frames of 1,926 bytes whose decoders would each
-/// keep 60 MiB, which are not decoded at once (eight held 813 MB); frames of rows, in
-/// groups; and frames that decode to more than a group lets them, streamed between those
-/// that do not. It gives the text of the frames in any ledger from its least on, and is
-/// refused for memory one byte below.
+/// of a window of 120 MiB and about 1 KB that decodes to 19 MB, which the `zstd` command
+/// decodes too; frames of 1,926 bytes whose decoders would each keep 60 MiB, which are not
+/// decoded at once; frames of rows, in groups; frames that decode to more than a group
+/// lets them, streamed between those that do not. It gives the text of the frames in any
+/// ledger from its least on, and is refused for memory one byte below.
 #[test]
 fn a_plain_copy_of_zstd_frames_holds_what_its_ledger_counts() {
     let _alone = alone();
-    use everygraph_core::{Memory, MemorySource, Pages};
-    use everygraph_ingest::text::{TextError, TextOptions, TextReader};
-
-    /// The lists of a few entries of the reader and of the thread pool.
-    const UNRESERVED: u64 = 16 << 10;
 
     if cfg!(miri) {
         return;
@@ -301,30 +361,13 @@ fn a_plain_copy_of_zstd_frames_holds_what_its_ledger_counts() {
             let bytes: Vec<u8> = frames.iter().flat_map(|f| f.0.clone()).collect();
             let text: Vec<u8> = frames.into_iter().flat_map(|f| f.1).collect();
             let copy = |limit: Option<u64>| {
-                let ledger = std::sync::Arc::new(ledger::Ledger::new(limit, Pages::HEAP, None));
-                let memory = Memory::from(ledger.clone());
-                counting::start();
                 let mut at = 0;
-                let copied = TextReader::open_within(
-                    MemorySource::new(bytes.as_slice()),
-                    &TextOptions::default(),
-                    &memory,
-                )
-                .and_then(|reader| {
-                    reader.decompress_into(|piece| {
-                        assert!(text[at..].starts_with(piece), "{name}: at byte {at}");
-                        at += piece.len();
-                        Ok(())
-                    })
+                let (copied, peak) = plain_copy(name, &bytes, limit, |piece| {
+                    assert!(text[at..].starts_with(piece), "{name}: at byte {at}");
+                    at += piece.len();
                 });
-                let phases = counting::untracked_by_phase();
-                assert!(
-                    phases.iter().all(|p| p.1 <= UNRESERVED),
-                    "{name}: beyond the ledger {phases:?}"
-                );
-                assert_eq!(ledger.budget().used(), 0, "{name}");
                 assert!(copied.is_err() || at == text.len(), "{name}: {at} bytes");
-                (copied, ledger.budget().peak())
+                (copied, peak)
             };
             let (copied, peak) = copy(None);
             copied.unwrap();
@@ -356,8 +399,6 @@ fn a_plain_copy_of_zstd_frames_holds_what_its_ledger_counts() {
 #[test]
 fn damaged_zstd_tables_hold_no_more_than_the_text_reader_reserves() {
     let _alone = alone();
-    use everygraph_core::{Memory, MemorySource, Pages};
-    use everygraph_ingest::text::{TextError, TextOptions, TextReader};
 
     if cfg!(miri) {
         return;

@@ -20,11 +20,12 @@
 //!   (`docs/ux-contract.md` § 6.2).
 //! - **zstd** files with several frames (as `pzstd` writes them, or several files
 //!   concatenated) have their frames decoded in parallel, a group of up to 16 MiB of
-//!   compressed bytes at a time, fewer where the budget does not hold them; a frame may
-//!   decode to at most 16 times its size there, and its decoder keep as much, which
-//!   bounds the memory of a group. A frame that is larger, or expands more, is
-//!   decoded on one core, as is the single frame the `zstd` command writes (also with
-//!   `-T`): about half the speed of gzip with the pure-Rust decoder.
+//!   compressed bytes at a time, fewer where the budget does not hold them. A frame may
+//!   decode to at most 16 times its size and 64 KiB there, and its decoder keep as much;
+//!   the frames of a group decode to at most 256 MiB and 64 KiB together. A frame that
+//!   is larger, or expands more, is decoded on one core, as is the single frame the
+//!   `zstd` command writes (also with `-T`): about half the speed of gzip with the
+//!   pure-Rust decoder.
 //!
 //! Decompressed text is parsed in 32 MiB windows, each cut at line ends into 4 MiB
 //! pieces that are parsed in parallel. The rows are the same as from the plain file;

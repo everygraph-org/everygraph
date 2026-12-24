@@ -29,18 +29,18 @@ pub const TARGET: Target = Target {
     run,
     // Work: lines read, over both passes. A zstd block of 4 bytes (an RLE block) may
     // decode to 128 KiB, a line per byte (RFC 8878 § 3.1.1.2), and DEFLATE expands less.
-    // Heap: what decompresses the input is reserved in `LEDGER`, whatever the input: a
-    // valid frame of 1 KB may need 50 MB of it (corpus entry bd7466d2…: a window of
-    // 120 MiB and 19 MB of line ends), and one that needs more is refused. Beside it, `read`
-    // holds the text of a window of 32 MiB while it doubles (`TUNING` in
-    // `text/tuning.rs`), then the rows of a piece of 4 MiB or a chunk of plain text.
+    // Heap: what decompresses the input is counted by the ledger: a valid frame of 1 KB
+    // may need 50 MB of it (corpus entry bd7466d2…: a window of 120 MiB and 19 MB of line
+    // ends), and one that needs more than `LEDGER` is refused. Beside it, `read` holds the
+    // text of a window of 32 MiB while it doubles (`TUNING` in `text/tuning.rs`), then the
+    // rows of a piece of 4 MiB or a chunk of plain text.
     work: Linear {
         per_byte: 1 << 16,
         fixed: 1 << 16,
     },
     heap: Linear {
         per_byte: 0,
-        fixed: LEDGER + (64 << 20),
+        fixed: 64 << 20,
     },
     file: None,
 };
@@ -91,9 +91,15 @@ fn run(bytes: &[u8], seen: &mut Outcome) {
         1 => gzip(rest),
         _ => zstd(rest),
     };
-    let memory = Memory::from(Arc::new(Budget::new(LEDGER)));
+    let ledger = Arc::new(Budget::new(LEDGER));
+    read(input, &Memory::from(Arc::clone(&ledger)), seen);
+    seen.counted(ledger.peak());
+}
+
+/// Reads `input` in every way the reader offers, within `memory`.
+fn read(input: Vec<u8>, memory: &Memory, seen: &mut Outcome) {
     let source = MemorySource::new(input);
-    let Ok(reader) = TextReader::open_within(source, &TextOptions::default(), &memory) else {
+    let Ok(reader) = TextReader::open_within(source, &TextOptions::default(), memory) else {
         return;
     };
     // The plain copy that a build makes of a compressed input.
