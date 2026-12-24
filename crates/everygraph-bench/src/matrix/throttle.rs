@@ -48,7 +48,7 @@ impl Traffic {
         reason = "a rate: 2^53 bytes is far beyond any read"
     )]
     pub fn rate(&self) -> Option<f64> {
-        (self.seconds > 0.0).then(|| self.bytes as f64 / self.seconds)
+        (self.seconds > 0.0).then_some(self.bytes as f64 / self.seconds)
     }
 }
 

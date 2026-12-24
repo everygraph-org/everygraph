@@ -2342,7 +2342,9 @@ cites this section where a choice rests on one of them.
   kept (`KEPT_BLOCKS = 0`) it was 5.2–5.3 MB above the ledger (4 interleaved pairs,
   PR #948). A stream's reader frees its buffer each time its window doubles, and the
   freed blocks stay kept while the root's limit has room for them. The anonymous peak of
-  a run can so pass its plan's estimate, and not its budget.
+  a run can so pass its plan's estimate, and not its budget. Sampled at one moment, the
+  memory beyond the ledger and the kept blocks does not grow with the window: 4.9–6.3 MB
+  at budgets from 380 MB to 2 GB, one run each (PR #955).
 - **The parallel fill of a per-node array.** Safe code writes a `Vec` in parallel only
   after its elements exist; that second pass costs 1.70× the parallel fill at 2^24
   four-byte elements and 2.12× at 2^27, at 16 threads; at 3 M elements the two are within
