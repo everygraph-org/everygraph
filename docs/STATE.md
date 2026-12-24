@@ -23,16 +23,15 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## In flight
 
-- **In review, one fix round each:** PR #955 (`f2-66`: the no-OOM suite counts the freed
-  blocks that the page backend keeps) and PR #956 (`f2-52`, #953: what decompresses an input
-  is reserved). Their remote branches keep seven commits whose messages credit an assistant
-  until the owner replaces them (a forced push, which the coordinator does not do); the
-  clean commits are the local branches of the same names. PR #954 (the oracle's golden
-  files) waits for the nightly suite on its branch.
+- **Merged on 2026-12-24:** #955 (`f2-66`: the no-OOM suite counts the freed blocks that the
+  page backend keeps; its whole nightly test is green here), #956 (`f2-52`, #953: what
+  decompresses an input is reserved, and a zstd group is bounded), #959 (no commit credits
+  an assistant). PR #954 (the oracle's golden files) waits for the nightly suite on its
+  branch.
 - **Building** (`tools/start.sh --list` has the crates and locks): PR #957 (`f2-30`: the
   engine, the critical path) and PR #958 (`f2-59`: the time of builds, tests and CI, with
-  Rust 1.101.0 pinned everywhere; it merges after #955 and #956, which hold the two lints
-  that turn GitHub's lint red since 2026-12-22).
+  Rust 1.101.0 pinned everywhere), and the ingest lane's second pull request (`f2-52` with
+  `f2-41`), on the branch `f2-52-long-search`.
 - **No new lane starts** before these are merged and the rules and the plan are in their
   new form ("Next", 5).
 - **The memory model is closed** (ADR 0035 as amended by #949; `design/DECISIONS.md`,
