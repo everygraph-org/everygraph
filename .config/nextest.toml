@@ -41,7 +41,8 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 
 # .github/workflows/determinism.yml: one test of the full grid runs every combination of
 # threads, chunkings and sources over a corpus, and Miri runs many schedules of a test in
-# one process.
+# one process. The grid's tests keep the ten minutes of their override below: on a slow
+# runner the longest (one graph, every configuration) takes about seven.
 [profile.determinism]
 slow-timeout = { period = "120s", terminate-after = 15 }
 
