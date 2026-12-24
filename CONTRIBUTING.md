@@ -255,8 +255,8 @@ agreement.
 
 Welcome, on the same terms as any other. The person who submits the pull request is its
 author: they have read and understood the change, they answer for it in review, and they
-confirm that it does not reproduce code under a licence the project cannot accept. Say in
-the pull request which tools were used. The project itself is developed by AI agents; [GOVERNANCE.md](GOVERNANCE.md) says who is
+confirm that it does not reproduce code under a licence the project cannot accept. The
+project itself is developed by AI agents; [GOVERNANCE.md](GOVERNANCE.md) says who is
 responsible for that work.
 
 ### Review
