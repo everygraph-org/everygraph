@@ -27,7 +27,7 @@ use std::path::Path;
 use everygraph_core::{FileBytes, reserve};
 use everygraph_memtest::cgroup::{self, Record};
 use everygraph_memtest::graphs::{FAMILIES, Recipe};
-use everygraph_memtest::ops::{DIRECTED_INGESTS, Input, Op, WIDE_INGEST, known, ops};
+use everygraph_memtest::ops::{INGESTS, Input, Op, known, ops};
 
 /// The allocator of the command line and of the Python module, which counts what the
 /// process holds beyond its ledger.
@@ -210,10 +210,9 @@ fn a_killed_child_has_a_record() {
     assert!(output.is_some_and(|o| o.contains("SIGKILL")));
 }
 
-/// Memory that nothing counts fails a run whatever the page backend keeps beside it: a
-/// holder just above the reserve's fixed part, from the system allocator, beside an
-/// operation whose kept blocks reach more than the holder. The same run without the
-/// holder passes.
+/// Memory that nothing counts fails a run whatever the page backend keeps beside it:
+/// 64 bytes a node from the system allocator, beside an operation whose kept blocks
+/// reach more than that. The same run without the holder passes.
 #[test]
 fn a_holder_that_nothing_counts_breaks_the_promise_beside_larger_kept_blocks() {
     if !cgroup::required() {
@@ -223,7 +222,7 @@ fn a_holder_that_nothing_counts_breaks_the_promise_beside_larger_kept_blocks() {
         .join(format!("everygraph-memtest-holder-{}", std::process::id()));
     let input = Input::prepare(&FAMILIES[1].at(1 << 19), &dir);
     let op = Op::named("components strong on directed/mapped").expect("strong components");
-    let holder = reserve(op.threads().get(), FileBytes::NONE, 0) as usize + (1 << 20);
+    let holder = 64 * input.nodes as usize;
     let [clean, held] = [0, holder]
         .map(|holder| cgroup::run(CHILD, op, &input.dir, None, UNLIMITED_SCOPE, holder).0);
     let _ = std::fs::remove_dir_all(&dir);
@@ -299,7 +298,7 @@ fn a_dictionary_at_one_worker_of_a_large_input_stays_within_its_budget() {
 
 /// The nightly matrix: larger graphs of four families, budgets across each operation's
 /// peak and the fixed budgets of issue #53 from 0.5 to 8 GiB, and the ingest of text
-/// identifiers at 16 threads and directed at 4 and 16 threads too.
+/// identifiers at 1 to 16 threads, directed too ([`INGESTS`]).
 #[test]
 #[ignore = "an hour, gigabytes: cargo test --release -p everygraph-memtest --test cgroup -- --ignored"]
 fn the_process_stays_within_its_budget_nightly() {
@@ -318,11 +317,9 @@ fn the_process_stays_within_its_budget_nightly() {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("everygraph-memtest-cgroup-{}", std::process::id()));
         let input = Input::prepare(&recipe, &dir);
-        // Text identifiers make the largest blocks in flight, one per thread; a directed
-        // graph reads blocks of out-lists too.
-        let more = recipe
-            .text
-            .then_some([WIDE_INGEST, DIRECTED_INGESTS[0], DIRECTED_INGESTS[1]]);
+        // Text identifiers make the largest blocks in flight, one per thread, and the
+        // most small blocks to free.
+        let more = recipe.text.then_some(INGESTS);
         for op in ops().into_iter().chain(more.into_iter().flatten()) {
             let (failed, _) = matrix(
                 op,
