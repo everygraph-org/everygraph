@@ -1350,7 +1350,7 @@ impl Cut<'_> {
     /// The least pairs of a directed graph that its items make, and the least that the
     /// longest list of them has: every node is an end of one, but those whose rows are all
     /// loops, dropped, and a node with an item is the source of one.
-    fn least_pairs(&self) -> (u64, u64) {
+    pub(super) fn least_pairs(&self) -> (u64, u64) {
         let items = self.lengths.items();
         let loops = self.shape.rows.saturating_sub(items);
         let ends = u64::from(self.nodes).saturating_sub(loops);

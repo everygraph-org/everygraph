@@ -108,7 +108,8 @@ pub(super) enum Lengths<'a> {
     /// the cut of any such lists.
     Known(Bounds),
     /// At least this many items, in lists of any lengths: the least that a cut of them
-    /// holds.
+    /// holds. A cut of more items can hold up to 1.4 MB less, since its buckets are more
+    /// and smaller; a build's out pass holds more than that beside it.
     Least(u64),
 }
 

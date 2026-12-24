@@ -1246,12 +1246,15 @@ mod tests {
     /// what it is once counted.
     struct Certain {
         threads: usize,
+        /// The least pairs, and the least of the longest list of them.
+        least: Mutex<(u64, u64)>,
         ahead: Mutex<Vec<(u64, bool)>>,
         fits: Mutex<(u64, u64)>,
     }
 
     impl Progress for Certain {
         fn checkpoint(&self, cut: &Cut<'_>) -> Result<MappedRows, InsufficientBudget> {
+            *self.least.lock().unwrap() = cut.least_pairs();
             // From 64 KiB to 64 MiB, each a 32nd above the one before.
             let ledgers = std::iter::successors(Some(1_u64 << 16), |l| Some(l + l / 32));
             *self.ahead.lock().unwrap() = ledgers
@@ -1266,6 +1269,12 @@ mod tests {
         }
 
         fn transposition(&self, cut: &Transposition<'_>) -> Result<(), InsufficientBudget> {
+            let least = *self.least.lock().unwrap();
+            let counted = (cut.lengths.items(), cut.longest.first().map_or(0, |&l| l));
+            assert!(
+                least.0 <= counted.0 && least.1 <= counted.1,
+                "{least:?} of {counted:?}"
+            );
             let ahead = self.ahead.lock().unwrap();
             let least = |fits: &dyn Fn(u64, bool) -> bool| {
                 (ahead.iter().find(|&&(ledger, ahead)| fits(ledger, ahead))).map_or(0, |l| l.0)
@@ -1288,8 +1297,9 @@ mod tests {
 
     /// Where pairs are collapsed or summed, the first cut refuses no budget that holds the
     /// transposition once its pairs are counted: random rows with few repeats or many, a
-    /// path, one node's rows as its source or as its target. It counts what they all hold:
-    /// of one row, repeated or not, all there is, and of the others no less.
+    /// path, one node's rows as its source or as its target, and nodes with a dropped loop
+    /// only. It counts what they all hold: of one row, repeated or not, all there is, and
+    /// of the others no less; and never more pairs, nor a longer list, than there are.
     #[test]
     fn a_transposition_of_pairs_not_counted_is_planned_at_the_least() {
         let random = |n: u64, nodes: u64| -> Vec<(u64, u64)> {
@@ -1304,6 +1314,12 @@ mod tests {
         for (name, rows) in [
             ("one row", vec![(1, 2)]),
             ("one row, repeated", vec![(1, 2); 100_000]),
+            (
+                "loops, and one row repeated",
+                (0..200_000)
+                    .map(|i| if i % 2 == 0 { (i, i) } else { (1, 2) })
+                    .collect(),
+            ),
             ("random", random(200_000, 20_000)),
             ("repeated", random(200_000, 100)),
             ("sparse", random(60_000, 1_000_000)),
@@ -1327,6 +1343,7 @@ mod tests {
                     let options = BuildOptions::new(graph, threads);
                     let certain = Certain {
                         threads: threads.get(),
+                        least: Mutex::default(),
                         ahead: Mutex::default(),
                         fits: Mutex::default(),
                     };
