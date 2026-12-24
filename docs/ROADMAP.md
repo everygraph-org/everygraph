@@ -153,12 +153,12 @@ written in full below.
 
 | Lane | Effort | Crates and locks | Blocks, in order |
 |---|---|---|---|
-| Map (F4) | high, xhigh for the freeze; tier 2 review | `everygraph-map`, `tools/egmap.py`, `tools/check_egmap_readers.py`, `docs/spec/egmap.md`; `eg-format` by the path `docs/spec/eg-layout.md` in block 2; `oracle/` by path in block 5 | 1. #461 (`.egmap` code to spec). 2. #67 (layout), after #63 (map hierarchy), its lab arms in the queue first. 3. #69 (tile builder) with #70 (search index), the lab variant (r4 X1) in the queue first. 4. #196 (summary export), on the names the spec reserves (it comes before the freeze, as its decision of 2026-11-25 says). 5. #459 (`.egmap` freeze), after #569 (architecture review), #456 (level strength), #308 (coordinate precision) and the Viewer's block 1, with the export of #75 (static export) after it |
+| Map (F4) | high, xhigh for the freeze; tier 2 review | `everygraph-map`, `tools/egmap.py`, `tools/check_egmap_readers.py`, `docs/spec/egmap.md`; `eg-format` by the path `docs/spec/eg-layout.md` in block 2; `oracle/` by path in block 4 | 1. #461 (`.egmap` code to spec). 2. #67 (layout), after #63 (map hierarchy), its lab arms in the queue first. 3. #69 (tile builder) with #70 (search index), the lab variant (r4 X1) in the queue first. 4. #196 (summary export), on the names the spec reserves (it comes before the freeze, as its decision of 2026-11-25 says). 5. #459 (`.egmap` freeze), after #569 (architecture review), #456 (level strength), #308 (coordinate precision), the Viewer's block 1 and the Entry points' block 1, with the export of #75 (static export) after it |
 | Viewer (F4) | high; tier 2 review of the reader, the coordinator's read of the rest | `viewer/`, a TypeScript package and no crate; `design/system/` by path | 1. #71 (viewer core), after #461 (its fixtures). 2. #73 (edge strategy) with the structure layer of #197 (non-visual navigation) and the probes of #77 (performance and accessibility). 3. #72 (viewer UX), after #70. 4. #78 (honest map) with the rest of #197, after #459. 5. The page, the embed and the recipes of #75 with the rest of #77 |
 | Community (F3; F4 needs its first and third blocks) | high, xhigh for block 4; tier 2 review | `everygraph-community`, when F2's Engine lane does not hold it; `eg-format` by the path `docs/spec/eg-communities.md` in blocks 1 and 3 | 1. #63 with #279 (community summary stats), the lj layout comparison in the queue first. 2. The open boxes of #453 (Leiden registry) with #316 (Leiden thread budget) and the pinned-result gate of #61 (quality gates). 3. #456 with #302 (weighted hierarchy), r3 E5 in the queue first. 4. #60 (out-of-core Leiden), after F2's #434 (read mode and residency). 5. #259 (performance pass) with what #455 (quality mode) and #260 (relative tolerance) chose |
 | Quality (F3) | high | `oracle/` (Python), `bench/specs/` and a workflow of its own; no crate | #61 (the registry entry it measures exists) |
 | Communities in Python (F3) | medium | `everygraph-py`, when F2's Engine and Packages lanes do not hold it | #281 (communities in Python), after #440 (kernels exposed) |
-| Entry points (F4) | high | `everygraph-cli` with `cli-run` and `cli-output`, `everygraph-py`, `everygraph-host`, the registry line under `engine-run`; when F2's Engine and Command line lanes do not hold them | #722 (map entry points), after #75 |
+| Entry points (F4) | high | `everygraph-cli` with `cli-run` and `cli-output`, `everygraph-py`, `everygraph-host`, the registry line under `engine-run`; when F2's Engine and Command line lanes do not hold them | 1. #722 (map entry points), after #69 (tile builder) and #71 (viewer core). 2. The option and the method of #75 (static export), after its export |
 
 - **What F4 shares with F2.** Nothing but the wait of #459 for #569 and the Entry points
   lane's crates. The Map and Viewer lanes read the engine's crates and change none: the
@@ -166,6 +166,9 @@ written in full below.
   engine only by #722. The Viewer lane compiles no Rust, so it runs beside F2's
   builders; the Map lane takes a builder slot when one is free, before F2's later lanes,
   since the map is the longest chain.
+- **The map opens before its format freezes.** #722 comes before #459, because real maps
+  opened by users show what is wrong in the bytes before they cannot change. A file for
+  sharing (#75) comes after it: once it is on other people's hosts, we cannot rewrite it.
 - **The viewer does not wait for the tiles.** It is built on the fixture maps that #461
   writes; only its sessions and measurements on built maps (#72, #77) wait for #69.
 - **Experiments** run in the long-run queue and change code only through the lane that
@@ -190,8 +193,9 @@ map:
 
 ```
 #63 (map hierarchy), #461 (`.egmap` code to spec) ─► #67 (layout)
-  ─► #69 (tile builder) ─► #70 (search index) ─► #459 (`.egmap` freeze) ─► #75 (static export)
-  ─► #722 (map entry points) ─► #462 (F4's close) ─► #467 (0.1 acceptance)
+  ─► #69 (tile builder) ─► #722 (map entry points), #70 (search index)
+  ─► #459 (`.egmap` freeze) ─► #75 (static export)
+  ─► #462 (F4's close) ─► #467 (0.1 acceptance)
   ─► #468 (F5's close) ─► #105 (release)
 ```
 
@@ -206,7 +210,8 @@ Beside it, and needed before the release:
   #434 (read mode and residency) ─► #447 (planner adaptation) ─►
   #840 (queries and views exposed), and #439 (product ingest);
 - the map: #569 (architecture review), which #459 also waits for, and the viewer on
-  #461's fixtures: #71 (viewer core) ─► #72 (viewer UX) ─► #78 (honest map);
+  #461's fixtures: #71 (viewer core), which #722 also waits for, ─► #72 (viewer UX) ─►
+  #78 (honest map);
 - communities: #430 ─► #434 ─► #60 (out-of-core Leiden), and #440 ─►
   #281 (communities in Python) ─► #457 (F3's close);
 - the command line and the docs: #722 ─► #247 (rest of the command line) ─►
