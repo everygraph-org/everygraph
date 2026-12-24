@@ -1,3 +1,7 @@
+use std::ops::Range;
+
+use everygraph_core::ReadError;
+
 use super::*;
 
 /// The representation that the entry of [`rating`] declares.
@@ -43,9 +47,9 @@ fn a_declared_representation_is_built_within_its_plan_on_every_choice() {
     }
 }
 
-/// The first call builds what its entry declares, in a stage of its own; the session
-/// keeps it, and a second call reads it there: it has no build and reads no edge, also on
-/// a stream. The document of each plan says so.
+/// The first call builds what its entry declares in one pass, in a stage of its own; the
+/// session keeps it, and a second call reads it there: it has no build and reads no edge,
+/// also on a stream. The document of each plan says so, and the facts of each run.
 #[test]
 fn a_declared_representation_is_built_once_in_a_session() {
     let s = path(20_001);
@@ -67,9 +71,9 @@ fn a_declared_representation_is_built_once_in_a_session() {
             assert_eq!(bits(&out)[2..], rates(&s), "{plan:?}");
             let doc = json(&plan.to_json());
             check_schema("plan:1", &doc);
-            (plan, out.run.bytes_read)
+            (plan, doc, out.run)
         };
-        let (first, read) = run();
+        let (first, _, ran) = run();
         assert_eq!(first.supply(LENGTHS), Some(planner::Supply::Build));
         assert!(stages(&first).ends_with(&["measuring", "comparing", "rating"]));
         assert_eq!(
@@ -78,16 +82,20 @@ fn a_declared_representation_is_built_once_in_a_session() {
         );
         let edges = s.graph().data_bytes;
         let stream = first.regime() == Regime::Streamed;
-        assert_eq!(read, stream.then_some(edges));
-        let (second, read) = run();
+        assert_eq!(
+            (ran.bytes_read, ran.passes),
+            (stream.then_some(edges), Some(1))
+        );
+        let (second, doc, ran) = run();
         assert_eq!(second.supply(LENGTHS), Some(planner::Supply::Held));
         assert_eq!(stages(&second), ["comparing", "rating"]);
         assert_eq!(
             step(&second, "measure each list"),
             Some(json!({"code": "held", "for": "calls"}))
         );
-        assert_eq!(read, stream.then_some(0));
+        assert_eq!((ran.bytes_read, ran.passes), (stream.then_some(0), Some(0)));
         assert_eq!(second.phases()[0].bytes_read.map(|b| b.high), Some(0));
+        assert_eq!(doc["regime"]["working_bytes"], 0);
     }
 }
 
@@ -207,6 +215,65 @@ fn a_second_count_of_triangles_reads_the_forward_lists_alone() {
     let alone = second.peak_bytes() - beside;
     let (_, kept) = again(alone);
     assert_eq!(kept, [forward]);
+}
+
+/// The edges of both directions are read from the two lists of the file, or from the lists
+/// that the session merged of them. The build of the forward lists counts both lists of
+/// the file in its passes, and only the builds that read them there advise the system.
+#[test]
+fn a_build_from_the_merged_lists_counts_both_and_advises_neither() {
+    /// A data part that keeps the advice it was given.
+    struct Advised<'a>(&'a (dyn ByteSource + Sync), Mutex<Vec<AccessHint>>);
+    impl ByteSource for Advised<'_> {
+        fn len(&self) -> u64 {
+            self.0.len()
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+            self.0.read_at(offset, buf)
+        }
+        fn as_slice(&self) -> Option<&[u8]> {
+            self.0.as_slice()
+        }
+        fn advise(&self, _: Range<u64>, hint: AccessHint) {
+            self.1.lock().unwrap().push(hint);
+        }
+    }
+
+    let s = directed(300, 6000, 6);
+    let op = call("triangles", Vec::new());
+    let mut session = Session::new();
+    let [out, inn] =
+        [&s.out, s.inn.as_ref().unwrap()].map(|side| Advised(side.data(false), Mutex::default()));
+    let lists = FileAdjacency {
+        data: &out,
+        inn: s.inn.as_ref().map(|i| (&i.index, &inn as _)),
+        ..s.lists(false)
+    };
+    let ask = session.request(&lists, request(PLENTY, ONE()));
+    let plan = planner::plan(&op, &s.graph(), &machine(), &ask).unwrap();
+    let phases = plan.phases();
+    assert_eq!(
+        phases.iter().map(|p| p.name).collect::<Vec<_>>()[..2],
+        ["merging", "orienting"]
+    );
+    let both = s.graph().data_bytes + s.graph().inn.unwrap().data_bytes;
+    let reads = |k: usize| phases[k].bytes_read.map(|b| (b.low, b.high));
+    assert_eq!(reads(1), Some((2 * both, 2 * both)));
+    execute(
+        &plan,
+        &lists,
+        &Memory::unlimited(),
+        &mut session,
+        &|_| {},
+        None,
+    )
+    .unwrap();
+    for side in [out, inn] {
+        assert_eq!(
+            side.1.into_inner().unwrap(),
+            [phases[0].advice, AccessHint::Normal]
+        );
+    }
 }
 
 /// On a graph of 2^20 nodes and few edges or none, where a plan has no slack in its lists,
