@@ -315,8 +315,10 @@ glue).
 tested with, on every machine and in every workflow, and `rust-version` in the workspace
 manifest is the same release: while nothing is published, one version is simpler than a
 minimum of its own (`tools/check_toolchain.sh`). A newer release is a pull request of its
-own, with the fixes its lints ask for. The code needs 1.100 or newer: it stabilizes
-`std::alloc::Allocator` and `Vec::new_in`, which `SegVec` segments need without `unsafe`.
+own, with the fixes its lints ask for and `tools/gate.sh full --only canary` green: a
+release can rename a function that `tools/lints.toml` names, and the lint then sees
+nothing. The code needs 1.100 or newer: it stabilizes `std::alloc::Allocator` and
+`Vec::new_in`, which `SegVec` segments need without `unsafe`.
 The threaded browser build (#108) will pin its own nightly in its script.
 
 ## Builds
