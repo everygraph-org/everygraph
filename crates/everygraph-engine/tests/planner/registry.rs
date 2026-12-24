@@ -57,10 +57,7 @@ mod toy {
             ResultColumnType::F64,
             "a toy",
         )])),
-        |_, _| Work {
-            holders: vec![Holder::unknown("anything", &["toy"])],
-            ..work_of(1)
-        },
+        |_, _| work_of(vec![Holder::unknown("anything", &["toy"])]),
         &Toy,
     );
 
@@ -81,33 +78,29 @@ mod toy {
             ResultColumnType::F64,
             "a toy",
         )])),
-        |_, _| Work {
-            holders: vec![Holder::elastic(
+        |_, _| {
+            work_of(vec![Holder::elastic(
                 "runs",
                 Bytes::nodes(4),
                 Bytes::nodes(40),
                 Bytes::nodes(400),
                 &["toy"],
-            )],
-            ..work_of(1)
+            )])
         },
         &Toy,
     );
 
-    fn work(_: &Args, c: &Counts) -> Work {
-        work_of(c.workers)
+    fn work(_: &Args, _: &Counts) -> Work {
+        work_of(vec![
+            Holder::exact("column", Bytes::nodes(8), &["toy"]),
+            Holder::upper("sums", Bytes::ZERO.and_workers(PER_WORKER)),
+        ])
     }
 
-    fn work_of(_workers: u64) -> Work {
-        Work {
-            step: "count",
-            holders: vec![
-                Holder::exact("column", Bytes::nodes(8), &["toy"]),
-                Holder::upper("sums", Bytes::ZERO.and_workers(PER_WORKER)),
-            ],
-            readers: 1,
-            passes: vec![Pass::scan("degrees", Times::exactly(1))],
-        }
+    /// The toy's one scan, holding `holders`.
+    fn work_of(holders: Vec<Holder>) -> Work {
+        let passes = vec![Pass::scan("degrees", Times::exactly(1))];
+        Work::one("count", holders, 1, passes)
     }
 
     struct Toy;
@@ -466,8 +459,8 @@ fn the_peak_is_the_largest_stage() {
 /// every representation it derives, and no other.
 #[test]
 fn every_entry_declares_what_the_engine_reads() {
-    use everygraph_engine::represent::derived;
-    use everygraph_kernels::operation::{Counts, Stability, Type};
+    use everygraph_engine::represent::{DERIVED, Derived, derived};
+    use everygraph_kernels::operation::{Counts, Needs, Stability, Type};
     // A new representation fails to compile here until it is placed: its place, and
     // whether the engine derives it and keeps it.
     let place = |rep: Representation| match rep {
@@ -477,12 +470,13 @@ fn every_entry_declares_what_the_engine_reads() {
         Representation::Degrees => (3, Some(false)),
         Representation::Events => (4, None),
         Representation::Property => (5, None),
+        Representation::Own(_) => (6, None),
     };
     assert_eq!(Representation::ALL.len(), 6);
     for (i, rep) in Representation::ALL.into_iter().enumerate() {
         let (at, kept) = place(rep);
         assert_eq!(at, i);
-        let declared = derived(rep).map(|d| (d.rep, d.kept.is_some()));
+        let declared = derived(rep).map(|d| (d.rep, d.kept().is_some()));
         assert_eq!(declared, kept.map(|k| (rep, k)));
     }
     let entries = everygraph_engine::operations();
@@ -545,12 +539,26 @@ fn every_entry_declares_what_the_engine_reads() {
                     workers: 2,
                 };
                 let work = call.work(&counts);
-                assert!(
-                    !work.holders.is_empty() && !work.step.is_empty(),
-                    "{}",
-                    e.name
-                );
-                for h in &work.holders {
+                // Its stages: each does something and holds something, and has a name that
+                // no other stage of its run has.
+                assert!(!work.stages.is_empty(), "{}", e.name);
+                let engine = DERIVED.iter().filter_map(Derived::kept).map(|k| k.phase);
+                let needs = call.needs(directed).unwrap_or(Needs::OUT);
+                let own = needs.declared().iter().map(|d| d.phase);
+                let taken = engine.chain(own).chain(["opening", "result"]);
+                let mut names: Vec<&str> = taken.collect();
+                for s in &work.stages {
+                    assert!(!s.holders.is_empty() && !s.step.is_empty(), "{}", e.name);
+                    let name = s.name.unwrap_or(e.name);
+                    assert!((1..=11).contains(&name.len()), "{} {name}", e.name);
+                    assert!(name.bytes().all(|b| b.is_ascii_lowercase()), "{name}");
+                    assert!(!names.contains(&name), "{} {name}", e.name);
+                    names.push(name);
+                }
+                // What a stage says it no longer reads, no later stage reads.
+                let whole = work.stages.iter().map(|s| s.left_of_own.is_none());
+                assert!(whole.is_sorted_by(|a, b| a >= b), "{}", e.name);
+                for h in work.holders() {
                     // An exact holder names the reservations it is checked against.
                     assert!(
                         h.most != Some(h.least) || !h.purposes.is_empty(),
@@ -621,8 +629,7 @@ fn exact_holders_equal_what_runs_reserve() {
             let report = budget.report();
             for h in op
                 .work(&counts)
-                .holders
-                .iter()
+                .holders()
                 .filter(|h| h.most == Some(h.least))
             {
                 let reserved: u64 = report
@@ -646,6 +653,72 @@ fn exact_holders_equal_what_runs_reserve() {
     assert!(checked > 10, "{checked}");
 }
 
+/// What the entries declare of their own representations (`operation::Derived`): one
+/// declaration a name, which no representation of the engine has; a phase that no build
+/// of the engine and no operation has; the lists of the engine alone to build it from; a
+/// build that a plan counts in full, on any graph; and what it holds once built named as
+/// a plan's step names it.
+#[test]
+fn every_representation_an_entry_declares_is_one_and_counted() {
+    use everygraph_engine::represent::{self, DERIVED};
+    use everygraph_kernels::operation::{Counts, Derived, Needs};
+    let counts = |scale: u32| Counts {
+        nodes: 1000 * scale,
+        entries: 9000 * u64::from(scale),
+        max_degree: 900,
+        directed: false,
+        in_lists: false,
+        repeats: false,
+        workers: 4,
+    };
+    let says = |d: &Derived| {
+        let words = (d.phase, d.step, d.holds, d.reused_by);
+        (words, d.needs, [1, 1000].map(|s| (d.work)(&counts(s))))
+    };
+    let one_a_name = |all: &[&Derived]| {
+        all.iter()
+            .all(|a| all.iter().all(|b| a.name != b.name || says(a) == says(b)))
+    };
+    let mut entries = everygraph_engine::operations();
+    entries.push(&rating::RATING);
+    let mut declared: Vec<&Derived> = Vec::new();
+    for call in entries.iter().flat_map(|e| e.variants(0)) {
+        let needs = [false, true].map(|directed| call.needs(directed));
+        declared.extend(needs.iter().flatten().flat_map(Needs::declared));
+    }
+    assert!(declared.contains(&&rating::LENGTHS));
+    assert!(one_a_name(&declared));
+    let other = Derived {
+        holds: "something else",
+        ..rating::LENGTHS
+    };
+    assert!(!one_a_name(&[&rating::LENGTHS, &other]));
+    for d in declared {
+        let name = d.name;
+        assert!(DERIVED.iter().all(|e| e.name != name), "{name}");
+        assert!((1..=11).contains(&d.phase.len()), "{name}");
+        assert!(d.phase.bytes().all(|b| b.is_ascii_lowercase()), "{name}");
+        let phases = DERIVED
+            .iter()
+            .filter_map(represent::Derived::kept)
+            .map(|k| k.phase);
+        let mut taken = phases.chain(entries.iter().map(|e| e.name));
+        assert!(taken.all(|phase| phase != d.phase), "{name}");
+        assert!(d.needs.declared().is_empty(), "{name}");
+        for rep in Representation::ALL {
+            let lists = [Representation::InLists, Representation::Projection];
+            let how = d.needs.get(rep);
+            let built_from = how == Usage::Needs && lists.contains(&rep);
+            assert!(how == Usage::Never || built_from, "{name} {rep:?}");
+        }
+        let work = (d.work)(&counts(1));
+        assert_eq!(work.held.name, d.holds, "{name}");
+        for h in work.holders.iter().chain([&work.held]) {
+            assert!(h.most.is_some() && h.elastic.is_none(), "{name} {}", h.name);
+        }
+    }
+}
+
 /// The estimate is monotone in the budget (r7 E4a): as the budget rises, a plan that
 /// fits keeps fitting, its thread count never falls, and every refusal below the
 /// smallest budget names the same one.
@@ -664,15 +737,7 @@ fn the_estimate_is_monotone_in_the_budget() {
             let plan = |b| {
                 planner::plan(&op, &s.graph(), &machine(), &request(b, Force::default())).unwrap()
             };
-            let smallest = {
-                let one = Force {
-                    threads: Some(threads(1)),
-                    ..Force::default()
-                };
-                planner::plan(&op, &s.graph(), &machine(), &request(PLENTY, one))
-                    .unwrap()
-                    .peak_bytes()
-            };
+            let smallest = smallest_budget(&s, &op);
             let mut last: Option<Plan> = None;
             for k in 1..=64 {
                 let budget = smallest / 2 + smallest * k / 16;
@@ -784,7 +849,7 @@ fn leiden_within_its_plan(s: &Stored) {
 /// nodes, the entries or the longest list fall, or when no pair repeats.
 #[test]
 fn a_view_never_needs_more_than_its_parent() {
-    use everygraph_kernels::operation::Counts;
+    use everygraph_kernels::operation::{Counts, Holder, Stage};
     let parent = Counts {
         nodes: 1 << 20,
         entries: 1 << 24,
@@ -822,10 +887,9 @@ fn a_view_never_needs_more_than_its_parent() {
         for call in e.variants(0) {
             let most = |c: &Counts| -> u64 {
                 let work = call.work(c);
-                work.holders
-                    .iter()
-                    .map(|h| h.most(c).unwrap_or_else(|| h.least(c)))
-                    .sum()
+                let most = |h: &Holder| h.most(c).unwrap_or_else(|| h.least(c));
+                let stage = |s: &Stage| s.holders.iter().map(most).sum();
+                work.stages.iter().map(stage).max().unwrap()
             };
             for v in &views {
                 assert!(

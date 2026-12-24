@@ -129,7 +129,7 @@ fn the_in_lists_build_reserves_a_block_of_the_most_entries() {
 #[test]
 #[ignore = "2,000,000 nodes: run in a release build, under a memory limit"]
 fn the_in_lists_build_reserves_what_its_plan_counts_on_two_million_nodes() {
-    in_lists_build_stays_within_its_plan(2_000_000, Some(115_068_735));
+    in_lists_build_stays_within_its_plan(2_000_000, Some(115_148_311));
 }
 
 /// Statistics that lie low (a longest list at the bottom of its bucket, in-lists at the
@@ -470,7 +470,7 @@ fn representations_a_file_lacks_are_built_shown_and_kept() {
     for (rep, bytes) in fresh.held() {
         let name = everygraph_engine::represent::derived(rep)
             .unwrap()
-            .kept
+            .kept()
             .unwrap()
             .holds;
         let counted: u64 = kernel

@@ -65,9 +65,9 @@ fn work(_: &Args, c: &Counts) -> Work {
         fixed: rounds.fixed + numbering(c).fixed,
         ..rounds
     };
-    Work {
-        step: "search both ways from sources",
-        holders: vec![
+    Work::one(
+        "search both ways from sources",
+        vec![
             Holder::upper("per-node state", most).at_least(Bytes::nodes(13).and(c.node_set())),
             Holder::elastic(
                 "pairs found",
@@ -81,9 +81,9 @@ fn work(_: &Args, c: &Counts) -> Work {
                 Bytes::fixed(set_tasks_bytes::<u64>(c.nodes, 5).max(traversal_tasks(c.nodes))),
             ),
         ],
-        readers: 1,
-        passes: vec![Pass::mixed("rounds", Times::Open("rounds that double"))],
-    }
+        1,
+        vec![Pass::mixed("rounds", Times::Open("rounds that double"))],
+    )
 }
 
 /// The most a round of many sources holds under [`PAIRS`]: two sets of pairs of at most

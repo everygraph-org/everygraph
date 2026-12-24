@@ -35,6 +35,7 @@
     reason = "test code: small graphs; files for the mapped source and the schemas; the runs on real graphs print what they measured"
 )]
 
+use std::alloc::Global;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -73,7 +74,7 @@ mod support;
 
 #[path = "../declared/mod.rs"]
 mod declared;
-use declared::counting;
+use declared::{counting, rating};
 
 #[path = "../schema/mod.rs"]
 mod schema;
@@ -86,6 +87,7 @@ mod checkpoints;
 mod choices;
 mod documents;
 mod faults;
+mod own;
 mod properties;
 mod read_mode;
 mod real_graphs;
@@ -128,6 +130,21 @@ fn machine() -> Machine {
             free_bytes: 1 << 40,
         }),
         pages: Rounding::NONE,
+    }
+}
+
+/// The heap, whose large blocks a ledger counts in whole pages of 4 KiB, as it counts the
+/// maps of a native build.
+const WHOLE_PAGES: Pages = Pages::new("whole pages", &Global).with_rounding(|| Rounding {
+    from: 1 << 17,
+    page: 1 << 12,
+});
+
+/// The machine whose memory is `pages`.
+fn machine_of(pages: Pages) -> Machine {
+    Machine {
+        pages: pages.rounding(),
+        ..machine()
     }
 }
 
@@ -614,8 +631,9 @@ fn request(memory: u64, force: Force) -> Request {
     }
 }
 
-/// Plans `op` under `budget` with `force` for `session`, and runs it in `memory`; the
-/// mapped regime reads the memory maps. Each phase that begins is named to `begin`.
+/// Plans `op` under `budget` with `force` for `session`, on the machine of the pages of
+/// `memory`, and runs it there; the mapped regime reads the memory maps. Each phase that
+/// begins is named to `begin`.
 fn planned_with(
     s: &Stored,
     op: &Call,
@@ -629,7 +647,7 @@ fn planned_with(
     let plan = planner::plan(
         op,
         &s.graph(),
-        &machine(),
+        &machine_of(memory.pages()),
         &session.request(&heap, request(budget, force)),
     )
     .unwrap();
@@ -701,11 +719,24 @@ fn planned_budget(
     force: Force,
     session: &mut Session,
 ) -> (Plan, Result<Vec<u64>, RunError>, Arc<Apart>) {
-    let plan = planner::plan(op, &s.graph(), &machine(), &request(budget, force)).unwrap();
+    planned_budget_of(Pages::HEAP, s, op, budget, force, session)
+}
+
+/// As [`planned_budget`], in a budget of `pages`.
+fn planned_budget_of(
+    pages: Pages,
+    s: &Stored,
+    op: &Call,
+    budget: u64,
+    force: Force,
+    session: &mut Session,
+) -> (Plan, Result<Vec<u64>, RunError>, Arc<Apart>) {
+    let machine = machine_of(pages);
+    let plan = planner::plan(op, &s.graph(), &machine, &request(budget, force)).unwrap();
     // As Python does, the run's own budget is the budget less the reserve, and less what
     // the plan counts of the open graph (`held`), which the graph holds in its own.
     let accountant = Arc::new(Apart::new(
-        Budget::new(plan.ledger().saturating_sub(s.graph().held)),
+        Budget::new(plan.ledger().saturating_sub(s.graph().held)).with_pages(pages),
         plan.unbounded().map_or(&[][..], |(_, purposes)| purposes),
     ));
     let memory = Memory::from(Arc::clone(&accountant));
@@ -894,35 +925,35 @@ impl Hook for Failing {
     }
 }
 
-/// Each stage a run went through, as `accountant` measured it, held no more than the plan
-/// counts for it in the ledger, and its elastic holders' most beside, with `held` bytes
-/// of the open graph beside it; and the run went through every stage of the plan after
-/// the opening.
+/// Each phase a run went through, as `accountant` measured it, held no more than the plan
+/// counts for its stage in the ledger, and its elastic holders' most beside, with `held`
+/// bytes of the open graph beside it: a build is a stage, and the kernel's phase, the
+/// last, is every stage of its work, so it held no more than the largest.
 fn check_stages(plan: &Plan, accountant: &Apart, held: u64, what: &str) {
     let peaks = accountant.stage_peaks();
     let ran: Vec<&str> = peaks.iter().map(|(name, _)| *name).collect();
-    let planned: Vec<&str> = plan
-        .stages()
-        .iter()
-        .map(|s| s.name)
-        .filter(|name| *name != "opening")
-        .collect();
-    assert_eq!(ran, planned, "{what}");
-    for ((name, peak), stage) in peaks
-        .iter()
-        .zip(plan.stages().iter().filter(|s| s.name != "opening"))
-    {
+    let phases: Vec<&str> = plan.phases().iter().map(|p| p.name).collect();
+    assert_eq!(ran, phases, "{what}");
+    let counted = |stage: &Stage| {
         let (_, ledger) = stage.holders.split_last().unwrap();
-        let counted = ledger
-            .iter()
-            .map(|h| match h.most {
-                Some(most) if h.elastic => most,
-                _ => h.planned(),
-            })
-            .fold(0, u64::saturating_add);
+        let most = |h: &planner::PlanHolder| match h.most {
+            Some(most) if h.elastic => most,
+            _ => h.planned(),
+        };
+        ledger.iter().map(most).fold(0, u64::saturating_add)
+    };
+    let of_run = plan.stages().iter().filter(|s| s.name != "opening");
+    let mut stages = of_run.map(counted);
+    for (i, (name, peak)) in peaks.iter().enumerate() {
+        let counted = if i + 1 < peaks.len() {
+            stages.next()
+        } else {
+            stages.by_ref().max()
+        };
+        let counted = counted.unwrap_or_else(|| panic!("{what}: no stage of {name}"));
         assert!(
             peak + held <= counted,
-            "{what}: stage {name} reserved {peak} beside {held}, planned {counted}"
+            "{what}: phase {name} reserved {peak} beside {held}, planned {counted}"
         );
     }
 }
@@ -1043,29 +1074,8 @@ fn check_call(name: &str, s: &Stored, full: &Stored, op: &Call) -> usize {
             }
         }
     }
-    // The smallest budget is the one of a single thread, on the map or, where a
-    // scan's stream needs less (it does not read the data part through the map), on
-    // that stream: it runs; a byte less is refused before any reservation, naming it.
-    let one = Force {
-        threads: Some(threads(1)),
-        ..Force::default()
-    };
-    let peak = |budget, force| {
-        let (plan, _, _) = planned(s, op, budget, force, &mut Session::new());
-        (plan.peak_bytes(), plan.regime())
-    };
-    let (on_map, _) = peak(PLENTY, one);
-    let smallest = if peak(1, Force::default()).1 == Regime::Streamed {
-        let stream = Force {
-            regime: Some(Regime::Streamed),
-            ..one
-        };
-        let (on_stream, _) = peak(1, stream);
-        assert!(on_stream < on_map, "{name} {}", op.name());
-        on_stream
-    } else {
-        on_map
-    };
+    // The smallest budget runs; a byte less is refused before any reservation, naming it.
+    let smallest = smallest_budget(s, op);
     let (plan, _, _) = planned(s, op, smallest, Force::default(), &mut Session::new());
     assert!(plan.fits(), "{name} {}", op.name());
     if plan.bounded() {
@@ -1084,19 +1094,61 @@ fn check_call(name: &str, s: &Stored, full: &Stored, op: &Call) -> usize {
     1
 }
 
+/// The smallest budget of `op` on `s`: the one of a single thread, on the map or, where a
+/// scan's stream needs less (it does not read the data part through the map), on that
+/// stream.
+fn smallest_budget(s: &Stored, op: &Call) -> u64 {
+    let plan =
+        |budget, force| planner::plan(op, &s.graph(), &machine(), &request(budget, force)).unwrap();
+    let one = Force {
+        threads: Some(threads(1)),
+        ..Force::default()
+    };
+    let on = |regime| {
+        let regime = Some(regime);
+        plan(1, Force { regime, ..one }).peak_bytes()
+    };
+    let on_map = on(Regime::Mapped);
+    if plan(1, Force::default()).regime() != Regime::Streamed {
+        return on_map;
+    }
+    let on_stream = on(Regime::Streamed);
+    assert!(on_stream < on_map, "{}", op.name());
+    on_stream
+}
+
 /// The refusal of `op` on `s` with `force` names a smallest budget, and so does the
 /// refusal a byte below it. At that budget the run completes with the bits `reference`,
-/// and each of its stages holds no more than the plan counts for it in the ledger.
-/// Returns the budget.
+/// and each of its stages holds no more than the plan counts for it in the ledger. All of
+/// it on [`WHOLE_PAGES`] too, where the plan names a budget of its own: what the pages add
+/// can hide an array that a plan does not count, or be what it does not count. Returns the
+/// budget without them.
 fn named_budget_runs(what: &str, s: &Stored, op: &Call, force: Force, reference: &[u64]) -> u64 {
+    let on = |pages| named_budget_runs_on(pages, what, s, op, force, reference);
+    let (exact, _) = (on(Pages::HEAP), on(WHOLE_PAGES));
+    exact
+}
+
+/// [`named_budget_runs`] in a budget of `pages`.
+fn named_budget_runs_on(
+    pages: Pages,
+    what: &str,
+    s: &Stored,
+    op: &Call,
+    force: Force,
+    reference: &[u64],
+) -> u64 {
+    let what = &format!("{what} on the pages of the {}", pages.name());
+    let machine = machine_of(pages);
     let named = |budget| {
-        let plan = planner::plan(op, &s.graph(), &machine(), &request(budget, force)).unwrap();
+        let plan = planner::plan(op, &s.graph(), &machine, &request(budget, force)).unwrap();
         let shortfall = plan.refusal().and_then(|r| r.shortfall.clone());
         shortfall.and_then(|s| s.smallest_budget_bytes)
     };
     let smallest = named(1).unwrap_or_else(|| panic!("{what}: a refusal that names no budget"));
     assert_eq!(named(smallest - 1), Some(smallest), "{what}");
-    let (plan, got, accountant) = planned_budget(s, op, smallest, force, &mut Session::new());
+    let mut session = Session::new();
+    let (plan, got, accountant) = planned_budget_of(pages, s, op, smallest, force, &mut session);
     assert!(plan.fits(), "{what} at {smallest}");
     let got = got.unwrap_or_else(|e| panic!("{what} at its smallest budget {smallest}: {e}"));
     assert!(

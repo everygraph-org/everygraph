@@ -62,9 +62,9 @@ pub(crate) fn numbering(c: &Counts) -> Bytes {
 
 /// The numbering, after the labels of one pass over every list (`components::wcc`).
 fn work(_: &Args, c: &Counts) -> Work {
-    Work {
-        step: "join components",
-        holders: vec![Holder::exact(
+    Work::one(
+        "join components",
+        vec![Holder::exact(
             "labels, sizes and numbers",
             numbering(c),
             &[
@@ -74,9 +74,9 @@ fn work(_: &Args, c: &Counts) -> Work {
                 "component roots by range",
             ],
         )],
-        readers: 1,
-        passes: vec![Pass::scan("labels", Times::exactly(1))],
-    }
+        1,
+        vec![Pass::scan("labels", Times::exactly(1))],
+    )
 }
 
 struct Components;

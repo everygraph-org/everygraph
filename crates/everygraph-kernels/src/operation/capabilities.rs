@@ -25,8 +25,8 @@ pub enum Stability {
     Stable,
 }
 
-/// How an operation reads its lists (DESIGN D11, ux-contract § 3.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How an operation reads its lists (DESIGN D11, ux-contract § 3.2), the fastest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Regime {
     /// The state and the compressed edges fit the budget.
     InMemory,

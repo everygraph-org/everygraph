@@ -36,7 +36,9 @@
 //!   and the undirected projection, merged from both lists (`merging`), each as a phase
 //!   of its own and counted in the plan's peak; or what the session kept of an earlier
 //!   call. A representation the session keeps counts in every later plan; a plan it does
-//!   not fit beside drops it first.
+//!   not fit beside drops it first. The session keeps what an entry declares of its own
+//!   while the run that holds it to its end fits; else the run builds it for the call
+//!   alone, and frees what its stages no longer read.
 //! - **The decode tier** (ADR 0004, condition 5): a raw copy of the adjacency, decoded
 //!   into the budget, is built only when the caller forces it ([`Force::tier`]). A BFS
 //!   of the whole graph reads a copy the session already holds, when its plan on the
@@ -135,7 +137,7 @@ use everygraph_kernels::result::RunFacts;
 pub use admit::{Band, Grant, process_ledger};
 pub use build::{BuildInput, BuildPlan, BuildSite, Checkpoint, build};
 pub use choose::Supply;
-use choose::{Supplies, choose, reads_kept};
+use choose::{Supplies, choose, out_lists_alone, reads_kept};
 pub use cost::advice;
 pub use document::{rounded, rounded_down};
 use read_mode::{ReadWhy, Resident};
@@ -149,7 +151,7 @@ pub use stage::{Estimate, Phase, PlanHolder, Stage};
 use stage::{OPENING, RESULT, total};
 pub use view::{ViewForm, materialized_bytes, view_form};
 
-use crate::represent;
+use crate::represent::{self, Derived, Kept};
 use crate::run;
 
 /// A plan (ux-contract § 3.2): what an operation will do and cost, or why it cannot.
@@ -172,6 +174,8 @@ pub struct Plan {
     threads_from: Origin,
     regime: Regime,
     tier: Tier,
+    /// Whether the run builds what the entry declares of its own for the call alone.
+    own_alone: bool,
     supplies: Supplies,
     drops: Vec<Representation>,
     settings: Settings,
@@ -292,30 +296,35 @@ pub fn plan(
     Ok(plan)
 }
 
-/// Why `plan` of `call` cannot run on `graph`, whatever its budget, if it cannot.
+/// Why `call` cannot run on `graph` on the tier and in the regime of `plan`, whatever its
+/// budget and whatever its session keeps, if it cannot.
 fn cannot_run(call: &Call, graph: &GraphFacts, plan: &Plan) -> Option<CannotRun> {
-    let builds_in = plan.supplies.get(Representation::InLists) == Some(Supply::Build);
+    let needs = &plan.needs;
+    // The raw copy stands in for lists that only help; a stream reads those of the file.
+    let requires_in = graph.directed && needs.requires_in();
+    let reads_in = requires_in || (graph.has_in() && needs.reads_in());
+    let builds_in = requires_in && !graph.has_in();
     if let Some(refused) = run::unsupported(call, graph.directed) {
         Some(CannotRun::Declared(refused))
-    } else if !cost::one_segment(graph, &plan.needs) {
+    } else if !cost::one_segment(graph, needs) {
         Some(CannotRun::Segmented)
     } else if !plan.bounded() && call.entry().sheet.stability == Stability::Stable {
         Some(CannotRun::NoBound)
-    } else if plan.needs.reads(Representation::Property) {
+    } else if needs.uses(Representation::Property) {
         Some(CannotRun::NoProperty)
     } else if plan.tier == Tier::Raw && !cost::raw_fits(graph) {
         Some(CannotRun::NoRawCopy)
-    } else if plan.tier == Tier::Raw && plan.reads_in() {
+    } else if plan.tier == Tier::Raw && reads_in {
         Some(CannotRun::NoRawIn)
     } else if plan.tier == Tier::Raw && plan.regime == Regime::Streamed {
         Some(CannotRun::RawStreamed)
-    } else if plan.regime == Regime::Streamed && !plan.streams() {
+    } else if plan.regime == Regime::Streamed && !out_lists_alone(needs, graph) {
         Some(CannotRun::NoStreamIn)
     } else if !call.entry().sheet.regimes.contains(&plan.regime) {
         Some(CannotRun::NoRegime)
     } else if builds_in && !represent::transposable(graph) {
         Some(CannotRun::NoTranspose)
-    } else if builds_in && plan.needs.reads(Representation::Events) && graph.repeats {
+    } else if builds_in && needs.uses(Representation::Events) && graph.repeats {
         Some(CannotRun::NoBuiltWeights)
     } else {
         None
@@ -434,11 +443,24 @@ impl Plan {
         self.supplies.get(rep)
     }
 
+    /// Whether the kernel reads the derived representation `rep`: not one that only a build
+    /// before it reads.
+    pub(crate) fn reads(&self, rep: Representation) -> bool {
+        self.needs.uses(rep) && self.supply(rep).is_some()
+    }
+
     /// Whether the run builds `rep` first, for the session to keep, or for its call
     /// alone: it reads it and does not serve a kept result.
     #[must_use]
     pub fn builds(&self, rep: Representation) -> bool {
-        !self.graph.kept && self.supply(rep) == Some(Supply::Build)
+        !self.graph.kept && matches!(self.supply(rep), Some(Supply::Build | Supply::Alone))
+    }
+
+    /// The representations that the run builds in stages of their own, each after those
+    /// it is built from.
+    pub(crate) fn builds_first(&self) -> impl Iterator<Item = (&Derived, Kept)> {
+        let built = self.supplies.iter().filter(|(d, _)| self.builds(d.rep));
+        built.filter_map(|(d, _)| Some((d, d.kept()?)))
     }
 
     /// Whether the run drops what the session keeps of `rep` first: it does not fit
@@ -452,7 +474,7 @@ impl Plan {
     /// and the run neither reads nor drops is counted beside the run.
     #[must_use]
     pub fn reads_kept(&self, rep: Representation) -> bool {
-        reads_kept(self.graph.kept, self.supplies, rep)
+        reads_kept(self.graph.kept, &self.supplies, rep)
     }
 
     /// Whether the run serves the result the file keeps instead of computing it.
@@ -571,18 +593,5 @@ impl Plan {
     #[must_use]
     pub fn scratch_bytes(&self) -> u64 {
         self.cost.scratch
-    }
-
-    /// Whether the run reads a directed graph's in-lists, or the projection made with
-    /// them.
-    fn reads_in(&self) -> bool {
-        let reads = |rep| self.supplies.get(rep).is_some();
-        reads(Representation::Projection)
-            || (reads(Representation::InLists) && self.needs.reads_in())
-    }
-
-    /// Whether the run reads the out-lists alone, which a stream can.
-    fn streams(&self) -> bool {
-        self.supplies.is_empty()
     }
 }
