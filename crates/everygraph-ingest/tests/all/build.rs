@@ -1673,3 +1673,27 @@ fn a_build_resumed_from_its_keys_is_refused_before_it_reads_again() {
     assert!(matches!(built, Err(BuildError::Budget(_))), "{built:?}");
     assert!(refusing.0.lock().unwrap().is_empty());
 }
+
+/// A build whose blocks have few rows keeps them mapped only where the budget holds the
+/// lists of their pieces too: 20,000 rows in blocks of 8 bytes, about one row each, are
+/// not refused for them in any budget from 2 to 10 MiB.
+#[test]
+fn the_mapped_rows_of_many_small_pieces_fit_where_they_are_kept() {
+    let text: String = (0..20_000_u64)
+        .map(|i| format!("{}\t{}\n", 100 + i % 50, 100 + i % 70))
+        .collect();
+    let mut built = 0;
+    for budget in (8..=40).map(|k| k << 18) {
+        let run = Run {
+            budget,
+            threads: 1,
+            chunk: 8,
+            ..Run::new(GraphOptions::default())
+        };
+        match run.bytes(text.as_bytes()) {
+            Ok(_) => built += 1,
+            Err(e) => assert!(!e.to_string().contains("mapped rows"), "{budget}: {e}"),
+        }
+    }
+    assert!(built > 0, "no budget builds");
+}

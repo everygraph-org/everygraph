@@ -317,7 +317,7 @@ pub(super) struct Rows<'a, 'd, S, D, T: FromRow> {
 }
 
 /// The rows the counting pass may keep mapped, and the bytes of the counts it makes
-/// beside them ([`keeps_rows`]).
+/// beside them ([`kept_bytes`]).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Cache {
     pub(super) rows: u64,
@@ -331,14 +331,6 @@ type Mapped<T> = Buf<(u64, <T as FromRow>::Payload)>;
 /// The mapped rows of a block, piece by piece.
 type MappedBlock<T> = Vec<Mapped<T>>;
 
-/// Whether the mapped rows, `cache_bytes` of them, are kept for the passes after the
-/// first when `available` bytes are left beside the other holders of the counting pass:
-/// when they take at most an eighth of it. So the counting pass holds them in any budget
-/// that holds it without them.
-pub(super) fn keeps_rows(cache_bytes: u64, available: u64) -> bool {
-    cache_bytes <= available / 8
-}
-
 /// Bytes the cache of [`Rows`] holds per row.
 pub(super) fn cache_bytes_per_row<T: FromRow>() -> u64 {
     widen(size_of::<(u64, T::Payload)>())
@@ -350,16 +342,25 @@ pub(super) fn cache_bytes_per_row<T: FromRow>() -> u64 {
 const PLACE: u64 = widen(size_of::<OnceLock<MappedBlock<u32>>>());
 const PIECE_PLACES: u64 = 3 * widen(size_of::<Mapped<u32>>());
 
-/// Bytes the cache of [`Rows`] holds for rows of `cache` bytes in all, kept in at most
-/// `pieces` pieces of `blocks` blocks: the rows, what `rounding` adds to the block of
-/// each piece (to those it rounds, of `rounding.from` bytes or more), and the lists of
-/// the pieces.
-pub(super) fn kept_bytes(cache: u64, pieces: u64, blocks: u64, rounding: Rounding) -> u64 {
+/// Bytes the cache of [`Rows`] holds for rows of `cache` bytes in all, in at most `pieces`
+/// pieces of `blocks` blocks: the rows, what `rounding` adds to the block of each piece (to
+/// those it rounds, of `rounding.from` bytes or more), and the lists of the pieces. `None`
+/// when they take more than an eighth of the `available` bytes, left beside the other
+/// holders of the counting pass: then they are not kept for the passes after it, so that
+/// the pass holds them in any budget that holds it without them.
+pub(super) fn kept_bytes(
+    cache: u64,
+    pieces: u64,
+    blocks: u64,
+    rounding: Rounding,
+    available: u64,
+) -> Option<u64> {
     let rounded = pieces.min(cache / rounding.from.max(1));
-    cache
+    let bytes = cache
         .saturating_add(rounding.most(rounded))
         .saturating_add(pieces.saturating_mul(PIECE_PLACES))
-        .saturating_add(blocks.saturating_mul(PLACE))
+        .saturating_add(blocks.saturating_mul(PLACE));
+    (bytes <= available / 8).then_some(bytes)
 }
 
 /// Bytes the mapped rows of a piece of `reader` hold.
@@ -554,23 +555,22 @@ impl<'a, 'd, S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd
         let blocks = fingerprints.blocks();
         let in_flight = InFlight::new(reader, memory, threads, blocks, piece_bytes::<S, T>(reader));
         in_flight.fill()?;
-        let left = |c: &Cache| memory.available().saturating_sub(c.counts);
-        let cached_rows = cache
-            .filter(|c| keeps_rows(c.rows.saturating_mul(cache_bytes_per_row::<T>()), left(c)))
-            .map(|c| c.rows);
-        let cache = match cached_rows {
-            Some(rows) => {
-                // A map of its own per piece, in whole pages: a piece holds 32 Ki rows
-                // (512 KiB), and the cache at most an eighth of the budget, so the maps
-                // stay below `vm.max_map_count` up to a budget of about 256 GB.
-                let pieces = rows.div_ceil(widen(reader.piece_rows()))
-                    + widen(blocks).saturating_mul(widen(reader.block_pieces()));
-                let bytes = kept_bytes(
-                    rows.saturating_mul(cache_bytes_per_row::<T>()),
-                    pieces,
-                    widen(blocks),
-                    memory.pages().rounding(),
-                );
+        let kept = cache.and_then(|c| {
+            // A map of its own per piece, in whole pages: a piece holds 32 Ki rows
+            // (512 KiB), and the cache at most an eighth of the budget, so the maps
+            // stay below `vm.max_map_count` up to a budget of about 256 GB.
+            let pieces = c.rows.div_ceil(widen(reader.piece_rows()))
+                + widen(blocks).saturating_mul(widen(reader.block_pieces()));
+            kept_bytes(
+                c.rows.saturating_mul(cache_bytes_per_row::<T>()),
+                pieces,
+                widen(blocks),
+                memory.pages().rounding(),
+                memory.available().saturating_sub(c.counts),
+            )
+        });
+        let cache = match kept {
+            Some(bytes) => {
                 let reservation = memory.reserve("mapped rows", MemoryKind::Anonymous, bytes)?;
                 Some(((0..blocks).map(|_| OnceLock::new()).collect(), reservation))
             }

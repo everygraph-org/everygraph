@@ -15,7 +15,7 @@ use super::fill::SPILL_BUFFER;
 use super::keys_at_most;
 use super::layout::{Costs, CutMemory, Holders, Limits, Sizing, Uncut};
 use super::lists::{INDEX_BYTES, batch_bytes, list_buffers};
-use super::rows::{Ends, ItemCounts, cache_bytes_per_row, keeps_rows, kept_bytes};
+use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
 use super::{BuildOptions, Duplicates, SLACK_SHIFT, TUNING, Tuning};
 use crate::ids::{
     Collected, KeyKind, KeyLengths, PLACING_BLOCKS, SetBytes, Working, bitmap_limit, bitmap_tried,
@@ -456,14 +456,13 @@ impl Shape {
     }
 
     /// The mapped rows of `sizes` that the counting pass keeps, when `left` bytes of the
-    /// ledger are free beside its other holders (`rows::keeps_rows`).
+    /// ledger are free beside its other holders (`rows::kept_bytes`).
     fn mapped(&self, sizes: Sizes, left: u64) -> u64 {
-        let cache = self.rows.saturating_mul(sizes.row);
-        if self.cache_rows && keeps_rows(cache, left) {
-            kept_bytes(cache, self.pieces(), self.blocks, self.rounding)
-        } else {
-            0
+        if !self.cache_rows {
+            return 0;
         }
+        let cache = self.rows.saturating_mul(sizes.row);
+        kept_bytes(cache, self.pieces(), self.blocks, self.rounding, left).unwrap_or(0)
     }
 
     /// The most items of the rows: one a row, or two on an undirected graph.
