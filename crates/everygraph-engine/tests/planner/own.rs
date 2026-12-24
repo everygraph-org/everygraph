@@ -1,7 +1,13 @@
 use super::*;
 
 /// The representation that the entry of [`rating`] declares.
-const LENGTHS: Representation = Representation::Own(&rating::LENGTHS);
+pub(super) const LENGTHS: Representation = Representation::Own(&rating::LENGTHS);
+
+/// The forward lists that the entry of triangles declares.
+pub(super) fn forward() -> Representation {
+    let needs = call("triangles", Vec::new()).needs(false).unwrap();
+    Representation::Own(needs.declared()[0])
+}
 
 const ONE: fn() -> Force = || Force {
     threads: Some(threads(1)),
@@ -175,7 +181,7 @@ fn a_second_count_of_triangles_reads_the_forward_lists_alone() {
     let mut s = directed(300, 6000, 6);
     s.inn = None;
     let op = call("triangles", Vec::new());
-    let forward = Representation::Own(op.needs(true).unwrap().declared()[0]);
+    let forward = forward();
     let lists = [Representation::InLists, Representation::Projection];
     let reference = bits(&full.in_memory(&op).unwrap());
     let mut session = Session::new();
@@ -265,7 +271,7 @@ fn forward_lists_that_do_not_fit_to_the_end_are_freed_once_read() {
     let s = path(20_001);
     let n = 20_001;
     let op = call("triangles", Vec::new());
-    let forward = Representation::Own(op.needs(false).unwrap().declared()[0]);
+    let forward = forward();
     let force = Force {
         tier: Some(Tier::Compressed),
         regime: Some(Regime::Mapped),

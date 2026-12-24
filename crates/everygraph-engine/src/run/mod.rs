@@ -402,7 +402,7 @@ pub fn execute_then<S: ByteSource + Sync, T>(
         let estimate = gate.counted.get().unwrap_or(plan).run_bytes();
         let shape = Shape {
             directed: lists.directed,
-            in_lists: plan.supply(Representation::InLists).is_some(),
+            in_lists: plan.reads(Representation::InLists),
         };
         let mut table = Table::new(call.result(shape), ran.output, lists.index.nodes())?;
         let end = clock.map(read);

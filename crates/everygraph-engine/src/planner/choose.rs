@@ -73,12 +73,15 @@ impl Supplies {
         };
         self.0.iter().filter_map(kept)
     }
+}
 
-    /// Whether it reads the graph's out-lists alone, as they are or in what an entry
-    /// declares: those a stream and the raw copy hold.
-    pub(super) fn out_lists_alone(&self) -> bool {
-        !self.0.iter().any(|s| s.declared.both_ways)
-    }
+/// Whether a call that `needs` what it says reads the out-lists of `graph` alone, which is
+/// all that a stream holds: not the in-lists that it needs, or that it reads when the file
+/// has them. Its needs and the graph say so, never what a session keeps in their place.
+pub(super) fn out_lists_alone(needs: &Needs, graph: &GraphFacts) -> bool {
+    let requires_in = graph.directed && needs.requires_in();
+    let reads_in = graph.has_in() && needs.reads(Representation::InLists);
+    !(requires_in || reads_in)
 }
 
 /// Where a run on `tier` of a call that `needs` what it says on `graph` takes the derived
@@ -89,7 +92,7 @@ impl Supplies {
 /// is supplied. A run on the raw tier needs the raw copy, and reads no form of the lists
 /// that holds the in-lists too: such a call is refused there (`cannot_run`). With
 /// `own_alone`, the run builds what the entry declares of its own for the call alone.
-pub(super) fn supplies(
+fn supplies(
     needs: &Needs,
     graph: &GraphFacts,
     tier: Tier,
@@ -368,7 +371,7 @@ impl<'a> Choice<'a> {
                 && usable(self.request, Representation::Raw).is_some()
                 && self.needs.uses(Representation::Raw)
                 && self.request.force.regime != Some(Regime::Streamed)
-                && self.supplies(Tier::Compressed).out_lists_alone()
+                && out_lists_alone(&self.needs, self.graph)
                 && cost::raw_fits(self.graph);
             let on_copy = reads && {
                 let on = |tier, cost| ledger(&self.stages(tier, cost, self.budget).0);
@@ -512,7 +515,7 @@ impl<'a> Choice<'a> {
     /// count, and more again when it reads direct. A graph that was never written, and a
     /// file whose caller offers no stream, are read in place ([`in_place`]).
     fn stream(&self, tier: Tier, cost: &cost::Cost) -> Option<(Stream, ReadWhy)> {
-        let scans = self.supplies(tier).out_lists_alone()
+        let scans = out_lists_alone(&self.needs, self.graph)
             && self.call.entry().sheet.regimes.contains(&Regime::Streamed);
         (tier == Tier::Compressed && scans).then(|| {
             let (false, Some(stored)) = (self.graph.in_memory, self.graph.stored) else {

@@ -137,7 +137,7 @@ use everygraph_kernels::result::RunFacts;
 pub use admit::{Band, Grant, process_ledger};
 pub use build::{BuildInput, BuildPlan, BuildSite, Checkpoint, build};
 pub use choose::Supply;
-use choose::{Supplies, choose, reads_kept, supplies};
+use choose::{Supplies, choose, out_lists_alone, reads_kept};
 pub use cost::advice;
 pub use document::{rounded, rounded_down};
 use read_mode::{ReadWhy, Resident};
@@ -296,30 +296,35 @@ pub fn plan(
     Ok(plan)
 }
 
-/// Why `plan` of `call` cannot run on `graph`, whatever its budget, if it cannot.
+/// Why `call` cannot run on `graph` on the tier and in the regime of `plan`, whatever its
+/// budget and whatever its session keeps, if it cannot.
 fn cannot_run(call: &Call, graph: &GraphFacts, plan: &Plan) -> Option<CannotRun> {
-    let builds_in = plan.supplies.get(Representation::InLists) == Some(Supply::Build);
+    let needs = &plan.needs;
+    // The raw copy stands in for lists that only help; a stream reads those of the file.
+    let requires_in = graph.directed && needs.requires_in();
+    let reads_in = requires_in || (graph.has_in() && needs.reads_in());
+    let builds_in = requires_in && !graph.has_in();
     if let Some(refused) = run::unsupported(call, graph.directed) {
         Some(CannotRun::Declared(refused))
-    } else if !cost::one_segment(graph, &plan.needs) {
+    } else if !cost::one_segment(graph, needs) {
         Some(CannotRun::Segmented)
     } else if !plan.bounded() && call.entry().sheet.stability == Stability::Stable {
         Some(CannotRun::NoBound)
-    } else if plan.needs.uses(Representation::Property) {
+    } else if needs.uses(Representation::Property) {
         Some(CannotRun::NoProperty)
     } else if plan.tier == Tier::Raw && !cost::raw_fits(graph) {
         Some(CannotRun::NoRawCopy)
-    } else if plan.tier == Tier::Raw && plan.reads_in() {
+    } else if plan.tier == Tier::Raw && reads_in {
         Some(CannotRun::NoRawIn)
     } else if plan.tier == Tier::Raw && plan.regime == Regime::Streamed {
         Some(CannotRun::RawStreamed)
-    } else if plan.regime == Regime::Streamed && !plan.streams() {
+    } else if plan.regime == Regime::Streamed && !out_lists_alone(needs, graph) {
         Some(CannotRun::NoStreamIn)
     } else if !call.entry().sheet.regimes.contains(&plan.regime) {
         Some(CannotRun::NoRegime)
     } else if builds_in && !represent::transposable(graph) {
         Some(CannotRun::NoTranspose)
-    } else if builds_in && plan.needs.uses(Representation::Events) && graph.repeats {
+    } else if builds_in && needs.uses(Representation::Events) && graph.repeats {
         Some(CannotRun::NoBuiltWeights)
     } else {
         None
@@ -436,6 +441,12 @@ impl Plan {
     #[must_use]
     pub fn supply(&self, rep: Representation) -> Option<Supply> {
         self.supplies.get(rep)
+    }
+
+    /// Whether the kernel reads the derived representation `rep`: not one that only a build
+    /// before it reads.
+    pub(crate) fn reads(&self, rep: Representation) -> bool {
+        self.needs.uses(rep) && self.supply(rep).is_some()
     }
 
     /// Whether the run builds `rep` first, for the session to keep, or for its call
@@ -582,20 +593,5 @@ impl Plan {
     #[must_use]
     pub fn scratch_bytes(&self) -> u64 {
         self.cost.scratch
-    }
-
-    /// Whether the call reads a directed graph's in-lists, or the projection made with
-    /// them, on the lists that hold them: the raw copy does not.
-    fn reads_in(&self) -> bool {
-        let (needs, graph, request) = (&self.needs, &self.graph, &self.request);
-        let supplies = supplies(needs, graph, Tier::Compressed, request, self.own_alone);
-        let reads = |rep| supplies.get(rep).is_some();
-        reads(Representation::Projection)
-            || (reads(Representation::InLists) && self.needs.reads_in())
-    }
-
-    /// Whether the run reads the out-lists alone, which a stream can.
-    fn streams(&self) -> bool {
-        self.supplies.out_lists_alone()
     }
 }

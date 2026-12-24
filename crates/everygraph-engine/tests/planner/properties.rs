@@ -103,7 +103,9 @@ fn sites() -> impl Strategy<Value = Site> {
     let rep = prop_oneof![
         Just(Representation::Raw),
         Just(Representation::InLists),
-        Just(Representation::Projection)
+        Just(Representation::Projection),
+        Just(own::forward()),
+        Just(own::LENGTHS)
     ];
     let held = prop::collection::vec((rep, 0..512_u64, prop::bool::weighted(0.8)), 0..3);
     let memory = prop::option::of((0..1024_u64, prop::option::of(0..1024_u64)));
@@ -207,7 +209,7 @@ fn result_bytes(op: &Call, g: &GraphFacts) -> u64 {
 /// - the plan is monotone: refused, then admitted to its checkpoint, then run, never
 ///   back, and the threads of an admitted plan never fall as the budget rises;
 /// - a plan is refused only when what it holds until its checkpoint is above the budget;
-/// - what a graph cannot run, no budget changes;
+/// - what a graph cannot run, neither the budget nor what the session keeps changes;
 /// - every refusal of a plan with a bound names the same smallest budget S, and S is
 ///   the smallest budget at which the plan runs: it runs at S and not at S − 1;
 /// - a refusal of a plan without a bound names none;
@@ -363,6 +365,13 @@ fn sweep(
             on = p.threads().get();
         }
     }
+    let empty = Request {
+        held: Vec::new(),
+        ..ask.clone()
+    };
+    let empty = planner::plan(op, g, m, &empty).unwrap();
+    let unsupported = empty.refusal().is_some_and(|r| r.error == "Unsupported");
+    prop_assert_eq!(cannot, Some(unsupported), "{} in an empty session", what(0));
     if named.is_some_and(|s| s <= most) {
         prop_assert_eq!(runs, named, "{}: the smallest budget that runs", what(0));
     }
@@ -370,7 +379,8 @@ fn sweep(
 }
 
 /// The calls a sweep plans: every call of every entry of the registry, and of the entries
-/// declared in the tests: exact holders, upper bounds, a checkpoint, and no bound.
+/// declared in the tests: exact holders, upper bounds, a checkpoint, no bound, and a
+/// representation of its own.
 fn swept(nodes: u32) -> Vec<Call> {
     let declared = [
         &declared::RANKING,
@@ -379,6 +389,7 @@ fn swept(nodes: u32) -> Vec<Call> {
         &counting::COUNTING,
         &counting::TALLYING,
         &counting::GATHERING,
+        &rating::RATING,
     ];
     let mut calls = operations(nodes);
     calls.extend(declared.iter().flat_map(|e| e.variants(nodes / 2)));
@@ -506,8 +517,57 @@ fn the_sweep_holds_on_the_cases_that_failed_it() {
         after: 424_000,
         ..Request::default()
     };
-    let named = sweep(&search(929, None, "out"), &dense, &one, &ask).unwrap();
-    assert!(named.is_some());
+    for m in on_both_pages(&one) {
+        let named = sweep(&search(929, None, "out"), &dense, &m, &ask).unwrap();
+        assert!(named.is_some());
+    }
+}
+
+/// What the session keeps does not decide whether a call can run ([`sweep`]). The forward
+/// lists of a directed graph leave triangles no list to read, and it is refused on the raw
+/// copy and as a stream all the same. In-lists that a session keeps have no events, so a
+/// ranking that weighs those of a file without in-lists is refused beside them too.
+#[test]
+fn what_a_session_keeps_does_not_decide_whether_a_call_can_run() {
+    let triangles = call("triangles", Vec::new());
+    let weighted = call("pagerank", vec![("weight", Arg::Choice("edges"))]);
+    let forced = [
+        (Some(Tier::Raw), None),
+        (None, Some(Regime::Streamed)),
+        (None, None),
+    ];
+    for in_lists in [false, true] {
+        let g = GraphFacts {
+            repeats: true,
+            ..counted_graph(100_000, 1_000_000, 1000, true, in_lists)
+        };
+        for (op, rep) in [
+            (&triangles, own::forward()),
+            (&weighted, Representation::InLists),
+        ] {
+            for ((tier, regime), bytes) in forced.into_iter().zip([0, 6_000_000, 60_000_000]) {
+                let ask = Request {
+                    held: vec![planner::Held {
+                        rep,
+                        bytes,
+                        usable: true,
+                    }],
+                    force: Force {
+                        tier,
+                        regime,
+                        ..Force::default()
+                    },
+                    ..Request::default()
+                };
+                for m in on_both_pages(&machine()) {
+                    let runs = sweep(op, &g, &m, &ask).unwrap().is_some();
+                    let free = (tier, regime) == (None, None);
+                    let weighs = op.name() == "pagerank" && !in_lists;
+                    assert_eq!(runs, free && !weighs, "{} {ask:?}", op.name());
+                }
+            }
+        }
+    }
 }
 
 /// `PageRank` on a graph of Friendster's counts (65.6 M nodes, 1.8 G edges, both
