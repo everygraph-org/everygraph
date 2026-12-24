@@ -37,7 +37,7 @@ use everygraph_format::container::{Container, ContainerError, Entry, Writer};
 use everygraph_format::identity;
 
 use super::columns::{Copied, Item, Layouts, Out, digest_bytes, outputs_of};
-use super::layout::{Costs, CutMemory, Holders, Lengths, Sizing, Uncut, longest};
+use super::layout::{Bounds, Costs, CutMemory, Holders, Lengths, Sizing, Uncut, arrays, longest};
 use super::lists::{
     Context, INDEX_BYTES, Names, batch_bytes, count, fill_cut, laid_out, list_buffers, tuned,
     write_lists,
@@ -883,10 +883,7 @@ impl<'a> Transposition<'a> {
         let read = record_bound(entries) + lists;
         let blocks = out.items / out.tuning.transpose_block + 1;
         Self {
-            lengths: out.in_lengths.unwrap_or(Lengths::Known {
-                items: 0,
-                longest: 0,
-            }),
+            lengths: out.in_lengths.unwrap_or(Lengths::Known(Bounds::default())),
             counts: ItemCounts::bytes_for(nodes, Ends::None) + out.rounding.most(1),
             nodes: out.nodes,
             blocks: usize::try_from(blocks).unwrap_or(usize::MAX),
@@ -1018,6 +1015,7 @@ impl<'a> Transposition<'a> {
             arrays,
         };
         let items = self.lengths.items();
+        let [filling, writing] = arrays(threads);
         BuildNeeds {
             stages: vec![
                 stage(
@@ -1046,7 +1044,7 @@ impl<'a> Transposition<'a> {
                         BuildNeed::exact(SPILLS, cut.spill),
                         BuildNeed::exact(ITEMS, cut.items),
                     ],
-                    2 + widen(threads),
+                    filling,
                 ),
                 stage(
                     "writing",
@@ -1057,7 +1055,7 @@ impl<'a> Transposition<'a> {
                         BuildNeed::exact(LISTS, cut.lists),
                         BuildNeed::exact(FINISHING, cut.finishing),
                     ],
-                    3,
+                    writing,
                 ),
                 stage("sealing", vec![held, BuildNeed::exact(SEALING, sealing)], 0),
             ],

@@ -7,13 +7,13 @@
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use everygraph_core::{
-    ByteSource, InsufficientBudget, Memory, MemoryKind, ReadError, Rounding, index, widen,
+    ByteSource, InsufficientBudget, Memory, MemoryKind, ReadError, Rounding, widen,
 };
 
 use super::columns::{FromRow, Layouts, Tagged};
 use super::fill::SPILL_BUFFER;
 use super::keys_at_most;
-use super::layout::{Costs, CutMemory, Holders, Lengths, Sizing, Uncut};
+use super::layout::{Bounds, Costs, CutMemory, Holders, Lengths, Sizing, Uncut, arrays};
 use super::lists::{INDEX_BYTES, batch_bytes, list_buffers, stats_bytes, tuned};
 use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
 use super::transpose::{OutPass, Transposition};
@@ -149,9 +149,9 @@ impl Sample {
             .then(|| memory.reserve(SAMPLED, MemoryKind::Anonymous, block))
             .transpose()?;
         let mut buffers = reader.block_buffers(memory.pages());
-        let rows = reader.read_block_into(0, &mut buffers)?.tally().rows();
+        let seen = reader.read_block_into(0, &mut buffers)?.tally().rows();
         // Two identifiers a row, never more than the bytes of the block's text.
-        let ids = usize::try_from(2 * rows).unwrap_or_else(|_| reader.text_bytes());
+        let ids = usize::try_from(2 * seen).unwrap_or_else(|_| reader.text_bytes());
         if let Some(held) = &mut held {
             held.try_resize(block + 8 * widen(ids))?;
         }
@@ -165,13 +165,21 @@ impl Sample {
             });
         }
         keys.sort_unstable();
-        let blocks = widen(blocks);
+        // The rows of the input, when each byte of it has as many as those of a block.
+        let input = reader.chunk_range(0).start..reader.source().len();
+        let in_all = |rows: u64, block| {
+            let block = reader.chunk_range(block);
+            let (all, part) = (input.end - input.start, (block.end - block.start).max(1));
+            let rows = (u128::from(rows) * u128::from(all)).div_ceil(part.into());
+            u64::try_from(rows).unwrap_or(u64::MAX)
+        };
         // Block 0, and the middle one: rows sorted by an identifier have its run in one.
-        let often = often(&keys);
-        let mut hubs = vec![Hubs::MOST; often.len()];
+        let (often, rest) = often(&keys);
+        let mut hubs = vec![Hub::MOST; often.len()];
         for block in 0..blocks.min(2) {
-            let mut seen = vec![Hubs::default(); often.len()];
-            let mut pieces = reader.read_block_into(index(block * (blocks / 2)), &mut buffers)?;
+            let block = block * (blocks / 2);
+            let mut seen = vec![Hub::default(); often.len()];
+            let mut pieces = reader.read_block_into(block, &mut buffers)?;
             while let Some(batch) = pieces.next() {
                 each_row(batch, |source, target| {
                     if source != target {
@@ -182,12 +190,12 @@ impl Sample {
                 });
             }
             for (hub, seen) in hubs.iter_mut().zip(seen) {
-                *hub = hub.zip(seen.in_all(blocks), u64::min);
+                *hub = hub.least(seen.in_all(blocks == 1, |rows| in_all(rows, block)));
             }
         }
-        let hubs = hubs
-            .into_iter()
-            .fold(Hubs::default(), |a, b| a.zip(b, u64::max));
+        // The whole input bounds the lists of the identifiers not followed too.
+        let of_hubs = hubs.iter().map(|hub| hub.surely).sum();
+        let hubs = Hubs::of(&hubs, if blocks == 1 { rest } else { SHORT });
         drop(buffers);
         // Text identifiers are counted by their hash, and a collision only lowers the
         // counts.
@@ -219,7 +227,8 @@ impl Sample {
                 (distinct, largest, bitmap_tried(held), integers(distinct))
             }
         };
-        let nodes = estimate(2 * rows, 2 * rows * blocks, distinct);
+        let rows = in_all(seen, 0);
+        let nodes = estimate(2 * seen, 2 * rows, of_hubs, distinct);
         Ok(Some(Self {
             distinct: distinct.distinct,
             nodes,
@@ -228,7 +237,7 @@ impl Sample {
             lengths: lengths.scaled(nodes),
             loops: if blocks == 1 { loops } else { 0 },
             hubs,
-            ..Self::new(reader, rows.saturating_mul(blocks), blocks)
+            ..Self::new(reader, rows, widen(blocks))
         }))
     }
 }
@@ -260,62 +269,113 @@ fn each_row(batch: &Batch, mut f: impl FnMut(u64, u64)) {
 /// The rows of an identifier that are not loops: as their source, as their target, and
 /// both.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Hubs {
+struct Hub {
     sources: u64,
     targets: u64,
     either: u64,
+    /// The least of both.
+    surely: u64,
 }
 
-impl Hubs {
+impl Hub {
     const MOST: Self = Self {
         sources: u64::MAX,
         targets: u64::MAX,
         either: u64::MAX,
+        surely: u64::MAX,
     };
 
-    fn zip(self, other: Self, f: impl Fn(u64, u64) -> u64) -> Self {
+    fn least(self, other: Self) -> Self {
         Self {
-            sources: f(self.sources, other.sources),
-            targets: f(self.targets, other.targets),
-            either: f(self.either, other.either),
+            sources: self.sources.min(other.sources),
+            targets: self.targets.min(other.targets),
+            either: self.either.min(other.either),
+            surely: self.surely.min(other.surely),
         }
     }
 
-    /// The rows of an input of `blocks` blocks, from those of one block: four standard
-    /// deviations above as many in each.
+    /// The rows of the input, from those of a block: as they are when it is `whole`, else
+    /// `scaled` from four standard deviations above, or below.
     #[expect(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "an estimate"
     )]
-    fn in_all(self, blocks: u64) -> Self {
-        let all = |seen: u64| match blocks {
-            1 => seen,
-            _ => (seen + (4.0 * (seen as f64).sqrt()) as u64).saturating_mul(blocks),
+    fn in_all(self, whole: bool, scaled: impl Fn(u64) -> u64) -> Self {
+        let apart = |seen: u64| (4.0 * (seen as f64).sqrt()) as u64;
+        let all = |seen: u64| {
+            if whole {
+                seen
+            } else {
+                scaled(seen + apart(seen))
+            }
         };
+        let either = self.sources + self.targets;
         Self {
             sources: all(self.sources),
             targets: all(self.targets),
-            either: all(self.sources + self.targets),
+            either: all(either),
+            surely: scaled(either.saturating_sub(apart(either))),
         }
     }
 }
 
-/// The identifiers most often seen in `sorted`, at most 64: each at least once in 1,024,
-/// in increasing order. The list of any other takes less than the round of lists that it
-/// is finished in.
-fn often(sorted: &[u64]) -> Vec<u64> {
-    let runs = sorted.chunk_by(|a, b| a == b);
-    let mut runs: Vec<(usize, u64)> = runs
-        .filter(|run| run.len() > sorted.len() / 1024)
-        .map(|run| (run.len(), run[0]))
-        .collect();
+/// A list of the most items, and the most that each of the others has: of the rows from a
+/// node, of those to it, and of both.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hubs {
+    sources: [u64; 2],
+    targets: [u64; 2],
+    either: [u64; 2],
+}
+
+impl Default for Hubs {
+    /// Of an input not read whole, nor sampled.
+    fn default() -> Self {
+        Self::of(&[], SHORT)
+    }
+}
+
+impl Hubs {
+    /// The lists of `hubs`, and others of at most `rest` items.
+    fn of(hubs: &[Hub], rest: u64) -> Self {
+        let two = |rows: fn(&Hub) -> u64| {
+            hubs.iter()
+                .map(rows)
+                .fold([rest; 2], |[first, next], rows| {
+                    [first.max(rows), next.max(first.min(rows))]
+                })
+        };
+        Self {
+            sources: two(|h| h.sources),
+            targets: two(|h| h.targets),
+            either: two(|h| h.either),
+        }
+    }
+}
+
+/// The longest list that a plan counts on for each node of an input it has not read whole,
+/// where its sample shows no longer one: only the cut knows them.
+const SHORT: u64 = 1 << 12;
+
+/// The identifiers most often seen in `sorted`, at most 64: each three times or more, and
+/// at least once in 1,024, in increasing order; and how often the others are, at the most.
+fn often(sorted: &[u64]) -> (Vec<u64>, u64) {
+    let (mut runs, mut rest) = (Vec::new(), 0);
+    for run in sorted.chunk_by(|a, b| a == b) {
+        if run.len() > (sorted.len() / 1024).max(2) {
+            runs.push((run.len(), run[0]));
+        } else {
+            rest = rest.max(run.len());
+        }
+    }
     runs.sort_unstable_by(|a, b| b.cmp(a));
+    rest = runs.get(64).map_or(rest, |&(seen, _)| seen);
     runs.truncate(64);
     let mut often: Vec<u64> = runs.into_iter().map(|(_, key)| key).collect();
     often.sort_unstable();
-    often
+    (often, widen(rest))
 }
 
 /// What [`Sample::within`] reserves: the buffers of a block and the identifiers of the first.
@@ -382,15 +442,15 @@ struct Frequencies {
 /// `seen` says: Chao's estimate of the values they are drawn from,
 /// `S = d + f1 (f1 − 1) / (2 (f2 + 1))`, four of its standard deviations above (Chao 1987:
 /// with `g = f1 / f2`, a variance of `f2 (g^4 / 4 + g^3 + g^2 / 2)`), and the values
-/// expected among `total` draws from `S`, `S (1 − e^(−total / S))`; between those of the
-/// sample and `total`.
+/// expected among the draws from `S`, `S (1 − e^(−draws / S))`; between those of the sample
+/// and the draws. Of `total`, the `of_hubs` of identifiers already seen bring no other.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "an estimate, held between two counts"
 )]
-fn estimate(n: u64, total: u64, seen: Frequencies) -> u64 {
+fn estimate(n: u64, total: u64, of_hubs: u64, seen: Frequencies) -> u64 {
     let Frequencies {
         distinct,
         once,
@@ -399,13 +459,14 @@ fn estimate(n: u64, total: u64, seen: Frequencies) -> u64 {
     if n == 0 || n >= total {
         return distinct;
     }
+    let draws = total.saturating_sub(of_hubs).max(distinct);
     let (d, f1, f2) = (distinct as f64, once as f64, twice as f64);
     let from = d + f1 * (f1 - 1.0).max(0.0) / (2.0 * (f2 + 1.0));
     let g = f1 / (f2 + 1.0);
     let variance = (f2 + 1.0) * g * g * (g * g / 4.0 + g + 0.5);
     let from = from + 4.0 * variance.sqrt();
-    let among = from * (1.0 - everygraph_core::math::exp(-(total as f64) / from));
-    (among as u64).clamp(distinct, total)
+    let among = from * (1.0 - everygraph_core::math::exp(-(draws as f64) / from));
+    (among as u64).clamp(distinct, draws)
 }
 
 /// A holder of a build's memory, as the build reserves it.
@@ -460,9 +521,10 @@ pub struct BuildStage {
 }
 
 impl BuildStage {
-    /// What it holds, each holder at its least.
-    fn held(&self) -> u64 {
-        (self.needs.iter()).fold(0, |sum, need| sum.saturating_add(need.least))
+    /// What it holds, each holder at its least and its arrays rounded as `rounding` says.
+    fn held(&self, rounding: Rounding) -> u64 {
+        let rounded = rounding.most(self.arrays);
+        (self.needs.iter()).fold(rounded, |sum, need| sum.saturating_add(need.least))
     }
 }
 
@@ -481,9 +543,10 @@ pub struct BuildNeeds {
 }
 
 impl BuildNeeds {
-    /// The most a stage holds, each holder at its least.
-    fn most_held(&self) -> u64 {
-        self.stages.iter().map(BuildStage::held).max().unwrap_or(0)
+    /// The most a stage holds ([`BuildStage::held`]).
+    fn most_held(&self, rounding: Rounding) -> u64 {
+        let held = self.stages.iter().map(|stage| stage.held(rounding));
+        held.max().unwrap_or(0)
     }
 }
 
@@ -606,6 +669,15 @@ impl Shape {
         self.rows.saturating_mul(if directed { 1 } else { 2 })
     }
 
+    /// `arrays` for the pages to round, unless each holder's bytes count its own pages.
+    fn unrounded(&self, arrays: u64) -> u64 {
+        if self.rounding == Rounding::NONE {
+            arrays
+        } else {
+            0
+        }
+    }
+
     /// The most pieces the blocks are read in (`TextReader::block_pieces`).
     pub(super) fn pieces(&self) -> u64 {
         self.rows.div_ceil(self.piece_rows.max(1)) + self.blocks.saturating_mul(self.block_pieces)
@@ -648,6 +720,8 @@ pub struct Identifiers {
     pub(super) rows: u64,
     /// The rows from an identifier to itself.
     pub(super) loops: u64,
+    /// How the pages of the build's ledger round an array.
+    pub(super) rounding: Rounding,
     pub(super) available: u64,
 }
 
@@ -695,7 +769,12 @@ impl Identifiers {
             nodes: keys.keys(),
             ..*sample
         };
-        staged(&read, options, ledger, Some(Found { resident, working }))
+        let found = Found {
+            resident,
+            working,
+            rounding: self.rounding,
+        };
+        staged(&read, options, ledger, Some(found))
     }
 }
 
@@ -715,43 +794,39 @@ fn lengths(sample: &Sample, options: &BuildOptions) -> KeyLengths {
 struct Found {
     resident: u64,
     working: Working,
+    rounding: Rounding,
 }
 
 /// [`needs`], before the read, or with what it `found`. In the least ledger that holds the
 /// build, and in one that does not, it is what the build holds in that least one, the
-/// mapped rows given back: all of it, with the items in what the other holders leave.
+/// mapped rows given back; in a larger one it is no less, so that what the plan holds never
+/// falls below what admits it. The items take what the other holders leave of that least.
 fn staged(
     sample: &Sample,
     options: &BuildOptions,
     ledger: u64,
     found: Option<Found>,
 ) -> BuildNeeds {
+    let rounding = found.map_or(Rounding::NONE, |f| f.rounding);
     let given_back = |ledger| staged_in(sample, options, ledger, false, found);
-    let fits = |ledger| given_back(ledger).most_held() <= ledger;
-    if ledger > 0 && fits(ledger - 1) {
-        let kept = staged_in(sample, options, ledger, true, found);
-        return if kept.most_held() <= ledger {
-            kept
-        } else {
-            given_back(ledger)
-        };
+    let fits = |needs: &BuildNeeds, ledger| needs.most_held(rounding) <= ledger;
+    let (mut below, mut least) = (0, 1);
+    while !fits(&given_back(least), least) {
+        (below, least) = (least, least.saturating_mul(2));
     }
-    let mut least = ledger.max(1);
-    while !fits(least) {
-        least = least.saturating_mul(2);
-    }
-    let mut below = ledger.saturating_sub(1);
     while least - below > 1 {
         let ledger = below.midpoint(least);
-        if fits(ledger) {
+        if fits(&given_back(ledger), ledger) {
             least = ledger;
         } else {
             below = ledger;
         }
     }
-    let mut needs = given_back(least);
+    let mut needs = Some(staged_in(sample, options, ledger, true, found))
+        .filter(|kept| ledger > least && fits(kept, ledger))
+        .unwrap_or_else(|| given_back(least));
     let filling = &mut needs.stages[FILLING];
-    let left = least.saturating_sub(filling.held());
+    let left = least.saturating_sub(filling.held(rounding));
     for items in filling.needs.iter_mut().filter(|n| n.name == ITEMS) {
         items.least = left;
         items.most = items.most.map(|most| most.max(left));
@@ -790,8 +865,8 @@ fn staged_in(
         tally: sample.tally,
         problems: sample.problems,
         rows: sample.rows,
-        // The planner rounds every array of a plan.
-        rounding: Rounding::NONE,
+        // Before the read the planner rounds every array of the plan.
+        rounding: found.map_or(Rounding::NONE, |f| f.rounding),
         cache_rows: TUNING.cache_rows,
     };
     let nodes = sample.nodes;
@@ -869,18 +944,31 @@ fn staged_in(
     } else {
         0
     };
-    let hub = |rows: u64| Lengths::Known {
-        items: sampled,
-        longest: rows.min(sampled).min(1 << tuning.segment_bits),
+    // On an undirected graph only a node whose rows are all loops may have no item.
+    let empty = match (graph.directed, graph.self_loops) {
+        (true, _) => nodes,
+        (false, SelfLoops::Drop) => sample.loops,
+        (false, SelfLoops::Keep) => 0,
+    };
+    let bounds = |longest: [u64; 2]| {
+        let mean = sampled.div_ceil(nodes.max(1));
+        let most = sampled.min(1 << tuning.segment_bits);
+        let [longest, next] = longest.map(|rows| rows.max(mean).min(most));
+        Lengths::Known(Bounds {
+            items: sampled,
+            longest,
+            next: next.min(sampled - longest),
+            empty,
+        })
     };
     let nodes = u32::try_from(nodes).unwrap_or(u32::MAX);
     let cut = Cut {
-        lengths: hub(if graph.directed {
+        lengths: bounds(if graph.directed {
             sample.hubs.sources
         } else {
             sample.hubs.either
         }),
-        in_lengths: (ends == Ends::Counted).then(|| hub(sample.hubs.targets)),
+        in_lengths: (ends == Ends::Counted).then(|| bounds(sample.hubs.targets)),
         nodes,
         shape,
         sizes,
@@ -920,13 +1008,22 @@ fn staged_in(
     let [of_filling, of_writing] = cut.beyond_cut(threads, ledger, mapped);
     filling.needs.extend(of_filling.into_iter().map(planned));
     writing.needs.extend(of_writing.into_iter().map(planned));
-    filling.arrays += 2 + widen(threads);
-    writing.arrays += 3;
+    let [of_filling, of_writing] = arrays(threads);
+    filling.arrays += of_filling;
+    // The two buffers of each task of the graph identity's pass.
+    let of_tasks = shape.unrounded(2 * widen(threads));
+    writing.arrays += of_writing + of_tasks;
     let mut next = cut.transposition(threads, ledger);
     for stage in &mut next {
+        // Those buffers, or as many for the out-lists in flight, and the item counts.
+        stage.arrays += of_tasks + shape.unrounded(1);
         stage.needs = stage.needs.iter().copied().map(planned).collect();
     }
-    let stages = with_transposition([identifiers, counting, filling, writing], next);
+    let stages = with_transposition(
+        [identifiers, counting, filling, writing],
+        next,
+        shape.rounding,
+    );
     BuildNeeds {
         stages: stages.into(),
         working_bytes,
@@ -941,7 +1038,11 @@ fn staged_in(
 /// `stages`, those of the transposition that follows, `next`, each in the place of the one
 /// of its moment where it holds more: its items are sent to their buckets as those of the
 /// out-adjacency are, and its other stages come once those are written.
-fn with_transposition(mut stages: [BuildStage; 4], next: Vec<BuildStage>) -> [BuildStage; 4] {
+fn with_transposition(
+    mut stages: [BuildStage; 4],
+    next: Vec<BuildStage>,
+    rounding: Rounding,
+) -> [BuildStage; 4] {
     let [.., filling, writing] = &mut stages;
     for stage in next {
         let place = if stage.name == filling.name {
@@ -949,7 +1050,7 @@ fn with_transposition(mut stages: [BuildStage; 4], next: Vec<BuildStage>) -> [Bu
         } else {
             &mut *writing
         };
-        if stage.held() > place.held() {
+        if stage.held(rounding) > place.held(rounding) {
             *place = BuildStage {
                 name: place.name,
                 ..stage
@@ -989,10 +1090,12 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
     let sets = shape.sets(threads);
     let digests = BuildNeed::exact(DIGESTS, digests);
     let reading = BuildNeed::exact(READING, shape.reading(threads, sizes));
-    // A block of mapped rows for each piece (`Rows::new`), the digests and the
+    // The text and the mapped rows of each block in flight, a block of mapped rows for each
+    // piece (`Rows::new`), the digests and the
     // dictionary, and the blocks of a range the dictionary places: the arrays a page
     // backend rounds.
-    let maps = |mapped| if mapped > 0 { shape.pieces() } else { 0 };
+    let maps = |mapped| shape.unrounded(if mapped > 0 { shape.pieces() } else { 0 });
+    let in_flight = shape.unrounded(2 * sets);
     let stage = |name, needs, arrays| BuildStage {
         name,
         needs,
@@ -1011,7 +1114,7 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
                 ),
                 working,
             ],
-            sets + 1 + widen(PLACING_BLOCKS),
+            in_flight + 1 + widen(PLACING_BLOCKS),
         ),
         stage(
             "counting",
@@ -1021,7 +1124,7 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
                 dictionary,
                 BuildNeed::exact(MAPPED, counted),
             ],
-            sets + maps(counted) + 3,
+            in_flight + maps(counted) + 3,
         ),
         stage(
             "filling",
@@ -1031,7 +1134,7 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
                 dictionary,
                 BuildNeed::exact(MAPPED, filled),
             ],
-            sets + maps(filled) + 1,
+            in_flight + maps(filled) + 1,
         ),
         stage("writing", vec![digests, dictionary], 1),
     ]
@@ -1155,10 +1258,12 @@ impl Cut<'_> {
         // arrays left are the resident items, each thread's batch, and the reader of a
         // spill file.
         let mut stages = [identifiers, counting, filling, writing];
-        for (stage, arrays) in stages.iter_mut().zip([0, 0, 2 + widen(threads), 3]) {
+        let [of_filling, of_writing] = arrays(threads);
+        for (stage, arrays) in stages.iter_mut().zip([0, 0, of_filling, of_writing]) {
             stage.arrays = arrays;
         }
-        let stages = with_transposition(stages, self.transposition(threads, ledger));
+        let stages =
+            with_transposition(stages, self.transposition(threads, ledger), shape.rounding);
         let items = self.lengths.items();
         BuildNeeds {
             stages: stages.into(),
@@ -1234,11 +1339,12 @@ impl Cut<'_> {
         threads: usize,
         ledger: u64,
     ) -> Result<(), BuildError> {
+        let rounding = self.shape.rounding;
         let stages = self.transposition(threads, ledger);
-        match stages.iter().find(|stage| stage.held() > ledger) {
+        match stages.iter().find(|stage| stage.held(rounding) > ledger) {
             Some(stage) => Err(BuildError::Budget(InsufficientBudget::new(
                 "the in-adjacency",
-                stage.held(),
+                stage.held(rounding),
                 ledger,
             ))),
             None => Ok(()),

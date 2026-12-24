@@ -12,6 +12,57 @@ fn forced(m: &Machine) -> Force {
     }
 }
 
+/// Where a build runs: its threads, and whether its arrays hold whole pages, as those of
+/// the page backend of a native build do, or their sizes. What a refusal names holds on
+/// both.
+#[derive(Clone, Copy, Debug)]
+struct Host {
+    cores: usize,
+    paged: bool,
+}
+
+impl From<usize> for Host {
+    fn from(cores: usize) -> Self {
+        Self {
+            cores,
+            paged: false,
+        }
+    }
+}
+
+impl Host {
+    /// `cores` threads without and with pages.
+    fn both(cores: usize) -> [Self; 2] {
+        [false, true].map(|paged| Self { cores, paged })
+    }
+
+    fn on_one(self) -> Self {
+        Self { cores: 1, ..self }
+    }
+
+    fn pages(self) -> Pages {
+        fn rounding() -> Rounding {
+            Rounding {
+                from: 128 << 10,
+                page: 4 << 10,
+            }
+        }
+        if self.paged {
+            Pages::HEAP.with_rounding(rounding)
+        } else {
+            Pages::HEAP
+        }
+    }
+
+    fn machine(self) -> Machine {
+        Machine {
+            cores: threads(self.cores),
+            pages: self.pages().rounding(),
+            ..machine()
+        }
+    }
+}
+
 /// The input of a build of `rows` random rows of `nodes` identifiers, read in blocks of
 /// `block` bytes, and its text.
 fn build_input(rows: u64, nodes: u64, block: usize, directed: bool) -> (Vec<u8>, BuildInput) {
@@ -396,8 +447,14 @@ impl everygraph_ingest::build::Progress for Rival<'_> {
 
 /// The build of `text`, read in blocks of `block` bytes, as `input` on `cores` threads
 /// within `budget` ([`Built`]).
-fn gated(text: &[u8], block: usize, input: &BuildInput, cores: usize, budget: u64) -> Built {
-    gated_with(text, block, input, cores, budget, &|_| {})
+fn gated(
+    text: &[u8],
+    block: usize,
+    input: &BuildInput,
+    host: impl Into<Host>,
+    budget: u64,
+) -> Built {
+    gated_with(text, block, input, host.into(), budget, &|_| {})
 }
 
 /// [`gated`], calling `at_cut` at the cut ([`Rival`]).
@@ -405,11 +462,11 @@ fn gated_with(
     text: &[u8],
     block: usize,
     input: &BuildInput,
-    cores: usize,
+    host: Host,
     budget: u64,
     at_cut: &(dyn Fn(&everygraph_ingest::build::Cut<'_>) + Sync),
 ) -> Built {
-    measured(text, block, input, cores, budget, at_cut, false).0
+    measured(text, block, input, host, budget, at_cut, false).0
 }
 
 /// [`gated`] of identifiers that may be chosen against the dictionary's hash: the
@@ -419,10 +476,10 @@ fn gated_replanning(
     text: &[u8],
     block: usize,
     input: &BuildInput,
-    cores: usize,
+    host: Host,
     budget: u64,
 ) -> Built {
-    measured(text, block, input, cores, budget, &|_| {}, true).0
+    measured(text, block, input, host, budget, &|_| {}, true).0
 }
 
 /// [`gated_with`], and the two figures a read's result compares (P-9): the most the
@@ -432,7 +489,7 @@ fn measured(
     text: &[u8],
     block: usize,
     input: &BuildInput,
-    cores: usize,
+    host: Host,
     budget: u64,
     at_cut: &(dyn Fn(&everygraph_ingest::build::Cut<'_>) + Sync),
     replanning: bool,
@@ -440,15 +497,12 @@ fn measured(
     use everygraph_ingest::build::{Silent, build};
     use everygraph_ingest::hooks::open_with_chunk;
     use everygraph_ingest::ids::MemoryScratch;
-    let m = Machine {
-        cores: threads(cores),
-        ..machine()
-    };
+    let m = host.machine();
     let plan = planner::build(input, &m, &request(budget, forced(&m))).unwrap();
     if !plan.fits() {
         return (Built::Before, 0, 0);
     }
-    let root = planner::process_ledger(budget, Pages::HEAP).unwrap();
+    let root = planner::process_ledger(budget, host.pages()).unwrap();
     let (plan, claim) = plan.admit(&root).unwrap();
     let memory = Memory::from(Arc::clone(&claim));
     let reader = open_with_chunk(MemorySource::new(text), &text_options(text), block);
@@ -459,7 +513,7 @@ fn measured(
         at_cut,
         others: [OnceLock::new(), OnceLock::new()],
     };
-    let built = par::with_threads(threads(cores), || {
+    let built = par::with_threads(threads(host.cores), || {
         let sink = MemorySource::new(Vec::new());
         build(
             &reader.unwrap(),
@@ -747,18 +801,19 @@ fn a_build_below_its_least_is_refused_before_its_first_read() {
 /// names those threads in its ways: each way followed as written, its budget and its
 /// threads as the most threads, completes, or is refused at the next checkpoint with a
 /// way that does. A way that named the budget alone would let the build planned again
-/// take more threads, which that budget does not hold. 250,000 rows `i i+1000000` in one
-/// block, on up to 8 threads, at budgets between the least on one thread and the least on
-/// eight.
+/// take more threads, which that budget does not hold. 250,000 rows `i i+1000000` and a
+/// hub that only the cut knows ([`with_late_hubs`]), on up to 8 threads, at budgets between
+/// the least on one thread and the least on eight.
 #[test]
 fn a_way_of_a_build_whose_threads_fell_completes_as_written() {
     use everygraph_ingest::build::{Silent, build};
     use everygraph_ingest::hooks::open_with_chunk;
     use everygraph_ingest::ids::MemoryScratch;
-    let text: Vec<u8> = (0..250_000_u64)
+    let wide: Vec<u8> = (0..250_000_u64)
         .flat_map(|i| format!("{i} {}\n", i + 1_000_000).into_bytes())
         .collect();
-    let block = 1 << 22;
+    let text = with_late_hubs(wide, 1, 1_500_000, false);
+    let block = 1 << 20;
     let input = {
         let reader = open_with_chunk(MemorySource::new(&text[..]), &text_options(&text), block);
         let sample = everygraph_ingest::build::Sample::of(&reader.unwrap())
@@ -851,12 +906,11 @@ fn a_way_of_a_build_whose_threads_fell_completes_as_written() {
     );
 }
 
-/// The smallest budget a build of `input` on `cores` threads is admitted in.
-fn admitted_least(input: &BuildInput, cores: usize) -> u64 {
-    let m = Machine {
-        cores: threads(cores),
-        ..machine()
-    };
+/// The smallest budget a build of `input` on `host` is admitted in: the one that the
+/// refusal of the budget a byte below names.
+fn admitted_least(input: &BuildInput, host: impl Into<Host>) -> u64 {
+    let host = host.into();
+    let m = host.machine();
     let admits = |b| {
         planner::build(input, &m, &request(b, forced(&m)))
             .unwrap()
@@ -870,6 +924,9 @@ fn admitted_least(input: &BuildInput, cores: usize) -> u64 {
         }
         step /= 2;
     }
+    let below = planner::build(input, &m, &request(admitted - 1, forced(&m))).unwrap();
+    let named = below.refusal().unwrap().shortfall.as_ref().unwrap();
+    assert_eq!(named.needs_bytes, admitted, "{host:?}: the budget named");
     admitted
 }
 
@@ -891,28 +948,39 @@ fn admitted_least(input: &BuildInput, cores: usize) -> u64 {
 /// identifiers are read names the least that reaches the cut, and its way on one thread
 /// reaches the cut on one thread. Identifiers not chosen against the hash never make the
 /// dictionary fail on its budget.
-fn decided_at_its_cut(case: &Case, (between, above): (u64, u64)) -> Result<(), TestCaseError> {
+fn decided_at_its_cut(case: &Case, paged: bool, budgets: (u64, u64)) -> Result<(), TestCaseError> {
     let (text, input) = case.input();
-    let (block, cores) = (case.block, case.cores);
-    let follows = case.directed && case.in_adjacency;
-    let m = Machine {
-        cores: threads(cores),
-        ..machine()
+    let host = Host {
+        cores: case.cores,
+        paged,
     };
-    let admitted = admitted_least(&input, cores);
-    prop_assert_eq!(
-        gated(&text, block, &input, cores, admitted - 1),
-        Built::Before
-    );
+    decided(&text, &input, case.block, host, budgets).map(|_| ())
+}
+
+/// [`decided_at_its_cut`] for the build of `text` as `input` on `host`: the checkpoints
+/// that refused it, each at the budget the one before names.
+fn decided(
+    text: &[u8],
+    input: &BuildInput,
+    block: usize,
+    host: Host,
+    (between, above): (u64, u64),
+) -> Result<Vec<At>, TestCaseError> {
+    let cores = host.cores;
+    let follows = input.options.graph.directed && input.options.in_adjacency;
+    let mut refused = Vec::new();
+    let m = host.machine();
+    let admitted = admitted_least(input, host);
+    prop_assert_eq!(gated(text, block, input, host, admitted - 1), Built::Before);
     let mut reach = admitted;
     // What the plan of what was counted says at the cut, budget by budget, and the
     // smallest budget it fits.
     let swept: Mutex<(Vec<(u64, bool)>, u64)> = Mutex::new((Vec::new(), 0));
     let named = loop {
         let sweep = |cut: &everygraph_ingest::build::Cut<'_>| {
-            let plan = planner::build(&input, &m, &request(reach, forced(&m))).unwrap();
+            let plan = planner::build(input, &m, &request(reach, forced(&m))).unwrap();
             let at = |b: u64| {
-                let plan = planner::build(&input, &m, &request(b, forced(&m))).unwrap();
+                let plan = planner::build(input, &m, &request(b, forced(&m))).unwrap();
                 plan.counted(cut).fits()
             };
             let s = plan
@@ -926,7 +994,7 @@ fn decided_at_its_cut(case: &Case, (between, above): (u64, u64)) -> Result<(), T
             points.retain(|&b| b >= reach);
             *swept.lock().unwrap() = (points.into_iter().map(|b| (b, at(b))).collect(), s);
         };
-        match gated_with(&text, block, &input, cores, reach, &sweep) {
+        match gated_with(text, block, input, host, reach, &sweep) {
             // The least that reaches the cut, which the build reaches there.
             Built::AtCut(named) if named.identifiers => {
                 prop_assert!(
@@ -937,7 +1005,7 @@ fn decided_at_its_cut(case: &Case, (between, above): (u64, u64)) -> Result<(), T
                 );
                 // The way on one thread reaches the cut there.
                 if let Some(one) = named.one {
-                    let alone = gated(&text, block, &input, 1, one);
+                    let alone = gated(text, block, input, host.on_one(), one);
                     prop_assert!(
                         matches!(alone, Built::Done(..))
                             || matches!(alone, Built::AtCut(n) if !n.identifiers),
@@ -946,6 +1014,7 @@ fn decided_at_its_cut(case: &Case, (between, above): (u64, u64)) -> Result<(), T
                         alone
                     );
                 }
+                refused.push(named.at());
                 reach = named.needs;
             }
             Built::AtCut(named) => break Some(named),
@@ -978,7 +1047,8 @@ fn decided_at_its_cut(case: &Case, (between, above): (u64, u64)) -> Result<(), T
     let (from, named) = match named {
         Some(n) if !n.exact => {
             prop_assert!(follows, "not exact without an in-adjacency: {:?}", n);
-            match gated(&text, block, &input, cores, n.needs) {
+            refused.push(n.at());
+            match gated(text, block, input, host, n.needs) {
                 Built::AtCut(then) => {
                     prop_assert!(then.exact, "at {}: {:?}", n.needs, then);
                     (n.needs, Some(then))
@@ -989,24 +1059,25 @@ fn decided_at_its_cut(case: &Case, (between, above): (u64, u64)) -> Result<(), T
         }
         named => (reach, named),
     };
+    refused.extend(named.map(|n| n.at()));
     let least = named.map_or(from, |n| n.needs);
-    let at_least = match gated(&text, block, &input, cores, least) {
+    let at_least = match gated(text, block, input, host, least) {
         Built::Done(bytes) => bytes,
         other => return Err(TestCaseError::fail(format!("at {least}: {other:?}"))),
     };
-    let options = *planner::build(&input, &m, &request(least, forced(&m)))
+    let options = *planner::build(input, &m, &request(least, forced(&m)))
         .unwrap()
         .options();
     let with = BuildInput {
         options,
         ..input.clone()
     };
-    let bytes = unlimited(&text, block, &with, cores);
+    let bytes = unlimited(text, block, &with, cores);
     prop_assert!(
         at_least == bytes,
         "the graph differs from the one built with no limit"
     );
-    let larger = gated(&text, block, &input, cores, least + above);
+    let larger = gated(text, block, input, host, least + above);
     prop_assert!(
         larger == Built::Done(bytes),
         "at {} + {}: {:?}",
@@ -1017,7 +1088,7 @@ fn decided_at_its_cut(case: &Case, (between, above): (u64, u64)) -> Result<(), T
     if let Some(named) = named {
         // The same S at every budget below it that reaches its checkpoint.
         for b in [least - 1, from + (least - from) * between / 1_000] {
-            let at = gated(&text, block, &input, cores, b);
+            let at = gated(text, block, input, host, b);
             prop_assert!(
                 matches!(at, Built::AtCut(n) if n.needs == least && n.exact),
                 "at {}: {:?}",
@@ -1026,7 +1097,7 @@ fn decided_at_its_cut(case: &Case, (between, above): (u64, u64)) -> Result<(), T
             );
         }
         if let Some(one) = named.one {
-            let alone = gated(&text, block, &input, 1, one);
+            let alone = gated(text, block, input, host.on_one(), one);
             prop_assert!(
                 matches!(alone, Built::Done(..)),
                 "1 thread at {}: {:?}",
@@ -1035,7 +1106,7 @@ fn decided_at_its_cut(case: &Case, (between, above): (u64, u64)) -> Result<(), T
             );
         }
     }
-    Ok(())
+    Ok(refused)
 }
 
 /// [`decided_at_its_cut`] on random inputs ([`inputs`]), in four runs at once: a case
@@ -1055,9 +1126,10 @@ fn a_build_is_decided_at_its_cut_with_the_exact_smallest_budget() {
             .map(|_| {
                 scope.spawn(|| {
                     let mut runner = TestRunner::new(config.clone());
-                    let run = runner.run(&(inputs(), budgets.clone()), |(case, budgets)| {
-                        decided_at_its_cut(&case, budgets)
-                    });
+                    let run = runner.run(
+                        &(inputs(), any::<bool>(), budgets.clone()),
+                        |(case, paged, budgets)| decided_at_its_cut(&case, paged, budgets),
+                    );
                     if let Err(failed) = run {
                         panic!("{failed}\n{runner}");
                     }
@@ -1094,7 +1166,67 @@ fn the_inputs_that_failed_once_are_decided_at_their_cut() {
         case(687, 218_545, 8_931, false, Names::INTEGERS, 1),
         case(1, 2, 4_096, false, Names::INTEGERS, 2),
     ] {
-        decided_at_its_cut(&c, (0, 0)).unwrap();
+        for paged in [false, true] {
+            decided_at_its_cut(&c, paged, (0, 0)).unwrap();
+        }
+    }
+}
+
+/// The budgets that a build's refusals name hold on inputs whose lists take the memory
+/// apart in every way: a path, whose rounds are many and whose buckets are full; the same,
+/// directed; rows sorted by their source; text identifiers; and random rows with a hub at
+/// their end, which only the cut knows. On 1, 4 and 16 threads, [`decided`]: one byte below
+/// each budget named the build is refused, there it goes on, and at every larger one it
+/// completes. Where no list is long, no cut refuses what the checkpoint of the identifiers
+/// lets through.
+#[test]
+fn the_budgets_a_build_names_hold_whatever_the_lists() {
+    use everygraph_ingest::build::{BuildOptions, Duplicates, GraphOptions};
+    let rows = |rows: &mut dyn Iterator<Item = (u64, u64)>, name: &str| {
+        rows.flat_map(|(s, t)| format!("{name}{s}\t{name}{t}\n").into_bytes())
+            .collect::<Vec<u8>>()
+    };
+    let random = |n: u64, nodes: u64| {
+        let mut state = n;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) % nodes
+        };
+        (0..n).map(move |_| (next(), next())).collect::<Vec<_>>()
+    };
+    let path = rows(&mut (0..300_000).map(|i| (i, i + 1)), "");
+    let mut sorted = random(400_000, 50_000);
+    sorted.sort_unstable();
+    let sorted = rows(&mut sorted.into_iter(), "");
+    let text = rows(&mut random(150_000, 80_000).into_iter(), "node-");
+    let hub = (0..400_000).map(|i| (1_000 + i % 20_000, 7));
+    let hub = rows(&mut random(120_000, 50_000).into_iter().chain(hub), "");
+    let events = Duplicates::Events;
+    for (name, text, directed, duplicates, long) in [
+        ("path", &path, false, events, false),
+        ("directed path", &path, true, events, false),
+        ("sorted rows", &sorted, false, events, false),
+        ("text", &text, false, events, false),
+        ("hub", &hub, true, events, true),
+        ("hub, collapsed", &hub, true, Duplicates::Collapse, true),
+    ] {
+        let graph = GraphOptions {
+            directed,
+            duplicates,
+            ..GraphOptions::default()
+        };
+        let block = 1 << 20;
+        let input = input_of(text, block, BuildOptions::new(graph, threads(1)));
+        for host in [1, 4, 16].into_iter().flat_map(Host::both) {
+            let refused = decided(text, &input, block, host, (500, 150_000));
+            let refused = refused.unwrap_or_else(|e| panic!("{name}, {host:?}: {e}"));
+            assert!(
+                long || refused.iter().all(|&at| at == At::Identifiers),
+                "{name}, {host:?}: {refused:?}"
+            );
+        }
     }
 }
 
@@ -1135,12 +1267,14 @@ fn builds_reach_their_cut_at_the_least_they_are_admitted_in() {
         case(3_000, 50_000, 1 << 20, (false, false), Names::Tail, 1),
     ] {
         let (text, input) = c.input();
-        let least = admitted_least(&input, c.cores);
-        let at = gated(&text, c.block, &input, c.cores, least);
-        assert!(
-            matches!(at, Built::Done(_) | Built::AtCut(_)),
-            "{c:?} at {least}: {at:?}"
-        );
+        for host in Host::both(c.cores) {
+            let least = admitted_least(&input, host);
+            let at = gated(&text, c.block, &input, host, least);
+            assert!(
+                matches!(at, Built::Done(_) | Built::AtCut(_)),
+                "{c:?}, {host:?} at {least}: {at:?}"
+            );
+        }
     }
 }
 
@@ -1187,13 +1321,17 @@ fn a_build_whose_first_block_undercounts_its_identifiers_is_decided_once_they_ar
     };
     for c in [long_first, plain] {
         let (text, input) = c.input();
-        let least = admitted_least(&input, c.cores);
-        let at = gated(&text, c.block, &input, c.cores, least);
-        assert!(
-            matches!(at, Built::AtCut(n) if n.at() == At::Identifiers && !n.exact),
-            "{c:?} at {least}: {at:?}"
-        );
-        decided_at_its_cut(&c, (0, 0)).unwrap();
+        for host in Host::both(c.cores) {
+            let least = admitted_least(&input, host);
+            let at = gated(&text, c.block, &input, host, least);
+            assert!(
+                matches!(at, Built::AtCut(n) if n.at() == At::Identifiers && !n.exact),
+                "{c:?}, {host:?} at {least}: {at:?}"
+            );
+        }
+        for paged in [false, true] {
+            decided_at_its_cut(&c, paged, (0, 0)).unwrap();
+        }
     }
 }
 
@@ -1205,7 +1343,7 @@ fn a_build_whose_first_block_undercounts_its_identifiers_is_decided_once_they_ar
 fn refused_from_its_least(
     text: &[u8],
     block: usize,
-    cores: usize,
+    host: impl Into<Host>,
     kind: Option<everygraph_ingest::ids::KeyKind>,
     replanning: bool,
 ) -> Vec<At> {
@@ -1213,18 +1351,19 @@ fn refused_from_its_least(
     let mut options = BuildOptions::new(GraphOptions::default(), threads(1));
     options.ids.kind = kind;
     let input = input_of(text, block, options);
-    let mut budget = admitted_least(&input, cores);
+    let host = host.into();
+    let mut budget = admitted_least(&input, host);
     let mut refused = Vec::new();
     while refused.len() < 4 {
         let built = if replanning {
-            gated_replanning(text, block, &input, cores, budget)
+            gated_replanning(text, block, &input, host, budget)
         } else {
-            gated(text, block, &input, cores, budget)
+            gated(text, block, &input, host, budget)
         };
         match built {
             Built::Done(bytes) => {
                 assert!(
-                    bytes == unlimited(text, block, &input, cores),
+                    bytes == unlimited(text, block, &input, host.cores),
                     "at {budget}"
                 );
                 return refused;
@@ -1278,8 +1417,10 @@ fn long_identifiers_a_sketch_keeps_none_of_complete_at_the_budget_named() {
     use everygraph_ingest::ids::KeyKind;
     for prefix in ["n24_", "n468_"] {
         let text = rare_long(prefix);
-        let refused = refused_from_its_least(&text, 1 << 20, 2, Some(KeyKind::Bytes), false);
-        assert_eq!(refused, [At::Identifiers], "{prefix}");
+        for host in Host::both(2) {
+            let refused = refused_from_its_least(&text, 1 << 20, host, Some(KeyKind::Bytes), false);
+            assert_eq!(refused, [At::Identifiers], "{prefix}, {host:?}");
+        }
     }
 }
 
@@ -1359,8 +1500,11 @@ fn identifiers_chosen_against_the_hash_complete_at_a_budget_named() {
         (every_seed, &decided[..]),
         (both_halves, &[At::Identifiers, At::Replanned][..]),
     ] {
-        let from_its_least = refused_from_its_least(&text, 64 << 10, 2, Some(KeyKind::Bytes), true);
-        assert_eq!(from_its_least, refused);
+        for host in Host::both(2) {
+            let from_its_least =
+                refused_from_its_least(&text, 64 << 10, host, Some(KeyKind::Bytes), true);
+            assert_eq!(from_its_least, refused, "{host:?}");
+        }
     }
 }
 
@@ -1432,20 +1576,30 @@ fn integers_after_two(n: u64, step: u64) -> Vec<u8> {
 fn a_bitmap_larger_than_the_first_block_gives_is_decided_at_a_checkpoint() {
     for cores in [1, 4] {
         let text = sparse_after_a_dense_block();
-        let refused = refused_from_its_least(&text, 1 << 20, cores, None, false);
-        assert_eq!(refused, [At::Cut], "{cores} threads");
+        for host in Host::both(cores) {
+            let refused = refused_from_its_least(&text, 1 << 20, host, None, false);
+            assert_eq!(refused, [At::Cut], "{host:?}");
+        }
     }
     for step in [48, 1_000] {
         let text = integers_after_two(2_000_000, step);
-        let refused = refused_from_its_least(&text, 64 << 10, 2, None, false);
-        assert_eq!(refused, [At::Identifiers], "{step} apart");
+        for host in Host::both(2) {
+            let refused = refused_from_its_least(&text, 64 << 10, host, None, false);
+            assert_eq!(refused, [At::Identifiers], "{step} apart, {host:?}");
+        }
     }
     let mut text = sparse_block('5', '7', 4 << 20);
     for k in 1..=6_000_u64 {
         text.extend_from_slice(format!("0{:>2000}\n", k * 65_536).as_bytes());
     }
-    let refused = refused_from_its_least(&text, 4 << 20, 1, None, false);
-    assert_eq!(refused, [At::Identifiers], "one worker beside a block");
+    for host in Host::both(1) {
+        let refused = refused_from_its_least(&text, 4 << 20, host, None, false);
+        assert_eq!(
+            refused,
+            [At::Identifiers],
+            "one worker beside a block, {host:?}"
+        );
+    }
 }
 
 /// A budget above the machine is a usage error (P-16), the machine's whole memory is
@@ -1566,50 +1720,40 @@ fn a_single_block_build_completes_at_its_least_and_no_lower() {
             let mut options = everygraph_ingest::build::BuildOptions::new(graph, threads(cores));
             options.in_adjacency = false;
             let input = BuildInput { sample, options };
-            let m = Machine {
-                cores: threads(cores),
-                ..machine()
-            };
-            let admits = |b| planner::build(&input, &m, &request(b, forced(&m))).unwrap();
-            let mut reach = 0_u64;
-            let mut step = 1 << 32;
-            while step > 0 {
-                if !admits(reach + step - 1).fits() {
-                    reach += step;
+            for host in Host::both(cores) {
+                let m = host.machine();
+                let admits = |b| planner::build(&input, &m, &request(b, forced(&m))).unwrap();
+                let reach = admitted_least(&input, host);
+                let named = match gated(&text, block, &input, host, reach) {
+                    Built::AtCut(named) => Some(named),
+                    Built::Done(..) => None,
+                    other => panic!("{host:?} at {reach}: {other:?}"),
+                };
+                let least = match named {
+                    Some(named) => named.needs,
+                    None => reach,
+                };
+                let at = gated(&text, block, &input, host, least);
+                assert!(matches!(at, Built::Done(..)), "{host:?}: {least}: {at:?}");
+                let below = gated(&text, block, &input, host, least - 1);
+                if least > reach {
+                    assert!(
+                        matches!(below, Built::AtCut(n) if n.needs == least && n.exact),
+                        "{host:?}: {below:?}"
+                    );
+                    let ledger = everygraph_core::ledger_within(least - 1, cores, FileBytes::NONE);
+                    let memory =
+                        Memory::from(Arc::new(Budget::new(ledger).with_pages(host.pages())));
+                    let sink = MemorySource::new(Vec::new());
+                    let options = *admits(least).options();
+                    let plain = par::with_threads(threads(cores), || {
+                        build(&reader, &options, &memory, &MemoryScratch, sink, &Silent).map(|_| ())
+                    })
+                    .unwrap();
+                    assert!(plain.is_err(), "{host:?}, {directed}: {}", least - 1);
+                } else {
+                    assert_eq!(below, Built::Before, "{host:?}");
                 }
-                step /= 2;
-            }
-            let named = match gated(&text, block, &input, cores, reach) {
-                Built::AtCut(named) => Some(named),
-                Built::Done(..) => None,
-                other => panic!("{cores} threads at {reach}: {other:?}"),
-            };
-            let least = match named {
-                Some(named) => named.needs,
-                None => reach,
-            };
-            let at = gated(&text, block, &input, cores, least);
-            assert!(
-                matches!(at, Built::Done(..)),
-                "{cores} threads: {least}: {at:?}"
-            );
-            let below = gated(&text, block, &input, cores, least - 1);
-            if least > reach {
-                assert!(
-                    matches!(below, Built::AtCut(n) if n.needs == least && n.exact),
-                    "{cores} threads: {below:?}"
-                );
-                let ledger = everygraph_core::ledger_within(least - 1, cores, FileBytes::NONE);
-                let memory = Memory::from(Arc::new(Budget::new(ledger)));
-                let sink = MemorySource::new(Vec::new());
-                let options = *admits(least).options();
-                let plain = par::with_threads(threads(cores), || {
-                    build(&reader, &options, &memory, &MemoryScratch, sink, &Silent).map(|_| ())
-                })
-                .unwrap();
-                assert!(plain.is_err(), "{cores} threads, {directed}: {}", least - 1);
-            } else {
-                assert_eq!(below, Built::Before, "{cores} threads");
             }
         }
     }
@@ -1623,20 +1767,20 @@ fn a_single_block_build_completes_at_its_least_and_no_lower() {
 ///
 /// The build fails, or is refused once its identifiers are read at the least named
 /// there.
-fn first_cut(text: &[u8], block: usize, input: &BuildInput, cores: usize) -> (Option<Named>, u64) {
-    let mut least = admitted_least(input, cores);
-    let mut built = gated(text, block, input, cores, least);
+fn first_cut(text: &[u8], block: usize, input: &BuildInput, host: Host) -> (Option<Named>, u64) {
+    let mut least = admitted_least(input, host);
+    let mut built = gated(text, block, input, host, least);
     if let Built::AtCut(named) = built
         && named.identifiers
         && named.needs > least
     {
         least = named.needs;
-        built = gated(text, block, input, cores, least);
+        built = gated(text, block, input, host, least);
     }
     match built {
         Built::AtCut(named) if !named.identifiers => (Some(named), least),
         Built::Done(..) => (None, least),
-        other => panic!("{cores} threads at {least}: {other:?}"),
+        other => panic!("{host:?} at {least}: {other:?}"),
     }
 }
 
@@ -1648,14 +1792,11 @@ const MAPPING: [&str; 2] = ["counting", "filling"];
 /// each stage of [`MAPPING`], as the plan of what `cut` counts says.
 fn keeps_rows(
     input: &BuildInput,
-    cores: usize,
+    host: Host,
     budget: u64,
     cut: &everygraph_ingest::build::Cut<'_>,
 ) -> [bool; 2] {
-    let m = Machine {
-        cores: threads(cores),
-        ..machine()
-    };
+    let m = host.machine();
     let plan = planner::build(input, &m, &request(budget, forced(&m))).unwrap();
     let counted = plan.counted(cut);
     MAPPING.map(|name| {
@@ -1673,14 +1814,14 @@ fn gated_keeps(
     text: &[u8],
     block: usize,
     input: &BuildInput,
-    cores: usize,
+    host: Host,
     budget: u64,
 ) -> (Built, Option<[bool; 2]>) {
     let kept = Mutex::new(None);
     let at_cut = |cut: &everygraph_ingest::build::Cut<'_>| {
-        *kept.lock().unwrap() = Some(keeps_rows(input, cores, budget, cut));
+        *kept.lock().unwrap() = Some(keeps_rows(input, host, budget, cut));
     };
-    let built = gated_with(text, block, input, cores, budget, &at_cut);
+    let built = gated_with(text, block, input, host, budget, &at_cut);
     (built, kept.into_inner().unwrap())
 }
 
@@ -1692,13 +1833,13 @@ fn keeps_from(
     text: &[u8],
     block: usize,
     input: &BuildInput,
-    cores: usize,
+    host: Host,
     least: u64,
 ) -> [Option<u64>; 2] {
     let found = Mutex::new([None; 2]);
     let at_cut = |cut: &everygraph_ingest::build::Cut<'_>| {
         *found.lock().unwrap() = [0, 1].map(|stage| {
-            let keeps = |b| keeps_rows(input, cores, b, cut)[stage];
+            let keeps = |b| keeps_rows(input, host, b, cut)[stage];
             let (mut below, mut above) = (least, least + (128 << 20));
             if keeps(below) || !keeps(above) {
                 return None;
@@ -1714,7 +1855,7 @@ fn keeps_from(
             Some(above)
         });
     };
-    gated_with(text, block, input, cores, least, &at_cut);
+    gated_with(text, block, input, host, least, &at_cut);
     found.into_inner().unwrap()
 }
 
@@ -1735,21 +1876,29 @@ fn keeps_from(
 ///   its smallest budget to 32 MiB above it).
 #[test]
 fn builds_complete_at_every_budget_from_their_least() {
-    let done = |text: &[u8], block, input: &BuildInput, cores, budget| {
-        let at = gated(text, block, input, cores, budget);
+    for paged in [false, true] {
+        complete_from_their_least(paged);
+    }
+}
+
+/// [`builds_complete_at_every_budget_from_their_least`] where the pages round or not.
+fn complete_from_their_least(paged: bool) {
+    let on = |cores| Host { cores, paged };
+    let done = |text: &[u8], block, input: &BuildInput, host: Host, budget| {
+        let at = gated(text, block, input, host, budget);
         assert!(
             matches!(at, Built::Done(..)),
-            "{cores} threads at {budget}: {at:?}"
+            "{host:?} at {budget}: {at:?}"
         );
     };
     let block = 2_860_849;
     let (text, mut input) = build_keys(165_279, 263_232, block, true, true);
     input.options.in_adjacency = false;
-    let switch = |text: &[u8], block, input: &BuildInput, cores| {
-        let (named, reach) = first_cut(text, block, input, cores);
+    let switch = |text: &[u8], block, input: &BuildInput, host: Host| {
+        let (named, reach) = first_cut(text, block, input, host);
         let least = named.map_or(reach, |n| n.needs);
-        let [Some(counting), Some(cut)] = keeps_from(text, block, input, cores, least) else {
-            panic!("{cores} threads: rows kept from no budget above the least {least}");
+        let [Some(counting), Some(cut)] = keeps_from(text, block, input, host, least) else {
+            panic!("{host:?}: rows kept from no budget above the least {least}");
         };
         assert!(
             least < counting && counting <= cut,
@@ -1768,27 +1917,27 @@ fn builds_complete_at_every_budget_from_their_least() {
         let mut budgets = budgets.to_vec();
         budgets.dedup();
         for budget in budgets {
-            let (built, kept) = gated_keeps(text, block, input, cores, budget);
+            let (built, kept) = gated_keeps(text, block, input, host, budget);
             assert!(
                 matches!(built, Built::Done(..)),
-                "{cores} threads at {budget}: {built:?}"
+                "{host:?} at {budget}: {built:?}"
             );
             assert_eq!(
                 kept,
                 Some([budget >= counting, budget >= cut]),
-                "{cores} threads at {budget}: switches {counting}, {cut}"
+                "{host:?} at {budget}: switches {counting}, {cut}"
             );
         }
         least
     };
-    switch(&text, block, &input, 4);
+    switch(&text, block, &input, on(4));
     let block = 1 << 20;
     let (text, input) = build_keys(270_000, 540_000, block, false, false);
-    let least = switch(&text, block, &input, 8);
+    let least = switch(&text, block, &input, on(8));
     // The budget a refusal types is rounded up to two digits (P-14): past it.
     let typed = least.next_multiple_of(10_u64.pow(least.ilog10() - 1));
     for budget in [least.midpoint(typed), typed, typed + (2 << 20)] {
-        done(&text, block, &input, 8, budget);
+        done(&text, block, &input, on(8), budget);
     }
 
     // The least a refusal names on one thread completes there, or reaches the cut and
@@ -1797,28 +1946,34 @@ fn builds_complete_at_every_budget_from_their_least() {
     let (text, input) = build_keys(40_000, 16_133, block, false, true);
     let text = with_late_hubs(text, 1, 400_000, true);
     let input = input_of(&text, block, input.options);
-    let at = gated(&text, block, &input, 4, admitted_least(&input, 4));
+    let at = gated(&text, block, &input, on(4), admitted_least(&input, on(4)));
     let Built::AtCut(Named { one: Some(one), .. }) = at else {
         panic!("a lower bound on one thread: {at:?}");
     };
-    match gated(&text, block, &input, 1, one) {
+    match gated(&text, block, &input, on(1), one) {
         Built::Done(..) => {}
-        Built::AtCut(named) if named.exact => done(&text, block, &input, 1, named.needs),
+        Built::AtCut(named) if named.exact => done(&text, block, &input, on(1), named.needs),
         other => panic!("1 thread at {one}: {other:?}"),
     }
 
     // Text identifiers on one thread.
     let block = 4096;
     let (text, input) = build_keys(12_538, 23_449, block, false, true);
-    let (named, reach) = first_cut(&text, block, &input, 1);
-    done(&text, block, &input, 1, named.map_or(reach, |n| n.needs));
+    let (named, reach) = first_cut(&text, block, &input, on(1));
+    done(
+        &text,
+        block,
+        &input,
+        on(1),
+        named.map_or(reach, |n| n.needs),
+    );
 
     let block = 1 << 20;
     let (text, input) = build_keys(200_000, 50_000, block, false, false);
-    let (named, reach) = first_cut(&text, block, &input, 1);
+    let (named, reach) = first_cut(&text, block, &input, on(1));
     let least = named.map_or(reach, |n| n.needs);
     for mib in [0, 2, 4, 6, 8, 10, 12, 16, 24, 32] {
-        done(&text, block, &input, 1, least + (mib << 20));
+        done(&text, block, &input, on(1), least + (mib << 20));
     }
 }
 
@@ -1846,28 +2001,30 @@ fn a_build_whose_dictionary_binds_once_its_identifiers_are_read_completes_at_the
         sample: Sample::of(&reader.unwrap()).unwrap().unwrap(),
         options,
     };
-    let least = admitted_least(&input, cores);
-    let at = gated(&text, block, &input, cores, least);
-    let Built::AtCut(Named {
-        identifiers: true,
-        needs,
-        exact: false,
-        ..
-    }) = at
-    else {
-        panic!("at {least}: {at:?}");
-    };
-    let below = gated(&text, block, &input, cores, needs - 1);
-    assert!(
-        matches!(below, Built::AtCut(Named { identifiers: true, needs: n, .. }) if n == needs),
-        "at {}: {below:?}",
-        needs - 1
-    );
-    let done = gated(&text, block, &input, cores, needs);
-    assert!(
-        done == Built::Done(unlimited(&text, block, &input, cores)),
-        "at {needs}: {done:?}"
-    );
+    for host in Host::both(cores) {
+        let least = admitted_least(&input, host);
+        let at = gated(&text, block, &input, host, least);
+        let Built::AtCut(Named {
+            identifiers: true,
+            needs,
+            exact: false,
+            ..
+        }) = at
+        else {
+            panic!("at {least}: {at:?}");
+        };
+        let below = gated(&text, block, &input, host, needs - 1);
+        assert!(
+            matches!(below, Built::AtCut(Named { identifiers: true, needs: n, .. }) if n == needs),
+            "at {}: {below:?}",
+            needs - 1
+        );
+        let done = gated(&text, block, &input, host, needs);
+        assert!(
+            done == Built::Done(unlimited(&text, block, &input, cores)),
+            "at {needs}: {done:?}"
+        );
+    }
 }
 
 /// A directed build with its in-adjacency, the default, whose in-lists are far longer
@@ -1876,7 +2033,7 @@ fn a_build_whose_dictionary_binds_once_its_identifiers_are_read_completes_at_the
 ///   too: it is refused there, not called exact, and completes at the budget named, which
 ///   the transposition's cut admits; one byte below, its first cut refuses it again;
 /// - with its pairs collapsed, the in-lists are known only once the out-adjacency is
-///   written: at the budget its first cut names, the transposition's cut, its second
+///   written: its first cut lets it through, and the transposition's cut, its second
 ///   checkpoint, refuses it with an exact smallest budget S, also one byte below S, and S
 ///   completes.
 ///
@@ -1909,105 +2066,98 @@ fn a_build_with_its_in_adjacency_is_decided_at_its_cuts() {
     for (text, duplicates, cores, refusals) in [
         (&in_hub, Duplicates::Events, 1, &[false][..]),
         (&in_hub, Duplicates::Events, 4, &[false]),
-        (&in_hub, Duplicates::Collapse, 1, &[false, true]),
-        (&in_hub, Duplicates::Collapse, 4, &[false, true]),
+        (&in_hub, Duplicates::Collapse, 1, &[true]),
+        (&in_hub, Duplicates::Collapse, 4, &[true]),
         (&out_hubs, Duplicates::Events, 8, &[]),
     ] {
         let input = &input_of(text, block, directed(duplicates));
         let reader =
             open_with_chunk(MemorySource::new(&text[..]), &text_options(text), block).unwrap();
-        let what = format!("{cores} threads, {duplicates:?}");
-        let mut s = admitted_least(input, cores);
-        let mut refused = Vec::new();
-        while let Built::AtCut(named) = gated(text, block, input, cores, s) {
-            assert!(named.needs > s, "{what}: {named:?}");
-            s = named.needs;
-            if named.identifiers {
-                continue;
-            }
-            refused.push(named.exact);
-            let below = gated(text, block, input, cores, s - 1);
-            assert!(
-                matches!(below, Built::AtCut(n) if n.needs == s && n.exact == named.exact),
-                "{what}: {below:?}"
-            );
-            if let Some(one) = named.one.filter(|_| named.exact) {
-                let alone = gated(text, block, input, 1, one);
+        for host in Host::both(cores) {
+            let what = format!("{host:?}, {duplicates:?}");
+            let mut s = admitted_least(input, host);
+            let mut refused = Vec::new();
+            while let Built::AtCut(named) = gated(text, block, input, host, s) {
+                assert!(named.needs > s, "{what}: {named:?}");
+                s = named.needs;
+                if named.identifiers {
+                    continue;
+                }
+                refused.push(named.exact);
+                let below = gated(text, block, input, host, s - 1);
                 assert!(
-                    matches!(alone, Built::Done(..)),
-                    "{what}, 1 thread at {one}: {alone:?}"
+                    matches!(below, Built::AtCut(n) if n.needs == s && n.exact == named.exact),
+                    "{what}: {below:?}"
                 );
+                if let Some(one) = named.one.filter(|_| named.exact) {
+                    let alone = gated(text, block, input, host.on_one(), one);
+                    assert!(
+                        matches!(alone, Built::Done(..)),
+                        "{what}, 1 thread at {one}: {alone:?}"
+                    );
+                }
             }
-        }
-        assert_eq!(refused, refusals, "{what}");
-        let bytes = match gated(text, block, input, cores, s) {
-            Built::Done(bytes) => bytes,
-            other => panic!("{cores} threads at {s}: {other:?}"),
-        };
-        assert!(
-            bytes == unlimited(text, block, input, cores),
-            "{cores} threads"
-        );
-        // The claim, from the transposition's cut on.
-        let m = Machine {
-            cores: threads(cores),
-            ..machine()
-        };
-        let plan = planner::build(input, &m, &request(s, forced(&m))).unwrap();
-        let root = planner::process_ledger(s, Pages::HEAP).unwrap();
-        let (plan, claim) = plan.admit(&root).unwrap();
-        let memory = Memory::from(claim);
-        let checkpoint = planner::Checkpoint::new(&plan, &memory, &Silent);
-        par::with_threads(threads(cores), || {
-            build(
-                &reader,
-                plan.options(),
-                &memory,
-                &MemoryScratch,
-                MemorySource::new(Vec::new()),
-                &checkpoint,
-            )
-        })
-        .unwrap()
-        .unwrap();
-        let transposed = checkpoint.transposed().expect("the transposition's cut");
-        assert!(transposed.fits() && transposed.ahead_bytes() <= plan.budget());
-        assert_eq!(root.used(), transposed.ahead_bytes(), "{cores} threads");
-        // The graph identity's pass over the out-adjacency written, as the format
-        // counts it, is held once the lists are written.
-        let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
-        let section = |name| file.section(name).unwrap().as_slice().unwrap().to_vec();
-        let out = AdjacencyIndex::parse(&section("adjacency.out.index")).unwrap();
-        let events = file.get("adjacency.out.events").map(|_| {
-            let bytes = section("adjacency.out.events");
-            AdjacencyEvents::parse(&bytes, &out).unwrap().events()
-        });
-        let mut longest: Vec<u64> = out.degrees(0..out.nodes()).map(u64::from).collect();
-        longest.sort_unstable_by(|a, b| b.cmp(a));
-        longest.truncate(cores);
-        let pass = identity::pass_bytes(
-            u64::from(out.nodes()),
-            out.entries(),
-            out.data_bytes(),
-            events,
-            &longest,
-            Rounding::NONE,
-        );
-        let sealing = transposed
-            .stages()
-            .iter()
-            .find(|s| s.name == "sealing")
+            assert_eq!(refused, refusals, "{what}");
+            let bytes = match gated(text, block, input, host, s) {
+                Built::Done(bytes) => bytes,
+                other => panic!("{host:?} at {s}: {other:?}"),
+            };
+            assert!(bytes == unlimited(text, block, input, cores), "{host:?}");
+            // The claim, from the transposition's cut on.
+            let m = host.machine();
+            let plan = planner::build(input, &m, &request(s, forced(&m))).unwrap();
+            let root = planner::process_ledger(s, host.pages()).unwrap();
+            let (plan, claim) = plan.admit(&root).unwrap();
+            let memory = Memory::from(claim);
+            let checkpoint = planner::Checkpoint::new(&plan, &memory, &Silent);
+            par::with_threads(threads(cores), || {
+                build(
+                    &reader,
+                    plan.options(),
+                    &memory,
+                    &MemoryScratch,
+                    MemorySource::new(Vec::new()),
+                    &checkpoint,
+                )
+            })
+            .unwrap()
             .unwrap();
-        let held: u64 = sealing
-            .holders
-            .iter()
-            .filter(|h| h.name == "graph identity")
-            .map(|h| h.least)
-            .sum();
-        assert!(
-            held >= pass,
-            "{cores} threads: {held} held for a pass of {pass}"
-        );
+            let transposed = checkpoint.transposed().expect("the transposition's cut");
+            assert!(transposed.fits() && transposed.ahead_bytes() <= plan.budget());
+            assert_eq!(root.used(), transposed.ahead_bytes(), "{host:?}");
+            // The graph identity's pass over the out-adjacency written, as the format
+            // counts it, is held once the lists are written.
+            let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+            let section = |name| file.section(name).unwrap().as_slice().unwrap().to_vec();
+            let out = AdjacencyIndex::parse(&section("adjacency.out.index")).unwrap();
+            let events = file.get("adjacency.out.events").map(|_| {
+                let bytes = section("adjacency.out.events");
+                AdjacencyEvents::parse(&bytes, &out).unwrap().events()
+            });
+            let mut longest: Vec<u64> = out.degrees(0..out.nodes()).map(u64::from).collect();
+            longest.sort_unstable_by(|a, b| b.cmp(a));
+            longest.truncate(cores);
+            let pass = identity::pass_bytes(
+                u64::from(out.nodes()),
+                out.entries(),
+                out.data_bytes(),
+                events,
+                &longest,
+                host.pages().rounding(),
+            );
+            let sealing = transposed
+                .stages()
+                .iter()
+                .find(|s| s.name == "sealing")
+                .unwrap();
+            let held: u64 = sealing
+                .holders
+                .iter()
+                .filter(|h| h.name == "graph identity")
+                .map(|h| h.least)
+                .sum();
+            assert!(held >= pass, "{host:?}: {held} held for a pass of {pass}");
+        }
     }
 }
 
@@ -2176,7 +2326,7 @@ fn the_estimate_of_a_build_is_what_it_builds_not_its_budget() {
         let (text, input) = build_input(rows, nodes, 1 << 16, directed);
         let at = |budget: u64| {
             let (built, peak, estimate) =
-                measured(&text, 1 << 16, &input, cores, budget, &|_| {}, false);
+                measured(&text, 1 << 16, &input, cores.into(), budget, &|_| {}, false);
             assert!(matches!(built, Built::Done(_)), "{what} at {budget}");
             (peak, estimate)
         };
@@ -2702,6 +2852,7 @@ fn the_way_on_one_thread_at_a_cut_passes_the_checkpoints_before_it() {
         (
             Input {
                 nodes: 2_000,
+                hubs: (1, 600_000),
                 block: 1 << 20,
                 cores: 4,
                 ..integers

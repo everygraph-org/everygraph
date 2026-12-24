@@ -946,40 +946,162 @@ fn the_mapped_rows_of_many_small_pieces_fit_where_they_are_kept() {
     assert!(built > 0, "no budget builds");
 }
 
+/// The bytes a stage of `needs` finishes its lists in, the most of them.
+fn finishing(needs: &BuildNeeds) -> u64 {
+    let holders = needs.stages.iter().flat_map(|s| &s.needs);
+    let finishing = holders.filter(|n| n.name == "lists being finished");
+    finishing.map(|n| n.least).max().unwrap()
+}
+
 /// The plan before the read counts the longest list where the first block and the middle
 /// one both show it: 180,000 of 400,000 rows of one node take 14 bytes each at the least
 /// to load and finish, more than all the rest, and are planned when they are spread over
 /// the input, not when they come first, sorted, as the rows of each node do in many files.
+/// On a directed graph with its in-adjacency they are counted as the rows from the node
+/// and as the rows to it. The rows are those of the bytes: where a second block is short,
+/// the list is planned within an eighth of its length.
 #[test]
 fn the_plan_counts_a_longest_list_seen_across_the_input() {
-    let finishing = |text: String| {
-        let run = Run::new(GraphOptions::default());
-        let reader = open_with_chunk(
-            MemorySource::new(text.as_bytes()),
-            &run.text_options(),
-            1 << 16,
-        )
-        .unwrap();
+    let planned = |text: &str, directed: bool, block: usize| {
+        let graph = GraphOptions {
+            directed,
+            ..GraphOptions::default()
+        };
+        let run = Run::new(graph);
+        let source = MemorySource::new(text.as_bytes());
+        let reader = open_with_chunk(source, &run.text_options(), block).unwrap();
         let sample = Sample::of(&reader).unwrap().unwrap();
-        let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
-        let needs = needs(&sample, &options, 1 << 30);
-        let mut holders = needs.stages.iter().flat_map(|s| &s.needs);
-        let finishing = holders.find(|n| n.name == "lists being finished");
-        finishing.unwrap().least
+        let options = BuildOptions::new(graph, NonZeroUsize::MIN);
+        (sample.blocks, finishing(&needs(&sample, &options, 0)))
     };
     let row = |i: u64| {
         let source = if i % 20 < 9 { 5_000 } else { i % 1_013 };
         (source, i % 1_009)
     };
-    let text = |rows: Vec<(u64, u64)>| -> String {
-        rows.iter().map(|(u, v)| format!("{u:07}\t{v}\n")).collect()
+    let text = |rows: &[(u64, u64)]| -> String {
+        rows.iter()
+            .map(|(u, v)| format!("{u:07}\t{v:07}\n"))
+            .collect()
     };
     let spread: Vec<_> = (0..400_000).map(row).collect();
     let mut sorted = spread.clone();
     sorted.sort_unstable_by(|a, b| b.cmp(a));
-    let (spread, sorted) = (finishing(text(spread)), finishing(text(sorted)));
     let list = 180_000 * 14;
-    assert!(sorted < list && list <= spread, "{sorted} {list} {spread}");
+    let many = 1 << 16;
+    let from_first = planned(&text(&sorted), false, many).1;
+    assert!(from_first < list, "{from_first} {list}");
+    let reversed: Vec<_> = spread.iter().map(|&(u, v)| (v, u)).collect();
+    for (rows, directed) in [(&spread, false), (&spread, true), (&reversed, true)] {
+        let text = text(rows);
+        let (_, finishing) = planned(&text, directed, many);
+        assert!(list <= finishing, "{list} {finishing}");
+        let (blocks, of_two) = planned(&text, directed, text.len() * 9 / 10);
+        assert_eq!(blocks, 2);
+        assert!(
+            of_two.abs_diff(finishing) < finishing / 8,
+            "{of_two} {finishing}"
+        );
+    }
+}
+
+/// The plan in a larger ledger holds no less than in the least one that holds the build:
+/// where its lists take fewer rounds there, and so fewer write buffers, the budget that a
+/// refusal names would else be less than the one that is admitted.
+#[test]
+fn the_plan_in_a_larger_ledger_holds_no_less_than_the_least() {
+    let text: String = (0..200_000_u64)
+        .map(|i| format!("{i}\t{}\n", i + 1))
+        .collect();
+    let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+    let source = MemorySource::new(text.as_bytes());
+    let text_options = Run::new(GraphOptions::default()).text_options();
+    let reader = open_with_chunk(source, &text_options, 1 << 16).unwrap();
+    let sample = Sample::of(&reader).unwrap().unwrap();
+    let held = |ledger| {
+        let needs = needs(&sample, &options, ledger);
+        let stage = |s: &BuildStage| s.needs.iter().map(|n| n.least).sum::<u64>();
+        needs.stages.iter().map(stage).max().unwrap()
+    };
+    let least = held(0);
+    for ledger in (0..=100).map(|step| least + least * step / 50) {
+        let held = held(ledger);
+        assert!(least <= held && held <= ledger, "{least} {held} {ledger}");
+    }
+}
+
+/// What the plan of the build of `text` as `graph` says once the input is read, with each
+/// of `samples` or, when there are none, with its own.
+fn planned_once_read(text: &str, graph: GraphOptions, samples: &[Sample]) -> Vec<BuildNeeds> {
+    struct Read<'a> {
+        samples: &'a [Sample],
+        options: BuildOptions,
+        plans: std::sync::Mutex<Vec<BuildNeeds>>,
+    }
+    impl Progress for Read<'_> {
+        fn identifiers(
+            &self,
+            read: &Identifiers,
+        ) -> Result<(), everygraph_core::InsufficientBudget> {
+            let plan = |sample| read.needs(sample, &self.options, 0);
+            *self.plans.lock().unwrap() = self.samples.iter().map(plan).collect();
+            Ok(())
+        }
+    }
+    let source = MemorySource::new(text.as_bytes());
+    let reader = open_with_chunk(source, &Run::new(graph).text_options(), 1 << 16).unwrap();
+    let own = [Sample::of(&reader).unwrap().unwrap()];
+    assert!(own[0].blocks > 1);
+    let options = BuildOptions::new(graph, NonZeroUsize::MIN);
+    let read = Read {
+        samples: if samples.is_empty() { &own } else { samples },
+        options,
+        plans: std::sync::Mutex::default(),
+    };
+    let sink = MemorySource::new(Vec::new());
+    let memory = Memory::unlimited();
+    build(&reader, &options, &memory, &MemoryScratch, sink, &read).unwrap();
+    read.plans.into_inner().unwrap()
+}
+
+/// The plan once the input is read counts no item for the rows from an identifier to
+/// itself that the build drops: of 100,000 rows, all but 100 of them such rows, the lists
+/// take less than where the build keeps them.
+#[test]
+fn the_plan_of_an_input_read_counts_no_item_for_the_loops_dropped() {
+    let text: String = (0..100_000_u64)
+        .map(|i| format!("{}\t{}\n", i % 100, i % 100 + u64::from(i % 1_000 == 0)))
+        .collect();
+    let [dropped, kept] = [SelfLoops::Drop, SelfLoops::Keep].map(|self_loops| {
+        let graph = GraphOptions {
+            self_loops,
+            ..GraphOptions::default()
+        };
+        finishing(&planned_once_read(&text, graph, &[])[0])
+    });
+    assert!(dropped < kept, "{dropped} {kept}");
+}
+
+/// The plan once an input of several blocks is read takes no list from its sample, whose
+/// hubs are estimates: it is the same with a sample that shows a node in every row.
+#[test]
+fn the_plan_of_an_input_read_counts_no_hub_of_its_sample() {
+    let text = |source: &dyn Fn(u64) -> u64| -> String {
+        (0..200_000)
+            .map(|i| format!("{:06}\t{:06}\n", source(i), 1 + i % 5_000))
+            .collect()
+    };
+    let (even, hub) = (text(&|i| i % 4_999), text(&|_| 0));
+    let graph = GraphOptions::default();
+    let samples = [&even, &hub].map(|text| {
+        let source = MemorySource::new(text.as_bytes());
+        let reader = open_with_chunk(source, &Run::new(graph).text_options(), 1 << 16).unwrap();
+        Sample::of(&reader).unwrap().unwrap()
+    });
+    let options = BuildOptions::new(graph, NonZeroUsize::MIN);
+    let before = samples.map(|sample| finishing(&needs(&sample, &options, 0)));
+    assert!(before[0] < before[1], "{before:?}");
+    let plans = planned_once_read(&even, graph, &samples);
+    assert_eq!(plans[0], plans[1]);
 }
 
 /// Invalid rows and identifiers that do not fit their kind are refused before anything

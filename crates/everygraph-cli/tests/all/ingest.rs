@@ -219,20 +219,24 @@ fn a_budget_that_cannot_hold_the_build_is_refused_before_any_work() {
 /// P-14: a build refused on its threads names the least on one thread too (250,000 rows
 /// `i i+1000000`, on 8 threads). A budget that holds that least but not the one of all its
 /// threads is not refused: `--threads 8` is the most threads, and the build takes the most
-/// whose least it holds, and completes. The least of all its threads reaches the build's
-/// cut, and is refused there (P-22): with `when: "checkpoint"`, the exact smallest budget,
-/// at which the build completes, and nothing written.
+/// whose least it holds, and completes, as it does at the least of all its threads. Where
+/// 1,500,000 rows of one source follow 250,000 rows with none so long, only the cut knows
+/// the longest list, and that least is refused there (P-22): with `when: "checkpoint"`,
+/// the exact smallest budget, at which the build completes, and nothing written; the way
+/// on one thread completes at the least it names.
 #[test]
 fn a_refused_build_offers_one_thread_and_that_way_completes() {
     let dir = dir("ingest", "one-thread");
-    let text: String = (0..250_000_u64)
-        .map(|i| format!("{i} {}\n", i + 1_000_000))
-        .collect();
-    std::fs::write(dir.join("a.txt"), text).unwrap();
-    let ingest = |memory: &str, threads: &str| {
+    let wide = (0..250_000_u64).map(|i| format!("{i} {}\n", i + 1_000_000));
+    std::fs::write(dir.join("a.txt"), wide.collect::<String>()).unwrap();
+    let hub = (0..250_000_u64)
+        .map(|i| format!("{} {}\n", i % 100_000, (i * 7_919 + 1) % 100_000))
+        .chain((0..1_500_000).map(|i| format!("0 {}\n", i % 100_000)));
+    std::fs::write(dir.join("hub.txt"), hub.collect::<String>()).unwrap();
+    let ingest = |file: &str, memory: &str, threads: &str| {
         let args = [
             "ingest",
-            "a.txt",
+            file,
             "--memory",
             memory,
             "--threads",
@@ -243,20 +247,25 @@ fn a_refused_build_offers_one_thread_and_that_way_completes() {
         let document = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
         (out, document)
     };
-    let (out, document) = ingest("1MB", "8");
-    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
-    let ways = document["ways_forward"].as_array().unwrap();
     let needs = |w: &serde_json::Value| w["needs_bytes"].as_u64().unwrap();
-    assert_eq!(ways.len(), 2, "{document}");
-    assert!(
-        ways[0]["command"]
-            .as_str()
-            .unwrap()
-            .ends_with("--threads 1"),
-        "{document}"
-    );
-    let (one, all) = (needs(&ways[0]), needs(&ways[1]));
-    assert!(one < all, "{document}");
+    // The least on one thread, and that on all 8.
+    let named = |file: &str| {
+        let (out, document) = ingest(file, "1MB", "8");
+        assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+        let ways = document["ways_forward"].as_array().unwrap();
+        assert_eq!(ways.len(), 2, "{document}");
+        assert!(
+            ways[0]["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("--threads 1"),
+            "{document}"
+        );
+        let (one, all) = (needs(&ways[0]), needs(&ways[1]));
+        assert!(one < all, "{document}");
+        (one, all)
+    };
+    let (one, all) = named("a.txt");
     // Between the two: fewer threads, and the build completes.
     let between = format!("{}B", one + (all - one) * 3 / 4);
     let args = ["ingest", "a.txt", "--memory", &between, "--threads", "8"];
@@ -264,10 +273,14 @@ fn a_refused_build_offers_one_thread_and_that_way_completes() {
     let plan: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
     let threads = plan["budget"]["threads"].as_u64().unwrap();
     assert!((1..8).contains(&threads), "{plan}");
-    let (out, _) = ingest(&between, "8");
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    std::fs::remove_file(dir.join("a.eg")).unwrap();
-    let (out, document) = ingest(&format!("{all}B"), "8");
+    let all = format!("{all}B");
+    for (memory, threads) in [(&between, "8"), (&all, "8"), (&between, "1")] {
+        let (out, _) = ingest("a.txt", memory, threads);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        std::fs::remove_file(dir.join("a.eg")).unwrap();
+    }
+    let (_, all) = named("hub.txt");
+    let (out, document) = ingest("hub.txt", &format!("{all}B"), "8");
     assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
     schema::check("error", &document).unwrap_or_else(|e| panic!("{e}: {document}"));
     assert_eq!(document["when"], "checkpoint", "{document}");
@@ -275,17 +288,18 @@ fn a_refused_build_offers_one_thread_and_that_way_completes() {
     assert!(stderr(&out).trim_end().ends_with("Nothing was written."));
     let way = &document["ways_forward"][0];
     assert_eq!(way["command"], "--threads 1", "{document}");
-    only(&dir, &["a.txt"]);
+    only(&dir, &["a.txt", "hub.txt"]);
     let smallest = document["smallest_budget_bytes"].as_u64().unwrap();
-    let (out, document) = ingest(&format!("{}B", smallest - 1), "8");
+    let one = format!("{}B", needs(way));
+    let (out, document) = ingest("hub.txt", &format!("{}B", smallest - 1), "8");
     assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
     assert_eq!(document["smallest_budget_bytes"], smallest, "{document}");
-    let (out, _) = ingest(&format!("{smallest}B"), "8");
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    std::fs::remove_file(dir.join("a.eg")).unwrap();
-    let (out, _) = ingest(&between, "1");
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    only(&dir, &["a.txt", "a.eg"]);
+    for (memory, threads) in [(format!("{smallest}B"), "8"), (one, "1")] {
+        let (out, _) = ingest("hub.txt", &memory, threads);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        std::fs::remove_file(dir.join("hub.eg")).unwrap();
+    }
+    only(&dir, &["a.txt", "hub.txt"]);
 }
 
 #[cfg(target_os = "linux")]
