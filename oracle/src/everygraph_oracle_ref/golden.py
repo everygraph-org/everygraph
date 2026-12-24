@@ -99,6 +99,8 @@ EXTRA = [
 REGISTRY_PARSE = {
     "soc-sign-bitcoin-otc": {**WHITESPACE, "separator": ",", "comment": None},
     "wiki-clickstream-ptwiki-2024-01": {"separator": "\t", "comment": None, "src": 0, "dst": 1, "keep": {"column": 2, "equals": "link"}, "ids": "string"},
+    # DIMACS shortest-path form: `a u v w` is an arc; `c` and `p` lines are not rows.
+    "usa-road-d-ny": {**WHITESPACE, "comment": None, "src": 1, "dst": 2, "keep": {"column": 0, "equals": "a"}},
 }
 
 # Published SNAP figures for registry datasets, where SNAP gives them; checked against the
