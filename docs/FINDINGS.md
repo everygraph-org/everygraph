@@ -2344,6 +2344,13 @@ cites this section where a choice rests on one of them.
   a run can so pass its plan's estimate, and not its budget. Sampled at one moment, the
   memory beyond the ledger and the kept blocks does not grow with the window: 4.9–6.3 MB
   at budgets from 380 MB to 2 GB, one run each (PR #955).
+- **Kept blocks in the room of a call's reserve killed a run** (exploratory, a loaded
+  host, PR 979). PageRank on wdc-host-2012 on 8 threads at 3,425,599,097 bytes, a budget
+  that the planner names, cold, alone in a control group whose limit is the budget: 8 of
+  50 runs were killed while the freed blocks could fill the budget up to the process's
+  16 MiB, with an anonymous peak of 3,388 to 3,398 MB; none of 50, at 3,231 to 3,241 MB,
+  once they leave room for the call's threads, page tables and index too (runs of the
+  two in turn). Hence a claim's reserve is held from the claim on.
 - **The parallel fill of a per-node array.** Safe code writes a `Vec` in parallel only
   after its elements exist; that second pass costs 1.70× the parallel fill at 2^24
   four-byte elements and 2.12× at 2^27, at 16 threads; at 3 M elements the two are within

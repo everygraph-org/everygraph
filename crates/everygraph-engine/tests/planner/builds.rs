@@ -797,6 +797,61 @@ fn a_build_below_its_least_is_refused_before_its_first_read() {
     }
 }
 
+/// The blocks that a process keeps after it freed them leave room for the whole reserve
+/// of a build ([`WithinBudget`]), at the smallest budget it completes in and above it, with
+/// and without the transposition that writes an in-adjacency.
+#[test]
+fn kept_blocks_leave_room_for_the_whole_reserve_of_a_build() {
+    use everygraph_ingest::build::{Silent, build};
+    use everygraph_ingest::hooks::open_with_chunk;
+    use everygraph_ingest::ids::MemoryScratch;
+    static FULL: Full = Full::new();
+    let pages = Pages::new("full", &Global).keeping(&FULL);
+    let block = 1 << 14;
+    for in_adjacency in [false, true] {
+        let (text, mut input) = build_keys(60_000, 20_000, block, true, true);
+        input.options.in_adjacency = in_adjacency;
+        let mut least = admitted_least(&input, 1);
+        while let Built::AtCut(named) = gated(&text, block, &input, 1, least) {
+            least = named.needs;
+        }
+        for budget in [least, least + (4 << 20)] {
+            let one = Machine {
+                cores: threads(1),
+                ..machine()
+            };
+            let plan = planner::build(&input, &one, &request(budget, forced(&one)));
+            let root = planner::process_ledger(budget, pages).unwrap();
+            let (plan, claim) = plan.unwrap().admit(&root).unwrap();
+            let hook = WithinBudget {
+                budget,
+                pages: &FULL,
+                beside: 0,
+                files: FileBytes::NONE,
+                seen: AtomicU64::new(0),
+            };
+            hook.check(0, 1);
+            let run = Hooked::new(claim, hook);
+            let memory = run.memory();
+            let reader = open_with_chunk(MemorySource::new(&text[..]), &text_options(&text), block);
+            let checkpoint = planner::Checkpoint::new(&plan, &memory, &Silent);
+            let sink = MemorySource::new(Vec::new());
+            build(
+                &reader.unwrap(),
+                plan.options(),
+                &memory,
+                &MemoryScratch,
+                sink,
+                &checkpoint,
+            )
+            .and_then(|unfinished| unfinished.commit(Provenance::default()))
+            .unwrap_or_else(|e| panic!("at {budget}: {e}"));
+            let seen = run.hook.seen.load(Ordering::Relaxed);
+            assert!(seen > 10, "{seen} reservations");
+        }
+    }
+}
+
 /// A build whose threads fell below those asked and that is refused at a checkpoint
 /// names those threads in its ways: each way followed as written, its budget and its
 /// threads as the most threads, completes, or is refused at the next checkpoint with a

@@ -374,3 +374,138 @@ proptest! {
         prop_assert_eq!(p.budget(), budget.min(room));
     }
 }
+
+/// The blocks that a process keeps after it freed them leave room for the whole reserve
+/// of a call, not for the process's part alone. With more freed blocks than its budget has
+/// room for, every operation runs on one thread at its smallest budget, 1 MiB above it and
+/// at twice it, on the file's map, in a stream and on the raw copy: after each reservation
+/// the ledger, the blocks and the reserve are within the budget. So they are for a run that
+/// holds more than its plan's peak counts, the strong components of a graph that has
+/// many; and once the call has ended and its result is alive, for what the open file still
+/// holds. Once the result is gone, the blocks have all the room that the ledger leaves.
+#[test]
+fn kept_blocks_leave_room_for_the_whole_reserve_of_a_call() {
+    static FULL: Full = Full::new();
+    let pages = Pages::new("full", &Global).keeping(&FULL);
+    let (mut ran, mut grew) = (Vec::new(), 0);
+    for s in [path(3_000), directed(300, 900, 6), cycles(2_000)] {
+        let (g, heap) = (s.graph(), s.lists(false));
+        for op in operations(s.nodes()) {
+            for (regime, tier) in [
+                (Regime::Mapped, None),
+                (Regime::Mapped, Some(Tier::Raw)),
+                (Regime::Streamed, None),
+            ] {
+                let force = Force {
+                    regime: Some(regime),
+                    tier,
+                    threads: Some(threads(1)),
+                    ..Force::default()
+                };
+                let plan = |budget| {
+                    let ask = Session::new().request(&heap, request(budget, force));
+                    planner::plan(&op, &g, &machine(), &ask).unwrap()
+                };
+                let shortfall = plan(1).refusal().and_then(|r| r.shortfall.clone());
+                let Some(smallest) = shortfall.and_then(|s| s.smallest_budget_bytes) else {
+                    continue;
+                };
+                for budget in [smallest, smallest + (1 << 20), 2 * smallest] {
+                    let what = format!("{} at {budget}: {force:?}", op.name());
+                    let root = planner::process_ledger(budget, pages).unwrap();
+                    let graph = Memory::from(Arc::clone(&root));
+                    let graph = graph
+                        .reserve("a graph", MemoryKind::Anonymous, g.held)
+                        .unwrap();
+                    let mut session = Session::new();
+                    let grant = plan(budget).admit(&root, &mut session).expect(&what);
+                    let hook = WithinBudget {
+                        budget,
+                        pages: &FULL,
+                        beside: g.held,
+                        files: grant.plan().files(),
+                        seen: AtomicU64::new(0),
+                    };
+                    hook.check(g.held, 1);
+                    let run = Hooked::new(Arc::clone(grant.budget()), hook);
+                    let lists = s.lists(grant.plan().regime() == Regime::Mapped);
+                    let out = execute(
+                        grant.plan(),
+                        &lists,
+                        &run.memory(),
+                        &mut session,
+                        &|_| {},
+                        None,
+                    )
+                    .expect(&what);
+                    let counted = grant.plan().peak_bytes() - grant.plan().reserve();
+                    grew += u64::from(grant.peak() > counted);
+                    drop(grant);
+                    let rows = Memory::from(Arc::new(Budget::within(&root, budget, 0).unwrap()));
+                    let row = || rows.reserve("a row", MemoryKind::Anonymous, 1).unwrap();
+                    let first = row();
+                    run.hook.check(root.used() - PROCESS_RESERVE, 0);
+                    ran.push((regime, tier, run.hook.seen.load(Ordering::Relaxed)));
+                    drop((out, run, session, first));
+                    let last = row();
+                    assert_eq!(FULL.left(), budget - root.used(), "{what}");
+                    drop((last, graph));
+                }
+            }
+        }
+    }
+    for regime in [
+        (Regime::Mapped, None),
+        (Regime::Mapped, Some(Tier::Raw)),
+        (Regime::Streamed, None),
+    ] {
+        let of = ran.iter().filter(|(r, t, _)| (*r, *t) == regime);
+        let reservations: u64 = of.map(|(_, _, seen)| seen).sum();
+        assert!(reservations > 100, "{regime:?}: {reservations}");
+    }
+    assert!(grew > 0, "no run held more than its plan counts");
+}
+
+/// Each call alive on one ledger holds a reserve of its own there, and nothing else of its
+/// claim before it reserves: the blocks that the process keeps have the rest. A call that
+/// ends gives back the part of its threads.
+#[test]
+fn calls_alive_together_each_hold_their_whole_reserve() {
+    static FULL: Full = Full::new();
+    let pages = Pages::new("full", &Global).keeping(&FULL);
+    let root = planner::process_ledger(PLENTY, pages).unwrap();
+    let g = counted_graph(1 << 20, 1 << 27, 1 << 10, false, false);
+    root.try_reserve("a graph", MemoryKind::Anonymous, g.held)
+        .unwrap();
+    let (mut held, mut grants) = (g.held + PROCESS_RESERVE, Vec::new());
+    for (op, on) in [(pagerank("full"), 8), (wcc(), 3), (kcore(), 1)] {
+        let force = Force {
+            threads: Some(threads(on)),
+            ..Force::default()
+        };
+        let plan = planner::plan(&op, &g, &machine(), &request(PLENTY, force)).unwrap();
+        assert_eq!(plan.band(), Band::Run);
+        let grant = plan.admit(&root, &mut Session::new()).unwrap();
+        held += plan.reserve() - PROCESS_RESERVE;
+        assert_eq!(FULL.left(), PLENTY - held, "{}", op.name());
+        grants.push(grant);
+    }
+    let reserved = root.used();
+    let first = grants.remove(0);
+    let (plan, run) = (first.plan().clone(), Arc::clone(first.budget()));
+    let result = Memory::from(run)
+        .reserve("a result", MemoryKind::Anonymous, 1_000)
+        .unwrap();
+    drop(first);
+    // The ledger has the whole claim back but the result, and holds no reserve of threads.
+    assert_eq!(
+        root.used(),
+        reserved - (plan.peak_bytes() - PROCESS_RESERVE - g.held) + 1_000
+    );
+    held -= plan.reserve() - reserve(0, plan.files(), g.held + 1_000);
+    root.try_reserve("a row", MemoryKind::Anonymous, 1).unwrap();
+    assert_eq!(FULL.left(), PLENTY - held - 1_001);
+    drop(result);
+    drop(grants);
+    assert_eq!(root.used(), g.held + PROCESS_RESERVE + 1);
+}
