@@ -361,6 +361,20 @@ impl<S: ByteSource> MapReader<S> {
     pub fn chunk(&self, section: &Section, i: u64) -> Result<Vec<u8>, EgmapError> {
         chunk(&self.source, section, i)
     }
+
+    /// Checks the index of an array without values, whose chunks no read checks: it is
+    /// all of the array, and its one offset is 0 (§ 5.2).
+    pub(super) fn check_empty(&self, section: &Section) -> Result<(), EgmapError> {
+        let mut end = [0_u8; 8];
+        self.source.read_at(section.offset, &mut end)?;
+        if section.len != 8 || end != [0; 8] {
+            return Err(malformed(format!(
+                "section {}: bytes in an array of no value",
+                section.name
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// The bytes of `span`, refused unread when they could not decode within the cap.

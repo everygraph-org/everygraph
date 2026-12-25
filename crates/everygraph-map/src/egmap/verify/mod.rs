@@ -190,6 +190,9 @@ impl<S: ByteSource> MapReader<S> {
             Ok(())
         })?;
         for s in self.sections() {
+            if s.count == 0 {
+                self.check_empty(s)?;
+            }
             for i in 0..s.chunks() {
                 self.chunk(s, i)?;
             }

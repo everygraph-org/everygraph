@@ -43,12 +43,12 @@ pub const TARGET: Target = Target {
         per_byte: 1,
         fixed: 1024 + 4 * 16_384,
     },
-    // Heap, beside the ledger of `verify`: the maps, built once per process, and what one
-    // piece of 1 MiB decodes to, 32 bytes for each of a directory's entries or of the
-    // JSON's values.
+    // Heap, beside the ledger of `verify`: what a piece of 1 MiB decodes to, whatever the
+    // input's length. The most is the metadata's: 5 bytes of JSON (`{"":` and its end)
+    // are an object, a B-tree node of 632 bytes.
     heap: Linear {
         per_byte: 256,
-        fixed: 32 << 20,
+        fixed: 160 << 20,
     },
     file: Some(whole_file),
 };

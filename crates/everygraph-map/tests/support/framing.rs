@@ -61,6 +61,7 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
     let mut out = directories(&small, &file);
     out.extend(leaves(&small, &file));
     out.extend(head(&file));
+    out.extend(empty_array(&small));
     out.extend(tiles(&small));
     out
 }
@@ -266,6 +267,29 @@ fn head(file: &[u8]) -> Refused {
         put(f, end - 8, (first - at(entry + 48) - 1) as u64);
     });
     out
+}
+
+/// An array without values, whose index is not one offset of 0.
+fn empty_array(small: &Raw) -> Refused {
+    let raw = small.clone().with("glyphs", 1, None);
+    let file = raw.array("glyphs", |a| a.bytes.clear()).build();
+    let table = region(&file, 0).end;
+    let entry = (table + 48..)
+        .step_by(64)
+        .find(|&e| file[e..].starts_with(b"glyphs\0"))
+        .unwrap();
+    let at_end = |index: &[u64]| {
+        let mut f = file.clone();
+        put(&mut f, entry + 48, file.len() as u64);
+        put(&mut f, entry + 56, 8 * index.len() as u64);
+        index.iter().for_each(|o| f.extend(o.to_le_bytes()));
+        f
+    };
+    let what = "bytes in an array of no value";
+    vec![
+        ("whole-empty-array-of-bytes".into(), what, at_end(&[0, 0])),
+        ("whole-empty-array-not-at-0".into(), what, at_end(&[1])),
+    ]
 }
 
 /// The tiles' own frames, and what a tile holds against the rest of the file.
