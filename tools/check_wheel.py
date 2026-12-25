@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+"""Checks an installed wheel of the Python package, with nothing but the standard library.
+
+`run`, by the interpreter that the wheel is installed for: ingests a small file, runs
+PageRank and the connected components, and prints one line per result,
+
+    wheel-hash PLATFORM PYTHON OPERATION SHA-256
+
+then reads the same graph from many threads at once, does the same work with the
+`everygraph` command that the wheel installed, and lists the libraries that command
+links. It fails when two of its own results differ, when a free-threaded interpreter
+took the GIL back, or when the command links more than the system's C library.
+
+`compare`, once: reads the logs of every platform and fails unless each platform and
+Python named has each result, with the hash of the first platform.
+
+Usage: python3 tools/check_wheel.py run [--no-command]
+       python3 tools/check_wheel.py compare --platforms P,... --pythons V,... LOG...
+"""
+
+import concurrent.futures
+import csv
+import hashlib
+import pathlib
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import sysconfig
+import tempfile
+
+OPERATIONS = {"pagerank": float, "components": int}
+THREADS = 8
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+
+# What the command may link, by system. glibc is several files; on Windows the names are
+# parts of the system (the Visual C++ runtime, vcruntime and msvcp, is not).
+SYSTEM_LIBRARIES = {
+    "Linux": r"linux-vdso\.so\.1|ld-linux[-\w]*\.so\.\d|lib(c|m|dl|pthread|rt)\.so\.\d|(ld-musl|libc\.musl)-\w+\.so\.1",
+    "Darwin": r"/usr/lib/libSystem\.B\.dylib",
+    "Windows": r"(?i)(kernel32|ntdll|advapi32|ws2_32|userenv|bcrypt|bcryptprimitives|api-ms-win-core-[-\w]+)\.dll",
+}
+
+
+def platform_label() -> str:
+    """The platform as wheels name it, without the versions: `musllinux_aarch64`."""
+    system, machine = platform.system(), platform.machine().lower()
+    if system == "Linux":
+        musl = "musl" in (sysconfig.get_config_var("HOST_GNU_TYPE") or "")
+        return f"{'musllinux' if musl else 'manylinux'}_{machine}"
+    return f"{'macosx' if system == 'Darwin' else 'win'}_{machine}"
+
+
+def graph_file(path: pathlib.Path) -> None:
+    """A skewed graph of 2,000 nodes at most and 12,000 lines, with self-loops and
+    repeated edges, from a generator that every Python computes alike."""
+    state, lines = 82, ["a,b"]
+    for _ in range(12_000):
+        ends = []
+        for _ in range(2):
+            state = (state * 6364136223846793005 + 1442695040888963407) % 2**64
+            ends.append(2000 * (state >> 33) ** 3 // 2**93)
+        lines.append(f"{ends[0]},{ends[1]}")
+    path.write_text("\n".join(lines) + "\n")
+
+
+def digest(rows) -> str:
+    """The hash of a result: every node with its value, a float by its bits."""
+    text = "".join(f"{n} {v.hex() if isinstance(v, float) else v}\n" for n, v in rows)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def rows(table) -> list:
+    return table._native.rows(0, table.num_rows)
+
+
+def check_package(file: pathlib.Path) -> dict[str, str]:
+    import everygraph as eg
+
+    if FREE_THREADED and sys._is_gil_enabled():
+        sys.exit("FAILED: importing everygraph turned the GIL on")
+    print(f"everygraph {eg.__version__}, {pathlib.Path(eg._native.__file__).name}, Python {sys.version}")
+    g = eg.read(file, progress=False)
+    hashes = {op: digest(rows(getattr(g, op)(progress=False))) for op in OPERATIONS}
+
+    # One graph, read from every thread at once: one node at a time, and the whole graph.
+    degrees = dict(row[:2] for row in rows(g.degrees(progress=False)))
+    nodes = list(degrees)
+
+    def ask(thread: int) -> None:
+        for node in nodes[thread::THREADS]:
+            [found] = rows(g.degrees([node], progress=False))
+            if found[:2] != (node, degrees[node]):
+                raise AssertionError(f"node {node}: {found}, not {degrees[node]}")
+        for op, expected in hashes.items():
+            if digest(rows(getattr(g, op)(progress=False))) != expected:
+                raise AssertionError(f"{op} on thread {thread} gave other bits")
+
+    with concurrent.futures.ThreadPoolExecutor(THREADS) as pool:
+        list(pool.map(ask, range(THREADS)))
+    print(f"{len(nodes)} questions about one node and {THREADS * len(hashes)} runs from {THREADS} threads: the same answers")
+    return hashes
+
+
+def linked_libraries(command: str) -> list[str]:
+    system = platform.system()
+    if system == "Darwin":
+        out = subprocess.run(["otool", "-L", command], check=True, capture_output=True, text=True).stdout
+        names = [line.split()[0] for line in out.splitlines()[1:]]
+    elif system == "Windows":
+        where = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+        found = subprocess.run([where, "-latest", "-find", r"**\Hostx64\x64\dumpbin.exe"],
+                               check=True, capture_output=True, text=True).stdout.split("\n")[0].strip()
+        out = subprocess.run([found, "/nologo", "/dependents", command], check=True, capture_output=True, text=True).stdout
+        names = re.findall(r"^\s+(\S+\.dll)\s*$", out, re.M | re.I)
+    else:
+        # A static binary: glibc's ldd exits with 1 and says so, musl's names only its loader.
+        done = subprocess.run(["ldd", command], capture_output=True, text=True)
+        out = done.stdout + done.stderr
+        names = [line.split()[0].rpartition("/")[2] for line in done.stdout.splitlines() if "(0x" in line]
+        if not names and not re.search(r"statically linked|not a (valid )?dynamic", out, re.I):
+            sys.exit(f"FAILED: ldd says neither libraries nor a static binary: {out}")
+    print(f"linked libraries of {command}:\n{out.rstrip()}")
+    return names
+
+
+def check_command(file: pathlib.Path, hashes: dict[str, str]) -> None:
+    command = shutil.which("everygraph")
+    if command is None:
+        sys.exit("FAILED: the wheel installed no `everygraph` command")
+
+    def run(*arguments) -> str:
+        done = subprocess.run([command, *map(str, arguments)], cwd=file.parent, capture_output=True, text=True, encoding="utf-8")
+        if done.returncode != 0:
+            sys.exit(f"FAILED: everygraph {' '.join(map(str, arguments))}: {done.stdout}{done.stderr}")
+        return done.stdout.strip()
+
+    print(run("--version"))
+    more = [n for n in linked_libraries(command) if not re.fullmatch(SYSTEM_LIBRARIES[platform.system()], n)]
+    if more:
+        sys.exit(f"FAILED: the command links more than the system's C library: {more}")
+    run("ingest", file)
+    for op, value in OPERATIONS.items():
+        out = file.with_name(f"{op}.csv")
+        run("run", op, file.with_suffix(".eg"), "--out", out)
+        with out.open(newline="") as lines:
+            found = digest((node, value(v)) for node, v in list(csv.reader(lines))[1:])
+        if found != hashes[op]:
+            sys.exit(f"FAILED: {op}: the command gave {found}, the package {hashes[op]}")
+    print("the command gives the hashes of the package")
+
+
+def run(command: bool) -> None:
+    version = f"{sys.version_info.major}.{sys.version_info.minor}{'t' if FREE_THREADED else ''}"
+    with tempfile.TemporaryDirectory() as directory:
+        file = pathlib.Path(directory) / "small.csv"
+        graph_file(file)
+        hashes = check_package(file)
+        for op, value in hashes.items():
+            print(f"wheel-hash {platform_label()} {version} {op} {value}", flush=True)
+        if command:
+            check_command(file, hashes)
+
+
+def compare(platforms: list[str], pythons: list[str], logs: list[str]) -> None:
+    found: dict[tuple[str, str, str], set[str]] = {}
+    for log in logs:
+        text = pathlib.Path(log).read_text(encoding="utf-8", errors="replace")
+        for label, version, op, value in re.findall(r"wheel-hash (\S+) (\S+) (\S+) ([0-9a-f]{64})", text):
+            found.setdefault((label, version, op), set()).add(value)
+    failed = False
+    for op in OPERATIONS:
+        expected = found.get((platforms[0], pythons[0], op), set())
+        print(f"{op}: {' '.join(expected)} on {platforms[0]}")
+        for label in platforms:
+            for version in pythons:
+                got = found.get((label, version, op), set())
+                if len(got) != 1 or got != expected:
+                    failed = True
+                    print(f"FAILED: {op} on {label}, Python {version}: {' '.join(sorted(got)) or 'no result'}")
+    if failed:
+        sys.exit(1)
+    print(f"the same hashes on {len(platforms)} platforms and {len(pythons)} Pythons")
+
+
+def main() -> None:
+    match sys.argv[1:]:
+        case ["run"]:
+            run(command=True)
+        case ["run", "--no-command"]:
+            run(command=False)
+        case ["compare", "--platforms", platforms, "--pythons", pythons, *logs] if logs:
+            compare(platforms.split(","), pythons.split(","), logs)
+        case _:
+            sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()
