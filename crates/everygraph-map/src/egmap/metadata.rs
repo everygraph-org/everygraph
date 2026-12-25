@@ -409,7 +409,7 @@ fn object(value: Value) -> Object {
 }
 
 impl Metadata {
-    /// The JSON object of § 2.2.
+    /// The JSON object of § 2.2, its keys in byte order.
     #[must_use]
     pub fn to_json(&self) -> Value {
         let z = &self.zoom;
@@ -442,7 +442,11 @@ impl Metadata {
                 .collect();
             o.insert("layers".into(), layers.into());
         }
-        o.into()
+        let mut all = Value::from(o);
+        // Another crate of a build can make `serde_json` keep the order of insertion: the
+        // bytes of a map do not follow from what it is built with.
+        all.sort_all_objects();
+        all
     }
 
     /// The names that this version does not know, for the user (§ 2.2): each what it is

@@ -65,6 +65,10 @@ fn the_metadata_reads_back_as_it_was_written() {
         assert_eq!(short.source.graph, None);
         let text = short.to_json().to_string();
         assert!(!text.contains("digest") && !text.contains("\"key\""));
+        // In the order of the bytes, whatever the crates built with this one ask for.
+        let keys = ["attribution", "description", "format", "layers", "levels"];
+        let places = keys.map(|k| text.find(&format!("\"{k}\":")).unwrap());
+        assert!(places[0] == 1 && places.is_sorted(), "{places:?}");
         assert_eq!(short.measures.len(), kept.measures.len());
         assert_eq!(short.layers.len(), kept.layers.len());
     }
@@ -195,7 +199,8 @@ fn names_to_come_are_left_out_and_said() {
     let Origin::Later(from) = &m.source.hierarchy else {
         panic!("{:?}", m.source.hierarchy);
     };
-    assert_eq!(from.json, r#"{"digest":7,"from":"federation"}"#);
+    let from: serde_json::Value = serde_json::from_str(&from.json).unwrap();
+    assert_eq!(from, json!({"digest": 7, "from": "federation"}));
     // A map whose main measure is known uses them.
     assert!(open(fixture("full")).unwrap().partners().is_some());
 }
