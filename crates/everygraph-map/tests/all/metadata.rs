@@ -7,9 +7,11 @@
 use everygraph_core::MemorySource;
 use everygraph_format::container::{Container, Kind, compact};
 use everygraph_map::egmap::{LayoutKind, MeasureKind, Origin, Step};
+use serde_json::json;
 
-use crate::support::fixtures::{fixtures, full, grouped, refused as refused_maps, small};
+use crate::support::fixtures::{directed, fixtures, full, grouped, refused as refused_maps, small};
 use crate::support::map::{Map, add_layers, choose, pyramid, summary};
+use crate::support::raw::Raw;
 use crate::{Mem, bounded, open, read_array, refused, verify};
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -63,6 +65,41 @@ fn the_metadata_reads_back_as_it_was_written() {
         assert!(!text.contains("digest") && !text.contains("\"key\""));
         assert_eq!(short.measures.len(), kept.measures.len());
         assert_eq!(short.layers.len(), kept.layers.len());
+    }
+}
+
+/// The last value on each side of a limit of the metadata.
+#[test]
+fn the_metadata_takes_what_its_limits_allow() {
+    let small = Raw::of(&small(), 64);
+    let step = json!([{"window": {"column": "at", "unit": null, "from": "-5", "to": "-5"}}]);
+    let raw = Raw::of(&directed(), 64).json(|m| m["source"]["view"] = step);
+    open(raw.build()).unwrap();
+    let kinds: Vec<String> = (0..256).map(|i| i.to_string()).collect();
+    let bytes = 8 * 256 * small.info.regions as usize;
+    let raw = small
+        .clone()
+        .json(|m| m["layers"]["l2"]["legend"] = kinds.into())
+        .array("layers.l2.hist", |a| a.bytes.resize(bytes, 0));
+    open(raw.build()).unwrap();
+    for (kind, known) in [
+        ("bool", true),
+        ("timestamp[ns]", true),
+        ("timestamp[d]", false),
+        ("fixed_size_binary[1]", true),
+        ("fixed_size_binary[1048576]", true),
+        ("fixed_size_binary[1048577]", false),
+        ("fixed_size_binary[0]", false),
+        ("decimal128(38, -76)", true),
+        ("decimal128(39, 0)", false),
+        ("decimal256(76, 76)", true),
+        ("decimal256(76, 77)", false),
+    ] {
+        let raw = small
+            .clone()
+            .json(|m| m["layers"]["l1"]["origin"]["type"] = kind.into());
+        let unknown = open(raw.build()).unwrap().metadata().unknown();
+        assert_eq!(unknown.is_empty(), known, "{kind}: {unknown:?}");
     }
 }
 

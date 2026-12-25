@@ -98,11 +98,16 @@ pub fn small() -> Map {
 pub fn many() -> Map {
     let mut map = bare(&[(0, RegionKind::Root, 9), (0, RegionKind::Community, 9)]);
     for i in 0..60 {
-        // One layer has the most bins there may be.
+        // One name has every kind of character, and one layer the most bins there may be.
+        let name = if i == 1 {
+            "l_1-a".into()
+        } else {
+            format!("l{i}")
+        };
         let bins: Vec<i64> = (0..if i == 0 { 256 } else { 0 }).collect();
         add_numbers(
             &mut map,
-            &format!("l{i}"),
+            &name,
             LayerType::Uint8,
             outside(),
             |p| Some(p as i64 + i),
@@ -263,6 +268,7 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
         ),
         ("seed-number", "a string", "source/seed", json!(1)),
         ("seed-zeros", "a decimal", "source/seed", json!("007")),
+        ("seed-plus", "a decimal", "source/seed", json!("+7")),
         ("seed-minus-zero", "a decimal", "source/seed", json!("-0")),
         (
             "seed-large",
@@ -343,6 +349,12 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
             "twice",
             "measures/3/column",
             json!("value"),
+        ),
+        (
+            "events-twice",
+            "twice",
+            "measures/0",
+            json!({"name": "m9", "kind": "events", "type": "uint64"}),
         ),
         (
             "measure-type",
@@ -615,6 +627,7 @@ fn put(m: &mut Value, path: &str, value: Option<Value>) {
         });
     match (above, value) {
         (Value::Array(a), None) => drop(a.remove(last.parse().unwrap())),
+        (Value::Array(a), Some(v)) => a[last.parse::<usize>().unwrap()] = v,
         (Value::Object(o), None) => drop(o.remove(last).unwrap()),
         (Value::Object(o), Some(v)) => drop(o.insert(last.into(), v)),
         (at, v) => panic!("{path}: {at} {v:?}"),

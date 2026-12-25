@@ -218,6 +218,18 @@ fn head(file: &[u8]) -> Refused {
         f[100] = f[101] + 1;
     });
     edited("root-elsewhere", "must follow the header", &|f| f[8] += 1);
+    let what = "must follow the header";
+    edited("root-of-0-bytes", what, &|f| put(f, 16, 0));
+    edited("root-past-the-head", what, &|f| put(f, 16, 16_384 - 126));
+    edited("root-past-64-bits", what, &|f| put(f, 16, u64::MAX));
+    edited("header-alone", "root directory lies outside", &|f| {
+        f.truncate(127);
+        for at in (24..72).step_by(8) {
+            put(f, at, 0);
+        }
+        put(f, 32, 1);
+    });
+    edited("header-cut", "no PMTiles header", &|f| f.truncate(126));
     edited("metadata-of-0-bytes", "no metadata", &|f| put(f, 32, 0));
     edited("metadata-past-the-end", "outside the file", &|f| {
         put(f, 32, 1 << 60);

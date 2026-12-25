@@ -180,8 +180,10 @@ impl Header {
         let root = header.root;
         if root.offset != u64::try_from(HEADER_BYTES).unwrap_or(u64::MAX)
             || root.len == 0
-            || root.len > HEAD_BYTES
-            || root.end() > HEAD_BYTES
+            || root
+                .offset
+                .checked_add(root.len)
+                .is_none_or(|end| end > HEAD_BYTES)
         {
             return Err(malformed(
                 "the root directory must follow the header and end within the first 16384 bytes",

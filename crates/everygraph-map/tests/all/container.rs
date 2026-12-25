@@ -5,12 +5,12 @@
 
 use std::sync::LazyLock;
 
-use everygraph_map::egmap::{EgmapError, MapReader, Tile, tile_id, tile_of_id};
+use everygraph_map::egmap::{EgmapError, MapReader, RegionKind, Tile, tile_id, tile_of_id};
 use proptest::prelude::*;
 
 use crate::support::fixtures::{directed, many, small};
 use crate::support::framing::{self, entries, laid_out};
-use crate::support::map::{chain, empty_tiles, pyramid};
+use crate::support::map::{bare, chain, empty_tiles, pyramid};
 use crate::support::raw::{Entry, Raw, directory, gzip, region};
 use crate::{Mem, bounded, open, read_array, refused, verify};
 
@@ -57,6 +57,23 @@ fn many_tiles_go_through_leaf_directories() {
     assert_eq!(reader.tile(z, x, y).unwrap(), None);
     let report = reader.verify(&bounded()).unwrap();
     assert_eq!(report.tiles, count);
+}
+
+#[test]
+fn a_map_of_the_deepest_zoom_reads_and_has_the_bounds_of_the_world() {
+    let mut map = bare(&[(0, RegionKind::Root, 0)]);
+    let tile = Tile::new(16, 65_535, 65_535);
+    map.tiles.push(tile.clone());
+    let file = map.write(1);
+    // The corners in units of 1e-7 degree, west and south first, for PMTiles clients.
+    let corner = |i: usize| i32::from_le_bytes(file[102 + 4 * i..][..4].try_into().unwrap());
+    assert_eq!(
+        [0, 1, 2, 3].map(corner),
+        [-1_800_000_000, -850_511_287, 1_800_000_000, 850_511_287]
+    );
+    let reader = open(file).unwrap();
+    assert_eq!(reader.tile(16, 65_535, 65_535).unwrap(), Some(tile));
+    assert_eq!(reader.tile(17, 0, 0).unwrap(), None);
 }
 
 #[test]
