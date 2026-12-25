@@ -15,11 +15,17 @@
 //! before. At its checkpoint the run lowers the reservation to the plan of what it
 //! counted, and the ledger has the rest for other calls. Every caller admits through
 //! [`Plan::admit`], into a ledger made by [`process_ledger`]; none computes a claim.
+//!
+//! The reserve in it (`docs/ux-contract.md` P-21) is memory that the process holds
+//! during the call and no reservation counts, so the ledger holds it from the admission:
+//! the freed blocks and the written bytes that the process keeps never take its room.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_core::{
-    Budget, InsufficientBudget, Memory, MemoryAccountant, MemoryKind, PROCESS_RESERVE, Pages,
+    Budget, Claim, FileBytes, InsufficientBudget, Memory, MemoryAccountant, MemoryKind,
+    PROCESS_RESERVE, Pages, ledger_within, reserve,
 };
 use everygraph_kernels::operation::Counted;
 
@@ -52,9 +58,28 @@ pub fn process_ledger(budget: u64, pages: Pages) -> Result<Arc<Budget>, Insuffic
     Ok(Arc::new(root))
 }
 
+/// The claim of a run that is granted `granted` bytes in all, on `threads` threads that
+/// hold `files` through the system, where the process's ledger already holds its own part
+/// of the reserve and `beside` bytes that the run counts: the most that the run's ledger
+/// can hold of them, and the reserve beside that.
+pub(super) fn claim(granted: u64, beside: u64, threads: NonZeroUsize, files: FileBytes) -> Claim {
+    let ledger = ledger_within(granted, threads.get(), files);
+    debug_assert!(
+        beside <= ledger,
+        "the run counts what the ledger holds of it"
+    );
+    Claim {
+        ledger: ledger.saturating_sub(beside),
+        reserve: granted.saturating_sub(ledger.saturating_add(PROCESS_RESERVE)),
+    }
+}
+
 /// What an admitted call holds of the process's ledger: the budget of its run, with its
 /// claim. Dropping it gives the ledger what is left of the claim; what the call still
-/// holds (its result, a representation its session keeps) stays reserved.
+/// holds (its result, a representation its session keeps) stays reserved. The threads of
+/// the run have ended, but what it read of the graph file through the system stays while
+/// the file is open: the ledger holds that part of the reserve until nothing that the
+/// call reserved is left.
 #[derive(Debug)]
 pub struct Grant {
     plan: Plan,
@@ -92,7 +117,9 @@ impl Grant {
 
 impl Drop for Grant {
     fn drop(&mut self) {
-        self.budget.settle();
+        let ledger = self.budget.used().saturating_add(self.beside);
+        let left = reserve(0, self.plan.files(), ledger);
+        self.budget.settle(left - PROCESS_RESERVE);
     }
 }
 
@@ -152,17 +179,13 @@ impl Plan {
     /// `kept` bytes: all that the plan counts and the ledger does not hold yet for the
     /// open graph, the session and the process's part of the reserve. The plan's peak,
     /// or its whole budget when it is decided at its checkpoint.
-    fn claim(&self, kept: u64) -> u64 {
-        let held = self
-            .graph
-            .held
-            .saturating_add(kept)
-            .saturating_add(PROCESS_RESERVE);
+    fn claim(&self, kept: u64) -> Claim {
         let granted = match self.band() {
             Band::Checkpoint => self.budget,
             Band::Run | Band::Refused => self.peak_bytes(),
         };
-        granted.saturating_sub(held)
+        let beside = self.graph.held.saturating_add(kept);
+        claim(granted, beside, self.threads, self.files)
     }
 
     /// Lowers the claim of the run in `memory` to this plan, the plan of the run with

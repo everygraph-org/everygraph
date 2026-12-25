@@ -13,7 +13,9 @@ of the kernel is checked against a term, and a run under a tight limit checks th
 (decisions 2, 3, 5, 6 and 8; Evidence, "The check of each term" and "The tight-limit
 run"). 2026-12-24, by #916 (freed small blocks held): the no-OOM suite compares the
 process's anonymous memory with the ledger and the kept blocks at the same moment
-(decision 5)
+(decision 5). 2026-12-25, by the same issue: the kept blocks leave room for the whole
+reserve of each call, not for the process's part alone (decision 5; Evidence, "The kept
+blocks beside a call's reserve"); no term and no smallest budget changes
 
 ## Context
 
@@ -148,8 +150,11 @@ goes, and verified on named systems.**
    That part is checked by the no-OOM suite against the fixed part, twice: the heap
    that the allocator counts beyond the ledger, and at each moment the process's
    anonymous memory beyond the ledger and the freed blocks that the page backend keeps.
-   Those blocks are inside the budget: the root ledger has them given back before a
-   reservation would pass its limit. In every cell of the validation matrix it is
+   Those blocks are inside the budget less the reserve: the root ledger holds the
+   process's part of the reserve, and from a call's admission the rest of the call's
+   (its threads and the two terms), and has blocks given back before what it holds and
+   they would pass its limit. When the call ends, its threads' part goes; what the file
+   holds (decision 3) stays held until the call's result is dropped. In every cell of the validation matrix it is
    checked by the anonymous peak against the budget ("the process within its budget").
 6. **Checked as a whole, and watched.** On Linux:
    - *The tight-limit run.* The validation matrix runs each cold cell of the planner's

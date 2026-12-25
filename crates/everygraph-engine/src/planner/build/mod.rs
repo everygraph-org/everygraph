@@ -36,7 +36,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
-use everygraph_core::{Budget, FileBytes, PROCESS_RESERVE, Storage};
+use everygraph_core::{Budget, Claim, FileBytes, PROCESS_RESERVE, Storage};
 use everygraph_ingest::build::{
     self, BuildNeed, BuildNeeds, BuildOptions, BuildPhase, Cut, DirectedFrom, Identifiers,
     MappedRows, Sample, Transposition,
@@ -608,6 +608,12 @@ impl BuildPlan {
         plan
     }
 
+    /// The claim of the build on the process's ledger while the plan grants it `granted`
+    /// bytes: its budget until its cut, and from there what is [ahead](Self::ahead_bytes).
+    fn claim(&self, granted: u64) -> Claim {
+        super::admit::claim(granted, 0, self.threads, FileBytes::NONE)
+    }
+
     /// Admits the build into `root`, the process's ledger, which already holds the
     /// process's part of the reserve: reserves at once the whole budget less that part,
     /// which the build's elastic holders use until its cut, where its [`Checkpoint`]
@@ -635,8 +641,7 @@ impl BuildPlan {
             if let Some((asked, _)) = plan.request.memory {
                 root.raise_to(asked);
             }
-            let claim = plan.budget.saturating_sub(PROCESS_RESERVE);
-            match Budget::within(root, plan.ledger(), claim) {
+            match Budget::within(root, plan.ledger(), plan.claim(plan.budget)) {
                 Ok(budget) => return Ok((plan, Arc::new(budget))),
                 Err(refused) => {
                     let room = refused.available.saturating_add(PROCESS_RESERVE);

@@ -5,7 +5,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use everygraph_core::{Budget, InsufficientBudget, Memory, PROCESS_RESERVE};
+use everygraph_core::{Budget, InsufficientBudget, Memory};
 use everygraph_ingest::build::{BuildPhase, Cut, Identifiers, MappedRows, Progress, Transposition};
 
 use super::{BuildPlan, INGEST};
@@ -216,8 +216,7 @@ impl Progress for Checkpoint<'_> {
             // The transposition that writes an in-adjacency is decided at its own cut:
             // until then the claim stays whole.
             if !cut.in_adjacency() {
-                let claim = counted.ahead_bytes().saturating_sub(PROCESS_RESERVE);
-                self.memory.accountant().trim_claim(claim);
+                self.trim(counted);
             }
             return Ok(counted.rows);
         }
@@ -240,8 +239,7 @@ impl Progress for Checkpoint<'_> {
             "the transposition's counting stage is what the ledger held at its cut"
         );
         if transposed.fits() {
-            let claim = transposed.ahead_bytes().saturating_sub(PROCESS_RESERVE);
-            self.memory.accountant().trim_claim(claim);
+            self.trim(transposed);
             return Ok(());
         }
         Err(self.short(transposed))
@@ -252,6 +250,12 @@ impl Checkpoint<'_> {
     /// The plan of the build with what its read found, or before it.
     fn read(&self) -> &BuildPlan {
         self.identified.get().unwrap_or(self.plan)
+    }
+
+    /// Lowers the build's claim to what `plan`, the plan at its last cut, holds from there.
+    fn trim(&self, plan: &BuildPlan) {
+        let claim = plan.claim(plan.ahead_bytes());
+        self.memory.accountant().trim_claim(claim);
     }
 
     /// The refusal of the build's ledger at a checkpoint whose plan, `plan`, does not fit.

@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use everygraph_core::{
-    Budget, FileBytes, Held, InsufficientBudget, Kept, Memory, MemoryKind, PROCESS_RESERVE, Pages,
-    ledger_within, par, reserve, widen,
+    Budget, Claim, FileBytes, Held, InsufficientBudget, Kept, Memory, MemoryKind, PROCESS_RESERVE,
+    Pages, ledger_within, par, reserve, widen,
 };
 use everygraph_core::{MemoryAccountant, Reservation};
 
@@ -61,7 +61,7 @@ fn calls_inside_a_root_share_its_limit_and_balance() {
     // A call that ends gives back its claim; its own reservations stay in the root.
     let kept = memories[3].reserve("result", ANON, 1_200).unwrap();
     assert_eq!(root.used(), claims + 1_200 - 1_200, "the claim pays first");
-    calls[3].settle();
+    calls[3].settle(0);
     assert_eq!(root.used(), claims - 1_500 + 1_200);
     drop(kept);
     assert_eq!(root.used(), claims - 1_500);
@@ -109,25 +109,40 @@ fn a_claim_or_a_reservation_the_root_lacks_is_refused() {
     assert_eq!(root.used(), 100);
 }
 
+/// A call of the model: its claim, what it reserved, and whether it has ended.
+#[derive(Clone, Copy, Debug)]
+struct Modelled {
+    claim: Claim,
+    used: u64,
+    ended: bool,
+}
+
+static TRIMMED: Shelf = Shelf::new();
+
 /// A claim that is lowered (`trim_claim`) keeps what it says, or what the call has
 /// reserved when that is more, and the root gets the rest at once. Against a model, over
 /// reservations, releases, trims, the end of a call and new calls in a fixed pseudo-random
 /// order:
-/// the root holds for each call the larger of its claim and what it reserved, and while
-/// another call holds all that the root has left, a reservation is granted exactly when
-/// the claim still pays it.
+/// the root has reserved for each call the larger of its claim and what it reserved, and
+/// its reserve until it ends, and tells the pages that it holds what each call reserved
+/// and its reserve; and while another call holds all that the root has left, a reservation
+/// is granted exactly when the claim still pays it, never from the reserve.
 #[test]
 fn a_trimmed_claim_keeps_what_it_says_and_the_root_gets_the_rest() {
     const OWN: u64 = 30_000;
-    let root = Arc::new(Budget::new(100_000));
+    let pages = Pages::new("trimmed", &Global).keeping(&TRIMMED);
+    let root = Arc::new(Budget::new(120_000).with_pages(pages));
     let others = Memory::from(Arc::clone(&root));
-    let mut calls: Vec<Arc<Budget>> = [0, 7_000, 20_000]
+    let mut model = [(0, 0), (7_000, 0), (20_000, 3_000)].map(|(ledger, reserve)| Modelled {
+        claim: Claim { ledger, reserve },
+        used: 0,
+        ended: false,
+    });
+    let mut calls: Vec<Arc<Budget>> = model
         .iter()
-        .map(|&claim| Arc::new(Budget::within(&root, OWN, claim).unwrap()))
+        .map(|call| Arc::new(Budget::within(&root, OWN, call.claim).unwrap()))
         .collect();
     let mut memories: Vec<Memory> = calls.iter().map(|c| Memory::from(Arc::clone(c))).collect();
-    // Per call: its claim, what it reserved, and whether it has ended.
-    let mut model = [(0_u64, 0_u64, false), (7_000, 0, false), (20_000, 0, false)];
     let mut held: [Vec<(Reservation, u64)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     let mut state = 1_u64;
     let mut next = |below: u64| {
@@ -139,7 +154,7 @@ fn a_trimmed_claim_keeps_what_it_says_and_the_root_gets_the_rest() {
     let (mut paid, mut trimmed) = (0, 0);
     for round in 0..20_000 {
         let i = usize::try_from(next(3)).unwrap();
-        let (claim, used, ended) = model[i];
+        let Modelled { claim, used, ended } = model[i];
         match next(8) {
             0..=3 => {
                 let bytes = 1 + next(6_000);
@@ -149,12 +164,12 @@ fn a_trimmed_claim_keeps_what_it_says_and_the_root_gets_the_rest() {
                     let left = root.limit() - root.used();
                     others.reserve("another call", ANON, left).unwrap()
                 });
-                let fits = used + bytes <= if alone { OWN } else { claim };
+                let fits = used + bytes <= if alone { OWN } else { claim.ledger };
                 let got = memories[i].reserve("state", ANON, bytes);
                 assert_eq!(got.is_ok(), fits, "round {round}: {model:?}");
                 if let Ok(guard) = got {
                     held[i].push((guard, bytes));
-                    model[i].1 += bytes;
+                    model[i].used += bytes;
                     paid += usize::from(!alone);
                 }
                 drop(other);
@@ -162,35 +177,61 @@ fn a_trimmed_claim_keeps_what_it_says_and_the_root_gets_the_rest() {
             4 | 5 if !held[i].is_empty() => {
                 let at = usize::try_from(next(held[i].len() as u64)).unwrap();
                 let used = used - held[i].swap_remove(at).1;
-                model[i].1 = used;
+                model[i].used = used;
                 if ended {
-                    model[i].0 = claim.min(used);
+                    model[i].claim.ledger = claim.ledger.min(used);
                 }
             }
             6 => {
-                let to = next(25_000);
+                let to = Claim {
+                    ledger: next(25_000),
+                    reserve: next(6_000),
+                };
                 calls[i].trim_claim(to);
-                trimmed += usize::from(to.max(used) < claim);
-                model[i].0 = claim.min(to.max(used));
+                let ledger = claim.ledger.min(to.ledger.max(used));
+                trimmed += usize::from(ledger < claim.ledger);
+                model[i].claim.ledger = ledger;
+                if !ended {
+                    model[i].claim.reserve = claim.reserve.min(to.reserve);
+                }
             }
             _ => match next(30) {
                 0 => {
-                    calls[i].settle();
-                    model[i] = (claim.min(used), used, true);
+                    let left = next(6_000);
+                    calls[i].settle(left);
+                    if !ended {
+                        model[i].claim.reserve = claim.reserve.min(left);
+                    }
+                    model[i].claim.ledger = claim.ledger.min(used);
+                    model[i].ended = true;
                 }
                 // The call is over, and another starts with a claim of its own.
                 1..=4 => {
                     held[i].clear();
-                    let claim = next(25_000);
+                    let claim = Claim {
+                        ledger: next(25_000),
+                        reserve: next(6_000),
+                    };
                     calls[i] = Arc::new(Budget::within(&root, OWN, claim).unwrap());
                     memories[i] = Memory::from(Arc::clone(&calls[i]));
-                    model[i] = (claim, 0, false);
+                    model[i] = Modelled {
+                        claim,
+                        used: 0,
+                        ended: false,
+                    };
                 }
                 _ => {}
             },
         }
-        let all: u64 = model.iter().map(|(claim, used, _)| claim.max(used)).sum();
-        assert_eq!(root.used(), all, "round {round}: {model:?}");
+        let of = |call: &Modelled| {
+            let reserve = if call.ended { 0 } else { call.claim.reserve };
+            call.claim.ledger.max(call.used) + reserve
+        };
+        let reserved: u64 = model.iter().map(of).sum();
+        assert_eq!(root.used(), reserved, "round {round}: {model:?}");
+        let holds: u64 = model.iter().map(|c| c.used + c.claim.reserve).sum();
+        let told = TRIMMED.held.load(Ordering::Relaxed);
+        assert_eq!(told, holds, "round {round}: {model:?}");
     }
     assert!(paid > 500 && trimmed > 100, "{paid} {trimmed}");
     drop(held);
@@ -225,7 +266,7 @@ fn a_claim_trimmed_while_its_call_reserves_still_pays_what_it_keeps() {
         for i in range {
             let step = i as u64 / 2;
             if i % 2 == 0 {
-                call.trim_claim(40_000 - 8 * step);
+                call.trim_claim(Claim::from(40_000 - 8 * step));
                 take();
             } else {
                 // At most 100 bytes a thread: 80 threads hold no more than `KEEP`.
@@ -382,7 +423,7 @@ fn a_root_has_kept_blocks_given_back_before_it_passes_its_limit() {
     assert_eq!(room(), 400);
     drop(f);
     assert_eq!(room(), 550, "what goes back to the claim is room again");
-    call.settle();
+    call.settle(0);
     assert_eq!(room(), 550);
     drop((d, e, call));
     assert_eq!(room(), 1_000);
@@ -411,7 +452,7 @@ fn a_root_without_a_limit_leaves_its_pages_unbounded_room() {
     assert_eq!(room(), u64::MAX, "beyond the claim");
     drop((b, c));
     assert_eq!(room(), u64::MAX);
-    call.settle();
+    call.settle(0);
     drop((a, call));
     assert_eq!(room(), u64::MAX);
     assert_eq!(OPEN.bytes(), 1 << 40, "nothing was given back");
@@ -431,6 +472,50 @@ fn a_new_claim_has_nothing_given_back() {
     assert_eq!(CLAIMED.room(), 1_000);
     drop(call);
     assert_eq!(root.used(), 0);
+}
+
+static RESERVED: Shelf = Shelf::new();
+
+/// The reserve of a claim is held from the claim on: what is kept leaves its room at
+/// once, before any reservation, and no reservation of the call uses it. It is lowered
+/// with the claim. When the call ends, the part that the process still holds stays held
+/// until the call's budget is dropped, but another call can reserve its bytes: its own
+/// reserve counts them.
+#[test]
+fn a_claims_reserve_is_never_room_for_what_is_kept() {
+    let pages = Pages::new("reserved", &Global).keeping(&RESERVED);
+    let root = Arc::new(Budget::new(1_000).with_pages(pages));
+    RESERVED.kept.store(900, Ordering::Relaxed);
+    let claim = Claim {
+        ledger: 300,
+        reserve: 200,
+    };
+    let call = Arc::new(Budget::within(&root, 1_000, claim).unwrap());
+    assert_eq!((RESERVED.bytes(), RESERVED.room()), (800, 800));
+    assert_eq!(root.used(), 500);
+    let other = Budget::within(&root, 1_000, 500).unwrap();
+    let inside = Memory::from(Arc::clone(&call));
+    let a = inside.reserve("a", ANON, 300).unwrap();
+    assert_eq!((RESERVED.bytes(), RESERVED.room()), (500, 500));
+    assert_eq!(
+        inside.reserve("b", ANON, 1).unwrap_err(),
+        InsufficientBudget::new("b", 1, 0),
+        "the reserve pays no reservation"
+    );
+    let lower = Claim {
+        ledger: 0,
+        reserve: 80,
+    };
+    call.trim_claim(lower);
+    assert_eq!((root.used(), RESERVED.room()), (880, 620));
+    call.settle(50);
+    assert_eq!((root.used(), RESERVED.room()), (800, 650));
+    call.settle(0);
+    assert_eq!(RESERVED.room(), 650, "a call ends once");
+    drop(a);
+    assert_eq!((root.used(), RESERVED.room()), (500, 950));
+    drop((other, inside, call));
+    assert_eq!((root.used(), RESERVED.room()), (0, 1_000));
 }
 
 static TOLD: Shelf = Shelf::new();
@@ -598,7 +683,13 @@ fn calls_balance_while_their_root_gives_back_kept_memory() {
     let pages = Pages::new("yielding", &Global).keeping(&YIELDING);
     let root = Arc::new(Budget::new(6_000).with_pages(pages));
     let calls: Vec<Arc<Budget>> = (0..3_u64)
-        .map(|i| Arc::new(Budget::within(&root, 3_000, 700 * i).unwrap()))
+        .map(|i| {
+            let claim = Claim {
+                ledger: 700 * i,
+                reserve: 100 * i,
+            };
+            Arc::new(Budget::within(&root, 3_000, claim).unwrap())
+        })
         .collect();
     let memories: Vec<Memory> = calls.iter().map(|c| Memory::from(Arc::clone(c))).collect();
     let refused = AtomicU64::new(0);
@@ -622,8 +713,10 @@ fn calls_balance_while_their_root_gives_back_kept_memory() {
             }
         }
     });
-    let claims: u64 = (0..3).map(|i| 700 * i).sum();
-    assert_eq!(root.used(), claims, "the claims are held, unused");
+    let claims: u64 = (0..3).map(|i| 800 * i).sum();
+    assert_eq!(root.used(), claims, "the claims are reserved, unused");
+    let reserves: u64 = (0..3).map(|i| 100 * i).sum();
+    assert_eq!(YIELDING.room(), 6_000 - reserves);
     drop(memories);
     drop(calls);
     assert_eq!(root.used(), 0);
@@ -641,7 +734,7 @@ fn the_root_report_balances_whatever_the_order_of_release() {
     let b = memory.reserve("b", ANON, 50).unwrap();
     drop(a);
     drop(b);
-    call.settle();
+    call.settle(0);
     let report = root.report();
     assert_eq!(report.used, 0);
     assert!(
