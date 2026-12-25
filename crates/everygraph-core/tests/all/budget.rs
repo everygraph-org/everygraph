@@ -152,7 +152,8 @@ fn a_trimmed_claim_keeps_what_it_says_and_the_root_gets_the_rest() {
         (state >> 33) % below
     };
     let (mut paid, mut trimmed) = (0, 0);
-    for round in 0..20_000 {
+    let rounds = support::sized(20_000, 1_000);
+    for round in 0..rounds {
         let i = usize::try_from(next(3)).unwrap();
         let Modelled { claim, used, ended } = model[i];
         match next(8) {
@@ -233,7 +234,10 @@ fn a_trimmed_claim_keeps_what_it_says_and_the_root_gets_the_rest() {
         let told = TRIMMED.held.load(Ordering::Relaxed);
         assert_eq!(told, holds, "round {round}: {model:?}");
     }
-    assert!(paid > 500 && trimmed > 100, "{paid} {trimmed}");
+    assert!(
+        paid > rounds / 40 && trimmed > rounds / 200,
+        "{paid} {trimmed}"
+    );
     drop(held);
     drop(memories);
     drop(calls);
