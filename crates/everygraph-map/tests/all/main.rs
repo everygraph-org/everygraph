@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The integration tests of `everygraph-map`, one module a part of the `.egmap` file
-//! (`docs/spec/egmap.md`), in one binary (CONTRIBUTING.md, "Tests").
+//! The integration tests of `everygraph-map`: the layout, and one module a part of the
+//! `.egmap` file (`docs/spec/egmap.md`), in one binary (CONTRIBUTING.md, "Tests").
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -17,6 +17,10 @@
 
 mod arrays;
 mod container;
+// The generators of graphs of the community tests.
+#[path = "../../../everygraph-community/tests/support/mod.rs"]
+mod graphs;
+mod layout;
 mod metadata;
 #[path = "../support/mod.rs"]
 mod support;

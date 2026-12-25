@@ -27,6 +27,8 @@ serde = { version = "1", default-features = false }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 
 [dev-dependencies]
+# Tests run on threads (`par::with_threads`).
+everygraph-core = { path = "../everygraph-core" }
 # A graph file as a build writes it, whose identity a map names (tests/all/metadata.rs).
 everygraph-fixtures = { path = "../everygraph-fixtures" }
 # The fault-injecting sink of the writer's error-path sweep (tests/all/writer.rs).

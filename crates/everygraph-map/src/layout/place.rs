@@ -99,8 +99,8 @@ pub(super) fn place(k: usize, size: impl Fn(usize) -> f64, room: &mut [f64]) -> 
         next: part(),
     };
     let total = sum((0..k).map(&size));
-    for i in 0..k {
-        s.r[i] = (size(i) / total).sqrt();
+    for (i, r) in s.r.iter_mut().enumerate() {
+        *r = (size(i) / total).sqrt();
     }
     let linked = s.distances();
     if !linked || !s.scaling() {

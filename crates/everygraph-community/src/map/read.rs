@@ -274,8 +274,8 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
     }
 
     /// The most that [`read_siblings`](Self::read_siblings) holds, and the most that one
-    /// reader of its lists holds, made for `window` and for batches of `batch` entries,
-    /// when no region has more than `widest` children.
+    /// reader of its lists holds, made for `window`, for batches of `batch` entries and for
+    /// calls of at most 64 lists, when no region has more than `widest` children.
     ///
     /// # Errors
     ///
@@ -288,8 +288,7 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
     ) -> Result<(u64, u64), HierarchyError> {
         let (held, data) = adjacency_bytes(self.file, &self.root, SIBLINGS)?;
         let entries = u64::from(self.regions) * u64::from(widest);
-        let lists = self.regions.max(widest);
-        let reader = Compressed::reader_bytes(lists, entries, data, widest, window, batch);
+        let reader = Compressed::reader_bytes(self.regions, entries, data, widest, window, batch);
         Ok((held, reader))
     }
 

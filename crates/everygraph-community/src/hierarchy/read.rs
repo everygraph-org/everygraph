@@ -478,9 +478,10 @@ impl<'f> Bytes<'f> {
     }
 }
 
-/// The most a parsed index, or parsed events, hold: about their section again.
+/// The most a parsed index, or parsed events, hold: their section again, and 8 bytes for
+/// each 64 values, of which each has a bit of its own in the section.
 fn parsed_bytes(section: &Entry) -> u64 {
-    section.len.saturating_add(section.len / 8)
+    section.len.saturating_mul(2)
 }
 
 /// The most that [`with_adjacency`] holds for the part `name`, and beside it the bytes of

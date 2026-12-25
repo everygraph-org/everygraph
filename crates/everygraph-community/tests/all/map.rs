@@ -38,13 +38,14 @@ use everygraph_community::{Objective, Options, leiden, modularity};
 use everygraph_core::{
     Budget, ByteSink, ByteSource, Memory, MemoryKind, MemorySource, Reservation, par,
 };
+use everygraph_fixtures::counted::Counted;
 use everygraph_fixtures::file;
 use everygraph_format::adjacency::{IndexBuilder, append_record, encode_events};
 use everygraph_format::container::{
     Container, Kind as Section, ResultKey, Value, ValueType, Writer,
 };
 use everygraph_io::faults::{FaultPlan, Faulty};
-use everygraph_kernels::edge_map::{Error, Settings};
+use everygraph_kernels::edge_map::{Error, Settings, Source};
 use everygraph_oracle::corpus::{Tier, entries};
 use everygraph_oracle::generators::{Decorations, Family, GraphSpec, generate};
 use everygraph_oracle::graph::Semantics;
@@ -995,6 +996,84 @@ fn stored_siblings(m: &StoredMap<'_, MemorySource<&[u8]>>) -> BTreeMap<(u32, u32
             entry += 1;
         }
     }
+    out
+}
+
+/// From a file in memory and from one read in windows, within the bytes that the tree
+/// counts.
+#[test]
+fn the_siblings_and_the_counts_read_from_any_source() {
+    const WINDOW: usize = 4096;
+    const BATCH: usize = 64;
+    let small = MapOptions {
+        fan_out: 2..=8,
+        leaf: 16,
+        ..MapOptions::default()
+    };
+    for (name, lists, partition) in graphs() {
+        let (_, t) = tree(&lists, partition.as_deref(), &small);
+        let (bytes, key) = stored(&lists, &t, &small);
+        let held = MemorySource::new(&bytes[..]);
+        let file = Container::open(held).unwrap();
+        let inner = StoredMap::find(&file, &key).unwrap().unwrap();
+        let expected = stored_siblings(&inner);
+        let counted = Counted::new(MemorySource::new(&bytes[..]));
+        let read = Container::open(&counted).unwrap();
+        let outer = StoredMap::find(&read, &key).unwrap().unwrap();
+        assert_eq!(read_siblings(&inner, WINDOW, BATCH), expected, "{name}");
+        assert_eq!(read_siblings(&outer, WINDOW, BATCH), expected, "{name}");
+
+        let mut regions = Vec::new();
+        outer
+            .each_region(|x, nodes, children| regions.push((x, nodes, children)))
+            .unwrap();
+        let parents = inner.parents(&Memory::unlimited()).unwrap();
+        let mut children = vec![0; parents.len()];
+        for &p in parents.iter().skip(1) {
+            children[p as usize] += 1;
+        }
+        let nodes = inner.table(&Memory::unlimited()).unwrap().nodes;
+        let counts = (0..).zip(nodes.iter()).zip(children);
+        let counts: Vec<_> = counts.map(|((x, &n), c)| (x, n, c)).collect();
+        assert_eq!(regions, counts, "{name}");
+    }
+}
+
+/// The entries of the sibling graph with their weights, through
+/// [`StoredMap::read_siblings`] and one reader, in a budget of what the map says that
+/// they take.
+fn read_siblings<S: ByteSource + Sync>(
+    m: &StoredMap<'_, S>,
+    window: usize,
+    batch: usize,
+) -> BTreeMap<(u32, u32), u64> {
+    let (held, reader) = m.sibling_bytes(8, window, batch).unwrap();
+    let budget = Arc::new(Budget::new(held + reader));
+    let memory = Memory::from(Arc::clone(&budget));
+    let mut out = BTreeMap::new();
+    m.read_siblings(&memory, window, |lists, weights| {
+        assert!(budget.peak() <= held, "{} > {held}", budget.peak());
+        let mut reader = lists.reader(&memory, batch, 64)?;
+        for from in (0..m.regions()).step_by(64) {
+            let some = from..m.regions().min(from + 64);
+            lists.scan(
+                &mut reader,
+                some,
+                |_| true,
+                |a, entry, list| {
+                    for (i, &b) in list.iter().enumerate() {
+                        let weight = weights.map_or(1, |w| {
+                            let range = w.event_range(entry + i as u64).unwrap();
+                            range.end - range.start
+                        });
+                        out.insert((a, b), weight);
+                    }
+                },
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
     out
 }
 

@@ -19,6 +19,8 @@ use super::{Disc, array, invalid, place, whole, whole_mut};
 /// The regions of one task, about, and the nodes of its leaves.
 const TASK_REGIONS: usize = 1 << 10;
 const TASK_NODES: usize = 1 << 14;
+/// Lists of the sibling graph that a reader decodes in one call.
+const LISTS: u32 = 64;
 
 /// A layout: the disc of every region in its parent's unit disc, and the place of every
 /// node in its leaf's. The nodes of a leaf have one radius.
@@ -165,7 +167,7 @@ fn regions<S: ByteSource + Sync>(
             (out, &mut [()]),
             children,
             |range, out, _| {
-                let mut reader = lists.reader(memory, SIBLING_BATCH, widest(first, &range))?;
+                let mut reader = lists.reader(memory, SIBLING_BATCH, LISTS as usize)?;
                 room.with(|room| {
                     let mut out = out;
                     for p in range {
@@ -197,12 +199,6 @@ fn regions<S: ByteSource + Sync>(
     Ok(discs)
 }
 
-/// The most children of a region of `range`.
-fn widest(first: &[u32], range: &Range<usize>) -> usize {
-    let most = range.clone().map(|p| first[p + 1] - first[p]).max();
-    most.unwrap_or(0) as usize
-}
-
 /// The strength of the link between each two of `children`, the pairs of nodes between
 /// them over the root of the product of their volumes, into the first numbers of `links`.
 fn links(
@@ -217,34 +213,37 @@ fn links(
     let mut broken = None;
     #[allow(clippy::cast_precision_loss)]
     let volume = |x: u32| volumes[x as usize] as f64;
-    lists.scan(
-        reader,
-        children.clone(),
-        |_| true,
-        |a, entry, list| {
-            let mut counted = match weights.map(|w| w.multiplicities_from(entry)) {
-                Some(Ok(counted)) => Some(counted),
-                Some(Err(e)) => {
-                    broken = Some(HierarchyError::from(e));
-                    return;
-                }
-                None => None,
-            };
-            for &b in list {
-                let weight = match &mut counted {
-                    Some(counted) => counted.next().unwrap_or(0),
-                    None => 1,
+    for from in children.clone().step_by(LISTS as usize) {
+        let some = from..children.end.min(from.saturating_add(LISTS));
+        lists.scan(
+            reader,
+            some,
+            |_| true,
+            |a, entry, list| {
+                let mut counted = match weights.map(|w| w.multiplicities_from(entry)) {
+                    Some(Ok(counted)) => Some(counted),
+                    Some(Err(e)) => {
+                        broken = Some(HierarchyError::from(e));
+                        return;
+                    }
+                    None => None,
                 };
-                if !children.contains(&b) {
-                    broken = Some(invalid("a pair of the sibling graph that are no siblings"));
-                    return;
+                for &b in list {
+                    let weight = match &mut counted {
+                        Some(counted) => counted.next().unwrap_or(0),
+                        None => 1,
+                    };
+                    if !children.contains(&b) {
+                        broken = Some(invalid("a pair of the sibling graph that are no siblings"));
+                        return;
+                    }
+                    #[allow(clippy::cast_precision_loss)]
+                    let link = weight as f64 / (volume(a) * volume(b)).sqrt();
+                    links[(a - children.start) as usize * k + (b - children.start) as usize] = link;
                 }
-                #[allow(clippy::cast_precision_loss)]
-                let link = weight as f64 / (volume(a) * volume(b)).sqrt();
-                links[(a - children.start) as usize * k + (b - children.start) as usize] = link;
-            }
-        },
-    )?;
+            },
+        )?;
+    }
     broken.map_or(Ok(()), Err)
 }
 
