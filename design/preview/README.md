@@ -25,6 +25,7 @@ A later row of `DECISIONS.md` wins over this page where the two differ.
 | [11. Viewer states not drawn yet](style/map-states.html) | the focus context for a magnified screen, the map for the keyboard and a screen reader, the states with no map to draw — approved 2026-12-09 (the A forms) |
 | [12. The new operations](operations.md) | the parameters and the edges of `distances`, `reach` and `eigenvector`, the rows of `--top N`, five small cases of a plan and a refusal — decided 2026-12-25 (the ★ forms) |
 | [13. Two types of node in one table](node-types.md) | the line that says how the nodes were read, the option `--node-types`, how a node of a type is named and shown — decided 2026-12-25 (the ★ forms) |
+| [14. What a new user met](first-use.md) | identifiers that start with a zero, two formats that are refused, what is said before a run (an output, a result that is not kept, a file read many times), seven lines with wrong words — decided 2026-12-25 (the ★ forms) |
 
 ---
 
