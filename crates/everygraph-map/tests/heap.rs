@@ -192,11 +192,12 @@ const SHAPES: [(&str, Edit, Item, Option<&str>); 13] = [
         |_| "0".into(),
         Some("too many values"),
     ),
+    // On 32 bits the places of these fit, and the first value is refused.
     (
         "a legend of 0",
         |m| m["layers"] = json!({"l1": {"type": "category", "legend": ["…"]}}),
         |_| "0".into(),
-        Some("too many values"),
+        Some("legend is not"),
     ),
     // As many as have places, beside all the layers that the text has room for.
     (
