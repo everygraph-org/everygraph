@@ -189,7 +189,11 @@ impl Drop for Lent<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SLOT_BYTES, bytes_for};
+    use std::sync::Arc;
+
+    use everygraph_core::{Budget, Memory};
+
+    use super::{SLOT_BYTES, SumTable, bytes_for};
 
     /// A table's size counts in `u64` on every target: at most 2^32 slots, at least 8.
     #[test]
@@ -198,5 +202,22 @@ mod tests {
         assert_eq!(bytes_for(1 << 31), most);
         assert_eq!(bytes_for(u64::from(u32::MAX)), most);
         assert_eq!(bytes_for(0), 8 * SLOT_BYTES);
+        assert_eq!(bytes_for(1000), 2048 * SLOT_BYTES);
+    }
+
+    /// A table reserves what its slots take, and keeps them while its keys fit.
+    #[test]
+    fn a_table_grows_only_for_more_keys() {
+        let budget = Arc::new(Budget::unlimited());
+        let mut table = SumTable::new(&Memory::from(Arc::clone(&budget)));
+        for keys in [10, 1000, 3000] {
+            table.begin(keys).unwrap();
+            assert_eq!(budget.used(), bytes_for(keys as u64));
+            let slots = table.slots.as_ptr();
+            table.begin(keys).unwrap();
+            assert_eq!(table.slots.as_ptr(), slots, "{keys} keys, again");
+        }
+        table.begin(10).unwrap();
+        assert_eq!(budget.used(), bytes_for(3000));
     }
 }
