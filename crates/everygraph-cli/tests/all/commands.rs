@@ -2704,10 +2704,14 @@ fn a_run_stops_at_each_stage_with_its_block() {
     // partial file to delete.
     fifo(&dir.join("rows.csv.partial"));
     let args = ["run", "components", "p.eg", "--out", "rows.csv", "--json"];
-    let child = spawn(&dir, &args);
-    // Returns once the command has opened the partial file to write it; it then waits
-    // for room in the pipe.
-    let reader = std::fs::File::open(dir.join("rows.csv.partial")).unwrap();
+    let mut child = spawn(&dir, &args);
+    // The command opens the partial file before the work, to see that it can, and again to
+    // write it: the first byte says that it writes. It then waits for room in the pipe.
+    let mut reader = std::fs::File::open(dir.join("rows.csv.partial")).unwrap();
+    while reader.read(&mut [0]).unwrap() == 0 {
+        assert!(child.try_wait().unwrap().is_none(), "nothing was written");
+        std::thread::yield_now();
+    }
     interrupt(&child);
     let out = child.wait_with_output().unwrap();
     drop(reader);
