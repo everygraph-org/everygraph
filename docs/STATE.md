@@ -14,7 +14,8 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   old names). The rules, the role files and the merge scripts are new since #964: this is
   the first session that starts with them.
 - **Finished before the lanes start again:** representations by declaration (#584), most
-  of the freed small blocks (#916), what decompresses an input is reserved (#953), the
+  of the freed small blocks (#916), a call's whole reserve held from its admission (#979),
+  what decompresses an input is reserved (#953), the
   text reader's long search and no refusal after the plan (#961), shorter tests and CI
   (#958), the oracle's nightly suite (#965, #971), the determinism grid (#899).
 - **The memory model is closed** (ADR 0035 as amended by #949; `design/DECISIONS.md`,
@@ -32,34 +33,36 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 - **The lanes,** each started by `tools/start.sh` (its `--list` says what each holds; the
   worktree is `wt-` and the branch's name, in the scratch space):
-  - `916-freed-small-blocks-are-not-kept` (#979, in independent review): the kill at a
-    budget that the planner names. In the author's runs the cell that killed the program
-    8 times in 50 on the base ran 50 times with no kill on the branch.
-  - `702-an-ingest-its-plan-admits-completes` (#978, reviewed, in its fix round): the rest
-    of #702 and the callers' boxes of #836. Its second pull request deletes the unreserved
-    readers and takes the box on the most threads; it needs files of the engine that #979
-    changes, so it starts when #979 has merged. #33 follows it.
-  - `461-egmap-reader-and-writer-brought-to` (draft #980): #461, on the text of ADR 0037.
-  - `63-map-hierarchy-hard-child-bound-hub`: #63 with #279, in `everygraph-community`.
-  - `569-architecture-review-against-the-generalization-handoff`: #569, documents only; a
-    second agent checks its coherence before it merges.
-- **The long-run queue** runs the mutants of `everygraph-map` for #461. `sizes`,
-  `tier release` and the matrix's build cells are green on 2026-12-25.
-- **Waiting for GitHub:** #914 (no-OOM sizes) and the fifth box of #916 close on a green
-  run: 51693983146 on 445bcced2 runs. The last red one failed only the long search that
-  #961 fixed.
+  - `440-every-existing-kernel-reaches-the-command`: the critical path. Its first pull
+    request is on the weight of a pair: the two wrong results of #440 (`duplicates="sum"`
+    and opposite arcs count 1), the two relations of the oracle that would have found
+    them, and the weights read from an edge column. Its second exposes the new operations,
+    with #719 and the boxes of #641; it needs the command line, the host crate and Python.
+  - `916-freed-small-blocks-are-not-kept`: the page tables of the kept blocks, which kill a
+    program at 20 GB on one thread (reproduced; it was so before #979), with the trim of a
+    kept block's tail.
+  - `702-an-ingest-its-plan-admits-completes` (#978, in its fix round): the rest of #702
+    and the callers' boxes of #836. Its second pull request deletes the unreserved readers
+    and takes the box on the most threads. Then #33 with the rest of #836 and #632, then
+    #984 (two types of node in one table).
+  - `63-map-hierarchy-hard-child-bound-hub` (#981, approved, its should-fixes in work): #63
+    with #279.
+  - `461-egmap-reader-and-writer-brought-to` (draft #980): #461, on the text of ADR 0037;
+    it waits for its mutants.
+- **The long-run queue** runs the mutants of `everygraph-map` for #461, then `sizes` on
+  `dev`. The matrix's build cells and `tier release` are green on 2026-12-25.
+- **Waiting for GitHub:** the CI run on `dev` at 2633a73d6 (#979); `main` follows it.
 
 ## Next
 
-1. **The review of #979 comes first,** then the engine's block 2 (#440 with #719 and the
-   boxes of #641), the critical path: it starts when #979 and #978 have merged, because it
-   takes the engine, the host crate, the command line and Python.
-2. **Beside it,** each finished before the next on its files: Ingest (the rest of #702,
-   then #33 with the rest of #836) and the map (#461, #63 with #279). After them the
-   Command line's block 1 (#837 with #833) and Storage's blocks 2 and 3 (#566 with #442,
-   #446 with #41).
+1. **The wrong results and the kill come first** (#440, #916), then the rest of #440, the
+   critical path.
+2. **Beside them,** each finished before the next on its files: Ingest and the map, as
+   above. After them the Command line's block 1 (#837 with #833) and Storage's blocks 2
+   and 3 (#566 with #442, #446 with #41 and the graph's identity of #936).
 3. **The forms that these need are decided** (#973): `design/preview/operations.md`, O1 to
-   O9, with their rows in `design/DECISIONS.md`.
+   O9, and `design/preview/node-types.md`, K1 to K5, with their rows in
+   `design/DECISIONS.md`. What the engine represents and what stays outside is ADR 0038.
 4. **Ingest's memory:** Friendster builds with 4.42 GB in 256 s on 16 threads, and the
    end of the build sets that figure; its `.events` section written in parts would need
    about 1.6 GB (estimate; #439).
