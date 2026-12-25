@@ -28,12 +28,12 @@ mod timed;
 
 use std::any::Any;
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use everygraph_core::par::{self, ThreadsError};
 use everygraph_core::{
-    AccessHint, ByteSource, Clock, FileBytes, InsufficientBudget, Memory, MemoryError, ReadMode,
-    ReadModes,
+    AccessHint, Budget, ByteSource, Clock, FileBytes, InsufficientBudget, Memory, MemoryError,
+    MemoryKind, ReadMode, ReadModes, Reservation,
 };
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
 use everygraph_format::columns::ColumnError;
@@ -173,12 +173,16 @@ impl<S: ByteSource> FileAdjacency<'_, S> {
 /// run gives back while the file stays open: the page tables of the bytes a run read
 /// through the map (Linux frees them when the file is unmapped), and the page cache's
 /// index of the bytes it read through it, which stays charged to the process's control
-/// group. Every later plan counts them in its reserve (`docs/ux-contract.md` P-21). A
-/// caller keeps one session for as long as it keeps the graph file open.
+/// group. Every later plan counts them in its reserve (`docs/ux-contract.md` P-21), and
+/// the session holds them in the process's ledger, once for all its runs. A caller keeps
+/// one session for as long as it keeps the graph file open.
 #[derive(Debug, Default)]
 pub struct Session {
     graph: Option<GraphIdentity>,
     left: FileBytes,
+    /// What the ledger holds for the file parts that its runs hold and leave
+    /// ([`planner::Plan::admit`]).
+    files: Option<Reservation>,
     /// What it keeps, in the order of the engine's declarations, then of the builds of
     /// those that an entry declares.
     kept: Vec<Kept>,
@@ -232,10 +236,40 @@ impl Session {
         self.kept.iter().map(|k| (k.rep, k.held))
     }
 
-    /// Bytes it holds in all.
+    /// Bytes of what it keeps.
     #[must_use]
     pub fn held_bytes(&self) -> u64 {
         self.held().map(|(_, bytes)| bytes).sum()
+    }
+
+    /// Bytes that the process's ledger holds for it: what it keeps, and what its runs
+    /// left held of the graph file.
+    #[must_use]
+    pub fn ledger_bytes(&self) -> u64 {
+        self.held_bytes().saturating_add(self.file_bytes())
+    }
+
+    /// Bytes that the process's ledger holds for what its runs hold of the graph file.
+    pub(crate) fn file_bytes(&self) -> u64 {
+        self.files.as_ref().map_or(0, Reservation::bytes)
+    }
+
+    /// Has `root`, the process's ledger, hold `bytes` for what its runs hold of the graph
+    /// file, in place of what it held for them; when `root` refuses, it holds what it held.
+    pub(crate) fn hold_files(
+        &mut self,
+        root: &Arc<Budget>,
+        bytes: u64,
+    ) -> Result<(), InsufficientBudget> {
+        let empty = || {
+            let memory = Memory::from(Arc::clone(root));
+            Reservation::empty(
+                &memory,
+                "what is held of the graph file",
+                MemoryKind::Anonymous,
+            )
+        };
+        self.files.get_or_insert_with(empty).try_resize(bytes)
     }
 
     /// What it keeps of `rep`, as its build made it.
@@ -262,11 +296,13 @@ impl Session {
     }
 
     /// The session, emptied when it belongs to another graph than `graph`, or when the
-    /// graph has no identity to tell.
+    /// graph has no identity to tell. What the ledger holds for the file parts of the run
+    /// that was admitted stays.
     fn on(&mut self, graph: Option<GraphIdentity>) -> &mut Self {
         if graph.is_none() || self.graph != graph {
             *self = Self {
                 graph,
+                files: self.files.take(),
                 ..Self::default()
             };
         }
@@ -322,7 +358,8 @@ impl Session {
 ///
 /// A run that fails, at its checkpoint or at any reservation that is refused, or that
 /// panics, leaves no trace: the session drops what the run built, so the ledger holds
-/// what it held before the call once the caller drops its grant. A run refused at its
+/// what it held before the call once the caller drops its grant, and what the run left held
+/// of the graph file. A run refused at its
 /// checkpoint also drops what the session kept beside it, which the budget its refusal
 /// names does not count.
 ///

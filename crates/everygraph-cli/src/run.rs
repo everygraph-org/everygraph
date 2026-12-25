@@ -333,7 +333,7 @@ fn planned<T>(
         threads: args.common.threads.map(|t| (t, Origin::Argument)),
         ..Request::default()
     };
-    let own = budget.used() + session.held_bytes();
+    let own = budget.used() + session.ledger_bytes();
     let plan = parts
         .plan(&op, &session, request, (root, own), machine)
         .map_err(|e| match e {

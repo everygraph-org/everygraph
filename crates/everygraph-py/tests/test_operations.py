@@ -40,10 +40,6 @@ def test_every_operation_of_the_registry_is_a_method_with_its_parameters_and_def
     for op in listing():
         sig = inspect.signature(getattr(eg.Graph, op["name"]))
         params = [p for p in sig.parameters.values() if p.name != "self"]
-        if op["name"] == "degrees":
-            # Its `nodes` and `weight` are not in its entry yet: `_graph.py` adds them.
-            assert [p.name for p in params] == ["nodes", "weight", *RUN]
-            continue
         want = [p["name"] for p in op["params"] if p["required"]]
         want += [p["name"] for p in op["params"] if not p["required"]]
         want += [f for f, _ in op["flags"]]
@@ -54,8 +50,9 @@ def test_every_operation_of_the_registry_is_a_method_with_its_parameters_and_def
                 assert got.default is inspect.Parameter.empty and got.kind is got.POSITIONAL_OR_KEYWORD
             else:
                 expected = True if _operations.is_weight(p) else p["default"]
-                assert got.default == expected and got.kind is got.KEYWORD_ONLY, (op["name"], p["name"])
-            assert p["doc"] in getattr(eg.Graph, op["name"]).__doc__ or _operations.is_weight(p)
+                kind = got.POSITIONAL_OR_KEYWORD if p["name"] == op["rows"] else got.KEYWORD_ONLY
+                assert got.default == expected and got.kind is kind, (op["name"], p["name"])
+            assert p["doc"] in getattr(eg.Graph, op["name"]).__doc__
         for flag, _ in op["flags"]:
             assert sig.parameters[flag].default is False
         assert getattr(eg.Graph, op["name"]).__doc__.startswith(op["doc"][:1].upper() + op["doc"][1:])
@@ -211,13 +208,13 @@ TOY = {
     "doc": "a toy that scores each node",
     "domain": "nodes",
     "params": [
-        {"name": "rounds", "type": "count", "choices": [], "required": False, "default": 3,
+        {"name": "rounds", "type": "count", "choices": [], "column": False, "required": False, "default": 3,
          "doc": "rounds to run", "range": (1, 2**63 - 1), "range_text": "at least 1"},
-        {"name": "start", "type": "node", "choices": [], "required": True, "default": None,
+        {"name": "start", "type": "node", "choices": [], "column": False, "required": True, "default": None,
          "doc": "where it starts", "range": None, "range_text": None},
-        {"name": "mode", "type": "choice", "choices": ["slow", "quick"], "required": False, "default": "slow",
+        {"name": "mode", "type": "choice", "choices": ["slow", "quick"], "column": False, "required": False, "default": "slow",
          "doc": "how it runs", "range": None, "range_text": None},
-        {"name": "scale", "type": "real", "choices": [], "required": False, "default": 0.5,
+        {"name": "scale", "type": "real", "choices": [], "column": False, "required": False, "default": 0.5,
          "doc": "how much", "range": (0.0, 1.0), "range_text": "between 0 and 1"},
     ],
     "rows": None,
@@ -272,10 +269,8 @@ NATIVE = {"NativeError", "Graph", "Table", "open", "operations", "process_budget
           "plan_text", "long", "phase_line", "stop_text", "error_text", "warning_text", "made_text", "counted", "size",
           "duration", "parse_size", "message", "unkept",
           "budget_above_machine"}
-NATIVE_GRAPH = {"num_nodes", "num_edges", "directed", "weight_column", "file", "pages", "bytes", "nodes", "lookup",
-                "run", "repeats"}
-# `degrees` adds the `nodes` and `weight` that its entry does not hold yet (#440).
-GRAPH = {"num_nodes", "num_edges", "directed", "file", "nodes", "degrees", "top", "explain"}
+NATIVE_GRAPH = {"num_nodes", "num_edges", "directed", "file", "pages", "bytes", "nodes", "lookup", "run"}
+GRAPH = {"num_nodes", "num_edges", "directed", "file", "nodes", "top", "explain"}
 
 
 def test_the_native_module_and_graph_have_no_method_per_operation():
@@ -316,11 +311,9 @@ def test_the_crate_has_no_code_per_operation():
             continue
         tree = ast.parse(path.read_text())
         # What the registry's entries do not hold yet, named here so that it stays seen:
-        # the `nodes` and `weight` of `degrees`, and the measures `top` takes, which are
-        # column names (`docs/api-sketch.md` § 3.2).
-        exempt = {id(n) for top in ast.walk(tree) if isinstance(top, (ast.FunctionDef, ast.Assign))
-                  and (getattr(top, "name", None) == "degrees"
-                       or any(getattr(t, "id", None) == "_MEASURES" for t in getattr(top, "targets", [])))
+        # the measures `top` takes, which are column names (`docs/api-sketch.md` § 3.2).
+        exempt = {id(n) for top in ast.walk(tree) if isinstance(top, ast.Assign)
+                  and any(getattr(t, "id", None) == "_MEASURES" for t in top.targets)
                   for n in ast.walk(top)}
         found += [(path.name, n.lineno, s) for n, s in _names(tree)
                   if any(w in names for w in re.split(r"\W+", s)) and id(n) not in exempt]

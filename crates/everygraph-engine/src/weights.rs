@@ -296,6 +296,10 @@ impl Extent {
 
 /// What `parse` makes of section `name` of `file`, a layout (a few numbers for each batch
 /// of 2^26 rows or fewer) or statistics (112 bytes), read whole within `held`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "at most 16 MiB, reserved in `held` just before"
+)]
 fn parsed<S: ByteSource, T>(
     file: &Container<S>,
     name: &str,

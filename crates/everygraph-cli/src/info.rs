@@ -343,6 +343,8 @@ impl Info<'_> {
             .filter(|(k, v)| {
                 k.as_str() != "graph"
                     && !k.starts_with(FACTS)
+                    // What a column is for follows from the parameters.
+                    && !k.starts_with("schema.")
                     && others
                         .iter()
                         .any(|o| o.provenance.parameters.get(k.as_str()) != Some(v))

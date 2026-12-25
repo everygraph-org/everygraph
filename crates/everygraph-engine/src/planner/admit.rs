@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Admission (ADR 0031, "Promise 2" and step 1): what an admitted plan may hold is taken
-//! from the process's ledger in one reservation, before any work, as `DuckDB`'s buffer
+//! from the process's ledger before any work, as `DuckDB`'s buffer
 //! manager reserves memory for an operator and Spark's memory manager grants execution
 //! memory to a task. Two calls admitted at once cannot both get memory that only one can
 //! have, and a call that was admitted is not refused later because another call took its
@@ -9,7 +9,7 @@
 //! again against what the ledger has left, and runs on that plan or is refused before
 //! any work.
 //!
-//! The reservation is the whole of what the plan counts and the ledger does not hold
+//! What is taken is the whole of what the plan counts and the ledger does not hold
 //! yet: its peak when the plan runs ([`Band::Run`]), its budget when the plan is decided
 //! at its checkpoint ([`Band::Checkpoint`]), where what the run needs is not known
 //! before. At its checkpoint the run lowers the reservation to the plan of what it
@@ -84,12 +84,17 @@ pub(super) fn claim(
     }
 }
 
+/// The part of a run's reserve for the `files` that it holds through the system, which its
+/// session holds.
+fn file_part(files: FileBytes) -> u64 {
+    reserve(0, files, 0) - PROCESS_RESERVE
+}
+
 /// What an admitted call holds of the process's ledger: the budget of its run, with its
 /// claim. Dropping it gives the ledger what is left of the claim; what the call still
-/// holds (its result, a representation its session keeps) stays reserved. The threads of
-/// the run have ended, but what it read of the graph file through the system stays while
-/// the file is open: the ledger holds that part of the reserve until nothing that the
-/// call reserved is left.
+/// holds (its result, a representation its session keeps) stays reserved, with its page
+/// tables. The threads of the run have ended. What it read of the graph file through the
+/// system stays while the file is open: its session holds that ([`Plan::admit`]).
 #[derive(Debug)]
 pub struct Grant {
     plan: Plan,
@@ -128,7 +133,7 @@ impl Grant {
 impl Drop for Grant {
     fn drop(&mut self) {
         let ledger = self.budget.used().saturating_add(self.beside);
-        let left = reserve(0, self.plan.files(), ledger);
+        let left = reserve(0, FileBytes::NONE, ledger);
         self.budget.settle(left - PROCESS_RESERVE);
     }
 }
@@ -136,9 +141,14 @@ impl Drop for Grant {
 impl Plan {
     /// Admits the run of this plan into `root`, the process's ledger, which already
     /// holds the process's part of the reserve, the open graph's indexes and what
-    /// `session` keeps: reserves at once what the plan counts beyond those, after
+    /// `session` keeps: reserves what the plan counts beyond those before any work, after
     /// `session` has dropped what the plan drops. A budget the caller asked for above
     /// the ledger's limit raises the limit first (P-17).
+    ///
+    /// The part of the reserve for the graph file (the page tables of what is read through
+    /// its map, and the page cache's index) goes to `session`, which holds it once for all
+    /// its runs until it is dropped, as the process does until the file is closed. The
+    /// budget of the run gets the rest.
     ///
     /// When the ledger does not have the claim, another graph or call took it since the
     /// plan was made: the call is planned again in what the ledger had left, and that
@@ -156,10 +166,13 @@ impl Plan {
     /// smallest budget that fits, and its document is the plan document of the call.
     pub fn admit(&self, root: &Arc<Budget>, session: &mut Session) -> Result<Grant, Box<Self>> {
         let mut plan = self.clone();
+        let before = session.file_bytes();
         // Each round plans in strictly less than the round before: it ends admitted, or
         // refused at the latest below the smallest budget of the call.
         loop {
             if plan.refusal.is_some() {
+                // No more than before: the session gives back what it took for the run.
+                let _ = session.hold_files(root, before.min(session.file_bytes()));
                 return Err(Box::new(plan));
             }
             if let Some((asked, _)) = plan.request.memory {
@@ -169,7 +182,10 @@ impl Plan {
             let kept = session.held_bytes();
             let beside = plan.graph.held.saturating_add(kept);
             let limit = plan.ledger().saturating_sub(beside);
-            match Budget::within(root, limit, plan.claim(kept)) {
+            let admitted = session
+                .hold_files(root, file_part(plan.files))
+                .and_then(|()| Budget::within(root, limit, plan.claim(kept)));
+            match admitted {
                 Ok(budget) => {
                     return Ok(Grant {
                         plan,
@@ -178,7 +194,9 @@ impl Plan {
                     });
                 }
                 Err(refused) => {
-                    let held = beside.saturating_add(PROCESS_RESERVE);
+                    let held = beside
+                        .saturating_add(session.file_bytes())
+                        .saturating_add(PROCESS_RESERVE);
                     plan = plan.within(refused.available.saturating_add(held));
                 }
             }
@@ -187,7 +205,7 @@ impl Plan {
 
     /// What the run of this plan claims of the process's ledger while its session keeps
     /// `kept` bytes: all that the plan counts and the ledger does not hold yet for the
-    /// open graph, the session and the process's part of the reserve. The plan's peak,
+    /// open graph, the session, the graph file and the process's part of the reserve. The plan's peak,
     /// or its whole budget when it is decided at its checkpoint, and the reserve of the
     /// most that the run can take: its [high](Self::high_bytes), within its budget.
     fn claim(&self, kept: u64) -> Claim {
@@ -199,7 +217,11 @@ impl Plan {
             .high_bytes()
             .map_or(self.budget, |high| high.min(self.budget));
         let beside = self.graph.held.saturating_add(kept);
-        claim([granted, most], beside, self.threads, self.files)
+        let claim = claim([granted, most], beside, self.threads, self.files);
+        Claim {
+            reserve: claim.reserve.saturating_sub(file_part(self.files)),
+            ..claim
+        }
     }
 
     /// Lowers the claim of the run in `memory` to this plan, the plan of the run with

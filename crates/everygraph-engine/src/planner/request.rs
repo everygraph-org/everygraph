@@ -166,6 +166,7 @@ impl GraphFacts {
 
     /// The same graph, with `pairs`, the columns of its file, which the open file holds too.
     #[must_use]
+    #[expect(clippy::disallowed_methods, reason = "the names of a few columns")]
     pub fn with_pairs(mut self, pairs: &PairColumns) -> Self {
         self.held = self.held.saturating_add(pairs.held());
         self.hints.pairs = pairs.columns().to_vec();

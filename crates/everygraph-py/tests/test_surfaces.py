@@ -34,6 +34,9 @@ BUDGET, THREADS = "1GB", 2
 # component; with its pairs repeated, a weight of `edges` differs from `pairs`.
 EDGES = "a b\nb c\nc a\nc i\nd e\ne f\nh h\n"
 REPEATED = EDGES + "b a\na b\nf e\n"
+# The same rows with a value each, the weight column of the graph.
+WEIGHTED = "from,to,w\n" + "".join(f"{row.replace(' ', ',')},{i % 5 + 0.5}\n" for i, row in
+                                   enumerate(REPEATED.splitlines()))
 ONLY_THE_COMMAND = {"graph indexes", "memory outside the ledger"}
 # The opening of the file for the one call, and the rows printed after the run.
 STAGES_OF_THE_COMMAND = {"opening", "result"}
@@ -73,8 +76,8 @@ def net(plan: dict) -> dict:
 
 
 def calls(usage: dict):
-    """Each call of each operation: its name, the words of the command after the graph,
-    and the keywords of the Python method."""
+    """Each call of each operation, and for one that takes a weight each way to give it: its
+    name, the words of the command after the graph, and the keywords of the Python method."""
     for op in usage["operations"]:
         flags = [(None, None)] + [(flag, form["option"]) for flag, form in op["flags"]]
         for flag, option in flags:
@@ -87,6 +90,9 @@ def calls(usage: dict):
                 words.append(option)
                 keywords[flag] = True
             yield op["name"], words, keywords
+            if any(p["column"] for p in op["params"]):
+                yield op["name"], [*words, "--no-weight"], keywords | {"weight": False}
+                yield op["name"], [*words, "--weight", "w"], keywords | {"weight": "w"}
 
 
 def big(directed: bool) -> str:
@@ -122,8 +128,11 @@ def net_meta(meta: dict) -> dict:
 def both_surfaces(tmp_path: pathlib.Path, edges: str, directed: bool, budget: str) -> list[dict]:
     """Every call of every operation on both surfaces: the same plan, and for each
     admitted call the same result, bit for bit, and the same `meta`. Returns the plans."""
-    (tmp_path / "g.txt").write_text(edges)
-    built = command(tmp_path, "ingest", "g.txt", "--directed" if directed else "--undirected")
+    weighted = edges is WEIGHTED
+    given = "g.csv" if weighted else "g.txt"
+    (tmp_path / given).write_text(edges)
+    built = command(tmp_path, "ingest", given, "--directed" if directed else "--undirected",
+                    *(["--weight", "w"] if weighted else []))
     assert built.returncode == 0, built.stderr.decode()
     # Each surface computes in its own copy: neither serves the other's kept result.
     shutil.copy(tmp_path / "g.eg", tmp_path / "py.eg")
@@ -165,7 +174,7 @@ def both_surfaces(tmp_path: pathlib.Path, edges: str, directed: bool, budget: st
     return plans
 
 
-@pytest.mark.parametrize("edges", [EDGES, REPEATED], ids=["pairs", "repeated"])
+@pytest.mark.parametrize("edges", [EDGES, REPEATED, WEIGHTED], ids=["pairs", "repeated", "weighted"])
 @pytest.mark.parametrize("directed", [False, True], ids=["undirected", "directed"])
 def test_every_operation_gives_the_same_plan_and_bits_on_both_surfaces(tmp_path, directed, edges):
     plans = both_surfaces(tmp_path, edges, directed, BUDGET)
@@ -200,10 +209,11 @@ def test_a_small_budget_plans_the_same_regime_on_both_surfaces(tmp_path, directe
 
 def test_each_error_is_the_same_error_on_both_surfaces(tmp_path):
     """A column the input lacks, a node the graph lacks, an operation the graph cannot
-    run and a weight column it cannot read yet: the same class, the same particular
-    keys and the same ways forward on both surfaces, from the one catalogue
-    (`docs/api-sketch.md` § 2.7; `InvalidInput`, exit status 3, for a missing column)."""
-    (tmp_path / "w.csv").write_text("a,b,w\na,b,1\nb,c,2\n")
+    run, a weight column that it does not have and one whose values cannot weigh a pair: the
+    same class, the same particular keys and the same ways forward on both surfaces, from
+    the one catalogue (`docs/api-sketch.md` § 2.7; `InvalidInput`, exit status 3, for a
+    column that the input lacks or that cannot weigh)."""
+    (tmp_path / "w.csv").write_text("a,b,w\na,b,1\nb,c,-2\n")
     built = command(tmp_path, "ingest", "w.csv", "--weight", "w")
     assert built.returncode == 0, built.stderr.decode()
     g = eg.open(tmp_path / "w.eg")
@@ -213,7 +223,11 @@ def test_each_error_is_the_same_error_on_both_surfaces(tmp_path):
         (["run", "bfs", "w.eg", "zz"], 6, lambda: g.bfs("zz", progress=False), ["node"]),
         (["run", "components", "w.eg", "--strong"], 2, lambda: g.components(strong=True, progress=False),
          ["operation", "reason"]),
-        (["run", "pagerank", "w.eg"], 2, lambda: g.pagerank(progress=False), ["operation", "reason"]),
+        (["run", "pagerank", "w.eg", "--weight", "x"], 2, lambda: g.pagerank(weight="x", progress=False),
+         ["operation", "reason"]),
+        (["run", "pagerank", "w.eg"], 3, lambda: g.pagerank(progress=False), ["column", "cause"]),
+        (["run", "communities", "w.eg", "--weight", "w"], 3, lambda: g.communities(weight="w", progress=False),
+         ["column", "cause"]),
     ]
     for words, status, call, keys in cases:
         done = command(tmp_path, *words, "--json")
@@ -263,33 +277,6 @@ def test_a_read_with_scratch_in_memory_plans_the_same_on_both_surfaces(tmp_path)
                 assert g._info["peak_memory_bytes"] > len(text)
                 memory = 0
         assert checkpoints and not list(pathlib.Path(scratch).iterdir())
-
-
-def test_a_weighted_graph_takes_the_same_calls_on_both_surfaces(tmp_path):
-    """On a graph with a weight column, which no operation reads yet, every operation
-    runs or is refused alike on both surfaces: by default, and with the weight off."""
-    (tmp_path / "w.csv").write_text("a,b,w\na,b,1\nb,c,2\n")
-    assert command(tmp_path, "ingest", "w.csv", "--weight", "w").returncode == 0
-    g = eg.open(tmp_path / "w.eg")
-    usage = json.loads(command(tmp_path, "--json-usage").stdout)
-    outcomes = set()
-    for op in usage["operations"]:
-        name = op["name"]
-        nodes = ["a" for p in op["params"] if p.get("argument")]
-        calls = [([], {})]
-        if any(p.get("off") == "--no-weight" for p in op["params"]):
-            calls.append((["--no-weight"], {"weight": False}))
-        for words, kwargs in calls:
-            done = command(tmp_path, "run", name, "w.eg", *nodes, *words, "--json")
-            try:
-                getattr(g, name)(*nodes, progress=False, **kwargs)
-                python = None
-            except eg.EverygraphError as e:
-                python = e.to_dict()["error"]
-            by_command = None if done.returncode == 0 else json.loads(done.stdout)["error"]
-            assert by_command == python, (name, words, done.stderr.decode())
-            outcomes.add(python)
-    assert None in outcomes and "Unsupported" in outcomes, outcomes
 
 
 def test_a_long_operation_prints_the_same_plan_block_on_both_surfaces(tmp_path, capsys):

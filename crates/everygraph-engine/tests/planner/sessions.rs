@@ -244,7 +244,7 @@ fn admitted_in(
     root: &Arc<Budget>,
 ) -> Left {
     let heap = s.lists(false);
-    let own = s.graph().held + session.held_bytes();
+    let own = s.graph().held + session.ledger_bytes();
     let ask = session
         .request(&heap, request(budget, force))
         .within(root, own);
@@ -435,6 +435,60 @@ fn the_estimate_of_a_run_counts_what_the_peak_of_its_budget_measures() {
         }
     }
     assert!(exact > 0, "no plan is exact within a tenth of its estimate");
+}
+
+/// The ledger holds what the runs of a session left held of its graph file (P-21) once,
+/// from the session: beside two results of the graph that are alive, after they are
+/// dropped, and until the session is. A call on the same graph does not count it as another
+/// call's, and one on another graph does.
+#[test]
+fn the_ledger_holds_what_is_left_of_a_graph_file_once_until_its_session_ends() {
+    let s = path(20_001);
+    let g = s.graph();
+    let root = process(PLENTY, g.held);
+    let own = root.used();
+    let left = reserve(0, FileBytes::mapped(g.bytes), 0) - PROCESS_RESERVE;
+    let mut session = Session::new();
+    let ask = |session: &Session| {
+        let own = g.held + session.ledger_bytes();
+        let request = session.request(&s.lists(false), Request::default());
+        request.within(&root, own)
+    };
+    let mut results = Vec::new();
+    for op in [pagerank("full"), wcc()] {
+        let plan = planner::plan(&op, &g, &machine(), &ask(&session)).unwrap();
+        let grant = plan.admit(&root, &mut session).unwrap();
+        let lists = s.lists(grant.plan().regime() == Regime::Mapped);
+        let memory = grant.memory();
+        let out = execute(grant.plan(), &lists, &memory, &mut session, &|_| {}, None).unwrap();
+        assert_eq!(grant.plan().files(), FileBytes::mapped(g.bytes));
+        results.push((out, Arc::clone(grant.budget())));
+    }
+    let held = results.iter().map(|(_, run)| run.used()).sum::<u64>() - session.held_bytes();
+    assert!(held > 0);
+    assert_eq!(session.ledger_bytes(), session.held_bytes() + left);
+    assert_eq!(root.used(), own + session.ledger_bytes() + held);
+    assert_eq!(ask(&session).elsewhere, held);
+    drop(results);
+    assert_eq!(root.used(), own + session.ledger_bytes());
+    assert_eq!(ask(&session).elsewhere, 0);
+    let another = Request::default().within(&root, 0);
+    assert_eq!(another.elsewhere, g.held + session.ledger_bytes());
+    // An admission that the ledger refuses takes nothing for the file.
+    let other = path(20_002);
+    root.try_reserve("other calls", MemoryKind::Anonymous, PLENTY - root.used())
+        .unwrap();
+    let plan = planner::plan(
+        &wcc(),
+        &other.graph(),
+        &machine(),
+        &request(PLENTY, Force::default()),
+    );
+    let mut refused = Session::new();
+    assert!(plan.unwrap().admit(&root, &mut refused).is_err());
+    assert_eq!((refused.ledger_bytes(), root.used()), (0, PLENTY));
+    drop(session);
+    assert_eq!(root.used(), PLENTY - left);
 }
 
 /// A session counts what its earlier runs left held of the graph file through the system

@@ -181,8 +181,12 @@ fn admitted(
     let counted = seen.map(|(held, _)| held - before - other);
     let plan = grant.plan().clone();
     drop((memory, grant));
-    let left = root.used() - before;
-    assert_eq!(left, session.held_bytes(), "{}", op.name());
+    assert_eq!(
+        root.used() - before,
+        session.ledger_bytes(),
+        "{}",
+        op.name()
+    );
     Ok(Admitted {
         plan,
         out,
@@ -190,7 +194,7 @@ fn admitted(
         began: began.into_inner(),
         claimed,
         counted,
-        left,
+        left: session.held_bytes(),
     })
 }
 
@@ -603,7 +607,7 @@ fn a_run_refused_at_its_checkpoint_drops_what_its_session_kept_beside_it() {
     let call_with = |session: &mut Session, budget: u64, force: Force| {
         let ask = session
             .request(&s.lists(false), request(budget, force))
-            .within(&root, truth.held + session.held_bytes());
+            .within(&root, truth.held + session.ledger_bytes());
         let plan = planner::plan(&op, &lying, &machine(), &ask).unwrap();
         let grant = plan.admit(&root, session).expect("a plan that fits");
         assert_eq!(grant.plan().band(), planner::Band::Run, "at {budget}");
@@ -743,9 +747,13 @@ fn a_run_refused_at_its_checkpoint_drops_what_its_session_kept_beside_it() {
                     assert!(json(&r.to_json())["smallest_budget_bytes"].is_null());
                     between += 1;
                 }
-                // The session dropped its copy: the ledger is at its start.
-                assert_eq!(raw_bytes(&session), None, "at {budget}");
-                assert_eq!(root.used(), baseline, "at {budget}");
+                // The session dropped its copy, and holds what is held of the file.
+                assert_eq!(session.held_bytes(), 0, "at {budget}");
+                assert_eq!(
+                    root.used(),
+                    baseline + session.ledger_bytes(),
+                    "at {budget}"
+                );
                 // The same session runs the call at the budget named, and at this one
                 // too when the run alone fits it.
                 let (again, kept) = call(&mut session, named);
@@ -775,7 +783,7 @@ fn a_run_refused_at_its_checkpoint_drops_what_its_session_kept_beside_it() {
     let mut session = keeping();
     let on_copy = session
         .request(&s.lists(false), request(PLENTY, raw_tier()))
-        .within(&root, truth.held + copy);
+        .within(&root, truth.held + session.ledger_bytes());
     let planned = planner::plan(&op, &lying, &machine(), &on_copy).unwrap();
     assert!(planned.reads_kept(Representation::Raw) && beside(&planned).is_empty());
     let (out, _) = call_with(&mut session, planned.peak_bytes(), raw_tier());
@@ -784,7 +792,7 @@ fn a_run_refused_at_its_checkpoint_drops_what_its_session_kept_beside_it() {
     };
     assert!(name(&r) > planned.peak_bytes());
     assert_eq!(raw_bytes(&session), Some(copy));
-    assert_eq!(root.used(), baseline + copy);
+    assert_eq!(root.used(), baseline + session.ledger_bytes());
     // The plan counts the copy at what it holds, not at what the statistics say: the
     // same session runs on it at the budget named, and at every larger budget.
     let named = name(&r);
