@@ -131,7 +131,7 @@ fn broken(
 }
 
 /// What breaks the rules among the `k` discs, with their nodes, of one region.
-fn faulty(k: usize, of: impl Fn(usize) -> (Disc, u32)) -> Option<&'static str> {
+pub(super) fn faulty(k: usize, of: impl Fn(usize) -> (Disc, u32)) -> Option<&'static str> {
     // The largest difference that the rounding of two radii to `f32` can make.
     const ROUNDED: f64 = 1e-6;
     let wide = |i: usize| {

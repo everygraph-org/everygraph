@@ -230,7 +230,7 @@ fn laid_out(offsets: &[u64], targets: &[u32]) -> Vec<u8> {
         .expect("a tree")
         .expect("stored");
     let plan = Plan::new(&tree, &memory, 1, 0, 1 << 12).expect("a plan");
-    let laid = layout::build(&tree, &lists, &memory, settings, &plan, (1, 1 << 12));
+    let laid = layout::build(&tree, &lists, &memory, settings, &plan);
     let laid = laid.expect("a layout");
     let mut w = Writer::update(MemorySource::new(bytes.clone())).expect("a container");
     let key = layout::key(graph, &key).expect("a key");

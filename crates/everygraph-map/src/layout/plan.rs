@@ -61,6 +61,9 @@ pub struct Plan {
     pub passes: u32,
     /// The most children of a region or nodes of a leaf.
     pub(super) widest: u32,
+    /// The threads that it counts, and the window that they read the sibling graph in.
+    pub(super) workers: usize,
+    pub(super) window: usize,
 }
 
 impl Plan {
@@ -93,18 +96,18 @@ impl Plan {
         let (siblings, sibling_reader) = tree.sibling_bytes(widest, window, SIBLING_BATCH)?;
         let rounding = memory.pages().rounding().most(ARRAYS);
         let room = 8 * place::scratch(widest as usize) as u64;
-        let workers = workers as u64;
+        let each = workers as u64;
         let stages = [
             Stage {
                 name: "regions",
                 state: REGION_PLACES * (regions + 1) + siblings + rounding,
-                workers: workers * (sibling_reader + room),
+                workers: each * (sibling_reader + room),
                 least_pairs: 0,
             },
             Stage {
                 name: "nodes",
                 state: REGION_NODES * (regions + 1) + PER_NODE * nodes + rounding,
-                workers: workers * (reader + room),
+                workers: each * (reader + room),
                 least_pairs: largest.max(all.div_ceil(LEAST_SHARE)),
             },
         ];
@@ -130,6 +133,8 @@ impl Plan {
             pairs,
             passes,
             widest,
+            workers,
+            window,
         })
     }
 

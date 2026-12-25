@@ -52,8 +52,8 @@ impl Layout {
 }
 
 /// Lays out `tree`, the map tree of the graph `source`, within `plan`: made for the same
-/// tree, `workers` and `window`, with what `memory` has left now. `settings` are the
-/// source's.
+/// tree with what `memory` has left now, and run on the threads it counts at most.
+/// `settings` are the source's.
 ///
 /// # Errors
 ///
@@ -65,15 +65,14 @@ pub fn build<S: ByteSource + Sync, G: Source>(
     memory: &Memory,
     settings: Settings,
     plan: &Plan,
-    (workers, window): (usize, usize),
 ) -> Result<Layout, HierarchyError> {
     if tree.nodes() != source.nodes() {
         return Err(invalid("a map tree of another graph"));
     }
     let len = place::scratch(plan.widest as usize);
-    let room = ScratchPool::try_new(memory, "layout room", workers, len, 0.0)?;
+    let room = ScratchPool::try_new(memory, "layout room", plan.workers, len, 0.0)?;
     let first = first_children(tree, memory)?;
-    let discs = regions(tree, memory, whole(&first), &room, window)?;
+    let discs = regions(tree, memory, whole(&first), &room, plan.window)?;
     let leaves = Leaves::of(tree, memory, whole(&first))?;
     drop(first);
     let r = tree.regions() as usize;

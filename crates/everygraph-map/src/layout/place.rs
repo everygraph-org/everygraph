@@ -373,3 +373,44 @@ fn eigenvector(b: &[f64], v: &mut [f64], next: &mut [f64], other: Option<&[f64]>
         v.iter_mut().zip(&*next).for_each(|(a, n)| *a = n / len);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use everygraph_oracle::rng::SplitMix64;
+
+    use super::super::check::faulty;
+    use super::{place, scratch};
+
+    /// The stored rules hold after the rounding to `f32` for siblings of any sizes, up to
+    /// all the ids of a graph beside one node, and any links.
+    #[test]
+    fn any_sizes_and_links_keep_the_rules() {
+        let mut rng = SplitMix64::new(1);
+        for case in 0..2000_u32 {
+            let k = 1 + (rng.next_u64() % 64) as usize;
+            let sizes: Vec<u32> = (0..k)
+                .map(|i| match case % 4 {
+                    0 => 1,
+                    1 if i == 0 => u32::MAX - 64,
+                    1 => 1 + (rng.next_u64() % 3) as u32,
+                    _ => 1 << (rng.next_u64() % 27),
+                })
+                .collect();
+            let mut room = vec![0.0; scratch(k)];
+            let one_in = 1 + rng.next_u64() % 40;
+            for i in 0..k {
+                for j in 0..i {
+                    if rng.next_u64() % one_in == 0 {
+                        // Strengths over 60 powers of two.
+                        let link = f64::from(1 << (rng.next_u64() % 30)) * 2_f64.powi(-60);
+                        let link = link * f64::from(1 << (rng.next_u64() % 30));
+                        (room[i * k + j], room[j * k + i]) = (link, link);
+                    }
+                }
+            }
+            let placed = place(k, |i| f64::from(sizes[i]), &mut room);
+            let found = faulty(k, |i| (placed.disc(i), sizes[i]));
+            assert_eq!(found, None, "case {case}: {sizes:?}");
+        }
+    }
+}

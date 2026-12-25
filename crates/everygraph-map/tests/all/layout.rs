@@ -8,6 +8,7 @@
 //!   from the specification (`tests/geometry.py`), and by `layout::check`. Those two also
 //!   find each rule when it is broken.
 //! - Places: linked siblings are nearer than the others, on graphs whose shape is known.
+//! - The bits of version 1 on graphs of extreme trees, pinned.
 //! - Determinism: the same file at 1, 4 and 16 threads, at two budgets, and from sources
 //!   in memory and read in windows.
 //! - Memory: the plan bounds the ledger's peak; one byte below the least it names nothing
@@ -35,6 +36,7 @@ use everygraph_kernels::edge_map::{Compressed, Error, Settings, Source};
 use everygraph_map::layout::{self, Disc, Layout, Plan, StoredLayout};
 use everygraph_oracle::corpus::{Tier, entries};
 use everygraph_oracle::projection::Projection;
+use everygraph_oracle::tier::tier;
 
 use crate::graphs::{Plain, about, nested, ring};
 
@@ -109,7 +111,7 @@ fn laid_out<S: ByteSource + Sync, G: Source>(
 ) -> Result<(Plan, Layout), HierarchyError> {
     let plan = Plan::new(tree, memory, workers, reader, WINDOW)?;
     let settings = Settings::default();
-    let made = layout::build(tree, source, memory, settings, &plan, (workers, WINDOW))?;
+    let made = layout::build(tree, source, memory, settings, &plan)?;
     Ok((plan, made))
 }
 
@@ -122,8 +124,8 @@ fn small() -> MapOptions {
     }
 }
 
-/// Graphs of extreme trees, and every graph of the oracle's corpus.
-fn graphs() -> Vec<Mapped> {
+/// Graphs of extreme trees.
+fn shapes() -> Vec<Mapped> {
     let small = small();
     let path: Vec<(u32, u32)> = (1..500).map(|v| (v - 1, v)).collect();
     let star: Vec<(u32, u32)> = (1..3000).map(|v| (0, v)).collect();
@@ -138,7 +140,7 @@ fn graphs() -> Vec<Mapped> {
     let (n, dense) = nested(&[5000], &[6, 0], 5);
     let uneven = (0..n + 7).map(|v| v.saturating_sub(n - 1)).collect();
     let (nodes, pairs) = nested(&[30, 6, 12], &[5, 2, 1, 0], 1);
-    let mut out = vec![
+    vec![
         Mapped::new("one node", Plain::from_pairs(1, &[]), None, &small),
         Mapped::new("no edge", Plain::from_pairs(50, &[]), None, &small),
         Mapped::new("path", Plain::from_pairs(500, &path), None, &small),
@@ -157,8 +159,15 @@ fn graphs() -> Vec<Mapped> {
             None,
             &MapOptions::default(),
         ),
-    ];
-    for e in entries(Tier::Ci) {
+    ]
+}
+
+/// [`shapes`], and the graphs of the oracle's corpus: before a merge without
+/// the few of more than 50,000 nodes, which take most of the time.
+fn graphs() -> Vec<Mapped> {
+    let (mut out, small) = (shapes(), small());
+    let most = tier().pick(50_000, u32::MAX, u32::MAX);
+    for e in entries(Tier::Ci).into_iter().filter(|e| e.graph.n <= most) {
         let p = Projection::new(&e.graph);
         let n = p.undirected.n() as u32;
         let mut pairs = Vec::new();
@@ -439,6 +448,33 @@ fn the_same_bytes_at_any_thread_count_budget_and_source_within_the_plan() {
             }
         }
     }
+}
+
+/// The bits of the layouts of version 1. The version is in the key, so a layout stored
+/// under it must be the one that this build would make: a change of these hashes is a new
+/// [`layout::VERSION`].
+#[test]
+fn the_bits_of_a_version_do_not_change() {
+    let hash = |m: &Mapped| {
+        let (bytes, _) = m.laid(&Memory::unlimited(), 1);
+        let fold = |h: u64, w: u32| (h ^ u64::from(w)).wrapping_mul(0x0100_0000_01B3);
+        parts(m, &bytes)
+            .into_iter()
+            .fold(0xCBF2_9CE4_8422_2325, fold)
+    };
+    let found: Vec<(String, u64)> = shapes().iter().map(|m| (m.name.clone(), hash(m))).collect();
+    let expected = [
+        ("one node", 0x8AD6_A120_87EE_EF8D),
+        ("no edge", 0xC348_58D1_A938_3A96),
+        ("path", 0xC52A_421B_0C28_2B81),
+        ("star", 0xABD3_6506_FBFC_02D8),
+        ("grid", 0xA577_0D4E_7C33_5499),
+        ("uneven", 0xF9F4_550F_4A68_C0B3),
+        ("nested", 0x3DB7_188E_4EC8_BF0D),
+        ("nested, default", 0x1C84_9B1C_C507_2065),
+    ];
+    let expected: Vec<(String, u64)> = expected.map(|(n, h)| (n.to_owned(), h)).to_vec();
+    assert_eq!((layout::VERSION, found), (1, expected));
 }
 
 /// `m`'s file with a layout whose values `change` changed after they were made.

@@ -228,7 +228,7 @@ fn laid<S: ByteSource + Sync>(a: &Args, source: &S) {
         let start = Instant::now();
         let workers = NonZeroUsize::new(threads).expect("--threads > 0");
         let layout = par::with_threads(workers, || {
-            layout::build(&tree, &lists, &memory, settings, &plan, (threads, window))
+            layout::build(&tree, &lists, &memory, settings, &plan)
         });
         made = Some(layout.expect("a pool").expect("a layout"));
         seconds.push(start.elapsed().as_secs_f64());
