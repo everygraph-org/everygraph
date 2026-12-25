@@ -321,6 +321,25 @@ mod tests {
         assert!(found.iter().all(|&n| n > 4000), "{found:?}");
     }
 
+    /// A disc too small or too large for its nodes is found wherever it is.
+    #[test]
+    fn one_area_that_is_not_as_its_nodes_is_found() {
+        let found = |wrong: usize, by: f32| {
+            let of = |i: usize| {
+                let r = 0.1 * ((i + 1) as f32).sqrt() * if i == wrong { by } else { 1.0 };
+                ([0.45 * i as f32 - 0.45, 0.0, r], i as u32 + 1)
+            };
+            faulty(&Memory::unlimited(), 3, of).unwrap()
+        };
+        assert_eq!(found(3, 1.0), None);
+        for wrong in 0..3 {
+            for by in [0.999, 1.001] {
+                let areas = Some("areas that are not as the nodes");
+                assert_eq!(found(wrong, by), areas, "{wrong} by {by}");
+            }
+        }
+    }
+
     /// The work of the check grows about as the discs, not as their pairs, for one region of
     /// very many: a file that holds one may be made to stop its reader. The discs of a column
     /// are all cut by one line, and those of a row by none two.

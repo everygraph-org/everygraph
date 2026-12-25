@@ -691,6 +691,9 @@ fn a_damaged_tree_is_refused() {
         let bytes = damaged(&m, "nodes", |of| of[last] = nodes.to_le_bytes());
         refused(bytes, "layout room");
     }
+    // The pairs of these leaves are more bytes than 64 bits count.
+    let bytes = damaged(&m, "nodes", |of| of.fill(u32::MAX.to_le_bytes()));
+    refused(bytes, "layout room");
 }
 
 /// The direction of a pair is ignored, and a loop is no pair: lists that hold each pair in
