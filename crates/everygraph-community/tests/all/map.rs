@@ -13,7 +13,8 @@
 //! - Metamorphic: the subtree of a community equals the map of that community's
 //!   subgraph alone, renumbered, with either objective.
 //! - Stored: the strictest readers find the file intact; the kinds and the partition
-//!   read back are the tree's; the bytes are the same at 1, 3 and 8 threads.
+//!   read back are the tree's; the bytes are the same at 1, 4 and 16 threads and
+//!   at two budgets.
 //! - The super level's rule on rebuilds; refused options and budgets; a forged kind
 //!   found by `check`; a failing write leaves no result or all of it.
 
@@ -33,7 +34,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_community::map::{self, Kind, MapOptions, MapTree, StoredMap, SuperLevel};
-use everygraph_community::{Objective, Options, leiden};
+use everygraph_community::{Objective, Options, leiden, modularity};
 use everygraph_core::{
     Budget, ByteSink, ByteSource, Memory, MemoryKind, MemorySource, Reservation, par,
 };
@@ -45,7 +46,10 @@ use everygraph_format::container::{
 use everygraph_io::faults::{FaultPlan, Faulty};
 use everygraph_kernels::edge_map::{Error, Settings};
 use everygraph_oracle::corpus::{Tier, entries};
+use everygraph_oracle::generators::{Decorations, Family, GraphSpec, generate};
+use everygraph_oracle::graph::Semantics;
 use everygraph_oracle::projection::Projection;
+use everygraph_oracle::tier::tier;
 use support::{Plain as Lists, about, checked, nested, ring};
 
 /// The tree with its children and the nodes of every region.
@@ -490,10 +494,19 @@ fn cut(
 }
 
 /// The map tree of `lists` and its partition (Leiden's when `partition` is `None`).
-fn tree(lists: &Lists, partition: Option<&[u32]>, o: &MapOptions) -> (Vec<u32>, MapTree) {
-    let memory = Memory::unlimited();
+pub fn tree(lists: &Lists, partition: Option<&[u32]>, o: &MapOptions) -> (Vec<u32>, MapTree) {
+    tree_in(&Memory::unlimited(), lists, partition, o)
+}
+
+/// As [`tree`], the map built within `memory`.
+fn tree_in(
+    memory: &Memory,
+    lists: &Lists,
+    partition: Option<&[u32]>,
+    o: &MapOptions,
+) -> (Vec<u32>, MapTree) {
     let partition = partition.map_or_else(|| run(lists, &o.leiden), <[u32]>::to_vec);
-    let t = map::build(&lists.csr(), &memory, Settings::default(), &partition, o).unwrap();
+    let t = map::build(&lists.csr(), memory, Settings::default(), &partition, o).unwrap();
     (partition, t)
 }
 
@@ -507,6 +520,28 @@ fn star_and_clique() -> Lists {
     }
     pairs.push((0, 301));
     Lists::from_pairs(330, &pairs)
+}
+
+/// The oracle's hub-heavy graph: `hubs` nodes of `degree` neighbours or more in a sparse
+/// body of `body` nodes.
+fn hubs(hubs: u32, degree: u32, body: u32) -> Lists {
+    let g = generate(&GraphSpec {
+        name: "hubs".into(),
+        family: Family::HubHeavy { hubs, degree, body },
+        directed: false,
+        decorations: Decorations {
+            shuffle_ids: true,
+            ..Decorations::default()
+        },
+        semantics: Semantics::default(),
+        seed: 1,
+    });
+    let mut pairs: Vec<(u32, u32)> = (0..g.rows())
+        .map(|r| (g.src[r].min(g.dst[r]), g.src[r].max(g.dst[r])))
+        .collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    Lists::from_pairs(g.n, &pairs)
 }
 
 /// The graphs of the oracle tests, with a partition of their own or `None`.
@@ -544,6 +579,7 @@ fn graphs() -> Vec<(String, Lists, Option<Vec<u32>>)> {
         let name = format!("ring of {cliques} cliques and {extra} nodes without edges");
         out.push((name, Lists::from_pairs(n + extra, &pairs), Some(partition)));
     }
+    out.push(("hubs".to_owned(), hubs(3, 4_000, 6_000), None));
     for e in entries(Tier::Ci) {
         let p = Projection::new(&e.graph);
         let n = p.undirected.n() as u32;
@@ -578,8 +614,67 @@ fn every_map_tree_keeps_its_rules_and_matches_the_oracle() {
             let widest = s.fan_out.iter().copied().max().unwrap_or(0);
             assert!(widest <= *o.fan_out.end(), "{name}");
             assert!((0.0..=1.0).contains(&s.share(o.fan_out.clone())), "{name}");
+            let q = |p: &[u32]| {
+                let m = Memory::unlimited();
+                modularity(&lists.csr(), &m, Settings::default(), p, 1.0).unwrap()
+            };
+            let (shaped, plain) = (q(&communities_of(&t)), q(&partition));
+            assert_eq!(shaped.to_bits(), plain.to_bits(), "{name}: modularity of T");
         }
     }
+}
+
+/// A hub makes one community of most of its neighbours, and Leiden finds nothing to split
+/// below it: here three hubs of 100,000 neighbours. A builder without the bins leaves a
+/// leaf of tens of thousands of nodes; one without the aggregates, as many children.
+#[test]
+fn the_tree_of_a_hub_heavy_graph_keeps_both_bounds() {
+    let lists = hubs(3, 100_000, 150_000);
+    let degree = |v: u32| lists.list(v).len();
+    assert_eq!(
+        (0..lists.nodes()).filter(|&v| degree(v) >= 100_000).count(),
+        3
+    );
+    let o = MapOptions::default();
+    let (partition, t) = tree(&lists, None, &o);
+    let v = View::new(&t);
+    assert!(v.kids.iter().all(|k| k.len() <= 64), "the fan-out");
+    let leaves = (0..t.nodes.len()).filter(|&x| v.kids[x].is_empty());
+    let widest = leaves.map(|x| t.nodes[x]).max().unwrap();
+    assert!(widest <= 64, "a leaf of {widest} nodes");
+    assert!(
+        t.nodes.iter().skip(1).any(|&n| n > 10_000),
+        "a hub's community"
+    );
+    let (bytes, _) = stored(&lists, &t, &o);
+    let report = checked(&bytes);
+    assert!(
+        report.is_intact() && report.unchecked.is_empty(),
+        "{report:?}"
+    );
+    // The shaping moves no node of the partition: its modularity has the same bits.
+    let memory = Memory::unlimited();
+    let q = |p: &[u32]| {
+        modularity(&lists.csr(), &memory, Settings::default(), p, 1.0)
+            .unwrap()
+            .to_bits()
+    };
+    assert_eq!(q(&communities_of(&t)), q(&partition));
+}
+
+/// The partition as the tree holds it: the region of kind community above each node.
+fn communities_of(t: &MapTree) -> Vec<u32> {
+    let above = |&l: &u32| {
+        std::iter::successors(Some(l), |&x| Some(t.parent[x as usize]))
+            .find(|&x| t.kind[x as usize] == Kind::Community)
+            .unwrap()
+    };
+    let regions: Vec<u32> = t.leaf.iter().map(above).collect();
+    let mut dense: Vec<u32> = regions.clone();
+    dense.sort_unstable();
+    dense.dedup();
+    let rank = |x: &u32| dense.binary_search(x).unwrap() as u32;
+    regions.iter().map(rank).collect()
 }
 
 #[test]
@@ -904,7 +999,7 @@ fn stored_siblings(m: &StoredMap<'_, MemorySource<&[u8]>>) -> BTreeMap<(u32, u32
 }
 
 #[test]
-fn the_same_input_gives_the_same_bytes_at_any_thread_count() {
+fn the_same_input_gives_the_same_bytes_at_any_thread_count_and_budget() {
     // One community of 4.5 M entries: a region solved alone, then many solved together.
     let (n, pairs) = nested(&[500, 520], &[8, 1, 0], 11);
     let nested = Lists::from_pairs(n, &pairs);
@@ -920,9 +1015,10 @@ fn the_same_input_gives_the_same_bytes_at_any_thread_count() {
                 region_objective,
                 ..MapOptions::default()
             };
-            let bytes = |threads: usize| {
+            let bytes = |threads: usize, budget: &Arc<Budget>| {
                 par::with_threads(NonZeroUsize::new(threads).unwrap(), || {
-                    let (_, t) = tree(lists, partition, &o);
+                    let memory = Memory::from(Arc::clone(budget));
+                    let (_, t) = tree_in(&memory, lists, partition, &o);
                     if partition.is_some() {
                         assert!(t.shape.rounds > 1);
                     } else if region_objective == Objective::Modularity {
@@ -932,10 +1028,19 @@ fn the_same_input_gives_the_same_bytes_at_any_thread_count() {
                 })
                 .unwrap()
             };
-            let one = bytes(1);
+            let unlimited = Arc::new(Budget::unlimited());
+            let one = bytes(1, &unlimited);
             assert!(checked(&one).is_intact());
-            for t in [3, 8] {
-                assert!(bytes(t) == one, "{name}, {region_objective:?}, {t} threads");
+            // What one thread needs, and half of it for the tables of the other workers.
+            let tight = Arc::new(Budget::new(unlimited.peak() * 3 / 2));
+            let all = [(16, &tight), (4, &unlimited), (16, &unlimited), (1, &tight)];
+            let runs = tier().pick(2, all.len(), all.len());
+            for (threads, budget) in all.into_iter().take(runs) {
+                let limit = budget.limit();
+                assert!(
+                    bytes(threads, budget) == one,
+                    "{name}, {region_objective:?}, {threads} threads, budget {limit}"
+                );
             }
         }
     }
@@ -1155,6 +1260,26 @@ fn check_finds_a_stored_map_that_breaks_its_rules() {
         "{:?}",
         report.problems
     );
+    // A tree whose widest region has one child more than the record's fan-out, and
+    // exactly as many.
+    let widest = (0..r).map(kids).max().unwrap() as u32;
+    for (fan_out, over) in [(widest - 1, true), (widest, false)] {
+        let options = MapOptions {
+            fan_out: 2..=fan_out,
+            ..o.clone()
+        };
+        let report = checked(&stored(&lists, &t, &options).0);
+        assert_eq!(
+            report
+                .problems
+                .iter()
+                .any(|p| p.what.contains("more children than the fan-out")),
+            over,
+            "{:?}",
+            report.problems
+        );
+        assert_eq!(report.is_intact(), !over);
+    }
     // The same under a version-1 record: version 1 had no bound on a leaf.
     let old = key
         .parameters()
@@ -1194,19 +1319,19 @@ fn check_finds_a_stored_map_that_breaks_its_rules() {
 
 /// Every part of a stored map, to forge one.
 #[derive(Clone)]
-struct Parts {
-    head: Vec<u64>,
-    parent: Vec<u32>,
-    kind: Vec<u32>,
-    nodes: Vec<u32>,
-    internal: Vec<u64>,
-    volume: Vec<u64>,
-    membership: Vec<u32>,
-    siblings: BTreeMap<(u32, u32), u64>,
+pub struct Parts {
+    pub head: Vec<u64>,
+    pub parent: Vec<u32>,
+    pub kind: Vec<u32>,
+    pub nodes: Vec<u32>,
+    pub internal: Vec<u64>,
+    pub volume: Vec<u64>,
+    pub membership: Vec<u32>,
+    pub siblings: BTreeMap<(u32, u32), u64>,
 }
 
 impl Parts {
-    fn of(
+    pub fn of(
         m: &StoredMap<'_, MemorySource<&[u8]>>,
         file: &Container<MemorySource<&[u8]>>,
         key: &ResultKey,
@@ -1235,7 +1360,7 @@ impl Parts {
     }
 
     /// `bytes` with the map of `key` written from these parts.
-    fn written(&self, bytes: &[u8], key: &ResultKey) -> Vec<u8> {
+    pub fn written(&self, bytes: &[u8], key: &ResultKey) -> Vec<u8> {
         let r = self.parent.len();
         let mut lists = vec![Vec::new(); r];
         for (&(a, b), &w) in &self.siblings {
@@ -1349,12 +1474,38 @@ fn typed<T: Value>(values: &[T]) -> Vec<u8> {
 }
 
 /// A copy of `bytes` with part `name` of the result of `key` holding `section` instead.
-fn forged(bytes: &[u8], key: &ResultKey, name: &str, section: Vec<u8>) -> Vec<u8> {
+pub fn forged(bytes: &[u8], key: &ResultKey, name: &str, section: Vec<u8>) -> Vec<u8> {
+    rewritten(
+        bytes,
+        key,
+        |_| {},
+        |part, b| {
+            if part == name {
+                b.clone_from(&section);
+            }
+        },
+    )
+}
+
+/// `bytes` with the root of the result of `key` changed by `head`.
+pub fn reheaded(bytes: &[u8], key: &ResultKey, head: impl Fn(&mut Vec<u64>)) -> Vec<u8> {
+    rewritten(bytes, key, head, |_, _| {})
+}
+
+/// `bytes` with the result of `key` written again, its root changed by `change_root` and
+/// each of its parts by `change`.
+fn rewritten(
+    bytes: &[u8],
+    key: &ResultKey,
+    change_root: impl Fn(&mut Vec<u64>),
+    change: impl Fn(&str, &mut Vec<u8>),
+) -> Vec<u8> {
     let source = MemorySource::new(bytes.to_vec());
     let file = Container::open(&source).unwrap();
     let root = file.find_result(key).unwrap().unwrap();
     let mut head = vec![0_u64; root.len() as usize];
     root.read(0, &mut head).unwrap();
+    change_root(&mut head);
     let prefix = format!("{}/", root.name());
     let parts: Vec<(String, Section, Vec<u8>)> = file
         .entries()
@@ -1368,9 +1519,10 @@ fn forged(bytes: &[u8], key: &ResultKey, name: &str, section: Vec<u8>) -> Vec<u8
         .collect();
     let mut w = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
     w.add_result(key, &about(), &head).unwrap();
-    for (part, kind, buf) in parts {
+    for (part, kind, mut buf) in parts {
+        change(&part, &mut buf);
         let mut s = w.begin_result_part(key, &part, kind).unwrap();
-        s.write(if part == name { &section } else { &buf }).unwrap();
+        s.write(&buf).unwrap();
         s.finish().unwrap();
     }
     w.commit().unwrap();
