@@ -14,7 +14,8 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   old names).
 - **Finished in F2's lanes:** representations by declaration (#584), most
   of the freed small blocks (#916), a call's whole reserve held from its admission (#979),
-  the page tables of the kept blocks counted (#988), the map tree with hard bounds and exact
+  the page tables of the kept blocks counted (#988), an ingest that takes the most threads
+  its budget holds (#1001), the map tree with hard bounds and exact
   measures (#63), the reader and writer of the map file (#461), an admitted build that
   completes at its named budget (#978), the weight of a pair in every operation (#987),
   the graph's identity over the counts of its pairs (#996), a weight column read whole on
@@ -40,64 +41,52 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   agents run at once, and none while a time is measured. The coordinator ticks every four
   hours. The owner's representative (the monitor session) tries `dev` as a new user on
   Saturday and sends what it finds.
-- **One pull request,** `702-an-ingest-its-plan-admits-completes` (#1001; its worktree is
-  `wt-` and the branch's name, in the scratch space): the most threads that fit, the
-  unreserved readers deleted, the refusals of a weight column in whole messages. It is in
-  its fix round: a build that goes on after a stop, and one asked for more threads than
-  its budget holds, take fewer threads instead of a refusal. Then the reviewer of its
-  first round reads the fixes, and it merges.
-- **The run on Friendster** waits for the class `long`, after the mutants of #981: the map
-  tree under 32G, its layout, `verify --deep`. Its script and results are in the scratch
-  space, `friendster-map/` (`results.txt` ends with `done`). It serves #67, #280, #41 and
-  #308.
-- **The long-run queue:** the mutants of #981, `sizes`, the matrix (validation), the tier
-  `release`, the mutants of `everygraph-map` (with the layout of #67) and those of the
-  diff since 6c5e415cc. A mutant that survives beyond the eight that #981 explains becomes
-  a box of #941; those of the map's crate are a box of #944, and of the layout, of #67.
+- **No pull request is open,** and no agent works.
+- **The long-run queue:** `sizes`, the matrix (validation), the tier `release`, the mutants
+  of `everygraph-map` (with the layout of #67) and those of the diff since 6c5e415cc. A
+  mutant of the map's crate that survives becomes a box of #944, and of the layout, of #67.
+- **The graph files of the data root** are being built again, because those of 1 December
+  have no identity and keep no result (`scratch/rebuild/rebuild.log`). The LDBC examples,
+  dota-league, graph500-22 and sk-2005 stay as they were: no source that ingest reads.
 - **`main`** follows a CI run on `dev` with a green `ci-ok` at the next merge
   (`tools/promote.sh`). A macOS job that finds no machine is cancelled and leaves `ci-ok`
   green: never run it again by hand, because the new attempt takes the place of the run
   that `main` could follow.
 
-## Measurements on the quiet host
+## Measured on the quiet host (2026-12-25, on 58542dc38)
 
-They run between the last merge and the return of the credits: with the queue stopped, the
-lock `long` held and no agent at work. The first run of each case does not count. Each
-result goes into its issue with the command, the commit and the load of the host. A
-measurement that needs more code than a script is skipped, and its issue says why. The
-scripts are in the scratch space, `quiet/`.
+Exploratory: they do not replace the official window (#451). Each result is a comment of
+its issue, and what it found is a box.
 
-1. **Today against the F1 close** (a83a9fd24): ingest, PageRank, components, BFS, k-core,
-   triangles and communities on a road, a web, a social and a hub graph, 1 and 16 threads,
-   the two programs in turn (`quiet/f1_today.py`).
-2. **Today against the best programs:** `bench/specs/references.toml` on orkut, web-google,
-   roadnet-ca and rmat-20-a570, 1 and 16 threads, with the tools and the inputs of the
-   reference runs' directory in the scratch space. GVE-Leiden and NetworKit serve #259. It
-   does not replace the official window (#451).
-3. **Ingest** (#439): Friendster, twitter-2010, a graph with text identifiers and a gzip,
-   each at two budgets; also the estimate of the disk space, 21 GB against 10.5 GB written.
-4. **The Parquet reader against DuckDB** on lj (#33).
-5. **k-core on forest-26** (#670), whose cells were stopped at 1800 s.
-6. **The precision of the map's coordinates** (#308) on Friendster's tree, and the times of
-   the layout on lj, orkut, roadnet-ca and web-google.
-
-Cleaning comes after them: say what can go before a large file is deleted.
+| What | Issue | In short |
+|---|---|---|
+| Today against the F1 close | #451 | Four losses: communities on directed graphs (#259), components (#444), triangles (#933), small ingests (#439) |
+| Against the best programs | #451, #670 | k-core first on most graphs; PageRank, BFS, components and SSSP 1.05 to 3 times the best |
+| Where the loss of communities is | #259 | The weights: about 0.3 s that do not scale |
+| Ingest at two budgets | #439 | Friendster's gzip in 214 s at 4.5 GB, 159 s at 24 GB; the disk estimate is low on text identifiers |
+| Parquet against DuckDB | #33 | 2.6 to 4.6 times slower |
+| k-core on forest-26 | #444, #670 | 2 s; but under a hard limit below 1.6 GB it reads its file again and again and does not end |
+| Friendster's map | #280, #67, #41 | Tree and layout are built; storing the tree needs more than 50 GB |
+| The map's precision | #308 | Holds to about 10^9 nodes, by extrapolation |
 
 ## Next
 
 1. **When the credits are back, first the rest of #440,** the critical path: the new
    operations (`distances`, `reach`, `eigenvector`, k-hop), the column that `--top` ranks
-   by, `UnknownNode`, the matrix cells, and #641. Then #719.
+   by, `UnknownNode`, the matrix cells, and #641. Then #719. Beside it the four losses to
+   F1, in this order: #259 (a profile at 16 threads is the first step), components (#444,
+   with the box on forest-26), triangles (#933), small ingests (#439).
 2. **Beside it,** each finished before the next on its files:
    - Ingest: #33 with #632, then #984.
    - Storage: #566 with #442, and the box left of #916 on blocks below a page.
    - The Command line's block 1, when the engine lane frees its files: #837 with #833
      (`export` writes one row for each stored edge, a correctness finding).
-   - The map: the open boxes of #944, then the tiles (#69).
+   - The map: the open boxes of #944, the store of the tree in one scan (#280), which
+     Friendster's map waits for, then the tiles (#69).
 3. **The forms that these need are decided** (#973): `design/preview/operations.md`, O1 to
    O9, and `design/preview/node-types.md`, K1 to K5, with their rows in
    `design/DECISIONS.md`. What the engine represents and what stays outside is ADR 0038.
-4. **Ingest's memory:** Friendster builds with 4.42 GB in 256 s on 16 threads, and the
+4. **Ingest's memory:** Friendster builds with 4.42 GB on 16 threads, and the
    end of the build sets that figure; its `.events` section written in parts would need
    about 1.6 GB (estimate; #439).
 5. **The pre-release goes out before F2 ends** (#450), when the issues it waits for close.
@@ -107,9 +96,9 @@ Cleaning comes after them: say what can go before a large file is deleted.
    and the viewer's core (#71) are built, then the freeze (#459), then the export (#75).
 7. **Scratch:** the reference runs' directory (112 G) stays for F2's official window,
    `audit/ingest-partial` for #866, and `plan-snapshot` (the issues before the plan moved
-   to GitHub) until F2's close. The runner of the long-run queue was started from a
-   worktree that is gone: `wt-461-egmap-reader-and-writer-brought-to` is a link to the
-   main checkout for it. Remove the link once that runner has ended.
+   to GitHub) until F2's close.
+   `lane67` (graph files with their trees and layouts) and `friendster-map/graph.eg` serve
+   the map's lane; `quiet/` has the scripts and the rows of the measurements.
 
 ## Announced, to be done in a later session
 
