@@ -23,7 +23,7 @@ runner) and the scheduled runs. Nothing waits for it.
 | Weekly | `matrix validation` on the shape `host`; `tier release` | Host, queue |
 | Weekly | Every job of `ci.yml`, with Miri and TSan; `matrix.yml`; the fuzz canary; the Miri run of the `adjacency` corpus | GitHub |
 | A milestone's close | The steps of `docs/close.md` | Host |
-| A release | Every check on the tag; `matrix validation`; the double build (`reproducible.yml`); the wheels. Its workflow is not built yet (#105) | GitHub |
+| A release | Every check on the tag; `matrix validation`; the double build (`reproducible.yml`); the wheels (`wheels.yml`). The workflow of the rest is not built yet (#105) | GitHub |
 
 A branch goes to GitHub only for what this host cannot run:
 `gh workflow run ci.yml --ref BRANCH`, with `-f only=GROUP` (`platforms`, `linux`,
