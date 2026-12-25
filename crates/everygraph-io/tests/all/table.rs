@@ -302,3 +302,57 @@ fn a_table_holds_no_more_than_its_bound() {
         assert!(peak <= bound, "{format:?}: {peak} held, bound {bound}");
     }
 }
+
+/// The room that a plan asks of the disk for a table ([`Format::file_bytes`]) holds the file
+/// that is written, and is at most half as large again: 100,000 rows of distinct values,
+/// scores that sum to 1 among them, and a table of three rows.
+#[test]
+fn the_room_of_a_table_holds_its_file() {
+    let batch = 1_u32 << 14;
+    for rows in [3_u32, 100_000] {
+        let columns = [
+            ("node", Type::Text(false), 13),
+            ("k", Type::U32(false), 5),
+            ("n", Type::U64(false), 5),
+            ("x", Type::F64, 0),
+            ("y", Type::F32, 0),
+        ];
+        for format in [Format::Parquet, Format::Arrow, Format::Csv, Format::Json] {
+            let dir = scratch(&format!("room-{format:?}-{rows}"));
+            let path = dir.join("t");
+            let names = columns.map(|(name, ty, _)| (name, ty));
+            let file = File::create(&path).unwrap();
+            let mut table =
+                TableWriter::create(file, format, &names, &Memory::unlimited()).unwrap();
+            for start in (0..rows).step_by(batch as usize) {
+                let range = start..rows.min(start + batch);
+                let text: Vec<_> = range
+                    .clone()
+                    .map(|i| Some(format!("node-{i:08}")))
+                    .collect();
+                let wide: Vec<_> = range.clone().map(|i| Some(u64::from(i))).collect();
+                let ids: Vec<u32> = range.clone().collect();
+                let score = |i: u32| f64::from(i).sqrt().fract() / f64::from(rows);
+                let reals: Vec<f64> = range.clone().map(score).collect();
+                let small: Vec<f32> = range.map(|i| i as f32 / 7.0).collect();
+                table
+                    .write(&[
+                        Values::Text(&text),
+                        Values::U32(&ids, None),
+                        Values::U64(&wide),
+                        Values::F64(&reals),
+                        Values::F32(&small),
+                    ])
+                    .unwrap();
+            }
+            let written = table.finish().unwrap();
+            let room = format.file_bytes(&columns, u64::from(rows), u64::from(batch));
+            assert!(
+                written <= room,
+                "{format:?}: {written} bytes, room for {room}"
+            );
+            let most = written * 3 / 2 + 8192;
+            assert!(room <= most, "{format:?}: {written} bytes, room for {room}");
+        }
+    }
+}

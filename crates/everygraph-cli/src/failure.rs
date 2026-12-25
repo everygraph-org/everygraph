@@ -4,12 +4,14 @@
 //! with `--json` the error document on standard output, and the exit status (§ 6.4);
 //! and the failures built from what went wrong in the library crates.
 
+use std::io::ErrorKind::{FileTooLarge, QuotaExceeded, StorageFull};
 use std::io::{self, Write};
 use std::path::Path;
 
 use everygraph_core::par::ThreadsError;
 use everygraph_core::{InsufficientBudget, MemoryError};
 use everygraph_engine::planner::{Plan, Refusal};
+use everygraph_format::container::Container;
 use everygraph_host::message::{
     self, Call, LastLine, Message, Problem, PythonCall, Shortfall, Way,
 };
@@ -17,6 +19,7 @@ use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::text::TextError;
+use everygraph_io::FileSource;
 use serde_json::Value;
 
 use crate::machine::Limits;
@@ -48,6 +51,8 @@ struct Inner {
     left: LastLine,
     /// A clean stop: its block is printed already, and it is not an error (§ 5.4).
     stopped: bool,
+    /// The disk had no room.
+    full: bool,
 }
 
 impl Failure {
@@ -62,6 +67,7 @@ impl Failure {
             status,
             left: LastLine::Written,
             stopped: false,
+            full: false,
         }))
     }
 
@@ -77,6 +83,20 @@ impl Failure {
     pub(crate) fn left(mut self, line: String) -> Self {
         self.0.left = LastLine::Kept(line);
         self
+    }
+
+    /// The failure of an output whose result `graph` keeps, by this run when `now`: the
+    /// last line says so, instead of `Nothing was written.` (U3 of
+    /// `design/preview/first-use.md`).
+    pub(crate) fn kept_in(self, graph: &Path, now: bool) -> Self {
+        let file = graph.file_name().unwrap_or_default().to_string_lossy();
+        let then = if self.0.full {
+            ": once there is room, run the same command again"
+        } else {
+            ""
+        };
+        self.left(format!("The result is kept in {file}{then}."))
+            .key("changed", now)
     }
 
     /// The lines that say why.
@@ -201,13 +221,25 @@ pub(crate) fn io(verb: &str, path: &Path, e: &io::Error) -> Failure {
     } else {
         "check that the directory exists, can be written and has room"
     };
-    Failure::new(
+    let mut failure = Failure::new(
         "IoError",
         format!("Cannot {verb} {}: {}.", path.display(), reason(e)),
         FAILED,
     )
     .key("path", path.display().to_string())
-    .ways(vec![(way.into(), String::new())])
+    .ways(vec![(way.into(), String::new())]);
+    failure.0.full = matches!(e.kind(), StorageFull | QuotaExceeded | FileTooLarge);
+    failure
+}
+
+/// Checks, before the work, that the output `path` can be created
+/// ([`everygraph_io::can_create`]), and that no file is in its way without `overwrite`.
+pub(crate) fn can_create(path: &Path, overwrite: bool) -> Result<(), Failure> {
+    everygraph_io::can_create(path).map_err(|e| io("write", path, &e))?;
+    if path.exists() && !overwrite {
+        return Err(output_exists(path, is_graph(path)));
+    }
+    Ok(())
 }
 
 /// A graph file that is damaged or is not one.
@@ -224,6 +256,13 @@ pub(crate) fn output_exists(output: &Path, ours: bool) -> Failure {
         message::output_exists(&path, ours, &Call::default()),
         FAILED,
     )
+}
+
+/// Whether `path` is a graph file.
+fn is_graph(path: &Path) -> bool {
+    FileSource::open(path)
+        .ok()
+        .is_some_and(|s| Container::open(s).is_ok())
 }
 
 /// An input that changed while it was read.

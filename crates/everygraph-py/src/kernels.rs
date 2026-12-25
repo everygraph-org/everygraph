@@ -155,7 +155,7 @@ pub(crate) fn plan(
         ..Request::default()
     };
     let own = g.held() + session.ledger_bytes();
-    let machine = everygraph_host::machine(g.path().and_then(Path::parent));
+    let machine = everygraph_host::machine(g.path());
     parts
         .plan(op, session, request, (graph::root(), own), &machine)
         .map_err(|e| match e {
@@ -205,7 +205,8 @@ pub(crate) fn execute(
         } else {
             output.run.estimate.zip(output.run.peak)
         };
-        let unkept = (g.path().is_some() && plan.stored() && !plan.kept())
+        let unkept = plan
+            .stored()
             .then(|| everygraph_host::keep(g.opened(), op, &output, started, memory).err())
             .flatten();
         let computed = Computed {

@@ -48,6 +48,15 @@ slow-timeout = { period = "120s", terminate-after = 15 }
 filter = "test(/^suite::(kernels_give|leiden_gives)_the_same_bits_everywhere/)"
 threads-required = 8
 
+# The tests of a full disk fill the one that `EVERYGRAPH_TEST_SMALL_DISK` names: one at a
+# time.
+[test-groups]
+small-disk = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = "test(/^(enospc::|disk::)/)"
+test-group = "small-disk"
+
 # The planner's corpus check runs four calls at once, and its build property four runs of
 # cases at once, so that they end within their timeout at tier `release`: each takes four
 # test threads.

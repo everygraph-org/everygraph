@@ -127,7 +127,7 @@ mod view;
 
 use std::num::NonZeroUsize;
 
-use everygraph_core::{FileBytes, ReadMode};
+use everygraph_core::{FileBytes, ReadMode, Storage};
 pub use everygraph_format::adjacency::InLists;
 use everygraph_kernels::edge_map::Settings;
 pub use everygraph_kernels::operation::Regime;
@@ -160,6 +160,7 @@ use crate::weights::{self, Weighs};
 pub struct Plan {
     call: Call,
     needs: Needs,
+    /// Whether the operation keeps its results on the whole graph.
     stored: bool,
     graph: GraphFacts,
     machine: Machine,
@@ -193,6 +194,15 @@ pub struct Plan {
     refusal: Option<Refusal>,
     /// The facts of the run that made the result the plan serves ([`Plan::with_measured`]).
     measured: Option<RunFacts>,
+}
+
+/// Why a result cannot be kept in the graph's file ([`Plan::unkept`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unkept {
+    /// The file cannot be written.
+    ReadOnly,
+    /// Its disk has less free than the result needs.
+    NoRoom,
 }
 
 /// Decides how `call` runs on `graph` (module documentation). When the plan does not fit
@@ -388,10 +398,30 @@ impl Plan {
         &self.needs
     }
 
-    /// Whether its result on the whole graph is kept in the graph file.
+    /// Whether the run keeps its result in the graph's file: the operation keeps the
+    /// results of a whole graph, this one is not served from the file, and the file can
+    /// take it.
     #[must_use]
     pub fn stored(&self) -> bool {
-        self.stored
+        self.keeps() && self.unkept().is_none()
+    }
+
+    /// Whether the run has a result to keep, and a file to keep it in.
+    fn keeps(&self) -> bool {
+        self.stored && self.graph.path.is_some() && !self.graph.kept
+    }
+
+    /// Why the run cannot keep its result in the graph's file, when it has one to keep.
+    #[must_use]
+    pub fn unkept(&self) -> Option<Unkept> {
+        let short = |s: Storage| s.free_bytes < self.cost.output;
+        if !self.keeps() {
+            None
+        } else if self.graph.read_only {
+            Some(Unkept::ReadOnly)
+        } else {
+            (self.machine.storage.is_some_and(short)).then_some(Unkept::NoRoom)
+        }
     }
 
     /// The memory budget in bytes.

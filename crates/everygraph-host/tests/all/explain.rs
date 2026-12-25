@@ -26,7 +26,8 @@ use everygraph_engine::planner::{self, Force, GraphFacts, Machine, Origin, Plan,
 use everygraph_engine::run::{Call, RunFacts};
 use everygraph_host::explain::explain;
 use everygraph_host::message::{self, PythonCall};
-use everygraph_host::render::Surface;
+use everygraph_host::render::{Event, Surface, render};
+use everygraph_host::text::Style;
 use everygraph_kernels::operation::{Counted, ListCounts, Value as Arg};
 use serde_json::Value;
 
@@ -106,6 +107,7 @@ fn file(
         in_size: None,
         hints: Hints::default(),
         in_memory: false,
+        read_only: false,
         stored: Some(planner::Stored {
             cached: Some(0),
             direct: Ok(()),
@@ -1002,6 +1004,99 @@ Plan for communities() on com-orkut.eg
     );
 }
 
+/// A run whose graph file cannot take its result says so in one line before the work, in
+/// the plan block, in the text of `explain` and in the document, and keeps nothing: the
+/// file cannot be written, or its disk has one byte less than the result needs. A run
+/// served from the file, one without a file and one that never keeps its result have
+/// nothing to say.
+#[test]
+fn a_result_that_its_file_cannot_take_is_said_in_the_plan() {
+    let at = |free_bytes| Machine {
+        storage: Some(Storage {
+            memory_backed: false,
+            free_bytes,
+        }),
+        ..machine(None)
+    };
+    let planned = |call: &Call, graph: &GraphFacts, free: u64| {
+        let plan = planner::plan(call, graph, &at(free), &Request::default()).unwrap();
+        let doc = everygraph_host::document::plan(&plan);
+        let errors = everygraph_fixtures::schema::errors("plan:1", &doc);
+        assert!(errors.is_empty(), "{errors:?}\n{doc}");
+        (plan, doc)
+    };
+    let graph = orkut();
+    let read_only = GraphFacts {
+        read_only: true,
+        ..orkut()
+    };
+    let (kept, doc) = planned(&ranking(), &graph, 500 * GB);
+    assert!(kept.stored());
+    assert_eq!(doc["output"]["path"], "graphs/com-orkut.eg");
+    assert!(doc["output"].get("unkept").is_none(), "{doc}");
+    let needs = doc["estimate"]["output_bytes"]["value"].as_u64().unwrap();
+    assert!(planned(&ranking(), &graph, needs).0.stored());
+
+    let room = "it needs 25 MB, and 800 kB are free";
+    let exact = "it needs 24.587718 MB, and 24.587717 MB are free";
+    let write = "the file cannot be written";
+    for (graph, free, code, why) in [
+        (&graph, 800_000, "no_room", room),
+        (&graph, needs - 1, "no_room", exact),
+        (&read_only, 500 * GB, "read_only", write),
+        (&read_only, 800_000, "read_only", write),
+    ] {
+        let (plan, doc) = planned(&ranking(), graph, free);
+        assert!(plan.fits() && !plan.stored(), "{why}");
+        let said = format!("The result will not be kept in com-orkut.eg: {why}.");
+        assert_eq!(
+            doc["output"],
+            serde_json::json!({
+                "path": null,
+                "kind": "none",
+                "free_bytes": free,
+                "unkept": {"code": code, "reason": said, "needs_bytes": needs},
+            })
+        );
+        assert_eq!(doc["estimate"]["output_bytes"]["value"], 0);
+        let steps = doc["steps"].as_array().unwrap();
+        assert!(steps.iter().all(|s| s["where"] != "disk"), "{steps:?}");
+        let plan_text = text(&plan, Surface::Command);
+        let note: String = plan_text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(note.contains(&format!("note {said}")), "{plan_text}");
+        let block = render(
+            &[Event::Plan {
+                document: &doc,
+                long: true,
+            }],
+            Surface::Command,
+            Style::PLAIN,
+            80,
+        );
+        assert!(block.contains("result 25 MB, not kept\n"), "{block}");
+    }
+
+    let served = GraphFacts {
+        kept: true,
+        ..read_only.clone()
+    };
+    let unwritten = GraphFacts {
+        path: None,
+        in_memory: true,
+        stored: None,
+        ..read_only.clone()
+    };
+    for (call, graph) in [
+        (&ranking(), &served),
+        (&ranking(), &unwritten),
+        (&call("communities"), &read_only),
+    ] {
+        let (plan, doc) = planned(call, graph, 0);
+        assert!(!plan.stored() && plan.unkept().is_none());
+        assert!(doc["output"].get("unkept").is_none(), "{doc}");
+    }
+}
+
 /// A machine of 16 cores whose memory is not known, so that no budget is above it.
 fn unknown_memory() -> Machine {
     Machine {
@@ -1106,6 +1201,7 @@ fn the_text_of_a_plan_and_of_a_refusal_whole() {
         in_size: None,
         hints: Hints::default(),
         in_memory: false,
+        read_only: false,
         stored: Some(planner::Stored {
             cached: Some(0),
             direct: Ok(()),
@@ -1201,6 +1297,7 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
         in_size: None,
         hints: Hints::default(),
         in_memory: true,
+        read_only: false,
         stored: None,
     };
     let m = unknown_memory();

@@ -1021,9 +1021,10 @@ The exact text of a refusal, as an example of the pattern, is in story 8.
 - A hit is not silent: the phase is shown as `kept`, `meta["cached"]` is `True`, and the
   command prints `full result: transfers.eg (cached)`.
 - There is no hidden cache directory in a home folder (`api.md` Choice 1).
-- If the graph file cannot be written (a read-only medium), a result is returned and not
-  kept, and a warning says so (`read-only`, `docs/ux-contract.md` § 6.2); keeping it for
-  the session is 0.2's (#81).
+- If the graph file cannot be written (a read-only medium) or its disk has no room for
+  the result, the result is returned and not kept, and a warning says so (`read-only`,
+  `docs/ux-contract.md` § 6.2), before the work when the plan knows it; keeping it for the
+  session is 0.2's (#81).
 
 **Approximate results** (decided 2026-11-25, `design/DECISIONS.md`, "Approximate
 results"). No operation in 0.1 is approximate; when the sampled methods of #52 arrive,

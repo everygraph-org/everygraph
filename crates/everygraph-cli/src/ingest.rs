@@ -8,7 +8,6 @@
 //! renamed (C-1): a stop at any moment leaves no `NAME.eg` that is not whole. The job
 //! keeps its finished phases, and the same command again continues from them (§ 5).
 
-use std::fs::File;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -18,7 +17,7 @@ use std::time::Instant;
 use everygraph_core::{Budget, Memory, MemoryReport, par, untracked};
 use everygraph_engine::planner::{self, Refusal};
 use everygraph_engine::run::run_json;
-use everygraph_format::container::{Container, Provenance};
+use everygraph_format::container::Provenance;
 use everygraph_host::build::{self, Admitted, PrepareError, Prepared, shown};
 use everygraph_host::message::{self, PythonCall};
 use everygraph_host::render::{Event, MadeReport, Surface, render};
@@ -27,7 +26,6 @@ use everygraph_ingest::native::{
     self, Call, Held, Job, JobError, Leftover, ReadBack, Spec, StaleScratch, WriteError,
 };
 use everygraph_ingest::text::{ColumnSelector, IdType, TextOptions, TextReader};
-use everygraph_io::FileSource;
 use everygraph_kernels::result::RunFacts;
 use serde_json::{Map, Value, json};
 
@@ -185,6 +183,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         );
         return Err(plan.refusal(args, &root));
     }
+    failure::can_create(&output, true)?;
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "Promise 2").
     let ledger =
@@ -418,14 +417,6 @@ fn old_scratch_text(others: &[StaleScratch], style: Style) -> String {
         text.push_str(&format!("  and {} more\n\n", others.len() - SHOWN));
     }
     text
-}
-
-/// Whether `path` is a graph file.
-pub(crate) fn is_graph(path: &Path) -> bool {
-    File::open(path)
-        .ok()
-        .and_then(|f| FileSource::from_file(f).ok())
-        .is_some_and(|s| Container::open(s).is_ok())
 }
 
 /// Prints the plan and what would happen, writes nothing, and returns the exit status

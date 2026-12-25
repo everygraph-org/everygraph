@@ -225,6 +225,9 @@ impl Doc<'_> {
                     "experimental: these figures are upper bounds; a run holds far less",
                 );
             }
+            if let Some(reason) = d["output"]["unkept"]["reason"].as_str() {
+                labelled(out, "note", reason);
+            }
         }
         out.push('\n');
         steps(out, array(&d["steps"]));
@@ -386,6 +389,8 @@ impl Doc<'_> {
         let peak = size(self.peak("bytes"));
         let refusal = &d["refusal"];
         let counts = d["checkpoint"]["counts"].as_str();
+        let disk = refusal["error"] == "InsufficientDisk";
+        let memory = refusal["needs_bytes"].as_u64().filter(|_| !disk);
         let value = match (refusal.is_null(), counts) {
             (true, _) if !self.bounded() => {
                 format!("peak at least {peak} of {budget} budget{from}: no bound")
@@ -404,7 +409,7 @@ impl Doc<'_> {
                 return;
             }
             (true, None) => format!("peak {peak} of {budget} budget{from}"),
-            (false, _) => match refusal["needs_bytes"].as_u64() {
+            (false, _) => match memory {
                 Some(needs) => format!("no — needs {}, the budget is {budget}", size(needs)),
                 None => format!("no — {}", refusal["why"].as_str().unwrap_or_default()),
             },

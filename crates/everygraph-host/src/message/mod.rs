@@ -8,11 +8,14 @@
 
 use serde_json::{Map, Value, json};
 
+mod disk;
 mod engine;
 mod input;
 mod memory;
 mod plan;
 
+pub use disk::no_room;
+pub(crate) use disk::will_not_keep;
 pub use engine::{
     PlainCopy, PythonCall, Refused, because, call_error, cannot, refusal, refused,
     refused_document, refused_read, threads_note, unsupported,
@@ -164,7 +167,7 @@ impl Message {
         map.extend(self.keys.clone());
         let ways: Vec<Value> = self.ways.iter().map(Way::document).collect();
         map.entry("ways_forward").or_insert(ways.into());
-        map.insert("changed".into(), false.into());
+        map.entry("changed").or_insert(false.into());
         Value::Object(map)
     }
 }

@@ -36,22 +36,22 @@ fn affine_cores() -> Option<NonZeroUsize> {
     NonZeroUsize::new(cores.len())
 }
 
-/// The storage that holds `dir`: whether it is memory-backed (as [`crate::memory_backed`]
-/// says) and the bytes free there. `None` where it cannot be read, and on platforms
-/// other than Linux and macOS.
+/// The storage that holds the file or directory `path`: whether it is memory-backed (as
+/// [`crate::memory_backed`] says) and the bytes free there. `None` where it cannot be
+/// read, and on platforms other than Linux and macOS.
 #[must_use]
-pub fn storage(dir: &Path) -> Option<Storage> {
+pub fn storage(path: &Path) -> Option<Storage> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let fs = rustix::fs::statvfs(dir).ok()?;
+        let fs = rustix::fs::statvfs(path).ok()?;
         Some(Storage {
-            memory_backed: crate::memory_backed(dir),
+            memory_backed: crate::memory_backed(path),
             free_bytes: fs.f_bavail.saturating_mul(fs.f_frsize),
         })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = dir;
+        let _ = path;
         None
     }
 }

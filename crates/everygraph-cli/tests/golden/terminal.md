@@ -32,8 +32,22 @@ e             -        -
 f             -        -
 h             -        -
 
-8 of 8 rows shown
+8 of 8 rows shown · not kept in g.eg: the next call computes it again
 export with --out bfs.parquet
+```
+
+```console
+$ everygraph run communities w.eg --top 3
+2 communities · modularity 0.239
+
+node   community   rank
+d              1      1
+e              1      2
+a              0      3
+
+3 of 5 rows shown · weighted by amount · not kept in w.eg: the next call
+computes it again
+export with --out communities.parquet
 ```
 
 ```console

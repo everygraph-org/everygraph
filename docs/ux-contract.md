@@ -245,6 +245,11 @@ In a terminal the space between a number and its unit is an ordinary space.
   2. the scratch directory has room for the upper bound of the scratch estimate;
   3. the output directory has room for the upper bound of the output estimate, and the
      output can be created there.
+
+  The result that an operation keeps in its graph file is no output that it refuses for:
+  when the file cannot take it, for its disk or because it cannot be written, the run
+  starts, one line before the work says that the result will not be kept, and the plan
+  says it too (`output.unkept`, § 3.6; U4 of `design/preview/first-use.md`).
 - **P-16** A memory budget larger than the machine's memory in all (or than the
   container's limit, when that is lower) is refused before any work, as a usage error
   (exit status 2; in Python a `ValueError` with the same text): what was asked, what the
@@ -1229,7 +1234,17 @@ result document of `docs/api-sketch.md` § 5.3:
       "properties": {
         "path": {"type": ["string", "null"]},
         "kind": {"enum": ["graph", "map", "result", "file", "none"]},
-        "free_bytes": {"$ref": "#/$defs/count"}
+        "free_bytes": {"$ref": "#/$defs/count"},
+        "unkept": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "reason", "needs_bytes"],
+          "properties": {
+            "code": {"enum": ["no_room", "read_only"]},
+            "reason": {"type": "string"},
+            "needs_bytes": {"$ref": "#/$defs/count"}
+          }
+        }
       }
     },
     "fits": {"type": "boolean"},
@@ -1618,8 +1633,10 @@ for `cached`, what it could use for `fits` and `too_small`, what the budget lack
 reads cannot be used by their names), and a step's `how` says its work (the holder of
 no bound, what the state may grow by and its scratch, a representation `built` or
 `held` for later `calls` or `searches`, the bounds of its passes, or the words of an
-open-ended one). `everygraph-host` writes `regime.reason`, `regime.read_mode_reason`
-and each step's `work` from them. `regime.read_mode` is null for a build that writes
+open-ended one). `output.unkept` is there when a run has a result that its graph file
+cannot take (P-5): `kind` is then `none`, `needs_bytes` what the result needs, beside
+the `free_bytes` of the file's disk. `everygraph-host` writes `regime.reason`,
+`regime.read_mode_reason`, each step's `work` and `output.unkept.reason` from them. `regime.read_mode` is null for a build that writes
 only, and `regime.read_mode_reason` and `regime.read_mode_because` for every build: they
 say why an operation on a graph reads its edges as it does (§ 3.2). `measured` is null before a run (P-20). A key whose value the platform does not
 report (`memory_bytes`, `memory_free_bytes`, `free_bytes`) is absent, never 0.
@@ -3312,7 +3329,8 @@ error. The warning has no last line of what happens now: the query has finished.
   `"truncated"` in the JSON document (`docs/api-sketch.md` § 2.5).
 
 Stable codes of the warnings of an operation in 0.1 (the `code` of the `warning` event):
-`slow-gzip`, `read-only` (a result could not be stored in the graph file: it is returned
+`slow-gzip`, `read-only` (a result cannot be stored in the graph file, said before the work
+when the plan knows it (P-5), else after it: it is returned
 and computed again next time; from 0.2 it is kept for the session) and `old-scratch`
 (R-10). A result cut short is not one of them:
 point queries take no `progress=`, so they have no event stream; the mark is on the

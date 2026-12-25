@@ -60,6 +60,39 @@ impl Format {
         widen(APPEND_BUFFER) + held + rows.div_ceil(widen(batch.max(1))) * kept
     }
 
+    /// The bytes that the file of a table of `rows` rows, written in batches of `batch`,
+    /// takes, for a plan to compare with the room on its disk: `columns` gives each column's
+    /// name, its type and the characters of a value as text, 0 for a real. It is an upper
+    /// estimate, made before any value is known: Parquet writes the distinct values of a row
+    /// group and an index of 14 bits into them, or fewer of both where values repeat; a real
+    /// takes at most 26 characters down to 1e-7 (17 digits after the zeros), and a smaller
+    /// one, written without an exponent, more.
+    #[must_use]
+    pub fn file_bytes(self, columns: &[(&str, Type, u64)], rows: u64, batch: u64) -> u64 {
+        let batches = rows.div_ceil(batch.max(1));
+        let of = |&(name, ty, text): &(&str, Type, u64)| {
+            let name = widen(name.len());
+            let (width, characters) = match ty {
+                Type::Text(_) => (4 + text, text),
+                Type::I64(_) | Type::U64(_) => (8, text),
+                Type::U32(_) => (4, text),
+                Type::F64 => (8, 26),
+                Type::F32 => (4, 17),
+            };
+            match self {
+                // The metadata of a batch, for each column, stays below 1 KiB.
+                Self::Parquet => rows * (width + 2) + 1024 * batches,
+                Self::Arrow => rows * width + rows.div_ceil(8) + 1024 * batches,
+                Self::Csv => rows * (characters + 1) + name + 1,
+                // `"name":`, the quotes of a text, and the comma or a brace.
+                Self::Json => rows * (name + 3 + characters + 2 + 1),
+            }
+        };
+        let columns: u64 = columns.iter().map(of).sum();
+        // The start and the end of a file, and in JSON the braces and the line of a row.
+        columns + 4096 + if self == Self::Json { 3 * rows } else { 0 }
+    }
+
     /// Bounds of the bytes a writer holds while it writes a batch of `columns`, each
     /// with its type, rows, bytes of text and longest text value, and of the bytes it
     /// keeps of the batch until the end. Arrow IPC holds the arrays and their message,
