@@ -21,8 +21,8 @@ const OTHER_PURPOSES: &str = "(other purposes)";
 /// in it is lock-free, a reservation is a few atomic operations, and nothing can block,
 /// so it can be used from a browser's main thread. When its [`Pages`] keep memory
 /// ([`Kept`](super::Kept)), the root counts it as held: a reservation that would take
-/// the ledger and what is kept above the limit has the pages give some back first, which
-/// may wait (for written files to reach the drive).
+/// what the root holds and what is kept above the limit has the pages give some back
+/// first, which may wait (for written files to reach the drive).
 ///
 /// A budget made with [`within`](Self::within) is a call's, inside a root: each of its
 /// reservations is also a reservation of the root, so every call and every graph of a
@@ -30,7 +30,9 @@ const OTHER_PURPOSES: &str = "(other purposes)";
 /// the root, which its reservations use first: a call that claims its plan when it
 /// starts cannot be refused later because another call took the memory meanwhile. A call
 /// that comes to know it needs less lowers its claim
-/// ([`trim_claim`](MemoryAccountant::trim_claim)), and other calls get the rest.
+/// ([`trim_claim`](MemoryAccountant::trim_claim)), and other calls get the rest. The part
+/// of a [`Claim`] that is the call's reserve is held from the start: no reservation uses
+/// it, and nothing that the pages keep takes its room.
 ///
 /// # Panics
 ///
@@ -50,28 +52,48 @@ pub struct Budget {
     other: [Slot; 2],
     pages: Pages,
     root: Option<Link>,
-    /// In a root: what it and the budgets inside it have reserved. A claim not used yet is
-    /// reserved, but nothing holds it, so it is not held: it is room for what the pages
-    /// keep.
+    /// In a root: what it and the budgets inside it have reserved, and the reserve of each
+    /// call. The rest of a claim not used yet is reserved, but nothing holds it, so it is
+    /// not held: it is room for what the pages keep.
     held: AtomicU64,
+}
+
+/// What a budget [`within`](Budget::within) a root claims of it. A number is a claim for
+/// reservations alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Claim {
+    /// Bytes that the budget's own reservations use first.
+    pub ledger: u64,
+    /// The call's part of the [`reserve`](super::reserve()), beside the process's: memory
+    /// that the process holds for the call and no reservation counts. The root holds it
+    /// from the claim until the call ends.
+    pub reserve: u64,
+}
+
+impl From<u64> for Claim {
+    fn from(ledger: u64) -> Self {
+        Self { ledger, reserve: 0 }
+    }
 }
 
 /// What a budget made [`within`](Budget::within) a root holds of it.
 #[derive(Debug)]
 struct Link {
     root: Arc<Budget>,
-    claim: Mutex<Claim>,
+    share: Mutex<Share>,
 }
 
-/// Bytes the root holds for a budget inside it: `claimed` of its claim, of which `left` is
-/// not used yet, and `extra` reserved one by one beyond the claim. The budget's own
-/// reservations are `claimed - left + extra` at every moment the lock is free. Once
-/// `settled`, `left` is 0 and stays 0.
+/// Bytes the root has for a budget inside it: `claimed` of its claim, of which `left` is
+/// not used yet, `extra` reserved one by one beyond the claim, and `reserve`. The budget's
+/// own reservations are `claimed - left + extra` at every moment the lock is free, and the
+/// root holds them and `reserve`. Once `settled`, `left` is 0 and stays 0, and `reserve`
+/// is held but no longer reserved.
 #[derive(Debug)]
-struct Claim {
+struct Share {
     claimed: u64,
     left: u64,
     extra: u64,
+    reserve: u64,
     settled: bool,
 }
 
@@ -217,25 +239,37 @@ impl Budget {
         }
     }
 
-    /// A budget of `limit` bytes inside `root`, with `claim` bytes of the root reserved
-    /// for it at once. Its buffers come from the root's pages.
+    /// A budget of `limit` bytes inside `root`, with `claim` of the root reserved for it at
+    /// once. Its buffers come from the root's pages. The claim's reserve is held from now
+    /// on: the pages give back what they keep in its room.
     ///
     /// # Errors
     ///
-    /// [`InsufficientBudget`] if the root does not have `claim` bytes left. Nothing is
+    /// [`InsufficientBudget`] if the root does not have the claim left. Nothing is
     /// reserved then.
-    pub fn within(root: &Arc<Self>, limit: u64, claim: u64) -> Result<Self, InsufficientBudget> {
-        if claim > 0 {
-            root.book(INSIDE, MemoryKind::Anonymous, claim)?;
+    pub fn within(
+        root: &Arc<Self>,
+        limit: u64,
+        claim: impl Into<Claim>,
+    ) -> Result<Self, InsufficientBudget> {
+        let Claim { ledger, reserve } = claim.into();
+        let all = ledger.saturating_add(reserve);
+        if all > 0 {
+            root.book(INSIDE, MemoryKind::Anonymous, all)?;
+        }
+        if reserve > 0 {
+            root.hold(reserve);
+            root.give_back_kept();
         }
         let mut budget = Self::new(limit);
         budget.pages = root.pages;
         budget.root = Some(Link {
             root: Arc::clone(root),
-            claim: Mutex::new(Claim {
-                claimed: claim,
-                left: claim,
+            share: Mutex::new(Share {
+                claimed: ledger,
+                left: ledger,
                 extra: 0,
+                reserve,
                 settled: false,
             }),
         });
@@ -244,14 +278,24 @@ impl Budget {
 
     /// Gives the root what is left of the claim: the call it was for has ended, and what
     /// it still holds (a result, a representation kept for the next call) stays reserved
-    /// in the root. Does nothing for a root.
-    pub fn settle(&self) {
+    /// in the root. Of the claim's reserve, the process still holds `reserve` bytes: no
+    /// call has them reserved any more, and what the pages keep leaves room for them until
+    /// this budget is dropped. Does nothing for a root, or a second time.
+    pub fn settle(&self, reserve: u64) {
         if let Some(link) = &self.root {
-            let mut claim = link.lock();
-            let left = std::mem::take(&mut claim.left);
-            claim.claimed -= left;
-            claim.settled = true;
-            link.root.unbook(INSIDE, MemoryKind::Anonymous, left);
+            let ended = {
+                let mut share = link.lock();
+                if share.settled {
+                    return;
+                }
+                share.settled = true;
+                let left = std::mem::take(&mut share.left);
+                share.claimed -= left;
+                link.root
+                    .unbook(INSIDE, MemoryKind::Anonymous, left + share.reserve);
+                share.lower_reserve(reserve)
+            };
+            link.root.free(ended);
         }
     }
 
@@ -380,26 +424,35 @@ impl Budget {
     }
 }
 
+impl Share {
+    /// Lowers the reserve to `bytes`, or leaves it when it is less; returns what it lost.
+    fn lower_reserve(&mut self, bytes: u64) -> u64 {
+        let over = self.reserve.saturating_sub(bytes);
+        self.reserve -= over;
+        over
+    }
+}
+
 impl Link {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Claim> {
-        self.claim.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> std::sync::MutexGuard<'_, Share> {
+        self.share.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Takes `bytes` from the claim, and what it lacks from the root.
     fn take(&self, purpose: &'static str, bytes: u64) -> Result<(), InsufficientBudget> {
         {
-            let mut claim = self.lock();
-            let from_claim = bytes.min(claim.left);
+            let mut share = self.lock();
+            let from_claim = bytes.min(share.left);
             let beyond = bytes - from_claim;
             if beyond > 0 {
                 self.root
                     .book(INSIDE, MemoryKind::Anonymous, beyond)
                     .map_err(|refused| {
-                        InsufficientBudget::new(purpose, bytes, refused.available + claim.left)
+                        InsufficientBudget::new(purpose, bytes, refused.available + share.left)
                     })?;
             }
-            claim.left -= from_claim;
-            claim.extra += beyond;
+            share.left -= from_claim;
+            share.extra += beyond;
         }
         self.root.hold(bytes);
         // What is reserved will be allocated: what the pages keep must leave room for it,
@@ -415,15 +468,15 @@ impl Link {
     /// claim.
     fn give(&self, bytes: u64) {
         {
-            let mut claim = self.lock();
-            let mut to_root = bytes.min(claim.extra);
-            claim.extra -= to_root;
+            let mut share = self.lock();
+            let mut to_root = bytes.min(share.extra);
+            share.extra -= to_root;
             let to_claim = bytes - to_root;
-            if claim.settled {
-                claim.claimed -= to_claim;
+            if share.settled {
+                share.claimed -= to_claim;
                 to_root += to_claim;
             } else {
-                claim.left += to_claim;
+                share.left += to_claim;
             }
             if to_root > 0 {
                 self.root.unbook(INSIDE, MemoryKind::Anonymous, to_root);
@@ -442,11 +495,16 @@ impl Link {
 impl Drop for Link {
     fn drop(&mut self) {
         // Every guard holds the budget, so none is left when it is dropped: what the root
-        // holds for it is the claim, unused. A reservation never released goes too.
-        let claim = self.lock();
+        // has for it is the claim, unused. A reservation never released goes too.
+        let share = self.lock();
+        let reserved = if share.settled { 0 } else { share.reserve };
+        self.root.unbook(
+            INSIDE,
+            MemoryKind::Anonymous,
+            share.claimed + share.extra + reserved,
+        );
         self.root
-            .unbook(INSIDE, MemoryKind::Anonymous, claim.claimed + claim.extra);
-        self.root.free(claim.claimed - claim.left + claim.extra);
+            .free(share.claimed - share.left + share.extra + share.reserve);
     }
 }
 
@@ -493,14 +551,23 @@ impl MemoryAccountant for Budget {
         self.pages
     }
 
-    fn trim_claim(&self, bytes: u64) {
+    fn trim_claim(&self, claim: Claim) {
         if let Some(link) = &self.root {
-            let mut claim = link.lock();
-            // What the budget has reserved of its claim stays claimed.
-            let over = claim.claimed.saturating_sub(bytes).min(claim.left);
-            claim.left -= over;
-            claim.claimed -= over;
-            link.root.unbook(INSIDE, MemoryKind::Anonymous, over);
+            let ended = {
+                let mut share = link.lock();
+                if share.settled {
+                    return;
+                }
+                // What the budget has reserved of its claim stays claimed.
+                let over = share.claimed.saturating_sub(claim.ledger).min(share.left);
+                share.left -= over;
+                share.claimed -= over;
+                let ended = share.lower_reserve(claim.reserve);
+                link.root
+                    .unbook(INSIDE, MemoryKind::Anonymous, over + ended);
+                ended
+            };
+            link.root.free(ended);
         }
     }
 }
@@ -581,8 +648,8 @@ impl Budget {
     }
 
     /// Has the pages give back what they keep ([`Kept`](super::Kept)) beyond what the
-    /// limit leaves beside the ledger: in a root, the ledger and what is kept together
-    /// stay within the limit.
+    /// limit leaves beside what is held: in a root, the ledger, the reserve of its calls
+    /// and what is kept together stay within the limit.
     fn give_back_kept(&self) {
         let over = self
             .held

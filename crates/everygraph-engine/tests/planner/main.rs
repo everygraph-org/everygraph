@@ -43,9 +43,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use everygraph_core::{
-    AccessHint, Budget, ByteSource, FileBytes, InsufficientBudget, Memory, MemoryAccountant,
-    MemoryKind, MemorySource, NoDirect, PROCESS_RESERVE, Pages, ReadMode, Rounding, Storage,
-    SystemMemory, par, reserve,
+    AccessHint, Budget, ByteSource, Claim, FileBytes, InsufficientBudget, Kept, Memory,
+    MemoryAccountant, MemoryKind, MemorySource, NoDirect, PROCESS_RESERVE, Pages, ReadMode,
+    Rounding, Storage, SystemMemory, par, reserve,
 };
 use everygraph_engine::planner::{
     self, Band, BuildInput, Cause, Change, Force, GraphFacts, InLists, Machine, Origin, Plan,
@@ -831,15 +831,23 @@ impl MemoryAccountant for Apart {
     }
 }
 
-/// What [`Hooked`] does before each reservation of its run, which holds `run`: it
-/// refuses the reservation, or lets it go to `run`.
+/// What [`Hooked`] does at each reservation of its run, which holds `run`.
 trait Hook: Send + Sync {
+    /// Refuses the reservation, or lets it go to `run`.
     fn before(
         &self,
         run: &Budget,
         purpose: &'static str,
         bytes: u64,
-    ) -> Result<(), InsufficientBudget>;
+    ) -> Result<(), InsufficientBudget> {
+        let _ = (run, purpose, bytes);
+        Ok(())
+    }
+
+    /// Sees `run` once it has the reservation.
+    fn after(&self, run: &Budget) {
+        let _ = run;
+    }
 }
 
 /// An accountant that gives every call to `run`, once `hook` has seen each reservation.
@@ -870,7 +878,9 @@ impl<H: Hook> MemoryAccountant for Hooked<H> {
         bytes: u64,
     ) -> Result<(), InsufficientBudget> {
         self.hook.before(&self.run, purpose, bytes)?;
-        self.run.try_reserve(purpose, kind, bytes)
+        self.run.try_reserve(purpose, kind, bytes)?;
+        self.hook.after(&self.run);
+        Ok(())
     }
 
     fn release(&self, purpose: &'static str, kind: MemoryKind, bytes: u64) {
@@ -885,8 +895,8 @@ impl<H: Hook> MemoryAccountant for Hooked<H> {
         self.run.pages()
     }
 
-    fn trim_claim(&self, bytes: u64) {
-        self.run.trim_claim(bytes);
+    fn trim_claim(&self, claim: Claim) {
+        self.run.trim_claim(claim);
     }
 }
 
@@ -1302,6 +1312,19 @@ fn path(n: u32) -> Stored {
     Stored::new(offsets, targets, false)
 }
 
+/// `n` directed cycles of three nodes, each with an edge to the next: `n` strong
+/// components, whose searches find pairs of many parts at a time.
+fn cycles(n: u32) -> Stored {
+    let (mut offsets, mut targets) = (vec![0_u64], Vec::new());
+    for first in (0..n).map(|c| 3 * c) {
+        for list in [&[first + 1, first + 3][..], &[first + 2], &[first]] {
+            targets.extend(list.iter().filter(|&&v| v < 3 * n));
+            offsets.push(targets.len() as u64);
+        }
+    }
+    Stored::new(offsets, targets, true)
+}
+
 fn small() -> Stored {
     // Two triangles joined by an edge, and an isolated node.
     let lists: [&[u32]; 7] = [
@@ -1438,6 +1461,63 @@ fn process(limit: u64, held: u64) -> Arc<Budget> {
             .unwrap();
     }
     root
+}
+
+/// Pages whose process has freed more blocks than any budget has room for: a root of them
+/// has blocks given back at each reservation, and `0` is what it left them the last time.
+struct Full(AtomicU64);
+
+impl Full {
+    const FREED: u64 = 1 << 60;
+
+    const fn new() -> Self {
+        Self(AtomicU64::new(Self::FREED))
+    }
+
+    /// The bytes of the blocks that the root's room holds.
+    fn left(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Kept for Full {
+    fn bytes(&self) -> u64 {
+        Self::FREED
+    }
+
+    fn give_back(&self, bytes: u64) {
+        self.0.store(Self::FREED - bytes, Ordering::Relaxed);
+    }
+}
+
+/// Checks after each reservation of a run or a build on one thread, which holds `files`
+/// through the system, that what it and `beside` hold in the ledger, the blocks that
+/// `pages` keep and the whole reserve of what it holds are within `budget`.
+struct WithinBudget {
+    budget: u64,
+    pages: &'static Full,
+    beside: u64,
+    files: FileBytes,
+    seen: AtomicU64,
+}
+
+impl WithinBudget {
+    fn check(&self, ledger: u64, threads: usize) {
+        let (kept, outside) = (self.pages.left(), reserve(threads, self.files, ledger));
+        assert!(
+            ledger + kept + outside <= self.budget,
+            "{ledger} in the ledger, {kept} of freed blocks and a reserve of {outside} in a \
+             budget of {}",
+            self.budget
+        );
+    }
+}
+
+impl Hook for WithinBudget {
+    fn after(&self, run: &Budget) {
+        self.seen.fetch_add(1, Ordering::Relaxed);
+        self.check(run.used() + self.beside, 1);
+    }
 }
 
 /// The raw tier, forced: the run decodes the copy first.
