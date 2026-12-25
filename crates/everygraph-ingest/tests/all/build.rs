@@ -166,27 +166,30 @@ fn compare_with_oracle(g: &Graph, run: &Run<'_>) {
     let stored = read_back(&bytes);
     assert_eq!(stored.keys, graph_order(&g, run.ids), "{}", g.name);
 
+    // An adjacency holds events under "events" alone; the identity covers the multiplicity
+    // under "sum" too, where the column `edges` holds it.
     let events = graph.duplicates == Duplicates::Events;
+    let counted = graph.duplicates != Duplicates::Collapse;
     let id_of: BTreeMap<&str, u32> = (0..).zip(&stored.keys).map(|(i, k)| (&**k, i)).collect();
     let mut oracle_lists = Vec::with_capacity(stored.keys.len());
     for (id, key) in stored.keys.iter().enumerate() {
         let v: usize = key.parse().unwrap();
-        let mut expected: Vec<(String, u64)> = projection
+        let mut rows: Vec<(String, u64)> = projection
             .out
             .range(v)
             .map(|e| {
-                let m = if events {
-                    projection.out.multiplicity[e]
-                } else {
-                    1
-                };
-                (projection.out.targets[e].to_string(), m)
+                let target = projection.out.targets[e].to_string();
+                (target, projection.out.multiplicity[e])
             })
             .collect();
         if graph.self_loops == SelfLoops::Keep && projection.loops[v] > 0 {
-            let m = if events { projection.loops[v] } else { 1 };
-            expected.push((key.clone(), m));
+            rows.push((key.clone(), projection.loops[v]));
         }
+        let with = |kept: bool| {
+            let m = |m| if kept { m } else { 1 };
+            rows.iter().map(|(k, n)| (k.clone(), m(*n))).collect()
+        };
+        let mut expected: Vec<(String, u64)> = with(events);
         expected.sort_unstable();
         let mut got: Vec<(String, u64)> = stored.lists[id]
             .iter()
@@ -196,6 +199,7 @@ fn compare_with_oracle(g: &Graph, run: &Run<'_>) {
         assert!(stored.lists[id].windows(2).all(|w| w[0].0 < w[1].0));
         got.sort_unstable();
         assert_eq!(got, expected, "{}: node {key}", g.name);
+        let expected: Vec<(String, u64)> = with(counted);
         let mut list: Vec<(u32, u64)> = expected.iter().map(|(k, m)| (id_of[&**k], *m)).collect();
         list.sort_unstable();
         oracle_lists.push(list);
@@ -1326,33 +1330,34 @@ fn sparse_integer_keys_take_the_hashed_form_at_any_budget() {
 
 /// The graph identity (`docs/spec/eg-container.md` § 6) is a digest of the graph, not
 /// of its sections: the same graph built in memory and with spills, at one thread and
-/// many, with and without its in-adjacency, and copied to new offsets by `compact`, has
-/// one identity, which `verify --deep` computes again.
+/// many, with and without its in-adjacency, its rows kept as events or counted, and
+/// copied to new offsets by `compact`, has one identity, which `verify --deep` computes
+/// again.
 #[test]
 fn one_graph_has_one_identity_however_it_is_stored() {
-    let graph = GraphOptions {
-        directed: true,
-        self_loops: SelfLoops::Keep,
-        duplicates: Duplicates::Events,
-    };
     let text = mixed_text(5_000, 0);
-    let large = Run::new(graph);
-    let budget = spilling_budget(&large, &text);
-    let runs = [
-        large,
-        Run {
-            in_adjacency: false,
-            ..large
-        },
-        Run {
-            budget,
-            tuning: &SMALL,
-            threads: 1,
-            ..large
-        },
-    ];
+    let runs = [Duplicates::Events, Duplicates::Sum].map(|duplicates| {
+        let large = Run::new(GraphOptions {
+            directed: true,
+            self_loops: SelfLoops::Keep,
+            duplicates,
+        });
+        [
+            large,
+            Run {
+                in_adjacency: false,
+                ..large
+            },
+            Run {
+                budget: spilling_budget(&large, &text),
+                tuning: &SMALL,
+                threads: 1,
+                ..large
+            },
+        ]
+    });
     let mut identities = Vec::new();
-    for run in runs {
+    for run in runs.into_iter().flatten() {
         let (bytes, _) = run.bytes(&text).unwrap();
         let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
         let copy = compact(&file, MemorySource::new(Vec::new())).unwrap();
@@ -1369,6 +1374,38 @@ fn one_graph_has_one_identity_however_it_is_stored() {
         identities.windows(2).all(|w| w[0] == w[1]),
         "{identities:?}"
     );
+}
+
+/// Two graphs that differ only in how many rows a pair has have two identities: one row
+/// and three rows of one pair, whether the three are kept as events or counted. Collapsed,
+/// the three are the graph of one row, by their definition.
+#[test]
+fn the_rows_of_a_pair_are_part_of_the_identity() {
+    let identity = |text: &[u8], duplicates| {
+        let run = Run {
+            ids: IdType::String,
+            ..Run::new(GraphOptions {
+                directed: true,
+                self_loops: SelfLoops::Drop,
+                duplicates,
+            })
+        };
+        let (bytes, _) = run.bytes(text).unwrap();
+        let source = MemorySource::new(&bytes[..]);
+        let deep = verify(&source, Depth::Deep, &Memory::unlimited()).unwrap();
+        assert!(deep.is_intact(), "{:?}", deep.problems);
+        Container::open(source).unwrap().graph_identity().unwrap()
+    };
+    let (one, three) = (&b"a\tb\n"[..], &b"a\tb\na\tb\na\tb\n"[..]);
+    let summed = identity(three, Duplicates::Sum);
+    let single = identity(one, Duplicates::Sum);
+    assert_ne!(summed, single);
+    assert_ne!(summed, identity(&three[4..], Duplicates::Sum), "two rows");
+    assert_eq!(summed, identity(three, Duplicates::Events));
+    for duplicates in [Duplicates::Events, Duplicates::Collapse] {
+        assert_eq!(identity(one, duplicates), single, "{duplicates:?}");
+    }
+    assert_eq!(identity(three, Duplicates::Collapse), single);
 }
 
 /// A directed graph with repeated pairs and loops, with and without the in-adjacency.

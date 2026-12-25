@@ -16,7 +16,7 @@ use super::{ColumnError, ColumnLayout, ColumnType};
 const MAGIC: &[u8; 8] = b"EGCOLSTA";
 const VERSION: u32 = 1;
 /// The length of a statistics section.
-pub(super) const STATS_LEN: usize = 112;
+pub(crate) const STATS_LEN: usize = 112;
 /// Flag bit 0: `min` and `max` hold values.
 const HAS_RANGE: u32 = 1;
 /// 64-bit limbs of an integer sum: 2^64 values below 2^255 sum below 2^319, and the
@@ -111,9 +111,10 @@ fn compose(negative: bool, top: u64, sticky: bool, e: i64) -> f64 {
     if rest > 0x400 || (rest == 0x400 && (sticky || kept & 1 == 1)) {
         kept += 1;
     }
-    // A carry leaves 2^53: no mantissa bit, and an exponent one higher.
-    let exponent = (lead + 1023).cast_unsigned() + (kept >> 53);
-    f64::from_bits(u64::from(negative) << 63 | exponent << 52 | (kept & ((1 << 52) - 1)))
+    // The leading bit of `kept` is not stored: added, it raises the exponent by one, and a
+    // carry to 2^53 by two, with no mantissa bit.
+    let x = f64::from_bits(((lead + 1022).cast_unsigned() << 52) + kept);
+    if negative { -x } else { x }
 }
 
 /// A 256-bit two's complement integer, little-endian, as its sign and its magnitude

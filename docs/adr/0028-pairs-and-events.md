@@ -6,7 +6,7 @@
 - **Amended:** 2026-11-30, by the review of 2026-12 (r9 R1, R3, R4, R8): S6–S8 below. The
   identity of a segmented file is a chain over its batches; edge ids are assigned once
   and kept; ids are never reused. 2026-12-25, by the architecture review (#569): the last
-  sentence of S6.
+  sentence of S6. 2026-12-25 (#936): the identity covers the multiplicity, S9.
 
 ## Context
 
@@ -115,6 +115,18 @@ Adopted with the review of 2026-12 (`docs/research/review-2026-12/r9-dynamic/syn
   ids on rewrite for the same reason.
 - **S8 (R4, R8).** Node and edge ids are never reused (ADR 0003). A derived result names
   the results it was computed from, by key and section hash (`eg-container.md` § 6).
+
+Amended 2026-12-25:
+
+- **S9.** The graph identity covers the multiplicity of each pair, wherever it is stored:
+  the events of the pair, or its value in the column `edges` under `duplicates="sum"`
+  (`eg-container.md` § 6, "The multiplicity"). Before, the counts of a summed graph were a
+  column like any other, outside the identity, so three rows and one row of one pair gave
+  one identity, and a map or a result of the one graph was taken for the other's. The same
+  rows as events and summed keep one identity, because kernels see one graph; a second rule
+  that told them apart would only lose stored results. `graph.sections` names the counts,
+  so a summed file written before gives no identity and is built again. Files read with
+  `"events"` or `"collapse"` keep their identity.
 
 **Versions.** The index and data keep version 1. Revision 1's own text already required
 strictly increasing lists, so an equal neighbour was never a valid version-1 list,

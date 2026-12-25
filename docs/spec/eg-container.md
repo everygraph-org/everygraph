@@ -250,27 +250,46 @@ key.
 
 **Graph identity.** The **graph identity** names the logical graph a file holds: its
 node count, whether it is directed, and the lists of its out-adjacency (`adjacency.out`)
-with the events of each pair. It does not depend on how the lists are encoded: a codec
-change, a re-encoding of long lists and `compact` keep it. The in-adjacency (a function of
-the out-adjacency, `eg-adjacency.md` § 3.2), the identifier dictionary, the property
-columns (each has a digest of its own, below), results and every other section do not
-enter it. So adding the in-adjacency or a column keeps every stored result.
+with the multiplicity of each pair, which is the number of rows of the input that the pair
+holds (`graph-semantics.md` § 2.4). It does not depend on how the lists are encoded: a
+codec change, a re-encoding of long lists and `compact` keep it. The in-adjacency (a
+function of the out-adjacency, `eg-adjacency.md` § 3.2), the identifier dictionary, the
+property columns (each has a digest of its own, below) but the counts of a summed graph,
+results and every other section do not enter it. So adding the in-adjacency or a column
+keeps every stored result.
+
+**The multiplicity.** A graph is **summed** when the parameter `duplicates` of its record
+is `sum`. The multiplicity of a pair is then its value in the column
+`adjacency.out.pair/arrow/edges`: a `uint64` of at least 1 for each pair, without nulls. A
+summed graph has no `.events` section. In any other graph the multiplicity is the number
+of events of the pair, 1 without a `.events` section, and a column named `edges` is a
+column of the user, outside the identity. So the same rows have one identity whether they
+are kept as events or summed: the analytic graph is the same (`graph-semantics.md` § 2.4).
+What counts or reads the stored edges one by one (`num_edges`, a window) is not a function
+of the identity, and a result that depends on it says so in its key.
 
 The build computes it after the id mapping and writes it into the provenance record of
 `adjacency.out.index` as the parameter `graph`, 64 lowercase hexadecimal digits, with the
 parameter `graph.sections`: BLAKE3 of the 32-byte hashes of `adjacency.out.index`,
-`adjacency.out.data` and, when the file holds it, `adjacency.out.events`, in this order,
-as 64 lowercase hexadecimal digits. A reader takes the identity from the record, and only
-while `graph.sections` matches the hashes of those sections in the table of contents: a
-record does not vouch for bytes written after it. It never computes the identity;
-`everygraph verify --deep` computes it from the lists and compares. A file whose
-`adjacency.out.index` refers to no record, or to one without a well-formed `graph`, or
-whose `graph.sections` does not match, records no identity: no result is served from it
-or stored in it, and it must be built again. A file without `adjacency.out.index` holds
-no graph; its identity is that of the graph of no node, undirected.
+`adjacency.out.data` and the section that holds the multiplicities
+(`adjacency.out.pair/arrow/edges` in a summed graph, `adjacency.out.events` when the file
+holds it in any other), in this order, as 64 lowercase hexadecimal digits. A reader takes
+the identity from the record, and only while `graph.sections` matches the hashes of those
+sections in the table of contents: a record does not vouch for bytes written after it. It
+never computes the identity; `everygraph verify --deep` computes it from the lists and
+compares. A file whose `adjacency.out.index` refers to no record, or to one without a
+well-formed `graph`, or whose `graph.sections` does not match, records no identity: no
+result is served from it or stored in it, and it must be built again. So is a summed graph
+without its column `edges`, which `everygraph verify --deep` finds damaged, and one whose
+`graph.sections` covers the index and the data alone: its identity leaves the
+multiplicities out. In this last one `everygraph verify --deep` finds no damage; it says
+that the identity was not checked, and that the file must be built again (exit status 0,
+`docs/ux-contract.md` § 6.4). A file without
+`adjacency.out.index` holds no graph; its identity is that of the graph of no node,
+undirected.
 
-With `n` nodes, `P` pairs (the entries of the out-adjacency), `E` events (`P` without a
-`.events` section), `e(v)` the number of entries before the list of `v`
+With `n` nodes, `P` pairs (the entries of the out-adjacency), `E` rows (the sum of the
+multiplicities), `e(v)` the number of entries before the list of `v`
 (`eg-adjacency.md` § 3), and `directed` the parameter `directed` (`true` or `false`) of
 the same record, which `verify` also reads:
 
@@ -281,7 +300,7 @@ leaf(g)   BLAKE3, over the nodes v of group g in order, of
             the number of entries of v's list  u64
             then, for each neighbour t of v in increasing order:
               t                              u32
-              the events of the pair (v, t)  u64, only when E > P
+              the multiplicity of (v, t)     u64, only when E > P
 identity  BLAKE3 of
             "EGGRAPH\0"                       8 bytes
             n                                u64
@@ -410,6 +429,10 @@ sections `<result>/arrow/<column>`, `<result>/layout/<column>` and
 `<result>/stats/<column>` (kinds 7, 8 and 9), each referring to the result's record. Their
 bytes, types, nulls, statistics and checks are those of `eg-columns.md`: one reader serves
 property columns and results, and pyarrow and Polars read a result as they read a column.
+But the layout section of a column of a result is at most 64 KiB, about 1,600 batches (2^32
+rows of 8 bytes are 64 of the default size), where that of a property column may be 16 MiB:
+a reader refuses a longer one before it reads it, so a result is opened with a small fixed
+amount of memory for each column.
 No other section is named `<result>/…`, and no section is named `<result>`. Every column
 of a result has the same number of rows: one per node of the graph, in graph order, for
 the domain `nodes`; one for the domain `one`. A column of node ids holds no id at or past
@@ -577,8 +600,9 @@ block — not the one the file reads from — holds a valid header or is empty, 
 commit was cut short while it was being written: such a block, which no reader can
 tell from a damaged one, is reported as a note, not as damage. When the file reads as
 an older commit than one it holds — the newest table of contents is unusable, or the
-newest header block is not valid while the table it names is whole — verification
-names the lost generation; that too is not damage of what the file reads as.
+newest header block is not valid while the table it points to is whole and lies past the
+committed end (§ 8) of the older one — verification names the lost generation, the one
+after that of the older commit; that too is not damage of what the file reads as.
 
 A section is checked against its hash when it is used for something that must be right
 (`everygraph verify`, compaction, a provenance record) — not when the file is opened,

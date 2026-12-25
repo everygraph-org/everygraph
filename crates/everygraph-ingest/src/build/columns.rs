@@ -317,11 +317,11 @@ impl Out {
 const DIGEST_ROWS: u64 = 8192;
 
 /// What the digest of a column whose layout section takes `layout` bytes holds
-/// (`identity::compute`): the section read and parsed, twice its bytes, then the values
-/// of [`DIGEST_ROWS`] rows of 8 bytes, their validity bits, and 16 bytes for the
+/// (`identity::compute`): the section read, parsed and framed, 4 times its bytes, then the
+/// values of [`DIGEST_ROWS`] rows of 8 bytes, their validity bits, and 16 bytes for the
 /// smallest blocks of those buffers.
 pub(super) fn digest_bytes(layout: u64) -> u64 {
-    2 * layout + DIGEST_ROWS * 8 + DIGEST_ROWS / 8 + 16
+    4 * layout + DIGEST_ROWS * 8 + DIGEST_ROWS / 8 + 16
 }
 
 /// The bytes of the layout section of a column: a header of 80 bytes, the name padded to 8
@@ -587,4 +587,42 @@ struct Decoded {
     f64s: Vec<f64>,
     u64s: Vec<u64>,
     i64s: Vec<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use everygraph_core::{Budget, MemorySource};
+    use everygraph_format::adjacency::encode;
+    use everygraph_format::columns::{SectionNames, write_column};
+    use everygraph_format::container::Kind;
+    use everygraph_format::identity::compute;
+
+    use super::*;
+
+    /// The digest of a column holds what the plan counts for it, to the byte.
+    #[test]
+    fn the_digest_of_a_column_holds_what_the_plan_counts() {
+        let graph = encode(&[0, 0], &[]).unwrap();
+        let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
+        for (name, kind, bytes) in [
+            ("adjacency.out.index", Kind::ADJACENCY_INDEX, &graph.index),
+            ("adjacency.out.data", Kind::ADJACENCY_DATA, &graph.data),
+        ] {
+            w.add_section(name, kind, bytes, None).unwrap();
+        }
+        // Batches of the fewest rows that fill the buffers of the values.
+        let values = vec![1_u64; 1 << 16];
+        let spec = ColumnSpec {
+            batch_rows: DIGEST_ROWS,
+            ..ColumnSpec::new("x", ColumnType::UInt64, widen(values.len()))
+        };
+        write_column(&mut w, "nodes", &spec, &values[..], None).unwrap();
+        let layout = w.get(&SectionNames::new("nodes", "x").layout).unwrap().len;
+        let budget = Arc::new(Budget::new(u64::MAX));
+        let memory = Memory::from(Arc::clone(&budget));
+        compute(w.sink(), w.entries(), (true, false), &memory).unwrap();
+        assert_eq!(budget.peak(), digest_bytes(layout));
+    }
 }

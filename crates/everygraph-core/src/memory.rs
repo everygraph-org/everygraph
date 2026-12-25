@@ -138,7 +138,8 @@ pub struct Pages {
 /// its limit and each change of what it holds, never a room: the pages keep the sum of
 /// the changes, which is the same in whatever order threads make them, and read the room
 /// when they need it. A change that holds more is told before its reservation returns;
-/// one that holds less, after the release that makes it.
+/// one that holds less, after the release that makes it. A backend that does not read the
+/// room leaves these methods as they are here: they do nothing.
 pub trait Kept: Sync {
     /// Bytes that the process holds for what is kept now: the page tables of a kept block
     /// too ([`page_tables`]), which no reserve has and which go back with it.
@@ -150,25 +151,17 @@ pub trait Kept: Sync {
     /// A root of these pages is made, with a limit of `limit` bytes (`u64::MAX`: none).
     /// Its limit replaces any root's before; what it holds already follows as
     /// [`held`](Self::held).
-    fn rooted(&self, limit: u64) {
-        let _ = limit;
-    }
+    fn rooted(&self, _limit: u64) {}
 
     /// The root's limit rose to `limit`, from a lower one. A root's limit never falls.
-    fn raised(&self, limit: u64) {
-        let _ = limit;
-    }
+    fn raised(&self, _limit: u64) {}
 
     /// The root holds `bytes` more: a reservation, or the reserve of a call.
-    fn held(&self, bytes: u64) {
-        let _ = bytes;
-    }
+    fn held(&self, _bytes: u64) {}
 
     /// The root holds `bytes` fewer: a release, the end of a call, or the root left these
     /// pages or was dropped.
-    fn freed(&self, bytes: u64) {
-        let _ = bytes;
-    }
+    fn freed(&self, _bytes: u64) {}
 }
 
 impl Pages {
