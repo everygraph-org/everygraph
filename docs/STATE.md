@@ -11,14 +11,14 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   their blocks are in `docs/ROADMAP.md`, "F2's lanes"; `tools/status.py --ready` lists the
   ready issues, bugs first. F3 and F4 run beside it where their crates are free.
 - **The plan is only on GitHub**, cited by number (`docs/research/issue-names.md` has the
-  old names). The rules, the role files and the merge scripts are new since #964: this is
-  the first session that starts with them.
+  old names).
 - **Finished in F2's lanes:** representations by declaration (#584), most
   of the freed small blocks (#916), a call's whole reserve held from its admission (#979),
   the page tables of the kept blocks counted (#988), the map tree with hard bounds and exact
   measures (#63), the reader and writer of the map file (#461), an admitted build that
   completes at its named budget (#978), the weight of a pair in every operation (#987),
-  the graph's identity over the counts of its pairs (#996),
+  the graph's identity over the counts of its pairs (#996), a weight column read whole on
+  both surfaces (#1003), the layout of the map tree under a budget (#999),
   what decompresses an input is reserved (#953), the text reader's long search and no
   refusal after the plan (#961), shorter tests and CI (#958), the oracle's nightly suite
   (#965, #971), the determinism grid (#899).
@@ -35,43 +35,65 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## In flight
 
-- **The lanes,** each started by `tools/start.sh` (its `--list` says what each holds; the
-  worktree is `wt-` and the branch's name, in the scratch space):
-  - `440-every-existing-kernel-reaches-the-command` (#1003, in review): the critical path.
-    The weight column on both surfaces, and #916's box on what an open graph leaves in the
-    ledger. Its fix round takes three points of a user's trial too: `info` names what
-    differs from the default call, a wrong column is named with those that exist, the
-    screen says "weighted by COLUMN". The next pull request exposes the new operations (O1
-    to O9, the matrix cells, #641); the third is #719.
-  - `702-an-ingest-its-plan-admits-completes` (#1001, a draft): the most threads that fit,
-    the unreserved readers deleted, the words of the weights' refusals. Then #33 with the
-    rest of #836 and #632, then #984.
-  - `67-layout-engine-hierarchy-constrained-deterministic-parallel` (#999, a draft): the
-    layout of the map tree, as functions with their plan; the entry of the registry is a
-    box of #933. Open: how empty the map looks (the nodes cover 2% of lj); images of the
-    arms go to the owner's representative.
-  - The Storage lane has no worktree now: its next theme is #566 with #442, when the host
-    has room.
-- **The window on Friendster,** about noon, between two jobs of the queue (the class
-  `long`): the map tree under 32G, then its layout, then `verify --deep`. One file serves
-  #67, #280 and #41.
-- **The long-run queue** runs the mutants of the map tree (#981), until about 11:00 on
-  2026-12-25, then `sizes` and the mutants of `everygraph-map`. A mutant that survives
-  beyond the eight that #981 explains becomes a box of #941; `hierarchy/check.rs:73` (`&&`
-  to `||`) is one. Those of the map's crate are a box of #944.
-- **Waiting for GitHub:** a CI run on `dev` with a green `ci-ok`; `main` follows it at the
-  next merge (`tools/promote.sh`). Each merge replaces the run that waits. A macOS job that
-  finds no machine is cancelled and leaves `ci-ok` green: never run it again by hand,
-  because the new attempt takes the place of the run that `main` could follow.
+- **The pace.** The weekly credits are nearly spent and come back in the night between
+  Saturday 26 and Sunday 27 December 2026. Until then no new theme starts, at most two
+  agents run at once, and none while a time is measured. The coordinator ticks every four
+  hours. The owner's representative (the monitor session) tries `dev` as a new user on
+  Saturday and sends what it finds.
+- **One pull request,** `702-an-ingest-its-plan-admits-completes` (#1001; its worktree is
+  `wt-` and the branch's name, in the scratch space): the most threads that fit, the
+  unreserved readers deleted, the refusals of a weight column in whole messages. It is in
+  its fix round: a build that goes on after a stop, and one asked for more threads than
+  its budget holds, take fewer threads instead of a refusal. Then the reviewer of its
+  first round reads the fixes, and it merges.
+- **The run on Friendster** waits for the class `long`, after the mutants of #981: the map
+  tree under 32G, its layout, `verify --deep`. Its script and results are in the scratch
+  space, `friendster-map/` (`results.txt` ends with `done`). It serves #67, #280, #41 and
+  #308.
+- **The long-run queue:** the mutants of #981, `sizes`, the matrix (validation), the tier
+  `release`, the mutants of `everygraph-map` (with the layout of #67) and those of the
+  diff since 6c5e415cc. A mutant that survives beyond the eight that #981 explains becomes
+  a box of #941; those of the map's crate are a box of #944, and of the layout, of #67.
+- **`main`** follows a CI run on `dev` with a green `ci-ok` at the next merge
+  (`tools/promote.sh`). A macOS job that finds no machine is cancelled and leaves `ci-ok`
+  green: never run it again by hand, because the new attempt takes the place of the run
+  that `main` could follow.
+
+## Measurements on the quiet host
+
+They run between the last merge and the return of the credits: with the queue stopped, the
+lock `long` held and no agent at work. The first run of each case does not count. Each
+result goes into its issue with the command, the commit and the load of the host. A
+measurement that needs more code than a script is skipped, and its issue says why. The
+scripts are in the scratch space, `quiet/`.
+
+1. **Today against the F1 close** (a83a9fd24): ingest, PageRank, components, BFS, k-core,
+   triangles and communities on a road, a web, a social and a hub graph, 1 and 16 threads,
+   the two programs in turn (`quiet/f1_today.py`).
+2. **Today against the best programs:** `bench/specs/references.toml` on orkut, web-google,
+   roadnet-ca and rmat-20-a570, 1 and 16 threads, with the tools and the inputs of the
+   reference runs' directory in the scratch space. GVE-Leiden and NetworKit serve #259. It
+   does not replace the official window (#451).
+3. **Ingest** (#439): Friendster, twitter-2010, a graph with text identifiers and a gzip,
+   each at two budgets; also the estimate of the disk space, 21 GB against 10.5 GB written.
+4. **The Parquet reader against DuckDB** on lj (#33).
+5. **k-core on forest-26** (#670), whose cells were stopped at 1800 s.
+6. **The precision of the map's coordinates** (#308) on Friendster's tree, and the times of
+   the layout on lj, orkut, roadnet-ca and web-google.
+
+Cleaning comes after them: say what can go before a large file is deleted.
 
 ## Next
 
-1. **The rest of #440,** the critical path, as above.
-2. **Beside it,** each finished before the next on its files: Ingest, Storage and the map.
-   After them the Command line's block 1 (#837 with #833: `export` writes one row for each
-   stored edge, a correctness finding), when the engine lane frees the command line's
-   files, and Storage's block 2 (#566 with #442, and the box left of #916 on blocks below
-   a page).
+1. **When the credits are back, first the rest of #440,** the critical path: the new
+   operations (`distances`, `reach`, `eigenvector`, k-hop), the column that `--top` ranks
+   by, `UnknownNode`, the matrix cells, and #641. Then #719.
+2. **Beside it,** each finished before the next on its files:
+   - Ingest: #33 with #632, then #984.
+   - Storage: #566 with #442, and the box left of #916 on blocks below a page.
+   - The Command line's block 1, when the engine lane frees its files: #837 with #833
+     (`export` writes one row for each stored edge, a correctness finding).
+   - The map: the open boxes of #944, then the tiles (#69).
 3. **The forms that these need are decided** (#973): `design/preview/operations.md`, O1 to
    O9, and `design/preview/node-types.md`, K1 to K5, with their rows in
    `design/DECISIONS.md`. What the engine represents and what stays outside is ADR 0038.
