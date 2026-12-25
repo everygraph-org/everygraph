@@ -17,36 +17,64 @@ const STRINGS: u32 = REQUIRED | 4;
 /// The number of region colours of the approved style (`design/DECISIONS.md`).
 pub(super) const COLOURS: u8 = 5;
 
-/// What a region is (§ 3.2), with the codes of the files.
+/// What a region is (§ 3.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RegionKind {
     /// A community of the partition the map draws.
-    Community = 0,
-    /// A part of a community that the map tree split again.
-    Subcommunity = 1,
-    /// The smaller communities of one parent drawn as one region.
-    Aggregate = 2,
+    Community,
+    /// A part of a community or of a group that the map split again.
+    Subcommunity,
+    /// The smaller children of one parent drawn as one region.
+    Aggregate,
     /// In a summary map, the regions and pairs below its `k` (§ 7).
-    Other = 3,
+    Other,
     /// A region of the super level above the partition.
-    Super = 4,
-    /// Region 0, the whole graph; never in a tile.
-    Root = 5,
+    Super,
+    /// Region 0, all the nodes; never in a tile.
+    Root,
+    /// A group of a grouping that is not communities.
+    Group,
+    /// The nodes to which that grouping gives no group.
+    Ungrouped,
+    /// The code, from 8, of a kind of a later version: drawn as a group is.
+    Later(u8),
 }
 
 impl RegionKind {
-    /// The kind of `code`, if it is one.
+    /// The kinds that this version knows, each at its code.
+    const KNOWN: [Self; 8] = [
+        Self::Community,
+        Self::Subcommunity,
+        Self::Aggregate,
+        Self::Other,
+        Self::Super,
+        Self::Root,
+        Self::Group,
+        Self::Ungrouped,
+    ];
+
+    /// Its code in the files.
     #[must_use]
-    pub(crate) fn from_code(code: u8) -> Option<Self> {
-        Some(match code {
-            0 => Self::Community,
-            1 => Self::Subcommunity,
-            2 => Self::Aggregate,
-            3 => Self::Other,
-            4 => Self::Super,
-            5 => Self::Root,
-            _ => return None,
-        })
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Community => 0,
+            Self::Subcommunity => 1,
+            Self::Aggregate => 2,
+            Self::Other => 3,
+            Self::Super => 4,
+            Self::Root => 5,
+            Self::Group => 6,
+            Self::Ungrouped => 7,
+            Self::Later(code) => code,
+        }
+    }
+}
+
+impl From<u8> for RegionKind {
+    fn from(code: u8) -> Self {
+        *Self::KNOWN
+            .get(usize::from(code))
+            .unwrap_or(&Self::Later(code))
     }
 }
 
@@ -84,7 +112,8 @@ pub struct Region {
 /// A node of the graph (§ 3.3).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
-    /// Its node id in the graph.
+    /// Its node id in the map: the graph's, or in a map of a view its place among the
+    /// nodes of the view (`nodes.graph`, § 5.3).
     pub id: u32,
     /// The deepest region that holds it.
     pub region: u32,
@@ -196,7 +225,7 @@ impl Record for Region {
             2 => bits(self.y),
             3 => bits(self.r),
             4 => self.nodes,
-            5 => self.kind as u64,
+            5 => self.kind.code().into(),
             6 => self.colour.into(),
             _ => self.zmin.into(),
         }
@@ -208,10 +237,7 @@ impl Record for Region {
             2 => self.y = f32::from_bits(narrow(v)),
             3 => self.r = f32::from_bits(narrow(v)),
             4 => self.nodes = v,
-            5 => {
-                self.kind = RegionKind::from_code(narrow(v))
-                    .ok_or_else(|| malformed("an unknown region kind"))?;
-            }
+            5 => self.kind = RegionKind::from(narrow::<u8>(v)),
             6 => self.colour = narrow(v),
             _ => self.zmin = narrow(v),
         }
@@ -470,10 +496,7 @@ impl Tile {
     /// [`EgmapError::Invalid`] if the tile breaks a rule of § 4.3, or its payload would
     /// be larger than [`MAX_DECODED_BYTES`].
     pub fn encode(&self) -> Result<Vec<u8>, EgmapError> {
-        self.check().map_err(|e| match e {
-            EgmapError::Malformed(what) => EgmapError::Invalid(what),
-            e => e,
-        })?;
+        self.check().map_err(EgmapError::of_input)?;
         let too_large = || invalid(format!("tile {} decodes to more than 1 MiB", self.name()));
         let blocks = [
             (self.regions.len(), body_len::<Region>(self.regions.len())),
@@ -629,8 +652,9 @@ impl Tile {
             if (i == 0 && g.id == 0) || (i > 0 && self.regions[i - 1].id >= g.id) {
                 return fail("region ids do not increase from 1".into());
             }
-            if g.kind == RegionKind::Root || g.colour >= COLOURS || g.zmin > self.z || g.nodes == 0
-            {
+            // A known code under `Later` would decode as another value.
+            let kind = g.kind != RegionKind::Root && RegionKind::from(g.kind.code()) == g.kind;
+            if !kind || g.colour >= COLOURS || g.zmin > self.z || g.nodes == 0 {
                 return fail(format!("region {} breaks a rule of § 4.3", g.id));
             }
             if !geometry(g.x, g.y, g.r) {

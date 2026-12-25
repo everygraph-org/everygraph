@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What the writer refuses, and a write that fails at any operation.
+
+use everygraph_core::Memory;
+use everygraph_io::faults::{FaultPlan, Faulty};
+use everygraph_map::egmap::{EgmapError, Element, MapInfo, MapWriter, RegionKind, Values};
+
+use crate::support::fixtures::{directed, small};
+use crate::support::map::{Map, add_layers, choose, pyramid};
+use crate::{Mem, verify};
+
+fn invalid<T: std::fmt::Debug>(r: Result<T, EgmapError>, what: &str) {
+    match r {
+        Err(EgmapError::Invalid(m)) if m.contains(what) => {}
+        r => panic!("wanted a refusal for {what:?}: {r:?}"),
+    }
+}
+
+fn writer(info: MapInfo) -> MapWriter<Mem> {
+    MapWriter::create(Mem::new(Vec::new()), &Memory::unlimited(), info).unwrap()
+}
+
+#[test]
+fn the_writer_refuses_what_breaks_its_order() {
+    let map = pyramid(5, 3);
+    let mut w = writer(map.info);
+    w.add_tile(&map.tiles[1]).unwrap();
+    invalid(w.add_tile(&map.tiles[0]), "increasing tile id");
+    invalid(w.write_values(Values::F32(&[0.0])), "no array is open");
+    w.begin_array("positions", Element::F32, 4).unwrap();
+    invalid(w.write_values(Values::U32(&[1])), "another type");
+    invalid(w.write_values(Values::F32(&[f32::NAN])), "a NaN");
+    invalid(w.begin_array("other", Element::U8, 4), "still open");
+    w.end_array().unwrap();
+    invalid(w.end_array(), "no array is open");
+    invalid(w.add_tile(&map.tiles[2]), "before the arrays");
+    // The names of the second-level tables are the writer's.
+    for name in ["positions", "Bad name", "", "measures"] {
+        invalid(w.begin_array(name, Element::U8, 4), "free section name");
+    }
+    invalid(
+        w.begin_array("table", Element::Table, 4),
+        "free section name",
+    );
+    invalid(w.begin_array("big", Element::U64, 1 << 18), "1 MiB");
+    invalid(w.begin_array("big", Element::I256, (1 << 15) + 1), "1 MiB");
+    w.begin_array("wide", Element::I128, 4).unwrap();
+    let most = 10_i128.pow(38);
+    w.write_values(Values::I128(&[most - 1, 1 - most])).unwrap();
+    invalid(w.write_values(Values::I128(&[-most])), "more digits");
+    let w = MapWriter::create(Mem::new(vec![0]), &Memory::unlimited(), map.info);
+    invalid(w, "an empty sink");
+    for info in [
+        MapInfo {
+            nodes: 1 << 32,
+            ..map.info
+        },
+        MapInfo {
+            regions: 1 << 32,
+            ..map.info
+        },
+    ] {
+        let w = MapWriter::create(Mem::new(Vec::new()), &Memory::unlimited(), info);
+        invalid(w, "need .egmap 2.0");
+    }
+}
+
+#[test]
+fn the_writer_refuses_a_map_that_a_reader_would() {
+    type Edit = fn(&mut Map);
+    let cases: [(&str, Edit); 8] = [
+        ("is missing", |m| {
+            m.arrays.remove("regions.parent");
+        }),
+        ("wrong type or length", |m| {
+            m.arrays.get_mut("positions").unwrap().keep(3);
+        }),
+        ("wrong type or length", |m| {
+            m.set("measures.m1.links", vec![0_u8]);
+        }),
+        ("is not of this map", |m| m.set("nodes.graph", vec![0_u32])),
+        ("twice", |m| {
+            m.metadata.measures[2] = m.metadata.measures[0].clone();
+        }),
+        ("scale", |m| {
+            m.metadata.measures[0].kind = everygraph_map::egmap::MeasureKind::Sum {
+                column: "value".into(),
+                digest: Some([0; 32]),
+                amount: everygraph_map::egmap::Amount::Decimal256(77),
+            };
+        }),
+        ("fewer nodes or edges", |m| m.metadata.source.nodes = 0),
+        ("a summary map holds", |m| m.info.summary = 4),
+    ];
+    for (what, edit) in cases {
+        let mut map = small();
+        // A summary holds no node in a tile either.
+        map.tiles.clear();
+        edit(&mut map);
+        invalid(map.write_into(Mem::new(Vec::new()), 16), what);
+    }
+    // Tiles of entities that the section table does not count.
+    let map = pyramid(5, 3);
+    let t = map.tiles.iter().find(|t| !t.nodes.is_empty()).unwrap();
+    for info in [
+        MapInfo {
+            regions: 1,
+            ..map.info
+        },
+        MapInfo {
+            nodes: 0,
+            ..map.info
+        },
+    ] {
+        invalid(writer(info).add_tile(t), "does not have");
+    }
+    let summary = MapInfo {
+        summary: 5,
+        ..map.info
+    };
+    invalid(writer(summary).add_tile(t), "holds no nodes");
+    let mut other = t.clone();
+    other.regions[0].kind = RegionKind::Other;
+    invalid(writer(map.info).add_tile(&other), "kind other");
+}
+
+/// The bytes that a failed write leaves behind are no map: the header is written last.
+#[test]
+fn a_write_that_fails_at_any_operation_leaves_no_map() {
+    let mut whole = pyramid(6, 2);
+    choose(&mut whole);
+    add_layers(&mut whole);
+    for map in [whole, directed()] {
+        let clean = Faulty::new(Mem::new(Vec::new()), FaultPlan::NONE);
+        let done = map.write_into(clean, 64).unwrap();
+        let ops = done.ops();
+        verify(done.into_inner().into_inner()).unwrap();
+        // Two writes an array, and the tables, the directory, the metadata, the head.
+        assert!(ops > 2 * map.arrays.len() as u64, "{ops} operations");
+        for k in 0..ops {
+            let mut left = Faulty::new(Mem::new(Vec::new()), FaultPlan::at(k));
+            let result = map.write_into(&mut left, 64);
+            assert!(
+                matches!(result, Err(EgmapError::Write(_))),
+                "operation {k} failed and the write gave {result:?}"
+            );
+            // The last operation makes the file durable: its bytes are whole.
+            if k + 1 < ops {
+                let left = left.into_inner().into_inner();
+                assert!(verify(left).is_err(), "a map after a failure at {k}");
+            }
+        }
+    }
+}

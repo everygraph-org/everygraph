@@ -1,34 +1,51 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The reader of a map file (§ 2.4): the first 16 KiB on open, then one directory and
-//! one tile, or one chunk, per request.
+//! The reader of a map file (§ 2.4): on open the first 16 KiB, the metadata and the
+//! second-level tables; then a directory or two and one tile, or one chunk, per request.
 
 use std::ops::Range;
 
 use everygraph_core::{ByteSource, le, widen};
 
+use super::metadata::{MAX_TEXT, Metadata};
 use super::pmtiles::{Entry, Header, Span, parse_directory, tile_id, tile_of_id};
 use super::sections::{self, Element, Section};
+use super::wide::Wide;
 use super::write::MapInfo;
-use super::{EgmapError, HEAD_BYTES, HEAD_LEN, MAX_DECODED_BYTES, Tile, gzip, invalid, malformed};
+use super::{
+    EgmapError, HEAD_BYTES, HEAD_LEN, MAX_DECODED_BYTES, Tile, arrays, gzip, invalid, malformed,
+};
 
 /// The most compressed bytes that can decode within [`MAX_DECODED_BYTES`]: deflate
 /// stores incompressible data with 5 bytes per 65,535, and gzip adds 18.
 const MAX_PACKED_BYTES: u64 = widen(MAX_DECODED_BYTES) + 4096;
+
+/// A directory and what its entries may reach (§ 2.3).
+#[derive(Debug)]
+struct Directory {
+    entries: Vec<Entry>,
+    /// 0 for the root, 1 and 2 for the leaves.
+    level: u8,
+    /// Its ids are below this.
+    ids_end: u64,
+    /// The leaves below it end here, relative to the leaf directories.
+    leaves_end: u64,
+}
 
 /// An open map file.
 #[derive(Debug)]
 pub struct MapReader<S> {
     source: S,
     header: Header,
-    root: Vec<Entry>,
+    root: Directory,
     info: MapInfo,
+    metadata: Metadata,
     sections: Vec<Section>,
 }
 
 impl<S: ByteSource> MapReader<S> {
-    /// Opens the map in `source`: reads its first 16 KiB and checks the header, the
-    /// root directory and the section table (§ 2.4).
+    /// Opens the map in `source` and checks its header, root directory, section table,
+    /// metadata, second-level tables, and the type and length of each array (§ 2.4).
     ///
     /// # Errors
     ///
@@ -46,70 +63,52 @@ impl<S: ByteSource> MapReader<S> {
         let root_bytes = head
             .get(root_span.clone())
             .ok_or_else(|| malformed("the root directory lies outside the file"))?;
-        let root = parse_directory(&gzip::decompress(
-            root_bytes,
-            MAX_DECODED_BYTES,
-            "the root directory",
-        )?)?;
-        let mut leaf_bytes = 0_u64;
-        for e in &root {
-            match e.run {
-                0 if e.offset == leaf_bytes => {
-                    leaf_bytes = leaf_bytes
-                        .checked_add(e.len)
-                        .ok_or_else(|| malformed("leaf directories do not fit in 64 bits"))?;
-                }
-                0 => return Err(malformed("leaf directories share or skip bytes")),
-                1 if e
-                    .offset
-                    .checked_add(e.len)
-                    .is_some_and(|end| end <= header.tiles.len) => {}
-                1 => {
-                    return Err(malformed(
-                        "a root directory entry points outside the tile data",
-                    ));
-                }
-                _ => return Err(malformed("a directory entry repeats a tile")),
-            }
-        }
-        if leaf_bytes != header.leaves.len {
-            return Err(malformed("the leaves do not fill the leaf directories"));
-        }
+        let root = parse_root(root_bytes, &header)?;
         let table_at = root_span.end;
         let table_len = sections::table_len(&head[table_at..])?;
         let table = head
             .get(table_at..table_at + table_len)
             .ok_or_else(|| malformed("the section table does not end within the first 16 KiB"))?;
-        let sections::SectionTable {
-            info,
-            sections,
-            skipped,
-        } = sections::parse_table(table, file_len)?;
-        let mut spans = vec![
-            Span {
-                offset: 0,
-                len: widen(table_at + table_len),
-            },
-            header.metadata,
-            header.leaves,
-            header.tiles,
-        ];
-        spans.extend(sections.iter().map(|s| Span {
-            offset: s.offset,
-            len: s.len,
-        }));
-        spans.extend(skipped);
+        let (info, listed) = sections::parse_table(table, file_len)?;
+        let mut skipped = listed.skipped;
+        let (tables, mut arrays): (Vec<_>, Vec<_>) = listed
+            .sections
+            .into_iter()
+            .partition(|s| s.element == Element::Table);
+        let text = read_text(&source, header.metadata)?;
+        let metadata = Metadata::parse(&text, &info)?;
+        for t in &tables {
+            if t.chunks() != 1 {
+                return Err(malformed(format!(
+                    "the second-level table {} is not one chunk",
+                    t.name
+                )));
+            }
+            let listed = sections::parse_entries(&chunk(&source, t, 0)?, file_len, Some(&t.name))?;
+            arrays.extend(listed.sections);
+            skipped.extend(listed.skipped);
+        }
+        let first = Span {
+            offset: 0,
+            len: widen(table_at + table_len),
+        };
+        let mut spans = vec![first, header.metadata, header.leaves, header.tiles];
+        spans.extend(tables.iter().chain(&arrays).map(Section::span));
+        spans.extend(skipped.iter().map(|(_, span)| span));
         spans.retain(|s| s.len > 0);
         spans.sort_by_key(|s| s.offset);
         if spans.windows(2).any(|w| w[1].offset < w[0].end()) {
             return Err(malformed("two regions of the file overlap"));
         }
+        arrays.sort_by(|a, b| a.name.cmp(&b.name));
+        arrays::check(&info, &metadata, &arrays, &skipped)?;
         Ok(Self {
             source,
             header,
             root,
             info,
-            sections,
+            metadata,
+            sections: arrays,
         })
     }
 
@@ -117,6 +116,12 @@ impl<S: ByteSource> MapReader<S> {
     #[must_use]
     pub fn info(&self) -> MapInfo {
         self.info
+    }
+
+    /// What the map says of its data (§ 2.2).
+    #[must_use]
+    pub fn metadata(&self) -> &Metadata {
+        &self.metadata
     }
 
     /// The shallowest and deepest zoom with a tile.
@@ -131,7 +136,8 @@ impl<S: ByteSource> MapReader<S> {
         self.header.tile_count
     }
 
-    /// The arrays, by name.
+    /// The arrays, by name, those of the second-level tables too. One of an element type
+    /// that this version does not know is not there.
     #[must_use]
     pub fn sections(&self) -> &[Section] {
         &self.sections
@@ -140,44 +146,51 @@ impl<S: ByteSource> MapReader<S> {
     /// The array `name`, if the map has it.
     #[must_use]
     pub fn section(&self, name: &str) -> Option<&Section> {
-        self.sections.iter().find(|s| s.name == name)
+        self.sections
+            .binary_search_by(|s| s.name.as_str().cmp(name))
+            .ok()
+            .map(|i| &self.sections[i])
     }
 
-    fn read(&self, span: Span, what: &str) -> Result<Vec<u8>, EgmapError> {
-        if span.len > MAX_PACKED_BYTES {
-            return Err(malformed(format!("{what} is larger than its cap")));
-        }
-        let len = usize::try_from(span.len)
-            .map_err(|_| malformed(format!("{what} is larger than its cap")))?;
-        let mut buf = Vec::new();
-        buf.extend(std::iter::repeat_n(0, len));
-        self.source.read_at(span.offset, &mut buf)?;
-        Ok(buf)
+    /// The array `regions.partner`, unless this version does not know the main measure,
+    /// by which the partners were chosen (§ 5.3).
+    #[must_use]
+    pub fn partners(&self) -> Option<&Section> {
+        let main = self.metadata.measures.first()?;
+        main.kind
+            .element()
+            .and_then(|_| self.section("regions.partner"))
     }
 
-    /// The JSON metadata (§ 2.2), checked to be UTF-8 only.
+    /// The name of region `region`, or `None` when the map names no region (§ 5.3).
     ///
     /// # Errors
     ///
-    /// [`EgmapError::Malformed`] if it is not gzip within the cap or not UTF-8;
-    /// [`EgmapError::Read`] if the source fails.
-    pub fn metadata(&self) -> Result<String, EgmapError> {
-        let packed = self.read(self.header.metadata, "the metadata")?;
-        let text = gzip::decompress(&packed, MAX_DECODED_BYTES, "the metadata")?;
-        String::from_utf8(text).map_err(|_| malformed("the metadata is not UTF-8"))
+    /// [`EgmapError::Malformed`] if there is no such region, or if its offsets give a name
+    /// of more than 1,024 bytes, whose bytes are then not read; as [`chunk`](Self::chunk).
+    pub fn region_name(&self, region: u32) -> Result<Option<String>, EgmapError> {
+        RegionNames::new(self)
+            .map(|mut names| names.get(region.into()))
+            .transpose()
     }
 
-    /// The entries of the leaf directory `leaf` points to, which must hold the tile ids
-    /// `ids`, contiguous tile bytes and no further leaves.
-    fn leaf(&self, leaf: &Entry, ids: Range<u64>) -> Result<Vec<Entry>, EgmapError> {
+    fn read(&self, span: Span, what: &str) -> Result<Vec<u8>, EgmapError> {
+        read(&self.source, span, what)
+    }
+
+    /// The leaf directory that entry `i` of `above` points to (§ 2.3).
+    fn leaf(&self, above: &Directory, i: usize) -> Result<Directory, EgmapError> {
+        let entry = &above.entries[i];
+        let after = &above.entries[i + 1..];
+        let ids_end = after.first().map_or(above.ids_end, |e| e.id);
+        let leaves_end = after
+            .iter()
+            .find(|e| e.run == 0)
+            .map_or(above.leaves_end, |e| e.offset);
+        // `entry` lies inside the leaf directories, which lie inside the file.
         let span = Span {
-            offset: self
-                .header
-                .leaves
-                .offset
-                .checked_add(leaf.offset)
-                .ok_or_else(|| malformed("a leaf directory lies past 2^64"))?,
-            len: leaf.len,
+            offset: self.header.leaves.offset + entry.offset,
+            len: entry.len,
         };
         let packed = self.read(span, "a leaf directory")?;
         let entries = parse_directory(&gzip::decompress(
@@ -185,33 +198,48 @@ impl<S: ByteSource> MapReader<S> {
             MAX_DECODED_BYTES,
             "a leaf directory",
         )?)?;
-        if entries.first().is_none_or(|e| e.id != leaf.id) {
-            return Err(malformed(
-                "a leaf directory does not start at its root entry",
-            ));
+        if entries.first().is_none_or(|e| e.id != entry.id) {
+            return Err(malformed("a leaf directory does not start at its entry"));
         }
+        let level = above.level + 1;
+        let mut next = entry.offset + entry.len;
         for (i, e) in entries.iter().enumerate() {
-            if e.run != 1 || !ids.contains(&e.id) {
-                return Err(malformed(
-                    "a leaf directory holds a leaf, a run or a foreign id",
-                ));
+            if !(entry.id..ids_end).contains(&e.id) {
+                return Err(malformed("a leaf directory holds a foreign id"));
             }
-            if e.offset
-                .checked_add(e.len)
-                .is_none_or(|end| end > self.header.tiles.len)
-            {
-                return Err(malformed("a tile lies outside the tile data"));
-            }
-            if i > 0 && e.offset != entries[i - 1].offset + entries[i - 1].len {
-                return Err(malformed("tiles share or skip bytes"));
+            match e.run {
+                0 if level == 1 => {
+                    if e.offset != next || e.len > leaves_end.saturating_sub(next) {
+                        return Err(malformed("leaf directories share or skip bytes"));
+                    }
+                    next += e.len;
+                }
+                1 => {
+                    let end = e.offset.checked_add(e.len);
+                    if end.is_none_or(|end| end > self.header.tiles.len) {
+                        return Err(malformed("a tile lies outside the tile data"));
+                    }
+                    let last = i.checked_sub(1).map(|i| entries[i]);
+                    if last.is_some_and(|l| l.run == 1 && e.offset != l.offset + l.len) {
+                        return Err(malformed("tiles share or skip bytes"));
+                    }
+                }
+                _ => {
+                    return Err(malformed(
+                        "a leaf directory holds a run, or a third level of leaves",
+                    ));
+                }
             }
         }
-        Ok(entries)
-    }
-
-    /// The ids root entry `i` covers.
-    fn ids_of(&self, i: usize) -> Range<u64> {
-        self.root[i].id..self.root.get(i + 1).map_or(u64::MAX, |e| e.id)
+        if next != leaves_end {
+            return Err(malformed("the leaves do not fill the leaf directories"));
+        }
+        Ok(Directory {
+            entries,
+            level,
+            ids_end,
+            leaves_end,
+        })
     }
 
     fn decode(&self, e: &Entry) -> Result<Tile, EgmapError> {
@@ -252,25 +280,26 @@ impl<S: ByteSource> MapReader<S> {
     ///
     /// # Errors
     ///
-    /// As [`open`](Self::open), for the directory and the tile it reads.
+    /// As [`open`](Self::open), for the directories and the tile it reads.
     pub fn tile(&self, z: u8, x: u32, y: u32) -> Result<Option<Tile>, EgmapError> {
         if z > self.header.max_zoom || x >= 1 << z || y >= 1 << z {
             return Ok(None);
         }
         let id = tile_id(z, x, y);
-        let Some(i) = self.root.partition_point(|e| e.id <= id).checked_sub(1) else {
-            return Ok(None);
-        };
-        let e = self.root[i];
-        let found = if e.run == 0 {
-            let leaf = self.leaf(&e, self.ids_of(i))?;
-            leaf.binary_search_by_key(&id, |e| e.id)
-                .ok()
-                .map(|j| leaf[j])
-        } else {
-            (e.id == id).then_some(e)
-        };
-        found.map(|e| self.decode(&e)).transpose()
+        let mut below;
+        let mut directory = &self.root;
+        loop {
+            let last = directory.entries.partition_point(|e| e.id <= id);
+            let Some(i) = last.checked_sub(1) else {
+                return Ok(None);
+            };
+            let e = &directory.entries[i];
+            if e.run == 1 {
+                return (e.id == id).then(|| self.decode(e)).transpose();
+            }
+            below = self.leaf(directory, i)?;
+            directory = &below;
+        }
     }
 
     /// Calls `f` with every tile in tile-id order, checking that the tiles fill the
@@ -286,7 +315,7 @@ impl<S: ByteSource> MapReader<S> {
         let mut next = 0_u64;
         let mut count = 0_u64;
         let mut zooms: Option<(u8, u8)> = None;
-        let mut visit = |e: &Entry| -> Result<(), EgmapError> {
+        self.for_each_entry(&self.root, &mut |e| {
             if e.offset != next {
                 return Err(malformed("tiles share or skip bytes"));
             }
@@ -297,21 +326,28 @@ impl<S: ByteSource> MapReader<S> {
             let (lo, hi) = zooms.unwrap_or((tile.z, tile.z));
             zooms = Some((lo.min(tile.z), hi.max(tile.z)));
             f(tile)
-        };
-        for (i, e) in self.root.iter().enumerate() {
-            if e.run == 0 {
-                for t in &self.leaf(e, self.ids_of(i))? {
-                    visit(t)?;
-                }
-            } else {
-                visit(e)?;
-            }
-        }
+        })?;
         if next != self.header.tiles.len || count != self.header.tile_count {
             return Err(malformed("the directory does not account for every tile"));
         }
-        if zooms.unwrap_or((0, 0)) != (self.header.min_zoom, self.header.max_zoom) {
+        if zooms.unwrap_or((0, 0)) != self.zooms() {
             return Err(malformed("the header's zooms are not those of the tiles"));
+        }
+        Ok(())
+    }
+
+    /// Calls `f` with every tile entry of `directory` and of the leaves below it.
+    fn for_each_entry(
+        &self,
+        directory: &Directory,
+        f: &mut impl FnMut(&Entry) -> Result<(), EgmapError>,
+    ) -> Result<(), EgmapError> {
+        for (i, e) in directory.entries.iter().enumerate() {
+            if e.run == 0 {
+                self.for_each_entry(&self.leaf(directory, i)?, f)?;
+            } else {
+                f(e)?;
+            }
         }
         Ok(())
     }
@@ -323,51 +359,99 @@ impl<S: ByteSource> MapReader<S> {
     /// [`EgmapError::Invalid`] if there is no chunk `i`; [`EgmapError::Malformed`] if
     /// the index or the chunk breaks § 5.2; [`EgmapError::Read`] if the source fails.
     pub fn chunk(&self, section: &Section, i: u64) -> Result<Vec<u8>, EgmapError> {
-        if i >= section.chunks() {
-            return Err(invalid(format!(
-                "section {} has no chunk {i}",
-                section.name
-            )));
-        }
-        let index = section.index_start().unwrap_or(0);
-        let mut pair = [0_u8; 16];
-        self.source
-            .read_at(section.offset + index + 8 * i, &mut pair)?;
-        let span = sections::chunk_span(section, le::u64_at(&pair, 0), le::u64_at(&pair, 8))?;
-        if i == 0 && span.start != 0 || i + 1 == section.chunks() && span.end != index {
-            return Err(malformed(format!(
-                "section {}: chunks do not fill it",
-                section.name
-            )));
-        }
-        let packed = self.read(
-            Span {
-                offset: section.offset + span.start,
-                len: span.end - span.start,
-            },
-            "a chunk",
-        )?;
-        let want = sections::chunk_bytes(section, i);
-        let bytes = gzip::decompress(&packed, want, "a chunk")?;
-        if bytes.len() != want {
-            return Err(malformed(format!(
-                "section {}: chunk {i} is short",
-                section.name
-            )));
-        }
-        if section.element == Element::F32
-            && bytes.chunks_exact(4).any(|c| {
-                let v = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-                !v.is_finite() || v.to_bits() == (-0.0_f32).to_bits()
-            })
-        {
-            return Err(malformed(format!(
-                "section {}: not a canonical f32",
-                section.name
-            )));
-        }
-        Ok(bytes)
+        chunk(&self.source, section, i)
     }
+}
+
+/// The bytes of `span`, refused unread when they could not decode within the cap.
+fn read(source: &impl ByteSource, span: Span, what: &str) -> Result<Vec<u8>, EgmapError> {
+    if span.len > MAX_PACKED_BYTES {
+        return Err(malformed(format!("{what} is larger than its cap")));
+    }
+    let len = usize::try_from(span.len)
+        .map_err(|_| malformed(format!("{what} is larger than its cap")))?;
+    let mut buf = Vec::new();
+    buf.extend(std::iter::repeat_n(0, len));
+    source.read_at(span.offset, &mut buf)?;
+    Ok(buf)
+}
+
+fn read_text(source: &impl ByteSource, span: Span) -> Result<String, EgmapError> {
+    let packed = read(source, span, "the metadata")?;
+    let text = gzip::decompress(&packed, MAX_DECODED_BYTES, "the metadata")?;
+    String::from_utf8(text).map_err(|_| malformed("the metadata is not UTF-8"))
+}
+
+/// See [`MapReader::chunk`].
+fn chunk(source: &impl ByteSource, section: &Section, i: u64) -> Result<Vec<u8>, EgmapError> {
+    if i >= section.chunks() {
+        return Err(invalid(format!(
+            "section {} has no chunk {i}",
+            section.name
+        )));
+    }
+    let bad = |what: &str| malformed(format!("section {}: {what}", section.name));
+    let index = section.index_start().unwrap_or(0);
+    let mut pair = [0_u8; 16];
+    source.read_at(section.offset + index + 8 * i, &mut pair)?;
+    let span = section.chunk_span(le::u64_at(&pair, 0), le::u64_at(&pair, 8))?;
+    if i == 0 && span.start != 0 || i + 1 == section.chunks() && span.end != index {
+        return Err(bad("the chunks do not fill it"));
+    }
+    let span = Span {
+        offset: section.offset + span.start,
+        len: span.end - span.start,
+    };
+    let want = section.chunk_bytes(i);
+    let bytes = gzip::decompress(&read(source, span, "a chunk")?, want, "a chunk")?;
+    if bytes.len() != want {
+        return Err(bad("a chunk is short"));
+    }
+    match section.element.refuses(&bytes) {
+        Some(what) => Err(bad(what)),
+        None => Ok(bytes),
+    }
+}
+
+/// The root directory in `packed`: its tiles lie inside the tile data, and its leaves in
+/// order inside the leaf directories, from their start. That the leaves fill them is
+/// checked with each leaf.
+fn parse_root(packed: &[u8], header: &Header) -> Result<Directory, EgmapError> {
+    let entries = parse_directory(&gzip::decompress(
+        packed,
+        MAX_DECODED_BYTES,
+        "the root directory",
+    )?)?;
+    let mut leaves = None;
+    for e in &entries {
+        let end = e.offset.checked_add(e.len);
+        let inside = |len| end.is_some_and(|end| end <= len);
+        match e.run {
+            0 => {
+                let ordered = leaves.map_or(e.offset == 0, |last| last <= e.offset);
+                if !ordered || !inside(header.leaves.len) {
+                    return Err(malformed("leaf directories share or skip bytes"));
+                }
+                leaves = end;
+            }
+            1 if inside(header.tiles.len) => {}
+            1 => {
+                return Err(malformed(
+                    "a root directory entry points outside the tile data",
+                ));
+            }
+            _ => return Err(malformed("a directory entry repeats a tile")),
+        }
+    }
+    if leaves.is_none() && header.leaves.len > 0 {
+        return Err(malformed("the leaves do not fill the leaf directories"));
+    }
+    Ok(Directory {
+        entries,
+        level: 0,
+        ids_end: u64::MAX,
+        leaves_end: header.leaves.len,
+    })
 }
 
 fn span_range(s: Span) -> Range<usize> {
@@ -377,6 +461,7 @@ fn span_range(s: Span) -> Range<usize> {
 }
 
 /// The values of an array, read through a cache of one chunk.
+#[derive(Debug)]
 pub(super) struct ArrayReader<'r, S> {
     reader: &'r MapReader<S>,
     section: &'r Section,
@@ -392,8 +477,13 @@ impl<'r, S: ByteSource> ArrayReader<'r, S> {
         }
     }
 
-    /// Value `i`, widened to a `u64` (an f32 as its bits).
-    pub(super) fn get(&mut self, i: u64) -> Result<u64, EgmapError> {
+    /// The number of values.
+    pub(super) fn count(&self) -> u64 {
+        self.section.count
+    }
+
+    /// The little-endian bytes of value `i`.
+    pub(super) fn bytes(&mut self, i: u64) -> Result<&[u8], EgmapError> {
         let s = self.section;
         if i >= s.count {
             return Err(malformed(format!("section {} has no value {i}", s.name)));
@@ -404,9 +494,69 @@ impl<'r, S: ByteSource> ArrayReader<'r, S> {
         }
         let w = s.element.width();
         let at = usize::try_from(i - c * u64::from(s.chunk)).unwrap_or(usize::MAX) * w;
-        let bytes = self.chunk.as_ref().map_or(&[][..], |(_, b)| &b[at..at + w]);
+        Ok(self.chunk.as_ref().map_or(&[][..], |(_, b)| &b[at..at + w]))
+    }
+
+    /// Value `i` of an unsigned type, widened.
+    pub(super) fn get(&mut self, i: u64) -> Result<u64, EgmapError> {
         let mut word = [0_u8; 8];
-        word[..w].copy_from_slice(bytes);
+        let bytes = self.bytes(i)?;
+        word[..bytes.len()].copy_from_slice(bytes);
         Ok(u64::from_le_bytes(word))
+    }
+
+    /// Value `i` of an unsigned type of at most 32 bits.
+    pub(super) fn id(&mut self, i: u64) -> Result<u32, EgmapError> {
+        self.get(i).map(|v| u32::try_from(v).unwrap_or(u32::MAX))
+    }
+
+    /// Value `i` of an integer or decimal type, exactly.
+    pub(super) fn wide(&mut self, i: u64) -> Result<Wide, EgmapError> {
+        let element = self.section.element;
+        Ok(element.integer(self.bytes(i)?))
+    }
+}
+
+/// The names of the regions (§ 5.3).
+pub(super) struct RegionNames<'r, S> {
+    offsets: ArrayReader<'r, S>,
+    bytes: ArrayReader<'r, S>,
+}
+
+impl<'r, S: ByteSource> RegionNames<'r, S> {
+    /// `None` when the map names no region.
+    pub(super) fn new(reader: &'r MapReader<S>) -> Option<Self> {
+        let array = |name| reader.section(name).map(|s| ArrayReader::new(reader, s));
+        Some(Self {
+            offsets: array("regions.name.offsets")?,
+            bytes: array("regions.name.bytes")?,
+        })
+    }
+
+    /// Where the name of region `i` lies in the bytes: at most 1,024 of them.
+    pub(super) fn span(&mut self, i: u64) -> Result<Range<u64>, EgmapError> {
+        let (start, end) = (self.offsets.get(i)?, self.offsets.get(i + 1)?);
+        let len = end.checked_sub(start);
+        if len.is_none_or(|l| l > widen(MAX_TEXT)) || end > self.bytes.count() {
+            return Err(malformed(format!(
+                "the name of region {i} is not 0 to {MAX_TEXT} bytes of regions.name.bytes"
+            )));
+        }
+        Ok(start..end)
+    }
+
+    pub(super) fn get(&mut self, i: u64) -> Result<String, EgmapError> {
+        let mut name = Vec::new();
+        for at in self.span(i)? {
+            name.extend_from_slice(self.bytes.bytes(at)?);
+        }
+        String::from_utf8(name)
+            .map_err(|_| malformed(format!("the name of region {i} is not UTF-8")))
+    }
+
+    /// Whether the names start at 0 and end with the bytes.
+    pub(super) fn fill(&mut self) -> Result<bool, EgmapError> {
+        let last = self.offsets.count() - 1;
+        Ok(self.offsets.get(0)? == 0 && self.offsets.get(last)? == self.bytes.count())
     }
 }

@@ -3,21 +3,20 @@
 //! The Rust side of `tools/check_egmap_readers.py`, which compares it with the
 //! independent Python reader (`tools/egmap.py`) and the official PMTiles readers:
 //!
-//! - `write PATH` writes a sample map (the test pyramid of `tests/support`, zooms 0 to
-//!   5, arrays in chunks of 7 values) to `PATH`;
-//! - `leaves PATH` writes a map of 70,000 empty tiles, whose directory has leaves;
-//! - `chain DEPTH PATH` writes a map without tiles whose region tree is a chain of
-//!   `DEPTH` super regions (a reader refuses more than 255);
+//! - `fixtures DIR` writes the maps of `tests/support/fixtures.rs` into `DIR`: those that
+//!   every reader opens as `NAME.egmap`, those that every reader refuses as
+//!   `refused-NAME.egmap`;
 //! - `dump PATH` prints what the map at `PATH` holds, as the Rust reader reads all of it,
 //!   or `{"error": "…"}`.
 //!
-//! The dump is JSON on standard output: the section table's figures, the zooms, the
-//! metadata, the arrays (f32 values as their bits) and every tile (its records as lists
-//! of numbers in the order of the spec's columns, f32 as bits).
+//! The dump is JSON on standard output: the section table's figures, the zooms, what the
+//! metadata says as the reader understood it, the names it does not know, the arrays
+//! (floats as their bits, integers past 64 bits as text) and every tile (its records as
+//! lists of numbers in the order of the spec's columns, f32 as bits).
 //!
 //! ```sh
-//! cargo run -p everygraph-map --example egmap_sample -- write sample.egmap
-//! cargo run -p everygraph-map --example egmap_sample -- dump sample.egmap
+//! cargo run -p everygraph-map --example egmap_sample -- fixtures maps
+//! cargo run -p everygraph-map --example egmap_sample -- dump maps/full.egmap
 //! ```
 
 #![forbid(unsafe_code)]
@@ -28,6 +27,7 @@
     clippy::print_stdout,
     clippy::print_stderr,
     clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
     clippy::cast_lossless
@@ -36,8 +36,10 @@
 #[path = "../tests/support/mod.rs"]
 mod support;
 
+use std::collections::BTreeSet;
+
 use everygraph_core::{Memory, MemorySource, le};
-use everygraph_map::egmap::{EgmapError, Element, MapInfo, MapReader, MapWriter, RegionKind, Tile};
+use everygraph_map::egmap::{EgmapError, Element, MapReader, RegionKind, Tile};
 use serde_json::{Value, json};
 
 fn tile_json(t: &Tile) -> Value {
@@ -51,7 +53,7 @@ fn tile_json(t: &Tile) -> Value {
                 g.y.to_bits(),
                 g.r.to_bits(),
                 g.nodes,
-                g.kind as u8,
+                g.kind.code(),
                 g.colour,
                 g.zmin
             ])
@@ -86,6 +88,28 @@ fn tile_json(t: &Tile) -> Value {
     })
 }
 
+/// A value of an array: floats as their bits, integers past 64 bits as decimal text, or
+/// for 32 bytes as hexadecimal digits from the most significant.
+fn value(element: Element, c: &[u8]) -> Value {
+    match element {
+        Element::U8 => json!(c[0]),
+        Element::U16 => json!(le::u16_at(c, 0)),
+        Element::U32 | Element::F32 => json!(le::u32_at(c, 0)),
+        Element::U64 | Element::F64 => json!(le::u64_at(c, 0)),
+        Element::I32 => json!(le::u32_at(c, 0).cast_signed()),
+        Element::I64 => json!(le::u64_at(c, 0).cast_signed()),
+        Element::I128 => json!(i128::from_le_bytes(le::array(c, 0)).to_string()),
+        Element::I256 | Element::Table => {
+            json!(
+                c.iter()
+                    .rev()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            )
+        }
+    }
+}
+
 fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
     let reader = MapReader::open(MemorySource::new(bytes))?;
     let report = reader.verify(&Memory::unlimited())?;
@@ -100,28 +124,40 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
         let mut values = Vec::new();
         for i in 0..s.chunks() {
             let bytes = reader.chunk(s, i)?;
-            let width = s.element.width();
-            for c in bytes.chunks_exact(width) {
-                values.push(match s.element {
-                    Element::U8 => json!(c[0]),
-                    Element::U32 | Element::F32 => json!(le::u32_at(c, 0)),
-                    Element::U64 => json!(le::u64_at(c, 0)),
-                });
-            }
+            values.extend(
+                bytes
+                    .chunks_exact(s.element.width())
+                    .map(|c| value(s.element, c)),
+            );
         }
-        arrays.insert(s.name.clone(), Value::Array(values));
         sections.push(
             json!({"name": s.name, "element": s.element as u8, "chunk": s.chunk, "count": s.count}),
         );
+        arrays.insert(s.name.clone(), Value::Array(values));
     }
     let info = reader.info();
-    let metadata: Value = serde_json::from_str(&reader.metadata()?)
-        .map_err(|e| EgmapError::Malformed(e.to_string()))?;
+    let metadata = reader.metadata();
+    let kinds = arrays["regions.kind"].as_array().into_iter().flatten();
+    let later: BTreeSet<u8> = kinds
+        .filter_map(Value::as_u64)
+        .map(|k| RegionKind::from(k as u8))
+        .filter(|k| matches!(k, RegionKind::Later(_)))
+        .map(RegionKind::code)
+        .collect();
+    let mut unknown = metadata.unknown();
+    unknown.extend(later.iter().map(|k| format!("region kind {k}")));
+    let names = (0..info.regions)
+        .map(|i| reader.region_name(i as u32))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({
         "info": {"nodes": info.nodes, "regions": info.regions, "edges": info.edges, "summary": info.summary},
         "zooms": [reader.zooms().0, reader.zooms().1],
         "tile_count": reader.tile_count(),
-        "metadata": metadata,
+        "metadata": metadata.to_json(),
+        "unknown": unknown,
+        "main": metadata.main_measure().map(|m| &m.name),
+        "partners": reader.partners().is_some(),
+        "names": names,
         "sections": sections,
         "arrays": arrays,
         "tiles": tiles,
@@ -129,48 +165,21 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
     }))
 }
 
-fn chain(depth: u32) -> Vec<u8> {
-    let info = MapInfo {
-        nodes: 1,
-        regions: u64::from(depth) + 1,
-        edges: 0,
-        summary: 0,
-    };
-    let mut table = support::RegionTable::root(1);
-    for i in 1..=depth {
-        table.parent.push(i - 1);
-        table.kind.push(RegionKind::Super as u8);
-        table.nodes.push(1);
-        table.internal.push(0);
-        table.volume.push(0);
-        table.communities.push(0);
-        table.partner.push(0);
-    }
-    let mut w = MapWriter::create(MemorySource::new(Vec::new()), &Memory::unlimited(), info)
-        .expect("an empty sink");
-    support::write_table(&mut w, &table, 100).expect("valid arrays");
-    w.finish(&support::metadata()).expect("a map").into_inner()
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [cmd, path] if cmd == "write" => {
-            let p = support::pyramid(1, 5);
-            let file = support::write_into(&p, MemorySource::new(Vec::new()), 7)
-                .expect("the sample is a valid map")
-                .into_inner();
-            std::fs::write(path, file).expect("the sample can be written");
-        }
-        [cmd, path] if cmd == "leaves" => {
-            let file = support::empty_tiles(MemorySource::new(Vec::new()), 70_000)
-                .expect("the sample is a valid map")
-                .into_inner();
-            std::fs::write(path, file).expect("the sample can be written");
-        }
-        [cmd, depth, path] if cmd == "chain" => {
-            let depth: u32 = depth.parse().expect("a depth");
-            std::fs::write(path, chain(depth)).expect("the sample can be written");
+        [cmd, dir] if cmd == "fixtures" => {
+            let dir = std::path::Path::new(dir);
+            let write = |name: &str, file: Vec<u8>| {
+                std::fs::write(dir.join(format!("{name}.egmap")), file)
+                    .expect("the directory can be written");
+            };
+            for (name, file) in support::fixtures::fixtures() {
+                write(name, file);
+            }
+            for (name, _, file) in support::fixtures::refused() {
+                write(&format!("refused-{name}"), file);
+            }
         }
         [cmd, path] if cmd == "dump" => {
             let bytes = std::fs::read(path).expect("the file can be read");
@@ -178,9 +187,7 @@ fn main() {
             println!("{out}");
         }
         _ => {
-            eprintln!(
-                "usage: egmap_sample write PATH | leaves PATH | chain DEPTH PATH | dump PATH"
-            );
+            eprintln!("usage: egmap_sample fixtures DIR | dump PATH");
             std::process::exit(2);
         }
     }
