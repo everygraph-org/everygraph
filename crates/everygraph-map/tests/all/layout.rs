@@ -4,8 +4,9 @@
 //!
 //! - Geometry: on every graph of the oracle's corpus and on graphs of extreme trees, each
 //!   disc is in its parent's, no two siblings and no two nodes of a leaf overlap, and the
-//!   areas of siblings are as their nodes: checked here, and by `layout::check`, which
-//!   also finds each rule when it is broken.
+//!   areas of siblings are as their nodes: checked here, by a reader in Python written
+//!   from the specification (`tests/geometry.py`), and by `layout::check`. Those two also
+//!   find each rule when it is broken.
 //! - Places: linked siblings are nearer than the others, on graphs whose shape is known.
 //! - Determinism: the same file at 1, 4 and 16 threads, at two budgets, and from sources
 //!   in memory and read in windows.
@@ -15,6 +16,7 @@
 //!   next run gives the same bytes.
 
 use std::num::NonZeroUsize;
+use std::process::Command;
 use std::sync::Arc;
 
 use everygraph_community::hierarchy::HierarchyError;
@@ -255,6 +257,7 @@ fn checked(bytes: &[u8]) -> Report {
 #[test]
 fn every_layout_keeps_its_geometry_and_the_deep_check_agrees() {
     let memory = Memory::unlimited();
+    let (mut files, mut discs) = (Vec::new(), 0);
     for m in graphs() {
         let (bytes, plan) = m.laid(&memory, 2);
         Read::of(&m, &bytes).rules(&m.name);
@@ -262,6 +265,41 @@ fn every_layout_keeps_its_geometry_and_the_deep_check_agrees() {
         assert!(report.is_intact(), "{}: {report:?}", m.name);
         assert!(report.unchecked.is_empty(), "{}: {report:?}", m.name);
         assert!(plan.passes <= 1, "{}", m.name);
+        let read = Read::of(&m, &bytes);
+        discs += read.parent.len() + read.leaf.len();
+        files.push(bytes);
+    }
+    if let Some(checked) = geometry("laid", &files) {
+        assert_eq!(checked, Ok(discs));
+    }
+}
+
+/// What `tests/geometry.py` says of `files`: how many discs it checked, or what it found.
+/// `None`, said on standard error, where there is no `python3`.
+fn geometry(name: &str, files: &[Vec<u8>]) -> Option<Result<usize, String>> {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = files.iter().enumerate().map(|(i, bytes)| {
+        let path = dir.join(format!("{i}.eg"));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    });
+    let run = Command::new("python3")
+        .arg("-I")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/geometry.py"))
+        .args(paths)
+        .output();
+    std::fs::remove_dir_all(&dir).unwrap();
+    match run {
+        Ok(out) if out.status.success() => {
+            let discs = String::from_utf8(out.stdout).unwrap();
+            Some(Ok(discs.trim().parse().unwrap()))
+        }
+        Ok(out) => Some(Err(String::from_utf8(out.stderr).unwrap())),
+        Err(e) => {
+            eprintln!("no python3 here ({e}): the geometry was not read again");
+            None
+        }
     }
 }
 
@@ -498,8 +536,15 @@ fn the_deep_check_finds_every_broken_rule() {
             Box::new(|_, head| head[0] = u64::MAX),
         ),
     ];
-    for (what, change) in cases {
-        let report = checked(&forged(&m, change));
+    for (i, (what, change)) in cases.into_iter().enumerate() {
+        let bytes = forged(&m, change);
+        // The rules of the geometry, by the reader in Python too.
+        if i < 8
+            && let Some(read) = geometry(&format!("forged-{i}"), std::slice::from_ref(&bytes))
+        {
+            assert!(read.is_err(), "{what}");
+        }
+        let report = checked(&bytes);
         let found = format!("{:?}", report.problems);
         assert!(
             !report.is_intact() && found.contains(what),

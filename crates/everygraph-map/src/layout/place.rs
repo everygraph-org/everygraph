@@ -9,11 +9,11 @@
 //!    centred squared distances), each child in turn moves to where the stress
 //!    `Σ (|p_i − p_j| − d_ij)² / d_ij²` of its own terms is lower: localized stress
 //!    majorization (Gansner, Koren and North 2004), the solver of Graphviz's `neato`.
-//! 3. **Packing.** Overlaps are pushed apart, the cluster is drawn together, and so on;
-//!    the round whose discs fill the most is kept.
+//! 3. **Packing.** Overlaps are pushed apart, and all is scaled into the disc. The discs
+//!    are not drawn together: that fills the map more, and loses which are near (ADR 0017).
 //!
 //! The radii are never changed one by one: all are scaled by one factor, so the areas of
-//! siblings are proportional to their nodes. Nothing here is random, and the result
+//! siblings are as their nodes. Nothing here is random, and the result
 //! depends on the arguments alone: not on the region's number, the rest of the tree or
 //! the thread.
 
@@ -31,11 +31,8 @@ const APART: f64 = 1.2;
 const POWER_STEPS: u32 = 50;
 /// Sweeps of the stress solver.
 const STRESS_SWEEPS: u32 = 30;
-/// Rounds of the packing, and the sweeps that push overlaps apart in each.
-const PACK_ROUNDS: u32 = 24;
-const PACK_SWEEPS: u32 = 12;
-/// How much a round draws the discs together before it pushes them apart.
-const DRAW: f64 = 0.94;
+/// Sweeps that push overlaps apart, at most: what overlaps after them is scaled down.
+const PACK_SWEEPS: u32 = 60;
 /// Steps that find the centre of the smallest disc around the discs.
 const CENTRE_STEPS: u32 = 32;
 /// The golden angle, `π (3 − √5)`.
@@ -43,10 +40,10 @@ const GOLDEN: f64 = 2.399_963_229_728_653;
 
 /// The numbers that [`place`] works in for `k` children.
 pub(super) const fn scratch(k: usize) -> usize {
-    3 * k * k + 9 * k
+    2 * k * k + 4 * k
 }
 
-/// The places of `k` children in [`Scratch`], in the unit disc.
+/// The places of `k` children in the unit disc.
 pub(super) struct Placed<'a> {
     x: &'a [f64],
     y: &'a [f64],
@@ -76,7 +73,6 @@ struct Room<'a> {
     x: &'a mut [f64],
     y: &'a mut [f64],
     r: &'a mut [f64],
-    best: [&'a mut [f64]; 2],
     next: &'a mut [f64],
 }
 
@@ -95,7 +91,6 @@ pub(super) fn place(k: usize, size: impl Fn(usize) -> f64, room: &mut [f64]) -> 
         x: part(),
         y: part(),
         r: part(),
-        best: [part(), part()],
         next: part(),
     };
     let total = sum((0..k).map(&size));
@@ -255,23 +250,8 @@ impl Room<'_> {
 
     /// Packs the discs, and scales them into the unit disc.
     fn pack(&mut self) {
-        let mut most = 0.0;
-        for round in 0..PACK_ROUNDS {
-            if round > 0 {
-                self.x.iter_mut().for_each(|a| *a *= DRAW);
-                self.y.iter_mut().for_each(|a| *a *= DRAW);
-            }
-            self.separate();
-            self.centre();
-            let (fill, _) = self.fill();
-            if fill > most {
-                most = fill;
-                self.best[0].copy_from_slice(self.x);
-                self.best[1].copy_from_slice(self.y);
-            }
-        }
-        self.x.copy_from_slice(self.best[0]);
-        self.y.copy_from_slice(self.best[1]);
+        self.separate();
+        self.centre();
         let (fill, zoom) = self.fill();
         for i in 0..self.k {
             self.x[i] *= zoom;
