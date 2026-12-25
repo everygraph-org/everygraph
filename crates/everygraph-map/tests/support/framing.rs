@@ -43,7 +43,7 @@ pub fn entries(raw: &Raw) -> Vec<Entry> {
 }
 
 /// The directory that `entries` gives for its own length, which its offsets hold.
-fn holding_its_length(entries: impl Fn(u64) -> Vec<Entry>) -> Vec<u8> {
+pub fn holding_its_length(entries: impl Fn(u64) -> Vec<Entry>) -> Vec<u8> {
     let mut len = 0;
     loop {
         let leaf = directory(&entries(len));

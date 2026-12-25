@@ -35,11 +35,11 @@ const ELEMENTS: [(&str, usize); 10] = [
     (r#"{"edges":""},"#, size_of::<Step>()),
     (r#"{"window":{"unit":""}},"#, size_of::<Step>() + 5 + 22),
     (
-        r#"{"window":{"column":"","unit":null,"from":null,"to":"0"}},"#,
+        r#"{"window":{"column":"","unit":"s","from":null,"to":"0"}},"#,
         size_of::<Step>() + size_of::<Window>(),
     ),
     (
-        r#"{"weak":true,"baseline":null,"modularity":null},"#,
+        r#"{"weak":true,"baseline":0,"modularity":0},"#,
         size_of::<Level>(),
     ),
     // The names of the measures are in a set, and another has them for the arrays.
@@ -63,8 +63,8 @@ const ELEMENTS: [(&str, usize); 10] = [
 ];
 
 /// The most that the metadata holds: 1 MiB of the element that holds the most for a byte
-/// of its text.
-const METADATA: usize = {
+/// of its text. `At::list` holds a list to it before it reads the values.
+pub(super) const METADATA: usize = {
     let mut most = 0;
     let mut i = 0;
     while i < ELEMENTS.len() {
@@ -106,13 +106,15 @@ const KEPT: usize = ROOT + METADATA + ARRAYS * ARRAY;
 const INFLATED: usize = 5 * MAX_DECODED_BYTES;
 
 /// Where an open holds the most, in its order.
-const PEAKS: [usize; 8] = [
+const PEAKS: [usize; 9] = [
     // The metadata is inflated,
     ROOT + INFLATED,
     // its text is checked,
     ROOT + MAX_DECODED_BYTES + KEYS,
     // and is read, beside a key that is not kept, whose buffer doubles too.
     ROOT + MAX_DECODED_BYTES + METADATA + INFLATED,
+    // A list has its places, beside all that was read before, and its values are not read.
+    ROOT + MAX_DECODED_BYTES + 2 * METADATA,
     // The last second-level table is inflated,
     KEPT - TABLE * ARRAY + INFLATED,
     // and its two lists join those of all, which move.

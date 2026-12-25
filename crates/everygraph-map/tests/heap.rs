@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What an open holds beside the file, as the counting allocator sees it, on files made to
-//! fill each part of the bound of § 9 (`src/egmap/bound.rs`) at once.
+//! What an open holds beside the file, and the whole-file check beside its ledger, as the
+//! counting allocator sees it, on files made to fill each part of the bounds of § 9
+//! (`src/egmap/bound.rs`) at once.
 //!
 //! Not run under Miri: the counting allocator's `unsafe` is checked in
 //! `everygraph-memtest`.
@@ -28,13 +29,15 @@ mod counting;
 #[path = "support/mod.rs"]
 mod support;
 
-use everygraph_core::MemorySource;
-use everygraph_map::egmap::{MAX_DECODED_BYTES, MapReader, RegionKind};
+use std::sync::Arc;
+
+use everygraph_core::{Budget, Memory, MemorySource};
+use everygraph_map::egmap::{MAX_DECODED_BYTES, MapReader, RegionKind, Tile};
 use serde_json::{Value, json};
 
-use support::framing::laid_out;
+use support::framing::{holding_its_length, laid_out};
 use support::map::bare;
-use support::raw::{Array, Entry, Raw, directory};
+use support::raw::{Array, Entry, Raw, directory, gzip};
 
 #[global_allocator]
 static HEAP: counting::Counting = counting::Counting;
@@ -111,7 +114,7 @@ type Item = fn(usize) -> String;
 
 /// The metadata full of each kind of element that the reader keeps, and of what it only
 /// checks; and why the file is refused in the end, if it is.
-const SHAPES: [(&str, Edit, Item, Option<&str>); 9] = [
+const SHAPES: [(&str, Edit, Item, Option<&str>); 13] = [
     // The most for a byte of the text: the file of the review of pull request 980.
     (
         "steps to come",
@@ -176,9 +179,37 @@ const SHAPES: [(&str, Edit, Item, Option<&str>); 9] = [
         |_| format!(r#""{}":0"#, "\u{200b}".repeat(174_000)),
         Some("twice"),
     ),
+    // Values that are no elements, each of which could have the place of one.
+    (
+        "measures of 0",
+        |m| m["measures"] = json!(["…"]),
+        |_| "0".into(),
+        Some("too many values"),
+    ),
+    (
+        "steps of 0",
+        |m| m["source"]["view"] = json!(["…"]),
+        |_| "0".into(),
+        Some("too many values"),
+    ),
+    (
+        "a legend of 0",
+        |m| m["layers"] = json!({"l1": {"type": "category", "legend": ["…"]}}),
+        |_| "0".into(),
+        Some("too many values"),
+    ),
+    // As many as have places, beside all the layers that the text has room for.
+    (
+        "layers, and steps of 0",
+        |m| {
+            m["layers"] = json!({"…": 0});
+            m["source"]["view"] = vec![0; 179_000].into();
+        },
+        |i| format!(r#""{}":{{"type":""}}"#, name(i, 4)),
+        Some("source.view is not an object"),
+    ),
 ];
 
-#[test]
 fn an_open_holds_no_more_than_its_bound() {
     for (code, tables) in [(1, full_tables(1)), (200, full_tables(200))] {
         for (what, edit, item, refused) in SHAPES {
@@ -193,4 +224,76 @@ fn an_open_holds_no_more_than_its_bound() {
             assert!(peak <= BOUND, "{what}, element {code}: {peak} bytes");
         }
     }
+}
+
+/// A file whose first tile is `payload`, below a full leaf directory of each level.
+fn below_leaves(payload: Vec<u8>) -> Vec<u8> {
+    let mut raw = Raw::of(&bare(&[(0, RegionKind::Root, 0)]), 64);
+    let first = gzip(&payload).len() as u64;
+    // Bytes that do not shrink, one for each tile that the leaves list after the first.
+    let mut state = 1_u64;
+    let noise = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+        (state >> 56) as u8
+    });
+    raw.tiles = vec![(0, payload), (1, noise.take(600_000).collect())];
+    // Four bytes an entry, and a few more for the first.
+    let entries = MAX_DECODED_BYTES as u64 / 4 - 16;
+    let tiles = |from: u64| (1..entries).map(move |i| (from + i, 1, 1, u64::MAX));
+    let last = directory(
+        &[(0, 1, first, 0)]
+            .into_iter()
+            .chain(tiles(0))
+            .collect::<Vec<_>>(),
+    );
+    let above = holding_its_length(|len| {
+        let below = (0, 0, last.len() as u64, len);
+        let mut all = vec![below, (entries, 1, 1, 0)];
+        all.extend(tiles(entries).take(entries as usize - 2));
+        all
+    });
+    let root = directory(&[(0, 0, above.len() as u64, 0)]);
+    laid_out(&raw.build(), &root, &[above, last].concat())
+}
+
+/// A tile payload that is all one block of `rows` strings.
+fn strings(rows: usize, body: &[u8]) -> Vec<u8> {
+    let mut payload = Tile::new(0, 0, 0).encode().unwrap();
+    payload.extend(0x8000_0004_u32.to_le_bytes());
+    payload.extend((rows as u32).to_le_bytes());
+    payload.extend((body.len() as u64).to_le_bytes());
+    payload.extend(body);
+    payload
+}
+
+fn the_whole_file_check_holds_no_more_than_its_bound() {
+    // As many strings as a payload has room for: empty ones, which only the check after
+    // the decode refuses, and the shortest that are in order.
+    let empty = 262_120;
+    let short = 149_000;
+    let texts: Vec<String> = (0..short).map(|i| format!("{:03x}", i % 4096)).collect();
+    let mut ends: Vec<u8> = (1..=short as u32)
+        .flat_map(|i| (3 * i).to_le_bytes())
+        .collect();
+    ends.extend(texts.concat().into_bytes());
+    ends.resize(ends.len().next_multiple_of(8), 0);
+    for (rows, body) in [(empty, vec![0; 4 * empty]), (short, ends)] {
+        let payload = strings(rows, &body);
+        assert!(payload.len() <= MAX_DECODED_BYTES);
+        let reader = MapReader::open(MemorySource::new(below_leaves(payload))).unwrap();
+        let budget = Arc::new(Budget::new(256 << 20));
+        let memory = Memory::from(Arc::clone(&budget));
+        let (result, peak) = counting::peak_of(|| reader.verify(&memory));
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("strings are not in"), "{rows}: {error}");
+        let beside = peak - budget.peak();
+        assert!(beside <= BOUND, "{rows} strings: {beside} bytes");
+    }
+}
+
+/// One test: the counter sees every thread.
+#[test]
+fn a_map_from_anywhere_holds_no_more_than_the_bounds() {
+    an_open_holds_no_more_than_its_bound();
+    the_whole_file_check_holds_no_more_than_its_bound();
 }

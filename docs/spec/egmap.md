@@ -1046,7 +1046,9 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   | together | | | 28.1 |
 
   For a byte of its text, a layer, a measure, a level, a kind of a legend or any other step
-  holds less than an unknown step does. Before and after that point an open holds less.
+  holds less than an unknown step does. A list has its places before its values are read, so
+  one whose places would take more than all the metadata may hold is refused first; with
+  what was read before it, that point is at 28.2 MiB. At every other an open holds less.
 - **A reader by ranges trusts no value.** A viewer reads one tile or chunk at a time and
   does not make the whole-file check. The open and § 5.2 bound the size of what it reads,
   not what the values say. Each of these needs its test before it is an index, a length or a

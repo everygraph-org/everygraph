@@ -20,6 +20,7 @@ use serde::de::{
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use super::bound::METADATA;
 use super::write::MapInfo;
 use super::{EgmapError, Element, malformed};
 
@@ -812,11 +813,17 @@ impl<'a> At<'a> {
         if !array.starts_with('[') {
             return Err(self.bad(key, "an array"));
         }
-        let mut count = 0;
+        let mut count = 0_usize;
         each(array, |_, _| {
             count += 1;
             Ok(())
         })?;
+        // Nothing has read the values yet: a `0` takes 2 bytes of the text and would have
+        // the place of an element, which takes more. All the elements that the text has
+        // room for hold less than this (`bound.rs`).
+        if count.saturating_mul(size_of::<T>()) > METADATA {
+            return Err(self.bad(key, "an array of such elements: it has too many values"));
+        }
         let mut list: Vec<T> = std::iter::repeat_n(blank, count).collect();
         let mut places = list.iter_mut();
         each(array, |_, value| {
