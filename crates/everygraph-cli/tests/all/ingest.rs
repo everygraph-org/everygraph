@@ -501,6 +501,11 @@ fn invalid_rows_are_refused_with_their_lines() {
     );
     assert!(text.contains("edges.txt:2"), "{text}");
     only(&dir, &["edges.txt"]);
+    // An input that has no rows to name says why.
+    std::fs::write(dir.join("cut.gz"), b"\x1f\x8b\x08\x00cut").unwrap();
+    let (document, _) = refused(&dir, "cut.gz");
+    let reason = document["reason"].as_str().unwrap();
+    assert!(reason.starts_with("the gzip data is damaged"), "{reason}");
 }
 
 /// The error document of `ingest FILE` with `--json`, valid by its schema, and the words,
