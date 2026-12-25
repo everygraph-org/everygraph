@@ -4,6 +4,7 @@
 //! rules of § 3 reads back tile by tile and chunk by chunk, the whole-file check accepts
 //! it, its census finds no fault, and each fault planted in it is found.
 
+use std::iter::repeat_n;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -176,6 +177,43 @@ fn a_map_without_a_matrix_passes() {
 }
 
 /// The bits of the map positions end with their last word.
+/// Without `adjacency.dir`, a link of a directed map says only that one of its two pairs
+/// is there: an event count of 0 is not refused.
+#[test]
+fn a_directed_map_without_the_direction_of_its_links_passes() {
+    let mut map = directed();
+    map.arrays.remove("adjacency.dir").unwrap();
+    verify(map.write(64)).unwrap();
+}
+
+/// A parent of more children than a rank can number has no row in the matrix, and its
+/// children may have: two of the 65,539 regions have a pair between them.
+#[test]
+fn a_matrix_leaves_out_a_parent_of_too_many_children() {
+    let mut rows = vec![(0, RegionKind::Root, 65_538), (0, RegionKind::Community, 2)];
+    rows.extend(repeat_n((0, RegionKind::Community, 1), 65_536));
+    rows.extend([(1, RegionKind::Subcommunity, 1); 2]);
+    let mut map = bare(&rows);
+    let last = rows.len();
+    map.info.edges = 1;
+    map.metadata.source.edges = 1;
+    let mut internal = vec![0_u64; last];
+    internal[..2].fill(1);
+    let mut external = vec![0_u64; last];
+    external[last - 2..].fill(1);
+    let mut partner = vec![0_u32; last];
+    partner[last - 2..].copy_from_slice(&[last as u32 - 1, last as u32 - 2]);
+    let mut offsets = vec![1_u64; last + 1];
+    offsets[..2].fill(0);
+    map.set("measures.m1.internal", internal);
+    map.set("measures.m1.external", external);
+    map.set("measures.m1.matrix", vec![1_u64]);
+    map.set("regions.partner", partner);
+    map.set("matrix.offsets", offsets);
+    map.set("matrix.pairs", vec![1_u32 << 16 | 2]);
+    verify(map.write(1 << 14)).unwrap();
+}
+
 #[test]
 fn a_map_of_64_nodes_passes() {
     let rows = [(0, RegionKind::Root, 64), (0, RegionKind::Community, 64)];

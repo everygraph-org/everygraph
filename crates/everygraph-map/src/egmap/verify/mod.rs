@@ -534,5 +534,6 @@ fn is_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|&b| b == 0)
 }
 
-// The figures of the docs of `verify`.
-const _: () = assert!(size_of::<Region>() == 48 && size_of::<Joined>() == 128);
+// The figures of the docs of `verify`; the second is less where a `u64` has 4 bytes of
+// alignment.
+const _: () = assert!(size_of::<Region>() == 48 && size_of::<Joined>() <= 128);

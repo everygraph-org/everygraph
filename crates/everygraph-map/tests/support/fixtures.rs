@@ -56,7 +56,8 @@ pub fn directed() -> Map {
     map
 }
 
-/// A grouping by a column with nulls, and a layer from outside the graph.
+/// A grouping by a column with nulls, and layers from outside the graph; some groups hold
+/// nodes outside their children.
 pub fn grouped() -> Map {
     let mut map = pyramid_of(Shape {
         seed: 4,
@@ -67,6 +68,9 @@ pub fn grouped() -> Map {
     add_category(&mut map, "l1", outside(), |p| {
         [None, Some("low"), Some("high")][p as usize % 3]
     });
+    let far = |p| (p % 4 != 2).then_some((p as i64 * 7919) % 1000 - 500);
+    add_numbers(&mut map, "l2", LayerType::Int64, outside(), far, &[-500, 0]);
+    add_numbers(&mut map, "l3", LayerType::Float32, outside(), far, &[]);
     map
 }
 
@@ -105,14 +109,24 @@ pub fn siblings() -> Map {
     let mut map = bare(&rows);
     let names: Vec<String> = (0..1501).map(|i| format!("№ {i}")).collect();
     set_names(&mut map, &names);
-    let ages = |p: u64| (p % 11 != 4).then_some((p * 7919 % 1000) as i64 - 300);
+    // Some regions have no value, and their 0 is no least value of the root.
+    let ages = |p: u64| (p / 3 % 5 != 4).then_some((p * 7919 % 1000) as i64 + 1);
     add_numbers(
         &mut map,
         "l1",
         LayerType::Float32,
         outside(),
         ages,
-        &[-300, 0, 500],
+        &[1, 300, 500],
+    );
+    // Bins above 0, and no value.
+    add_numbers(
+        &mut map,
+        "l3",
+        LayerType::Int32,
+        outside(),
+        |_| None,
+        &[5, 6],
     );
     add_category(&mut map, "l2", outside(), |p| {
         Some(["b", "a", "b"][p as usize % 3])
@@ -251,6 +265,7 @@ pub fn refused() -> Refused {
     listed(&mut out, &small, &directed, &grouped, &summary);
     whole(&mut out, &small, &directed, &grouped);
     disagreeing(&mut out, &small, &directed, &summary);
+    outside_the_children(&mut out, &grouped);
     out.extend(framing::refused());
     out
 }
@@ -1267,6 +1282,24 @@ fn disagreeing(out: &mut Refused, small: &Raw, directed: &Raw, summary: &Raw) {
         }
     }
     raw("pairs-moved-to-a-sibling", "what crosses the edge", moved);
+    // The same below the first level, between two regions without children: only what
+    // joins them bounds it.
+    let leaf = |i: usize| !parents.contains(&(i as u32));
+    let (from, to) = (1..parents.len())
+        .filter(|&i| parents[i] != 0 && leaf(i) && external(i) > 0)
+        .find_map(|i| {
+            let mate = |&c: &usize| parents[c] == parents[i] && c != i && leaf(c);
+            Some((i, (1..parents.len()).find(mate)?))
+        })
+        .unwrap();
+    let mut moved = small.clone();
+    for m in ["m2", "m3"] {
+        let name = format!("measures.{m}.external");
+        let of = |i| u64::from_le_bytes(at(small, &name, i));
+        moved = poke(&moved, &name, to, &(of(from) + of(to)).to_le_bytes());
+        moved = poke(&moved, &name, from, &[0; 8]);
+    }
+    raw("pairs-moved-below", "what crosses the edge", moved);
     raw(
         "link-of-no-event",
         "of no event",
@@ -1363,6 +1396,33 @@ fn disagreeing(out: &mut Refused, small: &Raw, directed: &Raw, summary: &Raw) {
         let few = u64::from_le_bytes(at(summary, "layers.l2.region.count", 0)) - 1;
         poke(summary, "layers.l2.region.count", 0, &few.to_le_bytes())
     });
+    raw("summary-layer-count-above", "the children of region 0", {
+        let many = u64::from_le_bytes(at(summary, "layers.l2.region.count", 0)) + 1;
+        poke(summary, "layers.l2.region.count", 0, &many.to_le_bytes())
+    });
+}
+
+/// A group that holds more nodes than its children, and whose least and largest values
+/// are inside theirs.
+fn outside_the_children(out: &mut Refused, grouped: &Raw) {
+    let of = |name: &str, i| i64::from_le_bytes(at(grouped, name, i));
+    let regions = grouped.info.regions as usize;
+    let parent = |i| u32::from_le_bytes(at(grouped, "regions.parent", i)) as usize;
+    for (name, end, other) in [
+        ("whole-layer-min-above-a-child", "min", "max"),
+        ("whole-layer-max-below-a-child", "max", "min"),
+    ] {
+        let end = format!("layers.l2.region.{end}");
+        let other = format!("layers.l2.region.{other}");
+        let group = (1..regions)
+            .find(|&p| {
+                let mut children = (p + 1..regions).filter(|&c| parent(c) == p);
+                of(&end, p) != of(&end, parent(p)) && children.any(|c| of(&end, c) == of(&end, p))
+            })
+            .unwrap();
+        let raw = poke(grouped, &end, group, &of(&other, group).to_le_bytes());
+        out.push((name.into(), "the children of region", raw.build()));
+    }
 }
 
 /// A map of two nodes with these links.
