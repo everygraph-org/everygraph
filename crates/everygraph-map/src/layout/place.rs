@@ -32,12 +32,14 @@ const APART: f64 = 1.2;
 const POWER_STEPS: u32 = 50;
 /// Sweeps of the stress solver.
 const STRESS_SWEEPS: u32 = 30;
-/// Rounds that draw the discs together, by the factor [`DRAW`] each.
+/// Rounds that draw the discs together, by the factor [`DRAW`] each, and the sweeps that
+/// push overlaps apart before each.
 const DRAW_ROUNDS: u32 = 4;
 const DRAW: f64 = 0.94;
-/// Sweeps that push overlaps apart, at most, at the start and after each round: what
-/// overlaps after them is scaled down.
-const PACK_SWEEPS: u32 = 15;
+const DRAW_SWEEPS: u32 = 5;
+/// The last sweeps that push overlaps apart, at most: what overlaps after them is scaled
+/// down.
+const PACK_SWEEPS: u32 = 60;
 /// Steps that find the centre of the smallest disc around the discs.
 const CENTRE_STEPS: u32 = 32;
 /// The golden angle, `π (3 − √5)`.
@@ -255,12 +257,12 @@ impl Room<'_> {
 
     /// Packs the discs, and scales them into the unit disc.
     fn pack(&mut self) {
-        self.separate();
         for _ in 0..DRAW_ROUNDS {
+            self.separate(DRAW_SWEEPS);
             self.x.iter_mut().for_each(|a| *a *= DRAW);
             self.y.iter_mut().for_each(|a| *a *= DRAW);
-            self.separate();
         }
+        self.separate(PACK_SWEEPS);
         self.centre();
         let (fill, zoom) = self.fill();
         for i in 0..self.k {
@@ -270,9 +272,10 @@ impl Room<'_> {
         }
     }
 
-    /// Pushes overlapping discs apart, the smaller the more.
-    fn separate(&mut self) {
-        for _ in 0..PACK_SWEEPS {
+    /// Pushes overlapping discs apart, the smaller the more, until none is left or the
+    /// sweeps are.
+    fn separate(&mut self, sweeps: u32) {
+        for _ in 0..sweeps {
             let mut any = false;
             for i in 0..self.k {
                 for j in i + 1..self.k {
