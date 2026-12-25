@@ -5,7 +5,9 @@
 //! tile that encodes back to those bytes.
 
 use everygraph_core::{Memory, MemorySource};
-use everygraph_map::egmap::{EgmapError, Label, MAX_ZOOM, MapInfo, MapWriter, RegionKind, Tile};
+use everygraph_map::egmap::{
+    EgmapError, Label, MAX_DECODED_BYTES, MAX_ZOOM, MapInfo, MapWriter, RegionKind, Tile,
+};
 use everygraph_oracle::rng::SplitMix64;
 use proptest::prelude::*;
 
@@ -140,6 +142,19 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
             "the writer took a tile with {what}"
         );
     }
+}
+
+#[test]
+fn a_payload_past_the_cap_is_neither_written_nor_read() {
+    let mut tile = random_tile(&mut SplitMix64::new(7), 6, 8, 10);
+    *tile.strings.last_mut().unwrap() = "\u{10FFFF}".repeat(MAX_DECODED_BYTES / 4);
+    match tile.encode() {
+        Err(EgmapError::Invalid(m)) => assert!(m.contains("more than 1 MiB"), "{m}"),
+        r => panic!("{r:?}"),
+    }
+    let mut bytes = Tile::new(0, 0, 0).encode().unwrap();
+    bytes.resize(MAX_DECODED_BYTES + 1, 0);
+    refused(Tile::decode(&bytes), "larger than 1 MiB");
 }
 
 #[test]

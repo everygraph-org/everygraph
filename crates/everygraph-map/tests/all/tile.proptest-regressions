@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 85311ae68baf5f7b6205e143641dfe6912c62eb1b425cc4fc9742738b90a09ec # shrinks to seed = 6632996804225691400, hits = [(52972, 4)], cut = 7781
+cc a2df87c56193ecf6f95d5c72f72244854b09747c0d1063afc30f98cd015f81be # shrinks to seed = 4835149074239376997, hits = [(34510, 0)], cut = 3493
+cc dfb4c8800ab1cfb610bb3a2b11a1fbd51927ac8863c41b918ded7a508ff93cef # shrinks to seed = 2051967982433997448, hits = [(12, 0)], cut = 58336
+cc bd584c630f5eec1ab236e00276f5f3bdd8baa6d95b6d18756aec9ad2f99ed103 # shrinks to seed = 2925752805322934120, hits = [(33324, 0)], cut = 973
+cc 9d35144b7b92748ac1a237111a9d4b7be1d920e783b2962373f499231fa535c1 # shrinks to seed = 1185347505238681718, hits = [(816, 0)], cut = 9656
+cc fb6261da3e639e663fc8c4dd6336b4bec5362caf1f0f97493830799402eddc79 # shrinks to seed = 3148853639775518632, hits = [(10003, 128)], cut = 12925

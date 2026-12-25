@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{Budget, ByteSource, Memory, MemoryError, ReadError};
 use everygraph_map::egmap::{
-    Census, CensusReport, EgmapError, Element, MapReader, RegionKind, Tile,
+    Census, CensusReport, EgmapError, Element, MapInfo, MapReader, RegionKind, Tile,
 };
 
 use crate::support::fixtures::{directed, full, grouped, uncover};
@@ -84,6 +84,12 @@ fn the_census_finds_each_planted_fault() {
         c.finish(5)
     };
     assert_eq!(census(&map.tiles).popping, 0);
+    let large = MapInfo {
+        nodes: 1 << 32,
+        ..map.info
+    };
+    let refusal = Census::new(&Memory::unlimited(), &large);
+    assert!(matches!(refusal, Err(EgmapError::Invalid(_))));
     // A node shown at its zmin, gone one zoom deeper, back after.
     let nodes = || map.tiles.iter().flat_map(|t| &t.nodes);
     let (v, zmin) = nodes()

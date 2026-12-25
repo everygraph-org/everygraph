@@ -6,6 +6,7 @@
 use everygraph_map::egmap::{LayerType, Origin, RegionKind};
 use serde_json::{Value, json};
 
+use super::framing;
 use super::map::{
     Map, Shape, add_category, add_layers, add_numbers, bare, chain, choose, empty_tiles, pyramid,
     pyramid_of, set_names, summary,
@@ -232,6 +233,7 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
     let window = |unit: Value, from: Value, to: Value| json!([{"window": {"column": "at", "unit": unit, "from": from, "to": to}}]);
     let nodes = small.info.nodes;
     for (name, what, path, value) in [
+        ("format-other", "everygraph-egmap", "format", json!("egmap")),
         ("version-2", "version", "version", json!("2.0")),
         ("version-1x", "version", "version", json!("1.x")),
         ("zoom-text", "a number", "zoom/node_px", json!("1")),
@@ -409,6 +411,12 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
             json!(["a", "b".repeat(1025)]),
         ),
         (
+            "category-257",
+            "256",
+            "layers/l2/legend",
+            (0..257).map(|i| i.to_string()).collect(),
+        ),
+        (
             "category-more-kinds",
             "wrong type",
             "layers/l2/legend",
@@ -577,6 +585,7 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
             .array("layers.l1.hist", |a| a.bytes.clear()),
     );
     whole(&mut out, &small, &directed, &grouped);
+    out.extend(framing::refused());
     out
 }
 
@@ -713,6 +722,18 @@ fn whole(
             b as usize,
         ),
     );
+    // Two nodes of one region: position 0 starts it, and is followed by the next.
+    let (a, b) = (of("order.map", 0), of("order.map", 1));
+    raw(
+        "order-swap-in-a-region",
+        "nodes of one region do not increase",
+        swap(
+            &swap(small, "order.map", 0, 1),
+            "order.inverse",
+            a as usize,
+            b as usize,
+        ),
+    );
     raw(
         "first-moved",
         "not where its nodes start",
@@ -765,6 +786,31 @@ fn whole(
         let few = u64::from_le_bytes(pairs).saturating_sub(1);
         poke(small, "measures.m3.internal", i, &few.to_le_bytes())
     });
+    raw("position-outside", "outside the unit square", {
+        poke(small, "positions", 0, &1.5_f32.to_le_bytes())
+    });
+    raw("float-out-of-the-root", "leaves or enters the root", {
+        poke(small, "measures.m5.external", 0, &1.0_f64.to_le_bytes())
+    });
+    raw("siblings-without-a-pair", "has no pair", {
+        poke(small, "measures.m2.matrix", 0, &[0; 8])
+    });
+    let mut fewer = small.clone();
+    fewer.info.edges -= 1;
+    raw("pairs-above-the-edges", "every pair of the map", fewer);
+    // One node in the first of the tiles that draw it.
+    let mut node = |name: &str, what, edit: fn(&mut everygraph_map::egmap::Node)| {
+        let mut map = self::small();
+        let t = map.tiles.iter_mut().find(|t| !t.nodes.is_empty()).unwrap();
+        edit(&mut t.nodes[0]);
+        raw(name, what, Raw::of(&map, 64));
+    };
+    node("node-of-another-colour", "with its region", |v| {
+        v.colour = if v.colour == 1 { 2 } else { 1 };
+    });
+    node("node-of-two-degrees", "different records", |v| {
+        v.degree += 1
+    });
     // The layers.
     raw("layer-value-under-a-clear-bit", "where it has none", {
         poke(small, "layers.l1.node", 1, &7_i32.to_le_bytes())
@@ -775,6 +821,18 @@ fn whole(
     raw("layer-count", "disagree", {
         poke(small, "layers.l1.region.count", 1, &3_u64.to_le_bytes())
     });
+    let mut none = self::small();
+    add_numbers(&mut none, "l3", LayerType::Int32, outside(), |_| None, &[]);
+    raw(
+        "layer-sum-of-nothing",
+        "disagree",
+        poke(
+            &Raw::of(&none, 64),
+            "layers.l3.region.sum",
+            1,
+            &1_i128.to_le_bytes(),
+        ),
+    );
     raw("layer-hist", "disagree", {
         let first = u64::from_le_bytes(at(small, "layers.l2.hist", 0)) + 1;
         poke(small, "layers.l2.hist", 0, &first.to_le_bytes())

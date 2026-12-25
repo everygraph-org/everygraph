@@ -9,6 +9,7 @@ use everygraph_map::egmap::{EgmapError, MapReader, Tile, tile_id, tile_of_id};
 use proptest::prelude::*;
 
 use crate::support::fixtures::{directed, many, small};
+use crate::support::framing::{entries, laid_out};
 use crate::support::map::{chain, empty_tiles, pyramid};
 use crate::support::raw::{Entry, Raw, directory, gzip, region};
 use crate::{Mem, bounded, open, read_array, refused, verify};
@@ -35,60 +36,6 @@ proptest! {
     }
 }
 
-/// `file` with its root directory replaced by `root` (which must fit where it was).
-fn with_root(file: &[u8], root: &[u8]) -> Vec<u8> {
-    let mut out = file.to_vec();
-    let table_at = region(file, 0).end;
-    let entries = u32::from_le_bytes(out[table_at + 12..table_at + 16].try_into().unwrap());
-    let table = out[table_at..table_at + 48 + 64 * entries as usize].to_vec();
-    assert!(127 + root.len() + table.len() <= 16_384);
-    out[127..16_384].fill(0);
-    out[127..127 + root.len()].copy_from_slice(root);
-    out[127 + root.len()..127 + root.len() + table.len()].copy_from_slice(&table);
-    out[16..24].copy_from_slice(&(root.len() as u64).to_le_bytes());
-    out
-}
-
-#[test]
-fn directories_that_repeat_share_or_overflow_are_refused() {
-    let raw = Raw::of(&pyramid(4, 2), 64);
-    let file = raw.build();
-    let mut entries = Vec::new();
-    let mut off = 0;
-    for (id, payload) in &raw.tiles {
-        let len = gzip(payload).len() as u64;
-        entries.push((*id, 1, len, off));
-        off += len;
-    }
-    let with = |entries: &[_]| with_root(&file, &directory(entries));
-    verify(with(&entries)).unwrap();
-    // A run of 2: one tile's bytes stand for two tiles.
-    let mut run = entries.clone();
-    run[0].1 = 2;
-    refused(open(with(&run)), "repeats a tile");
-    // Two entries on the same bytes.
-    let mut shared = entries.clone();
-    shared[1].3 = shared[0].3;
-    shared[1].2 = shared[0].2;
-    refused(verify(with(&shared)), "share or skip bytes");
-    // A tile stored under another tile's id.
-    let mut swapped = entries.clone();
-    let (a, b) = (swapped[0], swapped[1]);
-    (swapped[0].2, swapped[0].3) = (b.2, b.3);
-    (swapped[1].2, swapped[1].3) = (a.2, a.3);
-    let (z, x, y) = tile_of_id(entries[0].0).unwrap();
-    let reader = open(with(&swapped)).unwrap();
-    refused(reader.tile(z, x, y), "not stored under its own id");
-    // An entry past the tile data.
-    let mut past = entries;
-    past.last_mut().unwrap().2 += 1;
-    refused(open(with(&past)), "outside the tile data");
-    // Leaf lengths that overflow 64 bits, on a leaf region of 1 byte.
-    let mut overflow = with(&[(0, 0, u64::MAX, 0), (1, 0, 2, u64::MAX)]);
-    overflow[48..56].copy_from_slice(&1_u64.to_le_bytes());
-    refused(open(overflow), "");
-}
-
 #[test]
 fn many_tiles_go_through_leaf_directories() {
     let count = 70_000_u64;
@@ -112,20 +59,8 @@ fn many_tiles_go_through_leaf_directories() {
     assert_eq!(report.tiles, count);
 }
 
-/// The directory that `entries` gives for its own length, which its offsets hold.
-fn holding_its_length(entries: impl Fn(u64) -> Vec<Entry>) -> Vec<u8> {
-    let mut len = 0;
-    loop {
-        let leaf = directory(&entries(len));
-        if leaf.len() as u64 == len {
-            return leaf;
-        }
-        len = leaf.len() as u64;
-    }
-}
-
 #[test]
-fn two_levels_of_leaves_read_and_a_third_is_refused() {
+fn two_levels_of_leaves_read() {
     let map = pyramid(1, 5);
     let mut raw = Raw::of(&map, 64);
     raw.leaves = (16, 5);
@@ -137,54 +72,22 @@ fn two_levels_of_leaves_read_and_a_third_is_refused() {
     assert_eq!(reader.tile(6, 0, 0).unwrap(), None);
     let report = reader.verify(&bounded()).unwrap();
     assert_eq!(report.tiles, map.tiles.len() as u64);
-    // The same tiles under other leaf directories, laid out here.
-    let mut entries = Vec::new();
-    let mut off = 0;
-    for (id, payload) in &raw.tiles {
-        let len = gzip(payload).len() as u64;
-        entries.push((*id, 1, len, off));
-        off += len;
-    }
-    let (start, end) = (region(&file, 2).start, region(&file, 1));
-    let rebuilt = |first: &[u8], rest: &[&[u8]]| {
-        let root = directory(&[(entries[0].0, 0, first.len() as u64, 0)]);
-        let mut out = with_root(&file[..start], &root);
-        out.extend(first);
-        out.extend(rest.concat());
-        let metadata = out.len();
-        out.extend(&file[end.clone()]);
-        for (at, v) in [
-            (24, metadata),
-            (32, end.len()),
-            (40, start),
-            (48, metadata - start),
-        ] {
-            out[at..at + 8].copy_from_slice(&(v as u64).to_le_bytes());
-        }
-        out
+}
+
+/// A viewer reads single tiles: a leaf is refused before any tile of it is read.
+#[test]
+fn a_leaf_that_breaks_a_rule_gives_no_tile() {
+    let raw = Raw::of(&small(), 5);
+    let mut entries = entries(&raw);
+    let (z, x, y) = tile_of_id(entries[0].0).unwrap();
+    let with = |entries: &[Entry]| {
+        let leaf = directory(entries);
+        let root = directory(&[(entries[0].0, 0, leaf.len() as u64, 0)]);
+        open(laid_out(&raw.build(), &root, &leaf)).unwrap()
     };
-    let (one, two) = entries.split_at(40);
-    let ids = (one[0].0, two[0].0);
-    let (one, two) = (directory(one), directory(two));
-    let lens = (one.len() as u64, two.len() as u64);
-    let above = |gap: u64| {
-        holding_its_length(|len| vec![(ids.0, 0, lens.0, len + gap), (ids.1, 0, lens.1, u64::MAX)])
-    };
-    verify(rebuilt(&above(0), &[&one, &two])).unwrap();
-    refused(
-        verify(rebuilt(&above(1), &[&[0], &one, &two])),
-        "leaf directories share or skip bytes",
-    );
-    refused(
-        verify(rebuilt(&above(0), &[&one, &two, &[0]])),
-        "do not fill the leaf directories",
-    );
-    let third = directory(&[(ids.0, 0, 1, 0)]);
-    let points = holding_its_length(|len| vec![(ids.0, 0, third.len() as u64, len)]);
-    refused(
-        verify(rebuilt(&points, &[&third])),
-        "a third level of leaves",
-    );
+    assert!(with(&entries).tile(z, x, y).unwrap().is_some());
+    entries[2].3 += 1;
+    refused(with(&entries).tile(z, x, y), "tiles share or skip bytes");
 }
 
 #[test]
@@ -290,6 +193,7 @@ fn a_map_of_more_arrays_than_the_head_lists_reads_back() {
     assert!(reader.sections().len() > 16_384 / 64);
     let last = reader.section("layers.l59.node").unwrap();
     assert_eq!(reader.chunk(last, 2).unwrap(), [67]);
+    assert!(matches!(reader.chunk(last, 3), Err(EgmapError::Invalid(_))));
     reader.verify(&bounded()).unwrap();
 }
 

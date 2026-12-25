@@ -58,7 +58,8 @@ pub fn directory(entries: &[Entry]) -> Vec<u8> {
     gzip(&plain_directory(entries))
 }
 
-fn plain_directory(entries: &[Entry]) -> Vec<u8> {
+/// A PMTiles directory, uncompressed.
+pub fn plain_directory(entries: &[Entry]) -> Vec<u8> {
     fn varint(out: &mut Vec<u8>, mut v: u64) {
         while v >= 0x80 {
             out.push((v as u8) | 0x80);

@@ -53,7 +53,8 @@ mod tests {
         let data: Vec<u8> = std::iter::repeat_n(7, 5000).collect();
         let packed = compress(&data);
         assert_eq!(decompress(&packed, 5000, "t").unwrap(), data);
-        assert!(decompress(&packed, 4999, "t").is_err());
+        let above = decompress(&packed, 4999, "t").unwrap_err().to_string();
+        assert!(above.contains("more than 4999 bytes"), "{above}");
         let mut twice = packed.clone();
         twice.extend_from_slice(&packed);
         assert!(decompress(&twice, 1 << 20, "t").is_err());

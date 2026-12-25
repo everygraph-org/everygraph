@@ -3,12 +3,13 @@
 //! Test maps built from the rules of `docs/spec/egmap.md` alone: a random tile that
 //! passes § 4.3 (here), whole maps with their arrays ([`map`]), the same files laid out
 //! byte by byte with what the writer refuses to write ([`raw`]), and the fixtures that
-//! every reader opens or refuses ([`fixtures`]). The zoom rule of § 3.1 is written here,
+//! every reader opens or refuses ([`fixtures`], [`framing`]). The zoom rule of § 3.1 is written here,
 //! as a builder must write it.
 
 #![allow(dead_code)]
 
 pub mod fixtures;
+pub mod framing;
 pub mod map;
 pub mod raw;
 
