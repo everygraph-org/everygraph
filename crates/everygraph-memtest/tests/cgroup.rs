@@ -251,6 +251,7 @@ const KEPT: &str = "EVERYGRAPH_MEMTEST_KEPT";
 #[test]
 fn the_page_tables_of_kept_blocks_stay_within_the_budget() {
     // What one page of page tables maps: blocks of whole regions leave no table part empty.
+    // With pages of 16 or 64 KiB the tables are far smaller, and this passes without them.
     const REGION: u64 = 2 << 20;
     const FIRST: u64 = 8 * REGION;
     const SECOND: u64 = 9 * REGION;

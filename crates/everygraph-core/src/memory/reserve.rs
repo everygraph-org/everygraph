@@ -95,9 +95,13 @@ impl FileBytes {
     }
 }
 
-/// The page tables of `bytes` bytes of anonymous memory, or of a mapped file, at the most:
-/// the term of the [`reserve`] for the ledger and the mapped files, and what an allocator
-/// counts beside the blocks that it keeps ([`Kept`](super::Kept)).
+/// The page tables of `bytes` bytes of anonymous memory, or of a mapped file: the term of
+/// the [`reserve`] for the ledger and the mapped files, and what an allocator counts beside
+/// the blocks that it keeps ([`Kept`](super::Kept)).
+///
+/// A page table is a whole page, so a block smaller than what one of them maps (2 MiB with
+/// pages of 4 KiB) can hold more than this: the rest is in the process's part of the
+/// reserve.
 ///
 /// ```
 /// use everygraph_core::page_tables;

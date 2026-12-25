@@ -173,7 +173,8 @@ impl Block {
 unsafe impl Send for Block {}
 
 /// What the process holds for a mapped block of `len` bytes: the block and its page
-/// tables.
+/// tables. A block below 2 MiB can hold two tables of a page each, whatever its length: at
+/// most 2 MiB for all the blocks of the shelf, which the process's part of the reserve has.
 fn holds(len: usize) -> u64 {
     widen(len) + page_tables(widen(len))
 }
