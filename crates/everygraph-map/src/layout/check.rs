@@ -30,7 +30,7 @@ const LEAST: u64 = 4;
 /// leaf overlap, and the areas of siblings are as their nodes. What the budget does not
 /// hold, a stale layout and one whose map tree is not in the file are listed as unchecked.
 /// Regions reserve on several threads at once, so a budget that is nearly too small can
-/// give either that or a problem of a later region, but never an intact layout.
+/// give either that or a problem of a later region; it never calls a broken layout intact.
 ///
 /// # Errors
 ///
