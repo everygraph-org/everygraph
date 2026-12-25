@@ -15,8 +15,8 @@ use super::memory::held_elsewhere;
 use super::{Message, Way, class};
 use crate::render::Surface;
 use crate::text::{
-    count, counted, parse_size, printable, python_string, rough_size, shell_word, size, times,
-    to_f64, typed,
+    count, counted, parse_size, printable, python_string, rough_size, shell_word, size, size_up,
+    times, to_f64, typed,
 };
 
 /// `reason` as a sentence: its first letter capitalized, and a full stop.
@@ -215,7 +215,9 @@ pub(super) fn figure(v: &Value) -> u64 {
 /// `need` bytes (O8 of `design/preview/operations.md`).
 #[must_use]
 pub fn threads_note(on: NonZeroUsize, asked: NonZeroUsize, need: Option<u64>) -> String {
-    let need = need.map_or_else(String::new, |n| format!(": all {asked} need {}", size(n)));
+    let need = need.map_or_else(String::new, |n| {
+        format!(": all {asked} need {}", size_up(n))
+    });
     format!("ran on {on} of {asked} threads{need}")
 }
 
@@ -453,7 +455,7 @@ fn parts_words(parts: &Value, d: &Value) -> String {
 }
 
 /// `a` and `b` as sizes (§ 2.6), with as many more decimals as they need to read apart.
-fn apart(a: u64, b: u64) -> (String, String) {
+pub(super) fn apart(a: u64, b: u64) -> (String, String) {
     let (mut x, mut y) = (size(a), size(b));
     let unit = [
         (1_000_000_000_000, "TB"),

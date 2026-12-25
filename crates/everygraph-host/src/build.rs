@@ -23,8 +23,7 @@ use everygraph_engine::planner::{
 };
 use everygraph_format::container::Input;
 use everygraph_ingest::build::{
-    self, BuildError, BuildOptions, DirectedFrom, Duplicates, GraphOptions, Progress, Sample,
-    SelfLoops,
+    self, BuildOptions, DirectedFrom, Duplicates, GraphOptions, Progress, Sample, SelfLoops,
 };
 use everygraph_ingest::ids::KeyKind;
 use everygraph_ingest::native::{
@@ -228,9 +227,7 @@ impl Prepared {
     /// # Errors
     ///
     /// As `Job::plain_copy`, and when the sample cannot be read, or `opening` does not hold
-    /// it. A budget that does not hold what decompresses a later part of the input is refused
-    /// for what holds it on all the threads asked for: with that budget the same command takes
-    /// as many of them as it holds.
+    /// it.
     pub fn copied(
         &mut self,
         job: &Job,
@@ -240,27 +237,22 @@ impl Prepared {
     ) -> Result<Sample, WriteError> {
         let Admitted { plan, budget, .. } = admitted;
         let memory = Memory::from(Arc::clone(budget));
-        let copied = job.plain_copy(&self.reader, &memory, progress);
-        let copied = copied.map_err(|e| match e {
-            WriteError::Build(BuildError::Budget(mut refused)) => {
-                let reserve =
-                    |t: NonZeroUsize| everygraph_core::reserve(t.get(), FileBytes::NONE, 0);
-                refused.needed += reserve(plan.threads_asked()) - reserve(plan.threads());
-                BuildError::Budget(refused).into()
-            }
-            e => e,
-        });
-        let too_large = match copied? {
+        // No thread of the build works yet: what the claim's reserve has for them is the
+        // copy's, but for the one that writes it, and then the sample's.
+        let reserve_only = |threads| {
+            let reserve = everygraph_core::reserve(threads, FileBytes::NONE, 0);
+            budget.trim_claim(Claim {
+                ledger: u64::MAX,
+                reserve: reserve - PROCESS_RESERVE,
+            });
+            budget.raise_to(plan.budget().saturating_sub(reserve));
+        };
+        reserve_only(1);
+        let too_large = match job.plain_copy(&self.reader, &memory, progress)? {
             Copied::TooLarge(bytes) => Some(bytes),
             Copied::Whole(copy) => {
                 self.reader.read_copy(copy);
-                // No thread of the build works yet: what the claim's reserve has for them is
-                // the sample's too.
-                budget.trim_claim(Claim {
-                    ledger: u64::MAX,
-                    reserve: 0,
-                });
-                budget.raise_to(plan.budget().saturating_sub(PROCESS_RESERVE));
+                reserve_only(0);
                 match self.sample(&memory) {
                     Err(TextError::Budget(_)) => {}
                     taken => return Ok(taken?.0),

@@ -14,7 +14,8 @@ use serde_json::Value;
 
 use crate::message::{LastLine, Way};
 use crate::text::{
-    Style, count, counted, duration, rough_count, rough_size, size, way_note, wrap, wrap_clauses,
+    Style, count, counted, duration, rough_count, rough_size, size, size_up, way_note, wrap,
+    wrap_clauses,
 };
 
 /// Where the text is shown: what a way forward and a next step are written as.
@@ -409,7 +410,7 @@ fn plan_text(
             "  {}   {} of {asked}{dot}all {asked} need {}",
             style.dim("threads"),
             bytes(&budget["threads"]),
-            size(need)
+            size_up(need)
         );
     }
     let regime = &doc["regime"];

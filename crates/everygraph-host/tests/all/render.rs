@@ -852,7 +852,7 @@ Nothing was changed.
     );
     assert_eq!(
         unbounded.why,
-        ["kcore needs at least 300 MB. The budget is 300 MB."]
+        ["kcore needs at least 300.02 MB. The budget is 300.00 MB."]
     );
     assert_eq!(unbounded.ways.len(), 1);
     // What a run still writes to scratch held in memory would pass any budget it names

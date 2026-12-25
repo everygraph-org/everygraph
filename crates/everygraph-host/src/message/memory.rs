@@ -8,6 +8,7 @@ use everygraph_engine::planner::rounded_down;
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::Value;
 
+use super::engine::apart;
 use super::{Call, MEMORY_VARIABLE, Message, Way};
 use crate::render::Surface;
 use crate::text::{counted, parse_size, rough_size, size, typed};
@@ -229,7 +230,12 @@ pub fn overrun(
     call: &Call,
 ) -> Message {
     let held = s.budget.saturating_sub(s.available).saturating_add(s.needs);
-    let mut needs = format!("{} needs at least {}", s.subject, size(held));
+    // With no figure of a plan beside them, these two are all it says.
+    let (least, budget) = match counted {
+        Some(_) => (size(held), size(s.budget)),
+        None => apart(held, s.budget),
+    };
+    let mut needs = format!("{} needs at least {least}", s.subject);
     let mut ways = vec![if s.scratch_in_memory {
         on_disk(&call.with("temp_dir=\"DIR\""))
     } else {
@@ -249,7 +255,6 @@ pub fn overrun(
             ));
         }
     }
-    let budget = size(s.budget);
     let (headline, why) = match surface {
         Surface::Command => (
             "Not enough memory to go on.".to_owned(),

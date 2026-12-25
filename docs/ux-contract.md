@@ -912,7 +912,13 @@ its last line says that nothing happened to the user's files.
   (`out_adjacency`), and the in-adjacency has a cut of its own, which names the exact
   budget. A second refusal needs a list that no sample of the input shows, or a budget
   given to the byte: each run that goes on uses again the plain copy and the finished
-  phases (C-8).
+  phases (C-8), and one that goes on from its identifiers is at the first checkpoint
+  before it does anything else.
+
+  With the scratch held in memory (P-18), what the read writes there counts too, and no
+  sample of the input bounds it: an ingest may also be refused in the middle of its read.
+  It then knows no budget that completes, and names none: its way forward is a disk
+  (`--temp-dir DIR`).
 
   When a reservation past the budget happens anyway (statistics in the file that do
   not match the data, an operation with no bound), the ledger refuses it (P-7), and the
@@ -921,7 +927,7 @@ its last line says that nothing happened to the user's files.
   `smallest_budget_bytes` null, since the run does not know the least that would work.
   Its text says what the run held against what its plan counted; a plan without a
   bound counted nothing to compare, and its sentence stops after the first figure
-  (R1 of `design/preview/refusals.md`):
+  (R1 of `design/preview/refusals.md`), with the decimals that tell it from the budget:
 
 ```console
 ✗ Not enough memory to go on.
@@ -954,8 +960,10 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
   with a larger budget does not write it again. That plan counts what decompresses the
   start of the input. A zstd input of several frames may have a later one with a larger
   window, which only a read of the header of every block would show: the copy is then
-  refused where that frame starts. The budget named there takes the copy past it, on every
-  thread asked for; `at least this`, for a frame after it may have a larger window still.
+  refused where that frame starts. The budget named there takes the copy past it, whatever
+  the threads asked for, since none of them works yet; `at least this`, for a frame after it
+  may have a larger window still. With the scratch held in memory the rest of the copy is
+  not known either: no budget is named, and the way forward is a disk.
 
 - **P-13** A refusal for memory states: the step; what it needs in all on the threads
   it would take, and of that its state and what the state is, with the arithmetic
@@ -980,7 +988,9 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
   Neither is a demand on the threads: `--threads` is the most to take. An ingest takes the
   most that its budget holds, before any work and again at each checkpoint, and is refused
   only when the budget does not hold one. So each budget that its refusal names is for the
-  same command, whatever its `--threads`. When an ingest takes fewer than asked for, its
+  same command, whatever its `--threads`. Integer identifiers whose bitmap does not fit
+  beside the text blocks of all the threads are read again, at the last on one: the ingest
+  may then go on with fewer than the most. When an ingest takes fewer than asked for, its
   plan and one line under its result say so, with what all of them need (O8 of
   `design/preview/operations.md`):
 
