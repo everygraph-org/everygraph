@@ -108,9 +108,18 @@ chooses one from the sources and targets of the first 100 lines (`docs/api-sketc
 | decimal integers, all below 2^64 | `uint64` | `UInt { bits: 64 }`; the value as 8 bytes, big-endian |
 | decimal integers, some negative, all in `int64` | `int64` | `Int { bits: 64 }`; the value with its sign bit flipped as 8 bytes, big-endian, so that the bytes sort as the values |
 | decimal integers, some negative and some above 2^63 − 1 | text | `Utf8`; the bytes of the text. The summary says why |
+| decimal integers, some of whose digits start with a zero (`00100`, `00`, `-01`; not `0` or `-0`) | text | `Utf8`; the bytes of the text. The summary says why, with the first of them |
 | anything else | text | `Utf8`; the kind the dictionary detects (integers, hexadecimal, UUIDs, base58, …) |
 
 A value after the first lines that does not fit the chosen type is an invalid row (step 1).
+`00100` does not fit an integer type: `00100` and `100` are two identifiers, and one would
+disappear. A Parquet column has a type: its integers have no zeros to lose, and its text
+stays text.
+
+**A text that is not an edge list** and looks like one is refused from its first line,
+before the read, until its format is read: a Matrix Market file (`%%MatrixMarket`, in any
+case; #85), whose line of sizes would be an edge, and a KONECT file of two kinds of node
+(`% bip`, then at most the kind of its weights; #984), whose two kinds both count from 1.
 
 **Ids are never reused** (ADR 0003). A node id, once given, names the same identifier
 for the life of the file: through appends, merges and compaction. A node whose events
