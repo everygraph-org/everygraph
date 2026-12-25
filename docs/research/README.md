@@ -16,6 +16,12 @@ the decisive claims). Where it and a report below disagree, the review of 2026-1
 ADRs win. Its working files (method, questions, search logs, queues, plan diff) are in git
 history: `git show 02ef002c:docs/research/review-2026-12/PROTOCOL.md`.
 
+**The generalization handoff of 2026-12**, how far the design reaches beyond today's plan:
+the [proposals](handoff-2026-12/handoff.md), and the answer to them: what exists
+([matrix](handoff-2026-12/matrix.md)), the verdict on each
+([register](handoff-2026-12/register.md)), and what must be true before the two formats
+freeze ([seams](handoff-2026-12/seams.md)). Its boundaries are in ADR 0038.
+
 **The reports of 2026-11** hold the literature behind rules that ADRs, specifications,
 issues and code cite:
 

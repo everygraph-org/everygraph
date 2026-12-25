@@ -357,13 +357,16 @@ manifest when the first segment is appended. After the append of batch `k`, the 
 is `id_k = BLAKE3(id_{k−1} ‖ digest_k)`, the two values as 32 bytes each, where `digest_k`
 is the **batch digest**: the identity, by the rule above, of the lists that batch `k`'s
 run holds, as the append first wrote them, with `n` the node count `n_k` after the batch
-and the directedness of the file. The manifest records each batch digest at the
-append; it is never recomputed. A merge or a compaction writes new runs but keeps the
-manifest's batch digests, so it never changes the identity: a file whose runs were all
-merged keeps its manifest, required bit 0 and `id_k`. `verify` checks a merged run byte
-for byte against the runs it replaced (ADR 0028, A3); that check, not the identity,
-protects stored results against a faulty merge. A result keyed by `id_j`, with `j < k`,
-is a result about a prefix of the current graph.
+and the directedness of the file. That is the rule for a batch that adds events. A batch
+that retracts events, which no version writes yet, takes another tag of 8 bytes in place
+of `"EGGRAPH\0"`, given with the rule for its content: a batch that adds a pair and one
+that retracts it hold the same list, and must not give one identity to two graphs. The
+manifest records each batch digest at the append; it is never recomputed. A merge or a
+compaction writes new runs but keeps the manifest's batch digests, so it never changes the
+identity: a file whose runs were all merged keeps its manifest, required bit 0 and `id_k`.
+`verify` checks a merged run byte for byte against the runs it replaced (ADR 0028, A3);
+that check, not the identity, protects stored results against a faulty merge. A result
+keyed by `id_j`, with `j < k`, is a result about a prefix of the current graph.
 
 A reader serves a stored result only for a graph with the identity in its key, and only
 while its inputs are unchanged: after an append the graph has a new identity, and results
@@ -436,21 +439,22 @@ be read is listed as damaged, and the other results are listed still. `everygrap
 - **The facts of its run** are parameters of its record under `run.`, values written as
   the other parameters are (counts in decimal, reals as Rust's `{}`, `true` or `false`).
   They never enter the key, and a look-up ignores them: a record with facts is found by
-  the same key as one without. A writer refuses a key parameter under `run.` or
-  `schema.`. The facts its operation's entry declares are under their names
-  (`run.iterations`, `run.converged`, `run.components`); the executor's are under names
-  that no entry's fact takes: `run.regime` (`in_memory`, `mapped`, `streamed`),
-  `run.read_mode`, `run.resident_share`, `run.threads`, `run.reserved.<purpose>` (the
-  peak bytes of each purpose of its budget), `run.memory.estimate` and `run.memory.peak`
-  (the plan's estimate and the budget's peak, from which the relative error of
-  `docs/ux-contract.md` P-9 is computed), `run.passes.counted` and `run.passes.made`,
-  `run.bytes_read`, `run.read_ns` (the wall time during which a read of the stream was
-  under way), `run.fixed_ns` (from the start of the call to its first phase),
-  `run.adaptation.<n>.pass`, `.what` and `.why` (the `n`-th change at a pass boundary,
-  from 0), `run.wall_ns` and `run.cpu_ns` (the processor time of the threads of the
-  call's pool from the first phase on). A fact that was not measured is absent, never
-  0: a `run.cpu_ns` of 0 was measured, below the clock's resolution. No fact holds a
-  predicted time. A reader that does not know a fact ignores it.
+  the same key as one without. A writer refuses a key parameter under `run.` or `schema.`.
+  The facts its operation's entry declares are under their names (`run.iterations`,
+  `run.converged`, `run.components`); the executor's are under names that no entry's fact
+  takes: `run.regime` (`in_memory`, `mapped`, `streamed`), `run.read_mode`,
+  `run.resident_share`, `run.threads`, `run.reserved.<purpose>` (the peak bytes of each
+  purpose of its budget), `run.memory.estimate` and `run.memory.peak` (the plan's estimate
+  and the budget's peak, from which the relative error of `docs/ux-contract.md` P-9 is
+  computed), `run.memory.untracked` (the most bytes the process's allocator held beyond
+  the ledger), `run.passes.counted` and `run.passes.made`, `run.bytes_read`, `run.read_ns`
+  (the wall time during which a read of the stream was under way), `run.fixed_ns` (from
+  the start of the call to its first phase), `run.adaptation.<n>.pass`, `.what` and `.why`
+  (the `n`-th change at a pass boundary, from 0), `run.wall_ns` and `run.cpu_ns` (the
+  processor time of the threads of the call's pool from the first phase on). A fact that
+  was not measured is absent, never 0: a `run.cpu_ns` of 0 was measured, below the clock's
+  resolution. No fact holds a predicted time. A reader that does not know a fact ignores
+  it.
 
 **Typed values (kind 10).** A section of kind 10 holds the section of a result with parts
 and its typed parts (below), whose specification (`eg-communities.md`) keeps this form
