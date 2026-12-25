@@ -296,8 +296,9 @@ Each item names the issue that owns it. The order of work is `docs/ROADMAP.md`.
    the matrix's `scale` subset). The path to graphs of 10^11 edges on a workstation of
    64–128 GB and 1–2 TB, in this order: an ingest with an external sort whose scratch
    stays within about 1–2× its output (compressed sorted runs, as webgraph-rs writes
-   them; #1029, then #500); u32 ids to 4.29 G nodes, u64 ids after that (#114); node state on disk when it
-   exceeds the budget (open between a spill and a 2-D layout; r8 E3 decides)
+   them; #1029, then #500); u32 ids to 4.29 G nodes, u64 ids after that (#114); node
+   state on disk when it exceeds the budget (open between a spill and a 2-D layout; r8 E3
+   decides)
    (`docs/research/review-2026-12/REPORT.md` § 6.12). The path covers PageRank and WCC
    first; frontier kernels, Leiden, triangles and the map have no route at 10^10 edges and
    more yet. Disk binds before RAM: today's ingest writes 25–31 B of scratch per edge
