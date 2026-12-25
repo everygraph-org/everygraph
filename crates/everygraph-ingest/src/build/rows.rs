@@ -260,6 +260,7 @@ impl Fingerprints {
     ///
     /// [`BuildError::InputChanged`] unless `bytes` holds a whole number of digests, none
     /// of them 0 (a block never read); [`BuildError::Budget`] if they do not fit.
+    #[cfg(feature = "native")]
     pub(super) fn from_le_bytes(
         memory: &Memory,
         bytes: &[u8],
