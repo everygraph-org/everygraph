@@ -89,7 +89,9 @@ impl Ids {
 pub(crate) struct Nodes<'a, S> {
     dictionary: Dictionary<'a, S>,
     kind: Kind,
-    longest: OnceCell<usize>,
+    /// The bytes of the longest identifier as text, and of an average one, rounded up;
+    /// for integers, held as numbers, 0 and the longest of a sample.
+    text: OnceCell<(usize, u64)>,
 }
 
 impl<'a, S: ByteSource> Nodes<'a, S> {
@@ -102,7 +104,7 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
         Self {
             dictionary,
             kind,
-            longest: OnceCell::new(),
+            text: OnceCell::new(),
         }
     }
 
@@ -122,17 +124,29 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
     /// The bytes the longest identifier takes as text, as [`ids`](Self::ids) holds it;
     /// 0 for integers, held as numbers. Every key is read, once.
     pub(crate) fn longest(&self) -> Result<usize, DictionaryError> {
-        if self.kind != Kind::Text {
-            return Ok(0);
+        Ok(self.sizes()?.0)
+    }
+
+    fn sizes(&self) -> Result<(usize, u64), DictionaryError> {
+        if let Some(&sizes) = self.text.get() {
+            return Ok(sizes);
         }
-        if let Some(&longest) = self.longest.get() {
-            return Ok(longest);
+        let nodes = self.dictionary.len();
+        let (mut longest, mut average) = (0, 0);
+        if self.kind == Kind::Text {
+            let mut total = 0;
+            for id in 0..nodes {
+                let text = self.text(id)?;
+                longest = longest.max(text.capacity());
+                total += text.len() as u64;
+            }
+            average = total.div_ceil(u64::from(nodes).max(1));
+        } else {
+            for id in (0..nodes).step_by((nodes as usize).div_ceil(1000).max(1)) {
+                average = average.max(self.text(id)?.len() as u64);
+            }
         }
-        let mut longest = 0;
-        for id in 0..self.dictionary.len() {
-            longest = longest.max(self.text(id)?.capacity());
-        }
-        Ok(*self.longest.get_or_init(|| longest))
+        Ok(*self.text.get_or_init(|| (longest, average)))
     }
 
     /// The identifier of `id`, as text.
@@ -643,6 +657,36 @@ pub(crate) fn rows_bytes<S: ByteSource>(
     Ok(batch + order)
 }
 
+/// The bytes that `out` takes with the result of `call` on a graph of `rows` nodes and
+/// `edges` edges, `directed` or not, as its format estimates them before any value is known
+/// (`Format::file_bytes`): an integer has no more digits than the number of edges.
+///
+/// # Errors
+///
+/// The keys of the identifiers could not be read.
+pub(crate) fn file_bytes<S: ByteSource>(
+    out: &Path,
+    nodes: &Nodes<'_, S>,
+    call: &Call,
+    (rows, edges, directed): (u64, u64, bool),
+) -> Result<u64, DictionaryError> {
+    let identifier = nodes.sizes()?.1;
+    let digits = |n: u64| u64::from(n.max(1).ilog10()) + 1;
+    let most = [false, true].into_iter().filter_map(|in_lists| {
+        let schema = call.result(Shape { directed, in_lists });
+        let mut columns = vec![("node", nodes.file_type(false), identifier)];
+        columns.extend(schema.columns.iter().filter_map(|c| {
+            let characters = match c.ty {
+                ResultColumnType::Node => identifier,
+                _ => digits(rows.max(edges)),
+            };
+            Some((c.name, file_type(c, nodes)?, characters))
+        }));
+        Some(Format::of(out)?.file_bytes(&columns, rows, BATCH as u64))
+    });
+    Ok(most.max().unwrap_or(0))
+}
+
 /// The decimals of a floating-point column among the rows `rows` shows, 0 for another
 /// column: three significant digits of the smallest non-zero value, and more while two
 /// different values would print alike. Holds the values, 8 bytes a row.
@@ -717,7 +761,7 @@ pub(crate) fn write(
     fill: impl FnOnce(&mut TableWriter, &dyn Fn(TableError) -> Failure) -> Result<(), Failure>,
 ) -> Result<u64, Failure> {
     let format = format_of(path)?;
-    let partial = PathBuf::from(format!("{}.partial", path.display()));
+    let partial = everygraph_io::partial(path);
     let io = |e: &io::Error| failure::io("write", path, e);
     let failed = |e| match e {
         TableError::Memory(e) => refused(&e),

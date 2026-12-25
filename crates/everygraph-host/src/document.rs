@@ -2,8 +2,8 @@
 
 //! The plan documents both surfaces print (`docs/ux-contract.md` § 3.6), with their
 //! words: the engine's document holds the data, and this module writes the keys that
-//! say it to people, `regime.reason`, `regime.read_mode_reason`, each step's `work`
-//! and the words of the refusal ([`message::refusal`]).
+//! say it to people, `regime.reason`, `regime.read_mode_reason`, each step's `work`,
+//! `output.unkept.reason` and the words of the refusal ([`message::refusal`]).
 
 use everygraph_engine::planner::{BuildPlan, BuildSite, Plan};
 use serde_json::{Map, Value};
@@ -63,6 +63,10 @@ pub fn worded(mut engine: Value, asked: PythonCall<'_>) -> Value {
             let work = message::work(&step["how"]);
             *step = after(step, "memory_bytes", "work", work.into());
         }
+    }
+    if let Some(reason) = message::will_not_keep(&engine) {
+        engine["output"]["unkept"] =
+            after(&engine["output"]["unkept"], "code", "reason", reason.into());
     }
     if !engine["refusal"].is_null() {
         engine["refusal"] = message::refusal(&engine["refusal"], asked);

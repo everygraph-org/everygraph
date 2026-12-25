@@ -461,7 +461,7 @@ impl Shared {
             info.set_item("plan_text", explain(&doc, Surface::Python, true, given_in))?;
             // The user's progress function runs here: not the engine's fixed cost.
             clock.leave_out(|| on_event.call1(("plan", &document, None::<u64>, 0.0, 0)))?;
-            PyResult::Ok(())
+            PyResult::Ok(doc)
         };
         if *dry_run {
             note(&plan)?;
@@ -480,7 +480,10 @@ impl Shared {
                 return Err(kernels::refused(refusal, asked, elsewhere).into_err(py));
             }
         };
-        note(grant.plan())?;
+        let doc = note(grant.plan())?;
+        if let Some(reason) = doc["output"]["unkept"]["reason"].as_str() {
+            clock.leave_out(|| on_event.call1(("unkept", reason, None::<u64>, 0.0, 0)))?;
+        }
         let plan = grant.plan();
         let budget = grant.budget();
         let last = plan.phases().last().map_or(op.name(), |p| p.name);

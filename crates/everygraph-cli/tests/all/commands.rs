@@ -2486,6 +2486,8 @@ fn golden_transcripts() {
     let terminal: &[&[&str]] = &[
         &["run", "pagerank", "g.eg", "--top", "3"],
         &["run", "bfs", "g.eg", "a"],
+        // A result that is never kept, weighed by a column.
+        &["run", "communities", "w.eg", "--top", "3"],
         &["info", "g.eg"],
         &["explain", "components", "g.eg", "--memory", "1GB"],
         &["run", "degrees", "w.eg", "--top", "3"],

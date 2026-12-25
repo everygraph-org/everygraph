@@ -4,6 +4,7 @@
 //! (CONTRIBUTING.md, "Tests").
 
 mod commands;
+mod disk;
 mod ingest;
 mod support;
 mod verify;

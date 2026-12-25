@@ -22,7 +22,7 @@ use everygraph_core::{ByteSource, WriteError};
 use everygraph_format::container::{
     Container, ContainerError, Kind, Provenance, ResultKey, Writer,
 };
-use everygraph_io::{FileSink, FileSource, MmapSource, persist};
+use everygraph_io::{FileSink, FileSource, MmapSource, can_create, partial, persist};
 use everygraph_oracle::rng::SplitMix64;
 
 /// Set in the child process of the kill test, to the file it writes.
@@ -144,6 +144,23 @@ fn a_file_sink_holds_its_file_alone_in_the_process() {
     );
     drop(append);
     FileSink::open(&link).unwrap();
+}
+
+#[test]
+fn the_check_of_an_output_leaves_its_directory_as_it_was() {
+    let dir = scratch("can-create");
+    let entries = || fs::read_dir(&dir).unwrap().count();
+    let out = dir.join("rows.csv");
+    can_create(&out).unwrap();
+    assert_eq!(entries(), 0);
+    // The temporary file of another writer, or of a stopped run, keeps its bytes.
+    fs::write(partial(&out), b"another's").unwrap();
+    can_create(&out).unwrap();
+    assert_eq!(fs::read(partial(&out)).unwrap(), b"another's");
+    let kind = |path: &Path| can_create(path).unwrap_err().kind();
+    assert_eq!(kind(&dir), ErrorKind::IsADirectory);
+    assert_eq!(kind(&dir.join("none/rows.csv")), ErrorKind::NotFound);
+    assert_eq!(entries(), 1);
 }
 
 /// Set in the child of the persist test, which runs in the test's directory.

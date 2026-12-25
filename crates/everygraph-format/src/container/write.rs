@@ -28,8 +28,8 @@ const _: () = assert!(MIN_PADDING == 16);
 /// table of contents refers to is ever written again; [`commit`](Self::commit) makes
 /// them part of the file. Until then the file reads exactly as before, whatever happens
 /// to the process or the machine. The writer can commit several times; each commit is
-/// one generation. A failed write poisons the writer ([`ContainerError::Poisoned`]):
-/// open the file again to go on.
+/// one generation. A failed write poisons the writer ([`ContainerError::Poisoned`]) and
+/// gives the file its length of before: open the file again to go on.
 ///
 /// One writer at a time: two writers updating the same file at once overwrite each
 /// other's appended sections. The sink keeps them apart: `everygraph_io::FileSink`
@@ -48,6 +48,9 @@ pub struct Writer<S: ByteSink> {
     position: u64,
     changed: bool,
     poisoned: bool,
+    /// The length of the file before what is not committed, which a failure gives back;
+    /// `None` once a commit has begun its header block: that commit may be on the disk.
+    length_before: Option<u64>,
 }
 
 impl<S: ByteSink> Writer<S> {
@@ -71,6 +74,7 @@ impl<S: ByteSink> Writer<S> {
             position: HEADER_BYTES,
             changed: true,
             poisoned: false,
+            length_before: Some(HEADER_BYTES),
         })
     }
 
@@ -122,6 +126,7 @@ impl<S: ByteSink> Writer<S> {
             });
         }
         Ok(Self {
+            length_before: Some(sink.len()),
             sink,
             entries,
             generation: header.generation,
@@ -424,33 +429,42 @@ impl<S: ByteSink> Writer<S> {
             toc_hash: *blake3::hash(&toc).as_bytes(),
         };
         toc.resize(small(end - toc_offset), 0);
-        let steps = |sink: &mut S| -> Result<(), WriteError> {
+        let mut steps = || -> Result<(), WriteError> {
+            let sink = &mut self.sink;
             sink.write_at(toc_offset, &toc)?;
             sink.set_len(end)?;
             sink.sync()?;
+            self.length_before = None;
             sink.write_at(
                 u64::from(header.block) * BLOCK,
                 &layout::encode_header(&header),
             )?;
             sink.sync()
         };
-        if let Err(e) = steps(&mut self.sink) {
-            self.poisoned = true;
+        if let Err(e) = steps() {
+            self.poison();
             return Err(e.into());
         }
         self.generation = header.generation;
         self.newest_block = Some(header.block);
         self.position = end;
+        self.length_before = Some(end);
         self.changed = false;
         Ok(self.generation)
     }
 
     /// Makes the writer refuse every further change and commit, as a failed write
-    /// does ([`ContainerError::Poisoned`]), so the file keeps reading as its last commit.
-    /// For a caller whose work of many sections failed half-way, such as a result whose
-    /// parts are not all written.
+    /// does ([`ContainerError::Poisoned`]), so the file keeps reading as its last commit,
+    /// and gives the file its length of before what was not committed. For a caller whose
+    /// work of many sections failed half-way, such as a result whose parts are not all
+    /// written.
     pub fn poison(&mut self) {
         self.poisoned = true;
+        if let Some(len) = self.length_before.take() {
+            // A cut that fails leaves bytes that no reader reads (spec § 7) and that the
+            // next commit writes over: the failure that led here is the one to report.
+            let _ = self.sink.set_len(len);
+        }
     }
 
     /// The sink.
@@ -496,7 +510,7 @@ impl<'w, S: ByteSink> SectionWriter<'w, S> {
             .sink
             .write_at(self.entry.offset + self.entry.len, bytes)
         {
-            self.writer.poisoned = true;
+            self.writer.poison();
             return Err(e.into());
         }
         self.hasher.update(bytes);
@@ -542,7 +556,7 @@ impl<'w, S: ByteSink> SectionWriter<'w, S> {
         let padded = padded(self.entry.offset, self.entry.len);
         let padding = small(padded - end);
         if let Err(e) = self.writer.sink.write_at(end, &ZEROS[..padding]) {
-            self.writer.poisoned = true;
+            self.writer.poison();
             return Err(e.into());
         }
         self.entry.hash = *self.hasher.finalize().as_bytes();

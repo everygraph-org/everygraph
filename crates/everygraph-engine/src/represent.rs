@@ -715,6 +715,8 @@ mod tests {
             }),
             hints: Hints::default(),
             in_memory: true,
+            read_only: false,
+            table_bytes: 0,
             stored: None,
         }
     }

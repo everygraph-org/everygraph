@@ -127,7 +127,7 @@ fn machine() -> Machine {
         memory: None,
         storage: Some(Storage {
             memory_backed: false,
-            free_bytes: 1 << 40,
+            free_bytes: Some(1 << 40),
         }),
         pages: Rounding::NONE,
     }
@@ -1425,6 +1425,8 @@ fn counted_graph(
         in_size: None,
         hints: everygraph_engine::hints::Hints::default(),
         in_memory: false,
+        read_only: false,
+        table_bytes: 0,
         stored: None,
     }
 }

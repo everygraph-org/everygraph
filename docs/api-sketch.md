@@ -900,8 +900,10 @@ names chosen then.
   left-aligned, numbers right-aligned with thousands separators; one footer line always
   follows. A table of more than 10 rows shows its first five rows, a row of `…`, and its
   last row. The footer says how many rows are shown of how many, how they are ordered
-  (§ 2.12), and anything from § 2.5. If the grid would pass 80 columns, identifiers are
-  shortened in the middle — on display only.
+  (§ 2.12), and anything from § 2.5. A result of a graph in a file that the file does
+  not keep has one more line: `not kept in g.eg: the next call computes it again`. If
+  the grid would pass 80 columns, identifiers are shortened in the middle — on display
+  only.
 - **Nothing printed starts work.** A text form shows what is known; a total that would
   need a pass over the graph (a view's counts, the distinct neighbors of a node in a
   view) is left out until it has been computed.
@@ -1021,9 +1023,10 @@ The exact text of a refusal, as an example of the pattern, is in story 8.
 - A hit is not silent: the phase is shown as `kept`, `meta["cached"]` is `True`, and the
   command prints `full result: transfers.eg (cached)`.
 - There is no hidden cache directory in a home folder (`api.md` Choice 1).
-- If the graph file cannot be written (a read-only medium), a result is returned and not
-  kept, and a warning says so (`read-only`, `docs/ux-contract.md` § 6.2); keeping it for
-  the session is 0.2's (#81).
+- If the graph file cannot be written (a read-only medium) or its disk has no room for
+  the result, the result is returned and not kept, and a warning says so (`read-only`,
+  `docs/ux-contract.md` § 6.2), before the work when the plan knows it; keeping it for the
+  session is 0.2's (#81).
 
 **Approximate results** (decided 2026-11-25, `design/DECISIONS.md`, "Approximate
 results"). No operation in 0.1 is approximate; when the sampled methods of #52 arrive,

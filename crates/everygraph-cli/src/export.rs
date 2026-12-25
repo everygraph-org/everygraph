@@ -22,7 +22,6 @@ use serde_json::json;
 use crate::args::Common;
 use crate::failure::{self, Failure, usage};
 use crate::graph;
-use crate::ingest::is_graph;
 use crate::machine::{Limits, Machine};
 use crate::progress::{self, Lines};
 use crate::render::{counted, size};
@@ -87,9 +86,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let started = Instant::now();
     let out = common.out.as_deref().unwrap_or(path);
     let format = table::format_of(out)?;
-    if out.exists() && !common.overwrite {
-        return Err(failure::output_exists(out, is_graph(out)));
-    }
+    failure::can_create(out, common.overwrite)?;
     let machine = Machine::probe();
     let (budget, memory) = machine.accountant(common, machine.threads(common), path)?;
     let limits = (budget, machine.total());

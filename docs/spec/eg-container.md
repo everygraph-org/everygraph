@@ -645,9 +645,13 @@ for a new file):
 4. **Sync.** The commit is durable when this returns.
 
 **A failed write or sync.** If any write, length change or sync fails, the commit is not
-acknowledged and the writer is **poisoned**: it does nothing more, and the file must be
-opened again to go on. In particular a sync that returned an error is never retried and
-then trusted: after a failed `fsync`, Linux may mark the dirty pages it could not write
+acknowledged and the writer is **poisoned**: it gives the file the length it had before
+what is not committed (after its last commit, or when it was opened), does nothing more,
+and the file must be opened again to go on. That cut frees the disk that a commit
+filled; it is not made once the commit has begun step 3, since that commit may then be
+the file's state, and when it fails the bytes stay past the committed end, where § 7
+allows them. In particular a sync that returned an error is never retried and then
+trusted: after a failed `fsync`, Linux may mark the dirty pages it could not write
 clean, report success on the next call, and keep serving from the page cache bytes that
 never reached the disk (the "fsyncgate" behaviour; Rebello et al., *Can Applications
 Recover from fsync Failures?*, USENIX ATC 2020). So reopening is not "reading what is on
@@ -776,9 +780,10 @@ from the TOC alone (`Container::reclaimable_bytes`).
 ## 11. Memory maps and concurrent use
 
 A writer only ever writes the header block of step 3 and bytes at or after the
-committed end, and only ever shortens the file to the TOC's padded end, which is at or
-after the committed end of every earlier commit. So for a reader of any earlier commit,
-the bytes from 8192 to that commit's committed end never change while it reads.
+committed end, and only ever shortens the file to the TOC's padded end or, after a
+failure, to its length of before (§ 8), each at or after the committed end of every
+earlier commit. So for a reader of any earlier commit, the bytes from 8192 to that
+commit's committed end never change while it reads.
 
 That is what makes reading during an update safe, under the invariant of
 `design/DECISIONS.md` ("Memory-mapped files are read through a safe constructor"): a

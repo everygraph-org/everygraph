@@ -11,10 +11,11 @@ use std::fmt;
 
 use everygraph_core::{ByteSink, ByteSource, ReadError, widen};
 
+use super::layout::padded;
 use super::read::{Container, Section};
 use super::result::ResultKey;
 use super::write::Writer;
-use super::{ContainerError, Kind, Provenance};
+use super::{BLOCK, ContainerError, Kind, Provenance};
 use crate::columns::{
     ColumnError, ColumnLayout, ColumnReader, ColumnSpec, ColumnStats, ColumnType, ColumnWriter,
     MAX_RESULT_LAYOUT_BYTES, STATS_LEN, SectionNames,
@@ -396,6 +397,23 @@ impl<S: ByteSource> Container<S> {
             descriptor,
         })
     }
+}
+
+/// Bytes of the longest section names of a result and of their entries in the table of
+/// contents, each (spec § 4 and § 6): 72 bytes, and `results/<operation>/<32 digits>/layout/<column>`.
+const RESULT_ENTRY: u64 = 200;
+
+/// The most that a file grows by when it keeps a result of `columns` columns and `rows`
+/// rows whose values take `values` bytes, committed by a [`Writer`]: `table` is the
+/// length of its table of contents ([`Container::table_bytes`]), which each commit writes
+/// again. Counted in blocks: the record; for each column its layout and its statistics,
+/// the head and the tail of its Arrow file, and the head and the padding of each batch.
+#[must_use]
+pub fn result_room(table: u64, columns: u64, rows: u64, values: u64) -> u64 {
+    let batches = rows.div_ceil(ColumnType::UInt64.default_batch_rows());
+    let blocks = 1 + columns * (4 + 2 * batches);
+    let table = table + (1 + 3 * columns) * RESULT_ENTRY;
+    values + blocks * BLOCK + padded(0, table)
 }
 
 impl<S: ByteSink> Writer<S> {

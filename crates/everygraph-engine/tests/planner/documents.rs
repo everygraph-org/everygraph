@@ -67,7 +67,7 @@ fn plans_and_refusals_are_valid_against_the_closed_schemas() {
             scratch_from: Origin::Default,
             scratch_storage: Some(Storage {
                 memory_backed: false,
-                free_bytes: 1 << 40,
+                free_bytes: Some(1 << 40),
             }),
             output: Some(std::path::Path::new("e.eg")),
             output_storage: None,

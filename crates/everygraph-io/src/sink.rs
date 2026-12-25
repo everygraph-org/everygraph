@@ -15,7 +15,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use everygraph_core::{ByteSink, ByteSource, ReadError, SEGMENT_ALIGN, WriteError};
 
@@ -519,6 +519,44 @@ fn open_claimed(
     let file = options.create(true).truncate(false).open(path)?;
     let claim = Claim::take(&file, used_for)?;
     Ok((file, claim))
+}
+
+/// The temporary name `PATH.partial` beside `path`, under which an output is written until
+/// it is whole ([`persist`]).
+#[must_use]
+pub fn partial(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".partial");
+    name.into()
+}
+
+/// Checks that an output can be created at `path`, before the work that makes it: its
+/// [`partial`] file is opened for writing, and removed again when it was not there. One that
+/// was there, left by a stopped run or being written by another, is not changed; a writer
+/// that opens it between the two steps of this check loses its name.
+///
+/// # Errors
+///
+/// `path` is a directory, which no file replaces, or the file cannot be created or written.
+pub fn can_create(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            "Is a directory",
+        ));
+    }
+    let partial = partial(path);
+    let mut options = OpenOptions::new();
+    match options.write(true).create_new(true).open(&partial) {
+        Ok(file) => {
+            drop(file);
+            std::fs::remove_file(partial)
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            options.create_new(false).open(partial).map(drop)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Gives the file `partial` the name `destination`, replacing what had that name, and

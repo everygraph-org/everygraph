@@ -603,7 +603,7 @@ class Graph(Operations):
         if unkept is not None:
             message, continuing = _native.unkept(where, unkept)
             events.warning("read-only", message, unkept, continuing)
-            warnings.warn(_native.warning_text(message, unkept, continuing), RuntimeWarning, stacklevel=3)
+            warnings.warn(_native.warning_text(message, unkept, continuing), RuntimeWarning, stacklevel=4)
         meta = self._meta(operation, parameters, took, peak, cached=cached, plan=plan.to_dict(), **info, **more)
         kept = self.file is not None and unkept is None and plan.to_dict()["output"]["kind"] == "result"
         output = {"path": str(self.file), "kind": "result", "bytes": plan.estimate["output_bytes"]["value"]} if kept \
@@ -612,7 +612,9 @@ class Graph(Operations):
                       estimate=estimate)
         if progress is True and (events.shown or took >= T_PLAN or cached):
             print(_native.phase_line(operation, detail, None if cached else took), end="", file=sys.stderr)
-        return Table(table, meta, order)
+        last = None if kept or cached or not self.file else \
+            f"not kept in {self.file.name}: the next call computes it again"
+        return Table(table, meta, order, last=last)
 
     def _read_summary(self, path: pathlib.Path, took: float) -> str:
         file = str(self.file) if self.file else None

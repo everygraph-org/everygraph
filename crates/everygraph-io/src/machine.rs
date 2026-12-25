@@ -36,22 +36,66 @@ fn affine_cores() -> Option<NonZeroUsize> {
     NonZeroUsize::new(cores.len())
 }
 
-/// The storage that holds `dir`: whether it is memory-backed (as [`crate::memory_backed`]
-/// says) and the bytes free there. `None` where it cannot be read, and on platforms
-/// other than Linux and macOS.
+/// Whether the files or directories `a` and `b` are on one file system, whatever their
+/// paths, so that they share its free bytes: their device is the same. False where the
+/// platform does not say it, or [`storage`] says nothing, and for two subvolumes of btrfs
+/// or two datasets of a ZFS pool, which share their free bytes and not their device.
 #[must_use]
-pub fn storage(dir: &Path) -> Option<Storage> {
+pub fn same_disk(a: &Path, b: &Path) -> bool {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let fs = rustix::fs::statvfs(dir).ok()?;
+        use std::os::unix::fs::MetadataExt;
+        let device = |path| {
+            std::fs::metadata(path)
+                .ok()
+                .map(|m: std::fs::Metadata| m.dev())
+        };
+        device(a).is_some_and(|a| device(b) == Some(a))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
+/// The storage that holds the file or directory `path`: whether it is memory-backed (as
+/// [`crate::memory_backed`] says) and the bytes free there. `None` where it cannot be
+/// read, and on platforms other than Linux and macOS.
+#[must_use]
+pub fn storage(path: &Path) -> Option<Storage> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let fs = rustix::fs::statvfs(path).ok()?;
         Some(Storage {
-            memory_backed: crate::memory_backed(dir),
-            free_bytes: fs.f_bavail.saturating_mul(fs.f_frsize),
+            memory_backed: crate::memory_backed(path),
+            free_bytes: free_bytes(fs.f_blocks, fs.f_bavail, fs.f_frsize),
         })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = dir;
+        let _ = path;
         None
+    }
+}
+
+/// The free bytes of a file system of `blocks` blocks of `size` bytes, `free` of them free
+/// to this user. One that reports no blocks at all does not say its size.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn free_bytes(blocks: u64, free: u64, size: u64) -> Option<u64> {
+    (blocks > 0).then(|| free.saturating_mul(size))
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::free_bytes;
+
+    /// A mount without a size needs a privilege: the rule is checked on its figures.
+    #[test]
+    fn a_file_system_without_a_size_has_unknown_free_bytes_and_a_full_one_none() {
+        assert_eq!(free_bytes(0, 0, 4096), None);
+        assert_eq!(free_bytes(64, 0, 4096), Some(0));
+        assert_eq!(free_bytes(64, 3, 4096), Some(3 * 4096));
+        assert_eq!(free_bytes(u64::MAX, u64::MAX, 4096), Some(u64::MAX));
     }
 }

@@ -770,7 +770,10 @@ struct Direction<'a, S> {
     lists: &'a Adjacency<'a>,
     side: &'a Side<'a, S>,
     memory: &'a Memory,
+    /// The list of a node in its first `degree` entries. It is not cut to them: a buffer
+    /// that keeps its length is allocated and reserved again for a longer list only.
     list: Vec<u32>,
+    degree: usize,
     held: Reservation,
     /// The next weights, and the place of the next one.
     piece: NodeArray<f64>,
@@ -793,6 +796,7 @@ impl<'a, S: ByteSource> Direction<'a, S> {
             side,
             memory,
             list: Vec::new(),
+            degree: 0,
             held: Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous),
             piece: NodeArray::try_from_fn(memory, PURPOSE, piece, |_| 0.0)?,
             at: piece,
@@ -803,9 +807,13 @@ impl<'a, S: ByteSource> Direction<'a, S> {
     /// Decodes the list of `v`.
     fn decode(&mut self, v: u32) -> Result<(), RunError> {
         let decoded = (self.lists).neighbors(NodeId::new(v), &mut self.list, &mut self.held);
-        let degree = decoded.map_err(list_error)?.len();
-        self.list.truncate(degree);
+        self.degree = decoded.map_err(list_error)?.len();
         Ok(())
+    }
+
+    /// Entry `i` of the list decoded.
+    fn entry(&self, i: usize) -> Option<u32> {
+        self.list[..self.degree].get(i).copied()
     }
 
     /// The weight of the next entry.
@@ -834,7 +842,7 @@ fn merge<'w, S: ByteSource>(
     b.decode(v)?;
     let (mut p, mut q) = (0, 0);
     loop {
-        let (s, t) = (a.list.get(p).copied(), b.list.get(q).copied());
+        let (s, t) = (a.entry(p), b.entry(q));
         let Some(next) = s.into_iter().chain(t).min() else {
             return Ok(());
         };
@@ -879,4 +887,86 @@ fn in_pieces(
     });
     let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
     failed.map_or(Ok(()), |(_, e)| Err(e))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    use everygraph_core::{Budget, InsufficientBudget, MemoryAccountant, MemorySource};
+    use everygraph_format::adjacency::encode;
+
+    use super::*;
+
+    /// A budget that counts the reservations made in it.
+    struct Counting {
+        budget: Budget,
+        reservations: AtomicUsize,
+    }
+
+    impl MemoryAccountant for Counting {
+        fn try_reserve(
+            &self,
+            purpose: &'static str,
+            kind: MemoryKind,
+            bytes: u64,
+        ) -> Result<(), InsufficientBudget> {
+            self.reservations.fetch_add(1, Relaxed);
+            self.budget.try_reserve(purpose, kind, bytes)
+        }
+
+        fn release(&self, purpose: &'static str, kind: MemoryKind, bytes: u64) {
+            self.budget.release(purpose, kind, bytes);
+        }
+
+        fn available(&self) -> u64 {
+            self.budget.available()
+        }
+    }
+
+    /// A task makes a reservation for a list longer than each before it, and for no other;
+    /// after each list, a long one after short ones too, the ledger holds what the buffers
+    /// can hold.
+    #[test]
+    fn a_task_reserves_again_only_for_a_longer_list() {
+        let degrees = [3_u32, 1, 2, 3, 0, 1, 500, 2, 0, 499, 500, 1, 700, 4, 700];
+        let mut offsets = vec![0_u64];
+        for d in degrees {
+            offsets.push(offsets[offsets.len() - 1] + u64::from(d));
+        }
+        let nodes = 1000 - 15;
+        offsets.extend([offsets[15]; 1000 - 15]);
+        let targets: Vec<u32> = degrees.iter().flat_map(|&d| nodes - d..nodes).collect();
+        let encoded = encode(&offsets, &targets).unwrap();
+        let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+        let lists = Adjacency::new(&index, &encoded.data).unwrap();
+
+        let ledger = Arc::new(Counting {
+            budget: Budget::unlimited(),
+            reservations: AtomicUsize::new(0),
+        });
+        let memory = Memory::new(Arc::clone(&ledger) as Arc<dyn MemoryAccountant>);
+        let side = (&lists, Side::<MemorySource>::One);
+        let mut task = Direction::of(&side, [0, 1000], &memory).unwrap();
+        let (piece, before) = (ledger.budget.used(), ledger.reservations.load(Relaxed));
+        let mut longest = Vec::new();
+        for (v, d) in (0..).zip(degrees) {
+            task.decode(v).unwrap();
+            let list: Vec<u32> = (0..).map_while(|i| task.entry(i)).collect();
+            assert_eq!(list, (nodes - d..nodes).collect::<Vec<_>>(), "node {v}");
+            if d > longest.last().copied().unwrap_or(0) {
+                longest.push(d);
+            }
+            assert_eq!(
+                ledger.reservations.load(Relaxed) - before,
+                longest.len(),
+                "node {v}"
+            );
+            let buffer = widen(task.list.capacity() * size_of::<u32>());
+            assert_eq!(ledger.budget.used() - piece, buffer, "node {v}");
+        }
+        assert_eq!(longest, [3, 500, 700]);
+        drop(task);
+        assert_eq!(ledger.budget.used(), 0);
+    }
 }

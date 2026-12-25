@@ -10,6 +10,9 @@ pub struct Storage {
     /// Whether the file system is held in memory (`tmpfs`, `ramfs`): its files are
     /// memory (P-18).
     pub memory_backed: bool,
-    /// Bytes a process can still write there.
-    pub free_bytes: u64,
+    /// Bytes a process can still write there; `None` when the file system does not say
+    /// how large it is (a `tmpfs` without a limit, some FUSE and overlay mounts). The
+    /// room is then unknown, not 0: a plan refuses nothing and leaves nothing out for
+    /// room there, and its document gives `null`.
+    pub free_bytes: Option<u64>,
 }

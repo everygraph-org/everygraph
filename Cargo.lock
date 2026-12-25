@@ -494,6 +494,7 @@ dependencies = [
  "everygraph-io",
  "everygraph-kernels",
  "everygraph-map",
+ "everygraph-oracle",
  "flate2",
  "parquet",
  "serde_json",

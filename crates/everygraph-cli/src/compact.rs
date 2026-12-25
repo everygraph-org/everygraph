@@ -22,7 +22,6 @@ use serde_json::json;
 use crate::args::{Common, Progress};
 use crate::failure::{self, Failure};
 use crate::graph;
-use crate::ingest::is_graph;
 use crate::progress::{self, Lines};
 use crate::render::{counted, size};
 use crate::table::Partial;
@@ -82,9 +81,7 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
         real(out).is_none() || real(out) != real(path)
     });
     if let Some(out) = out {
-        if out.exists() && !common.overwrite {
-            return Err(failure::output_exists(out, is_graph(out)));
-        }
+        failure::can_create(out, common.overwrite)?;
     }
     let busy = |e: io::Error| {
         if e.kind() == io::ErrorKind::ResourceBusy {
@@ -109,7 +106,7 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
     };
     let file = graph::container(path)?;
     let destination = out.cloned().unwrap_or_else(|| path.to_path_buf());
-    let partial = PathBuf::from(format!("{}.partial", destination.display()));
+    let partial = everygraph_io::partial(&destination);
     let sink = FileSink::create(&partial).map_err(|e| failure::io("write", &partial, &e))?;
     let mut guard = Partial(Some(partial.clone()));
     let lines = Lines::new(crate::render::stderr().progress(common.plain()));

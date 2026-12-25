@@ -90,6 +90,6 @@ fn the_storage_of_a_directory_says_whether_it_is_memory_and_its_free_bytes() {
     let s = storage(&dir).expect("statvfs of the scratch directory");
     // Memory-backed exactly when `memory_backed` says so, as the plan's scratch needs.
     assert_eq!(s.memory_backed, memory_backed(&dir), "{s:?}");
-    assert!(s.free_bytes > 0, "{s:?}");
+    assert!(s.free_bytes.is_none_or(|free| free > 0), "{s:?}");
     assert!(storage(std::path::Path::new("/no/such/directory")).is_none());
 }

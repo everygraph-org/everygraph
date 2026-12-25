@@ -102,6 +102,11 @@ pub struct GraphFacts {
     /// tables and no index of the page cache, and no stream reads them. `of` says a
     /// file, the side that counts more: the caller of a graph in memory says so.
     pub in_memory: bool,
+    /// Whether the file cannot be written: no result is kept in it.
+    pub read_only: bool,
+    /// Bytes of the file's table of contents, which the commit of a result writes again;
+    /// 0 when the caller does not count it.
+    pub table_bytes: u64,
     /// What the data part of the file offers a stream; `None` where the caller offers
     /// none, and for a graph in memory.
     pub stored: Option<Stored>,
@@ -161,6 +166,8 @@ impl GraphFacts {
             in_size: None,
             hints: Hints::default(),
             in_memory: false,
+            read_only: false,
+            table_bytes: 0,
             stored: None,
         }
     }
@@ -238,6 +245,10 @@ pub struct Request {
     /// result: the rows a command prints. The plan counts them in a stage after the run
     /// ([`Stage::name`] `result`), where the run's working memory is free.
     pub after: u64,
+    /// Bytes that the call writes once the run is done to the disk of the graph's file:
+    /// an output there, which the caller has checked against its free bytes. They go
+    /// first: the result is kept in what they leave.
+    pub output: u64,
     /// Choices forced by the caller.
     pub force: Force,
 }

@@ -125,16 +125,17 @@ pub fn kernel_json() -> serde_json::Value {
 }
 
 /// What the machine has (P-2): the cores and the memory this process may use, and the
-/// storage of `dir`. The page rounding is [`TEST_PAGE_VARIABLE`]'s where it is set.
+/// storage of the file or directory at `path`. The page rounding is
+/// [`TEST_PAGE_VARIABLE`]'s where it is set.
 #[must_use]
-pub fn machine(dir: Option<&Path>) -> Machine {
+pub fn machine(path: Option<&Path>) -> Machine {
     let real = everygraph_io::PAGES.rounding();
     let asked = std::env::var(TEST_PAGE_VARIABLE).ok();
     Machine {
         cores: everygraph_io::physical_cores(),
         hardware_threads: std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
         memory: everygraph_io::SystemMemoryProbe::new().probe().ok(),
-        storage: dir.and_then(everygraph_io::storage),
+        storage: path.and_then(everygraph_io::storage),
         pages: asked.and_then(|v| test_page(&v, real)).unwrap_or(real),
     }
 }
@@ -489,6 +490,8 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
         let kept =
             run::kept(lists.file, op, graph.directed(), graph.nodes()).map_err(PlanError::Run)?;
         facts.kept = kept.is_some();
+        facts.read_only = self.file.path().is_some_and(read_only);
+        facts.table_bytes = lists.file.table_bytes();
         // A call plans against what the process's ledger has left, beside what this graph
         // and its session hold already, which the plan counts (ADR 0031, "Promise 2").
         let request = session.request(&lists, request).within(root, own);
@@ -496,6 +499,14 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
             .map(|p| p.with_measured(kept))
             .map_err(PlanError::Refused)
     }
+}
+
+/// Whether the system refuses this process a write to the file at `path`: it is opened for
+/// one, and nothing is written. A file that another writer holds is not refused so.
+fn read_only(path: &Path) -> bool {
+    use io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
+    let opened = File::options().write(true).open(path);
+    opened.is_err_and(|e| matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem))
 }
 
 /// Why a call could not be planned.
@@ -513,9 +524,10 @@ pub enum PlanError {
 ///
 /// # Errors
 ///
-/// Why the result could not be kept, in words. A file that another writer holds is
-/// refused at once, with what `FileSink::open` says of it: nothing waits
-/// (`design/DECISIONS.md`, "A second writer on a graph file is refused").
+/// Why the result could not be kept, in words; the file then has its length of before
+/// ([`Writer::poison`]). A file that another writer holds is refused at once, with what
+/// `FileSink::open` says of it: nothing waits (`design/DECISIONS.md`, "A second writer on a
+/// graph file is refused").
 pub fn keep<S: ByteSource + Sync>(
     file: &GraphFile<S>,
     op: &Call,
@@ -552,10 +564,17 @@ pub fn keep<S: ByteSource + Sync>(
         ..Provenance::default()
     };
     let directed = file.graph.directed();
-    par::in_call(|| run::store(&mut writer, op, (graph, directed), &about, output, memory))
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-    writer.commit().map(drop).map_err(|e| e.to_string())
+    let kept = par::in_call(|| {
+        run::store(&mut writer, op, (graph, directed), &about, output, memory)
+            .map_err(|e| e.to_string())?;
+        writer.commit().map(drop).map_err(|e| e.to_string())
+    });
+    let kept = kept.map_err(|e| e.to_string()).flatten();
+    if kept.is_err() {
+        // Also when it is the memory that failed, between two sections.
+        writer.poison();
+    }
+    kept
 }
 
 #[cfg(test)]

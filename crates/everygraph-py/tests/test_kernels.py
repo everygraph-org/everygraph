@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import random
 import re
 import sys
@@ -497,11 +498,51 @@ def test_a_result_is_returned_at_once_when_another_writer_holds_the_file(tmp_pat
         assert not worker.is_alive(), "the call waits for the other writer"
     result, caught = got["result"], got["caught"]
     [warned] = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert warned.filename == __file__, "the warning names the caller's line"
     assert re.match(r"The result could not be kept in .*g\.eg: .*; run again once it has finished\.", str(warned.message))
     assert [e["code"] for e in events if e["event"] == "warning"] == ["read-only"]
     assert result.num_rows == 4 and result.meta["cached"] is False
+    last = "not kept in g.eg: the next call computes it again"
+    assert [repr(t).splitlines()[-1] for t in (result, result.top(2))] == [last, last]
     assert g.kcore(progress=False).meta["cached"] is False
     assert g.kcore(progress=False).meta["cached"] is True
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a user that a file's mode holds")
+def test_a_file_that_cannot_keep_a_result_is_said_before_the_work(tmp_path, validate):
+    path = write_edges(tmp_path / "e.csv", [(0, 1), (1, 2), (2, 0), (2, 3)])
+    eg.read(path, out=tmp_path / "g.eg", progress=False)
+    # A result that no file keeps is said under its table (U5 of `design/preview/first-use.md`).
+    last = "not kept in g.eg: the next call computes it again"
+    g = eg.open(tmp_path / "g.eg")
+    assert repr(g.communities(progress=False)).splitlines()[-1] == last
+    assert last not in repr(g.kcore(progress=False)) and last not in repr(g.kcore(progress=False))
+    assert last not in repr(eg.read(path, progress=False).communities(progress=False))
+    before = (tmp_path / "g.eg").read_bytes()
+    (tmp_path / "g.eg").chmod(0o444)
+    g, events = eg.open(tmp_path / "g.eg"), []
+    line = "The result will not be kept in g.eg: the file cannot be written."
+    with pytest.warns(RuntimeWarning) as caught:
+        result = g.pagerank(progress=events.append)
+    assert [(str(w.message), w.filename) for w in caught] == [(line, __file__)]
+    for event in events:
+        validate(event, "urn:everygraph:schema:event:1")
+    assert [(e["event"], e.get("message")) for e in events[:3]] == [("plan", None), ("warning", line), ("phase", None)]
+    assert result.num_rows == 4 and repr(result).splitlines()[-1] == last
+    assert (tmp_path / "g.eg").read_bytes() == before
+    # A plan says it and warns of nothing; a result served from the file has none to keep.
+    assert g.explain("pagerank").to_dict()["output"]["unkept"]["code"] == "read_only"
+    assert g.kcore(progress=False).meta["cached"] is True
+
+
+def test_an_output_that_cannot_be_created_is_refused_before_the_work(tmp_path):
+    path, out = write_edges(tmp_path / "e.csv", [(0, 1), (1, 2)]), tmp_path / "d.eg"
+    out.mkdir()
+    events = []
+    with pytest.raises(OSError, match="d.eg"):
+        eg.read(path, out=out, overwrite=True, progress=events.append)
+    assert not [e for e in events if e["event"] == "phase"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["d.eg", "e.csv"]
 
 
 def test_the_default_budget_follows_the_memory_the_system_states(tmp_path, monkeypatch):

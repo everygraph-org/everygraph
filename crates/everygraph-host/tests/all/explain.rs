@@ -26,7 +26,8 @@ use everygraph_engine::planner::{self, Force, GraphFacts, Machine, Origin, Plan,
 use everygraph_engine::run::{Call, RunFacts};
 use everygraph_host::explain::explain;
 use everygraph_host::message::{self, PythonCall};
-use everygraph_host::render::Surface;
+use everygraph_host::render::{Event, Surface, render};
+use everygraph_host::text::Style;
 use everygraph_kernels::operation::{Counted, ListCounts, Value as Arg};
 use serde_json::Value;
 
@@ -71,7 +72,7 @@ fn machine(limit: Option<u64>) -> Machine {
         memory: Some(SystemMemory::new(61 * GB, 40 * GB, limit, limit)),
         storage: Some(Storage {
             memory_backed: false,
-            free_bytes: 500 * GB,
+            free_bytes: Some(500 * GB),
         }),
         pages: Rounding {
             from: 1 << 16,
@@ -106,6 +107,8 @@ fn file(
         in_size: None,
         hints: Hints::default(),
         in_memory: false,
+        read_only: false,
+        table_bytes: 0,
         stored: Some(planner::Stored {
             cached: Some(0),
             direct: Ok(()),
@@ -1002,13 +1005,142 @@ Plan for communities() on com-orkut.eg
     );
 }
 
+/// A run whose graph file cannot take its result says so in one line before the work, in
+/// the plan block, in the text of `explain` and in the document, and keeps nothing: the
+/// file cannot be written, or its disk has one byte less than the result needs. A run
+/// served from the file, one without a file and one that never keeps its result have
+/// nothing to say.
+#[test]
+fn a_result_that_its_file_cannot_take_is_said_in_the_plan() {
+    let at = |free_bytes: Option<u64>| Machine {
+        storage: Some(Storage {
+            memory_backed: false,
+            free_bytes,
+        }),
+        ..machine(None)
+    };
+    let beside = |call: &Call, graph: &GraphFacts, free: Option<u64>, output: u64| {
+        let request = Request {
+            output,
+            ..Request::default()
+        };
+        let plan = planner::plan(call, graph, &at(free), &request).unwrap();
+        let doc = everygraph_host::document::plan(&plan);
+        let errors = everygraph_fixtures::schema::errors("plan:1", &doc);
+        assert!(errors.is_empty(), "{errors:?}\n{doc}");
+        (plan, doc)
+    };
+    let planned = |call: &Call, graph: &GraphFacts, free| beside(call, graph, Some(free), 0);
+    let graph = orkut();
+    let read_only = GraphFacts {
+        read_only: true,
+        ..orkut()
+    };
+    let (kept, doc) = planned(&ranking(), &graph, 500 * GB);
+    assert!(kept.stored());
+    assert_eq!(doc["output"]["path"], "graphs/com-orkut.eg");
+    assert!(doc["output"].get("unkept").is_none(), "{doc}");
+    let short = planned(&ranking(), &graph, 0).1;
+    let needs = short["output"]["unkept"]["needs_bytes"].as_u64().unwrap();
+    assert!(planned(&ranking(), &graph, needs).0.stored());
+
+    // An output on the same disk goes first; one that does not fit there takes nothing.
+    // A disk that does not say its size leaves nothing out.
+    let output = 1_000_000;
+    let both = beside(&ranking(), &graph, Some(needs + output), output);
+    assert!(both.0.stored());
+    let (plan, doc) = beside(&ranking(), &graph, Some(needs + output - 1), output);
+    assert!(plan.fits() && !plan.stored());
+    assert_eq!(doc["output"]["unkept"]["available_bytes"], needs - 1);
+    assert_eq!(doc["output"]["free_bytes"], needs + output - 1);
+    assert!(
+        beside(&ranking(), &graph, Some(needs), needs + 1)
+            .0
+            .stored()
+    );
+    let (plan, doc) = beside(&ranking(), &graph, None, output);
+    assert!(plan.stored());
+    let unknown = Some(&serde_json::Value::Null);
+    let free = [&doc["output"], &doc["scratch"]].map(|place| place.get("free_bytes"));
+    assert_eq!(free, [unknown; 2]);
+    let event = Event::Plan {
+        document: &doc,
+        long: true,
+    };
+    let block = render(&[event], Surface::Command, Style::PLAIN, 80);
+    assert!(!block.contains("free on disk"), "{block}");
+
+    let room = "it needs 25 MB, and 800 kB are free";
+    let exact = "it needs 24.61230 MB, and 24.61229 MB are free";
+    let write = "the file cannot be written";
+    for (graph, free, code, why) in [
+        (&graph, 800_000, "no_room", room),
+        (&graph, needs - 1, "no_room", exact),
+        (&read_only, 500 * GB, "read_only", write),
+        (&read_only, 800_000, "read_only", write),
+    ] {
+        let (plan, doc) = planned(&ranking(), graph, free);
+        assert!(plan.fits() && !plan.stored(), "{why}");
+        let said = format!("The result will not be kept in com-orkut.eg: {why}.");
+        let mut unkept = serde_json::json!({"code": code, "reason": said, "needs_bytes": needs});
+        if code == "no_room" {
+            unkept["available_bytes"] = free.into();
+        }
+        assert_eq!(
+            doc["output"],
+            serde_json::json!({
+                "path": null,
+                "kind": "none",
+                "free_bytes": free,
+                "unkept": unkept,
+            })
+        );
+        assert_eq!(doc["estimate"]["output_bytes"]["value"], 0);
+        let steps = doc["steps"].as_array().unwrap();
+        assert!(steps.iter().all(|s| s["where"] != "disk"), "{steps:?}");
+        let plan_text = text(&plan, Surface::Command);
+        let note: String = plan_text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(note.contains(&format!("note {said}")), "{plan_text}");
+        let block = render(
+            &[Event::Plan {
+                document: &doc,
+                long: true,
+            }],
+            Surface::Command,
+            Style::PLAIN,
+            80,
+        );
+        assert!(block.contains("result 25 MB, not kept\n"), "{block}");
+    }
+
+    let served = GraphFacts {
+        kept: true,
+        ..read_only.clone()
+    };
+    let unwritten = GraphFacts {
+        path: None,
+        in_memory: true,
+        stored: None,
+        ..read_only.clone()
+    };
+    for (call, graph) in [
+        (&ranking(), &served),
+        (&ranking(), &unwritten),
+        (&call("communities"), &read_only),
+    ] {
+        let (plan, doc) = planned(call, graph, 0);
+        assert!(!plan.stored() && plan.unkept().is_none());
+        assert!(doc["output"].get("unkept").is_none(), "{doc}");
+    }
+}
+
 /// A machine of 16 cores whose memory is not known, so that no budget is above it.
 fn unknown_memory() -> Machine {
     Machine {
         memory: None,
         storage: Some(Storage {
             memory_backed: false,
-            free_bytes: 1 << 40,
+            free_bytes: Some(1 << 40),
         }),
         pages: Rounding::NONE,
         ..machine(None)
@@ -1106,6 +1238,8 @@ fn the_text_of_a_plan_and_of_a_refusal_whole() {
         in_size: None,
         hints: Hints::default(),
         in_memory: false,
+        read_only: false,
+        table_bytes: 0,
         stored: Some(planner::Stored {
             cached: Some(0),
             direct: Ok(()),
@@ -1115,7 +1249,7 @@ fn the_text_of_a_plan_and_of_a_refusal_whole() {
         memory: Some(SystemMemory::new(64 * GB, 16 * GB, Some(32 * GB), None)),
         storage: Some(Storage {
             memory_backed: false,
-            free_bytes: 1 << 40,
+            free_bytes: Some(1 << 40),
         }),
         pages: Rounding::NONE,
         ..machine(None)
@@ -1201,6 +1335,8 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
         in_size: None,
         hints: Hints::default(),
         in_memory: true,
+        read_only: false,
+        table_bytes: 0,
         stored: None,
     };
     let m = unknown_memory();

@@ -19,7 +19,7 @@ use everygraph_kernels::result::regime_name;
 use super::{
     Band, Breakdown, CannotRun, Cause, Change, Estimate, GraphFacts, Machine, NamedBudget, Origin,
     Part, Plan, PlanHolder, ReadWhy, Refusal, RefusedAt, Regime, Resident, Shortfall, Stage,
-    StillNeeds, Tier, Way, WayNote,
+    StillNeeds, Tier, Unkept, Way, WayNote,
 };
 use crate::represent::{self, Read};
 use crate::weights::{self, BadWeights};
@@ -748,7 +748,7 @@ impl Plan {
             memory: Some(s.buffers),
             how: times(s.passes),
         }));
-        if self.stored && self.graph.path.is_some() {
+        if self.stored() {
             steps.push(Step {
                 what: "write the result",
                 place: "disk",
@@ -916,16 +916,23 @@ impl Plan {
                 phase
             })
             .collect();
-        let output_path = (self.stored && !g.kept).then(|| g.path.clone()).flatten();
-        let output = if output_path.is_some() {
-            let mut output = json!({"path": output_path, "kind": "result"});
-            if let Some(free) = free_disk {
-                output["free_bytes"] = json!(free);
-            }
-            output
+        let mut output = if self.stored() {
+            json!({"path": g.path, "kind": "result"})
         } else {
             json!({"path": null, "kind": "none"})
         };
+        if let (true, Some(free)) = (self.keeps(), free_disk) {
+            output["free_bytes"] = json!(free);
+        }
+        if let Some(unkept) = self.unkept() {
+            let needs = self.cost.room;
+            output["unkept"] = match unkept {
+                Unkept::ReadOnly => json!({"code": "read_only", "needs_bytes": needs}),
+                Unkept::NoRoom(free) => {
+                    json!({"code": "no_room", "needs_bytes": needs, "available_bytes": free})
+                }
+            };
+        }
         // Scratch goes beside the graph file (`docs/api-sketch.md` § 2.4).
         let scratch_dir = g
             .path
@@ -994,7 +1001,7 @@ impl Plan {
                 } else {
                     json!({"value": self.cost.scratch, "low": 0, "high": self.cost.scratch, "basis": "model"})
                 },
-                "output_bytes": bytes(if output_path.is_some() { self.cost.output } else { 0 }, "model"),
+                "output_bytes": bytes(if self.stored() { self.cost.output } else { 0 }, "model"),
             },
             "scratch": {
                 "path": scratch_dir,

@@ -8,7 +8,8 @@
 //! For each `k`: the work ends in a typed error, never in success (an error dropped on
 //! the way is the bug class of Gunawi et al., FAST'08); the file, as the process sees it
 //! and as a crash would leave it, reads as the last commit that returned or as the one
-//! that failed, whole; and a new writer can go on from it. A reader that fails returns
+//! that failed, whole, with the length it had before unless the commit had begun its
+//! header block; and a new writer can go on from it. A reader that fails returns
 //! an error, or the true answer, or says that it fell back. Each test prints how many
 //! distinct error paths it reached.
 //!
@@ -124,6 +125,17 @@ fn work(sink: &mut Faulty<Mem>, done: &mut Vec<State>) -> Result<(), Failed> {
         ("a".into(), bytes(1, 5000)),
         ("c".into(), bytes(3, 100)),
     ]));
+    // A second commit of one writer: its failures leave the length of the first.
+    on(&mut w, |w| {
+        w.add_section("e", PRIVATE, &bytes(4, 9000), None)
+            .map_err(|e| ("add_section", e))?;
+        w.commit().map(drop).map_err(|e| ("commit", e))
+    })?;
+    done.push(State::from([
+        ("a".into(), bytes(1, 5000)),
+        ("c".into(), bytes(3, 100)),
+        ("e".into(), bytes(4, 9000)),
+    ]));
     Ok(())
 }
 
@@ -153,6 +165,9 @@ fn every_failing_write_sync_or_read_of_a_writer_is_reported_and_leaves_a_whole_f
     let ops = clean.ops();
     let mut paths = BTreeSet::new();
     for after_failed_sync in [AfterFailedSync::KeepNew, AfterFailedSync::Revert] {
+        // Failures one after the other inside one commit: the write of its table of
+        // contents, the length, the sync, the write of the header block, the sync.
+        let mut step_of_commit = 0;
         for k in 0..ops {
             let plan = FaultPlan {
                 after_failed_sync,
@@ -175,7 +190,23 @@ fn every_failing_write_sync_or_read_of_a_writer_is_reported_and_leaves_a_whole_f
                 matches!(error, ContainerError::Write(_) | ContainerError::Read(_)),
                 "k = {k}: {call} returned {error}"
             );
-            assert_eq!(sink.ops(), k + 1, "k = {k}: operations after the failure");
+            step_of_commit = if call == "commit" {
+                step_of_commit + 1
+            } else {
+                0
+            };
+            // What was not committed is cut off, in one operation; never once the header
+            // block may be on the disk, and there is nothing to cut before the writer is.
+            let cut = !["create", "update"].contains(&call) && step_of_commit < 4;
+            assert_eq!(
+                sink.ops(),
+                k + 1 + u64::from(cut),
+                "k = {k}: operations after the failure of {call}"
+            );
+            if cut {
+                let before = Container::open(sink.inner()).map_or(8192, |f| f.committed_len());
+                assert_eq!(sink.len(), before, "k = {k}: the length of before");
+            }
             paths.insert(format!("{op:?} in {call}"));
             let last = done.last().cloned();
             let allowed = [last.clone(), Some(next_state(&done))];
@@ -370,7 +401,9 @@ fn a_failing_read_is_an_error_a_reported_fall_back_or_the_true_answer() {
         &mut states,
     )
     .unwrap();
-    let older = &states[0];
+    // The commit before the last, and its generation.
+    let before_last = states.len() - 1;
+    let older = &states[before_last - 1];
     let ops = clean.ops();
     let mut paths = BTreeSet::new();
     for short_read in [false, true] {
@@ -382,7 +415,7 @@ fn a_failing_read_is_an_error_a_reported_fall_back_or_the_true_answer() {
             let path = match read(&Faulty::new(Mem::new(file.clone()), plan)) {
                 Err(e) => e.split(':').next().unwrap().to_owned(),
                 Ok(answer) if answer.fell_back => {
-                    assert_eq!(answer.generation, 1, "k = {k}");
+                    assert_eq!(answer.generation, before_last as u64, "k = {k}");
                     assert_eq!(&answer.sections, older, "k = {k}");
                     "open fell back".to_owned()
                 }

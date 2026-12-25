@@ -195,7 +195,7 @@ pub enum Event<'a> {
         why: &'a str,
         /// The ways to avoid it.
         ways: &'a [Way],
-        /// What happens now.
+        /// What happens now; empty where the message says it.
         continuing: &'a str,
     },
     /// What an operation made (G-11): `✓`, the name, its facts and its time, then what
@@ -357,10 +357,10 @@ fn plan_text(
         );
     }
     // The disk of the output; the disk of the scratch when there is no output.
-    let disk = output["free_bytes"]
-        .as_u64()
-        .or(doc["scratch"]["free_bytes"].as_u64());
-    if let Some(disk) = disk {
+    let disk = output
+        .get("free_bytes")
+        .or(doc["scratch"].get("free_bytes"));
+    if let Some(disk) = disk.and_then(serde_json::Value::as_u64) {
         let _ = write!(line, "{dot}{} free on disk", rough_size(disk));
     }
     let _ = writeln!(out, "  {}   {line}", style.dim("machine"));
@@ -437,7 +437,9 @@ fn plan_text(
         rough_size(estimate("peak_memory_bytes"))
     );
     let result = estimate("output_bytes");
-    if result > 0 {
+    if let Some(unkept) = output["unkept"]["needs_bytes"].as_u64() {
+        let _ = write!(needs, "{dot}result {}, not kept", rough_size(unkept));
+    } else if result > 0 {
         let _ = write!(needs, "{dot}result {}", rough_size(result));
         if output["kind"].as_str() == Some("result") {
             let _ = write!(needs, " in {name}");
@@ -447,7 +449,7 @@ fn plan_text(
 }
 
 /// The last part of a path, whatever its separators.
-fn base_name(path: &str) -> &str {
+pub(crate) fn base_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
@@ -617,11 +619,15 @@ fn warning_text(out: &mut String, w: &Warning<'_>, surface: Surface, style: Styl
                 .map(|w| (w.command.as_str(), w.note.as_str()))
                 .collect();
             text.push_str(&ways_text(&ways, surface, style, width));
-            let _ = write!(text, "\n  {}\n", w.continuing);
+            // A warning whose consequence fits its first sentence is that one line.
+            if !w.continuing.is_empty() {
+                let _ = write!(text, "\n  {}\n", w.continuing);
+            }
             out.push_str(&style.symbols(&text));
         }
         Surface::Python => {
-            let _ = writeln!(out, "{} {}", w.message, w.continuing);
+            let text = format!("{} {}", w.message, w.continuing);
+            let _ = writeln!(out, "{}", text.trim_end());
         }
     }
 }

@@ -24,6 +24,7 @@ use everygraph_engine::planner::{self, Machine, Origin, Plan, Refusal, Request};
 use everygraph_engine::run::{self, Call, RunError, Table};
 use everygraph_format::container::Section;
 use everygraph_host::budget;
+use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
 use everygraph_host::message;
 use everygraph_host::render::{Event, Surface};
@@ -41,7 +42,6 @@ use crate::args::{Common, Planned};
 use crate::facts::{fact_json, facts_text, summary_json};
 use crate::failure::{self, Failure};
 use crate::graph;
-use crate::ingest::is_graph;
 use crate::machine::{Limits, RanOn};
 use crate::operations::{self, ParsedCall, Verb, Weight};
 use crate::progress::{self, Lines};
@@ -135,8 +135,7 @@ impl Args {
 
 /// Runs the command; returns the exit status.
 pub(crate) fn main(args: &Args) -> u8 {
-    let dir = args.graph.parent().filter(|d| !d.as_os_str().is_empty());
-    let machine = everygraph_host::machine(Some(dir.unwrap_or(Path::new("."))));
+    let machine = everygraph_host::machine(Some(&args.graph));
     execute(args, &machine).unwrap_or_else(|failure| failure.report(args.common.json))
 }
 
@@ -170,8 +169,8 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
     let common = &args.common;
     if let Some(out) = &common.out {
         table::format_of(out)?;
-        if !args.dry_run && out.exists() && !common.overwrite {
-            return Err(failure::output_exists(out, is_graph(out)));
+        if !args.dry_run {
+            failure::can_create(out, common.overwrite)?;
         }
     }
     // The process's ledger: the budget asked for, or the default now, or none where the
@@ -271,6 +270,8 @@ struct Opened<'a, 'g> {
     op: &'a Call,
     parts: &'a DataParts<'g, MmapSource>,
     plan: Plan,
+    /// The most bytes that the file of `--out` takes.
+    out: Option<u64>,
     session: run::Session,
     /// From before the graph was opened: what the plan counts of the open graph is
     /// measured too.
@@ -323,6 +324,15 @@ fn planned<T>(
         args.common.out.as_deref(),
     )
     .map_err(|e| failure::corrupt(&args.graph, &e))?;
+    // An output on the disk of the graph's file goes before the result kept there (P-5).
+    let graph = file.graph();
+    let size = (u64::from(graph.nodes()), graph.edges(), graph.directed());
+    let out = (args.common.out.as_deref())
+        .map(|out| table::file_bytes(out, &nodes, &op, size))
+        .transpose()
+        .map_err(|e| failure::corrupt(&args.graph, &e))?;
+    let shared = (args.common.out.as_deref())
+        .is_some_and(|out| everygraph_io::same_disk(&args.graph, directory(out)));
     let session = run::Session::new();
     let clock = CallClock::start();
     let parts = DataParts::of(&file, None, &op, &memory)
@@ -331,6 +341,7 @@ fn planned<T>(
     let request = Request {
         memory: asked,
         threads: args.common.threads.map(|t| (t, Origin::Argument)),
+        output: out.filter(|_| shared).unwrap_or(0),
         ..Request::default()
     };
     let own = budget.used() + session.ledger_bytes();
@@ -348,6 +359,7 @@ fn planned<T>(
         op: &op,
         parts: &parts,
         plan,
+        out,
         session,
         untracked,
         clock,
@@ -375,6 +387,7 @@ fn carry_out(
         op,
         parts,
         plan,
+        out: out_bytes,
         mut session,
         untracked,
         clock,
@@ -383,8 +396,10 @@ fn carry_out(
     let corrupt = |e: DictionaryError| failure::corrupt(&args.graph, &e);
     let integers = nodes.dictionary().kind() == KeyKind::Integers;
     lock(&at.at).integers = Some(integers);
+    let no_room =
+        (common.out.as_deref().zip(out_bytes)).and_then(|(out, needs)| no_room(op, out, needs));
     if args.dry_run {
-        return Ok(dry_run(&plan, args, integers));
+        return Ok(dry_run(&plan, args, integers, no_room));
     }
     // The refusal is that of the refused plan, also when another call took memory since
     // the plan was made.
@@ -395,10 +410,16 @@ fn carry_out(
             &args.graph,
         )
     })?;
+    if let Some(no_room) = no_room {
+        return Err(no_room);
+    }
     let plan = grant.plan();
     let style = crate::render::stderr();
-    // A long operation prints its plan block, and then its phase line (P-3).
     let document = everygraph_host::document::plan(plan);
+    if let Some(unkept) = document["output"]["unkept"]["reason"].as_str() {
+        failure::warning(unkept, "", &[], "");
+    }
+    // A long operation prints its plan block, and then its phase line (P-3).
     let long = everygraph_host::render::long(&document);
     if long {
         progress::print(
@@ -460,7 +481,11 @@ fn carry_out(
     drop(grant);
     let shown = shown(op, &output, args, (memory, limits))?;
     if let Some(out) = &common.out {
-        let bytes = table::write_result(out, nodes, (memory, limits), &output, &corrupt)?;
+        let written = table::write_result(out, nodes, (memory, limits), &output, &corrupt);
+        let bytes = written.map_err(|failure| match kept {
+            true => failure.kept_in(&args.graph, !cached),
+            false => failure,
+        })?;
         if let Some(reason) = at.advance(Stage::Output {
             kept,
             written: true,
@@ -517,6 +542,19 @@ fn carry_out(
         memory_note(file, root);
     }
     Ok(0)
+}
+
+/// The refusal of the output `out` of `op`, which takes up to `needs` bytes, when its disk
+/// has no room for it (P-5).
+fn no_room(op: &Call, out: &Path, needs: u64) -> Option<Failure> {
+    let free = everygraph_io::storage(directory(out))?.free_bytes?;
+    (free < needs).then(|| {
+        let path = out.display().to_string();
+        Failure::of(
+            message::no_room(op.name(), &path, needs, free),
+            failure::NO_MEMORY,
+        )
+    })
 }
 
 /// The dim line under the result of a process that peaked above the budget of `root`,
@@ -644,7 +682,7 @@ impl Stop {
             _ => (name, false, false),
         };
         let partial = (self.out.as_ref())
-            .map(|o| PathBuf::from(format!("{}.partial", o.display())))
+            .map(|o| everygraph_io::partial(o))
             .filter(|p| p.exists())
             .map(|p| everygraph_host::build::shown(&p));
         let mut made = Vec::new();
@@ -834,13 +872,18 @@ fn lookup<S: ByteSource>(nodes: &Nodes<'_, S>, text: &str, graph: &Path) -> Resu
 
 /// Prints the plan and what would happen, writes nothing, and returns the exit status
 /// (`docs/ux-contract.md` § 2.1: all of it on standard output; with `--json` the plan
-/// document alone, S-2). A plan that does not fit is followed by its refusal. A node is
-/// shown as typed: a number where the graph's identifiers are `integers`.
-fn dry_run(plan: &Plan, args: &Args, integers: bool) -> u8 {
+/// document alone, S-2). A plan that does not fit is followed by its refusal, which is
+/// `no_room` where its output does not fit its disk. A node is shown as typed: a number
+/// where the graph's identifiers are `integers`.
+fn dry_run(plan: &Plan, args: &Args, integers: bool, no_room: Option<Failure>) -> u8 {
     let mut document = everygraph_host::document::plan(plan);
     let typed = (args.asked.nodes.iter()).map(|(name, text)| (*name, typed_node(text, integers)));
     everygraph_host::document::typed(&mut document, typed);
     let refusal = plan.refusal().map(|r| refused(r, plan.call(), &args.graph));
+    let refusal = refusal.or(no_room.inspect(|failure| {
+        document["fits"] = false.into();
+        document["refusal"] = failure.document();
+    }));
     if args.common.json {
         let _ = writeln!(io::stdout(), "{document}");
     } else {
@@ -966,24 +1009,30 @@ fn footer(graph: &Path, op: &Call, shown: &Shown<'_>, nodes: u32, cached: bool, 
     let style = crate::render::stderr();
     let dot = style.dot();
     let mut text = format!(
-        "\n{} of {} shown",
+        "{} of {} shown",
         count(shown.rows.len() as u64),
         counted(u64::from(nodes), "row", "rows")
     );
     if let Some(column) = op.args().column() {
         text.push_str(&format!("{dot}{}", weighted_by(column)));
     }
+    let file = graph
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    if !stored {
+        text.push_str(&format!(
+            "{dot}not kept in {file}: the next call computes it again"
+        ));
+    }
+    let mut text = crate::render::wrap("", 0, &text, crate::render::WIDTH);
     let export = format!("export with --out {}.parquet", op.name());
     if stored {
-        let file = graph
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let how = if cached { " (cached)" } else { "" };
         text.push_str(&format!("\nfull result: {file}{how}{dot}{export}"));
     } else {
         text.push_str(&format!("\n{export}"));
     }
-    let _ = writeln!(io::stderr(), "{}", style.dim(&text));
+    let _ = writeln!(io::stderr(), "{}", style.dim(&format!("\n{text}")));
 }
 
 /// What a run did, for its document.
