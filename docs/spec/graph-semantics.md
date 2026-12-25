@@ -51,9 +51,15 @@ enumerations of `docs/ux-contract.md` § 3.6 (`detected.edges`).
 | `duplicates=` / `--duplicates` | `"events"`, `"collapse"`, `"sum"` | `"events"` (A1) | `duplicates kept as events`, `duplicates collapsed`, `duplicates summed` — values `kept as events`, `collapsed`, `summed` |
 <!-- /check: options -->
 
-`weight=` and `time=` name the weight and time columns (§ 2.6). The options are part of
-the graph's identity: the same input read with other options is another graph (the cache
-key of `docs/api-sketch.md` § 2.8).
+`weight=` and `time=` name the weight and time columns (§ 2.6).
+
+The options themselves are not in the graph's identity, which keys the stored results
+(`docs/api-sketch.md` § 2.8); what they make of the input is
+(`docs/spec/eg-container.md` § 6): the number of nodes, the direction, the pairs with
+the kept loops, and the multiplicity of each pair. So the same rows read with `"events"`
+and with `"sum"` are one graph (§ 2.4), and with `"collapse"` another when a pair
+repeats. The weight and time columns are outside the identity: a result that reads one
+names the column and its digest.
 
 ### 2.2 Direction (A4)
 

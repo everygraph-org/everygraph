@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{ByteSink, ByteSource, Memory, ReadError, WriteError};
 use everygraph_format::adjacency::{IndexBuilder, append_record, encode_events};
+use everygraph_format::columns::{ColumnSpec, ColumnType, write_column};
 use everygraph_format::container::{Kind, Provenance, Writer};
 use everygraph_format::identity;
 use everygraph_oracle::rng::SplitMix64;
@@ -189,4 +190,24 @@ pub fn add_with_events<S: ByteSink>(w: &mut Writer<S>, name: &str, lists: &[Vec<
         )
         .unwrap();
     }
+}
+
+/// Adds adjacency `name` holding `lists` of (neighbour, rows) as a graph built with
+/// `duplicates` = `sum` does: each pair once, and its rows in the column `edges` of its
+/// pairs, in batches of `batch_rows` rows (the default when `None`).
+pub fn add_summed<S: ByteSink>(
+    w: &mut Writer<S>,
+    name: &str,
+    lists: &[Vec<(u32, u64)>],
+    batch_rows: Option<u64>,
+) {
+    let once: Vec<Vec<(u32, u64)>> = lists
+        .iter()
+        .map(|l| l.iter().map(|&(t, _)| (t, 1)).collect())
+        .collect();
+    add_with_events(w, name, &once);
+    let rows: Vec<u64> = lists.iter().flatten().map(|&(_, m)| m).collect();
+    let mut spec = ColumnSpec::new("edges", ColumnType::UInt64, rows.len() as u64);
+    spec.batch_rows = batch_rows.unwrap_or(spec.batch_rows);
+    write_column(w, &format!("{name}.pair"), &spec, &rows[..], None).unwrap();
 }

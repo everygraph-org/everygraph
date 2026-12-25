@@ -1035,8 +1035,9 @@ fn a_result_that_does_not_name_the_column_it_should_have_read_is_not_served() {
 }
 
 /// A result is of the values that its run read: it is not stored in a file that replaced
-/// that one and holds the same graph, by its identity, with other values of the column,
-/// be it one of the input or the number of rows summed into each pair.
+/// that one and holds other values of the column. With other values of a column of the
+/// input the file holds the same graph, by its identity; with other numbers of rows summed
+/// into the same pairs it holds another.
 ///
 /// It fails when the digest of the column is taken from the file that is written.
 #[test]
@@ -1052,20 +1053,22 @@ fn a_result_is_not_stored_beside_other_values_of_a_column_that_it_read() {
         g.weight = Some(values.to_vec());
         file(&g, true)
     };
-    for (call, read, now) in [
+    for (call, read, now, same_graph) in [
         (
             pagerank.with("weight", Value::Choice("edges")).unwrap(),
             summed(&[(0, 1), (0, 1), (0, 1), (0, 1), (1, 2)]),
             summed(&[(0, 1), (1, 2)]),
+            false,
         ),
         (
             by_column(&pagerank, "amount"),
             weighted([4.0, 1.0]),
             weighted([1.0, 1.0]),
+            true,
         ),
     ] {
         let identity = |f: &File| f.graph.container().graph_identity().unwrap();
-        assert_eq!(identity(&read), identity(&now));
+        assert_eq!(identity(&read) == identity(&now), same_graph);
         let table = read.run(&call);
         let refused = with_result(&now, &call, &table);
         assert!(
