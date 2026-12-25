@@ -14,13 +14,13 @@
 //! every result with its form, its descriptor and the facts of its run.
 //!
 //! The sample has two commits: a small graph (the two sections of a compressed
-//! adjacency and its statistics, a property column with its layout and statistics, a provenance record
-//! that holds their digests, an empty
-//! section, one of a kind no specification defines, and sections of 0 to 70,000 bytes,
-//! so that BLAKE3's tree has one and several chunks), then a result appended in its
-//! stored form (a column with its record, which holds the facts of its run) and one
-//! section removed — so
-//! it also holds a replaced table of contents and bytes no commit refers to.
+//! adjacency and its statistics, the column that counts the rows of each pair and one of
+//! the nodes, each with its layout and statistics, a provenance record that holds their
+//! digests, an empty section, one of a kind no specification defines, and sections of 0
+//! to 70,000 bytes, so that BLAKE3's tree has one and several chunks), then a result
+//! appended in its stored form (a column with its record, which holds the facts of its
+//! run) and one section removed — so it also holds a replaced table of contents and bytes
+//! no commit refers to.
 //!
 //! ```sh
 //! cargo run -p everygraph-io --example container_sample -- write sample.eg
@@ -124,14 +124,14 @@ fn write(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let degrees: Vec<u64> = (0..n).map(|v| u64::from(v % 3 + 2)).collect();
     let spec = ColumnSpec::new("degree", ColumnType::UInt64, u64::from(n));
     write_column(&mut w, "nodes", &spec, &degrees[..], None)?;
-    let graph: Vec<String> = w.entries().map(|e| e.name.to_string()).collect();
+    // The rows of each pair: the graph sums its duplicates, so its identity covers them.
+    let rows: Vec<u64> = (0..targets.len() as u64).map(|e| e % 4 + 1).collect();
+    let spec = ColumnSpec::new("edges", ColumnType::UInt64, targets.len() as u64);
+    write_column(&mut w, "adjacency.out.pair", &spec, &rows[..], None)?;
     let mut ingest = record("ingest");
-    let digests = identity::compute(w.sink(), w.entries(), true, &Memory::unlimited())?;
-    ingest.parameters.extend(digests.parameters());
-    w.add_provenance("provenance/ingest", &ingest)?;
-    for name in &graph {
-        w.set_provenance(name, Some("provenance/ingest"))?;
-    }
+    ingest.parameters.insert("duplicates".into(), "sum".into());
+    let memory = Memory::unlimited();
+    identity::seal(&mut w, "provenance/ingest", ingest, true, &memory)?;
     w.add_section("empty", private, &[], None)?;
     w.add_section(
         "x.chunk-boundary",

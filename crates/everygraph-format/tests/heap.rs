@@ -28,11 +28,13 @@ use everygraph_format::columns::{
     CodeWidth, ColumnLayout, ColumnReader, ColumnSpec, ColumnType, Dictionary, SectionNames,
     Values, write_column,
 };
-use everygraph_format::container::{Container, Kind, Provenance, Writer};
+use everygraph_format::container::{
+    Container, Domain, GraphIdentity, Kind, Provenance, ResultKey, Role, Writer,
+};
 use everygraph_format::identity::{compute, seal};
 use everygraph_format::verify::{Depth, verify};
 use everygraph_oracle::rng::SplitMix64;
-use support::Unmapped;
+use support::{Unmapped, add_summed, add_with_events};
 
 // The no-OOM suite's counting allocator and ledger, shared: a global allocator needs
 // `unsafe` (CONTRIBUTING.md, "`unsafe`"), checked under Miri in `everygraph-memtest`.
@@ -91,9 +93,6 @@ fn graph(seed: u64, n: u32, degree: u64, events: u64) -> Lists {
         .collect()
 }
 
-/// The phase of the bytes allocated before an operation's first reservation.
-const BEFORE: &str = "(before any reservation)";
-
 /// Runs `op` against a fresh ledger: its result, and the most heap held beyond the
 /// ledger in each phase where there was some.
 fn beyond_ledger<R>(op: impl FnOnce(&Memory) -> R) -> (R, Vec<(&'static str, u64)>) {
@@ -104,14 +103,12 @@ fn beyond_ledger<R>(op: impl FnOnce(&Memory) -> R) -> (R, Vec<(&'static str, u64
     (result, counting::untracked_by_phase())
 }
 
-/// Checks that no phase of `what` held more than [`UNRESERVED`] bytes beyond the
-/// ledger, nor more than `before` before the first reservation.
-fn within(what: &str, phases: &[(&str, u64)], before: u64) {
+/// Checks that no phase of `what` held more than [`UNRESERVED`] bytes beyond the ledger.
+fn within(what: &str, phases: &[(&str, u64)]) {
     for &(phase, bytes) in phases {
-        let limit = if phase == BEFORE { before } else { UNRESERVED };
         assert!(
-            bytes <= limit,
-            "{what}: {bytes} B beyond the ledger in {phase:?}, above {limit}"
+            bytes <= UNRESERVED,
+            "{what}: {bytes} B beyond the ledger in {phase:?}, above {UNRESERVED}"
         );
     }
 }
@@ -164,7 +161,7 @@ fn encode(lists: &Lists) -> (Vec<u8>, Vec<u8>, Option<Vec<u8>>) {
         builder.finish(repeated).unwrap()
     });
     let entries = ms.len() as u64;
-    within("an index built", &phases, UNRESERVED);
+    within("an index built", &phases);
     assert!(
         widen(index.capacity())
             <= index_bytes_bound(u64::from(n), entries, data.len() as u64).unwrap(),
@@ -233,20 +230,17 @@ fn sized_structures(index_bytes: &[u8], data: &[u8]) {
 
 /// A graph file of `lists` with two columns of edges (a float, in batches of
 /// `weight_rows` rows, and a dictionary of strings), sealed as a build seals it. The
-/// digests are computed first under a ledger.
+/// digests are computed first under a ledger. When `summed`, the rows of each pair are in
+/// the column `edges` of its pairs, not events.
 /// The dictionary's first rows name long strings: two of 16,000 bytes, which fill the
 /// digest's buffer, then strings of 100,000 and 100,001 bytes, each longer than the one
 /// before, which a buffer grown string by string would hold twice.
-fn file(lists: &Lists, directed: bool, weight_rows: u64) -> Mem {
-    let (index, data, events) = encode(lists);
+fn file(lists: &Lists, summed: bool, weight_rows: u64) -> Mem {
     let mut w = Writer::create(Mem::default()).unwrap();
-    w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &index, None)
-        .unwrap();
-    w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &data, None)
-        .unwrap();
-    if let Some(events) = &events {
-        w.add_section("adjacency.out.events", Kind::ADJACENCY_EVENTS, events, None)
-            .unwrap();
+    if summed {
+        add_summed(&mut w, "adjacency.out", lists, None);
+    } else {
+        add_with_events(&mut w, "adjacency.out", lists);
     }
     let rows = lists.iter().map(Vec::len).sum::<usize>();
     let weights: Vec<f64> = (0..rows).map(|i| (i % 1000) as f64 / 8.0).collect();
@@ -287,22 +281,23 @@ fn file(lists: &Lists, directed: bool, weight_rows: u64) -> Mem {
     };
     write_column(&mut w, "edges", &spec, &codes[..], None).unwrap();
     let (digests, phases) =
-        beyond_ledger(|memory| compute(w.sink(), w.entries(), directed, memory).unwrap());
-    within("the digests", &phases, UNRESERVED);
-    assert_eq!(digests.columns.len(), 3);
+        beyond_ledger(|memory| compute(w.sink(), w.entries(), (true, summed), memory).unwrap());
+    within("the digests", &phases);
+    assert_eq!(digests.columns.len(), 3 + usize::from(summed));
     let record = Provenance {
         parameters: [
-            ("directed", directed.to_string()),
-            ("self_loops", "keep".into()),
+            ("directed", "true"),
+            ("self_loops", "keep"),
+            ("duplicates", if summed { "sum" } else { "events" }),
         ]
         .into_iter()
-        .map(|(k, v)| (k.to_owned(), v))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect(),
         ..Provenance::default()
     };
     // Not measured: here the record goes into a sink that grows without a reservation,
     // where a build gives its sink spare capacity.
-    seal(&mut w, "build", record, directed, &Memory::unlimited()).unwrap();
+    seal(&mut w, "build", record, true, &Memory::unlimited()).unwrap();
     w.commit().unwrap();
     w.into_sink()
 }
@@ -311,20 +306,25 @@ fn file(lists: &Lists, directed: bool, weight_rows: u64) -> Mem {
 /// file held in memory and of one read into buffers, a merge of two adjacencies, and
 /// every list read through a reservation.
 fn operations(lists: &Lists, other: &Lists) {
-    let bytes = file(lists, true, ColumnType::Float64.default_batch_rows());
-    // From a source that lends no slice, the sections are hashed before any reservation,
-    // in a buffer of 1 MiB per thread that no reservation counts.
-    let deep = |source: &(dyn ByteSource + Sync), before: u64| {
+    let batch_rows = ColumnType::Float64.default_batch_rows();
+    let (bytes, summed) = (
+        file(lists, false, batch_rows),
+        file(lists, true, batch_rows),
+    );
+    let deep = |source: &(dyn ByteSource + Sync)| {
         let (report, phases) =
             beyond_ledger(|memory| verify(&source, Depth::Deep, memory).unwrap());
         assert!(
             report.problems.is_empty() && report.unchecked.is_empty(),
             "{report:?}"
         );
-        within("verify --deep", &phases, before);
+        within("verify --deep", &phases);
     };
-    deep(&bytes, UNRESERVED);
-    deep(&Unmapped(&bytes), UNRESERVED + (1 << 20));
+    // In memory, and from a source that lends no slice, whose sections are hashed first.
+    for file in [&bytes, &summed] {
+        deep(file);
+        deep(&Unmapped(file));
+    }
     dictionary_entries(&bytes);
     let (a_index, a_data, _) = encode(lists);
     let (b_index, b_data, _) = encode(other);
@@ -335,7 +335,7 @@ fn operations(lists: &Lists, other: &Lists) {
     let a = Adjacency::new(&a_index, &a_data).unwrap();
     let b = Adjacency::new(&b_index, &b_data).unwrap();
     let (_, phases) = beyond_ledger(|memory| merge(&a, &b, memory).unwrap());
-    within("a merge", &phases, UNRESERVED);
+    within("a merge", &phases);
     let ((), phases) = beyond_ledger(|memory| {
         let mut held = Reservation::empty(memory, "list", MemoryKind::Anonymous);
         let mut buf = Vec::new();
@@ -343,7 +343,7 @@ fn operations(lists: &Lists, other: &Lists) {
             a.neighbors(NodeId::new(v), &mut buf, &mut held).unwrap();
         }
     });
-    within("lists read", &phases, UNRESERVED);
+    within("lists read", &phases);
 }
 
 /// The strings of the dictionary column of [`file`], read in turn into one buffer: a
@@ -399,10 +399,42 @@ fn every_sizing_rule_covers_the_heap_it_sizes() {
 #[test]
 fn a_column_of_one_row_batches_is_read_within_its_reservations() {
     counted(|| {
-        let bytes = file(&graph(5, 600, 2, 1), true, 1);
+        let bytes = file(&graph(5, 600, 2, 1), false, 1);
         let (report, phases) = beyond_ledger(|memory| verify(&bytes, Depth::Deep, memory).unwrap());
         assert!(report.problems.is_empty(), "{report:?}");
-        within("verify --deep", &phases, UNRESERVED);
+        within("verify --deep", &phases);
+    });
+}
+
+/// A column of a stored result with the largest layout a reader accepts, 64 KiB, is opened
+/// in at most 256 KiB, a fixed size that needs no reservation (below 1 MiB, ADR 0035).
+#[test]
+fn a_column_of_a_result_is_opened_in_a_small_fixed_size() {
+    counted(|| {
+        let batches = ((64 << 10) - 88) / 40;
+        let mut w = Writer::create(Mem::default()).unwrap();
+        let graph = GraphIdentity::of_no_graph();
+        let key = ResultKey::new(graph, "op", 1, true).unwrap();
+        let key = key.describe(Domain::Pairs, [("x", Role::Value)]).unwrap();
+        w.begin_result(&key, &Provenance::default()).unwrap();
+        let spec = ColumnSpec {
+            batch_rows: 8,
+            ..ColumnSpec::new("x", ColumnType::UInt32, 8 * batches)
+        };
+        let mut column = w.result_column(&key, &spec).unwrap();
+        for _ in 0..batches {
+            column.write_batch(&[Values::U32(&[7; 8])], &[]).unwrap();
+        }
+        column.finish().unwrap();
+        w.commit().unwrap();
+        let file = Container::open(Unmapped(w.into_sink())).unwrap();
+        let found = file.find_columns(&key).unwrap().unwrap();
+        let ((), peak) = peak_of(|| {
+            let column = found.column("x").unwrap();
+            assert_eq!(column.layout().batches().len(), 1636);
+            column.open().unwrap();
+        });
+        assert!((64 << 10..=256 << 10).contains(&peak), "{peak} B");
     });
 }
 
@@ -428,7 +460,7 @@ fn a_merge_with_an_empty_side_holds_the_union_in_its_reservation() {
             let b = Adjacency::new(&b_index, &b_data).unwrap();
             for (x, y) in [(&a, &b), (&b, &a)] {
                 let (_, phases) = beyond_ledger(|memory| merge(x, y, memory).unwrap());
-                within("a merge with an empty side", &phases, UNRESERVED);
+                within("a merge with an empty side", &phases);
             }
         }
     });
@@ -449,8 +481,8 @@ fn the_digests_hold_a_hub_list_in_their_reservation() {
         w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &data, None)
             .unwrap();
         let (_, phases) =
-            beyond_ledger(|memory| compute(w.sink(), w.entries(), true, memory).unwrap());
-        within("the digests of a hub", &phases, UNRESERVED);
+            beyond_ledger(|memory| compute(w.sink(), w.entries(), (true, false), memory).unwrap());
+        within("the digests of a hub", &phases);
     });
 }
 

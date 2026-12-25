@@ -2,9 +2,9 @@
 
 //! The logical digests of a graph (`docs/spec/eg-container.md` § 6, "Graph identity"
 //! and "Column digests"): the graph identity, over the node count, the directedness and
-//! the lists of the out-adjacency with their events, and one digest per property column,
-//! over its values. Neither depends on how the lists or the values are encoded, so a
-//! re-encoding of the same graph keeps every stored result.
+//! the lists of the out-adjacency with the multiplicity of each pair, and one digest per
+//! property column, over its values. Neither depends on how the lists or the values are
+//! encoded, so a re-encoding of the same graph keeps every stored result.
 //!
 //! The build computes both and writes them into its provenance record ([`seal`]);
 //! readers take them from there ([`Container::graph_identity`](crate::container::Container::graph_identity),
@@ -40,9 +40,11 @@ use crate::container::{
     Provenance, RESULTS, Section, Writer,
 };
 
+mod counts;
 mod hash;
 mod scan;
 
+pub(crate) use counts::{Counts, counts_section, is_summed};
 pub(crate) use hash::ColumnHasher;
 pub(crate) use scan::{Bytes, Pass, Scan, Stop, in_lists, scan, whole};
 
@@ -65,6 +67,10 @@ pub(crate) const HASH_BUFFER: usize = 1 << 14;
 /// are those of the tasks that run, so few tasks of several groups each keep a pass
 /// over a small graph within a small budget, as the blocks of the encoding did.
 const GROUPS_PER_TASK: NonZeroUsize = NonZeroUsize::new(8).expect("8 > 0");
+
+/// A summed graph keeps no event: its pairs are counted in the column `edges`.
+pub(crate) const SUMMED_EVENTS: FormatError =
+    FormatError::Invalid("an events section in a graph that sums its duplicates");
 
 /// What the buffers of a pass over the lists are reserved as.
 const PURPOSE: &str = "graph digest";
@@ -102,11 +108,11 @@ impl Digests {
 }
 
 /// What a graph identity was computed from (spec § 6): BLAKE3 of the 32-byte hashes of
-/// `index`, `data` and, when the adjacency has one, `events`, in this order. A reader
-/// takes the identity as the graph's only while this matches its sections.
-pub(crate) fn sections_hash(index: &Entry, data: &Entry, events: Option<&Entry>) -> [u8; 32] {
+/// `index`, `data` and, when the graph has one, `counts` ([`counts_section`]), in this
+/// order. A reader takes the identity as the graph's only while this matches its sections.
+pub(crate) fn sections_hash(index: &Entry, data: &Entry, counts: Option<&Entry>) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    for e in [Some(index), Some(data), events].into_iter().flatten() {
+    for e in [Some(index), Some(data), counts].into_iter().flatten() {
         hasher.update(&e.hash);
     }
     *hasher.finalize().as_bytes()
@@ -176,7 +182,7 @@ impl From<FormatError> for DigestError {
 impl From<Stop> for DigestError {
     fn from(stop: Stop) -> Self {
         match stop {
-            Stop::Bad(node, what) => Self::List(node, what),
+            Stop::Bad(node, what) | Stop::BadCounts(node, what) => Self::List(node, what),
             Stop::Budget(refused) => Self::Budget(refused),
             Stop::TooLarge(bytes) => Self::TooLarge(bytes),
             Stop::Read(e) => Self::Read(e),
@@ -190,12 +196,14 @@ impl From<ContainerError> for DigestError {
     }
 }
 
-/// Computes the graph identity of the graph whose sections are `entries` of `source`,
-/// directed or not, and the digest of each of its property columns but those of the
-/// in-adjacency (derived from the out-adjacency) and of results. Buffers are reserved
-/// against `memory`: for the lists, at most [`pass_bytes`]; then, one column at a time,
-/// twice its layout and the buffers of one read of its values: at most 8,192 rows and
-/// 256 KiB of values (8 rows, up to 8 MiB, for values wider than 32 KiB) and their
+/// Computes the graph identity of the graph whose sections are `entries` of `source`, and
+/// the digest of each of its property columns but those of the in-adjacency (derived from
+/// the out-adjacency) and of results. The graph is `directed` or not; the multiplicity of
+/// a pair is its value in the column `edges` when the graph is `summed` (its record says
+/// `duplicates` = `sum`), and the number of its events when it is not. Buffers are
+/// reserved against `memory`: for the lists, at most [`pass_bytes`]; then, one column at a
+/// time, 4 times its layout and the buffers of one read of its values: at most 8,192 rows
+/// and 256 KiB of values (8 rows, up to 8 MiB, for values wider than 32 KiB) and their
 /// validity bits, however long the column and its strings.
 ///
 /// # Errors
@@ -205,20 +213,20 @@ impl From<ContainerError> for DigestError {
 pub fn compute<'a, S: ByteSource + Sync>(
     source: &'a S,
     entries: impl IntoIterator<Item = &'a Entry>,
-    directed: bool,
+    (directed, summed): (bool, bool),
     memory: &Memory,
 ) -> Result<Digests, DigestError> {
-    compute_within(source, entries, directed, memory, MAX_READ)
+    compute_within(source, entries, (directed, summed), memory, MAX_READ)
 }
 
-/// [`compute`], with `limit` bytes for each buffer read from a source that is not mapped:
+/// [`compute`] with `limit` bytes for each buffer read from a source that is not mapped:
 /// each part of the index (its header, block directory, block codecs, and each
 /// Elias–Fano sequence) and the whole `.events` section are read into one buffer, and
 /// one larger than `limit` stops the pass with [`DigestError::TooLarge`].
 fn compute_within<'a, S: ByteSource + Sync>(
     source: &'a S,
     entries: impl IntoIterator<Item = &'a Entry>,
-    directed: bool,
+    (directed, summed): (bool, bool),
     memory: &Memory,
     limit: u64,
 ) -> Result<Digests, DigestError> {
@@ -230,13 +238,25 @@ fn compute_within<'a, S: ByteSource + Sync>(
     // The index is read a part at a time: the bytes of one part and the sequences
     // already read, at most twice the section. Each reservation is released after what
     // it covers is freed: at the end of the block, in reverse order.
-    let (graph, events_entry) = {
+    let graph = {
         let mut held = Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
         held.try_grow(index_entry.len.saturating_mul(2))
             .map_err(DigestError::Budget)?;
         let index = AdjacencyIndex::parse_parts(index_entry.len, |at, len| {
             read_part(source, index_entry, at, len, limit)
         })?;
+        // Before the multiplicities are read by the entries that the index gives: a data
+        // part of its length has a byte or more for each.
+        let data = Bytes::of(source, data_entry);
+        if data.len != index.data_bytes() {
+            return Err(DigestError::Adjacency(FormatError::Length {
+                expected: index.data_bytes(),
+                actual: data.len,
+            }));
+        }
+        if index.has_events() && summed {
+            return Err(DigestError::Adjacency(SUMMED_EVENTS));
+        }
         let events_entry = match (index.has_events(), section(".events")) {
             (false, _) => None,
             (true, None) => return Err(missing(".events")),
@@ -254,33 +274,26 @@ fn compute_within<'a, S: ByteSource + Sync>(
             .as_deref()
             .map(|b| AdjacencyEvents::parse(b, &index))
             .transpose()?;
-        if let Some(events) = &events {
-            events.check()?;
-        }
-        let data = Bytes::of(source, data_entry);
-        if data.len != index.data_bytes() {
-            return Err(DigestError::Adjacency(FormatError::Length {
-                expected: index.data_bytes(),
-                actual: data.len,
-            }));
-        }
+        let counts = match &events {
+            Some(events) => {
+                events.check()?;
+                Counts::Events(events)
+            }
+            None if summed => {
+                let get = |name: &str| entries.get(name).copied();
+                Counts::summed(source, get, GRAPH_ADJACENCY, index.entries())?
+            }
+            None => Counts::One,
+        };
         let pass = Pass {
             digest: true,
             sums: false,
         };
-        let (found, leaves_held) = scan(&index, &data, events.as_ref(), memory, pass)?;
-        let events = events
-            .as_ref()
-            .map_or(index.entries(), AdjacencyEvents::events);
-        let graph = graph_identity(
-            u64::from(index.nodes()),
-            directed,
-            index.entries(),
-            events,
-            &found.leaves,
-        );
+        let (found, leaves_held) = scan(&index, &data, &counts, memory, pass)?;
+        let nodes = u64::from(index.nodes());
+        let graph = graph_identity(nodes, directed, index.entries(), found.rows, &found.leaves);
         drop((found, leaves_held));
-        (graph, events_entry)
+        graph
     };
     let mut columns = BTreeMap::new();
     for (name, entry) in &entries {
@@ -306,7 +319,13 @@ fn compute_within<'a, S: ByteSource + Sync>(
     }
     Ok(Digests {
         graph,
-        graph_sections: sections_hash(index_entry, data_entry, events_entry),
+        graph_sections: sections_hash(
+            index_entry,
+            data_entry,
+            entries
+                .get(&*counts_section(GRAPH_ADJACENCY, summed))
+                .copied(),
+        ),
         columns,
     })
 }
@@ -388,8 +407,9 @@ pub fn pass_bytes(
 /// Records what a build records (spec § 6): adds `record`, with the graph identity and
 /// the column digests of the graph `writer` holds among its parameters, as the
 /// provenance record `name`, and makes it the record of every section that has none.
-/// The graph is directed or not as `directed` says. Nothing is added when a digest
-/// cannot be computed.
+/// The graph is directed or not as `directed` says; when the record's `duplicates` is
+/// `sum`, the multiplicities are the column `edges`. Nothing is added when a digest cannot
+/// be computed.
 ///
 /// # Errors
 ///
@@ -401,7 +421,8 @@ pub fn seal<S: ByteSink + Sync>(
     directed: bool,
     memory: &Memory,
 ) -> Result<(), DigestError> {
-    let digests = compute(writer.sink(), writer.entries(), directed, memory)?;
+    let graph = (directed, is_summed(&record.parameters));
+    let digests = compute(writer.sink(), writer.entries(), graph, memory)?;
     record.parameters.extend(digests.parameters());
     let bare: Vec<String> = writer
         .entries()
@@ -428,13 +449,13 @@ pub(crate) fn digested_column(entry: &Entry) -> Option<String> {
 }
 
 /// The graph identity of a graph of `nodes` nodes, directed or not, with `pairs` entries
-/// in its out-adjacency and `events` events (`pairs` without a `.events` section),
-/// whose groups hash to `leaves`, in order.
+/// in its out-adjacency and `rows` rows, the sum of their multiplicities, whose groups
+/// hash to `leaves`, in order.
 pub(crate) fn graph_identity(
     nodes: u64,
     directed: bool,
     pairs: u64,
-    events: u64,
+    rows: u64,
     leaves: &[[u8; 32]],
 ) -> GraphIdentity {
     let mut hasher = blake3::Hasher::new();
@@ -442,7 +463,7 @@ pub(crate) fn graph_identity(
     hasher.update(&nodes.to_le_bytes());
     hasher.update(&[u8::from(directed)]);
     hasher.update(&pairs.to_le_bytes());
-    hasher.update(&events.to_le_bytes());
+    hasher.update(&rows.to_le_bytes());
     for leaf in leaves {
         hasher.update(leaf);
     }
@@ -488,12 +509,12 @@ mod tests {
     fn an_index_above_the_buffer_limit_is_read_by_parts() {
         let (w, e) = graph(20_000);
         let entries: Vec<Entry> = w.entries().cloned().collect();
-        let mapped = compute(w.sink(), &entries, true, &Memory::unlimited()).unwrap();
+        let mapped = compute(w.sink(), &entries, (true, false), &Memory::unlimited()).unwrap();
         // Never mapped, as a file written through a sink.
         let source = Faulty::new(w.into_sink(), FaultPlan::NONE);
         let limit = e.index.len() as u64 - 1;
         let memory = Memory::unlimited();
-        let by_parts = compute_within(&source, &entries, true, &memory, limit).unwrap();
+        let by_parts = compute_within(&source, &entries, (true, false), &memory, limit).unwrap();
         assert_eq!(by_parts, mapped);
         // Read whole, the index would not fit.
         let whole = read_part(&source, &entries[1], 0, e.index.len(), limit);
@@ -526,7 +547,8 @@ mod tests {
             let entries: Vec<Entry> = w.entries().cloned().collect();
             let index = AdjacencyIndex::parse(&e.index).unwrap();
             let data = Bytes::of(w.sink(), &entries[0]);
-            let Ok((found, held)) = scan(&index, &data, None, &Memory::unlimited(), pass) else {
+            let Ok((found, held)) = scan(&index, &data, &Counts::One, &Memory::unlimited(), pass)
+            else {
                 panic!("the scan failed");
             };
             let starts = group_starts(&index).len() as u64;
@@ -548,7 +570,8 @@ mod tests {
             digest: true,
             sums: false,
         };
-        let Ok((found, _held)) = scan(&index, &data, None, &Memory::unlimited(), pass) else {
+        let Ok((found, _held)) = scan(&index, &data, &Counts::One, &Memory::unlimited(), pass)
+        else {
             panic!("the scan failed");
         };
         assert_eq!(found.leaves.len(), group_starts(&index).len() - 1);

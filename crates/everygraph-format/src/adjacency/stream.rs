@@ -238,11 +238,11 @@ pub fn index_bytes_bound(nodes: u64, entries: u64, data_bytes: u64) -> Option<u6
 pub(crate) fn index_room(nodes: u64, entries: u64, data_bytes: u64) -> Result<u64, EncodeError> {
     let bytes = index_bytes_bound(nodes, entries, data_bytes)
         .ok_or(EncodeError::OutOfMemory { bytes: u64::MAX })?;
-    let len = nodes + 1;
-    if ef::stored_words(len, data_bytes).is_none() || ef::stored_words(len, entries).is_none() {
-        return Err(EncodeError::OutOfMemory { bytes });
-    }
-    Ok(bytes)
+    [data_bytes, entries]
+        .into_iter()
+        .all(|universe| ef::stored_words(nodes + 1, universe).is_some())
+        .then_some(bytes)
+        .ok_or(EncodeError::OutOfMemory { bytes })
 }
 
 /// Bytes of the `.events` section of an adjacency with `entries` entries and `events`

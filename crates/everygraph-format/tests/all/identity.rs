@@ -51,7 +51,13 @@ fn transpose(lists: &Lists) -> Lists {
 }
 
 fn digests(w: &Writer<Mem>, directed: bool) -> Digests {
-    compute(w.sink(), w.entries(), directed, &Memory::unlimited()).unwrap()
+    compute(
+        w.sink(),
+        w.entries(),
+        (directed, false),
+        &Memory::unlimited(),
+    )
+    .unwrap()
 }
 
 /// A file holding `lists` as its out-adjacency, and nothing else.
@@ -150,7 +156,7 @@ fn the_pass_holds_at_most_its_bound() {
         let w = graph(&lists);
         let budget = Arc::new(Budget::new(u64::MAX));
         let memory = Memory::from(Arc::clone(&budget));
-        compute(&Unmapped(w.sink()), w.entries(), true, &memory).unwrap();
+        compute(&Unmapped(w.sink()), w.entries(), (true, false), &memory).unwrap();
         let entries = lists.iter().map(Vec::len).sum::<usize>() as u64;
         let events: u64 = lists.iter().flatten().map(|&(_, m)| m).sum();
         let data = w.get("adjacency.out.data").unwrap().len;
@@ -206,7 +212,7 @@ fn growing_hubs_in_one_task_stay_within_the_bound() {
     let w = graph(&lists);
     let budget = Arc::new(Budget::new(u64::MAX));
     let memory = Memory::from(Arc::clone(&budget));
-    compute(&Unmapped(w.sink()), w.entries(), true, &memory).unwrap();
+    compute(&Unmapped(w.sink()), w.entries(), (true, false), &memory).unwrap();
     let entries = lists.iter().map(Vec::len).sum::<usize>() as u64;
     let data = w.get("adjacency.out.data").unwrap().len;
     let longest = lists.iter().map(Vec::len).max().unwrap() as u64;
@@ -279,7 +285,13 @@ fn the_identity_changes_with_the_graph_and_with_nothing_else() {
     let file = Container::open(w.into_sink()).unwrap();
     let copy = Container::open(compact(&file, Mem::default()).unwrap()).unwrap();
     assert_ne!(copy.entries()[0].offset, file.entries()[0].offset);
-    let again = compute(copy.source(), copy.entries(), true, &Memory::unlimited()).unwrap();
+    let again = compute(
+        copy.source(),
+        copy.entries(),
+        (true, false),
+        &Memory::unlimited(),
+    )
+    .unwrap();
     assert_eq!(again.graph, id);
 
     // What it holds: directedness, a neighbour, an event, one more node.
@@ -543,7 +555,12 @@ fn long_strings_are_hashed_and_checked_across_pieces() {
     for (at, byte) in [(q + 4097, b'A'), (q + 4099, 0xE2)] {
         let mut broken = file.clone();
         broken[at] = byte;
-        let found = compute(&Mem::new(broken), w.entries(), false, &Memory::unlimited());
+        let found = compute(
+            &Mem::new(broken),
+            w.entries(),
+            (false, false),
+            &Memory::unlimited(),
+        );
         let error = found.err().map(|e| e.to_string()).unwrap_or_default();
         assert!(error.contains("not UTF-8"), "byte {at}: {error:?}");
     }
@@ -669,7 +686,7 @@ fn a_layout_section_past_16_mib_is_refused_before_it_is_read() {
             .unwrap();
         let budget = Arc::new(Budget::new(u64::MAX));
         let memory = Memory::from(Arc::clone(&budget));
-        let e = compute(w.sink(), w.entries(), true, &memory).unwrap_err();
+        let e = compute(w.sink(), w.entries(), (true, false), &memory).unwrap_err();
         let e = e.to_string();
         assert_eq!(e.contains("exceeds 16 MiB"), past, "{len}: {e}");
         assert_eq!(
@@ -755,7 +772,7 @@ fn the_bound_grows_with_the_longest_list_as_the_pass_does() {
         let w = graph(&lists);
         let budget = Arc::new(Budget::new(u64::MAX));
         let memory = Memory::from(Arc::clone(&budget));
-        compute(&Unmapped(w.sink()), w.entries(), true, &memory).unwrap();
+        compute(&Unmapped(w.sink()), w.entries(), (true, false), &memory).unwrap();
         let data = w.get("adjacency.out.data").unwrap().len;
         let bound = pass_bytes(
             n.into(),
@@ -849,7 +866,7 @@ fn a_graph_without_its_parts_or_its_memory_is_refused_for_its_reason() {
         ),
     ];
     for (w, memory, why) in cases {
-        let error = compute(w.sink(), w.entries(), true, &memory).unwrap_err();
+        let error = compute(w.sink(), w.entries(), (true, false), &memory).unwrap_err();
         assert!(error.to_string().contains(why), "{why}: {error}");
     }
 }

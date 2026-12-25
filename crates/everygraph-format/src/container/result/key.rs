@@ -108,18 +108,15 @@ impl ResultKey {
         if self.parameters.keys().any(|k| k.starts_with(SCHEMA)) {
             return Err(ContainerError::InvalidResult("a key described twice"));
         }
-        let mut described = Descriptor {
-            domain,
-            columns: Vec::new(),
-        };
-        for (name, role) in columns {
-            if described.role(name).is_some() {
-                return Err(ContainerError::InvalidResult("two columns of one name"));
-            }
-            described.columns.push((name.to_owned(), role));
+        let columns = columns
+            .into_iter()
+            .map(|(name, role)| (name.to_owned(), role));
+        let mut columns: Vec<(String, Role)> = columns.collect();
+        columns.sort_by(|a, b| a.0.cmp(&b.0));
+        if columns.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(ContainerError::InvalidResult("two columns of one name"));
         }
-        described.columns.sort_by(|a, b| a.0.cmp(&b.0));
-        described.write(&mut self.parameters);
+        Descriptor { domain, columns }.write(&mut self.parameters);
         Descriptor::of(&self.parameters)?;
         Ok(self)
     }

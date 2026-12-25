@@ -18,7 +18,7 @@ use super::{
 };
 use crate::container::layout::small;
 use crate::container::{ColumnDigest, Container, Kind, RESULTS};
-use crate::identity::{ColumnHasher, digested_column};
+use crate::identity::{ColumnHasher, digested_column, is_summed};
 use crate::verify::{AdjacencyFacts, Report};
 
 /// Rows read at a time: a multiple of 8, so that a piece of a bitmap is whole bytes.
@@ -410,7 +410,7 @@ pub(crate) fn verify_columns<S: ByteSource>(
 type Checked = BTreeMap<(String, String), Option<ColumnStats>>;
 
 /// `multiplicity.max` of `parameters`, the provenance of adjacency `facts`, and under
-/// `duplicates="sum"` its `edges` (at least 1), `first` and `last` (never after).
+/// `duplicates="sum"` its `first` and `last` (never after).
 fn check_derived<S: ByteSource>(
     file: &Container<S>,
     facts: &AdjacencyFacts,
@@ -426,19 +426,13 @@ fn check_derived<S: ByteSource>(
     let scope = format!("{}.pair", facts.name);
     let get = |column: &str| checked.get(&(scope.clone(), column.to_owned()));
     let as_u64 = |b: [u8; 32]| u64::from_le_bytes(array(&b, 0));
-    let sum = parameters.get("duplicates").map(String::as_str) == Some("sum");
+    let sum = is_summed(parameters);
     let expected = if sum {
+        // The adjacency was checked with its `edges`; one that is damaged is reported.
         let Some(edges) = get("edges") else {
-            report.problem(
-                Some(&index),
-                format!("the graph sums its duplicates, and {scope}/arrow/edges is missing"),
-            );
             return Ok(());
         };
         let range = edges.as_ref().and_then(|s| s.range);
-        if range.is_some_and(|(min, _)| as_u64(min) == 0) {
-            report.problem(Some(&format!("{scope}/arrow/edges")), "a pair of 0 edges");
-        }
         range.map_or(0, |(_, max)| as_u64(max))
     } else {
         facts.multiplicity_max

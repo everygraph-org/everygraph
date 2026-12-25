@@ -48,6 +48,11 @@ impl<'a> ColumnSpec<'a> {
         }
     }
 
+    /// The length of the layout section of this column; `u64::MAX` past `u64`.
+    pub(crate) fn layout_bytes(&self) -> u64 {
+        layout::layout_len(&self.shape()).unwrap_or(u64::MAX)
+    }
+
     fn shape(&self) -> Shape {
         Shape {
             name: self.name.to_owned(),
