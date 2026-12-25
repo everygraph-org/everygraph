@@ -2929,7 +2929,8 @@ fn the_way_on_one_thread_at_a_cut_passes_the_checkpoints_before_it() {
         (integers, true, Below::Cut),
         (text, true, Below::Cut),
         // The dictionary's working set binds on one thread: once the identifiers are read,
-        // or at the cut.
+        // or at the cut. The stages lie near each other there, and each holds less on 32
+        // bits: the rows are where the same one binds at both widths.
         (
             Input {
                 pad: Some(60),
@@ -2942,7 +2943,7 @@ fn the_way_on_one_thread_at_a_cut_passes_the_checkpoints_before_it() {
         (
             Input {
                 pad: Some(30),
-                hubs: (8, 900_000),
+                hubs: (8, 750_000),
                 ..text
             },
             false,
