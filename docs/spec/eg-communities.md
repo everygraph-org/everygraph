@@ -1,7 +1,8 @@
 # The community hierarchy: layout, version 1
 
 Status: specification for 0.1, written by #62 (hierarchy artifact).
-Implemented by `crates/everygraph-community/src/hierarchy/`. It is a result kept in the
+Implemented by `crates/everygraph-community/src/hierarchy/`, and §§ 6 to 8 by `src/map/`
+there. It is a result kept in the
 graph file, with parts (`eg-container.md` § 6, "Results" and "Parts of a result"). The
 semantics it stores are those of `graph-semantics.md` § 5.5 (S5, S6).
 
@@ -11,7 +12,7 @@ the level below. Level 1 is the coarsest (the partition, `docs/api-sketch.md` §
 level `L` the finest. Every level holds exact counts and its **quotient graph**.
 
 Contents: 1 Names · 2 Numbering · 3 What a writer and a checker guarantee · 4 Versions ·
-5 Decided here · 6 The map tree.
+5 Decided here · 6 The map tree · 7 Measures of a map tree · 8 Summaries of a map tree.
 
 ---
 
@@ -19,7 +20,7 @@ Contents: 1 Names · 2 Numbering · 3 What a writer and a checker guarantee · 4
 
 The result is `results/communities/<key>` (operation `communities`, version 1). Its key
 holds every option of the run that can change the partition: `method` (`leiden`),
-`iterations`, `resolution`, `seed`, `refinement`, `prolong` and `split`, with the
+`objective`, `use_direction`, `iterations`, `resolution`, `seed`, `refinement`, `prolong` and `split`, with the
 reserved `graph`, `version` and `deterministic`. Its sections, all referring to the
 result's record:
 
@@ -182,3 +183,114 @@ from the root; there is exactly one.
 - **The kind is stored, the aggregate's count is not**: the communities under an
   aggregate are its descendants of another kind through aggregates, and a stored copy
   could only disagree.
+
+## 7. Measures of a map tree
+
+`L(r)`, `S(r)` and the sibling graph of § 6 hold the weight that Leiden read, which is
+rounded to a fixed point (`graph-semantics.md` § 5.5), and they do not know directions. A
+**measure** holds what a map shows of the same tree (ADR 0037, `egmap.md` § 5.3): one
+exact amount for every region and for every pair of siblings. It is read from the graph's
+own lists and columns, whatever weight Leiden read. It is the result
+`results/measure/<key>` (operation `measure`). Its key holds these parameters and no other;
+the first three are the reserved ones (`eg-container.md` § 6):
+
+| Parameter | Value |
+|---|---|
+| `graph` | the identity of the file's graph |
+| `version` | `1` |
+| `deterministic` | `true`, in whatever mode the tree was made: the measure of a tree has one value |
+| `tree` | the name of the map tree's result, `results/map/<key>` |
+| `counted` | `pairs`: each pair counts 1; `events`: its multiplicity; `sum`: its sum of an edge column |
+| `column` | the edge column, for `sum` only |
+
+Its inputs are the parts of the tree that it reads (`parent`, `membership`,
+`siblings.index` and `siblings.data`) and the column that it reads: for `sum`,
+`adjacency.out.pair/arrow/<column>`; for `events`, `adjacency.out.pair/arrow/edges` when
+the build added up repeated pairs. A pair is one of the
+analytic graph (`graph-semantics.md` § 1), an ordered pair on a directed graph; the
+amounts of the pairs are those of `adjacency.out`:
+
+- the multiplicity is that of the `.events` section, or of the column
+  `adjacency.out.pair/arrow/edges` when the build added up repeated pairs, else 1;
+- the sum is the value of `adjacency.out.pair/arrow/<column>`; a null counts 0.
+
+| Section | Kind, type | Values |
+|---|---|---|
+| `<result>` | 10, `u64` | the regions `R`; the pairs of siblings `M`; 1 when the graph is directed, else 0; the code of the type; its scale, a signed integer |
+| `<result>/internal` | 10, `u64` | `R` amounts: of the pairs with both ends in the region, a kept loop once |
+| `<result>/external` | 10, `u64` | undirected: `R` amounts, of the pairs with one end in the region |
+| `<result>/out`, `<result>/in` | 10, `u64` | directed: `R` amounts each, of the pairs that leave the region, and of those that enter it |
+| `<result>/matrix` | 10, `u64` | undirected: `M` amounts, of the pairs between the siblings |
+| `<result>/matrix.out`, `<result>/matrix.in` | 10, `u64` | directed: `M` amounts each, of the pairs from `a` to `b`, and from `b` to `a` |
+
+The pairs of siblings are the entries `a < b` of the sibling graph, in increasing order of
+`a`, then `b`. An amount has the type of a reported sum (`graph-semantics.md` § 4.3) and
+takes 1, 2 or 4 consecutive values, the lowest first:
+
+| Code | Type | Of | An amount |
+|---|---|---|---|
+| 0 | `uint64` | `pairs`, `events` | 1 value |
+| 1 | `decimal128(38, s)` | a `sum` where a pair's sum has this type | 2 values: an integer in two's complement, times `10^−s` |
+| 2 | `decimal256(76, s)` | a `sum` of any other decimal | 4 values, the same |
+| 3 | `float64` | a `sum` of floats | 1 value: the bits of the exact sum, rounded once |
+
+A column that has a value which is not finite, or a sum past its type, is no measure: it
+is refused by name, and nothing is stored. `everygraph verify --deep` computes every
+stored measure of the file's graph again and compares it, value for value.
+
+**Decided here.**
+
+- **Results of their own, one per thing counted**, not parts of the map tree: a tree does
+  not depend on what is counted on it, and a new column needs no new tree.
+- **Integers and exact sums until the end.** A sum of floats is an integer, a multiple of
+  the lowest bit of any value of the column, and is rounded once when it is stored. So the
+  amounts do not depend on the order of the additions.
+
+## 8. Summaries of a map tree
+
+A **summary** holds the most common categories of the nodes of every region, or its nodes
+of highest score, from one node column. It is the result `results/summary/<key>`
+(operation `summary`). Its key holds these parameters and no other:
+
+| Parameter | Value |
+|---|---|
+| `graph` | the identity of the file's graph |
+| `version` | `1` |
+| `deterministic` | `true`, as in § 7 |
+| `tree` | the name of the map tree's result, `results/map/<key>` |
+| `by` | `category`, for a text column; `score`, for a column of integers or of floats, of at most 8 bytes (a time is no score) |
+| `scope`, `column` | the column, `<scope>/arrow/<column>`, with a row per node |
+| `k` | how many values are kept of each region, 1 or more, in decimal |
+
+Its inputs are the tree's `parent` and `membership`, and the column: nothing else of the
+tree is read, so a tree made in any other way has summaries too.
+
+| Section | Kind, type | Values |
+|---|---|---|
+| `<result>` | 10, `u64` | the regions `R`, then `k` |
+| `<result>/valued` | 10, `u32` | by category, `R` values: the nodes of the region that have a value |
+| `<result>/category` | 10, `u32` | by category, `R · k` values: each category as the smallest node of the graph that has it |
+| `<result>/count` | 10, `u32` | by category, `R · k` values: the region's nodes of that category |
+| `<result>/ranked` | 10, `u32` | by score, `R` values: the nodes kept, at most `k` |
+| `<result>/node` | 10, `u32` | by score, `R · k` values: those nodes |
+
+The values of region `r` start at `r · k`; places that are not used hold 0.
+
+- **By category.** The categories come by decreasing count; those of equal counts by their
+  text, byte by byte. A category is a text, not a dictionary code. The nodes of all the
+  others are `valued` minus the counts; the nodes without a value are the region's `nodes`
+  minus `valued`, and are in no category. So the counts of a region and of its others add
+  up to `valued`, that of the children of a region to its own, and that of the root is the
+  number of values of the column.
+- **By score.** The nodes come by decreasing score, those of equal scores by node id. A
+  node without a value, or whose value is not a number, has no score.
+
+`everygraph verify --deep` computes every stored summary of the file's graph again and
+compares it, value for value.
+
+**Decided here.**
+
+- **A category is stored as a node that has it**, not as a dictionary code: the column
+  digest does not cover the codes (`eg-container.md` § 6), so the same column written
+  again could have others under a summary that is still valid.
+- **What is left is derived, not stored**, as the cut is in § 5.

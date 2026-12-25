@@ -376,6 +376,13 @@ pub(crate) fn column<T: Value + Default + Send, S: ByteSource>(
     Ok(out)
 }
 
+/// Section `name` of a file held in memory; `None` when the file has no such section or is
+/// not in memory.
+pub(crate) fn in_memory<'f, S: ByteSource>(file: &'f Container<S>, name: &str) -> Option<&'f [u8]> {
+    let e = file.get(name)?;
+    file.source().slice(e.offset..e.offset + e.len)
+}
+
 /// The adjacency stored as the parts `<name>.index`, `.data` and `.events` of the result
 /// `root` over `count` nodes, read from a file held in memory.
 pub(crate) fn adjacency<'f, S: ByteSource>(
@@ -395,8 +402,7 @@ pub(crate) fn adjacency<'f, S: ByteSource>(
                 e.kind.code()
             )));
         }
-        file.source()
-            .slice(e.offset..e.offset + e.len)
+        in_memory(file, &e.name)
             .map(Some)
             .ok_or_else(|| invalid("the file is not in memory"))
     };
