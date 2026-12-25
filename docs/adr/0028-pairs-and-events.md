@@ -5,7 +5,8 @@
 - **Date:** 2026-11-25
 - **Amended:** 2026-11-30, by the review of 2026-12 (r9 R1, R3, R4, R8): S6–S8 below. The
   identity of a segmented file is a chain over its batches; edge ids are assigned once
-  and kept; ids are never reused.
+  and kept; ids are never reused. 2026-12-25, by the architecture review (#569): the last
+  sentence of S6.
 
 ## Context
 
@@ -105,6 +106,8 @@ Adopted with the review of 2026-12 (`docs/research/review-2026-12/r9-dynamic/syn
   not changing data and keeps the data's sequence numbers. The protection the old
   definition gave against a faulty merge moves to A3 and to `verify`, which checks merged
   runs byte for byte. A result keyed by `id_j`, j < k, is about a prefix of the graph.
+  The digest of a batch that retracts events covers what it adds and what it retracts
+  apart, and names each retracted event by its edge id (S7).
 - **S7 (R3).** An edge id is assigned once and kept: in a segmented file, the edge id of
   an event is its run's first edge id plus its position in the batch's input order;
   merges and compaction copy it; a retracted event leaves a gap. An edge-id column is
