@@ -20,6 +20,8 @@
 //! | `zero-arc` (R11) | a row `s → v` of weight 0, `v` not a neighbour of the source `s` | BFS, SSSP | `d'(v)` = 1 (BFS) or 0 (SSSP), `d' ≤ d` everywhere |
 //! | `reroot` (R11) | the same graph, from `t`, the farthest node from `s` | BFS, SSSP | `d_s(x) ≤ d_s(t) + d_t(x)`, `d_t(x) ≤ d_t(s) + d_s(x)`; undirected: `d_t(s) = d_s(t)` |
 //! | `diagonal` | a kept loop of weight 1 at every node, the input's loops removed | eigenvector centrality | equal: `A + cI` has the eigenvectors of `A` |
+//! | `summed` | the same rows, those of a pair summed into one edge, or kept as events when they were summed | all but SSSP and the ingest report | equal |
+//! | `undirected` | the rows of a directed graph read as undirected | those of the undirected projection | equal |
 //!
 //! Integers, labels and counts are compared exactly, reals with the kernel's tolerance
 //! ([`crate::compare`]): a relation is not a claim of bit identity.
@@ -27,7 +29,7 @@
 use serde_json::json;
 
 use crate::compare::{canonical_labels, compare, tolerance};
-use crate::graph::{Graph, SelfLoops};
+use crate::graph::{Duplicates, Graph, SelfLoops};
 use crate::ix;
 use crate::kernel::{Kernel, Output};
 use crate::projection::Projection;
@@ -52,6 +54,10 @@ pub enum Relation {
     Reroot,
     /// A loop of the same weight at every node (eigenvector centrality).
     Diagonal,
+    /// The repeated rows summed into one edge, or kept as events when they were summed.
+    Summed,
+    /// The rows of a directed graph read as undirected.
+    Undirected,
 }
 
 /// The factor of [`Relation::Scale`]: a power of two, so that scaled sums are exact.
@@ -91,7 +97,7 @@ impl Derived {
 
 impl Relation {
     /// Every relation.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Relabel,
         Self::Union,
         Self::Cut,
@@ -100,6 +106,8 @@ impl Relation {
         Self::ZeroArc,
         Self::Reroot,
         Self::Diagonal,
+        Self::Summed,
+        Self::Undirected,
     ];
 
     /// The name in reports.
@@ -114,6 +122,8 @@ impl Relation {
             Self::ZeroArc => "zero-arc",
             Self::Reroot => "reroot",
             Self::Diagonal => "diagonal",
+            Self::Summed => "summed",
+            Self::Undirected => "undirected",
         }
     }
 
@@ -139,8 +149,78 @@ impl Relation {
             Self::ZeroArc => zero_arc(g, p, kernel, out),
             Self::Reroot => reroot(p, kernel, out),
             Self::Diagonal => diagonal(g, kernel, out),
+            Self::Summed => same_on(summed(g)?, kernel, out, |k| {
+                !matches!(k, Kernel::IngestReport | Kernel::Sssp { .. })
+            }),
+            Self::Undirected => same_on(undirected(g)?, kernel, out, ignores_direction),
         }
     }
+}
+
+/// `g` with its repeated rows summed into one edge, or with every row an event when `g`
+/// sums them; `None` when it drops them.
+///
+/// The two are one analytic graph for every operation on pairs
+/// (`docs/spec/graph-semantics.md` § 2.4): a pair weighs the number of its rows, or the sum
+/// of their weights, under both. The exceptions are those of § 2.4 alone: windows, a path's
+/// cost (the smallest event weight, or the stored sum) and the counts of events.
+#[must_use]
+pub fn summed(g: &Graph) -> Option<Graph> {
+    let duplicates = match g.semantics.duplicates {
+        Duplicates::Events => Duplicates::Sum,
+        Duplicates::Sum => Duplicates::Events,
+        Duplicates::Collapse => return None,
+    };
+    let mut h = renamed(g, "summed");
+    h.semantics.duplicates = duplicates;
+    Some(h)
+}
+
+/// The rows of the directed graph `g` read as undirected; `None` when it is undirected, or
+/// when it drops repeated rows, since two opposite rows are then one pair more in one
+/// reading and a repeated row in the other (`docs/spec/graph-semantics.md` § 2.3).
+///
+/// An operation that ignores the direction gives the same result on both: it reads the
+/// undirected projection, where a pair weighs `w(u, v) + w(v, u)` (§ 3).
+#[must_use]
+pub fn undirected(g: &Graph) -> Option<Graph> {
+    if !g.directed || g.semantics.duplicates == Duplicates::Collapse {
+        return None;
+    }
+    let mut h = renamed(g, "undirected");
+    h.directed = false;
+    Some(h)
+}
+
+/// The kernels that read the undirected projection of a directed graph
+/// (`docs/spec/graph-semantics.md` § 6).
+const fn ignores_direction(kernel: &Kernel) -> bool {
+    matches!(
+        kernel,
+        Kernel::Degree
+            | Kernel::Wcc
+            | Kernel::CoreNumber
+            | Kernel::Triangles
+            | Kernel::TriangleTotal
+            | Kernel::Clustering
+            | Kernel::Transitivity
+            | Kernel::Modularity { .. }
+            | Kernel::Quotient
+    )
+}
+
+/// `kernel` run on `h`, whose answer must be `out`, when it `applies`.
+fn same_on(
+    h: Graph,
+    kernel: &Kernel,
+    out: &Output,
+    applies: impl Fn(&Kernel) -> bool,
+) -> Option<Derived> {
+    applies(kernel).then(|| Derived {
+        check: equal(kernel.clone(), h.n, out.clone()),
+        kernel: kernel.clone(),
+        graph: Some(h),
+    })
 }
 
 /// Length of a per-node output; `None` for any other shape.

@@ -131,3 +131,13 @@ fn undirected_loop_counted_once_in_pagerank_is_caught_by_two_families() {
 fn components_merged_across_chunks_are_caught_by_the_certificate() {
     caught(Bug::MergesAcrossChunks);
 }
+
+#[test]
+fn a_summed_pair_that_weighs_one_is_caught_by_the_same_rows_kept_as_events() {
+    caught(Bug::MultiplicityReadAsOne);
+}
+
+#[test]
+fn a_dropped_opposite_arc_is_caught_by_the_same_rows_read_as_undirected() {
+    caught(Bug::DropsOppositeArc);
+}

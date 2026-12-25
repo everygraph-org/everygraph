@@ -6,13 +6,15 @@
 //! The toy builds an undirected adjacency from the events (two storages: raw arrays and a
 //! delta + LEB128 code; a kept loop is its node's own entry, once), cuts it into chunks of about `chunk_entries` entries the way the
 //! lab prototype does, and runs degrees, components (min-label propagation), PageRank and
-//! a quotient graph over the chunks on `threads` scoped threads. Without a bug its results
-//! are identical under every configuration and pass every check.
+//! a quotient graph over the chunks on `threads` scoped threads; and the modularity of the
+//! graph's partition, also of a directed graph, on the weight of each pair of the
+//! undirected projection. Without a bug its results are identical under every
+//! configuration and pass every check.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use crate::graph::{Graph, SelfLoops};
+use crate::graph::{Duplicates, Graph, SelfLoops};
 use crate::kernel::{Kernel, Output};
 use crate::plugin::{Case, Config, KernelUnderTest, Storage};
 use crate::{ix, to_u64, to_usize};
@@ -46,11 +48,17 @@ pub enum Bug {
     /// Components: the first node of each chunk also takes the label of the node before
     /// it, so components that meet at a chunk boundary are merged.
     MergesAcrossChunks,
+    /// A pair whose rows were summed into one edge weighs 1, not the number of its rows
+    /// (`docs/spec/graph-semantics.md` § 4.1).
+    MultiplicityReadAsOne,
+    /// The projection of a directed graph weighs a pair by the first of its two arcs, not
+    /// by both (`docs/spec/graph-semantics.md` § 3).
+    DropsOppositeArc,
 }
 
 impl Bug {
     /// Every bug the toy knows, with the small-scale overflow at 2^8 entries.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::OffByOneLastListOfChunk,
         Self::DropsKeptSelfLoop,
         Self::UnsymmetrizedEdge,
@@ -58,6 +66,8 @@ impl Bug {
         Self::OffsetOverflow { bits: 8 },
         Self::UndirectedLoopOnceInPageRank,
         Self::MergesAcrossChunks,
+        Self::MultiplicityReadAsOne,
+        Self::DropsOppositeArc,
     ];
 
     /// A short name.
@@ -71,6 +81,8 @@ impl Bug {
             Self::OffsetOverflow { bits } => format!("offset-overflow-at-2^{bits}"),
             Self::UndirectedLoopOnceInPageRank => "undirected-loop-once-in-pagerank".into(),
             Self::MergesAcrossChunks => "merges-across-chunks".into(),
+            Self::MultiplicityReadAsOne => "multiplicity-read-as-one".into(),
+            Self::DropsOppositeArc => "drops-opposite-arc".into(),
         }
     }
 
@@ -121,6 +133,9 @@ impl Bug {
                 ],
                 3,
             ),
+            // Each needs no reference: another reading of the same rows says it.
+            Self::MultiplicityReadAsOne => (&["relation:summed", "reference:rust"], 2),
+            Self::DropsOppositeArc => (&["relation:undirected", "reference:rust"], 2),
         }
     }
 
@@ -436,6 +451,70 @@ impl Toy {
         x.iter().map(|r| r / total).collect()
     }
 
+    /// The weight of each pair of the undirected projection, a kept loop's under `(v, v)`.
+    fn pairs(&self, g: &Graph, weighted: bool) -> BTreeMap<(u32, u32), f64> {
+        let keep = g.semantics.self_loops == SelfLoops::Keep;
+        let collapse = g.semantics.duplicates == Duplicates::Collapse;
+        let ones = self.has(Bug::MultiplicityReadAsOne)
+            && g.semantics.duplicates == Duplicates::Sum
+            && g.weight.is_none();
+        let mut arcs: BTreeMap<(u32, u32), f64> = BTreeMap::new();
+        for (i, (&u, &v)) in g.src.iter().zip(&g.dst).enumerate() {
+            if u == v && !keep {
+                continue;
+            }
+            let arc = if g.directed {
+                (u, v)
+            } else {
+                (u.min(v), u.max(v))
+            };
+            let w = match &g.weight {
+                Some(w) if weighted => w[i],
+                _ => 1.0,
+            };
+            arcs.entry(arc)
+                .and_modify(|sum| *sum += if collapse || !weighted || ones { 0.0 } else { w })
+                .or_insert(w);
+        }
+        let mut pairs: BTreeMap<(u32, u32), f64> = BTreeMap::new();
+        for ((u, v), w) in arcs {
+            pairs
+                .entry((u.min(v), u.max(v)))
+                .and_modify(|sum| {
+                    if weighted && !self.has(Bug::DropsOppositeArc) {
+                        *sum += w;
+                    }
+                })
+                .or_insert(w);
+        }
+        pairs
+    }
+
+    /// The modularity of `partition` on the weights of [`Self::pairs`]: a pair is in the
+    /// lists of both its ends, and so is a loop.
+    fn modularity(&self, g: &Graph, partition: &[u32], resolution: f64, weighted: bool) -> f64 {
+        let mut inside: BTreeMap<u32, f64> = BTreeMap::new();
+        let mut volume: BTreeMap<u32, f64> = BTreeMap::new();
+        let mut total = 0.0;
+        for ((u, v), w) in self.pairs(g, weighted) {
+            let (a, b) = (partition[ix(u)], partition[ix(v)]);
+            *volume.entry(a).or_default() += w;
+            *volume.entry(b).or_default() += w;
+            if a == b {
+                *inside.entry(a).or_default() += 2.0 * w;
+            }
+            total += 2.0 * w;
+        }
+        if total == 0.0 {
+            return 0.0;
+        }
+        (volume.iter())
+            .map(|(c, d)| {
+                inside.get(c).copied().unwrap_or(0.0) / total - resolution * (d / total).powi(2)
+            })
+            .sum()
+    }
+
     fn components(&self, b: &Built, cs: &[(usize, usize)], threads: usize) -> Vec<u32> {
         let n = b.offsets.len() - 1;
         let mut label: Vec<u32> = (0..n).map(|v| u32::try_from(v).expect("u32 ids")).collect();
@@ -470,6 +549,9 @@ impl KernelUnderTest for Toy {
 
     fn supports(&self, kernel: &Kernel, case: &Case<'_>) -> bool {
         let g = case.graph;
+        if matches!(kernel, Kernel::Modularity { .. }) {
+            return g.partition.is_some();
+        }
         !g.directed
             && match kernel {
                 Kernel::Adjacency | Kernel::Degree | Kernel::Wcc => true,
@@ -494,6 +576,19 @@ impl KernelUnderTest for Toy {
 
     fn run(&self, case: &Case<'_>, kernel: &Kernel, config: &Config) -> Result<Output, String> {
         let g = case.graph;
+        if let Kernel::Modularity {
+            resolution,
+            weighted,
+        } = kernel
+        {
+            let part = g.partition.as_ref().ok_or("no partition")?;
+            return Ok(Output::Real(self.modularity(
+                g,
+                part,
+                *resolution,
+                *weighted,
+            )));
+        }
         let b = self.build(g, config.storage);
         let n = ix(g.n);
         let cs = chunks(&b.offsets, config.chunk_entries);
