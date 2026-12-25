@@ -114,16 +114,17 @@ written, the data that is already in memory is accepted, and the words are right
 
 | Lane | Effort | Crates and locks | Blocks before the pre-release, in order |
 |---|---|---|---|
-| Engine | high | `everygraph-core`, `everygraph-engine` (`engine-run`, `planner`), `everygraph-kernels` (`edge-map`), `everygraph-py` | 1. #719 (Ctrl-C and the running line) [`everygraph-host`, and one arm of `everygraph-cli`]. 2. #1021 (a file read again is said) with #1024 (the rows and refusals of the operations) [`everygraph-host`, `everygraph-cli`]. 3. #874 (opening planned) [by path: io's `storage.rs` and `table.rs`, ingest's `graph.rs`] |
+| Engine | high | `everygraph-core`, `everygraph-engine` (`engine-run`, `planner` from block 2), `everygraph-kernels` (`edge-map`), `everygraph-py` | 1. #719 (Ctrl-C and the running line) [`everygraph-host`, and one arm of `everygraph-cli`]. 2. #1021 (a file read again is said; the threads of a run with a checkpoint) with #1024 (the rows and refusals of the operations) [`everygraph-host`, `everygraph-cli`; `everygraph-community` by path, after #316]. 3. #874 (opening planned) [by path: io's `storage.rs` and `table.rs`, ingest's `graph.rs`] |
 | Community | xhigh | `everygraph-community` | 1. #316 (the memory of communities) |
-| Ingest | high | `everygraph-ingest`, `ingest-dict` | 1. #632 (text as written) with #282 (columns and invalid rows) and #512 (files that are no table) [by path `crates/everygraph-cli/src/ingest.rs`, `crates/everygraph-py/src/read.rs`, `crates/everygraph-engine/src/planner/build/document.rs`, and the words in `everygraph-host`]. 2. #33 (Parquet) with #1022 (disk checks and true figures) [`crates/everygraph-engine/src/planner/build/` by path]. 3. #1025 (data in memory in Python) [`everygraph-py`] |
-| Command line | high | `everygraph-cli` (`cli-run`, `cli-output`), `everygraph-host` | 1. #833 (right words) with #837 (faithful export) and #1023 (input name, major version 0) [`everygraph-format` with `eg-format`; the build's record in `everygraph-ingest` by path] |
+| Ingest | high | `everygraph-ingest`, `ingest-dict` | 1. #632 (text as written) with #282 (columns and invalid rows) and #512 (files that are no table) [by path `crates/everygraph-cli/src/ingest.rs`, `crates/everygraph-py/src/read.rs`, `crates/everygraph-engine/src/planner/build/document.rs`, and the words in `everygraph-host`]. 2. #33 (Parquet) with #1022 (disk checks and true figures) and #1023 (input name, major version 0) [`everygraph-format` with `eg-format`; `crates/everygraph-engine/src/planner/build/` by path]. 3. #1025 (data in memory in Python) [`everygraph-py`] |
+| Command line | high | `everygraph-cli` (`cli-run`, `cli-output`), `everygraph-host` | 1. #833 (right words) with #837 (faithful export) [by path the planner's `mod.rs` and `document.rs`, the help of `everygraph-kernels` and the words of `everygraph-py`] |
 | Evidence and release | medium | the workflows, `bench/`, `docs/` | 1. #852 (the default budget on three systems). 2. #450 (pre-release), when its list is closed; it needs the owner's logins (`CLAUDE.md` § 8) |
 
-The first themes are #719, #316 and #632 with its two, whose crates are disjoint. #632
-builds its options, words and Python arguments last, by path, when #719 is in review.
-#833 with its two is the fourth: it needs the command line and `everygraph-host`, which
-#719 also touches, so it starts when #719 is in review.
+The first themes are #719, #316 and #632 with its two: their crates are disjoint, and they
+start together. #833 with #837 is the fourth. It needs the command line and
+`everygraph-host`, which #719 also changes, so it starts when #719 has merged. #632 builds
+the reader first; its options, words and Python arguments come last, when the lanes of
+#719 and #833 have merged or are in review.
 
 **Then, F2's exit.**
 

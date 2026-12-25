@@ -60,7 +60,7 @@ target/release/everygraph info facebook_combined.eg
 
 `ingest` writes `facebook_combined.eg` beside the input.
 `run pagerank facebook_combined.eg --out pagerank.parquet` writes the whole result.
-The next step that `ingest` suggests, `everygraph map`, is not built yet.
+`ingest` suggests `everygraph info` as the next step. `everygraph map` is not built yet.
 
 Python 3.10 or newer, from the same checkout (with [uv](https://docs.astral.sh/uv/)):
 
