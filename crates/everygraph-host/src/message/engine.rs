@@ -144,8 +144,7 @@ pub fn refused_document(r: &Refusal, asked: PythonCall<'_>) -> Value {
     refusal(&document, asked)
 }
 
-/// The plain copy of a compressed input, once written: its bytes, more than the
-/// `guessed` bytes the read's first plan was made on.
+/// The plain copy of a compressed input, larger than its plan guessed.
 #[derive(Clone, Copy, Debug)]
 pub struct PlainCopy<'a> {
     /// The compressed input, as the call named it.
@@ -156,22 +155,32 @@ pub struct PlainCopy<'a> {
     pub guessed: u64,
 }
 
-/// The error document of the refusal `r` of a read planned again once `copy` is
-/// written, for a read asked as `asked`: its `cause` says what the copy showed (R2 of
-/// `design/preview/refusals.md`).
+/// The error document of the refusal `r` of a read asked as `asked`: its `cause` says what
+/// the `copy` of its input showed, if that is why (R2 of `design/preview/refusals.md`), and
+/// that its scratch is held `in_memory`, for which a disk is the first way forward (P-18).
 ///
 /// # Panics
 ///
 /// Never: the engine's error document is JSON.
 #[must_use]
-pub fn refused_after_copy(r: &Refusal, asked: PythonCall<'_>, copy: PlainCopy<'_>) -> Value {
+pub fn refused_read(
+    r: &Refusal,
+    asked: PythonCall<'_>,
+    copy: Option<PlainCopy<'_>>,
+    in_memory: bool,
+) -> Value {
     let mut document: Value =
         serde_json::from_str(&r.to_json()).expect("a refusal document is JSON");
-    document["cause"]["copy"] = json!({
-        "input": copy.input,
-        "bytes": copy.bytes,
-        "guessed_bytes": copy.guessed,
-    });
+    if let Some(copy) = copy {
+        document["cause"]["copy"] = json!({
+            "input": copy.input,
+            "bytes": copy.bytes,
+            "guessed_bytes": copy.guessed,
+        });
+    }
+    if in_memory {
+        document["cause"]["scratch_in_memory"] = true.into();
+    }
     refusal(&document, asked)
 }
 
@@ -181,9 +190,12 @@ pub fn refused_after_copy(r: &Refusal, asked: PythonCall<'_>, copy: PlainCopy<'_
 #[must_use]
 pub fn refusal(engine: &Value, asked: PythonCall<'_>) -> Value {
     let (message, why) = words(engine);
-    let ways: Vec<Value> = array(&engine["cause"]["ways"])
-        .iter()
-        .map(|w| way(w, asked).document())
+    let disk = (engine["cause"]["scratch_in_memory"] == true)
+        .then(|| super::memory::on_disk(&format!("{}temp_dir=\"DIR\")", asked.prefix())));
+    let of_plan = array(&engine["cause"]["ways"]).iter();
+    let ways: Vec<Value> = (disk.into_iter())
+        .chain(of_plan.map(|w| way(w, asked)))
+        .map(|w| w.document())
         .collect();
     let mut out = Map::new();
     for (key, value) in engine.as_object().into_iter().flatten() {

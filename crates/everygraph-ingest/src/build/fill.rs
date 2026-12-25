@@ -32,7 +32,7 @@ pub(super) const SPILL_BUFFERS: &str = "spill buffers";
 /// What a spilled round being loaded reserves beside its items.
 const ROUND: &str = "spilled round";
 /// Bytes of a chunk header.
-const CHUNK_HEADER: usize = 8;
+pub(super) const CHUNK_HEADER: usize = 8;
 
 /// Bytes of a spill record of `T`.
 pub(super) const fn record<T: Item>() -> usize {

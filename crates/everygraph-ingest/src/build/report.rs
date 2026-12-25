@@ -203,7 +203,7 @@ impl From<DictionaryError> for BuildError {
             DictionaryError::Budget(b) => Self::Budget(b),
             // A build keeps its dictionary's sections in the scratch.
             DictionaryError::Read(e) | DictionaryError::ScratchRead(e) => Self::scratch_read(e),
-            DictionaryError::Scratch(e) => Self::Scratch(e),
+            DictionaryError::Scratch(e) => e.into(),
             DictionaryError::Input(inner) if inner.is::<rows::Changed>() => Self::InputChanged,
             DictionaryError::Input(inner) if inner.is::<rows::Stop>() => Self::Stopped,
             DictionaryError::Input(inner) => match inner.downcast::<TextError>() {
@@ -231,8 +231,13 @@ impl From<InsufficientBudget> for BuildError {
 }
 
 impl From<io::Error> for BuildError {
+    /// A failure of the scratch, which may be the budget's: scratch held in memory is
+    /// reserved there as it is written.
     fn from(e: io::Error) -> Self {
-        Self::Scratch(e)
+        match e.downcast::<InsufficientBudget>() {
+            Ok(refused) => Self::Budget(refused),
+            Err(e) => Self::Scratch(e),
+        }
     }
 }
 

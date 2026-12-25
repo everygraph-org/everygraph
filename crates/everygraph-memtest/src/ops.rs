@@ -16,8 +16,7 @@ use everygraph_format::container::{
 };
 use everygraph_format::verify::{Depth, verify};
 use everygraph_ingest::build::{
-    BuildError, BuildOptions, GraphOptions, OUT_DATA, OUT_INDEX, Progress, Sample, SampleError,
-    Silent,
+    BuildError, BuildOptions, GraphOptions, OUT_DATA, OUT_INDEX, Progress, Sample, Silent,
 };
 use everygraph_ingest::graph::{Graph, OpenError, Stats};
 use everygraph_ingest::ids::{DictionaryError, IdColumnType, Key, KeySource, build_dictionary};
@@ -267,7 +266,7 @@ fn ingest_into<S: ByteSource + Sync>(
     out: &Path,
     (threads, directed): (NonZeroUsize, bool),
 ) -> Result<(), Failure> {
-    let reader = match TextReader::open_within(text, &text_options(), memory) {
+    let mut reader = match TextReader::open_within(text, &text_options(), memory) {
         Ok(reader) => reader,
         Err(TextError::Budget(e)) => return Err(Failure::Budget(format!("{e:?}"))),
         Err(e) => return Err(other(e)),
@@ -278,7 +277,8 @@ fn ingest_into<S: ByteSource + Sync>(
     };
     let options = BuildOptions::new(graph, threads);
     // Decided at its cut as the command line decides it: planned in the budget whose
-    // ledger `memory` is.
+    // ledger `memory` is, where the build reserves what the reader holds.
+    reader.release();
     let ledger = memory.available();
     let budget = ledger.saturating_add(everygraph_core::reserve(
         threads.get(),
@@ -287,7 +287,7 @@ fn ingest_into<S: ByteSource + Sync>(
     ));
     let sample = match Sample::within(&reader, memory) {
         Ok(sample) => sample,
-        Err(SampleError::Budget(e)) => return Err(Failure::Budget(format!("{e:?}"))),
+        Err(TextError::Budget(e)) => return Err(Failure::Budget(format!("{e:?}"))),
         Err(e) => return Err(other(e)),
     };
     let plan = sample
@@ -721,8 +721,10 @@ impl Op {
     pub fn declared_minimum(self, input: &Input) -> Option<u64> {
         match self {
             Self::Ingest { threads, directed } => {
-                let reader = TextReader::open(&input.text, &text_options()).expect("the edge list");
-                let sample = Sample::of(&reader).expect("a sample")?;
+                let reader =
+                    TextReader::open_within(&input.text, &text_options(), &Memory::unlimited())
+                        .expect("the edge list");
+                let sample = Sample::within(&reader, &Memory::unlimited()).expect("a sample")?;
                 // The least of the plan, in the ledger: its budget less the reserve.
                 let least = ingest_plan(sample, (threads, directed), None)?.peak_bytes();
                 Some(everygraph_core::ledger_within(

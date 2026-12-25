@@ -530,8 +530,8 @@ pub fn run(cell: &Cell) -> Result<Value, String> {
 /// The most bytes counted while a run went.
 #[derive(Clone, Copy, Debug, Default)]
 struct HeldPeaks {
-    /// The ledger and the freed blocks that the page backend kept, at one moment: what
-    /// the root counts as held.
+    /// What is reserved in the root, and the freed blocks that the page backend kept, at
+    /// one moment.
     held: u64,
     /// The kept blocks alone.
     kept: u64,

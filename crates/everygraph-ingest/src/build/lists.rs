@@ -137,8 +137,10 @@ pub(super) struct BeforeCut {
     pub(super) shape: Shape,
     /// A mapped row.
     pub(super) row: u64,
-    /// The digests and the dictionary's resident part.
+    /// The digests with what the reader holds, of that the scratch held in memory, and the
+    /// dictionary's resident part.
     pub(super) digests: u64,
+    pub(super) scratch: Option<u64>,
     pub(super) dictionary: u64,
     /// What the first pass held for the tallies of the blocks.
     pub(super) tallies: u64,
@@ -235,6 +237,7 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
         held: Held {
             ledger: before.ledger,
             digests: before.digests,
+            scratch: before.scratch,
             tallies: before.tallies,
             dictionary: before.dictionary,
             counts: counts.bytes(),
@@ -355,8 +358,9 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
     drop(resident);
     // The largest step after the reads, a spilled round among them, has its room: the
     // reads, the resident buckets and the spill writers are given back.
+    // Scratch held in memory has taken its part, which the checkpoint of the cut counted.
     debug_assert!(
-        memory.available() >= layout.sizing.largest_step,
+        scratch.in_memory().is_some() || memory.available() >= layout.sizing.largest_step,
         "{} available, {} expected",
         memory.available(),
         layout.sizing.largest_step

@@ -27,8 +27,12 @@ fn built(text: &str, directed: bool) -> Vec<u8> {
 
 /// The same, with the in-adjacency of a directed graph or without, and `provenance`.
 fn built_with(text: &str, directed: bool, in_adjacency: bool, provenance: Provenance) -> Vec<u8> {
-    let reader = TextReader::open(MemorySource::new(text.as_bytes()), &TextOptions::default())
-        .expect("a text edge list");
+    let reader = TextReader::open_within(
+        MemorySource::new(text.as_bytes()),
+        &TextOptions::default(),
+        &Memory::unlimited(),
+    )
+    .expect("a text edge list");
     let graph = GraphOptions {
         directed,
         ..GraphOptions::default()

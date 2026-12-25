@@ -248,8 +248,12 @@ fn compact_keeps_the_communities() {
     for (u, v, _) in sensitive().pairs() {
         writeln!(text, "{u}\t{v}").unwrap();
     }
-    let reader =
-        TextReader::open(MemorySource::new(text.as_bytes()), &TextOptions::default()).unwrap();
+    let reader = TextReader::open_within(
+        MemorySource::new(text.as_bytes()),
+        &TextOptions::default(),
+        &Memory::unlimited(),
+    )
+    .unwrap();
     let graph = GraphOptions {
         directed: false,
         self_loops: SelfLoops::Drop,

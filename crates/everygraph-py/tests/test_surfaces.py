@@ -11,12 +11,14 @@ beside the ledger follows those, so it is left out too."""
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import pathlib
 import random
 import shutil
 import subprocess
+import tempfile
 
 import pyarrow as pa
 import pyarrow.ipc
@@ -224,6 +226,43 @@ def test_each_error_is_the_same_error_on_both_surfaces(tmp_path):
         assert [by_command[k] for k in keys] == [by_python[k] for k in keys], words
         assert [w["command"] for w in by_command["ways_forward"]] == \
             [w["command"] for w in by_python["ways_forward"]], words
+
+
+@pytest.mark.skipif(not pathlib.Path("/dev/shm").is_dir(), reason="needs a file system held in memory")
+def test_a_read_with_scratch_in_memory_plans_the_same_on_both_surfaces(tmp_path):
+    """P-18: the plain copy of a compressed input and the files of its build count against the
+    budget where scratch is held in memory. From 1 MB, each budget a refusal names is refused
+    or completes on both surfaces, with the same figures."""
+    rng = random.Random(702)
+    text = "".join(f"{rng.randrange(1 << 30)} {rng.randrange(1 << 30)}\n" for _ in range(500_000))
+    (tmp_path / "e.txt.gz").write_bytes(gzip.compress(text.encode(), 1))
+    memory, needs, checkpoints = 1_000_000, 0, 0
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as scratch:
+        while memory:
+            words = ["ingest", "e.txt.gz", "--threads", "1", "--temp-dir", scratch, "--memory", f"{memory}B",
+                     "--overwrite", "--json"]
+            ran = command(tmp_path, *words)
+            try:
+                g = eg.read(tmp_path / "e.txt.gz", out=tmp_path / "py.eg", threads=1, temp_dir=scratch,
+                            memory=memory, progress=False, overwrite=True)
+            except eg.InsufficientBudget as e:
+                assert ran.returncode == 4, ran.stderr.decode()
+                by_command, by_python = json.loads(ran.stdout), e.to_dict()
+                figures = ("needs_bytes", "budget_bytes", "smallest_budget_bytes", "when")
+                assert [by_command.get(k) for k in figures] == [by_python.get(k) for k in figures]
+                assert [w["command"] for w in by_command["ways_forward"]] == \
+                    [w["command"] for w in by_python["ways_forward"]]
+                assert by_command["ways_forward"][0]["command"] == "--temp-dir DIR"
+                checkpoints += by_command.get("when") == "checkpoint"
+                memory, needs = by_command["ways_forward"][-1]["needs_bytes"], memory
+                assert memory > needs
+            else:
+                assert ran.returncode == 0, ran.stderr.decode()
+                run = json.loads(ran.stdout)["run"]
+                assert run["peak_memory_bytes"] > len(text)
+                assert g._info["peak_memory_bytes"] > len(text)
+                memory = 0
+        assert checkpoints and not list(pathlib.Path(scratch).iterdir())
 
 
 def test_a_weighted_graph_takes_the_same_calls_on_both_surfaces(tmp_path):

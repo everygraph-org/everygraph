@@ -10,6 +10,8 @@ use std::path::Path;
 use everygraph_core::{AccessHint, ByteSink, ByteSource, ReadError};
 use everygraph_io::{FileSink, FileSource, MmapSource};
 
+use crate::text::Parts;
+
 /// The file operations of a job's directory: [`Disk`], or in a test a store that fails
 /// or that models what a crash keeps.
 pub trait Store: Sync {
@@ -62,6 +64,13 @@ pub trait Store: Sync {
     /// As [`open`](Self::open).
     fn open_lookups(&self, path: &Path) -> io::Result<Self::Source> {
         self.open(path)
+    }
+
+    /// Whether the directory `path` is on a file system held in memory, whose files count
+    /// as memory (`docs/ux-contract.md` P-18).
+    fn in_memory(&self, path: &Path) -> bool {
+        let _ = path;
+        false
     }
 
     /// Renames `from` over `to` and syncs the directory of `to`
@@ -171,6 +180,10 @@ impl Store for Disk {
         MmapSource::open(path).map(ReadBack::Mapped)
     }
 
+    fn in_memory(&self, path: &Path) -> bool {
+        everygraph_io::memory_backed(path)
+    }
+
     fn persist(&self, from: &Path, to: &Path) -> io::Result<()> {
         everygraph_io::persist(from, to)
     }
@@ -219,6 +232,8 @@ pub enum ReadBack {
     Stream(FileSource),
     /// The whole file, mapped.
     Mapped(MmapSource),
+    /// Parts of a file that memory does not hold ([`super::super::sampled_copy`]).
+    Parts(Parts),
 }
 
 impl ReadBack {
@@ -226,6 +241,7 @@ impl ReadBack {
         match self {
             Self::Stream(file) => file,
             Self::Mapped(map) => map,
+            Self::Parts(parts) => parts,
         }
     }
 }

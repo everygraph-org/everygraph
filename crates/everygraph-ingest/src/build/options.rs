@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 
 use super::PARAMETERS;
 #[cfg(doc)]
-use super::build;
+use super::{keys, lists};
 use crate::ids;
 use crate::text::{IdType, Layout as TextLayout};
 
@@ -81,7 +81,7 @@ pub fn infer_direction(layout: &TextLayout, asked: Option<bool>) -> (bool, Direc
     }
 }
 
-/// Options of [`build`].
+/// Options of a build ([`keys`], [`lists`]).
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct BuildOptions {

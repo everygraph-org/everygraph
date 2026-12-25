@@ -63,6 +63,8 @@ mod detect;
 mod options;
 mod output;
 mod parse;
+#[cfg(feature = "native")]
+mod parts;
 mod time;
 pub(crate) mod tuning;
 
@@ -70,6 +72,7 @@ use std::alloc::Allocator;
 use std::io::Read;
 use std::num::NonZeroUsize;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{ByteSource, Memory, MemoryKind, Pages, ReadError, Reservation, par, widen};
 
@@ -80,6 +83,10 @@ pub use options::{
 pub use output::{Batch, Problem, ProblemKind, Summary, TextError, TextOutput};
 pub(crate) use parse::truncate;
 pub use parse::{Ids, Strings};
+#[cfg(feature = "native")]
+pub use parts::Parts;
+#[cfg(feature = "native")]
+use parts::{Ended, Part};
 
 use crate::ids::Buf;
 use tuning::{TUNING, Tuning};
@@ -90,7 +97,20 @@ const SAMPLE: usize = 64 << 10;
 /// What [`TextReader::open_within`] reserves for the sample and the names of a header.
 const LAYOUT_SAMPLE: &str = "text layout sample";
 
+/// What the names of the header are reserved as in the budget of a build.
+pub(crate) const HEADER: &str = "column names";
+
+/// What scratch on a file system held in memory is reserved as (`docs/ux-contract.md`
+/// P-18): the plain copy of a compressed input first.
+pub(crate) const SCRATCH_IN_MEMORY: &str = "scratch held in memory";
+
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
+
+/// The blocks that a plan samples of a text of `blocks` blocks, in increasing order: the
+/// first, and the middle one, since rows sorted by an identifier have its run in one.
+pub(crate) fn sampled_blocks(blocks: usize) -> impl Iterator<Item = usize> {
+    (0..blocks.min(2)).map(move |k| k * (blocks / 2))
+}
 
 /// A text edge list ready to be read, once or several times.
 #[derive(Debug)]
@@ -107,8 +127,60 @@ pub struct TextReader<S> {
     tuning: Tuning,
     /// The budget the reader was opened within.
     memory: Memory,
-    /// What the names of the layout's header hold.
-    _names: Reservation,
+    /// What the names of the layout's header hold, reserved until
+    /// [`release`](Self::release).
+    names: Reservation,
+    /// What the header's names hold.
+    header_bytes: u64,
+    /// The most that decompressing the source has held at once: while its layout was
+    /// settled, and since. 0 for plain text.
+    decoder: AtomicU64,
+    /// The plain text of a compressed source, once it was written.
+    copy: Option<PlainCopy<S>>,
+}
+
+/// What a [`TextReader`] holds for as long as it lives: a build reserves it in its own
+/// budget, and its plan counts it in every stage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReaderBytes {
+    /// The names of the header.
+    pub header: u64,
+    /// Of the scratch of its build, what is there before it, where that is held in memory:
+    /// the plain copy of the source. `None` for scratch on a disk.
+    pub scratch: Option<u64>,
+}
+
+/// The plain text of a compressed source, decompressed once
+/// ([`TextReader::decompress_into`]), from which a reader reads its blocks
+/// ([`TextReader::read_copy`]).
+#[derive(Debug)]
+pub struct PlainCopy<S> {
+    /// The text: all of it, or its length with the blocks a plan samples.
+    pub(crate) source: S,
+    /// Whether all of the text is there.
+    pub(crate) whole: bool,
+    /// The bytes a build holds for it in memory; `None` when it is on a disk.
+    pub(crate) in_memory: Option<u64>,
+    /// What it reserves now.
+    pub(crate) held: Reservation,
+}
+
+impl<S> PlainCopy<S> {
+    /// The text.
+    pub fn into_source(self) -> S {
+        self.source
+    }
+
+    /// The same copy, its source made another by `f`.
+    #[cfg(feature = "native")]
+    pub(crate) fn map<T>(self, f: impl FnOnce(S) -> T) -> PlainCopy<T> {
+        PlainCopy {
+            source: f(self.source),
+            whole: self.whole,
+            in_memory: self.in_memory,
+            held: self.held,
+        }
+    }
 }
 
 impl<S: ByteSource + Sync> TextReader<S> {
@@ -128,9 +200,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
     /// `memory` and reserved there, and with it what a compressed source is
     /// decompressed through and the names of a header. All is given back before it
     /// returns, but what the names hold: the reader keeps them in its [`Layout`], and
-    /// keeps that reserved for as long as it lives. The reader decompresses its source
-    /// within `memory` too. [`open`](Self::open) holds the same on the heap, in no
-    /// budget: for callers that hold no budget yet.
+    /// keeps that reserved until it is dropped or [`release`](Self::release)d.
     ///
     /// # Errors
     ///
@@ -205,7 +275,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             held = more;
         };
         sample.truncate(want);
-        drop(reader);
+        let decoder = AtomicU64::new(reader.map_or(0, |reader| reader.held()));
         let mut names = reserve(0)?;
         let found = detect::detect(&sample, complete, options, &mut |bytes| {
             names.try_resize(bytes).map_err(TextError::Budget)
@@ -232,8 +302,76 @@ impl<S: ByteSource + Sync> TextReader<S> {
             max_problems: options.max_problems,
             tuning,
             memory: memory.clone(),
-            _names: names,
+            header_bytes: names.bytes(),
+            names,
+            decoder,
+            copy: None,
         })
+    }
+
+    /// Gives back what the reader reserved of what it [holds](Self::holds), and the budget it
+    /// was reserved in: the build it is read by reserves that in its own.
+    pub fn release(&mut self) {
+        self.names = Reservation::empty(&self.memory, LAYOUT_SAMPLE, MemoryKind::Anonymous);
+        if let Some(copy) = &mut self.copy {
+            copy.held = Reservation::empty(&self.memory, SCRATCH_IN_MEMORY, MemoryKind::Anonymous);
+        }
+    }
+
+    /// Reserves the names of the header in `memory` until the next
+    /// [`release`](Self::release): the budget in which the source is decompressed.
+    ///
+    /// # Errors
+    ///
+    /// [`TextError::Budget`] when `memory` does not hold them.
+    pub fn hold_in(&mut self, memory: &Memory) -> Result<(), TextError> {
+        self.names = memory
+            .reserve(HEADER, MemoryKind::Anonymous, self.header_bytes)
+            .map_err(TextError::Budget)?;
+        Ok(())
+    }
+
+    /// What the reader holds for as long as it lives.
+    #[must_use]
+    pub fn holds(&self) -> ReaderBytes {
+        ReaderBytes {
+            header: self.header_bytes,
+            scratch: self.copy.as_ref().and_then(|copy| copy.in_memory),
+        }
+    }
+
+    /// Reads the text from `copy` from here on, in the layout that was settled from the
+    /// source: the copy is not opened again, and holds no more than its text.
+    pub fn read_copy(&mut self, copy: PlainCopy<S>) {
+        self.copy = Some(copy);
+    }
+
+    /// Whether the source is compressed and the reader has no whole copy of its text.
+    #[must_use]
+    pub fn compressed(&self) -> bool {
+        self.layout.compression != Compression::None && !self.copy.as_ref().is_some_and(|c| c.whole)
+    }
+
+    /// What the text is read from in blocks: the source, or the copy of its text.
+    fn text(&self) -> &S {
+        self.copy.as_ref().map_or(&self.source, |copy| &copy.source)
+    }
+
+    /// The bytes of the text; of a compressed source whose text was not decompressed yet,
+    /// the bytes of the source.
+    #[must_use]
+    pub fn text_len(&self) -> u64 {
+        self.text().len()
+    }
+
+    /// Bytes [`decompress_into`](Self::decompress_into) holds at the least: its piece, and
+    /// the most that decompressing the source is known to have held at once. 0 for plain
+    /// text.
+    pub(crate) fn copying_bytes(&self) -> u64 {
+        if !self.compressed() {
+            return 0;
+        }
+        widen(decompress::READ_BLOCK) + self.decoder.load(Ordering::Relaxed)
     }
 
     /// What [`open`](Self::open) settled.
@@ -246,12 +384,6 @@ impl<S: ByteSource + Sync> TextReader<S> {
     #[must_use]
     pub const fn source(&self) -> &S {
         &self.source
-    }
-
-    /// The budget the reader was opened within.
-    #[cfg(feature = "native")]
-    pub(crate) const fn memory(&self) -> &Memory {
-        &self.memory
     }
 
     /// What is done with rows that cannot be read.
@@ -303,7 +435,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         match self.layout.compression {
             Compression::None => self.read_plain(&f, &mut out)?,
             compression => {
-                let mut reader = self.decompressed()?;
+                let mut reader = self.decompressed(self.tuning.zstd_group, &self.memory)?;
                 decompress::skip(&mut reader, self.data_start, compression)?;
                 self.read_stream(&mut reader, compression, &f, &mut out)?;
             }
@@ -320,7 +452,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         T: Send,
         F: Fn(Batch) -> T + Send + Sync,
     {
-        let count = self.plain_blocks()?;
+        let count = self.blocks_of(self.text_len())?;
         let parts = par::map_ranges(count, ONE, |range| self.parse_block(range.start, f));
         for part in parts {
             part?.into_iter().for_each(|part| out.push(part));
@@ -328,9 +460,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
         Ok(())
     }
 
-    /// Number of chunks of a plain-text source.
-    fn plain_blocks(&self) -> Result<usize, TextError> {
-        let len = self.source.len();
+    /// Number of chunks of a text of `len` bytes.
+    fn blocks_of(&self, len: u64) -> Result<usize, TextError> {
         let chunk = widen(self.tuning.chunk);
         let count = len.div_ceil(chunk).saturating_sub(self.data_start / chunk);
         // More chunks than fit in memory cannot be indexed anyway.
@@ -374,11 +505,64 @@ impl<S: ByteSource + Sync> TextReader<S> {
         self.chunk_lines(start, end, buf)
     }
 
-    /// The bytes of the source whose lines chunk `block` of a plain-text source holds.
+    /// The bytes of the text whose lines chunk `block` of it holds.
     pub(crate) fn chunk_range(&self, block: usize) -> Range<u64> {
+        self.chunk_of(self.text_len(), block)
+    }
+
+    /// The bytes whose lines chunk `block` of a text of `len` bytes holds.
+    fn chunk_of(&self, len: u64, block: usize) -> Range<u64> {
         let chunk = widen(self.tuning.chunk);
         let k = self.data_start / chunk + widen(block);
-        (k * chunk).max(self.data_start)..((k + 1) * chunk).min(self.source.len())
+        (k * chunk).max(self.data_start)..((k + 1) * chunk).min(len)
+    }
+
+    /// What [`chunk_lines`](Self::chunk_lines) reads of the chunks that a plan samples
+    /// ([`sampled_blocks`]) of the source's text, `len` bytes long: a copy of these parts
+    /// alone, for a text whose copy `in_memory` does not fit `memory`, which holds the parts
+    /// until [`release`](Self::release). The source is decompressed up to the last of them;
+    /// `None` when `stopped` ended that.
+    ///
+    /// # Errors
+    ///
+    /// As [`decompress_into`](Self::decompress_into).
+    #[cfg(feature = "native")]
+    pub(crate) fn sampled_copy(
+        &self,
+        len: u64,
+        memory: &Memory,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Option<PlainCopy<Parts>>, TextError> {
+        let mut held = Reservation::empty(memory, LAYOUT_SAMPLE, MemoryKind::Anonymous);
+        let mut parts = Vec::new();
+        for block in sampled_blocks(self.blocks_of(len)?) {
+            let Range { start, end } = self.chunk_of(len, block);
+            let start = start - u64::from(start > self.data_start);
+            parts.push(Part::new(start, end, &mut held)?);
+        }
+        let mut at = 0;
+        let copied = self.decompress_into(memory, true, |piece| {
+            if stopped() {
+                return Err(Ended::Stopped);
+            }
+            let mut whole = true;
+            for part in &mut parts {
+                whole &= part.take(at, piece, len, &self.tuning, &mut held)?;
+            }
+            at += widen(piece.len());
+            if whole { Err(Ended::Whole) } else { Ok(()) }
+        });
+        match copied {
+            Err(Ended::Stopped) => return Ok(None),
+            Err(Ended::Text(e)) => return Err(e),
+            Ok(()) | Err(Ended::Whole) => {}
+        }
+        Ok(Some(PlainCopy {
+            source: Parts { len, parts },
+            whole: false,
+            in_memory: Some(len),
+            held,
+        }))
     }
 
     /// The most bytes [`chunk_lines`](Self::chunk_lines) reads: a chunk and the byte
@@ -494,9 +678,9 @@ impl<S: ByteSource + Sync> TextReader<S> {
         Ok(())
     }
 
-    /// The number of blocks of a plain-text source, which [`read_block`](Self::read_block)
-    /// reads one at a time; `None` for a compressed one, which can only be read whole
-    /// ([`decompress_into`](Self::decompress_into) makes a plain copy). Blocks are the
+    /// The number of blocks of a plain text, which [`read_block`](Self::read_block)
+    /// reads one at a time; `None` for a compressed source, which can only be read whole,
+    /// until the reader has a copy of its text ([`read_copy`](Self::read_copy)). Blocks are the
     /// chunks [`read`](Self::read) hands out, cut by offsets only, so they are the same
     /// at any thread count.
     ///
@@ -504,10 +688,10 @@ impl<S: ByteSource + Sync> TextReader<S> {
     ///
     /// [`TextError::Read`] for a source with more chunks than this platform can count.
     pub fn blocks(&self) -> Result<Option<usize>, TextError> {
-        match self.layout.compression {
-            Compression::None => self.plain_blocks().map(Some),
-            _ => Ok(None),
+        if self.layout.compression != Compression::None && self.copy.is_none() {
+            return Ok(None);
         }
+        self.blocks_of(self.text_len()).map(Some)
     }
 
     /// Parses block `block` of a plain-text source: its valid rows, and a [`Tally`] of
@@ -561,39 +745,49 @@ impl<S: ByteSource + Sync> TextReader<S> {
         Ok(summary)
     }
 
-    /// The decompressed bytes of the source.
-    fn decompressed(&self) -> Result<Box<dyn Read + '_>, TextError> {
-        let group = self.tuning.zstd_group;
-        decompress::reader(&self.source, self.layout.compression, group, &self.memory)
+    /// The decompressed bytes of the source, read within `memory`, `group` compressed bytes
+    /// of zstd frames in parallel at a time.
+    fn decompressed(
+        &self,
+        group: u64,
+        memory: &Memory,
+    ) -> Result<Box<dyn decompress::Decompressed + '_>, TextError> {
+        decompress::reader(&self.source, self.layout.compression, group, memory)
     }
 
     /// Gives the whole decompressed text, header and comments included, to `write`, a
     /// piece at a time: a plain copy that [`TextReader::open`] reads with the same
-    /// layout and the same line numbers, in blocks. What it holds is reserved in the
-    /// budget the reader was opened within.
+    /// layout and the same line numbers, in blocks. What it holds is reserved in
+    /// `memory`: with `streamed` no more than a piece and one decoder, whatever `memory` has
+    /// free, for a caller who keeps the text there too.
     ///
     /// # Errors
     ///
     /// [`TextError::Read`] or [`TextError::Damaged`] if the source cannot be read,
-    /// [`TextError::Budget`] if the budget does not hold what decompresses it, and the
+    /// [`TextError::Budget`] if `memory` does not hold what decompresses it, and the
     /// first error of `write`.
     pub fn decompress_into<E: From<TextError>>(
         &self,
+        memory: &Memory,
+        streamed: bool,
         mut write: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         const PIECE: usize = decompress::READ_BLOCK;
-        let _held = self
-            .memory
+        let _held = memory
             .reserve(
                 decompress::DECOMPRESSION,
                 MemoryKind::Anonymous,
                 widen(PIECE),
             )
             .map_err(TextError::Budget)?;
-        let mut reader = self.decompressed()?;
+        let group = if streamed { 0 } else { self.tuning.zstd_group };
+        let mut reader = self.decompressed(group, memory)?;
         let mut piece = Vec::with_capacity(PIECE);
         loop {
             decompress::fill(&mut reader, &mut piece, PIECE, self.layout.compression)?;
+            if streamed {
+                self.decoder.fetch_max(reader.held(), Ordering::Relaxed);
+            }
             if piece.is_empty() {
                 return Ok(());
             }
@@ -610,9 +804,10 @@ impl<S: ByteSource + Sync> TextReader<S> {
         end: u64,
         buf: &mut Vec<u8, A>,
     ) -> Result<(Range<usize>, Option<Range<usize>>), ReadError> {
-        let len = self.source.len();
+        let text = self.text();
+        let len = text.len();
         let lead = u64::from(start > self.data_start);
-        read_into(&self.source, start - lead, end, buf)?;
+        read_into(text, start - lead, end, buf)?;
         let first = if lead == 0 {
             0
         } else if buf[0] == b'\n' {
@@ -634,7 +829,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             }
             let next = (at + widen(self.tuning.step)).min(len);
             let old = buf.len();
-            extend_from(&self.source, at, next, buf)?;
+            extend_from(text, at, next, buf)?;
             at = next;
             if let Some(k) = find(b'\n', &buf[old..]) {
                 buf.truncate(old + k + 1);

@@ -44,6 +44,12 @@ pub(super) fn detect(source: &impl ByteSource) -> Result<Compression, ReadError>
     })
 }
 
+/// The decompressed bytes of a source, and what reading them holds.
+pub(super) trait Decompressed: Read {
+    /// Bytes reserved now for the source's block and its decoder.
+    fn held(&self) -> u64;
+}
+
 /// The decompressed bytes of `source`, read through buffers reserved in `memory`: zstd
 /// frames of up to `group` compressed bytes are decoded in parallel at a time, fewer
 /// where `memory` does not hold them; with 0, each frame is streamed.
@@ -52,7 +58,7 @@ pub(super) fn reader<'a, S: ByteSource + Sync>(
     compression: Compression,
     group: u64,
     memory: &Memory,
-) -> Result<Box<dyn Read + 'a>, TextError> {
+) -> Result<Box<dyn Decompressed + 'a>, TextError> {
     let raw = SourceReader::new(source, 0..source.len());
     let reserve = |decoder: u64| {
         let bytes = block_of(source.len()) + decoder;
@@ -83,10 +89,13 @@ fn block_of(len: u64) -> u64 {
 }
 
 /// A reader and what it holds.
-struct Reserved<R>(
-    R,
-    #[expect(dead_code, reason = "held until the reader is dropped")] Reservation,
-);
+struct Reserved<R>(R, Reservation);
+
+impl<R: Read> Decompressed for Reserved<R> {
+    fn held(&self) -> u64 {
+        self.1.bytes()
+    }
+}
 
 impl<R: Read> Read for Reserved<R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
@@ -229,6 +238,12 @@ struct ZstdReader<'a, S: ByteSource> {
     held: Reservation,
 }
 
+impl<S: ByteSource + Sync> Decompressed for ZstdReader<'_, S> {
+    fn held(&self) -> u64 {
+        self.held.bytes()
+    }
+}
+
 impl<S: ByteSource + Sync> Read for ZstdReader<'_, S> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         loop {
@@ -265,9 +280,9 @@ const FRAME_ENTRY: u64 = widen(
 impl<S: ByteSource + Sync> ZstdReader<'_, S> {
     /// Decodes the next group of frames into `ready`. A frame joins the group when its
     /// decoder keeps no more than [`expansion_cap`], the contents stay within that of a
-    /// whole group, and `held` takes it beside the ones before: what a group holds is
-    /// bounded by its compressed size and by the budget, whatever its frames declare. A
-    /// first frame that does not join is streamed.
+    /// whole group, and the budget holds it beside the ones before:
+    /// what a group holds is bounded by its compressed size and by the budget, whatever its
+    /// frames declare. A first frame that does not join is streamed.
     fn refill(&mut self) -> Result<(), FrameError> {
         // The list of the last group, which `held` covers.
         self.ready = Vec::new().into_iter();
@@ -300,10 +315,11 @@ impl<S: ByteSource + Sync> ZstdReader<'_, S> {
             let its_decoder = block_of(compressed) + decoder_bytes(history, compressed);
             let with = (contents + room + FRAME_ENTRY, decoder.max(its_decoder));
             let workers = threads.min(widen(frames.len()) + 1);
+            let holds = with.0 + workers * with.1;
             let joins = compressed <= budget
                 && history <= cap
                 && with.0 <= expansion_cap(self.group)
-                && self.held.try_resize(with.0 + workers * with.1).is_ok();
+                && self.held.try_resize(holds).is_ok();
             if !joins && frames.is_empty() {
                 self.held.try_resize(its_decoder)?;
                 self.ready = vec![(frame, None)].into_iter();

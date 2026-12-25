@@ -8,18 +8,17 @@
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use everygraph_core::{ByteSource, Storage};
+use everygraph_core::{ByteSource, Memory, Storage};
 use everygraph_engine::planner::{self, BuildPlan, BuildSite, Origin, Request};
+use everygraph_host::build::{self, Prepared};
 use everygraph_host::message::PythonCall;
 use everygraph_host::render::{Event, Input, Surface, render};
-use everygraph_host::{budget, build};
-use everygraph_ingest::build::{BuildOptions, DirectedFrom, GraphOptions, Sample};
+use everygraph_ingest::build::{DirectedFrom, GraphOptions, Sample};
 use everygraph_ingest::text::TextReader;
 use serde_json::Value;
 
 use crate::failure::{self, Failure};
 use crate::ingest::Args;
-use crate::machine::Machine;
 use crate::render::{Style, WIDTH};
 
 /// The budget of a build where the system reports no memory figure and none is given.
@@ -27,10 +26,48 @@ use crate::render::{Style, WIDTH};
 /// a budget it is known to work in: the cut can refuse it.
 const NO_FIGURE_BUDGET: u64 = 8_000_000_000;
 
+/// What `args` asks of the plan of their ingest on `machine`, and the budget the plan
+/// takes for it.
+///
+/// # Errors
+///
+/// A budget above the machine's memory in all is a usage error (P-16).
+pub(crate) fn request(args: &Args, machine: &planner::Machine) -> Result<(Request, u64), Failure> {
+    let asked = args.common.memory.as_ref();
+    let threads = args.common.threads.unwrap_or(machine.cores).get();
+    crate::machine::within(asked, machine.memory.as_ref(), threads)?;
+    let (memory, budget) = match (asked, machine.memory) {
+        (Some(given), _) => (Some((given.bytes, given.origin)), given.bytes),
+        (None, None) => (Some((NO_FIGURE_BUDGET, Origin::Default)), NO_FIGURE_BUDGET),
+        (None, Some(memory)) => (None, memory.default_budget(threads)),
+    };
+    let request = Request {
+        memory,
+        threads: args.common.threads.map(|t| (t, Origin::Argument)),
+        ..Request::default()
+    };
+    Ok((request, budget))
+}
+
+/// The plan of the build of `input`, sampled as `sample`, as `request` asks.
+fn planned(
+    args: &Args,
+    input: &Prepared,
+    sample: Sample,
+    machine: &planner::Machine,
+    request: &Request,
+) -> Result<BuildPlan, Failure> {
+    build::plan(sample, input.options(NonZeroUsize::MIN), machine, request).map_err(|r| {
+        let python = crate::ingest::call(args).python;
+        failure::refused(&r, PythonCall::Read(&python), &args.input)
+    })
+}
+
 /// The plan of one ingest.
 pub(crate) struct IngestPlan {
     pub(crate) build: BuildPlan,
-    machine: Machine,
+    request: Request,
+    machine: planner::Machine,
     /// The build's sample, and whether its count of rows is exact.
     sample: (Sample, bool),
     directed: (bool, DirectedFrom),
@@ -41,50 +78,42 @@ pub(crate) struct IngestPlan {
 }
 
 impl IngestPlan {
-    /// The plan of `args` on `reader` on `machine`, writing `output`, with scratch in
-    /// `scratch_root`.
-    pub(crate) fn new<S: ByteSource + Sync>(
+    /// The plan of the ingest of `input` as `args` and `request` ask on `machine`, on its
+    /// sample, taken within `memory`, writing `output`, with scratch in `scratch_root`.
+    pub(crate) fn new(
         args: &Args,
-        reader: &TextReader<S>,
+        input: &Prepared,
         machine: &planner::Machine,
-        directed: (bool, DirectedFrom),
+        (request, budget): (Request, u64),
+        memory: &Memory,
         (output, scratch_root): (&Path, &Path),
     ) -> Result<Self, Failure> {
-        // The sample is read within no budget.
-        let limits = (budget::NO_LIMIT, machine.memory.map(|m| m.total()));
-        let sample = build::sample(reader).map_err(|e| failure::text(&args.input, limits, e))?;
-        let graph = GraphOptions {
-            directed: directed.0,
-            self_loops: args.self_loops,
-            duplicates: args.duplicates,
-        };
-        let options = BuildOptions::new(graph, NonZeroUsize::MIN);
-        let asked = args.common.memory.as_ref();
-        let threads = args.common.threads.unwrap_or(machine.cores).get();
-        crate::machine::within(asked, machine.memory.as_ref(), threads)?;
-        let memory = match (asked, machine.memory) {
-            (Some(given), _) => Some((given.bytes, given.origin)),
-            (None, None) => Some((NO_FIGURE_BUDGET, Origin::Default)),
-            (None, Some(_)) => None,
-        };
-        let request = Request {
-            memory,
-            threads: args.common.threads.map(|t| (t, Origin::Argument)),
-            ..Request::default()
-        };
-        let python = crate::ingest::call(args).python;
-        let build = build::plan(sample.0, options, machine, &request)
-            .map_err(|r| failure::refused(&r, PythonCall::Read(&python), &args.input))?;
+        let limits = (budget, machine.memory.map(|m| m.total()));
+        let sample = (input.sample(memory)).map_err(|e| failure::text(&args.input, limits, e))?;
+        let on = everygraph_host::build::with_scratch(sample.0, scratch_root);
+        let build = planned(args, input, on, machine, &request)?;
         Ok(Self {
             build,
-            machine: Machine::from(machine),
+            request,
+            machine: *machine,
             sample,
-            directed,
+            directed: (input.graph.directed, input.from),
             scratch: everygraph_io::storage(scratch_root),
             scratch_root: scratch_root.to_path_buf(),
             output_disk: everygraph_io::storage(build::directory(output)),
             output: output.to_path_buf(),
         })
+    }
+
+    /// The plan of the same ingest again, once `input` reads the plain copy of a compressed
+    /// input, on the `sample` of that.
+    pub(crate) fn again(
+        &self,
+        args: &Args,
+        input: &Prepared,
+        sample: Sample,
+    ) -> Result<BuildPlan, Failure> {
+        planned(args, input, sample, &self.machine, &self.request)
     }
 
     /// Whether the budget holds what the build needs before it can know the nodes.
@@ -105,14 +134,13 @@ impl IngestPlan {
 
     /// The machine's memory in all, if known.
     pub(crate) fn machine_memory(&self) -> Option<u64> {
-        self.machine.total()
+        self.machine.memory.map(|m| m.total())
     }
 
     /// The refusal of a budget below the least the build needs, for `args`.
-    pub(crate) fn refusal(&self, args: &Args) -> Failure {
+    pub(crate) fn refusal(&self, args: &Args, root: &Path) -> Failure {
         let refusal = self.build.refusal().expect("a plan that does not fit");
-        let python = crate::ingest::call(args).python;
-        failure::refused(refusal, PythonCall::Read(&python), &args.input)
+        crate::ingest::refused(args, refusal, root)
     }
 
     /// The headline, the summary and, with `block`, the plan block (§ 3.4).
@@ -197,25 +225,31 @@ mod tests {
         use std::ffi::OsString;
         use std::path::Path;
 
-        use everygraph_core::{MemorySource, SystemMemory};
-        use everygraph_ingest::build::DirectedFrom;
-        use everygraph_ingest::text::{TextOptions, TextReader};
+        use everygraph_core::{Memory, SystemMemory};
+        use everygraph_host::build;
+        use everygraph_ingest::text::TextOptions;
 
-        use super::IngestPlan;
+        use super::{IngestPlan, request};
         use crate::args::{Command, parse};
 
         let text: Vec<u8> = (0..3_000_u64)
             .flat_map(|i| format!("{i} {}\n", i + 1).into_bytes())
             .collect();
-        let reader = TextReader::open(MemorySource::new(text), &TextOptions::default()).unwrap();
+        let dir = crate::table::tests::Scratch::new("ingest-plan");
+        let path = dir.join("e.txt");
+        std::fs::write(&path, text).unwrap();
         let words: Vec<OsString> = ["ingest", "e.txt"].iter().map(OsString::from).collect();
         let Ok(Ok(Command::Ingest(args))) = parse(&words) else {
             panic!("ingest parses");
         };
+        let memory = Memory::unlimited();
+        let (text, loops) = (TextOptions::default(), args.self_loops);
+        let input = build::prepare(&path, &text, None, loops, args.duplicates, &memory).unwrap();
         let mut machine = everygraph_host::machine(None);
         let plan = |machine: &_| {
             let to = (Path::new("e.eg"), Path::new("."));
-            IngestPlan::new(&args, &reader, machine, (false, DirectedFrom::Default), to).unwrap()
+            let asked = request(&args, machine).unwrap();
+            IngestPlan::new(&args, &input, machine, asked, &memory, to).unwrap()
         };
         machine.memory = None;
         let unknown = plan(&machine);

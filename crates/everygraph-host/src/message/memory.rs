@@ -80,7 +80,7 @@ pub struct Shortfall<'a> {
     pub budget: u64,
     /// The machine's memory in all, if known.
     pub machine: Option<u64>,
-    /// The scratch is held in memory, so it counts against the budget (P-18).
+    /// The scratch of a run is held in memory, so it counts against the budget (P-18).
     pub scratch_in_memory: bool,
     /// What the other graphs and calls of the process hold, of the process's budget
     /// (ADR 0031, "Promise 2").
@@ -131,16 +131,7 @@ fn at_least(s: &Shortfall<'_>) -> u64 {
 
 /// [`budget`], its way forward `at_least`.
 fn refused_step(surface: Surface, s: &Shortfall<'_>, call: &Call, at_least: u64) -> Message {
-    let mut ways = Vec::new();
-    if s.scratch_in_memory {
-        let note = "scratch on a disk, not in memory";
-        ways.push(Way::new(
-            "--temp-dir DIR",
-            &call.with("temp_dir=\"DIR\""),
-            note,
-        ));
-    }
-    ways.push(at_least_way(at_least, s.machine, call));
+    let ways = vec![at_least_way(at_least, s.machine, call)];
     let held = held_elsewhere(s.held_elsewhere);
     let (headline, why) = match surface {
         Surface::Command => (
@@ -214,12 +205,21 @@ fn at_least_way(bytes: u64, machine: Option<u64>, call: &Call) -> Way {
     }
 }
 
+/// The way of scratch held in memory (P-18): a directory on a disk, which the call `python`
+/// gives.
+pub(super) fn on_disk(python: &str) -> Way {
+    let note = "scratch on a disk, not in memory";
+    Way::new("--temp-dir DIR", python, note)
+}
+
 /// A run that needs more than its plan counted, on `surface`: a reservation past its
 /// plan `s` that the ledger refused during the run (P-22, R1 of
 /// `design/preview/refusals.md`). `s.step` names the operation. The run needs at least
 /// what it held and asked for; `counted` is what its plan counted, when the plan has a
 /// bound: then the graph's statistics are wrong, and `verify --deep` on `graph` checks
-/// them. The least that works is not known, so `smallest_budget_bytes` is null.
+/// them. The least that works is not known, so `smallest_budget_bytes` is null; and where
+/// the scratch is held in memory, what the run still writes there would ask for more, so
+/// that the way forward is a disk (P-18).
 #[must_use]
 pub fn overrun(
     surface: Surface,
@@ -230,7 +230,11 @@ pub fn overrun(
 ) -> Message {
     let held = s.budget.saturating_sub(s.available).saturating_add(s.needs);
     let mut needs = format!("{} needs at least {}", s.subject, size(held));
-    let mut ways = vec![at_least_way(at_least(s), s.machine, call)];
+    let mut ways = vec![if s.scratch_in_memory {
+        on_disk(&call.with("temp_dir=\"DIR\""))
+    } else {
+        at_least_way(at_least(s), s.machine, call)
+    }];
     if let Some(counted) = counted {
         needs.push_str(&format!(
             ", more than its plan counted ({}): the graph's statistics do not match its data",

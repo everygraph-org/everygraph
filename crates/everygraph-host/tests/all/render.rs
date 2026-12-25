@@ -63,9 +63,11 @@ fn messages() -> Vec<message::Message> {
     for surface in [Surface::Command, Surface::Python] {
         out.push(message::budget(
             surface,
-            &shortfall(Some(61_000_000_000), true),
+            &shortfall(Some(61_000_000_000), false),
             &call,
         ));
+        let in_memory = shortfall(Some(61_000_000_000), true);
+        out.push(message::overrun(surface, &in_memory, None, None, &call));
         out.push(message::budget(
             surface,
             &shortfall(Some(1_000_000_000), false),
@@ -854,6 +856,21 @@ Nothing was changed.
         ["kcore needs at least 300 MB. The budget is 300 MB."]
     );
     assert_eq!(unbounded.ways.len(), 1);
+    // What a run still writes to scratch held in memory would pass any budget it names
+    // (P-18).
+    let in_memory = Shortfall {
+        scratch_in_memory: true,
+        ..refused("ingest")
+    };
+    let read = Call("eg.read(\"e.csv\")".to_owned());
+    let in_memory = message::overrun(Surface::Command, &in_memory, None, None, &read);
+    let ways: Vec<_> = (in_memory.ways.iter())
+        .map(|way| (way.command.as_str(), way.python.as_str()))
+        .collect();
+    assert_eq!(
+        ways,
+        [("--temp-dir DIR", "eg.read(\"e.csv\", temp_dir=\"DIR\")")]
+    );
 }
 
 /// No way forward offers a budget above the machine, which would be a usage error
