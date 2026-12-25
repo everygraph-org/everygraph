@@ -650,7 +650,8 @@ what is not committed (after its last commit, or when it was opened), does nothi
 and the file must be opened again to go on. That cut frees the disk that a commit
 filled; it is not made once the commit has begun step 3, since that commit may then be
 the file's state, and when it fails the bytes stay past the committed end, where § 7
-allows them. In particular a sync that returned an error is never retried and then
+allows them. It fails on Windows while a process, the writer's own among them, maps the
+file: the next commit writes over those bytes. In particular a sync that returned an error is never retried and then
 trusted: after a failed `fsync`, Linux may mark the dirty pages it could not write
 clean, report success on the next call, and keep serving from the page cache bytes that
 never reached the disk (the "fsyncgate" behaviour; Rebello et al., *Can Applications
