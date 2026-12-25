@@ -27,8 +27,12 @@ fn built(text: &str) -> Vec<u8> {
         header: Header::Absent,
         ..TextOptions::default()
     };
-    let reader = TextReader::open(MemorySource::new(text.as_bytes()), &text_options)
-        .expect("a text edge list");
+    let reader = TextReader::open_within(
+        MemorySource::new(text.as_bytes()),
+        &text_options,
+        &Memory::unlimited(),
+    )
+    .expect("a text edge list");
     let graph = GraphOptions {
         directed: true,
         self_loops: SelfLoops::Keep,

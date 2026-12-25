@@ -174,7 +174,8 @@ fn build(
         }
     };
     let input = Faulty::sharing(MemorySource::new(text.as_bytes()), on(&[Failing::Input]));
-    let reader = match TextReader::open(input, &TextOptions::default()) {
+    let reader = match TextReader::open_within(input, &TextOptions::default(), &Memory::unlimited())
+    {
         Ok(reader) => reader,
         Err(e) => return (Err(WriteError::Build(e.into())), faults),
     };
@@ -400,7 +401,8 @@ fn a_failed_input_read_is_the_error_of_the_input() {
     // The reads of the open come first.
     let opening = {
         let input = Faulty::new(MemorySource::new(edges().into_bytes()), FaultPlan::NONE);
-        let reader = TextReader::open(input, &TextOptions::default()).expect("an edge list");
+        let reader = TextReader::open_within(input, &TextOptions::default(), &Memory::unlimited())
+            .expect("an edge list");
         reader.source().ops()
     };
     let check = |k, short_read, outcome| {
@@ -424,7 +426,7 @@ fn a_failed_input_read_is_the_error_of_the_input() {
 /// Each read of a compressed input that fails, in the headers of a frame or inside its
 /// blocks, while the input is opened or its plain copy is made, is a failed read of the
 /// input, never damaged data. Each write or read of the copy that fails is an error of
-/// the copy's file, never of the input.
+/// the copy's file, or of the manifest that keeps it, never of the input.
 #[test]
 fn a_failure_while_the_plain_copy_is_made_names_the_file_that_failed() {
     let held = Dir::new(env!("CARGO_TARGET_TMPDIR"), "ingest-copy-faults");
@@ -441,8 +443,9 @@ fn a_failure_while_the_plain_copy_is_made_names_the_file_that_failed() {
         assert!(bytes.len() > 2 << 20, "{name}: {} bytes", bytes.len());
         let copy = |input: &Arc<Faults>, store: &Arc<Faults>| {
             let source = Faulty::sharing(MemorySource::new(bytes.as_slice()), Arc::clone(input));
-            let reader = TextReader::open(source, &TextOptions::default())
-                .map_err(|e| WriteError::Build(e.into()))?;
+            let reader =
+                TextReader::open_within(source, &TextOptions::default(), &Memory::unlimited())
+                    .map_err(|e| WriteError::Build(e.into()))?;
             let store = FaultyStore {
                 faults: Arc::clone(store),
                 partial_only: false,
@@ -451,7 +454,9 @@ fn a_failure_while_the_plain_copy_is_made_names_the_file_that_failed() {
             let Ok(job) = Job::open_in(store, root, &Spec::default(), &Silent) else {
                 return Err(WriteError::Withdrawn);
             };
-            let copied = job.plain_copy(&reader, &Silent).map(drop);
+            let copied = job
+                .plain_copy(&reader, &Memory::unlimited(), &Silent)
+                .map(drop);
             let _ = job.fail(false);
             copied
         };
@@ -474,6 +479,7 @@ fn a_failure_while_the_plain_copy_is_made_names_the_file_that_failed() {
                 Ok(()) => break,
                 Err(WriteError::Withdrawn) => {}
                 Err(WriteError::Io { path, .. }) if path.ends_with("plain") => failures += 1,
+                Err(WriteError::Io { path, .. }) if path.ends_with("manifest.json.tmp") => {}
                 Err(e) => panic!("{name}, operation {k}: {e:?}"),
             }
         }
@@ -515,8 +521,12 @@ fn a_build_refused_at_its_cut_leaves_no_trace() {
     let (clean, _) = build(&text, root, &output, FaultPlan::NONE, Failing::Scratch);
     clean.unwrap();
     let previous = std::fs::read(&output).unwrap();
-    let reader =
-        TextReader::open(MemorySource::new(text.as_bytes()), &TextOptions::default()).unwrap();
+    let reader = TextReader::open_within(
+        MemorySource::new(text.as_bytes()),
+        &TextOptions::default(),
+        &Memory::unlimited(),
+    )
+    .unwrap();
     let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::new(2).unwrap());
     let spec = Spec {
         operation: "ingest",

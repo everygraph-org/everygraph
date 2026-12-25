@@ -15,7 +15,7 @@ mod plan;
 
 pub use engine::{
     PlainCopy, PythonCall, Refused, because, call_error, cannot, refusal, refused,
-    refused_after_copy, refused_document, unsupported, weight_unsupported,
+    refused_document, refused_read, unsupported, weight_unsupported,
 };
 pub use input::{
     Problem, busy, changed, column_clash, corrupt, internal, invalid_keys, invalid_rows,

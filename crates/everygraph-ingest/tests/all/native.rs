@@ -49,7 +49,8 @@ fn write_text(
     output: Output<'_>,
 ) -> Result<(Written, Report, Checked), WriteError> {
     let source = MemorySource::new(text.as_bytes());
-    let reader = TextReader::open(source, &TextOptions::default()).expect("an edge list");
+    let reader = TextReader::open_within(source, &TextOptions::default(), &Memory::unlimited())
+        .expect("an edge list");
     let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
     let job = Job::open(dir.path(), &spec(text), &Silent).expect("a job");
     let memory = Memory::unlimited();
@@ -75,9 +76,18 @@ fn the_plain_copy_of_a_compressed_input_holds_its_rows() {
     let text: String = (0..4_000).map(|i| format!("{i} {}\n", i + 1)).collect();
     let packed = crate::support::gzip(text.as_bytes());
     let options = TextOptions::default();
-    let reader = TextReader::open(MemorySource::new(&packed[..]), &options).expect("gzip");
+    let reader = TextReader::open_within(
+        MemorySource::new(&packed[..]),
+        &options,
+        &Memory::unlimited(),
+    )
+    .expect("gzip");
     let job = Job::open(dir.path(), &spec("plain-copy"), &Silent).expect("a job");
-    let copy = job.plain_copy(&reader, &Silent).expect("a copy");
+    let copy = job
+        .plain_copy(&reader, &Memory::unlimited(), &Silent)
+        .expect("a copy")
+        .into_source()
+        .expect("on a disk");
     assert_eq!(everygraph_core::ByteSource::len(&copy), text.len() as u64);
     let plain = TextReader::open_within(copy, &options, &Memory::unlimited()).expect("text");
     let rows = plain.read(|batch| batch.len()).expect("rows").summary.rows;
@@ -222,9 +232,10 @@ fn the_provenance_finishes_once_the_last_section_is_written() {
     let dir = dir("finished");
     let out = dir.path().join("g.eg");
     for output in [Output::Memory, Output::File(&out)] {
-        let reader = TextReader::open(
+        let reader = TextReader::open_within(
             MemorySource::new(&b"1 2\n2 3\n"[..]),
             &TextOptions::default(),
+            &Memory::unlimited(),
         )
         .expect("an edge list");
         let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
@@ -284,7 +295,8 @@ fn a_withdrawn_graph_leaves_the_file_in_the_way_as_it_was() {
     let out = dir.path().join("g.eg");
     std::fs::write(&out, b"mine").expect("a file");
     let source = MemorySource::new(&b"1 2\n"[..]);
-    let reader = TextReader::open(source, &TextOptions::default()).expect("an edge list");
+    let reader = TextReader::open_within(source, &TextOptions::default(), &Memory::unlimited())
+        .expect("an edge list");
     let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
     let job = Job::open(dir.path(), &spec("w"), &Silent).expect("a job");
     let memory = Memory::unlimited();
@@ -326,7 +338,7 @@ fn only_a_missing_path_holds_nothing() {
         ..TextOptions::default()
     };
     let layout = |options: &TextOptions| {
-        TextReader::open(MemorySource::new(&text[..]), options)
+        TextReader::open_within(MemorySource::new(&text[..]), options, &Memory::unlimited())
             .expect("an edge list")
             .layout()
             .clone()
@@ -344,7 +356,12 @@ fn only_a_missing_path_holds_nothing() {
         "a directory"
     );
     let out = dir.path().join("g.eg");
-    let reader = TextReader::open(MemorySource::new(&text[..]), &weighted).expect("an edge list");
+    let reader = TextReader::open_within(
+        MemorySource::new(&text[..]),
+        &weighted,
+        &Memory::unlimited(),
+    )
+    .expect("an edge list");
     let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
     let job = Job::open(dir.path(), &spec("h"), &Silent).expect("a job");
     let provenance = Provenance {

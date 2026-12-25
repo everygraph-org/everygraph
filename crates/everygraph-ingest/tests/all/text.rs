@@ -6,7 +6,7 @@
 
 use crate::support;
 
-use everygraph_core::{MemorySource, Pages, widen};
+use everygraph_core::{Memory, MemorySource, Pages, widen};
 use everygraph_ingest::hooks::{TEXT_TUNING, TextTuning, block_buffer_bytes, open_tuned};
 use everygraph_ingest::text::*;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
@@ -514,7 +514,12 @@ fn hex_ids_read_with_or_without_0x_and_refuse_what_is_not_64_bit_hex() {
 #[test]
 fn refuse_reads_everything_then_refuses() {
     let text = b"a,b\n1,2\n3\n4,5,6\n7,8\n";
-    let reader = TextReader::open(MemorySource::new(&text[..]), &TextOptions::default()).unwrap();
+    let reader = TextReader::open_within(
+        MemorySource::new(&text[..]),
+        &TextOptions::default(),
+        &Memory::unlimited(),
+    )
+    .unwrap();
     let Err(TextError::InvalidRows(summary)) = reader.read(|b| b.len()) else {
         panic!("expected InvalidRows");
     };
@@ -579,7 +584,7 @@ fn problems_are_capped_but_all_counted() {
 #[test]
 fn columns_that_do_not_exist() {
     let open = |text: &'static [u8], options: TextOptions| {
-        TextReader::open(MemorySource::new(text), &options).map(|_| ())
+        TextReader::open_within(MemorySource::new(text), &options, &Memory::unlimited()).map(|_| ())
     };
     let named = |n: &str| TextOptions {
         weight: Some(n.into()),
@@ -810,7 +815,7 @@ fn arbitrary_bytes_do_not_panic() {
 /// budget and without: the size they declare is not computed with, nor reserved.
 #[test]
 fn a_zstd_source_that_is_not_frames_or_declares_a_huge_window_is_refused() {
-    use everygraph_core::{Budget, Memory};
+    use everygraph_core::Budget;
     let mut one_segment = vec![0x28, 0xb5, 0x2f, 0xfd, 0xe0];
     one_segment.extend_from_slice(&[0xff; 8]);
     one_segment.extend_from_slice(&[1, 0, 0]);
@@ -825,7 +830,11 @@ fn a_zstd_source_that_is_not_frames_or_declares_a_huge_window_is_refused() {
     not_a_frame.extend_from_slice(b"1 2\n\x00\x80 3\n");
     for frame in [one_segment, wide, above_ruzstd, not_a_frame] {
         let options = TextOptions::default();
-        let opened = TextReader::open(MemorySource::new(frame.clone()), &options);
+        let opened = TextReader::open_within(
+            MemorySource::new(frame.clone()),
+            &options,
+            &Memory::unlimited(),
+        );
         assert!(
             matches!(opened, Err(TextError::Damaged { .. })),
             "{opened:?}"
@@ -879,8 +888,12 @@ fn damaged_compressed_data_is_an_error() {
     let text = b"1 2\n3 4\n".repeat(100);
     for bytes in [gzip(&text), zstd_frames(&text, 300)] {
         let truncated = &bytes[..bytes.len() - 5];
-        let result = TextReader::open(MemorySource::new(truncated), &TextOptions::default())
-            .and_then(|r| r.read(|_| ()));
+        let result = TextReader::open_within(
+            MemorySource::new(truncated),
+            &TextOptions::default(),
+            &Memory::unlimited(),
+        )
+        .and_then(|r| r.read(|_| ()));
         assert!(
             matches!(result, Err(TextError::Damaged { .. })),
             "{result:?}"
@@ -889,9 +902,10 @@ fn damaged_compressed_data_is_an_error() {
     let mut corrupt = compress_to_vec(text.as_slice(), CompressionLevel::Fastest);
     let n = corrupt.len();
     corrupt[n - 2] ^= 0xff; // in the checksum
-    let result = TextReader::open(
+    let result = TextReader::open_within(
         MemorySource::new(corrupt.as_slice()),
         &TextOptions::default(),
+        &Memory::unlimited(),
     )
     .and_then(|r| r.read(|_| ()));
     assert!(

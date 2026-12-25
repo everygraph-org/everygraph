@@ -95,6 +95,26 @@ impl FileBytes {
     }
 }
 
+/// The page tables of `bytes` bytes of anonymous memory, or of a mapped file: the term of
+/// the [`reserve`] for the ledger and the mapped files, and what an allocator counts beside
+/// the blocks that it keeps ([`Kept`](super::Kept)).
+///
+/// A page table is a whole page, so a block smaller than what one of them maps (2 MiB with
+/// pages of 4 KiB) can hold more than this: the rest is in the process's part of the
+/// reserve.
+///
+/// ```
+/// use everygraph_core::page_tables;
+///
+/// // A table of 4 KiB for each 2 MiB, and 8 bytes a table in the level above.
+/// assert!(page_tables(1 << 30) >= 512 * (4096 + 8));
+/// assert_eq!((page_tables(1), page_tables(0)), (1, 0));
+/// ```
+#[must_use]
+pub const fn page_tables(bytes: u64) -> u64 {
+    bytes.div_ceil(PAGE_TABLE_SHARE)
+}
+
 /// The reserve of a call on `threads` threads that holds `files` through the system and
 /// `ledger` bytes in its ledger: the process, the threads, the page tables of the mapped
 /// files and of the ledger, and the page cache's index of the files read through it.
@@ -119,12 +139,7 @@ impl FileBytes {
 pub fn reserve(threads: usize, files: FileBytes, ledger: u64) -> u64 {
     PROCESS_RESERVE
         .saturating_add(crate::widen(threads).saturating_mul(PER_THREAD))
-        .saturating_add(
-            files
-                .mapped
-                .saturating_add(ledger)
-                .div_ceil(PAGE_TABLE_SHARE),
-        )
+        .saturating_add(page_tables(files.mapped.saturating_add(ledger)))
         .saturating_add(files.cached.div_ceil(PAGE_INDEX_SHARE))
 }
 

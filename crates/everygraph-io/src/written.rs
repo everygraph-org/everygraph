@@ -16,10 +16,11 @@
 //!
 //! - a reservation that would take the ledger and them above the limit has them written
 //!   back first;
-//! - between reservations, a write reads the room: the limit less what the ledger and
-//!   the kept blocks hold. Once a write takes them above half of the room, the writer
-//!   starts the writeback of its file; above the room, the writer waits until the files
-//!   with the most bytes are written back, down to half of the room.
+//! - between reservations, a write reads the room: the limit less what the root holds
+//!   (the ledger, and the reserve of the process and of each call) and what the kept
+//!   blocks hold, their page tables too. Once a write takes them above half of the room,
+//!   the writer starts the writeback of its file; above the room, the writer waits until
+//!   the files with the most bytes are written back, down to half of the room.
 //!
 //! Writeback is `sync_file_range`, as `RocksDB`'s `strict_bytes_per_sync` and
 //! `PostgreSQL`'s `backend_flush_after` bound the dirty pages of their writes: data only,
@@ -72,8 +73,9 @@ static UNSYNCED: AtomicU64 = AtomicU64::new(0);
 /// The limit of the root of [`PAGES`](crate::PAGES); `u64::MAX` when nothing limits it.
 static LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
 
-/// What the root holds, as it tells it in changes, and the kept blocks: one count, so
-/// that a block that moves between the two is never missed between two reads.
+/// What the root holds, as it tells it in changes, and the kept blocks with their page
+/// tables, as `everygraph_core::Kept::bytes` has them: one count, so that a block that
+/// moves between the two is never missed between two reads.
 static HELD: AtomicU64 = AtomicU64::new(0);
 
 /// The files that count, for the writer that waits for the largest.
@@ -394,11 +396,10 @@ pub(crate) fn freed(bytes: u64) {
     HELD.fetch_sub(bytes, AcqRel);
 }
 
-/// The room left to the written bytes: the limit less what the root and the kept blocks
-/// hold, `u64::MAX` with no limit. With one root of [`PAGES`](crate::PAGES) at a time,
-/// the limit is read first: while the root lives it only rises, so the limit read is at
-/// most the limit when what is held is read, and the room is at most the room at that
-/// moment.
+/// The room left to the written bytes: the limit less [`HELD`], `u64::MAX` with no
+/// limit. With one root of [`PAGES`](crate::PAGES) at a time, the limit is read first:
+/// while the root lives it only rises, so the limit read is at most the limit when what is
+/// held is read, and the room is at most the room at that moment.
 fn room() -> u64 {
     match LIMIT.load(Acquire) {
         u64::MAX => u64::MAX,
@@ -595,12 +596,12 @@ mod tests {
         }
     }
 
-    /// A kept block counts as held while it is kept, and leaves the count when it is
-    /// reused or given back.
+    /// A kept block counts as held while it is kept, as much as a root counts for it
+    /// (`Kept::bytes`), and leaves the count when it is reused or given back.
     #[test]
     fn a_kept_block_leaves_what_is_held_when_it_is_reused() {
         let _alone = crate::pages::tests::alone();
-        let beside = || HELD.load(Acquire).wrapping_sub(crate::pages::kept_blocks());
+        let beside = || HELD.load(Acquire).wrapping_sub(crate::pages::tests::held());
         let before = beside();
         for _ in 0..2 {
             let mut block: Vec<u8, _> = Vec::new_in(crate::PAGES.allocator());

@@ -450,7 +450,9 @@ fn the_tallies_of_the_first_pass_are_reserved_as_planned() {
     let reader =
         open_with_chunk(MemorySource::new(text.as_bytes()), &text_options, 1 << 12).unwrap();
     assert!(reader.blocks().unwrap().unwrap() > 8);
-    let sample = Sample::of(&reader).unwrap().unwrap();
+    let sample = Sample::within(&reader, &Memory::unlimited())
+        .unwrap()
+        .unwrap();
     for threads in [1, 4] {
         let options =
             BuildOptions::new(GraphOptions::default(), NonZeroUsize::new(threads).unwrap());
@@ -478,6 +480,70 @@ fn the_tallies_of_the_first_pass_are_reserved_as_planned() {
         assert!(planned.is_some_and(|p| p > 0), "{threads} threads");
         assert_eq!(held.map(|p| p.peak), planned, "{threads} threads");
     }
+}
+
+/// The plan counts what its budget holds before the build and beside it: the sample it
+/// was made on, or what writes the plain copy of a compressed input, in the stage of the
+/// identifiers, and the names of the header in every stage. The source of truth is the
+/// ledger they were reserved in.
+#[test]
+fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
+    let names = "n".repeat(300_000);
+    let text = format!("a,b,{names}\n") + &"1,2,3\n".repeat(3_000_000);
+    // A frame of raw blocks (RFC 8878 § 3.1.1) with a window of 16 MiB, which its decoder
+    // keeps: more than the identifiers take.
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 14 << 3];
+    let mut blocks = text.as_bytes().chunks(1 << 17).peekable();
+    while let Some(block) = blocks.next() {
+        let last = u32::from(blocks.peek().is_none());
+        let header = last | u32::try_from(block.len()).unwrap() << 3;
+        frame.extend_from_slice(&header.to_le_bytes()[..3]);
+        frame.extend_from_slice(block);
+    }
+    let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+    for (name, bytes) in [
+        ("the sample", text.as_bytes().to_vec()),
+        ("the plain copy", frame),
+    ] {
+        let budget = Arc::new(Budget::new(1 << 30));
+        let memory = Memory::from(Arc::clone(&budget));
+        let source = MemorySource::new(bytes);
+        let reader = TextReader::open_within(source, &TextOptions::default(), &memory).unwrap();
+        let header = reader.holds().header;
+        assert!(header > 300_000 && budget.used() == header, "{name}");
+        let before = Arc::new(Budget::new(1 << 30));
+        let sample = Sample::within(&reader, &Memory::from(Arc::clone(&before))).unwrap();
+        let sample = sample.unwrap_or_else(|| {
+            let (memory, none) = (Memory::from(Arc::clone(&before)), |_: &[u8]| Ok(()));
+            (reader.decompress_into::<TextError>(&memory, false, none)).unwrap();
+            Sample::new(&reader, 1, 1)
+        });
+        let stages = needs(&sample, &options, 0).stages;
+        let held = |stage: &BuildStage| stage.needs.iter().map(|n| n.least).sum::<u64>();
+        assert_eq!(held(&stages[0]), before.peak() + header, "{name}");
+        for stage in &stages[1..] {
+            let digests = stage.needs.iter().find(|n| n.name == "block digests");
+            let blocks = 8 * sample.blocks;
+            assert_eq!(
+                digests.unwrap().least,
+                blocks + header,
+                "{name}: {}",
+                stage.name
+            );
+        }
+    }
+
+    // The build holds them, whatever budget the reader was opened within.
+    let source = MemorySource::new(text.as_bytes());
+    let options_of_text = TextOptions::default();
+    let reader = TextReader::open_within(source, &options_of_text, &Memory::unlimited()).unwrap();
+    let budget = Arc::new(Budget::new(1 << 30));
+    let memory = Memory::from(Arc::clone(&budget));
+    let sink = MemorySource::new(Vec::new());
+    build(&reader, &options, &memory, &MemoryScratch, sink, &Silent).unwrap();
+    let purposes = budget.report().purposes;
+    let held = purposes.iter().find(|p| p.purpose == "column names");
+    assert_eq!(held.map(|p| p.peak), Some(reader.holds().header));
 }
 
 /// A first row longer than the bytes the reader looks at to settle the layout (64 KiB)
@@ -970,7 +1036,9 @@ fn the_plan_counts_a_longest_list_seen_across_the_input() {
         let run = Run::new(graph);
         let source = MemorySource::new(text.as_bytes());
         let reader = open_with_chunk(source, &run.text_options(), block).unwrap();
-        let sample = Sample::of(&reader).unwrap().unwrap();
+        let sample = Sample::within(&reader, &Memory::unlimited())
+            .unwrap()
+            .unwrap();
         let options = BuildOptions::new(graph, NonZeroUsize::MIN);
         (sample.blocks, finishing(&needs(&sample, &options, 0)))
     };
@@ -1016,7 +1084,9 @@ fn the_plan_in_a_larger_ledger_holds_no_less_than_the_least() {
     let source = MemorySource::new(text.as_bytes());
     let text_options = Run::new(GraphOptions::default()).text_options();
     let reader = open_with_chunk(source, &text_options, 1 << 16).unwrap();
-    let sample = Sample::of(&reader).unwrap().unwrap();
+    let sample = Sample::within(&reader, &Memory::unlimited())
+        .unwrap()
+        .unwrap();
     let held = |ledger| {
         let needs = needs(&sample, &options, ledger);
         let stage = |s: &BuildStage| s.needs.iter().map(|n| n.least).sum::<u64>();
@@ -1049,7 +1119,9 @@ fn planned_once_read(text: &str, graph: GraphOptions, samples: &[Sample]) -> Vec
     }
     let source = MemorySource::new(text.as_bytes());
     let reader = open_with_chunk(source, &Run::new(graph).text_options(), 1 << 16).unwrap();
-    let own = [Sample::of(&reader).unwrap().unwrap()];
+    let own = [Sample::within(&reader, &Memory::unlimited())
+        .unwrap()
+        .unwrap()];
     assert!(own[0].blocks > 1);
     let options = BuildOptions::new(graph, NonZeroUsize::MIN);
     let read = Read {
@@ -1095,7 +1167,9 @@ fn the_plan_of_an_input_read_counts_no_hub_of_its_sample() {
     let samples = [&even, &hub].map(|text| {
         let source = MemorySource::new(text.as_bytes());
         let reader = open_with_chunk(source, &Run::new(graph).text_options(), 1 << 16).unwrap();
-        Sample::of(&reader).unwrap().unwrap()
+        Sample::within(&reader, &Memory::unlimited())
+            .unwrap()
+            .unwrap()
     });
     let options = BuildOptions::new(graph, NonZeroUsize::MIN);
     let before = samples.map(|sample| finishing(&needs(&sample, &options, 0)));
@@ -1132,9 +1206,10 @@ fn an_empty_input_is_an_empty_graph() {
 fn direction_is_inferred_from_the_column_names() {
     let layout = |header: &str| {
         let text = format!("{header}\n1,2\n");
-        TextReader::open(
+        TextReader::open_within(
             MemorySource::new(text.into_bytes()),
             &TextOptions::default(),
+            &Memory::unlimited(),
         )
         .unwrap()
         .layout()
@@ -1560,7 +1635,9 @@ fn the_sample_of_one_block_counts_its_identifiers() {
         };
         let reader =
             open_with_chunk(MemorySource::new(text.as_bytes()), &options, 1 << 22).unwrap();
-        Sample::of(&reader).unwrap().unwrap()
+        Sample::within(&reader, &Memory::unlimited())
+            .unwrap()
+            .unwrap()
     };
     // The identifiers in the plan of a build on one thread: the dictionary's working set.
     let identifiers = |sample: &Sample| {
@@ -1649,7 +1726,9 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
         };
         let reader =
             open_with_chunk(MemorySource::new(&text[..]), &run.text_options(), run.chunk).unwrap();
-        let sample = Sample::of(&reader).unwrap().unwrap();
+        let sample = Sample::within(&reader, &Memory::unlimited())
+            .unwrap()
+            .unwrap();
         let mut more = sample;
         more.rows += 1_000;
         more.nodes += 1_000;
@@ -1836,7 +1915,12 @@ fn widths_the_header_cannot_store_are_refused_before_a_key_is_read() {
     let unsupported =
         |r: Result<_, DictionaryError>| matches!(r, Err(DictionaryError::Unsupported(_)));
     let text = b"a b\n";
-    let reader = TextReader::open(MemorySource::new(&text[..]), &TextOptions::default()).unwrap();
+    let reader = TextReader::open_within(
+        MemorySource::new(&text[..]),
+        &TextOptions::default(),
+        &Memory::unlimited(),
+    )
+    .unwrap();
     for (column, kind) in refused {
         let options = ids::BuildOptions::default().with_kind(kind);
         let built = build_dictionary(&Unread(column), &options, &budget, &MemoryScratch);
@@ -1884,7 +1968,12 @@ fn a_build_resumed_from_its_keys_is_refused_before_it_reads_again() {
         }
     }
     let text = b"1 2\n2 3\n3 1\n";
-    let reader = TextReader::open(MemorySource::new(&text[..]), &TextOptions::default()).unwrap();
+    let reader = TextReader::open_within(
+        MemorySource::new(&text[..]),
+        &TextOptions::default(),
+        &Memory::unlimited(),
+    )
+    .unwrap();
     let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
     let memory = Memory::unlimited();
     let keys = keys(&reader, &options, &memory, &MemoryScratch, &Silent).unwrap();

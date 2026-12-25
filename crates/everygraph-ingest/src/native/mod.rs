@@ -6,10 +6,12 @@
 //! identity of an input and whether a file already holds its graph, and the build
 //! written so that no graph file is ever half-written (`docs/ux-contract.md` § 5).
 
+pub(crate) mod in_memory;
 mod job;
 
+use in_memory::InMemory;
 pub use job::{
-    Call, Disk, Job, JobError, Leftover, PhaseWrite, ReadBack, Restart, ResumePoint, Spec,
+    Call, Copied, Disk, Job, JobError, Leftover, PhaseWrite, ReadBack, Restart, ResumePoint, Spec,
     StaleScratch, Store, others, written,
 };
 
@@ -20,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
-use everygraph_core::{ByteSource, Memory, MemorySource};
+use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, MemorySource};
 use everygraph_format::container::{Container, Input, Provenance};
 use everygraph_io::{FileSource, ScratchFile, now_ns};
 
@@ -28,7 +30,7 @@ use crate::build::{
     self, BuildError, BuildOptions, BuildPhase, Checked, Keys, PROVENANCE, Progress, Report,
 };
 use crate::ids::Scratch;
-use crate::text::{TextError, TextReader};
+use crate::text::{PlainCopy, SCRATCH_IN_MEMORY, TextError, TextReader};
 
 /// Spill files in a directory. On Unix every file is unlinked as soon as it is made, so
 /// a hard stop leaves none behind. A [`Job`] spills in its own directory; on its own, a
@@ -180,10 +182,19 @@ fn user_root_in(cache: Option<&Path>, temp: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// Whether `e` comes from a full disk, wherever in its chain of causes: then the
-/// finished phases can be used once there is room (`docs/ux-contract.md` C-8).
+/// Whether the same command can use the finished phases once the cause of `e` is fixed
+/// (`docs/ux-contract.md` C-8): a full disk, wherever in its chain of causes, or a budget
+/// that did not hold the build, since a job is the same job at every budget (R-4).
 #[must_use]
-pub fn disk_full(e: &WriteError) -> bool {
+pub fn recoverable(e: &WriteError) -> bool {
+    if let WriteError::Build(
+        BuildError::Budget(_)
+        | BuildError::Text(TextError::Budget(_))
+        | BuildError::Memory(MemoryError::Budget(_)),
+    ) = e
+    {
+        return true;
+    }
     let mut cause: Option<&(dyn std::error::Error + 'static)> = match e {
         WriteError::Build(e) => Some(e),
         WriteError::Io { error, .. } => Some(error),
@@ -382,6 +393,27 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> WriteError + '_ {
     }
 }
 
+/// A copy of the parts that a plan samples ([`Sample::within`](crate::build::Sample)) of the
+/// text of the compressed `reader`, `bytes` bytes long, for a text whose copy
+/// [`Job::plain_copy`] could not hold in memory: decompressed again up to the last of them,
+/// and held in `memory`. Read from it, the sample is the one of the whole copy, which it
+/// counts too.
+///
+/// # Errors
+///
+/// [`WriteError::Build`] when the input cannot be decompressed within `memory`, or
+/// `progress` asked to stop.
+pub fn sampled_copy<S: ByteSource + Sync>(
+    reader: &TextReader<S>,
+    bytes: u64,
+    memory: &Memory,
+    progress: &dyn Progress,
+) -> Result<PlainCopy<ReadBack>, WriteError> {
+    let copy = reader.sampled_copy(bytes, memory, &|| progress.stopped())?;
+    let copy = copy.ok_or(WriteError::Build(BuildError::Stopped))?;
+    Ok(copy.map(ReadBack::Parts))
+}
+
 /// Where [`write()`] puts the graph.
 #[derive(Clone, Copy, Debug)]
 pub enum Output<'a> {
@@ -420,7 +452,9 @@ impl<F: Store> Drop for Partial<'_, F> {
 /// ([`Progress::settle`]); a failure or a withdrawal at any point leaves a file already
 /// at `PATH` as it was. A phase whose end `progress` was sent is kept in `job`; a stop
 /// asked for at an event before that end keeps nothing of it. What the build spills
-/// goes to `scratch`: the job's own, or in a test one that fails on purpose.
+/// goes to `scratch`: the job's own, or in a test one that fails on purpose. Where the
+/// job's directory is on a file system held in memory, all that is written there is
+/// reserved in `memory` too (`docs/ux-contract.md` P-18).
 ///
 /// A provenance that says when the build `started` says when it `finished`: once its
 /// last section is written, whatever the caller set there. One that records no time
@@ -450,8 +484,13 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
     progress: &dyn Progress,
     keep: &dyn Fn() -> bool,
 ) -> Result<(Written, Report, Checked), WriteError> {
+    let scratch = &InMemory::new(scratch, job.in_memory().then_some(memory));
     let checked = |source: &dyn Fn() -> Result<Checked, BuildError>| {
         build::go_on(progress)?;
+        // The keys, which held them until here, are given back.
+        let kept = job.held_in_memory().unwrap_or(0);
+        let _kept = (memory.reserve(SCRATCH_IN_MEMORY, MemoryKind::Anonymous, kept))
+            .map_err(BuildError::Budget)?;
         progress.begin(BuildPhase::Checking, None);
         let checked = source()?;
         let sections = u64::try_from(checked.sections).unwrap_or(u64::MAX);
@@ -466,10 +505,11 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
     let keys = || -> Result<Keys<'_, F::Source>, WriteError> {
         if !job.kept(BuildPhase::Identifiers) {
             let keys = build::keys(reader, options, memory, scratch, progress)?;
-            job.keep_keys(&keys, memory)?;
+            let _kept = job.keep_keys(&keys, memory)?;
         }
-        job.keys(memory)
+        job.keys(reader.holds().header, memory)
     };
+
     match output {
         Output::Memory => {
             let keys = keys()?;

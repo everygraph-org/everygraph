@@ -646,16 +646,16 @@ impl Stop {
         let partial = (self.out.as_ref())
             .map(|o| PathBuf::from(format!("{}.partial", o.display())))
             .filter(|p| p.exists())
-            .map(|p| crate::ingest::shown(&p));
+            .map(|p| everygraph_host::build::shown(&p));
         let mut made = Vec::new();
         let mut words = Vec::new();
         if kept {
-            made.push(crate::ingest::shown(&self.graph));
+            made.push(everygraph_host::build::shown(&self.graph));
             words.push(format!("{name} kept in {graph}"));
         }
         match &self.out {
             Some(out) if written => {
-                made.push(crate::ingest::shown(out));
+                made.push(everygraph_host::build::shown(out));
                 words.push(format!("{} written", file(out)));
             }
             Some(out) if kept => words.push(format!("no {} yet", file(out))),
@@ -913,7 +913,7 @@ fn kernel_failure(
         RunError::Threads(e) => failure::threads(&e),
         RunError::Refused(r) => refused(&r, op, graph),
         RunError::Kernel(Error::Memory(MemoryError::Budget(refused))) => match plan {
-            Some(plan) => failure::overrun(op.name(), limits, &refused, Some((plan, graph))),
+            Some(plan) => failure::overrun(op.name(), limits, &refused, Some((plan, graph)), false),
             None => failure::memory(op.name(), limits, &refused).key("when", "checkpoint"),
         }
         .on_existing_file(),

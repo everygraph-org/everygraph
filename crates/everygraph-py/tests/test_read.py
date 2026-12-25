@@ -7,6 +7,9 @@ import base64
 import gzip
 import pathlib
 import random
+import re
+import subprocess
+import sys
 import tempfile
 
 import pyarrow as pa
@@ -223,8 +226,6 @@ def test_a_refused_variable_leaves_the_process_budget_unset(tmp_path):
     budget (P-16), so the process gets the default once the variable is fixed. A child
     process, since the budget of this one is already set."""
     import os
-    import subprocess
-    import sys
 
     script = (
         "import os, sys, everygraph as eg\n"
@@ -514,29 +515,51 @@ def test_a_reservation_refused_during_a_read_is_a_refusal_at_a_checkpoint(tmp_pa
 
 
 @pytest.mark.skipif(not pathlib.Path("/dev/shm").is_dir(), reason="needs a file system held in memory")
-def test_a_plain_copy_that_its_budget_cannot_hold_is_refused_at_a_checkpoint(tmp_path, validate):
+def test_a_plain_copy_in_scratch_held_in_memory_is_in_every_plan_and_in_the_peak(tmp_path, validate):
     """P-18, P-22: scratch in memory counts against the budget. The plain copy of a compressed
-    input is known only once it is written, so a read that cannot hold it is refused then, with
-    a disk as the first way forward, and leaves nothing there."""
-    path = tmp_path / "repeated.csv.gz"
-    path.write_bytes(gzip.compress(b"1,2\n" * 10_000_000))
+    input is known only once it is written, so a read that cannot hold it beside its build is
+    refused then, with a disk as the first way forward, and leaves nothing there. The budgets
+    named lead to the graph, and the copy is in what the read held."""
+    path, text = tmp_path / "repeated.csv.gz", b"1,2\n" * 10_000_000
+    path.write_bytes(gzip.compress(text))
+    refusals, memory = [], 1_000_000
     with tempfile.TemporaryDirectory(dir="/dev/shm") as scratch:
-
-        def refused(memory):
+        while True:
             events = []
-            with pytest.raises(eg.InsufficientBudget) as e:
-                eg.read(path, memory=memory, threads=1, temp_dir=scratch, progress=events.append)
-            assert events[-1]["error"] == e.value.to_dict()
-            validate(events[-1], "urn:everygraph:schema:event:1")
-            return events[-1]["error"]
-
-        before = refused("1MB")
-        assert "when" not in before
-        document = refused(before["ways_forward"][-1]["needs_bytes"])
-        assert document["when"] == "checkpoint" and document["needs_bytes"] == 40_000_000
-        assert "the plain copy of the input" in document["step"]
-        assert "temp_dir=" in document["ways_forward"][0]["python"]
+            try:
+                g = eg.read(path, memory=memory, threads=1, temp_dir=scratch, progress=events.append)
+            except eg.InsufficientBudget as e:
+                validate(events[-1], "urn:everygraph:schema:event:1")
+                error = events[-1]["error"]
+                assert error == e.to_dict() and error["budget_bytes"] == memory
+                assert "temp_dir=" in error["ways_forward"][0]["python"]
+                assert not list(pathlib.Path(scratch).iterdir())
+                refusals.append(error)
+                memory = error["ways_forward"][-1]["needs_bytes"]
+                assert memory > error["budget_bytes"]
+            else:
+                break
         assert not list(pathlib.Path(scratch).iterdir())
+    before, copied = refusals
+    assert "when" not in before and copied["when"] == "checkpoint"
+    assert copied["needs_bytes"] > len(text) and copied["cause"]["copy"]["bytes"] == len(text)
+    assert g._info["peak_memory_bytes"] > len(text)
+
+
+def test_a_read_alone_does_not_say_that_others_hold_its_header(tmp_path):
+    """ADR 0031, "Promise 2": what others hold of the process's budget is none of this read's
+    own, whose header is in its budget from the opening on."""
+    path = tmp_path / "wide.csv"
+    path.write_text(f"source,target,{'n' * 300_000}\n1,2,3\n")
+    script = (
+        "import sys, everygraph as eg\n"
+        "try:\n"
+        "    eg.read(sys.argv[1], memory='18MB', threads=1, progress=False)\n"
+        "except eg.InsufficientBudget as e:\n"
+        "    print(e)\n"
+    )
+    said = subprocess.run([sys.executable, "-c", script, str(path)], capture_output=True, text=True, check=True).stdout
+    assert "the budget is 18.0 MB" in " ".join(said.split()) and "Other graphs" not in said, said
 
 
 def test_ctrl_c_is_a_plain_keyboard_interrupt_and_leaves_no_file(tmp_path, monkeypatch, capsys):
@@ -586,8 +609,6 @@ def test_ctrl_c_is_a_plain_keyboard_interrupt_and_leaves_no_file(tmp_path, monke
 
 def test_two_ctrl_c_end_the_process_at_once(tmp_path):
     import signal
-    import subprocess
-    import sys
     import time
 
     path = write_edges(tmp_path / "big.csv", [(i, (i * 7919) % 50_000) for i in range(100_000)])
@@ -803,9 +824,33 @@ def test_every_read_sends_its_plan_first_and_one_final_event(tmp_path, validate)
     assert error["message"].startswith(f"read() cannot go on: the plain copy of {keys} holds "), error["message"]
     assert ", so it needs " in error["message"] and error["cause"]["parts"]["holders"]
     assert error == refused.to_dict() and not (tmp_path / "k.eg").exists()
-    assert not list(tmp_path.glob(".everygraph-*")), "the refused read keeps no scratch"
+    # What it keeps, in its last line (O9 of `design/preview/operations.md`).
+    last = " ".join(str(refused).split())
+    assert re.search(r"Kept the plain copy in \S*\.everygraph-\w+: once there is room, make the same call "
+                     r"again\.$", last), last
+    # The job keeps the copy for the read that follows the way forward (C-8), which removes it.
+    [scratch] = tmp_path.glob(".everygraph-*")
+    assert sorted(f.name for f in scratch.iterdir() if f.name != "holder") == ["lock", "manifest.json", "plain"]
+    assert (scratch / "plain").read_bytes() == gzip.decompress(keys.read_bytes())
+    written = (scratch / "plain").stat().st_mtime_ns
+
+    # A stop while the copy is looked at keeps it too, and says so.
+    def stop(event):
+        events.append(event)
+        if event.get("name") == "reading":
+            raise RuntimeError("stop here")
+    events = []
+    with pytest.raises(RuntimeError, match="stop here"):
+        eg.read(keys, out=tmp_path / "k.eg", threads=1, progress=stop)
+    assert events[-1]["stopped"]["kept"] == ["the plain copy"], events[-1]
+    times = []
+
+    def look(event):
+        times.extend(p.stat().st_mtime_ns for p in tmp_path.glob(".everygraph-*/plain"))
     assert eg.read(keys, out=tmp_path / "k.eg", memory=error["ways_forward"][0]["needs_bytes"], threads=1,
-                   progress=False).num_edges == 3000
+                   progress=look).num_edges == 3000
+    assert times and set(times) == {written}, "the copy is not written again"
+    assert not list(tmp_path.glob(".everygraph-*"))
     # A row that does not parse fails the build: the plan first, the error last.
     bad = tmp_path / "bad.csv"
     bad.write_text("a,b\n1,2\n3\n4,5\n")

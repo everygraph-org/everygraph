@@ -543,10 +543,11 @@ fn error_text(
         }
     }
     text.push_str(&ways_text(&ways, surface, style, width));
-    let left = match left {
-        LastLine::Written => "Nothing was written.",
-        LastLine::Changed => "Nothing was changed.",
-        LastLine::Kept(line) => line,
+    let left = match (left, surface) {
+        (LastLine::Written, _) => "Nothing was written.",
+        (LastLine::Changed, _) => "Nothing was changed.",
+        (LastLine::Kept(line), Surface::Command) => line,
+        (LastLine::Kept(line), Surface::Python) => &wrap("", 0, line, width),
     };
     let _ = writeln!(text, "\n{left}");
     out.push_str(&style.symbols(&text));

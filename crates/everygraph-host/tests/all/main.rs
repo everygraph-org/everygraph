@@ -3,6 +3,7 @@
 //! The integration tests of `everygraph-host`, one module a file, in one binary
 //! (CONTRIBUTING.md, "Tests").
 
+mod build;
 mod explain;
 mod graph;
 mod render;
