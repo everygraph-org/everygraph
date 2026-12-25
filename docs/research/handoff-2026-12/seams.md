@@ -19,8 +19,10 @@ prepare before the freeze*; *specialized on purpose*.
 | Column types | later without disruption | long text and vectors are a new version of the column's layout; an older reader refuses that column only (`eg-columns.md` § 8) |
 | 64-bit node ids | later without disruption | reserved where they show: the identity rule, the results' columns (#114) |
 | Appends | later without disruption | reserved with a required bit: an older reader refuses the file rather than read an old graph |
-| **The identifier dictionary** | **to prepare** | its layout is only in the crate's documentation (`crates/everygraph-ingest/src/ids/mod.rs`), not in `docs/spec/`. A version, a key kind or a column type that a reader does not know is an error of the type `Corrupt`, so a later file would be called damaged. And it holds one identifier space: two sides that share numbers become one set of nodes. Later, a second space costs the older readers every look-up in such a file; now, it costs the lane that fixes the wrong graph |
-| The digest of an appended batch | to prepare, done here | a batch that removes an event had the digest of one that adds it. `eg-container.md` § 6 and ADR 0028 (S6) now keep them apart; no file of 1.0 has a batch |
+| **The identifier dictionary** | **to prepare** | its layout is only in the crate's documentation (`crates/everygraph-ingest/src/ids/mod.rs`), not in `docs/spec/`. A version, a key kind or a column type that a reader does not know is `DictionaryError::Corrupt`: a later file would be called damaged. And it holds one set of identifiers, where a graph can have a set for each type of node. Added later, the sets cost older readers every look-up in such a file |
+| **The provenance record** | **to prepare** | a later version of it is `InvalidProvenance`, "unknown record version" (`Provenance::decode`, `crates/everygraph-format/src/container/provenance.rs`): damage too, and § 6 has no rule for it. The record holds the graph identity and the key of every result, so the rule comes before the first file that must last |
+| The other records | general already | the index, the events and the columns have an "unsupported" error; statistics of a later version count as absent |
+| The digest of an appended batch | later without disruption | `eg-container.md` § 6 says what a digest must tell apart: events added, events retracted, and which. No file of 1.0 has a batch |
 | One graph per file, no mixed directions, no hyperedges | specialized on purpose | ADR 0007, ADR 0038 |
 
 **What the planner reads and records** (`docs/research/planner-review-2026-12/review.md`
@@ -43,12 +45,14 @@ prepare before the freeze*; *specialized on purpose*.
 | Several maps of one graph | general already | each names the graph's identity, and its nodes by the graph's ids |
 | A map with no grouping at all | later without disruption | the root and one `ungrouped` region, with a new name in `from` |
 | Edges drawn in a tile, density | later without disruption | an optional block, which an older reader skips (§ 4.2) |
-| **`levels[].weak`** | **to prepare** | a required `true` or `false`, while `modularity` and `baseline` beside it may be `null`. A grouping by a column has no such test, and `false` would claim that its split is strong. A 1.0 reader refuses `null` there |
+| **`levels[].weak`** | **to prepare** | a required `true` or `false`, while `modularity` and `baseline` beside it may be `null`. A grouping by a column has no such test, and `false` would claim that its split is strong. The same holds for the flag and the two description lengths that #459 puts on each region with children |
+| **The type in a node's name** | **to prepare** | a node record has one text, "its original identifier" (§ 3.3), and `search.*` leads from an identifier to one node. User 1 and film 1 would both be `1`: in a label, in a search, in a selection carried to another map. A known block takes no new column (§ 8), and a new array is skipped without a word (§ 5.1) |
+| **A node without a position** | **to prepare** | `positions` has two finite numbers for every node (§ 5.3), and a user's positions seldom cover them all. An array of validity added later would be skipped, and a 1.0 reader would fly to a place that nobody gave. Layers have such an array already (`layers.<name>.valid`) |
 | **The keys of a layout** | **to prepare** | an unknown kind is drawn and named, but its other keys fall under "a reader ignores them". A map from coordinates must say what `x` and `y` are (axes, unit, reference system, the scale that brought them into the unit square), and a 1.0 reader would drop it in silence |
 | A plane, the unit square, 32-bit ids, 16 zooms | specialized on purpose | the tile scheme is PMTiles'; larger graphs are 2.0 (§ 1) |
 | Nested discs in the builder | specialized on purpose | ADR 0017 |
 
-Nothing here changes what #461 builds: the two items are boxes of #459, after it.
+Nothing here changes what #461 builds: these are boxes of #459 and #70, after it.
 
 ## 3. The operation registry (ADR 0032)
 
@@ -68,23 +72,29 @@ closes it. What becomes public at 0.1 is the names, the parameters and the docum
 | Decision | Class | Why |
 |---|---|---|
 | The identity names the logical graph, not its bytes | general already | an encoding, a compaction, a new column keep every result and every map |
+| **What the identity covers** | **to prepare** | the count of the events of a pair, but not under `duplicates="sum"`, where the count is the column `edges`: three rows `a,b` and one row `a,b` have one identity, and it is also that of `collapse`. Across files nothing tells them apart, and a map of one passes for a map of the other. The identity will cover the multiplicity under every option (#936) |
 | Columns have their own digests, results name what they read, staleness follows the names | general already | a layout, a map, an outside column are inputs like any other |
 | Node and edge ids are never reused | general already | what lets a selection, a note or a map outlive an append |
-| A graph derived from a graph | later without disruption | the kind of an input is an open string; a reader does not check one it does not know. Its name and its rule are written by #93 |
-| The same node in two graphs | general already | the user's identifier is the only name that crosses files; with identifier spaces, the space is part of it |
+| A graph derived from a graph | later without disruption | the kind of an input is an open string; a reader does not check one it does not know. Its name and its rule are written by #93: the parent's identity, and the digest of each column that the filter read, since columns are outside the identity |
+| The same node in two graphs | general already | the user's identifier is the only name that crosses files; in a graph with node types, the type is part of it (`film:1`) |
 | An identity of an equal graph with its nodes in another order | specialized on purpose | it would need graph isomorphism; the rule hashes the lists by node number |
 
 ## What must be true before each freeze
 
-- **`.eg`, #273:** the dictionary has a specification and holds identifier spaces; every
-  part that a later version may add is met by a test, with a file "from the future" that
-  the 1.0 reader opens or refuses with the words the specification gives.
-- **`.egmap`, #459:** `weak` may be `null`; the reader shows the keys of a layout whose
-  kind it does not know.
+- **`.eg`, #273:**
+  - the identity covers the multiplicity under every option (#936);
+  - the dictionary has a specification, holds a set of identifiers for each type of node,
+    and a reader names a later version of it and of the provenance record;
+  - every part that a later version may add is met by a test, with a file "from the
+    future" that the 1.0 reader opens or refuses with the words the specification gives.
+- **`.egmap`, #459:**
+  - what is not computed can be said, for a level and for a region;
+  - a map names the type of a node, and says that a node has no position;
+  - a reader shows the keys of a layout whose kind it does not know.
 
 DuckDB is the precedent for the first: it promises that a newer version reads older files
-and offers the other direction by best effort, with an error that says the storage formats differ
-([Storage versions](https://duckdb.org/docs/2.0/internals/storage.html), read on
+and offers the other direction by best effort, with an error that says the storage formats
+differ ([Storage versions](https://duckdb.org/docs/2.0/internals/storage.html), read on
 2026-12-25). graph-tool writes the lowest version that holds the content, so that older
 readers keep what they can
 ([The gt file format](https://graph-tool.skewed.de/static/docs/stable/gt_format.html)).

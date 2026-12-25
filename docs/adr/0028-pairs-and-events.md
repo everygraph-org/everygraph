@@ -106,8 +106,8 @@ Adopted with the review of 2026-12 (`docs/research/review-2026-12/r9-dynamic/syn
   not changing data and keeps the data's sequence numbers. The protection the old
   definition gave against a faulty merge moves to A3 and to `verify`, which checks merged
   runs byte for byte. A result keyed by `id_j`, j < k, is about a prefix of the graph.
-  A batch that retracts events has a digest under a tag of its own, so that adding a pair
-  and retracting it never lead to one identity.
+  The digest of a batch that retracts events covers what it adds and what it retracts
+  apart, and names each retracted event by its edge id (S7).
 - **S7 (R3).** An edge id is assigned once and kept: in a segmented file, the edge id of
   an event is its run's first edge id plus its position in the batch's input order;
   merges and compaction copy it; a retracted event leaves a gap. An edge-id column is

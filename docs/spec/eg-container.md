@@ -357,16 +357,19 @@ manifest when the first segment is appended. After the append of batch `k`, the 
 is `id_k = BLAKE3(id_{k−1} ‖ digest_k)`, the two values as 32 bytes each, where `digest_k`
 is the **batch digest**: the identity, by the rule above, of the lists that batch `k`'s
 run holds, as the append first wrote them, with `n` the node count `n_k` after the batch
-and the directedness of the file. That is the rule for a batch that adds events. A batch
-that retracts events, which no version writes yet, takes another tag of 8 bytes in place
-of `"EGGRAPH\0"`, given with the rule for its content: a batch that adds a pair and one
-that retracts it hold the same list, and must not give one identity to two graphs. The
-manifest records each batch digest at the append; it is never recomputed. A merge or a
-compaction writes new runs but keeps the manifest's batch digests, so it never changes the
-identity: a file whose runs were all merged keeps its manifest, required bit 0 and `id_k`.
-`verify` checks a merged run byte for byte against the runs it replaced (ADR 0028, A3);
-that check, not the identity, protects stored results against a faulty merge. A result
-keyed by `id_j`, with `j < k`, is a result about a prefix of the current graph.
+and the directedness of the file. That is the rule for a batch that only adds events. The
+digest of a batch that retracts events, which no version writes yet, covers apart the
+events it adds and the events it retracts, each of these by its edge id, under a tag of
+its own in place of `"EGGRAPH\0"`. So two batches have two digests when one adds what the
+other retracts, and when they retract different events of one pair. Its bytes are given
+with the issue that builds it (#111), and with them the digest of a column whose values
+are in several runs. The manifest records each batch digest at the append; it is never
+recomputed. A merge or a compaction writes new runs but keeps the manifest's batch
+digests, so it never changes the identity: a file whose runs were all merged keeps its
+manifest, required bit 0 and `id_k`. `verify` checks a merged run byte for byte against
+the runs it replaced (ADR 0028, A3); that check, not the identity, protects stored results
+against a faulty merge. A result keyed by `id_j`, with `j < k`, is a result about a prefix
+of the current graph.
 
 A reader serves a stored result only for a graph with the identity in its key, and only
 while its inputs are unchanged: after an append the graph has a new identity, and results
