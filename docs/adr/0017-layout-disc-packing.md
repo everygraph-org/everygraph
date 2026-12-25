@@ -182,9 +182,39 @@ gives. The bytes do not depend on the budget.
 **5. The measures on the product's map tree** (#67; exploratory times, deterministic
 metrics; `hcls` is the lab's layout of amendment 1, on the same tree; DRGraph as there):
 
-@@TABLE@@
+| Graph, layout | NP₁ | NP@10, deepest | NP@10, top | 10-NN | Spearman | top edges |
+|---|--:|--:|--:|--:|--:|--:|
+| lj, product | 0.305 | 0.194 | 0.082 | 0.802 | −0.04 | 1.11 |
+| lj, `hcls` | 0.298 | 0.176 | 0.076 | 0.803 | 0.02 | 1.05 |
+| lj, DRGraph (#175) | 0.015 | | | 0.553 | 0.31 | 0.23 |
+| orkut, product | 0.132 | 0.236 | 0.301 | 0.589 | 0.34 | 0.96 |
+| orkut, `hcls` | 0.134 | 0.228 | 0.247 | 0.591 | 0.24 | 1.07 |
+| orkut, DRGraph (#175) | 0.002 | | | 0.036 | 0.55 | 0.16 |
+| roadNet-CA, product | 0.758 | 0.581 | 0.549 | | 0.66 | 0.33 |
+| roadNet-CA, `hcls` | 0.564 | 0.415 | 0.429 | | 0.57 | 0.33 |
+| roadNet-CA, DRGraph | 0.165 | 0.083 | 0.062 | | 0.11 | 0.02 |
+| web-google, product | 0.317 | 0.258 | 0.085 | | 0.05 | 1.03 |
+| web-google, `hcls` | 0.320 | 0.208 | 0.079 | | 0.03 | 1.01 |
+| web-google, DRGraph | 0.100 | 0.108 | 0.139 | | 0.02 | 0.58 |
 
-@@GAPS@@
+NP@10 is on the regions of the deepest level and of the top level. 10-NN is the agreement
+with SNAP's communities, which roadNet-CA and web-google do not have. "Top edges" is the
+median length of the edges between top regions over that of a random pair. The rows of
+#175 are on the lab's own hierarchy, so their NP@10 is left out and their top edges are
+between other regions. Four nodes to which DRGraph gave no place on web-google count at
+the centre.
+
+- **Against `hcls`:** NP@10 is higher at the deepest and the top level on the four graphs.
+  Behind by at most 0.003 in NP₁ (web-google, orkut) and 0.002 in 10-NN. On lj both have no
+  Spearman to speak of, and the edges between top regions are 6% longer.
+- **Against DRGraph:** ahead on NP₁ everywhere, on 10-NN, and on Spearman on roadNet-CA.
+  Behind on Spearman on lj and orkut, on the edges between top regions on every graph, and
+  on NP@10 at the top level of web-google. This is the global gap of amendment 1, and the
+  narrower claim stands: distance between large regions carries little meaning.
+- **Cost** (exploratory, load average 19 to 68): orkut in 28.6, 17.4, 8.6, 4.4 and 2.3 s on
+  1, 2, 4, 8 and 16 threads (medians of 3 interleaved rounds), 12 times faster on 16. Its
+  plan is 66.7 to 88.7 MiB, where the lab's layout held 1.2 GB. DRGraph took 155 s on
+  web-google and 351 s on roadNet-CA on 8 threads, the product 1 to 2 s.
 
 ## Closed by
 
