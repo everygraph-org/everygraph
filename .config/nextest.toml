@@ -58,14 +58,15 @@ filter = "test(/^(enospc::|disk::)/)"
 test-group = "small-disk"
 
 # The planner's corpus check runs four calls at once, and its build property four runs of
-# cases at once, so that they end within their timeout at tier `release`: each takes four
-# test threads.
+# cases at once: each takes four test threads. At tier `release` the property builds each
+# of its 240 inputs at every thread count that its budgets give: about seven minutes.
 [[profile.default.overrides]]
 filter = """
 test(=bits::every_choice_gives_the_bits_of_the_in_memory_run_on_the_corpus)
 | test(=builds::a_build_is_decided_at_its_cut_with_the_exact_smallest_budget)
 """
 threads-required = 4
+slow-timeout = { period = "60s", terminate-after = 15 }
 
 # The tests that take a minute or more on a CI runner, where most take under a second,
 # start first. On 4 cores the grid needs more than the default five minutes.
