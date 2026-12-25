@@ -40,21 +40,22 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
     results are closed (#987). This pull request is the weight column on both surfaces,
     with #916's box on what an open graph leaves in the ledger; the next one exposes the
     new operations (O1 to O9, the matrix cells, #641); the third is #719.
-  - `702-an-ingest-its-plan-admits-completes`: the most threads that fit, the unreserved
+  - `702-an-ingest-its-plan-admits-completes` (#1001, a draft): the most threads that fit, the unreserved
     readers deleted, the words of the weights' refusals. It changes `Budget::trim_claim`
     in core (agreed). Then #33 with the rest of #836 and #632, then #984.
-  - `936-the-storage-lane-s-crates-hold` (#996, a draft): the graph's identity covers the
-    counts of a pair, #446's two boxes, #41.
-  - `67-layout-engine-hierarchy-constrained-deterministic-parallel`: the layout of the map
-    tree, as functions with their plan; the entry of the registry is a box of #933. Its
+  - `936-the-storage-lane-s-crates-hold` (#996, in its fix round): the graph's identity
+    covers the counts of a pair, #446's two boxes, #41.
+  - `67-layout-engine-hierarchy-constrained-deterministic-parallel` (#999, a draft): the
+    layout of the map tree, as functions with their plan; the entry of the registry is a box of #933. Its
     specification waits for #996 (the lock `eg-format`).
 - **The long-run queue** runs the mutants of the map tree (#981), until about 11:00 on
   2026-12-25, then `sizes` and the mutants of `everygraph-map`. A mutant that survives
   beyond the eight that #981 explains becomes a box of #941; `hierarchy/check.rs:73` (`&&`
   to `||`) is one. Those of the map's crate are a box of #944.
-- **Waiting for GitHub:** a whole green CI run on `dev`; `main` follows it. Each merge
-  cancels the run that waits, and a macOS job that finds no machine in 15 minutes is
-  cancelled: run it again (`gh run rerun RUN --job JOB`).
+- **Waiting for GitHub:** a CI run on `dev` with a green `ci-ok`; `main` follows it at the
+  next merge (`tools/promote.sh`). Each merge replaces the run that waits. A macOS job that
+  finds no machine is cancelled and leaves `ci-ok` green: never run it again by hand,
+  because the new attempt takes the place of the run that `main` could follow.
 
 ## Next
 
