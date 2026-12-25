@@ -14,10 +14,11 @@
 //!   structure of every adjacency — its index, every record, lists strictly increasing
 //!   with every neighbour below the node count; no self-loops and symmetric lists when
 //!   its provenance declares `self_loops` = `drop` and `directed` = `false` (spec § 6);
-//!   the `.events` section whole when the index announces one; the `.stats` section,
-//!   when there is one, whose every count is counted again from the lists (adjacency
-//!   spec § 3.3); and an in-adjacency (`<base>.in`) that is the transpose of its
-//!   out-adjacency, events included, with a `.events` section exactly when the
+//!   the `.events` section whole when the index announces one, or the column `edges` that
+//!   counts the rows of each pair of a graph built with `duplicates` = `sum`; the
+//!   `.stats` section, when there is one, whose every count is counted again from the
+//!   lists (adjacency spec § 3.3); and an in-adjacency (`<base>.in`) that is the transpose of its
+//!   out-adjacency, multiplicities included, with a `.events` section exactly when the
 //!   out-adjacency has one (adjacency spec § 5);
 //!   the graph identity its provenance gives, computed again from its lists (spec § 6);
 //!   and every property column (`docs/spec/eg-columns.md` § 7): its layout and
@@ -33,7 +34,7 @@
 //! the caller's [`Memory`], so the memory used is that of the largest pieces, not of the
 //! file; but a `.stats` record of version 2 has its in-lists counted again on one thread,
 //! with 8 bytes a node (adjacency spec § 5). Symmetry and transposition are compared
-//! through a sum of pair hashes, each times the pair's stored events, in constant memory
+//! through a sum of pair hashes, each times the pair's multiplicity, in constant memory
 //! per group. Each provenance record is decoded once.
 //!
 //! The identifier dictionary (`ids.*`) is checked by `everygraph_ingest::ids`, which this
@@ -49,10 +50,14 @@ use everygraph_core::{ByteSource, Memory, MemoryKind, ReadError, Reservation, pa
 use crate::adjacency::{
     AdjacencyEvents, AdjacencyIndex, AdjacencyStats, DegreeProfile, FormatError, MAX_SECTION_BYTES,
 };
+use crate::columns::ColumnError;
 use crate::container::layout::{self, BLOCK_USIZE, Block, HEADER_USED, MAGIC, padded, small};
 use crate::container::read::hash_range;
 use crate::container::{Container, ContainerError, Entry, GRAPH_ADJACENCY, Kind, MAX_TOC_BYTES};
-use crate::identity::{Bytes, Pass, Scan, Stop, graph_identity, in_lists, scan, whole};
+use crate::identity::{
+    Bytes, Counts, Pass, SUMMED_EVENTS, Scan, Stop, counts_section, graph_identity, in_lists,
+    is_summed, scan, whole,
+};
 
 /// The largest section whose hash [`Depth::Fast`] checks.
 pub const FAST_SECTION_BYTES: u64 = 1 << 20;
@@ -485,6 +490,20 @@ fn check_adjacency<S: ByteSource + Sync>(
             return Ok(None);
         }
     };
+    // A result's adjacency declares nothing.
+    let graph = declared.is_some();
+    let params = declared.and_then(|declared| {
+        let record = index_entry.provenance.as_ref()?;
+        declared
+            .entry(Arc::clone(record))
+            .or_insert_with(|| file.read_provenance(record).ok().map(|p| p.parameters))
+            .as_ref()
+    });
+    let summed = params.is_some_and(is_summed);
+    if summed && index.has_events() {
+        report.problem(Some(&index_name), SUMMED_EVENTS.to_string());
+        return Ok(None);
+    }
     let mut events_held = Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
     let events_bytes = match (index.has_events(), file.get(&events_name)) {
         (false, None) => None,
@@ -535,6 +554,20 @@ fn check_adjacency<S: ByteSource + Sync>(
         }
         None => None,
     };
+    let counts = match &events {
+        Some(events) => Counts::Events(events),
+        None if summed => {
+            match Counts::summed(file.source(), |n| file.get(n), base, index.entries()) {
+                Ok(counts) => counts,
+                Err(ColumnError::Read(e @ ReadError::Backend(_))) => return Err(e),
+                Err(e) => {
+                    report.problem(Some(&index_name), e.to_string());
+                    return Ok(None);
+                }
+            }
+        }
+        None => Counts::One,
+    };
     let data = Bytes::of(file.source(), data_entry);
     if data.len != index.data_bytes() {
         let e = FormatError::Length {
@@ -544,13 +577,13 @@ fn check_adjacency<S: ByteSource + Sync>(
         report.problem(Some(&data_name), e.to_string());
         return Ok(None);
     }
-    let graph = base == GRAPH_ADJACENCY;
+    let identified = graph && base == GRAPH_ADJACENCY;
     let pass = Pass {
-        digest: graph && declared.is_some(),
+        digest: identified,
         sums: true,
     };
     // One value, whose fields drop in order: the scan, then its reservation.
-    let scanned = match scan(&index, &data, events.as_ref(), memory, pass) {
+    let scanned = match scan(&index, &data, &counts, memory, pass) {
         Ok(scanned) => scanned,
         Err(Stop::Bad(node, what)) => {
             report.problem(Some(&data_name), format!("node {node}: {what}"));
@@ -563,20 +596,14 @@ fn check_adjacency<S: ByteSource + Sync>(
         Err(Stop::Read(e)) => return Err(e),
     };
     let scan = &scanned.0;
-    let Some(declared) = declared else {
+    if !graph {
         // A result's adjacency is an undirected graph whose loops are kept.
         if scan.forward != scan.backward {
             report.problem(Some(&data_name), "the lists are not symmetric");
         }
         return Ok(None);
-    };
+    }
     check_stats(file, base, (&index, &data), scan, memory, report)?;
-    let params = index_entry.provenance.as_ref().and_then(|record| {
-        declared
-            .entry(Arc::clone(record))
-            .or_insert_with(|| file.read_provenance(record).ok().map(|p| p.parameters))
-            .as_ref()
-    });
     let param = |key: &str| params.and_then(|p| p.get(key)).map(String::as_str);
     match param("self_loops") {
         Some("drop") if scan.lists.loops > 0 => report.problem(
@@ -604,7 +631,7 @@ fn check_adjacency<S: ByteSource + Sync>(
             )),
         }
     }
-    if graph {
+    if identified {
         match (param("directed"), param("graph")) {
             (_, None) if params.is_some() => report.problem(
                 Some(&index_name),
@@ -615,7 +642,7 @@ fn check_adjacency<S: ByteSource + Sync>(
                     != Some(&*crate::identity::hex(&crate::identity::sections_hash(
                         index_entry,
                         data_entry,
-                        file.get(&events_name),
+                        file.get(&counts_section(base, summed)),
                     ))) =>
             {
                 report.problem(
@@ -624,14 +651,11 @@ fn check_adjacency<S: ByteSource + Sync>(
                 );
             }
             (Some(directed @ ("false" | "true")), Some(stored)) => {
-                let events = events
-                    .as_ref()
-                    .map_or(index.entries(), AdjacencyEvents::events);
                 let found = graph_identity(
                     u64::from(index.nodes()),
                     directed == "true",
                     index.entries(),
-                    events,
+                    scan.rows,
                     &scan.leaves,
                 );
                 if found.to_string() != stored {

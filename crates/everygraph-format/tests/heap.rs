@@ -32,7 +32,7 @@ use everygraph_format::container::{Container, Kind, Provenance, Writer};
 use everygraph_format::identity::{compute, seal};
 use everygraph_format::verify::{Depth, verify};
 use everygraph_oracle::rng::SplitMix64;
-use support::Unmapped;
+use support::{Unmapped, add_summed, add_with_events};
 
 // The no-OOM suite's counting allocator and ledger, shared: a global allocator needs
 // `unsafe` (CONTRIBUTING.md, "`unsafe`"), checked under Miri in `everygraph-memtest`.
@@ -233,20 +233,17 @@ fn sized_structures(index_bytes: &[u8], data: &[u8]) {
 
 /// A graph file of `lists` with two columns of edges (a float, in batches of
 /// `weight_rows` rows, and a dictionary of strings), sealed as a build seals it. The
-/// digests are computed first under a ledger.
+/// digests are computed first under a ledger. When `summed`, the rows of each pair are in
+/// the column `edges` of its pairs, not events.
 /// The dictionary's first rows name long strings: two of 16,000 bytes, which fill the
 /// digest's buffer, then strings of 100,000 and 100,001 bytes, each longer than the one
 /// before, which a buffer grown string by string would hold twice.
-fn file(lists: &Lists, directed: bool, weight_rows: u64) -> Mem {
-    let (index, data, events) = encode(lists);
+fn file(lists: &Lists, summed: bool, weight_rows: u64) -> Mem {
     let mut w = Writer::create(Mem::default()).unwrap();
-    w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &index, None)
-        .unwrap();
-    w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &data, None)
-        .unwrap();
-    if let Some(events) = &events {
-        w.add_section("adjacency.out.events", Kind::ADJACENCY_EVENTS, events, None)
-            .unwrap();
+    if summed {
+        add_summed(&mut w, "adjacency.out", lists, None);
+    } else {
+        add_with_events(&mut w, "adjacency.out", lists);
     }
     let rows = lists.iter().map(Vec::len).sum::<usize>();
     let weights: Vec<f64> = (0..rows).map(|i| (i % 1000) as f64 / 8.0).collect();
@@ -287,22 +284,23 @@ fn file(lists: &Lists, directed: bool, weight_rows: u64) -> Mem {
     };
     write_column(&mut w, "edges", &spec, &codes[..], None).unwrap();
     let (digests, phases) =
-        beyond_ledger(|memory| compute(w.sink(), w.entries(), directed, memory).unwrap());
+        beyond_ledger(|memory| compute(w.sink(), w.entries(), true, memory).unwrap());
     within("the digests", &phases, UNRESERVED);
-    assert_eq!(digests.columns.len(), 3);
+    assert_eq!(digests.columns.len(), 3 + usize::from(summed));
     let record = Provenance {
         parameters: [
-            ("directed", directed.to_string()),
-            ("self_loops", "keep".into()),
+            ("directed", "true"),
+            ("self_loops", "keep"),
+            ("duplicates", if summed { "sum" } else { "events" }),
         ]
         .into_iter()
-        .map(|(k, v)| (k.to_owned(), v))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect(),
         ..Provenance::default()
     };
     // Not measured: here the record goes into a sink that grows without a reservation,
     // where a build gives its sink spare capacity.
-    seal(&mut w, "build", record, directed, &Memory::unlimited()).unwrap();
+    seal(&mut w, "build", record, true, &Memory::unlimited()).unwrap();
     w.commit().unwrap();
     w.into_sink()
 }
@@ -311,7 +309,11 @@ fn file(lists: &Lists, directed: bool, weight_rows: u64) -> Mem {
 /// file held in memory and of one read into buffers, a merge of two adjacencies, and
 /// every list read through a reservation.
 fn operations(lists: &Lists, other: &Lists) {
-    let bytes = file(lists, true, ColumnType::Float64.default_batch_rows());
+    let batch_rows = ColumnType::Float64.default_batch_rows();
+    let (bytes, summed) = (
+        file(lists, false, batch_rows),
+        file(lists, true, batch_rows),
+    );
     // From a source that lends no slice, the sections are hashed before any reservation,
     // in a buffer of 1 MiB per thread that no reservation counts.
     let deep = |source: &(dyn ByteSource + Sync), before: u64| {
@@ -323,8 +325,10 @@ fn operations(lists: &Lists, other: &Lists) {
         );
         within("verify --deep", &phases, before);
     };
-    deep(&bytes, UNRESERVED);
-    deep(&Unmapped(&bytes), UNRESERVED + (1 << 20));
+    for file in [&bytes, &summed] {
+        deep(file, UNRESERVED);
+        deep(&Unmapped(file), UNRESERVED + (1 << 20));
+    }
     dictionary_entries(&bytes);
     let (a_index, a_data, _) = encode(lists);
     let (b_index, b_data, _) = encode(other);
@@ -399,7 +403,7 @@ fn every_sizing_rule_covers_the_heap_it_sizes() {
 #[test]
 fn a_column_of_one_row_batches_is_read_within_its_reservations() {
     counted(|| {
-        let bytes = file(&graph(5, 600, 2, 1), true, 1);
+        let bytes = file(&graph(5, 600, 2, 1), false, 1);
         let (report, phases) = beyond_ledger(|memory| verify(&bytes, Depth::Deep, memory).unwrap());
         assert!(report.problems.is_empty(), "{report:?}");
         within("verify --deep", &phases, UNRESERVED);

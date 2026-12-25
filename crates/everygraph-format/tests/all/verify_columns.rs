@@ -321,7 +321,9 @@ fn summed_pairs_have_an_edge_and_a_first_time_not_after_the_last() {
     assert!(found.iter().any(|p| p.contains("row 2")), "{found:?}");
     let found = graph(&[("duplicates", "sum"), ("multiplicity.max", "1")], &[]);
     assert!(
-        found.iter().any(|p| p.contains("edges is missing")),
+        found
+            .iter()
+            .any(|p| p.contains("the column edges of its pairs is missing")),
         "{found:?}"
     );
 }

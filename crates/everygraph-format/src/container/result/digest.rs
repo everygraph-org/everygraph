@@ -9,7 +9,7 @@ use std::fmt;
 use everygraph_core::ReadError;
 
 use crate::container::{ContainerError, Entry, GRAPH_ADJACENCY, Input, Kind, Provenance, RESULTS};
-use crate::identity::sections_hash;
+use crate::identity::{counts_section, is_summed, sections_hash};
 
 /// The parameter of a provenance record that holds a graph identity: in the graph's
 /// record, the identity of the graph the file holds; in a result's, the identity of
@@ -84,8 +84,8 @@ macro_rules! digest {
 
 digest!(
     /// What a result was computed on: a digest of the logical graph, over its node
-    /// count, whether it is directed, and the lists of its out-adjacency with their
-    /// events (spec § 6). The build computes it
+    /// count, whether it is directed, and the lists of its out-adjacency with the
+    /// multiplicity of each pair (spec § 6). The build computes it
     /// ([`identity::compute`](crate::identity::compute)) and writes it into the graph's
     /// provenance record, where readers find it. A re-encoding of the same graph keeps
     /// it; the dictionary, the property columns and the in-adjacency do not enter it.
@@ -142,14 +142,16 @@ pub(super) fn recorded_identity<'e>(
         return Ok(GraphIdentity::of_no_graph());
     };
     let data = get(&format!("{GRAPH_ADJACENCY}.data")).ok_or(ContainerError::NoIdentity)?;
-    let events = get(&format!("{GRAPH_ADJACENCY}.events"));
     let record = index
         .provenance
         .as_deref()
         .ok_or(ContainerError::NoIdentity)?;
     let parameters = read(record)?.parameters;
+    let summed = is_summed(&parameters);
+    let counts = get(&counts_section(GRAPH_ADJACENCY, summed));
     let made_for = parameters.get(GRAPH_SECTIONS).and_then(|v| parse_hex(v));
-    if made_for != Some(sections_hash(index, data, events)) {
+    // Without its counts, a summed graph has the sections of the same pairs met once.
+    if (summed && counts.is_none()) || made_for != Some(sections_hash(index, data, counts)) {
         return Err(ContainerError::NoIdentity);
     }
     parameters

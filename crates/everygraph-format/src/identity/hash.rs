@@ -6,23 +6,23 @@ use super::{COLUMN_TAG, HASH_BUFFER};
 use crate::container::ColumnDigest;
 
 /// The hash of one group of lists: for each node its degree (`u64`), then each
-/// neighbour (`u32`), each followed by its number of events (`u64`) when the graph has
-/// more events than pairs. The bytes are gathered on the stack, so that the hash
+/// neighbour (`u32`), each followed by the multiplicity of the pair (`u64`) when some
+/// pair of the graph has more than one row. The bytes are gathered on the stack, so that the hash
 /// function sees whole runs of its chunks and the pass allocates nothing for them.
 pub(super) struct Leaf {
     hasher: blake3::Hasher,
     buf: [u8; HASH_BUFFER],
     len: usize,
-    events: bool,
+    counts: bool,
 }
 
 impl Leaf {
-    pub(super) fn new(events: bool) -> Self {
+    pub(super) fn new(counts: bool) -> Self {
         Self {
             hasher: blake3::Hasher::new(),
             buf: [0; HASH_BUFFER],
             len: 0,
-            events,
+            counts,
         }
     }
 
@@ -30,10 +30,10 @@ impl Leaf {
         self.put(&u64::from(d).to_le_bytes());
     }
 
-    pub(super) fn entry(&mut self, target: u32, events: u64) {
+    pub(super) fn entry(&mut self, target: u32, multiplicity: u64) {
         self.put(&target.to_le_bytes());
-        if self.events {
-            self.put(&events.to_le_bytes());
+        if self.counts {
+            self.put(&multiplicity.to_le_bytes());
         }
     }
 

@@ -12,9 +12,12 @@ use super::{CodeWidth, ColumnError, ColumnType, MAX_LAYOUT_BYTES, MAX_NAME_BYTES
 
 const MAGIC: &[u8; 8] = b"EGCOLLAY";
 const VERSION: u32 = 1;
-const HEADER: usize = 80;
+/// The bytes of a layout section before the column's name.
+pub(crate) const HEADER: usize = 80;
 const DICTIONARY: usize = 32;
-const BATCH: usize = 40;
+/// The bytes of a batch in a layout section: its null count, then the position and the
+/// length of its validity and of its values, `u64` each.
+pub(crate) const BATCH: usize = 40;
 const DICTIONARY_CODE: u8 = 8;
 
 /// Where one batch's buffers lie, in bytes from the start of the column section (and so
@@ -50,6 +53,79 @@ pub struct ColumnLayout {
     column_len: u64,
     dictionary: Option<DictionaryLayout>,
     batches: Vec<BatchLayout>,
+}
+
+/// The fixed fields of a layout section, before the name, the dictionary and the batches.
+pub(crate) struct Header {
+    pub(crate) ty: ColumnType,
+    pub(crate) nullable: bool,
+    pub(crate) rows: u64,
+    pub(crate) batch_rows: u64,
+    pub(crate) batches: u64,
+    /// The strings of the dictionary and their bytes.
+    dictionary: Option<(u64, u64)>,
+    name_len: usize,
+    /// Where the records of the batches start in the section: they end it.
+    pub(crate) batches_at: usize,
+}
+
+impl Header {
+    /// Parses the first [`HEADER`] bytes of `bytes`, the start of a layout section of
+    /// `len` bytes.
+    pub(crate) fn parse(bytes: &[u8], len: u64) -> Result<Self, ColumnError> {
+        let header = bytes
+            .get(..HEADER)
+            .ok_or(ColumnError::Invalid("a layout shorter than its header"))?;
+        if &header[..8] != MAGIC {
+            return Err(ColumnError::Invalid("not a column layout (bad magic)"));
+        }
+        if u32_at(header, 8) != VERSION {
+            return Err(ColumnError::Unsupported(
+                "a column layout version other than 1",
+            ));
+        }
+        if u32_at(header, 12) != 0 {
+            return Err(ColumnError::Unsupported("column layout flags"));
+        }
+        let invalid = ColumnError::Invalid;
+        let (rows, batch_rows, batches) =
+            (u64_at(header, 16), u64_at(header, 24), u64_at(header, 32));
+        let ty = decode_type(header[48], u32_at(header, 52), u32_at(header, 56)).ok_or(
+            ColumnError::Unsupported("a column type this reader does not know"),
+        )?;
+        let nullable = match header[49] {
+            0 => false,
+            1 => true,
+            _ => return Err(invalid("the nullable byte is 0 or 1")),
+        };
+        let name_len = u32_at(header, 60) as usize;
+        if name_len > MAX_NAME_BYTES {
+            return Err(invalid("a column name longer than 512 bytes"));
+        }
+        if !batch_rows.is_power_of_two() || batches != rows.div_ceil(batch_rows) {
+            return Err(invalid("the batch count does not match the rows"));
+        }
+        let dictionary =
+            (header[48] == DICTIONARY_CODE).then(|| (u64_at(header, 64), u64_at(header, 72)));
+        let name_end = HEADER + name_len.next_multiple_of(8);
+        let batches_at = name_end + if dictionary.is_some() { DICTIONARY } else { 0 };
+        let expected = batches
+            .checked_mul(BATCH as u64)
+            .and_then(|b| b.checked_add(batches_at as u64));
+        if expected != Some(len) {
+            return Err(invalid("the layout's length does not match its header"));
+        }
+        Ok(Self {
+            ty,
+            nullable,
+            rows,
+            batch_rows,
+            batches,
+            dictionary,
+            name_len,
+            batches_at,
+        })
+    }
 }
 
 impl ColumnLayout {
@@ -118,61 +194,21 @@ impl ColumnLayout {
         if bytes.len() as u64 > MAX_LAYOUT_BYTES {
             return Err(ColumnError::TooLarge("a layout section exceeds 16 MiB"));
         }
-        let header = bytes
-            .get(..HEADER)
-            .ok_or(ColumnError::Invalid("a layout shorter than its header"))?;
-        if &header[..8] != MAGIC {
-            return Err(ColumnError::Invalid("not a column layout (bad magic)"));
-        }
-        if u32_at(header, 8) != VERSION {
-            return Err(ColumnError::Unsupported(
-                "a column layout version other than 1",
-            ));
-        }
-        if u32_at(header, 12) != 0 {
-            return Err(ColumnError::Unsupported("column layout flags"));
-        }
+        let header = Header::parse(bytes, bytes.len() as u64)?;
         let invalid = ColumnError::Invalid;
-        let (rows, batch_rows, batches) =
-            (u64_at(header, 16), u64_at(header, 24), u64_at(header, 32));
-        let ty = decode_type(header[48], u32_at(header, 52), u32_at(header, 56)).ok_or(
-            ColumnError::Unsupported("a column type this reader does not know"),
-        )?;
-        let nullable = match header[49] {
-            0 => false,
-            1 => true,
-            _ => return Err(invalid("the nullable byte is 0 or 1")),
-        };
-        let name_len = u32_at(header, 60) as usize;
-        if name_len > MAX_NAME_BYTES {
-            return Err(invalid("a column name longer than 512 bytes"));
-        }
-        if !batch_rows.is_power_of_two() || batches != rows.div_ceil(batch_rows) {
-            return Err(invalid("the batch count does not match the rows"));
-        }
-        let dictionary =
-            (header[48] == DICTIONARY_CODE).then(|| (u64_at(header, 64), u64_at(header, 72)));
-        let name_end = HEADER + name_len.next_multiple_of(8);
-        let first = name_end + if dictionary.is_some() { DICTIONARY } else { 0 };
-        let expected = usize::try_from(batches)
-            .ok()
-            .and_then(|b| b.checked_mul(BATCH)?.checked_add(first));
-        if expected != Some(bytes.len()) {
-            return Err(invalid("the layout's length does not match its header"));
-        }
-        let name = std::str::from_utf8(&bytes[HEADER..HEADER + name_len])
+        let name = std::str::from_utf8(&bytes[HEADER..HEADER + header.name_len])
             .map_err(|_| invalid("the column name is not UTF-8"))?;
-        let nulls: Vec<u64> = bytes[first..]
+        let nulls: Vec<u64> = bytes[header.batches_at..]
             .chunks_exact(BATCH)
             .map(|b| u64_at(b, 0))
             .collect();
         let shape = Shape {
             name: name.to_owned(),
-            ty,
-            nullable,
-            rows,
-            batch_rows,
-            dictionary,
+            ty: header.ty,
+            nullable: header.nullable,
+            rows: header.rows,
+            batch_rows: header.batch_rows,
+            dictionary: header.dictionary,
         };
         let layout = Self::new(shape, &nulls).map_err(|e| match e {
             ColumnError::Input(what) => invalid(what),

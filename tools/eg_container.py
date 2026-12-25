@@ -140,11 +140,16 @@ def identity(f, found):  # § 6: the `graph` parameter of the out-adjacency's re
     index = by_name.get("adjacency.out.index")
     if index is None:  # no graph: the identity of the graph of no node, undirected
         return blake3(b"EGGRAPH\0" + struct.pack("<QBQQ", 0, 0, 0, 0)).hex()
-    data, events = by_name.get("adjacency.out.data"), by_name.get("adjacency.out.events")
+    data = by_name.get("adjacency.out.data")
     if index[6] is None or data is None:
         return None
+    # The rows of each pair: a column of a graph that sums them, else its events, if any.
+    summed = parameter(f, by_name, index[6], "duplicates") == "sum"
+    counts = by_name.get("adjacency.out." + ("pair/arrow/edges" if summed else "events"))
+    if summed and counts is None:
+        return None
     # The record holds the identity only for the sections it was computed from.
-    made_for = blake3(b"".join(e[5] for e in (index, data, events) if e is not None)).hex()
+    made_for = blake3(b"".join(e[5] for e in (index, data, counts) if e is not None)).hex()
     if parameter(f, by_name, index[6], "graph.sections") != made_for:
         return None
     return digest(parameter(f, by_name, index[6], "graph"))

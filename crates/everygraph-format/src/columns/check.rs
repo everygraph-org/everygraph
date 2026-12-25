@@ -428,11 +428,8 @@ fn check_derived<S: ByteSource>(
     let as_u64 = |b: [u8; 32]| u64::from_le_bytes(array(&b, 0));
     let sum = parameters.get("duplicates").map(String::as_str) == Some("sum");
     let expected = if sum {
+        // The adjacency was checked with its `edges`; one that is damaged is reported.
         let Some(edges) = get("edges") else {
-            report.problem(
-                Some(&index),
-                format!("the graph sums its duplicates, and {scope}/arrow/edges is missing"),
-            );
             return Ok(());
         };
         let range = edges.as_ref().and_then(|s| s.range);

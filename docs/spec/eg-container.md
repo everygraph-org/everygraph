@@ -250,27 +250,42 @@ key.
 
 **Graph identity.** The **graph identity** names the logical graph a file holds: its
 node count, whether it is directed, and the lists of its out-adjacency (`adjacency.out`)
-with the events of each pair. It does not depend on how the lists are encoded: a codec
-change, a re-encoding of long lists and `compact` keep it. The in-adjacency (a function of
-the out-adjacency, `eg-adjacency.md` § 3.2), the identifier dictionary, the property
-columns (each has a digest of its own, below), results and every other section do not
-enter it. So adding the in-adjacency or a column keeps every stored result.
+with the multiplicity of each pair, which is the number of rows of the input that the pair
+holds (`graph-semantics.md` § 2.4). It does not depend on how the lists are encoded: a
+codec change, a re-encoding of long lists and `compact` keep it. The in-adjacency (a
+function of the out-adjacency, `eg-adjacency.md` § 3.2), the identifier dictionary, the
+property columns (each has a digest of its own, below) but the counts of a summed graph,
+results and every other section do not enter it. So adding the in-adjacency or a column
+keeps every stored result.
+
+**The multiplicity.** A graph is **summed** when the parameter `duplicates` of its record
+is `sum`. The multiplicity of a pair is then its value in the column
+`adjacency.out.pair/arrow/edges`: a `uint64` for each pair, without nulls. A summed graph
+has no `.events` section. In any other graph the multiplicity is the number of events of
+the pair, 1 without a `.events` section, and a column named `edges` is a column of the
+user, outside the identity. So the same rows have one identity whether they are kept as
+events or summed: the analytic graph is the same (`graph-semantics.md` § 2.4). What counts
+or reads the stored edges one by one (`num_edges`, a window) is not a function of the
+identity, and a result that depends on it says so in its key.
 
 The build computes it after the id mapping and writes it into the provenance record of
 `adjacency.out.index` as the parameter `graph`, 64 lowercase hexadecimal digits, with the
 parameter `graph.sections`: BLAKE3 of the 32-byte hashes of `adjacency.out.index`,
-`adjacency.out.data` and, when the file holds it, `adjacency.out.events`, in this order,
-as 64 lowercase hexadecimal digits. A reader takes the identity from the record, and only
+`adjacency.out.data` and the section that holds the multiplicities
+(`adjacency.out.pair/arrow/edges` in a summed graph, `adjacency.out.events` when the file
+holds it in any other), in this order, as 64 lowercase hexadecimal digits. A reader takes the identity from the record, and only
 while `graph.sections` matches the hashes of those sections in the table of contents: a
 record does not vouch for bytes written after it. It never computes the identity;
 `everygraph verify --deep` computes it from the lists and compares. A file whose
 `adjacency.out.index` refers to no record, or to one without a well-formed `graph`, or
 whose `graph.sections` does not match, records no identity: no result is served from it
-or stored in it, and it must be built again. A file without `adjacency.out.index` holds
+or stored in it, and it must be built again. So is a summed graph without its column
+`edges`, and one written before 2026-12-25, when the identity left the multiplicities of a
+summed graph out: its `graph.sections` covers the index and the data alone. A file without `adjacency.out.index` holds
 no graph; its identity is that of the graph of no node, undirected.
 
-With `n` nodes, `P` pairs (the entries of the out-adjacency), `E` events (`P` without a
-`.events` section), `e(v)` the number of entries before the list of `v`
+With `n` nodes, `P` pairs (the entries of the out-adjacency), `E` rows (the sum of the
+multiplicities), `e(v)` the number of entries before the list of `v`
 (`eg-adjacency.md` § 3), and `directed` the parameter `directed` (`true` or `false`) of
 the same record, which `verify` also reads:
 
@@ -281,7 +296,7 @@ leaf(g)   BLAKE3, over the nodes v of group g in order, of
             the number of entries of v's list  u64
             then, for each neighbour t of v in increasing order:
               t                              u32
-              the events of the pair (v, t)  u64, only when E > P
+              the multiplicity of (v, t)     u64, only when E > P
 identity  BLAKE3 of
             "EGGRAPH\0"                       8 bytes
             n                                u64
