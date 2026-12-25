@@ -1470,11 +1470,15 @@ nodes and 64 children each, of the subcommunity kind. Modularity inside regions,
   and web-google (CPM, 5 regions binned).
 
 **The bounds on five graphs, one of them made of hubs** (#63; exploratory: shared machine,
-load 16–50; deterministic Leiden, one iteration, `map::build` with its defaults on the
-registry's `.eg` files, `MemoryMax=8G`). The hub-heavy graph is the oracle's
-`Family::HubHeavy` with 20 hubs of 1,000,000 neighbours in a random body of 4,000,000 nodes
-(seed 63); the small one has 3 hubs of 100,000 in 150,000. web-google is the undirected
-projection.
+load 16–50; deterministic Leiden, one iteration, `map::build` with its defaults, so the
+table does not depend on the load). The hub-heavy graph is the oracle's `Family::HubHeavy`
+with 20 hubs of 1,000,000 neighbours in a random body of 4,000,000 nodes (seed 63); the
+small one has 3 hubs of 100,000 in 150,000. web-google is the undirected projection.
+- **Command**, each under `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0`:
+  `cargo run --release -p everygraph-community --example map_table -- GRAPH 8 OUT.eg`,
+  with the `map_table.rs` that PR #981 holds. `GRAPH` is the registry's `.eg` file,
+  `20,1000000,4000000` or `3,100000,150000`. It prints a row, what `verify --deep` finds,
+  and the bytes below.
 
 | graph | regions | fan-out median / p95 / max | parents in 4–64 | largest leaf | regions binned (nodes) | under an aggregate | Q of T | Q drawn top | loss |
 |---|---|---|---|---|---|---|---|---|---|
@@ -1495,20 +1499,26 @@ projection.
   budget (1.5 times the one-thread peak; 3.8 and 6.5 times it on the hub-heavy graphs, where
   every worker needs a table for all the neighbours of a hub), and `verify --deep`
   finds nothing wrong in the stored trees.
-- **Measures and summaries** of the stored trees: pairs, events and the sum of a `float64`
-  column in 0.2–0.4 s each on lj and 1.0–1.3 s on orkut at 8 threads, holding 35–48 MB and
-  26–35 MB; a summary of a text column with a distinct text for every four nodes, or of a
-  score, in 0.2–0.7 s. The buffers a summary holds never pass
-  the bytes it declares (k = 10, by category: 65.2 of 66.7 MB on lj, 47.6 of 48.6 MB on
-  orkut; by score the two are equal).
+- **Measures and summaries** of the stored trees declare the bytes they need before they
+  reserve a buffer, and their buffers stay within them. In MB, buffers of declared: the
+  sum of a `float64` column 39.7 of 39.9 on lj and 29.3 of 30.0 on orkut; pairs or events
+  31.6 of 31.8 and 23.5 of 24.2; the 10 commonest of a text column with a distinct text
+  for every four nodes 65.2 of 66.7 and 47.6 of 48.6; the 10 nodes of highest score 29.3
+  and 21.2, all of what is declared. On the 20 hubs of 1,000,000 a measure declares a
+  decode batch with room for a hub for each thread and used 52.4 of 80.2.
 
 **Why the lab tree's edges look shorter on lj** (#63; exploratory; every number is a
 function of the positions, so of no load). PR #285 found the median edge length over the
 median random pair 7.6% worse on the product's tree than on the lab's capped hierarchy
 (0.01239 against 0.01152), and the mean better. **The cause is the layout's packing, not
 the regions: the lab's tree is deeper, and the layout shrinks a region at every level.**
-Same binary (`9f0476a5d069:lab/e-map/gmap layout --graph lj --hier TREE --phi F`,
-8 threads), the measures of ADR 0017 on both layouts:
+The product's tree is not the one of PR #285: at the same φ it now gives 0.01197 instead
+of 0.01239, so half of the 7.6% is gone. Leiden's local moving (#526), the jobs of each
+region (#687) and the bins (#699) changed the builder since; the part of each was not
+measured. The
+cause below is that of the 3.7% that is left. Same binary (`9f0476a5d069:lab/e-map/gmap
+layout --graph lj --hier TREE --phi F`, 8 threads), the measures of ADR 0017 on both
+layouts:
 
 | | lab tree | product tree |
 |---|---|---|
