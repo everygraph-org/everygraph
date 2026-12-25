@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! layout_bench encode --csr DIR | --hubs DEGREE --out FILE.eg
-//! layout_bench tree --eg FILE.eg [--threads T] [--leaf L] [--fan-out F]
+//! layout_bench tree --eg FILE.eg [--from SAME.eg] [--threads T] [--leaf L] [--fan-out F]
 //! layout_bench run --eg FILE.eg [--threads T] [--leaf L] [--fan-out F] [--reps R]
 //!     [--source mmap|file|direct] [--window BYTES] [--budget-mib M | --budget B]
 //!     [--store 1] [--places FILE.f32] [--levels DIR]
@@ -13,7 +13,8 @@
 //! `encode` writes a graph file from a symmetric CSR directory (`offsets.u64`,
 //! `targets.u32`), or of the oracle's hub-heavy graph: three hubs of DEGREE neighbours in a
 //! sparse body of 1.5 times as many nodes. `tree` runs Leiden and builds and stores the map tree with the default
-//! options, but for `--leaf` and `--fan-out`. `run` lays that tree out and prints one JSON line:
+//! options, but for `--leaf` and `--fan-out`; it reads the graph from the map of `--from`,
+//! another copy of the file, or else from its bytes in memory. `run` lays that tree out and prints one JSON line:
 //! the plan and the budget of a process that runs it (`process_plan`: with the index and the
 //! reserve), the times of the plan and of every repetition, the peak of the ledger, of
 //! the process and of its control group, the bytes that the layout asked the graph's lists
@@ -47,7 +48,7 @@ use everygraph_community::{Options, leiden};
 use everygraph_core::{
     Budget, ByteSource, FileBytes, Memory, MemoryKind, MemorySource, par, reserve,
 };
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex};
+use everygraph_format::adjacency::AdjacencyIndex;
 use everygraph_format::container::{Container, Provenance, Writer};
 use everygraph_io::{FileSink, FileSource, MmapSource};
 use everygraph_kernels::edge_map::{Compressed, Settings, Source};
@@ -137,15 +138,21 @@ fn index_of<S: ByteSource>(file: &Container<S>) -> AdjacencyIndex {
 }
 
 fn tree(a: &Args) {
+    // The file cannot be mapped while the tree is committed to it.
+    if let Some(from) = a.get("from") {
+        grown(a, &MmapSource::open(from).expect("the graph file"));
+    } else {
+        let bytes = std::fs::read(&a["eg"]).expect("the graph file");
+        grown(a, &MemorySource::new(&bytes[..]));
+    }
+}
+
+fn grown<S: ByteSource + Sync>(a: &Args, source: &S) {
     let (memory, settings, o) = (Memory::unlimited(), Settings::default(), options(a));
-    // Read into memory: the file cannot be mapped while the tree is committed to it.
-    let bytes = std::fs::read(&a["eg"]).expect("the graph file");
-    let held = MemorySource::new(&bytes[..]);
-    let file = Container::open(&held).expect("a container");
+    let file = Container::open(source).expect("a container");
     let index = index_of(&file);
-    let data = file.get("adjacency.out.data").expect("the lists");
-    let data = &bytes[data.offset as usize..][..data.len as usize];
-    let lists = Compressed::new(Adjacency::new(&index, data).expect("the lists"));
+    let data = file.section("adjacency.out.data").expect("the lists");
+    let lists = Compressed::mapped(&index, &data).expect("the lists");
     let found = leiden(&lists, &memory, settings, &Options::default()).expect("Leiden");
     let partition = found.membership.as_slice().expect("one segment");
     let t = map::build(&lists, &memory, settings, partition, &o).expect("the tree");
