@@ -124,6 +124,8 @@ jobs:
   free-threaded:
     name: the package's tests on free-threaded CPython 3.15
     needs: build
+    # Also when another platform failed or got no runner: it needs only the wheels of Linux.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

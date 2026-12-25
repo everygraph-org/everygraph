@@ -8,7 +8,8 @@ the rest of the repository; maturin finds both by their names:
   puts what is there beside the interpreter's own commands.
 
 The command needs nothing that a clean system lacks: no libgcc_s on glibc, nothing at all
-on musl (Rust links it statically there), no Visual C++ runtime on Windows.
+on musl (Rust links it statically there), no Visual C++ runtime on Windows, only
+libSystem on macOS.
 `tools/check_wheel.py` lists what it links.
 
 Run it in a checkout that is thrown away: `.github/workflows/wheels.yml` does.
@@ -30,6 +31,9 @@ def rustflags(target: pathlib.Path) -> list[str]:
     """The flags that link the command without the runtime libraries of the compiler."""
     if sys.platform == "win32":
         return ["-Ctarget-feature=+crt-static"]
+    if sys.platform == "darwin":
+        # Dependencies name iconv and CoreFoundation, which the command never calls.
+        return ["-Clink-arg=-Wl,-dead_strip_dylibs"]
     host = subprocess.run(["rustc", "-vV"], check=True, capture_output=True, text=True, cwd=ROOT).stdout
     if "linux-gnu" not in host:
         return []
