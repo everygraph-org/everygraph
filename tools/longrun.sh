@@ -6,7 +6,8 @@
 # so that the gates go on beside it.
 #
 #   tools/longrun.sh add [@REF] JOB...   append a job to the queue
-#   tools/longrun.sh start               start the runner, detached, unless one runs
+#   tools/longrun.sh start               start the runner, detached, unless one runs; it is
+#                                        the main checkout's, whatever worktree starts it
 #   tools/longrun.sh run                 the runner: runs the queue's first job until the
 #                                        queue is empty
 #   tools/longrun.sh list                the running job, the queue, the last results
@@ -179,7 +180,9 @@ case ${1:-} in
     exec 9>>"$dir/runner.lock"
     flock -n 9 || { echo "longrun: a runner already runs ($(cat "$dir/running" 2>/dev/null || true))"; exit 0; }
     exec 9>&-
-    setsid nohup "$root/tools/longrun.sh" run >>"$dir/runner.log" 2>&1 </dev/null &
+    # From the main checkout: the runner outlives the worktree that it is started from.
+    main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+    setsid nohup "$main/tools/longrun.sh" run >>"$dir/runner.log" 2>&1 </dev/null &
     echo "longrun: runner started, pid $!, log $dir/runner.log" ;;
   list)
     [ $# = 1 ] || usage
