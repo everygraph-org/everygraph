@@ -55,7 +55,9 @@ impl<'a, S: ByteSource + Sync> Counts<'a, S> {
     /// The counts of the adjacency `base` of a summed graph, which has `entries` entries;
     /// `get` finds the sections of `source`. The column is read until a pair with more
     /// than one row is found: when none is, the counts are [`One`](Self::One), as those of
-    /// the same rows kept as events.
+    /// the same rows kept as events. The caller has compared the data part with the index,
+    /// so that `entries` is at most its bytes: the batches of a crafted layout may all
+    /// start at one place, and the column does not bound what is read.
     pub(crate) fn summed(
         source: &'a S,
         get: impl Fn(&str) -> Option<&'a Entry>,
@@ -99,6 +101,7 @@ impl<'a, S: ByteSource + Sync> Counts<'a, S> {
             (Some(events), _) => events.next().ok_or(Stop::Bad(node, "its events end early")),
             (None, Some(edges)) => edges.next().map_err(|e| match e {
                 ColumnError::Read(e) => Stop::Read(e),
+                ColumnError::Invalid(what) => Stop::Bad(node, what),
                 _ => Stop::Bad(node, "the counts of its pairs do not read"),
             }),
             (None, None) => Ok(1),
@@ -195,7 +198,7 @@ impl<'a, S: ByteSource + Sync> EdgeCounts<'a, S> {
                 let first = widen(run) * u64::from(GROUP);
                 let mut counts = self.from(first);
                 for _ in first..self.header.rows.min(first + u64::from(GROUP)) {
-                    if counts.next()? != 1 {
+                    if counts.next()? > 1 {
                         repeated.store(true, Ordering::Relaxed);
                     }
                 }
@@ -228,6 +231,9 @@ impl<S: ByteSource + Sync> EdgeCursor<'_, S> {
         }
         let count = u64::from_le_bytes(array(&self.buf, self.at));
         self.at += 8;
+        if count == 0 {
+            return Err(ColumnError::Invalid("a pair of 0 edges"));
+        }
         Ok(count)
     }
 

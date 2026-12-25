@@ -403,7 +403,7 @@ section or neither has, and their `events` are equal (each event lies once in ea
 every per-event column has `events` rows, or `entries` rows when there is no `.events`
 section. In a graph that sums its duplicates (`eg-container.md` § 6, "The multiplicity")
 neither adjacency has a `.events` section, and the pairs of each are counted in its column
-`edges`. `everygraph verify --deep` checks that a pair has one multiplicity, whether of
+`edges`, each at least 1. `everygraph verify --deep` checks that a pair has one multiplicity, whether of
 events or of counts, in the out- and the in-adjacency of a directed graph and in the lists
 of both ends of an undirected one. A section named `<adj>.stats` has container kind 14, beside an `<adj>.index` of
 kind 2, and a section of kind 14 is named so; the adjacency of a result has none.

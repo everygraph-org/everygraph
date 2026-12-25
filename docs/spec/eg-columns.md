@@ -357,8 +357,8 @@ in-adjacency must have the statistics of the same column of its out-adjacency, w
 values it holds in its own order. The column `edges` of a graph that sums its duplicates
 is checked pair by pair, with the lists (`eg-adjacency.md` § 5). And it checks what the
 build derives: `multiplicity.max` against the largest `ev[e + 1] − ev[e]` of the
-adjacency, or under `duplicates="sum"` the largest `edges`; there, `edges ≥ 1` and
-`first ≤ last` on every row (`everygraph_format::verify`).
+adjacency, or under `duplicates="sum"` the largest `edges`; there, `first ≤ last` on every
+row (`everygraph_format::verify`).
 
 ## 8. Versions
 

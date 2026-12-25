@@ -622,7 +622,7 @@ mod tests {
         let layout = w.get(&SectionNames::new("nodes", "x").layout).unwrap().len;
         let budget = Arc::new(Budget::new(u64::MAX));
         let memory = Memory::from(Arc::clone(&budget));
-        compute(w.sink(), w.entries(), true, &memory).unwrap();
+        compute(w.sink(), w.entries(), (true, false), &memory).unwrap();
         assert_eq!(budget.peak(), digest_bytes(layout));
     }
 }

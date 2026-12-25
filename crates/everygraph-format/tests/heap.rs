@@ -281,7 +281,7 @@ fn file(lists: &Lists, summed: bool, weight_rows: u64) -> Mem {
     };
     write_column(&mut w, "edges", &spec, &codes[..], None).unwrap();
     let (digests, phases) =
-        beyond_ledger(|memory| compute(w.sink(), w.entries(), true, memory).unwrap());
+        beyond_ledger(|memory| compute(w.sink(), w.entries(), (true, summed), memory).unwrap());
     within("the digests", &phases);
     assert_eq!(digests.columns.len(), 3 + usize::from(summed));
     let record = Provenance {
@@ -481,7 +481,7 @@ fn the_digests_hold_a_hub_list_in_their_reservation() {
         w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &data, None)
             .unwrap();
         let (_, phases) =
-            beyond_ledger(|memory| compute(w.sink(), w.entries(), true, memory).unwrap());
+            beyond_ledger(|memory| compute(w.sink(), w.entries(), (true, false), memory).unwrap());
         within("the digests of a hub", &phases);
     });
 }

@@ -11,6 +11,7 @@
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use everygraph_core::{Budget, ByteSource, Memory, MemorySource, par};
 use everygraph_format::columns::{
@@ -22,8 +23,9 @@ use everygraph_format::container::{
 };
 use everygraph_format::identity::{self, GROUP, seal};
 use everygraph_format::verify::{Depth, Problem, verify};
+use everygraph_oracle::tier::tier;
 
-use crate::support::{Failing, Unmapped, add_summed, add_with_events};
+use crate::support::{Counting, Failing, Unmapped, add_summed, add_with_events};
 
 type Mem = MemorySource<Vec<u8>>;
 
@@ -130,7 +132,14 @@ fn a_summed_graph_has_the_identity_of_the_same_rows_as_events() {
         let events = sealed("events", true, |w| add_with_events(w, OUT, &lists));
         let id = identity(&events).unwrap();
         assert_eq!(id, oracle(&lists));
-        for batch_rows in [None, Some(8), Some(1 << 16)] {
+        // Each batch takes 4 KiB of the file and more: the least size is for a few pairs, or
+        // for a night.
+        let least = if lists.len() > 3 {
+            tier().pick(1 << 12, 8, 8)
+        } else {
+            8
+        };
+        for batch_rows in [None, Some(least), Some(1 << 16)] {
             let file = summed(&lists, batch_rows);
             assert_eq!(identity(&file).unwrap(), id);
             assert_eq!(problems(&file), []);
@@ -292,7 +301,8 @@ fn under(mut w: Writer<Mem>, name: &str, record: &Provenance) -> Vec<u8> {
 
 /// A file sealed when the identity left the counts out gives none: its record names the
 /// index and the data alone as what the identity was computed from. It must be built
-/// again. So must one whose counts were written again, and one that lost them.
+/// again. So must one whose counts were written again, and one that lost them. The first
+/// is whole: `verify --deep` finds no problem, and says that the identity is unchecked.
 #[test]
 fn an_identity_that_left_the_counts_out_is_not_read() {
     let lists: Lists = vec![vec![(1, 3)], Vec::new()];
@@ -312,9 +322,10 @@ fn an_identity_that_left_the_counts_out_is_not_read() {
         ],
     );
     assert!(matches!(identity(&old), Err(ContainerError::NoIdentity)));
-    let found = problems(&old);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].what.contains("the identity of other sections"));
+    let report = verify(&Mem::new(old.clone()), Depth::Deep, &Memory::unlimited()).unwrap();
+    assert!(report.is_intact() && report.notes.is_empty(), "{report:?}");
+    assert_eq!(report.unchecked.len(), 1, "{report:?}");
+    assert!(report.unchecked[0].contains("built again"), "{report:?}");
 
     let edges = SectionNames::new("adjacency.out.pair", "edges");
     let without = |old: &[u8]| {
@@ -336,6 +347,9 @@ fn an_identity_that_left_the_counts_out_is_not_read() {
     w.commit().unwrap();
     let found = w.graph_identity();
     assert!(matches!(found, Err(ContainerError::NoIdentity)));
+    let report = verify(w.sink(), Depth::Deep, &Memory::unlimited()).unwrap();
+    let other = |p: &Problem| p.what.contains("the identity of other sections");
+    assert!(report.problems.iter().any(other), "{report:?}");
 }
 
 /// `verify --deep` computes the identity of a summed graph from its counts: the identity
@@ -382,8 +396,8 @@ fn the_counts_of_a_pair_are_the_same_at_both_ends() {
     assert!(found[0].what.contains("not symmetric"), "{found:?}");
 }
 
-/// Counts that are not one `uint64` for each pair, and events beside them, give no
-/// identity and are found.
+/// Counts that are not one `uint64` of at least 1 for each pair, in sections of the kinds
+/// of a column, and events beside them, give no identity and are found.
 #[test]
 fn counts_of_another_form_are_refused() {
     let once: Lists = vec![vec![(1, 1), (2, 1)], vec![(2, 1)], Vec::new()];
@@ -412,6 +426,87 @@ fn counts_of_another_form_are_refused() {
     events[0][0].1 = 2;
     add_with_events(&mut w, OUT, &events);
     refused(w, "an events section in a graph that sums its duplicates");
+
+    // A pair of no row, met before a pair with two and after it.
+    for zero in [[0_u64, 1, 1], [0, 2, 1], [2, 1, 0]] {
+        let mut w = Writer::create(Mem::default()).unwrap();
+        add_with_events(&mut w, OUT, &once);
+        let spec = edges(ColumnType::UInt64, 3, false);
+        write_column(&mut w, "adjacency.out.pair", &spec, &zero[..], None).unwrap();
+        refused(w, "a pair of 0 edges");
+    }
+
+    // The bytes of the column and of its layout, each in a section of another kind.
+    let names = SectionNames::new("adjacency.out.pair", "edges");
+    for name in [&names.column, &names.layout] {
+        let mut w = Writer::create(Mem::default()).unwrap();
+        add_summed(&mut w, OUT, &once, None);
+        let bytes = section(&w, name);
+        w.remove(name).unwrap();
+        w.add_section(name, Kind::PRIVATE, &bytes, None).unwrap();
+        refused(w, "the column edges of its pairs is missing");
+    }
+}
+
+/// The bytes of section `name` of the file that `w` writes.
+fn section(w: &Writer<Mem>, name: &str) -> Vec<u8> {
+    let entry = w.get(name).unwrap();
+    let mut bytes = vec![0; usize::try_from(entry.len).unwrap()];
+    w.sink().read_at(entry.offset, &mut bytes).unwrap();
+    bytes
+}
+
+/// What reading a file costs follows its length, whatever its counts claim: here 2^20
+/// pairs whose 64 batches of counts all start at the same 128 KiB, 8 MiB of counts to
+/// read. With a data part of another length than its index says, the counts are not read
+/// at all. With the right one, each pair has a byte of data or more to pay for its 8
+/// bytes of counts, which are read twice: once for a pair of two rows, then to hash.
+#[test]
+fn counts_that_claim_more_than_the_file_holds_cost_no_more_than_its_length() {
+    let (batch, batches) = (1_u64 << 14, 64);
+    let nodes = 1 << 10;
+    let lists: Lists = vec![(0..nodes).map(|t| (t, 1)).collect(); nodes as usize];
+    let mut whole = Writer::create(Mem::default()).unwrap();
+    add_summed(&mut whole, OUT, &lists, Some(batch));
+    let edges = SectionNames::new("adjacency.out.pair", "edges");
+    let (column, mut layout) = (
+        section(&whole, &edges.column),
+        section(&whole, &edges.layout),
+    );
+    let records = layout.len() - 40 * batches;
+    let first = layout[records + 24..records + 32].to_vec();
+    for record in layout[records..].chunks_exact_mut(40) {
+        record[24..32].copy_from_slice(&first);
+    }
+    let start = usize::try_from(u64::from_le_bytes(first.try_into().unwrap())).unwrap();
+    let column = &column[..start + 8 * usize::try_from(batch).unwrap()];
+    let (index, data) = (
+        section(&whole, "adjacency.out.index"),
+        section(&whole, "adjacency.out.data"),
+    );
+    for (data, times) in [(&data[..64], 4), (&data[..], 16)] {
+        let mut w = Writer::create(Mem::default()).unwrap();
+        for (name, kind, bytes) in [
+            ("adjacency.out.index", Kind::ADJACENCY_INDEX, &index[..]),
+            ("adjacency.out.data", Kind::ADJACENCY_DATA, data),
+            (&edges.column, Kind::COLUMN, column),
+            (&edges.layout, Kind::COLUMN_LAYOUT, &layout),
+        ] {
+            w.add_section(name, kind, bytes, None).unwrap();
+        }
+        let file = under(w, RECORD, &record("sum", true));
+        let source = Counting::new(MemorySource::new(&file[..]));
+        let memory = Memory::unlimited();
+        let report = verify(&source, Depth::Deep, &memory).unwrap();
+        assert!(!report.is_intact());
+        let most = times * file.len() as u64;
+        let read = source.bytes.swap(0, Ordering::Relaxed);
+        assert!(read <= most, "verify read {read} B of {} B", file.len());
+        let container = Container::open(&source).unwrap();
+        identity::compute(&source, container.entries(), (true, true), &memory).unwrap_err();
+        let read = source.bytes.load(Ordering::Relaxed);
+        assert!(read <= most, "compute read {read} B of {} B", file.len());
+    }
 }
 
 /// Checks that no summed graph is sealed from `w`, for the reason `why`, and that
@@ -421,7 +516,7 @@ fn refused(mut w: Writer<Mem>, why: &str) {
     let error = seal(&mut w, RECORD, record("sum", true), true, &memory).unwrap_err();
     assert!(error.to_string().contains(why), "{error}");
     let mut record = record("sum", true);
-    let digests = identity::compute(w.sink(), w.entries(), true, &memory).unwrap();
+    let digests = identity::compute(w.sink(), w.entries(), (true, false), &memory).unwrap();
     record.parameters.extend(digests.parameters());
     let file = under(w, RECORD, &record);
     let report = verify(&Mem::new(file), Depth::Deep, &memory).unwrap();
@@ -437,9 +532,7 @@ fn a_layout_that_points_outside_its_column_is_refused() {
     let mut w = Writer::create(Mem::default()).unwrap();
     add_summed(&mut w, OUT, &lists, Some(64));
     let edges = SectionNames::new("adjacency.out.pair", "edges");
-    let entry = w.get(&edges.layout).unwrap().clone();
-    let mut layout = vec![0; usize::try_from(entry.len).unwrap()];
-    w.sink().read_at(entry.offset, &mut layout).unwrap();
+    let layout = section(&w, &edges.layout);
     let column_len = w.get(&edges.column).unwrap().len;
     // The last batch: 400 pairs in batches of 64 leave it 16 rows, 128 bytes.
     let last = layout.len() - 16;

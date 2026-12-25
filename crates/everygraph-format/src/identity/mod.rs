@@ -3,8 +3,8 @@
 //! The logical digests of a graph (`docs/spec/eg-container.md` § 6, "Graph identity"
 //! and "Column digests"): the graph identity, over the node count, the directedness and
 //! the lists of the out-adjacency with the multiplicity of each pair, and one digest per
-//! property column, over its values. Neither depends on how the lists or the values are encoded, so a
-//! re-encoding of the same graph keeps every stored result.
+//! property column, over its values. Neither depends on how the lists or the values are
+//! encoded, so a re-encoding of the same graph keeps every stored result.
 //!
 //! The build computes both and writes them into its provenance record ([`seal`]);
 //! readers take them from there ([`Container::graph_identity`](crate::container::Container::graph_identity),
@@ -196,13 +196,14 @@ impl From<ContainerError> for DigestError {
     }
 }
 
-/// Computes the graph identity of the graph whose sections are `entries` of `source`,
-/// directed or not, each pair as many times as it has events ([`seal`] computes that of a
-/// graph whose record says `duplicates` = `sum`, from its counts), and the digest of each of its property columns but those of the
-/// in-adjacency (derived from the out-adjacency) and of results. Buffers are reserved
-/// against `memory`: for the lists, at most [`pass_bytes`]; then, one column at a time,
-/// twice its layout and the buffers of one read of its values: at most 8,192 rows and
-/// 256 KiB of values (8 rows, up to 8 MiB, for values wider than 32 KiB) and their
+/// Computes the graph identity of the graph whose sections are `entries` of `source`, and
+/// the digest of each of its property columns but those of the in-adjacency (derived from
+/// the out-adjacency) and of results. The graph is `directed` or not; the multiplicity of
+/// a pair is its value in the column `edges` when the graph is `summed` (its record says
+/// `duplicates` = `sum`), and the number of its events when it is not. Buffers are
+/// reserved against `memory`: for the lists, at most [`pass_bytes`]; then, one column at a
+/// time, 4 times its layout and the buffers of one read of its values: at most 8,192 rows
+/// and 256 KiB of values (8 rows, up to 8 MiB, for values wider than 32 KiB) and their
 /// validity bits, however long the column and its strings.
 ///
 /// # Errors
@@ -212,13 +213,13 @@ impl From<ContainerError> for DigestError {
 pub fn compute<'a, S: ByteSource + Sync>(
     source: &'a S,
     entries: impl IntoIterator<Item = &'a Entry>,
-    directed: bool,
+    (directed, summed): (bool, bool),
     memory: &Memory,
 ) -> Result<Digests, DigestError> {
-    compute_within(source, entries, (directed, false), memory, MAX_READ)
+    compute_within(source, entries, (directed, summed), memory, MAX_READ)
 }
 
-/// [`compute`] of a graph that is `directed` or not, and `summed` ([`is_summed`]) or not, with `limit` bytes for each buffer read from a source that is not mapped:
+/// [`compute`] with `limit` bytes for each buffer read from a source that is not mapped:
 /// each part of the index (its header, block directory, block codecs, and each
 /// Elias–Fano sequence) and the whole `.events` section are read into one buffer, and
 /// one larger than `limit` stops the pass with [`DigestError::TooLarge`].
@@ -244,6 +245,15 @@ fn compute_within<'a, S: ByteSource + Sync>(
         let index = AdjacencyIndex::parse_parts(index_entry.len, |at, len| {
             read_part(source, index_entry, at, len, limit)
         })?;
+        // Before the multiplicities are read by the entries that the index gives: a data
+        // part of its length has a byte or more for each.
+        let data = Bytes::of(source, data_entry);
+        if data.len != index.data_bytes() {
+            return Err(DigestError::Adjacency(FormatError::Length {
+                expected: index.data_bytes(),
+                actual: data.len,
+            }));
+        }
         if index.has_events() && summed {
             return Err(DigestError::Adjacency(SUMMED_EVENTS));
         }
@@ -275,13 +285,6 @@ fn compute_within<'a, S: ByteSource + Sync>(
             }
             None => Counts::One,
         };
-        let data = Bytes::of(source, data_entry);
-        if data.len != index.data_bytes() {
-            return Err(DigestError::Adjacency(FormatError::Length {
-                expected: index.data_bytes(),
-                actual: data.len,
-            }));
-        }
         let pass = Pass {
             digest: true,
             sums: false,
@@ -419,7 +422,7 @@ pub fn seal<S: ByteSink + Sync>(
     memory: &Memory,
 ) -> Result<(), DigestError> {
     let graph = (directed, is_summed(&record.parameters));
-    let digests = compute_within(writer.sink(), writer.entries(), graph, memory, MAX_READ)?;
+    let digests = compute(writer.sink(), writer.entries(), graph, memory)?;
     record.parameters.extend(digests.parameters());
     let bare: Vec<String> = writer
         .entries()
@@ -506,7 +509,7 @@ mod tests {
     fn an_index_above_the_buffer_limit_is_read_by_parts() {
         let (w, e) = graph(20_000);
         let entries: Vec<Entry> = w.entries().cloned().collect();
-        let mapped = compute(w.sink(), &entries, true, &Memory::unlimited()).unwrap();
+        let mapped = compute(w.sink(), &entries, (true, false), &Memory::unlimited()).unwrap();
         // Never mapped, as a file written through a sink.
         let source = Faulty::new(w.into_sink(), FaultPlan::NONE);
         let limit = e.index.len() as u64 - 1;

@@ -17,9 +17,9 @@
 //!   the `.events` section whole when the index announces one, or the column `edges` that
 //!   counts the rows of each pair of a graph built with `duplicates` = `sum`; the
 //!   `.stats` section, when there is one, whose every count is counted again from the
-//!   lists (adjacency spec § 3.3); and an in-adjacency (`<base>.in`) that is the transpose of its
-//!   out-adjacency, multiplicities included, with a `.events` section exactly when the
-//!   out-adjacency has one (adjacency spec § 5);
+//!   lists (adjacency spec § 3.3); and an in-adjacency (`<base>.in`) that is the
+//!   transpose of its out-adjacency, multiplicities included, with a `.events` section
+//!   exactly when the out-adjacency has one (adjacency spec § 5);
 //!   the graph identity its provenance gives, computed again from its lists (spec § 6);
 //!   and every property column (`docs/spec/eg-columns.md` § 7): its layout and
 //!   statistics under the names of § 6, its framing, every value, statistics that are
@@ -28,14 +28,15 @@
 //!   from the events.
 //!
 //! Sections are hashed in parallel (`everygraph_core::par`), each in pieces of at most
-//! 1 MiB unless the source is in memory or mapped. Lists are decoded in parallel by the groups of the
-//! graph identity ([`identity`](crate::identity)), a piece of a group at a time; from a
-//! source that is not mapped, the bytes of each piece, of a section or of a group, are read
-//! into a buffer reserved against the caller's [`Memory`], so the memory used is that of the largest pieces, not of the
-//! file; but a `.stats` record of version 2 has its in-lists counted again on one thread,
-//! with 8 bytes a node (adjacency spec § 5). Symmetry and transposition are compared
-//! through a sum of pair hashes, each times the pair's multiplicity, in constant memory
-//! per group. Each provenance record is decoded once.
+//! 1 MiB unless the source is in memory or mapped. Lists are decoded in parallel by the
+//! groups of the graph identity ([`identity`](crate::identity)), a piece of a group at a
+//! time; from a source that is not mapped, the bytes of each piece, of a section or of a
+//! group, are read into a buffer reserved against the caller's [`Memory`], so the memory
+//! used is that of the largest pieces, not of the file; but a `.stats` record of version 2
+//! has its in-lists counted again on one thread, with 8 bytes a node (adjacency spec § 5).
+//! Symmetry and transposition are compared through a sum of pair hashes, each times the
+//! pair's multiplicity, in constant memory per group. Each provenance record is decoded
+//! once.
 //!
 //! The identifier dictionary (`ids.*`) is checked by `everygraph_ingest::ids`, which this
 //! crate does not depend on.
@@ -55,8 +56,8 @@ use crate::container::layout::{self, BLOCK_USIZE, Block, HEADER_USED, padded, sm
 use crate::container::read::{HASH_CHUNK, hash_range};
 use crate::container::{Container, ContainerError, Entry, GRAPH_ADJACENCY, Kind, MAX_TOC_BYTES};
 use crate::identity::{
-    Bytes, Counts, Pass, SUMMED_EVENTS, Scan, Stop, counts_section, graph_identity, in_lists,
-    is_summed, scan, whole,
+    Bytes, Counts, Pass, SUMMED_EVENTS, Scan, Stop, counts_section, graph_identity, hex, in_lists,
+    is_summed, scan, sections_hash, whole,
 };
 
 /// The largest section whose hash [`Depth::Fast`] checks.
@@ -362,8 +363,8 @@ fn hash_pieces<S: ByteSource>(
 }
 
 /// What is wrong with one section's bytes, if anything, read `piece` bytes at a time.
-/// Opening has checked that every
-/// section and its padding end before the table of contents, inside the file.
+/// Opening has checked that every section and its padding end before the table of
+/// contents, inside the file.
 fn check_section<S: ByteSource>(
     file: &Container<S>,
     entry: &Entry,
@@ -533,6 +534,17 @@ fn check_adjacency<S: ByteSource + Sync>(
             return Ok(None);
         }
     };
+    // Before anything is read by the entries that the index gives: a data part of its
+    // length has a byte or more for each, so that the work follows the length of the file.
+    let data = Bytes::of(file.source(), data_entry);
+    if data.len != index.data_bytes() {
+        let e = FormatError::Length {
+            expected: index.data_bytes(),
+            actual: data.len,
+        };
+        report.problem(Some(&data_name), e.to_string());
+        return Ok(None);
+    }
     // A result's adjacency declares nothing.
     let graph = declared.is_some();
     let params = declared.and_then(|declared| {
@@ -611,15 +623,6 @@ fn check_adjacency<S: ByteSource + Sync>(
         }
         None => Counts::One,
     };
-    let data = Bytes::of(file.source(), data_entry);
-    if data.len != index.data_bytes() {
-        let e = FormatError::Length {
-            expected: index.data_bytes(),
-            actual: data.len,
-        };
-        report.problem(Some(&data_name), e.to_string());
-        return Ok(None);
-    }
     let identified = graph && base == GRAPH_ADJACENCY;
     let pass = Pass {
         digest: identified,
@@ -675,19 +678,21 @@ fn check_adjacency<S: ByteSource + Sync>(
         }
     }
     if identified {
+        let made_for = |counts: Option<&Entry>| {
+            let sections = sections_hash(index_entry, data_entry, counts);
+            param("graph.sections") == Some(&*hex(&sections))
+        };
         match (param("directed"), param("graph")) {
             (_, None) if params.is_some() => report.problem(
                 Some(&index_name),
                 "its provenance holds no graph identity (`graph`)",
             ),
-            (_, Some(_))
-                if param("graph.sections")
-                    != Some(&*crate::identity::hex(&crate::identity::sections_hash(
-                        index_entry,
-                        data_entry,
-                        file.get(&counts_section(base, summed)),
-                    ))) =>
-            {
+            (_, Some(_)) if summed && made_for(None) => report.unchecked.push(format!(
+                "{base}: the graph identity (an earlier version of Everygraph computed it, \
+                 without the rows of each pair; no result is served from this file until it is \
+                 built again from its input)"
+            )),
+            (_, Some(_)) if !made_for(file.get(&counts_section(base, summed))) => {
                 report.problem(
                     Some(&index_name),
                     "its provenance gives the identity of other sections (`graph.sections`)",

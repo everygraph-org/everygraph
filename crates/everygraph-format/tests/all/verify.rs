@@ -186,9 +186,9 @@ fn every_single_bit_flip_is_detected() {
 /// the file read as generation 1: it cannot be told from a second commit cut short
 /// while its header block was written, so it is a note, and generation 2 is named as
 /// lost when the block still points to its table of contents (`design/DECISIONS.md`, "A
-/// lost newest commit"). A flip in the newest table of contents makes the file read as generation
-/// 1 too, with generation 2 named as lost. A flip in the table of generation 1, which
-/// no reader of generation 2 reads, changes nothing.
+/// lost newest commit"). A flip in the newest table of contents makes the file read as
+/// generation 1 too, with generation 2 named as lost. A flip in the table of generation 1,
+/// which no reader of generation 2 reads, changes nothing.
 #[test]
 fn every_single_bit_flip_of_a_file_of_two_commits_is_detected_or_harmless() {
     let mut w = Writer::update(Mem::new(graph(&triangle(), UNDIRECTED))).unwrap();
@@ -341,7 +341,9 @@ fn a_source_that_is_not_mapped_is_read_in_pieces_within_the_budget() {
     let with = |limit: u64, source: &dyn Fn(&Memory) -> Report| {
         let budget = Arc::new(Budget::new(limit));
         let report = source(&Memory::from(Arc::clone(&budget)));
-        (report, budget.peak())
+        let purposes = budget.report().purposes;
+        let lists = purposes.iter().find(|p| p.purpose == "verify");
+        (report, lists.map_or(0, |p| p.peak))
     };
     let read =
         |memory: &Memory| verify(&Unmapped(MemorySource::new(&file)), Depth::Deep, memory).unwrap();
@@ -351,7 +353,10 @@ fn a_source_that_is_not_mapped_is_read_in_pieces_within_the_budget() {
         report.is_intact() && report.unchecked.is_empty(),
         "{report:?}"
     );
-    assert!(peak < data / 2, "peak {peak} of a {data}-byte section");
+    assert!(
+        (1..data / 2).contains(&peak),
+        "the lists held {peak} B of a {data}-byte section"
+    );
     let (report, _) = with(16 << 10, &read);
     assert!(report.is_intact());
     assert_eq!(
@@ -381,6 +386,11 @@ fn the_hash_buffers_are_reserved_and_fit_the_budget() {
         w.commit().unwrap();
         w.into_sink().into_inner()
     };
+    // As many threads as asked for, or one where the core is built without them.
+    let threads = |asked: usize| {
+        let asked = NonZeroUsize::new(asked).unwrap();
+        par::with_threads(asked, || par::sum_over_threads(|| Some(1)).unwrap()).unwrap()
+    };
     let run = |file: &[u8], threads: usize, limit: u64, depth| {
         let budget = Arc::new(Budget::new(limit));
         let memory = Memory::from(Arc::clone(&budget));
@@ -407,19 +417,22 @@ fn the_hash_buffers_are_reserved_and_fit_the_budget() {
         .offset;
     damaged[usize::try_from(at).unwrap() + 3 * mib + 4] ^= 1;
     let mib = mib as u64;
-    for (file, threads, limit, depth, buffers) in [
-        (&file, 1, u64::MAX, Depth::Deep, mib),
-        (&file, 3, u64::MAX, Depth::Deep, 3 * mib),
-        // A section above 1 MiB is not hashed by the fast check.
-        (&file, 3, u64::MAX, Depth::Fast, 3 * 40_000),
-        (&file, 3, 3 * mib - 1, Depth::Deep, 3 * mib / 2),
-        (&file, 3, 3 << 12, Depth::Deep, 3 << 12),
-        (&file, 3, (3 << 12) - 1, Depth::Deep, 1 << 12),
-        (&file, 1, 1 << 12, Depth::Deep, 1 << 12),
-        (&short, 2, u64::MAX, Depth::Deep, 10_000),
-        (&short, 2, 9_999, Depth::Deep, 2 << 12),
-        (&short, 1, 4_999, Depth::Deep, 1 << 12),
-    ] {
+    let cases = [1, 3].into_iter().flat_map(|asked| {
+        let t = threads(asked);
+        [
+            (&file, asked, u64::MAX, Depth::Deep, t * mib),
+            // A section above 1 MiB is not hashed by the fast check.
+            (&file, asked, u64::MAX, Depth::Fast, t * 40_000),
+            (&file, asked, t * mib - 1, Depth::Deep, t * mib / 2),
+            (&file, asked, t << 12, Depth::Deep, t << 12),
+            // One buffer for all the threads.
+            (&file, asked, 1 << 12, Depth::Deep, 1 << 12),
+            (&file, asked, (2 << 12) - 1, Depth::Deep, 1 << 12),
+            (&short, asked, u64::MAX, Depth::Deep, t * 5000),
+            (&short, asked, t * 5000 - 1, Depth::Deep, t << 12),
+        ]
+    });
+    for (file, threads, limit, depth, buffers) in cases {
         let (report, held) = run(file, threads, limit, depth);
         let case = format!("{threads} threads, {limit} B");
         assert_eq!(held, [("section hashes", buffers)], "{case}");

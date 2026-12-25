@@ -17,10 +17,10 @@
 //! adjacency and its statistics, the column that counts the rows of each pair and one of
 //! the nodes, each with its layout and statistics, a provenance record that holds their
 //! digests, an empty section, one of a kind no specification defines, and sections of 0
-//! to 70,000 bytes, so that BLAKE3's tree has one and several chunks), then a result appended in its
-//! stored form (a column with its record, which holds the facts of its run) and one
-//! section removed — so
-//! it also holds a replaced table of contents and bytes no commit refers to.
+//! to 70,000 bytes, so that BLAKE3's tree has one and several chunks), then a result
+//! appended in its stored form (a column with its record, which holds the facts of its
+//! run) and one section removed — so it also holds a replaced table of contents and bytes
+//! no commit refers to.
 //!
 //! ```sh
 //! cargo run -p everygraph-io --example container_sample -- write sample.eg
