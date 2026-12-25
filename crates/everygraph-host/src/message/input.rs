@@ -3,6 +3,7 @@
 //! The messages of files and inputs: an output in the way, a damaged graph file,
 //! invalid rows and identifiers, columns, and a job that is busy.
 
+use everygraph_ingest::text::LeadingZeros;
 use serde_json::{Value, json};
 
 use super::{Call, Message, Way};
@@ -70,10 +71,54 @@ fn again(what: &str) -> Way {
     )
 }
 
+/// The way forward of identifiers that do not fit a column of integers; `call` is the read
+/// in Python.
+fn as_text(call: &Call) -> Way {
+    Way::new(
+        "--ids string",
+        &call.with("ids=\"string\""),
+        "read every identifier as text",
+    )
+}
+
 /// An input with invalid rows (M-6): each problem at its line, how many there are and
-/// how many lines were checked.
+/// how many lines were checked. Of the `invalid` rows, `zeros.rows` have identifiers that
+/// start with a zero, `zeros.identifiers` in all: where every row is one of these, the file
+/// is right and its identifiers are text (U1 of `design/preview/first-use.md`). `call` is
+/// the read in Python.
 #[must_use]
-pub fn invalid_rows(file: &str, problems: &[Problem], invalid: u64, lines: u64) -> Message {
+pub fn invalid_rows(
+    file: &str,
+    problems: &[Problem],
+    invalid: u64,
+    lines: u64,
+    zeros: LeadingZeros,
+    call: &Call,
+) -> Message {
+    let document = |message: Message| {
+        let problems: Vec<Value> = problems
+            .iter()
+            .map(|p| {
+                json!({"file": file, "line": p.line, "problem": p.problem, "column": p.column,
+                       "excerpt": p.excerpt})
+            })
+            .collect();
+        message
+            .key("problems", problems)
+            .key("invalid_rows", invalid)
+            .key("rows_checked", lines)
+    };
+    if zeros.rows == invalid {
+        let mut why: Vec<String> = problems
+            .iter()
+            .map(|p| format!("{file}:{} {}", p.line, p.problem))
+            .collect();
+        why.push(format!(
+            "{} in all.",
+            counted(zeros.identifiers, "identifier", "identifiers")
+        ));
+        return document(misfits(file).why(why).ways(vec![as_text(call)]));
+    }
     let mut why = Vec::new();
     for p in problems {
         why.push(format!("{file}:{:<12}{}", p.line, p.problem));
@@ -98,19 +143,20 @@ pub fn invalid_rows(file: &str, problems: &[Problem], invalid: u64, lines: u64) 
             format!("correct those {} lines", count(n)),
         ),
     };
-    let problems: Vec<Value> = problems
-        .iter()
-        .map(|p| {
-            json!({"file": file, "line": p.line, "problem": p.problem, "column": p.column,
-                   "excerpt": p.excerpt})
-        })
-        .collect();
-    Message::new("InvalidInput", format!("Cannot read {file}: {what}."))
-        .why(why)
-        .key("problems", problems)
-        .key("invalid_rows", invalid)
-        .key("rows_checked", lines)
-        .ways(vec![again(&fix)])
+    let mut ways = vec![again(&fix)];
+    if zeros.rows > 0 {
+        ways.push(as_text(call));
+    }
+    let message = Message::new("InvalidInput", format!("Cannot read {file}: {what}."));
+    document(message.why(why).ways(ways))
+}
+
+/// The headline of identifiers of `file` that do not fit the kind of their column.
+fn misfits(file: &str) -> Message {
+    Message::new(
+        "InvalidInput",
+        format!("Cannot read {file}: some identifiers do not fit their column."),
+    )
 }
 
 /// An input that changed while it was read.
@@ -135,18 +181,42 @@ pub fn invalid_keys(file: &str, examples: &[String], count: u64, call: &Call) ->
         "{} in all.",
         counted(count, "identifier", "identifiers")
     ));
-    Message::new(
-        "InvalidInput",
-        format!("Cannot read {file}: some identifiers do not fit their column."),
+    misfits(file)
+        .why(why)
+        .key("column", "source and target")
+        .key("invalid_rows", count)
+        .ways(vec![as_text(call)])
+}
+
+/// A file that looks like an edge list and is not one, for `reason`: what `harm` reading
+/// it as one would do, and what to `change` in it (U2 of `design/preview/first-use.md`).
+fn other_format(file: &str, reason: &str, harm: &str, change: &str) -> Message {
+    Message::new("InvalidInput", format!("Cannot read {file}: {reason}."))
+        .why(vec![harm.to_owned()])
+        .key("reason", reason)
+        .ways(vec![Way::phrase(change, "")])
+}
+
+/// A Matrix Market file, for `reason`.
+#[must_use]
+pub fn matrix_market(file: &str, reason: &str) -> Message {
+    other_format(
+        file,
+        reason,
+        "Its line of sizes would be read as an edge.",
+        "remove the lines that start with % and the line of sizes after them",
     )
-    .why(why)
-    .key("column", "source and target")
-    .key("invalid_rows", count)
-    .ways(vec![Way::new(
-        "--ids string",
-        &call.with("ids=\"string\""),
-        "read every identifier as text",
-    )])
+}
+
+/// A file whose first line declares two kinds of node, for `reason`.
+#[must_use]
+pub fn two_kinds(file: &str, reason: &str) -> Message {
+    other_format(
+        file,
+        reason,
+        "Both count from 1, so node 1 of one kind would be node 1 of the other.",
+        "put a prefix on the identifiers of one column",
+    )
 }
 
 /// Two stored columns of one name: a weight column named as one of the columns that
@@ -264,6 +334,7 @@ pub fn parquet(surface: Surface, file: &str) -> Message {
 #[must_use]
 pub fn unreadable(file: &str, reason: &str) -> Message {
     Message::new("InvalidInput", format!("Cannot read {file}: {reason}."))
+        .key("reason", reason)
         .ways(vec![again("correct the file")])
 }
 

@@ -8,6 +8,7 @@ use everygraph_host::explain;
 use everygraph_host::message::{self as catalogue, Call, LastLine, Problem, Shortfall, Way};
 use everygraph_host::render::{Event, MadeReport, Surface, render};
 use everygraph_host::text::{self, Style, WIDTH};
+use everygraph_ingest::text::LeadingZeros;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use serde_json::Value;
@@ -228,8 +229,16 @@ pub(crate) fn message(
                 })
                 .collect();
             let (invalid, lines) = (bytes("invalid_rows"), bytes("rows_checked"));
-            catalogue::invalid_rows(&text("file"), &problems, invalid, lines)
+            let zeros = LeadingZeros {
+                rows: bytes("zero_rows"),
+                identifiers: bytes("zero_identifiers"),
+            };
+            catalogue::invalid_rows(&text("file"), &problems, invalid, lines, zeros, &call)
         }
+        ("InvalidInput", Some("matrix market")) => {
+            catalogue::matrix_market(&text("file"), &text("reason"))
+        }
+        ("InvalidInput", Some("two kinds")) => catalogue::two_kinds(&text("file"), &text("reason")),
         ("InvalidInput", Some("changed")) => catalogue::changed(&text("file")),
         ("InvalidInput", Some("keys")) => {
             let examples: Vec<String> = f["examples"]
