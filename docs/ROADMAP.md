@@ -159,11 +159,11 @@ written in full below.
 | Communities in Python (F3) | medium | `everygraph-py`, when F2's Engine and Packages lanes do not hold it | #281 (communities in Python), after #440 (kernels exposed) |
 | Entry points (F4) | high | `everygraph-cli` with `cli-run` and `cli-output`, `everygraph-py`, `everygraph-host`, the registry line under `engine-run`; when F2's Engine and Command line lanes do not hold them | 1. #722 (map entry points), after #69 (tile builder) and #71 (viewer core). 2. The option and the method of #75 (static export), after its export |
 
-- **What F4 shares with F2.** Nothing but the Entry points lane's crates. The Map and Viewer lanes read the engine's crates and change none: the
-  layout and the tile builder are registry entries in `everygraph-map`, wired to the
-  engine only by #722. The Viewer lane compiles no Rust, so it runs beside F2's
-  builders; the Map lane takes a builder slot when one is free, before F2's later lanes,
-  since the map is the longest chain.
+- **What F4 shares with F2.** Nothing but the Entry points lane's crates. The Map and
+  Viewer lanes read the engine's crates and change none: the layout and the tile builder
+  are registry entries in `everygraph-map`, wired to the engine only by #722. The Viewer
+  lane compiles no Rust, so it runs beside F2's builders; the Map lane takes a builder
+  slot when one is free, before F2's later lanes, since the map is the longest chain.
 - **The map opens before its format freezes.** #722 comes before #459, because real maps
   opened by users show what is wrong in the bytes before they cannot change. A file for
   sharing (#75) comes after it: once it is on other people's hosts, we cannot rewrite it.
