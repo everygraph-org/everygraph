@@ -285,8 +285,8 @@ fn the_budgets_a_build_names_complete_whatever_the_threads_asked() {
     #[cfg(not(target_os = "linux"))]
     let in_memory = None;
     let in_memory = in_memory.map(|root| vec!["--temp-dir", root]);
-    let mut after_read = 0;
     for scratch in std::iter::once(Vec::new()).chain(in_memory) {
+        let mut after_read = 0;
         for (file, threads) in [1, 2, 3, 6, 8]
             .map(|t| [("a.txt", t), ("hub.txt", t)])
             .concat()
@@ -309,8 +309,8 @@ fn the_budgets_a_build_names_complete_whatever_the_threads_asked() {
                 }
             }
         }
+        assert!(after_read >= 5, "{after_read} {scratch:?}");
     }
-    assert!(after_read >= 10, "{after_read}");
     let (named, ..) = refused("hub.txt", "1MB", 8, &[]);
     let (_, document, words) = refused("hub.txt", &named[0], 8, &[]);
     assert!(words.contains("Not enough memory to go on."), "{words}");

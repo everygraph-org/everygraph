@@ -1187,9 +1187,9 @@ fn the_inputs_that_failed_once_are_decided_at_their_cut() {
 /// directed; rows sorted by their source; text identifiers; and random rows with a hub at
 /// their end, which only the cut knows. Asked for 1 and 16 threads, [`decided`]: one byte
 /// below each budget named the build is refused, there it goes on, and at every larger one it
-/// completes. Where no list is `long`, no cut refuses what the checkpoint of the identifiers
+/// completes. Where no list is long, no cut refuses what the checkpoint of the identifiers
 /// lets through. The same of an input that was not sampled.
-fn the_budgets_named_hold(long: bool) {
+fn the_budgets_named_hold(rows_of: &str) {
     use everygraph_ingest::build::{BuildOptions, Duplicates, GraphOptions, Sample};
     use everygraph_ingest::hooks::open_with_chunk;
     let rows = |rows: &mut dyn Iterator<Item = (u64, u64)>, name: &str| {
@@ -1214,19 +1214,22 @@ fn the_budgets_named_hold(long: bool) {
     let hub = (0..400_000).map(|i| (1_000 + i % 20_000, 7));
     let hub = rows(&mut random(120_000, 50_000).into_iter().chain(hub), "");
     let events = Duplicates::Events;
-    let inputs = if long {
-        vec![
+    let long = rows_of == "a hub";
+    let inputs = match rows_of {
+        "a hub" => vec![
             ("hub", &hub, true, events),
             ("hub, collapsed", &hub, true, Duplicates::Collapse),
             ("hub, summed", &hub, true, Duplicates::Sum),
-        ]
-    } else {
-        vec![
+        ],
+        "a path" => vec![
             ("path", &path, false, events),
             ("directed path", &path, true, events),
+        ],
+        "random pairs" => vec![
             ("sorted rows", &sorted, false, events),
             ("text", &text, false, events),
-        ]
+        ],
+        _ => unreachable!("{rows_of}"),
     };
     for (name, text, directed, duplicates) in inputs {
         let graph = GraphOptions {
@@ -1266,22 +1269,26 @@ fn the_budgets_named_hold(long: bool) {
 }
 
 #[test]
-fn the_budgets_a_build_names_hold_without_a_long_list() {
-    the_budgets_named_hold(false);
+fn the_budgets_a_build_names_hold_on_a_path() {
+    the_budgets_named_hold("a path");
 }
 
 #[test]
-fn the_budgets_a_build_names_hold_with_a_long_list() {
-    the_budgets_named_hold(true);
+fn the_budgets_a_build_names_hold_on_random_pairs() {
+    the_budgets_named_hold("random pairs");
+}
+
+#[test]
+fn the_budgets_a_build_names_hold_on_a_hub() {
+    the_budgets_named_hold("a hub");
 }
 
 /// A build whose pairs are collapsed or summed writes no byte of a graph that it then
 /// refuses for a reason its first cut knew: where the lists counted there give the pairs
 /// (one row, once or many times; rows from one node), no budget is refused at the cut of
 /// its transposition, from the least it is admitted in to the one it completes in.
-#[test]
-fn a_build_of_pairs_is_not_refused_late_for_what_its_cut_knew() {
-    use everygraph_ingest::build::{BuildOptions, Duplicates, GraphOptions};
+fn pairs_are_not_refused_late(duplicates: everygraph_ingest::build::Duplicates) {
+    use everygraph_ingest::build::{BuildOptions, GraphOptions};
     let rows = |rows: &mut dyn Iterator<Item = (u64, u64)>| {
         rows.flat_map(|(s, t)| format!("{s}\t{t}\n").into_bytes())
             .collect::<Vec<u8>>()
@@ -1292,31 +1299,39 @@ fn a_build_of_pairs_is_not_refused_late_for_what_its_cut_knew() {
         ("one row, repeated", rows(&mut (0..400_000).map(|_| (1, 2)))),
         ("one source", rows(&mut (1..400_000).map(|i| (0, i)))),
     ] {
-        for duplicates in [Duplicates::Collapse, Duplicates::Sum] {
-            let graph = GraphOptions {
-                directed: true,
-                duplicates,
-                ..GraphOptions::default()
-            };
-            let input = input_of(&text, block, BuildOptions::new(graph, threads(1)));
-            for host in [1, 4, 16].into_iter().flat_map(Host::both) {
-                let what = format!("{name}, {duplicates:?}, {host:?}");
-                let least = admitted_least(&input, host);
-                let mut budget = least;
-                while let Built::AtCut(named) = gated(&text, block, &input, host, budget) {
-                    assert!(!named.exact && named.needs > budget, "{what}: {named:?}");
-                    budget = named.needs;
-                }
-                for above in [0, 1, 1 << 12, 1 << 16, 1 << 18, 1 << 20, 1 << 22] {
-                    let built = gated(&text, block, &input, host, budget + above);
-                    assert!(
-                        matches!(built, Built::Done(_)),
-                        "{what}, {budget} + {above}"
-                    );
-                }
+        let graph = GraphOptions {
+            directed: true,
+            duplicates,
+            ..GraphOptions::default()
+        };
+        let input = input_of(&text, block, BuildOptions::new(graph, threads(1)));
+        for host in [1, 4, 16].into_iter().flat_map(Host::both) {
+            let what = format!("{name}, {duplicates:?}, {host:?}");
+            let least = admitted_least(&input, host);
+            let mut budget = least;
+            while let Built::AtCut(named) = gated(&text, block, &input, host, budget) {
+                assert!(!named.exact && named.needs > budget, "{what}: {named:?}");
+                budget = named.needs;
+            }
+            for above in [0, 1, 1 << 12, 1 << 16, 1 << 18, 1 << 20, 1 << 22] {
+                let built = gated(&text, block, &input, host, budget + above);
+                assert!(
+                    matches!(built, Built::Done(_)),
+                    "{what}, {budget} + {above}"
+                );
             }
         }
     }
+}
+
+#[test]
+fn a_build_of_collapsed_pairs_is_not_refused_late_for_what_its_cut_knew() {
+    pairs_are_not_refused_late(everygraph_ingest::build::Duplicates::Collapse);
+}
+
+#[test]
+fn a_build_of_summed_pairs_is_not_refused_late_for_what_its_cut_knew() {
+    pairs_are_not_refused_late(everygraph_ingest::build::Duplicates::Sum);
 }
 
 /// Builds at the least the plan admits them in reach their cut, where each holder of the
@@ -2804,46 +2819,68 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
     assert!(served.peak_bytes() > held && served.peak_bytes() < refused.peak_bytes());
 }
 
-/// [`decided`] on inputs whose cut binds on the long lists at their end
-/// ([`with_late_hubs`]): one hub binds on any number of threads; eight take more on eight
-/// threads, which hash a list each, than on one, where the dictionary's working set can bind
-/// instead, once the identifiers are read or at the cut. Integer and text identifiers, and
-/// a directed graph whose transposition's cut decides.
-#[test]
-fn builds_that_long_lists_decide_complete_at_the_budgets_named() {
+/// [`decided`] on an input whose cut binds on the `hubs` long lists at its end, of `rows`
+/// rows in all ([`with_late_hubs`]), after 140,000 random rows between `nodes` nodes: their
+/// identifiers are integers, or text that `pad` bytes make longer.
+fn long_lists_decide(
+    (nodes, pad): (u64, Option<usize>),
+    (hubs, rows): (u64, u64),
+    (block, cores): (usize, usize),
+    directed: bool,
+) {
     use everygraph_ingest::build::Duplicates;
-    // The nodes of 140,000 random rows, the lengths added to text identifiers, the hubs
-    // and the rows of each at the end, the blocks, the threads.
-    for (nodes, pad, hubs, block, cores, directed) in [
-        (2_000, None, (1, 600_000), 1 << 20, 4, false),
-        (40_000, None, (1, 400_000), 4_096, 8, false),
-        (280_000, Some(0), (1, 400_000), 4_096, 8, false),
-        (280_000, Some(60), (8, 1_000_000), 4_096, 8, false),
-        (280_000, Some(30), (8, 750_000), 4_096, 8, false),
-        (2_000, None, (1, 400_000), 4_096, 8, true),
-    ] {
-        let random = Case {
-            rows: 140_000,
-            nodes,
-            block,
-            directed,
-            in_adjacency: directed,
-            names: pad.map_or(Names::INTEGERS, |pad| Names::Text { long: 140_000, pad }),
-            shape: InputShape {
-                duplicates: if directed {
-                    Duplicates::Collapse
-                } else {
-                    Duplicates::Events
-                },
-                ..InputShape::PLAIN
+    let random = Case {
+        rows: 140_000,
+        nodes,
+        block,
+        directed,
+        in_adjacency: directed,
+        names: pad.map_or(Names::INTEGERS, |pad| Names::Text { long: 140_000, pad }),
+        shape: InputShape {
+            duplicates: if directed {
+                Duplicates::Collapse
+            } else {
+                Duplicates::Events
             },
-            cores,
-        };
-        let (text, input) = random.input();
-        let text = with_late_hubs(text, hubs.0, hubs.1, pad.is_some());
-        let input = input_of(&text, block, input.options);
-        let refused = decided(&text, &input, block, cores.into(), (500, 150_000));
-        let refused = refused.unwrap_or_else(|e| panic!("{random:?}, {hubs:?}: {e}"));
-        assert!(!refused.is_empty(), "{random:?}, {hubs:?}");
-    }
+            ..InputShape::PLAIN
+        },
+        cores,
+    };
+    let (text, input) = random.input();
+    let text = with_late_hubs(text, hubs, rows, pad.is_some());
+    let input = input_of(&text, block, input.options);
+    let refused = decided(&text, &input, block, cores.into(), (500, 150_000));
+    let refused = refused.unwrap_or_else(|e| panic!("{random:?}: {e}"));
+    assert!(!refused.is_empty(), "{random:?}");
+}
+
+// One hub binds on any number of threads. Eight take more on eight threads, which hash a
+// list each, than on one, where the dictionary's working set can bind instead, once the
+// identifiers are read or at the cut.
+
+#[test]
+fn builds_that_one_long_list_decides_complete_at_the_budgets_named() {
+    long_lists_decide((2_000, None), (1, 600_000), (1 << 20, 4), false);
+    long_lists_decide((40_000, None), (1, 400_000), (4_096, 8), false);
+}
+
+#[test]
+fn text_builds_that_one_long_list_decides_complete_at_the_budgets_named() {
+    long_lists_decide((280_000, Some(0)), (1, 400_000), (4_096, 8), false);
+}
+
+#[test]
+fn builds_that_eight_long_lists_decide_complete_at_the_budgets_named() {
+    long_lists_decide((280_000, Some(60)), (8, 1_000_000), (4_096, 8), false);
+}
+
+#[test]
+fn builds_that_long_lists_or_the_dictionary_decide_complete_at_the_budgets_named() {
+    long_lists_decide((280_000, Some(30)), (8, 750_000), (4_096, 8), false);
+}
+
+/// The cut of the transposition decides.
+#[test]
+fn directed_builds_that_a_long_list_decides_complete_at_the_budgets_named() {
+    long_lists_decide((2_000, None), (1, 400_000), (4_096, 8), true);
 }
