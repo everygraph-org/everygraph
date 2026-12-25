@@ -297,10 +297,13 @@ fn words(d: &Value) -> (String, String) {
         _ => {
             let code = cause["cannot"].as_str().unwrap_or_default();
             let reason = d["reason"].as_str().unwrap_or_else(|| because(code));
-            (
-                format!("{operation} cannot be done on this graph."),
-                reason.to_owned(),
-            )
+            let message = match d["column"].as_str() {
+                Some(column) if d["error"] == "InvalidInput" => {
+                    format!("Cannot use {column} as a weight: {reason}.")
+                }
+                _ => format!("{operation} cannot be done on this graph."),
+            };
+            (message, reason.to_owned())
         }
     }
 }
@@ -464,9 +467,15 @@ pub fn because(code: &str) -> &'static str {
         }
         "no_bound" => "it holds state of no memory bound, which a stable operation may not do",
         "no_property" => {
-            "it reads an edge property, and this version reads no edge property of a graph \
-             file"
+            "it weighs each pair by a column that this graph does not hold, or whose values \
+             are not one number for each pair"
         }
+        "negative_weights" => "it has negative values",
+        "nan_weights" => "it has NaN values",
+        "infinite_weights" => "it has infinite values",
+        "weights_too_large" => "it has a total too large to sum",
+        "weights_too_small" => "it has a total too small to sum",
+        "weights_too_far_apart" => "it has values too far apart",
         "no_raw_copy" => {
             "a raw copy needs its offsets in one segment and every list within one part, \
              which on this target hold at most 1 GiB, and this graph has more nodes or a \
@@ -724,6 +733,11 @@ pub fn refused(surface: Surface, r: &Refused<'_>) -> Message {
                 out.keys.entry(key).or_insert(value);
             }
             out
+        }
+        // Its headline says why.
+        ("InvalidInput", _) => {
+            message.why.clear();
+            message
         }
         ("InsufficientBudget", Surface::Python) => {
             let cause = &d["cause"];

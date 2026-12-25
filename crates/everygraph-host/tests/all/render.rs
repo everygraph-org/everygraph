@@ -6,6 +6,8 @@
 //! facts, each in its own form (M-1 – M-3). The words of the engine's refusals come from
 //! the data of their documents.
 
+use std::path::Path;
+
 use everygraph_core::{FileBytes, SystemMemory, reserve};
 use everygraph_host::message::{self, Call, LastLine, Problem, Shortfall, Way};
 use everygraph_host::render::{Event, Input, MadeReport, Surface, render};
@@ -1461,5 +1463,57 @@ fn the_sizes_of_a_refusal_round_as_every_size_the_product_prints() {
                 said.0, said.1
             )
         );
+    }
+}
+
+/// Every reason the engine has for an operation that cannot run, as the closed schema of
+/// `docs/ux-contract.md` § 6.1 lists them, has words, but the entry's own (`declared`).
+#[test]
+fn every_reason_an_operation_cannot_run_for_has_words() {
+    let contract = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/ux-contract.md");
+    let contract = std::fs::read_to_string(contract).unwrap();
+    let (_, codes) = contract.split_once("\"cannot\": {").unwrap();
+    let (codes, _) = codes.split_once('}').unwrap();
+    let (_, codes) = codes.split_once('[').unwrap();
+    let codes: Vec<&str> = (codes.split('"').skip(1).step_by(2)).collect();
+    assert!(codes.contains(&"declared") && codes.contains(&"negative_weights"));
+    for code in codes.into_iter().filter(|&c| c != "declared") {
+        assert!(!message::because(code).is_empty(), "{code}");
+    }
+}
+
+/// A column with values that a weight may not have (§ 6.1): one sentence that names the
+/// column and what it holds, on both surfaces.
+#[test]
+fn a_column_that_cannot_weigh_is_named_with_what_it_holds() {
+    let pagerank = everygraph_engine::call("pagerank", []).unwrap();
+    for (code, holds) in [
+        ("negative_weights", "negative values"),
+        ("nan_weights", "NaN values"),
+        ("infinite_weights", "infinite values"),
+        ("weights_too_large", "a total too large to sum"),
+        ("weights_too_small", "a total too small to sum"),
+        ("weights_too_far_apart", "values too far apart"),
+    ] {
+        let engine = json!({
+            "schema": 1, "error": "InvalidInput", "operation": "pagerank",
+            "column": "length",
+            "cause": {"code": "cannot", "cannot": code, "ways": []},
+            "changed": false,
+        });
+        let document = message::refusal(&engine, message::PythonCall::Call(&pagerank));
+        let said = format!("Cannot use length as a weight: it has {holds}.");
+        assert_eq!(document["message"], said);
+        assert_eq!(document["reason"], format!("it has {holds}"));
+        for surface in [Surface::Command, Surface::Python] {
+            let refused = message::Refused {
+                document: &document,
+                held_elsewhere: None,
+                operation: "pagerank",
+                graph: "roads.eg",
+            };
+            let message = message::refused(surface, &refused);
+            assert_eq!((message.headline, message.why), (said.clone(), vec![]));
+        }
     }
 }

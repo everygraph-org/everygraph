@@ -948,8 +948,8 @@ def test_a_served_read_that_cannot_open_its_file_offers_the_same_read(tmp_path):
     """A read that its graph file serves, in a budget that does not hold the open graph:
     the error names the budget as it was given, not the 0 B that the reserve leaves, and
     its way forward is the same read with more memory, `out`, the threads and every option
-    included, which, evaluated as written, opens the file. Swept from the reserve of the process to the first budget that opens the file; every
-    larger budget opens it."""
+    included, which, evaluated as written, opens the file. Swept from the reserve of the
+    process to the first budget that opens the file; every larger budget opens it."""
     path = write_edges(tmp_path / "e.csv", [(i, (i * 7) % 5000) for i in range(1, 50_000)])
     out = tmp_path / "e.eg"
     eg.read(path, out=out, directed=True, duplicates="collapse", progress=False)
