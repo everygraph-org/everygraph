@@ -327,9 +327,9 @@ impl Session {
 ///
 /// [`RunError::Refused`] for a plan that does not fit, for a run that does not fit with
 /// what it counted at its checkpoint, for weights that its kernel finds too far apart for
-/// its state, and for a kept result that the file no longer serves; [`RunError::Threads`]; [`RunError::Kernel`] with
-/// [`Error::Invalid`] when a data part is not in memory and the plan does not stream
-/// it; the errors of [`run`] and [`stored`].
+/// its state, and for a kept result that the file no longer serves; [`RunError::Threads`];
+/// [`RunError::Kernel`] with [`Error::Invalid`] when a data part is not in memory and the
+/// plan does not stream it; the errors of [`run`] and [`stored`].
 pub fn execute<S: ByteSource + Sync>(
     plan: &planner::Plan,
     lists: &FileAdjacency<'_, S>,
