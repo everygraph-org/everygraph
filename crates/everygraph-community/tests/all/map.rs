@@ -494,7 +494,7 @@ fn cut(
 }
 
 /// The map tree of `lists` and its partition (Leiden's when `partition` is `None`).
-fn tree(lists: &Lists, partition: Option<&[u32]>, o: &MapOptions) -> (Vec<u32>, MapTree) {
+pub fn tree(lists: &Lists, partition: Option<&[u32]>, o: &MapOptions) -> (Vec<u32>, MapTree) {
     tree_in(&Memory::unlimited(), lists, partition, o)
 }
 
@@ -1319,19 +1319,19 @@ fn check_finds_a_stored_map_that_breaks_its_rules() {
 
 /// Every part of a stored map, to forge one.
 #[derive(Clone)]
-struct Parts {
-    head: Vec<u64>,
-    parent: Vec<u32>,
-    kind: Vec<u32>,
-    nodes: Vec<u32>,
-    internal: Vec<u64>,
-    volume: Vec<u64>,
-    membership: Vec<u32>,
-    siblings: BTreeMap<(u32, u32), u64>,
+pub struct Parts {
+    pub head: Vec<u64>,
+    pub parent: Vec<u32>,
+    pub kind: Vec<u32>,
+    pub nodes: Vec<u32>,
+    pub internal: Vec<u64>,
+    pub volume: Vec<u64>,
+    pub membership: Vec<u32>,
+    pub siblings: BTreeMap<(u32, u32), u64>,
 }
 
 impl Parts {
-    fn of(
+    pub fn of(
         m: &StoredMap<'_, MemorySource<&[u8]>>,
         file: &Container<MemorySource<&[u8]>>,
         key: &ResultKey,
@@ -1360,7 +1360,7 @@ impl Parts {
     }
 
     /// `bytes` with the map of `key` written from these parts.
-    fn written(&self, bytes: &[u8], key: &ResultKey) -> Vec<u8> {
+    pub fn written(&self, bytes: &[u8], key: &ResultKey) -> Vec<u8> {
         let r = self.parent.len();
         let mut lists = vec![Vec::new(); r];
         for (&(a, b), &w) in &self.siblings {
@@ -1474,7 +1474,7 @@ fn typed<T: Value>(values: &[T]) -> Vec<u8> {
 }
 
 /// A copy of `bytes` with part `name` of the result of `key` holding `section` instead.
-fn forged(bytes: &[u8], key: &ResultKey, name: &str, section: Vec<u8>) -> Vec<u8> {
+pub fn forged(bytes: &[u8], key: &ResultKey, name: &str, section: Vec<u8>) -> Vec<u8> {
     let source = MemorySource::new(bytes.to_vec());
     let file = Container::open(&source).unwrap();
     let root = file.find_result(key).unwrap().unwrap();

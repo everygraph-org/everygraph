@@ -31,6 +31,7 @@ pub mod measure;
 mod read;
 mod split;
 mod store;
+pub mod summary;
 mod tails;
 mod upper;
 

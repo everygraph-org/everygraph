@@ -16,7 +16,7 @@ use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Settings, Source,
 use super::{Hierarchy, HierarchyError, OPERATION};
 use crate::array::{GRAIN, Whole, array, settled};
 use crate::level::Weights;
-use crate::map::{self, measure};
+use crate::map::{self, measure, summary};
 use crate::quality::{CommunityTable, tally};
 
 /// Checks every hierarchy stored for the graph of `file` (held in memory: a memory
@@ -64,6 +64,7 @@ pub fn check<S: ByteSource + Sync>(
         OPERATION,
         map::OPERATION,
         measure::OPERATION,
+        summary::OPERATION,
     ];
     let checked = listed
         .iter()
@@ -94,9 +95,13 @@ pub fn check<S: ByteSource + Sync>(
                 root().and_then(|root| map::check(file, root, record, memory)),
                 "against the graph (no undirected adjacency.out in memory)",
             ),
-            _ => against(
+            measure::OPERATION => against(
                 root().and_then(|root| measure::check(file, &root, record, memory)),
                 "against the graph and its map tree (not in memory, or not in the file)",
+            ),
+            _ => against(
+                root().and_then(|root| summary::check(file, &root, record, memory)),
+                "against its map tree (not in the file)",
             ),
         };
         match outcome {
