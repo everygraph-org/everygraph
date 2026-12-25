@@ -16,7 +16,7 @@ use super::{ColumnError, ColumnLayout, ColumnType};
 const MAGIC: &[u8; 8] = b"EGCOLSTA";
 const VERSION: u32 = 1;
 /// The length of a statistics section.
-pub(super) const STATS_LEN: usize = 112;
+pub(crate) const STATS_LEN: usize = 112;
 /// Flag bit 0: `min` and `max` hold values.
 const HAS_RANGE: u32 = 1;
 /// 64-bit limbs of an integer sum: 2^64 values below 2^255 sum below 2^319, and the

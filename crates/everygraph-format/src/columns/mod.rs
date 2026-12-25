@@ -68,11 +68,15 @@ use crate::container::{Kind, Writer};
 pub use layout::{BatchLayout, ColumnLayout, DictionaryLayout};
 pub use read::{ColumnReader, Fixed};
 pub use stats::ColumnStats;
+pub(crate) use stats::STATS_LEN;
 pub use write::{Bits, ColumnSpec, ColumnWriter, Dictionary, Values, write_column};
 
 /// The largest layout section a reader accepts, and a writer writes: 16 MiB, about
 /// 400,000 batches (§ 3.1, § 4).
 pub const MAX_LAYOUT_BYTES: u64 = 16 << 20;
+/// The largest layout section of a column of a stored result: 64 KiB, about 1,600 batches,
+/// where the default batches of 2^32 rows of 8 bytes are 64 (`eg-container.md` § 6).
+pub(crate) const MAX_RESULT_LAYOUT_BYTES: u64 = 64 << 10;
 /// The longest column name, in bytes of UTF-8.
 pub(crate) const MAX_NAME_BYTES: usize = 512;
 /// The largest batch row count: 2^30 rows (§ 3.1).

@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use everygraph_core::{ByteSink, ByteSource, ReadError};
+use everygraph_core::{ByteSink, ByteSource, ReadError, widen};
 
 use super::read::{Container, Section};
 use super::result::ResultKey;
@@ -17,7 +17,7 @@ use super::write::Writer;
 use super::{ContainerError, Kind, Provenance};
 use crate::columns::{
     ColumnError, ColumnLayout, ColumnReader, ColumnSpec, ColumnStats, ColumnType, ColumnWriter,
-    MAX_LAYOUT_BYTES, SectionNames,
+    MAX_RESULT_LAYOUT_BYTES, STATS_LEN, SectionNames,
 };
 use crate::verify::{AdjacencyFacts, Report};
 
@@ -293,14 +293,18 @@ pub(crate) fn facts(record: &Provenance) -> impl Iterator<Item = (&str, &str)> {
         .map_while(|(k, v)| Some((k.strip_prefix(FACTS)?, v.as_str())))
 }
 
-/// The layout section `name`, read and parsed.
+/// The layout section `name`, read and parsed. The largest it reads,
+/// [`MAX_RESULT_LAYOUT_BYTES`], holds 256 KiB: a holder of a fixed size, which the
+/// process's part of the reserve covers (ADR 0035, decision 1).
 fn read_layout<S: ByteSource>(
     file: &Container<S>,
     name: &str,
 ) -> Result<ColumnLayout, ContainerError> {
     let section = file.section(name)?;
-    if section.len() > MAX_LAYOUT_BYTES {
-        return Err(ContainerError::InvalidResult("a layout over 16 MiB"));
+    if section.len() > MAX_RESULT_LAYOUT_BYTES {
+        return Err(ContainerError::InvalidResult(
+            "a layout of a result's column over 64 KiB",
+        ));
     }
     let mut bytes = vec![0; usize::try_from(section.len()).unwrap_or(0)];
     section.read_at(0, &mut bytes)?;
@@ -429,8 +433,8 @@ impl<S: ByteSink> Writer<S> {
     ///
     /// [`ColumnError::Input`] when the result was not begun, its key does not name the
     /// column, a column of node ids is not `uint32` or `uint64`, or a column of node
-    /// ids or group keys of a `rows` result is nullable; then as
-    /// [`ColumnWriter::begin`].
+    /// ids or group keys of a `rows` result is nullable; [`ColumnError::TooLarge`] for
+    /// more batches than a layout of 64 KiB holds; then as [`ColumnWriter::begin`].
     pub fn result_column(
         &mut self,
         key: &ResultKey,
@@ -457,6 +461,11 @@ impl<S: ByteSink> Writer<S> {
         if role != Role::Value && descriptor.domain == Domain::Rows && spec.nullable {
             return Err(ColumnError::Input(
                 "the node ids and group keys of a rows result are never null",
+            ));
+        }
+        if spec.layout_bytes() > MAX_RESULT_LAYOUT_BYTES {
+            return Err(ColumnError::TooLarge(
+                "the layout of a result's column would exceed 64 KiB",
             ));
         }
         ColumnWriter::begin_named(
@@ -576,8 +585,13 @@ fn check_result<S: ByteSource>(
                 return Err(invalid("a column of node ids that is not uint32 or uint64"));
             }
             let stats = SectionNames::new(&result.name, name).stats;
-            let stats = read_section(file, &stats)
-                .and_then(|b| ColumnStats::parse(&b, layout).map_err(column_error))?;
+            let section = file.section(&stats)?;
+            let mut stats = [0; STATS_LEN];
+            if section.len() != widen(stats.len()) {
+                return Err(invalid("a statistics section that is not 112 bytes"));
+            }
+            section.read_at(0, &mut stats)?;
+            let stats = ColumnStats::parse(&stats, layout).map_err(column_error)?;
             let most = stats
                 .range
                 .map(|(_, max)| u64::from_le_bytes(max[..8].try_into().unwrap_or_default()));
@@ -596,17 +610,4 @@ fn check_result<S: ByteSource>(
         (Domain::One, _) if rows != 1 => Err(invalid("a one-row result of another row count")),
         _ => Ok(()),
     }
-}
-
-/// The bytes of section `name`, at most 16 MiB.
-fn read_section<S: ByteSource>(file: &Container<S>, name: &str) -> Result<Vec<u8>, ContainerError> {
-    let section = file.section(name)?;
-    if section.len() > MAX_LAYOUT_BYTES {
-        return Err(ContainerError::InvalidResult(
-            "a statistics section over 16 MiB",
-        ));
-    }
-    let mut bytes = vec![0; usize::try_from(section.len()).unwrap_or(0)];
-    section.read_at(0, &mut bytes)?;
-    Ok(bytes)
 }

@@ -423,6 +423,10 @@ sections `<result>/arrow/<column>`, `<result>/layout/<column>` and
 `<result>/stats/<column>` (kinds 7, 8 and 9), each referring to the result's record. Their
 bytes, types, nulls, statistics and checks are those of `eg-columns.md`: one reader serves
 property columns and results, and pyarrow and Polars read a result as they read a column.
+But the layout section of a column of a result is at most 64 KiB, about 1,600 batches (2^32
+rows of 8 bytes are 64 of the default size), where that of a property column may be 16 MiB:
+a reader refuses a longer one before it reads it, so a result is opened with a small fixed
+amount of memory for each column.
 No other section is named `<result>/…`, and no section is named `<result>`. Every column
 of a result has the same number of rows: one per node of the graph, in graph order, for
 the domain `nodes`; one for the domain `one`. A column of node ids holds no id at or past

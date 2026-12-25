@@ -28,7 +28,9 @@ use everygraph_format::columns::{
     CodeWidth, ColumnLayout, ColumnReader, ColumnSpec, ColumnType, Dictionary, SectionNames,
     Values, write_column,
 };
-use everygraph_format::container::{Container, Kind, Provenance, Writer};
+use everygraph_format::container::{
+    Container, Domain, GraphIdentity, Kind, Provenance, ResultKey, Role, Writer,
+};
 use everygraph_format::identity::{compute, seal};
 use everygraph_format::verify::{Depth, verify};
 use everygraph_oracle::rng::SplitMix64;
@@ -407,6 +409,38 @@ fn a_column_of_one_row_batches_is_read_within_its_reservations() {
         let (report, phases) = beyond_ledger(|memory| verify(&bytes, Depth::Deep, memory).unwrap());
         assert!(report.problems.is_empty(), "{report:?}");
         within("verify --deep", &phases, UNRESERVED);
+    });
+}
+
+/// A column of a stored result with the largest layout a reader accepts, 64 KiB, is opened
+/// in at most 256 KiB, a fixed size that needs no reservation (below 1 MiB, ADR 0035).
+#[test]
+fn a_column_of_a_result_is_opened_in_a_small_fixed_size() {
+    counted(|| {
+        let batches = ((64 << 10) - 88) / 40;
+        let mut w = Writer::create(Mem::default()).unwrap();
+        let graph = GraphIdentity::of_no_graph();
+        let key = ResultKey::new(graph, "op", 1, true).unwrap();
+        let key = key.describe(Domain::Pairs, [("x", Role::Value)]).unwrap();
+        w.begin_result(&key, &Provenance::default()).unwrap();
+        let spec = ColumnSpec {
+            batch_rows: 8,
+            ..ColumnSpec::new("x", ColumnType::UInt32, 8 * batches)
+        };
+        let mut column = w.result_column(&key, &spec).unwrap();
+        for _ in 0..batches {
+            column.write_batch(&[Values::U32(&[7; 8])], &[]).unwrap();
+        }
+        column.finish().unwrap();
+        w.commit().unwrap();
+        let file = Container::open(Unmapped(w.into_sink())).unwrap();
+        let found = file.find_columns(&key).unwrap().unwrap();
+        let ((), peak) = peak_of(|| {
+            let column = found.column("x").unwrap();
+            assert_eq!(column.layout().batches().len(), 1636);
+            column.open().unwrap();
+        });
+        assert!((64 << 10..=256 << 10).contains(&peak), "{peak} B");
     });
 }
 

@@ -328,7 +328,7 @@ pub(super) fn check(shape: &Shape) -> Result<(), ColumnError> {
 }
 
 /// The length of a layout section for this shape; `None` past `u64`.
-fn layout_len(shape: &Shape) -> Option<u64> {
+pub(super) fn layout_len(shape: &Shape) -> Option<u64> {
     let dictionary = if shape.dictionary.is_some() {
         DICTIONARY
     } else {
