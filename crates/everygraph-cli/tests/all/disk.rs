@@ -212,8 +212,11 @@ fn a_small_disk_is_told_before_the_work_and_a_failed_write_gives_its_room_back()
         return;
     };
     let disk = disk.as_path();
-    // Enough integers that an output takes more than the rounding to blocks.
-    let edges: String = (1..1500).map(|v| format!("{v} {}\n", v / 2)).collect();
+    // Pairs of integers: components of many digits, and an output that takes more than the
+    // rounding to blocks.
+    let edges: String = (1..2000)
+        .map(|v| format!("{} {}\n", 2 * v, 2 * v + 1))
+        .collect();
     let home = graph_of("small", &edges);
     let (small, fill) = (disk.join("g.eg"), disk.join("fill"));
     fs::copy(home.join("g.eg"), &small).unwrap();
@@ -229,7 +232,7 @@ fn a_small_disk_is_told_before_the_work_and_a_failed_write_gives_its_room_back()
     let rows = rows.to_str().unwrap();
 
     leave(4096);
-    let (status, doc, said) = json(disk, &["run", "kcore", g], "result");
+    let (status, doc, said) = json(disk, &["run", "components", g], "result");
     assert_eq!((status, &doc["stored_in"]), (Some(0), &Value::Null));
     let line = "warning: The result will not be kept in g.eg: it needs ";
     assert!(
@@ -239,11 +242,11 @@ fn a_small_disk_is_told_before_the_work_and_a_failed_write_gives_its_room_back()
     assert_eq!(said.lines().count(), 1, "{said}");
     // An output on another disk is written all the same.
     let elsewhere = home.join("rows.csv");
-    let to = ["run", "kcore", g, "--out", elsewhere.to_str().unwrap()];
+    let to = ["run", "components", g, "--out", elsewhere.to_str().unwrap()];
     assert_eq!(json(disk, &to, "result").0, Some(0));
     assert!(elsewhere.exists());
     // One on this disk is refused before the work, and in the plan.
-    let call = ["run", "kcore", g, "--out", rows];
+    let call = ["run", "components", g, "--out", rows];
     let (status, doc, said) = json(disk, &call, "error");
     assert_eq!(
         (status, &doc["error"]),
@@ -251,7 +254,7 @@ fn a_small_disk_is_told_before_the_work_and_a_failed_write_gives_its_room_back()
     );
     assert_eq!(
         (&doc["step"], &doc["available_bytes"]),
-        (&"kcore".into(), &4096.into())
+        (&"components".into(), &4096.into())
     );
     assert!(
         said.contains("rows.csv takes up to ") && said.ends_with("\nNothing was written.\n"),
@@ -283,7 +286,7 @@ fn a_small_disk_is_told_before_the_work_and_a_failed_write_gives_its_room_back()
         (blocks(result) + blocks(most), Path::new(rows), true),
     ] {
         leave(free);
-        let call = ["run", "kcore", g, "--out", out.to_str().unwrap()];
+        let call = ["run", "components", g, "--out", out.to_str().unwrap()];
         let (status, plan, _) = json(disk, &[&call[..], &["--dry-run"]].concat(), "plan");
         assert_eq!((status, &plan["fits"]), (Some(0), &true.into()));
         let unkept = &plan["output"]["unkept"]["reason"];
