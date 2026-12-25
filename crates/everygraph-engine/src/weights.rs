@@ -6,9 +6,9 @@
 //!
 //! The planner reads the columns' types and statistics ([`PairColumn`]), decides whether a
 //! column can weigh and whether some pair weighs other than 1, and says where the run reads
-//! the weights ([`Weighs`]). The run reads one weight per entry of its lists, in their
-//! order ([`Weights::of_entries`]); a pair of the projection weighs what its two directions
-//! weigh together ([`Weights::of_projection`]).
+//! the weights (`Weighs`). The run reads one weight per entry of its lists, in their
+//! order (`Weights::of_entries`); a pair of the projection weighs what its two directions
+//! weigh together (`Weights::of_projection`).
 
 use std::num::NonZeroUsize;
 use std::ops::Range;
@@ -309,7 +309,10 @@ pub(crate) fn weighs(needs: &Needs) -> bool {
     needs.uses(Representation::Events) || needs.uses(Representation::Property)
 }
 
-/// The purpose of what the tasks hold beside the weights.
+/// The purpose of the weights, as the entries that weigh declare it.
+const WEIGHTS: &str = "pair weights";
+
+/// The purpose of what the tasks hold beside them.
 const PURPOSE: &str = "weight buffers";
 
 /// Entries of the lists per task.
@@ -423,7 +426,7 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
     }
 
     /// The weight of each entry of the out-lists, or with `inn` of the in-lists, whose
-    /// index is `index`; `None` when each is 1.
+    /// index is `lists`; `None` when each is 1.
     ///
     /// # Errors
     ///
@@ -432,13 +435,23 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
     pub(crate) fn of_entries(
         &self,
         inn: bool,
-        index: &AdjacencyIndex,
+        lists: &AdjacencyIndex,
     ) -> Result<Option<NodeArray<f64>>, RunError> {
         if self.weighs == Weighs::One {
             return Ok(None);
         }
-        let side = self.side(inn, index.entries())?;
-        let mut weights = zeros(index.entries(), self.memory)?;
+        let entries = index(lists.entries());
+        let side = self.side(inn, lists.entries())?;
+        if let Side::Events(events) = side {
+            // `side` checked them.
+            let counts = |range: Range<usize>| {
+                let counts = events.multiplicities_from(widen(range.start));
+                counts.expect("checked events").map(count)
+            };
+            let weights = NodeArray::try_from_chunks(self.memory, WEIGHTS, entries, counts);
+            return Ok(Some(weights?));
+        }
+        let mut weights = zeros(entries, self.memory)?;
         let values = one_segment_mut(&mut weights)?;
         let tasks = values.len().div_ceil(GRAIN.get());
         let cuts = (0..=tasks).map(|t| (t * GRAIN.get()).min(values.len()));
@@ -464,7 +477,7 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
     ) -> Result<Option<NodeArray<f64>>, RunError> {
         let out = (out, self.side(false, out.index().entries())?);
         let inn = (inn, self.side(true, inn.index().entries())?);
-        let mut weights = zeros(both.entries(), self.memory)?;
+        let mut weights = zeros(index(both.entries()), self.memory)?;
         let values = one_segment_mut(&mut weights)?;
         // The nodes of a task start at this one, and end where those of the next start.
         let first = |task: usize| {
@@ -617,14 +630,8 @@ fn merge<'w, S: ByteSource>(
 
 const OTHER_LISTS: Error = Error::Invalid("a projection of other lists");
 
-/// An array of `entries` zeros.
-fn zeros(entries: u64, memory: &Memory) -> Result<NodeArray<f64>, RunError> {
-    Ok(NodeArray::try_from_fn(
-        memory,
-        "pair weights",
-        index(entries),
-        |_| 0.0,
-    )?)
+fn zeros(entries: usize, memory: &Memory) -> Result<NodeArray<f64>, MemoryError> {
+    NodeArray::try_from_fn(memory, WEIGHTS, entries, |_| 0.0)
 }
 
 /// Calls `f(i, values[cuts[i]..cuts[i + 1]])` for each `i`, in parallel; the first error in

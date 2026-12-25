@@ -513,6 +513,9 @@ the same bits (Rust's `{}`), never with a fixed number of digits. A set of nodes
 result's key (`personalize` of PageRank) is written as its count, the word `nodes`, and
 the first 16 bytes of the BLAKE3 hash of its node numbers in order, each 4 bytes
 little-endian, in lowercase hexadecimal (32 digits). Two sets of one count have two keys.
+The parameter `weight` is `edges`, or for a column of the edges the word `column`, a space
+and the column's name, so that a column named `edges` has a key of its own; it is left out
+when each pair weighs 1.
 
 ## 7. Reading
 
