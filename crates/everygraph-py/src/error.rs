@@ -217,8 +217,20 @@ pub(crate) fn text(input: &Path, budget_bytes: u64, e: TextError) -> Fail {
                 .with("problems", Value::Problems(problems))
                 .count("invalid_rows", summary.invalid_rows)
                 .count("rows_checked", summary.lines)
+                .count("zero_rows", summary.leading_zeros.rows)
+                .count("zero_identifiers", summary.leading_zeros.identifiers)
                 .into()
         }
+        TextError::MatrixMarket => Failure::new("InvalidInput")
+            .text("kind", "matrix market")
+            .text("file", file)
+            .text("reason", &e)
+            .into(),
+        TextError::TwoKinds => Failure::new("InvalidInput")
+            .text("kind", "two kinds")
+            .text("file", file)
+            .text("reason", &e)
+            .into(),
         TextError::UnknownColumn {
             ref name,
             ref header,

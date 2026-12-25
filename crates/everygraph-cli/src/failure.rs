@@ -290,10 +290,20 @@ pub(crate) fn text(input: &Path, limits: Limits, e: TextError) -> Failure {
                     excerpt: String::from_utf8_lossy(&p.excerpt).into_owned(),
                 })
                 .collect();
-            let message =
-                message::invalid_rows(&file, &problems, summary.invalid_rows, summary.lines);
+            let message = message::invalid_rows(
+                &file,
+                &problems,
+                summary.invalid_rows,
+                summary.lines,
+                summary.leading_zeros,
+                &Call::default(),
+            );
             Failure::of(message, INVALID)
         }
+        TextError::MatrixMarket => {
+            Failure::of(message::matrix_market(&file, &e.to_string()), INVALID)
+        }
+        TextError::TwoKinds => Failure::of(message::two_kinds(&file, &e.to_string()), INVALID),
         TextError::UnknownColumn {
             ref name,
             ref header,

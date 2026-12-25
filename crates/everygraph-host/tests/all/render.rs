@@ -12,6 +12,7 @@ use everygraph_core::{FileBytes, SystemMemory, reserve};
 use everygraph_host::message::{self, Call, LastLine, Problem, Shortfall, Way};
 use everygraph_host::render::{Event, Input, MadeReport, Surface, render};
 use everygraph_host::text::{Style, parse_size, typed};
+use everygraph_ingest::text::LeadingZeros;
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::{Value, json};
 
@@ -61,6 +62,21 @@ fn messages() -> Vec<message::Message> {
         column: None,
         excerpt: "0x4f3a,0x77e0,12.400".to_owned(),
     };
+    let zeros = |rows| LeadingZeros {
+        rows,
+        identifiers: rows + 1,
+    };
+    let rows = |invalid, zeros| {
+        let problems = std::slice::from_ref(&problem);
+        message::invalid_rows(
+            "transfers.csv",
+            problems,
+            invalid,
+            1_830_402_119,
+            zeros,
+            &call,
+        )
+    };
     let mut out = Vec::new();
     for surface in [Surface::Command, Surface::Python] {
         out.push(message::budget(
@@ -94,7 +110,17 @@ fn messages() -> Vec<message::Message> {
         message::output_exists("transfers.eg", true, &call),
         message::output_exists("out.csv", false, &Call::default()),
         message::corrupt("g.eg", "the table of contents is cut short", Some("toc")),
-        message::invalid_rows("transfers.csv", &[problem], 1_204, 1_830_402_119),
+        rows(1_204, LeadingZeros::default()),
+        rows(1_204, zeros(3)),
+        rows(1, zeros(1)),
+        message::matrix_market(
+            "rect.mtx",
+            "it is a Matrix Market file, which is not read yet",
+        ),
+        message::two_kinds(
+            "out.films",
+            "its first line, % bip, declares two kinds of node",
+        ),
         message::changed("transfers.csv"),
         message::invalid_keys("t.csv", &["0x1".to_owned()], 3, &call),
         message::column_clash("t.csv", "edges", &call),
