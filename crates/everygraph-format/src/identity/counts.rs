@@ -89,7 +89,7 @@ impl<'a, S: ByteSource + Sync> Counts<'a, S> {
             Self::Events(events) => Some(
                 events
                     .multiplicities_from(entry)
-                    .map_err(|_| Stop::Bad(node, "its events do not read"))?,
+                    .map_err(|_| Stop::BadCounts(node, "its events do not read"))?,
             ),
             _ => None,
         };
@@ -98,11 +98,13 @@ impl<'a, S: ByteSource + Sync> Counts<'a, S> {
             _ => None,
         };
         Ok(move |node| match (&mut events, &mut edges) {
-            (Some(events), _) => events.next().ok_or(Stop::Bad(node, "its events end early")),
+            (Some(events), _) => events
+                .next()
+                .ok_or(Stop::BadCounts(node, "its events end early")),
             (None, Some(edges)) => edges.next().map_err(|e| match e {
                 ColumnError::Read(e) => Stop::Read(e),
-                ColumnError::Invalid(what) => Stop::Bad(node, what),
-                _ => Stop::Bad(node, "the counts of its pairs do not read"),
+                ColumnError::Invalid(what) => Stop::BadCounts(node, what),
+                _ => Stop::BadCounts(node, "the counts of its pairs do not read"),
             }),
             (None, None) => Ok(1),
         })

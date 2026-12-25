@@ -14,7 +14,7 @@ use everygraph_format::columns::{
     Values as ColumnValues, write_column,
 };
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
-use everygraph_format::verify::{Depth, Report, verify};
+use everygraph_format::verify::{Depth, Problem, Report, verify};
 
 use crate::support;
 
@@ -308,6 +308,21 @@ fn the_largest_multiplicity_must_be_the_adjacency_s() {
     assert_eq!(ok, Vec::<String>::new());
     let found = summed(vec![1, 3, 2], vec![5, 1, 2], vec![5, 4, 2], "1");
     assert!(found.iter().any(|p| p.contains("its pairs 3")), "{found:?}");
+}
+
+/// The problem names the section that holds the wrong count, wherever the first pair with
+/// more than one row is.
+#[test]
+fn a_pair_of_no_row_is_a_problem_of_the_column_that_says_so() {
+    for edges in [[0, 1, 1], [2, 1, 0]] {
+        let sum = [("duplicates", "sum"), ("multiplicity.max", "2")];
+        let column = [(PAIR, "edges", Values::U64(edges.to_vec()))];
+        let report = graphs(&sum, &column, &[], &Memory::unlimited());
+        let of_none = |p: &&Problem| p.what.contains("a pair of 0 edges");
+        let found = report.problems.iter().find(of_none).unwrap();
+        let section = found.section.as_deref();
+        assert_eq!(section, Some("adjacency.out.pair/arrow/edges"), "{edges:?}");
+    }
 }
 
 #[test]

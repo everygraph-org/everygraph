@@ -616,7 +616,11 @@ fn check_adjacency<S: ByteSource + Sync>(
                 Ok(counts) => counts,
                 Err(ColumnError::Read(e @ ReadError::Backend(_))) => return Err(e),
                 Err(e) => {
-                    report.problem(Some(&index_name), e.to_string());
+                    let column = counts_section(base, summed);
+                    // Its record says that the graph has the column.
+                    let missing = file.get(&column).is_none();
+                    let section = if missing { &index_name } else { &column };
+                    report.problem(Some(section), e.to_string());
                     return Ok(None);
                 }
             }
@@ -633,6 +637,11 @@ fn check_adjacency<S: ByteSource + Sync>(
         Ok(scanned) => scanned,
         Err(Stop::Bad(node, what)) => {
             report.problem(Some(&data_name), format!("node {node}: {what}"));
+            return Ok(None);
+        }
+        Err(Stop::BadCounts(node, what)) => {
+            let section = counts_section(base, summed);
+            report.problem(Some(&section), format!("node {node}: {what}"));
             return Ok(None);
         }
         Err(Stop::Budget(_) | Stop::TooLarge(_)) => {

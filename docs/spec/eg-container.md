@@ -280,10 +280,11 @@ never computes the identity; `everygraph verify --deep` computes it from the lis
 compares. A file whose `adjacency.out.index` refers to no record, or to one without a
 well-formed `graph`, or whose `graph.sections` does not match, records no identity: no
 result is served from it or stored in it, and it must be built again. So is a summed graph
-without its column `edges`, and one whose `graph.sections` covers the index and the data
-alone: its identity leaves the multiplicities out. `everygraph verify --deep` finds no
-damage in such a file; it says that the identity was not checked, and that the file must
-be built again (exit status 0, `docs/ux-contract.md` § 6.4). A file without
+without its column `edges`, which `everygraph verify --deep` finds damaged, and one whose
+`graph.sections` covers the index and the data alone: its identity leaves the
+multiplicities out. In this last one `everygraph verify --deep` finds no damage; it says
+that the identity was not checked, and that the file must be built again (exit status 0,
+`docs/ux-contract.md` § 6.4). A file without
 `adjacency.out.index` holds no graph; its identity is that of the graph of no node,
 undirected.
 

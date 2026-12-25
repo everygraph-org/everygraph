@@ -182,7 +182,7 @@ impl From<FormatError> for DigestError {
 impl From<Stop> for DigestError {
     fn from(stop: Stop) -> Self {
         match stop {
-            Stop::Bad(node, what) => Self::List(node, what),
+            Stop::Bad(node, what) | Stop::BadCounts(node, what) => Self::List(node, what),
             Stop::Budget(refused) => Self::Budget(refused),
             Stop::TooLarge(bytes) => Self::TooLarge(bytes),
             Stop::Read(e) => Self::Read(e),

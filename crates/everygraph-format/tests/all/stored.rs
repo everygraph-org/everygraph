@@ -485,7 +485,10 @@ fn facts_take_no_part_in_the_lookup() {
     );
     assert!(
         key(&w, "op")
-            .describe(Domain::Nodes, [("x", Role::Value), ("x", Role::Node)])
+            .describe(
+                Domain::Nodes,
+                [("x", Role::Value), ("a", Role::Value), ("x", Role::Node)]
+            )
             .is_err()
     );
     assert!(
@@ -829,7 +832,7 @@ fn a_section_under_a_result_that_is_not_its_column_is_found() {
         nullable: false,
         data: Data::U32((0..N).map(Some).collect()),
     }];
-    for rest in ["", "arrow", "arrow/y", "layout/x/z", "zz"] {
+    for rest in ["", "arrow", "arrow/a", "arrow/y", "layout/x/z", "zz"] {
         let mut w = graph();
         let k = described(&w, "op", Domain::Nodes, &cols);
         write(&mut w, &k, &cols, &[]);

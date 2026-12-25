@@ -68,6 +68,8 @@ fn pair(u: u32, v: u32) -> u64 {
 pub(crate) enum Stop {
     /// A list is wrong: at this node, this.
     Bad(u32, &'static str),
+    /// The multiplicities of the pairs are wrong: at this node, this.
+    BadCounts(u32, &'static str),
     /// A buffer does not fit in the memory budget.
     Budget(InsufficientBudget),
     /// A buffer of this many bytes would pass the limit on a single allocation.
