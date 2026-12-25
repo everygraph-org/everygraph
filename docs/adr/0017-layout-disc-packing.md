@@ -144,9 +144,9 @@ map tree for every arm):
 | web-google | 3.7%, 0.322, 0.263 | 6.2%, 0.317, 0.258 | 9.2%, 0.296, 0.236 |
 
 Four rounds give 1.6 to 2.9 times the area and cost at most 1.6% of NP₁. (The two other
-columns have a coarser centre of the group, which takes up to a tenth off their areas.) They were chosen on
-these three graphs, between 0, 1, 2, 3, 4, 6, 8 and 24 rounds: 8 rounds cost up to 5% of
-NP₁ and 24 up to 39%. The small shares are products over 5 to 8 levels: the
+columns have a coarser centre of the group, which takes up to a tenth off their areas.) They
+were chosen on these three graphs, between 0, 1, 2, 3, 4, 6, 8 and 24 rounds: 8 rounds cost
+up to 5% of NP₁ and 24 up to 39%. The small shares are products over 5 to 8 levels: the
 children of a region cover 0.26 to 0.66 of it (mean by nodes, by graph and level).
 
 - *Not taken:* to grow each disc in place to its first contact. It keeps NP, but the area of
@@ -175,9 +175,11 @@ children and 64 nodes of a leaf by default, keep the cubic part of the solve sma
 
 **4. Memory: batches of leaves, and no spill.** The pairs inside the leaves are read in
 batches that fit the budget, one sequential pass over the lists for each batch, and the
-plan bounds the passes: 17 at the smallest budget. 1.2 times that budget gives 2 passes and
-at most 1.35 times gives one, so an external sort would save nothing at a budget that a user
-gives. The bytes do not depend on the budget.
+plan counts the passes. At the smallest budget a batch holds a sixteenth of the pairs, or
+the largest leaf when that is more, but whole leaves only: 17 passes on the five graphs
+measured, and up to about twice as many on a small graph, whose leaves fill the batches
+badly. 1.2 times that budget gives 2 passes and at most 1.35 times gives one, so an external
+sort would save nothing at a budget that a user gives. The bytes do not depend on the budget.
 
 **5. The measures on the product's map tree** (#67; exploratory times, deterministic
 metrics; `hcls` is the lab's layout of amendment 1, on the same tree; DRGraph as there):
@@ -201,8 +203,8 @@ NP@10 is on the regions of the deepest level and of the top level. 10-NN is the 
 with SNAP's communities, which roadNet-CA and web-google do not have. "Top edges" is the
 median length of the edges between top regions over that of a random pair. The orkut
 row of DRGraph is #175's, on the lab's own hierarchy: its NP@10 is left out and its top
-edges are between other regions. The 10-NN and Spearman of DRGraph on lj are #175's too. Four nodes to which DRGraph gave no place on web-google count at
-the centre.
+edges are between other regions. The 10-NN and Spearman of DRGraph on lj are #175's too. Four
+nodes to which DRGraph gave no place on web-google count at the centre.
 
 - **Against `hcls`:** NP@10 is higher at the deepest and the top level on the four graphs.
   Behind by at most 0.003 in NP₁ (web-google, orkut) and 0.002 in 10-NN. On lj both have no
@@ -213,8 +215,9 @@ the centre.
   narrower claim stands: distance between large regions carries little meaning.
 - **Cost** (exploratory, load average 19 to 68): orkut in 28.6, 17.4, 8.6, 4.4 and 2.3 s on
   1, 2, 4, 8 and 16 threads (medians of 3 interleaved rounds), 12 times faster on 16. Its
-  plan on 8 threads is 66.7 MiB at the least budget and 88.7 MiB for one pass, where the lab's layout held 1.2 GB. DRGraph took 155 s on
-  web-google and 351 s on roadNet-CA on 8 threads, the product 1 to 2 s.
+  plan on 8 threads is 66.7 MiB at the least budget and 88.7 MiB for one pass, where the
+  lab's layout held 1.2 GB. DRGraph took 155 s on web-google and 351 s on roadNet-CA on 8
+  threads, the product 1 to 2 s.
 
 ## Closed by
 

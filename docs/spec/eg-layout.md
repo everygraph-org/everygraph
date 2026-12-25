@@ -26,7 +26,7 @@ region whose disc on the map is `(X, Y, Z)` is `(X + Z·x, Y + Z·y, Z·r)` on t
 
 ## 3. Rules
 
-Of every stored value, taken exactly:
+Every stored value is finite. Of every value, taken exactly:
 
 1. `0 < r ≤ 1` and `x² + y² ≤ (1 − r)²`: a disc is inside its parent's.
 2. `(x − x')² + (y − y')² ≥ (r + r')²` for two children of one region, and for two nodes
@@ -39,6 +39,8 @@ is in the file; it lists the others as unchecked.
 
 ## 4. Decided here
 
+- **A pair has no direction**, as in the map tree: a node's place depends on the pairs inside
+  its leaf, and a pair in one of the two lists is one. A loop is none.
 - **The parent's frame**, not the map's: the precision does not fall with the depth, and a
   subtree is laid out, stored and checked alone.
 - **One radius for the nodes of a leaf**: they are equal, so a copy a node says nothing.

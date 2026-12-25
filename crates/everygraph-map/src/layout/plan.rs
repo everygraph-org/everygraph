@@ -59,7 +59,8 @@ pub struct Plan {
     pub stages: [Stage; 2],
     /// The bytes given to the pairs inside the leaves of one batch.
     pub pairs: u64,
-    /// The batches of leaves, each one pass over the graph's lists.
+    /// The batches of whole leaves, each one pass over the graph's lists: at the least budget
+    /// about 16 on a large graph, and nearly twice as many where the leaves are few.
     pub passes: u32,
     /// The most children of a region or nodes of a leaf.
     pub(super) widest: u32,
