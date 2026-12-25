@@ -27,8 +27,9 @@ everygraph-host = { path = "../everygraph-host" }
 everygraph-ingest = { path = "../everygraph-ingest", features = ["native"] }
 everygraph-io = { path = "../everygraph-io" }
 everygraph-kernels = { path = "../everygraph-kernels" }
-# One wheel for CPython 3.10 and later (DESIGN D19).
-pyo3 = { version = "0.30", features = ["abi3-py310", "extension-module"] }
+# Two stable-ABI wheels (DESIGN D19): `cp310-abi3`, and `cp315-abi3.abi3t` for free-threaded
+# Python too. The interpreter that builds decides which: maturin takes `abi3t` where it can.
+pyo3 = { version = "0.30", features = ["abi3-py310", "abi3t-py315", "extension-module"] }
 # Results cross into Python through the Arrow C stream interface (D19, #83): the arrays,
 # their FFI structs and the stream; `arrow-select` takes rows (head, top) and joins
 # chunks. No compute kernels.
