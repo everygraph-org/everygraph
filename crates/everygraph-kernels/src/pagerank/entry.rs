@@ -37,13 +37,7 @@ static PARAMS: [Param; 6] = [
          (unlike NetworkX)",
     )
     .range(Range::Real(0.0, f64::INFINITY)),
-    Param::choice(
-        "weight",
-        &["pairs", "edges"],
-        "pairs",
-        "what a connected pair counts: 1, or its number of edges",
-    )
-    .key_unless(Literal::Choice("pairs")),
+    Param::weight("what a connected pair counts: 1, or its number of edges"),
 ];
 
 const DAMPING: Arg<kind::Real> = Arg::new(&PARAMS, "damping");
@@ -51,7 +45,7 @@ const MAX_ITER: Arg<kind::Count> = Arg::new(&PARAMS, "max_iter");
 const PERSONALIZE: Arg<kind::Nodes> = Arg::new(&PARAMS, "personalize");
 const PRECISION: Arg<kind::Choice> = Arg::new(&PARAMS, "precision");
 const TOL: Arg<kind::Real> = Arg::new(&PARAMS, "tol");
-const WEIGHT: Arg<kind::Choice> = Arg::new(&PARAMS, "weight");
+const WEIGHT: Arg<kind::Weight> = Arg::new(&PARAMS, "weight");
 
 /// `PageRank`.
 pub(crate) static ENTRY: Entry = Entry::new(
@@ -67,11 +61,7 @@ pub(crate) static ENTRY: Entry = Entry::new(
 // A directed graph's ranks pull along its in-lists.
 .needs(|args, _| {
     let needs = Needs::OUT.with(Representation::InLists, Usage::Needs);
-    Ok(if edges(args) {
-        needs.with(Representation::Events, Usage::Needs)
-    } else {
-        needs
-    })
+    Ok(args.get(WEIGHT).needs(needs))
 });
 
 fn result(args: &Args, _: Shape) -> Schema {
@@ -100,14 +90,9 @@ fn low(args: &Args) -> bool {
     args.get(PRECISION) == "low"
 }
 
-fn edges(args: &Args) -> bool {
-    args.get(WEIGHT) == "edges"
-}
-
 /// Strengths (f64), the set of nodes with a kept loop of an undirected graph and a
 /// personalized run's seeds, and three rank arrays (`pagerank::pagerank`); the result is
-/// one of them. Counted edges are one f64 per entry of each list it reads, when some pair
-/// repeats.
+/// one of them. Weights are one f64 per entry of each list it reads.
 fn work(args: &Args, c: &Counts) -> Work {
     let f = if low(args) { 4 } else { 8 };
     let personal = args.get(PERSONALIZE).is_some();
@@ -125,7 +110,7 @@ fn work(args: &Args, c: &Counts) -> Work {
             &["node set"],
         ),
     ];
-    if edges(args) && c.repeats {
+    if c.weighted {
         let sides = 1 + u64::from(c.in_lists);
         holders.push(Holder::exact(
             "pair weights",
@@ -133,11 +118,11 @@ fn work(args: &Args, c: &Counts) -> Work {
             &["pair weights"],
         ));
     }
-    // The strengths read the lists unless the graph is directed and counts pairs (its
-    // degrees come from the index), and an undirected graph that counts edges reads them
-    // once more for its loops. An iteration reads the lists once; one may be enough
+    // The strengths read the lists unless the graph is directed and has no weights (its
+    // degrees come from the index), and an undirected graph with weights reads them once
+    // more for its loops. An iteration reads the lists once; one may be enough
     // when it may stop early (`pagerank::pagerank`).
-    let (undirected, counted) = (u64::from(!c.directed), u64::from(edges(args)));
+    let (undirected, weighted) = (u64::from(!c.directed), u64::from(c.weighted));
     let max_iter = u64::from(args.get(MAX_ITER));
     let first = if args.get(TOL) > 0.0 { 1 } else { max_iter }.min(max_iter);
     Work::one(
@@ -145,8 +130,8 @@ fn work(args: &Args, c: &Counts) -> Work {
         holders,
         1,
         vec![
-            Pass::scan("strengths", Times::exactly(counted | undirected)),
-            Pass::scan("loops", Times::exactly(counted * undirected)),
+            Pass::scan("strengths", Times::exactly(weighted | undirected)),
+            Pass::scan("loops", Times::exactly(weighted * undirected)),
             Pass::scan("iterations", Times::Between(first, max_iter)),
         ],
     )

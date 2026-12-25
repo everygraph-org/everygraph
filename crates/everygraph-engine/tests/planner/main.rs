@@ -498,7 +498,7 @@ impl Stored {
                 .needs(true)
                 .map_err(|u| RunError::Unsupported(planner::CannotRun::Declared(u)))?;
             if needs.reads(Representation::Projection) {
-                return alone(&self.projection(inn), op, false, None);
+                return self.on_projection(op, &self.projection(inn));
             }
             let (out, back) = (self.out.csr(), inn.csr());
             let mut output =

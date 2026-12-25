@@ -535,7 +535,7 @@ fn every_entry_declares_what_the_engine_reads() {
                     max_degree: 5,
                     directed,
                     in_lists,
-                    repeats: false,
+                    weighted: false,
                     workers: 2,
                 };
                 let work = call.work(&counts);
@@ -623,7 +623,7 @@ fn exact_holders_equal_what_runs_reserve() {
                 max_degree: g.max_degree,
                 directed: g.directed,
                 in_lists: plan.supply(Representation::InLists).is_some(),
-                repeats: g.repeats && plan.needs().reads(Representation::Events),
+                weighted: g.repeats && plan.needs().reads(Representation::Events),
                 workers: 1,
             };
             let report = budget.report();
@@ -668,7 +668,7 @@ fn every_representation_an_entry_declares_is_one_and_counted() {
         max_degree: 900,
         directed: false,
         in_lists: false,
-        repeats: false,
+        weighted: false,
         workers: 4,
     };
     let says = |d: &Derived| {
@@ -856,7 +856,7 @@ fn a_view_never_needs_more_than_its_parent() {
         max_degree: 1 << 12,
         directed: false,
         in_lists: false,
-        repeats: true,
+        weighted: true,
         workers: 8,
     };
     let views = [
@@ -873,7 +873,7 @@ fn a_view_never_needs_more_than_its_parent() {
             ..parent
         },
         Counts {
-            repeats: false,
+            weighted: false,
             ..parent
         },
         Counts {

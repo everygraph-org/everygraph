@@ -1,33 +1,58 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The section table and its chunked arrays (§ 5): what the map holds besides tiles.
+//! The section table, the second-level tables and their chunked arrays (§ 5.1, § 5.2,
+//! § 5.4): how an array is found and typed. What the arrays of version 1.0 are is in
+//! [`arrays`](super::arrays).
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use everygraph_core::{le, usize_of};
 
 use super::pmtiles::Span;
+use super::wide::Wide;
 use super::write::MapInfo;
-use super::{EgmapError, MAX_DECODED_BYTES, invalid, malformed};
+use super::{EgmapError, MAX_DECODED_BYTES, MIN_CHUNK_BYTES, invalid, malformed};
 
 const MAGIC: &[u8; 8] = b"EGMAPTBL";
 const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
 pub(super) const TABLE_HEADER: usize = 48;
 pub(super) const ENTRY: usize = 64;
-const NAME: usize = 32;
+pub(super) const NAME: usize = 32;
+/// The families whose arrays are listed in a second-level table (§ 5.4).
+pub(super) const FAMILIES: [&str; 4] = ["attributes", "layers", "measures", "time"];
+/// The most entries of a second-level table, which is one chunk.
+pub(super) const TABLE_ENTRIES: u32 = 16_384;
+
+/// The bytes that a chunk decodes to, but the last, which may hold fewer (§ 5.1).
+pub(super) const CHUNK_BYTES: RangeInclusive<usize> = MIN_CHUNK_BYTES..=MAX_DECODED_BYTES;
 
 /// The type of the values of an array.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Element {
     /// `u8`.
     U8 = 1,
-    /// `u32`, little-endian.
+    /// `u16`, little-endian, as every wider one.
+    U16 = 2,
+    /// `u32`.
     U32 = 3,
-    /// `u64`, little-endian.
+    /// `u64`.
     U64 = 4,
-    /// IEEE 754 binary32, little-endian; finite, and never −0.0.
+    /// IEEE 754 binary32; finite, and never −0.0.
     F32 = 5,
+    /// `i32`.
+    I32 = 6,
+    /// `i64`.
+    I64 = 7,
+    /// IEEE 754 binary64; finite, and never −0.0.
+    F64 = 8,
+    /// Entries of a second-level table (§ 5.4), which the reader and the writer keep to
+    /// themselves.
+    Table = 9,
+    /// A decimal's integer of at most 38 digits, in two's complement.
+    I128 = 10,
+    /// A decimal's integer of at most 76 digits, in two's complement of 32 bytes.
+    I256 = 11,
 }
 
 impl Element {
@@ -36,18 +61,80 @@ impl Element {
     pub const fn width(self) -> usize {
         match self {
             Self::U8 => 1,
-            Self::U32 | Self::F32 => 4,
-            Self::U64 => 8,
+            Self::U16 => 2,
+            Self::U32 | Self::F32 | Self::I32 => 4,
+            Self::U64 | Self::I64 | Self::F64 => 8,
+            Self::I128 => 16,
+            Self::I256 => 32,
+            Self::Table => ENTRY,
         }
     }
 
     fn from_code(code: u8) -> Option<Self> {
         Some(match code {
             1 => Self::U8,
+            2 => Self::U16,
             3 => Self::U32,
             4 => Self::U64,
             5 => Self::F32,
+            6 => Self::I32,
+            7 => Self::I64,
+            8 => Self::F64,
+            9 => Self::Table,
+            10 => Self::I128,
+            11 => Self::I256,
             _ => return None,
+        })
+    }
+
+    /// The integer that `bytes` start with, for an integer or decimal type.
+    pub(super) fn integer(self, bytes: &[u8]) -> Wide {
+        let bytes = &bytes[..self.width()];
+        match self {
+            Self::U8 | Self::U16 | Self::U32 | Self::U64 => Wide::unsigned(bytes),
+            _ => Wide::signed(bytes),
+        }
+    }
+
+    /// The number that `bytes` start with, when this is a type of floats.
+    pub(super) fn float(self, bytes: &[u8]) -> Option<f64> {
+        match self {
+            Self::F32 => Some(f32::from_le_bytes(le::array(bytes, 0)).into()),
+            Self::F64 => Some(f64::from_le_bytes(le::array(bytes, 0))),
+            _ => None,
+        }
+    }
+
+    /// Whether the value in `a` is above that in `b`.
+    pub(super) fn above(self, a: &[u8], b: &[u8]) -> bool {
+        match (self.float(a), self.float(b)) {
+            (Some(a), Some(b)) => a > b,
+            _ => self.integer(a).above(self.integer(b)),
+        }
+    }
+
+    /// Why `bytes`, whole values of this type, hold one that § 1 forbids, if one does: a
+    /// float that is not finite or is −0.0, or a decimal of too many digits.
+    pub(super) fn refuses(self, bytes: &[u8]) -> Option<&'static str> {
+        let mut values = bytes.chunks_exact(self.width());
+        let bad = match self {
+            Self::F32 => values.any(|c| {
+                let v = f32::from_le_bytes(le::array(c, 0));
+                !v.is_finite() || v.to_bits() == (-0.0_f32).to_bits()
+            }),
+            Self::F64 => values.any(|c| {
+                let v = f64::from_le_bytes(le::array(c, 0));
+                !v.is_finite() || v.to_bits() == (-0.0_f64).to_bits()
+            }),
+            Self::I128 | Self::I256 => {
+                let limit = Wide::ten_to(if self == Self::I128 { 38 } else { 76 });
+                values.any(|c| !Wide::signed(c).within(limit))
+            }
+            _ => false,
+        };
+        bad.then_some(match self {
+            Self::F32 | Self::F64 => "a float that is a NaN, an infinity or −0.0",
+            _ => "a decimal of more digits than its type holds",
         })
     }
 }
@@ -57,12 +144,65 @@ impl Element {
 pub enum Values<'a> {
     /// `u8` values.
     U8(&'a [u8]),
+    /// `u16` values.
+    U16(&'a [u16]),
     /// `u32` values.
     U32(&'a [u32]),
     /// `u64` values.
     U64(&'a [u64]),
     /// `f32` values.
     F32(&'a [f32]),
+    /// `i32` values.
+    I32(&'a [i32]),
+    /// `i64` values.
+    I64(&'a [i64]),
+    /// `f64` values.
+    F64(&'a [f64]),
+    /// Decimals of 16 bytes.
+    I128(&'a [i128]),
+    /// Decimals of 32 bytes, each little-endian in two's complement.
+    I256(&'a [[u8; 32]]),
+}
+
+/// Runs `$body` with `$v` bound to the slice of `$values`, whatever its type.
+macro_rules! each {
+    ($values:expr, $v:ident => $body:expr) => {
+        match $values {
+            Values::U8($v) => $body,
+            Values::U16($v) => $body,
+            Values::U32($v) => $body,
+            Values::U64($v) => $body,
+            Values::F32($v) => $body,
+            Values::I32($v) => $body,
+            Values::I64($v) => $body,
+            Values::F64($v) => $body,
+            Values::I128($v) => $body,
+            Values::I256($v) => $body,
+        }
+    };
+}
+
+/// The little-endian bytes of a value.
+trait Bytes: Copy {
+    fn put(self, out: &mut Vec<u8>);
+}
+
+macro_rules! bytes {
+    ($($t:ty),*) => {$(
+        impl Bytes for $t {
+            fn put(self, out: &mut Vec<u8>) {
+                out.extend_from_slice(&self.to_le_bytes());
+            }
+        }
+    )*};
+}
+
+bytes!(u8, u16, u32, u64, f32, i32, i64, f64, i128);
+
+impl Bytes for [u8; 32] {
+    fn put(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self);
+    }
 }
 
 impl Values<'_> {
@@ -71,53 +211,36 @@ impl Values<'_> {
     pub const fn element(&self) -> Element {
         match self {
             Self::U8(_) => Element::U8,
+            Self::U16(_) => Element::U16,
             Self::U32(_) => Element::U32,
             Self::U64(_) => Element::U64,
             Self::F32(_) => Element::F32,
+            Self::I32(_) => Element::I32,
+            Self::I64(_) => Element::I64,
+            Self::F64(_) => Element::F64,
+            Self::I128(_) => Element::I128,
+            Self::I256(_) => Element::I256,
         }
     }
 
     /// How many there are.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        match self {
-            Self::U8(v) => v.len(),
-            Self::U32(v) => v.len(),
-            Self::U64(v) => v.len(),
-            Self::F32(v) => v.len(),
-        }
-    }
-
-    /// Whether there are none.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.len() == 0
+    pub(super) const fn len(&self) -> usize {
+        each!(self, v => v.len())
     }
 
     /// Appends the little-endian bytes of values `range` to `out`.
     pub(super) fn append(&self, range: Range<usize>, out: &mut Vec<u8>) -> Result<(), EgmapError> {
-        match self {
-            Self::U8(v) => out.extend_from_slice(&v[range]),
-            Self::U32(v) => v[range]
-                .iter()
-                .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
-            Self::U64(v) => v[range]
-                .iter()
-                .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
-            Self::F32(v) => {
-                for x in &v[range] {
-                    if !x.is_finite() || x.to_bits() == (-0.0_f32).to_bits() {
-                        return Err(invalid("an f32 array holds a NaN, an infinity or −0.0"));
-                    }
-                    out.extend_from_slice(&x.to_le_bytes());
-                }
-            }
-        }
-        Ok(())
+        let start = out.len();
+        each!(self, v => v[range].iter().for_each(|x| x.put(out)));
+        self.element()
+            .refuses(&out[start..])
+            .map_or(Ok(()), |what| {
+                Err(invalid(format!("an array holds {what}")))
+            })
     }
 }
 
-/// One array of the section table (§ 5.1).
+/// One array of the section table or of a second-level table (§ 5.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
     /// Its name.
@@ -155,6 +278,33 @@ impl Section {
             .checked_mul(8)
             .and_then(|i| self.len.checked_sub(i))
     }
+
+    /// Its bytes in the file.
+    pub(super) fn span(&self) -> Span {
+        Span {
+            offset: self.offset,
+            len: self.len,
+        }
+    }
+
+    /// The span of the chunk whose index entries are `start` and `end`, relative to the
+    /// section.
+    pub(super) fn chunk_span(&self, start: u64, end: u64) -> Result<Range<u64>, EgmapError> {
+        let index = self.index_start().unwrap_or(0);
+        if start >= end || end > index {
+            return Err(malformed(format!(
+                "section {}: the chunk index does not increase within the section",
+                self.name
+            )));
+        }
+        Ok(start..end)
+    }
+
+    /// The decoded length chunk `i` must have.
+    pub(super) fn chunk_bytes(&self, i: u64) -> usize {
+        let r = self.values_of(i);
+        usize::try_from(r.end - r.start).unwrap_or(usize::MAX) * self.element.width()
+    }
 }
 
 /// Whether `name` may name a section: 1 to 32 bytes of `a`–`z`, `0`–`9`, `.`, `_`, `-`.
@@ -163,6 +313,28 @@ pub(super) fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+}
+
+/// The family whose second-level table lists the array `name`, if one does (§ 5.4).
+pub(super) fn family(name: &str) -> Option<&'static str> {
+    let (first, _) = name.split_once('.')?;
+    FAMILIES.into_iter().find(|&f| f == first)
+}
+
+/// The bytes of the entries of `sections`, which are in name order.
+pub(super) fn encode_entries<'a>(sections: impl IntoIterator<Item = &'a Section>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for s in sections {
+        let mut name = [0_u8; NAME];
+        name[..s.name.len()].copy_from_slice(s.name.as_bytes());
+        out.extend_from_slice(&name);
+        out.extend_from_slice(&[s.element as u8, 0, 0, 0]);
+        out.extend_from_slice(&s.chunk.to_le_bytes());
+        for v in [s.count, s.offset, s.len] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    out
 }
 
 pub(super) fn encode_table(info: &MapInfo, sections: &[Section]) -> Vec<u8> {
@@ -180,20 +352,11 @@ pub(super) fn encode_table(info: &MapInfo, sections: &[Section]) -> Vec<u8> {
     }
     out.extend_from_slice(&info.summary.to_le_bytes());
     out.extend_from_slice(&[0; 4]);
-    for s in sections {
-        let mut name = [0_u8; NAME];
-        name[..s.name.len()].copy_from_slice(s.name.as_bytes());
-        out.extend_from_slice(&name);
-        out.extend_from_slice(&[s.element as u8, 0, 0, 0]);
-        out.extend_from_slice(&s.chunk.to_le_bytes());
-        for v in [s.count, s.offset, s.len] {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-    }
+    out.extend_from_slice(&encode_entries(sections));
     out
 }
 
-/// The byte length of the table that starts `head`, or why it cannot be one.
+/// The byte length of the section table that starts `head`, all of which `head` holds.
 pub(super) fn table_len(head: &[u8]) -> Result<usize, EgmapError> {
     if head.len() < TABLE_HEADER || &head[..8] != MAGIC {
         return Err(EgmapError::Foreign(
@@ -209,20 +372,21 @@ pub(super) fn table_len(head: &[u8]) -> Result<usize, EgmapError> {
     usize_of(le::u32_at(head, 12))
         .checked_mul(ENTRY)
         .and_then(|e| e.checked_add(TABLE_HEADER))
-        .ok_or_else(|| malformed("a section table that does not fit"))
+        .filter(|&len| len <= head.len())
+        .ok_or_else(|| malformed("the section table does not end within the first 16 KiB"))
 }
 
-/// A parsed section table: the arrays of known element types, and the spans of the
-/// arrays skipped for an element type this version does not know (§ 5.1).
-pub(super) struct SectionTable {
-    pub info: MapInfo,
+/// The arrays of a table: those of known element types, and the name and the bytes of
+/// each one skipped for an element type that this version does not know (§ 5.1).
+#[derive(Debug, Default)]
+pub(super) struct Listed {
     pub sections: Vec<Section>,
-    pub skipped: Vec<Span>,
+    pub skipped: Vec<(String, Span)>,
 }
 
-/// Parses the table, given exactly its bytes, and checks it against a file of
-/// `file_len` bytes (§ 5.1, § 5.3).
-pub(super) fn parse_table(bytes: &[u8], file_len: u64) -> Result<SectionTable, EgmapError> {
+/// Parses the section table, given exactly its bytes, and checks it against a file of
+/// `file_len` bytes (§ 5.1).
+pub(super) fn parse_table(bytes: &[u8], file_len: u64) -> Result<(MapInfo, Listed), EgmapError> {
     if bytes[44..48] != [0; 4] {
         return Err(malformed("reserved section table bytes are not zero"));
     }
@@ -232,10 +396,25 @@ pub(super) fn parse_table(bytes: &[u8], file_len: u64) -> Result<SectionTable, E
         edges: le::u64_at(bytes, 32),
         summary: le::u32_at(bytes, 40),
     };
-    let mut sections: Vec<Section> = Vec::new();
-    let mut skipped = Vec::new();
+    if info.regions == 0 {
+        return Err(malformed("the section table counts no region"));
+    }
+    if let Some(what) = info.too_many() {
+        return Err(EgmapError::Unsupported(what));
+    }
+    Ok((info, parse_entries(&bytes[TABLE_HEADER..], file_len, None)?))
+}
+
+/// Parses the entries of the section table, or of the second-level table of `within`:
+/// names that increase, arrays inside the file, and each family in its own table (§ 5.4).
+pub(super) fn parse_entries(
+    bytes: &[u8],
+    file_len: u64,
+    within: Option<&str>,
+) -> Result<Listed, EgmapError> {
+    let mut listed = Listed::default();
     let mut last = "";
-    for e in bytes[TABLE_HEADER..].chunks_exact(ENTRY) {
+    for e in bytes.chunks_exact(ENTRY) {
         let raw = &e[..NAME];
         let used = raw.iter().position(|&b| b == 0).unwrap_or(NAME);
         let name = std::str::from_utf8(&raw[..used])
@@ -246,24 +425,28 @@ pub(super) fn parse_table(bytes: &[u8], file_len: u64) -> Result<SectionTable, E
             return Err(malformed("section names are not in increasing order"));
         }
         last = name;
-        let Some(element) = Element::from_code(e[32]) else {
-            // A later version's array: skipped, but still inside the file (§ 5.1).
-            let span = Span {
-                offset: le::u64_at(e, 48),
-                len: le::u64_at(e, 56),
-            };
-            if known(name).is_some()
-                || e[33..36] != [0; 3]
-                || span
-                    .offset
-                    .checked_add(span.len)
-                    .is_none_or(|end| end > file_len)
-            {
-                return Err(malformed(format!(
-                    "section {name}: an unknown element type"
-                )));
-            }
-            skipped.push(span);
+        let span = Span {
+            offset: le::u64_at(e, 48),
+            len: le::u64_at(e, 56),
+        };
+        let bad = |what: &str| Err(malformed(format!("section {name}: {what}")));
+        if e[33..36] != [0; 3] {
+            return bad("its reserved bytes are not zero");
+        }
+        let end = span.offset.checked_add(span.len);
+        if end.is_none_or(|end| end > file_len) {
+            return bad("it lies outside the file");
+        }
+        let element = Element::from_code(e[32]);
+        let table = element == Some(Element::Table);
+        if family(name) != within
+            || (within.is_some() && table)
+            || (within.is_none() && FAMILIES.contains(&name) && !table)
+        {
+            return bad("the arrays of a family are in its second-level table");
+        }
+        let Some(element) = element.filter(|_| !table || FAMILIES.contains(&name)) else {
+            listed.skipped.push((name.to_owned(), span));
             continue;
         };
         let s = Section {
@@ -271,120 +454,19 @@ pub(super) fn parse_table(bytes: &[u8], file_len: u64) -> Result<SectionTable, E
             element,
             chunk: le::u32_at(e, 36),
             count: le::u64_at(e, 40),
-            offset: le::u64_at(e, 48),
-            len: le::u64_at(e, 56),
+            offset: span.offset,
+            len: span.len,
         };
         let chunk_bytes = usize_of(s.chunk).checked_mul(element.width());
-        if e[33..36] != [0; 3]
-            || s.chunk == 0
-            || chunk_bytes.is_none_or(|b| b > MAX_DECODED_BYTES)
-            || s.index_start().is_none()
-            || s.offset.checked_add(s.len).is_none_or(|end| end > file_len)
-        {
-            return Err(malformed(format!("section {name} breaks a rule of § 5.1")));
+        if chunk_bytes.is_none_or(|b| !CHUNK_BYTES.contains(&b)) {
+            return bad("a chunk does not decode to 1 KiB to 1 MiB");
         }
-        sections.push(s);
-    }
-    check_known(&info, &sections)?;
-    Ok(SectionTable {
-        info,
-        sections,
-        skipped,
-    })
-}
-
-/// The arrays of the region table (§ 5.3), which every map has.
-pub(super) const REGION_TABLE: [&str; 7] = [
-    "regions.communities",
-    "regions.internal",
-    "regions.kind",
-    "regions.nodes",
-    "regions.parent",
-    "regions.partner",
-    "regions.volume",
-];
-
-/// The element type of an array this version defines (§ 5.3), or `None` for a name it
-/// does not know.
-fn known(name: &str) -> Option<Element> {
-    Some(match name {
-        "regions.kind" => Element::U8,
-        "regions.parent"
-        | "regions.communities"
-        | "regions.partner"
-        | "adjacency.targets"
-        | "matrix.pairs" => Element::U32,
-        "regions.nodes" | "regions.internal" | "regions.volume" | "adjacency.offsets"
-        | "matrix.offsets" | "matrix.weights" => Element::U64,
-        "positions" => Element::F32,
-        _ => return None,
-    })
-}
-
-pub(super) fn check_known(info: &MapInfo, sections: &[Section]) -> Result<(), EgmapError> {
-    let get = |name: &str| sections.iter().find(|s| s.name == name);
-    let count = |name: &str| match name {
-        "positions" => info.nodes.checked_mul(2),
-        "adjacency.offsets" => info.nodes.checked_add(1),
-        "matrix.offsets" => info.regions.checked_add(1),
-        "matrix.weights" => get("matrix.pairs").map(|s| s.count),
-        "adjacency.targets" | "matrix.pairs" => None,
-        _ => Some(info.regions),
-    };
-    if info.regions == 0 || REGION_TABLE.iter().any(|n| get(n).is_none()) {
-        return Err(malformed("the region table is missing"));
-    }
-    for s in sections {
-        if let Some(element) = known(&s.name)
-            && (s.element != element || count(&s.name).is_some_and(|c| c != s.count))
-        {
-            let name = &s.name;
-            return Err(malformed(format!(
-                "section {name} has the wrong type or length"
-            )));
+        if s.index_start().is_none() {
+            return bad("it is shorter than its chunk index");
         }
+        listed.sections.push(s);
     }
-    let together = |names: &[&str]| {
-        names.iter().all(|n| get(n).is_some()) || names.iter().all(|n| get(n).is_none())
-    };
-    if !together(&["adjacency.offsets", "adjacency.targets"])
-        || !together(&["matrix.offsets", "matrix.pairs", "matrix.weights"])
-    {
-        return Err(malformed("an array of a group is missing"));
-    }
-    if info.summary > 0
-        && sections.iter().any(|s| {
-            s.name == "positions"
-                || s.name.starts_with("adjacency.")
-                || s.name.starts_with("search.")
-        })
-    {
-        return Err(malformed("a summary map holds node-level sections"));
-    }
-    Ok(())
-}
-
-/// Checks the chunk index entries `start` and `end` of `section` (relative offsets)
-/// and gives the chunk's span relative to the section.
-pub(super) fn chunk_span(
-    section: &Section,
-    start: u64,
-    end: u64,
-) -> Result<Range<u64>, EgmapError> {
-    let index = section.index_start().unwrap_or(0);
-    if start >= end || end > index {
-        return Err(malformed(format!(
-            "section {}: the chunk index does not increase within the section",
-            section.name
-        )));
-    }
-    Ok(start..end)
-}
-
-/// The decoded length chunk `i` must have.
-pub(super) fn chunk_bytes(section: &Section, i: u64) -> usize {
-    let r = section.values_of(i);
-    usize::try_from(r.end - r.start).unwrap_or(usize::MAX) * section.element.width()
+    Ok(listed)
 }
 
 pub(super) fn index_bytes(offsets: &[u64]) -> Vec<u8> {

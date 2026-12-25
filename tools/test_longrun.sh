@@ -158,6 +158,22 @@ expect "@REF runs on origin's REF" "$(git rev-parse --short side) @side sizes" \
 expect "list says what runs, the queue and the last results" "running: nothing|queue:|last results:" \
   "$($lr list | grep -v '^  ' | paste -sd'|')"
 
+# A runner started from a worktree goes on when the worktree is removed.
+: >"$tmp/lr/results.txt"; : >"$tmp/ran"; rm -f "$tmp"/status-*
+echo '     Summary [   1.000s] 3 tests run: 3 passed, 0 skipped' >"$tmp/say-nextest"
+git worktree add -q --detach "$tmp/lane" dev
+touch "$tmp/hold"
+$lr add tier pr >/dev/null
+$lr add tier nightly >/dev/null
+"$tmp/lane/tools/longrun.sh" start >/dev/null
+await "$tmp/ran" "nextest"
+git worktree remove --force "$tmp/lane"
+rm "$tmp/hold"
+await "$tmp/lr/results.txt" "tier nightly"
+expect "a runner outlives the worktree that started it" \
+  "tier pr: ok tests=3 passed=3 exit=0|tier nightly: ok tests=3 passed=3 exit=0" "$(results)"
+flock "$tmp/lr/runner.lock" true
+
 # mutants diff last: the diff since the last `mutants diff` on dev that tested its mutants.
 : >"$tmp/lr/results.txt"
 git switch -q dev

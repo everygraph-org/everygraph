@@ -28,7 +28,7 @@ fn a_formula_is_its_sizes_times_their_counts() {
         max_degree: 3,
         directed: false,
         in_lists: false,
-        repeats: false,
+        weighted: false,
         workers: 13,
     };
     let sizes = [0, 1, 5];
@@ -243,13 +243,13 @@ fn counts() -> impl Strategy<Value = Counts> {
         1..=256_u64,
     )
         .prop_map(
-            |(nodes, entries, max_degree, [directed, in_lists, repeats], workers)| Counts {
+            |(nodes, entries, max_degree, [directed, in_lists, weighted], workers)| Counts {
                 nodes,
                 entries,
                 max_degree,
                 directed,
                 in_lists,
-                repeats,
+                weighted,
                 workers,
             },
         )

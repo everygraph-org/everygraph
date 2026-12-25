@@ -180,8 +180,10 @@ impl Header {
         let root = header.root;
         if root.offset != u64::try_from(HEADER_BYTES).unwrap_or(u64::MAX)
             || root.len == 0
-            || root.len > HEAD_BYTES
-            || root.end() > HEAD_BYTES
+            || root
+                .offset
+                .checked_add(root.len)
+                .is_none_or(|end| end > HEAD_BYTES)
         {
             return Err(malformed(
                 "the root directory must follow the header and end within the first 16384 bytes",
@@ -212,6 +214,9 @@ pub(super) struct Entry {
     pub len: u64,
     pub run: u64,
 }
+
+/// The least bytes of an entry in a directory: one in each of its four columns.
+pub(super) const ENTRY_BYTES: usize = 4;
 
 /// The uncompressed bytes of a directory (PMTiles v3 § 4).
 pub(super) fn encode_directory(entries: &[Entry]) -> Vec<u8> {
@@ -254,8 +259,7 @@ impl Cursor<'_> {
 pub(super) fn parse_directory(bytes: &[u8]) -> Result<Vec<Entry>, EgmapError> {
     let mut c = Cursor { bytes, at: 0 };
     let count = c.varint()?;
-    // Each entry takes at least one byte in each of its four columns.
-    if count > everygraph_core::widen(bytes.len()) / 4 {
+    if count > everygraph_core::widen(bytes.len() / ENTRY_BYTES) {
         return Err(malformed(format!(
             "a directory of {} bytes cannot hold {count} entries",
             bytes.len()
@@ -338,6 +342,20 @@ mod tests {
         let last = tiles_above(MAX_ZOOM + 1) - 1;
         assert!(tile_of_id(last).is_some());
         assert_eq!(tile_of_id(last + 1), None);
+    }
+
+    #[test]
+    fn an_offset_that_follows_is_one_zero_byte() {
+        let entry = |id, offset, len| Entry {
+            id,
+            offset,
+            len,
+            run: 1,
+        };
+        let entries = [entry(3, 0, 7), entry(4, 7, 5), entry(9, 20, 2)];
+        let bytes = encode_directory(&entries);
+        assert_eq!(bytes, [3, 3, 1, 5, 1, 1, 1, 7, 5, 2, 1, 0, 21]);
+        assert_eq!(parse_directory(&bytes).unwrap(), entries);
     }
 
     #[test]

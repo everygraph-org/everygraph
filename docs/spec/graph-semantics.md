@@ -223,16 +223,24 @@ incrementally, from what each append writes, never by a rescan of older runs:
   the events) — the one exception to the no-rescan rule —
   and a merge always recomputes them.
 
-A column is **clean** — usable as a weight or a cost by every operation — when
-`nan_count = 0`, `min ≥ 0` (or there is no value) and `sum` is finite. Since every value is
-then non-negative, every partial sum is at most `sum`, so no pair weight, strength or total
-can overflow. An operation on the whole graph decides from these statistics alone, before
-any work: a clean column is accepted without reading it; any other is refused with
-`InvalidInput` (exit status 3), naming the column and, from the statistics, the kind of
-bad value (negative, NaN, infinite, or a total too large to sum). On a view the check is
-made during the pass on the edges the view uses (`docs/api-sketch.md` § 2.13). NaN,
-infinite and negative values are stored as they are: they are refused only by the
-operations that need weights, and only when used.
+A column is **clean** — usable as a weight or a cost by every operation — when `nan_count =
+0`, `min ≥ 0` (or there is no value), and `sum` is 0 or from `2^-962` to `2^1022`. The
+column holds a pair of a directed graph once, and one of an undirected graph in the lists of
+both its ends. An operation can sum more: a pair of the projection at both its ends, and a
+kept loop twice (§ 3). Every value is non-negative, so every such partial sum is at most
+twice `sum`, but for the rounding of the pair weights: no pair weight, strength or total can
+overflow, and a total that is not 0 is large enough for `communities` to scale it to an
+integer. An operation on the whole graph decides from these statistics alone, before any
+work: a clean column is accepted without reading it; any other is refused with
+`InvalidInput` (exit status 3), naming the column and, from the statistics, the kind of bad
+value (negative, NaN, infinite, or a total too large or too small to sum). One thing the
+statistics do not hold: how far the smallest positive value is from the largest. PageRank's
+state holds weights that span a factor of about `2^2000`, or `2^240` with `precision="low"`,
+less one bit for each doubling of the entries; a column that spans more stops the run with
+the same `InvalidInput`, and nothing is kept. On a view the check is made during the pass on
+the edges the view uses (`docs/api-sketch.md` § 2.13). NaN, infinite and negative values are
+stored as they are: they are refused only by the operations that need weights, and only when
+used.
 
 ### 2.8 The ingest report
 
@@ -276,7 +284,10 @@ the undirected degree (Q1):
 - undirected graph, and the undirected projection of a directed graph:
   `A[u][v] = A[v][u] = w({u, v})` for u ≠ v, and `A[v][v] = 2·w({v, v})` for a kept
   loop. In the projection of a directed graph, `w({u, v}) = w((u, v)) + w((v, u))` when
-  weighted (Q9) and 1 when not; `w({v, v}) = w((v, v))`.
+  weighted (Q9) and 1 when not; `w({v, v}) = w((v, v))`. Each of the two weights is a pair's
+  sum, rounded once (§ 4.3), and their sum is rounded once more. So with decimal fractions
+  it can differ in the last bit from the weight of the same rows read as undirected, which
+  is rounded once: 0.1 and 0.2 one way and 0.3 back give 0.6000000000000001, not 0.6.
 
 **Degrees and strengths.** With `w = 1`:
 

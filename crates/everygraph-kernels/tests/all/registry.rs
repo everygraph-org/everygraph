@@ -463,7 +463,7 @@ fn supplies(needs: &Needs, directed: bool) -> Vec<Supply> {
     let supply = |projection, in_lists| Supply {
         projection,
         in_lists,
-        weights: weights && !projection,
+        weights,
     };
     if !directed {
         return vec![supply(false, false)];

@@ -15,6 +15,7 @@ use super::{
     RunCounts, Stage, Tier, advice, total,
 };
 use crate::represent::{self, Derived};
+use crate::weights::Weighs;
 
 /// Where a plan takes a representation from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,6 +355,7 @@ impl<'a> Choice<'a> {
     fn cost(&self, tier: Tier) -> cost::Cost {
         let on = cost::On {
             graph: self.graph,
+            weighs: Weighs::of(self.call, self.graph),
             threads: self.threads,
             tier,
             pages: self.machine.pages,

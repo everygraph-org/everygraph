@@ -36,6 +36,7 @@ use everygraph_core::{
     ReadMode, ReadModes,
 };
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
+use everygraph_format::columns::ColumnError;
 use everygraph_format::container::{Container, ContainerError, GraphIdentity};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw};
 pub use everygraph_kernels::operation::Unsupported;
@@ -50,6 +51,7 @@ pub use everygraph_kernels::result::{
 
 use crate::planner::{self, CannotRun, Request, Supply, Tier};
 use crate::represent::{self, Builder, DERIVED, Encoded};
+use crate::weights::{self, Weights};
 pub use results::{kept, key, run_json, store, stored};
 use timed::Timed;
 
@@ -92,6 +94,12 @@ impl From<ContainerError> for RunError {
 
 impl std::error::Error for RunError {}
 
+impl From<ColumnError> for RunError {
+    fn from(e: ColumnError) -> Self {
+        Self::Stored(e.into())
+    }
+}
+
 impl From<Error> for RunError {
     fn from(e: Error) -> Self {
         Self::Kernel(e)
@@ -131,7 +139,8 @@ pub struct FileAdjacency<'a, S: ByteSource> {
     /// holds one, held in memory: the streamed regime reads the out-lists only.
     pub inn: Option<(&'a AdjacencyIndex, &'a (dyn ByteSource + Sync))>,
     /// The events of the entries of the out- and of the in-adjacency, when some pair
-    /// repeats; `None`: every entry is one edge. A call that reads weights counts them.
+    /// repeats: a call that weighs a pair by its number of edges counts them. `None`: no
+    /// pair repeats, or the caller runs no such call.
     pub events: [Option<&'a AdjacencyEvents<'a>>; 2],
     /// Whether the graph is directed.
     pub directed: bool,
@@ -317,10 +326,10 @@ impl Session {
 /// # Errors
 ///
 /// [`RunError::Refused`] for a plan that does not fit, for a run that does not fit with
-/// what it counted at its checkpoint, and for a kept result that the file no longer
-/// serves; [`RunError::Threads`]; [`RunError::Kernel`] with
-/// [`Error::Invalid`] when a data part is not in memory and the plan does not stream
-/// it; the errors of [`run`] and [`stored`].
+/// what it counted at its checkpoint, for weights that its kernel finds too far apart for
+/// its state, and for a kept result that the file no longer serves; [`RunError::Threads`];
+/// [`RunError::Kernel`] with [`Error::Invalid`] when a data part is not in memory and the
+/// plan does not stream it; the errors of [`run`] and [`stored`].
 pub fn execute<S: ByteSource + Sync>(
     plan: &planner::Plan,
     lists: &FileAdjacency<'_, S>,
@@ -392,7 +401,12 @@ pub fn execute_then<S: ByteSource + Sync, T>(
             Ok(ran) => ran,
             Err(e) => {
                 let Some(refusal) = gate.refusal() else {
-                    return Err(e);
+                    return Err(match e {
+                        RunError::Kernel(Error::Spread) => {
+                            RunError::Refused(Box::new(planner::Refusal::spread(call)))
+                        }
+                        e => e,
+                    });
                 };
                 session.drop_beside(plan);
                 return Err(RunError::Refused(refusal));
@@ -405,6 +419,12 @@ pub fn execute_then<S: ByteSource + Sync, T>(
             in_lists: plan.reads(Representation::InLists),
         };
         let mut table = Table::new(call.result(shape), ran.output, lists.index.nodes())?;
+        // The digests are those of the file that the run read: the one at its path when the
+        // result is stored may be another.
+        if let Some(column) = weights::input(lists.file, call, lists.directed)? {
+            let digest = lists.file.column_digest(&column)?;
+            table.inputs.push((column, digest));
+        }
         let end = clock.map(read);
         let cpu = match (first, end) {
             (Some((_, Some(a))), Some((_, Some(b)))) => Some(b.saturating_sub(a)),
@@ -549,7 +569,7 @@ struct Lists<'a, S: ByteSource> {
     gate: &'a Gate<'a>,
 }
 
-impl<S: ByteSource> Lists<'_, S> {
+impl<S: ByteSource + Sync> Lists<'_, S> {
     /// Whether a reader of these `needs` reads `rep`, one that the plan supplies.
     fn reads(&self, needs: &Needs, rep: Representation) -> bool {
         needs.uses(rep) && self.plan.supply(rep).is_some()
@@ -590,30 +610,45 @@ impl<S: ByteSource> Lists<'_, S> {
         (needs, kernel, args): (&Needs, &dyn KernelRunner<T>, &Args),
         own: &[Own<'_>],
         session: &Session,
-    ) -> Result<(T, u64), Error> {
+    ) -> Result<(T, u64), RunError> {
         let (settings, directed) = (self.plan.settings(), self.file.directed);
-        let weights = |events| {
-            let counted = needs.uses(Representation::Events);
-            edge_weights(counted, events, self.memory)
+        let weighs = weights::weighs(needs).then(|| self.plan.weighs());
+        let weights = weighs.map(|w| Weights::of(self.file, w, needs, self.memory));
+        let weights = weights.transpose()?;
+        let of_entries = |inn, index| match &weights {
+            Some(weights) => weights.of_entries(inn, index),
+            None => Ok(None),
         };
         let Some(out) = &self.out else {
             let copy = session.get::<Raw<'static>>(Representation::Raw);
             let copy = copy.ok_or(Error::Invalid("no raw copy"))?;
-            let weights = weights(self.file.events[0])?;
+            let weights = of_entries(false, self.file.index)?;
             return self.alone((kernel, args), copy, directed, weights.as_ref(), own);
         };
         if self.reads(needs, Representation::Projection) {
             let both = self.lists(Representation::Projection, session)?;
-            return self.alone((kernel, args), &Compressed::new(both), false, None, own);
+            let weights = match &weights {
+                Some(weights) => {
+                    let out = adjacency(self.file.index, self.file.data)?;
+                    let inn = self.lists(Representation::InLists, session)?;
+                    weights.of_projection(both.index(), &out, &inn)?
+                }
+                None => None,
+            };
+            let both = Compressed::new(both);
+            return self.alone((kernel, args), &both, false, weights.as_ref(), own);
         }
-        let weights_out = weights(self.file.events[0])?;
+        let weights_out = of_entries(false, self.file.index)?;
         if !self.reads(needs, Representation::InLists) {
             return self.alone((kernel, args), out, directed, weights_out.as_ref(), own);
         }
-        let weights_in = weights(self.file.events[1])?;
-        let inn = match self.file.supplied(self.plan, Representation::InLists) {
-            Some((index, data)) => Compressed::mapped(index, data)?,
-            None => Compressed::new(self.lists(Representation::InLists, session)?),
+        let (inn, weights_in) = match self.file.supplied(self.plan, Representation::InLists) {
+            Some((index, data)) => (Compressed::mapped(index, data)?, of_entries(true, index)?),
+            // Those that are built have weights only where each is 1 (`cannot_run`).
+            None => (
+                Compressed::new(self.lists(Representation::InLists, session)?),
+                None,
+            ),
         };
         EdgeMap::with_pair(out, &inn, self.memory, settings, |o, i| {
             let lanes = KernelInput {
@@ -625,8 +660,9 @@ impl<S: ByteSource> Lists<'_, S> {
                     .weighted([weights_out.as_ref(), weights_in.as_ref()])
             };
             let made = kernel.compressed(args, &lanes, self.memory)?;
-            Ok((made, o.scans() + i.scans()))
+            Ok::<_, Error>((made, o.scans() + i.scans()))
         })?
+        .map_err(RunError::Kernel)
     }
 
     /// Runs `kernel` with `args` on the lists `source` of a graph that is `directed` or
@@ -638,16 +674,17 @@ impl<S: ByteSource> Lists<'_, S> {
         directed: bool,
         weights: Option<&NodeArray<f64>>,
         own: &[Own<'_>],
-    ) -> Result<(T, u64), Error> {
+    ) -> Result<(T, u64), RunError> {
         let settings = self.plan.settings();
-        EdgeMap::with(source, self.memory, settings, |p| {
+        let ran = EdgeMap::with(source, self.memory, settings, |p| {
             let lanes = KernelInput::out(&p, directed)
                 .with_settings(settings)
                 .with_checkpoint(self.gate)
                 .with_own(own)
                 .weighted([weights, None]);
             Ok((L::run(kernel, args, &lanes, self.memory)?, p.scans()))
-        })
+        });
+        ran.map_err(RunError::Kernel)
     }
 }
 
@@ -734,7 +771,7 @@ fn compute<S: ByteSource + Sync>(
                 let from = from
                     .map(|&rep| edges.lists(rep, session))
                     .collect::<Result<Vec<_>, _>>()?;
-                build(&out, &from, memory)
+                build(&out, &from, memory).map_err(RunError::Kernel)
             }
             Builder::Own(own) => {
                 let built = edges.run((&d.from, own.build, &Args::NONE), &[], session);
@@ -795,32 +832,6 @@ fn adjacency<'a>(
         .as_slice()
         .ok_or(Error::Invalid("the data part is not in memory"))?;
     Adjacency::new(index, bytes).map_err(Error::Format)
-}
-
-/// The weight of each entry, its number of edges from `events`, when the call `counts`
-/// them and some pair repeats: written in parallel, each task decoding its own entries.
-fn edge_weights(
-    counts: bool,
-    events: Option<&AdjacencyEvents<'_>>,
-    memory: &Memory,
-) -> Result<Option<NodeArray<f64>>, Error> {
-    let Some(events) = events.filter(|_| counts) else {
-        return Ok(None);
-    };
-    let entries = usize::try_from(events.entries())
-        .map_err(|_| Error::Invalid("more entries than the address space"))?;
-    events.check().map_err(Error::Format)?;
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a count of events, exact below 2^53"
-    )]
-    let w = NodeArray::try_from_chunks(memory, "pair weights", entries, |range| {
-        events
-            .multiplicities_from(range.start as u64)
-            .expect("checked above")
-            .map(|m| m as f64)
-    })?;
-    Ok(Some(w))
 }
 
 /// Runs `call` on `lanes` within `memory`, through its entry's kernel. On a directed

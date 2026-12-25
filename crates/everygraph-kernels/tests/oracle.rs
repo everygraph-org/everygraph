@@ -460,7 +460,7 @@ fn unregistered<S: Source>(
                 max_degree: (0..p.n).map(|v| po.source().degree(v)).max().unwrap_or(0),
                 directed: p.directed,
                 in_lists: false,
-                repeats: false,
+                weighted: false,
                 workers: config.threads as u64,
             };
             let queues = counts.workers * (FUSE.next_power_of_two() * 4) as u64;
