@@ -45,7 +45,7 @@ use everygraph_format::columns::{
 };
 use everygraph_format::container::{Container, Kind as Section, Provenance, ResultKey, Writer};
 use everygraph_format::identity;
-use everygraph_format::verify::{Depth, verify};
+use everygraph_format::verify::{Depth, Problem, verify};
 use everygraph_io::faults::{FaultPlan, Faulty};
 use everygraph_kernels::edge_map::{Error, Settings, block_nodes};
 use everygraph_oracle::corpus::{PYTHON_MAX_NODES, Tier, entries};
@@ -784,6 +784,35 @@ fn a_sum_is_exact_up_to_the_end_of_its_type_and_refused_past_it() {
     assert_eq!(sum, [u64::MAX, u64::MAX - 1], "-2^64 - 1");
 }
 
+/// Trees whose regions cannot be walked, each refused by both results.
+#[test]
+fn a_tree_that_is_not_numbered_breadth_first_is_refused() {
+    let g = graph(3, false, KEPT_LOOPS, &[(0, 1), (1, 2)]);
+    let (bytes, tree) = stored(&g, &Weights::of(0, 2), &Nodes::of(3), &deep());
+    let memory = Memory::unlimited();
+    let numbered = "not numbered breadth first";
+    for (parents, leaf, what) in [
+        // The root's parent is not the root; a region is its own parent, comes before its
+        // parent, or between the children of another.
+        (&[1, 0, 0][..], [1, 2, 2], numbered),
+        (&[0, 1, 1], [2, 2, 2], numbered),
+        (&[0, 2, 0], [1, 1, 1], numbered),
+        (&[0, 0, 0, 2, 1], [3, 4, 4], numbered),
+        (&[0, 0, 1], [2, 1, 2], "a node in a region with children"),
+    ] {
+        let bytes = by_hand(&bytes, &tree, parents, &leaf);
+        let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+        let map = StoredMap::find(&file, &tree).unwrap().unwrap();
+        let settings = Settings::default();
+        let m = measure::measure(&file, &map, &Counted::Pairs, &memory, settings);
+        let [by_category, by_score] =
+            kept().map(|k| summary::summarize(&file, &map, &k, &memory).unwrap_err());
+        for e in [m.unwrap_err(), by_category, by_score] {
+            assert!(e.to_string().contains(what), "{parents:?}: {e}");
+        }
+    }
+}
+
 /// `bytes`, a graph file, with more columns that `add` writes.
 fn with_columns(bytes: &[u8], add: impl FnOnce(&mut File)) -> Vec<u8> {
     let mut w = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
@@ -1218,6 +1247,14 @@ fn check_finds_a_wrong_root() {
         let found = problems.iter().any(|p| p.what.contains(what));
         assert_eq!(found, !what.is_empty(), "{at}, {value}: {problems:?}");
     }
+    for key in [pairs, score] {
+        let problems = checked(&reheaded(&bytes, key, |head| head.push(0))).problems;
+        let what = "a root that cannot be";
+        assert!(
+            problems.iter().any(|p| p.what.contains(what)),
+            "{problems:?}"
+        );
+    }
 }
 
 /// The amounts of an undirected graph under the names of a directed one. The tree has as many
@@ -1252,6 +1289,32 @@ fn check_finds_amounts_of_the_other_direction() {
         problems.iter().any(|p| p.what.contains(what)),
         "{problems:?}"
     );
+}
+
+/// Two trees in one file: each result is checked against the one its record names.
+#[test]
+fn check_takes_the_tree_of_each_result() {
+    let g = graph(6, false, KEPT_LOOPS, &[(0, 1), (1, 2), (3, 4), (0, 5)]);
+    let (bytes, deep) = stored(&g, &Weights::of(0, g.rows()), &Nodes::of(6), &deep());
+    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+    let map = StoredMap::find(&file, &deep).unwrap().unwrap();
+    let flat = map::key(file.graph_identity().unwrap(), &MapOptions::default()).unwrap();
+    let both = Parts::of(&map, &file, &deep).written(&bytes, &flat);
+    let mut both = by_hand(&both, &flat, &[0, 0, 0], &[1, 2, 1, 2, 1, 2]);
+    let mut keys = Vec::new();
+    for tree in [&deep, &flat] {
+        let (bytes, more) = with_results(&both, tree, &Memory::unlimited());
+        both = bytes;
+        keys.extend(more);
+    }
+    let report = checked(&both);
+    // The tree made by hand has not the counts of the graph; that is another check.
+    let wrong = |p: &&Problem| p.what.contains("that are not those");
+    assert_eq!(report.problems.iter().find(wrong).map(|p| &p.what), None);
+    for key in &keys {
+        let name = key.section_name().unwrap();
+        assert!(!report.unchecked.iter().any(|u| u.starts_with(&name)));
+    }
 }
 
 /// A file that is read, not held in memory: its results are not checked, and not wrong.

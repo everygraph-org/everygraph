@@ -1488,7 +1488,7 @@ pub fn forged(bytes: &[u8], key: &ResultKey, name: &str, section: Vec<u8>) -> Ve
 }
 
 /// `bytes` with the root of the result of `key` changed by `head`.
-pub fn reheaded(bytes: &[u8], key: &ResultKey, head: impl Fn(&mut [u64])) -> Vec<u8> {
+pub fn reheaded(bytes: &[u8], key: &ResultKey, head: impl Fn(&mut Vec<u64>)) -> Vec<u8> {
     rewritten(bytes, key, head, |_, _| {})
 }
 
@@ -1497,7 +1497,7 @@ pub fn reheaded(bytes: &[u8], key: &ResultKey, head: impl Fn(&mut [u64])) -> Vec
 fn rewritten(
     bytes: &[u8],
     key: &ResultKey,
-    change_root: impl Fn(&mut [u64]),
+    change_root: impl Fn(&mut Vec<u64>),
     change: impl Fn(&str, &mut Vec<u8>),
 ) -> Vec<u8> {
     let source = MemorySource::new(bytes.to_vec());

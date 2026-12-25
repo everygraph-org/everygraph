@@ -521,6 +521,14 @@ mod tests {
     }
 
     #[test]
+    fn a_count_is_a_u64_and_nothing_else() {
+        let of = |sum: &[u64]| amount(sum, AmountType::Uint64, 0);
+        assert_eq!(of(&[u64::MAX, 0]), Some([u64::MAX, 0, 0, 0]));
+        assert_eq!(of(&[0, 1]), None, "2^64");
+        assert_eq!(of(&[u64::MAX, u64::MAX]), None, "-1");
+    }
+
+    #[test]
     fn a_type_has_a_code_and_comes_back_from_it() {
         for (ty, code) in [
             (AmountType::Uint64, [0, 0]),
