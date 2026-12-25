@@ -328,7 +328,9 @@ lists (rule R8 of `docs/research/review-2026-12/r9-dynamic/synthesis.md` § 3):
 
 - a property column: `name` its column section (`<scope>/arrow/<column>`; for a column of
   the in-adjacency, the same column of the out-adjacency), `bytes` 0, `modified` not
-  known, `algorithm` `"eg-column"`, `digest` the column's 32-byte digest;
+  known, `algorithm` `"eg-column"`, `digest` the column's 32-byte digest in the file that
+  the operation read, which another may have replaced by the time the result is stored: a
+  writer does not add a result to a file whose column has another digest;
 - a section of the file, a stored result above all, in the order the operation read them
   (a layout reads a hierarchy, a hierarchy a community partition): `name` the section it
   read, `bytes` its length, `modified` not known, `algorithm` `"eg-section"`, `digest`
@@ -513,6 +515,13 @@ the same bits (Rust's `{}`), never with a fixed number of digits. A set of nodes
 result's key (`personalize` of PageRank) is written as its count, the word `nodes`, and
 the first 16 bytes of the BLAKE3 hash of its node numbers in order, each 4 bytes
 little-endian, in lowercase hexadecimal (32 digits). Two sets of one count have two keys.
+The parameter `weight` is `edges`, or for a column of the edges the word `column`, a space
+and the column's name, so that a column named `edges` has a key of its own; it is left out
+when each pair weighs 1. A result that depends on a column of the pairs (the one that
+`weight` names, or with `edges` the column `edges` of a graph read with `duplicates="sum"`)
+names the column's section in the out-adjacency as an input. A reader does not serve a
+result that depends on such a column and does not name it: a build that did not read the
+column made it.
 
 ## 7. Reading
 

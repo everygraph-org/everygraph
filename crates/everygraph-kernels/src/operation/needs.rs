@@ -2,7 +2,7 @@
 
 //! What an operation reads.
 
-use super::{Derived, Literal};
+use super::{Derived, Literal, Weight};
 
 /// A representation of a graph that a call reads besides its out-lists. The engine
 /// provides it from the file, from what the session keeps, or by building it.
@@ -22,14 +22,17 @@ pub enum Representation {
     /// both lists without merging them. The engine adds it to the result as the column
     /// [`Representation::DEGREE`].
     Degrees,
-    /// The events of each entry, when a pair repeats: [`KernelInput::weights`].
+    /// The number of edges of the pair of each entry, when it is not 1 for every entry:
+    /// [`KernelInput::weights`]. In the projection a pair counts the edges of both
+    /// directions.
     ///
     /// [`KernelInput::weights`]: super::KernelInput::weights
     Events,
-    /// The values of the edge property that the call's [`Type::Property`] parameter
-    /// names: [`KernelInput::weights`].
+    /// The sum over the pair of each entry of the column that the call names
+    /// ([`Args::column`]), when it is not 1 for every entry: [`KernelInput::weights`]. In
+    /// the projection a pair sums both directions.
     ///
-    /// [`Type::Property`]: super::Type::Property
+    /// [`Args::column`]: super::Args::column
     /// [`KernelInput::weights`]: super::KernelInput::weights
     Property,
     /// One that an entry declares ([`Needs::own`]), which only its kernels understand:
@@ -179,5 +182,23 @@ impl Needs {
         self.reads(Representation::Projection)
             || self.get(Representation::InLists) == Usage::Needs
             || self.own.iter().any(|d| d.needs.requires_in())
+    }
+}
+
+impl Weight<'_> {
+    /// `needs`, and what the engine reads to give the weights: a pair of the projection
+    /// weighs what its entries in the out- and in the in-lists weigh together.
+    #[must_use]
+    pub fn needs(self, needs: Needs) -> Needs {
+        let read = match self {
+            Self::Pairs => return needs,
+            Self::Edges => needs.with(Representation::Events, Usage::Needs),
+            Self::Column(_) => needs.with(Representation::Property, Usage::Needs),
+        };
+        if needs.uses(Representation::Projection) {
+            read.with(Representation::InLists, Usage::Needs)
+        } else {
+            read
+        }
     }
 }

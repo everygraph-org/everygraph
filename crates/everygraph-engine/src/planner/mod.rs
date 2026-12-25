@@ -153,6 +153,7 @@ pub use view::{ViewForm, materialized_bytes, view_form};
 
 use crate::represent::{self, Derived, Kept};
 use crate::run;
+use crate::weights::{self, Weighs};
 
 /// A plan (ux-contract § 3.2): what an operation will do and cost, or why it cannot.
 #[derive(Clone, Debug)]
@@ -304,14 +305,15 @@ fn cannot_run(call: &Call, graph: &GraphFacts, plan: &Plan) -> Option<CannotRun>
     let requires_in = graph.directed && needs.requires_in();
     let reads_in = requires_in || (graph.has_in() && needs.reads_in());
     let builds_in = requires_in && !graph.has_in();
+    let weighs = Weighs::of(call, graph);
     if let Some(refused) = run::unsupported(call, graph.directed) {
         Some(CannotRun::Declared(refused))
-    } else if !cost::one_segment(graph, needs) {
+    } else if let Some(refused) = weights::refused(call, graph) {
+        Some(refused)
+    } else if !cost::one_segment(graph, needs, weighs) {
         Some(CannotRun::Segmented)
     } else if !plan.bounded() && call.entry().sheet.stability == Stability::Stable {
         Some(CannotRun::NoBound)
-    } else if needs.uses(Representation::Property) {
-        Some(CannotRun::NoProperty)
     } else if plan.tier == Tier::Raw && !cost::raw_fits(graph) {
         Some(CannotRun::NoRawCopy)
     } else if plan.tier == Tier::Raw && reads_in {
@@ -324,7 +326,7 @@ fn cannot_run(call: &Call, graph: &GraphFacts, plan: &Plan) -> Option<CannotRun>
         Some(CannotRun::NoRegime)
     } else if builds_in && !represent::transposable(graph) {
         Some(CannotRun::NoTranspose)
-    } else if builds_in && needs.uses(Representation::Events) && graph.repeats {
+    } else if builds_in && weighs != Weighs::One {
         Some(CannotRun::NoBuiltWeights)
     } else {
         None
@@ -373,6 +375,11 @@ impl Plan {
     #[must_use]
     pub fn call(&self) -> &Call {
         &self.call
+    }
+
+    /// Where the run reads what a pair weighs, when its call weighs one.
+    pub(crate) fn weighs(&self) -> Weighs<'_> {
+        Weighs::of(&self.call, &self.graph)
     }
 
     /// What the call reads of the graph.

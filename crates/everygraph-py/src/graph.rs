@@ -533,6 +533,7 @@ impl Shared {
             op.needs(self.file().directed())
                 .is_ok_and(|n| n.reads(Representation::Projection)),
         )?;
+        info.set_item("weight", op.weight())?;
         info.set_item("peak_memory_bytes", peak)?;
         info.set_item("cached", kept)?;
         Ok((Some(table), info))

@@ -594,6 +594,27 @@ def test_degrees_count_distinct_neighbors(tmp_path, small):
     assert degree == {0: 1, 1: 2, 2: 1}
 
 
+def test_a_pair_counts_its_edges_by_default_whatever_its_file_holds(tmp_path):
+    """The rows that `duplicates="sum"` adds up, and on a directed graph the arcs of both
+    directions (`docs/spec/graph-semantics.md` § 3, § 4.1). `a`, whose edge to `b` is there
+    four times, has the rank of its rows kept one by one; the ring with one arc back has the
+    modularity 4/7 - (6² + 4² + 4²)/14². It fails when the default asks for pairs that weigh 1
+    on a file without events."""
+    path = write_edges(tmp_path / "rows.csv", [("a", "b")] * 4 + [("b", "c")], header=None)
+    summed, events = (eg.read(path, duplicates=d, out=tmp_path / f"{d}.eg", progress=False) for d in ("sum", "events"))
+    ring = eg.read(write_edges(tmp_path / "ring.csv", ["ab", "bc", "cd", "de", "ef", "fa", "ba"], header=None),
+                   directed=True, progress=False)
+    for weight, declared, rank, modularity in [(True, "edges", 0.3808, 0.2245), (False, None, 0.2568, 0.1667)]:
+        ranks = summed.pagerank(weight=weight, progress=False)
+        first = pa.table(ranks).to_pylist()[0]
+        assert first == {"node": "a", "pagerank": pytest.approx(rank, abs=5e-5)}
+        if weight:
+            assert pa.table(ranks).to_pydict() == pa.table(events.pagerank(progress=False)).to_pydict()
+        found = ring.communities(weight=weight, progress=False)
+        assert found.meta["modularity"] == pytest.approx(modularity, abs=5e-5)
+        assert (ranks.meta["weight"], found.meta["weight"]) == (declared, declared)
+
+
 @pytest.mark.parametrize("name,multi", directed_graphs()[:3])
 def test_the_plan_bounds_what_a_call_reserves(tmp_path, name, multi):
     path = write_edges(tmp_path / f"{name}.csv", list(multi.edges()), header="from,to")

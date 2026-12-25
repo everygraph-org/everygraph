@@ -12,7 +12,7 @@ use everygraph_core::{AccessHint, NoDirect, SystemMemory};
 use serde_json::{Map, Value, json};
 
 use everygraph_kernels::operation::{
-    Call, Literal, Representation, Stability, Times, Value as Arg,
+    Call, Literal, Param, Representation, Stability, Times, Value as Arg,
 };
 use everygraph_kernels::result::regime_name;
 
@@ -22,6 +22,7 @@ use super::{
     Way, WayNote,
 };
 use crate::represent::{self, Read};
+use crate::weights::BadWeights;
 
 /// The step between two budgets that can be typed (P-14), at `bytes`: one unit of their
 /// second significant digit.
@@ -117,6 +118,7 @@ impl Refusal {
             error,
             operation,
             cause,
+            column: None,
             shortfall,
             machine_memory_bytes,
             ways_forward,
@@ -125,6 +127,14 @@ impl Refusal {
         };
         refusal.why = refusal.cause_json().to_string();
         refusal
+    }
+
+    /// The run of `call` found the weights of its column too far apart for its state.
+    pub(crate) fn spread(call: &Call) -> Self {
+        Self {
+            when: RefusedAt::Checkpoint,
+            ..unsupported(call, CannotRun::BadWeights(BadWeights::TooFarApart))
+        }
     }
 
     /// A plan that serves a kept result the file does not hold.
@@ -145,25 +155,42 @@ impl Refusal {
 /// An operation that this graph, or this version, cannot run, with the way forward its
 /// entry declares.
 pub(super) fn unsupported(call: &Call, cannot: CannotRun) -> Refusal {
-    let ways = match cannot {
-        CannotRun::Declared(u) if !u.instead.is_empty() => vec![Way {
-            change: Change::Instead(u.instead),
-            note: WayNote::Gives(u.gives),
-            then: StillNeeds::Nothing,
-            needs_bytes: None,
-        }],
-        _ => Vec::new(),
+    let instead = |set, gives| Way {
+        change: Change::Instead(set),
+        note: WayNote::Gives(gives),
+        then: StillNeeds::Nothing,
+        needs_bytes: None,
+    };
+    let mut ways = Vec::new();
+    match cannot {
+        CannotRun::Declared(u) if !u.instead.is_empty() => ways.push(instead(u.instead, u.gives)),
+        CannotRun::BadWeights(bad) => {
+            // The 64-bit state holds weights much farther apart, and keeps them.
+            let low = call.args().value("precision") == Some(&Arg::Choice("low"));
+            if bad == BadWeights::TooFarApart && low {
+                ways.push(instead(
+                    &[("precision", Literal::Choice("full"))],
+                    "64-bit state, which holds weights farther apart",
+                ));
+            }
+            ways.push(instead(
+                &[("weight", Literal::Choice("pairs"))],
+                "each pair weighs 1",
+            ));
+        }
+        _ => {}
+    }
+    let error = match cannot {
+        CannotRun::BadWeights(_) => "InvalidInput",
+        _ => "Unsupported",
     };
     let (name, cause) = (call.name(), Cause::Cannot(cannot));
-    Refusal::new(
-        "Unsupported",
-        name,
-        cause,
-        None,
-        None,
-        ways,
-        RefusedAt::Before,
-    )
+    let of_column = matches!(cannot, CannotRun::NoProperty | CannotRun::BadWeights(_));
+    let column = call.args().column().filter(|_| of_column);
+    Refusal {
+        column: column.map(str::to_owned),
+        ..Refusal::new(error, name, cause, None, None, ways, RefusedAt::Before)
+    }
 }
 
 /// The holders P-13 names of `stage`: its two largest, with `outside` the memory outside
@@ -431,6 +458,9 @@ impl Refusal {
             if let Cause::Cannot(CannotRun::Declared(u)) = self.cause {
                 put("reason", json!(u.reason));
             }
+        }
+        if let Some(column) = &self.column {
+            put("column", json!(column));
         }
         if let Some(m) = self.machine_memory_bytes {
             put("machine_memory_bytes", json!(m));
@@ -776,11 +806,14 @@ impl Plan {
 
     /// The parameters set away from their defaults, in the order of `parameters`: the
     /// entry's flag, and each parameter a call must give or gives another value than its
-    /// default.
+    /// default. The default of the weight of a pair is that of a user's call, its edges
+    /// (`docs/api-sketch.md` § 2.4), not that of the entry, which reads no weights.
     fn given(&self) -> Vec<&'static str> {
         let flag = self.call.entry().flag;
+        let edges = Some(Literal::Choice("edges"));
+        let default = |p: &Param| if p.column { edges } else { p.default };
         let away = self.call.args().iter().filter(|(p, v)| {
-            !matches!(v, Arg::Unset) && p.default.is_none_or(|d| Arg::from(d) != **v)
+            !matches!(v, Arg::Unset) && default(p).is_none_or(|d| Arg::from(d) != **v)
         });
         let names: Vec<&str> = flag.into_iter().chain(away.map(|(p, _)| p.name)).collect();
         self.call

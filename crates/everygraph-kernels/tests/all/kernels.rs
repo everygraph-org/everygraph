@@ -740,10 +740,10 @@ fn extreme_weights_are_rescaled_or_refused() {
     }
     for (w, u) in [(1e-300, 1.0), (5e-324, 1e308)] {
         let refused = cycle::<f32>(w, u);
-        assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+        assert!(matches!(refused, Err(Error::Spread)), "{refused:?}");
     }
     let refused = cycle::<f64>(5e-324, 1e308);
-    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+    assert!(matches!(refused, Err(Error::Spread)), "{refused:?}");
 }
 
 /// `tol = 0` (no change computed, the ranks kept after the last iteration only) gives

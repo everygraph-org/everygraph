@@ -1,4 +1,47 @@
+use std::collections::BTreeMap;
+
 use super::*;
+
+impl Stored {
+    /// `op` on the lists `both` of the projection of a directed graph, raw, 1 thread, no
+    /// budget. A pair weighs the edges of its two directions, those of a loop once, summed
+    /// here from the arcs.
+    pub(super) fn on_projection(&self, op: &Call, both: &Side) -> Result<Output, RunError> {
+        let mut pairs: Vec<BTreeMap<u32, f64>> = vec![BTreeMap::new(); self.nodes() as usize];
+        for (u, v, edges) in self.arcs() {
+            *pairs[u as usize].entry(v).or_default() += edges;
+            if u != v {
+                *pairs[v as usize].entry(u).or_default() += edges;
+            }
+        }
+        let weights: Vec<f64> = pairs.into_iter().flat_map(BTreeMap::into_values).collect();
+        assert_eq!(weights.len(), both.targets.len());
+        let memory = Memory::unlimited();
+        let weights =
+            everygraph_core::NodeArray::try_from_fn(&memory, "test", weights.len(), |e| weights[e]);
+        let weights = weights.unwrap();
+        let weighs = op.needs(true).unwrap().reads(Representation::Events);
+        let csr = both.csr();
+        EdgeMap::with(&csr, &memory, Settings::default(), |p| {
+            let lanes = run::KernelInput::out(&p, false);
+            let lanes = lanes.weighted([weighs.then_some(&weights), None]);
+            run::run(op, &lanes, &memory)
+        })
+    }
+
+    /// The arcs of a directed graph, each with its number of edges.
+    fn arcs(&self) -> impl Iterator<Item = (u32, u32, f64)> + '_ {
+        let counts = self.events[0].as_ref().map(|e| &e.weights);
+        let counts = counts.map(|w| w.iter().copied().collect::<Vec<f64>>());
+        (0..self.nodes()).flat_map(move |u| {
+            let offsets = &self.out.offsets;
+            let list = offsets[u as usize] as usize..offsets[u as usize + 1] as usize;
+            let count = |e: usize| counts.as_ref().map_or(1.0, |c| c[e]);
+            list.map(|e| (u, self.out.targets[e], count(e)))
+                .collect::<Vec<_>>()
+        })
+    }
+}
 
 /// Directed graphs read their in-lists and their projection, small enough for a debug
 /// build: every choice gives the in-memory bits, and the bounds hold.

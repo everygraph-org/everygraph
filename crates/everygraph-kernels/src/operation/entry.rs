@@ -9,7 +9,8 @@ use everygraph_core::Memory;
 use super::param::same;
 use super::{
     ArgError, Args, Capabilities, Category, Counts, DETERMINISTIC, KernelInput, KernelRunner,
-    KernelSource, Key, Needs, Output, Own, Param, Schema, Type, Unsupported, Value, Work,
+    KernelSource, Key, Needs, Output, Own, Param, Representation, Schema, Type, Unsupported, Value,
+    Work,
 };
 use crate::edge_map::Error;
 
@@ -297,7 +298,8 @@ impl Call {
     /// holds it (`docs/spec/eg-container.md` § 6): the entry's flag first, then its
     /// parameters but the one that selects its rows ([`Entry::rows`]); a real number as
     /// Rust's `{}` writes it, a node by its number, nodes by their count and their
-    /// digest.
+    /// digest, a column that a parameter takes in place of a choice as `column NAME`, so
+    /// that a column named as a choice has a key of its own.
     #[must_use]
     pub fn parameters(&self) -> Vec<(&'static str, String)> {
         let flag = self.entry.flag.map(|f| (f, true.to_string()));
@@ -315,7 +317,8 @@ impl Call {
                     Value::Real(x) => x.to_string(),
                     Value::Nodes(v) => digest(v),
                     Value::Choice(c) => (*c).to_owned(),
-                    Value::Text(t) => t.clone(),
+                    Value::Text(name) if p.column => format!("{COLUMN}{name}"),
+                    Value::Text(name) => name.clone(),
                 };
                 Some((p.name, text))
             });
@@ -339,6 +342,19 @@ impl Call {
     /// The reason.
     pub fn needs(&self, directed: bool) -> Result<Needs, Unsupported> {
         (self.entry.needs)(&self.args, directed)
+    }
+
+    /// What its result says that a pair weighs (`docs/spec/graph-semantics.md` § 4.1): the
+    /// name of a column, `edges` for its number of edges, or `None` when every pair weighs
+    /// 1.
+    #[must_use]
+    pub fn weight(&self) -> Option<&str> {
+        let counts = |directed| {
+            let needs = self.needs(directed);
+            needs.is_ok_and(|n| n.reads(Representation::Events))
+        };
+        let edges = (counts(false) || counts(true)).then_some("edges");
+        self.args.column().or(edges)
     }
 
     /// Whether it gives the same bits at any thread count, chunking and source: its
@@ -381,6 +397,10 @@ impl Call {
         S::run(self.entry.kernel, &self.args, &lanes, memory)
     }
 }
+
+/// What stands before the name of a column in a key, where the parameter also takes
+/// choices.
+const COLUMN: &str = "column ";
 
 /// Nodes as a key holds them: their count, and the first 128 bits of the BLAKE3 hash of
 /// their ids in order, each 4 bytes little-endian, in hexadecimal.

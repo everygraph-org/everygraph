@@ -2766,10 +2766,14 @@ Nothing was changed.
   `scratch_in_memory` where its scratch counts against the budget, P-18),
   `above_machine` (P-16: `asked_bytes`, `free_bytes`,
   `default_bytes`), `cannot` (`Unsupported`: the entry's own `reason`, `declared`, or
-  the engine's reason by name) and `not_kept`. Its `ways` are the ways forward in the
-  order of `ways_forward`: what each `change`s (a budget, threads or both, a machine,
-  the default, a parameter's lighter value, other parameters), what it gives (`note`)
-  and what the run may still need beyond it (`then`).
+  the engine's reason by name; `InvalidInput`: what the weight column `column` holds that
+  no weight may be, `negative_weights`, `nan_weights`, `infinite_weights`,
+  `weights_too_large` or `weights_too_small`, a total out of range, or
+  `weights_too_far_apart`, found by the run; `docs/spec/graph-semantics.md` § 2.7) and
+  `not_kept`. Its `ways` are the ways forward in the order of `ways_forward`: what each
+  `change`s (a budget, threads or both, a machine, the default, a parameter's lighter
+  value, other parameters), what it gives (`note`) and what the run may still need beyond
+  it (`then`).
 
 ```json
 {
@@ -2974,8 +2978,10 @@ Nothing was changed.
           "enum": [
             "declared", "segmented", "no_bound", "no_property", "no_raw_copy",
             "no_raw_in", "raw_streamed", "no_stream_in", "no_regime",
-            "no_transpose", "no_built_weights", "lacks_in_lists",
-            "lacks_projection", "lacks_property"
+            "no_transpose", "no_built_weights", "negative_weights",
+            "nan_weights", "infinite_weights", "weights_too_large",
+            "weights_too_small", "weights_too_far_apart",
+            "lacks_in_lists", "lacks_projection", "lacks_property"
           ]
         },
         "ways": {"type": "array", "items": {"$ref": "#/$defs/way_data"}}
@@ -3111,7 +3117,7 @@ in `docs/api-sketch.md` § 2.7):
 |---|---|
 | `InsufficientBudget` | `Not enough memory for this step.` |
 | `InsufficientDisk` | `Not enough disk space for this step.` |
-| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.` (or the one thing that is wrong); for a weight column that cannot be used, `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`) |
+| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.` (or the one thing that is wrong); for a weight column that cannot be used, `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`) |
 | `InvalidExpression` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |

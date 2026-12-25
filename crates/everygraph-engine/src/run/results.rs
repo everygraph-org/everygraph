@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use super::RunError;
 #[cfg(doc)]
 use crate::planner;
+use crate::weights;
 
 /// The key the result of `call` on the graph `graph`, `directed` or not, is kept under:
 /// every run is deterministic, and the key describes the columns of the result the file
@@ -164,7 +165,7 @@ fn read_values<T: Fixed + Default + Send>(
     let mut values = NodeArray::try_from_fn(memory, "stored result", rows, |_| T::default())?;
     let mut first = 0;
     for segment in values.segments_mut() {
-        column.read(first, segment).map_err(stored_error)?;
+        column.read(first, segment)?;
         first += segment.len() as u64;
     }
     Ok(values)
@@ -179,7 +180,7 @@ fn read_bools(
     let mut values = NodeArray::try_from_fn(memory, "stored result", rows, |_| false)?;
     let mut first = 0;
     for segment in values.segments_mut() {
-        column.read_bools(first, segment).map_err(stored_error)?;
+        column.read_bools(first, segment)?;
         first += segment.len() as u64;
     }
     Ok(values)
@@ -195,9 +196,7 @@ fn read_validity(
     let mut valid = [true; VALID_ROWS];
     for first in (0..rows).step_by(VALID_ROWS) {
         let valid = &mut valid[..VALID_ROWS.min(rows - first)];
-        column
-            .read_valid(first as u64, valid)
-            .map_err(stored_error)?;
+        column.read_valid(first as u64, valid)?;
         for (i, &ok) in valid.iter().enumerate() {
             if !ok {
                 validity.set(first + i, false);
@@ -205,10 +204,6 @@ fn read_validity(
         }
     }
     Ok(validity)
-}
-
-fn stored_error(e: everygraph_format::columns::ColumnError) -> RunError {
-    RunError::Stored(e.into())
 }
 
 /// The facts of the run that made the result [`stored`] serves of `call` on the graph
@@ -229,7 +224,9 @@ pub fn kept<S: ByteSource>(
 }
 
 /// The kept result of `call` that [`stored`] serves: one of `nodes` rows when its
-/// domain is the nodes. Reads its record and the layout of its first column.
+/// domain is the nodes, and one that names the column that it weighs the pairs by. One that
+/// names none was made by a build that did not read it. Reads its record and the layout of
+/// its first column.
 fn find<'f, S: ByteSource>(
     file: &'f Container<S>,
     call: &Call,
@@ -249,6 +246,16 @@ fn find<'f, S: ByteSource>(
     let Some(found) = file.find_columns(&key(call, graph, directed)?)? else {
         return Ok(None);
     };
+    let named = |column: &String| {
+        let mut inputs = found.provenance().inputs.iter();
+        inputs.any(|i| i.name == *column)
+    };
+    if !weights::input(file, call, directed)?
+        .as_ref()
+        .is_none_or(named)
+    {
+        return Ok(None);
+    }
     // A result of the domain nodes has one row per node: its first column says.
     if let (Domain::Nodes, Some(first)) = (schema.domain, schema.columns.first())
         && found.column(first.name)?.layout().rows() != u64::from(nodes)
@@ -259,18 +266,17 @@ fn find<'f, S: ByteSource>(
 }
 
 /// Adds `table` to `writer` as the result of `call` on the graph `graph` it was computed
-/// on, a graph that is `directed` or not, with `about` for the engine, the times and the
-/// inputs, and the facts of `table`; [`Writer::commit`] makes it stored. It is keyed as
-/// [`stored`] finds it. The validity bitmap of one batch of a nullable column is held in
-/// `memory`.
+/// on, a graph that is `directed` or not, with `about` for the engine and the times, the
+/// columns that it read as its inputs ([`Table::inputs`]), and the facts of `table`; [`Writer::commit`] makes it stored. It is keyed as [`stored`] finds it. The
+/// validity bitmap of one batch of a nullable column is held in `memory`.
 ///
 /// # Errors
 ///
 /// [`RunError::Stored`] with [`ContainerError::InvalidResult`] when `table` has another
 /// schema than the one the file keeps for `call`, or when the writer's file holds
-/// another graph than `graph` (it was replaced during the run), and the other errors of
-/// [`Writer::begin_result`] and [`Writer::result_column`]; [`RunError::Kernel`] when the
-/// bitmap does not fit `memory`.
+/// another graph than `graph` or other values of a column that `table` read (it was
+/// replaced during the run), or `table` read a column without a digest, and the other errors of [`Writer::begin_result`] and
+/// [`Writer::result_column`]; [`RunError::Kernel`] when the bitmap does not fit `memory`.
 pub fn store<K: ByteSink>(
     writer: &mut Writer<K>,
     call: &Call,
@@ -292,6 +298,12 @@ pub fn store<K: ByteSink>(
             .into_iter()
             .map(|(k, v)| (format!("{FACTS}{k}"), v)),
     );
+    for (column, digest) in &table.inputs {
+        let digest = digest.ok_or(ContainerError::InvalidResult(
+            "a result of a column without a digest",
+        ))?;
+        about.inputs.push(digest.input(column));
+    }
     writer.begin_result(&key, &about)?;
     for (spec, column, valid) in table.columns() {
         let rows = column.len();
@@ -364,7 +376,7 @@ fn write_column<'v, K: ByteSink>(
     let bitmap = bitmap
         .as_mut_slice()
         .ok_or(Error::Invalid("a bitmap of more than one segment"))?;
-    let mut column = writer.result_column(key, &stored).map_err(stored_error)?;
+    let mut column = writer.result_column(key, &stored)?;
     let mut start = 0;
     while start < rows {
         let end = rows.min(start + per);
@@ -380,12 +392,10 @@ fn write_column<'v, K: ByteSink>(
             offset: 0,
             len: (end - start) as u64,
         }];
-        column
-            .write_batch(&values(start..end), if nulls { &validity } else { &[] })
-            .map_err(stored_error)?;
+        column.write_batch(&values(start..end), if nulls { &validity } else { &[] })?;
         start = end;
     }
-    column.finish().map_err(stored_error)?;
+    column.finish()?;
     Ok(())
 }
 

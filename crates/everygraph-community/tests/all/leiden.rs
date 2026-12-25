@@ -607,9 +607,8 @@ fn call_on<S: everygraph_kernels::operation::KernelSource>(
 /// each connected; the facts `communities` and `modularity` (recomputed by the oracle,
 /// at the resolution for modularity, at 1 for the Constant Potts Model); and, unless
 /// the call sets `deterministic` to false, the same bits on raw arrays at 1 thread and
-/// on the compressed lists at 4 threads with small chunks. Counting edges on a directed
-/// graph is declared unsupported. Modularity is not compared with the singletons':
-/// nodes that decide together can end below it.
+/// on the compressed lists at 4 threads with small chunks. Modularity is not compared with
+/// the singletons': nodes that decide together can end below it.
 fn communities_of_the_registry(
     g: &everygraph_oracle::graph::Graph,
     resolution: f64,
@@ -636,11 +635,8 @@ fn communities_of_the_registry(
             .unwrap();
         let what = format!("{:?}", call.parameters());
         let edges = call.args().value("weight") == Some(&Value::Choice("edges"));
-        let needs = match call.needs(p.directed) {
-            Ok(needs) => needs,
-            Err(_) if edges && p.directed => continue,
-            Err(u) => return Err(format!("{what}: declared unsupported, {u:?}")),
-        };
+        let needs = call.needs(p.directed);
+        let needs = needs.map_err(|u| format!("{what}: declared unsupported, {u:?}"))?;
         let w = needs.reads(Representation::Events).then(|| {
             NodeArray::try_from_fn(&memory, "test", weights.len(), |e| weights[e]).unwrap()
         });

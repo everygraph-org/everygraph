@@ -25,6 +25,7 @@ use everygraph_core::{
     InsufficientBudget, Memory, MemoryError, MemoryKind, MemoryReport, NodeArray, ReadMode,
     Reservation, untracked,
 };
+use everygraph_format::container::ColumnDigest;
 pub use everygraph_format::container::{Domain, Role};
 
 use crate::edge_map::Error;
@@ -738,6 +739,10 @@ pub struct Table {
     facts: Vec<(&'static str, Fact)>,
     /// What the executor measured.
     pub run: RunFacts,
+    /// The column sections of the graph file that the result depends on, beside its lists,
+    /// each with the digest of the values that the run read, `None` when the file has none.
+    /// A stored result names them as its inputs.
+    pub inputs: Vec<(String, Option<ColumnDigest>)>,
 }
 
 impl Table {
@@ -796,6 +801,7 @@ impl Table {
             valid,
             facts: output.facts,
             run: RunFacts::default(),
+            inputs: Vec::new(),
         })
     }
 

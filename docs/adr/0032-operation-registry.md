@@ -7,6 +7,8 @@
   the kind of its bound (ADR 0031, as amended the same day).
   2026-12-09: what an operation touches outside its kernel and its entry, point by point
   ("One declaration per operation, point by point").
+  2026-12-25: `weight` is one kind of parameter, which takes a column of the edges too, and
+  a pair of the projection has a weight.
 
 ## Context
 
@@ -54,9 +56,12 @@ A registry entry holds:
 - **needs:** the representations it reads besides the out-lists, each with how it uses
   it (never, helps, reads when present, needs). The representations are named beside
   the entry, so a crate of algorithms names any of them: the in-lists, the undirected
-  projection, the raw copy, each node's degree in the projection, the events of
-  repeated pairs, and an edge property that a parameter names. The last two reach the
-  kernel as one weight per entry;
+  projection, the raw copy, each node's degree in the projection, the number of edges of
+  each pair, and the column of the edges that a parameter names. The last two reach the
+  kernel as one weight per entry: a pair of the projection has the sum of its two
+  directions. The parameter `weight` takes `pairs`, `edges` or a column (#440), so no
+  entry reads a weight in a way of its own; the engine decides from the column's
+  statistics whether it can weigh, before any work;
 - **counted work:** state bytes per node, per entry and per worker, per holder; each
   pass over the lists with its access pattern and its count, or a bound on it for
   convergence kernels. These are formulas over the graph statistics, never machine
@@ -166,5 +171,4 @@ once per call, not per entry).
 ## Closed by
 
 #54 (the determinism grid driven by the registry); one declaration per operation
-everywhere: #641. Reading an edge property from a graph file is #440's, with the first
-operation that needs one.
+everywhere: #641.
