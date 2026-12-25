@@ -557,6 +557,9 @@ fn make(
         let document = build::refused(&refused.refusal, build.asked(), &root);
         crate::kernels::refusal(&refused.refusal, &document, build.elsewhere(refused.held))
     })?;
+    if let Target::File(out) = &output {
+        everygraph_io::can_create(out).map_err(|e| Fail::Os(e, out.display().to_string()))?;
+    }
     let job = match native::Job::open(&root, &spec, events) {
         Ok(job) => job,
         Err(e) => {

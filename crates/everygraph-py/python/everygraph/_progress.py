@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import warnings
 from collections.abc import Callable
 from typing import Any
 
@@ -36,7 +37,8 @@ class Progress:
     `(kind, phase, value, t, peak)`, on the calling thread (G-15). A `plan` event
     carries the plan document in place of the phase, and a read's `input` event the
     headline and summary of its input, printed with `progress=True` and sent to no
-    progress function. Without `lines`, the caller prints the phase lines itself."""
+    progress function. An `unkept` event carries the line that says, before the work, that
+    the graph's file will not keep the result. Without `lines`, the caller prints the phase lines itself."""
 
     def __init__(
         self,
@@ -121,6 +123,11 @@ class Progress:
                     # A read printed its headline and summary, and the empty line after them.
                     print(text.lstrip("\n"), file=sys.stderr, flush=True)
                 self.shown = True
+        elif kind == "unkept":
+            self.warning("read-only", phase, None, None)
+            # Attributed to the user's line, past the operation's method, `_operation`, `_call`
+            # and its function that starts the engine.
+            warnings.warn(phase, RuntimeWarning, stacklevel=6)
         elif kind == "begin":
             if phase in self.started:
                 return

@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 import json
 import math
+import pathlib
 import types
 from collections.abc import Mapping
 from typing import Any
@@ -235,6 +236,9 @@ def _grid(t: Table) -> str:
     else:
         foot = f"{n:,} {'row' if n == 1 else 'rows'} · {t._order}"
     out.append(foot + _weighted_by(t))
+    if t.meta["graph"] and t.meta["plan"] and t.meta["plan"]["output"]["kind"] == "none" and not t.meta["cached"]:
+        file = pathlib.Path(t.meta["graph"]).name
+        out.append(f"not kept in {file}: the next call computes it again")
     return "\n".join(out)
 
 
