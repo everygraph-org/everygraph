@@ -7,8 +7,8 @@ overturned, so they are not brought back by accident.
 ADRs from 0026 on record a decision that is not one of D1…D25, such as the wording of a
 product promise in `docs/DESIGN.md` § 2; their header names what they decide (a promise,
 a decision row or a section) instead of `DN`. ADRs 0030–0033 are the rows D26–D29 of
-`docs/DESIGN.md` § 4; ADR 0034 records the array type of D2; ADRs 0035, 0036
-and 0037 are rows D30, D31 and D32.
+`docs/DESIGN.md` § 4; ADR 0034 records the array type of D2; ADRs 0035 to
+0038 are rows D30 to D33.
 
 A decision changes only through a new or amended ADR, with `docs/DESIGN.md` updated in the
 same pull request (`CLAUDE.md` § 5). Implementing
@@ -112,6 +112,7 @@ A measurable condition.
 | [0035](0035-what-the-budget-covers.md) | What the budget covers: exact inside, bounded outside, watched, and where it is verified (amends 0031 and 0011) | accepted, partly validated | #851 (reserve counts what the plan holds), #879, #525, #566, #719, #296 |
 | [0036](0036-repositories.md) | The organisation's repositories: the product here, the rest beside it | accepted | #451 (F2's close) |
 | [0037](0037-what-a-map-says-of-its-data.md) | What a map says of its data: named exact measures, any grouping, the layout's kind, the view, data from outside (amends 0018) | accepted, partly validated | #69 |
+| [0038](0038-one-graph-model.md) | One graph model, and what stays outside it | accepted | — |
 
 `docs/tools/check_adrs.py` checks that this index, the ADR files and the decision table of
 `docs/DESIGN.md` agree, that each ADR has the required sections and a known status, that

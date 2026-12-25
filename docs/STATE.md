@@ -14,7 +14,8 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   old names). The rules, the role files and the merge scripts are new since #964: this is
   the first session that starts with them.
 - **Finished before the lanes start again:** representations by declaration (#584), most
-  of the freed small blocks (#916), what decompresses an input is reserved (#953), the
+  of the freed small blocks (#916), a call's whole reserve held from its admission (#979),
+  what decompresses an input is reserved (#953), the
   text reader's long search and no refusal after the plan (#961), shorter tests and CI
   (#958), the oracle's nightly suite (#965, #971), the determinism grid (#899).
 - **The memory model is closed** (ADR 0035 as amended by #949; `design/DECISIONS.md`,
@@ -30,40 +31,38 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## In flight
 
-- **Four lanes,** each started by `tools/start.sh` (its `--list` says what each holds; the
+- **The lanes,** each started by `tools/start.sh` (its `--list` says what each holds; the
   worktree is `wt-` and the branch's name, in the scratch space):
-  - `916-freed-small-blocks-are-not-kept`: the last box of #916 (xhigh). It holds core and
-    the engine: the Engine lane's block 2 (#440) starts when it is in review.
-  - `702-an-ingest-its-plan-admits-completes` (draft #978): the rest of #702 and the
-    callers' boxes of #836. Its last commit, which deletes the unreserved readers, and the
-    box on the most threads need files of the engine: it gets them when #916 is in review,
-    and merges second. #33 follows it.
-  - `82-wheels-two-stable-abi-wheels-per` (draft #976): #82.
-  - `461-egmap-reader-and-writer-brought-to`: #461, on the text of ADR 0037 (#975).
-- **Pull request #973:** the previews that #440, #833 and #837 wait for
-  (`design/preview/operations.md`, O1 to O7). It waits for the owner's eyes; then the
-  chosen forms get their rows in `design/DECISIONS.md` there, and it merges.
-- **In the long-run queue,** each on `dev` as it is when the job starts: the build cells of
-  the matrix (running), `tier release`, and the k-core cells. The build cells of
-  dblp-author-paper and osm-italy-2026-01 at their smallest budgets tick the first open
-  box of #916. `sizes` is green at 06dffe86f.
-- **Waiting for GitHub:** #914 (no-OOM sizes) and the fifth box of #916 close on a green
-  run: the last red one, on 69e4baf5f, failed only the long search that #961 fixed, and a
-  run on 445bcced2 started on 2026-12-25 at 01:30. The oracle's nightly box of #866 is
-  ticked with the time of its first green run (51684839321 on 1a84ef788 runs).
+  - `440-every-existing-kernel-reaches-the-command`: the critical path. Its first pull
+    request is on the weight of a pair: the two wrong results of #440 (`duplicates="sum"`
+    and opposite arcs count 1), the two relations of the oracle that would have found
+    them, and the weights read from an edge column. Its second exposes the new operations,
+    with #719 and the boxes of #641; it needs the command line, the host crate and Python.
+  - `916-freed-small-blocks-are-not-kept`: the page tables of the kept blocks, which kill a
+    program at 20 GB on one thread (reproduced; it was so before #979), with the trim of a
+    kept block's tail.
+  - `702-an-ingest-its-plan-admits-completes` (#978, in its fix round): the rest of #702
+    and the callers' boxes of #836. Its second pull request deletes the unreserved readers
+    and takes the box on the most threads. Then #33 with the rest of #836 and #632, then
+    #984 (two types of node in one table).
+  - `63-map-hierarchy-hard-child-bound-hub` (#981, approved, its should-fixes in work): #63
+    with #279.
+  - `461-egmap-reader-and-writer-brought-to` (draft #980): #461, on the text of ADR 0037;
+    it waits for its mutants.
+- **The long-run queue** runs the mutants of `everygraph-map` for #461, then `sizes` on
+  `dev`. The matrix's build cells and `tier release` are green on 2026-12-25.
+- **Waiting for GitHub:** the CI run on `dev` at 2633a73d6 (#979); `main` follows it.
 
 ## Next
 
-1. **The fix lane of #916 comes first,** then the review of its pull request: a mapped run
-   can be killed at a budget that the planner names. The box has the figures and the
-   command.
-2. **Beside it the first themes,** each finished before the next on its files:
-   Engine block 2 (#440 with #719 and the boxes of #641), the critical path; Ingest (the
-   rest of #702, then #33 with the rest of #836); Packages (#82); and the map's format:
-   #969 (documents), then #461. After them the Command line's block 1 (#837 with #833),
-   Storage's blocks 2 and 3 (#566 with #442, #446 with #41) and the documents (#569).
-3. **After the previews' approval** (#973): #440's public names, the boxes of #833 and #837
-   that wait on O4 to O7.
+1. **The wrong results and the kill come first** (#440, #916), then the rest of #440, the
+   critical path.
+2. **Beside them,** each finished before the next on its files: Ingest and the map, as
+   above. After them the Command line's block 1 (#837 with #833) and Storage's blocks 2
+   and 3 (#566 with #442, #446 with #41 and the graph's identity of #936).
+3. **The forms that these need are decided** (#973): `design/preview/operations.md`, O1 to
+   O9, and `design/preview/node-types.md`, K1 to K5, with their rows in
+   `design/DECISIONS.md`. What the engine represents and what stays outside is ADR 0038.
 4. **Ingest's memory:** Friendster builds with 4.42 GB in 256 s on 16 threads, and the
    end of the build sets that figure; its `.events` section written in parts would need
    about 1.6 GB (estimate; #439).
@@ -82,17 +81,16 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - The pre-release (#450): on TestPyPI first, then on PyPI and crates.io,
   when the issues it waits for close (announced on 2026-12-24).
 - New repositories of `everygraph-org` (ADR 0036): `everygraph-bench` and the private
-  `everygraph-research` at the F2 close. `everygraph-site` exists (private, 2026-12-09).
+  `everygraph-research` at the F2 close. `everygraph-site` exists (public).
 
 ## Waiting on the owner's hands
 
-- A TestPyPI project with its trusted publisher (the pull request of #82 will say what to set).
-- The site at everygraph.org (repository `everygraph-site`): Vercel's free plan does not
-  deploy from a private repository of a GitHub organization, so the owner first makes the
-  repository public (or takes a paid plan), then imports it and adds the domain with its
-  DNS records. PyPI's request for the organization's URL need not wait for the site: the
-  page of `everygraph-org` on GitHub may do.
-- The choices O1 to O7 of #973.
+- **TestPyPI** (#82; the wheels are built and checked by `wheels.yml`, and the upload is
+  off): on test.pypi.org a pending publisher (project `everygraph`, owner `everygraph-org`,
+  repository `everygraph`, workflow `wheels.yml`, environment `testpypi`); on GitHub the
+  environment `testpypi` and the variable `PUBLISH_TO_TESTPYPI` = `true`.
+- **The domain everygraph.org:** the site is deployed at https://everygraph-site.vercel.app;
+  the domain still shows the registrar's parking page until its DNS records name Vercel.
 - Accounts with 2FA on PyPI, crates.io and npm, and trusted publishers, at the first
   release (the names are reserved as 0.0.0 placeholders).
 - A trademark professional (#122).

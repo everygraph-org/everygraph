@@ -307,10 +307,11 @@ documents, nothing run):
   runs on the GitHub runners, #631). Every file that
   `everygraph-io` writes counts them, in one count for the process. The root budget
   counts them with the blocks the page backend keeps, so they live in the room the limit
-  leaves beside the ledger: a reservation that would take the ledger and them above the
+  leaves beside the ledger and the whole reserve of each call, which the root holds from
+  the call's claim on: a reservation that would take these and them above the
   limit has them written back first, and between reservations a write past the room
   waits until the files with the most bytes are written back (`sync_file_range`), as
-  `RocksDB`'s `strict_bytes_per_sync` does. The part of a claim not used yet is room
+  `RocksDB`'s `strict_bytes_per_sync` does. The rest of a claim is room
   until the call uses it. A write is cut into pieces of 256 KiB, so the count passes the
   room by at most one piece per thread that writes, whether the threads write one file
   or several: each counts its piece before it reads the room. The reserve's term for a
@@ -325,8 +326,8 @@ documents, nothing run):
   as the count is. A root tells the pages its limit when it is made
   (`Budget::with_pages`), so its writes are held to its own room from the first,
   whatever limit a root that is gone told before, and when the limit is raised
-  (`raise_to`). It tells each change of what its ledger holds, in it or in a budget
-  inside it, as a change: an increase before its reservation returns, a decrease after
+  (`raise_to`). It tells each change of what it holds (what is reserved, in it or in a
+  budget inside it, and the reserve of each call) as a change: an increase before its reservation returns, a decrease after
   its release; a root dropped frees what it still holds. The pages add the changes,
   with the kept blocks, in one count, and a write reads the room as the limit less that
   count. Additions give the same sum in any order, and the limit only rises while a root

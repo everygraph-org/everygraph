@@ -110,25 +110,24 @@ and the others keep their numbers.
 | Lane | Effort | Crates and locks | Blocks, in order |
 |---|---|---|---|
 | Engine, the critical path | high | `everygraph-engine` (`planner`, `engine-run`), `everygraph-kernels` (`edge-map` from block 2) | 2. #440 (kernels exposed) with #719 (progress and stop checks) and the boxes of #641 (one declaration per operation) but its driver [`everygraph-cli` with `cli-run` and `cli-output`, `everygraph-py`, `everygraph-host`, `everygraph-community`, `everygraph-determinism`, `everygraph-oracle`, `bench/matrix.toml`]; the preview of the names of SSSP and multi-source BFS comes first. 3. #444 (pass counts) with #448 (frontier out of core), #298 (kernel memory bounds) and the driver of #641 (`risk:high`: the lab arm of #448 runs in the queue during block 2). 4. #435 (directed streams) with #65 (label propagation) [the format's `adjacency/`]. 5. #430 (ledger reclaim) with #434 (read mode and residency) [`everygraph-core`, `pages`]. 6. #447 (planner adaptation) with #585 (read advice) (its words need a preview first). 7. #840 (queries and views exposed) [`everygraph-query`, `everygraph-cli`, `everygraph-py`], after the view rule of #834 (representation measurements) |
-| Ingest | high | `everygraph-ingest`, `ingest-dict` | 1. #702 (dictionary) with the ingest boxes of #836 (ingest buffers). 2. #33 (Parquet reader) with the rest of #836, #632 (signed ids) and the build's box of #851 (what the reserve counts) [by path `crates/everygraph-cli/src/ingest.rs`, `crates/everygraph-py/src/read.rs`, `crates/everygraph-host/src/build.rs`, `everygraph-determinism` and `crates/everygraph-engine/src/planner/build/`]. 3. #439 (product ingest) with #752 (identifier sketch per bin), its builds in the queue. 4. #839 (property columns round trip) [`eg-format`]; its edge-type option needs a preview first |
-| Storage | high | `everygraph-io`, `everygraph-core` (`pages`), `everygraph-format` (`eg-format`), `everygraph-memtest`, `everygraph-bench` | 1. #916 (freed small blocks) (io, memtest, bench). 2. #566 (cgroup monitor) with #442 (`unsafe` review) and the three load-sensitive tests of #866 (test suite time) [by path `crates/everygraph-cli/src/ingest.rs` and `run.rs`]. 3. #446 (small untracked slopes) with #41 (`verify`) (format and core: separate code from block 2, so the two may run side by side). 4. #296 (thrashing refusal), after #719; then #53 (no-OOM CI) [`memtest-ops`, `ci-yml`], after #434 |
+| Ingest | high | `everygraph-ingest`, `ingest-dict` | 1. #702 (dictionary) with the ingest boxes of #836 (ingest buffers). 2. #33 (Parquet reader) with the rest of #836, #632 (signed ids) and the build's box of #851 (what the reserve counts) [by path `crates/everygraph-cli/src/ingest.rs`, `crates/everygraph-py/src/read.rs`, `crates/everygraph-host/src/build.rs`, `everygraph-determinism` and `crates/everygraph-engine/src/planner/build/`]. 3. #984 (two types of node) [`eg-format`, `everygraph-cli`, `everygraph-py` and `everygraph-query` by path]. 4. #439 (product ingest) with #752 (identifier sketch per bin), its builds in the queue. 5. #839 (property columns round trip) [`eg-format`]; its edge-type option needs a preview first |
+| Storage | high | `everygraph-io`, `everygraph-core` (`pages`), `everygraph-format` (`eg-format`), `everygraph-memtest`, `everygraph-bench` | 1. #916 (freed small blocks) (io, memtest, bench). 2. #566 (cgroup monitor) with #442 (`unsafe` review) and the three load-sensitive tests of #866 (test suite time) [by path `crates/everygraph-cli/src/ingest.rs` and `run.rs`]. 3. #446 (small untracked slopes) with #41 (`verify`) and the graph's identity of #936 (format and core: separate code from block 2, so the two may run side by side). 4. #296 (thrashing refusal), after #719; then #53 (no-OOM CI) [`memtest-ops`, `ci-yml`], after #434 |
 | Command line | high | `everygraph-cli` (`cli-run`, `cli-output`), `everygraph-host` | 1. #837 (dogfood friction) with #833 (refusal words) but its forms R5 and R6. 2. #874 (opening planned) with #617 (written pages) and R5 and R6 of #833 [by path: io's `storage.rs` and `table.rs`, core's `Storage`, ingest's `graph.rs` and the dictionary's header, the planner's document]. The Engine lane's block 2 has these crates first when it is ready: a block here starts only if it ends before that, else after it |
 | Packages, light on the host | medium | the packaging of `everygraph-py`, `ci-yml` | 1. #82 (wheels). 2. #450 (pre-release), when its dependencies close; it needs the owner's logins (`CLAUDE.md` § 8) |
 | Tools and evidence | medium; a small fix is the coordinator's | `tools/`, the workflows but `ci.yml`, `everygraph-determinism`, `everygraph-oracle`, `everygraph-bench` when Storage does not hold it | 1. The oracle's nightly suite, a box of #866 (test suite time). 2. #525 (matrix extensions). 3. #54 (determinism CI) |
-| Documents | high | none | #569 (architecture review), beside the Engine lane's block 2 |
 
 - **First** the Engine lane's block 2 and the first blocks of Ingest and Packages. The
   Command line's block 1 takes the first slot that a finished block frees.
 - **The pre-release comes before F2's end.** #450 waits for the Engine lane's block 2,
-  the Ingest lane's blocks 1 and 2, #82 and the issues labelled `correctness`
-  (#916, #836, #446, #874). The Engine lane's blocks 3 to 7 and #439 are F2's work after
-  it.
+  the Ingest lane's blocks 1 to 3, #82 and the issues labelled `correctness`
+  (#916, #836, #632, #837, #446, #874, and #936 for the graph's identity). The Engine lane's
+  blocks 3 to 7 and #439 are F2's work after it.
 - **Findings.** A bug is a box of the issue it concerns. A finding that F2's exit needs
   and that no issue holds goes to the lane's findings issue: #933 (Engine),
   #934 (its planner), #936 (Storage), #937 (Packages); Ingest's go to #836, the Command line's to #837.
 - **Experiments** run in the long-run queue (an `experimenter`, at high effort) and change
   code only through the lane that owns it: #834 (its view rule before #840; its two
-  format questions before #569 ends), #852 (default budget holds) and
+  format questions before the freeze of `.eg`, #273), #852 (default budget holds) and
   #713 (planner evidence).
 - **At the close.** #613 (node array one allocation) goes first and alone, as a lane a
   of `docs/close.md` (it changes core's public items); #621 (mutation audit of ids)
@@ -153,19 +152,18 @@ written in full below.
 
 | Lane | Effort | Crates and locks | Blocks, in order |
 |---|---|---|---|
-| Map (F4) | high, xhigh for the freeze; tier 2 review | `everygraph-map`, `tools/egmap.py`, `tools/check_egmap_readers.py`, `docs/spec/egmap.md`; `eg-format` by the path `docs/spec/eg-layout.md` in block 1; `oracle/` by path in block 3 | 1. #67 (layout), after #63 (map hierarchy), its lab arms in the queue first. 2. #69 (tile builder) with #70 (search index), the lab variant (r4 X1) in the queue first. 3. #196 (summary export), on the names the spec reserves (it comes before the freeze, as its decision of 2026-11-25 says). 4. #459 (`.egmap` freeze), after #569 (architecture review), #456 (level strength), #308 (coordinate precision), the Viewer's block 1 and the Entry points' block 1, with the export of #75 (static export) after it |
+| Map (F4) | high, xhigh for the freeze; tier 2 review | `everygraph-map`, `tools/egmap.py`, `tools/check_egmap_readers.py`, `docs/spec/egmap.md`; `eg-format` by the path `docs/spec/eg-layout.md` in block 1; `oracle/` by path in block 3 | 1. #67 (layout), after #63 (map hierarchy), its lab arms in the queue first. 2. #69 (tile builder) with #70 (search index), the lab variant (r4 X1) in the queue first. 3. #196 (summary export), on the names the spec reserves (it comes before the freeze, as its decision of 2026-11-25 says). 4. #459 (`.egmap` freeze), after #456 (level strength), #308 (coordinate precision), the Viewer's block 1 and the Entry points' block 1, with the export of #75 (static export) after it |
 | Viewer (F4) | high; tier 2 review of the reader, the coordinator's read of the rest | `viewer/`, a TypeScript package and no crate; `design/system/` by path | 1. #71 (viewer core), on the fixture maps of `everygraph-map`. 2. #73 (edge strategy) with the structure layer of #197 (non-visual navigation) and the probes of #77 (performance and accessibility). 3. #72 (viewer UX), after #70. 4. #78 (honest map) with the rest of #197, after #459. 5. The page, the embed and the recipes of #75 with the rest of #77 |
 | Community (F3; F4 needs its first and third blocks) | high, xhigh for block 4; tier 2 review | `everygraph-community`, when F2's Engine lane does not hold it; `eg-format` by the path `docs/spec/eg-communities.md` in blocks 1 and 3 | 1. #63 with #279 (community summary stats), the lj layout comparison in the queue first. 2. The open boxes of #453 (Leiden registry) with #316 (Leiden thread budget) and the pinned-result gate of #61 (quality gates). 3. #456 with #302 (weighted hierarchy), r3 E5 in the queue first. 4. #60 (out-of-core Leiden), after F2's #434 (read mode and residency). 5. #259 (performance pass) with what #455 (quality mode) and #260 (relative tolerance) chose |
 | Quality (F3) | high | `oracle/` (Python), `bench/specs/` and a workflow of its own; no crate | #61 (the registry entry it measures exists) |
 | Communities in Python (F3) | medium | `everygraph-py`, when F2's Engine and Packages lanes do not hold it | #281 (communities in Python), after #440 (kernels exposed) |
 | Entry points (F4) | high | `everygraph-cli` with `cli-run` and `cli-output`, `everygraph-py`, `everygraph-host`, the registry line under `engine-run`; when F2's Engine and Command line lanes do not hold them | 1. #722 (map entry points), after #69 (tile builder) and #71 (viewer core). 2. The option and the method of #75 (static export), after its export |
 
-- **What F4 shares with F2.** Nothing but the wait of #459 for #569 and the Entry points
-  lane's crates. The Map and Viewer lanes read the engine's crates and change none: the
-  layout and the tile builder are registry entries in `everygraph-map`, wired to the
-  engine only by #722. The Viewer lane compiles no Rust, so it runs beside F2's
-  builders; the Map lane takes a builder slot when one is free, before F2's later lanes,
-  since the map is the longest chain.
+- **What F4 shares with F2.** Nothing but the Entry points lane's crates. The Map and
+  Viewer lanes read the engine's crates and change none: the layout and the tile builder
+  are registry entries in `everygraph-map`, wired to the engine only by #722. The Viewer
+  lane compiles no Rust, so it runs beside F2's builders; the Map lane takes a builder
+  slot when one is free, before F2's later lanes, since the map is the longest chain.
 - **The map opens before its format freezes.** #722 comes before #459, because real maps
   opened by users show what is wrong in the bytes before they cannot change. A file for
   sharing (#75) comes after it: once it is on other people's hosts, we cannot rewrite it.
@@ -203,14 +201,14 @@ Beside it, and needed before the release:
 
 - the pre-release: #440 (kernels exposed) with
   #719 (progress and stop checks) ─► #450 (pre-release) ─► #273 (`.eg` freeze),
-  with the Ingest lane's #702 (dictionary) ─► #33 (Parquet reader), with #82 (wheels)
+  with the Ingest lane's #702 (dictionary) ─► #33 (Parquet reader) ─►
+  #984 (two types of node), with #82 (wheels)
   and with the issues labelled `correctness`;
 - the engine after the pre-release, for F2's exit: #444 (pass counts) with
   #448 (frontier out of core) ─► #435 (directed streams) ─► #430 (ledger reclaim) with
   #434 (read mode and residency) ─► #447 (planner adaptation) ─►
   #840 (queries and views exposed), and #439 (product ingest);
-- the map: #569 (architecture review), which #459 also waits for, and the viewer on
-  the fixture maps: #71 (viewer core), which #722 also waits for, ─► #72 (viewer UX) ─►
+- the map: the viewer on the fixture maps: #71 (viewer core), which #722 also waits for, ─► #72 (viewer UX) ─►
   #78 (honest map);
 - communities: #430 ─► #434 ─► #60 (out-of-core Leiden), and #440 ─►
   #281 (communities in Python) ─► #457 (F3's close);
