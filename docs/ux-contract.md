@@ -2742,7 +2742,9 @@ Nothing was changed.
   `beyond_machine`, and what the plain copy of a read showed as `copy`, P-22),
   `above_machine` (P-16: `asked_bytes`, `free_bytes`,
   `default_bytes`), `cannot` (`Unsupported`: the entry's own `reason`, `declared`, or
-  the engine's reason by name) and `not_kept`. Its `ways` are the ways forward in the
+  the engine's reason by name; `InvalidInput`: what the weight column `column` holds that
+  no weight may be, `negative_weights`, `nan_weights`, `infinite_weights`, or
+  `weights_too_large`, a total above the largest `float64`) and `not_kept`. Its `ways` are the ways forward in the
   order of `ways_forward`: what each `change`s (a budget, threads or both, a machine,
   the default, a parameter's lighter value, other parameters), what it gives (`note`)
   and what the run may still need beyond it (`then`).
@@ -2949,8 +2951,9 @@ Nothing was changed.
           "enum": [
             "declared", "segmented", "no_bound", "no_property", "no_raw_copy",
             "no_raw_in", "raw_streamed", "no_stream_in", "no_regime",
-            "no_transpose", "no_built_weights", "lacks_in_lists",
-            "lacks_projection", "lacks_property"
+            "no_transpose", "no_built_weights", "negative_weights",
+            "nan_weights", "infinite_weights", "weights_too_large",
+            "lacks_in_lists", "lacks_projection", "lacks_property"
           ]
         },
         "ways": {"type": "array", "items": {"$ref": "#/$defs/way_data"}}

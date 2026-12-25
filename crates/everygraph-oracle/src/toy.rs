@@ -473,7 +473,13 @@ impl Toy {
                 _ => 1.0,
             };
             arcs.entry(arc)
-                .and_modify(|sum| *sum += if collapse || !weighted || ones { 0.0 } else { w })
+                .and_modify(|sum| {
+                    *sum += if collapse || !weighted || ones {
+                        0.0
+                    } else {
+                        w
+                    }
+                })
                 .or_insert(w);
         }
         let mut pairs: BTreeMap<(u32, u32), f64> = BTreeMap::new();

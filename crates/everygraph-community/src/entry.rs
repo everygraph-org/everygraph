@@ -10,7 +10,7 @@ use everygraph_kernels::edge_map::{Error, Source, one_segment};
 use everygraph_kernels::operation::{
     Arg, Args, Bytes, Category, Column, ColumnSpec, Counts, DETERMINISTIC, Entry, Fact, FactSpec,
     FactType, Holder, Kernel, KernelInput, Literal, Needs, Output, Param, Pass, Range,
-    Representation, ResultColumnType, Returns, Schema, Times, Unsupported, Usage, Work, kind,
+    Representation, ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
 };
 
 use crate::leiden::{Coarsening, MAX_RESOLUTION, Mode, Objective, Options, leiden_weighted};
@@ -35,13 +35,7 @@ static PARAMS: [Param; 7] = [
         "what is maximized: modularity, or the Constant Potts Model",
     ),
     Param::count("iterations", 1, "iterations of Leiden").range(Range::at_least(1)),
-    Param::choice(
-        "weight",
-        &["pairs", "edges"],
-        "pairs",
-        "what a connected pair counts: 1, or its number of edges",
-    )
-    .key_unless(Literal::Choice("pairs")),
+    Param::weight("what a connected pair counts: 1, or its number of edges"),
     Param::flag(
         DETERMINISTIC,
         true,
@@ -58,7 +52,7 @@ static PARAMS: [Param; 7] = [
 const RESOLUTION: Arg<kind::Real> = Arg::new(&PARAMS, "resolution");
 const OBJECTIVE: Arg<kind::Choice> = Arg::new(&PARAMS, "objective");
 const ITERATIONS: Arg<kind::Count> = Arg::new(&PARAMS, "iterations");
-const WEIGHT: Arg<kind::Choice> = Arg::new(&PARAMS, "weight");
+const WEIGHT: Arg<kind::Weight> = Arg::new(&PARAMS, "weight");
 const REPEATABLE: Arg<kind::Flag> = Arg::new(&PARAMS, DETERMINISTIC);
 const SEED: Arg<kind::Int> = Arg::new(&PARAMS, "seed");
 
@@ -114,22 +108,10 @@ pub(crate) static ENTRY: Entry = Entry::new(
     &Communities,
 )
 .params(&PARAMS)
-.needs(|args, directed| {
+.needs(|args, _| {
     let needs = Needs::OUT.with(Representation::Projection, Usage::Needs);
-    match (edges(args), directed) {
-        (false, _) => Ok(needs),
-        (true, false) => Ok(needs.with(Representation::Events, Usage::Needs)),
-        (true, true) => Err(Unsupported {
-            reason: "the projection of a directed graph does not count the edges of a pair yet",
-            instead: &[("weight", Literal::Choice("pairs"))],
-            gives: "each pair weighs 1",
-        }),
-    }
+    Ok(args.get(WEIGHT).needs(needs))
 });
-
-fn edges(args: &Args) -> bool {
-    args.get(WEIGHT) == "edges"
-}
 
 fn cpm(args: &Args) -> bool {
     args.get(OBJECTIVE) == "cpm"
@@ -183,14 +165,14 @@ const SCATTER_BLOCK: u64 = 1024 * 24 + 64;
 /// - a table per worker (`table::Tables`), as large as the most keys a row brings: a
 ///   list of level 0, or a row of a quotient graph, at most the nodes and the entries
 ///   (#316 makes it independent of the workers);
-/// - the number of edges of each entry, with weights.
+/// - the weight of each entry, with weights.
 ///
 /// Each iteration reads the lists of level 0 in local moving (one sweep at least,
 /// [`MAX_SWEEPS`] at most), in refinement, and in the quotient graph's two passes or the
 /// last level's split and table.
 fn work(args: &Args, c: &Counts) -> Work {
     let (deterministic, cpm) = (args.get(REPEATABLE), cpm(args));
-    let weighted = edges(args) && c.repeats;
+    let weighted = c.weighted;
     let iterations = u64::from(args.get(ITERATIONS));
     let levels = u64::from(Coarsening::USUAL.levels());
     let keys = u64::from(c.nodes).min(c.entries).max(c.max_degree.into());
@@ -220,11 +202,8 @@ fn work(args: &Args, c: &Counts) -> Work {
         ),
     ];
     if weighted {
-        holders.push(Holder::exact(
-            "pair weights",
-            Bytes::ZERO.and_entries(8),
-            &["pair weights"],
-        ));
+        // A pair of a projection has one entry where its two directions have two.
+        holders.push(Holder::upper("pair weights", Bytes::ZERO.and_entries(8)));
     }
     let per = if c.entries == 0 { 0 } else { iterations };
     Work::one(

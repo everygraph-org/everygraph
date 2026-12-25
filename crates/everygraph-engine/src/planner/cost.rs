@@ -35,7 +35,8 @@ use everygraph_kernels::operation::{
 
 use super::choose::Supplies;
 use super::{Estimate, GraphFacts, InLists, PlanHolder, Regime, Supply, Tier};
-use crate::represent::{Builder, Built, Derived, Kept, Read};
+use crate::represent::{Builder, Built, Derived, Kept, Read, union_buffers};
+use crate::weights::{self, Weighs};
 
 // ---- Memory -------------------------------------------------------------------------
 
@@ -123,12 +124,14 @@ pub(super) struct StageCost {
     pub passes: Times,
 }
 
-/// What a cost is counted on: the graph, the threads of the run, the tier it reads, how
+/// What a cost is counted on: the graph, where the run reads what a pair of it weighs, the
+/// threads of the run, the tier it reads, how
 /// the page backend rounds a block, and the bytes of the holders the run has counted at
 /// its checkpoint, each taken as exact and as no less than the holder's least.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct On<'a> {
     pub graph: &'a GraphFacts,
+    pub weighs: Weighs<'a>,
     pub threads: NonZeroUsize,
     pub tier: Tier,
     pub pages: Rounding,
@@ -327,6 +330,8 @@ struct Reader<'a> {
     graph: Cow<'a, GraphFacts>,
     /// The in-lists it reads beside them.
     inn: Option<InLists>,
+    /// Whether they hold both directions of a directed graph.
+    merged: bool,
     /// Bytes of the compressed data parts that hold those lists.
     data: u64,
     counts: Counts,
@@ -361,12 +366,13 @@ impl<'a> Reader<'a> {
                 max_degree: graph.max_degree,
                 directed: graph.directed,
                 in_lists: inn.is_some(),
-                repeats: graph.repeats && needs.uses(Representation::Events),
+                weighted: on.weighs.read_by(needs, merged),
                 workers: on.threads.get() as u64,
             },
             on,
             graph,
             inn,
+            merged,
         }
     }
 
@@ -452,6 +458,14 @@ impl<'a> Reader<'a> {
         }
         let mut state: Vec<PlanHolder> = holders.iter().map(plan).collect();
         state.push(PlanHolder::upper("partial values", partials));
+        if self.counts.weighted {
+            let threads = self.on.threads.get();
+            let lists = self.merged.then(|| union_buffers(self.on.graph, threads));
+            let buffers = weights::buffers(self.on.weighs, threads, lists);
+            if buffers > 0 {
+                state.push(PlanHolder::upper("weight buffers", buffers));
+            }
+        }
         let blocks = |h: &Holder| h.blocks(&self.counts, self.on.pages.from);
         StageCost {
             access,
@@ -595,12 +609,17 @@ fn reader_bytes(graph: &GraphFacts, max_degree: u32) -> u64 {
 }
 
 /// Whether the state a call that `needs` what it says holds on `graph` is in one
-/// segment: one value per node, and one weight per entry when it reads them. Only
-/// wasm32 limits it (ADR 0002).
-pub(super) fn one_segment(graph: &GraphFacts, needs: &Needs) -> bool {
-    let weighted = needs.uses(Representation::Events) || needs.uses(Representation::Property);
+/// segment: one value per node, and one weight per entry when it reads them as `weighs`
+/// says, of both directions in a projection. Only wasm32 limits it (ADR 0002).
+pub(super) fn one_segment(graph: &GraphFacts, needs: &Needs, weighs: Weighs<'_>) -> bool {
+    let projection = graph.directed && needs.uses(Representation::Projection);
+    let weights = match weighs.read_by(needs, projection) {
+        true if projection => 16,
+        true => 8,
+        false => 0,
+    };
     8 * (u64::from(graph.nodes) + 1) <= MAX_SEGMENT_BYTES
-        && (!weighted || graph.entries.saturating_mul(8) <= MAX_SEGMENT_BYTES)
+        && graph.entries.saturating_mul(weights) <= MAX_SEGMENT_BYTES
 }
 
 /// Whether `graph` has a raw copy: its offsets in one segment, and every list within

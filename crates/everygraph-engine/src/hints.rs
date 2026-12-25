@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Counts of a graph that the build cannot make, from the results its file keeps: the
-//! nodes of the largest component, and the levels of a breadth-first search. A result
+//! What a plan reads in a graph file besides its adjacencies: the columns that weigh a
+//! pair ([`crate::weights`]), and counts of the graph that the build cannot make, from the
+//! results its file keeps: the nodes of the largest component, and the levels of a
+//! breadth-first search. A result
 //! gives one only when the file would serve it, by the rule of `run::stored`: the call
 //! its record names, rebuilt from the record, has the key the result is stored under,
 //! and the file finds the result under that key (this graph, the current version, no
@@ -16,6 +18,7 @@ use everygraph_kernels::operation::{Call, Shape, Type, Value};
 use everygraph_kernels::result::Domain;
 
 use crate::run;
+use crate::weights::PairColumn;
 
 /// A count of the graph, and the kept result it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,9 +29,14 @@ pub struct Hint {
     pub from: String,
 }
 
-/// The counts of a graph that its kept results give; `None` where none gives one.
+/// The columns that weigh a pair, and the counts of a graph that its kept results give;
+/// `None` where none gives one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hints {
+    /// The columns of the file with a number per pair. A call that weighs a pair is planned
+    /// with them: a plan without them has no column to name, and does not run on a graph
+    /// whose rows are summed.
+    pub pairs: Vec<PairColumn>,
     /// The nodes of the largest (weak) component: `largest` of a `components()` result.
     pub largest_component: Option<Hint>,
     /// The levels of a breadth-first search, the most seen: its `hops`, and one. A
@@ -37,9 +45,10 @@ pub struct Hints {
 }
 
 impl Hints {
-    /// The counts that the kept results of `file` give, a graph of `nodes` nodes that is
-    /// `directed` or not. Reads the record of each result, those of the columns it read,
-    /// and the layout of its first column, not the values.
+    /// The columns of `file` that weigh a pair, and the counts that its kept results give,
+    /// a graph of `nodes` nodes that is `directed` or not. Reads the layout and the
+    /// statistics of each column of the pairs, the record of each result, those of the
+    /// columns it read, and the layout of its first column, not the values.
     ///
     /// # Errors
     ///
@@ -49,7 +58,10 @@ impl Hints {
         directed: bool,
         nodes: u32,
     ) -> Result<Self, ContainerError> {
-        let mut hints = Self::default();
+        let mut hints = Self {
+            pairs: PairColumn::of(file)?,
+            ..Self::default()
+        };
         let Ok(graph) = file.graph_identity() else {
             return Ok(hints);
         };
@@ -92,7 +104,8 @@ impl Hints {
 
 /// The call that `record` names: its entry, with each parameter of its key read back by
 /// its type, and the default of each it leaves out. `None` when a value does not read
-/// back (a list of nodes, which a key holds as a digest) or the call is not valid.
+/// back (a list of nodes, which a key holds as a digest; a column named in place of a
+/// choice) or the call is not valid.
 fn recorded_call(record: &Provenance) -> Option<Call> {
     let parameters = record
         .parameters

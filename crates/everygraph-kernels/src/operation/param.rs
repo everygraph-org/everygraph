@@ -24,7 +24,7 @@ pub enum Value {
     Nodes(Vec<u32>),
     /// One of the parameter's choices.
     Choice(&'static str),
-    /// A name chosen by the caller: an edge property.
+    /// A name chosen by the caller: a column of the edges.
     Text(String),
 }
 
@@ -153,6 +153,9 @@ pub struct Param {
     pub lighter: Option<(Literal, &'static str)>,
     /// The values it takes, when not every value of its type.
     pub range: Option<Range>,
+    /// Whether it takes the name of a column of the edges too, as [`Value::Text`]
+    /// ([`Param::weight`]).
+    pub column: bool,
 }
 
 impl Param {
@@ -170,6 +173,7 @@ impl Param {
             key: Key::Always,
             lighter: None,
             range: None,
+            column: false,
         }
     }
 
@@ -229,6 +233,18 @@ impl Param {
             Some(Literal::Choice(default)),
             doc,
         )
+    }
+
+    /// The parameter `weight`, of a pair (`docs/spec/graph-semantics.md` § 4.1): `pairs`, every pair
+    /// weighs 1, left out of the key; `edges`, its number of edges; or the name of a
+    /// numeric column of the edges, its sum over the pair. [`kind::Weight`] reads it.
+    #[must_use]
+    pub const fn weight(doc: &'static str) -> Self {
+        Self {
+            column: true,
+            ..Self::choice("weight", &["pairs", "edges"], "pairs", doc)
+        }
+        .key_unless(Literal::Choice("pairs"))
     }
 
     /// An edge property, which a call may leave unset: every entry weighs 1.
@@ -303,6 +319,7 @@ impl Param {
             | (Type::Nodes, Value::Nodes(_))
             | (Type::Property, Value::Text(_)) => true,
             (Type::Choice(choices), Value::Choice(c)) => choices.contains(c),
+            (Type::Choice(_), Value::Text(_)) => self.column,
             _ => false,
         }
     }
@@ -362,16 +379,50 @@ pub trait Kind {
     fn read(value: &Value) -> Option<Self::Out<'_>>;
 }
 
-/// The parameter a [`Kind`] reads: its type, and whether a call may leave it unset.
+/// The parameter a [`Kind`] reads: its type, whether a call may leave it unset, and
+/// whether it takes the name of a column ([`Param::column`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wants {
     ty: Type,
     unset: bool,
+    column: bool,
+}
+
+/// What a call weighs a pair by, as a [`Param::weight`] says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weight<'a> {
+    /// Every pair weighs 1.
+    Pairs,
+    /// Its number of edges.
+    Edges,
+    /// The sum of this column over its edges.
+    Column(&'a str),
 }
 
 /// The kinds of [`Arg`].
 pub mod kind {
     use super::{Kind, Type, Value, Wants};
+
+    /// The weight of a pair ([`Param::weight`](super::Param::weight)).
+    #[derive(Clone, Copy, Debug)]
+    pub struct Weight;
+
+    impl Kind for Weight {
+        const WANTS: Wants = Wants {
+            ty: Type::Choice(&[]),
+            unset: false,
+            column: true,
+        };
+        type Out<'a> = super::Weight<'a>;
+        fn read(value: &Value) -> Option<Self::Out<'_>> {
+            match value {
+                Value::Choice("pairs") => Some(super::Weight::Pairs),
+                Value::Choice("edges") => Some(super::Weight::Edges),
+                Value::Text(name) => Some(super::Weight::Column(name)),
+                _ => None,
+            }
+        }
+    }
 
     macro_rules! kind {
         ($(#[$doc:meta])* $name:ident, $ty:expr, $unset:expr, $out:ty, |$v:ident| $read:expr) => {
@@ -380,7 +431,7 @@ pub mod kind {
             pub struct $name;
 
             impl Kind for $name {
-                const WANTS: Wants = Wants { ty: $ty, unset: $unset };
+                const WANTS: Wants = Wants { ty: $ty, unset: $unset, column: false };
                 type Out<'a> = $out;
                 fn read($v: &Value) -> Option<Self::Out<'_>> {
                     $read
@@ -587,7 +638,7 @@ const fn wants(w: Wants, p: &Param) -> bool {
             | (Type::Choice(_), Type::Choice(_))
             | (Type::Property, Type::Property)
     );
-    ty && unset == w.unset
+    ty && unset == w.unset && p.column == w.column
 }
 
 /// The parameters of a call, each with its value, in the order of the entry's list.
@@ -619,6 +670,18 @@ impl Args {
     pub fn value(&self, name: &str) -> Option<&Value> {
         let i = self.params.iter().position(|p| p.name == name)?;
         Some(&self.values[i])
+    }
+
+    /// The column of the edges that a parameter names: the one of
+    /// [`Representation::Property`].
+    ///
+    /// [`Representation::Property`]: super::Representation::Property
+    #[must_use]
+    pub fn column(&self) -> Option<&str> {
+        self.values.iter().find_map(|v| match v {
+            Value::Text(name) => Some(name.as_str()),
+            _ => None,
+        })
     }
 
     /// Each parameter with its value.

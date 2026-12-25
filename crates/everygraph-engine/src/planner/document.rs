@@ -117,6 +117,7 @@ impl Refusal {
             error,
             operation,
             cause,
+            column: None,
             shortfall,
             machine_memory_bytes,
             ways_forward,
@@ -152,18 +153,25 @@ pub(super) fn unsupported(call: &Call, cannot: CannotRun) -> Refusal {
             then: StillNeeds::Nothing,
             needs_bytes: None,
         }],
+        CannotRun::BadWeights(_) => vec![Way {
+            change: Change::Instead(&[("weight", Literal::Choice("pairs"))]),
+            note: WayNote::Gives("each pair weighs 1"),
+            then: StillNeeds::Nothing,
+            needs_bytes: None,
+        }],
         _ => Vec::new(),
     };
+    let error = match cannot {
+        CannotRun::BadWeights(_) => "InvalidInput",
+        _ => "Unsupported",
+    };
     let (name, cause) = (call.name(), Cause::Cannot(cannot));
-    Refusal::new(
-        "Unsupported",
-        name,
-        cause,
-        None,
-        None,
-        ways,
-        RefusedAt::Before,
-    )
+    let of_column = matches!(cannot, CannotRun::NoProperty | CannotRun::BadWeights(_));
+    let column = call.args().column().filter(|_| of_column);
+    Refusal {
+        column: column.map(str::to_owned),
+        ..Refusal::new(error, name, cause, None, None, ways, RefusedAt::Before)
+    }
 }
 
 /// The holders P-13 names of `stage`: its two largest, with `outside` the memory outside
@@ -431,6 +439,9 @@ impl Refusal {
             if let Cause::Cannot(CannotRun::Declared(u)) = self.cause {
                 put("reason", json!(u.reason));
             }
+        }
+        if let Some(column) = &self.column {
+            put("column", json!(column));
         }
         if let Some(m) = self.machine_memory_bytes {
             put("machine_memory_bytes", json!(m));

@@ -550,13 +550,14 @@ fn every_operation_reads_its_counted_passes() {
                 } else {
                     (&out, Some(&inn))
                 };
+                let weighted = needs.reads(Representation::Events);
                 let counts = Counts {
                     nodes: p.n,
                     entries: out.entries,
                     max_degree: out.max_degree,
                     directed,
                     in_lists: inn.is_some(),
-                    repeats: false,
+                    weighted,
                     workers: 4,
                 };
                 // What it reads: the builds of the representations its entry declares, then
@@ -570,7 +571,6 @@ fn every_operation_reads_its_counted_passes() {
                 let Times::Between(low, high) = Times::of(&passes) else {
                     continue;
                 };
-                let weighted = needs.reads(Representation::Events);
                 let output = out.run(&call, inn, directed, weighted, &memory);
                 let (read_out, data_out) = (out.counted.take(), out.counted.len());
                 let (read_in, data_in) =
