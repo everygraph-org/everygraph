@@ -81,3 +81,56 @@ Plan for components() on g.eg
 Dry run: nothing was written.
   to run it: the same command with run in place of explain
 ```
+
+```console
+$ everygraph run degrees w.eg --top 3
+node   degree   weighted   rank
+c           3      10.00      1
+a           2       3.00      2
+b           2       4.00      3
+
+3 of 5 rows shown · weighted by amount
+full result: w.eg · export with --out degrees.parquet
+```
+
+```console
+$ everygraph run pagerank w.eg --top 3 --no-weight
+  pagerank     38 iterations                            kept
+node   pagerank   rank
+c         0.283      1
+d         0.213      2
+a         0.192      3
+
+3 of 5 rows shown
+full result: w.eg (cached) · export with --out pagerank.parquet
+```
+
+```console
+$ everygraph run pagerank w.eg --memory 1GB --dry-run
+Plan for pagerank() on w.eg — weighted by amount
+  fits     peak 18.9 MB of 1.0 GB budget (--memory)
+  plan     in memory — the graph fits the memory budget
+
+  1  read the kept result  memory  32.8 kB
+
+  stages
+    opening                                                    18.9 MB
+    pagerank                                                   18.9 MB
+      graph indexes                                              610 B
+      kept result                                            ≤ 32.8 kB
+      outside the ledger         reserve                       18.9 MB
+    result, at its peak                                        18.9 MB
+      graph indexes                                              610 B
+      result                                                 ≤ 32.8 kB
+      rows                                                      1.3 kB
+      outside the ledger         reserve                       18.9 MB
+
+  why      5 nodes × 26230 bytes = 131 kB of state
+           the edges (15 B) fit the memory budget
+  reads    mapped · in place, through the graph file's memory map
+  threads  1 · reads: pagerank read-ahead asked
+  measured 49 passes
+  elapsed  <time>
+Dry run: nothing was written.
+  to run it: the same command without --dry-run
+```

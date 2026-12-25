@@ -283,7 +283,7 @@ pub fn plan(
         };
         let counted = request.counted.is_some();
         let refusal = match cannot_run(call, graph, if counted { &plan } else { &full }) {
-            Some(cannot) => document::unsupported(call, cannot),
+            Some(cannot) => document::unsupported(call, graph, cannot),
             None => document::refusal(&full, &plan, &on),
         };
         let shown = if counted { plan } else { full };
@@ -292,7 +292,7 @@ pub fn plan(
             ..shown
         };
     } else if let Some(cannot) = cannot_run(call, graph, &plan) {
-        plan.refusal = Some(document::unsupported(call, cannot));
+        plan.refusal = Some(document::unsupported(call, graph, cannot));
     }
     Ok(plan)
 }

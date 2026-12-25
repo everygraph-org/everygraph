@@ -10,7 +10,9 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use crate::render::Surface;
-use crate::text::{self, WIDTH, count, duration, figure, size, way_note, wrap, wrap_clauses};
+use crate::text::{
+    self, WIDTH, count, duration, figure, printable, size, way_note, wrap, wrap_clauses,
+};
 
 /// The columns of the stages block: a holder's count starts at the first, every figure
 /// ends at the second.
@@ -114,14 +116,30 @@ fn advice(name: &str) -> &'static str {
     }
 }
 
-/// A parameter in the headline: its name with its value, or its name alone when it is
-/// set to true (`strong`).
-fn shown_parameter(name: &str, v: &Value) -> String {
+/// A parameter as the headline shows it, for its value as a plan's document or the record
+/// of a result has it: its name with its value, its name alone when it is set to true
+/// (`strong`), or the column that weighs the pairs ([`weighted_by`]).
+#[must_use]
+pub fn shown_parameter(name: &str, v: &Value) -> String {
     if v.as_str() == Some("true") || v.as_bool() == Some(true) {
-        name.to_owned()
-    } else {
-        format!("{name} {}", parameter(v))
+        return printable(name);
     }
+    match weight_column(name, v) {
+        Some(column) => weighted_by(column),
+        None => printable(&format!("{name} {}", parameter(v))),
+    }
+}
+
+/// The words that say which column of the edges a result is weighted by.
+#[must_use]
+pub fn weighted_by(column: &str) -> String {
+    format!("weighted by {}", printable(column))
+}
+
+/// The column that the parameter `name` takes, when it is a weight of one.
+fn weight_column<'v>(name: &str, v: &'v Value) -> Option<&'v str> {
+    let column = || v.as_str()?.strip_prefix("column ");
+    (name == "weight").then(column)?
 }
 
 /// The count behind a holder's figure, when it is one count times a size: `16 × 4.2 MB`.
@@ -273,16 +291,24 @@ impl Doc<'_> {
         }
     }
 
-    /// The headline: the operation, the graph, and the parameters set away from their
-    /// defaults, broken after a comma past 80 columns (E14).
+    /// The headline: the operation, the graph, the parameters set away from their
+    /// defaults, and the weight column, also when it is the default; broken after a comma
+    /// past 80 columns (E14).
     fn headline(&self, out: &mut String) {
         let d = self.doc;
         let name = d["graph"]["path"]
             .as_str()
             .map_or("the graph", |p| p.rsplit(['/', '\\']).next().unwrap_or(p));
-        let params: Vec<String> = array(&d["given"])
+        let mut names: Vec<&str> = array(&d["given"])
             .iter()
             .filter_map(Value::as_str)
+            .collect();
+        let weighs = weight_column("weight", &d["parameters"]["weight"]).is_some();
+        if weighs && !names.contains(&"weight") {
+            names.push("weight");
+        }
+        let params: Vec<String> = names
+            .into_iter()
             .filter_map(|n| d["parameters"].get(n).map(|v| shown_parameter(n, v)))
             .collect();
         let operation = d["operation"].as_str().unwrap_or_default();

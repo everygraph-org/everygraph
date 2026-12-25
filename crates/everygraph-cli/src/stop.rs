@@ -15,6 +15,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use everygraph_host::render::{Event, Surface, render};
+use everygraph_host::text::shell_word;
 use serde_json::{Value, json};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
@@ -99,17 +100,7 @@ pub(crate) fn arguments() -> Vec<String> {
 
 /// `everygraph` and `words`, each quoted for a shell where it needs it.
 pub(crate) fn command(words: &[String]) -> String {
-    let quote = |s: &str| {
-        if !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c))
-        {
-            s.to_owned()
-        } else {
-            format!("'{}'", s.replace('\'', "'\\''"))
-        }
-    };
-    let words: Vec<String> = words.iter().map(|a| quote(a)).collect();
+    let words: Vec<String> = words.iter().map(|word| shell_word(word)).collect();
     format!("everygraph {}", words.join(" "))
 }
 

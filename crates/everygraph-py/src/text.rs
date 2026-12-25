@@ -4,6 +4,7 @@
 //! line shares (`everygraph_host::render`, `docs/ux-contract.md` H-0), in the Python
 //! surface and the `plain` rendering, and the sizes the package reads and writes.
 
+use everygraph_host::explain;
 use everygraph_host::message::{self as catalogue, Call, LastLine, Problem, Shortfall, Way};
 use everygraph_host::render::{Event, MadeReport, Surface, render};
 use everygraph_host::text::{self, Style, WIDTH};
@@ -123,6 +124,12 @@ pub(crate) fn counted(n: u64, one: &str, many: &str) -> String {
 #[pyfunction]
 pub(crate) fn size(bytes: u64) -> String {
     text::size(bytes)
+}
+
+/// The words of the column that weighs the pairs (`design/DECISIONS.md`).
+#[pyfunction]
+pub(crate) fn weighted_by(column: &str) -> String {
+    explain::weighted_by(column)
 }
 
 /// A duration (§ 2.6).

@@ -3,6 +3,7 @@
 //! What a plan is made from: what was asked, and what the graph file and the machine say.
 
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use everygraph_core::{
     AccessHint, Budget, FileBytes, NoDirect, PROCESS_RESERVE, ReadMode, ReadModes, Rounding,
@@ -14,6 +15,7 @@ use everygraph_kernels::operation::{ListCounts, Regime, Representation};
 #[cfg(doc)]
 use super::{Plan, Stage};
 use crate::hints::Hints;
+use crate::weights::PairColumns;
 
 /// Where a setting came from (`origin` of `docs/ux-contract.md` § 3.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +163,14 @@ impl GraphFacts {
             in_memory: false,
             stored: None,
         }
+    }
+
+    /// The same graph, with `pairs`, the columns of its file, which the open file holds too.
+    #[must_use]
+    pub fn with_pairs(mut self, pairs: &PairColumns) -> Self {
+        self.held = self.held.saturating_add(pairs.held());
+        self.hints.pairs = Arc::clone(pairs.columns());
+        self
     }
 
     /// The same graph, with `index` as its in-adjacency, of the degree counts

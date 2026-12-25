@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import _errors, _native
+from ._operations import LISTING
 
 _SHOWN = 10
 """A table of more rows shows its first five, a row of `…`, and its last."""
@@ -71,16 +72,18 @@ class Table:
         return self._derived(self._native.head(_count(n, "n")), self._order, of)
 
     def top(self, n: int = 10, *, by: str | None = None) -> Table:
-        """The `n` rows with the largest value of `by` (default: the last numeric
-        column), largest first, with a `rank` column from 1. Ties keep the table's
-        order; rows whose value is null are left out::
+        """The `n` rows with the largest value of `by` (default: the column that the
+        operation ranks by, else the last numeric one), largest first, with a `rank`
+        column from 1. Ties keep the table's order; rows whose value is null are left
+        out::
 
             >>> g.pagerank().top(5)
         """
         values = [c for c in self.columns if c not in _IDENTIFIERS]
         if by is None and not values:
             raise ValueError("top(): this table has no numeric column")
-        column = by if by is not None else values[-1]
+        ranked = LISTING.get(self._meta["operation"], {}).get("ranked_by")
+        column = by if by is not None else ranked if ranked in values else values[-1]
         native = self._native.top(_count(n, "n"), column)
         return self._derived(native, f"top {n:,} of {self.num_rows:,} rows by {column}")
 
@@ -226,9 +229,18 @@ def _grid(t: Table) -> str:
     shown = len(shown)
     total = t._of if t._of is not None else n
     if t._order.startswith("top ") and n <= _SHOWN:
-        out.append(t._order)
+        foot = t._order
     elif shown < total:
-        out.append(f"{shown:,} of {total:,} rows shown · {t._order}")
+        foot = f"{shown:,} of {total:,} rows shown · {t._order}"
     else:
-        out.append(f"{n:,} {'row' if n == 1 else 'rows'} · {t._order}")
+        foot = f"{n:,} {'row' if n == 1 else 'rows'} · {t._order}"
+    out.append(foot + _weighted_by(t))
     return "\n".join(out)
+
+
+def _weighted_by(t: Table) -> str:
+    """The column that the result is weighted by, for its footer, if it is by one."""
+    plan = t.meta["plan"]
+    weight = plan["parameters"].get("weight") if plan else None
+    kind, _, column = str(weight).partition(" ")
+    return f" · {_native.weighted_by(column)}" if kind == "column" else ""

@@ -4,15 +4,18 @@
 //! number of edges, from the events of its entry or from the column that counts the rows
 //! summed into it; or its value in a column of the pairs (`docs/spec/eg-columns.md` § 6).
 //!
-//! The planner reads the columns' types and statistics ([`PairColumn`]), decides whether a
-//! column can weigh and whether some pair weighs other than 1, and says where the run reads
-//! the weights (`Weighs`). The run reads one weight per entry of its lists, in their
-//! order (`Weights::of_entries`); a pair of the projection weighs what its two directions
-//! weigh together (`Weights::of_projection`).
+//! The columns' layouts and statistics are read once, when the file is opened
+//! ([`PairColumns`]). The planner decides from them ([`PairColumn`]) whether a column can
+//! weigh and whether some pair weighs other than 1, and says where the run reads the
+//! weights (`Weighs`). The run reads one weight per entry of its lists, in their order
+//! (`Weights::beside`); a pair of the projection weighs what its two directions weigh
+//! together (`Weights::of_projection`). A kernel that reads the weights as its scan goes on
+//! gets a reader of them (`Values`).
 
+use std::fmt;
 use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use everygraph_core::{
     ByteSource, Memory, MemoryError, MemoryKind, NodeArray, NodeId, Reservation, index, par, widen,
@@ -23,8 +26,8 @@ use everygraph_format::columns::{
     SectionNames,
 };
 use everygraph_format::container::{Container, ContainerError, Section};
-use everygraph_kernels::edge_map::{Error, one_segment_mut};
-use everygraph_kernels::operation::{Call, Needs, Representation};
+use everygraph_kernels::edge_map::{Error, Source, one_segment_mut};
+use everygraph_kernels::operation::{Call, EntryValues, KernelInput, Needs, Representation};
 
 use crate::planner::{CannotRun, GraphFacts};
 use crate::represent::{MERGE_GRAIN, list_error};
@@ -47,6 +50,9 @@ pub struct PairColumn {
     pub name: String,
     /// Whether it is no column of the input, but the number of rows summed into each pair.
     pub counts: bool,
+    /// Whether it is the weight column that the graph was read with, by which a call weighs
+    /// a pair when it says nothing else (`docs/api-sketch.md` § 2.4).
+    pub declared: bool,
     /// Whether each pair has the value 1.
     pub ones: bool,
     /// Why no operation weighs a pair by it, from its statistics.
@@ -79,87 +85,156 @@ pub enum BadWeights {
 const SMALLEST: f64 = f64::from_bits((1023 - 962) << 52);
 const LARGEST: f64 = f64::from_bits((1023 + 1022) << 52);
 
-impl PairColumn {
-    /// The columns of `file` with a number per pair, of the types that this version reads.
-    /// Reads their layouts and statistics, not their values. One whose layout or statistics
-    /// are damaged is listed with nothing known of it: a run that weighs by it reads its
-    /// layout and its values, and the kernel checks each value.
+/// The columns of a graph file with a number per pair, of the types that this version
+/// reads, with their layouts: read once, when the file is opened, and held for as long.
+#[derive(Debug)]
+pub struct PairColumns {
+    columns: Arc<[PairColumn]>,
+    /// Of each column, by the entries of the out- and of the in-lists; `None` for one that
+    /// is damaged, or that the file does not hold.
+    layouts: Vec<[Option<ColumnLayout>; 2]>,
+    held: Reservation,
+}
+
+impl PairColumns {
+    /// Those of `file`, held in `memory`. Reads their layouts and statistics, not their
+    /// values. A damaged one is listed with nothing known of it: a run that weighs by it
+    /// fails.
     ///
     /// # Errors
     ///
-    /// [`ContainerError::Read`] when the source fails.
-    pub(crate) fn of<S: ByteSource>(file: &Container<S>) -> Result<Vec<Self>, ContainerError> {
+    /// [`ContainerError::Read`] when the source fails; [`MemoryError`] when they do not fit.
+    pub fn of<S: ByteSource>(file: &Container<S>, memory: &Memory) -> Result<Self, RunError> {
+        let mut held = Reservation::empty(memory, LAYOUTS, MemoryKind::Anonymous);
+        let mut columns = Vec::new();
+        let mut layouts = Vec::new();
         let prefix = SectionNames::new(PAIRS[0], "").layout;
         let names = file.entries().iter();
-        let names = names.filter_map(|e| e.name.strip_prefix(&*prefix));
-        let mut summed = None;
-        let mut columns = Vec::new();
+        let mut names = names
+            .filter_map(|e| e.name.strip_prefix(&*prefix))
+            .peekable();
+        let read_with = names.peek().map(|_| ReadWith::of(file)).transpose()?;
+        let read_with = read_with.unwrap_or_default();
         for name in names {
-            let counts = name == COUNTS && {
-                if summed.is_none() {
-                    summed = Some(sums_rows(file)?);
-                }
-                summed == Some(true)
-            };
-            let known = match Stated::of(file, name) {
-                Ok(None) => continue,
-                Ok(Some(stated)) => stated,
-                Err(RunError::Stored(e @ ContainerError::Read(_))) => return Err(e),
-                Err(_) => Stated {
-                    ones: false,
-                    refused: None,
-                },
-            };
-            columns.push(Self {
+            let before = held.bytes();
+            let sides = PAIRS.map(|scope| SectionNames::new(scope, name));
+            let [out, inn] = sides.each_ref().map(|names| layout(file, names, &mut held));
+            let (out, inn) = (sound(out)?, sound(inn)?);
+            if out
+                .as_ref()
+                .is_some_and(|out| number(out.ty(), &[0; 32]).is_none())
+            {
+                held.try_resize(before).map_err(MemoryError::from)?;
+                continue;
+            }
+            let layouts_held = held.bytes();
+            let stated = out
+                .as_ref()
+                .map(|out| Stated::of(file, name, out, &mut held));
+            let stated = stated.map_or(Ok(None), sound)?.unwrap_or_default();
+            held.try_resize(layouts_held).map_err(MemoryError::from)?;
+            columns.push(PairColumn {
                 name: name.to_owned(),
-                counts,
-                ones: known.ones,
-                refused: known.refused,
+                counts: read_with.sums && name == COUNTS,
+                declared: read_with.weight.as_deref() == Some(name),
+                ones: stated.ones,
+                refused: stated.refused,
             });
+            layouts.push([out, inn]);
         }
-        Ok(columns)
+        Ok(Self {
+            columns: columns.into(),
+            layouts,
+            held,
+        })
+    }
+
+    /// What the planner reads of each.
+    #[must_use]
+    pub fn columns(&self) -> &Arc<[PairColumn]> {
+        &self.columns
+    }
+
+    /// Bytes they hold.
+    #[must_use]
+    pub fn held(&self) -> u64 {
+        self.held.bytes()
+    }
+
+    /// The layout of the column `name` by the entries of the out-lists, or with `inn` of
+    /// the in-lists.
+    fn layout(&self, name: &str, inn: bool) -> Option<&ColumnLayout> {
+        let at = self.columns.iter().position(|c| c.name == name)?;
+        self.layouts[at][usize::from(inn)].as_ref()
     }
 }
 
-/// Whether `file` holds a graph read with `duplicates="sum"`, as the record of its
-/// out-adjacency says; a record that does not decode says nothing.
-fn sums_rows<S: ByteSource>(file: &Container<S>) -> Result<bool, ContainerError> {
-    match file.provenance("adjacency.out.index") {
-        Ok(Some(p)) => Ok(p.parameters.get("duplicates").is_some_and(|d| d == "sum")),
-        Ok(None) => Ok(false),
-        Err(e @ ContainerError::Read(_)) => Err(e),
-        Err(_) => Ok(false),
+/// `read`, or `None` for a damaged section: only a source that fails, and memory that runs
+/// out, are errors.
+fn sound<T>(read: Result<T, RunError>) -> Result<Option<T>, RunError> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(e @ (RunError::Stored(ContainerError::Read(_)) | RunError::Kernel(_))) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// How a graph was read, as the record of its out-adjacency says; a record that does not
+/// decode says nothing.
+#[derive(Default)]
+struct ReadWith {
+    /// With `duplicates="sum"`.
+    sums: bool,
+    /// Its weight column.
+    weight: Option<String>,
+}
+
+impl ReadWith {
+    fn of<S: ByteSource>(file: &Container<S>) -> Result<Self, ContainerError> {
+        match file.provenance("adjacency.out.index") {
+            Ok(Some(mut p)) => Ok(Self {
+                sums: p.parameters.get("duplicates").is_some_and(|d| d == "sum"),
+                weight: p.parameters.remove("weight"),
+            }),
+            Err(e @ ContainerError::Read(_)) => Err(e),
+            Ok(None) | Err(_) => Ok(Self::default()),
+        }
     }
 }
 
 /// What the statistics of a column of the pairs say.
+#[derive(Default)]
 struct Stated {
     ones: bool,
     refused: Option<BadWeights>,
 }
 
 impl Stated {
-    /// Of column `name` of `file`; `None` when its values are of no type that a weight is
-    /// read from. What it may hold is decided on the values of the input, where the file
-    /// keeps them, and not on their sums.
-    fn of<S: ByteSource>(file: &Container<S>, name: &str) -> Result<Option<Self>, RunError> {
-        let pairs = SectionNames::new(PAIRS[0], name);
-        let Some(sums) = Values::of(file, &pairs)? else {
-            return Ok(None);
-        };
+    /// Of column `name` of `file`, whose layout is `pairs`. What it may hold is decided on
+    /// the values of the input, where the file keeps them, and not on their sums.
+    fn of<S: ByteSource>(
+        file: &Container<S>,
+        name: &str,
+        pairs: &ColumnLayout,
+        held: &mut Reservation,
+    ) -> Result<Self, RunError> {
+        let sums = Extent::of(file, &SectionNames::new(PAIRS[0], name), pairs, held)?;
         let ones = sums.ones;
         let events = SectionNames::new(EVENTS, name);
         let values = match file.get(&events.layout) {
-            Some(_) => Values::of(file, &events)?,
-            None => Some(sums),
+            Some(_) => {
+                let layout = layout(file, &events, held)?;
+                Extent::of(file, &events, &layout, held)?
+            }
+            None => sums,
         };
-        let refused = values.and_then(|v| v.bad());
-        Ok(Some(Self { ones, refused }))
+        let refused = values.bad();
+        Ok(Self { ones, refused })
     }
 }
 
 /// The values of a column, by its statistics.
-struct Values {
+struct Extent {
     /// Whether each is 1.
     ones: bool,
     min: f64,
@@ -168,31 +243,26 @@ struct Values {
     nan: bool,
 }
 
-impl Values {
-    /// Those of the column of these `names`; `None` for a type that no weight is read from.
+impl Extent {
+    /// Those of the column of these `names` and this `layout`, of numbers.
     fn of<S: ByteSource>(
         file: &Container<S>,
         names: &SectionNames,
-    ) -> Result<Option<Self>, RunError> {
-        let memory = Memory::unlimited();
-        let layout = layout(file, names, &memory)?;
-        if number(layout.ty(), &[0; 32]).is_none() {
-            return Ok(None);
-        }
-        let stats = parsed(file, &names.stats, &memory, |b| {
-            ColumnStats::parse(b, &layout)
-        })?;
+        layout: &ColumnLayout,
+        held: &mut Reservation,
+    ) -> Result<Self, RunError> {
+        let stats = parsed(file, &names.stats, held, |b| ColumnStats::parse(b, layout))?;
         let at = |bytes: [u8; 32]| number(layout.ty(), &bytes).unwrap_or(f64::NAN);
         let range = stats.range.map(|(min, max)| (at(min), at(max)));
         let (min, max) = range.unwrap_or_default();
         let numbers = stats.null_count == 0 && stats.nan_count == 0;
-        Ok(Some(Self {
+        Ok(Self {
             ones: numbers && range.is_none_or(|r| r == (1.0, 1.0)),
             min,
             max,
             sum: stats.sum,
             nan: stats.nan_count > 0,
-        }))
+        })
     }
 
     /// What they hold that a weight may not be.
@@ -214,29 +284,46 @@ impl Values {
 }
 
 /// What `parse` makes of section `name` of `file`, a layout (a few numbers for each batch
-/// of 2^26 rows or fewer) or statistics (112 bytes), read whole.
+/// of 2^26 rows or fewer) or statistics (112 bytes), read whole within `held`.
 fn parsed<S: ByteSource, T>(
     file: &Container<S>,
     name: &str,
-    memory: &Memory,
+    held: &mut Reservation,
     parse: impl FnOnce(&[u8]) -> Result<T, ColumnError>,
 ) -> Result<T, RunError> {
     let section = file.section(name)?;
     if section.len() > MAX_LAYOUT_BYTES {
         return Err(ColumnError::TooLarge("a layout over 16 MiB").into());
     }
-    let mut bytes = NodeArray::try_from_fn(memory, PURPOSE, index(section.len()), |_| 0)?;
+    let before = held.bytes();
+    let parsing = before + PARSE * section.len();
+    held.try_resize(parsing).map_err(MemoryError::from)?;
+    let mut bytes = NodeArray::try_from_fn(held.memory(), LAYOUTS, index(section.len()), |_| 0)?;
     let bytes = one_segment_mut(&mut bytes)?;
-    section.read_at(0, bytes).map_err(ColumnError::from)?;
-    Ok(parse(bytes)?)
+    let parsed = match section.read_at(0, bytes) {
+        Ok(()) => parse(bytes),
+        Err(e) => Err(e.into()),
+    };
+    held.try_resize(before).map_err(MemoryError::from)?;
+    Ok(parsed?)
 }
 
+/// The most that parsing a layout holds beside its bytes, in lengths of its section: what
+/// it is parsed to, and what the column's framing takes beside it.
+const PARSE: u64 = 3;
+
+/// The layout of the column of these `names`, held in `held` with what a reader of the
+/// column frames it with: at most the length of its section each.
 fn layout<S: ByteSource>(
     file: &Container<S>,
     names: &SectionNames,
-    memory: &Memory,
+    held: &mut Reservation,
 ) -> Result<ColumnLayout, RunError> {
-    parsed(file, &names.layout, memory, ColumnLayout::parse)
+    let layout = parsed(file, &names.layout, held, ColumnLayout::parse)?;
+    let bytes = 2 * file.section(&names.layout)?.len() + widen(size_of::<ColumnLayout>());
+    held.try_resize(held.bytes() + bytes)
+        .map_err(MemoryError::from)?;
+    Ok(layout)
 }
 
 /// The number that starts `bytes`, as a column of type `ty` stores it; `None` for a type
@@ -276,7 +363,7 @@ impl<'a> Weighs<'a> {
             return Self::One;
         };
         let columns = &graph.hints.pairs;
-        let column = if needs.uses(Representation::Property) {
+        let column = if reads_column(&needs) {
             named(call, columns)
         } else if !needs.uses(Representation::Events) {
             None
@@ -297,14 +384,45 @@ impl<'a> Weighs<'a> {
     }
 }
 
-/// Why `call` cannot weigh a pair of `graph` by the column it names, from the statistics of
-/// the column.
+/// Why `call` cannot read the column of `graph` that it names: the graph has none, or the
+/// call weighs a pair by it, and its statistics say that no weight has such values. A call
+/// that only adds them up takes any values.
 pub(crate) fn refused(call: &Call, graph: &GraphFacts) -> Option<CannotRun> {
     call.args().column()?;
-    match named(call, &graph.hints.pairs) {
-        None => Some(CannotRun::NoProperty),
-        Some(column) => column.refused.map(CannotRun::BadWeights),
+    let Some(column) = named(call, &graph.hints.pairs) else {
+        return Some(CannotRun::NoProperty);
+    };
+    let weighs = call.needs(graph.directed).is_ok_and(|n| weighs(&n));
+    column.refused.filter(|_| weighs).map(CannotRun::BadWeights)
+}
+
+/// The names of the columns of the input that `graph` holds and `call` can read in place of
+/// the one that it names, the nearest to that name first.
+pub(crate) fn others(call: &Call, graph: &GraphFacts) -> Vec<String> {
+    let asked = call.args().column().unwrap_or_default();
+    let weighs = call.needs(graph.directed).is_ok_and(|n| weighs(&n));
+    let columns = graph.hints.pairs.iter();
+    let mut names: Vec<String> = columns
+        .filter(|c| !c.counts && !(weighs && c.refused.is_some()))
+        .map(|c| c.name.clone())
+        .collect();
+    names.sort_by_cached_key(|name| edits(asked, name));
+    names
+}
+
+/// The fewest characters to add, drop or replace that turn `a` into `b`.
+fn edits(a: &str, b: &str) -> usize {
+    // Of what is read of `a`, to each start of `b`.
+    let mut row: Vec<usize> = (0..=b.chars().count()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut before = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.chars().enumerate() {
+            let replaced = before + usize::from(x != y);
+            before = row[j + 1];
+            row[j + 1] = replaced.min(before + 1).min(row[j] + 1);
+        }
     }
+    row.last().copied().unwrap_or(0)
 }
 
 /// The section of the column of `file` that a result of `call` depends on, a graph that is
@@ -320,7 +438,7 @@ pub(crate) fn input<S: ByteSource>(
     let counts = |needs: Needs| needs.uses(Representation::Events);
     let name = match call.args().column() {
         Some(name) => name,
-        None if call.needs(directed).is_ok_and(counts) && sums_rows(file)? => COUNTS,
+        None if call.needs(directed).is_ok_and(counts) && ReadWith::of(file)?.sums => COUNTS,
         None => return Ok(None),
     };
     let column = SectionNames::new(PAIRS[0], name).column;
@@ -333,13 +451,27 @@ fn named<'c>(call: &Call, columns: &'c [PairColumn]) -> Option<&'c PairColumn> {
     columns.iter().find(|c| c.name == name)
 }
 
-/// Whether a reader of these `needs` weighs a pair by more than its being there.
+/// Whether a reader of these `needs` reads the column that its call names.
+fn reads_column(needs: &Needs) -> bool {
+    needs.uses(Representation::Property) || needs.uses(Representation::Values)
+}
+
+/// Whether a reader of these `needs` weighs a pair by more than its being there: it holds
+/// a weight per entry.
 pub(crate) fn weighs(needs: &Needs) -> bool {
     needs.uses(Representation::Events) || needs.uses(Representation::Property)
 }
 
+/// Whether a reader of these `needs` reads what a pair weighs, held or not.
+pub(crate) fn reads(needs: &Needs) -> bool {
+    weighs(needs) || needs.uses(Representation::Values)
+}
+
 /// The purpose of the weights, as the entries that weigh declare it.
 pub(crate) const WEIGHTS: &str = "pair weights";
+
+/// The purpose of the columns' layouts.
+const LAYOUTS: &str = "weight columns";
 
 /// The purpose of what the tasks hold beside them.
 const PURPOSE: &str = "weight buffers";
@@ -359,7 +491,8 @@ const COLUMN_READ_BYTES: u64 = 1 << 16;
 const READER_BYTES: u64 = COLUMN_READ_BYTES + PIECE_BYTES;
 
 /// The most that the tasks which read the weights hold at once beside them, on `threads`
-/// threads: a reader of the column, if one holds them; on a projection one for each
+/// threads: a reader of the column, if one holds them, also for a kernel that reads them
+/// itself; on a projection one for each
 /// direction, with a piece of its weights, and the `lists` bytes of the lists they decode.
 pub(crate) fn buffers(weighs: Weighs<'_>, threads: usize, lists: Option<u64>) -> u64 {
     let reader = match weighs {
@@ -376,8 +509,6 @@ pub(crate) fn buffers(weighs: Weighs<'_>, threads: usize, lists: Option<u64>) ->
 pub(crate) struct Weights<'a, S: ByteSource> {
     lists: &'a FileAdjacency<'a, S>,
     weighs: Weighs<'a>,
-    /// The layouts of the column by the entries of the out- and of the in-lists.
-    layouts: [Option<ColumnLayout>; 2],
     memory: &'a Memory,
 }
 
@@ -397,7 +528,7 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
     /// # Errors
     ///
     /// [`RunError::Stored`] for a damaged column; [`Error::Invalid`] when each pair weighs 1
-    /// by the facts of the plan ([`Hints::of`](crate::hints::Hints::of)) and not by the file.
+    /// by the facts of the plan ([`Hints::pairs`](crate::hints::Hints)) and not by the file.
     pub(crate) fn of(
         lists: &'a FileAdjacency<'a, S>,
         weighs: Weighs<'a>,
@@ -405,23 +536,17 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
         memory: &'a Memory,
     ) -> Result<Self, RunError> {
         if weighs == Weighs::One && needs.uses(Representation::Events) {
-            let columns = PairColumn::of(lists.file)?;
-            if lists.index.has_events() || columns.iter().any(|c| c.counts && !c.ones) {
+            let counted = match lists.pairs {
+                Some(pairs) => pairs.columns.iter().any(|c| c.counts && !c.ones),
+                None => ReadWith::of(lists.file)?.sums,
+            };
+            if lists.index.has_events() || counted {
                 return Err(Error::Invalid("a plan without the edges of a pair").into());
-            }
-        }
-        let mut layouts = [None, None];
-        if let Weighs::Column(name) = weighs {
-            let sides = 1 + usize::from(lists.inn.is_some());
-            for (scope, held) in PAIRS.iter().zip(&mut layouts).take(sides) {
-                let names = SectionNames::new(scope, name);
-                *held = Some(layout(lists.file, &names, memory)?);
             }
         }
         Ok(Self {
             lists,
             weighs,
-            layouts,
             memory,
         })
     }
@@ -438,11 +563,10 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
                 (Side::Events(events), events.entries())
             }
             Weighs::Column(name) => {
-                let layout = self.layouts[at].as_ref().ok_or(missing)?;
-                let section = self
-                    .lists
-                    .file
-                    .section(&SectionNames::new(PAIRS[at], name).column)?;
+                let names = SectionNames::new(PAIRS[at], name);
+                let section = self.lists.file.section(&names.column)?;
+                let layout = self.lists.pairs.ok_or(missing)?.layout(name, inn);
+                let layout = layout.ok_or(ContainerError::Damaged { name: names.layout })?;
                 let column = ColumnReader::open(layout, section)?;
                 (Side::Column(layout.ty(), column), layout.rows())
             }
@@ -454,14 +578,36 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
         }
     }
 
-    /// The weight of each entry of the out-lists, or with `inn` of the in-lists, whose
-    /// index is `lists`; `None` when each is 1.
+    /// What a kernel of these `needs` gets beside the out-lists, whose index is `out`, and
+    /// beside the in-lists that it reads, whose index is `inn`.
     ///
     /// # Errors
     ///
     /// [`RunError::Kernel`] when they do not fit the memory; [`RunError::Stored`] for a
     /// damaged column.
-    pub(crate) fn of_entries(
+    pub(crate) fn beside(
+        &self,
+        needs: &Needs,
+        out: &AdjacencyIndex,
+        inn: Option<&AdjacencyIndex>,
+    ) -> Result<Beside<'_, S>, RunError> {
+        if needs.uses(Representation::Values) {
+            let read = |inn, lists: &AdjacencyIndex| {
+                let side = self.side(inn, lists.entries())?;
+                let memory = self.memory;
+                Ok::<_, RunError>(Values { side, memory })
+            };
+            let inn = inn.map(|inn| read(true, inn)).transpose()?;
+            return Ok(Beside::Read([Some(read(false, out)?), inn]));
+        }
+        let inn = inn.map(|inn| self.of_entries(true, inn)).transpose()?;
+        let out = self.of_entries(false, out)?;
+        Ok(Beside::Held([out, inn.flatten()]))
+    }
+
+    /// The weight of each entry of the out-lists, or with `inn` of the in-lists, whose
+    /// index is `lists`; `None` when each is 1.
+    fn of_entries(
         &self,
         inn: bool,
         lists: &AdjacencyIndex,
@@ -503,7 +649,7 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
         both: &AdjacencyIndex,
         out: &Adjacency<'_>,
         inn: &Adjacency<'_>,
-    ) -> Result<Option<NodeArray<f64>>, RunError> {
+    ) -> Result<Beside<'_, S>, RunError> {
         let out = (out, self.side(false, out.index().entries())?);
         let inn = (inn, self.side(true, inn.index().entries())?);
         let mut weights = zeros(index(both.entries()), self.memory)?;
@@ -530,7 +676,59 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
             }
         })?;
         let ones = par::map_ranges(values.len(), GRAIN, |r| values[r].iter().all(|&w| w == 1.0));
-        Ok((!ones.into_iter().all(|ones| ones)).then_some(weights))
+        let ones = ones.into_iter().all(|ones| ones);
+        Ok(Beside::Held([(!ones).then_some(weights), None]))
+    }
+}
+
+/// What a kernel gets beside its lists.
+pub(crate) enum Beside<'a, S> {
+    /// A weight per entry of its lists, and of the in-lists beside them; `None` where each
+    /// is 1, or where it reads none.
+    Held([Option<NodeArray<f64>>; 2]),
+    /// The values of the entries of both, which it reads as it goes on.
+    Read([Option<Values<'a, S>>; 2]),
+}
+
+impl<S: ByteSource + Sync> Beside<'_, S> {
+    /// None.
+    pub(crate) const NONE: Self = Self::Held([None, None]);
+
+    /// `lanes`, with them.
+    pub(crate) fn on<'p, 's, 'g, L: Source>(
+        &'p self,
+        lanes: KernelInput<'p, 's, 'g, L>,
+    ) -> KernelInput<'p, 's, 'g, L> {
+        match self {
+            Self::Held(weights) => lanes.weighted(weights.each_ref().map(Option::as_ref)),
+            Self::Read(values) => {
+                lanes.valued(values.each_ref().map(|v| v.as_ref().map(|v| v as _)))
+            }
+        }
+    }
+}
+
+/// The weights of the entries of the out- or of the in-lists, read within [`READER_BYTES`]
+/// of `memory` for each reader.
+pub(crate) struct Values<'a, S> {
+    side: Side<'a, S>,
+    memory: &'a Memory,
+}
+
+impl<S> fmt::Debug for Values<'_, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Values").finish_non_exhaustive()
+    }
+}
+
+impl<S: ByteSource + Sync> EntryValues for Values<'_, S> {
+    fn read(&self, first: u64, out: &mut [f64]) -> Result<(), Error> {
+        let read = self.side.read(first, out, self.memory);
+        read.map_err(|e| match e {
+            RunError::Kernel(e) => e,
+            RunError::Stored(ContainerError::Read(e)) => Error::Read(e),
+            _ => Error::Invalid("the values of the entries do not read"),
+        })
     }
 }
 

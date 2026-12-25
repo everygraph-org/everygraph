@@ -12,17 +12,17 @@ use everygraph_core::{AccessHint, NoDirect, SystemMemory};
 use serde_json::{Map, Value, json};
 
 use everygraph_kernels::operation::{
-    Call, Literal, Param, Representation, Stability, Times, Value as Arg,
+    Call, Literal, Param, Representation, Stability, Times, Type, Value as Arg,
 };
 use everygraph_kernels::result::regime_name;
 
 use super::{
-    Band, Breakdown, CannotRun, Cause, Change, Estimate, Machine, NamedBudget, Origin, Part, Plan,
-    PlanHolder, ReadWhy, Refusal, RefusedAt, Regime, Resident, Shortfall, Stage, StillNeeds, Tier,
-    Way, WayNote,
+    Band, Breakdown, CannotRun, Cause, Change, Estimate, GraphFacts, Machine, NamedBudget, Origin,
+    Part, Plan, PlanHolder, ReadWhy, Refusal, RefusedAt, Regime, Resident, Shortfall, Stage,
+    StillNeeds, Tier, Way, WayNote,
 };
 use crate::represent::{self, Read};
-use crate::weights::BadWeights;
+use crate::weights::{self, BadWeights};
 
 /// The step between two budgets that can be typed (P-14), at `bytes`: one unit of their
 /// second significant digit.
@@ -119,6 +119,7 @@ impl Refusal {
             operation,
             cause,
             column: None,
+            columns: Vec::new(),
             shortfall,
             machine_memory_bytes,
             ways_forward,
@@ -129,11 +130,12 @@ impl Refusal {
         refusal
     }
 
-    /// The run of `call` found the weights of its column too far apart for its state.
-    pub(crate) fn spread(call: &Call) -> Self {
+    /// The run of `plan` found the weights of its column too far apart for its state.
+    pub(crate) fn spread(plan: &Plan) -> Self {
+        let cannot = CannotRun::BadWeights(BadWeights::TooFarApart);
         Self {
             when: RefusedAt::Checkpoint,
-            ..unsupported(call, CannotRun::BadWeights(BadWeights::TooFarApart))
+            ..unsupported(&plan.call, &plan.graph, cannot)
         }
     }
 
@@ -152,16 +154,21 @@ impl Refusal {
     }
 }
 
-/// An operation that this graph, or this version, cannot run, with the way forward its
-/// entry declares.
-pub(super) fn unsupported(call: &Call, cannot: CannotRun) -> Refusal {
-    let instead = |set, gives| Way {
-        change: Change::Instead(set),
-        note: WayNote::Gives(gives),
+/// An operation that `graph`, or this version, cannot run, with the ways forward that its
+/// entry declares, or the columns that it can read give.
+pub(super) fn unsupported(call: &Call, graph: &GraphFacts, cannot: CannotRun) -> Refusal {
+    let with = |set, note| Way {
+        change: Change::Parameters(set),
+        note,
         then: StillNeeds::Nothing,
         needs_bytes: None,
     };
+    let instead = |set: &[(&'static str, Literal)], gives| {
+        let set = set.iter().map(|&(name, value)| (name, value.into()));
+        with(set.collect(), WayNote::Gives(gives))
+    };
     let mut ways = Vec::new();
+    let mut columns = Vec::new();
     match cannot {
         CannotRun::Declared(u) if !u.instead.is_empty() => ways.push(instead(u.instead, u.gives)),
         CannotRun::BadWeights(bad) => {
@@ -178,6 +185,18 @@ pub(super) fn unsupported(call: &Call, cannot: CannotRun) -> Refusal {
                 "each pair weighs 1",
             ));
         }
+        CannotRun::NoProperty => {
+            columns = weights::others(call, graph);
+            let mut args = call.args().iter();
+            let named = args.find(|(_, v)| matches!(v, Arg::Text(_)));
+            if let (Some((p, _)), Some(nearest)) = (named, columns.first())
+                // The value of a document that is a choice is not a column of that name.
+                && !matches!(p.ty, Type::Choice(choices) if choices.contains(&&**nearest))
+            {
+                let set = vec![(p.name, Arg::Text(nearest.clone()))];
+                ways.push(with(set, WayNote::None));
+            }
+        }
         _ => {}
     }
     let error = match cannot {
@@ -187,10 +206,13 @@ pub(super) fn unsupported(call: &Call, cannot: CannotRun) -> Refusal {
     let (name, cause) = (call.name(), Cause::Cannot(cannot));
     let of_column = matches!(cannot, CannotRun::NoProperty | CannotRun::BadWeights(_));
     let column = call.args().column().filter(|_| of_column);
-    Refusal {
+    let mut refusal = Refusal {
         column: column.map(str::to_owned),
+        columns,
         ..Refusal::new(error, name, cause, None, None, ways, RefusedAt::Before)
-    }
+    };
+    refusal.why = refusal.cause_json().to_string();
+    refusal
 }
 
 /// The holders P-13 names of `stage`: its two largest, with `outside` the memory outside
@@ -310,15 +332,17 @@ pub(super) fn refusal(full: &Plan, least: &Plan, on: &dyn Fn(&Call) -> Plan) -> 
     )
 }
 
-/// The value of a literal, as a document holds it.
-fn literal(l: Literal) -> Value {
-    match l {
-        Literal::Bool(b) => json!(b),
-        Literal::Choice(c) => json!(c),
-        Literal::Count(x) => json!(x),
-        Literal::Int(x) => json!(x),
-        Literal::Real(x) => json!(x),
-        Literal::Unset => Value::Null,
+/// The value of a parameter, as a way forward holds it.
+fn value(v: &Arg) -> Value {
+    match v {
+        Arg::Bool(b) => json!(b),
+        Arg::Choice(c) => json!(c),
+        Arg::Count(x) | Arg::Node(x) => json!(x),
+        Arg::Nodes(x) => json!(x),
+        Arg::Int(x) => json!(x),
+        Arg::Real(x) => json!(x),
+        Arg::Text(x) => json!(x),
+        Arg::Unset => Value::Null,
     }
 }
 
@@ -335,7 +359,7 @@ fn kind(name: &str, keys: &[(&str, Value)]) -> Value {
 impl Way {
     /// A way forward in a document's `cause` (§ 6.1).
     fn document(&self) -> Value {
-        let change = match self.change {
+        let change = match &self.change {
             Change::Budget { memory, threads } => {
                 let mut keys = Vec::new();
                 keys.extend(memory.map(|m| ("memory_bytes", json!(m))));
@@ -344,16 +368,19 @@ impl Way {
             }
             Change::Machine(bytes) => kind("machine", &[("memory_bytes", json!(bytes))]),
             Change::Default => kind("default", &[]),
-            Change::Lighter(name, value) => kind(
+            Change::Lighter(name, lighter) => kind(
                 "lighter",
-                &[("parameter", json!(name)), ("value", literal(value))],
+                &[
+                    ("parameter", json!(name)),
+                    ("value", value(&(*lighter).into())),
+                ],
             ),
-            Change::Instead(set) => {
+            Change::Parameters(set) => {
                 let set: Map<String, Value> = set
                     .iter()
-                    .map(|&(name, value)| (name.to_owned(), literal(value)))
+                    .map(|(name, v)| ((*name).to_owned(), value(v)))
                     .collect();
-                kind("instead", &[("parameters", Value::Object(set))])
+                kind("parameters", &[("parameters", Value::Object(set))])
             }
         };
         let note = match self.note {
@@ -510,7 +537,13 @@ impl Refusal {
                 "free_bytes": free,
                 "default_bytes": default,
             }),
-            Cause::Cannot(c) => json!({"code": "cannot", "cannot": c.code()}),
+            Cause::Cannot(c) => {
+                let mut cause = json!({"code": "cannot", "cannot": c.code()});
+                if c == CannotRun::NoProperty {
+                    cause["columns"] = json!(self.columns);
+                }
+                cause
+            }
             Cause::NotKept => json!({"code": "not_kept"}),
         };
         let ways: Vec<Value> = self.ways_forward.iter().map(Way::document).collect();
@@ -806,18 +839,21 @@ impl Plan {
 
     /// The parameters set away from their defaults, in the order of `parameters`: the
     /// entry's flag, and each parameter a call must give or gives another value than its
-    /// default. The default of the weight of a pair is that of a user's call, its edges
-    /// (`docs/api-sketch.md` § 2.4), not that of the entry, which reads no weights.
+    /// default. The default of the weight of a pair is that of a user's call
+    /// ([`Param::weight_of`]), not that of the entry, which reads no weights.
     fn given(&self) -> Vec<&'static str> {
         let flag = self.call.entry().flag;
-        let edges = Some(Literal::Choice("edges"));
-        let default = |p: &Param| if p.column { edges } else { p.default };
-        let away = self.call.args().iter().filter(|(p, v)| {
-            !matches!(v, Arg::Unset) && default(p).is_none_or(|d| Arg::from(d) != **v)
-        });
+        let mut columns = self.graph.hints.pairs.iter();
+        let declared = columns.find(|c| c.declared).map(|c| c.name.as_str());
+        let default = |p: &Param| match p.default {
+            _ if p.column => Some(p.weight_of(declared)),
+            default => default.map(Arg::from),
+        };
+        let away = (self.call.args().iter())
+            .filter(|(p, v)| !matches!(v, Arg::Unset) && default(p).as_ref() != Some(*v));
         let names: Vec<&str> = flag.into_iter().chain(away.map(|(p, _)| p.name)).collect();
         self.call
-            .parameters()
+            .all_parameters()
             .into_iter()
             .map(|(name, _)| name)
             .filter(|name| names.contains(name))
@@ -841,7 +877,7 @@ impl Plan {
 
     fn parameters(&self) -> Value {
         let mut p = serde_json::Map::new();
-        for (name, value) in self.call.parameters() {
+        for (name, value) in self.call.all_parameters() {
             let v = match (value.parse::<u64>(), value.parse::<f64>()) {
                 (Ok(i), _) => json!(i),
                 (_, Ok(x)) => json!(x),

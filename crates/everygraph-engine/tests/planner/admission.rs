@@ -75,7 +75,7 @@ fn what_a_plan_drops_is_given_back_before_its_claim() {
     let mut session = Session::new();
     let plan = |op: &Call, budget: u64, force: Force, session: &Session| {
         let ask = session.request(&s.lists(false), request(budget, force));
-        let ask = ask.within(&root, held + session.held_bytes());
+        let ask = ask.within(&root, held + session.ledger_bytes());
         planner::plan(op, &s.graph(), &machine(), &ask).unwrap()
     };
     let run = |grant: &planner::Grant, session: &mut Session| {
@@ -97,12 +97,14 @@ fn what_a_plan_drops_is_given_back_before_its_claim() {
     run(&grant, &mut session);
     drop(grant);
     let copy = raw_bytes(&session).expect("the copy is built");
-    assert_eq!(root.used(), own + copy);
+    let kept = session.ledger_bytes();
+    assert!(kept > copy, "what the run left held of the graph file");
+    assert_eq!(root.used(), own + kept);
 
     let core = kcore();
     let peak = plan(&core, PLENTY, one, &Session::new()).peak_bytes();
     // Other calls leave the ledger less than the plan claims, until the copy is dropped.
-    let left = (peak - own).saturating_sub(copy);
+    let left = (peak - own).saturating_sub(kept);
     let others = PLENTY - root.used() - left;
     root.try_reserve("other calls", MemoryKind::Anonymous, others)
         .unwrap();
@@ -444,7 +446,8 @@ fn kept_blocks_leave_room_for_the_whole_reserve_of_a_call() {
                     let rows = Memory::from(Arc::new(Budget::within(&root, budget, 0).unwrap()));
                     let row = || rows.reserve("a row", MemoryKind::Anonymous, 1).unwrap();
                     let first = row();
-                    run.hook.check(root.used() - PROCESS_RESERVE, 0);
+                    let files = session.ledger_bytes() - session.held_bytes();
+                    run.hook.check(root.used() - PROCESS_RESERVE - files, 0);
                     ran.push((regime, tier, run.hook.seen.load(Ordering::Relaxed)));
                     drop((out, run, session, first));
                     let last = row();
@@ -477,7 +480,8 @@ fn calls_alive_together_each_hold_their_whole_reserve() {
     let g = counted_graph(1 << 20, 1 << 27, 1 << 10, false, false);
     root.try_reserve("a graph", MemoryKind::Anonymous, g.held)
         .unwrap();
-    let (mut held, mut grants) = (g.held + PROCESS_RESERVE, Vec::new());
+    let mut held = g.held + PROCESS_RESERVE;
+    let (mut grants, mut sessions) = (Vec::new(), Vec::new());
     for (op, on) in [(pagerank("full"), 8), (wcc(), 3), (kcore(), 1)] {
         let force = Force {
             threads: Some(threads(on)),
@@ -485,10 +489,12 @@ fn calls_alive_together_each_hold_their_whole_reserve() {
         };
         let plan = planner::plan(&op, &g, &machine(), &request(PLENTY, force)).unwrap();
         assert_eq!(plan.band(), Band::Run);
-        let grant = plan.admit(&root, &mut Session::new()).unwrap();
+        let mut session = Session::new();
+        let grant = plan.admit(&root, &mut session).unwrap();
         held += plan.reserve() - PROCESS_RESERVE;
         assert_eq!(FULL.left(), PLENTY - held, "{}", op.name());
         grants.push(grant);
+        sessions.push(session);
     }
     let reserved = root.used();
     let first = grants.remove(0);
@@ -497,15 +503,18 @@ fn calls_alive_together_each_hold_their_whole_reserve() {
         .reserve("a result", MemoryKind::Anonymous, 1_000)
         .unwrap();
     drop(first);
-    // The ledger has the whole claim back but the result, and holds no reserve of threads.
+    // The ledger has the whole claim back but the result and what its session holds of the
+    // graph file, and holds no reserve of threads.
+    let files = sessions[0].ledger_bytes();
+    assert_eq!(files, reserve(0, plan.files(), 0) - PROCESS_RESERVE);
     assert_eq!(
         root.used(),
-        reserved - (plan.peak_bytes() - PROCESS_RESERVE - g.held) + 1_000
+        reserved - (plan.peak_bytes() - PROCESS_RESERVE - g.held) + files + 1_000
     );
-    held -= plan.reserve() - reserve(0, plan.files(), g.held + 1_000);
+    held -= plan.reserve() - files - reserve(0, FileBytes::NONE, g.held + 1_000);
     root.try_reserve("a row", MemoryKind::Anonymous, 1).unwrap();
     assert_eq!(FULL.left(), PLENTY - held - 1_001);
     drop(result);
-    drop(grants);
+    drop((grants, sessions));
     assert_eq!(root.used(), g.held + PROCESS_RESERVE + 1);
 }

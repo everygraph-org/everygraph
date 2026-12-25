@@ -615,6 +615,56 @@ def test_a_pair_counts_its_edges_by_default_whatever_its_file_holds(tmp_path):
         assert (ranks.meta["weight"], found.meta["weight"]) == (declared, declared)
 
 
+@pytest.mark.parametrize("directed", [False, True], ids=["undirected", "directed"])
+def test_a_weight_column_is_the_weight_until_it_is_turned_off(tmp_path, directed):
+    """D-17: the column that a graph was read with is the weight of its pairs, the sum over
+    their edges, in `pagerank` as NetworkX computes it, and `degrees` adds it up, a kept loop
+    twice; `weight=False` ignores it."""
+    rows = [("a", "b", 1.0), ("b", "c", 3.0), ("c", "a", 2.0), ("c", "d", 5.0), ("d", "c", 0.5), ("a", "b", 0.5),
+            ("d", "d", 4.0)]
+    path = tmp_path / "g.csv"
+    path.write_text("from,to,amount\n" + "".join(f"{u},{v},{w}\n" for u, v, w in rows))
+    g = eg.read(path, weight="amount", directed=directed, self_loops="keep", progress=False)
+    multi = nx.MultiDiGraph() if directed else nx.MultiGraph()
+    multi.add_weighted_edges_from(rows)
+    pairs = {}
+    for u, v, w in rows:
+        pair = (u, v) if directed else tuple(sorted((u, v)))
+        pairs[pair] = pairs.get(pair, 0.0) + w
+    settings = {"tol": 1e-12, "max_iter": 1000}
+    for weight, name in [(True, "amount"), ("amount", "amount"), (False, None)]:
+        ranks = g.pagerank(weight=weight, progress=False, **settings)
+        # An undirected pair is an arc each way, so a loop is two arcs.
+        arcs = nx.MultiDiGraph()
+        for (u, v), w in pairs.items():
+            of_pair = w if name else 1.0
+            arcs.add_edge(u, v, weight=of_pair)
+            if not directed:
+                arcs.add_edge(v, u, weight=of_pair)
+        assert by_node(ranks, "pagerank") == pytest.approx(nx.pagerank(arcs, **settings), abs=1e-9)
+        found = g.communities(weight=weight, progress=False)
+        degrees = g.degrees(weight=weight, progress=False)
+        assert [t.meta["weight"] for t in (ranks, found, degrees)] == [name] * 3
+        assert [t.meta["parameters"]["weight"] for t in (ranks, found, degrees)] == [weight] * 3
+        if name:
+            assert by_node(degrees, "weighted") == dict(multi.degree(weight="weight"))
+            # `d` has the largest sum; the first rows are those of the largest degree.
+            assert pa.table(degrees.top(1))["node"].to_pylist() == ["c"]
+            assert pa.table(degrees.top(1, by="weighted"))["node"].to_pylist() == ["d"]
+            assert pa.table(g.top("weighted", 1))["node"].to_pylist() == ["d"]
+        else:
+            assert "weighted" not in pa.table(degrees).column_names
+        # The footer and the plan name the column, the graph's own too.
+        footer = repr(ranks.head(2)).splitlines()[-1]
+        assert footer.endswith(" · weighted by amount") if name else "weight" not in footer
+        headline = repr(g.explain("pagerank", weight=weight)).splitlines()[0]
+        assert headline.endswith(" — weighted by amount" if name else " — weight pairs")
+    with pytest.raises(ValueError, match="no column weighted: its columns are node, "):
+        g.top("weighted", weight=False, progress=False)
+    some = pa.table(g.degrees(["d", "zz"], progress=False))
+    assert some["weighted"].to_pylist() == [multi.degree("d", weight="weight"), None]
+
+
 @pytest.mark.parametrize("name,multi", directed_graphs()[:3])
 def test_the_plan_bounds_what_a_call_reserves(tmp_path, name, multi):
     path = write_edges(tmp_path / f"{name}.csv", list(multi.edges()), header="from,to")

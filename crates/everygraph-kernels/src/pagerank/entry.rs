@@ -37,7 +37,7 @@ static PARAMS: [Param; 6] = [
          (unlike NetworkX)",
     )
     .range(Range::Real(0.0, f64::INFINITY)),
-    Param::weight("what a connected pair counts: 1, or its number of edges"),
+    Param::weight("a column of the edges, whose sum over a connected pair is its weight"),
 ];
 
 const DAMPING: Arg<kind::Real> = Arg::new(&PARAMS, "damping");

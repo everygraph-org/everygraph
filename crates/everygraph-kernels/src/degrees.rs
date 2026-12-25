@@ -9,7 +9,7 @@
 //! | `degree` of a directed graph | its undirected projection | [`Loop::Twice`] |
 //! | `out_degree`, `in_degree` | out- or in-adjacency | [`Loop::Once`] |
 //! | `weighted` of an undirected graph | the graph, with its weights | [`Loop::Twice`] |
-//! | `weighted` of a directed graph | out- plus in-adjacency, with their weights, added by the caller | [`Loop::Once`] each |
+//! | `weighted` of a directed graph | out- plus in-adjacency, with their weights | [`Loop::Once`] each |
 //!
 //! A list holds one entry per pair, so a degree counts distinct neighbours. A node's own
 //! entry is a kept loop, which adds 2 to the undirected degree and 1 to each directed
@@ -18,9 +18,12 @@
 //! any thread count. A directed strength, out plus in, is rounded twice, so it may
 //! differ in the last bits from a sum over the projection's pairs.
 
-use everygraph_core::{Memory, NodeArray, to_f64 as exact, usize_of};
+use std::ops::{ControlFlow, Range};
+
+use everygraph_core::{Memory, NodeArray, index, to_f64 as exact, usize_of};
 
 use crate::edge_map::{EdgeMap, Error, Source, all, one_segment_mut};
+use crate::operation::EntryValues;
 
 mod entry;
 pub(crate) use entry::ENTRY;
@@ -76,26 +79,78 @@ fn count<S: Source, T: Send>(
     }
 }
 
-/// The sum of `weights` over each list, a node's own entry counted as `own` says;
-/// without weights, every entry weighs 1. `weights` holds one value per entry, in node
-/// order.
+/// [`degrees`], and in the same pass adds to `strengths` the sum of the `values` of each
+/// list, a node's own entry counted as `own` says.
+fn weighted_degrees<S: Source>(
+    plan: &EdgeMap<'_, '_, S>,
+    memory: &Memory,
+    values: &dyn EntryValues,
+    own: Loop,
+    strengths: &mut NodeArray<f64>,
+) -> Result<NodeArray<u32>, Error> {
+    let entries = plan.source().entries();
+    let n = usize_of(plan.nodes());
+    let mut degrees = NodeArray::try_from_fn(memory, "degrees", n, |_| 0_u32)?;
+    let columns = (one_segment_mut(&mut degrees)?, one_segment_mut(strengths)?);
+    let ahead = || ReadAhead {
+        read: [0.0; READ_AHEAD],
+        held: 0..0,
+    };
+    plan.scan_with(columns, all, ahead, |(): &mut (), out, i, row, worker| {
+        let (mut twice, mut sum) = (0, 0.0);
+        let (mut at, mut left) = (row.first_entry, row.list);
+        while !left.is_empty() {
+            let values = match worker.scratch.from(at, entries, values) {
+                Ok(values) => values,
+                Err(e) => return ControlFlow::Break(e),
+            };
+            let (now, later) = left.split_at(left.len().min(values.len()));
+            for (&u, &x) in now.iter().zip(values) {
+                let doubled = u == row.node && own == Loop::Twice;
+                twice += usize::from(doubled);
+                sum += if doubled { 2.0 * x } else { x };
+            }
+            at += now.len() as u64;
+            left = later;
+        }
+        out.0[i] = u32::try_from(row.list.len() + twice).expect("a degree below 2^32");
+        out.1[i] += sum;
+        ControlFlow::Continue(())
+    })?;
+    Ok(degrees)
+}
+
+/// The values read at a time: as many as the scratch of a scan has room for.
+const READ_AHEAD: usize = 2000;
+
+/// Values of entries that a worker read ahead of the lists of its task.
+struct ReadAhead {
+    read: [f64; READ_AHEAD],
+    /// Whose they are, from the first of `read` on.
+    held: Range<u64>,
+}
+
+impl ReadAhead {
+    /// The next of `values`, one or more, from that of entry `at` on, one of `entries`.
+    fn from(&mut self, at: u64, entries: u64, values: &dyn EntryValues) -> Result<&[f64], Error> {
+        if !self.held.contains(&at) {
+            let end = entries.min(at + READ_AHEAD as u64);
+            values.read(at, &mut self.read[..index(end - at)])?;
+            self.held = at..end;
+        }
+        Ok(&self.read[index(at - self.held.start)..index(self.held.end - self.held.start)])
+    }
+}
+
+/// The sum of `weights` over each list, times `scale`, a node's own entry counted as `own`
+/// says; without weights, every entry weighs 1. `weights` holds one value per entry, in
+/// node order. `scale` is a power of two that `PageRank` takes to keep its state in range:
+/// the products are exact, so the sums are those of the scaled column.
 ///
 /// # Errors
 ///
-/// [`Error::Invalid`] if `weights` is shorter than the entries; from the plan's source,
-/// or the column does not fit in the budget.
-pub fn strengths<S: Source>(
-    plan: &EdgeMap<'_, '_, S>,
-    memory: &Memory,
-    weights: Option<&[f64]>,
-    own: Loop,
-) -> Result<NodeArray<f64>, Error> {
-    scaled_strengths(plan, memory, weights, 1.0, own)
-}
-
-/// [`strengths`] of the weights times `scale`, a power of two that `PageRank` takes to
-/// keep its state in range; the products are exact, so the sums are those of the scaled
-/// column.
+/// [`Error::Invalid`] if `weights` is shorter than the entries; from the plan's source, or
+/// the column does not fit in the budget.
 pub(crate) fn scaled_strengths<S: Source>(
     plan: &EdgeMap<'_, '_, S>,
     memory: &Memory,

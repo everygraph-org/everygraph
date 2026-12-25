@@ -20,7 +20,7 @@ use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, Reservation};
 use everygraph_kernels::result::Validity;
-use pyo3::exceptions::{PyKeyError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyList, PyTuple};
 
@@ -364,7 +364,10 @@ impl Table {
         {
             Some(Column::Values(chunks)) => Ok(chunks),
             Some(Column::Ids(_)) => Err(PyValueError::new_err(format!("{name} holds identifiers"))),
-            None => Err(PyKeyError::new_err(name.to_owned())),
+            None => Err(PyValueError::new_err(format!(
+                "this table has no column {name}: its columns are {}",
+                self.names.join(", ")
+            ))),
         }
     }
 }

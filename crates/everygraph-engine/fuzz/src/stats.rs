@@ -358,6 +358,7 @@ fn calls(file: Vec<u8>, case: &Case<'_>, truthful: bool, seen: &mut Outcome) -> 
             )
         }),
         events: [None, None],
+        pairs: None,
         directed: case.directed,
     };
     let machine = Machine {
