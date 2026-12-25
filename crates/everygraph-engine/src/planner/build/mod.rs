@@ -740,8 +740,8 @@ mod tests {
                 assert_eq!(r.ways_forward, ways, "{what}");
                 assert_eq!(r.when == RefusedAt::Before, named.is_none(), "{what}");
                 let s = r.shortfall.unwrap();
-                assert_eq!((s.threads, s.budget_bytes), (4, GB), "{what}");
-                assert_eq!(s.named, named, "{what}");
+                assert_eq!((s.named, s.budget_bytes), (named, GB), "{what}");
+                assert_eq!(s.threads, if named.is_some() { 1 } else { 4 }, "{what}");
                 assert_eq!(s.smallest_budget_bytes, exact.then_some(2 * GB), "{what}");
                 assert_eq!(s.parts.is_some(), named.is_none(), "{what}");
                 assert_eq!(s.needs_bytes == 2 * GB, named.is_some(), "{what}");

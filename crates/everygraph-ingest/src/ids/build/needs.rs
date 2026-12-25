@@ -220,7 +220,7 @@ pub(crate) fn bitmap_least(held: SetBytes, largest: u32) -> Working {
     }
 }
 
-/// What [`build_dictionary`] needs at the least for the hashed form of keys of `lengths`
+/// What [`build_dictionary`] needs at the least for the hashed form of keys of `lengths`,
 /// its passes sized as `sample` says, by the sizes they take; counts that
 /// follow the keys' hashes are taken four standard deviations above their mean, or, with
 /// `anywhere`, as high as any keys can make them; the blocks of phase D rounded as
@@ -460,13 +460,15 @@ impl<'a> Passes<'a> {
 /// hashed form of 8-byte keys (key, slot to id, hash function).
 pub(crate) const DENSE_BITS_PER_KEY: u64 = 64;
 
-/// Tells the source again what it was `told` of its keys collected, when their build
-/// `failed` on its budget, having given back all it held of `accountant`, and what `told`
-/// gave rests on the keys' hashes, which keys chosen against them can break: what holds
-/// whatever the keys ([`Collected::sure`]), and that the passes need more than the room
-/// they failed in: what they held of it and what they were refused. A source that then
-/// goes on with fewer threads has that room: the keys are read again, and it was told the
-/// figures returned.
+/// Tells the source again what it was `told` of its keys, when their build `failed` on its
+/// budget and what `told` gave rests on the keys' hashes, which keys chosen against them can
+/// break. The build has given back all it held of `accountant`.
+///
+/// The source is told what holds whatever the keys ([`Collected::sure`]). The passes need
+/// more than the room they failed in: what they held of it, and what they were refused.
+///
+/// A source that then goes on with fewer threads has that room. The figures it was told are
+/// returned, and the keys are read again.
 ///
 /// # Errors
 ///

@@ -91,26 +91,31 @@ pub trait Progress: Sync {
         Ok(())
     }
 
-    /// The budget did not hold what the build reads its input in on `threads` threads: the
-    /// runs of their tables, in scratch held in memory. The fewer threads on which the
-    /// build reads it again, their room given to its ledger; `None` when there are none,
-    /// and the build ends with [`BuildError::Budget`].
-    fn fewer_threads(&self, threads: NonZeroUsize) -> Option<NonZeroUsize> {
+    /// The budget did not hold what the build reads its input in on the threads it has: the
+    /// runs of their tables, in scratch held in memory, or the bitmap of integer
+    /// identifiers. Whether it reads it again on `threads` threads, fewer than those, the
+    /// room of the others given to its ledger; where not, it ends with
+    /// [`BuildError::Budget`].
+    fn fewer_threads(&self, threads: NonZeroUsize) -> bool {
         let _ = threads;
-        None
+        false
     }
 
     /// The build has read its input and collected its distinct identifiers, its first
     /// checkpoint (`docs/ux-contract.md` P-22): it has found what `read` gives, and holds
-    /// nothing yet that depends on them beyond what it held to collect them. Called once,
-    /// during [`BuildPhase::Identifiers`], before the dictionary is built; and once more, with
+    /// nothing yet that depends on them beyond what it held to collect them. Or it goes on
+    /// from the dictionary that another run kept. Called once,
+    /// during [`BuildPhase::Identifiers`], before the dictionary is built, or before
+    /// [`BuildPhase::Building`] where it was kept; and once more, with
     /// figures that hold whatever the identifiers, when the dictionary then fails on its
     /// budget after `read` gave figures that rest on the identifiers' hashes
     /// ([`crate::ids::Collected::likely`]): its refusal then ends the build in place of
     /// that failure. A budget that did not hold the bitmap of integer identifiers beside
     /// the blocks read comes here too, the identifiers counted without it: `read` then
     /// gives what the build takes in a budget that holds the bitmap, which this one does
-    /// not on the threads that read them.
+    /// not on the threads that read them. Refused there, the identifiers are read once more
+    /// on [one thread](Self::fewer_threads), which holds the bitmap in a smaller budget:
+    /// where it does, `read` comes a last time, with the identifiers that it counted.
     ///
     /// The answer is the threads the build goes on with, those of `read` or fewer. On
     /// fewer it reads its input again where what it holds of the first read is more than

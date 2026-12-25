@@ -504,13 +504,17 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
         keep()
     };
     let keys = || -> Result<Keys<'_, F::Source>, WriteError> {
-        let mut threads = options.threads;
-        if !job.kept(BuildPhase::Identifiers) {
-            let keys = build::keys(reader, options, memory, scratch, progress)?;
-            threads = keys.threads();
-            let _kept = job.keep_keys(&keys, memory)?;
+        let header = reader.holds().header;
+        if job.kept(BuildPhase::Identifiers) {
+            let mut keys = job.keys(header, options.threads, memory)?;
+            keys.decide(memory, progress)?;
+            return Ok(keys);
         }
-        job.keys(reader.holds().header, threads, memory)
+        let keys = build::keys(reader, options, memory, scratch, progress)?;
+        let threads = keys.threads();
+        let kept = job.keep_keys(&keys, memory)?;
+        drop((keys, kept));
+        job.keys(header, threads, memory)
     };
 
     match output {

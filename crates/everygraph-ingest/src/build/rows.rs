@@ -15,7 +15,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use super::columns::FromRow;
 use super::layout::{self, Lengths};
-use super::needs::{Identifiers, MappedRows, TALLIES, tallies_bytes};
+use super::needs::{Identifiers, Known, MappedRows, TALLIES, tallies_bytes};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
 use crate::ids::{Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeySource};
 use crate::text::{
@@ -95,6 +95,11 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
         held.shrink(held.bytes().saturating_sub(bytes));
     }
 
+    /// The rows from an identifier to itself.
+    pub(super) fn loops(&self) -> u64 {
+        self.loops.load(Ordering::Relaxed)
+    }
+
     /// What the tallies of every block add up to.
     pub(super) fn summarize(self) -> Result<Summary, TextError> {
         let (tallies, _held) = self
@@ -118,12 +123,12 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
         Some(Self::threads(self))
     }
 
-    fn fewer_threads(&self) -> bool {
-        let fewer = self.progress.fewer_threads(Self::threads(self));
-        if let Some(threads) = fewer {
+    fn fewer_threads(&self, threads: NonZeroUsize) -> bool {
+        let fewer = self.progress.fewer_threads(threads);
+        if fewer {
             self.go_on_with(threads);
         }
-        fewer.is_some()
+        fewer
     }
 
     fn begin(&self) -> Result<(), DictionaryError> {
@@ -136,10 +141,10 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
 
     fn collected(&self, keys: &Collected) -> Result<(), DictionaryError> {
         let read = Identifiers {
-            keys: *keys,
+            keys: Known::Collected(*keys),
             blocks: widen(self.blocks),
             rows: self.rows.load(Ordering::Relaxed),
-            loops: self.loops.load(Ordering::Relaxed),
+            loops: Self::loops(self),
             rounding: self.in_flight.memory.pages().rounding(),
             available: self.in_flight.memory.available(),
             threads: Self::threads(self),

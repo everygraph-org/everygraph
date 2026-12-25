@@ -255,6 +255,8 @@ pub struct KeyCounts {
     pub rows: u64,
     /// Invalid rows (left out under [`OnInvalid::Skip`]).
     pub invalid_rows: u64,
+    /// Rows from an identifier to itself.
+    pub loops: u64,
 }
 
 impl<'a, D: ByteSource> Keys<'a, D> {
@@ -283,6 +285,38 @@ impl<'a, D: ByteSource> Keys<'a, D> {
             counts,
             threads,
         })
+    }
+
+    /// The first checkpoint of a build that goes on from the keys of another run: they go to
+    /// [`Progress::identifiers`], as those that a build collects do, and the build goes on
+    /// with the threads that it answers.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Budget`] when the build's plan does not fit its budget, before any work
+    /// or with these keys.
+    #[cfg(feature = "native")]
+    pub(crate) fn decide(
+        &mut self,
+        memory: &Memory,
+        progress: &dyn Progress,
+    ) -> Result<(), BuildError> {
+        progress.admit()?;
+        let read = Identifiers {
+            keys: needs::Known::Kept {
+                nodes: self.dictionary.len().into(),
+                resident: self.dictionary.reserved_bytes(),
+                sections: self.dictionary.sections().map(|(_, s)| s.len()).sum(),
+            },
+            blocks: widen(self.fingerprints.blocks()),
+            rows: self.counts.rows,
+            loops: self.counts.loops,
+            rounding: memory.pages().rounding(),
+            available: memory.available(),
+            threads: self.threads,
+        };
+        self.threads = progress.identifiers(&read)?;
+        Ok(())
     }
 
     /// The identifier dictionary.
@@ -360,7 +394,7 @@ where
         progress.end(BuildPhase::Reading, 0);
         progress.begin(BuildPhase::Identifiers, None);
     }
-    let threads = keys.threads();
+    let (threads, loops) = (keys.threads(), keys.loops());
     let summary = keys.summarize()?;
     if built.invalid.count > 0 && reader.on_invalid() == OnInvalid::Refuse {
         return Err(BuildError::InvalidKeys(built.invalid));
@@ -376,6 +410,7 @@ where
         counts: KeyCounts {
             rows: summary.rows,
             invalid_rows: summary.invalid_rows,
+            loops,
         },
         threads,
     })

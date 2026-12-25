@@ -80,11 +80,13 @@ struct CountingScratch {
     held: Arc<Mutex<Held>>,
 }
 
-/// The bytes of the files of a [`CountingScratch`], and those set aside for them.
+/// The bytes of the files of a [`CountingScratch`], those set aside for them now, and what was
+/// set aside last.
 #[derive(Default)]
 struct Held {
     files: u64,
     aside: u64,
+    last_aside: u64,
 }
 
 impl CountingScratch {
@@ -165,7 +167,11 @@ impl Scratch for CountingScratch {
     }
 
     fn set_aside(&self, bytes: u64) -> Result<(), InsufficientBudget> {
-        self.held.lock().unwrap().aside = bytes;
+        let mut held = self.held.lock().unwrap();
+        held.aside = bytes;
+        if bytes > 0 {
+            held.last_aside = bytes;
+        }
         Ok(())
     }
 }
@@ -1824,6 +1830,72 @@ fn a_build_that_fails_after_a_sketch_is_told_the_keys_read() {
     let budget = Budget::new(sure.needs(Rounding::NONE).1.building);
     build_dictionary(&source, &options, &budget, &MemoryScratch).unwrap();
     assert_eq!(source.told(), [(sketch.keys(), true)]);
+}
+
+/// A source read on four threads, each a chunk at once, that goes on with one when it is
+/// told its keys.
+struct Falling {
+    told: Told,
+    threads: std::sync::atomic::AtomicUsize,
+    reads: std::sync::atomic::AtomicUsize,
+    all: std::sync::Barrier,
+}
+
+impl KeySource for Falling {
+    fn column(&self) -> IdColumnType {
+        self.told.column()
+    }
+
+    fn chunks(&self) -> usize {
+        self.told.chunks()
+    }
+
+    fn threads(&self) -> Option<std::num::NonZeroUsize> {
+        std::num::NonZeroUsize::new(self.threads.load(Ordering::Relaxed))
+    }
+
+    fn collected(&self, keys: &Collected) -> Result<(), DictionaryError> {
+        self.threads.store(1, Ordering::Relaxed);
+        self.told.collected(keys)
+    }
+
+    fn read_chunk(
+        &self,
+        chunk: usize,
+        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
+    ) -> Result<(), DictionaryError> {
+        if self.reads.fetch_add(1, Ordering::Relaxed) < 4 {
+            self.all.wait();
+        }
+        self.told.read_chunk(chunk, f)
+    }
+}
+
+/// Four workers that each read the same keys write a run of all of them each. With the runs
+/// held in memory, a build that then goes on with one thread, whose plan counts the one run
+/// of its worker, reads its keys again: the files never take more than that plan counts.
+#[test]
+fn a_build_that_goes_on_with_fewer_threads_holds_the_runs_of_those_alone() {
+    let n = 100_000;
+    let keys = (0..4 * n).map(|i| text(format!("key-{}", i % n)));
+    let mut told = Told::new(keys.collect(), |_| false);
+    told.keys.chunk = usize::try_from(n).unwrap();
+    let source = Falling {
+        told,
+        threads: 4.into(),
+        reads: 0.into(),
+        all: std::sync::Barrier::new(4),
+    };
+    let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+    let (budget, scratch) = (Budget::unlimited(), CountingScratch::default());
+    let built = build_dictionary(&source, &options, &budget, &scratch).unwrap();
+    assert_eq!(built.dictionary.len(), n);
+    assert_eq!(source.told.told().len(), 1);
+    assert_eq!(source.reads.load(Ordering::Relaxed), 8);
+    // For the dictionary, once its keys are read.
+    let aside = scratch.held.lock().unwrap().last_aside;
+    let planned = source.told.first().stored_again(1).building;
+    assert!(aside <= planned, "{aside} B set aside, {planned} B planned");
 }
 
 /// Integer keys too sparse for their bitmap end in the hashed form, whose passes are

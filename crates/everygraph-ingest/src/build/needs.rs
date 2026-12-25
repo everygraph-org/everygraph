@@ -699,14 +699,31 @@ pub fn needs(sample: &Sample, options: &BuildOptions, ledger: u64) -> BuildNeeds
     staged(sample, options, ledger, None)
 }
 
+/// The distinct identifiers of an input at the first checkpoint of its build.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one is made at each checkpoint of a build"
+)]
+pub(super) enum Known {
+    /// What the dictionary's read collected of them, before the dictionary is built.
+    Collected(Collected),
+    /// The dictionary that another run of the build kept: its `nodes` identifiers, its
+    /// `resident` part, and the bytes of its `sections`.
+    Kept {
+        nodes: u64,
+        resident: u64,
+        sections: u64,
+    },
+}
+
 /// What a build found when it read its input, its first checkpoint
-/// (`docs/ux-contract.md` P-22): its rows, and what the dictionary's read collected of
-/// its distinct identifiers before the dictionary is built. From these its holders up to
+/// (`docs/ux-contract.md` P-22): its rows, and its distinct identifiers. From these its holders up to
 /// its cut are bounded, by the rules the build applies for any budget
 /// ([`needs`](Self::needs)).
 #[derive(Clone, Copy, Debug)]
 pub struct Identifiers {
-    pub(super) keys: Collected,
+    pub(super) keys: Known,
     pub(super) blocks: u64,
     pub(super) rows: u64,
     /// The rows from an identifier to itself.
@@ -722,7 +739,10 @@ impl Identifiers {
     /// deviations above, or every identifier read ([`Collected::keys`]).
     #[must_use]
     pub fn nodes(&self) -> u64 {
-        self.keys.keys()
+        match self.keys {
+            Known::Collected(keys) => keys.keys(),
+            Known::Kept { nodes, .. } => nodes,
+        }
     }
 
     /// Bytes free in the build's ledger now.
@@ -745,16 +765,38 @@ impl Identifiers {
     /// The blocks the dictionary read are given back; its working set is no less than
     /// what reading them takes on the threads of `options`, with what is collected
     /// beside them (the bitmap of integer identifiers, which a budget may not have
-    /// held).
+    /// held). A dictionary that was kept is there: nothing more is counted for it.
     #[must_use]
     pub fn needs(&self, sample: &Sample, options: &BuildOptions, ledger: u64) -> BuildNeeds {
-        let keys = if sample.whole() {
-            self.keys.with(sample.nodes, lengths(sample, options))
-        } else {
-            self.keys
+        let (nodes, resident, working, stored) = match self.keys {
+            Known::Collected(keys) => {
+                let keys = if sample.whole() {
+                    keys.with(sample.nodes, lengths(sample, options))
+                } else {
+                    keys
+                };
+                // The planner rounds the arrays of each stage.
+                let (resident, working) = keys.needs(Rounding::NONE);
+                let stored = keys.stored_again(widen(options.threads.get()));
+                (keys.keys(), resident, working, stored)
+            }
+            Known::Kept {
+                nodes,
+                resident,
+                sections,
+            } => {
+                let working = Working {
+                    collecting: 0,
+                    building: resident,
+                };
+                let stored = Stored {
+                    // With the digests that are kept beside them.
+                    building: sections + 8 * self.blocks,
+                    built: sections,
+                };
+                (nodes, resident, working, stored)
+            }
         };
-        // The planner rounds the arrays of each stage.
-        let (resident, working) = keys.needs(Rounding::NONE);
         let read = Sample {
             blocks: self.blocks,
             rows: self.rows,
@@ -765,13 +807,13 @@ impl Identifiers {
             } else {
                 Hubs::default()
             },
-            nodes: keys.keys(),
+            nodes,
             ..*sample
         };
         let found = Found {
             resident,
             working,
-            stored: keys.stored_again(widen(options.threads.get())),
+            stored,
             rounding: self.rounding,
         };
         staged(&read, options, ledger, Some(found))
@@ -1532,7 +1574,7 @@ mod tests {
                 identity::pass_bytes(nodes, items, records, Some(items), &longest, Rounding::NONE);
             let options = BuildOptions::new(graph, NonZeroUsize::new(threads).unwrap());
             let read = Identifiers {
-                keys: Collected::of_read(KeyLengths::uniform(nodes, 8)),
+                keys: Known::Collected(Collected::of_read(KeyLengths::uniform(nodes, 8))),
                 blocks,
                 rows,
                 loops: 0,

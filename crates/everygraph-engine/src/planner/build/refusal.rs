@@ -75,7 +75,7 @@ pub(super) fn refusal(
         .map(|s| Breakdown::Holders(largest(s, true)));
     let shortfall = Shortfall {
         needs_bytes: if before { peak } else { least },
-        threads,
+        threads: if before { threads } else { one.threads.get() },
         parts,
         named,
         lists: None,

@@ -61,7 +61,7 @@ use crate::text::{PlainCopy, ReaderBytes, SCRATCH_IN_MEMORY, TextReader};
 /// Everygraph kept.
 const VERSIONS: [(BuildPhase, u64); 3] = [
     (BuildPhase::Reading, 1),
-    (BuildPhase::Identifiers, 2),
+    (BuildPhase::Identifiers, 3),
     (BuildPhase::Building, 1),
 ];
 
@@ -807,6 +807,7 @@ impl<F: Store> Job<F> {
             "identifiers": keys.dictionary().len(),
             "rows": counts.rows,
             "invalid_rows": counts.invalid_rows,
+            "loops": counts.loops,
         });
         let detail = detail.as_object().cloned().unwrap_or_default();
         self.finish_phase(&mut state, BuildPhase::Identifiers, detail, files)?;
@@ -855,6 +856,7 @@ impl<F: Store> Job<F> {
         let counts = KeyCounts {
             rows: count("rows"),
             invalid_rows: count("invalid_rows"),
+            loops: count("loops"),
         };
         let reader = ReaderBytes {
             header,
