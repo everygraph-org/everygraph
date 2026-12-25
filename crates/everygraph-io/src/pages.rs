@@ -240,7 +240,9 @@ impl Shelf {
     }
 
     /// Unmaps kept blocks, the largest first (the fewest maps to undo), until they and
-    /// their page tables held `bytes`, or none is left; returns what they held.
+    /// their page tables held `bytes`, or none is left; returns what they held. The last
+    /// one goes whole too: giving back only its tail that was still over saved no time
+    /// (`docs/FINDINGS.md`, "Memory and native I/O").
     fn unmap(&self, bytes: u64) -> u64 {
         let mut given = 0;
         while given < bytes {

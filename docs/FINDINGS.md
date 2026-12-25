@@ -2357,6 +2357,15 @@ cites this section where a choice rests on one of them.
   page tables, and was killed in 3 runs of 3 alone under a limit equal to the budget;
   none of 3 once a kept block counts with its page tables. Hence `Kept::bytes` and the
   room of the written bytes both count them.
+- **A kept block is given back whole** (exploratory, a loaded host, 8 threads, #916).
+  Unmapping only the tail of the largest block that was still over the limit, in steps of
+  2 MiB, against the whole block, in turn, at or just above the smallest budgets: the
+  median of the ratios of the pairs was 0.95 to 1.03 of the time and 0.97 to 1.02 of the
+  processor time in 11 cases of com-orkut, europe-osm, rmat-20-a450, com-livejournal and
+  roadnet-ca. The page faults of the builds went both ways: 0.98 on rmat-20-a450 at its
+  smallest budget (24 rounds), 0.94 on europe-osm and 1.10 on com-orkut (6 each).
+  PageRank on wdc-host-2012 at 3,425,599,097 bytes peaked at 3,340 to 3,342 MB of
+  anonymous memory instead of 3,231 to 3,240 MB, in 0.99 of the time (17 pairs).
 - **The parallel fill of a per-node array.** Safe code writes a `Vec` in parallel only
   after its elements exist; that second pass costs 1.70× the parallel fill at 2^24
   four-byte elements and 2.12× at 2^27, at 16 threads; at 3 M elements the two are within
