@@ -347,7 +347,7 @@ pub(super) fn encode_table(info: &MapInfo, sections: &[Section]) -> Vec<u8> {
     out
 }
 
-/// The byte length of the table that starts `head`, or why it cannot be one.
+/// The byte length of the section table that starts `head`, all of which `head` holds.
 pub(super) fn table_len(head: &[u8]) -> Result<usize, EgmapError> {
     if head.len() < TABLE_HEADER || &head[..8] != MAGIC {
         return Err(EgmapError::Foreign(
@@ -363,7 +363,8 @@ pub(super) fn table_len(head: &[u8]) -> Result<usize, EgmapError> {
     usize_of(le::u32_at(head, 12))
         .checked_mul(ENTRY)
         .and_then(|e| e.checked_add(TABLE_HEADER))
-        .ok_or_else(|| malformed("a section table that does not fit"))
+        .filter(|&len| len <= head.len())
+        .ok_or_else(|| malformed("the section table does not end within the first 16 KiB"))
 }
 
 /// The arrays of a table: those of known element types, and the name and the bytes of

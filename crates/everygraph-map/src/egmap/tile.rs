@@ -335,17 +335,22 @@ fn pad(out: &mut Vec<u8>, start: usize) {
     out.extend(std::iter::repeat_n(0, pad8(len) - len));
 }
 
+/// The padded length of a column of `len` bytes; `None` past the cap of a payload, so that
+/// no sum of a few columns wraps, on 32 bits either.
+fn padded(len: Option<usize>) -> Option<usize> {
+    len.filter(|&n| n <= MAX_DECODED_BYTES).map(pad8)
+}
+
 fn body_len<R: Record>(rows: usize) -> Option<usize> {
-    R::WIDTHS.iter().try_fold(0_usize, |sum, &w| {
-        sum.checked_add(pad8(rows.checked_mul(w)?))
-    })
+    let columns = R::WIDTHS.iter().map(|&w| padded(rows.checked_mul(w)));
+    columns.sum()
 }
 
 fn strings_len(strings: &[String]) -> Option<usize> {
     let bytes = strings
         .iter()
         .try_fold(0_usize, |sum, s| sum.checked_add(s.len()))?;
-    pad8(strings.len().checked_mul(4)?).checked_add(pad8(bytes))
+    Some(padded(strings.len().checked_mul(4))? + padded(Some(bytes))?)
 }
 
 fn block_header(out: &mut Vec<u8>, tag: u32, rows: usize, len: usize) {
@@ -373,17 +378,25 @@ fn encode_block<R: Record>(out: &mut Vec<u8>, rows: &[R]) {
     }
 }
 
-/// The next `len` bytes of `body` from `*at`, then their zero padding.
-fn take<'a>(body: &'a [u8], at: &mut usize, len: usize) -> Result<&'a [u8], EgmapError> {
-    if pad8(len) > body.len() - *at {
+/// The next `rows` values of `width` bytes of `body`, from `*at`, whose zero padding it
+/// checks.
+fn take<'a>(
+    body: &'a [u8],
+    at: &mut usize,
+    rows: usize,
+    width: usize,
+) -> Result<&'a [u8], EgmapError> {
+    let len = rows.checked_mul(width);
+    let column = padded(len).and_then(|whole| body[*at..].get(..whole));
+    let Some((len, column)) = len.zip(column) else {
         return Err(malformed("a tile column overruns its block"));
-    }
-    let column = &body[*at..*at + len];
-    if body[*at + len..*at + pad8(len)].iter().any(|&b| b != 0) {
+    };
+    let (values, padding) = column.split_at(len);
+    if padding.iter().any(|&b| b != 0) {
         return Err(malformed("tile column padding is not zero"));
     }
-    *at += pad8(len);
-    Ok(column)
+    *at += column.len();
+    Ok(values)
 }
 
 fn decode_block<R: Record>(body: &[u8], rows: usize) -> Result<Vec<R>, EgmapError> {
@@ -393,7 +406,7 @@ fn decode_block<R: Record>(body: &[u8], rows: usize) -> Result<Vec<R>, EgmapErro
     let mut out: Vec<R> = (0..rows).map(|_| R::empty()).collect();
     let mut at = 0;
     for (c, &w) in R::WIDTHS.iter().enumerate() {
-        let column = take(body, &mut at, rows * w)?;
+        let column = take(body, &mut at, rows, w)?;
         for (row, value) in out.iter_mut().zip(column.chunks_exact(w)) {
             let mut word = [0_u8; 8];
             word[..w].copy_from_slice(value);
@@ -405,11 +418,11 @@ fn decode_block<R: Record>(body: &[u8], rows: usize) -> Result<Vec<R>, EgmapErro
 
 fn decode_strings(body: &[u8], rows: usize) -> Result<Vec<String>, EgmapError> {
     let mut at = 0;
-    let ends: Vec<usize> = take(body, &mut at, rows * 4)?
+    let ends: Vec<usize> = take(body, &mut at, rows, 4)?
         .chunks_exact(4)
         .map(|c| usize_of(le::u32_at(c, 0)))
         .collect();
-    let bytes = take(body, &mut at, *ends.last().unwrap_or(&0))?;
+    let bytes = take(body, &mut at, *ends.last().unwrap_or(&0), 1)?;
     if at != body.len() {
         return Err(malformed(
             "the strings block is not the length its strings give",

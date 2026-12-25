@@ -183,10 +183,13 @@ fn sizes_the_file_cannot_hold_are_refused_before_they_are_allocated() {
     };
     let put =
         |at: usize, v: u64| move |f: &mut Vec<u8>| f[at..at + 8].copy_from_slice(&v.to_le_bytes());
-    refused(
-        open_with(&|f| f[table + 12..table + 16].copy_from_slice(&u32::MAX.to_le_bytes())),
-        "first 16 KiB",
-    );
+    // The last two wrap 32 bits, in the length of the table and in its end.
+    for entries in [253_u32, 1 << 26, (1 << 26) - 1, u32::MAX] {
+        refused(
+            open_with(&|f| f[table + 12..table + 16].copy_from_slice(&entries.to_le_bytes())),
+            "first 16 KiB",
+        );
+    }
     let positions = entry(b"positions");
     refused(open_with(&put(positions + 56, u64::MAX / 2)), "§ 5.1");
     refused(open_with(&put(32, 1 << 60)), "");

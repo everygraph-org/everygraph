@@ -65,11 +65,8 @@ impl<S: ByteSource> MapReader<S> {
             .ok_or_else(|| malformed("the root directory lies outside the file"))?;
         let root = parse_root(root_bytes, &header)?;
         let table_at = root_span.end;
-        let table_len = sections::table_len(&head[table_at..])?;
-        let table = head
-            .get(table_at..table_at + table_len)
-            .ok_or_else(|| malformed("the section table does not end within the first 16 KiB"))?;
-        let (info, listed) = sections::parse_table(table, file_len)?;
+        let table_end = table_at + sections::table_len(&head[table_at..])?;
+        let (info, listed) = sections::parse_table(&head[table_at..table_end], file_len)?;
         let mut skipped = listed.skipped;
         let (tables, mut arrays): (Vec<_>, Vec<_>) = listed
             .sections
@@ -90,7 +87,7 @@ impl<S: ByteSource> MapReader<S> {
         }
         let first = Span {
             offset: 0,
-            len: widen(table_at + table_len),
+            len: widen(table_end),
         };
         let mut spans = vec![first, header.metadata, header.leaves, header.tiles];
         spans.extend(tables.iter().chain(&arrays).map(Section::span));

@@ -191,6 +191,29 @@ fn a_payload_past_the_cap_is_neither_written_nor_read() {
     refused(Tile::decode(&bytes), "larger than 1 MiB");
 }
 
+/// Lengths that wrap where a `usize` has 32 bits, as in a browser (§ 1).
+#[test]
+fn a_block_of_more_rows_than_a_payload_holds_is_refused() {
+    let with = |tag: u32, rows: u32, body: &[u8]| {
+        let mut b = Tile::new(0, 0, 0).encode().unwrap();
+        b.extend(tag.to_le_bytes());
+        b.extend(rows.to_le_bytes());
+        b.extend((body.len() as u64).to_le_bytes());
+        b.extend(body);
+        Tile::decode(&b)
+    };
+    let strings = 0x8000_0004;
+    let end = [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0];
+    refused(with(strings, 1, &end), "overruns its block");
+    refused(with(strings, 1 << 30, &[]), "overruns its block");
+    refused(with(strings, u32::MAX, &[]), "overruns its block");
+    for tag in 0x8000_0001..strings {
+        for rows in [1 << 29, 1 << 30, 1 << 31, u32::MAX] {
+            refused(with(tag, rows, &[]), "the length its rows give");
+        }
+    }
+}
+
 #[test]
 fn block_numbers_start_at_1_and_unknown_ones_are_skipped_only_when_optional() {
     let tile = random_tile(&mut SplitMix64::new(11), 4, 3, 3);
