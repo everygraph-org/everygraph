@@ -104,7 +104,8 @@ files starts. Three or four themes run at once, on separate code (`CLAUDE.md` §
 also says who does the work: the tables give only the effort). `tools/start.sh` gives each
 crate and each lock of `tools/locks.txt` to its lane. A name in a block is the issue;
 "with" joins the issues of one block; what is in brackets is taken for that block alone,
-by path where another lane holds the crate in review.
+by path where another lane holds the crate in review. A finished block leaves its table,
+and the others keep their numbers.
 
 **First, the pre-release (#450).** It is for a person who tries the engine on their own
 data. So it waits for a short list, and not for the rest of F2: a calculation stops and

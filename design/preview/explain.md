@@ -1109,7 +1109,7 @@ com-youtube.ungraph.txt.gz · 10.6 MB · ~2.82 M rows
 ### 10.12 The `threads` line of several phases
 
 Each phase adds its name and its advice. Two phases fit (`threads  8 · reads: merging
-read-ahead asked, kcore warmed ahead`, kcore on soc-Epinions1: 61 columns); three can pass
+warmed ahead, kcore warmed ahead`, kcore on soc-Epinions1: 61 columns); three can pass
 80. The blocks use the words of E21 ★; the three phases are there to show the break.
 
 > **E19 — a `threads` line too long.**
@@ -1178,11 +1178,11 @@ Plan for bfs() on roadnet-ca.eg — source 0
 
 - The share has two decimals, as a share in a result (`docs/ux-contract.md` § 2.6).
 
-### 10.14 The advice "read-ahead asked"
+### 10.14 The advice "warmed ahead"
 
 One `MADV_WILLNEED` call reads at most the device's read-ahead (#585), so
-`read-ahead asked` claims a result the engine does not check. Today: `threads  16 · reads:
-bfs read-ahead asked`.
+`warmed ahead` claims a result the engine does not check. Today: `threads  16 · reads:
+bfs warmed ahead`.
 
 > **E21 — the words of the advice.**
 > ★ **A.** `read-ahead asked`: what the engine does; `read ahead` once #585 checks that
@@ -1424,7 +1424,7 @@ Plan for pagerank() on com-orkut.eg
 | E18 a long way forward | the note breaks under itself |
 | E19 a long `threads` line | break after a comma, under the first phase |
 | E20 counts from kept results | a `known` line, each count with its result |
-| E21 "read-ahead asked" | `read-ahead asked` |
+| E21 "warmed ahead" | `read-ahead asked` |
 | E22 single-source distances | `g.distances(source)`, `run distances` |
 | E23 a search from many sources | `g.reach(sources)`: `reached_by`, `distance_sum` |
 | E24 the stage after the run | a `result` stage with the result and its rows |
