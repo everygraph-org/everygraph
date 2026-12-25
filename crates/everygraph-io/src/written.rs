@@ -17,10 +17,10 @@
 //! - a reservation that would take the ledger and them above the limit has them written
 //!   back first;
 //! - between reservations, a write reads the room: the limit less what the root holds
-//!   (the ledger and the reserve of each call that runs) and what the kept blocks hold
-//!   with their page tables. Once a write takes them above half of the room, the writer
-//!   starts the writeback of its file; above the room, the writer waits until the files
-//!   with the most bytes are written back, down to half of the room.
+//!   (the ledger, and the reserve of the process and of each call) and what the kept
+//!   blocks hold, their page tables too. Once a write takes them above half of the room,
+//!   the writer starts the writeback of its file; above the room, the writer waits until
+//!   the files with the most bytes are written back, down to half of the room.
 //!
 //! Writeback is `sync_file_range`, as `RocksDB`'s `strict_bytes_per_sync` and
 //! `PostgreSQL`'s `backend_flush_after` bound the dirty pages of their writes: data only,
@@ -397,10 +397,9 @@ pub(crate) fn freed(bytes: u64) {
 }
 
 /// The room left to the written bytes: the limit less [`HELD`], `u64::MAX` with no
-/// limit. With one root of [`PAGES`](crate::PAGES) at a time,
-/// the limit is read first: while the root lives it only rises, so the limit read is at
-/// most the limit when what is held is read, and the room is at most the room at that
-/// moment.
+/// limit. With one root of [`PAGES`](crate::PAGES) at a time, the limit is read first:
+/// while the root lives it only rises, so the limit read is at most the limit when what is
+/// held is read, and the room is at most the room at that moment.
 fn room() -> u64 {
     match LIMIT.load(Acquire) {
         u64::MAX => u64::MAX,
