@@ -1469,6 +1469,81 @@ nodes and 64 children each, of the subcommunity kind. Modularity inside regions,
 - **Hash** over parent, kind and leaf: the same at 1, 4 and 16 threads on lj (modularity)
   and web-google (CPM, 5 regions binned).
 
+**The bounds on five graphs, one of them made of hubs** (#63; exploratory: shared machine,
+load 16–50; deterministic Leiden, one iteration, `map::build` with its defaults on the
+registry's `.eg` files, `MemoryMax=8G`). The hub-heavy graph is the oracle's
+`Family::HubHeavy` with 20 hubs of 1,000,000 neighbours in a random body of 4,000,000 nodes
+(seed 63); the small one has 3 hubs of 100,000 in 150,000. web-google is the undirected
+projection.
+
+| graph | regions | fan-out median / p95 / max | parents in 4–64 | largest leaf | regions binned (nodes) | under an aggregate | Q of T | Q drawn top | loss |
+|---|---|---|---|---|---|---|---|---|---|
+| lj | 238,480 | 7 / 18 / 64 | 98.06% | 64 | 107 (14,064) | 3.0% | 0.7535 | 0.7508 | 0.27 points |
+| orkut | 159,858 | 5 / 11 / 47 | 92.12% | 64 | 101 (10,415) | 0% | 0.6802 | 0.6802 | 0 |
+| web-google | 56,993 | 7 / 26 / 64 | 92.33% | 64 | 133 (17,451) | 3.0% | 0.9776 | 0.9582 | 1.93 |
+| roadnet-ca | 156,552 | 9 / 13 / 64 | 99.95% | 64 | 0 | 5.5% | 0.9922 | 0.9802 | 1.21 |
+| hub-heavy, 20 × 1,000,000 | 886,369 | 34 / 63 / 64 | 99.99% | 64 | 19 (1,500,785) | 62.1% | 0.3749 | 0.3748 | 0.00 |
+| hub-heavy, 3 × 100,000 | 22,450 | 30 / 38 / 64 | 100% | 64 | 3 (55,391) | 59.0% | 0.2823 | 0.0023 | 28.00 |
+
+- **T loses nothing** to the shaping: the partition read back from the tree has the
+  modularity of the plain one, bit for bit (test).
+- **The loss at the drawn top** is that of the super level where there is one (web-google,
+  roadnet-ca, the small hub-heavy graph) and of the aggregate under the root elsewhere. The
+  small hub-heavy graph has no groups to find: 2,327 communities cover 90% of its nodes, no
+  resolution meets the cover rule, and the super level it takes puts nearly everything in
+  one group.
+- **Hash** over parent, kind and leaf: the same at 1, 8 and 16 threads, the last with a
+  budget (1.5 times the one-thread peak; 3.8 and 6.5 times it on the hub-heavy graphs, where
+  every worker needs a table for all the neighbours of a hub), and `verify --deep`
+  finds nothing wrong in the stored trees.
+- **Measures and summaries** of the stored trees: pairs, events and the sum of a `float64`
+  column in 0.2–0.4 s each on lj and 1.0–1.3 s on orkut at 8 threads, holding 35–48 MB and
+  26–35 MB; a summary of a text column with a distinct text for every four nodes, or of a
+  score, in 0.2–0.7 s. The memory a summary declares is its measured peak on every graph
+  (k = 10, by category: 68.6 MB on lj, 49.9 MB on orkut).
+
+**Why the lab tree's edges look shorter on lj** (#63; exploratory; every number is a
+function of the positions, so of no load). PR #285 found the median edge length over the
+median random pair 7.6% worse on the product's tree than on the lab's capped hierarchy
+(0.01239 against 0.01152), and the mean better. **The cause is the layout's packing, not
+the regions: the lab's tree is deeper, and the layout shrinks a region at every level.**
+Same binary (`9f0476a5d069:lab/e-map/gmap layout --graph lj --hier TREE --phi F`,
+8 threads), the measures of ADR 0017 on both layouts:
+
+| | lab tree | product tree |
+|---|---|---|
+| median edge ÷ random pair, φ = 0.62 (the lab's number of PR #285 again) | 0.01154 | 0.01197 (3.7% longer) |
+| the same, φ = 0.72 | 0.01322 | 0.01346 (1.8% longer) |
+| the same, φ = 0.85 | 0.01278 | 0.01268 (0.8% shorter) |
+| the same, φ = 0.72, stress solve | 0.01260 | 0.01208 (4.1% shorter) |
+| mean edge ÷ random pair, φ = 0.72 | 0.2475 | 0.2231 |
+| pairs that cross the top level | 21.0% | 17.1% |
+| neighbours kept at one hop, at two (NP₁, NP₂) | 0.247, 0.143 | 0.132, 0.135 |
+| normalized stress | 0.207 | 0.209 |
+| nearest 10 in the same ground-truth community | 0.786 | 0.797 |
+
+- **On the edges between leaves of both trees** (66% of all) the product's are shorter:
+  median 0.0898 against 0.1049, mean 0.326 against 0.353. The lab tree's median comes from
+  the short edges.
+- **Not the leaf size.** Product trees with leaves of at most 64, 32, 16, 8 and 4 nodes
+  give 0.01346, 0.01360, 0.01352, 0.01364 and 0.01357; the last has 2.9 nodes a leaf, the
+  lab's 3.2.
+- **Not the regions.** Take each edge with the smallest region that holds both its ends.
+  Over the radius of that region the edge is no longer in the product's tree (median 1.0 to
+  1.4, against 1.2 to 1.4 in the lab's, for regions of 16 to 65,536 nodes). But the
+  region itself is smaller in the lab's: a region of 16–64 nodes has 0.19 of the radius
+  that its share of the nodes gives, against 0.36, one of 256–1,024 nodes 0.28 against
+  0.45; at the top they are equal.
+- **The mechanism.** The layout gives the children of a region a share φ of its area, so
+  each level scales what is below it by about √φ. A lab region of 16–64 nodes has 5.5
+  levels above it, a product one 4.2.
+- **The intervention agrees:** the gap closes and changes sign as φ grows, with no change
+  of either tree.
+- So the median rewards levels that a map does not want, such as the lab tree's parents
+  with one child. What the product's tree does cost is NP₁: the layout has nothing to say
+  about the nodes inside a leaf of 64, where the lab's have 3. With leaves of 4 it is 0.296.
+  The placement inside leaves is the layout's (#67).
+
 **A defect in the stopping test of the lab Leiden** (exploratory-deterministic;
 `stopfix.jsonl`).
 - Isolated vertices stay singletons at every level. The pass-stopping test counted them,
