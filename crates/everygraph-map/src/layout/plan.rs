@@ -21,6 +21,10 @@ pub(super) const REGION_NODES: u64 = 32;
 pub(super) const PER_NODE: u64 = 17;
 /// Entries that a reader of the sibling graph decodes at once, about.
 pub(super) const SIBLING_BATCH: usize = 4096;
+/// The least that the pairs inside the leaves get is this share of them all: they are at
+/// most 8 bytes a node in leaves of 64 nodes, so a smaller budget would save less than half
+/// a byte a node and read the graph more times.
+const LEAST_SHARE: u64 = 16;
 /// The arrays that a stage holds at once, at most: what a page backend rounds.
 const ARRAYS: u64 = 12;
 
@@ -101,7 +105,7 @@ impl Plan {
                 name: "nodes",
                 state: REGION_NODES * (regions + 1) + PER_NODE * nodes + rounding,
                 workers: workers * (reader + room),
-                least_pairs: largest,
+                least_pairs: largest.max(all.div_ceil(LEAST_SHARE)),
             },
         ];
         let fixed = |s: &Stage| s.state.saturating_add(s.workers);

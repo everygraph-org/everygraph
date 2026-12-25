@@ -3,7 +3,7 @@
 //! The benchmark of the layout, on graph files.
 //!
 //! ```text
-//! layout_bench encode --csr DIR --out FILE.eg
+//! layout_bench encode --csr DIR | --hubs DEGREE --out FILE.eg
 //! layout_bench tree --eg FILE.eg [--threads T] [--leaf L] [--fan-out F]
 //! layout_bench run --eg FILE.eg [--threads T] [--leaf L] [--fan-out F] [--reps R]
 //!     [--source mmap|file|direct] [--window BYTES] [--budget-mib M | --budget B]
@@ -11,16 +11,17 @@
 //! ```
 //!
 //! `encode` writes a graph file from a symmetric CSR directory (`offsets.u64`,
-//! `targets.u32`). `tree` runs Leiden and builds and stores the map tree with the default
+//! `targets.u32`), or of the oracle's hub-heavy graph: three hubs of DEGREE neighbours in a
+//! sparse body of 1.5 times as many nodes. `tree` runs Leiden and builds and stores the map tree with the default
 //! options, but for `--leaf` and `--fan-out`. `run` lays that tree out and prints one JSON line:
-//! the plan, the times of the plan and of every repetition, the peak of the ledger, of
+//! the plan and the budget of a process that runs it (`process_plan`: with the index and the
+//! reserve), the times of the plan and of every repetition, the peak of the ledger, of
 //! the process and of its control group, the bytes that the layout asked the graph's lists
-//! for and those that the system read from storage, the share of the map that the nodes
-//! cover, and a hash of the layout's bits. The
+//! for and those that the system read from storage, and a hash of the layout's bits. The
 //! budget is the ledger's (bytes with `--budget`), and holds the graph's index too.
 //!
 //! `--places` writes the absolute centre of every node (`f32` pairs), what the measures of
-//! ADR 0017 read. `--levels DIR` writes the region that holds each node at each depth
+//! ADR 0017 read, and prints the share of the map that the discs of the nodes cover. `--levels DIR` writes the region that holds each node at each depth
 //! (`depth_D.u32`).
 
 #![forbid(unsafe_code)]
@@ -43,12 +44,17 @@ use std::time::Instant;
 
 use everygraph_community::map::{self, MapOptions, StoredMap};
 use everygraph_community::{Options, leiden};
-use everygraph_core::{Budget, ByteSource, Memory, MemoryKind, MemorySource, par};
+use everygraph_core::{
+    Budget, ByteSource, FileBytes, Memory, MemoryKind, MemorySource, par, reserve,
+};
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex};
 use everygraph_format::container::{Container, Provenance, Writer};
 use everygraph_io::{FileSink, FileSource, MmapSource};
 use everygraph_kernels::edge_map::{Compressed, Settings, Source};
 use everygraph_map::layout::{self, Layout, Plan};
+use everygraph_oracle::generators::{Decorations, Family, GraphSpec, generate};
+use everygraph_oracle::graph::Semantics;
+use everygraph_oracle::projection::Projection;
 
 type Args = HashMap<String, String>;
 
@@ -82,10 +88,40 @@ fn about() -> Provenance {
     }
 }
 
+/// The lists of the oracle's hub-heavy graph.
+fn hubs(degree: u32) -> (Vec<u64>, Vec<u32>) {
+    let body = degree + degree / 2;
+    let graph = generate(&GraphSpec {
+        name: "hubs".into(),
+        family: Family::HubHeavy {
+            hubs: 3,
+            degree,
+            body,
+        },
+        directed: false,
+        decorations: Decorations {
+            shuffle_ids: true,
+            ..Decorations::default()
+        },
+        semantics: Semantics::default(),
+        seed: 1,
+    });
+    let lists = Projection::new(&graph).undirected;
+    let (mut offsets, mut targets) = (vec![0], Vec::new());
+    for v in 0..lists.n() {
+        targets.extend_from_slice(lists.list(v));
+        offsets.push(targets.len() as u64);
+    }
+    (offsets, targets)
+}
+
 fn encode(a: &Args) {
-    let csr = Path::new(&a["csr"]);
-    let offsets = words(&csr.join("offsets.u64"), u64::from_le_bytes);
-    let targets = words(&csr.join("targets.u32"), u32::from_le_bytes);
+    let (offsets, targets) = if let Some(csr) = a.get("csr").map(Path::new) {
+        let offsets = words(&csr.join("offsets.u64"), u64::from_le_bytes);
+        (offsets, words(&csr.join("targets.u32"), u32::from_le_bytes))
+    } else {
+        hubs(number(a, "hubs", 0))
+    };
     let w = everygraph_fixtures::file::undirected(&offsets, &targets);
     std::fs::write(&a["out"], w.into_sink().into_inner()).expect("the graph file");
 }
@@ -175,6 +211,16 @@ fn laid<S: ByteSource + Sync>(a: &Args, source: &S) {
         Err(e) => return println!("{{\"refused\": \"{e}\"}}"),
     };
     let planned = start.elapsed().as_secs_f64();
+    let files = FileBytes {
+        mapped: if source.as_slice().is_some() {
+            source.len()
+        } else {
+            0
+        },
+        cached: source.len(),
+    };
+    let bytes = plan.peak() + index.heap_bytes() as u64;
+    let bytes = bytes + reserve(threads, files, bytes);
     let before = storage_read();
     let (mut seconds, mut made) = (Vec::new(), None);
     for _ in 0..number(a, "reps", 1) {
@@ -192,16 +238,14 @@ fn laid<S: ByteSource + Sync>(a: &Args, source: &S) {
     let process = everygraph_io::process_peak().map_or(0, |p| p.bytes);
     let group = group_peak();
     let leaf = tree.membership(&Memory::unlimited()).expect("the leaves");
-    let leaf: Vec<u32> = leaf.iter().copied().collect();
-    let parents = tree.parents(&Memory::unlimited()).expect("the parents");
-    let parents: Vec<u32> = parents.iter().copied().collect();
-    let hash = hash(&made, &leaf);
+    let leaf = leaf.as_slice().expect("one segment");
+    let hash = hash(&made, leaf);
     println!(
         "{{\"threads\": {threads}, \"window\": {window}, \"regions\": {}, \"nodes\": {}, \
-         \"index\": {}, \"stage_bytes\": {:?}, \"pairs\": {}, \"passes\": {}, \"plan_peak\": {}, \
+         \"index\": {}, \"stage_bytes\": {:?}, \"pairs\": {}, \"passes\": {}, \"plan_peak\": {}, \"process_plan\": {bytes}, \
          \"ledger_peak\": {ledger}, \"process_peak\": {process}, \"group_peak\": {group}, \
          \"plan_seconds\": {planned}, \"seconds\": {seconds:?}, \"lists_bytes\": {}, \
-         \"lists_read\": {}, \"storage_read\": {storage}, \"node_area\": {:.4}, \"hash\": \"{hash:016x}\"}}",
+         \"lists_read\": {}, \"storage_read\": {storage}, \"hash\": \"{hash:016x}\"}}",
         tree.regions(),
         tree.nodes(),
         index.heap_bytes(),
@@ -211,7 +255,6 @@ fn laid<S: ByteSource + Sync>(a: &Args, source: &S) {
         plan.peak(),
         index.data_bytes(),
         lists.bytes_read(),
-        node_area(&made, &parents, &leaf),
     );
     if a.contains_key("store") {
         let mut w = Writer::update(FileSink::open(&a["eg"]).expect("the file")).expect("open");
@@ -219,11 +262,14 @@ fn laid<S: ByteSource + Sync>(a: &Args, source: &S) {
         layout::store(&mut w, &key, &about(), &tree, &made).expect("stored");
         w.commit().expect("a commit");
     }
+    let parents = tree.parents(&Memory::unlimited()).expect("the parents");
+    let parents = parents.as_slice().expect("one segment");
     if let Some(out) = a.get("places") {
-        places(&made, &parents, &leaf, Path::new(out));
+        places(&made, parents, leaf, Path::new(out));
+        println!("{{\"node_area\": {:.4}}}", node_area(&made, parents, leaf));
     }
     if let Some(dir) = a.get("levels") {
-        levels(&parents, &leaf, Path::new(dir));
+        levels(parents, leaf, Path::new(dir));
     }
 }
 
