@@ -18,6 +18,7 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   the page tables of the kept blocks counted (#988), the map tree with hard bounds and exact
   measures (#63), the reader and writer of the map file (#461), an admitted build that
   completes at its named budget (#978), the weight of a pair in every operation (#987),
+  the graph's identity over the counts of its pairs (#996),
   what decompresses an input is reserved (#953), the text reader's long search and no
   refusal after the plan (#961), shorter tests and CI (#958), the oracle's nightly suite
   (#965, #971), the determinism grid (#899).
@@ -36,18 +37,24 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 - **The lanes,** each started by `tools/start.sh` (its `--list` says what each holds; the
   worktree is `wt-` and the branch's name, in the scratch space):
-  - `440-every-existing-kernel-reaches-the-command`: the critical path. The two wrong
-    results are closed (#987). This pull request is the weight column on both surfaces,
-    with #916's box on what an open graph leaves in the ledger; the next one exposes the
-    new operations (O1 to O9, the matrix cells, #641); the third is #719.
-  - `702-an-ingest-its-plan-admits-completes` (#1001, a draft): the most threads that fit, the unreserved
-    readers deleted, the words of the weights' refusals. It changes `Budget::trim_claim`
-    in core (agreed). Then #33 with the rest of #836 and #632, then #984.
-  - `936-the-storage-lane-s-crates-hold` (#996, in its fix round): the graph's identity
-    covers the counts of a pair, #446's two boxes, #41.
+  - `440-every-existing-kernel-reaches-the-command` (#1003, in review): the critical path.
+    The weight column on both surfaces, and #916's box on what an open graph leaves in the
+    ledger. Its fix round takes three points of a user's trial too: `info` names what
+    differs from the default call, a wrong column is named with those that exist, the
+    screen says "weighted by COLUMN". The next pull request exposes the new operations (O1
+    to O9, the matrix cells, #641); the third is #719.
+  - `702-an-ingest-its-plan-admits-completes` (#1001, a draft): the most threads that fit,
+    the unreserved readers deleted, the words of the weights' refusals. Then #33 with the
+    rest of #836 and #632, then #984.
   - `67-layout-engine-hierarchy-constrained-deterministic-parallel` (#999, a draft): the
-    layout of the map tree, as functions with their plan; the entry of the registry is a box of #933. Its
-    specification waits for #996 (the lock `eg-format`).
+    layout of the map tree, as functions with their plan; the entry of the registry is a
+    box of #933. Open: how empty the map looks (the nodes cover 2% of lj); images of the
+    arms go to the owner's representative.
+  - The Storage lane has no worktree now: its next theme is #566 with #442, when the host
+    has room.
+- **The window on Friendster,** about noon, between two jobs of the queue (the class
+  `long`): the map tree under 32G, then its layout, then `verify --deep`. One file serves
+  #67, #280 and #41.
 - **The long-run queue** runs the mutants of the map tree (#981), until about 11:00 on
   2026-12-25, then `sizes` and the mutants of `everygraph-map`. A mutant that survives
   beyond the eight that #981 explains becomes a box of #941; `hierarchy/check.rs:73` (`&&`
