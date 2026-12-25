@@ -9,8 +9,9 @@
 //!    centred squared distances), each child in turn moves to where the stress
 //!    `Σ (|p_i − p_j| − d_ij)² / d_ij²` of its own terms is lower: localized stress
 //!    majorization (Gansner, Koren and North 2004), the solver of Graphviz's `neato`.
-//! 3. **Packing.** Overlaps are pushed apart, and all is scaled into the disc. The discs
-//!    are not drawn together: that fills the map more, and loses which are near (ADR 0017).
+//! 3. **Packing.** Overlaps are pushed apart, the discs are drawn together a little, a few
+//!    times, and all is scaled into the disc. Drawing them together further fills the map
+//!    more and loses which are near (ADR 0017).
 //!
 //! The radii are never changed one by one: all are scaled by one factor, so the areas of
 //! siblings are as their nodes. Nothing here is random, and the result
@@ -31,8 +32,12 @@ const APART: f64 = 1.2;
 const POWER_STEPS: u32 = 50;
 /// Sweeps of the stress solver.
 const STRESS_SWEEPS: u32 = 30;
-/// Sweeps that push overlaps apart, at most: what overlaps after them is scaled down.
-const PACK_SWEEPS: u32 = 60;
+/// Rounds that draw the discs together, by the factor [`DRAW`] each.
+const DRAW_ROUNDS: u32 = 4;
+const DRAW: f64 = 0.94;
+/// Sweeps that push overlaps apart, at most, at the start and after each round: what
+/// overlaps after them is scaled down.
+const PACK_SWEEPS: u32 = 15;
 /// Steps that find the centre of the smallest disc around the discs.
 const CENTRE_STEPS: u32 = 32;
 /// The golden angle, `π (3 − √5)`.
@@ -251,6 +256,11 @@ impl Room<'_> {
     /// Packs the discs, and scales them into the unit disc.
     fn pack(&mut self) {
         self.separate();
+        for _ in 0..DRAW_ROUNDS {
+            self.x.iter_mut().for_each(|a| *a *= DRAW);
+            self.y.iter_mut().for_each(|a| *a *= DRAW);
+            self.separate();
+        }
         self.centre();
         let (fill, zoom) = self.fill();
         for i in 0..self.k {

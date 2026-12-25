@@ -7,23 +7,25 @@
 //! layout_bench tree --eg FILE.eg [--from SAME.eg] [--threads T] [--leaf L] [--fan-out F]
 //! layout_bench run --eg FILE.eg [--threads T] [--leaf L] [--fan-out F] [--reps R]
 //!     [--source mmap|file|direct] [--window BYTES] [--budget-mib M | --budget B]
-//!     [--store 1] [--places FILE.f32] [--levels DIR]
+//!     [--plan 1] [--store 1] [--places FILE.f32] [--levels DIR]
 //! ```
 //!
 //! `encode` writes a graph file from a symmetric CSR directory (`offsets.u64`,
-//! `targets.u32`), or of the oracle's hub-heavy graph: three hubs of DEGREE neighbours in a
-//! sparse body of 1.5 times as many nodes. `tree` runs Leiden and builds and stores the map tree with the default
-//! options, but for `--leaf` and `--fan-out`; it reads the graph from the map of `--from`,
-//! another copy of the file, or else from its bytes in memory. `run` lays that tree out and prints one JSON line:
-//! the plan and the budget of a process that runs it (`process_plan`: with the index and the
-//! reserve), the times of the plan and of every repetition, the peak of the ledger, of
-//! the process and of its control group, the bytes that the layout asked the graph's lists
-//! for and those that the system read from storage, and a hash of the layout's bits. The
+//! `targets.u32`), or of the oracle's hub-heavy graph: three hubs of DEGREE neighbours in
+//! a sparse body of 1.5 times as many nodes. `tree` runs Leiden and builds and stores the
+//! map tree with the default options, but for `--leaf` and `--fan-out`; it reads the graph
+//! from the map of `--from`, another copy of the file, or else from its bytes in memory,
+//! and prints the time and the peaks of each phase and the bytes that the tree added.
+//! `run` lays that tree out and prints one JSON line (with `--plan`, only its plan): the
+//! plan and the budget of a process that runs it (`process_plan`: with the index and the
+//! reserve), the times of the plan and of every repetition, the peak of the ledger, of the
+//! process and of its control group, the bytes that the layout asked the graph's lists for
+//! and those that the system read from storage, and a hash of the layout's bits. The
 //! budget is the ledger's (bytes with `--budget`), and holds the graph's index too.
 //!
 //! `--places` writes the absolute centre of every node (`f32` pairs), what the measures of
-//! ADR 0017 read, and prints the share of the map that the discs of the nodes cover. `--levels DIR` writes the region that holds each node at each depth
-//! (`depth_D.u32`).
+//! ADR 0017 read, and prints the share of the map that the discs of the nodes cover.
+//! `--levels DIR` writes the region that holds each node at each depth (`depth_D.u32`).
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -41,7 +43,8 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use everygraph_community::map::{self, MapOptions, StoredMap};
 use everygraph_community::{Options, leiden};
@@ -148,25 +151,71 @@ fn tree(a: &Args) {
 }
 
 fn grown<S: ByteSource + Sync>(a: &Args, source: &S) {
-    let (memory, settings, o) = (Memory::unlimited(), Settings::default(), options(a));
+    let (settings, o) = (Settings::default(), options(a));
     let file = Container::open(source).expect("a container");
     let index = index_of(&file);
     let data = file.section("adjacency.out.data").expect("the lists");
     let lists = Compressed::mapped(&index, &data).expect("the lists");
-    let found = leiden(&lists, &memory, settings, &Options::default()).expect("Leiden");
+    let found = phase("leiden", |memory| {
+        leiden(&lists, memory, settings, &Options::default()).expect("Leiden")
+    });
     let partition = found.membership.as_slice().expect("one segment");
-    let t = map::build(&lists, &memory, settings, partition, &o).expect("the tree");
-    let mut w = Writer::update(FileSink::open(&a["eg"]).expect("the file")).expect("a container");
-    let key = map::key(w.graph_identity().expect("an identity"), &o).expect("a key");
-    map::store(&mut w, &key, &about(), &lists, &memory, settings, &t).expect("stored");
-    w.commit().expect("a commit");
+    let t = phase("map::build", |memory| {
+        map::build(&lists, memory, settings, partition, &o).expect("the tree")
+    });
+    let size = || std::fs::metadata(&a["eg"]).map_or(0, |m| m.len());
+    let before = size();
+    phase("map::store", |memory| {
+        let sink = FileSink::open(&a["eg"]).expect("the file");
+        let mut w = Writer::update(sink).expect("a container");
+        let key = map::key(w.graph_identity().expect("an identity"), &o).expect("a key");
+        map::store(&mut w, &key, &about(), &lists, memory, settings, &t).expect("stored");
+        w.commit().expect("a commit");
+    });
     println!(
-        "{{\"regions\": {}, \"depth\": {}, \"cover\": {}, \"binned\": {:?}}}",
+        "{{\"stored_bytes\": {}, \"regions\": {}, \"depth\": {}, \"cover\": {}, \"binned\": {:?}}}",
+        size() - before,
         t.parent.len(),
         t.shape.depth,
         t.shape.cover,
         [u64::from(t.shape.binned.0), t.shape.binned.1],
     );
+}
+
+/// Runs one phase of `tree` with a ledger of its own, and prints its time, the peak of
+/// that ledger, and the peak of the process's anonymous memory while it ran: what the
+/// phases before it still hold is in the second, not in the first.
+fn phase<T>(name: &str, work: impl FnOnce(&Memory) -> T) -> T {
+    let ledger = Arc::new(Budget::new(u64::MAX));
+    let memory = Memory::from(Arc::clone(&ledger));
+    let (start, done) = (Instant::now(), AtomicBool::new(false));
+    let (made, anonymous) = std::thread::scope(|s| {
+        let watch = s.spawn(|| {
+            let mut most = 0;
+            while !done.load(Ordering::Relaxed) {
+                most = most.max(anonymous());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            most.max(anonymous())
+        });
+        let made = work(&memory);
+        done.store(true, Ordering::Relaxed);
+        (made, watch.join().expect("the watch"))
+    });
+    println!(
+        "{{\"phase\": \"{name}\", \"seconds\": {}, \"ledger_peak\": {}, \"anonymous_peak\": {anonymous}}}",
+        start.elapsed().as_secs_f64(),
+        ledger.peak(),
+    );
+    made
+}
+
+/// The anonymous memory of the process now, 0 where the system does not say.
+fn anonymous() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = status.lines().find_map(|l| l.strip_prefix("RssAnon:"));
+    let kib = line.and_then(|l| l.trim().trim_end_matches(" kB").parse::<u64>().ok());
+    kib.unwrap_or(0) << 10
 }
 
 fn run(a: &Args) {
@@ -228,6 +277,15 @@ fn laid<S: ByteSource + Sync>(a: &Args, source: &S) {
     };
     let bytes = plan.peak() + index.heap_bytes() as u64;
     let bytes = bytes + reserve(threads, files, bytes);
+    if a.contains_key("plan") {
+        return println!(
+            "{{\"pairs\": {}, \"passes\": {}, \"window\": {window}, \"plan_peak\": {}, \"index\": {}, \"process_plan\": {bytes}}}",
+            plan.pairs,
+            plan.passes,
+            plan.peak(),
+            index.heap_bytes(),
+        );
+    }
     let before = storage_read();
     let (mut seconds, mut made) = (Vec::new(), None);
     for _ in 0..number(a, "reps", 1) {
