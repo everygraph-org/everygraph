@@ -1309,7 +1309,7 @@ fn the_words_of_a_refusal_come_from_its_cause() {
     let instead = json!({
         "schema": 1, "error": "Unsupported", "operation": "components",
         "cause": {"code": "cannot", "cannot": "no_regime",
-                  "ways": [way(json!({"kind": "instead", "parameters": {"strong": false}}),
+                  "ways": [way(json!({"kind": "parameters", "parameters": {"strong": false}}),
                                json!({"kind": "gives", "words": "weak components"}), None)]},
         "changed": false,
     });

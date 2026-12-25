@@ -35,7 +35,7 @@ static PARAMS: [Param; 7] = [
         "what is maximized: modularity, or the Constant Potts Model",
     ),
     Param::count("iterations", 1, "iterations of Leiden").range(Range::at_least(1)),
-    Param::weight("what a connected pair counts: 1, or its number of edges"),
+    Param::weight("a column of the edges, whose sum over a connected pair is its weight"),
     Param::flag(
         DETERMINISTIC,
         true,

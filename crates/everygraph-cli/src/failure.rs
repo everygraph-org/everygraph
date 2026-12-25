@@ -407,6 +407,7 @@ pub(crate) fn refusal(r: &Refusal, document: &Value, graph: &Path) -> Failure {
     let status = match r.error {
         "InsufficientBudget" => NO_MEMORY,
         "UsageError" | "Unsupported" => USAGE,
+        "InvalidInput" => INVALID,
         _ => FAILED,
     };
     let graph = graph.display().to_string();

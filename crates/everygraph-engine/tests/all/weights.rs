@@ -8,9 +8,11 @@
 #![allow(clippy::disallowed_methods, reason = "test code: small graphs")]
 
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use everygraph_core::{Budget, ByteSource, Memory, MemorySource, NodeId, Rounding};
+use everygraph_core::{Budget, ByteSource, Memory, MemorySource, NodeId, ReadError, Rounding};
 use everygraph_engine::hints::Hints;
 use everygraph_engine::planner::{
     self, Force, GraphFacts, Machine, Origin, Plan, RefusedAt, Regime, Request, Tier,
@@ -18,6 +20,7 @@ use everygraph_engine::planner::{
 use everygraph_engine::run::{
     Call, Column, FileAdjacency, RunError, Session, Table, execute, kept, store, stored,
 };
+use everygraph_engine::weights::{BadWeights, PairColumn, PairColumns};
 use everygraph_format::container::{Container, ContainerError, Provenance, Writer};
 use everygraph_ingest::build::{self, BuildOptions, Duplicates, GraphOptions, SelfLoops, Silent};
 use everygraph_ingest::graph::Graph as Opened;
@@ -117,8 +120,9 @@ fn graphs() -> Vec<Graph> {
 }
 
 /// A graph file that the ingest wrote from the rows of an oracle's graph, open.
-struct File {
-    graph: Opened<MemorySource<Vec<u8>>>,
+struct File<S: ByteSource = MemorySource<Vec<u8>>> {
+    graph: Opened<S>,
+    pairs: PairColumns,
     facts: GraphFacts,
 }
 
@@ -171,12 +175,17 @@ fn file_of(g: &Graph, in_adjacency: bool, column: &str) -> File {
     assert_eq!(graph.nodes(), g.n, "{}", g.name);
     let last = graph.dictionary(&memory).unwrap().key(NodeId::new(g.n - 1));
     assert_eq!(last.unwrap().to_string(), (g.n - 1).to_string());
-    let facts = facts(&graph, bytes);
-    File { graph, facts }
+    let pairs = PairColumns::of(graph.container(), &memory).unwrap();
+    let facts = facts(&graph, &pairs, bytes);
+    File {
+        graph,
+        pairs,
+        facts,
+    }
 }
 
 /// What the host tells the planner of an open graph file of `bytes` bytes.
-fn facts(graph: &Opened<MemorySource<Vec<u8>>>, bytes: u64) -> GraphFacts {
+fn facts<S: ByteSource + Sync>(graph: &Opened<S>, pairs: &PairColumns, bytes: u64) -> GraphFacts {
     let memory = Memory::unlimited();
     let stats = graph.stats(&memory).unwrap();
     let mut facts = GraphFacts {
@@ -189,7 +198,7 @@ fn facts(graph: &Opened<MemorySource<Vec<u8>>>, bytes: u64) -> GraphFacts {
     if let (Some(index), Some(inn)) = (graph.in_index(), graph.in_stats(&memory).unwrap()) {
         facts = facts.with_in(index, &inn.profile);
     }
-    facts
+    facts.with_pairs(pairs)
 }
 
 const MACHINE: Machine = Machine {
@@ -200,7 +209,7 @@ const MACHINE: Machine = Machine {
     pages: Rounding::NONE,
 };
 
-impl File {
+impl<S: ByteSource + Sync> File<S> {
     fn plan(&self, call: &Call, budget: u64, force: Force) -> Plan {
         let request = Request {
             memory: Some((budget, Origin::Argument)),
@@ -210,7 +219,7 @@ impl File {
         planner::plan(call, &self.facts, &MACHINE, &request).unwrap()
     }
 
-    /// The run of `call` as `force` says, in the smallest budget of its plan.
+    /// The run of `call` as `force` says, in no more than its plan counts for it.
     fn run_forced(&self, call: &Call, force: Force) -> Result<Table, RunError> {
         let plan = self.plan(call, 1 << 40, force);
         // Its run stays within what the plan counts for it.
@@ -238,6 +247,7 @@ impl File {
                 .zip(back.as_ref())
                 .map(|(i, d)| (i, d as _)),
             events: events.each_ref().map(|e| e.as_ref().map(|(e, _)| e)),
+            pairs: Some(&self.pairs),
             directed: graph.directed(),
         };
         execute(plan, &lists, memory, &mut Session::new(), &|_| {}, None)
@@ -280,8 +290,9 @@ fn assert_same(a: &Table, b: &Table, what: &str) {
     assert_eq!(facts(a), facts(b), "{what}");
 }
 
-/// Every call of every operation of the registry that runs on `g`, with its weight column
-/// too when it has one. Only what follows a direction is refused, on an undirected graph.
+/// Every call of every operation of the registry that runs on `g`, and each that takes a
+/// column of the edges by the weight column of `g` too, when it has one. Only what follows a
+/// direction is refused, on an undirected graph.
 fn calls(g: &Graph) -> Vec<Call> {
     let entries = everygraph_engine::operations();
     let variants = entries.iter().flat_map(|e| e.variants(g.n / 2));
@@ -296,8 +307,10 @@ fn calls(g: &Graph) -> Vec<Call> {
             assert!(!g.directed && directed.contains(&flag), "{flag:?}");
             continue;
         }
-        let edges = call.args().value("weight") == Some(&Value::Choice("edges"));
-        if edges && g.weight.is_some() {
+        // Once for each call that differs in more than its weight.
+        let mut takes = call.entry().params.iter().filter(|p| p.column);
+        let takes = takes.any(|p| call.args().value(p.name) == Some(&p.weight_of(None)));
+        if takes && g.weight.is_some() {
             calls.push(by_column(&call, "amount"));
         }
         calls.push(call);
@@ -415,6 +428,17 @@ fn assert_reference(file: &File, g: &Graph, call: &Call) {
                 panic!("{what}: no modularity");
             };
             close(got, want, "modularity");
+        }
+        "degrees" => {
+            let strengths = weighted.then(|| column(&table, "weighted"));
+            let pairs = |v: usize| -> f64 {
+                let entries = p.undirected.range(v);
+                entries.map(|e| p.undirected.weight_sum[e]).sum()
+            };
+            for (v, got) in strengths.into_iter().flatten().enumerate() {
+                let want = pairs(v) + 2.0 * p.loop_weight[v];
+                assert!(f64::from_bits(got) == want, "{what}: node {v}, {want}");
+            }
         }
         other => panic!("a reference of {other} on weighted pairs"),
     }
@@ -588,6 +612,236 @@ fn a_column_that_cannot_weigh_is_refused_before_any_work() {
             );
             assert_eq!(doc["cause"]["cannot"], "no_property");
         }
+    }
+}
+
+/// The refusal of a column that the graph does not hold names those that the call can read,
+/// the nearest name first, and offers it: none that counts the rows of a pair, and for a
+/// call that weighs a pair none whose values are no weights.
+#[test]
+fn a_column_that_the_graph_does_not_hold_is_answered_with_the_nearest_it_holds() {
+    let mut g = graph("columns", false, &[(0, 1), (1, 2)]);
+    g.weight = Some(vec![2.0, 3.0]);
+    let mut file = file(&g, false);
+    let [amount] = &file.facts.hints.pairs[..] else {
+        panic!("one column");
+    };
+    let column = |name: &str, counts, refused| PairColumn {
+        name: name.into(),
+        counts,
+        refused,
+        ..amount.clone()
+    };
+    file.facts.hints.pairs = [
+        column("value", false, None),
+        column("pairs", false, None),
+        column("amount", false, None),
+        column("amounts", false, Some(BadWeights::Negative)),
+        column("edges", true, None),
+    ]
+    .into();
+    let pagerank = &["amount", "value", "pairs"][..];
+    let degrees = &["amount", "amounts", "value", "pairs"][..];
+    for (name, asked, columns, way) in [
+        ("pagerank", "amunt", pagerank, Some("amount")),
+        ("degrees", "amunt", degrees, Some("amount")),
+        // In a document this value is the choice, not the column.
+        ("pagerank", "pair", &["pairs", "value", "amount"], None),
+    ] {
+        let call = by_column(&everygraph_engine::call(name, []).unwrap(), asked);
+        let doc = document(
+            file.plan(&call, 1 << 40, Force::default())
+                .refusal()
+                .unwrap(),
+        );
+        assert_eq!(doc["operation"], name);
+        assert_eq!(doc["column"], asked);
+        let ways: Vec<_> = way
+            .into_iter()
+            .map(|c| {
+                serde_json::json!({
+                    "change": {"kind": "parameters", "parameters": {"weight": c}},
+                    "note": {"kind": "none"},
+                })
+            })
+            .collect();
+        assert_eq!(
+            doc["cause"],
+            serde_json::json!({
+                "code": "cannot", "cannot": "no_property", "columns": columns, "ways": ways,
+            })
+        );
+    }
+    file.facts.hints.pairs = [].into();
+    let call = everygraph_engine::call("pagerank", []).unwrap();
+    let plan = file.plan(&by_column(&call, "amount"), 1 << 40, Force::default());
+    let cause = &document(plan.refusal().unwrap())["cause"];
+    assert_eq!(
+        (&cause["columns"], &cause["ways"]),
+        (&serde_json::json!([]), &serde_json::json!([]))
+    );
+}
+
+/// `degrees` adds up any values, as IEEE 754 does (`docs/spec/graph-semantics.md` § 4.4): it
+/// refuses only a column that the file does not hold. It holds a few values at a time, not
+/// one for each entry.
+#[test]
+fn degrees_sum_the_values_that_cannot_weigh_a_pair() {
+    let mut g = graph("any", true, &[(0, 1), (1, 2), (2, 2), (2, 3), (4, 5)]);
+    g.semantics.self_loops = oracle::SelfLoops::Keep;
+    let infinite = f64::INFINITY;
+    g.weight = Some(vec![-1.5, 1.0, -2.0, infinite, f64::NAN]);
+    let any = file(&g, true);
+    let degrees = everygraph_engine::call("degrees", []).unwrap();
+    let table = any.run(&by_column(&degrees, "amount"));
+    let names: Vec<&str> = table.columns().map(|(spec, ..)| spec.name).collect();
+    assert_eq!(names, ["in_degree", "out_degree", "degree", "weighted"]);
+    let sums = column(&table, "weighted").into_iter().map(f64::from_bits);
+    let sums: Vec<f64> = sums.collect();
+    assert_eq!(sums[..4], [-1.5, -0.5, infinite, infinite]);
+    assert!(sums[4].is_nan() && sums[5].is_nan());
+
+    let missing = any.plan(&by_column(&degrees, "price"), 1 << 40, Force::default());
+    let doc = document(missing.refusal().unwrap());
+    assert_eq!(doc["cause"]["cannot"], "no_property");
+
+    let long: Vec<(u32, u32)> = (1..200_000).map(|v| (0, v)).collect();
+    let mut g = graph("long", false, &long);
+    g.weight = Some(vec![0.5; long.len()]);
+    let long = file(&g, false);
+    let bytes = |call: &Call| long.plan(call, 1 << 40, Force::default()).run_bytes();
+    let more = bytes(&by_column(&degrees, "amount")) - bytes(&degrees);
+    let held = 8 * u64::from(g.n) + 8 * (1 << 17);
+    assert!(more <= held, "{more} above {held}");
+    assert_eq!(
+        f64::from_bits(column(&long.run(&by_column(&degrees, "amount")), "weighted")[0]),
+        99_999.5
+    );
+}
+
+/// The weighted `degrees` of a graph of many nodes and short lists run within what its plan
+/// counts at the smallest budget, where the sums weigh more than what the workers hold.
+///
+/// It fails when the plan does not count the sums.
+#[test]
+fn the_sums_of_the_weighted_degrees_are_counted_at_the_smallest_budget() {
+    let n = 100_000;
+    let ring: Vec<(u32, u32)> = (0..n).map(|v| (v, (v + 1) % n)).collect();
+    let mut g = graph("ring", false, &ring);
+    g.weight = Some(vec![0.5; ring.len()]);
+    let file = file(&g, false);
+    let call = by_column(&everygraph_engine::call("degrees", []).unwrap(), "amount");
+    let refused = file.plan(&call, 1, Force::default());
+    let shortfall = refused.refusal().unwrap().shortfall.as_ref();
+    let smallest = shortfall.unwrap().smallest_budget_bytes.unwrap();
+    let plan = file.plan(&call, smallest, Force::default());
+    let budget = Arc::new(Budget::new(plan.run_bytes()));
+    let table = file.execute(&plan, &Memory::from(budget)).unwrap();
+    let sums = column(&table, "weighted");
+    assert!(sums.into_iter().all(|x| f64::from_bits(x) == 1.0));
+}
+
+/// A source that counts the reads that begin in one of the parts `watched`.
+struct Watched {
+    bytes: MemorySource<Vec<u8>>,
+    watched: Vec<Range<u64>>,
+    reads: AtomicU64,
+}
+
+impl ByteSource for Watched {
+    fn len(&self) -> u64 {
+        self.bytes.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        let watched = self.watched.iter().any(|part| part.contains(&offset));
+        self.reads.fetch_add(u64::from(watched), Relaxed);
+        self.bytes.read_at(offset, buf)
+    }
+
+    fn as_slice(&self) -> Option<&[u8]> {
+        self.bytes.as_slice()
+    }
+}
+
+/// The layouts and statistics of the columns of the pairs are read once, when the file is
+/// opened, in the budget of the open graph, which each plan counts; no plan and no run
+/// reads one again.
+///
+/// It fails when a run frames the column that it reads from the file, and when what the
+/// layouts hold is not reserved.
+#[test]
+fn the_layouts_of_the_columns_are_read_once_in_the_budget_of_the_graph() {
+    let mut g = graph("layouts", true, &[(0, 1), (1, 2), (2, 0)]);
+    g.weight = Some(vec![4.0, 1.0, 2.5]);
+    let plain = file(&g, true);
+    let container = plain.graph.container();
+    let source = Watched {
+        bytes: MemorySource::new(container.source().as_slice().unwrap().to_vec()),
+        watched: (container.entries().iter())
+            .filter(|e| e.name.contains(".pair/layout/") || e.name.contains(".pair/stats/"))
+            .map(|e| e.offset..e.offset + e.len)
+            .collect(),
+        reads: AtomicU64::new(0),
+    };
+    let sections = source.watched.len() as u64;
+    let graph = Opened::open(source, &Memory::unlimited()).unwrap();
+    let reads = || graph.container().source().reads.load(Relaxed);
+
+    let budget = |bytes| Arc::new(Budget::new(bytes));
+    let none = PairColumns::of(graph.container(), &Memory::from(budget(0)));
+    assert!(matches!(none, Err(RunError::Kernel(_))));
+    let (held, before) = (budget(1 << 20), reads());
+    let pairs = PairColumns::of(graph.container(), &Memory::from(Arc::clone(&held))).unwrap();
+    // Each once, but for the statistics of the in-lists, which are those of the out-lists.
+    assert_eq!(reads() - before, sections - 1);
+    assert_eq!(held.used(), pairs.held());
+    assert!(pairs.held() > 0);
+
+    let bytes = ByteSource::len(graph.container().source());
+    let facts = facts(&graph, &pairs, bytes);
+    let unread = GraphFacts {
+        held: facts.held - pairs.held(),
+        ..facts.clone()
+    };
+    assert_eq!(unread.with_pairs(&pairs).held, facts.held);
+    let opened = File {
+        graph,
+        pairs,
+        facts,
+    };
+    let before = opened.graph.container().source().reads.load(Relaxed);
+    for name in ["pagerank", "communities", "degrees"] {
+        let call = by_column(&everygraph_engine::call(name, []).unwrap(), "amount");
+        let bits = |table: &Table| -> Vec<_> {
+            (table.columns())
+                .map(|(spec, ..)| column(table, spec.name))
+                .collect()
+        };
+        assert_eq!(bits(&opened.run(&call)), bits(&plain.run(&call)), "{name}");
+    }
+    let after = opened.graph.container().source().reads.load(Relaxed);
+    assert_eq!(after, before);
+}
+
+/// The weight that a graph was read with is the default of a plan's document, which shows
+/// any other.
+#[test]
+fn a_plan_shows_a_weight_that_is_not_the_one_of_the_graph() {
+    let mut g = graph("declared", false, &[(0, 1), (1, 2)]);
+    g.weight = Some(vec![2.0, 3.0]);
+    let file = file(&g, true);
+    let given = |call: &Call| {
+        let plan = file.plan(call, 1 << 40, Force::default());
+        let doc: serde_json::Value = serde_json::from_str(&plan.to_json()).unwrap();
+        (doc["given"].clone(), doc["parameters"]["weight"].clone())
+    };
+    for name in ["pagerank", "communities", "degrees"] {
+        let call = everygraph_engine::call(name, []).unwrap();
+        assert_eq!(given(&call), (["weight"].into(), "pairs".into()), "{name}");
+        let own = given(&by_column(&call, "amount"));
+        let nothing = serde_json::Value::Array(Vec::new());
+        assert_eq!(own, (nothing, "column amount".into()), "{name}");
     }
 }
 

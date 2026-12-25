@@ -453,6 +453,33 @@ pub fn printable(text: &str) -> String {
         .collect()
 }
 
+/// `word` of a command, quoted for a shell where it needs it.
+#[must_use]
+pub fn shell_word(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// `text` as a string of Python, with no control character.
+#[must_use]
+pub fn python_string(text: &str) -> String {
+    let mut out = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            // Each is below U+0100.
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// `text` broken at spaces into lines of at most `width` columns (W-1), the first
 /// starting after `first`, the others indented by `indent` spaces. A figure keeps its
 /// unit on its line: `8.5 MB` is never broken.

@@ -28,12 +28,12 @@ mod timed;
 
 use std::any::Any;
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use everygraph_core::par::{self, ThreadsError};
 use everygraph_core::{
-    AccessHint, ByteSource, Clock, FileBytes, InsufficientBudget, Memory, MemoryError, NodeArray,
-    ReadMode, ReadModes,
+    AccessHint, Budget, ByteSource, Clock, FileBytes, InsufficientBudget, Memory, MemoryError,
+    MemoryKind, ReadMode, ReadModes, Reservation,
 };
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
 use everygraph_format::columns::ColumnError;
@@ -51,8 +51,8 @@ pub use everygraph_kernels::result::{
 
 use crate::planner::{self, CannotRun, Request, Supply, Tier};
 use crate::represent::{self, Builder, DERIVED, Encoded};
-use crate::weights::{self, Weights};
-pub use results::{kept, key, run_json, store, stored};
+use crate::weights::{self, Beside, PairColumns, Weights};
+pub use results::{kept, key, lacks_counts, run_json, store, stored};
 use timed::Timed;
 
 /// Why an operation did not run, as data: `everygraph-host` words it.
@@ -142,6 +142,9 @@ pub struct FileAdjacency<'a, S: ByteSource> {
     /// repeats: a call that weighs a pair by its number of edges counts them. `None`: no
     /// pair repeats, or the caller runs no such call.
     pub events: [Option<&'a AdjacencyEvents<'a>>; 2],
+    /// The columns of the file with a number per pair, for a call that names one. `None`:
+    /// the caller runs no such call.
+    pub pairs: Option<&'a PairColumns>,
     /// Whether the graph is directed.
     pub directed: bool,
 }
@@ -170,12 +173,16 @@ impl<S: ByteSource> FileAdjacency<'_, S> {
 /// run gives back while the file stays open: the page tables of the bytes a run read
 /// through the map (Linux frees them when the file is unmapped), and the page cache's
 /// index of the bytes it read through it, which stays charged to the process's control
-/// group. Every later plan counts them in its reserve (`docs/ux-contract.md` P-21). A
-/// caller keeps one session for as long as it keeps the graph file open.
+/// group. Every later plan counts them in its reserve (`docs/ux-contract.md` P-21), and
+/// the session holds them in the process's ledger, once for all its runs. A caller keeps
+/// one session for as long as it keeps the graph file open.
 #[derive(Debug, Default)]
 pub struct Session {
     graph: Option<GraphIdentity>,
     left: FileBytes,
+    /// What the ledger holds for the file parts that its runs hold and leave
+    /// ([`planner::Plan::admit`]).
+    files: Option<Reservation>,
     /// What it keeps, in the order of the engine's declarations, then of the builds of
     /// those that an entry declares.
     kept: Vec<Kept>,
@@ -229,10 +236,40 @@ impl Session {
         self.kept.iter().map(|k| (k.rep, k.held))
     }
 
-    /// Bytes it holds in all.
+    /// Bytes of what it keeps.
     #[must_use]
     pub fn held_bytes(&self) -> u64 {
         self.held().map(|(_, bytes)| bytes).sum()
+    }
+
+    /// Bytes that the process's ledger holds for it: what it keeps, and what its runs
+    /// left held of the graph file.
+    #[must_use]
+    pub fn ledger_bytes(&self) -> u64 {
+        self.held_bytes().saturating_add(self.file_bytes())
+    }
+
+    /// Bytes that the process's ledger holds for what its runs hold of the graph file.
+    pub(crate) fn file_bytes(&self) -> u64 {
+        self.files.as_ref().map_or(0, Reservation::bytes)
+    }
+
+    /// Has `root`, the process's ledger, hold `bytes` for what its runs hold of the graph
+    /// file, in place of what it held for them; when `root` refuses, it holds what it held.
+    pub(crate) fn hold_files(
+        &mut self,
+        root: &Arc<Budget>,
+        bytes: u64,
+    ) -> Result<(), InsufficientBudget> {
+        let empty = || {
+            let memory = Memory::from(Arc::clone(root));
+            Reservation::empty(
+                &memory,
+                "what is held of the graph file",
+                MemoryKind::Anonymous,
+            )
+        };
+        self.files.get_or_insert_with(empty).try_resize(bytes)
     }
 
     /// What it keeps of `rep`, as its build made it.
@@ -259,11 +296,13 @@ impl Session {
     }
 
     /// The session, emptied when it belongs to another graph than `graph`, or when the
-    /// graph has no identity to tell.
+    /// graph has no identity to tell. What the ledger holds for the file parts of the run
+    /// that was admitted stays.
     fn on(&mut self, graph: Option<GraphIdentity>) -> &mut Self {
         if graph.is_none() || self.graph != graph {
             *self = Self {
                 graph,
+                files: self.files.take(),
                 ..Self::default()
             };
         }
@@ -319,7 +358,8 @@ impl Session {
 ///
 /// A run that fails, at its checkpoint or at any reservation that is refused, or that
 /// panics, leaves no trace: the session drops what the run built, so the ledger holds
-/// what it held before the call once the caller drops its grant. A run refused at its
+/// what it held before the call once the caller drops its grant, and what the run left held
+/// of the graph file. A run refused at its
 /// checkpoint also drops what the session kept beside it, which the budget its refusal
 /// names does not count.
 ///
@@ -403,7 +443,7 @@ pub fn execute_then<S: ByteSource + Sync, T>(
                 let Some(refusal) = gate.refusal() else {
                     return Err(match e {
                         RunError::Kernel(Error::Spread) => {
-                            RunError::Refused(Box::new(planner::Refusal::spread(call)))
+                            RunError::Refused(Box::new(planner::Refusal::spread(plan)))
                         }
                         e => e,
                     });
@@ -612,44 +652,42 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
         session: &Session,
     ) -> Result<(T, u64), RunError> {
         let (settings, directed) = (self.plan.settings(), self.file.directed);
-        let weighs = weights::weighs(needs).then(|| self.plan.weighs());
-        let weights = weighs.map(|w| Weights::of(self.file, w, needs, self.memory));
-        let weights = weights.transpose()?;
-        let of_entries = |inn, index| match &weights {
-            Some(weights) => weights.of_entries(inn, index),
-            None => Ok(None),
+        let weights = weights::reads(needs)
+            .then(|| Weights::of(self.file, self.plan.weighs(), needs, self.memory))
+            .transpose()?;
+        let beside = |inn: Option<&AdjacencyIndex>| match &weights {
+            Some(weights) => weights.beside(needs, self.file.index, inn),
+            None => Ok(Beside::NONE),
         };
         let Some(out) = &self.out else {
             let copy = session.get::<Raw<'static>>(Representation::Raw);
             let copy = copy.ok_or(Error::Invalid("no raw copy"))?;
-            let weights = of_entries(false, self.file.index)?;
-            return self.alone((kernel, args), copy, directed, weights.as_ref(), own);
+            return self.alone((kernel, args), copy, directed, &beside(None)?, own);
         };
         if self.reads(needs, Representation::Projection) {
             let both = self.lists(Representation::Projection, session)?;
-            let weights = match &weights {
+            let beside = match &weights {
                 Some(weights) => {
                     let out = adjacency(self.file.index, self.file.data)?;
                     let inn = self.lists(Representation::InLists, session)?;
                     weights.of_projection(both.index(), &out, &inn)?
                 }
-                None => None,
+                None => Beside::NONE,
             };
             let both = Compressed::new(both);
-            return self.alone((kernel, args), &both, false, weights.as_ref(), own);
+            return self.alone((kernel, args), &both, false, &beside, own);
         }
-        let weights_out = of_entries(false, self.file.index)?;
         if !self.reads(needs, Representation::InLists) {
-            return self.alone((kernel, args), out, directed, weights_out.as_ref(), own);
+            return self.alone((kernel, args), out, directed, &beside(None)?, own);
         }
-        let (inn, weights_in) = match self.file.supplied(self.plan, Representation::InLists) {
-            Some((index, data)) => (Compressed::mapped(index, data)?, of_entries(true, index)?),
-            // Those that are built have weights only where each is 1 (`cannot_run`).
-            None => (
-                Compressed::new(self.lists(Representation::InLists, session)?),
-                None,
-            ),
+        let (index, inn) = match self.file.supplied(self.plan, Representation::InLists) {
+            Some((index, data)) => (index, Compressed::mapped(index, data)?),
+            None => {
+                let kept = self.lists(Representation::InLists, session)?;
+                (kept.index(), Compressed::new(kept))
+            }
         };
+        let beside = beside(Some(index))?;
         EdgeMap::with_pair(out, &inn, self.memory, settings, |o, i| {
             let lanes = KernelInput {
                 inn: Some(&i),
@@ -657,22 +695,21 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
                     .with_settings(settings)
                     .with_checkpoint(self.gate)
                     .with_own(own)
-                    .weighted([weights_out.as_ref(), weights_in.as_ref()])
             };
-            let made = kernel.compressed(args, &lanes, self.memory)?;
+            let made = kernel.compressed(args, &beside.on(lanes), self.memory)?;
             Ok::<_, Error>((made, o.scans() + i.scans()))
         })?
         .map_err(RunError::Kernel)
     }
 
     /// Runs `kernel` with `args` on the lists `source` of a graph that is `directed` or
-    /// not, with their `weights`; also gives the passes it made.
+    /// not, with what it reads `beside` them; also gives the passes it made.
     fn alone<T, L: Source>(
         &self,
         (kernel, args): (&dyn KernelRunner<T>, &Args),
         source: &L,
         directed: bool,
-        weights: Option<&NodeArray<f64>>,
+        beside: &Beside<'_, S>,
         own: &[Own<'_>],
     ) -> Result<(T, u64), RunError> {
         let settings = self.plan.settings();
@@ -680,9 +717,9 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
             let lanes = KernelInput::out(&p, directed)
                 .with_settings(settings)
                 .with_checkpoint(self.gate)
-                .with_own(own)
-                .weighted([weights, None]);
-            Ok((L::run(kernel, args, &lanes, self.memory)?, p.scans()))
+                .with_own(own);
+            let made = L::run(kernel, args, &beside.on(lanes), self.memory)?;
+            Ok((made, p.scans()))
         });
         ran.map_err(RunError::Kernel)
     }
@@ -803,8 +840,15 @@ fn compute<S: ByteSource + Sync>(
         let out = adjacency(lists.index, lists.data)?;
         let inn = edges.lists(Representation::InLists, session)?;
         let degrees = represent::projection_degrees(&out, &inn, memory)?;
+        let shape = Shape {
+            directed: true,
+            in_lists: true,
+        };
+        let columns = call.result(shape).columns.iter();
+        let before = columns.take_while(|c| c.name != Representation::DEGREE);
+        let at = before.count().min(output.columns.len());
         let degrees = (Representation::DEGREE, Column::U32(degrees));
-        output.columns.push(degrees);
+        output.columns.insert(at, degrees);
     }
     if advised {
         advise(AccessHint::Normal);
@@ -837,8 +881,8 @@ fn adjacency<'a>(
 /// Runs `call` on `lanes` within `memory`, through its entry's kernel. On a directed
 /// graph, a call that reads the projection gets it from the caller (as [`execute`]
 /// merges it), as the lists of an undirected graph; a column of the projection's degrees
-/// is the caller's too. A call that reads an edge property gets its values as the
-/// lanes' weights.
+/// is the caller's too. A call that reads an edge property gets it as the lanes' weights
+/// or values.
 ///
 /// # Errors
 ///
@@ -859,7 +903,9 @@ pub fn run<S: Source>(
     if lanes.directed && needs.reads(Representation::Projection) {
         return Err(RunError::Unsupported(CannotRun::LacksProjection));
     }
-    if needs.reads(Representation::Property) && lanes.weights[0].is_none() {
+    if (needs.reads(Representation::Property) && lanes.weights[0].is_none())
+        || (needs.reads(Representation::Values) && lanes.values[0].is_none())
+    {
         return Err(RunError::Unsupported(CannotRun::LacksProperty));
     }
     Ok(call.run(lanes, memory)?)

@@ -35,6 +35,11 @@ pub enum Representation {
     /// [`Args::column`]: super::Args::column
     /// [`KernelInput::weights`]: super::KernelInput::weights
     Property,
+    /// The same sums, for a kernel that reads them from the file as its scan goes on and
+    /// holds a few at a time: [`KernelInput::values`]. Given also when each is 1.
+    ///
+    /// [`KernelInput::values`]: super::KernelInput::values
+    Values,
     /// One that an entry declares ([`Needs::own`]), which only its kernels understand:
     /// [`KernelInput::own`].
     ///
@@ -44,13 +49,14 @@ pub enum Representation {
 
 impl Representation {
     /// Every representation that the engine declares.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Raw,
         Self::InLists,
         Self::Projection,
         Self::Degrees,
         Self::Events,
         Self::Property,
+        Self::Values,
     ];
 
     /// The column of [`Representation::Degrees`] (`docs/spec/graph-semantics.md` § 9:
@@ -66,6 +72,7 @@ impl Representation {
             Self::Degrees => Some(3),
             Self::Events => Some(4),
             Self::Property => Some(5),
+            Self::Values => Some(6),
             Self::Own(_) => None,
         }
     }

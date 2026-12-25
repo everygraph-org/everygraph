@@ -48,5 +48,7 @@ pub use needs::{Needs, Representation, Unsupported, Usage};
 pub use param::{
     Arg, ArgError, Args, Key, Kind, Literal, Param, Range, Type, Value, Wants, Weight, kind,
 };
-pub use run::{Checkpoint, Counted, Kernel, KernelInput, KernelRunner, KernelSource, ListCounts};
+pub use run::{
+    Checkpoint, Counted, EntryValues, Kernel, KernelInput, KernelRunner, KernelSource, ListCounts,
+};
 pub use work::{Access, Bytes, Counts, Holder, Pass, Stage, Times, Work};
