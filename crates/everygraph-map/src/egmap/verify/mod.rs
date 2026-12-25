@@ -343,17 +343,18 @@ impl<S: ByteSource> MapReader<S> {
             return Ok(());
         }
         let mut dir = self.optional("adjacency.dir");
-        for (array, way) in [("links", 1), ("links.out", 1), ("links.in", 2)] {
+        // `links.in` is `links.out` from the other end, as `adjacency.dir` is there.
+        for array in ["links", "links.out"] {
             let Some(mut links) = self.optional(&format!("measures.{}.{array}", m.name)) else {
                 continue;
             };
-            if array != "links" && dir.is_none() {
+            if array == "links.out" && dir.is_none() {
                 continue;
             }
             let counted = m.kind == MeasureKind::Events;
             for i in 0..links.count() {
                 let there = match &mut dir {
-                    Some(dir) => dir.get(i)? & way != 0,
+                    Some(dir) => dir.get(i)? & 1 != 0,
                     None => true,
                 };
                 let none = is_zero(links.bytes(i)?);

@@ -55,7 +55,7 @@ fn the_metadata_reads_back_as_it_was_written() {
         let check = |map: &Map| {
             let reader = open(map.write(50)).unwrap();
             assert_eq!(reader.metadata(), &map.metadata);
-            assert_eq!(reader.unknown(), Vec::<String>::new());
+            assert_eq!(reader.unknown().next(), None);
             reader.metadata().clone()
         };
         let kept = check(&map);
@@ -105,7 +105,7 @@ fn the_metadata_takes_what_its_limits_allow() {
         let raw = small
             .clone()
             .json(|m| m["layers"]["l1"]["origin"]["type"] = kind.into());
-        let unknown = open(raw.build()).unwrap().metadata().unknown();
+        let unknown: Vec<String> = open(raw.build()).unwrap().metadata().unknown().collect();
         assert_eq!(unknown.is_empty(), known, "{kind}: {unknown:?}");
     }
 }
@@ -205,7 +205,7 @@ fn names_to_come_are_left_out_and_said() {
     let reader = open(fixture("later")).unwrap();
     let m = reader.metadata();
     assert_eq!(
-        reader.unknown(),
+        reader.unknown().collect::<Vec<_>>(),
         [
             "view: unit days",
             "view: step sample",
@@ -225,8 +225,12 @@ fn names_to_come_are_left_out_and_said() {
     assert!(reader.section("regions.partner").is_some());
     assert!(reader.partners().is_none());
     assert_eq!(m.main_measure().unwrap().kind, MeasureKind::Pairs);
-    assert_eq!(m.source.layout, LayoutKind::Later("hyperbolic".into()));
     // What it shows of them.
+    let LayoutKind::Later(layout) = &m.source.layout else {
+        panic!("{:?}", m.source.layout);
+    };
+    let layout: serde_json::Value = serde_json::from_str(&layout.json).unwrap();
+    assert_eq!(layout, json!({"curvature": -1, "kind": "hyperbolic"}));
     let Origin::Later(from) = &m.source.hierarchy else {
         panic!("{:?}", m.source.hierarchy);
     };

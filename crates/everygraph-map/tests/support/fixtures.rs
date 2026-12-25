@@ -134,6 +134,28 @@ pub fn siblings() -> Map {
     map
 }
 
+/// A root over three communities, a pair between each two of them, and three nodes of its
+/// own, one of which a pair joins to the first community: the matrix has less than what
+/// crosses the edge of that one. Each has two siblings of as many pairs.
+pub fn equals() -> Map {
+    let mut map = bare(&[
+        (0, RegionKind::Root, 12),
+        (0, RegionKind::Community, 3),
+        (0, RegionKind::Community, 3),
+        (0, RegionKind::Community, 3),
+    ]);
+    map.info.edges = 4;
+    map.metadata.source.edges = 4;
+    map.set("measures.m1.internal", vec![4_u64, 0, 0, 0]);
+    map.set("measures.m1.external", vec![0_u64, 3, 2, 2]);
+    map.set("matrix.offsets", vec![0_u64, 3, 3, 3, 3]);
+    let pairs = [(1_u32, 2), (1, 3), (2, 3)].map(|(i, j)| i << 16 | j);
+    map.set("matrix.pairs", pairs.to_vec());
+    map.set("measures.m1.matrix", vec![1_u64; 3]);
+    map.set("regions.partner", vec![0_u32, 2, 1, 1]);
+    map
+}
+
 /// More arrays than the first 16 KiB can list.
 pub fn many() -> Map {
     let mut map = bare(&[(0, RegionKind::Root, 9), (0, RegionKind::Community, 9)]);
@@ -194,6 +216,7 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         ("later", later().build()),
         ("many", many().write(4)),
         ("siblings", siblings().write(1)),
+        ("equals", equals().write(8)),
         ("leaves", empty_tiles(70_000).write(1024)),
         ("two-levels", two_levels.build()),
         ("deep", chain(255).write(100)),
@@ -342,6 +365,27 @@ fn sourced(out: &mut Refused, small: &Raw) {
             json!(nodes as f64),
         ),
         ("nodes-fewer", "fewer", "source/nodes", json!(1)),
+        (
+            "step-empty",
+            "a step of the view",
+            "source/view",
+            json!([{}]),
+        ),
+        ("time-not-an-object", "time is not", "time", json!([])),
+        (
+            "scale-of-an-integer",
+            "scale does not go with its type",
+            "layers/l1/scale",
+            json!(2),
+        ),
+        // A key that a JSON library may take for its own (§ 2.2), in a step that is kept
+        // as its text.
+        (
+            "reserved-key",
+            "is reserved",
+            "source/view",
+            json!([{"sample": [{"$serde_json::private::RawValue": "1"}]}]),
+        ),
         ("nodes-more", "fewer", "source/nodes", json!(nodes + 1)),
         ("edges-fewer", "fewer", "source/edges", json!(0)),
         (
@@ -550,6 +594,11 @@ fn counted(out: &mut Refused, small: &Raw) {
         out.push(edited(small, name, what, path, Some(value)));
     }
     out.push(edited(small, "no-pairs", "pairs", "measures/1", None));
+    let fewer = small.clone().json(|m| {
+        m["source"]["view"] = json!([{"edges": "true"}]);
+        m["source"]["nodes"] = json!(small.info.nodes - 1);
+    });
+    out.push(("view-of-fewer-nodes".into(), "fewer", fewer.build()));
     let more = json!({"name": "more", "kind": "pairs", "type": "uint64"});
     let mut two = small
         .clone()
@@ -1091,6 +1140,29 @@ fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
         "adjacency: row 0",
         two_nodes(vec![0, 2, 4], vec![1, 1, 0, 0]),
     );
+    raw("sibling-of-rank-0", "matrix: row", {
+        poke(small, "matrix.pairs", 0, &1_u32.to_le_bytes())
+    });
+    raw("partner-of-the-higher-id", "another partner", {
+        let mut map = equals();
+        map.u32s("regions.partner")[2] = 3;
+        Raw::of(&map, 64)
+    });
+    raw("sum-past-binary64", "the root's sum", {
+        let mut map = bare(&[(0, RegionKind::Root, 2), (0, RegionKind::Community, 2)]);
+        add_numbers(
+            &mut map,
+            "l1",
+            LayerType::Float64,
+            outside(),
+            |_| Some(1),
+            &[],
+        );
+        for array in ["node", "region.min", "region.max", "region.sum"] {
+            map.set(&format!("layers.l1.{array}"), vec![1.7e308_f64; 2]);
+        }
+        Raw::of(&map, 64)
+    });
     raw("sibling-with-itself", "matrix: row", {
         poke(small, "matrix.pairs", 0, &(1_u32 << 16 | 1).to_le_bytes())
     });

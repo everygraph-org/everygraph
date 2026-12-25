@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What [`MapReader::open`](super::MapReader::open) holds beside the file, at most: the
+//! 32 MiB of § 9, as the sum of its parts for a file that fills each of them. A build in
+//! which the sum passes the bound fails. `tests/heap.rs` measures such files.
+//!
+//! These are the bytes that the code asks for, a list that moves counted in both its
+//! places; an allocator rounds each block up.
+
+use std::mem::size_of;
+
+use super::metadata::{KnownLayer, Layer, Level, Measure, Step, Window};
+use super::pmtiles::{Entry, Span};
+use super::sections::{ENTRY, NAME, Section, TABLE_ENTRIES, TABLE_HEADER};
+use super::{HEAD_LEN, MAX_DECODED_BYTES, pmtiles};
+use everygraph_core::usize_of;
+
+/// The bound of § 9.
+const BOUND: usize = 32 << 20;
+
+/// The most bytes that an entry of a `BTreeMap` or a `BTreeSet` takes in its nodes: a node
+/// has room for 11 entries and 12 children and, but for the root, holds 5 or more.
+const fn in_tree<T>() -> usize {
+    (11 * size_of::<T>() + 14 * size_of::<usize>()).div_ceil(5)
+}
+
+const STRING: usize = size_of::<String>();
+
+/// Each kind of element of the metadata of which there can be many: its least text, with
+/// the comma, and what the reader holds of it. A longer text adds at most two bytes for
+/// each of its own: a name is held twice at most.
+const ELEMENTS: [(&str, usize); 10] = [
+    // A step to come: what it is, `step `, and its text.
+    (r#"{"":0},"#, size_of::<Step>() + 5 + 6),
+    (r#"{"edges":""},"#, size_of::<Step>()),
+    (r#"{"window":{"unit":""}},"#, size_of::<Step>() + 5 + 22),
+    (
+        r#"{"window":{"column":"","unit":null,"from":null,"to":"0"}},"#,
+        size_of::<Step>() + size_of::<Window>(),
+    ),
+    (
+        r#"{"weak":true,"baseline":null,"modularity":null},"#,
+        size_of::<Level>(),
+    ),
+    // The names of the measures are in a set, and another has them for the arrays.
+    (
+        r#"{"name":"a","kind":"","type":""},"#,
+        size_of::<Measure>() + 1 + in_tree::<String>() + 1 + in_tree::<&str>(),
+    ),
+    // The columns of the sums are in a set.
+    (
+        r#"{"name":"a","kind":"sum","type":"float64","column":""},"#,
+        size_of::<Measure>() + 1 + 2 * in_tree::<String>() + 1 + in_tree::<&str>(),
+    ),
+    (r#""a":{"type":""},"#, in_tree::<(String, Layer)>() + 1),
+    // An origin to come: what it is, `origin `, and its text.
+    (
+        r#""a":{"type":"uint8","title":"","origin":{"from":""}},"#,
+        in_tree::<(String, Layer)>() + 1 + size_of::<KnownLayer>() + 7 + 11,
+    ),
+    // A kind of a legend. One of them may be empty, and has no more for a byte than a step.
+    (r#""a","#, STRING + 1),
+];
+
+/// The most that the metadata holds: 1 MiB of the element that holds the most for a byte
+/// of its text.
+const METADATA: usize = {
+    let mut most = 0;
+    let mut i = 0;
+    while i < ELEMENTS.len() {
+        let (text, held) = ELEMENTS[i];
+        let all = (MAX_DECODED_BYTES * held).div_ceil(text.len());
+        if all > most {
+            most = all;
+        }
+        i += 1;
+    }
+    most
+};
+
+/// The keys of one object, which the check of the text compares: at least `"a":0,` each.
+const KEYS: usize = (MAX_DECODED_BYTES * (in_tree::<String>() + 1)).div_ceil(6);
+
+/// The head and the root directory, whose entries take 4 bytes or more each.
+const ROOT: usize = HEAD_LEN + MAX_DECODED_BYTES / pmtiles::ENTRY_BYTES * size_of::<Entry>();
+
+const TABLE: usize = usize_of(TABLE_ENTRIES);
+/// The most arrays of the section table, and with those of four second-level tables.
+const FIRST: usize = (HEAD_LEN - TABLE_HEADER) / ENTRY;
+const ARRAYS: usize = FIRST + 4 * TABLE;
+
+const SKIPPED: usize = size_of::<(String, Span)>();
+/// An array, known or skipped, in its list, and its name.
+const ARRAY: usize = NAME
+    + if SKIPPED > size_of::<Section>() {
+        SKIPPED
+    } else {
+        size_of::<Section>()
+    };
+
+/// What stays when the second-level tables are read.
+const KEPT: usize = ROOT + METADATA + ARRAYS * ARRAY;
+
+/// What inflating 1 MiB takes: its compressed bytes, which are 4 KiB more at most, the
+/// buffer as it doubles to 2 MiB, and the state of the codec.
+const INFLATED: usize = 5 * MAX_DECODED_BYTES;
+
+/// Where an open holds the most, in its order.
+const PEAKS: [usize; 8] = [
+    // The metadata is inflated,
+    ROOT + INFLATED,
+    // its text is checked,
+    ROOT + MAX_DECODED_BYTES + KEYS,
+    // and is read, beside a key that is not kept, whose buffer doubles too.
+    ROOT + MAX_DECODED_BYTES + METADATA + INFLATED,
+    // The last second-level table is inflated,
+    KEPT - TABLE * ARRAY + INFLATED,
+    // and its two lists join those of all, which move.
+    KEPT + ARRAYS * size_of::<Section>() + TABLE * (size_of::<Section>() + SKIPPED),
+    // The places of all in the file are compared,
+    KEPT + ARRAYS * size_of::<Span>(),
+    // the skipped arrays are in a set,
+    KEPT + ARRAYS * in_tree::<&str>(),
+    // and the measures and layers that the metadata does not describe are named.
+    KEPT + 2 * TABLE * (in_tree::<String>() + NAME),
+];
+
+const _: () = {
+    let mut i = 0;
+    while i < PEAKS.len() {
+        assert!(PEAKS[i] <= BOUND, "an open can hold more than § 9 allows");
+        i += 1;
+    }
+};

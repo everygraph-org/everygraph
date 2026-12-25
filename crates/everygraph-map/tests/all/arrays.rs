@@ -178,7 +178,6 @@ fn a_map_without_a_matrix_passes() {
     }
 }
 
-/// The bits of the map positions end with their last word.
 /// Without `adjacency.dir`, a link of a directed map says only that one of its two pairs
 /// is there: an event count of 0 is not refused.
 #[test]
@@ -226,7 +225,11 @@ fn a_matrix_leaves_out_a_parent_of_too_many_children() {
         map.set("matrix.pairs", pairs);
         map
     };
-    verify(map(65_536).write(1 << 14)).unwrap();
+    let mut more = map(65_536);
+    verify(more.write(1 << 14)).unwrap();
+    let last = more.u32s("regions.partner").len() - 1;
+    more.u32s("regions.partner")[last] = 0;
+    refused(verify(more.write(1 << 14)), "another partner");
     let mut most = map(65_535);
     verify(most.write(1 << 14)).unwrap();
     most.u32s("regions.partner")[2] = 4;
@@ -270,6 +273,7 @@ fn a_link_may_have_the_amount_0() {
     verify(both.build()).unwrap();
 }
 
+/// The bits of the map positions end with their last word.
 #[test]
 fn a_map_of_64_nodes_passes() {
     let rows = [(0, RegionKind::Root, 64), (0, RegionKind::Community, 64)];

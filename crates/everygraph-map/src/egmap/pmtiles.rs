@@ -215,6 +215,9 @@ pub(super) struct Entry {
     pub run: u64,
 }
 
+/// The least bytes of an entry in a directory: one in each of its four columns.
+pub(super) const ENTRY_BYTES: usize = 4;
+
 /// The uncompressed bytes of a directory (PMTiles v3 § 4).
 pub(super) fn encode_directory(entries: &[Entry]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -256,8 +259,7 @@ impl Cursor<'_> {
 pub(super) fn parse_directory(bytes: &[u8]) -> Result<Vec<Entry>, EgmapError> {
     let mut c = Cursor { bytes, at: 0 };
     let count = c.varint()?;
-    // Each entry takes at least one byte in each of its four columns.
-    if count > everygraph_core::widen(bytes.len()) / 4 {
+    if count > everygraph_core::widen(bytes.len() / ENTRY_BYTES) {
         return Err(malformed(format!(
             "a directory of {} bytes cannot hold {count} entries",
             bytes.len()

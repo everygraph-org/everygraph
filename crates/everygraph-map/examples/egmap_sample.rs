@@ -145,7 +145,7 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
         .filter(|k| matches!(k, RegionKind::Later(_)))
         .map(RegionKind::code)
         .collect();
-    let mut unknown = reader.unknown();
+    let mut unknown: Vec<String> = reader.unknown().collect();
     unknown.extend(later.iter().map(|k| format!("region kind {k}")));
     let names = (0..info.regions)
         .map(|i| reader.region_name(i as u32))

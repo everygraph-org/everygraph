@@ -19,6 +19,7 @@
 //! anything is allocated for it, and nothing decodes past the caps of § 1.
 
 mod arrays;
+mod bound;
 mod census;
 mod gzip;
 mod metadata;

@@ -284,11 +284,12 @@ def decode_tile(payload):
 
 def strict_json(raw):
     """The JSON of § 2.2: no key twice, no number past binary64, no half of a surrogate
-    pair, at most 64 objects and arrays in one another."""
+    pair, no reserved key, at most 64 objects and arrays in one another."""
     no_json = "metadata: it is not the JSON of § 2.2"
 
     def pairs(items):
         need(len({k for k, _ in items}) == len(items), "metadata: a key twice in one object")
+        need(not any(k.startswith("$serde_json::") for k, _ in items), "metadata: a key that is reserved")
         return dict(items)
 
     def real(text):
@@ -371,7 +372,7 @@ def is_column_type(text):
 class Metadata:
     """The metadata, checked (§ 2.2, § 5.3, § 5.6). `said` is what a reader of 1.0
     understands, with the keys that it ignores left out. Of what it does not know, it holds
-    what a reader shows: a step, a unit or an origin whole, a measure, a layer or a layout
+    what a reader shows: a step, a unit, an origin or a layout whole, a measure or a layer
     by its name; `unknown` lists those names."""
 
     def __init__(self, meta, table):
@@ -442,9 +443,11 @@ class Metadata:
         self.chosen = range(table["nodes"], said["nodes"] + 1)
         said["view"] = view and [self._step(s) for s in view]
         said["hierarchy"] = self._origin(get(o, "hierarchy", "source", dict), "hierarchy")
-        self.layout = get(get(o, "layout", "source", dict), "kind", "layout", str)
+        layout = get(o, "layout", "source", dict)
+        self.layout = get(layout, "kind", "layout", str)
         said["layout"] = {"kind": self.layout}
         if self.layout not in ("nested-discs", "coordinates"):
+            said["layout"] = layout
             self.unknown.append(f"layout: kind {self.layout}")
         said["engine"] = get(o, "engine", "source", str)
         said["seed"] = get(o, "seed", "source", is_decimal)
@@ -1078,26 +1081,36 @@ def number(element):
     return {F32: lambda b: f32(b, "a value"), F64: lambda b: f64(b, "a value")}.get(element, lambda v: v)
 
 
+def rounded(exact):
+    """The binary64 value nearest to a fraction, infinite when it is past the largest."""
+    try:
+        return float(exact)
+    except OverflowError:
+        return math.inf if exact > 0 else -math.inf
+
+
+def values_of(vals, name, layer, held):
+    """The values of the nodes at the map positions `held`, of those that have one."""
+    of = lambda a: vals.get(f"layers.{name}.{a}")
+    valid, read = of("valid"), number(LAYER_TYPES[layer["type"]])
+    return [read(of("node")[p]) for p in held if valid is None or valid[p >> 3] >> (p & 7) & 1]
+
+
 def statistics(vals, name, layer, held):
     """What § 5.6 defines over the nodes at the map positions `held`, from their values:
     the count, and the bins or None; for numbers also the sum, the least and the largest
-    value, and m2 of the values as stored, without a decimal's scale."""
+    value. `m2` is of `check_statistics`: the whole-file check does not have it."""
     of = lambda a: vals.get(f"layers.{name}.{a}")
-    valid, element = of("valid"), LAYER_TYPES[layer["type"]]
-    known = [p for p in held if valid is None or valid[p >> 3] >> (p & 7) & 1]
-    values = [number(element)(of("node")[p]) for p in known]
+    element, values = LAYER_TYPES[layer["type"]], values_of(vals, name, layer, held)
     out = {"count": len(values), "hist": None}
     if layer["type"] == "category":
         lows, out["hist"] = None, [0] * len(layer["legend"])
     else:
         lows = of("bins") and [number(element)(v) for v in of("bins")]
         out["hist"] = lows and [0] * len(lows)
-        exact = [Fraction(v) for v in values]
-        total = sum(exact, Fraction(0))
-        out["sum"] = float(total) if element in (F32, F64) else int(total)
+        total = sum(map(Fraction, values), Fraction(0))
+        out["sum"] = rounded(total) if element in (F32, F64) else int(total)
         out["min"], out["max"] = min(values, default=0), max(values, default=0)
-        mean = total / max(len(values), 1)
-        out["m2"] = float(sum((v - mean) ** 2 for v in exact))
     for v in values if out["hist"] is not None else ():
         out["hist"][v if lows is None else bisect_right(lows, v) - 1] += 1
     return out
@@ -1174,8 +1187,13 @@ def check_statistics(m, vals):
     (§ 2.4)."""
     for name, layer in m.metadata.layers.items():
         for r, first in enumerate(vals.get("regions.first", [])):
-            want = statistics(vals, name, layer, range(first, first + vals["regions.nodes"][r]))
-            has = stored(vals, name, layer, r)
+            held = range(first, first + vals["regions.nodes"][r])
+            want, has = statistics(vals, name, layer, held), stored(vals, name, layer, r)
+            if "sum" in want:
+                # Of the values as stored, without a decimal's scale.
+                exact = [Fraction(v) for v in values_of(vals, name, layer, held)]
+                mean = sum(exact, Fraction(0)) / max(len(exact), 1)
+                want["m2"] = rounded(sum((v - mean) ** 2 for v in exact))
             for key, v in want.items():
                 good = math.isclose(has[key], v, rel_tol=1e-9) if key == "m2" else has[key] == v
                 need(good, f"layer {name}: {key} of region {r} is {has[key]}, and its nodes give {v}")

@@ -43,7 +43,7 @@ pub struct MapReader<S> {
     info: MapInfo,
     metadata: Metadata,
     sections: Vec<Section>,
-    /// The measures and layers that have arrays and no description, for the user.
+    /// The measures and layers that have arrays and no description: `layer l9`.
     undescribed: BTreeSet<String>,
 }
 
@@ -76,8 +76,8 @@ impl<S: ByteSource> MapReader<S> {
             .sections
             .into_iter()
             .partition(|s| s.element == Element::Table);
-        let text = read_text(&source, header.metadata)?;
-        let metadata = Metadata::parse(&text, &info)?;
+        // The text is freed here (§ 9).
+        let metadata = Metadata::parse(&read_text(&source, header.metadata)?, &info)?;
         for t in &tables {
             if t.chunks() != 1 {
                 return Err(malformed(format!(
@@ -86,22 +86,28 @@ impl<S: ByteSource> MapReader<S> {
                 )));
             }
             let listed = sections::parse_entries(&chunk(&source, t, 0)?, file_len, Some(&t.name))?;
-            arrays.extend(listed.sections);
-            skipped.extend(listed.skipped);
+            // Collected at their size: a list that is extended has up to twice its bytes (§ 9).
+            arrays = arrays.into_iter().chain(listed.sections).collect();
+            skipped = skipped.into_iter().chain(listed.skipped).collect();
         }
         let first = Span {
             offset: 0,
             len: widen(table_end),
         };
-        let mut spans = vec![first, header.metadata, header.leaves, header.tiles];
-        spans.extend(tables.iter().chain(&arrays).map(Section::span));
-        spans.extend(skipped.iter().map(|(_, span)| span));
+        let framing = [first, header.metadata, header.leaves, header.tiles];
+        let listed = tables.iter().chain(&arrays).map(Section::span);
+        let mut spans: Vec<Span> = framing
+            .into_iter()
+            .chain(listed)
+            .chain(skipped.iter().map(|&(_, span)| span))
+            .collect();
         spans.retain(|s| s.len > 0);
-        spans.sort_by_key(|s| s.offset);
+        spans.sort_unstable_by_key(|s| s.offset);
         if spans.windows(2).any(|w| w[1].offset < w[0].end()) {
             return Err(malformed("two regions of the file overlap"));
         }
-        arrays.sort_by(|a, b| a.name.cmp(&b.name));
+        drop(spans);
+        arrays.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         arrays::check(&info, &metadata, &arrays, &skipped)?;
         let names = arrays.iter().map(|s| &s.name);
         let undescribed = undescribed(&metadata, names.chain(skipped.iter().map(|s| &s.0)));
@@ -131,11 +137,11 @@ impl<S: ByteSource> MapReader<S> {
     /// What the file holds that this version does not know, for the user (§ 2.2): the names
     /// of [`Metadata::unknown`], and the measures and layers with arrays that the metadata
     /// does not describe.
-    #[must_use]
-    pub fn unknown(&self) -> Vec<String> {
-        let mut names = self.metadata.unknown();
-        names.extend(self.undescribed.iter().cloned());
-        names
+    pub fn unknown(&self) -> impl Iterator<Item = String> {
+        let undescribed = self.undescribed.iter();
+        self.metadata
+            .unknown()
+            .chain(undescribed.map(|n| format!("{n}: arrays without a description")))
     }
 
     /// The shallowest and deepest zoom with a tile.
@@ -401,7 +407,8 @@ impl<S: ByteSource> MapReader<S> {
     }
 }
 
-/// The measures and layers among the arrays `names` that `metadata` does not describe.
+/// The measures and layers among the arrays `names` that `metadata` does not describe, as
+/// `layer l9`.
 fn undescribed<'a>(
     metadata: &Metadata,
     names: impl Iterator<Item = &'a String>,
@@ -410,15 +417,13 @@ fn undescribed<'a>(
     let mut found = BTreeSet::new();
     for name in names {
         let mut parts = name.split('.');
-        let (what, there) = match (parts.next(), parts.next()) {
-            (Some("layers"), Some(name)) => {
-                (format!("layer {name}"), metadata.layers.contains_key(name))
-            }
-            (Some("measures"), Some(name)) => (format!("measure {name}"), measures.contains(name)),
+        let (what, name, there) = match (parts.next(), parts.next()) {
+            (Some("layers"), Some(name)) => ("layer ", name, metadata.layers.contains_key(name)),
+            (Some("measures"), Some(name)) => ("measure ", name, measures.contains(name)),
             _ => continue,
         };
         if !there {
-            found.insert(format!("{what}: arrays without a description"));
+            found.insert([what, name].concat());
         }
     }
     found

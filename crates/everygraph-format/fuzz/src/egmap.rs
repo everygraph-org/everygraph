@@ -44,9 +44,11 @@ pub const TARGET: Target = Target {
         fixed: 1024 + 4 * 16_384,
     },
     // Heap, beside the ledger of `verify`: the 32 MiB that § 9 allows an open, whatever the
-    // input's length, and a few copies of the file, which is in memory here.
+    // input's length, and the file, which is in memory here. A file made by hand can fill
+    // what an open keeps and then the 32 MiB of `verify`; of the parts of a file, this
+    // target takes none compressed but in mode 1.
     heap: Linear {
-        per_byte: 8,
+        per_byte: 1,
         fixed: 32 << 20,
     },
     file: Some(whole_file),
@@ -73,7 +75,7 @@ fn file(bytes: Vec<u8>, seen: &mut Outcome) {
         Err(e) => return seen.see(&e),
     };
     seen.see(reader.metadata());
-    seen.see(&reader.unknown());
+    reader.unknown().for_each(|name| seen.see(&name));
     seen.see(&reader.partners());
     seen.see(&reader.region_name(1));
     for (z, x, y) in [(0, 0, 0), (1, 1, 0), (1, 0, 0), (2, 1, 1)] {

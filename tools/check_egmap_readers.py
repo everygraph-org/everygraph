@@ -22,9 +22,9 @@ opens:
    reported as skipped.
 
 Both readers refuse each map of the fixtures that breaks a rule, each with the words of
-the fixture that name the rule. So they do each damaged copy that this script makes: header counts that disagree, a section table of another magic, a
-cut file, a run length of 2, a tile block numbered 0, and a tile whose covering region is
-taken away.
+the fixture that name the rule. So they do each damaged copy that this script makes:
+header counts that disagree, a section table of another magic, a cut file, a run length of
+2, a tile block numbered 0, and a tile whose covering region is taken away.
 
 Usage: uv run --script tools/check_egmap_readers.py
 Exit status 0 if the check passes, 1 otherwise.

@@ -18,7 +18,7 @@ const MAJOR: u16 = 1;
 const MINOR: u16 = 0;
 pub(super) const TABLE_HEADER: usize = 48;
 pub(super) const ENTRY: usize = 64;
-const NAME: usize = 32;
+pub(super) const NAME: usize = 32;
 /// The families whose arrays are listed in a second-level table (§ 5.4).
 pub(super) const FAMILIES: [&str; 4] = ["attributes", "layers", "measures", "time"];
 /// The most entries of a second-level table, which is one chunk.

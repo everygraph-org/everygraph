@@ -211,8 +211,9 @@ row (the digests shortened here):
 shows anything, and refuses the map when:
 
 - the JSON is not such an object, an object in it has the same key twice, its objects and
-  arrays nest more than 64 deep, a number in it is above the largest binary64 value, or a
-  string in it has half of a surrogate pair;
+  arrays nest more than 64 deep, a number in it is above the largest binary64 value, a
+  string in it has half of a surrogate pair, or a key in it starts with `$serde_json::`,
+  which is reserved: a JSON library gives such a key a meaning of its own;
 - a required key is missing, or a key of this section, § 5.3 or § 5.6 has a value that is
   not of its type or breaks a rule given there;
 - `source.nodes` or `source.edges` is below the section table's `nodes` or `edges`, or
@@ -220,17 +221,17 @@ shows anything, and refuses the map when:
 - a summary map has one of the keys that it leaves out.
 
 **Names that a reader does not know** are not a fault: a later 1.x writer may add a kind
-or a type of measure, a type of layer, a step or a unit of a view, a `from` or a `type`
-of an origin, a kind of layout, a region kind. The reader opens the map and says what it
-does not know. It shows a step, a unit or an origin by its keys and values, leaves out a
-measure (§ 5.3) or a layer (§ 5.6), and draws a layout (§ 3.5) or a region (§ 3.2) as
-those sections say. Of a measure, a layer or a layout that it does not know it shows the
-name, and the `kind` or `type`. The check asks nothing of the other keys of such an object
-(a window of an unknown unit included), but the `name`, the `kind` and the `type` of a
-measure, and the `type` of a layer, are strings in every object, and a summary map has none
-of the keys that it leaves out. In the same way a reader says which measures and layers have
-arrays and are not in the metadata: what it does not use, it names. A name skipped in
-silence would let the map claim more than it holds.
+or a type of measure, a type of layer, a step or a unit of a view, a `from` or a `type` of
+an origin, a kind of layout, a region kind. The reader opens the map and says what it does
+not know. It shows a step, a unit, an origin or a layout by its keys and values, leaves
+out a measure (§ 5.3) or a layer (§ 5.6), and draws the map of a layout (§ 3.5) or a
+region (§ 3.2) as those sections say. Of a measure or a layer that it does not know it
+shows the name, and the `kind` or `type`. The check asks nothing of the other keys of such
+an object (a window of an unknown unit included), but the `name`, the `kind` and the
+`type` of a measure, and the `type` of a layer, are strings in every object, and a summary
+map has none of the keys that it leaves out. In the same way a reader says which measures
+and layers have arrays and are not in the metadata: what it does not use, it names. A name
+skipped in silence would let the map claim more than it holds.
 
 **What a reader shows.** The view beside the map's name and counts; where the grouping and
 each layer come from; and of data from outside, that the graph does not hold them.
@@ -825,12 +826,12 @@ every measure:
 | `matrix.pairs` | u32 | any | the pairs of a parent's children that a pair of the graph joins: `(i << 16) | j`, the children's ranks, `1 ≤ i < j ≤` its number of children, increasing strictly within a parent |
 
 A child of rank `i` of parent `p` is region `first(p) + i − 1`, where `first(p)` is the
-first id whose parent is `p`; its rank, name, measures and kind are in the arrays above,
-so the panel names every row, also of children that no loaded tile holds. Ranks fit 16
-bits: #63 bounds a parent to 64 children, and a parent of more than 65,535 children has no
-pairs in the matrix (refused); the rules above that need its matrix do not hold for it.
-The lab measured the matrices at 11.2 MB of gzip on lj (1.3% of its map; 8.5 MB on orkut),
-with the largest parent's block at 11.9 KB
+first id above 0 whose parent is `p` (the root's own `parent` is 0 too); its rank, name,
+measures and kind are in the arrays above, so the panel names every row, also of children
+that no loaded tile holds. Ranks fit 16 bits: #63 bounds a parent to 64 children, and a
+parent of more than 65,535 children has no pairs in the matrix (refused); the rules above
+that need its matrix do not hold for it. The lab measured the matrices at 11.2 MB of gzip
+on lj (1.3% of its map; 8.5 MB on orkut), with the largest parent's block at 11.9 KB
 (`9f0476a5d069:lab/m1-06-edge-rendering/results/overview_lj.json`).
 
 Search arrays (`search.*`) are #70's; attribute summaries (`attributes.*`) are optional
@@ -938,7 +939,8 @@ and says so. The whole-file check refuses a map where, for any other layer:
 - a region's `count` is above its `nodes`, or is 0 where another statistic is not; or its
   `min` is above its `max`;
 - in a full map, the root's `min`, `max`, `sum` or bins are not those of the values in
-  `.node`, the `sum` of a float rounded once;
+  `.node`, the `sum` of a float rounded once (past the largest binary64 value it is none
+  that a map can hold);
 - the `count` or a bin of a region is less than its children's together, its `min` above or
   its `max` below one of theirs; or, where the children hold all its nodes, one of these is
   not exactly what the children give, or the `sum` of a type other than a float is not
@@ -1027,11 +1029,24 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   tiles and leaves that fill their regions each byte once (§ 2.3): reading every tile
   inflates each byte of the file once, at most 1,032 times its size.
 - **An open is bounded too:** it holds at most 32 MiB beside the bytes of the file,
-  whatever the file. A root directory within the cap lists 262,000 tiles, the four
-  second-level tables 65,536 arrays, and 1 MiB of JSON has 131,000 steps of a view. A tree
-  of the parsed JSON would take more than 100 MiB, so a reader checks the text in place and
-  builds only what it knows; of what it does not know, it keeps what it shows (§ 2.2): a
-  name, or the text of a step, a unit or an origin.
+  whatever the file. A tree of the parsed JSON would take more than 100 MiB, so a reader
+  checks the text in place and builds only what it knows; of what it does not know, it keeps
+  what it shows (§ 2.2): a name, or the text of a step, a unit, an origin or a layout. The
+  figure is that of the sizes the reader of this repository asks for, on a 64-bit machine;
+  an allocator rounds each block up, the most for the two short strings of an unknown step.
+  It is above this sum, which `src/egmap/bound.rs` computes from the sizes of the types, so
+  that a build which passes it fails:
+
+  | Part | The most of it | Bytes each | MiB |
+  |---|---|---|---|
+  | the head, and the root directory at 4 bytes or more an entry | 262,144 entries | 32 | 8.0 |
+  | the metadata, 1 MiB of what holds the most for a byte of its text: unknown steps, `{"":0}` and a comma, 7 bytes | 149,797 steps | 56, and 11 of text | 9.6 |
+  | the arrays, 255 of the section table and 16,384 of each of four tables | 65,791 arrays | 56, and a name of 32 | 5.5 |
+  | the list of the arrays as the last table joins it, in its old and its new place, and that table's own lists | 82,175 and 16,384 | 56 and 40 | 5.0 |
+  | together | | | 28.1 |
+
+  For a byte of its text, a layer, a measure, a level, a kind of a legend or any other step
+  holds less than an unknown step does. Before and after that point an open holds less.
 - **A reader by ranges trusts no value.** A viewer reads one tile or chunk at a time and
   does not make the whole-file check. The open and § 5.2 bound the size of what it reads,
   not what the values say. Each of these needs its test before it is an index, a length or a
@@ -1040,7 +1055,7 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   | Value | The test |
   |---|---|
   | `regions.parent`, on the way up | below the region's own id, so the way ends at the root |
-  | `regions.partner`, and `first(p) + i − 1` for a rank `i` of the matrix | below `regions`, and of the same parent |
+  | `regions.partner`, and `first(p) + i − 1` for a rank `i` of the matrix | a rank of at least 1; below `regions`, and of the same parent |
   | `regions.first` and `regions.nodes`, as an interval | `first + nodes` checked, at most the map's `nodes` |
   | `regions.name.offsets`, `matrix.offsets`, `adjacency.offsets`, two in a row | not decreasing, and at most the count of the array that they point into; a name of at most 1,024 bytes, UTF-8 |
   | `adjacency.targets`, `order.map` | below `nodes` |

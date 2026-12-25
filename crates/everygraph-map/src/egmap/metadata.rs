@@ -6,7 +6,8 @@
 //!
 //! Of an object whose name this version does not know, a reader keeps what it shows of it
 //! (`Later`), and [`Metadata::unknown`] names it for the user. The JSON is read in place:
-//! no tree of it is built, so what an open holds is a small multiple of the text (§ 9).
+//! no tree of it is built, so what an open holds is a small multiple of the text (§ 9):
+//! [`bound`](super::bound) has the sum, and every list here is allocated once, at its size.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -26,6 +27,9 @@ use super::{EgmapError, Element, malformed};
 type Object = serde_json::Map<String, Value>;
 
 const FORMAT: &str = "everygraph-egmap";
+/// No key starts so (§ 2.2): `serde_json` takes such a key for its own, and stops at one in
+/// a value that it skips.
+const RESERVED: &str = "$serde_json::";
 /// The deepest that objects and arrays nest (§ 2.2).
 const MAX_DEPTH: u32 = 64;
 /// The most characters of the `<name>` of a measure or a layer.
@@ -203,7 +207,7 @@ pub enum LayoutKind {
     /// Each node at coordinates that the user gave.
     Coordinates,
     /// A kind that this version does not know.
-    Later(String),
+    Later(Later),
 }
 
 /// What the map counts (§ 5.3).
@@ -450,37 +454,38 @@ impl Metadata {
     }
 
     /// The names that this version does not know, for the user (§ 2.2): each what it is
-    /// and its name, in the order of the text.
-    #[must_use]
-    pub fn unknown(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        for step in self.source.view.iter().flatten() {
-            if let Step::Later(later) = step {
-                names.push(format!("view: {}", later.what));
+    /// and its name, in the order of the text. One at a time: a file can have 150,000.
+    pub fn unknown(&self) -> impl Iterator<Item = String> {
+        let steps = self.source.view.iter().flatten().filter_map(|s| match s {
+            Step::Later(later) => Some(format!("view: {}", later.what)),
+            _ => None,
+        });
+        let hierarchy = match &self.source.hierarchy {
+            Origin::Later(later) => Some(format!("hierarchy: {}", later.what)),
+            _ => None,
+        };
+        let layout = match &self.source.layout {
+            LayoutKind::Later(later) => Some(format!("layout: {}", later.what)),
+            _ => None,
+        };
+        let measures = self.measures.iter().filter_map(|m| match &m.kind {
+            MeasureKind::Later { kind, amount } => {
+                Some(format!("measure {}: kind {kind}, type {amount}", m.name))
             }
-        }
-        if let Origin::Later(later) = &self.source.hierarchy {
-            names.push(format!("hierarchy: {}", later.what));
-        }
-        if let LayoutKind::Later(kind) = &self.source.layout {
-            names.push(format!("layout: kind {kind}"));
-        }
-        for m in &self.measures {
-            if let MeasureKind::Later { kind, amount } = &m.kind {
-                names.push(format!("measure {}: kind {kind}, type {amount}", m.name));
-            }
-        }
-        for (name, layer) in &self.layers {
-            match layer {
-                Layer::Later(kind) => names.push(format!("layer {name}: type {kind}")),
-                Layer::Known(known) => {
-                    if let Origin::Later(later) = &known.origin {
-                        names.push(format!("layer {name}: {}", later.what));
-                    }
-                }
-            }
-        }
-        names
+            _ => None,
+        });
+        let layers = self.layers.iter().filter_map(|(name, layer)| match layer {
+            Layer::Later(kind) => Some(format!("layer {name}: type {kind}")),
+            Layer::Known(known) => match &known.origin {
+                Origin::Later(later) => Some(format!("layer {name}: {}", later.what)),
+                _ => None,
+            },
+        });
+        steps
+            .chain(hierarchy)
+            .chain(layout)
+            .chain(measures)
+            .chain(layers)
     }
 
     /// The measure a reader shows first: the first that this version knows, `None` when
@@ -510,15 +515,18 @@ impl Metadata {
         }
         let zoom = m.object("zoom")?;
         let measures = parse_measures(&m, summary)?;
-        let mut levels = Vec::new();
-        m.items("levels", |level| {
+        let blank = Level {
+            modularity: None,
+            baseline: None,
+            weak: false,
+        };
+        let levels = m.list("levels", blank, |level| {
             let l = At::new("levels", level)?;
-            levels.push(Level {
+            Ok(Level {
                 modularity: l.read("modularity", "a number")?,
                 baseline: l.read("baseline", "a number")?,
                 weak: l.flag("weak")?,
-            });
-            Ok(())
+            })
         })?;
         let mut layers = BTreeMap::new();
         if m.has("layers")? {
@@ -554,9 +562,9 @@ impl Metadata {
 impl Source {
     fn to_json(&self) -> Value {
         let layout = match &self.layout {
-            LayoutKind::NestedDiscs => "nested-discs",
-            LayoutKind::Coordinates => "coordinates",
-            LayoutKind::Later(kind) => kind,
+            LayoutKind::NestedDiscs => json!({"kind": "nested-discs"}),
+            LayoutKind::Coordinates => json!({"kind": "coordinates"}),
+            LayoutKind::Later(later) => later.to_json(),
         };
         let view = self
             .view
@@ -568,7 +576,7 @@ impl Source {
             "directed": self.directed,
             "view": view,
             "hierarchy": self.hierarchy.to_json(),
-            "layout": {"kind": layout},
+            "layout": layout,
             "engine": self.engine,
             "seed": self.seed.to_string(),
         }));
@@ -792,17 +800,32 @@ impl<'a> At<'a> {
         Self::new(&self.path(key), self.get(key)?)
     }
 
-    /// Calls `f` with each value of the array `key`.
-    fn items(
+    /// What `f` gives of each value of the array `key`, in a list that is first full of
+    /// `blank`: one that grows has up to twice its bytes (§ 9).
+    fn list<T: Clone>(
         &self,
         key: &str,
-        mut f: impl FnMut(&'a str) -> Result<(), EgmapError>,
-    ) -> Result<(), EgmapError> {
+        blank: T,
+        mut f: impl FnMut(&'a str) -> Result<T, EgmapError>,
+    ) -> Result<Vec<T>, EgmapError> {
         let array = self.get(key)?;
         if !array.starts_with('[') {
             return Err(self.bad(key, "an array"));
         }
-        each(array, |_, value| f(value))
+        let mut count = 0;
+        each(array, |_, _| {
+            count += 1;
+            Ok(())
+        })?;
+        let mut list: Vec<T> = std::iter::repeat_n(blank, count).collect();
+        let mut places = list.iter_mut();
+        each(array, |_, value| {
+            if let Some(place) = places.next() {
+                *place = f(value)?;
+            }
+            Ok(())
+        })?;
+        Ok(list)
     }
 
     fn text(&self, key: &str) -> Result<String, EgmapError> {
@@ -821,10 +844,10 @@ impl<'a> At<'a> {
         self.read(key, "a count")
     }
 
-    /// The object as one of a name that this version does not know.
-    fn later(&self, what: String) -> Later {
+    /// The object as one of a `name` that this version does not know, of this `kind`.
+    fn later(&self, kind: &str, name: &str) -> Later {
         Later {
-            what,
+            what: [kind, " ", name].concat(),
             json: self.text.to_owned(),
         }
     }
@@ -933,10 +956,9 @@ fn parse_source(s: &At<'_>, info: &MapInfo) -> Result<Source, EgmapError> {
     let view = if s.get("view")? == "null" {
         None
     } else {
-        let mut steps = Vec::new();
-        s.items("view", |step| {
-            steps.push(parse_step(step, summary, &(info.nodes..=nodes))?);
-            Ok(())
+        let chosen = info.nodes..=nodes;
+        let steps = s.list("view", Step::Nodes(String::new()), |step| {
+            parse_step(step, summary, &chosen)
         })?;
         if steps.is_empty() {
             return Err(s.bad("view", "null or one step or more"));
@@ -948,6 +970,7 @@ fn parse_source(s: &At<'_>, info: &MapInfo) -> Result<Source, EgmapError> {
             "the metadata: source counts fewer nodes or edges than the map",
         ));
     }
+    let layout = s.object("layout")?;
     Ok(Source {
         graph: s.digest("graph", summary)?,
         nodes,
@@ -955,10 +978,10 @@ fn parse_source(s: &At<'_>, info: &MapInfo) -> Result<Source, EgmapError> {
         directed: s.flag("directed")?,
         view,
         hierarchy: parse_origin(&s.object("hierarchy")?, summary)?,
-        layout: match s.object("layout")?.text("kind")?.as_str() {
+        layout: match layout.text("kind")?.as_str() {
             "nested-discs" => LayoutKind::NestedDiscs,
             "coordinates" => LayoutKind::Coordinates,
-            kind => LayoutKind::Later(kind.to_owned()),
+            kind => LayoutKind::Later(layout.later("kind", kind)),
         },
         engine: s.text("engine")?,
         seed: decimal(&s.text("seed")?).ok_or_else(|| s.bad("seed", "a decimal string"))?,
@@ -998,7 +1021,7 @@ fn parse_step(text: &str, summary: bool, chosen: &RangeInclusive<u64>) -> Result
             let known = unit.as_deref().map(TimeUnit::parse);
             if known == Some(None) {
                 let unit = unit.unwrap_or_default();
-                return Ok(Step::Later(step.later(format!("unit {unit}"))));
+                return Ok(Step::Later(step.later("unit", &unit)));
             }
             let end = |key| {
                 let text: Option<String> = w.read(key, "a string or null")?;
@@ -1016,7 +1039,7 @@ fn parse_step(text: &str, summary: bool, chosen: &RangeInclusive<u64>) -> Result
                 to,
             }))
         }
-        _ => Step::Later(step.later(format!("step {key}"))),
+        _ => Step::Later(step.later("step", &key)),
     })
 }
 
@@ -1035,9 +1058,7 @@ fn parse_origin(o: &At<'_>, summary: bool) -> Result<Origin, EgmapError> {
         "outside" => {
             let kind = o.text("type")?;
             if !is_column_type(&kind) {
-                return Ok(Origin::Later(
-                    o.later(format!("outside values of type {kind}")),
-                ));
+                return Ok(Origin::Later(o.later("outside values of type", &kind)));
             }
             Origin::Outside {
                 name: o.text("name")?,
@@ -1045,7 +1066,7 @@ fn parse_origin(o: &At<'_>, summary: bool) -> Result<Origin, EgmapError> {
                 digest: o.digest("digest", summary)?,
             }
         }
-        _ => Origin::Later(o.later(format!("origin {from}"))),
+        _ => Origin::Later(o.later("origin", &from)),
     })
 }
 
@@ -1085,10 +1106,13 @@ fn is_column_type(text: &str) -> bool {
 }
 
 fn parse_measures(m: &At<'_>, summary: bool) -> Result<Vec<Measure>, EgmapError> {
-    let mut measures: Vec<Measure> = Vec::new();
     let (mut names, mut counted) = (BTreeSet::new(), BTreeSet::new());
     let mut pairs = 0;
-    m.items("measures", |text| {
+    let blank = Measure {
+        name: String::new(),
+        kind: MeasureKind::Pairs,
+    };
+    let measures = m.list("measures", blank, |text| {
         let o = At::new("measures", text)?;
         let (name, kind, amount) = (o.text("name")?, o.text("kind")?, o.text("type")?);
         check_name(&name)?;
@@ -1131,8 +1155,7 @@ fn parse_measures(m: &At<'_>, summary: bool) -> Result<Vec<Measure>, EgmapError>
                 "the metadata: measure {name} is there twice"
             )));
         }
-        measures.push(Measure { name, kind });
-        Ok(())
+        Ok(Measure { name, kind })
     })?;
     if pairs != 1 {
         return Err(malformed(
@@ -1180,21 +1203,23 @@ fn parse_kinds(l: &At<'_>) -> Result<Vec<String>, EgmapError> {
             "at most 256 different texts of at most 1,024 bytes",
         )
     };
-    let mut kinds: Vec<String> = Vec::new();
-    l.items("legend", |text| {
-        let kind: String = serde_json::from_str(text).map_err(|_| bad())?;
-        if kinds.len() == MAX_BINS || kind.len() > MAX_TEXT || kinds.contains(&kind) {
-            return Err(bad());
-        }
-        kinds.push(kind);
-        Ok(())
+    let kinds: Vec<String> = l.list("legend", String::new(), |text| {
+        serde_json::from_str(text).map_err(|_| bad())
     })?;
+    let twice = |i: usize| kinds[..i].contains(&kinds[i]);
+    if kinds.len() > MAX_BINS
+        || kinds.iter().any(|k| k.len() > MAX_TEXT)
+        || (0..kinds.len()).any(twice)
+    {
+        return Err(bad());
+    }
     Ok(kinds)
 }
 
 /// Checks the rules of § 2.2 on `text` that a JSON parser does not have: no key twice in an
-/// object, and at most [`MAX_DEPTH`] objects and arrays in one another. Gives whether an
-/// object in it has a `key` or a `digest`, which a summary map leaves out.
+/// object, none that is [`RESERVED`], and at most [`MAX_DEPTH`] objects and arrays in one
+/// another. Gives whether an object in it has a `key` or a `digest`, which a summary map
+/// leaves out.
 fn fingerprint(text: &str) -> Result<bool, serde_json::Error> {
     let mut parser = serde_json::Deserializer::from_str(text);
     let found = Strict { room: MAX_DEPTH }.deserialize(&mut parser)?;
@@ -1271,6 +1296,9 @@ impl<'de> Visitor<'de> for Strict {
         let mut found = false;
         let mut keys = BTreeSet::new();
         while let Some(key) = map.next_key::<String>()? {
+            if key.starts_with(RESERVED) {
+                return Err(de::Error::custom(format!("the key {key:?} is reserved")));
+            }
             found |= key == "key" || key == "digest";
             found |= map.next_value_seed(inner)?;
             if let Some(key) = keys.replace(key) {
