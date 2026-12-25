@@ -14,16 +14,25 @@
 //! compressed source, and hashes their results: the same kernels must compile to wasm32
 //! and give the native bytes.
 //!
+//! [`layout_hash`] runs Leiden, the map tree and its layout on the graphs it is given, and
+//! hashes the graph files that hold them.
+//!
 //! [`node_array_hash`] writes a `NodeArray` in small segments, so that wasm32 indexes
 //! across segment ends as it does for arrays above 1 GiB.
 
+#[cfg(target_arch = "wasm32")]
+use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
+use everygraph_community::map::{self, MapOptions, StoredMap};
+use everygraph_community::{Options, leiden};
 use everygraph_core::{ByteSource, Memory, MemorySource, NodeArray, NodeId, par};
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::container::{Container, Provenance, Writer};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Raw, Settings, Source};
 use everygraph_kernels::{pagerank, proof, traversal};
+use everygraph_map::layout::{self, Plan};
 
 /// The golden vectors of the core's numerics, from the core's own test file, so that
 /// wasm32 computes exactly what the native tests check.
@@ -193,6 +202,104 @@ pub fn kernels_hash(nodes: u32, edges: u32, seed: u64) -> u64 {
     let adjacency = Adjacency::new(&index, &encoded.data).expect("the data part");
     let compressed = kernels_on(&Compressed::new(adjacency));
     if raw == compressed { raw } else { 0 }
+}
+
+/// The graph file of a symmetric CSR with its map tree and the tree's layout, which reads
+/// everything from the file with the tree.
+fn laid_out(offsets: &[u64], targets: &[u32]) -> Vec<u8> {
+    let (memory, settings) = (Memory::unlimited(), Settings::default());
+    // Small bounds, so that small graphs have deep trees.
+    let options = MapOptions {
+        fan_out: 2..=8,
+        leaf: 16,
+        ..MapOptions::default()
+    };
+    let about = Provenance::default();
+    let lists = Raw::new(offsets, targets).expect("a CSR");
+    let found = leiden(&lists, &memory, settings, &Options::default()).expect("Leiden");
+    let partition: Vec<u32> = found.membership.iter().copied().collect();
+    let tree = map::build(&lists, &memory, settings, &partition, &options).expect("a tree");
+    let mut w = everygraph_fixtures::file::undirected(offsets, targets);
+    let graph = w.graph_identity().expect("an identity");
+    let key = map::key(graph, &options).expect("a key");
+    map::store(&mut w, &key, &about, &lists, &memory, settings, &tree).expect("stored");
+    w.commit().expect("a commit");
+    let bytes = w.into_sink().into_inner();
+    let file = Container::open(MemorySource::new(&bytes[..])).expect("a container");
+    let tree = StoredMap::find(&file, &key)
+        .expect("a tree")
+        .expect("stored");
+    let plan = Plan::new(&tree, &memory, 1, 0, 1 << 12).expect("a plan");
+    let laid = layout::build(&tree, &lists, &memory, settings, &plan, (1, 1 << 12));
+    let laid = laid.expect("a layout");
+    let mut w = Writer::update(MemorySource::new(bytes.clone())).expect("a container");
+    let key = layout::key(graph, &key).expect("a key");
+    layout::store(&mut w, &key, &about, &tree, &laid).expect("stored");
+    w.commit().expect("a commit");
+    w.into_sink().into_inner()
+}
+
+/// The hash of the graph files with a map tree and a layout of the graphs in `words`: for
+/// each, its nodes `n`, `n + 1` offsets and its targets.
+///
+/// # Panics
+///
+/// If `words` does not hold symmetric graphs.
+#[must_use]
+pub fn layout_hash(mut words: &[u32]) -> u64 {
+    let mut hashes = Vec::new();
+    while let Some((&n, rest)) = words.split_first() {
+        let (offsets, rest) = rest.split_at(NodeId::new(n).index() + 1);
+        let entries = NodeId::new(offsets[NodeId::new(n).index()]).index();
+        let (targets, rest) = rest.split_at(entries);
+        let offsets: Vec<u64> = offsets.iter().map(|&o| o.into()).collect();
+        let file = laid_out(&offsets, targets);
+        hashes.push(fnv1a64(file.iter().map(|&b| b.into())));
+        words = rest;
+    }
+    fnv1a64(hashes.into_iter())
+}
+
+/// The graphs of the oracle's corpus as [`layout_hash`] reads them.
+#[cfg(feature = "parallel")]
+#[must_use]
+pub fn oracle_graphs() -> Vec<u32> {
+    use everygraph_oracle::corpus::{Tier, entries};
+    use everygraph_oracle::projection::Projection;
+    let word = |x: usize| u32::try_from(x).expect("a small graph");
+    let mut words = Vec::new();
+    for e in entries(Tier::Ci) {
+        let lists = Projection::new(&e.graph).undirected;
+        let mut targets = Vec::new();
+        words.push(word(lists.n()));
+        for v in 0..lists.n() {
+            words.push(word(targets.len()));
+            targets.extend_from_slice(lists.list(v));
+        }
+        words.push(word(targets.len()));
+        words.append(&mut targets);
+    }
+    words
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// What [`everygraph_toy_push`] was given.
+    static WORDS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Adds a word to the input of [`everygraph_toy_layout_hash`].
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn everygraph_toy_push(word: u32) {
+    WORDS.with_borrow_mut(|words| words.push(word));
+}
+
+/// The entry point Node calls for [`layout_hash`], on the words pushed.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn everygraph_toy_layout_hash() -> u64 {
+    WORDS.with_borrow(|words| layout_hash(words))
 }
 
 /// Log2 of the elements per segment in [`node_array_hash`].

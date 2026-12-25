@@ -276,6 +276,7 @@ fn every_layout_keeps_its_geometry_and_the_deep_check_agrees() {
 
 /// What `tests/geometry.py` says of `files`: how many discs it checked, or what it found.
 /// `None`, said on standard error, where there is no `python3`.
+#[expect(clippy::print_stderr, reason = "a skipped check says so")]
 fn geometry(name: &str, files: &[Vec<u8>]) -> Option<Result<usize, String>> {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     std::fs::create_dir_all(&dir).unwrap();
