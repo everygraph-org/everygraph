@@ -40,6 +40,9 @@ pub enum Error {
         /// The value.
         value: f64,
     },
+    /// The smallest and the largest positive weight are too far apart for the state of the
+    /// kernel, at its precision.
+    Spread,
     /// A parameter that the kernel cannot use: an empty seed set, a node that is not in
     /// the graph.
     Argument(&'static str),
@@ -66,6 +69,10 @@ impl fmt::Display for Error {
                 "entry {entry} of `{column}` has weight {value}; a weight must be finite and \
                  not negative"
             ),
+            Self::Spread => f.write_str(
+                "the smallest and the largest positive weight are too far apart for the \
+                 state's precision",
+            ),
             Self::Argument(what) => f.write_str(what),
         }
     }
@@ -78,9 +85,11 @@ impl StdError for Error {
             Self::Format(e) => Some(e),
             Self::Read(e) => Some(e),
             Self::Memory(e) => Some(e),
-            Self::Target { .. } | Self::Invalid(_) | Self::Weight { .. } | Self::Argument(_) => {
-                None
-            }
+            Self::Target { .. }
+            | Self::Invalid(_)
+            | Self::Weight { .. }
+            | Self::Spread
+            | Self::Argument(_) => None,
         }
     }
 }

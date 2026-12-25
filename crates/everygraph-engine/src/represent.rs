@@ -25,7 +25,7 @@
 //! ([`operation::Derived`]), which come after them.
 //!
 //! The weights of [`Representation::Events`] and [`Representation::Property`] are read beside the
-//! lists, and are not declared here.
+//! lists for each call (`crate::weights`), and are not declared here.
 
 use std::fmt;
 
@@ -33,8 +33,8 @@ use everygraph_core::{
     AccessHint, MAX_SEGMENT_BYTES, Memory, MemoryError, MemoryKind, NodeArray, NodeId, Reservation,
 };
 use everygraph_format::adjacency::{
-    Adjacency, AdjacencyIndex, BLOCK_ENTRIES, BLOCK_NODES, Batch, EncodeError, SLACK, encode,
-    index_bytes_bound, merge, record_bytes, union_degrees,
+    Adjacency, AdjacencyIndex, BLOCK_ENTRIES, BLOCK_NODES, Batch, EncodeError, ListError, SLACK,
+    encode, index_bytes_bound, merge, record_bytes, union_degrees,
 };
 use everygraph_kernels::edge_map::{Error, Raw, one_segment, one_segment_mut};
 use everygraph_kernels::operation::{self, BuiltValue, Needs, Representation, Usage};
@@ -280,7 +280,7 @@ fn encoded(e: Encoded) -> BuiltValue {
 }
 
 /// Nodes per task of a merge and of the union degrees (`adjacency/merge.rs`, `GRAIN`).
-const MERGE_GRAIN: u64 = 1 << 12;
+pub(crate) const MERGE_GRAIN: u64 = 1 << 12;
 
 /// The offsets and targets of the copy (`edge_map::Raw`). A part of the targets ends at a
 /// list, so two parts in a row hold more than `PART_ENTRIES` entries: with the offsets
@@ -412,7 +412,7 @@ fn degrees_work(g: &GraphFacts, threads: usize) -> Work {
 
 /// The most the tasks of a merge hold at once: per thread, both lists of a node, each
 /// with its decoder's slack, and their union (`adjacency/merge.rs`, `unions`).
-fn union_buffers(g: &GraphFacts, threads: usize) -> u64 {
+pub(crate) fn union_buffers(g: &GraphFacts, threads: usize) -> u64 {
     let inn = in_lists(g);
     let tasks = u64::from(g.nodes).div_ceil(MERGE_GRAIN).max(1);
     let lists = (u64::from(g.max_degree) + u64::from(inn.max_degree)) * 8 + 8 * SLACK as u64;
@@ -465,6 +465,16 @@ pub(crate) fn encode_error(e: EncodeError) -> Error {
         EncodeError::Offsets(what) => Error::Invalid(what),
         _ => Error::Invalid("the in-adjacency is not of the same graph"),
     }
+}
+
+/// The error of a list that does not decode or whose buffer does not fit, as the
+/// kernels' error.
+pub(crate) fn list_error(e: ListError) -> Error {
+    encode_error(match e {
+        ListError::Decode(e) => EncodeError::Decode(e),
+        ListError::Budget(e) => EncodeError::Budget(e),
+        ListError::OutOfMemory { bytes } => EncodeError::OutOfMemory { bytes },
+    })
 }
 
 /// The adjacency whose encoding is `index` and `data`, held by `held`, with its index

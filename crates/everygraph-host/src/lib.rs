@@ -491,8 +491,8 @@ pub enum PlanError {
 }
 
 /// Commits `output`, the result of `op` on the graph of `file`, computed from `started`
-/// on, to the file at its path, unless it holds another graph now. The provenance names
-/// this engine.
+/// on, to the file at its path, unless it holds another graph now, or other values of a
+/// column that the result was computed from. The provenance names this engine.
 ///
 /// # Errors
 ///
@@ -514,9 +514,17 @@ pub fn keep<S: ByteSource + Sync>(
         .map_err(|e| e.to_string())?;
     let sink = FileSink::open(path).map_err(|e| e.to_string())?;
     let mut writer = Writer::update(sink).map_err(|e| e.to_string())?;
-    if writer.graph_identity().ok() != Some(graph) {
+    let mut columns = output.inputs.iter();
+    let replaced_by = if writer.graph_identity().ok() != Some(graph) {
+        Some("another graph")
+    } else if !columns.all(|(name, read)| writer.column_digest(name).is_ok_and(|d| d == *read)) {
+        Some("a file with other values of a column that the result read")
+    } else {
+        None
+    };
+    if let Some(other) = replaced_by {
         return Err(format!(
-            "{} was replaced by another graph while the result was computed",
+            "{} was replaced by {other} while the result was computed",
             path.display()
         ));
     }

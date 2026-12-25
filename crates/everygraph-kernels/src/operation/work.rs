@@ -20,9 +20,9 @@ pub struct Counts {
     pub directed: bool,
     /// Whether the run reads the in-lists of a directed graph.
     pub in_lists: bool,
-    /// Whether some pair repeats: the entries have events, which a call that counts
-    /// edges reads as weights.
-    pub repeats: bool,
+    /// Whether the run reads a weight per entry of its lists: its call weighs a pair by
+    /// its number of edges or by a column, and some pair may weigh other than 1.
+    pub weighted: bool,
     /// The threads that run the kernel.
     pub workers: u64,
 }
