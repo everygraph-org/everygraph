@@ -496,6 +496,47 @@ mod tests {
         assert_eq!(sums.get(1), [1, 0, u64::MAX], "1 - 2^128");
     }
 
+    /// The amounts are made in chunks of [`GRAIN`] words.
+    #[test]
+    fn every_cell_has_its_own_amount_whatever_chunk_it_is_in() {
+        let memory = Memory::unlimited();
+        let len = 2 * GRAIN.get() + 5;
+        let cells = Cells::new(&memory, len, 3).unwrap();
+        for i in 0..len {
+            cells.add(i, &Value::count(i as u64));
+        }
+        let sums = cells.sums(&memory).unwrap();
+        for ty in [
+            AmountType::Uint64,
+            AmountType::Decimal128 { scale: 0 },
+            AmountType::Decimal256 { scale: 0 },
+        ] {
+            let amounts = sums.amounts(&memory, ty, 0).unwrap().unwrap();
+            assert_eq!(amounts.len(), len * ty.words());
+            for (i, x) in amounts.whole().chunks_exact(ty.words()).enumerate() {
+                assert_eq!(x[0], i as u64, "{ty:?}");
+                assert!(x[1..].iter().all(|&w| w == 0), "{ty:?}, cell {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_type_has_a_code_and_comes_back_from_it() {
+        for (ty, code) in [
+            (AmountType::Uint64, [0, 0]),
+            (AmountType::Decimal128 { scale: 76 }, [1, 76]),
+            (AmountType::Decimal128 { scale: -2 }, [1, u64::MAX - 1]),
+            (AmountType::Decimal256 { scale: -76 }, [2, u64::MAX - 75]),
+            (AmountType::Float64, [3, 0]),
+        ] {
+            assert_eq!(ty.code(), code, "{ty:?}");
+            assert_eq!(AmountType::decode(code), Some(ty));
+        }
+        for code in [[0, 1], [3, 1], [4, 0], [1, 128], [2, 1 << 32]] {
+            assert_eq!(AmountType::decode(code), None, "{code:?}");
+        }
+    }
+
     #[test]
     fn a_decimal_holds_76_digits_of_either_sign_and_no_more() {
         let ty = AmountType::Decimal256 { scale: 2 };
