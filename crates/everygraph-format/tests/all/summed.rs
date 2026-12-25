@@ -17,7 +17,8 @@ use everygraph_format::columns::{
     ColumnSpec, ColumnType, SectionNames, TimeUnit, Values, write_column,
 };
 use everygraph_format::container::{
-    Container, ContainerError, Entry, GraphIdentity, Kind, Provenance, Writer,
+    Container, ContainerError, Domain, Entry, GraphIdentity, Kind, Provenance, ResultKey, Role,
+    Writer,
 };
 use everygraph_format::identity::{self, GROUP, seal};
 use everygraph_format::verify::{Depth, Problem, verify};
@@ -162,6 +163,89 @@ fn the_counts_add_nothing_to_what_a_build_plans() {
         budget.peak()
     };
     assert_eq!(peak(&lists(|entry| 1 + entry % 5)), peak(&lists(|_| 1)));
+}
+
+/// A result of the pairs each met once, as `"collapse"` keeps them, is not one of the same
+/// pairs with their rows summed, in either form of a result: the writer does not keep it
+/// in the summed file, and where its sections were copied there it is served for neither
+/// graph. Both files hold the same lists, and the results have the same parameters.
+#[test]
+fn a_result_of_the_collapsed_rows_is_not_served_for_the_summed_ones() {
+    let rows: Lists = vec![vec![(1, 3), (2, 1)], vec![(2, 2)], Vec::new()];
+    let once: Lists = rows
+        .iter()
+        .map(|l| l.iter().map(|&(t, _)| (t, 1)).collect())
+        .collect();
+    let mut summed = Writer::update(Mem::new(summed(&rows, None))).unwrap();
+    let collapsed = sealed("collapse", true, |w| add_with_events(w, OUT, &once));
+    let mut collapsed = Writer::update(Mem::new(collapsed)).unwrap();
+    let lists = |w: &Writer<Mem>| {
+        let hash = |part: &str| w.get(&format!("{OUT}{part}")).unwrap().hash;
+        (hash(".index"), hash(".data"))
+    };
+    assert_eq!(lists(&summed), lists(&collapsed));
+
+    let keys = |w: &Writer<Mem>| {
+        let key = |operation| ResultKey::new(w.graph_identity().unwrap(), operation, 1, true);
+        let ranks = key("pagerank").unwrap().with("weight", "edges").unwrap();
+        let ranks = ranks.describe(Domain::Nodes, [("rank", Role::Value)]);
+        (key("measure").unwrap(), ranks.unwrap())
+    };
+    let store = |w: &mut Writer<Mem>,
+                 (measure, ranks): &(ResultKey, ResultKey),
+                 x: f64|
+     -> Result<(), ContainerError> {
+        let about = Provenance::default();
+        w.add_result(measure, &about, &[x])?;
+        w.begin_result(ranks, &about)?;
+        let spec = ColumnSpec::new("rank", ColumnType::Float64, 3);
+        let mut column = w.result_column(ranks, &spec).unwrap();
+        column.write_batch(&[Values::F64(&[x; 3])], &[]).unwrap();
+        column.finish().unwrap();
+        w.commit().map(drop)
+    };
+    let (of_once, of_rows) = (keys(&collapsed), keys(&summed));
+    store(&mut collapsed, &of_once, 0.25).unwrap();
+    for refused in [
+        summed
+            .add_result(&of_once.0, &Provenance::default(), &[0.25])
+            .map(drop),
+        summed.begin_result(&of_once.1, &Provenance::default()),
+    ] {
+        let error = refused.unwrap_err().to_string();
+        assert!(error.contains("of another graph"), "{error}");
+    }
+
+    // Copied section by section, as a program that does not ask for the identity would.
+    let file = Container::open(MemorySource::new(collapsed.sink().as_slice().unwrap())).unwrap();
+    let results = file
+        .entries()
+        .iter()
+        .filter(|e| e.name.starts_with("results/"));
+    let (records, sections): (Vec<&Entry>, Vec<_>) =
+        results.partition(|e| e.kind == Kind::PROVENANCE);
+    for e in records {
+        let record = file.read_provenance(&e.name).unwrap();
+        summed.add_provenance(&e.name, &record).unwrap();
+    }
+    for e in sections {
+        let mut bytes = vec![0; usize::try_from(e.len).unwrap()];
+        file.source().read_at(e.offset, &mut bytes).unwrap();
+        summed
+            .add_section(&e.name, e.kind, &bytes, e.provenance.as_deref())
+            .unwrap();
+    }
+    summed.commit().unwrap();
+    let served = |w: &Writer<Mem>, (measure, ranks): &(ResultKey, ResultKey)| {
+        let file = Container::open(MemorySource::new(w.sink().as_slice().unwrap())).unwrap();
+        let measure = file.find_result(measure).unwrap().is_some();
+        (measure, file.find_columns(ranks).unwrap().is_some())
+    };
+    assert_eq!(served(&collapsed, &of_once), (true, true));
+    assert_eq!(served(&summed, &of_once), (false, false));
+    assert_eq!(served(&summed, &of_rows), (false, false));
+    store(&mut summed, &of_rows, 0.5).unwrap();
+    assert_eq!(served(&summed, &of_rows), (true, true));
 }
 
 /// The rows of a pair are its count only where the record says so: a column `edges` of
