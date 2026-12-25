@@ -326,8 +326,9 @@ mod tests {
     fn one_area_that_is_not_as_its_nodes_is_found() {
         let found = |wrong: usize, by: f32| {
             let of = |i: usize| {
-                let r = 0.1 * ((i + 1) as f32).sqrt() * if i == wrong { by } else { 1.0 };
-                ([0.45 * i as f32 - 0.45, 0.0, r], i as u32 + 1)
+                let by = if i == wrong { by } else { 1.0 };
+                let (x, nodes) = [(-0.45, 1_u8), (0.0, 2), (0.45, 3)][i];
+                ([x, 0.0, 0.1 * f32::from(nodes).sqrt() * by], nodes.into())
             };
             faulty(&Memory::unlimited(), 3, of).unwrap()
         };
