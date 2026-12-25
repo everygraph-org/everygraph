@@ -16,6 +16,9 @@ use crate::columns::{BATCH, ColumnError, ColumnType, HEADER, Header, SectionName
 use crate::container::layout::small;
 use crate::container::{Entry, Kind};
 
+/// The most tasks that look for a pair with more than one row.
+const TASKS: u64 = 256;
+
 /// Whether the graph whose record has these `parameters` counts the rows of a pair in the
 /// column `edges` instead of keeping them as events. Only this parameter says so: a
 /// column of that name in any other graph is the user's.
@@ -73,8 +76,8 @@ impl<'a, S: ByteSource + Sync> Counts<'a, S> {
         !matches!(self, Self::One)
     }
 
-    /// The multiplicities from entry `entry` on, one a call; the call and `node` name the
-    /// node whose list is read, for the error.
+    /// The multiplicities from entry `entry` on, one a call. An error names `node`, whose
+    /// list starts there, or the node that the call is made for.
     pub(crate) fn from(
         &self,
         node: u32,
@@ -181,17 +184,20 @@ impl<'a, S: ByteSource + Sync> EdgeCounts<'a, S> {
     fn are_all_one(&self) -> Result<bool, ColumnError> {
         let repeated = AtomicBool::new(false);
         let runs = self.header.rows.div_ceil(GROUP.into());
-        let read = par::map_ranges(small(runs), NonZeroUsize::MIN, |runs| {
+        // As many tasks for a graph of any size, so that their outcomes take no memory that
+        // grows with it.
+        let grain = NonZeroUsize::new(small(runs.div_ceil(TASKS))).unwrap_or(NonZeroUsize::MIN);
+        let read = par::map_ranges(small(runs), grain, |runs| {
             for run in runs {
+                if repeated.load(Ordering::Relaxed) {
+                    break;
+                }
                 let first = widen(run) * u64::from(GROUP);
                 let mut counts = self.from(first);
                 for _ in first..self.header.rows.min(first + u64::from(GROUP)) {
                     if counts.next()? != 1 {
                         repeated.store(true, Ordering::Relaxed);
                     }
-                }
-                if repeated.load(Ordering::Relaxed) {
-                    break;
                 }
             }
             Ok(())
