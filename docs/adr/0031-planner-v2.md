@@ -46,7 +46,9 @@
   writeback is kept for its file, and the sealed map is gone (Decision, "Written
   pages"). On 2026-12-10, by ADR 0035's rule that a term of the reserve needs a
   measured kill: a build counts no index of the files it reads and writes (Decision,
-  "The reserve").
+  "The reserve"). On 2026-12-26, by ADR 0035, decision 9: a run that reads its file again
+  is said and never refused, and no bound on the passes stops a frontier kernel (step 2;
+  Consequences).
 
 ## Context
 
@@ -415,8 +417,9 @@ documents, nothing run):
      (M = budget − the ledger's use − the peak), and the default budget is the smallest
      that fits the plan, which leaves the page cache none: at the default a graph that
      was written stays on disk, since nothing says that the machine can hold it. Mapped
-     file pages are not holders: the system can drop them, and the thrash refusal (#296)
-     catches a page cache that shrinks under the run.
+     file pages are not holders: the system can drop them. A plan whose file does not
+     stay in memory beside its state says so before the run, with the budget from which
+     it does (#1021).
    - *Streamed* otherwise. A stream does not read the data part through the map, so
      its reserve counts no page tables for it ("The reserve"). Where those are more
      than its readers, a scan's stream fits in a budget that no plan on the map fits
@@ -430,9 +433,9 @@ documents, nothing run):
      mode.
    - *Frontier kernels* (BFS, SSSP, k-core) read the lists of active nodes. Each level
      reads them by their offsets or scans the data part, whichever reads fewer bytes, as
-     the frontier's size and the graph statistics give them. A pass bound stays as a
-     safety net: a run that passes it continues in memory if that fits, else it is
-     refused with the smallest budget at which it runs in memory.
+     the frontier's size and the graph statistics give them. The number of levels is
+     open where nothing says it, and no bound on it stops the run: the plan and the
+     progress say what is read.
    - Random access under a budget follows ADR 0029. The thread count is ADR 0013's
      default, lowered only while the plan's peak is above the budget; the regime never
      changes it. A scan whose stream does not fit on those threads reads the map on them
@@ -589,8 +592,9 @@ macOS and Windows memory limits is from their documentation, not measured here.
   `MemoryMax` = budget on Linux, and the matrix (ADR 0030) records the operating
   system's peaks on Linux, macOS and Windows, regret and steps. The monotone-estimate
   test stays.
-- Thrashing is refused when the cgroup monitor sees it (#296). A run does not change
-  its regime while it goes (ADR 0035).
+- A run that reads its file again says so and goes on (#1021); the cgroup monitor stops
+  only a run that the kernel is about to kill (#296). A run does not change its regime
+  while it goes (ADR 0035).
 - Machine-specific choices that remain (huge pages, NUMA placement) are taken from what
   the operating system states, never from a probe of rates.
 
@@ -625,5 +629,6 @@ macOS and Windows memory limits is from their documentation, not measured here.
 
 ## Closed by
 
-#53 (no OOM on the product sources); #296 (thrash refusal); #447 (adaptation at pass
-boundaries); #448 (frontier kernels out of core); the matrix of ADR 0030.
+#53 (no OOM on the product sources); #296 (the stop before a kill); #1021 (slow runs
+said); #447 (adaptation at pass boundaries); #448 (frontier kernels out of core); the
+matrix of ADR 0030.

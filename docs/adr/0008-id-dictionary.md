@@ -129,8 +129,8 @@ holds, and #34 is closed.
 ## Amendment (2026-12-05, #412): compared with a mapping by sorting; the dictionary stays
 
 The review of 2026-12 (REPORT § 6.13) asked whether a mapping by sorting, as some
-production loaders use, is simpler and meets the scale path (#500:
-scratch within about 1–2× the output).
+production loaders use, is simpler and meets the scale path (#500;
+scratch within about 1–2× the output: #1029).
 
 **Production loaders.** The single-node loaders hash: DuckDB (radix-partitioned hash
 aggregate and hash join, spilling by partition) and Kùzu (`COPY` builds a primary-key hash

@@ -71,4 +71,4 @@ load; `9f0476a5d069:lab/e-map/results/tiles_lj_t32.json`, `9f0476a5d069:lab/e-ma
 
 ## Closed by
 
-#77 (the viewer on an integrated GPU and Firefox; WebGL 2 is the minimum, `design/DECISIONS.md`), #69 (the tile pyramid of a 1.8 B-edge graph under a budget), #726 (WebKit and Safari, after 0.1).
+#77 (the viewer on an integrated GPU and Firefox; WebGL 2 is the minimum, `design/DECISIONS.md`), #1034 (the tile pyramid of a 1.8 B-edge graph under a budget), #726 (WebKit and Safari, after 0.1).

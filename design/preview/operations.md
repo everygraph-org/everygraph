@@ -169,7 +169,7 @@ These are the nodes of the smallest group, and the farthest nodes. `triangles` r
 | `degrees` | the highest `degree` (as today); with a weight column too, still `degree` |
 | `triangles` | the most `triangles`; with `use_direction`, the highest `clustering` |
 | `components`, `components --strong` | a row for each component, the largest first: below |
-| `communities` | a row for each community, the largest first, as `docs/api-sketch.md` § 5.3 decided (#453 builds it; today it prints nodes) |
+| `communities` | a row for each community, the largest first, as `docs/api-sketch.md` § 5.3 decided (#1024 builds it; today it prints nodes) |
 | `bfs`, `distances` | the nearest to the source, the source first |
 | `reach` | the highest `reached_by`; among equals, the smallest `distance_sum` |
 

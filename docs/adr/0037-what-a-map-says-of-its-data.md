@@ -67,7 +67,7 @@ this record says what was chosen and why.
    by its value and not by its rank. `regions.communities` is `regions.merged`: an
    aggregate can hold groups.
    - *0.1 writes* the communities only (origin `result`, operation `map`), and
-     `regions.name.*` when the names of #279 exist.
+     `regions.name.*` with the automatic names (#69) and the names of a column (#1031).
 3. **The file states the kind of its layout** (§ 3.5). `source.layout.kind` is
    `nested-discs`; the checks of containment and of the covering region belong to it.
    `coordinates` is reserved for positions that the user gives. In a map of any other
@@ -206,5 +206,5 @@ compute the measures of a directed or weighted graph.
 
 ## Closed by
 
-#69 (the bytes on built maps). Two readers built from the text agree on its fixtures
+#1031 (the bytes on built maps). Two readers built from the text agree on its fixtures
 (`tools/check_egmap_readers.py`).
