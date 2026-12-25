@@ -46,7 +46,7 @@ fn plans_and_refusals_are_valid_against_the_closed_schemas() {
     for (directed, text_keys, budget) in [
         (false, false, 1 << 30),
         (true, true, 1 << 30),
-        (true, false, 40 << 20),
+        (true, false, 10 << 20),
         (false, true, 1 << 20),
     ] {
         use everygraph_ingest::build::DirectedFrom;
@@ -72,12 +72,7 @@ fn plans_and_refusals_are_valid_against_the_closed_schemas() {
             output: Some(std::path::Path::new("e.eg")),
             output_storage: None,
         };
-        // On the machine's threads: a build refused on them would fit on fewer.
-        let force = Force {
-            threads: Some(m.cores),
-            ..Force::default()
-        };
-        let plan = planner::build(&input, &m, &request(budget, force)).unwrap();
+        let plan = planner::build(&input, &m, &request(budget, Force::default())).unwrap();
         let doc = json(&plan.to_json(&site));
         // The per-node state has no bound before the input is read. Admitted, the build
         // holds its budget until its cut decides it; refused, it needs its largest stage

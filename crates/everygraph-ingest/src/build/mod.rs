@@ -60,7 +60,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroUsize;
 
-use everygraph_core::{ByteSink, ByteSource, Memory, MemoryError, MemoryKind, widen};
+use everygraph_core::{ByteSink, ByteSource, Memory, MemoryError, MemoryKind, par, widen};
 use everygraph_format::container::{Kind, Provenance, Writer};
 use everygraph_format::identity;
 
@@ -78,7 +78,7 @@ pub use needs::{
 pub use options::{
     BuildOptions, DirectedFrom, Duplicates, GraphOptions, SelfLoops, infer_direction, parameters,
 };
-pub use progress::{BuildPhase, Progress, Silent};
+pub use progress::{BuildPhase, Progress, Resources, Silent};
 pub use report::{BuildError, Regime, Report};
 use rows::{InFlight, Rows, TextKeys};
 pub use transpose::{Transposition, add_in_adjacency};
@@ -123,11 +123,19 @@ pub struct Unfinished<K: ByteSink> {
     report: Report,
     parameters: BTreeMap<String, String>,
     directed: bool,
-    /// The budget of the build, for the pass that computes the graph identity.
+    /// The budget of the build and its threads, for the pass that computes the graph
+    /// identity.
     memory: Memory,
+    threads: NonZeroUsize,
 }
 
 impl<K: ByteSink> Unfinished<K> {
+    /// The threads the build ended on.
+    #[must_use]
+    pub fn threads(&self) -> NonZeroUsize {
+        self.threads
+    }
+
     /// What the build read and wrote.
     #[must_use]
     pub fn report(&self) -> &Report {
@@ -146,7 +154,7 @@ impl<K: ByteSink> Unfinished<K> {
     /// no commit.
     pub fn commit(self, mut provenance: Provenance) -> Result<(K, Report), BuildError>
     where
-        K: Sync,
+        K: Send + Sync,
     {
         let Self {
             mut writer,
@@ -154,13 +162,16 @@ impl<K: ByteSink> Unfinished<K> {
             parameters,
             directed,
             memory,
+            threads,
         } = self;
         provenance.operation = "ingest".into();
         provenance.parameters.extend(parameters);
         for (key, value) in report.counts() {
             provenance.parameters.insert(key.into(), value.to_string());
         }
-        identity::seal(&mut writer, PROVENANCE, provenance, directed, &memory)?;
+        par::with_threads(threads, || {
+            identity::seal(&mut writer, PROVENANCE, provenance, directed, &memory)
+        })??;
         writer.commit()?;
         Ok((writer.into_sink(), report))
     }
@@ -187,7 +198,7 @@ pub fn build<S, Sc, K>(
 where
     S: ByteSource + Sync,
     Sc: Scratch,
-    K: ByteSink + Sync,
+    K: ByteSink + Send + Sync,
 {
     build_tuned(reader, options, memory, scratch, out, progress, &TUNING)
 }
@@ -209,7 +220,7 @@ pub(crate) fn build_tuned<S, Sc, K>(
 where
     S: ByteSource + Sync,
     Sc: Scratch,
-    K: ByteSink + Sync,
+    K: ByteSink + Send + Sync,
 {
     let keys = keys(reader, options, memory, scratch, progress)?;
     lists_tuned(
@@ -224,6 +235,7 @@ pub struct Keys<'a, D> {
     dictionary: Dictionary<'a, D>,
     fingerprints: rows::Fingerprints,
     counts: KeyCounts,
+    threads: NonZeroUsize,
 }
 
 impl<D> fmt::Debug for Keys<'_, D> {
@@ -248,7 +260,8 @@ pub struct KeyCounts {
 impl<'a, D: ByteSource> Keys<'a, D> {
     /// The keys of another run: its dictionary, its digests as [`blocks`](Self::blocks)
     /// wrote them, held in `memory` with what the `reader` of the input holds
-    /// ([`TextReader::holds`]), and its counts.
+    /// ([`TextReader::holds`]), and its counts, for a build that goes on with `threads`
+    /// threads.
     ///
     /// # Errors
     ///
@@ -260,6 +273,7 @@ impl<'a, D: ByteSource> Keys<'a, D> {
         blocks: &[u8],
         counts: KeyCounts,
         reader: crate::text::ReaderBytes,
+        threads: NonZeroUsize,
         memory: &Memory,
     ) -> Result<Self, BuildError> {
         let fingerprints = rows::Fingerprints::from_le_bytes(memory, blocks, reader)?;
@@ -267,6 +281,7 @@ impl<'a, D: ByteSource> Keys<'a, D> {
             dictionary,
             fingerprints,
             counts,
+            threads,
         })
     }
 
@@ -286,6 +301,13 @@ impl<'a, D: ByteSource> Keys<'a, D> {
     #[must_use]
     pub fn counts(&self) -> KeyCounts {
         self.counts
+    }
+
+    /// The threads the build goes on with: those of its options, or the fewer that its
+    /// checkpoint left it ([`Progress::identifiers`]).
+    #[must_use]
+    pub fn threads(&self) -> NonZeroUsize {
+        self.threads
     }
 }
 
@@ -324,7 +346,7 @@ where
     // Made at the start of each read of the dictionary, which takes what the budget
     // has left, and given back at its end.
     let in_flight = InFlight::new(reader, memory, options.threads.get(), blocks, 0);
-    let keys = TextKeys::new(&in_flight, &fingerprints, progress)?;
+    let keys = TextKeys::new(&in_flight, &fingerprints, options.threads, progress)?;
     // Integer keys far above the keys the text can hold can only take the hashed form,
     // at any budget; the plan's sample counts the bitmap up to there.
     let mut ids_options = options.ids;
@@ -338,6 +360,7 @@ where
         progress.end(BuildPhase::Reading, 0);
         progress.begin(BuildPhase::Identifiers, None);
     }
+    let threads = keys.threads();
     let summary = keys.summarize()?;
     if built.invalid.count > 0 && reader.on_invalid() == OnInvalid::Refuse {
         return Err(BuildError::InvalidKeys(built.invalid));
@@ -354,6 +377,7 @@ where
             rows: summary.rows,
             invalid_rows: summary.invalid_rows,
         },
+        threads,
     })
 }
 
@@ -364,8 +388,8 @@ fn keys_at_most(bytes: u64) -> u64 {
 }
 
 /// The phase `building`: the lists of `reader`, whose identifiers are `keys`, written
-/// into a new container in `out` with the dictionary, within the budget of `memory` and
-/// with `scratch` for what does not fit. The sections are written;
+/// into a new container in `out` with the dictionary, on the threads of `keys` or fewer,
+/// within the budget of `memory` and with `scratch` for what does not fit. The sections are written;
 /// [`Unfinished::commit`] adds the provenance and commits.
 ///
 /// # Errors
@@ -387,7 +411,7 @@ where
     S: ByteSource + Sync,
     D: ByteSource + Sync,
     Sc: Scratch,
-    K: ByteSink + Sync,
+    K: ByteSink + Send + Sync,
 {
     progress.admit()?;
     lists_tuned(
@@ -413,7 +437,7 @@ where
     S: ByteSource + Sync,
     D: ByteSource + Sync,
     Sc: Scratch,
-    K: ByteSink + Sync,
+    K: ByteSink + Send + Sync,
 {
     let blocks = reader.blocks()?.ok_or(BuildError::Compressed)?;
     if blocks != keys.fingerprints.blocks() {
@@ -431,7 +455,14 @@ where
         memory,
         scratch,
         tuning,
-        threads: options.threads.get(),
+        resources: Resources {
+            threads: keys.threads,
+            // What is free, the digests with what the reader holds, and the dictionary's
+            // resident part.
+            ledger: memory.available()
+                + keys.fingerprints.reserved_bytes()
+                + dictionary.reserved_bytes(),
+        },
         progress,
     };
     let input = Input {
@@ -443,14 +474,10 @@ where
     let layout = reader.layout();
     let in_adjacency = graph.directed && options.in_adjacency;
     let out = (&columns[..], in_adjacency);
-    // The build's ledger in all: what is free, the digests with what the reader holds, and
-    // the dictionary's resident part.
-    let ledger =
-        memory.available() + keys.fingerprints.reserved_bytes() + dictionary.reserved_bytes();
     let (mut writer, out) = if layout.weight.is_none() && layout.time.is_none() {
-        out_lists::<u32, _, _, _, _>(&input, out, &cx, sink, ledger)?
+        out_lists::<u32, _, _, _, _>(&input, out, &cx, sink)?
     } else {
-        out_lists::<Tagged, _, _, _, _>(&input, out, &cx, sink, ledger)?
+        out_lists::<Tagged, _, _, _, _>(&input, out, &cx, sink)?
     };
     let OutLists {
         pass,
@@ -463,10 +490,14 @@ where
         mut regime,
         buckets,
         mut spilled_bytes,
+        resources,
     } = out;
+    let cx = Context { resources, ..cx };
+    let mut threads = resources.threads;
     let mut made = buckets;
     let in_lists = if in_adjacency {
-        let (transposed, in_lists) = transpose::transpose_into(&mut writer, &columns, &cx, ledger)?;
+        let (transposed, in_lists) = transpose::transpose_into(&mut writer, &columns, &cx)?;
+        threads = transposed.threads;
         spilled_bytes += transposed.spilled_bytes;
         made += transposed.buckets;
         if !transposed.in_memory {
@@ -538,6 +569,7 @@ where
         parameters,
         directed: graph.directed,
         memory: memory.clone(),
+        threads,
     })
 }
 
@@ -621,27 +653,29 @@ struct OutLists {
     regime: Regime,
     buckets: usize,
     spilled_bytes: u64,
+    /// What the build goes on with.
+    resources: Resources,
 }
 
 /// The out-adjacency of `input`, with items `T` and its `columns`, written into a new
-/// container in `sink` by a build whose ledger is `ledger` bytes in all.
+/// container in `sink`.
 fn out_lists<T, S, D, Sc, K>(
     input: &Input<'_, '_, S, D>,
     (columns, in_adjacency): (&[Out], bool),
     cx: &Context<'_, Sc>,
     sink: K,
-    ledger: u64,
 ) -> Result<(Writer<K>, OutLists), BuildError>
 where
     T: FromRow,
     S: ByteSource + Sync,
     D: ByteSource + Sync,
     Sc: Scratch,
-    K: ByteSink,
+    K: ByteSink + Send + Sync,
 {
     let memory = cx.memory;
     let reader = input.reader;
     let row = rows::cache_bytes_per_row::<T>();
+    let threads = cx.resources.threads.get();
     let (digests, dictionary) = (
         input.fingerprints.reserved_bytes(),
         input.dictionary.reserved_bytes(),
@@ -665,11 +699,10 @@ where
         dictionary,
         tallies: needs::tallies_bytes(
             widen(input.fingerprints.blocks()),
-            widen(cx.threads.min(input.fingerprints.blocks())),
+            widen(threads.min(input.fingerprints.blocks())),
             reader.tally_bytes(),
             reader.problems_bytes(),
         ),
-        ledger,
         in_adjacency,
         working: input.dictionary.working(memory.pages().rounding())?,
     };
@@ -688,7 +721,7 @@ where
         input,
         cx.graph,
         cx.progress,
-        cx.threads,
+        threads,
         memory,
         cx.tuning.cache_rows.then_some(cache),
     )?;
@@ -697,8 +730,11 @@ where
     drop(rows);
     let (pass, isolates, spilled_bytes) = (filled.pass, filled.isolates, filled.spilled_bytes);
     let (regime, buckets) = (filled.layout().regime(), filled.layout().buckets());
+    let resources = filled.resources;
     let mut writer = Writer::create(sink)?;
-    let written = write_lists(filled, &mut writer, OUT, columns, cx)?;
+    let written = par::with_threads(resources.threads, || {
+        write_lists(filled, &mut writer, OUT, columns, cx)
+    })??;
     Ok((
         writer,
         OutLists {
@@ -708,6 +744,7 @@ where
             regime,
             buckets,
             spilled_bytes,
+            resources,
         },
     ))
 }

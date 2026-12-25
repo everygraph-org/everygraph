@@ -89,10 +89,10 @@ pub struct BuildOptions {
     pub graph: GraphOptions,
     /// How the identifier dictionary is built.
     pub ids: ids::BuildOptions,
-    /// The most blocks the parallel facade runs at once: the size of the thread pool.
-    /// Text blocks are read at most this many at once, in buffers reserved before the
-    /// reads begin; the other buffers held per thread are reserved for this many, and
-    /// a larger pool than this makes the process hold more than the budget says.
+    /// The most threads the build runs on, in pools of its own: from each checkpoint on it
+    /// has as many or fewer ([`Resources`](super::Resources)). Text blocks are read at most
+    /// one a thread at once, in buffers reserved before the reads begin, and the other
+    /// buffers held per thread are reserved for as many.
     pub threads: NonZeroUsize,
     /// On a directed graph, write the in-adjacency too (the default).
     pub in_adjacency: bool,

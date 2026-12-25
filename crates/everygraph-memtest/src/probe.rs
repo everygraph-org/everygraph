@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use everygraph_core::{Memory, Pages, par};
+use everygraph_core::{Pages, par};
 
 use crate::counting;
 use crate::ledger::Ledger;
@@ -125,7 +125,7 @@ pub fn measure(
     limit: Option<u64>,
     fail_at: Option<u64>,
     scratch: &Path,
-    op: impl FnOnce(&Memory, &Path) -> Result<(), Failure>,
+    op: impl FnOnce(&Arc<Ledger>, &Path) -> Result<(), Failure>,
 ) -> Run {
     assert!(
         counting::installed(),
@@ -134,9 +134,8 @@ pub fn measure(
     let _ = std::fs::remove_dir_all(scratch);
     std::fs::create_dir_all(scratch).expect("the scratch directory");
     let ledger = Arc::new(Ledger::new(limit, Pages::HEAP, fail_at));
-    let memory = Memory::from(Arc::clone(&ledger));
     let base = counting::start();
-    let result = catch_unwind(AssertUnwindSafe(|| op(&memory, scratch)));
+    let result = catch_unwind(AssertUnwindSafe(|| op(&ledger, scratch)));
     let heap_peak = u64::try_from(counting::peak() - base).unwrap_or(0);
     let heap_left = i64::try_from(counting::live() - base).unwrap_or(i64::MAX);
     let phases = counting::untracked_by_phase();
@@ -259,7 +258,10 @@ impl Boundary {
 
 /// Runs `op` once with no failure to count its reservations K, then once for each
 /// k = 1 … K with the k-th reservation refused, and returns every run.
-pub fn refuse_each(scratch: &Path, op: impl Fn(&Memory, &Path) -> Result<(), Failure>) -> Vec<Run> {
+pub fn refuse_each(
+    scratch: &Path,
+    op: impl Fn(&Arc<Ledger>, &Path) -> Result<(), Failure>,
+) -> Vec<Run> {
     let first = measure(None, None, scratch, &op);
     (1..=first.reservations)
         .map(|k| measure(None, Some(k), scratch, &op))

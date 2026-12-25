@@ -339,16 +339,13 @@ impl Way {
                     .into_iter()
                     .collect::<Vec<_>>(),
             ),
-            WayNote::LeastOnOne(b) => kind("least_on_one", &[("bytes", json!(b))]),
             WayNote::LeastForAll(t) => kind("least_for_all", &[("threads", json!(t))]),
             WayNote::Smallest { counted, threads } => {
                 let mut keys = vec![("counted", json!(counted))];
                 keys.extend(threads.map(|t| ("threads", json!(t))));
                 kind("smallest", &keys)
             }
-            WayNote::SmallestOnOne(b) => kind("smallest_on_one", &[("bytes", json!(b))]),
             WayNote::Works(t) => kind("works", &[("threads", json!(t))]),
-            WayNote::WorksOnOne(b) => kind("works_on_one", &[("bytes", json!(b))]),
             WayNote::ForAll(t) => kind("for_all", &[("threads", json!(t))]),
             WayNote::Gives(words) => kind("gives", &[("words", json!(words))]),
         };

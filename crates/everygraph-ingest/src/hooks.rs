@@ -74,7 +74,7 @@ pub fn build_tuned<S, Sc, K>(
 where
     S: ByteSource + Sync,
     Sc: Scratch,
-    K: ByteSink + Sync,
+    K: ByteSink + Send + Sync,
 {
     build::build_tuned(reader, options, memory, scratch, sink, progress, tuning)
 }
@@ -93,7 +93,7 @@ pub fn add_tuned<K, Sc>(
     tuning: &BuildTuning,
 ) -> Result<(K, bool), BuildError>
 where
-    K: ByteSink + Sync,
+    K: ByteSink + Send + Sync,
     Sc: Scratch,
 {
     build::transpose::add_tuned(sink, memory, scratch, threads, progress, tuning)

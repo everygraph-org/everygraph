@@ -82,8 +82,6 @@ pub enum WayNote {
     Default(u64),
     /// The least the run needs, on this many threads when it says.
     Least(Option<usize>),
-    /// The least the run needs on one thread is this many bytes.
-    LeastOnOne(u64),
     /// The least the run needs on all its threads, this many.
     LeastForAll(usize),
     /// The smallest budget that works, for this graph when the run `counted` it, on this
@@ -94,12 +92,8 @@ pub enum WayNote {
         /// The threads.
         threads: Option<usize>,
     },
-    /// The smallest budget that works for this graph on one thread is this many bytes.
-    SmallestOnOne(u64),
     /// A budget that works for this graph, on this many threads.
     Works(usize),
-    /// On one thread the run works in this many bytes.
-    WorksOnOne(u64),
     /// The budget for all the threads the run takes, this many.
     ForAll(usize),
     /// What the entry says the change gives.

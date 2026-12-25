@@ -1,182 +1,87 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The refusals of a build: before any work, and at a checkpoint (P-13, P-14, P-22).
+//! The refusal of a build: before any work, and at a checkpoint (P-13, P-14, P-22).
 
-use std::num::NonZeroUsize;
-
-use super::{BuildPlan, INGEST, most_threads};
+use super::{BuildPlan, INGEST};
 use crate::planner::document::{largest, rounded};
 use crate::planner::{
-    Breakdown, Cause, Change, NamedBudget, Refusal, RefusedAt, Shortfall, StillNeeds, Way, WayNote,
+    Breakdown, Cause, NamedBudget, Refusal, RefusedAt, Shortfall, StillNeeds, Way, WayNote,
 };
 
-/// P-13: `plan` does not fit its budget; `full` and `one` are the same build at its least
-/// on its threads and on one thread. A build has no bound before its input is read: the
-/// ways forward are the least it needs on one thread, with `--threads 1`, and on all its
-/// threads when the two round apart (P-14).
-pub(super) fn refusal(plan: &BuildPlan, full: &BuildPlan, one: &BuildPlan) -> Refusal {
-    let machine = plan.machine.memory.map(|m| m.total());
-    let fits_machine = |bytes| machine.is_none_or(|m| bytes <= m);
-    let (all, least) = (full.peak_bytes(), one.peak_bytes());
-    let threads = plan.threads.get();
-    let mut ways = Vec::new();
-    if !fits_machine(least) {
-        ways.push(Way::machine(least));
-    } else if one.threads == plan.threads || (least > plan.budget && rounded(least) == rounded(all))
-    {
-        ways.push(Way::budget(all, WayNote::Least(Some(threads))).then(StillNeeds::PerNode));
-    } else {
-        // One thread is a way of its own; within the budget only where the threads are
-        // forced, since they fall otherwise.
-        let (memory, note) = if least <= plan.budget {
-            (None, WayNote::LeastOnOne(least))
-        } else {
-            (Some(least), WayNote::Least(Some(1)))
-        };
-        ways.push(Way {
-            change: Change::Budget {
-                memory,
-                threads: Some(NonZeroUsize::MIN),
-            },
-            note,
-            then: StillNeeds::PerNode,
-            needs_bytes: Some(least),
-        });
-        if fits_machine(all) {
-            ways.push(Way::budget(all, WayNote::LeastForAll(threads)));
-        }
-    }
-    let parts = full
-        .stages
-        .iter()
-        .find(|s| s.bytes == all)
-        .map_or_else(Vec::new, |s| largest(s, true));
-    let shortfall = Shortfall {
-        needs_bytes: all,
-        threads,
-        parts: Some(Breakdown::Holders(parts)),
-        named: None,
-        lists: None,
-        on_disk: false,
-        budget_bytes: plan.budget,
-        smallest_budget_bytes: None,
-        beyond_machine: !fits_machine(least),
-        nodes: 0,
-        bytes_each: 0,
-    };
-    Refusal::new(
-        "InsufficientBudget",
-        INGEST,
-        Cause::Budget,
-        Some(shortfall),
-        machine,
-        ways,
-        RefusedAt::Before,
-    )
-}
-
-/// P-22: `plan`, the build with what it counted at a checkpoint on its threads, does not
-/// fit its budget. `all` is the smallest budget at which it does, and `one` the same on
-/// one thread, or a budget that works on one thread where `one_smallest` says it is not
-/// the smallest. The ways forward follow those of a refusal before any work, with the
-/// terms of a checkpoint (P-14). Only a [`NamedBudget::Exact`] budget is called the smallest,
-/// and only that refusal names a smallest budget.
-pub(super) fn refused_at_cut(
+/// P-13, P-22: the build `plan` does not fit its budget on any number of threads. `all` is
+/// the build at the least it needs on the threads asked, and `one` at that on one thread.
+/// `named` is what these budgets are at a checkpoint, and `None` before any work: a build
+/// then has no bound, and they are the least it needs. The ways forward are the budget of
+/// one thread, and the one of all when the two round apart and the machine has it (P-14).
+/// Only a [`NamedBudget::Exact`] budget is called the smallest, and only that refusal names
+/// a smallest budget.
+pub(super) fn refusal(
     plan: &BuildPlan,
     all: &BuildPlan,
     one: &BuildPlan,
-    (named, one_smallest): (NamedBudget, bool),
+    named: Option<NamedBudget>,
 ) -> Refusal {
     let machine = plan.machine.memory.map(|m| m.total());
     let fits_machine = |bytes| machine.is_none_or(|m| bytes <= m);
-    let (smallest, least) = (all.budget, one.budget);
-    let exact = named == NamedBudget::Exact;
+    let threads = all.threads.get();
+    // The threads fell only where they had to: more need no less than one.
+    let least = one.budget;
+    let most = plan.all_need.unwrap_or(all.budget).max(least);
+    let exact = named == Some(NamedBudget::Exact);
     let then = match named {
-        NamedBudget::Exact => StillNeeds::Nothing,
-        NamedBudget::OutAdjacency => StillNeeds::InAdjacency,
-        NamedBudget::Identifiers => StillNeeds::Items,
+        None => StillNeeds::PerNode,
+        Some(NamedBudget::Exact) => StillNeeds::Nothing,
+        Some(NamedBudget::OutAdjacency) => StillNeeds::InAdjacency,
+        Some(NamedBudget::Identifiers) => StillNeeds::Items,
     };
-    let threads = plan.threads.get();
+    let gives = |threads: usize| match named {
+        None | Some(NamedBudget::OutAdjacency) => WayNote::Least(Some(threads)),
+        Some(NamedBudget::Identifiers) => WayNote::Works(threads),
+        Some(NamedBudget::Exact) => WayNote::Smallest {
+            counted: true,
+            threads: Some(threads),
+        },
+    };
     let mut ways = Vec::new();
     if !fits_machine(least) {
         ways.push(Way::machine(least));
-    } else if one.threads == plan.threads || rounded(least) == rounded(smallest) {
-        let note = match named {
-            NamedBudget::Exact => WayNote::Smallest {
+    } else if rounded(least) == rounded(most) {
+        let (bytes, note) = if exact {
+            let note = WayNote::Smallest {
                 counted: true,
                 threads: None,
-            },
-            NamedBudget::OutAdjacency => WayNote::Least(Some(threads)),
-            NamedBudget::Identifiers => WayNote::Works(threads),
-        };
-        ways.push(Way::budget(smallest, note).then(then));
-    } else {
-        let room = !one_smallest;
-        let (memory, note) = if least <= plan.budget {
-            let note = match named {
-                NamedBudget::OutAdjacency => WayNote::LeastOnOne(least),
-                NamedBudget::Exact if !room => WayNote::SmallestOnOne(least),
-                _ => WayNote::WorksOnOne(least),
             };
-            (None, note)
+            (least, note)
         } else {
-            let note = match named {
-                NamedBudget::OutAdjacency => WayNote::Least(Some(1)),
-                NamedBudget::Exact if !room => WayNote::Smallest {
-                    counted: true,
-                    threads: Some(1),
-                },
-                _ => WayNote::Works(1),
-            };
-            (Some(least), note)
+            (most, gives(threads))
         };
-        ways.push(Way {
-            change: Change::Budget {
-                memory,
-                threads: Some(NonZeroUsize::MIN),
-            },
-            note,
-            then,
-            needs_bytes: Some(least),
-        });
-        if fits_machine(smallest) {
-            let note = if named == NamedBudget::OutAdjacency {
-                WayNote::LeastForAll(threads)
-            } else {
-                WayNote::ForAll(threads)
+        ways.push(Way::budget(bytes, note).then(then));
+    } else {
+        ways.push(Way::budget(least, gives(1)).then(then));
+        if fits_machine(most) {
+            let note = match named {
+                None | Some(NamedBudget::OutAdjacency) => WayNote::LeastForAll(threads),
+                _ => WayNote::ForAll(threads),
             };
-            ways.push(Way::budget(smallest, note));
+            ways.push(Way::budget(most, note));
         }
     }
-    // Threads that fell below those asked are named: on the threads asked, a build planned
-    // again at the budget named here takes more of them, which it does not hold.
-    if plan.request.force.threads.is_none()
-        && plan.threads < most_threads(&plan.machine, &plan.request)
-    {
-        for way in &mut ways {
-            if let Change::Budget {
-                threads: on @ None, ..
-            } = &mut way.change
-            {
-                *on = Some(plan.threads);
-            }
-            if let WayNote::Smallest {
-                threads: on @ None, ..
-            } = &mut way.note
-            {
-                *on = Some(threads);
-            }
-        }
-    }
+    // Before any work the refusal says what all the threads need, and of what that is; at a
+    // checkpoint what the build needs, whose threads had fallen to one.
+    let before = named.is_none();
+    let peak = all.peak_bytes();
+    let parts = (all.stages.iter())
+        .find(|s| before && s.bytes == peak)
+        .map(|s| Breakdown::Holders(largest(s, true)));
     let shortfall = Shortfall {
-        needs_bytes: smallest,
+        needs_bytes: if before { peak } else { least },
         threads,
-        parts: None,
-        named: Some(named),
+        parts,
+        named,
         lists: None,
         on_disk: false,
         budget_bytes: plan.budget,
-        smallest_budget_bytes: exact.then_some(smallest),
+        smallest_budget_bytes: exact.then_some(least),
         beyond_machine: !fits_machine(least),
         nodes: 0,
         bytes_each: 0,
@@ -188,6 +93,10 @@ pub(super) fn refused_at_cut(
         Some(shortfall),
         machine,
         ways,
-        RefusedAt::Checkpoint,
+        if before {
+            RefusedAt::Before
+        } else {
+            RefusedAt::Checkpoint
+        },
     )
 }

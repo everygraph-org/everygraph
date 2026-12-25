@@ -1342,6 +1342,8 @@ result document of `docs/api-sketch.md` § 5.3:
         "memory_from": {"$ref": "#/$defs/origin"},
         "above_free": {"type": "boolean"},
         "threads": {"type": "integer", "minimum": 1},
+        "threads_asked": {"type": "integer", "minimum": 1},
+        "threads_asked_need_bytes": {"$ref": "#/$defs/count"},
         "threads_from": {"$ref": "#/$defs/origin"}
       }
     },
@@ -3008,9 +3010,8 @@ Nothing was changed.
           "properties": {
             "kind": {
               "enum": [
-                "none", "free", "default", "least", "least_on_one",
-                "least_for_all", "smallest", "smallest_on_one", "works",
-                "works_on_one", "for_all", "gives"
+                "none", "free", "default", "least", "least_for_all",
+                "smallest", "works", "for_all", "gives"
               ]
             },
             "bytes": {"$ref": "#/$defs/count"},

@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
-use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, MemorySource};
+use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, MemorySource, par};
 use everygraph_format::container::{Container, Input, Provenance};
 use everygraph_io::{FileSource, ScratchFile, now_ns};
 
@@ -454,7 +454,8 @@ impl<F: Store> Drop for Partial<'_, F> {
 /// asked for at an event before that end keeps nothing of it. What the build spills
 /// goes to `scratch`: the job's own, or in a test one that fails on purpose. Where the
 /// job's directory is on a file system held in memory, all that is written there is
-/// reserved in `memory` too (`docs/ux-contract.md` P-18).
+/// reserved in `memory` too (`docs/ux-contract.md` P-18). The parts of the build that have
+/// work for its threads run in pools it makes for them.
 ///
 /// A provenance that says when the build `started` says when it `finished`: once its
 /// last section is written, whatever the caller set there. One that records no time
@@ -485,14 +486,14 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
     keep: &dyn Fn() -> bool,
 ) -> Result<(Written, Report, Checked), WriteError> {
     let scratch = &InMemory::new(scratch, job.in_memory().then_some(memory));
-    let checked = |source: &dyn Fn() -> Result<Checked, BuildError>| {
+    let checked = |threads, source: &(dyn Fn() -> Result<Checked, BuildError> + Sync)| {
         build::go_on(progress)?;
         // The keys, which held them until here, are given back.
         let kept = job.held_in_memory().unwrap_or(0);
         let _kept = (memory.reserve(SCRATCH_IN_MEMORY, MemoryKind::Anonymous, kept))
             .map_err(BuildError::Budget)?;
         progress.begin(BuildPhase::Checking, None);
-        let checked = source()?;
+        let checked = par::with_threads(threads, source).map_err(BuildError::from)??;
         let sections = u64::try_from(checked.sections).unwrap_or(u64::MAX);
         build::finish(progress, BuildPhase::Checking, sections)?;
         Ok::<_, WriteError>(checked)
@@ -503,11 +504,13 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
         keep()
     };
     let keys = || -> Result<Keys<'_, F::Source>, WriteError> {
+        let mut threads = options.threads;
         if !job.kept(BuildPhase::Identifiers) {
             let keys = build::keys(reader, options, memory, scratch, progress)?;
+            threads = keys.threads();
             let _kept = job.keep_keys(&keys, memory)?;
         }
-        job.keys(reader.holds().header, memory)
+        job.keys(reader.holds().header, threads, memory)
     };
 
     match output {
@@ -516,12 +519,15 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
             let sink = MemorySource::new(Vec::new());
             let unfinished = build::lists(reader, &keys, options, memory, scratch, sink, progress)?;
             drop(keys);
+            let threads = unfinished.threads();
             let (sink, report) = unfinished.commit(Provenance {
                 finished: provenance.started.and_then(|_| now_ns()),
                 ..provenance
             })?;
             let bytes = sink.into_inner();
-            let done = checked(&|| build::check(MemorySource::new(&bytes[..]), memory, progress))?;
+            let done = checked(threads, &|| {
+                build::check(MemorySource::new(&bytes[..]), memory, progress)
+            })?;
             if !named() {
                 return Err(WriteError::Withdrawn);
             }
@@ -530,6 +536,7 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
         }
         Output::File(path) => {
             let partial_path = PathBuf::from(format!("{}.partial", path.display()));
+            let mut threads = options.threads;
             let report = match job.kept_graph() {
                 Some(report) => report,
                 None => {
@@ -542,6 +549,7 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
                     let unfinished =
                         build::lists(reader, &keys, options, memory, scratch, sink, progress)?;
                     drop(keys);
+                    threads = unfinished.threads();
                     let (sink, report) = unfinished.commit(Provenance {
                         finished: provenance.started.and_then(|_| now_ns()),
                         ..provenance
@@ -556,7 +564,7 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
                 .store()
                 .open(&partial_path)
                 .map_err(io_error(&partial_path))?;
-            let done = checked(&|| build::check(&written, memory, progress))?;
+            let done = checked(threads, &|| build::check(&written, memory, progress))?;
             drop(written);
             if !named() {
                 return Err(WriteError::Withdrawn);

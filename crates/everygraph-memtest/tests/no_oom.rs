@@ -53,12 +53,13 @@ const UNTRACKED_LIMIT: u64 = 512 << 10;
 /// work allocates nothing that grows with the input.
 const REFUSAL_LIMIT: u64 = 64 << 10;
 
+/// Most heap a finished run may leave above its start, beside that of its pools
+/// ([`Op::pools`]).
+const LEFT_LIMIT: u64 = 64 << 10;
+
 /// What an ingest reads before it can be planned, and so before it can be refused: the
 /// text's first 64 KiB and one byte, which tell its layout (`TextReader::open_within`).
 const LAYOUT_SAMPLE: u64 = (64 << 10) + 1;
-
-/// Most heap a finished run may leave above its start.
-const LEFT_LIMIT: i64 = 64 << 10;
 
 /// A directory of its own, removed on drop, on the build directory's disk: `/tmp` may be
 /// held in memory (tmpfs), where scratch files are memory too.
@@ -214,8 +215,10 @@ fn the_slope_test_catches_the_lab_wcc_state() {
 /// gave back every reservation, every file and the heap.
 fn check(op: Op, budget: Option<u64>, run: &Run) -> bool {
     let at = format!("{} at budget {budget:?}: {run:?}", op.name());
+    let heap_left = u64::try_from(run.heap_left).unwrap_or(0);
+    let limit = LEFT_LIMIT + op.pools();
     assert!(
-        run.ledger_left == 0 && run.scratch_left == 0 && run.heap_left <= LEFT_LIMIT,
+        run.ledger_left == 0 && run.scratch_left == 0 && heap_left <= limit,
         "left something behind: {at}"
     );
     let exempt = known(op).map_or(&[][..], |k| k.phases);
@@ -225,7 +228,7 @@ fn check(op: Op, budget: Option<u64>, run: &Run) -> bool {
     );
     match &run.outcome {
         Outcome::Done => {
-            let limit = budget.unwrap_or(u64::MAX);
+            let limit = budget.map_or(u64::MAX, |b| b + op.given_back(b));
             assert!(run.ledger_peak <= limit, "ledger above the budget: {at}");
             true
         }

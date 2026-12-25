@@ -104,7 +104,7 @@ pub(crate) struct Shared {
 impl Shared {
     /// Opens the graph of `bytes` under `budget`: the file at `path`, open as `file`, or
     /// a graph in memory. Its errors name `limit`, the budget as the caller gave it: the
-    /// ledger of a read is that less the reserve of its threads.
+    /// ledger of a read is that less the reserve.
     pub(crate) fn open(
         bytes: Bytes,
         disk: Option<(PathBuf, File)>,

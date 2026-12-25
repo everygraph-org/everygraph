@@ -184,6 +184,7 @@ mod table;
 use std::error::Error;
 use std::fmt;
 
+use everygraph_core::par::ThreadsError;
 use everygraph_core::{InsufficientBudget, NodeId, ReadError};
 
 pub use build::{
@@ -276,6 +277,8 @@ pub enum DictionaryError {
     Corrupt(&'static str),
     /// The input failed, with its own error.
     Input(Box<dyn Error + Send + Sync>),
+    /// The system refused the threads of the build ([`KeySource::threads`]).
+    Threads(ThreadsError),
 }
 
 impl fmt::Display for DictionaryError {
@@ -318,6 +321,7 @@ impl fmt::Display for DictionaryError {
             Self::Unsupported(what) => write!(f, "not supported: {what}"),
             Self::Corrupt(what) => write!(f, "invalid identifier dictionary: {what}"),
             Self::Input(e) => write!(f, "reading the identifiers failed: {e}"),
+            Self::Threads(e) => e.fmt(f),
         }
     }
 }
@@ -329,8 +333,15 @@ impl Error for DictionaryError {
             Self::Read(e) | Self::ScratchRead(e) => Some(e),
             Self::Scratch(e) => Some(e),
             Self::Input(e) => Some(e.as_ref()),
+            Self::Threads(e) => Some(e),
             _ => None,
         }
+    }
+}
+
+impl From<ThreadsError> for DictionaryError {
+    fn from(e: ThreadsError) -> Self {
+        Self::Threads(e)
     }
 }
 

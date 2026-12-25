@@ -3,6 +3,8 @@
 //! The engine's refusals and the operations it cannot run, worded from the data of
 //! their documents.
 
+use std::num::NonZeroUsize;
+
 use everygraph_engine::CallError;
 use everygraph_engine::planner::{CannotRun, Refusal};
 use everygraph_engine::run::Call as Operation;
@@ -223,6 +225,14 @@ fn array(v: &Value) -> &[Value] {
 
 pub(super) fn figure(v: &Value) -> u64 {
     v.as_u64().unwrap_or(0)
+}
+
+/// The line under a result made on `on` threads, fewer than the `asked`, which needed
+/// `need` bytes (O8 of `design/preview/operations.md`).
+#[must_use]
+pub fn threads_note(on: NonZeroUsize, asked: NonZeroUsize, need: Option<u64>) -> String {
+    let need = need.map_or_else(String::new, |n| format!(": all {asked} need {}", size(n)));
+    format!("ran on {on} of {asked} threads{need}")
 }
 
 /// The words of `n` threads: `1 thread`, `16 threads`.
@@ -635,14 +645,12 @@ fn number(v: &Value) -> String {
 
 /// What a way forward gives (`cause.ways[].note`).
 fn note(n: &Value) -> String {
-    let bytes = || size(figure(&n["bytes"]));
     let on = || threads(figure(&n["threads"]));
     match n["kind"].as_str().unwrap_or_default() {
         "free" => "what is free now".to_owned(),
-        "default" => format!("the default: {} now", bytes()),
+        "default" => format!("the default: {} now", size(figure(&n["bytes"]))),
         "least" if n["threads"].is_u64() => format!("the least it needs ({})", on()),
         "least" => "the least it needs".to_owned(),
-        "least_on_one" => format!("the least it needs on 1 thread is {}", bytes()),
         "least_for_all" => format!("the least for all {}", on()),
         "smallest" => {
             let mut text = "the smallest budget that works".to_owned();
@@ -654,12 +662,7 @@ fn note(n: &Value) -> String {
             }
             text
         }
-        "smallest_on_one" => format!(
-            "the smallest budget that works for this graph on 1 thread is {}",
-            bytes()
-        ),
         "works" => format!("a budget that works for this graph ({})", on()),
-        "works_on_one" => format!("on 1 thread it works in {}", bytes()),
         "for_all" => format!("the budget for all {}", on()),
         "gives" => n["words"].as_str().unwrap_or_default().to_owned(),
         _ => String::new(),

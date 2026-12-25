@@ -7,8 +7,12 @@
 use std::fmt::Debug;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use everygraph_core::{ByteSource, FileBytes, Memory, MemoryError, ReadMode, ReadModes};
+use everygraph_core::{
+    Budget, ByteSource, Claim, FileBytes, Memory, MemoryAccountant, MemoryError, PROCESS_RESERVE,
+    ReadMode, ReadModes, widen,
+};
 use everygraph_engine::planner;
 use everygraph_engine::run::{self, Call, FileAdjacency, RunError, Session};
 use everygraph_format::container::{
@@ -28,6 +32,7 @@ use everygraph_kernels::operation::{Entry, Representation, Value};
 use everygraph_kernels::sssp::{Sssp, sssp};
 
 use crate::graphs::Recipe;
+use crate::ledger::Ledger;
 
 /// Threads of every operation, so that per-thread buffers are the same at every size.
 pub const THREADS: NonZeroUsize = NonZeroUsize::new(4).unwrap();
@@ -129,6 +134,7 @@ impl Input {
             ingest_into(
                 &text,
                 &Memory::unlimited(),
+                None,
                 &scratch,
                 &dir.join(name),
                 (THREADS, directed),
@@ -258,10 +264,13 @@ fn text_options() -> TextOptions {
 }
 
 /// Builds the graph of the edge list `text` into the file `out`, as `everygraph ingest`
-/// does.
+/// does: planned in the budget whose ledger is that of `ledger`, on `threads` threads or
+/// the most it holds, and decided at its checkpoints. Without a ledger, in `memory` with no
+/// plan.
 fn ingest_into<S: ByteSource + Sync>(
     text: S,
     memory: &Memory,
+    ledger: Option<&Budget>,
     scratch: &Path,
     out: &Path,
     (threads, directed): (NonZeroUsize, bool),
@@ -275,27 +284,33 @@ fn ingest_into<S: ByteSource + Sync>(
         directed,
         ..GraphOptions::default()
     };
-    let options = BuildOptions::new(graph, threads);
-    // Decided at its cut as the command line decides it: planned in the budget whose
-    // ledger `memory` is, where the build reserves what the reader holds.
+    // The build reserves what the reader holds.
     reader.release();
-    let ledger = memory.available();
-    let budget = ledger.saturating_add(everygraph_core::reserve(
-        threads.get(),
-        FileBytes::NONE,
-        ledger,
-    ));
     let sample = match Sample::within(&reader, memory) {
         Ok(sample) => sample,
         Err(TextError::Budget(e)) => return Err(Failure::Budget(format!("{e:?}"))),
         Err(e) => return Err(other(e)),
     };
-    let plan = sample
-        .and_then(|sample| ingest_plan(sample, (threads, directed), Some(budget)))
-        .filter(|_| ledger < u64::MAX);
-    let checkpoint = plan
-        .as_ref()
-        .map(|plan| planner::Checkpoint::new(plan, memory, &Silent));
+    let ledger = ledger.filter(|ledger| ledger.limit() < u64::MAX);
+    let planned = sample.zip(ledger).and_then(|(sample, ledger)| {
+        let limit = ledger.limit();
+        let reserve = everygraph_core::reserve(threads.get(), FileBytes::NONE, limit);
+        let budget = limit.saturating_add(reserve);
+        let plan = ingest_plan(sample, (threads, directed), Some(budget))?;
+        // On fewer threads the ledger has more of the budget.
+        ledger.trim_claim(Claim {
+            ledger: plan.ledger(),
+            reserve: budget.saturating_sub(plan.ledger() + PROCESS_RESERVE),
+        });
+        ledger.raise_to(plan.ledger());
+        Some((plan, ledger))
+    });
+    let checkpoint =
+        (planned.as_ref()).map(|(plan, ledger)| planner::Checkpoint::new(plan, ledger, &Silent));
+    let options = planned.as_ref().map_or_else(
+        || BuildOptions::new(graph, threads),
+        |(plan, _)| *plan.options(),
+    );
     let progress: &dyn Progress = checkpoint.as_ref().map_or(&Silent, |c| c);
     let spec = Spec {
         operation: "memtest",
@@ -324,9 +339,9 @@ fn ingest_into<S: ByteSource + Sync>(
     }
 }
 
-/// The plan of an ingest of the input `sample` gives on `threads` threads, of a directed
-/// graph or not, as the command line makes it on a machine whose memory is not known: in
-/// a budget of `budget` bytes, or in the least it admits.
+/// The plan of an ingest of the input `sample` gives, of a directed graph or not, as the
+/// command line makes it on a machine whose memory is not known: on `threads` threads at the
+/// most in a budget of `budget` bytes, or on all of them in the least that holds them.
 fn ingest_plan(
     sample: Sample,
     (threads, directed): (NonZeroUsize, bool),
@@ -340,14 +355,9 @@ fn ingest_plan(
         sample,
         options: BuildOptions::new(graph, threads),
     };
-    // Exactly these threads, whose reserve the ledger of a run leaves out.
     let request = planner::Request {
         threads: Some((threads, planner::Origin::Argument)),
         memory: budget.map(|b| (b, planner::Origin::Argument)),
-        force: planner::Force {
-            threads: Some(threads),
-            ..planner::Force::default()
-        },
         ..planner::Request::default()
     };
     let unknown = planner::Machine {
@@ -709,6 +719,29 @@ impl Op {
         }
     }
 
+    /// The most heap that the threads of the pools an operation makes hold, in the reserve
+    /// and not in the ledger: an ingest makes a pool for each of its parts, one can
+    /// still end while the next starts, and rayon frees the state of ended threads later
+    /// (exploratory: at most 146 KiB on 4 threads).
+    #[must_use]
+    pub fn pools(self) -> u64 {
+        match self {
+            Self::Ingest { threads, .. } => widen(threads.get()) * (40 << 10),
+            _ => 0,
+        }
+    }
+
+    /// The most that a ledger of `limit` bytes gets of the operation's reserve: that of all
+    /// its threads but one, which an ingest gives back where it goes on with fewer.
+    #[must_use]
+    pub fn given_back(self, limit: u64) -> u64 {
+        let reserve = |threads| everygraph_core::reserve(threads, FileBytes::NONE, limit);
+        match self {
+            Self::Ingest { threads, .. } => reserve(threads.get()) - reserve(1),
+            _ => 0,
+        }
+    }
+
     /// The smallest budget the engine declares for the operation on `input` before it
     /// runs, below which it refuses before any work, in the ledger: the least of the
     /// build's plan (`everygraph_engine::planner::build`) for an ingest, and the planner's
@@ -757,7 +790,7 @@ impl Op {
         !matches!(self, Self::Compact)
     }
 
-    /// Runs the operation on `input` within `memory`, with `scratch` (an empty
+    /// Runs the operation on `input` within `ledger`, with `scratch` (an empty
     /// directory) for its files. A file it leaves there is a leak.
     ///
     /// # Errors
@@ -765,11 +798,14 @@ impl Op {
     /// The operation's error: [`Failure::Budget`] for the error that says the budget is
     /// too small, and for a report of `verify` that leaves a check undone for want of
     /// memory.
-    pub fn run(self, input: &Input, memory: &Memory, scratch: &Path) -> Result<(), Failure> {
+    pub fn run(self, input: &Input, ledger: &Arc<Ledger>, scratch: &Path) -> Result<(), Failure> {
+        let memory = &Memory::from(Arc::clone(ledger));
         match self {
             Self::Ingest { threads, directed } => {
                 let out = scratch.join(GRAPH);
-                let built = ingest_into(&input.text, memory, scratch, &out, (threads, directed));
+                let within = Some(ledger.budget());
+                let on = (threads, directed);
+                let built = ingest_into(&input.text, memory, within, scratch, &out, on);
                 let _ = std::fs::remove_file(out);
                 built
             }

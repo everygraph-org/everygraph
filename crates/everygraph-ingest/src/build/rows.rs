@@ -3,6 +3,7 @@
 //! The input, block by block: its keys for the identifier dictionary, then its rows as
 //! pairs of node ids, then the items each row sends to the lists of its ends.
 
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -14,7 +15,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use super::columns::FromRow;
 use super::layout::{self, Lengths};
-use super::needs::{Identifiers, TALLIES, tallies_bytes};
+use super::needs::{Identifiers, MappedRows, TALLIES, tallies_bytes};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
 use crate::ids::{Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeySource};
 use crate::text::{
@@ -32,12 +33,13 @@ pub(super) struct TextKeys<'r, S> {
     in_flight: &'r InFlight<'r, S>,
     blocks: usize,
     fingerprints: &'r Fingerprints,
-    tallies: Mutex<Tallies>,
-    _tallies: Reservation,
+    tallies: Mutex<(Tallies, Reservation)>,
     first_reads: AtomicUsize,
     rows: AtomicU64,
     /// The rows from an identifier to itself.
     loops: AtomicU64,
+    /// The threads the build goes on with.
+    threads: AtomicUsize,
     progress: &'r dyn Progress,
 }
 
@@ -45,16 +47,12 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
     pub(super) fn new(
         in_flight: &'r InFlight<'r, S>,
         fingerprints: &'r Fingerprints,
+        threads: NonZeroUsize,
         progress: &'r dyn Progress,
     ) -> Result<Self, MemoryError> {
         let blocks = fingerprints.blocks();
         let reader = in_flight.reader;
-        let bytes = tallies_bytes(
-            widen(blocks),
-            widen(in_flight.sets),
-            reader.tally_bytes(),
-            reader.problems_bytes(),
-        );
+        let bytes = Self::tallies_on(threads, reader, blocks);
         let reserved = in_flight
             .memory
             .reserve(TALLIES, MemoryKind::Anonymous, bytes)?;
@@ -63,18 +61,43 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
             in_flight,
             blocks,
             fingerprints,
-            tallies: Mutex::new(reader.tallies(blocks)),
-            _tallies: reserved,
+            tallies: Mutex::new((reader.tallies(blocks), reserved)),
             first_reads: AtomicUsize::new(0),
             rows: AtomicU64::new(0),
             loops: AtomicU64::new(0),
+            threads: AtomicUsize::new(threads.get()),
             progress,
         })
     }
 
+    /// What the tallies of `blocks` blocks of `reader` hold while `threads` threads read.
+    fn tallies_on(threads: NonZeroUsize, reader: &TextReader<S>, blocks: usize) -> u64 {
+        tallies_bytes(
+            widen(blocks),
+            widen(threads.get().min(blocks)),
+            reader.tally_bytes(),
+            reader.problems_bytes(),
+        )
+    }
+
+    /// The threads the build goes on with.
+    pub(super) fn threads(&self) -> NonZeroUsize {
+        NonZeroUsize::new(self.threads.load(Ordering::Relaxed)).unwrap_or(ONE)
+    }
+
+    /// Goes on with `threads` threads, no more than before: what the others read in is
+    /// given back. Called between two reads.
+    fn go_on_with(&self, threads: NonZeroUsize) {
+        self.threads.store(threads.get(), Ordering::Relaxed);
+        self.in_flight.keep(threads.get());
+        let bytes = Self::tallies_on(threads, self.reader, self.blocks);
+        let (_, held) = &mut *lock(&self.tallies);
+        held.shrink(held.bytes().saturating_sub(bytes));
+    }
+
     /// What the tallies of every block add up to.
     pub(super) fn summarize(self) -> Result<Summary, TextError> {
-        let tallies = self
+        let (tallies, _held) = self
             .tallies
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
@@ -89,6 +112,18 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
 
     fn chunks(&self) -> usize {
         self.blocks
+    }
+
+    fn threads(&self) -> Option<NonZeroUsize> {
+        Some(Self::threads(self))
+    }
+
+    fn fewer_threads(&self) -> bool {
+        let fewer = self.progress.fewer_threads(Self::threads(self));
+        if let Some(threads) = fewer {
+            self.go_on_with(threads);
+        }
+        fewer.is_some()
     }
 
     fn begin(&self) -> Result<(), DictionaryError> {
@@ -107,8 +142,10 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
             loops: self.loops.load(Ordering::Relaxed),
             rounding: self.in_flight.memory.pages().rounding(),
             available: self.in_flight.memory.available(),
+            threads: Self::threads(self),
         };
-        Ok(self.progress.identifiers(&read)?)
+        self.go_on_with(self.progress.identifiers(&read)?);
+        Ok(())
     }
 
     fn read_chunk(
@@ -149,11 +186,7 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
             return Err(changed());
         }
         let rows = tally.rows();
-        let first = self
-            .tallies
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .record(chunk, tally);
+        let first = lock(&self.tallies).0.record(chunk, tally);
         if first {
             self.loops.fetch_add(loops, Ordering::Relaxed);
             let total = self.rows.fetch_add(rows, Ordering::Relaxed) + rows;
@@ -428,8 +461,6 @@ pub(super) fn piece_bytes<S: ByteSource + Sync, T: FromRow>(reader: &TextReader<
 pub(super) struct InFlight<'r, S> {
     reader: &'r TextReader<S>,
     memory: Memory,
-    /// Sets made by [`fill`](Self::fill).
-    sets: usize,
     /// Bytes reserved for each block.
     bytes: u64,
     /// Of [`bytes`](Self::bytes), those from the budget's pages: the text and the rows a
@@ -439,10 +470,12 @@ pub(super) struct InFlight<'r, S> {
     returned: Condvar,
 }
 
-/// The sets of an [`InFlight`] not lent, and how many exist.
+/// The sets of an [`InFlight`] not lent, how many exist, and how many
+/// [`fill`](InFlight::fill) makes.
 struct Pool {
     idle: Vec<(BlockBuffers, Reservation)>,
     made: usize,
+    sets: usize,
 }
 
 std::thread_local! {
@@ -469,12 +502,12 @@ impl<'r, S: ByteSource + Sync> InFlight<'r, S> {
         Self {
             reader,
             memory: memory.clone(),
-            sets,
             bytes: reader.block_memory() + piece_bytes + rounding,
             pages: widen(reader.text_bytes()) + piece_bytes + rounding,
             pool: Mutex::new(Pool {
                 idle: Vec::with_capacity(sets),
                 made: 0,
+                sets,
             }),
             returned: Condvar::new(),
         }
@@ -484,7 +517,7 @@ impl<'r, S: ByteSource + Sync> InFlight<'r, S> {
     /// is made: a refusal names their sum.
     pub(super) fn fill(&self) -> Result<(), InsufficientBudget> {
         let mut pool = lock(&self.pool);
-        let missing = self.sets.saturating_sub(pool.made);
+        let missing = pool.sets.saturating_sub(pool.made);
         let all = widen(missing).saturating_mul(self.bytes);
         let available = self.memory.available();
         if all > available {
@@ -509,6 +542,19 @@ impl<'r, S: ByteSource + Sync> InFlight<'r, S> {
         let mut pool = lock(&self.pool);
         pool.made -= pool.idle.len();
         pool.idle.clear();
+    }
+
+    /// Keeps the sets of at most `threads` threads, for the passes from here: gives back
+    /// the others, whose bytes it returns. Called between passes, when every set made is
+    /// idle.
+    fn keep(&self, threads: usize) -> u64 {
+        let mut pool = lock(&self.pool);
+        let kept = pool.made.min(threads);
+        let given_back = pool.made - kept;
+        pool.sets = pool.sets.min(threads);
+        pool.made = kept;
+        pool.idle.truncate(kept);
+        widen(given_back).saturating_mul(self.bytes)
     }
 
     fn make(&self) -> Result<(BlockBuffers, Reservation), InsufficientBudget> {
@@ -637,6 +683,18 @@ impl<'a, 'd, S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd
         })
     }
 
+    /// Keeps, for the passes from here, what `threads` threads read in, no more than
+    /// before, and the rows the first pass mapped as `rows` says: a pass without them reads
+    /// again. Returns the bytes given back.
+    pub(super) fn keep(&mut self, threads: usize, rows: MappedRows) -> u64 {
+        let read = self.in_flight.keep(threads);
+        let mapped = match rows {
+            MappedRows::Keep => None,
+            MappedRows::GiveBack => self.cache.take(),
+        };
+        read + mapped.map_or(0, |(_, held)| held.bytes())
+    }
+
     fn send(&self, rows: &Mapped<T>, counts: &mut BlockCounts, mut f: impl FnMut(u32, T)) {
         for &(pair, payload) in rows {
             let (u, v) = (high(pair), low(pair));
@@ -682,9 +740,6 @@ pub(super) trait Items<T>: Sync {
 
     /// Bytes reserved for the reads, given back when the source is dropped.
     fn held(&self) -> u64;
-
-    /// Gives back what the first pass kept for the next ones, which read again.
-    fn give_back_kept(&mut self) {}
 }
 
 impl<S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Items<T> for Rows<'_, '_, S, D, T> {
@@ -695,10 +750,6 @@ impl<S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Items<T> for Rows<'
     fn held(&self) -> u64 {
         let cache = self.cache.as_ref().map_or(0, |(_, held)| held.bytes());
         self.in_flight.held() + cache
-    }
-
-    fn give_back_kept(&mut self) {
-        self.cache = None;
     }
 
     /// One item per loop row kept, one per other row on a directed graph, and one in

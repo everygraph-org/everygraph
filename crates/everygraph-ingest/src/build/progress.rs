@@ -2,6 +2,8 @@
 
 //! The phases of a build, and where it says how far it is ([`Progress`]).
 
+use std::num::NonZeroUsize;
+
 use everygraph_core::InsufficientBudget;
 
 #[cfg(doc)]
@@ -34,7 +36,20 @@ impl BuildPhase {
     }
 }
 
-/// Where a build says how far it is. Called from any thread.
+/// What a build runs on. At a checkpoint its caller may lower the threads, and what they
+/// held outside the ledger is then the ledger's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resources {
+    /// Its threads: a pool of that many is made for each part of the build that has work
+    /// for them.
+    pub threads: NonZeroUsize,
+    /// Its ledger in all, in bytes.
+    pub ledger: u64,
+}
+
+/// Where a build says how far it is, and where its caller decides at each checkpoint
+/// whether and on what it goes on. The events come from any thread; the decisions are
+/// asked between two parts of the build, when no thread of it runs.
 pub trait Progress: Sync {
     /// `phase` starts; `total` is its count when known.
     fn begin(&self, phase: BuildPhase, total: Option<u64>) {
@@ -76,6 +91,15 @@ pub trait Progress: Sync {
         Ok(())
     }
 
+    /// The budget did not hold what the build reads its input in on `threads` threads: the
+    /// runs of their tables, in scratch held in memory. The fewer threads on which the
+    /// build reads it again, their room given to its ledger; `None` when there are none,
+    /// and the build ends with [`BuildError::Budget`].
+    fn fewer_threads(&self, threads: NonZeroUsize) -> Option<NonZeroUsize> {
+        let _ = threads;
+        None
+    }
+
     /// The build has read its input and collected its distinct identifiers, its first
     /// checkpoint (`docs/ux-contract.md` P-22): it has found what `read` gives, and holds
     /// nothing yet that depends on them beyond what it held to collect them. Called once,
@@ -86,44 +110,47 @@ pub trait Progress: Sync {
     /// that failure. A budget that did not hold the bitmap of integer identifiers beside
     /// the blocks read comes here too, the identifiers counted without it: `read` then
     /// gives what the build takes in a budget that holds the bitmap, which this one does
-    /// not.
+    /// not on the threads that read them.
+    ///
+    /// The answer is the threads the build goes on with, those of `read` or fewer. On
+    /// fewer it reads its input again where what it holds of the first read is more than
+    /// they collect.
     ///
     /// # Errors
     ///
     /// [`InsufficientBudget`] when the build does not reach its cut in its budget with
     /// what it found: it ends with [`BuildError::Budget`], having reserved nothing more.
-    fn identifiers(&self, read: &Identifiers) -> Result<(), InsufficientBudget> {
-        let _ = read;
-        Ok(())
+    fn identifiers(&self, read: &Identifiers) -> Result<NonZeroUsize, InsufficientBudget> {
+        Ok(read.threads())
     }
 
     /// The build is at its cut, its checkpoint (`docs/ux-contract.md` P-22): it has
     /// counted what `cut` gives, and holds nothing yet that depends on its budget beyond
     /// what it held to count. Called once, during [`BuildPhase::Building`]. The answer says
-    /// what the build does with the rows its counting pass kept mapped.
+    /// what the build goes on with, the threads of `cut` or fewer, and what it does with the
+    /// rows its counting pass kept mapped.
     ///
     /// # Errors
     ///
     /// [`InsufficientBudget`] when the build does not fit its budget with what it
     /// counted: it ends with [`BuildError::Budget`], having reserved nothing more.
-    fn checkpoint(&self, cut: &Cut<'_>) -> Result<MappedRows, InsufficientBudget> {
-        let _ = cut;
-        Ok(MappedRows::Keep)
+    fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+        Ok((cut.resources(), MappedRows::Keep))
     }
 
     /// The transposition that writes the in-adjacency of a directed graph is at its cut,
     /// the build's second checkpoint: it has read the out-adjacency and counted what
     /// `cut` gives, and holds nothing yet that depends on its budget beyond what it held
     /// to count. Called once, during [`BuildPhase::Building`], after
-    /// [`checkpoint`](Self::checkpoint).
+    /// [`checkpoint`](Self::checkpoint). The answer says what the build goes on with, the
+    /// threads of `cut` or fewer.
     ///
     /// # Errors
     ///
     /// [`InsufficientBudget`] when the transposition does not fit the budget with what it
     /// counted: the build ends with [`BuildError::Budget`], having reserved nothing more.
-    fn transposition(&self, cut: &Transposition<'_>) -> Result<(), InsufficientBudget> {
-        let _ = cut;
-        Ok(())
+    fn transposition(&self, cut: &Transposition<'_>) -> Result<Resources, InsufficientBudget> {
+        Ok(cut.resources())
     }
 }
 

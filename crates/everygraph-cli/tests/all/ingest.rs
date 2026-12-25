@@ -225,107 +225,151 @@ fn a_budget_that_cannot_hold_the_build_is_refused_before_any_work() {
     only(&dir, &["edges.txt"]);
 }
 
-/// P-14: a build refused on its threads names the least on one thread too (250,000 rows
-/// `i i+1000000`, on 8 threads). A budget that holds that least but not the one of all its
-/// threads is not refused: `--threads 8` is the most threads, and the build takes the most
-/// whose least it holds, and completes, as it does at the least of all its threads. Where
-/// 1,500,000 rows of one source follow 250,000 rows with none so long, only the cut knows
-/// the longest list, and that least is refused there (P-22): with `when: "checkpoint"`,
-/// the exact smallest budget, at which the build completes, and with what it keeps (C-8):
-/// the next run goes on from there, and one from nothing completes at the same budgets;
-/// the way on one thread completes at the least it names.
-#[test]
-fn a_refused_build_offers_one_thread_and_that_way_completes() {
-    let dir = dir("ingest", "one-thread");
+/// Files of 250,000 rows of distinct identifiers (`a.txt`), and 250,000 rows followed by 1,500,000 of
+/// one source, whose list only the cut knows (`hub.txt`), in `dir`.
+fn wide_and_hub(dir: &Path) {
     let wide = (0..250_000_u64).map(|i| format!("{i} {}\n", i + 1_000_000));
     std::fs::write(dir.join("a.txt"), wide.collect::<String>()).unwrap();
     let hub = (0..250_000_u64)
         .map(|i| format!("{} {}\n", i % 100_000, (i * 7_919 + 1) % 100_000))
         .chain((0..1_500_000).map(|i| format!("0 {}\n", i % 100_000)));
     std::fs::write(dir.join("hub.txt"), hub.collect::<String>()).unwrap();
-    let ingest = |file: &str, memory: &str, threads: &str| {
-        let args = [
-            "ingest",
-            file,
-            "--memory",
-            memory,
-            "--threads",
-            threads,
-            "--json",
-        ];
-        let out = run(&dir, &args);
-        let document = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
+}
+
+/// P-14: `--threads` is the most threads, not a demand. A refusal names the least on one
+/// thread and that on all, as budgets, and each completes with the same command as it is
+/// typed, on 1 to 8 threads, with the scratch on a disk and in memory. After the read a
+/// build is refused once at the most (P-22), with `when: "checkpoint"` and the exact smallest
+/// budget: one byte less is refused with the same, and there it goes on from what it kept
+/// (C-8), as one from nothing does.
+#[test]
+fn the_budgets_a_build_names_complete_whatever_the_threads_asked() {
+    let dir = dir("ingest", "named-budgets");
+    wide_and_hub(&dir);
+    let ingest = |file: &str, memory: &str, threads: usize, scratch: &[&str]| {
+        let threads = threads.to_string();
+        let args = ["ingest", file, "--threads", &threads, "--json"];
+        let out = run(&dir, &[&args[..], &["--memory", memory], scratch].concat());
+        let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         (out, document)
     };
-    let needs = |w: &serde_json::Value| w["needs_bytes"].as_u64().unwrap();
-    // The least on one thread, and that on all 8.
-    let named = |file: &str| {
-        let (out, document) = ingest(file, "1MB", "8");
-        assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
-        let ways = document["ways_forward"].as_array().unwrap();
-        assert_eq!(ways.len(), 2, "{document}");
-        assert!(
-            ways[0]["command"]
-                .as_str()
-                .unwrap()
-                .ends_with("--threads 1"),
-            "{document}"
-        );
-        let (one, all) = (needs(&ways[0]), needs(&ways[1]));
-        assert!(one < all, "{document}");
-        (one, all)
+    let done = |file: &str, memory: &str, threads: usize, scratch: &[&str]| {
+        let (out, document) = ingest(file, memory, threads, scratch);
+        let status = out.status.code();
+        assert_eq!(status, Some(0), "{threads} at {memory}: {}", stderr(&out));
+        assert!(document["run"]["threads"].as_u64().unwrap() <= threads as u64);
+        std::fs::remove_file(dir.join(file).with_extension("eg")).unwrap();
+        document
     };
-    let (one, all) = named("a.txt");
-    // Between the two: fewer threads, and the build completes.
-    let between = format!("{}B", one + (all - one) * 3 / 4);
-    let args = ["ingest", "a.txt", "--memory", &between, "--threads", "8"];
-    let plan = run(&dir, &[&args[..], &["--dry-run", "--json"]].concat());
-    let plan: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
-    let threads = plan["budget"]["threads"].as_u64().unwrap();
-    assert!((1..8).contains(&threads), "{plan}");
-    let all = format!("{all}B");
-    for (memory, threads) in [(&between, "8"), (&all, "8"), (&between, "1")] {
-        let (out, _) = ingest("a.txt", memory, threads);
-        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-        std::fs::remove_file(dir.join("a.eg")).unwrap();
+    // The refusal of `file`, and the budgets that its ways name, as they are typed: that of
+    // one thread first, that of all last.
+    let refused = |file: &str, memory: &str, threads: usize, scratch: &[&str]| {
+        let (out, document) = ingest(file, memory, threads, scratch);
+        assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+        schema::check("error", &document).unwrap_or_else(|e| panic!("{e}: {document}"));
+        let ways = document["ways_forward"].as_array().unwrap();
+        let typed = |w: &serde_json::Value| {
+            let budget = w["command"].as_str().unwrap().strip_prefix("--memory ");
+            budget.unwrap_or_else(|| panic!("{document}")).to_owned()
+        };
+        let named: Vec<String> = (ways.iter())
+            .filter(|w| !w["needs_bytes"].is_null())
+            .map(typed)
+            .collect();
+        (named, document, stderr(&out))
+    };
+    #[cfg(target_os = "linux")]
+    let shm = InMemory::new("named-budgets");
+    #[cfg(target_os = "linux")]
+    let in_memory = shm.as_ref().map(|shm| shm.0.to_str().unwrap());
+    #[cfg(not(target_os = "linux"))]
+    let in_memory = None;
+    let in_memory = in_memory.map(|root| vec!["--temp-dir", root]);
+    let mut after_read = 0;
+    for scratch in std::iter::once(Vec::new()).chain(in_memory) {
+        for (file, threads) in [1, 2, 3, 6, 8]
+            .map(|t| [("a.txt", t), ("hub.txt", t)])
+            .concat()
+        {
+            let (named, document, _) = refused(file, "1MB", threads, &scratch);
+            assert!(document["when"].is_null(), "{document}");
+            assert_eq!(named.len(), if threads == 1 { 1 } else { 2 }, "{document}");
+            for memory in &named {
+                let (out, document) = ingest(file, memory, threads, &scratch);
+                if out.status.code() == Some(0) {
+                    std::fs::remove_file(dir.join(file).with_extension("eg")).unwrap();
+                    continue;
+                }
+                // The per-node state, or the list of the hub.
+                assert_eq!(document["when"], "checkpoint", "{document}");
+                after_read += 1;
+                let (named, ..) = refused(file, memory, threads, &scratch);
+                for memory in &named {
+                    done(file, memory, threads, &scratch);
+                }
+            }
+        }
     }
-    let (_, all) = named("hub.txt");
-    let (out, document) = ingest("hub.txt", &format!("{all}B"), "8");
-    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
-    schema::check("error", &document).unwrap_or_else(|e| panic!("{e}: {document}"));
-    assert_eq!(document["when"], "checkpoint", "{document}");
-    assert!(stderr(&out).contains("Not enough memory to go on."));
+    assert!(after_read >= 10, "{after_read}");
+    let (named, ..) = refused("hub.txt", "1MB", 8, &[]);
+    let (_, document, words) = refused("hub.txt", &named[0], 8, &[]);
+    assert!(words.contains("Not enough memory to go on."), "{words}");
     let kept = scratch_of(&dir);
     let last = format!(
         "Kept reading, identifiers in {kept}: once there is room, run the same command again."
     );
-    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(words(&stderr(&out)).ends_with(&last), "{}", stderr(&out));
-    let way = &document["ways_forward"][0];
-    assert_eq!(way["command"], "--threads 1", "{document}");
+    let flat = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.ends_with(&last), "{words}");
     only(&dir, &["a.txt", "hub.txt", &kept]);
     let smallest = document["smallest_budget_bytes"].as_u64().unwrap();
-    let one = format!("{}B", needs(way));
-    let (out, document) = ingest("hub.txt", &format!("{}B", smallest - 1), "8");
-    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+    let (_, document, _) = refused("hub.txt", &format!("{}B", smallest - 1), 8, &[]);
     assert_eq!(document["smallest_budget_bytes"], smallest, "{document}");
-    let smallest = format!("{smallest}B");
-    for (memory, threads, kept) in [
-        (&smallest, "8", true),
-        (&smallest, "8", false),
-        (&one, "1", false),
-    ] {
-        let (out, document) = ingest("hub.txt", memory, threads);
-        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-        let phases = if kept {
-            serde_json::json!(["reading", "identifiers"])
-        } else {
-            serde_json::json!([])
-        };
-        assert_eq!(document["kept"], phases, "{document}");
-        std::fs::remove_file(dir.join("hub.eg")).unwrap();
+    for kept in [&["reading", "identifiers"][..], &[]] {
+        let document = done("hub.txt", &format!("{smallest}B"), 8, &[]);
+        assert_eq!(document["kept"], serde_json::json!(kept), "{document}");
     }
     only(&dir, &["a.txt", "hub.txt"]);
+}
+
+/// O8 of `design/preview/operations.md`: a build whose budget does not hold the threads
+/// asked for says so in its plan and in one line under its result, with what they all need;
+/// its document has both numbers. One that runs on all of them says nothing, nor does
+/// `--json` on standard error.
+#[test]
+fn a_build_on_fewer_threads_than_asked_says_so() {
+    let dir = dir("ingest", "fewer-threads");
+    wide_and_hub(&dir);
+    let args = |memory: &'static str| ["ingest", "a.txt", "--memory", memory, "--threads", "8"];
+    let ingest = |memory: &'static str, more: &[&str]| {
+        let out = run(&dir, &[&args(memory)[..], more].concat());
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let _ = std::fs::remove_file(dir.join("a.eg"));
+        let words = stderr(&out);
+        (String::from_utf8(out.stdout).unwrap(), words)
+    };
+    let (plan, _) = ingest("40MB", &["--dry-run", "--json"]);
+    let plan: serde_json::Value = serde_json::from_str(&plan).unwrap();
+    let budget = &plan["budget"];
+    let on = budget["threads"].as_u64().unwrap();
+    assert!((2..8).contains(&on), "{plan}");
+    assert_eq!(budget["threads_asked"], 8, "{plan}");
+    let need = budget["threads_asked_need_bytes"].as_u64().unwrap();
+    assert!(need > 40_000_000, "{plan}");
+    let need = format!("{:.1} MB", need as f64 / 1e6);
+    let (words, _) = ingest("40MB", &["--dry-run"]);
+    let line = format!("\n  threads   {on} of 8 | all 8 need {need}\n");
+    assert!(words.contains(&line), "{words}");
+    let (_, words) = ingest("40MB", &[]);
+    let line = format!("  ran on {on} of 8 threads: all 8 need {need}");
+    assert_eq!(words.lines().last(), Some(&*line), "{words}");
+    let (document, words) = ingest("40MB", &["--json"]);
+    let document: serde_json::Value = serde_json::from_str(&document).unwrap();
+    assert_eq!(document["run"]["threads"], on, "{document}");
+    assert!(!words.contains("ran on"), "{words}");
+    for more in [&[][..], &["--dry-run"]] {
+        let (plan, words) = ingest("100MB", more);
+        assert!(!(plan + &words).contains("of 8"));
+    }
 }
 
 #[cfg(target_os = "linux")]

@@ -7,20 +7,22 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use everygraph_core::{ByteSink, MAX_ALLOCATION_BYTES, Memory, MemoryKind, Reservation};
+use everygraph_core::{
+    ByteSink, ByteSource, MAX_ALLOCATION_BYTES, Memory, MemoryKind, Reservation, par,
+};
 use everygraph_format::adjacency::{
     AdjacencyStats, DegreeProfile, InLists, IndexBuilder, ListCounts, STATS_HEAP_BYTES,
     encode_events, events_section_bytes,
 };
 use everygraph_format::container::{Kind, Writer};
 
-use super::columns::{self, Item, Layouts, Out, Stored};
+use super::columns::{self, FromRow, Item, Layouts, Out, Stored};
 use super::fill::{self, Resident};
 use super::finish::{Finish, Multiplicities, Output, PairCounts, finish_round, multiplicities};
 use super::layout::{Costs, CutMemory, Layout, Sizing, Uncut};
 use super::needs::{Cut, Held, MappedRows, Shape, Sizes};
-use super::rows::{BlockCounts, Ends, ItemCounts, Items, each_block};
-use super::{BuildError, BuildPhase, Duplicates, GraphOptions, Progress, Tuning, widen};
+use super::rows::{BlockCounts, Ends, ItemCounts, Items, Rows, each_block};
+use super::{BuildError, BuildPhase, Duplicates, GraphOptions, Progress, Resources, Tuning, widen};
 use crate::ids::{Scratch, Working};
 
 /// The section names of one adjacency, and the prefix of its column scopes.
@@ -39,7 +41,7 @@ pub(super) struct Context<'a, Sc> {
     pub(super) memory: &'a Memory,
     pub(super) scratch: &'a Sc,
     pub(super) tuning: &'a Tuning,
-    pub(super) threads: usize,
+    pub(super) resources: Resources,
     pub(super) progress: &'a dyn Progress,
 }
 
@@ -55,6 +57,8 @@ pub(super) struct Filled<T: Copy, R> {
     pub(super) isolates: u64,
     /// Bytes written to spill files.
     pub(super) spilled_bytes: u64,
+    /// What the build goes on with from the checkpoint at the cut.
+    pub(super) resources: Resources,
 }
 
 impl<T: Copy, R> Filled<T, R> {
@@ -144,8 +148,6 @@ pub(super) struct BeforeCut {
     pub(super) dictionary: u64,
     /// What the first pass held for the tallies of the blocks.
     pub(super) tallies: u64,
-    /// The build's ledger in all.
-    pub(super) ledger: u64,
     pub(super) in_adjacency: bool,
     /// What building the dictionary needed at the least.
     pub(super) working: Working,
@@ -175,19 +177,27 @@ pub(super) fn count<T: Item, I: Items<T>>(
 /// ([`count`]), cut into buckets within the budget, and sent to them. `columns` are the
 /// ones stored beside the lists. The cut is the build's checkpoint: what it counted goes
 /// to [`Progress::checkpoint`], which may refuse it before it holds anything more, or have
-/// it give back the rows the counting pass kept. The transposition that follows is checked
-/// here too, before the lists are written.
-pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
-    items: &mut I,
+/// it go on with fewer threads, or give back the rows the counting pass kept. The
+/// transposition that follows is checked here too, before the lists are written.
+pub(super) fn fill_lists<S, D, T, Sc>(
+    items: &mut Rows<'_, '_, S, D, T>,
     nodes: u32,
     ends: Ends,
     columns: Layouts,
     before: &BeforeCut,
     cx: &Context<'_, Sc>,
-) -> Result<Filled<T, Sc::Source>, BuildError> {
-    let (graph, memory) = (cx.graph, cx.memory);
+) -> Result<Filled<T, Sc::Source>, BuildError>
+where
+    S: ByteSource + Sync,
+    D: ByteSource + Sync,
+    T: FromRow,
+    Sc: Scratch,
+{
+    let (graph, memory, read_on) = (cx.graph, cx.memory, cx.resources);
     let tuning = &tuned::<T>(cx.tuning);
-    let (counts, pass) = count::<T, I>(items, nodes, ends, memory)?;
+    let (counts, pass) = par::with_threads(read_on.threads, || {
+        count::<T, _>(&*items, nodes, ends, memory)
+    })??;
     let isolates = counts.isolates();
 
     // The index is made once the counts are given back, after the cut.
@@ -201,23 +211,23 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
         events,
         costs,
     };
-    // The cut in `room`, the ledger's room beside the digests, the dictionary and what
-    // the reads hold.
-    let cut_in = |items: &I, room: u64| {
+    // The cut on `threads` threads in `room`, the ledger's room beside the digests, the
+    // dictionary and what the reads hold.
+    let cut_in = |items: &Rows<'_, '_, S, D, T>, room: u64, threads: usize| {
         let reading = room.saturating_sub(index_bytes);
         let work = CutMemory {
             reading,
             // What the reads hold is given back before the lists are finished.
             after: reading.saturating_add(items.held()),
-            batches: batch_bytes::<T>(cx.threads, tuning),
+            batches: batch_bytes::<T>(threads, tuning),
             lists: list_buffers(columns.columns()),
             identity: Some(columns.digest()),
             rounding: memory.pages().rounding(),
         };
-        Sizing::of(counts.lengths(), uncut, work, tuning, cx.threads)
+        Sizing::of(counts.lengths(), uncut, work, tuning, threads)
     };
     let room = memory.available() + counts.bytes();
-    let mut sizing = cut_in(items, room)?;
+    let mut sizing = cut_in(items, room, read_on.threads.get())?;
     let cut = Cut {
         lengths: counts.lengths(),
         in_lengths: counts.in_lengths(),
@@ -235,7 +245,6 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
         in_adjacency: before.in_adjacency,
         tuning: *tuning,
         held: Held {
-            ledger: before.ledger,
             digests: before.digests,
             scratch: before.scratch,
             tallies: before.tallies,
@@ -243,29 +252,29 @@ pub(super) fn fill_lists<T: Item, I: Items<T>, Sc: Scratch>(
             counts: counts.bytes(),
             available: memory.available(),
         },
+        resources: read_on,
         working: before.working,
     };
-    let rows = cx.progress.checkpoint(&cut)?;
-    if rows == MappedRows::GiveBack {
-        let kept = items.held();
-        items.give_back_kept();
-        // The checkpoint may have lowered the claim to the plan: the cut is made in
-        // the room that plan counted, the rows given back added.
-        sizing = cut_in(items, room + kept - items.held())?;
+    let (resources, rows) = cx.progress.checkpoint(&cut)?;
+    let (threads, ledger) = (resources.threads.get(), resources.ledger);
+    if rows == MappedRows::GiveBack || resources != read_on {
+        // The checkpoint may have lowered the claim to the plan: the cut is made in the
+        // room that plan counted, with what the reads and the threads gave back.
+        let given_back = items.keep(threads, rows) + (ledger - read_on.ledger);
+        sizing = cut_in(items, room + given_back, threads)?;
     }
     debug_assert_eq!(
         sizing.holders(),
-        cut.holders(
-            cx.threads,
-            before.ledger,
-            cut.mapped(cx.threads, before.ledger, rows)
-        ),
+        cut.holders(threads, ledger, cut.mapped(threads, ledger, rows)),
         "the cut is the one its checkpoint planned"
     );
-    cut.check_transposition(cx.threads, before.ledger)?;
-    let layout = laid_out(&counts, sizing, memory)?;
-    drop(counts);
-    fill_cut(items, layout, nodes, (pass, isolates), cx)
+    cut.check_transposition(threads, ledger)?;
+    let cx = &Context { resources, ..*cx };
+    par::with_threads(resources.threads, || {
+        let layout = laid_out(&counts, sizing, memory)?;
+        drop(counts);
+        fill_cut(items, layout, nodes, (pass, isolates), cx)
+    })?
 }
 
 /// The buckets of the cut `sizing` that was made of `counts`. The directory is made while
@@ -305,6 +314,7 @@ pub(super) fn fill_cut<T: Item, I: Items<T>, Sc: Scratch>(
         pass,
         isolates,
         spilled_bytes,
+        resources: cx.resources,
     })
 }
 

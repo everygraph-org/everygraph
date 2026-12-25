@@ -5,6 +5,7 @@
 //! (`everygraph_engine::planner::build`, `docs/ux-contract.md` § 3.6, `holders`).
 
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::num::NonZeroUsize;
 
 use everygraph_core::{
     ByteSource, InsufficientBudget, Memory, MemoryKind, Rounding, usize_of, widen,
@@ -17,7 +18,9 @@ use super::layout::{Bounds, Costs, CutMemory, Holders, Lengths, Sizing, Uncut, a
 use super::lists::{INDEX_BYTES, batch_bytes, list_buffers, stats_bytes, tuned};
 use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
 use super::transpose::{OutPass, Transposition};
-use super::{BuildError, BuildOptions, Duplicates, SLACK_SHIFT, SelfLoops, TUNING, Tuning};
+use super::{
+    BuildError, BuildOptions, Duplicates, Resources, SLACK_SHIFT, SelfLoops, TUNING, Tuning,
+};
 use crate::ids::{
     Collected, KeyKind, KeyLengths, PLACING_BLOCKS, SetBytes, Stored, Working, bitmap_limit,
     bitmap_tried, resident_least, working_for,
@@ -711,6 +714,7 @@ pub struct Identifiers {
     /// How the pages of the build's ledger round an array.
     pub(super) rounding: Rounding,
     pub(super) available: u64,
+    pub(super) threads: NonZeroUsize,
 }
 
 impl Identifiers {
@@ -725,6 +729,12 @@ impl Identifiers {
     #[must_use]
     pub fn available(&self) -> u64 {
         self.available
+    }
+
+    /// The threads the input was read on.
+    #[must_use]
+    pub fn threads(&self) -> NonZeroUsize {
+        self.threads
     }
 
     /// What the build of this input, sampled as `sample`, holds with `options` within a
@@ -991,13 +1001,16 @@ fn staged_in(
         in_adjacency: options.in_adjacency,
         tuning,
         held: Held {
-            ledger,
             digests,
             scratch,
             tallies: 0,
             dictionary: resident,
             counts,
             available: 0,
+        },
+        resources: Resources {
+            threads: options.threads,
+            ledger,
         },
         working: Working {
             collecting: 0,
@@ -1194,8 +1207,9 @@ pub struct Cut<'a> {
     pub(super) in_adjacency: bool,
     pub(super) tuning: Tuning,
     /// What the ledger held at the cut for the digests, the dictionary's resident part
-    /// and the item counts; what was free; and the ledger in all.
+    /// and the item counts, and what was free.
     pub(super) held: Held,
+    pub(super) resources: Resources,
     /// What building the dictionary needed at the least.
     pub(super) working: Working,
 }
@@ -1213,10 +1227,9 @@ pub enum MappedRows {
 }
 
 /// What a build's ledger holds at its cut that does not depend on its budget or its
-/// threads, what was free, and the ledger in all.
+/// threads, and what was free.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Held {
-    pub(super) ledger: u64,
     /// The digests, and what the reader holds.
     pub(super) digests: u64,
     /// Of `digests`, the scratch where that is held in memory.
@@ -1252,6 +1265,12 @@ impl Cut<'_> {
         self.directed && self.in_adjacency
     }
 
+    /// What the build ran on until here.
+    #[must_use]
+    pub fn resources(&self) -> Resources {
+        self.resources
+    }
+
     /// Bytes free in the build's ledger at the cut.
     #[must_use]
     pub fn available(&self) -> u64 {
@@ -1276,7 +1295,8 @@ impl Cut<'_> {
         // these threads.
         let read = shape.sets(threads).saturating_mul(shape.set(0));
         let least = (read + self.working.collecting).max(self.working.building);
-        let working = least.min(held.ledger.saturating_sub(held.digests + held.tallies));
+        let working =
+            least.min((self.resources.ledger).saturating_sub(held.digests + held.tallies));
         let [identifiers, mut counting, mut filling, mut writing] = before(
             shape,
             sizes,
@@ -1518,6 +1538,7 @@ mod tests {
                 loops: 0,
                 rounding: Rounding::NONE,
                 available: 0,
+                threads: options.threads,
             };
             let plans = [(2_499_019_314, 5_000), (4, 1)].map(|(rows, blocks)| {
                 let guess = Sample::new(&reader, rows, blocks);

@@ -1079,8 +1079,8 @@ fn the_words_of_a_refusal_come_from_its_cause() {
     };
     let ways = vec![
         way(
-            budget(None, Some(1)),
-            json!({"kind": "least_on_one", "bytes": 1_234_000_000}),
+            budget(Some(1_234_000_000), Some(1)),
+            json!({"kind": "least", "threads": 1}),
             Some("in_adjacency"),
         ),
         way(
@@ -1107,16 +1107,6 @@ fn the_words_of_a_refusal_come_from_its_cause() {
             budget(Some(2_600_000), None),
             json!({"kind": "works", "threads": 4}),
             Some("items"),
-        ),
-        way(
-            budget(None, Some(1)),
-            json!({"kind": "works_on_one", "bytes": 999_000_000}),
-            None,
-        ),
-        way(
-            budget(None, Some(1)),
-            json!({"kind": "smallest_on_one", "bytes": 1_500_000_000}),
-            None,
         ),
         way(
             budget(Some(64), None),
@@ -1211,10 +1201,10 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         got,
         [
             [
-                "--threads 1",
-                "eg.read(\"e.txt\", threads=1)",
-                "the least it needs on 1 thread is 1.2 GB; the in-adjacency is counted once \
-                 the out-adjacency is written",
+                "--memory 1.3GB --threads 1",
+                "eg.read(\"e.txt\", memory=\"1.3GB\", threads=1)",
+                "the least it needs (1 thread); the in-adjacency is counted once the \
+                 out-adjacency is written",
             ],
             [
                 "--memory 2.5GB --threads 1",
@@ -1237,16 +1227,6 @@ fn the_words_of_a_refusal_come_from_its_cause() {
                 "eg.read(\"e.txt\", memory=\"2.6MB\")",
                 "a budget that works for this graph (4 threads); the items of each node are \
                  counted next",
-            ],
-            [
-                "--threads 1",
-                "eg.read(\"e.txt\", threads=1)",
-                "on 1 thread it works in 999 MB",
-            ],
-            [
-                "--threads 1",
-                "eg.read(\"e.txt\", threads=1)",
-                "the smallest budget that works for this graph on 1 thread is 1.5 GB",
             ],
             [
                 "--memory 64B",
@@ -1426,8 +1406,8 @@ fn the_sizes_of_a_refusal_round_as_every_size_the_product_prints() {
         "cause": {"code": "budget", "threads": 4,
                   "parts": {"holders": [{"name": "ranks", "bytes": 17_250_000}]},
                   "on_disk": true, "beyond_machine": false,
-                  "ways": [{"change": {"kind": "budget", "threads": 1},
-                            "note": {"kind": "works_on_one", "bytes": 99_960_000}}]},
+                  "ways": [{"change": {"kind": "default"},
+                            "note": {"kind": "default", "bytes": 99_960_000}}]},
         "changed": false,
     });
     let doc = message::refusal(&engine, message::PythonCall::Call(&pagerank));
@@ -1436,10 +1416,7 @@ fn the_sizes_of_a_refusal_round_as_every_size_the_product_prints() {
         "pagerank needs 100 MB on 4 threads: 17.3 MB for the ranks and 82.7 MB for the rest. \
          The budget is 17.3 MB. The edges stay on disk either way."
     );
-    assert_eq!(
-        doc["ways_forward"][0]["note"],
-        "on 1 thread it works in 100 MB"
-    );
+    assert_eq!(doc["ways_forward"][0]["note"], "the default: 100 MB now");
     // The size of each item behind a count is in bytes below 1 kB, one of them singular
     // (`design/DECISIONS.md`, "The reason of a build planned in memory"), and a size of
     // § 2.6 from 1 kB on.

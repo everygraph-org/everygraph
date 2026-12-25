@@ -9,7 +9,7 @@ use super::phases::{BUCKET_LISTS, BUF, Located, PART_LISTS, UNIT_ENTRY, located_
 use super::runs::sample_bytes;
 use super::{
     BUCKET_SMALL, KeySource, READ_WINDOW, RUN_INDEX, SAMPLE_BITS, SKETCH_BYTES, SKETCHED_BASE,
-    SMALLEST_ARENA, SMALLEST_KEYS, SMALLEST_RUN, WORKER_BASE, above, below, mean_at_most,
+    SMALLEST_ARENA, SMALLEST_KEYS, SMALLEST_RUN, WORKER_BASE, above, below, mean_at_most, tell,
 };
 use crate::ids::dense::{DenseBits, RankBitmap, SetBytes};
 use crate::ids::hash::FINE_BITS;
@@ -460,19 +460,24 @@ impl<'a> Passes<'a> {
 /// hashed form of 8-byte keys (key, slot to id, hash function).
 pub(crate) const DENSE_BITS_PER_KEY: u64 = 64;
 
-/// `failed`, an error of a build whose source was `told` of its keys collected, the build
-/// having given back all it held of `accountant`. When the budget was refused and what
-/// `told` gave rests on the keys' hashes, which keys chosen against them can break, the
-/// source is told again what holds whatever the keys ([`Collected::sure`]), and that
-/// the passes need more than the room they failed in: what they held of it and what
-/// they were refused. A budget that does not hold that is refused there, and that
-/// refusal stands in place of `failed`.
+/// Tells the source again what it was `told` of its keys collected, when their build
+/// `failed` on its budget, having given back all it held of `accountant`, and what `told`
+/// gave rests on the keys' hashes, which keys chosen against them can break: what holds
+/// whatever the keys ([`Collected::sure`]), and that the passes need more than the room
+/// they failed in: what they held of it and what they were refused. A source that then
+/// goes on with fewer threads has that room: the keys are read again, and it was told the
+/// figures returned.
+///
+/// # Errors
+///
+/// The refusal of the source, in place of `failed`, or `failed`: any other error, and a
+/// refusal that nothing changes.
 pub(super) fn replanned(
     source: &dyn KeySource,
     told: Option<&Collected>,
     failed: DictionaryError,
     accountant: &dyn MemoryAccountant,
-) -> DictionaryError {
+) -> Result<Collected, DictionaryError> {
     match (&failed, told) {
         (DictionaryError::Budget(refused), Some(told)) if told.likely() => {
             let short = refused.needed.saturating_sub(refused.available);
@@ -480,9 +485,13 @@ pub(super) fn replanned(
                 failed_below: accountant.available().saturating_add(short),
                 ..told.sure()
             };
-            source.collected(&sure).err().unwrap_or(failed)
+            if tell(source, &sure)? {
+                Ok(sure)
+            } else {
+                Err(failed)
+            }
         }
-        _ => failed,
+        _ => Err(failed),
     }
 }
 
@@ -853,7 +862,7 @@ mod tests {
         let source = Told(Mutex::new(Vec::new()));
         let refused = InsufficientBudget::new("a pass", 5_000, 1_000);
         let failed = replanned(&source, Some(&told), refused.into(), &budget);
-        assert!(matches!(failed, DictionaryError::Budget(e) if e.purpose == "a pass"));
+        assert!(matches!(failed, Err(DictionaryError::Budget(e)) if e.purpose == "a pass"));
         let again = lock(&source.0);
         assert_eq!(again.len(), 1);
         assert!(!again[0].likely());
