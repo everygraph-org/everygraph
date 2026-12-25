@@ -19,7 +19,9 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   measures (#63), the reader and writer of the map file (#461), an admitted build that
   completes at its named budget (#978), the weight of a pair in every operation (#987),
   the graph's identity over the counts of its pairs (#996), a weight column read whole on
-  both surfaces (#1003), the layout of the map tree under a budget (#999),
+  both surfaces (#1003), the layout of the map tree under a budget (#999), no
+  wrong graph in silence from identifiers with a zero first, Matrix Market and two kinds
+  of node (#1012), what a run cannot write or keep said before the work (#1011),
   what decompresses an input is reserved (#953), the text reader's long search and no
   refusal after the plan (#961), shorter tests and CI (#958), the oracle's nightly suite
   (#965, #971), the determinism grid (#899).
@@ -37,26 +39,17 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 ## In flight
 
 - **The pace.** The weekly credits come back in the night between Saturday 26 and Sunday
-  27 December 2026. What is left goes to the defects that a trial of `dev` as a new user
-  found on 25 December (`design/preview/first-use.md` has their words): at most two lanes
-  at once and a reviewer, a push at every step that compiles, nothing new started at 98 %
-  of the credits, and no agent while a time is measured. The coordinator ticks every four
-  hours.
-- **The evening of 25 December, in order:**
-  1. The monitor session measures which change made triangles and small ingests slower
-     than the F1 close; then the profiles of #259 (the weights of communities) and of
-     SSSP on roadNet-CA (#670). Causes and numbers only, in the issues.
-  2. Two lanes: **ingest**, the first two boxes of #632 and its box on KONECT's `% bip`;
-     **engine and command line**, the first two boxes of #837, the file left longer after
-     a failed write (#936), then the first box of #719 (Ctrl-C in Python).
-  3. With credits left, one at a time: the name of the input in the `.eg` without its path
-     (#936, a format change), the wrong words (#833), the warning about a file that is
-     read again and again (#444).
-- **The long-run queue** is stopped, and starts again when the lanes do not compile; its
-  jobs are in `scratch/longrun/queue.paused`: the matrix (validation), the tier `release`,
-  the mutants of `everygraph-map` (with the layout of #67) and those of the diff since
-  6c5e415cc. A mutant of the map's crate that survives becomes a box of #944, and of the
-  layout, of #67.
+  27 December 2026; on the evening of 25 December they are at 97 %. Nothing new starts
+  before: no lane, no agent. The coordinator ticks every four hours, for the queue and for
+  what turns red. No pull request is open.
+- **The trial of `dev` as a new user** (25 December; its words are in
+  `design/preview/first-use.md`): U1 to U5 are built (#1011, #1012), U6 (#444) and U7
+  (#833) are not. The monitor session tries the first ones again on 62ca8dd41.
+- **The long-run queue** is stopped until the monitor's second trial ends, then it runs
+  through the night; its jobs are in `scratch/longrun/queue.paused`: the matrix
+  (validation), the tier `release`, the mutants of `everygraph-map` (with the layout of
+  #67) and those of the diff since 6c5e415cc. A mutant of the map's crate that survives
+  becomes a box of #944, and of the layout, of #67.
 - **The graph files of the data root** were built again on 25 December, because those of 1
   December had no identity and kept no result. `ldbc-*` and `sk-2005` stay as they were:
   no source that ingest reads.
@@ -72,9 +65,10 @@ its issue, and what it found is a box.
 
 | What | Issue | In short |
 |---|---|---|
-| Today against the F1 close | #451 | Four losses: communities on directed graphs (#259), components (#444), triangles (#933), small ingests (#439) |
+| Today against the F1 close | #451 | Four losses, each with its cause: communities on directed graphs (#259: the ledger's lock, repaired by #1011, and the tasks of the quotient), components (#444: PR #890), triangles (#933: where the code lies in the binary, 11 %), small ingests (#439: the sample of the plain copy) |
 | Against the best programs | #451, #670 | k-core first on most graphs; PageRank, BFS, components and SSSP 1.05 to 3 times the best; triangles on a road graph 12.6 times |
-| Where the loss of communities is | #259 | The weights: about 0.3 s that do not scale |
+| SSSP on roadNet-CA | #670 | 3 times GAP at 16 threads: too many rounds (a trial gives 36 → 23 ms), and threads on two L3 caches, where 16 are slower than 8 |
+| Friendster with 8 GB and 4 cores | #259, #444, #472 | All within the limit; communities refused also with 64 GB (158 GB asked, about 38 used), k-core reads its file 23 times, triangles have no way on disk |
 | Ingest at two budgets | #439 | Friendster's gzip in 214 s at 4.5 GB, 159 s at 24 GB; the disk estimate is low on text identifiers |
 | Parquet against DuckDB | #33 | 2.6 to 4.6 times slower |
 | k-core on forest-26 | #444, #670 | 2 s; but under a hard limit below 1.6 GB it reads its file again and again and does not end |
@@ -83,17 +77,21 @@ its issue, and what it found is a box.
 
 ## Next
 
-1. **When the credits are back:** what is left of the evening's list above, then the
-   losses to the F1 close with the causes in their issues: #259 (with the memory that its
-   plan asks for), components (#444: the first run samples again in memory), triangles
-   (#933), small ingests (#439); then #282 (columns by position, `--skip-invalid`). Then
-   **the rest of #440,** the critical path: the new operations (`distances`, `reach`,
-   `eigenvector`, k-hop), the column that `--top` ranks by, `UnknownNode`, the matrix
-   cells, and #641. Then #719.
+1. **When the credits are back,** two lanes at once: **the memory that the plan of
+   communities asks for** (#259, the first box) and **Ctrl-C in Python** (#719, the first
+   box, with its design; alone and before if it changes a public signature of `par.rs`).
+   Then the other losses, whose causes are found: the tasks of the quotient (#259),
+   components (#444: the first run samples again in memory), the rounds of SSSP (#670),
+   the hot loops (#933), small ingests (#439). Then the name of the input in the `.eg`
+   without its path (#936, a format change), the wrong words (#833), the warning about a
+   file that is read again and again (#444), and #282 (columns by position,
+   `--skip-invalid`). Then **the rest of #440,** the critical path: the new operations
+   (`distances`, `reach`, `eigenvector`, k-hop), the column that `--top` ranks by,
+   `UnknownNode`, the matrix cells, and #641. Then the rest of #719.
 2. **Beside it,** each finished before the next on its files:
    - Ingest: #33 with #632, then #984.
    - Storage: #566 with #442, and the box left of #916 on blocks below a page.
-   - The Command line's block 1, when the engine lane frees its files: #837 with #833
+   - The Command line's block 1: the rest of #837 with #833
      (`export` writes one row for each stored edge, a correctness finding).
    - The map: the open boxes of #944, the store of the tree in one scan (#280), which
      Friendster's map waits for, then the tiles (#69).
