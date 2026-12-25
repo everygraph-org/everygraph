@@ -24,6 +24,7 @@ A later row of `DECISIONS.md` wins over this page where the two differ.
 | [10. The map from the command line and Python](map.md) | region names, layers, the smallest group of a summary map, what an export prints, `open` without a map, the embed — approved 2026-12-09 (the ★ forms) |
 | [11. Viewer states not drawn yet](style/map-states.html) | the focus context for a magnified screen, the map for the keyboard and a screen reader, the states with no map to draw — approved 2026-12-09 (the A forms) |
 | [12. The new operations](operations.md) | the parameters and the edges of `distances`, `reach` and `eigenvector`, the rows of `--top N`, five small cases of a plan and a refusal — decided 2026-12-25 (the ★ forms) |
+| [13. Two kinds of node in one table](kinds.md) | the line that says how the nodes were read, the option `--kinds`, how a node of a kind is named and shown — for the owner's eye |
 
 ---
 
