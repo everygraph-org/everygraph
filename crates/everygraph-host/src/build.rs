@@ -17,7 +17,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Memory, MemoryAccountant, PROCESS_RESERVE};
+use everygraph_core::{Budget, Claim, Memory, MemoryAccountant, PROCESS_RESERVE};
 use everygraph_engine::planner::{
     self, BuildInput, BuildPlan, Machine, Refusal, RefusedAt, Request,
 };
@@ -241,8 +241,12 @@ impl Prepared {
             Copied::TooLarge(bytes) => Some(bytes),
             Copied::Whole(copy) => {
                 self.reader.read_copy(copy);
-                // No thread of the build works yet: what the reserve has for them is the
-                // sample's too.
+                // No thread of the build works yet: what the claim's reserve has for them is
+                // the sample's too.
+                budget.trim_claim(Claim {
+                    ledger: u64::MAX,
+                    reserve: 0,
+                });
                 budget.raise_to(plan.budget().saturating_sub(PROCESS_RESERVE));
                 match self.sample(&memory) {
                     Err(TextError::Budget(_)) => {}
@@ -253,7 +257,7 @@ impl Prepared {
                 job.give_up_copy()?.then_some(bytes)
             }
         };
-        budget.trim_claim(0);
+        budget.trim_claim(Claim::from(0));
         if let Some(bytes) = too_large {
             let parts = native::sampled_copy(&self.reader, bytes, opening, progress)?;
             self.reader.read_copy(parts);
