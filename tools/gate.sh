@@ -299,6 +299,7 @@ s full i686 i686-core-nodefault if:i686_libc cargo test -p everygraph-core --tar
 s full i686 i686-format if:i686_libc cargo test -p everygraph-format --target i686-unknown-linux-gnu --locked
 s full i686 i686-community if:i686_libc cargo test -p everygraph-community --target i686-unknown-linux-gnu --locked
 s full i686 i686-engine if:i686_libc cargo test -p everygraph-engine --target i686-unknown-linux-gnu --locked
+s full i686 i686-map if:i686_libc cargo test -p everygraph-map --target i686-unknown-linux-gnu --locked
 s full release release cargo build --workspace --release --locked
 s full fuzz-replay fuzz-replay env CARGO_TARGET_DIR="$target/fuzz" tools/fuzz.sh replay
 s full fuzz-release fuzz-compare-format tools/fuzz.sh compare adjacency container columns hierarchy egmap

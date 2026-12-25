@@ -41,6 +41,8 @@ pub(super) fn decompress(data: &[u8], cap: usize, what: &str) -> Result<Vec<u8>,
     if !decoder.into_inner().is_empty() {
         return Err(malformed(format!("{what}: bytes follow the gzip member")));
     }
+    // Reading to the end grew it past its bytes.
+    out.shrink_to_fit();
     Ok(out)
 }
 
@@ -52,8 +54,11 @@ mod tests {
     fn decompression_stops_at_the_cap_and_refuses_trailing_bytes() {
         let data: Vec<u8> = std::iter::repeat_n(7, 5000).collect();
         let packed = compress(&data);
-        assert_eq!(decompress(&packed, 5000, "t").unwrap(), data);
-        assert!(decompress(&packed, 4999, "t").is_err());
+        let whole = decompress(&packed, 5000, "t").unwrap();
+        assert_eq!(whole, data);
+        assert_eq!(whole.capacity(), data.len(), "room past its bytes");
+        let above = decompress(&packed, 4999, "t").unwrap_err().to_string();
+        assert!(above.contains("more than 4999 bytes"), "{above}");
         let mut twice = packed.clone();
         twice.extend_from_slice(&packed);
         assert!(decompress(&twice, 1 << 20, "t").is_err());

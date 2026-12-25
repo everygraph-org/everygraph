@@ -5,6 +5,8 @@
 //!
 //! - [`Tile`] is the content of one tile, with [`Tile::encode`] and [`Tile::decode`]
 //!   for its payload (§ 4).
+//! - [`Metadata`] is what the map says of its data (§ 2.2): the graph, the view, the
+//!   measures, the layers and where each comes from.
 //! - [`MapWriter`] writes a file from tiles in tile-id order, then arrays (§ 5).
 //! - [`MapReader`] opens a file through a [`ByteSource`](everygraph_core::ByteSource),
 //!   finds tiles and reads chunks; [`MapReader::verify`] reads all of it.
@@ -16,13 +18,17 @@
 //! Every size a file declares is checked against the bytes that hold it before
 //! anything is allocated for it, and nothing decodes past the caps of § 1.
 
+mod arrays;
+mod bound;
 mod census;
 mod gzip;
+mod metadata;
 mod pmtiles;
 mod read;
 mod sections;
 mod tile;
 mod verify;
+mod wide;
 mod write;
 
 use std::error::Error;
@@ -31,11 +37,15 @@ use std::fmt;
 use everygraph_core::{MemoryError, ReadError, WriteError};
 
 pub use census::{Census, CensusReport};
+pub use metadata::{
+    Amount, KnownLayer, Later, Layer, LayerType, LayoutKind, Level, Measure, MeasureKind, Metadata,
+    Origin, Source, Step, TimeUnit, Window, ZoomRule,
+};
 pub use pmtiles::{tile_id, tile_of_id};
 pub use read::MapReader;
 pub use sections::{Element, Section, Values};
 pub use tile::{Anchor, Label, Node, Omitted, Region, RegionKind, Tile};
-pub use write::{MapInfo, MapWriter, Metadata, ZoomRule};
+pub use write::{MapInfo, MapWriter};
 
 /// Width of a tile in pixels: the unit of every pixel threshold (§ 3.1).
 pub const TILE_PX: u32 = 256;
@@ -44,6 +54,8 @@ pub const TILE_PX: u32 = 256;
 pub const MAX_ZOOM: u8 = 16;
 /// The most bytes a tile payload, a directory, the metadata or a chunk decodes to.
 pub const MAX_DECODED_BYTES: usize = 1 << 20;
+/// The least bytes that a chunk of an array decodes to, but the last (§ 5.1).
+pub const MIN_CHUNK_BYTES: usize = 1 << 10;
 /// Bytes at the start of the file that hold the header, the root directory and the
 /// section table: what one request of a PMTiles client fetches.
 pub(crate) const HEAD_BYTES: u64 = 16_384;
@@ -67,6 +79,16 @@ pub enum EgmapError {
     Malformed(String),
     /// What the writer was given breaks a rule of the specification.
     Invalid(String),
+}
+
+impl EgmapError {
+    /// The error of a check that both the reader and the writer make, for the writer.
+    fn of_input(self) -> Self {
+        match self {
+            Self::Malformed(what) => Self::Invalid(what),
+            e => e,
+        }
+    }
 }
 
 impl fmt::Display for EgmapError {

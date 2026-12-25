@@ -16,11 +16,17 @@ everygraph-core = { path = "../everygraph-core", default-features = false }
 # Gzip, the compression of PMTiles directories, metadata, tiles and chunks, through
 # zlib-rs: pure Rust (DESIGN D1), and it builds for wasm32.
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-# The JSON metadata (§ 2.2): written, and checked by `MapReader::verify`.
-serde_json = "1"
+# The JSON metadata (§ 2.2). `float_roundtrip` reads a number to the nearest binary64, as
+# every other reader does; `raw_value` gives a value as its text, so that no tree of an
+# untrusted file is built; `serde` has the visitor that refuses a repeated key.
+serde = { version = "1", default-features = false }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 
 [dev-dependencies]
-# The fault-injecting sink of the writer's error-path sweep (tests/egmap.rs).
+# A graph file as a build writes it, whose identity a map names (tests/all/metadata.rs).
+everygraph-fixtures = { path = "../everygraph-fixtures" }
+everygraph-format = { path = "../everygraph-format" }
+# The fault-injecting sink of the writer's error-path sweep (tests/all/writer.rs).
 everygraph-io = { path = "../everygraph-io", features = ["faults"] }
 # The generator of the test maps.
 everygraph-oracle = { path = "../everygraph-oracle" }
