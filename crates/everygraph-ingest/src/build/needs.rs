@@ -710,6 +710,10 @@ pub(super) enum Known {
     Collected(Collected),
     /// The dictionary that another run of the build kept: its `nodes` identifiers, its
     /// `resident` part, and the bytes of its `sections`.
+    #[cfg_attr(
+        not(feature = "native"),
+        expect(dead_code, reason = "only a job on a file system keeps one")
+    )]
     Kept {
         nodes: u64,
         resident: u64,
