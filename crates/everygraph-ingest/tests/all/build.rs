@@ -1015,7 +1015,7 @@ fn the_plan_counts_a_longest_list_seen_across_the_input() {
     };
     let text = |rows: &[(u64, u64)]| -> String {
         rows.iter()
-            .map(|(u, v)| format!("{u:07}\t{v:07}\n"))
+            .map(|(u, v)| format!("{u:7}\t{v:7}\n"))
             .collect()
     };
     let spread: Vec<_> = (0..400_000).map(row).collect();
@@ -1126,7 +1126,7 @@ fn the_plan_of_an_input_read_counts_no_item_for_the_loops_dropped() {
 fn the_plan_of_an_input_read_counts_no_hub_of_its_sample() {
     let text = |source: &dyn Fn(u64) -> u64| -> String {
         (0..200_000)
-            .map(|i| format!("{:06}\t{:06}\n", source(i), 1 + i % 5_000))
+            .map(|i| format!("{:6}\t{:6}\n", source(i), 1 + i % 5_000))
             .collect()
     };
     let (even, hub) = (text(&|i| i % 4_999), text(&|_| 0));

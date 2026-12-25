@@ -40,6 +40,16 @@
 //! invalid row. Line numbers count from 1 and include the header and comments, as
 //! `docs/ux-contract.md` § 6.1 asks.
 //!
+//! Two formats look like an edge list and are not one: a Matrix Market file, whose line of
+//! sizes would be an edge, and KONECT's `% bip` files, whose two kinds of node both count
+//! from 1. Their first line says so, and [`TextReader::open_within`] refuses them.
+//!
+//! # Identifiers
+//!
+//! `00100` and `100` are two identifiers. A column of integers is never given one that
+//! starts with a zero: in the first lines it makes the column text ([`IdType::Auto`]), and
+//! after them its row is invalid ([`ProblemKind::LeadingZero`]).
+//!
 //! # Fields
 //!
 //! With a single-byte delimiter other than tab, fields follow RFC 4180: a field that
@@ -80,7 +90,7 @@ pub use options::{
     ColumnSelector, Compression, Delimiter, Header, IdType, Layout, OnInvalid, TextOptions,
     TimeUnit,
 };
-pub use output::{Batch, Problem, ProblemKind, Summary, TextError, TextOutput};
+pub use output::{Batch, LeadingZeros, Problem, ProblemKind, Summary, TextError, TextOutput};
 pub(crate) use parse::truncate;
 pub use parse::{Ids, Strings};
 #[cfg(feature = "native")]
@@ -195,7 +205,9 @@ impl<S: ByteSource + Sync> TextReader<S> {
     ///
     /// [`TextError::Read`] or [`TextError::Damaged`] if the first bytes cannot be read,
     /// [`TextError::Budget`] when `memory` does not hold the sample or what the source is
-    /// decompressed through, and [`TextError::UnknownColumn`], [`TextError::NoHeader`] or
+    /// decompressed through, [`TextError::MatrixMarket`] or [`TextError::TwoKinds`] if the
+    /// first line declares a format that is not an edge list, and
+    /// [`TextError::UnknownColumn`], [`TextError::NoHeader`] or
     /// [`TextError::BeyondHeader`] if a column asked for does not exist. An empty
     /// source is not an error: it has no rows.
     pub fn open_within(
@@ -643,6 +655,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         let part = &mut buffers.part;
         part.lines = 0;
         part.invalid = 0;
+        part.leading_zeros = LeadingZeros::default();
         part.problems.clear();
         Ok(Pieces {
             plan: &self.plan,
@@ -703,6 +716,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             lines: part.lines,
             rows,
             invalid: part.invalid,
+            leading_zeros: part.leading_zeros,
             problems: part.problems,
         });
         Ok((part.batch, tally))
@@ -981,6 +995,7 @@ impl Pieces<'_, '_> {
             lines: part.lines,
             rows: self.rows,
             invalid: part.invalid,
+            leading_zeros: part.leading_zeros,
             problems,
         })
     }
@@ -1054,6 +1069,7 @@ struct PartOutput<T> {
     lines: u64,
     rows: u64,
     invalid: u64,
+    leading_zeros: LeadingZeros,
     /// Line numbers from 0, relative to the part.
     problems: Vec<Problem>,
 }
@@ -1065,6 +1081,7 @@ impl parse::Partial {
             value: (!self.batch.is_empty()).then(|| f(self.batch)),
             lines: self.lines,
             invalid: self.invalid,
+            leading_zeros: self.leading_zeros,
             problems: self.problems,
         }
     }
@@ -1104,6 +1121,7 @@ impl<T> Collector<T> {
         self.summary.lines += part.lines;
         self.summary.rows += part.rows;
         self.summary.invalid_rows += part.invalid;
+        self.summary.leading_zeros += part.leading_zeros;
         self.batches.extend(part.value);
     }
 

@@ -2,10 +2,11 @@
 
 //! The layout of an input, from its first bytes.
 
-use super::parse::{Field, decimal, each_field, is_skippable, signed};
+use super::output::leading_zero;
+use super::parse::{Field, each_field, is_skippable, signed, unsigned};
 use super::{
-    ColumnSelector, Compression, Delimiter, Header, IdType, Layout, TextError, TextOptions, find,
-    widen,
+    ColumnSelector, Compression, Delimiter, Header, IdType, Layout, ProblemKind, TextError,
+    TextOptions, find, widen,
 };
 
 /// Lines looked at for the delimiter, the header and the id type.
@@ -35,9 +36,28 @@ pub(super) fn holds_a_row(sample: &[u8], comments: &[u8]) -> bool {
         .is_some()
 }
 
+/// The error of a text whose first line declares a format that looks like an edge list
+/// and is not one: the banner of a Matrix Market file (the word `%%MatrixMarket`, in any
+/// case), and `% bip` with at most a word more, KONECT's kind of weights, of a file of
+/// two kinds of node. Any other line is a comment.
+fn other_format(first: &[u8]) -> Option<TextError> {
+    let mut words = first
+        .split(u8::is_ascii_whitespace)
+        .filter(|word| !word.is_empty());
+    let is = |word: Option<&[u8]>, name: &str| {
+        word.is_some_and(|w| w.eq_ignore_ascii_case(name.as_bytes()))
+    };
+    let word = words.next();
+    if is(word, "%%MatrixMarket") {
+        return Some(TextError::MatrixMarket);
+    }
+    let bip = is(word, "%bip") || (word == Some(b"%") && is(words.next(), "bip"));
+    (bip && words.count() <= 1).then_some(TextError::TwoKinds)
+}
+
 /// Settles the layout from `sample`, the first bytes of the decompressed text
-/// (`complete` if it is all of it). The names of a header are made once `hold` has
-/// taken the most bytes they hold.
+/// (`complete` if it is all of it), unless it is of [another format](other_format). The
+/// names of a header are made once `hold` has taken the most bytes they hold.
 pub(super) fn detect(
     sample: &[u8],
     complete: bool,
@@ -50,6 +70,10 @@ pub(super) fn detect(
         0
     };
     let body = &sample[bom..];
+    let first = &body[..find(b'\n', body).unwrap_or(body.len())];
+    if let Some(error) = other_format(first) {
+        return Err(error);
+    }
     let usable = if complete {
         body.len()
     } else {
@@ -137,9 +161,9 @@ pub(super) fn detect(
         .iter()
         .map(resolve)
         .collect::<Result<_, _>>()?;
-    let (ids, ids_mixed_sign) = match options.ids {
+    let (ids, ids_note) = match options.ids {
         IdType::Auto => guess_ids(rows, byte, source, target),
-        given => (given, false),
+        given => (given, None),
     };
     Ok(Detected {
         layout: Layout {
@@ -153,7 +177,7 @@ pub(super) fn detect(
             kind,
             extra,
             ids,
-            ids_mixed_sign,
+            ids_note,
         },
         data_start: widen(data_start),
         lines_before,
@@ -282,34 +306,41 @@ fn default_pair(header: Option<&[String]>) -> (ColumnSelector, ColumnSelector) {
     (ColumnSelector::Index(s), ColumnSelector::Index(t))
 }
 
-/// The id type of the sources and targets of `rows`, and whether it is text because
-/// they mix negative integers with integers above `i64::MAX`.
+/// The id type of the sources and targets of `rows`, and why it is text when each of them
+/// is a decimal integer.
 fn guess_ids(
     rows: &[(usize, &[u8])],
     delimiter: Option<u8>,
     source: usize,
     target: usize,
-) -> (IdType, bool) {
-    let all = |fits: &dyn Fn(&[u8]) -> bool| {
-        rows.iter().all(|(_, line)| {
-            let mut fits_all = true;
-            let mut at = 0;
-            fields(line, delimiter, |f| {
-                if at == source || at == target {
-                    fits_all &= fits(f.value(line));
+) -> (IdType, Option<String>) {
+    let (mut all_unsigned, mut all_signed, mut all_integers) = (true, true, true);
+    let mut zero = None;
+    for (_, line) in rows {
+        let mut at = 0;
+        fields(line, delimiter, |f| {
+            if at == source || at == target {
+                let id = f.value(line);
+                let (fits_u64, signed) = (unsigned(id).is_ok(), signed(id));
+                all_unsigned &= fits_u64;
+                all_signed &= signed.is_ok();
+                if signed == Err(ProblemKind::LeadingZero) {
+                    zero.get_or_insert_with(|| leading_zero(Some(id)));
+                } else {
+                    all_integers &= fits_u64 || signed.is_ok();
                 }
-                at += 1;
-            });
-            fits_all
-        })
-    };
-    let fits_u64 = |f: &[u8]| decimal(f).is_ok();
-    let fits_i64 = |f: &[u8]| signed(f).is_ok();
-    if all(&fits_u64) {
-        (IdType::Integer, false)
-    } else if all(&fits_i64) {
-        (IdType::Signed, false)
+            }
+            at += 1;
+        });
+    }
+    if all_unsigned {
+        (IdType::Integer, None)
+    } else if all_signed {
+        (IdType::Signed, None)
     } else {
-        (IdType::String, all(&|f| fits_u64(f) || fits_i64(f)))
+        let note = zero.unwrap_or_else(|| {
+            "negative and above 2^63 - 1: no 64-bit integer type holds both".to_owned()
+        });
+        (IdType::String, all_integers.then_some(note))
     }
 }

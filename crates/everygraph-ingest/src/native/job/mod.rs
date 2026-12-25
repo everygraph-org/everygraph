@@ -61,7 +61,7 @@ use crate::text::{PlainCopy, ReaderBytes, SCRATCH_IN_MEMORY, TextReader};
 /// Everygraph kept.
 const VERSIONS: [(BuildPhase, u64); 3] = [
     (BuildPhase::Reading, 1),
-    (BuildPhase::Identifiers, 3),
+    (BuildPhase::Identifiers, 4),
     (BuildPhase::Building, 1),
 ];
 

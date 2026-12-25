@@ -61,15 +61,19 @@ impl From<&str> for ColumnSelector {
 pub enum IdType {
     /// From the sources and targets of the first lines: [`IdType::Integer`] if each
     /// is a decimal integer below 2^64, else [`IdType::Signed`] if each is a decimal
-    /// integer that fits in an `i64`, else [`IdType::String`]. A column that mixes
-    /// negative integers with integers above `i64::MAX` is text: no 64-bit integer type
-    /// holds both ([`Layout::ids_note`]).
+    /// integer that fits in an `i64`, else [`IdType::String`]. Two columns of decimal
+    /// integers are text too ([`Layout::ids_note`]): one with an integer that starts
+    /// with a zero (`00100`; not `0` or `-0`), which is another identifier than `100`,
+    /// and one that mixes negative integers with integers above `i64::MAX`, which no
+    /// 64-bit integer type holds.
     #[default]
     Auto,
-    /// Decimal integers below 2^64. A larger value is an invalid row, never wrapped.
+    /// Decimal integers below 2^64. A larger value is an invalid row, never wrapped, and
+    /// so is one that starts with a zero, never read as the integer without it.
     Integer,
     /// Decimal integers from `i64::MIN` to `i64::MAX`, a negative one with a leading
-    /// `-`. A value outside is an invalid row.
+    /// `-`. A value outside is an invalid row, and so is one whose digits start with a
+    /// zero, but `0` and `-0`.
     Signed,
     /// Hexadecimal integers below 2^64, with or without a `0x` prefix. Wider
     /// hexadecimal keys (addresses, hashes) are read as [`IdType::String`]; the id
@@ -200,18 +204,16 @@ pub struct Layout {
     pub extra: Vec<usize>,
     /// [`IdType::Integer`], [`IdType::Signed`], [`IdType::Hex`] or [`IdType::String`].
     pub ids: IdType,
-    /// Whether [`IdType::Auto`] chose [`IdType::String`] because the first lines mix
-    /// negative integers with integers above `i64::MAX`. The dictionary then keeps
-    /// every key as text, so that no key of either sign is an invalid row.
-    pub ids_mixed_sign: bool,
+    /// Why [`IdType::Auto`] chose [`IdType::String`] for a column of decimal integers.
+    /// The dictionary then keeps every key as text, so that none is an invalid row.
+    pub(super) ids_note: Option<String>,
 }
 
 impl Layout {
     /// Why the identifiers are read as they are, when the summary must say it.
     #[must_use]
-    pub fn ids_note(&self) -> Option<&'static str> {
-        self.ids_mixed_sign
-            .then_some("negative and above 2^63 - 1: no 64-bit integer type holds both")
+    pub fn ids_note(&self) -> Option<&str> {
+        self.ids_note.as_deref()
     }
 
     /// The name of a column in messages: its header name, else `column N` (from 1).

@@ -7,11 +7,12 @@ use std::ops::Range;
 use everygraph_core::widen;
 
 use super::{
-    Batch, Delimiter, IdType, Layout, Problem, ProblemKind, TextOptions, TimeUnit, find, time,
+    Batch, Delimiter, IdType, Layout, LeadingZeros, Problem, ProblemKind, TextOptions, TimeUnit,
+    find, time,
 };
 
 /// Bytes of a line kept as the excerpt of a problem.
-const EXCERPT: usize = 160;
+pub(super) const EXCERPT: usize = 160;
 
 /// Ids of a column of a [`Batch`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,13 +298,27 @@ pub(super) fn decimal(b: &[u8]) -> Result<u64, ProblemKind> {
     }
 }
 
-/// A decimal integer that fits in an `i64`, a negative one with a leading `-`.
+/// An identifier read as a decimal integer below 2^64: one that starts with a zero, but
+/// `0`, is refused, since it is another identifier than the integer without the zero.
+pub(super) fn unsigned(b: &[u8]) -> Result<u64, ProblemKind> {
+    match b {
+        [b'0', rest @ ..] if !rest.is_empty() => Err(if rest.iter().all(u8::is_ascii_digit) {
+            ProblemKind::LeadingZero
+        } else {
+            ProblemKind::NotAnInteger
+        }),
+        _ => decimal(b),
+    }
+}
+
+/// An identifier read as a decimal integer that fits in an `i64`, a negative one with a
+/// leading `-`. Its digits do not start with a zero, as those of [`unsigned`]; `-0` is 0.
 pub(super) fn signed(b: &[u8]) -> Result<i64, ProblemKind> {
     let (negative, digits) = match b.strip_prefix(b"-") {
         Some(digits) if !digits.is_empty() => (true, digits),
         _ => (false, b),
     };
-    let magnitude = decimal(digits).map_err(|e| match e {
+    let magnitude = unsigned(digits).map_err(|e| match e {
         ProblemKind::TooLarge => ProblemKind::OutsideI64,
         e => e,
     })?;
@@ -373,6 +388,7 @@ pub(super) struct Partial {
     room: usize,
     pub(super) lines: u64,
     pub(super) invalid: u64,
+    pub(super) leading_zeros: LeadingZeros,
     /// Line numbers from 0, relative to the part.
     pub(super) problems: Vec<Problem>,
 }
@@ -384,6 +400,7 @@ impl Partial {
             room,
             lines: 0,
             invalid: 0,
+            leading_zeros: LeadingZeros::default(),
             problems: Vec::new(),
         }
     }
@@ -599,6 +616,10 @@ impl CompiledLayout {
                     }
                     let rows = part.batch.len();
                     if let Err(reject) = self.row(line, &mut fields, &mut part.batch) {
+                        if reject.0 == ProblemKind::LeadingZero {
+                            part.leading_zeros.rows += 1;
+                            part.leading_zeros.identifiers += self.leading_zeros(line, &fields);
+                        }
                         truncate(&mut part.batch, rows);
                         self.reject(part, line_no, reject, line);
                     }
@@ -684,16 +705,21 @@ impl CompiledLayout {
         Ok(())
     }
 
+    /// The identifiers of `line` that start with a zero.
+    fn leading_zeros(&self, line: &[u8], fields: &[Field]) -> u64 {
+        let zero = |c: usize| signed(fields[c].value(line)) == Err(ProblemKind::LeadingZero);
+        let other = self.target != self.source && zero(self.target);
+        u64::from(zero(self.source)) + u64::from(other)
+    }
+
     fn id(&self, line: &[u8], field: Field, out: &mut Ids) -> Result<(), ProblemKind> {
         match out {
             Ids::Integer(ids) => ids.push(match self.ids {
                 IdType::Hex => hex(field.value(line))?,
-                _ => decimal(field.value(line)).map_err(|e| {
-                    if signed(field.value(line)).is_ok() {
-                        ProblemKind::Negative
-                    } else {
-                        e
-                    }
+                _ => unsigned(field.value(line)).map_err(|e| match signed(field.value(line)) {
+                    Ok(_) => ProblemKind::Negative,
+                    Err(ProblemKind::LeadingZero) => ProblemKind::LeadingZero,
+                    Err(_) => e,
                 })?,
             }),
             Ids::Signed(ids) => ids.push(signed(field.value(line))?),
