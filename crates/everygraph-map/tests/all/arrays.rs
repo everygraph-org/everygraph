@@ -172,6 +172,13 @@ fn a_map_without_a_matrix_passes() {
     }
 }
 
+/// The bits of the map positions end with their last word.
+#[test]
+fn a_map_of_64_nodes_passes() {
+    let rows = [(0, RegionKind::Root, 64), (0, RegionKind::Community, 64)];
+    verify(bare(&rows).write(64)).unwrap();
+}
+
 #[test]
 fn a_region_covers_a_tile_from_its_first_zoom_on() {
     verify(covered_from(1).build()).unwrap();
