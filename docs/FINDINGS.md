@@ -1489,9 +1489,8 @@ projection.
   modularity of the plain one, bit for bit (test).
 - **The loss at the drawn top** is that of the super level where there is one (web-google,
   roadnet-ca, the small hub-heavy graph) and of the aggregate under the root elsewhere. The
-  small hub-heavy graph has no groups to find: 2,327 communities cover 90% of its nodes, no
-  resolution meets the cover rule, and the super level it takes puts nearly everything in
-  one group.
+  small hub-heavy graph has no groups to find: 2,327 communities cover 90% of its nodes,
+  and at half the resolution, which meets the cover rule, nearly everything is one group.
 - **Hash** over parent, kind and leaf: the same at 1, 8 and 16 threads, the last with a
   budget (1.5 times the one-thread peak; 3.8 and 6.5 times it on the hub-heavy graphs, where
   every worker needs a table for all the neighbours of a hub), and `verify --deep`
