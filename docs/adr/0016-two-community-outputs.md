@@ -203,4 +203,4 @@ Idle, 16 threads, async Leiden unless noted (FINDINGS § B2 "Hierarchy for the m
 
 ## Closed by
 
-Productionized in #63.
+#280 (the map tree of Friendster inside its budget); the rest is built (#63).
