@@ -18,7 +18,7 @@ use everygraph_engine::planner::{
 use everygraph_engine::run::{
     Call, Column, FileAdjacency, RunError, Session, Table, execute, kept, store, stored,
 };
-use everygraph_format::container::{Container, Provenance, Writer};
+use everygraph_format::container::{Container, ContainerError, Provenance, Writer};
 use everygraph_ingest::build::{self, BuildOptions, Duplicates, GraphOptions, SelfLoops, Silent};
 use everygraph_ingest::graph::Graph as Opened;
 use everygraph_ingest::ids::MemoryScratch;
@@ -675,6 +675,12 @@ fn a_column_that_the_plan_accepts_never_fails_as_a_damaged_file() {
         assert_eq!(doc["cause"]["cannot"], "weights_too_far_apart");
         assert_eq!(doc["column"], "amount");
         assert_eq!(refusal.when, RefusedAt::Checkpoint);
+        // The way that keeps the weights comes first, where there is one.
+        let ways = doc["cause"]["ways"].as_array().unwrap().iter();
+        let sets = ways.map(|w| w["change"]["parameters"].to_string());
+        let mut expected = vec![r#"{"precision":"full"}"#, r#"{"weight":"pairs"}"#];
+        expected.drain(..usize::from(precision == "full"));
+        assert_eq!(sets.collect::<Vec<_>>(), expected);
     }
 }
 
@@ -750,14 +756,18 @@ fn a_large_graph_is_weighed_by_its_own_rows_in_every_task() {
 }
 
 /// `file` with the result `table` of `call` stored in it.
-fn with_result(file: &File, call: &Call, table: &Table) -> Container<MemorySource<Vec<u8>>> {
+fn with_result(
+    file: &File,
+    call: &Call,
+    table: &Table,
+) -> Result<Container<MemorySource<Vec<u8>>>, RunError> {
     let bytes = file.graph.container().source().as_slice().unwrap();
     let mut writer = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
     let graph = (writer.graph_identity().unwrap(), file.graph.directed());
     let (about, memory) = (Provenance::default(), Memory::unlimited());
-    store(&mut writer, call, graph, &about, table, &memory).unwrap();
+    store(&mut writer, call, graph, &about, table, &memory)?;
     writer.commit().unwrap();
-    Container::open(writer.into_sink()).unwrap()
+    Ok(Container::open(writer.into_sink()).unwrap())
 }
 
 /// A result names the column of the pairs that it depends on as an input
@@ -805,7 +815,7 @@ fn a_stored_result_is_served_to_the_weight_that_it_read_and_names_its_column() {
         let section = |name: &str| format!("adjacency.out.pair/arrow/{name}");
         let counted = (rule == Sum).then(|| section("edges"));
         for (asked, input) in [(0, None), (1, counted), (own, Some(section(name)))] {
-            let kept = with_result(&file, calls[asked], &file.run(calls[asked]));
+            let kept = with_result(&file, calls[asked], &file.run(calls[asked])).unwrap();
             let [listed] = &kept.results().unwrap()[..] else {
                 panic!("one result");
             };
@@ -844,11 +854,57 @@ fn a_result_that_does_not_name_the_column_it_should_have_read_is_not_served() {
         g.semantics.duplicates = rule;
         let file = file(&g, true);
         let mut table = file.run(&edges);
-        table.input = None;
-        let older = with_result(&file, &edges, &table);
+        table.inputs.clear();
+        let older = with_result(&file, &edges, &table).unwrap();
         let served = stored(&older, &edges, false, g.n, &Memory::unlimited()).unwrap();
         assert_eq!(served.is_some(), right, "{rule:?}");
         let facts = kept(&older, &edges, false, g.n).unwrap();
         assert_eq!(facts.is_some(), right, "{rule:?}");
+    }
+}
+
+/// A result is of the values that its run read: it is not stored in a file that replaced
+/// that one and holds the same graph, by its identity, with other values of the column,
+/// be it one of the input or the number of rows summed into each pair.
+///
+/// It fails when the digest of the column is taken from the file that is written.
+#[test]
+fn a_result_is_not_stored_beside_other_values_of_a_column_that_it_read() {
+    let pagerank = everygraph_engine::call("pagerank", []).unwrap();
+    let summed = |rows| {
+        let mut g = graph("counts", false, rows);
+        g.semantics.duplicates = oracle::Duplicates::Sum;
+        file(&g, true)
+    };
+    let weighted = |values: [f64; 2]| {
+        let mut g = graph("values", false, &[(0, 1), (1, 2)]);
+        g.weight = Some(values.to_vec());
+        file(&g, true)
+    };
+    for (call, read, now) in [
+        (
+            pagerank.with("weight", Value::Choice("edges")).unwrap(),
+            summed(&[(0, 1), (0, 1), (0, 1), (0, 1), (1, 2)]),
+            summed(&[(0, 1), (1, 2)]),
+        ),
+        (
+            by_column(&pagerank, "amount"),
+            weighted([4.0, 1.0]),
+            weighted([1.0, 1.0]),
+        ),
+    ] {
+        let identity = |f: &File| f.graph.container().graph_identity().unwrap();
+        assert_eq!(identity(&read), identity(&now));
+        let table = read.run(&call);
+        let refused = with_result(&now, &call, &table);
+        assert!(
+            matches!(
+                refused,
+                Err(RunError::Stored(ContainerError::InvalidResult(_)))
+            ),
+            "{:?}",
+            call.weight()
+        );
+        with_result(&read, &call, &table).unwrap();
     }
 }

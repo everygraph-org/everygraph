@@ -419,7 +419,12 @@ pub fn execute_then<S: ByteSource + Sync, T>(
             in_lists: plan.reads(Representation::InLists),
         };
         let mut table = Table::new(call.result(shape), ran.output, lists.index.nodes())?;
-        table.input = weights::input(lists.file, call, lists.directed)?;
+        // The digests are those of the file that the run read: the one at its path when the
+        // result is stored may be another.
+        if let Some(column) = weights::input(lists.file, call, lists.directed)? {
+            let digest = lists.file.column_digest(&column)?;
+            table.inputs.push((column, digest));
+        }
         let end = clock.map(read);
         let cpu = match (first, end) {
             (Some((_, Some(a))), Some((_, Some(b)))) => Some(b.saturating_sub(a)),

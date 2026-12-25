@@ -2770,9 +2770,10 @@ Nothing was changed.
   no weight may be, `negative_weights`, `nan_weights`, `infinite_weights`,
   `weights_too_large` or `weights_too_small`, a total out of range, or
   `weights_too_far_apart`, found by the run; `docs/spec/graph-semantics.md` § 2.7) and
-  `not_kept`. Its `ways` are the ways forward in the order of `ways_forward`: what each `change`s (a budget, threads or both, a machine,
-  the default, a parameter's lighter value, other parameters), what it gives (`note`)
-  and what the run may still need beyond it (`then`).
+  `not_kept`. Its `ways` are the ways forward in the order of `ways_forward`: what each
+  `change`s (a budget, threads or both, a machine, the default, a parameter's lighter
+  value, other parameters), what it gives (`note`) and what the run may still need beyond
+  it (`then`).
 
 ```json
 {

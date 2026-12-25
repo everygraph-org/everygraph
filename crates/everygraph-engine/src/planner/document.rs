@@ -155,21 +155,31 @@ impl Refusal {
 /// An operation that this graph, or this version, cannot run, with the way forward its
 /// entry declares.
 pub(super) fn unsupported(call: &Call, cannot: CannotRun) -> Refusal {
-    let ways = match cannot {
-        CannotRun::Declared(u) if !u.instead.is_empty() => vec![Way {
-            change: Change::Instead(u.instead),
-            note: WayNote::Gives(u.gives),
-            then: StillNeeds::Nothing,
-            needs_bytes: None,
-        }],
-        CannotRun::BadWeights(_) => vec![Way {
-            change: Change::Instead(&[("weight", Literal::Choice("pairs"))]),
-            note: WayNote::Gives("each pair weighs 1"),
-            then: StillNeeds::Nothing,
-            needs_bytes: None,
-        }],
-        _ => Vec::new(),
+    let instead = |set, gives| Way {
+        change: Change::Instead(set),
+        note: WayNote::Gives(gives),
+        then: StillNeeds::Nothing,
+        needs_bytes: None,
     };
+    let mut ways = Vec::new();
+    match cannot {
+        CannotRun::Declared(u) if !u.instead.is_empty() => ways.push(instead(u.instead, u.gives)),
+        CannotRun::BadWeights(bad) => {
+            // The 64-bit state holds weights much farther apart, and keeps them.
+            let low = call.args().value("precision") == Some(&Arg::Choice("low"));
+            if bad == BadWeights::TooFarApart && low {
+                ways.push(instead(
+                    &[("precision", Literal::Choice("full"))],
+                    "64-bit state, which holds weights farther apart",
+                ));
+            }
+            ways.push(instead(
+                &[("weight", Literal::Choice("pairs"))],
+                "each pair weighs 1",
+            ));
+        }
+        _ => {}
+    }
     let error = match cannot {
         CannotRun::BadWeights(_) => "InvalidInput",
         _ => "Unsupported",

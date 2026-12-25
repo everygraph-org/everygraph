@@ -267,16 +267,15 @@ fn find<'f, S: ByteSource>(
 
 /// Adds `table` to `writer` as the result of `call` on the graph `graph` it was computed
 /// on, a graph that is `directed` or not, with `about` for the engine and the times, the
-/// column that it weighed the pairs by as an input ([`Table::input`]), and the facts of
-/// `table`; [`Writer::commit`] makes it stored. It is keyed as [`stored`] finds it. The
+/// columns that it read as its inputs ([`Table::inputs`]), and the facts of `table`; [`Writer::commit`] makes it stored. It is keyed as [`stored`] finds it. The
 /// validity bitmap of one batch of a nullable column is held in `memory`.
 ///
 /// # Errors
 ///
 /// [`RunError::Stored`] with [`ContainerError::InvalidResult`] when `table` has another
 /// schema than the one the file keeps for `call`, or when the writer's file holds
-/// another graph than `graph` (it was replaced during the run) or a column without a
-/// digest, and the other errors of [`Writer::begin_result`] and
+/// another graph than `graph` or other values of a column that `table` read (it was
+/// replaced during the run), or `table` read a column without a digest, and the other errors of [`Writer::begin_result`] and
 /// [`Writer::result_column`]; [`RunError::Kernel`] when the bitmap does not fit `memory`.
 pub fn store<K: ByteSink>(
     writer: &mut Writer<K>,
@@ -299,8 +298,7 @@ pub fn store<K: ByteSink>(
             .into_iter()
             .map(|(k, v)| (format!("{FACTS}{k}"), v)),
     );
-    if let Some(column) = &table.input {
-        let digest = writer.column_digest(column)?;
+    for (column, digest) in &table.inputs {
         let digest = digest.ok_or(ContainerError::InvalidResult(
             "a result of a column without a digest",
         ))?;

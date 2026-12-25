@@ -328,7 +328,9 @@ lists (rule R8 of `docs/research/review-2026-12/r9-dynamic/synthesis.md` § 3):
 
 - a property column: `name` its column section (`<scope>/arrow/<column>`; for a column of
   the in-adjacency, the same column of the out-adjacency), `bytes` 0, `modified` not
-  known, `algorithm` `"eg-column"`, `digest` the column's 32-byte digest;
+  known, `algorithm` `"eg-column"`, `digest` the column's 32-byte digest in the file that
+  the operation read, which another may have replaced by the time the result is stored: a
+  writer does not add a result to a file whose column has another digest;
 - a section of the file, a stored result above all, in the order the operation read them
   (a layout reads a hierarchy, a hierarchy a community partition): `name` the section it
   read, `bytes` its length, `modified` not known, `algorithm` `"eg-section"`, `digest`
