@@ -13,7 +13,9 @@ of the kernel is checked against a term, and a run under a tight limit checks th
 (decisions 2, 3, 5, 6 and 8; Evidence, "The check of each term" and "The tight-limit
 run"). 2026-12-24, by #916 (freed small blocks held): the no-OOM suite compares the
 process's anonymous memory with the ledger and the kept blocks at the same moment
-(decision 5)
+(decision 5). 2026-12-25, by the same issue: the kept blocks leave room for the whole
+reserve of each call, not for the process's part alone (decision 5; Evidence, "The kept
+blocks beside a call's reserve"); no term and no smallest budget changes
 
 ## Context
 
@@ -148,9 +150,15 @@ goes, and verified on named systems.**
    That part is checked by the no-OOM suite against the fixed part, twice: the heap
    that the allocator counts beyond the ledger, and at each moment the process's
    anonymous memory beyond the ledger and the freed blocks that the page backend keeps.
-   Those blocks are inside the budget: the root ledger has them given back before a
-   reservation would pass its limit. In every cell of the validation matrix it is
-   checked by the anonymous peak against the budget ("the process within its budget").
+   Those blocks are inside the budget less the reserve: the root ledger holds the
+   process's part of the reserve, and from a call's admission the rest of the call's
+   (its threads and the two terms), and has blocks given back before what it holds and
+   they would pass its limit. The term of the page tables counts the most that the call
+   can hold within its budget, not the peak of its plan, where an elastic holder is at
+   its least. When the call ends, its threads' part goes; what the file holds (decision
+   3) stays held until the call's result is dropped. In every cell of the validation
+   matrix it is checked by the anonymous peak against the budget ("the process within
+   its budget").
 6. **Checked as a whole, and watched.** On Linux:
    - *The tight-limit run.* The validation matrix runs each cold cell of the planner's
      choice (ADR 0030 says which cells are cold) a second time, at the same budget and
@@ -353,6 +361,15 @@ goes, and verified on named systems.**
   from a file of 4 to 8 GB up, and on 16 threads from 12 to 22 GB (arithmetic: a
   margin of 18.9 MB and of 50.3 MB against `m / 235` for both terms and `m / 435` for
   the index).
+- **The kept blocks beside a call's reserve** (exploratory, PR 979; a loaded host; one
+  process alone in a control group whose limit is the budget, the file out of the page
+  cache). PageRank, 2 iterations, on wdc-host-2012 (a file of 10.9 GB) on the map on 8
+  threads at 3,425,599,097 bytes, a threshold that the planner names, 50 runs of each
+  version in turn. While the root held only the process's part of the reserve, the
+  kernel killed 8 runs: the anonymous peak was 3,388.1 to 3,397.9 MB beside 29.3 to
+  30.2 MB of the kernel's memory, where the budget less the call's reserve is
+  3,339.2 MB. With the whole reserve held it killed none, and the anonymous peak was
+  3,231.2 to 3,240.7 MB beside a ledger's peak of 3,229.0 to 3,238.2 MB.
 - **The monitor's readings come early.** On the tracer's Leiden case under 16 GiB the
   file refaults passed the file's size at 65.6 s and the kill came at 559.8 s
   (#566, the replay of 2026-12-06; one run).
@@ -364,10 +381,6 @@ goes, and verified on named systems.**
 
 Not measured:
 
-- The kept blocks in the room of a call's reserve. The product's root holds back only the
-  process's 16 MiB, so the ledger and the kept blocks can take the threads' part and the
-  two terms. The suite's root holds back the whole reserve and cannot show it
-  (#916).
 - Any file system but ext4, any Linux kernel but 6.12 at scale, pages above 4 KiB on
   Linux, a file above 10.7 GB.
 - What a streamed plan still maps (its indexes), and the index that a buffered window

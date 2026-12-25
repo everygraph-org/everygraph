@@ -39,14 +39,15 @@
 //! # One ledger per process
 //!
 //! The budget is the process's (ADR 0031, "Promise 2"). A process makes one root
-//! [`Budget`], of the budget less the [`reserve`] (`docs/ux-contract.md` P-21), and
-//! every graph and every call reserves from it: a call through a
-//! [`Budget::within`] the root, which claims the call's plan before any work, so that a
-//! call that does not fit beside the others is refused before it starts. The command
-//! line and the Python module do this. A Rust program that embeds the engine gets the
-//! same guarantee when it does the same: one root for the process, of its budget less
-//! the reserve, with `everygraph_io::PAGES` as its pages, and every call within it.
-//! Memory the program allocates itself is not the engine's and is not counted.
+//! [`Budget`] of it, which holds the process's part of the [`reserve`]
+//! (`docs/ux-contract.md` P-21), and every graph and every call reserves from it: a call
+//! through a [`Budget::within`] the root, which claims the call's plan with its own part
+//! of the reserve ([`Claim`]) before any work, so that a call that does not fit beside
+//! the others is refused before it starts. The command line and the Python module do
+//! this. A Rust program that embeds the engine gets the same guarantee when it does the
+//! same: one root for the process (`everygraph_engine::planner::process_ledger`), with
+//! `everygraph_io::PAGES` as its pages, and every call admitted into it. Memory the
+//! program allocates itself is not the engine's and is not counted.
 //!
 //! # Where the buffers come from
 //!
@@ -73,7 +74,7 @@ mod reserve;
 mod system;
 pub mod untracked;
 
-pub use budget::{Budget, MemoryReport, PurposeUsage};
+pub use budget::{Budget, Claim, MemoryReport, PurposeUsage};
 pub use reserve::{FileBytes, PROCESS_ITSELF, PROCESS_RESERVE, ledger_within, reserve};
 pub use system::{MemoryProbe, SystemMemory};
 
@@ -127,10 +128,11 @@ pub struct Pages {
 /// blocks an allocator keeps after they are freed, to give them out again without fresh
 /// page faults, and the bytes written to files and not yet on the drive, which the
 /// kernel can drop once they are. A root [`Budget`] counts them as held: it gives some
-/// back before a reservation would take the ledger and them together above its limit.
+/// back before a reservation would take what it holds and them together above its limit.
 ///
 /// Between reservations, what is kept must not grow above the room the root's limit
-/// leaves beside what its ledger holds (a claim not used yet is not held). The root tells
+/// leaves beside what the root holds: what is reserved in it, and the reserve of each
+/// [`Claim`], but not the rest of a claim not used yet. The root tells
 /// its limit and each change of what it holds, never a room: the pages keep the sum of
 /// the changes, which is the same in whatever order threads make them, and read the room
 /// when they need it. A change that holds more is told before its reservation returns;
@@ -154,13 +156,13 @@ pub trait Kept: Sync {
         let _ = limit;
     }
 
-    /// The root holds `bytes` more.
+    /// The root holds `bytes` more: a reservation, or the reserve of a call.
     fn held(&self, bytes: u64) {
         let _ = bytes;
     }
 
-    /// The root holds `bytes` fewer: a release, or the root left these pages or was
-    /// dropped.
+    /// The root holds `bytes` fewer: a release, the end of a call, or the root left these
+    /// pages or was dropped.
     fn freed(&self, bytes: u64) {
         let _ = bytes;
     }
@@ -292,12 +294,12 @@ pub trait MemoryAccountant: Send + Sync {
         Pages::HEAP
     }
 
-    /// Lowers what the accountant has claimed of a larger ledger to `bytes`, or to what
-    /// it has reserved when that is more, and gives that ledger the rest at once
-    /// ([`Budget::within`]). A claim is never raised. An accountant with no claim does
-    /// nothing.
-    fn trim_claim(&self, bytes: u64) {
-        let _ = bytes;
+    /// Lowers what the accountant has claimed of a larger ledger to `claim`, or to what
+    /// it has reserved when that is more than the claim's ledger, and gives that ledger
+    /// the rest at once ([`Budget::within`]). Neither part of a claim is ever raised. An
+    /// accountant with no claim does nothing.
+    fn trim_claim(&self, claim: Claim) {
+        let _ = claim;
     }
 }
 
