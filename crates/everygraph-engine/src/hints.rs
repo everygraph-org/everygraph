@@ -9,6 +9,8 @@
 //! current version, no changed input, a row per node). A count that no such result gives is
 //! unknown, never 0 and never guessed.
 
+use std::sync::Arc;
+
 use everygraph_core::ByteSource;
 use everygraph_format::container::{
     Container, ContainerError, FACTS, Form, GraphIdentity, Provenance,
@@ -32,11 +34,12 @@ pub struct Hint {
 /// `None` where none gives one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hints {
-    /// The columns of the file with a number per pair
-    /// ([`PairColumns::columns`](crate::weights::PairColumns::columns)). A call that weighs a pair is planned
-    /// with them: a plan without them has no column to name, and does not run on a graph
-    /// whose rows are summed.
-    pub pairs: Vec<PairColumn>,
+    /// The columns of the file with a number per pair ([`PairColumns::columns`]). A call that
+    /// weighs a pair is planned with them: a plan without them has no column to name, and
+    /// does not run on a graph whose rows are summed.
+    ///
+    /// [`PairColumns::columns`]: crate::weights::PairColumns::columns
+    pub pairs: Arc<[PairColumn]>,
     /// The nodes of the largest (weak) component: `largest` of a `components()` result.
     pub largest_component: Option<Hint>,
     /// The levels of a breadth-first search, the most seen: its `hops`, and one. A

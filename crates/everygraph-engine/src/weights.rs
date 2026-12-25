@@ -15,7 +15,7 @@
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use everygraph_core::{
     ByteSource, Memory, MemoryError, MemoryKind, NodeArray, NodeId, Reservation, index, par, widen,
@@ -89,7 +89,7 @@ const LARGEST: f64 = f64::from_bits((1023 + 1022) << 52);
 /// reads, with their layouts: read once, when the file is opened, and held for as long.
 #[derive(Debug)]
 pub struct PairColumns {
-    columns: Vec<PairColumn>,
+    columns: Arc<[PairColumn]>,
     /// Of each column, by the entries of the out- and of the in-lists; `None` for one that
     /// is damaged, or that the file does not hold.
     layouts: Vec<[Option<ColumnLayout>; 2]>,
@@ -143,7 +143,7 @@ impl PairColumns {
             layouts.push([out, inn]);
         }
         Ok(Self {
-            columns,
+            columns: columns.into(),
             layouts,
             held,
         })
@@ -151,7 +151,7 @@ impl PairColumns {
 
     /// What the planner reads of each.
     #[must_use]
-    pub fn columns(&self) -> &[PairColumn] {
+    pub fn columns(&self) -> &Arc<[PairColumn]> {
         &self.columns
     }
 
@@ -296,10 +296,6 @@ impl Extent {
 
 /// What `parse` makes of section `name` of `file`, a layout (a few numbers for each batch
 /// of 2^26 rows or fewer) or statistics (112 bytes), read whole within `held`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "at most 16 MiB, reserved in `held` just before"
-)]
 fn parsed<S: ByteSource, T>(
     file: &Container<S>,
     name: &str,
@@ -311,21 +307,21 @@ fn parsed<S: ByteSource, T>(
         return Err(ColumnError::TooLarge("a layout over 16 MiB").into());
     }
     let before = held.bytes();
-    let read = before + PARSE * section.len();
-    held.try_resize(read).map_err(MemoryError::from)?;
-    let mut bytes = vec![0; index(section.len())];
-    let parsed = match section.read_at(0, &mut bytes) {
-        Ok(()) => parse(&bytes),
+    let parsing = before + PARSE * section.len();
+    held.try_resize(parsing).map_err(MemoryError::from)?;
+    let mut bytes = NodeArray::try_from_fn(held.memory(), LAYOUTS, index(section.len()), |_| 0)?;
+    let bytes = one_segment_mut(&mut bytes)?;
+    let parsed = match section.read_at(0, bytes) {
+        Ok(()) => parse(bytes),
         Err(e) => Err(e.into()),
     };
-    drop(bytes);
     held.try_resize(before).map_err(MemoryError::from)?;
     Ok(parsed?)
 }
 
-/// The most that reading a layout holds, in lengths of its section: its bytes, what it is
-/// parsed to, and what the column's framing takes beside it.
-const PARSE: u64 = 4;
+/// The most that parsing a layout holds beside its bytes, in lengths of its section: what
+/// it is parsed to, and what the column's framing takes beside it.
+const PARSE: u64 = 3;
 
 /// The layout of the column of these `names`, held in `held` with what a reader of the
 /// column frames it with: at most the length of its section each.

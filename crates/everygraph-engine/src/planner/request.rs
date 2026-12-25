@@ -3,6 +3,7 @@
 //! What a plan is made from: what was asked, and what the graph file and the machine say.
 
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use everygraph_core::{
     AccessHint, Budget, FileBytes, NoDirect, PROCESS_RESERVE, ReadMode, ReadModes, Rounding,
@@ -166,10 +167,9 @@ impl GraphFacts {
 
     /// The same graph, with `pairs`, the columns of its file, which the open file holds too.
     #[must_use]
-    #[expect(clippy::disallowed_methods, reason = "the names of a few columns")]
     pub fn with_pairs(mut self, pairs: &PairColumns) -> Self {
         self.held = self.held.saturating_add(pairs.held());
-        self.hints.pairs = pairs.columns().to_vec();
+        self.hints.pairs = Arc::clone(pairs.columns());
         self
     }
 

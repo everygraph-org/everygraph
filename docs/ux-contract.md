@@ -634,9 +634,9 @@ Rules for the lines:
     page cache under an earlier open can hold the index that its reserve does not count.
     Nor does a plan count the page tables of what a point query, an export or a view
     read through the map outside a call, or, after a kept result is served, the index
-    of that result's bytes. Nor does a plan on one graph count what the calls on another
-    open graph left held: a call on the second graph can be admitted into those bytes,
-    and the process can then hold more than its budget. A file system that serves a
+    of that result's bytes. The ledger holds what the calls on an open graph left held,
+    once for all of them and until the graph is closed, so a call on another graph is
+    never admitted into those bytes. A file system that serves a
     direct open through the page cache (ext4 with `data=journal`, fs-verity, inline
     data, or fscrypt without inline encryption; btrfs for compressed extents; f2fs for
     compressed, verity or inline-data files and fscrypt without inline encryption) is not

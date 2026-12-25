@@ -180,18 +180,19 @@ documents, nothing run):
 - **A call is admitted by one atomic grant from the ledger**, in the engine
   (`Plan::admit`), as DuckDB's buffer manager reserves memory for an operator and
   Spark's memory manager grants execution memory to a task. The session first drops what
-  the plan drops. Then one reservation takes all that the plan counts and the ledger
-  does not hold yet: the plan's peak, or the whole budget when the run is decided at
-  its checkpoint (step 1), where its need is not known before. At its checkpoint the run
-  lowers the reservation to the plan of what it counted, in one step, and the ledger has
-  the rest for other calls: a call decided at its checkpoint does not hold the process's
-  memory to its end. So two calls admitted at
-  once never both get memory that only one can have, and an admitted call is not refused
-  later because another call took its memory. When the ledger does not have the
-  reservation, another call took it since the plan was made: the call is planned again
-  in what the ledger had left, and runs on that plan (on fewer threads) or is refused
-  before any work with the smallest budget. The grant gives back what the run did not
-  use when the call ends. Every caller admits this way; none computes a claim.
+  the plan drops. Then the ledger reserves all that the plan counts and it does not hold
+  yet, for the session what the run reads of the graph file through the system (its page
+  tables and index stay until the file is closed), and for the run the rest: the plan's
+  peak, or the whole budget when the run is decided at its checkpoint (step 1), where
+  its need is not known before. At its checkpoint the run lowers the reservation to the
+  plan of what it counted, in one step, and the ledger has the rest for other calls: a
+  call decided at its checkpoint does not hold the process's memory to its end. So two
+  calls admitted at once never both get memory that only one can have, and an admitted
+  call is not refused later because another call took its memory. When the ledger does
+  not have the reservation, another call took it since the plan was made: the call is
+  planned again in what the ledger had left, and runs on that plan (on fewer threads) or
+  is refused before any work with the smallest budget. The grant gives back what the run
+  did not use when the call ends. Every caller admits this way; none computes a claim.
 - **Default budget:** `min(share × limit, available − reserve)`.
   - *The limit* is the memory the process may use: the cgroup or job-object limit if
     one is set, else the physical memory. *The share* is four fifths, DuckDB's default.

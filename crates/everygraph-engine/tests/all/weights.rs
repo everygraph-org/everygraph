@@ -8,9 +8,11 @@
 #![allow(clippy::disallowed_methods, reason = "test code: small graphs")]
 
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use everygraph_core::{Budget, ByteSource, Memory, MemorySource, NodeId, Rounding};
+use everygraph_core::{Budget, ByteSource, Memory, MemorySource, NodeId, ReadError, Rounding};
 use everygraph_engine::hints::Hints;
 use everygraph_engine::planner::{
     self, Force, GraphFacts, Machine, Origin, Plan, RefusedAt, Regime, Request, Tier,
@@ -118,8 +120,8 @@ fn graphs() -> Vec<Graph> {
 }
 
 /// A graph file that the ingest wrote from the rows of an oracle's graph, open.
-struct File {
-    graph: Opened<MemorySource<Vec<u8>>>,
+struct File<S: ByteSource = MemorySource<Vec<u8>>> {
+    graph: Opened<S>,
     pairs: PairColumns,
     facts: GraphFacts,
 }
@@ -183,7 +185,7 @@ fn file_of(g: &Graph, in_adjacency: bool, column: &str) -> File {
 }
 
 /// What the host tells the planner of an open graph file of `bytes` bytes.
-fn facts(graph: &Opened<MemorySource<Vec<u8>>>, pairs: &PairColumns, bytes: u64) -> GraphFacts {
+fn facts<S: ByteSource + Sync>(graph: &Opened<S>, pairs: &PairColumns, bytes: u64) -> GraphFacts {
     let memory = Memory::unlimited();
     let stats = graph.stats(&memory).unwrap();
     let mut facts = GraphFacts {
@@ -207,7 +209,7 @@ const MACHINE: Machine = Machine {
     pages: Rounding::NONE,
 };
 
-impl File {
+impl<S: ByteSource + Sync> File<S> {
     fn plan(&self, call: &Call, budget: u64, force: Force) -> Plan {
         let request = Request {
             memory: Some((budget, Origin::Argument)),
@@ -645,6 +647,98 @@ fn degrees_sum_the_values_that_cannot_weigh_a_pair() {
         f64::from_bits(column(&long.run(&by_column(&degrees, "amount")), "weighted")[0]),
         99_999.5
     );
+}
+
+/// A source that counts the reads that begin in one of the parts `watched`.
+struct Watched {
+    bytes: MemorySource<Vec<u8>>,
+    watched: Vec<Range<u64>>,
+    reads: AtomicU64,
+}
+
+impl ByteSource for Watched {
+    fn len(&self) -> u64 {
+        self.bytes.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        let watched = self.watched.iter().any(|part| part.contains(&offset));
+        self.reads.fetch_add(u64::from(watched), Relaxed);
+        self.bytes.read_at(offset, buf)
+    }
+
+    fn as_slice(&self) -> Option<&[u8]> {
+        self.bytes.as_slice()
+    }
+}
+
+/// The layouts and statistics of the columns of the pairs are read once, when the file is
+/// opened, in the budget of the open graph, which each plan counts; no plan and no run
+/// reads one again. The columns tell a file with other values of theirs from their own.
+///
+/// It fails when a run frames the column that it reads from the file, and when what the
+/// layouts hold is not reserved.
+#[test]
+fn the_layouts_of_the_columns_are_read_once_in_the_budget_of_the_graph() {
+    let of = |values: [f64; 3]| {
+        let mut g = graph("layouts", true, &[(0, 1), (1, 2), (2, 0)]);
+        g.weight = Some(values.to_vec());
+        file(&g, true)
+    };
+    let plain = of([4.0, 1.0, 2.5]);
+    let container = plain.graph.container();
+    let source = Watched {
+        bytes: MemorySource::new(container.source().as_slice().unwrap().to_vec()),
+        watched: (container.entries().iter())
+            .filter(|e| e.name.contains(".pair/layout/") || e.name.contains(".pair/stats/"))
+            .map(|e| e.offset..e.offset + e.len)
+            .collect(),
+        reads: AtomicU64::new(0),
+    };
+    let sections = source.watched.len() as u64;
+    let graph = Opened::open(source, &Memory::unlimited()).unwrap();
+    let reads = || graph.container().source().reads.load(Relaxed);
+
+    let budget = |bytes| Arc::new(Budget::new(bytes));
+    let none = PairColumns::of(graph.container(), &Memory::from(budget(0)));
+    assert!(matches!(none, Err(RunError::Kernel(_))));
+    let (held, before) = (budget(1 << 20), reads());
+    let pairs = PairColumns::of(graph.container(), &Memory::from(Arc::clone(&held))).unwrap();
+    // Each once, but for the statistics of the in-lists, which are those of the out-lists.
+    assert_eq!(reads() - before, sections - 1);
+    assert_eq!(held.used(), pairs.held());
+    assert!(pairs.held() > 0);
+
+    let bytes = ByteSource::len(graph.container().source());
+    let facts = facts(&graph, &pairs, bytes);
+    let unread = GraphFacts {
+        held: facts.held - pairs.held(),
+        ..facts.clone()
+    };
+    assert_eq!(unread.with_pairs(&pairs).held, facts.held);
+    let opened = File {
+        graph,
+        pairs,
+        facts,
+    };
+    let before = opened.graph.container().source().reads.load(Relaxed);
+    for name in ["pagerank", "communities", "degrees"] {
+        let call = by_column(&everygraph_engine::call(name, []).unwrap(), "amount");
+        let bits = |table: &Table| -> Vec<_> {
+            (table.columns())
+                .map(|(spec, ..)| column(table, spec.name))
+                .collect()
+        };
+        assert_eq!(bits(&opened.run(&call)), bits(&plain.run(&call)), "{name}");
+    }
+    let after = opened.graph.container().source().reads.load(Relaxed);
+    assert_eq!(after, before);
+
+    let other = of([4.0, 1.0, 2.0]);
+    let same = of([4.0, 1.0, 2.5]);
+    let pairs = &plain.pairs;
+    assert!(pairs.are_of(plain.graph.container(), same.graph.container()));
+    assert!(!pairs.are_of(plain.graph.container(), other.graph.container()));
 }
 
 /// The weight that a graph was read with is the default of a plan's document, which shows
