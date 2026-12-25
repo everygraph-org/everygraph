@@ -186,7 +186,7 @@ metrics; `hcls` is the lab's layout of amendment 1, on the same tree; DRGraph as
 |---|--:|--:|--:|--:|--:|--:|
 | lj, product | 0.305 | 0.194 | 0.082 | 0.802 | −0.04 | 1.11 |
 | lj, `hcls` | 0.298 | 0.176 | 0.076 | 0.803 | 0.02 | 1.05 |
-| lj, DRGraph (#175) | 0.015 | | | 0.553 | 0.31 | 0.23 |
+| lj, DRGraph | 0.015 | 0.003 | 0.228 | 0.553 | 0.31 | 0.29 |
 | orkut, product | 0.132 | 0.236 | 0.301 | 0.589 | 0.34 | 0.96 |
 | orkut, `hcls` | 0.134 | 0.228 | 0.247 | 0.591 | 0.24 | 1.07 |
 | orkut, DRGraph (#175) | 0.002 | | | 0.036 | 0.55 | 0.16 |
@@ -199,9 +199,9 @@ metrics; `hcls` is the lab's layout of amendment 1, on the same tree; DRGraph as
 
 NP@10 is on the regions of the deepest level and of the top level. 10-NN is the agreement
 with SNAP's communities, which roadNet-CA and web-google do not have. "Top edges" is the
-median length of the edges between top regions over that of a random pair. The rows of
-#175 are on the lab's own hierarchy, so their NP@10 is left out and their top edges are
-between other regions. Four nodes to which DRGraph gave no place on web-google count at
+median length of the edges between top regions over that of a random pair. The orkut
+row of DRGraph is #175's, on the lab's own hierarchy: its NP@10 is left out and its top
+edges are between other regions. The 10-NN and Spearman of DRGraph on lj are #175's too. Four nodes to which DRGraph gave no place on web-google count at
 the centre.
 
 - **Against `hcls`:** NP@10 is higher at the deepest and the top level on the four graphs.
@@ -209,7 +209,7 @@ the centre.
   Spearman to speak of, and the edges between top regions are 6% longer.
 - **Against DRGraph:** ahead on NP₁ everywhere, on 10-NN, and on Spearman on roadNet-CA.
   Behind on Spearman on lj and orkut, on the edges between top regions on every graph, and
-  on NP@10 at the top level of web-google. This is the global gap of amendment 1, and the
+  on NP@10 at the top level of lj and web-google. This is the global gap of amendment 1, and the
   narrower claim stands: distance between large regions carries little meaning.
 - **Cost** (exploratory, load average 19 to 68): orkut in 28.6, 17.4, 8.6, 4.4 and 2.3 s on
   1, 2, 4, 8 and 16 threads (medians of 3 interleaved rounds), 12 times faster on 16. Its
