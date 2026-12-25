@@ -1856,6 +1856,25 @@ fn a_column_that_cannot_weigh_a_pair_has_the_exit_status_of_an_invalid_input() {
     }
 }
 
+/// The name of a column comes from the graph file: in the way forward it is one word of the
+/// shell, and writes nothing to the terminal but its letters.
+#[test]
+fn a_column_name_in_a_way_forward_does_not_control_the_terminal() {
+    let dir = dir("commands", "odd-column");
+    let name = "my \u{1b}[31mcol\u{7}'s";
+    let text = format!("from,to,{name}\na,b,1\nb,c,2\n");
+    weighed(&dir, &text, &["--weight", name]);
+    let out = run(&dir, &["run", "pagerank", "g.eg", "--weight", "zzz"]);
+    assert_eq!(out.status.code(), Some(2));
+    let text = stderr(&out);
+    assert!(
+        text.contains(r"--weight 'my \u{1b}[31mcol\u{7}'\''s'"),
+        "{text}"
+    );
+    let odd = |c: char| c.is_control() && c != '\n';
+    assert!(!text.contains(odd), "{text:?}");
+}
+
 /// `info` lists a result as stale that its file does not serve because the version that
 /// made it did not read the rows summed into each pair: its record names no such column.
 #[test]

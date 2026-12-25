@@ -340,6 +340,19 @@ def test_every_phase_line_fits_80_columns(tmp_path, monkeypatch, capsys):
     assert [line for line in lines if len(line) > 80] == []
 
 
+def test_a_column_name_in_a_way_forward_does_not_control_the_terminal(tmp_path):
+    """The name of a column comes from the graph file: the way forward writes it as a string
+    of Python, with no control character, and that string is the name."""
+    name = "my \x1b[31mcol\x07\\'s"
+    (tmp_path / "odd.csv").write_text(f"from,to,{name}\na,b,1\nb,c,2\n")
+    g = eg.read(tmp_path / "odd.csv", weight=name, progress=False)
+    with pytest.raises(eg.Unsupported) as e:
+        g.pagerank(weight="zzz")
+    assert not [c for c in str(e.value) if c != "\n" and not c.isprintable()]
+    call = e.value.ways_forward[0].python
+    assert ast.literal_eval(call.removeprefix("g.pagerank(weight=").removesuffix(")")) == name
+
+
 def test_weight_is_a_bool_or_a_column_name(tmp_path):
     path = write_edges(tmp_path / "m.csv", [(0, 1), (0, 1), (1, 2)])
     g = eg.read(path, progress=False)
