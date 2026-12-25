@@ -718,8 +718,8 @@ pub(super) enum Known {
 }
 
 /// What a build found when it read its input, its first checkpoint
-/// (`docs/ux-contract.md` P-22): its rows, and its distinct identifiers. From these its holders up to
-/// its cut are bounded, by the rules the build applies for any budget
+/// (`docs/ux-contract.md` P-22): its rows, and its distinct identifiers. From these its
+/// holders up to its cut are bounded, by the rules the build applies for any budget
 /// ([`needs`](Self::needs)).
 #[derive(Clone, Copy, Debug)]
 pub struct Identifiers {
