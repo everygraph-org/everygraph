@@ -18,6 +18,7 @@ use everygraph_engine::planner::{
 use everygraph_engine::run::{
     Call, Column, FileAdjacency, RunError, Session, Table, execute, kept, store, stored,
 };
+use everygraph_engine::weights::PairColumns;
 use everygraph_format::container::{Container, ContainerError, Provenance, Writer};
 use everygraph_ingest::build::{self, BuildOptions, Duplicates, GraphOptions, SelfLoops, Silent};
 use everygraph_ingest::graph::Graph as Opened;
@@ -119,6 +120,7 @@ fn graphs() -> Vec<Graph> {
 /// A graph file that the ingest wrote from the rows of an oracle's graph, open.
 struct File {
     graph: Opened<MemorySource<Vec<u8>>>,
+    pairs: PairColumns,
     facts: GraphFacts,
 }
 
@@ -171,12 +173,17 @@ fn file_of(g: &Graph, in_adjacency: bool, column: &str) -> File {
     assert_eq!(graph.nodes(), g.n, "{}", g.name);
     let last = graph.dictionary(&memory).unwrap().key(NodeId::new(g.n - 1));
     assert_eq!(last.unwrap().to_string(), (g.n - 1).to_string());
-    let facts = facts(&graph, bytes);
-    File { graph, facts }
+    let pairs = PairColumns::of(graph.container(), &memory).unwrap();
+    let facts = facts(&graph, &pairs, bytes);
+    File {
+        graph,
+        pairs,
+        facts,
+    }
 }
 
 /// What the host tells the planner of an open graph file of `bytes` bytes.
-fn facts(graph: &Opened<MemorySource<Vec<u8>>>, bytes: u64) -> GraphFacts {
+fn facts(graph: &Opened<MemorySource<Vec<u8>>>, pairs: &PairColumns, bytes: u64) -> GraphFacts {
     let memory = Memory::unlimited();
     let stats = graph.stats(&memory).unwrap();
     let mut facts = GraphFacts {
@@ -189,7 +196,7 @@ fn facts(graph: &Opened<MemorySource<Vec<u8>>>, bytes: u64) -> GraphFacts {
     if let (Some(index), Some(inn)) = (graph.in_index(), graph.in_stats(&memory).unwrap()) {
         facts = facts.with_in(index, &inn.profile);
     }
-    facts
+    facts.with_pairs(pairs)
 }
 
 const MACHINE: Machine = Machine {
@@ -238,6 +245,7 @@ impl File {
                 .zip(back.as_ref())
                 .map(|(i, d)| (i, d as _)),
             events: events.each_ref().map(|e| e.as_ref().map(|(e, _)| e)),
+            pairs: Some(&self.pairs),
             directed: graph.directed(),
         };
         execute(plan, &lists, memory, &mut Session::new(), &|_| {}, None)
@@ -416,6 +424,17 @@ fn assert_reference(file: &File, g: &Graph, call: &Call) {
             };
             close(got, want, "modularity");
         }
+        "degrees" => {
+            let strengths = weighted.then(|| column(&table, "weighted"));
+            let pairs = |v: usize| -> f64 {
+                let entries = p.undirected.range(v);
+                entries.map(|e| p.undirected.weight_sum[e]).sum()
+            };
+            for (v, got) in strengths.into_iter().flatten().enumerate() {
+                let want = pairs(v) + 2.0 * p.loop_weight[v];
+                assert!(f64::from_bits(got) == want, "{what}: node {v}, {want}");
+            }
+        }
         other => panic!("a reference of {other} on weighted pairs"),
     }
 }
@@ -588,6 +607,64 @@ fn a_column_that_cannot_weigh_is_refused_before_any_work() {
             );
             assert_eq!(doc["cause"]["cannot"], "no_property");
         }
+    }
+}
+
+/// `degrees` adds up any values, as IEEE 754 does (`docs/spec/graph-semantics.md` § 4.4): it
+/// refuses only a column that the file does not hold. It holds a few values at a time, not
+/// one for each entry.
+#[test]
+fn degrees_sum_the_values_that_cannot_weigh_a_pair() {
+    let mut g = graph("any", true, &[(0, 1), (1, 2), (2, 2), (2, 3), (4, 5)]);
+    g.semantics.self_loops = oracle::SelfLoops::Keep;
+    let infinite = f64::INFINITY;
+    g.weight = Some(vec![-1.5, 1.0, -2.0, infinite, f64::NAN]);
+    let any = file(&g, true);
+    let degrees = everygraph_engine::call("degrees", []).unwrap();
+    let table = any.run(&by_column(&degrees, "amount"));
+    let names: Vec<&str> = table.columns().map(|(spec, ..)| spec.name).collect();
+    assert_eq!(names, ["in_degree", "out_degree", "degree", "weighted"]);
+    let sums = column(&table, "weighted").into_iter().map(f64::from_bits);
+    let sums: Vec<f64> = sums.collect();
+    assert_eq!(sums[..4], [-1.5, -0.5, infinite, infinite]);
+    assert!(sums[4].is_nan() && sums[5].is_nan());
+
+    let missing = any.plan(&by_column(&degrees, "price"), 1 << 40, Force::default());
+    let doc = document(missing.refusal().unwrap());
+    assert_eq!(doc["cause"]["cannot"], "no_property");
+
+    let long: Vec<(u32, u32)> = (1..200_000).map(|v| (0, v)).collect();
+    let mut g = graph("long", false, &long);
+    g.weight = Some(vec![0.5; long.len()]);
+    let long = file(&g, false);
+    let bytes = |call: &Call| long.plan(call, 1 << 40, Force::default()).run_bytes();
+    let more = bytes(&by_column(&degrees, "amount")) - bytes(&degrees);
+    let held = 8 * u64::from(g.n) + 8 * (1 << 17);
+    assert!(more <= held, "{more} above {held}");
+    assert_eq!(
+        f64::from_bits(column(&long.run(&by_column(&degrees, "amount")), "weighted")[0]),
+        99_999.5
+    );
+}
+
+/// The weight that a graph was read with is the default of a plan's document, which shows
+/// any other.
+#[test]
+fn a_plan_shows_a_weight_that_is_not_the_one_of_the_graph() {
+    let mut g = graph("declared", false, &[(0, 1), (1, 2)]);
+    g.weight = Some(vec![2.0, 3.0]);
+    let file = file(&g, true);
+    let given = |call: &Call| {
+        let plan = file.plan(call, 1 << 40, Force::default());
+        let doc: serde_json::Value = serde_json::from_str(&plan.to_json()).unwrap();
+        (doc["given"].clone(), doc["parameters"]["weight"].clone())
+    };
+    for name in ["pagerank", "communities", "degrees"] {
+        let call = everygraph_engine::call(name, []).unwrap();
+        assert_eq!(given(&call), (["weight"].into(), "pairs".into()), "{name}");
+        let own = given(&by_column(&call, "amount"));
+        let nothing = serde_json::Value::Array(Vec::new());
+        assert_eq!(own, (nothing, "column amount".into()), "{name}");
     }
 }
 

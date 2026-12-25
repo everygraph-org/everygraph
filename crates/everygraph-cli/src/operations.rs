@@ -57,14 +57,8 @@ enum Spelling {
     Absent,
 }
 
-/// Whether `p` is the `weight` of § 2.4, which the registry takes as `pairs` (every
-/// connected pair counts 1) or `edges` (a pair counts its edges).
-pub(crate) fn is_weight(p: &Param) -> bool {
-    matches!(p.ty, Type::Choice(c) if p.name == "weight" && c.contains(&"pairs") && c.contains(&"edges"))
-}
-
 fn spelling(p: &Param) -> Spelling {
-    if is_weight(p) {
+    if p.column {
         return Spelling::Weight;
     }
     match (p.ty, p.default) {
@@ -202,7 +196,7 @@ fn value(p: &Param, name: String) -> Arg {
 /// How the weight of § 2.4 was given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Weight {
-    /// Not given: the declared weight column, or the edges of each pair.
+    /// Not given: what [`Param::weight_of`] makes of the declared weight column.
     Default,
     /// `--no-weight`: every connected pair counts 1.
     Pairs,
@@ -220,8 +214,8 @@ pub(crate) struct ParsedCall {
     pub(crate) given: Vec<(&'static str, Value)>,
     /// The nodes given, by parameter, as typed.
     pub(crate) nodes: Vec<(&'static str, String)>,
-    /// The weight, when the operation takes one.
-    pub(crate) weight: Option<Weight>,
+    /// The weight and its parameter, when the operation takes one.
+    pub(crate) weight: Option<(&'static Param, Weight)>,
     /// Each flag that selects another entry of the name, and whether it was given.
     pub(crate) flags: Vec<(&'static str, bool)>,
 }
@@ -266,11 +260,12 @@ pub(crate) fn asked(listing: &[Listed], name: &str, matches: &ArgMatches) -> Opt
                 }
             }
             Spelling::Weight => {
-                asked.weight = Some(match matches.get_one::<String>("weight") {
+                let weight = match matches.get_one::<String>("weight") {
                     Some(column) => Weight::Column(column.clone()),
                     None if matches.get_flag("no-weight") => Weight::Pairs,
                     None => Weight::Default,
-                });
+                };
+                asked.weight = Some((p, weight));
             }
             Spelling::Absent => {}
         }
@@ -383,13 +378,21 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
                     }
                 }
                 Spelling::Weight => {
-                    options.push_str(&line(
-                        "--weight NAME",
-                        "the weight column to sum over each pair. Weights are not read \
-                         yet: a named or declared column is refused. By default, a pair \
-                         counts its edges",
-                    ));
-                    options.push_str(&line("--no-weight", "every connected pair counts 1"));
+                    let edges = p.weight_of(None) == Value::Choice("edges");
+                    let (default, without) = if edges {
+                        (
+                            ", or without one its number of edges",
+                            "every connected pair counts 1",
+                        )
+                    } else {
+                        (", if it has one", "no column is read")
+                    };
+                    let doc = format!(
+                        "{} (default: the weight column that the graph was read with{default})",
+                        p.doc
+                    );
+                    options.push_str(&line("--weight NAME", &doc));
+                    options.push_str(&line("--no-weight", without));
                 }
                 Spelling::Node | Spelling::Absent => {}
             }

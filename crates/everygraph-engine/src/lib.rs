@@ -159,7 +159,8 @@ pub struct Listed {
 impl Listed {
     /// As the interfaces read it, one JSON object: `name`, `doc`, `domain`; `params`,
     /// each with `name`, `type` (`bool`, `count`, `int`, `real`, `node`, `nodes`,
-    /// `choice`, `property`), `choices`, `required`, `default`, `doc`, `range` (its two
+    /// `choice`, `property`), `choices`, `column` (whether it takes the name of a column of
+    /// the edges too), `required`, `default`, `doc`, `range` (its two
     /// ends, `null` for an end at infinity, or `null`) and `range_text`; `rows`, the
     /// parameter that selects the rows of its result, or `null`; `flags`, each
     /// `[flag, the entry it selects, listed the same way]`; `columns` and
@@ -186,6 +187,7 @@ impl Listed {
                     "name": p.name,
                     "type": ty,
                     "choices": choices,
+                    "column": p.column,
                     "required": p.default.is_none(),
                     "default": p.default.map_or(Json::Null, |d| match d {
                         Literal::Unset => Json::Null,

@@ -251,6 +251,7 @@ fn streamed(op: &Call, file: &File<'_>, part: &dyn ReadModes, clock: &dyn Clock)
         stream: Some(part),
         inn: None,
         events: [None, None],
+        pairs: None,
         directed: false,
     };
     let memory = Memory::unlimited();
@@ -364,6 +365,7 @@ fn nothing_is_measured_without_a_run_or_a_clock() {
         stream: Some(&disk),
         inn: None,
         events: [None, None],
+        pairs: None,
         directed: false,
     };
     let memory = Memory::unlimited();

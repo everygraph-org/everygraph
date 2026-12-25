@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable, Iterator
 from typing import Any, Literal
 
 from . import _errors, _native
-from ._operations import LISTING, Op, Operations, is_weight
+from ._operations import LISTING, Op, Operations
 from ._plan import Plan
 from ._progress import T_PLAN, Progress
 from ._table import Table
@@ -381,30 +381,6 @@ class Graph(Operations):
 
     # --- questions about the whole graph ---------------------------------------
 
-    def degrees(
-        self,
-        nodes: Nodes | None = None,
-        *,
-        weight: bool | str = True,
-        memory: Size | None = None,
-        threads: int | None = None,
-        dry_run: bool = False,
-        progress: ProgressArg = True,
-    ) -> Table | Plan:
-        """For every node (or the nodes given, in that order), its number of distinct
-        neighbors: `node`, `degree`; on a directed graph `node`, `in_degree`,
-        `out_degree`, `degree` (neighbors in either direction). An identifier that is
-        not in the graph gives a row of nulls, counted in `meta["unknown"]`::
-
-            >>> g.degrees().top(3, by="degree")
-        """
-        # `weight` is not in the registry's entry yet (#440), and the
-        # command has no `--weight` for it. A weight changes nothing of a count of
-        # distinct neighbors, so a declared column is not refused and `meta` records
-        # none, as the command's does; a column named is refused.
-        self._no_weight(weight, "degrees", reads_declared=False)
-        return self._operation(LISTING["degrees"], {"nodes": nodes}, (memory, threads, dry_run, progress))
-
     def top(self, by: str, n: int = 10, **run: Any) -> Table:
         """The `n` nodes with the highest value of a per-node measure (`"degree"`,
         `"in_degree"`, `"out_degree"`, `"pagerank"`, `"core"`), largest first, ties in
@@ -432,17 +408,6 @@ class Graph(Operations):
     def _where(self) -> str:
         """The graph as messages name it: its file's name, or `this graph`."""
         return self.file.name if self.file else "this graph"
-
-    def _no_weight(self, weight: bool | str, operation: str, reads_declared: bool = True) -> None:
-        """Refuses a weight column that `operation` would read: one named, or when it
-        `reads_declared`, the graph's own when `weight` is `True` (§ 2.4)."""
-        if not isinstance(weight, (bool, str)):
-            raise TypeError("weight must be True, False or the name of a weight column")
-        declared = self._native.weight_column if reads_declared else None
-        if isinstance(weight, str) or (weight is True and declared is not None):
-            name = weight if isinstance(weight, str) else declared
-            raise _errors.native("Unsupported", {"kind": "weight", "column": name}, operation,
-                                 f"g.{operation}()", self._where())
 
     def _ids(self, nodes: Node | Iterable[Node], operation: str) -> list[int]:
         keys = _keys(nodes, operation)
@@ -542,9 +507,8 @@ class Graph(Operations):
         node by its dense id, a node set by theirs. Checks it against the parameter's type
         and range."""
         name, kind = param["name"], param["type"]
-        if is_weight(param):
-            self._no_weight(value, operation)
-            return value, "edges" if value is True else "pairs"
+        if param["column"]:
+            return value, value
         if kind == "nodes":
             ids = None if value is None else self._ids(value, operation)
             if ids == []:

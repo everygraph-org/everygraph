@@ -31,13 +31,18 @@ _TYPES = {"bool": "bool", "count": "int", "int": "int", "real": "float", "node":
           "property": "str"}
 
 
-_WEIGHT = "True: a pair counts its edges. False: each pair counts 1. Weight columns are not read yet: a named column, or the graph's own with True, is refused"
-
-
 def is_weight(param: dict[str, Any]) -> bool:
-    """Whether `param` is the `weight` of § 2.4, which Python takes as `True` (the edges
-    of a pair), `False` (each pair counts 1) or the name of a weight column."""
-    return param["name"] == "weight" and param["type"] == "choice" and set(param["choices"]) == {"pairs", "edges"}
+    """Whether `param` is the `weight` of § 2.4, which Python takes as `True`, `False` or
+    the name of a weight column."""
+    return param["column"]
+
+
+def _weight(param: dict[str, Any]) -> str:
+    """The doc line of the weight `param`."""
+    edges = "edges" in param["choices"]
+    default = "or without one its number of edges" if edges else "if it has one"
+    without = "every connected pair counts 1" if edges else "no column is read"
+    return f"{param['doc']}. True: the weight column that the graph was read with, {default}. False: {without}"
 
 
 def annotation(param: dict[str, Any]) -> str:
@@ -57,10 +62,12 @@ def default(param: dict[str, Any]) -> Any:
 
 def signature(op: Op) -> inspect.Signature:
     """The signature of the method of `op`: the parameters a call gives first, in order,
-    then the others, the flags and the run parameters by keyword."""
+    and the one that selects the rows, then the others, the flags and the run parameters by
+    keyword."""
     p = inspect.Parameter
     given = [p(q["name"], p.POSITIONAL_OR_KEYWORD, annotation=annotation(q)) for q in op["params"] if q["required"]]
-    named = [p(q["name"], p.KEYWORD_ONLY, default=default(q), annotation=annotation(q))
+    named = [p(q["name"], p.POSITIONAL_OR_KEYWORD if q["name"] == op["rows"] else p.KEYWORD_ONLY, default=default(q),
+               annotation=annotation(q))
              for q in op["params"] if not q["required"]]
     flags = [p(f, p.KEYWORD_ONLY, default=False, annotation="bool") for f, _ in op["flags"]]
     run = [p(name, p.KEYWORD_ONLY, default=value, annotation=kind) for name, kind, value in RUN]
@@ -97,7 +104,7 @@ def docstring(op: Op) -> str:
     lines = [_sentence(op["doc"]), "", *_columns(op)]
     if op["facts"]:
         lines += ["", *_facts(op)]
-    params = [(q["name"], _WEIGHT if is_weight(q) else q["doc"] + (f"; {q['range_text']}" if q["range_text"] else ""))
+    params = [(q["name"], _weight(q) if is_weight(q) else q["doc"] + (f"; {q['range_text']}" if q["range_text"] else ""))
               for q in op["params"]]
     params += [(flag, flagged["doc"]) for flag, flagged in op["flags"]]
     if params:

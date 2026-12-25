@@ -33,7 +33,6 @@ class Graph:
     pages: tuple[str, bool]
     def nodes(self) -> Table: ...
     def lookup(self, keys: list[Any]) -> list[int | None]: ...
-    repeats: bool
     def run(
         self, name: str, params: dict[str, Any], run: Run, on_event: OnEvent,
         typed: str | None = None,

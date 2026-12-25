@@ -88,7 +88,7 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
     Ok(0)
 }
 
-/// Why a stored result is not served any more.
+/// Why a stored result is not served any more, as its record alone says.
 fn stale(result: &ListedResult) -> Option<&'static str> {
     if !result.of_this_graph {
         return Some("graph");
@@ -207,6 +207,17 @@ impl Info<'_> {
         }
     }
 
+    /// Why `result` is not served any more: also one of a version that weighed the pairs of
+    /// this graph without the number of rows summed into each.
+    fn stale(&self, result: &ListedResult) -> Option<&'static str> {
+        let (file, directed) = (self.graph.container(), self.graph.directed());
+        stale(result).or_else(|| {
+            everygraph_engine::run::lacks_counts(file, directed, &result.provenance)
+                .is_ok_and(|lacks| lacks)
+                .then_some("version")
+        })
+    }
+
     /// The edge column declared at ingest for `role` (`weight`, `time`), if any.
     fn edge_column(&self, role: &str) -> Option<&str> {
         Some(self.parameter(role)).filter(|name| !name.is_empty())
@@ -297,7 +308,7 @@ impl Info<'_> {
                     facts.extend(ago.ok().map(age));
                 }
             }
-            match stale(r) {
+            match self.stale(r) {
                 Some("graph") => facts.push("stale: of an earlier graph".into()),
                 Some("input") if r.form == Form::Damaged => {
                     facts.push("damaged: everygraph verify says more".into());
@@ -392,7 +403,7 @@ impl Info<'_> {
                     "parameters": key,
                     "facts": declared,
                     "run": everygraph_engine::run::run_json(&run),
-                    "stale": stale(r),
+                    "stale": self.stale(r),
                 })
             })
             .collect();

@@ -604,6 +604,7 @@ fn in_lists_a_session_keeps_do_not_stand_in_for_weighted_ones() {
         stream: None,
         inn: None,
         events: [events.as_ref(), None],
+        pairs: None,
         directed: true,
     };
     let mut session = Session::new();

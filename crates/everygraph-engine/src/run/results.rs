@@ -20,6 +20,7 @@ use everygraph_kernels::result::{
 use serde_json::{Value, json};
 
 use super::RunError;
+use crate::hints::recorded_call;
 #[cfg(doc)]
 use crate::planner;
 use crate::weights;
@@ -246,14 +247,7 @@ fn find<'f, S: ByteSource>(
     let Some(found) = file.find_columns(&key(call, graph, directed)?)? else {
         return Ok(None);
     };
-    let named = |column: &String| {
-        let mut inputs = found.provenance().inputs.iter();
-        inputs.any(|i| i.name == *column)
-    };
-    if !weights::input(file, call, directed)?
-        .as_ref()
-        .is_none_or(named)
-    {
+    if !names_what_it_read(file, call, directed, found.provenance())? {
         return Ok(None);
     }
     // A result of the domain nodes has one row per node: its first column says.
@@ -265,18 +259,50 @@ fn find<'f, S: ByteSource>(
     Ok(Some(found))
 }
 
+/// Whether `record`, of a result of `call` on the graph of `file`, names the column that a
+/// run of `call` weighs the pairs by, if it weighs them by one.
+fn names_what_it_read<S: ByteSource>(
+    file: &Container<S>,
+    call: &Call,
+    directed: bool,
+    record: &Provenance,
+) -> Result<bool, ContainerError> {
+    let read = weights::input(file, call, directed)?;
+    Ok(read.is_none_or(|column| record.inputs.iter().any(|i| i.name == column)))
+}
+
+/// Whether `record`, of a result in `file`, a graph that is `directed` or not, is of a build
+/// that did not read the number of rows summed into each pair, which this one weighs the
+/// pairs by: [`stored`] does not serve the result.
+///
+/// # Errors
+///
+/// [`ContainerError::Read`] when the source fails.
+pub fn lacks_counts<S: ByteSource>(
+    file: &Container<S>,
+    directed: bool,
+    record: &Provenance,
+) -> Result<bool, ContainerError> {
+    match recorded_call(record) {
+        Some(call) => Ok(!names_what_it_read(file, &call, directed, record)?),
+        None => Ok(false),
+    }
+}
+
 /// Adds `table` to `writer` as the result of `call` on the graph `graph` it was computed
 /// on, a graph that is `directed` or not, with `about` for the engine and the times, the
-/// columns that it read as its inputs ([`Table::inputs`]), and the facts of `table`; [`Writer::commit`] makes it stored. It is keyed as [`stored`] finds it. The
-/// validity bitmap of one batch of a nullable column is held in `memory`.
+/// columns that it read as its inputs ([`Table::inputs`]), and the facts of `table`;
+/// [`Writer::commit`] makes it stored. It is keyed as [`stored`] finds it. The validity
+/// bitmap of one batch of a nullable column is held in `memory`.
 ///
 /// # Errors
 ///
 /// [`RunError::Stored`] with [`ContainerError::InvalidResult`] when `table` has another
 /// schema than the one the file keeps for `call`, or when the writer's file holds
 /// another graph than `graph` or other values of a column that `table` read (it was
-/// replaced during the run), or `table` read a column without a digest, and the other errors of [`Writer::begin_result`] and
-/// [`Writer::result_column`]; [`RunError::Kernel`] when the bitmap does not fit `memory`.
+/// replaced during the run), or `table` read a column without a digest, and the other
+/// errors of [`Writer::begin_result`] and [`Writer::result_column`]; [`RunError::Kernel`]
+/// when the bitmap does not fit `memory`.
 pub fn store<K: ByteSink>(
     writer: &mut Writer<K>,
     call: &Call,

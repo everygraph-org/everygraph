@@ -567,7 +567,13 @@ fn the_plan_document_says_where_each_choice_came_from() {
             .iter()
             .all(|s| s["where"] != "disk")
     );
-    let (ranked, d) = doc(&pagerank("full"), PLENTY, Request::default());
+    let weighed = |weight| pagerank("full").with("weight", weight).unwrap();
+    let (_, d) = doc(&pagerank("full"), PLENTY, Request::default());
+    assert_eq!(d["given"], serde_json::json!(["weight"]));
+    assert_eq!(d["parameters"]["weight"], "pairs");
+    // The weight of a call that a user makes without one.
+    let user = weighed(Arg::Choice("edges"));
+    let (ranked, d) = doc(&user, PLENTY, Request::default());
     assert_eq!(d["given"], serde_json::json!([]));
     assert_eq!(d["budget"]["threads_from"], "default");
     assert!(ranked.stored());

@@ -153,8 +153,8 @@ pub struct Param {
     pub lighter: Option<(Literal, &'static str)>,
     /// The values it takes, when not every value of its type.
     pub range: Option<Range>,
-    /// Whether it takes the name of a column of the edges too, as [`Value::Text`]
-    /// ([`Param::weight`]).
+    /// Whether it is the `weight` of a pair, which takes the name of a column of the edges
+    /// too, as [`Value::Text`] ([`Param::weight`]).
     pub column: bool,
 }
 
@@ -245,6 +245,28 @@ impl Param {
             ..Self::choice("weight", &["pairs", "edges"], "pairs", doc)
         }
         .key_unless(Literal::Choice("pairs"))
+    }
+
+    /// The parameter `weight` of an operation whose result has more with a column of the
+    /// edges, and is the same for `pairs` as for `edges`: only `pairs`, and the column.
+    #[must_use]
+    pub const fn weight_column(doc: &'static str) -> Self {
+        Self {
+            ty: Type::Choice(&["pairs"]),
+            ..Self::weight(doc)
+        }
+    }
+
+    /// The value of this `weight` when a user gives none (`docs/api-sketch.md` § 2.4): the
+    /// weight column that the graph `declared`; without one, the edges of a pair, where it
+    /// takes them.
+    #[must_use]
+    pub fn weight_of(&self, declared: Option<&str>) -> Value {
+        match (declared, self.ty) {
+            (Some(name), _) => Value::Text(name.to_owned()),
+            (None, Type::Choice(choices)) if choices.contains(&"edges") => Value::Choice("edges"),
+            (None, _) => Value::Choice("pairs"),
+        }
     }
 
     /// An edge property, which a call may leave unset: every entry weighs 1.

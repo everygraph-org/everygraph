@@ -14,6 +14,7 @@ use everygraph_kernels::operation::{ListCounts, Regime, Representation};
 #[cfg(doc)]
 use super::{Plan, Stage};
 use crate::hints::Hints;
+use crate::weights::PairColumns;
 
 /// Where a setting came from (`origin` of `docs/ux-contract.md` § 3.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +162,14 @@ impl GraphFacts {
             in_memory: false,
             stored: None,
         }
+    }
+
+    /// The same graph, with `pairs`, the columns of its file, which the open file holds too.
+    #[must_use]
+    pub fn with_pairs(mut self, pairs: &PairColumns) -> Self {
+        self.held = self.held.saturating_add(pairs.held());
+        self.hints.pairs = pairs.columns().to_vec();
+        self
     }
 
     /// The same graph, with `index` as its in-adjacency, of the degree counts

@@ -448,6 +448,7 @@ pub fn run(cell: &Cell) -> Result<Value, String> {
                 .zip(inn.as_ref())
                 .map(|(i, d)| (i, d as &(dyn ByteSource + Sync))),
             events: [None, None],
+            pairs: None,
             directed: graph.directed(),
         };
         // The ledger of a process of the plan's budget, which holds the open graph's

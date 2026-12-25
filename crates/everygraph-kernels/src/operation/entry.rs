@@ -69,6 +69,9 @@ pub struct Entry {
     /// those nodes, in that order. It does not change what the kernel computes, so it
     /// is not in the key of a stored result.
     pub rows: Option<&'static str>,
+    /// The column that ranks the rows a person asks to see first, the largest first;
+    /// `None`: the last one that is not of nodes.
+    pub ranked_by: Option<&'static str>,
     /// Its kernel.
     pub kernel: &'static dyn KernelRunner,
 }
@@ -108,7 +111,17 @@ impl Entry {
             work,
             checkpoint: None,
             rows: None,
+            ranked_by: None,
             kernel,
+        }
+    }
+
+    /// The same, its first rows ranked by `column`.
+    #[must_use]
+    pub const fn ranked_by(self, column: &'static str) -> Self {
+        Self {
+            ranked_by: Some(column),
+            ..self
         }
     }
 
@@ -302,11 +315,22 @@ impl Call {
     /// that a column named as a choice has a key of its own.
     #[must_use]
     pub fn parameters(&self) -> Vec<(&'static str, String)> {
+        self.written(|p, v| !matches!(p.key, Key::Unless(at) if Value::from(at) == *v))
+    }
+
+    /// [`parameters`](Self::parameters), with those that have the value which a key leaves
+    /// out.
+    #[must_use]
+    pub fn all_parameters(&self) -> Vec<(&'static str, String)> {
+        self.written(|_, _| true)
+    }
+
+    fn written(&self, with: impl Fn(&Param, &Value) -> bool) -> Vec<(&'static str, String)> {
         let flag = self.entry.flag.map(|f| (f, true.to_string()));
         let params = self
             .args
             .iter()
-            .filter(|(p, v)| !matches!(p.key, Key::Unless(at) if Value::from(at) == **v))
+            .filter(|(p, v)| with(p, v))
             .filter(|(p, _)| self.entry.rows != Some(p.name))
             .filter_map(|(p, v)| {
                 let text = match v {

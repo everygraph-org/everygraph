@@ -458,7 +458,7 @@ fn carry_out(
     // The rows are held once the run has given back its grant: the plan counts them in
     // the stage after the run.
     drop(grant);
-    let shown = shown(&output, args, (memory, limits))?;
+    let shown = shown(op, &output, args, (memory, limits))?;
     if let Some(out) = &common.out {
         let bytes = table::write_result(out, nodes, (memory, limits), &output, &corrupt)?;
         if let Some(reason) = at.advance(Stage::Output {
@@ -760,9 +760,9 @@ fn python_call(asked: &ParsedCall, integers: Option<bool>) -> String {
         given.push(format!("{name}={value}"));
     }
     match &asked.weight {
-        Some(Weight::Pairs) => given.push("weight=False".to_owned()),
-        Some(Weight::Column(column)) => given.push(format!("weight={}", json!(column))),
-        Some(Weight::Default) | None => {}
+        Some((_, Weight::Pairs)) => given.push("weight=False".to_owned()),
+        Some((_, Weight::Column(column))) => given.push(format!("weight={}", json!(column))),
+        Some((_, Weight::Default)) | None => {}
     }
     format!("g.{}({})", asked.name, given.join(", "))
 }
@@ -779,26 +779,13 @@ fn call<S: ByteSource>(
     for (name, text) in &asked.nodes {
         given.push((*name, Arg::Node(lookup(nodes, text, path)?)));
     }
-    if let Some(weight) = &asked.weight {
-        // The operations do not read a weight column yet: the default with a declared
-        // column, and a column named, are refused rather than computed without it.
-        let column = match weight {
-            Weight::Column(name) => Some(name.as_str()),
-            Weight::Default => file.graph().weight(),
-            Weight::Pairs => None,
+    if let Some((p, weight)) = &asked.weight {
+        let value = match weight {
+            Weight::Column(name) => Arg::Text(name.clone()),
+            Weight::Default => p.weight_of(file.graph().weight()),
+            Weight::Pairs => Arg::Choice("pairs"),
         };
-        if let Some(column) = column {
-            let message = message::weight_unsupported(
-                Surface::Command,
-                asked.name,
-                &path.display().to_string(),
-                column,
-                &message::Call::default(),
-            );
-            return Err(Failure::of(message, failure::USAGE).on_existing_file());
-        }
-        let pairs = *weight == Weight::Pairs;
-        given.push(("weight", Arg::Choice(if pairs { "pairs" } else { "edges" })));
+        given.push((p.name, value));
     }
     everygraph_engine::call(asked.name, given).map_err(|e| match e {
         CallError::Args(ArgError::Range { name, value, range }) => {
@@ -938,22 +925,25 @@ fn shown_rows(args: &Args, rows: usize) -> usize {
 }
 
 /// The rows to show: the first `--top N` (10 on a terminal, every row when piped), or
-/// with `--top` the `N` largest values of the last column that is not of nodes, as
-/// Python's `top` (`docs/api-sketch.md` § 2.12): the order of the rows is held in
-/// `memory`, within `limits`.
+/// with `--top` the `N` largest values of the column that `op` ranks its rows by, else of
+/// the last one that is not of nodes, as Python's `top` (`docs/api-sketch.md` § 2.12): the
+/// order of the rows is held in `memory`, within `limits`.
 fn shown<'o>(
+    op: &Call,
     output: &'o Table,
     args: &Args,
     (memory, limits): (&Memory, Limits),
 ) -> Result<Shown<'o>, Failure> {
     let rows = output.rows();
     let n = shown_rows(args, rows);
-    let by = output
-        .columns()
-        .enumerate()
-        .filter(|(_, (spec, _, _))| spec.ty != ResultColumnType::Node)
-        .map(|(i, _)| i)
-        .last();
+    let specs = || output.columns().map(|(spec, ..)| spec);
+    let by = specs()
+        .position(|spec| Some(spec.name) == op.entry().ranked_by)
+        .or_else(|| {
+            let values = specs().enumerate();
+            let values = values.filter(|(_, spec)| spec.ty != ResultColumnType::Node);
+            values.map(|(i, _)| i).last()
+        });
     let rows = match (args.top, by) {
         (Some(_), Some(by)) => Rows::Chosen(
             output
@@ -1006,13 +996,16 @@ struct Done<'a> {
 
 impl Done<'_> {
     /// The parameters as the user gave them, with their types (§ 5.3): a node as typed,
-    /// a node set as whether it was given, the weight of § 2.4 as `true` or `false`, and
-    /// each flag of the name, as Python records them.
+    /// a node set as whether it was given, the weight of § 2.4 as `true`, `false` or the
+    /// column named, and each flag of the name, as Python records them.
     fn parameters(&self) -> Value {
         let mut parameters = serde_json::Map::new();
         for (p, value) in self.op.args().iter() {
             let value = match value {
-                _ if operations::is_weight(p) => json!(self.asked.weight != Some(Weight::Pairs)),
+                _ if p.column => match &self.asked.weight {
+                    Some((_, Weight::Column(name))) => json!(name),
+                    weight => json!(!matches!(weight, Some((_, Weight::Pairs)))),
+                },
                 Arg::Node(_) => json!(
                     self.asked
                         .nodes

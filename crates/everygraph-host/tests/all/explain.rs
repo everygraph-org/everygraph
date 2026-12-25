@@ -134,7 +134,12 @@ fn twitter() -> GraphFacts {
 }
 
 fn call(name: &str) -> Call {
-    everygraph_engine::call(name, Vec::new()).unwrap()
+    let call = everygraph_engine::call(name, Vec::new()).unwrap();
+    // The weight of a call that a user makes without one.
+    match call.entry().params.iter().find(|p| p.column) {
+        Some(p) => call.with(p.name, p.weight_of(None)).unwrap(),
+        None => call,
+    }
 }
 
 /// The bytes of a budget as a way forward types it: `39MB`, `1.5GB`.

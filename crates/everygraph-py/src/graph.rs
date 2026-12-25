@@ -563,12 +563,6 @@ impl Graph {
         self.0.file().directed()
     }
 
-    /// The weight column declared when the graph was read, if one was.
-    #[getter]
-    fn weight_column(&self) -> Option<&str> {
-        self.0.file().weight()
-    }
-
     /// The `.eg` file, or `None` for a graph in memory.
     #[getter]
     fn file(&self) -> Option<PathBuf> {
@@ -603,7 +597,7 @@ impl Graph {
 
     /// The operation `name` of the registry with `params`, each a value of its type
     /// there: a node by its dense id, a choice by its name, `None` for a value left
-    /// unset. The parameter that selects the rows of the result gives the rows of those
+    /// unset, a weight as `True`, `False` or a column's name. The parameter that selects the rows of the result gives the rows of those
     /// dense ids, in that order; `None` among them gives a row of nulls. `typed` holds
     /// each node parameter as the caller gave it, as a JSON object: the plan shows those.
     #[pyo3(signature = (name, params, run, on_event, typed=None))]
@@ -616,7 +610,7 @@ impl Graph {
         on_event: Bound<'py, PyAny>,
         typed: Option<&str>,
     ) -> Called<'py> {
-        let call = operations::call(name, params)?;
+        let call = operations::call(name, params, self.0.file().weight())?;
         let typed = typed
             .map(serde_json::from_str::<serde_json::Value>)
             .transpose()
@@ -630,11 +624,5 @@ impl Graph {
             (Some(table), Some(ids)) => Ok((Some(table.take(ids)?), info)),
             (table, _) => Ok((table, info)),
         }
-    }
-
-    /// Whether the graph has a pair joined by more than one edge.
-    #[getter]
-    fn repeats(&self) -> bool {
-        self.0.file().index().has_events()
     }
 }

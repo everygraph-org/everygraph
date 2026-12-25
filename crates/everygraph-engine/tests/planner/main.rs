@@ -410,6 +410,7 @@ impl Stored {
             stream: Some(&self.out.part),
             inn: self.inn.as_ref().map(|i| (&i.index, i.data(mapped))),
             events: [0, 1].map(|i| self.events[i].as_ref().map(|e| &e.parsed)),
+            pairs: None,
             directed: self.directed,
         }
     }

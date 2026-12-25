@@ -806,18 +806,21 @@ impl Plan {
 
     /// The parameters set away from their defaults, in the order of `parameters`: the
     /// entry's flag, and each parameter a call must give or gives another value than its
-    /// default. The default of the weight of a pair is that of a user's call, its edges
-    /// (`docs/api-sketch.md` § 2.4), not that of the entry, which reads no weights.
+    /// default. The default of the weight of a pair is that of a user's call
+    /// ([`Param::weight_of`]), not that of the entry, which reads no weights.
     fn given(&self) -> Vec<&'static str> {
         let flag = self.call.entry().flag;
-        let edges = Some(Literal::Choice("edges"));
-        let default = |p: &Param| if p.column { edges } else { p.default };
-        let away = self.call.args().iter().filter(|(p, v)| {
-            !matches!(v, Arg::Unset) && default(p).is_none_or(|d| Arg::from(d) != **v)
-        });
+        let mut columns = self.graph.hints.pairs.iter();
+        let declared = columns.find(|c| c.declared).map(|c| c.name.as_str());
+        let default = |p: &Param| match p.default {
+            _ if p.column => Some(p.weight_of(declared)),
+            default => default.map(Arg::from),
+        };
+        let away = (self.call.args().iter())
+            .filter(|(p, v)| !matches!(v, Arg::Unset) && default(p).as_ref() != Some(*v));
         let names: Vec<&str> = flag.into_iter().chain(away.map(|(p, _)| p.name)).collect();
         self.call
-            .parameters()
+            .all_parameters()
             .into_iter()
             .map(|(name, _)| name)
             .filter(|name| names.contains(name))
@@ -841,7 +844,7 @@ impl Plan {
 
     fn parameters(&self) -> Value {
         let mut p = serde_json::Map::new();
-        for (name, value) in self.call.parameters() {
+        for (name, value) in self.call.all_parameters() {
             let v = match (value.parse::<u64>(), value.parse::<f64>()) {
                 (Ok(i), _) => json!(i),
                 (_, Ok(x)) => json!(x),
