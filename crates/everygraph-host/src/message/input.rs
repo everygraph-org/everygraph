@@ -83,9 +83,9 @@ fn as_text(call: &Call) -> Way {
 
 /// An input with invalid rows (M-6): each problem at its line, how many there are and
 /// how many lines were checked. Of the `invalid` rows, `zeros.rows` are refused for
-/// identifiers that start with a zero, `zeros.identifiers` in all: where every row is one of these, the file
-/// is right and its identifiers are text (U1 of `design/preview/first-use.md`). `call` is
-/// the read in Python.
+/// identifiers that start with a zero, `zeros.identifiers` in all: where every row is one
+/// of these, the file is right and its identifiers are text (U1 of
+/// `design/preview/first-use.md`). `call` is the read in Python.
 #[must_use]
 pub fn invalid_rows(
     file: &str,

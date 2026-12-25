@@ -619,10 +619,12 @@ fn a_format_that_looks_like_an_edge_list_is_refused_before_the_read() {
 
     write("matrix.txt", "1 2 1\n2 3 1\n4 9 1\n");
     write("prefixed", "% bip unweighted\n1 f1\n1 f2\n2 f2\n3 f1\n");
+    write("minus", "% bip unweighted\n0 -0\n0 -1\n1 -1\n1 -0\n");
     write("out.words", "% sym unweighted\n1 2\n2 3\n");
     for (file, counts) in [
         ("matrix.txt", " 5 nodes | 3 edges "),
         ("prefixed", " 5 nodes | 4 edges "),
+        ("minus", " 4 nodes | 4 edges "),
         ("out.words", " 3 nodes | 2 edges "),
     ] {
         let out = run(&dir, &["ingest", file, "--out", "g.eg", "--overwrite"]);

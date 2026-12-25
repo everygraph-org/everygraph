@@ -63,7 +63,7 @@ fn declares_two_kinds(first: &[u8]) -> bool {
 
 /// Of the columns `source` and `target` of a file of two kinds of node, the one that has
 /// digits only, when a prefix tells the two apart: every row has only digits there, and
-/// none has only digits in the other.
+/// none has only digits in the other. An empty field says nothing of its column.
 fn column_of_digits(
     rows: &[(usize, &[u8])],
     delimiter: Option<u8>,
@@ -76,8 +76,9 @@ fn column_of_digits(
         let mut at = 0;
         fields(line, delimiter, |f| {
             for k in 0..2 {
-                if at == columns[k] {
-                    let digits = is_digits(f.value(line));
+                let id = f.value(line);
+                if at == columns[k] && !id.is_empty() {
+                    let digits = is_digits(id);
                     every[k] &= digits;
                     some[k] |= digits;
                 }
@@ -203,7 +204,14 @@ pub(super) fn detect(
         .map(resolve)
         .collect::<Result<_, _>>()?;
     let (ids, ids_note) = match options.ids {
-        IdType::Auto => guess_ids(rows, byte, source, target),
+        IdType::Auto => match guess_ids(rows, byte, source, target) {
+            // `-` is a prefix here: `-0` and `0` are two nodes.
+            (IdType::Signed, _) if digits.is_some() => {
+                let note = "the file declares two kinds of node";
+                (IdType::String, Some(note.to_owned()))
+            }
+            guessed => guessed,
+        },
         given => (given, None),
     };
     Ok(Detected {

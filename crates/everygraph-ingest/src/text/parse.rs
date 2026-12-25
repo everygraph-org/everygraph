@@ -300,7 +300,7 @@ pub(super) fn decimal(b: &[u8]) -> Result<u64, ProblemKind> {
 
 /// Whether an identifier has digits and nothing else.
 pub(super) fn is_digits(b: &[u8]) -> bool {
-    !b.is_empty() && b.iter().all(u8::is_ascii_digit)
+    b.iter().all(u8::is_ascii_digit)
 }
 
 /// An identifier read as a decimal integer below 2^64: one that starts with a zero, but
@@ -696,7 +696,8 @@ impl CompiledLayout {
         };
         if let Some(digits) = self.digits {
             for c in [self.source, self.target] {
-                if is_digits(fields[c].value(line)) != (c == digits) {
+                let id = fields[c].value(line);
+                if !id.is_empty() && is_digits(id) != (c == digits) {
                     return Err(at(c, ProblemKind::OtherKind));
                 }
             }

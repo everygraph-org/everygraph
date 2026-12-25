@@ -122,7 +122,8 @@ case; #85), whose line of sizes would be an edge, and a KONECT file of two kinds
 (`% bip`, then at most the kind of its weights; #984), whose two kinds both count from 1.
 The second is read when a prefix on the identifiers of one column tells the two kinds
 apart: in the first 100 lines one column has only digits, and no identifier of the other
-has only digits. A later row that breaks this is an invalid row (step 1).
+has only digits. A later row that breaks this is an invalid row (step 1). Its identifiers
+are text, also where the prefix is `-`: `0` and `-0` are two nodes.
 
 **Ids are never reused** (ADR 0003). A node id, once given, names the same identifier
 for the life of the file: through appends, merges and compaction. A node whose events

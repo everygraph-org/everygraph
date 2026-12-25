@@ -204,7 +204,7 @@ pub struct Layout {
     pub extra: Vec<usize>,
     /// [`IdType::Integer`], [`IdType::Signed`], [`IdType::Hex`] or [`IdType::String`].
     pub ids: IdType,
-    /// Why [`IdType::Auto`] chose [`IdType::String`] for a column of decimal integers.
+    /// Why [`IdType::Auto`] chose [`IdType::String`] for columns of decimal integers.
     /// The dictionary then keeps every key as text, so that none is an invalid row.
     pub(super) ids_note: Option<String>,
     /// In a file of two kinds of node, the column of the source or the target that has
