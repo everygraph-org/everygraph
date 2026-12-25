@@ -213,7 +213,7 @@ the centre.
   narrower claim stands: distance between large regions carries little meaning.
 - **Cost** (exploratory, load average 19 to 68): orkut in 28.6, 17.4, 8.6, 4.4 and 2.3 s on
   1, 2, 4, 8 and 16 threads (medians of 3 interleaved rounds), 12 times faster on 16. Its
-  plan is 66.7 to 88.7 MiB, where the lab's layout held 1.2 GB. DRGraph took 155 s on
+  plan on 8 threads is 66.7 MiB at the least budget and 88.7 MiB for one pass, where the lab's layout held 1.2 GB. DRGraph took 155 s on
   web-google and 351 s on roadNet-CA on 8 threads, the product 1 to 2 s.
 
 ## Closed by
