@@ -599,6 +599,39 @@ fn an_identifier_that_starts_with_a_zero_is_not_an_integer() {
     assert_eq!((&*rows[0].0, &*rows[0].1), ("00100", "100"));
 }
 
+/// A file of two kinds of node is read once a prefix on one column, or on both, tells them
+/// apart, the way that its refusal gives; identifiers asked for as text do not, nor a file
+/// with no row in its first lines.
+#[test]
+fn two_kinds_of_node_are_read_when_a_prefix_tells_them_apart() {
+    for (rows, ids, read) in [
+        ("1 f1\n2 f1\n1 f2\n", IdType::Auto, true),
+        ("u1 1\nu2 1\nu1 2\n", IdType::Auto, true),
+        ("u1 f1\nu2 f1\nu1 f2\n", IdType::String, true),
+        ("1 1\n2 1\n1 2\n", IdType::String, false),
+        ("1 f1\n2 1\n1 2\n", IdType::Auto, false),
+        ("001 1\n002 1\n1 2\n", IdType::Auto, false),
+        ("", IdType::Auto, false),
+    ] {
+        let text = format!("% bip unweighted\n{rows}");
+        let options = TextOptions {
+            ids,
+            ..TextOptions::default()
+        };
+        let source = MemorySource::new(text.as_bytes());
+        match TextReader::open_within(source, &options, &Memory::unlimited()) {
+            Ok(reader) => {
+                assert!(read, "{text}");
+                assert_eq!(reader.read(|b| b.len()).unwrap().summary.rows, 3);
+            }
+            Err(e) => assert!(!read && matches!(e, TextError::TwoKinds), "{text}: {e}"),
+        }
+    }
+    // A row that holds the words is a row.
+    let rows = read(b"1 % bip\n1 1\n", &TextOptions::default()).1;
+    assert_eq!(rows.len(), 2);
+}
+
 /// A first line that declares Matrix Market or two kinds of node (KONECT's `% bip`) is
 /// refused when the text is opened, whatever its case, its line end, a byte order mark, its
 /// compression and what was asked of its columns. A comment that only looks like one, and

@@ -36,28 +36,55 @@ pub(super) fn holds_a_row(sample: &[u8], comments: &[u8]) -> bool {
         .is_some()
 }
 
-/// The error of a text whose first line declares a format that looks like an edge list
-/// and is not one: the banner of a Matrix Market file (the word `%%MatrixMarket`, in any
-/// case), and `% bip` with at most a word more, KONECT's kind of weights, of a file of
-/// two kinds of node. Any other line is a comment.
-fn other_format(first: &[u8]) -> Option<TextError> {
-    let mut words = first
-        .split(u8::is_ascii_whitespace)
-        .filter(|word| !word.is_empty());
-    let is = |word: Option<&[u8]>, name: &str| {
-        word.is_some_and(|w| w.eq_ignore_ascii_case(name.as_bytes()))
+/// The words of a line, without the blanks and the line end around them.
+fn words(line: &[u8]) -> impl Iterator<Item = &[u8]> {
+    line.split(u8::is_ascii_whitespace)
+        .filter(|word| !word.is_empty())
+}
+
+/// Whether `first`, the first line of a text, is the banner of a Matrix Market file: its
+/// first word is `%%MatrixMarket`, in any case.
+fn matrix_market(first: &[u8]) -> bool {
+    let banner = |word: &[u8]| word.eq_ignore_ascii_case(b"%%MatrixMarket");
+    words(first).next().is_some_and(banner)
+}
+
+/// Whether `first`, the first line of a text, declares two kinds of node as KONECT does:
+/// `% bip`, in any case, then at most a word, the kind of its weights. With more words it
+/// is a comment.
+fn declares_two_kinds(first: &[u8]) -> bool {
+    let Some(rest) = first.trim_ascii_start().strip_prefix(b"%") else {
+        return false;
     };
-    let word = words.next();
-    if is(word, "%%MatrixMarket") {
-        return Some(TextError::MatrixMarket);
+    let mut words = words(rest);
+    let bip = |word: &[u8]| word.eq_ignore_ascii_case(b"bip");
+    words.next().is_some_and(bip) && words.count() <= 1
+}
+
+/// Whether the sources and the targets of `rows` are told apart by how they are written:
+/// not both have integers, which count from 1 on each side.
+fn told_apart(
+    rows: &[(usize, &[u8])],
+    delimiter: Option<u8>,
+    source: usize,
+    target: usize,
+) -> bool {
+    let (mut sources, mut targets) = (false, false);
+    for (_, line) in rows {
+        let mut at = 0;
+        fields(line, delimiter, |f| {
+            let integer = f.value(line).iter().all(u8::is_ascii_digit);
+            sources |= at == source && integer;
+            targets |= at == target && integer;
+            at += 1;
+        });
     }
-    let bip = is(word, "%bip") || (word == Some(b"%") && is(words.next(), "bip"));
-    (bip && words.count() <= 1).then_some(TextError::TwoKinds)
+    !rows.is_empty() && !(sources && targets)
 }
 
 /// Settles the layout from `sample`, the first bytes of the decompressed text
-/// (`complete` if it is all of it), unless it is of [another format](other_format). The
-/// names of a header are made once `hold` has taken the most bytes they hold.
+/// (`complete` if it is all of it), unless its first line says that it is no edge list.
+/// The names of a header are made once `hold` has taken the most bytes they hold.
 pub(super) fn detect(
     sample: &[u8],
     complete: bool,
@@ -71,8 +98,8 @@ pub(super) fn detect(
     };
     let body = &sample[bom..];
     let first = &body[..find(b'\n', body).unwrap_or(body.len())];
-    if let Some(error) = other_format(first) {
-        return Err(error);
+    if matrix_market(first) {
+        return Err(TextError::MatrixMarket);
     }
     let usable = if complete {
         body.len()
@@ -152,6 +179,9 @@ pub(super) fn detect(
         ),
     };
     let (source, target) = (resolve(&source)?, resolve(&target)?);
+    if declares_two_kinds(first) && !told_apart(rows, byte, source, target) {
+        return Err(TextError::TwoKinds);
+    }
     let optional = |c: &Option<ColumnSelector>| c.as_ref().map(resolve).transpose();
     let weight = optional(&options.weight)?;
     let time = optional(&options.time)?;

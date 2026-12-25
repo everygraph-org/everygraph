@@ -120,6 +120,8 @@ stays text.
 before the read, until its format is read: a Matrix Market file (`%%MatrixMarket`, in any
 case; #85), whose line of sizes would be an edge, and a KONECT file of two kinds of node
 (`% bip`, then at most the kind of its weights; #984), whose two kinds both count from 1.
+The second is read when its first rows have integers in one column at the most: a prefix
+tells the two kinds apart.
 
 **Ids are never reused** (ADR 0003). A node id, once given, names the same identifier
 for the life of the file: through appends, merges and compaction. A node whose events

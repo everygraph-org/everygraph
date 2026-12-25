@@ -42,7 +42,9 @@
 //!
 //! Two formats look like an edge list and are not one: a Matrix Market file, whose line of
 //! sizes would be an edge, and KONECT's `% bip` files, whose two kinds of node both count
-//! from 1. Their first line says so, and [`TextReader::open_within`] refuses them.
+//! from 1. Their first line says so, and [`TextReader::open_within`] refuses them; of the
+//! second, it reads one whose first rows have integers in one column at the most: a prefix
+//! tells its two kinds apart.
 //!
 //! # Identifiers
 //!

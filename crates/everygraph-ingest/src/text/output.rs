@@ -229,8 +229,8 @@ pub enum TextError {
     },
     /// A Matrix Market file, whose line of sizes would be read as an edge.
     MatrixMarket,
-    /// The first line declares two kinds of node (KONECT's `% bip`), which both count from
-    /// 1: they would be read as one.
+    /// The first line declares two kinds of node (KONECT's `% bip`), and both columns have
+    /// integers, which count from 1 on each side: they would be read as one.
     TwoKinds,
     /// A column was asked for by a name the header does not have.
     UnknownColumn {
