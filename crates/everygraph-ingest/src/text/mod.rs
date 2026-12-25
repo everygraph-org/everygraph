@@ -358,7 +358,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         widen(decompress::READ_BLOCK) + self.decoder.load(Ordering::Relaxed)
     }
 
-    /// What [`open`](Self::open) settled.
+    /// What [`open_within`](Self::open_within) settled.
     #[must_use]
     pub const fn layout(&self) -> &Layout {
         &self.layout

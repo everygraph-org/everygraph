@@ -880,6 +880,8 @@ its last line says that nothing happened to the user's files.
   rest of its budget is free for other calls of the process. An operation without a
   checkpoint holds its upper bound
   from the start, so every refusal of it for memory by its plan comes before any work.
+  An ingest whose budget does not hold there what it counted, on the threads it has, goes
+  on with fewer (P-14); what the threads that end gave back is in its budget from there on.
   A refusal at a checkpoint:
   - is the same error document as a refusal before any work (`InsufficientBudget`,
     § 6.1), with `when` set to `checkpoint` and `step` naming the step that would have
@@ -956,6 +958,21 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
   Ways forward:
     --memory 150MB           the smallest budget that works (1 thread)
     --memory 240MB           the budget for all 16 threads
+```
+
+  Neither is a demand on the threads: `--threads` is the most to take. An ingest takes the
+  most that its budget holds, before any work and again at each checkpoint, and is refused
+  only when the budget does not hold one. So each budget that its refusal names is for the
+  same command, whatever its `--threads`. When an ingest takes fewer than asked for, its
+  plan and one line under its result say so, with what all of them need (O8 of
+  `design/preview/operations.md`):
+
+```text
+  threads   12 of 16 · all 16 need 118 MB
+```
+
+```text
+  ran on 12 of 16 threads: all 16 need 118 MB
 ```
 - **P-15** A way forward is listed only if it would work: an option the operation does
   not have, or a lower-memory variant that does not exist for it, is not offered.
@@ -1623,7 +1640,8 @@ and three of the four phases are left out here, not in the real output):
   },
   "budget": {
     "memory_bytes": 8000000000, "memory_from": "default",
-    "above_free": false, "threads": 16, "threads_from": "default"
+    "above_free": false, "threads": 16, "threads_asked": 16,
+    "threads_from": "default"
   },
   "regime": {
     "name": "on_disk",

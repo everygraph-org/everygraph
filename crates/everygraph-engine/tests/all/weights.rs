@@ -145,7 +145,8 @@ fn file_of(g: &Graph, in_adjacency: bool, column: &str) -> File {
         weight: g.weight.is_some().then(|| column.into()),
         ..TextOptions::default()
     };
-    let reader = TextReader::open(MemorySource::new(text.as_bytes()), &read).unwrap();
+    let text = MemorySource::new(text.as_bytes());
+    let reader = TextReader::open_within(text, &read, &Memory::unlimited()).unwrap();
     let options = GraphOptions {
         directed: g.directed,
         self_loops: match g.semantics.self_loops {
