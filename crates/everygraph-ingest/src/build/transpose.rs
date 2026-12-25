@@ -1331,7 +1331,9 @@ mod tests {
                 .flat_map(|(s, t)| format!("{s} {t}\n").into_bytes())
                 .collect();
             let options = TextOptions::default();
-            let reader = TextReader::open(MemorySource::new(text), &options).unwrap();
+            let reader =
+                TextReader::open_within(MemorySource::new(text), &options, &Memory::unlimited())
+                    .unwrap();
             for duplicates in [Duplicates::Collapse, Duplicates::Sum] {
                 for threads in [1, 4, 16] {
                     let graph = GraphOptions {

@@ -62,6 +62,8 @@ test-hooks = []
 
 [dev-dependencies]
 everygraph-bench = { path = ".", features = ["test-hooks"] }
+# Its hooks build a graph file with no job.
+everygraph-ingest = { path = "../everygraph-ingest", features = ["test-hooks"] }
 
 [lints]
 workspace = true

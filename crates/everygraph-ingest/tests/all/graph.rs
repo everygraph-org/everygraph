@@ -13,10 +13,11 @@ use everygraph_format::adjacency::{DegreeProfile, MAX_SECTION_BYTES};
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 
 use everygraph_ingest::build::{
-    self, BuildOptions, GraphOptions, IN_DATA, IN_INDEX, IN_STATS, OUT_DATA, OUT_EVENTS, OUT_INDEX,
+    BuildOptions, GraphOptions, IN_DATA, IN_INDEX, IN_STATS, OUT_DATA, OUT_EVENTS, OUT_INDEX,
     OUT_STATS, PROVENANCE, Silent,
 };
 use everygraph_ingest::graph::*;
+use everygraph_ingest::hooks::{BUILD_TUNING, build_tuned};
 use everygraph_ingest::ids::{DictionaryError, MemoryScratch, OwnedKey};
 use everygraph_ingest::text::{TextOptions, TextReader};
 
@@ -27,8 +28,12 @@ fn built(text: &str, directed: bool) -> Vec<u8> {
 
 /// The same, with the in-adjacency of a directed graph or without, and `provenance`.
 fn built_with(text: &str, directed: bool, in_adjacency: bool, provenance: Provenance) -> Vec<u8> {
-    let reader = TextReader::open(MemorySource::new(text.as_bytes()), &TextOptions::default())
-        .expect("a text edge list");
+    let reader = TextReader::open_within(
+        MemorySource::new(text.as_bytes()),
+        &TextOptions::default(),
+        &Memory::unlimited(),
+    )
+    .expect("a text edge list");
     let graph = GraphOptions {
         directed,
         ..GraphOptions::default()
@@ -37,8 +42,16 @@ fn built_with(text: &str, directed: bool, in_adjacency: bool, provenance: Proven
     options.in_adjacency = in_adjacency;
     let memory = Memory::unlimited();
     let sink = MemorySource::new(Vec::new());
-    let unfinished =
-        build::build(&reader, &options, &memory, &MemoryScratch, sink, &Silent).expect("a build");
+    let unfinished = build_tuned(
+        &reader,
+        &options,
+        &memory,
+        &MemoryScratch,
+        sink,
+        &Silent,
+        &BUILD_TUNING,
+    )
+    .expect("a build");
     unfinished
         .commit(provenance)
         .expect("a commit")

@@ -12,7 +12,7 @@ use crate::support;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use everygraph_core::MemorySource;
+use everygraph_core::{Memory, MemorySource};
 use everygraph_ingest::text::{
     Batch, ColumnSelector, Header, IdType, OnInvalid, TextError, TextOptions, TextReader, TimeUnit,
 };
@@ -112,7 +112,7 @@ fn read(
     bytes: &[u8],
     options: &TextOptions,
 ) -> Result<(Vec<Batch>, everygraph_ingest::text::Summary), TextError> {
-    let reader = TextReader::open(MemorySource::new(bytes), options)?;
+    let reader = TextReader::open_within(MemorySource::new(bytes), options, &Memory::unlimited())?;
     let out = reader.read(|batch| batch)?;
     Ok((out.batches, out.summary))
 }

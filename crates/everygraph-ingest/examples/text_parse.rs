@@ -24,7 +24,7 @@
 use std::fs::File;
 use std::time::Instant;
 
-use everygraph_core::{ByteSource, ReadError};
+use everygraph_core::{ByteSource, Memory, ReadError};
 use everygraph_ingest::text::{Batch, Ids, TextOptions, TextReader};
 
 struct FileSource {
@@ -91,8 +91,12 @@ fn main() {
     let with_digest = args.iter().any(|a| a == "--digest");
     let file = File::open(path).expect("open the input");
     let len = file.metadata().expect("its length").len();
-    let reader =
-        TextReader::open(FileSource { file, len }, &TextOptions::default()).expect("open as text");
+    let reader = TextReader::open_within(
+        FileSource { file, len },
+        &TextOptions::default(),
+        &Memory::unlimited(),
+    )
+    .expect("open as text");
 
     let mut seconds = Vec::new();
     let mut summary = None;
