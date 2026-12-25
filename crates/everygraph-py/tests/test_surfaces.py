@@ -324,9 +324,9 @@ def test_a_long_operation_prints_the_same_plan_block_on_both_surfaces(tmp_path, 
 
 def test_a_result_of_a_replaced_file_is_not_kept_in_the_one_that_replaced_it(tmp_path):
     """A graph that Python holds open, whose file the command writes again with the same
-    pairs and other counts of their rows: Python ranks the rows that it holds, and says
-    that it could not keep the result; the ranks of the new file are its own, on both
-    surfaces. It fails when the result is kept by the identity of the graph alone."""
+    pairs and other counts of their rows, which is another graph: Python ranks the rows that
+    it holds, and says that it could not keep the result; the ranks of the new file are its
+    own, on both surfaces."""
     (tmp_path / "old.csv").write_text("a,b\n" * 4 + "b,c\n")
     (tmp_path / "new.csv").write_text("a,b\nb,c\n")
     ingest = ("--undirected", "--duplicates", "sum", "--out", "g.eg")
@@ -337,7 +337,7 @@ def test_a_result_of_a_replaced_file_is_not_kept_in_the_one_that_replaced_it(tmp
     def first(table) -> dict:
         return pa.table(table).slice(0, 1).to_pylist()[0]
 
-    with pytest.warns(RuntimeWarning, match="other values of a column that the result read"):
+    with pytest.warns(RuntimeWarning, match="was replaced by another graph"):
         ranks = held.pagerank(progress=False)
     assert first(ranks) == {"node": "a", "pagerank": pytest.approx(0.38081, abs=5e-6)}
     ran = command(tmp_path, "run", "pagerank", "g.eg", "--json")
