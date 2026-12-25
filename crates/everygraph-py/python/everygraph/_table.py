@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import _errors, _native
+from ._operations import LISTING
 
 _SHOWN = 10
 """A table of more rows shows its first five, a row of `…`, and its last."""
@@ -71,8 +72,8 @@ class Table:
         return self._derived(self._native.head(_count(n, "n")), self._order, of)
 
     def top(self, n: int = 10, *, by: str | None = None) -> Table:
-        """The `n` rows with the largest value of `by` (default: the last numeric
-        column), largest first, with a `rank` column from 1. Ties keep the table's
+        """The `n` rows with the largest value of `by` (default: the column that the
+        operation ranks by, else the last numeric one), largest first, with a `rank` column from 1. Ties keep the table's
         order; rows whose value is null are left out::
 
             >>> g.pagerank().top(5)
@@ -80,7 +81,8 @@ class Table:
         values = [c for c in self.columns if c not in _IDENTIFIERS]
         if by is None and not values:
             raise ValueError("top(): this table has no numeric column")
-        column = by if by is not None else values[-1]
+        ranked = LISTING.get(self._meta["operation"], {}).get("ranked_by")
+        column = by if by is not None else ranked if ranked in values else values[-1]
         native = self._native.top(_count(n, "n"), column)
         return self._derived(native, f"top {n:,} of {self.num_rows:,} rows by {column}")
 

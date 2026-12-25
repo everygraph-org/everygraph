@@ -26,8 +26,8 @@ pub(crate) fn operations() -> String {
 }
 
 /// The call of the operation `name` with `params` by name, the others at their
-/// defaults, on a graph whose weight column is `declared`. The parameter that selects the rows of the result takes `None` for a node
-/// that is not in the graph.
+/// defaults, on a graph whose weight column is `declared`. The parameter that selects the
+/// rows of the result takes `None` for a node that is not in the graph.
 ///
 /// # Errors
 ///

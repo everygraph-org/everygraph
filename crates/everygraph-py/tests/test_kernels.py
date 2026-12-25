@@ -648,6 +648,9 @@ def test_a_weight_column_is_the_weight_until_it_is_turned_off(tmp_path, directed
         assert [t.meta["parameters"]["weight"] for t in (ranks, found, degrees)] == [weight] * 3
         if name:
             assert by_node(degrees, "weighted") == dict(multi.degree(weight="weight"))
+            # `d` has the largest sum; the first rows are those of the largest degree.
+            assert pa.table(degrees.top(1))["node"].to_pylist() == ["c"]
+            assert pa.table(degrees.top(1, by="weighted"))["node"].to_pylist() == ["d"]
         else:
             assert "weighted" not in pa.table(degrees).column_names
     some = pa.table(g.degrees(["d", "zz"], progress=False))

@@ -216,6 +216,7 @@ impl Listed {
             "domain": self.domain.name(),
             "params": params,
             "rows": entry.rows,
+            "ranked_by": entry.ranked_by,
             "flags": self
                 .flags
                 .iter()

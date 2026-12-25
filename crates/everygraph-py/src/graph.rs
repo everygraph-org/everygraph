@@ -597,9 +597,10 @@ impl Graph {
 
     /// The operation `name` of the registry with `params`, each a value of its type
     /// there: a node by its dense id, a choice by its name, `None` for a value left
-    /// unset, a weight as `True`, `False` or a column's name. The parameter that selects the rows of the result gives the rows of those
-    /// dense ids, in that order; `None` among them gives a row of nulls. `typed` holds
-    /// each node parameter as the caller gave it, as a JSON object: the plan shows those.
+    /// unset, a weight as `True`, `False` or a column's name. The parameter that selects
+    /// the rows of the result gives the rows of those dense ids, in that order; `None`
+    /// among them gives a row of nulls. `typed` holds each node parameter as the caller
+    /// gave it, as a JSON object: the plan shows those.
     #[pyo3(signature = (name, params, run, on_event, typed=None))]
     fn run<'py>(
         &self,
