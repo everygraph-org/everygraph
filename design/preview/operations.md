@@ -78,12 +78,17 @@ $ everygraph run reach ny.eg --sources sources.txt
 
   The first is 900001, on line 3 of sources.txt.
 
-Nothing was changed. Exit status 3.
+Nothing was changed. Exit status 6.
 ```
 
 > **B.** The sources that are not in the graph are left out, with a warning that counts
 > them. *It suits a list from another data set; but a script does not read warnings.*
 
+- In Python it is an `UnknownNode`, as for a call about one node: a script tells it from a
+  file that cannot be read.
+- The rule for every call that takes many identifiers: a set that is the input of a
+  calculation (`reach`, `personalize=`) stops the call; a set that is only looked up gives a
+  row of nulls for each unknown one and counts them (`docs/api-sketch.md` § 2.2).
 - A source counts for itself, at distance 0. A source given twice is one source.
 - `meta["levels"]` has the nodes at each distance, for each source.
 
@@ -163,8 +168,8 @@ These are the nodes of the smallest group, and the farthest nodes. `triangles` r
 | `kcore` | the highest core (as today) |
 | `degrees` | the highest `degree` (as today); with a weight column too, still `degree` |
 | `triangles` | the most `triangles`; with `use_direction`, the highest `clustering` |
-| `components`, `components --strong` | the largest component: number 0, then 1 |
-| `communities` | its table has a row for each community: the largest first (as today) |
+| `components`, `components --strong` | a row for each component, the largest first: below |
+| `communities` | a row for each community, the largest first, as `docs/api-sketch.md` § 5.3 decided (#453 builds it; today it prints nodes) |
 | `bfs`, `distances` | the nearest to the source, the source first |
 | `reach` | the highest `reached_by`; among equals, the smallest `distance_sum` |
 
@@ -175,6 +180,23 @@ node  distance  parent  rank
 2     1         1       2
 3     1         1       3
 ```
+
+**Components print components.** The first nodes of the largest component all say 0, which
+answers nothing: a person asks how many components there are and how large. So the command
+line prints what `.sizes()` gives in Python, as it does for communities:
+
+```text
+$ everygraph run components cm.eg --top 3
+4 components · the largest holds 1,893 of 1,899 nodes
+
+component  nodes  rank
+0          1893   1
+1             2   2
+2             2   3
+```
+
+The component of each node is a table of a row per node: it leaves through `--out`, and
+in Python it is `g.components()`, as today.
 
 - The declaration has no default: a test over the registry fails for an operation that
   names no column and end. Label propagation (#65) gives its own when it comes.
@@ -297,9 +319,9 @@ the run prints no number of threads, and the plan document has `"threads": 12` w
 | Choice | ★ Recommended |
 |---|---|
 | O1 the parameters of `distances` | `source`, `weight`, `direction`; no weight column: refused, with `bfs` named |
-| O2 the sources of `reach` | `--sources FILE`; one that is not in the graph stops the call |
+| O2 the sources of `reach` | `--sources FILE`; one that is not in the graph stops the call, exit status 6 |
 | O3 what `eigenvector` says of its error | `tol` is compared with an estimated error; the summary prints the estimate, or that the values are not settled |
-| O4 the rows of `--top N` | the column and the end that each operation declares |
+| O4 the rows of `--top N` | the column and the end that each operation declares; `components` prints a row per component |
 | O5 a holder with no scratch | `up to 189 MB more if the budget has room` |
 | O6 a call that reads no edges | `it reads no edges`; `the lists it needs are kept from earlier calls` |
 | O7 a read refused on a copy that is not large | the copy's bytes and rows against the plan's guess |
