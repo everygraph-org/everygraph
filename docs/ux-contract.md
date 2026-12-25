@@ -626,7 +626,9 @@ Rules for the lines:
     page cache under an earlier open can hold the index that its reserve does not count.
     Nor does a plan count the page tables of what a point query, an export or a view
     read through the map outside a call, or, after a kept result is served, the index
-    of that result's bytes. A file system that serves a
+    of that result's bytes. Nor does a plan on one graph count what the calls on another
+    open graph left held: a call on the second graph can be admitted into those bytes,
+    and the process can then hold more than its budget. A file system that serves a
     direct open through the page cache (ext4 with `data=journal`, fs-verity, inline
     data, or fscrypt without inline encryption; btrfs for compressed extents; f2fs for
     compressed, verity or inline-data files and fscrypt without inline encryption) is not
@@ -679,10 +681,12 @@ Rules for the lines:
   the budget is the engine's: what the host program allocates itself is not counted.
   The process's ledger holds the process's part of the reserve once, and a process
   budget smaller than that part is refused before any work; each call and each build
-  claims the rest of its reserve with its plan while it runs. What a call read of the
-  graph file through the system stays held after it: no later claim is refused for it,
-  since the next plan on the graph counts it again, but the freed blocks and the written
-  bytes leave room for it until the call's result is dropped.
+  claims the rest of its reserve with its plan while it runs, for the most that it can
+  hold within its budget: the pairs of strong components take memory beyond the plan's
+  peak when there is room. What a call read of the graph file through the system stays
+  held after it: the freed blocks and the written bytes leave room for it until the
+  call's result is dropped. The ledger does not count it for later claims: the next plan
+  on the same graph does, and a plan on another graph does not (above).
 
   **What holds, and where it is verified** (ADR 0035). The promise is two statements.
   - *Everywhere:* the engine's own memory stays within the budget less the reserve, and

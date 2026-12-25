@@ -377,17 +377,18 @@ proptest! {
 
 /// The blocks that a process keeps after it freed them leave room for the whole reserve
 /// of a call, not for the process's part alone. With more freed blocks than its budget has
-/// room for, every operation runs on one thread at its smallest budget and above it, on
-/// the file's map, in a stream and on the raw copy: after each reservation the ledger, the
-/// blocks and the reserve are within the budget. So they are once the call has ended and
-/// its result is alive, for what the open file still holds; and once the result is gone,
-/// the blocks have all the room that the ledger leaves.
+/// room for, every operation runs on one thread at its smallest budget, 1 MiB above it and
+/// at twice it, on the file's map, in a stream and on the raw copy: after each reservation
+/// the ledger, the blocks and the reserve are within the budget. So they are for a run that
+/// holds more than its plan's peak counts, the strong components of a graph that has
+/// many; and once the call has ended and its result is alive, for what the open file still
+/// holds. Once the result is gone, the blocks have all the room that the ledger leaves.
 #[test]
 fn kept_blocks_leave_room_for_the_whole_reserve_of_a_call() {
     static FULL: Full = Full::new();
     let pages = Pages::new("full", &Global).keeping(&FULL);
-    let mut ran = Vec::new();
-    for s in [path(3_000), directed(300, 900, 6)] {
+    let (mut ran, mut grew) = (Vec::new(), 0);
+    for s in [path(3_000), directed(300, 900, 6), cycles(2_000)] {
         let (g, heap) = (s.graph(), s.lists(false));
         for op in operations(s.nodes()) {
             for (regime, tier) in [
@@ -409,7 +410,7 @@ fn kept_blocks_leave_room_for_the_whole_reserve_of_a_call() {
                 let Some(smallest) = shortfall.and_then(|s| s.smallest_budget_bytes) else {
                     continue;
                 };
-                for budget in [smallest, smallest + (1 << 20)] {
+                for budget in [smallest, smallest + (1 << 20), 2 * smallest] {
                     let what = format!("{} at {budget}: {force:?}", op.name());
                     let root = planner::process_ledger(budget, pages).unwrap();
                     let graph = Memory::from(Arc::clone(&root));
@@ -437,6 +438,8 @@ fn kept_blocks_leave_room_for_the_whole_reserve_of_a_call() {
                         None,
                     )
                     .expect(&what);
+                    let counted = grant.plan().peak_bytes() - grant.plan().reserve();
+                    grew += u64::from(grant.peak() > counted);
                     drop(grant);
                     let rows = Memory::from(Arc::new(Budget::within(&root, budget, 0).unwrap()));
                     let row = || rows.reserve("a row", MemoryKind::Anonymous, 1).unwrap();
@@ -460,6 +463,7 @@ fn kept_blocks_leave_room_for_the_whole_reserve_of_a_call() {
         let reservations: u64 = of.map(|(_, _, seen)| seen).sum();
         assert!(reservations > 100, "{regime:?}: {reservations}");
     }
+    assert!(grew > 0, "no run held more than its plan counts");
 }
 
 /// Each call alive on one ledger holds a reserve of its own there, and nothing else of its

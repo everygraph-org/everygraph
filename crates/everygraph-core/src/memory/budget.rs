@@ -60,7 +60,7 @@ pub struct Budget {
 
 /// What a budget [`within`](Budget::within) a root claims of it. A number is a claim for
 /// reservations alone.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Claim {
     /// Bytes that the budget's own reservations use first.
     pub ledger: u64,

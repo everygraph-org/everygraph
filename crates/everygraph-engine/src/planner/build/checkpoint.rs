@@ -252,8 +252,13 @@ impl Checkpoint<'_> {
         self.identified.get().unwrap_or(self.plan)
     }
 
-    /// Lowers the build's claim to what `plan`, the plan at its last cut, holds from there.
+    /// Lowers the build's claim to what `plan`, the plan at its last cut, holds from there:
+    /// every holder is exact, so the build takes nothing beyond it.
     fn trim(&self, plan: &BuildPlan) {
+        debug_assert!(
+            (plan.stages.iter().skip(1)).all(|s| s.most() == Some(s.bytes)),
+            "a holder of the build can still grow after its last cut"
+        );
         let claim = plan.claim(plan.ahead_bytes());
         self.memory.accountant().trim_claim(claim);
     }

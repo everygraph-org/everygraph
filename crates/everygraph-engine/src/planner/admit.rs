@@ -18,7 +18,10 @@
 //!
 //! The reserve in it (`docs/ux-contract.md` P-21) is memory that the process holds
 //! during the call and no reservation counts, so the ledger holds it from the admission:
-//! the freed blocks and the written bytes that the process keeps never take its room.
+//! the freed blocks and the written bytes that the process keeps never take its room. It
+//! is the reserve of the most that the run can take within its budget, not of its peak:
+//! an elastic holder (strong components' pairs) grows past the claim, and the page tables
+//! of what it takes then have their room.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -58,19 +61,26 @@ pub fn process_ledger(budget: u64, pages: Pages) -> Result<Arc<Budget>, Insuffic
     Ok(Arc::new(root))
 }
 
-/// The claim of a run that is granted `granted` bytes in all, on `threads` threads that
-/// hold `files` through the system, where the process's ledger already holds its own part
-/// of the reserve and `beside` bytes that the run counts: the most that the run's ledger
-/// can hold of them, and the reserve beside that.
-pub(super) fn claim(granted: u64, beside: u64, threads: NonZeroUsize, files: FileBytes) -> Claim {
-    let ledger = ledger_within(granted, threads.get(), files);
+/// The claim of a run that is granted `granted` bytes in all and can take up to `most`, on
+/// `threads` threads that hold `files` through the system, where the process's ledger
+/// already holds its own part of the reserve and `beside` bytes that the run counts: the
+/// most that the run's ledger can hold of what it is granted, and the reserve beside the
+/// most it can take.
+pub(super) fn claim(
+    [granted, most]: [u64; 2],
+    beside: u64,
+    threads: NonZeroUsize,
+    files: FileBytes,
+) -> Claim {
+    let within = |bytes| ledger_within(bytes, threads.get(), files);
+    let ledger = within(granted);
     debug_assert!(
         beside <= ledger,
         "the run counts what the ledger holds of it"
     );
     Claim {
         ledger: ledger.saturating_sub(beside),
-        reserve: granted.saturating_sub(ledger.saturating_add(PROCESS_RESERVE)),
+        reserve: most.saturating_sub(within(most).saturating_add(PROCESS_RESERVE)),
     }
 }
 
@@ -178,14 +188,18 @@ impl Plan {
     /// What the run of this plan claims of the process's ledger while its session keeps
     /// `kept` bytes: all that the plan counts and the ledger does not hold yet for the
     /// open graph, the session and the process's part of the reserve. The plan's peak,
-    /// or its whole budget when it is decided at its checkpoint.
+    /// or its whole budget when it is decided at its checkpoint, and the reserve of the
+    /// most that the run can take: its [high](Self::high_bytes), within its budget.
     fn claim(&self, kept: u64) -> Claim {
         let granted = match self.band() {
             Band::Checkpoint => self.budget,
             Band::Run | Band::Refused => self.peak_bytes(),
         };
+        let most = self
+            .high_bytes()
+            .map_or(self.budget, |high| high.min(self.budget));
         let beside = self.graph.held.saturating_add(kept);
-        claim(granted, beside, self.threads, self.files)
+        claim([granted, most], beside, self.threads, self.files)
     }
 
     /// Lowers the claim of the run in `memory` to this plan, the plan of the run with

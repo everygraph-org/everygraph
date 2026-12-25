@@ -611,7 +611,7 @@ impl BuildPlan {
     /// The claim of the build on the process's ledger while the plan grants it `granted`
     /// bytes: its budget until its cut, and from there what is [ahead](Self::ahead_bytes).
     fn claim(&self, granted: u64) -> Claim {
-        super::admit::claim(granted, 0, self.threads, FileBytes::NONE)
+        super::admit::claim([granted; 2], 0, self.threads, FileBytes::NONE)
     }
 
     /// Admits the build into `root`, the process's ledger, which already holds the

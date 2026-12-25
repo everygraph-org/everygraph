@@ -153,9 +153,12 @@ goes, and verified on named systems.**
    Those blocks are inside the budget less the reserve: the root ledger holds the
    process's part of the reserve, and from a call's admission the rest of the call's
    (its threads and the two terms), and has blocks given back before what it holds and
-   they would pass its limit. When the call ends, its threads' part goes; what the file
-   holds (decision 3) stays held until the call's result is dropped. In every cell of the validation matrix it is
-   checked by the anonymous peak against the budget ("the process within its budget").
+   they would pass its limit. The term of the page tables counts the most that the call
+   can hold within its budget, not the peak of its plan, where an elastic holder is at
+   its least. When the call ends, its threads' part goes; what the file holds (decision
+   3) stays held until the call's result is dropped. In every cell of the validation
+   matrix it is checked by the anonymous peak against the budget ("the process within
+   its budget").
 6. **Checked as a whole, and watched.** On Linux:
    - *The tight-limit run.* The validation matrix runs each cold cell of the planner's
      choice (ADR 0030 says which cells are cold) a second time, at the same budget and

@@ -1312,6 +1312,19 @@ fn path(n: u32) -> Stored {
     Stored::new(offsets, targets, false)
 }
 
+/// `n` directed cycles of three nodes, each with an edge to the next: `n` strong
+/// components, whose searches find pairs of many parts at a time.
+fn cycles(n: u32) -> Stored {
+    let (mut offsets, mut targets) = (vec![0_u64], Vec::new());
+    for first in (0..n).map(|c| 3 * c) {
+        for list in [&[first + 1, first + 3][..], &[first + 2], &[first]] {
+            targets.extend(list.iter().filter(|&&v| v < 3 * n));
+            offsets.push(targets.len() as u64);
+        }
+    }
+    Stored::new(offsets, targets, true)
+}
+
 fn small() -> Stored {
     // Two triangles joined by an edge, and an isolated node.
     let lists: [&[u32]; 7] = [
