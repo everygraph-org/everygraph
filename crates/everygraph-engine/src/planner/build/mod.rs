@@ -154,7 +154,7 @@ pub fn build(
         (None, Some(m)) => m.default_budget(asked.get()),
         // Where the system reports no memory figure, the default is the least the build
         // needs on its threads: it is admitted there, and its cut decides it.
-        (None, None) => smallest(0, &|b| plan_at(asked, b)).budget,
+        (None, None) => smallest(0, u64::MAX, &|b| plan_at(asked, b)).budget,
     };
     let budget = request.room.map_or(budget, |room| budget.min(room));
     Ok(decide(asked, (asked, budget, None), None, &plan_at))
@@ -173,35 +173,53 @@ fn asked(machine: &Machine, request: &Request) -> NonZeroUsize {
 }
 
 /// A build planned by `plan_at`, its plan on some threads within some budget: on the most
-/// threads, at most `threads`, whose least `budget` holds. On fewer than those `asked` the
-/// plan says what these need: the smallest budget that holds them, no less than `all_need`,
-/// which an earlier plan of the build found. When `budget` does not hold one thread, it is
-/// the refusal, whose budgets are `named` (`None` before any work).
+/// threads, at most `threads`, whose least `budget` holds: fewer hold no more, for each has
+/// its buffers and its part of the reserve. On fewer than those `asked` the plan says what
+/// these need: the smallest budget that holds them, at a checkpoint at most 0.1 % above it,
+/// no less than `all_need`, which an earlier plan of the build found. When `budget` does not
+/// hold one thread, it is the refusal, whose budgets are `named` (`None` before any work).
 fn decide(
     asked: NonZeroUsize,
     (threads, budget, all_need): (NonZeroUsize, u64, Option<u64>),
     named: Option<NamedBudget>,
     plan_at: &dyn Fn(NonZeroUsize, u64) -> BuildPlan,
 ) -> BuildPlan {
-    let plan = (1..=threads.get())
-        .rev()
-        .filter_map(NonZeroUsize::new)
-        .map(|t| plan_at(t, budget))
-        .find(BuildPlan::holds);
+    // A plan at the cut of a large graph takes a part of a second: as few as can be.
+    let on = |threads| Some(plan_at(threads, budget)).filter(BuildPlan::holds);
+    let plan = on(threads).or_else(|| {
+        let mut most = on(NonZeroUsize::MIN)?;
+        let mut beyond = threads.get();
+        while let Some(middle) = NonZeroUsize::new(usize::midpoint(most.threads.get(), beyond))
+            .filter(|&middle| middle > most.threads)
+        {
+            match on(middle) {
+                Some(plan) => most = plan,
+                None => beyond = middle.get(),
+            }
+        }
+        Some(most)
+    });
     if let Some(plan) = &plan
         && plan.threads == asked
     {
         return plan.clone();
     }
     let on_all = plan_at(asked, budget);
-    let short = !on_all.holds();
-    let all = smallest(budget, &|b| plan_at(asked, b));
-    let all_need = all_need.max(short.then_some(all.budget));
+    let parts = named.map_or(u64::MAX, |_| 1024);
+    let all = || smallest(budget, parts, &|b| plan_at(asked, b));
     if let Some(plan) = plan {
-        return BuildPlan { all_need, ..plan };
+        let need = (!on_all.holds()).then(|| all().budget);
+        return BuildPlan {
+            all_need: all_need.max(need),
+            ..plan
+        };
     }
-    let one = smallest(budget, &|b| plan_at(NonZeroUsize::MIN, b));
-    let mut plan = BuildPlan { all_need, ..on_all };
+    let all = all();
+    let one = smallest(budget, u64::MAX, &|b| plan_at(NonZeroUsize::MIN, b));
+    let mut plan = BuildPlan {
+        all_need: all_need.max(Some(all.budget)),
+        ..on_all
+    };
     plan.refusal = Some(refusal(&plan, &all, &one, named));
     plan
 }
@@ -287,17 +305,18 @@ fn holder(n: &BuildNeed) -> PlanHolder {
     }
 }
 
-/// The smallest budget, above `refused`, at which `plan_at` gives a plan that fits: its
-/// stages at that budget hold no more. About two times log2 of the range cuts. The cut
+/// The smallest budget, above `refused`, at which `plan_at` gives a plan that fits, or one
+/// above it by less than a part in `parts` of itself: its stages at that budget hold no more.
+/// About two times log2 of the range cuts. The cut
 /// of a larger budget spills fewer rounds, and the rows the counting pass keeps are kept
 /// only where they fit, so that once a budget fits every larger one does.
-fn smallest(refused: u64, plan_at: &dyn Fn(u64) -> BuildPlan) -> BuildPlan {
+fn smallest(refused: u64, parts: u64, plan_at: &dyn Fn(u64) -> BuildPlan) -> BuildPlan {
     let mut high = plan_at(refused.saturating_add(1));
     while !high.holds() {
         high = plan_at(high.peak_bytes().max(high.budget.saturating_add(1)));
     }
     let mut low = refused;
-    while high.budget - low > 1 {
+    while high.budget - low > 1.max(high.budget / parts) {
         let mid = plan_at(low + (high.budget - low) / 2);
         if mid.holds() {
             high = mid;

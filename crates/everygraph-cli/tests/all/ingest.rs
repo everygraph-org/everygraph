@@ -709,12 +709,50 @@ fn until_it_completes(dir: &Path, args: &[&str]) -> (Vec<(serde_json::Value, Str
         let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         schema::check("error", &document).unwrap_or_else(|e| panic!("{e}: {document}"));
         assert_eq!(document["budget_bytes"], memory, "{document}");
+        // What it held and what it asked for, not a step alone (M-5).
+        assert!(
+            document["needs_bytes"].as_u64().unwrap() > memory,
+            "{document}"
+        );
         // The way for all the threads asked is the last.
         let ways = document["ways_forward"].as_array().unwrap();
         let least = ways.last().unwrap()["needs_bytes"].as_u64().unwrap();
         assert!(least > memory, "{document}");
         refused.push((document, stderr(&out)));
         memory = least;
+    }
+}
+
+/// The plan of a compressed input counts what decompresses its first frames. One whose
+/// later frame has the largest window that zstd takes by default, 128 MiB, is refused where
+/// that frame starts, and completes at the budget named there, whatever its threads (P-22).
+#[test]
+fn a_zstd_frame_with_a_larger_window_names_a_budget_that_completes() {
+    let dir = dir("ingest", "late-window");
+    let mut frames = zstd(edges(200_000).as_bytes(), 0);
+    let large = frames.len();
+    frames.extend(zstd(b"1 2\n", 130 << 20));
+    frames[large + 5] = 17 << 3;
+    std::fs::write(dir.join("e.txt.zst"), frames).unwrap();
+    for threads in ["1", "4", "16"] {
+        let ingest = |memory: &str| {
+            let args = ["ingest", "e.txt.zst", "--overwrite", "--json"];
+            run(
+                &dir,
+                &[&args[..], &["--threads", threads, "--memory", memory]].concat(),
+            )
+        };
+        // Of 4 threads or 16, some do not fit in it: with more memory they do, each with its
+        // reserve.
+        let out = ingest("40MB");
+        assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+        let refused: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(refused["when"], "checkpoint", "{refused}");
+        assert!(refused["smallest_budget_bytes"].is_null(), "{refused}");
+        let named = refused["ways_forward"][0]["needs_bytes"].as_u64().unwrap();
+        assert!(named > 128 << 20, "{refused}");
+        let out = ingest(&format!("{named}B"));
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     }
 }
 

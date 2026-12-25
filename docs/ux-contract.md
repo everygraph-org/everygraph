@@ -938,7 +938,8 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
   with a larger budget does not write it again. That plan counts what decompresses the
   start of the input. A zstd input of several frames may have a later one with a larger
   window, which only a read of the header of every block would show: the copy is then
-  refused where that frame starts, for at least what its window takes.
+  refused where that frame starts. The budget named there takes the copy past it, on every
+  thread asked for; `at least this`, for a frame after it may have a larger window still.
 
 - **P-13** A refusal for memory states: the step; what it needs in all on the threads
   it would take, and of that its state and what the state is, with the arithmetic

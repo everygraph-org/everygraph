@@ -17,13 +17,14 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Claim, Memory, MemoryAccountant, PROCESS_RESERVE};
+use everygraph_core::{Budget, Claim, FileBytes, Memory, MemoryAccountant, PROCESS_RESERVE};
 use everygraph_engine::planner::{
     self, BuildInput, BuildPlan, Machine, Refusal, RefusedAt, Request,
 };
 use everygraph_format::container::Input;
 use everygraph_ingest::build::{
-    self, BuildOptions, DirectedFrom, Duplicates, GraphOptions, Progress, Sample, SelfLoops,
+    self, BuildError, BuildOptions, DirectedFrom, Duplicates, GraphOptions, Progress, Sample,
+    SelfLoops,
 };
 use everygraph_ingest::ids::KeyKind;
 use everygraph_ingest::native::{
@@ -227,7 +228,9 @@ impl Prepared {
     /// # Errors
     ///
     /// As `Job::plain_copy`, and when the sample cannot be read, or `opening` does not hold
-    /// it.
+    /// it. A budget that does not hold what decompresses a later part of the input is refused
+    /// for what holds it on all the threads asked for: with that budget the same command takes
+    /// as many of them as it holds.
     pub fn copied(
         &mut self,
         job: &Job,
@@ -237,7 +240,17 @@ impl Prepared {
     ) -> Result<Sample, WriteError> {
         let Admitted { plan, budget, .. } = admitted;
         let memory = Memory::from(Arc::clone(budget));
-        let too_large = match job.plain_copy(&self.reader, &memory, progress)? {
+        let copied = job.plain_copy(&self.reader, &memory, progress);
+        let copied = copied.map_err(|e| match e {
+            WriteError::Build(BuildError::Budget(mut refused)) => {
+                let reserve =
+                    |t: NonZeroUsize| everygraph_core::reserve(t.get(), FileBytes::NONE, 0);
+                refused.needed += reserve(plan.threads_asked()) - reserve(plan.threads());
+                BuildError::Budget(refused).into()
+            }
+            e => e,
+        });
+        let too_large = match copied? {
             Copied::TooLarge(bytes) => Some(bytes),
             Copied::Whole(copy) => {
                 self.reader.read_copy(copy);

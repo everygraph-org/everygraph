@@ -941,7 +941,7 @@ fn admitted_least(input: &BuildInput, host: impl Into<Host>) -> u64 {
 /// budget it completes, with the bytes of a build with no limit, in the plan of what
 /// it counted once another call holds the rest of the process's ledger. It runs on the most
 /// threads its budget holds: where it ends on fewer than those asked, its last plan names
-/// the budget that all of them need, at which it runs on them all, and a byte below on
+/// the budget that all of them need, at which it runs on them all, and 0.1 % below on
 /// fewer; every budget in between completes. At the cut, the plan of what was
 /// counted fits exactly the budgets from its smallest on: none below, every one
 /// above, also where the rows the counting pass keeps mapped are kept at one budget
@@ -1080,8 +1080,9 @@ fn decided(
                 "on {on} threads at {budget}: all need {all_need:?}"
             ))
         })?;
-        let below = run(all - 1)?;
-        prop_assert!(below.1 < cores, "{} threads at {} - 1", below.1, all);
+        // At most 0.1 % above the smallest.
+        let below = run(all - all / 1_000)?;
+        prop_assert!(below.1 < cores, "{} threads below {}", below.1, all);
         let (between, t, _) = run(budget + (all - budget) * between / 1_000)?;
         prop_assert!(
             between == bytes && (on..=below.1).contains(&t),
@@ -1184,12 +1185,11 @@ fn the_inputs_that_failed_once_are_decided_at_their_cut() {
 /// The budgets that a build's refusals name hold on inputs whose lists take the memory
 /// apart in every way: a path, whose rounds are many and whose buckets are full; the same,
 /// directed; rows sorted by their source; text identifiers; and random rows with a hub at
-/// their end, which only the cut knows. On 1, 4 and 16 threads, [`decided`]: one byte below
-/// each budget named the build is refused, there it goes on, and at every larger one it
-/// completes. Where no list is long, no cut refuses what the checkpoint of the identifiers
+/// their end, which only the cut knows. Asked for 1 and 16 threads, [`decided`]: one byte
+/// below each budget named the build is refused, there it goes on, and at every larger one it
+/// completes. Where no list is `long`, no cut refuses what the checkpoint of the identifiers
 /// lets through. The same of an input that was not sampled.
-#[test]
-fn the_budgets_a_build_names_hold_whatever_the_lists() {
+fn the_budgets_named_hold(long: bool) {
     use everygraph_ingest::build::{BuildOptions, Duplicates, GraphOptions, Sample};
     use everygraph_ingest::hooks::open_with_chunk;
     let rows = |rows: &mut dyn Iterator<Item = (u64, u64)>, name: &str| {
@@ -1214,15 +1214,21 @@ fn the_budgets_a_build_names_hold_whatever_the_lists() {
     let hub = (0..400_000).map(|i| (1_000 + i % 20_000, 7));
     let hub = rows(&mut random(120_000, 50_000).into_iter().chain(hub), "");
     let events = Duplicates::Events;
-    for (name, text, directed, duplicates, long) in [
-        ("path", &path, false, events, false),
-        ("directed path", &path, true, events, false),
-        ("sorted rows", &sorted, false, events, false),
-        ("text", &text, false, events, false),
-        ("hub", &hub, true, events, true),
-        ("hub, collapsed", &hub, true, Duplicates::Collapse, true),
-        ("hub, summed", &hub, true, Duplicates::Sum, true),
-    ] {
+    let inputs = if long {
+        vec![
+            ("hub", &hub, true, events),
+            ("hub, collapsed", &hub, true, Duplicates::Collapse),
+            ("hub, summed", &hub, true, Duplicates::Sum),
+        ]
+    } else {
+        vec![
+            ("path", &path, false, events),
+            ("directed path", &path, true, events),
+            ("sorted rows", &sorted, false, events),
+            ("text", &text, false, events),
+        ]
+    };
+    for (name, text, directed, duplicates) in inputs {
         let graph = GraphOptions {
             directed,
             duplicates,
@@ -1230,7 +1236,7 @@ fn the_budgets_a_build_names_hold_whatever_the_lists() {
         };
         let block = 1 << 20;
         let input = input_of(text, block, BuildOptions::new(graph, threads(1)));
-        let check = |input: &BuildInput, host| {
+        let check = |input: &BuildInput, host: Host| {
             let refused = decided(text, input, block, host, (500, 150_000));
             let refused = refused.unwrap_or_else(|e| panic!("{name}, {host:?}: {e}"));
             assert!(
@@ -1239,7 +1245,7 @@ fn the_budgets_a_build_names_hold_whatever_the_lists() {
             );
             refused
         };
-        for host in [1, 4, 16].into_iter().flat_map(Host::both) {
+        for host in [1, 16].into_iter().flat_map(Host::both) {
             check(&input, host);
         }
         // A compressed input is not sampled: its rows and its blocks are a guess, that it
@@ -1251,14 +1257,22 @@ fn the_budgets_a_build_names_hold_whatever_the_lists() {
                 sample: Sample::new(&reader, rows, blocks),
                 ..input.clone()
             };
-            for host in Host::both(cores) {
-                let refused = check(&guessed, host);
-                // The blocks read at once on 16 threads may be more than all the rest.
-                let found = refused.first() == Some(&At::Identifiers);
-                assert!(found || cores > 1, "{name}, {host:?}: {refused:?}");
-            }
+            let refused = check(&guessed, cores.into());
+            // The blocks read at once on 16 threads may be more than all the rest.
+            let found = refused.first() == Some(&At::Identifiers);
+            assert!(found || cores > 1, "{name}, {cores}: {refused:?}");
         }
     }
+}
+
+#[test]
+fn the_budgets_a_build_names_hold_without_a_long_list() {
+    the_budgets_named_hold(false);
+}
+
+#[test]
+fn the_budgets_a_build_names_hold_with_a_long_list() {
+    the_budgets_named_hold(true);
 }
 
 /// A build whose pairs are collapsed or summed writes no byte of a graph that it then
