@@ -2,8 +2,9 @@
 #
 # The wasm toy check: a degree count over a generated graph, written against the public
 # pieces of everygraph-core, and kernels of the edge-map framework (PageRank, the proof
-# WCC, BFS; everygraph-kernels) on the raw and the compressed source, run natively and as
-# wasm32 in Node; the hashes must be equal. `tools/check_wasm_toy.py` runs it. Not a
+# WCC, BFS; everygraph-kernels) on the raw and the compressed source, and the map tree and
+# its layout on the oracle's corpus, run natively and as wasm32 in Node; the hashes must be
+# equal. `tools/check_wasm_toy.py` runs it. Not a
 # member of the workspace (it has its own `[workspace]` table); the determinism CI
 # (#54) replaces it.
 
@@ -20,12 +21,22 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 # The native run turns this on, so that the two runs also differ in threading: rayon
-# natively, the calling thread in wasm32.
-parallel = ["everygraph-core/parallel"]
+# natively, the calling thread in wasm32. The oracle, whose corpus the native run writes
+# for both, does not build for wasm32.
+parallel = ["everygraph-core/parallel", "dep:everygraph-oracle"]
+
+[[bin]]
+name = "everygraph-wasm-toy"
+path = "src/main.rs"
+required-features = ["parallel"]
 
 [dependencies]
 everygraph-core = { path = "../../crates/everygraph-core", default-features = false }
+everygraph-community = { path = "../../crates/everygraph-community" }
+everygraph-fixtures = { path = "../../crates/everygraph-fixtures" }
 everygraph-format = { path = "../../crates/everygraph-format" }
 everygraph-kernels = { path = "../../crates/everygraph-kernels" }
+everygraph-map = { path = "../../crates/everygraph-map" }
+everygraph-oracle = { path = "../../crates/everygraph-oracle", optional = true }
 
 [workspace]

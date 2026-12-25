@@ -33,6 +33,7 @@ scope=(
     crates/everygraph-engine/src/
     crates/everygraph-ingest/src/
     crates/everygraph-community/src/
+    crates/everygraph-map/src/layout/
     crates/everygraph-query/src/
 )
 

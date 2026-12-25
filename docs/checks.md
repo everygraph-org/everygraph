@@ -169,7 +169,7 @@ The checks of the checks, and the second readers:
 |---|---|
 | `tools/check_portability_canary.py` | Each probe of `tools/canary/` breaks the portability or the allocation rule in one way, and the check it names must fail. A new way around a rule gets a probe in the pull request that closes it |
 | `tools/check_tsan.py` | The tests of the parallel code are clean under ThreadSanitizer, and a planted race is found. A crate with parallel state joins its `TESTS` |
-| `tools/check_wasm_toy.py`, `tools/check_wasm_codec.py` | A toy kernel, the edge-map framework and the `simd128` decoder give the native results in Node |
+| `tools/check_wasm_toy.py`, `tools/check_wasm_codec.py` | A toy kernel, the edge-map framework, the map tree with its layout (on the oracle's corpus) and the `simd128` decoder give the native results in Node |
 | `tools/check_container_python.py`, `tools/check_columns_python.py` | A Python reader written from the specification alone, pyarrow and Polars read what Rust wrote, damaged files included |
 
 CI builds the core, format, ingest, kernels, engine, community, map and query for wasm32.
