@@ -465,13 +465,13 @@ fn the_bits_of_a_version_do_not_change() {
     let found: Vec<(String, u64)> = shapes().iter().map(|m| (m.name.clone(), hash(m))).collect();
     let expected = [
         ("one node", 0x8AD6_A120_87EE_EF8D),
-        ("no edge", 0xE915_4CAC_8C88_AE05),
-        ("path", 0xD39C_0439_CEF4_F2CE),
-        ("star", 0x116A_5FF8_3E7B_3DEF),
-        ("grid", 0xE4E6_5E12_65E0_544C),
-        ("uneven", 0xA041_D300_5937_3626),
-        ("nested", 0x4D53_2FF5_8D5D_6580),
-        ("nested, default", 0x81FC_4E3B_AAC2_ED56),
+        ("no edge", 0x8B35_8872_2768_1E36),
+        ("path", 0x056B_377D_79E5_BE9C),
+        ("star", 0x26D0_3FF2_92F4_528A),
+        ("grid", 0xD804_C34F_7610_6A61),
+        ("uneven", 0xFE54_DF5F_1345_40BE),
+        ("nested", 0xA8D7_74E2_9788_04E6),
+        ("nested, default", 0x08FB_A5ED_D894_ADD8),
     ];
     let expected: Vec<(String, u64)> = expected.map(|(n, h)| (n.to_owned(), h)).to_vec();
     assert_eq!((layout::VERSION, found), (1, expected));

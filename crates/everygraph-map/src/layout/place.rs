@@ -41,7 +41,7 @@ const DRAW_SWEEPS: u32 = 5;
 /// down.
 const PACK_SWEEPS: u32 = 60;
 /// Steps that find the centre of the smallest disc around the discs.
-const CENTRE_STEPS: u32 = 32;
+const CENTRE_STEPS: u32 = 128;
 /// The golden angle, `π (3 − √5)`.
 const GOLDEN: f64 = 2.399_963_229_728_653;
 

@@ -27,6 +27,7 @@ everygraph-host = { path = "../everygraph-host" }
 everygraph-ingest = { path = "../everygraph-ingest", features = ["native"] }
 everygraph-io = { path = "../everygraph-io", features = ["tables"] }
 everygraph-kernels = { path = "../everygraph-kernels" }
+everygraph-map = { path = "../everygraph-map" }
 # The JSON documents of `docs/ux-contract.md`, keys in the order the schemas list them.
 serde_json = { version = "1", features = ["preserve_order"] }
 # SIGINT and SIGTERM turned into a clean stop (`docs/ux-contract.md` C-5, C-7).

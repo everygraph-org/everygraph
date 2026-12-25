@@ -20,6 +20,7 @@ use everygraph_format::verify::{Depth, Problem, Report, verify};
 use everygraph_host::message::Way;
 use everygraph_ingest::ids::{Dictionary, DictionaryError};
 use everygraph_io::MmapSource;
+use everygraph_map::layout;
 use serde_json::{Value, json};
 
 use crate::args::Common;
@@ -165,6 +166,7 @@ fn check(path: &Path, options: &Args, memory: &Memory) -> Result<Report, Stop> {
         check_dictionary(&source, memory, &mut report)?;
         if let Ok(file) = Container::open(&source) {
             hierarchy::check(&file, memory, &mut report).map_err(|e| io(&e))?;
+            layout::check(&file, memory, &mut report).map_err(|e| io(&e))?;
         }
     }
     Ok(report)
