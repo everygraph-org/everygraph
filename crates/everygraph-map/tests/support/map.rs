@@ -10,9 +10,9 @@ use std::ops::Add;
 
 use everygraph_core::{ByteSink, Memory, MemorySource};
 use everygraph_map::egmap::{
-    Amount, Anchor, EgmapError, Element, Label, Layer, LayerType, Layout, LayoutKind, Level,
+    Amount, Anchor, EgmapError, Element, KnownLayer, Label, Layer, LayerType, LayoutKind, Level,
     MapInfo, MapWriter, Measure, MeasureKind, Metadata, Node, Origin, Region, RegionKind, Source,
-    Step, Tile, TimeUnit, Values, tile_id, tile_of_id,
+    Step, Tile, TimeUnit, Values, Window, tile_id, tile_of_id,
 };
 use everygraph_oracle::rng::SplitMix64;
 
@@ -182,10 +182,7 @@ pub fn metadata(nodes: u64, edges: u64) -> Metadata {
                 column: None,
                 key: Some([0x1B; 16]),
             },
-            layout: Layout {
-                kind: LayoutKind::NestedDiscs,
-                parameters: serde_json::Map::new(),
-            },
+            layout: LayoutKind::NestedDiscs,
             engine: "everygraph 0.0.0".into(),
             seed: 0,
         },
@@ -206,7 +203,6 @@ pub fn metadata(nodes: u64, edges: u64) -> Metadata {
             },
         ],
         layers: BTreeMap::new(),
-        time: None,
     }
 }
 
@@ -530,7 +526,7 @@ pub fn pyramid_of(shape: Shape) -> Map {
     map.metadata = metadata(n as u64, pairs.len() as u64);
     map.metadata.source.directed = shape.directed;
     if !shape.nested {
-        map.metadata.source.layout.kind = LayoutKind::Coordinates;
+        map.metadata.source.layout = LayoutKind::Coordinates;
     }
     let mut order: Vec<usize> = Vec::new();
     lay_out(&tree, 0, &mut order);
@@ -937,12 +933,13 @@ pub fn add_numbers(
             .collect();
         map.set(&format!("layers.{name}.hist"), hist);
     }
-    let layer = Layer::Known {
+    let layer = Layer::Known(Box::new(KnownLayer {
         title: format!("layer {name}"),
         origin,
         values,
         unit: (name == "l1").then(|| "EUR".into()),
-    };
+        approximate: false,
+    }));
     map.metadata.layers.insert(name.into(), layer);
 }
 
@@ -973,12 +970,13 @@ pub fn add_category(
         })
         .collect();
     map.set(&format!("layers.{name}.hist"), hist);
-    let layer = Layer::Known {
+    let layer = Layer::Known(Box::new(KnownLayer {
         title: format!("layer {name}"),
         origin,
         values: LayerType::Category(kinds.iter().map(|&k| k.into()).collect()),
         unit: None,
-    };
+        approximate: false,
+    }));
     map.metadata.layers.insert(name.into(), layer);
 }
 
@@ -1088,18 +1086,18 @@ pub fn choose(map: &mut Map) {
     s.nodes = 3 * nodes;
     s.edges += 1000;
     s.view = Some(vec![
-        Step::Window {
+        Step::Window(Box::new(Window {
             column: "at".into(),
             unit: Some(TimeUnit::Us),
             from: Some(1_709_251_200_000_000),
             to: None,
-        },
-        Step::Window {
+        })),
+        Step::Window(Box::new(Window {
             column: "block".into(),
             unit: None,
             from: Some(-5),
             to: Some(i128::from(u64::MAX)),
-        },
+        })),
         Step::Edges("amount > 10".into()),
         Step::Nodes("degree >= 2".into()),
         Step::NodeSet {
@@ -1140,8 +1138,8 @@ pub fn summary(mut map: Map, k: u32) -> Map {
         }
     }
     for layer in m.layers.values_mut() {
-        if let Layer::Known { origin, .. } = layer {
-            forget(origin);
+        if let Layer::Known(known) = layer {
+            forget(&mut known.origin);
         }
     }
     // The last region stands for what is below `k`.

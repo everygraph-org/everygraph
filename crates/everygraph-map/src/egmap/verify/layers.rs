@@ -17,7 +17,8 @@ impl<S: ByteSource> MapReader<S> {
         bits: &mut Bits,
     ) -> Result<(), EgmapError> {
         for (name, layer) in &self.metadata().layers {
-            if let Layer::Known { values, .. } = layer {
+            if let Layer::Known(known) = layer {
+                let values = &known.values;
                 if self.info().summary == 0 {
                     self.check_values(name, values, bits)?;
                 }

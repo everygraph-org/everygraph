@@ -154,7 +154,7 @@ impl<S: ByteSource> MapReader<S> {
             position,
             mut bits,
         } = dense;
-        let nested = self.metadata().source.layout.kind == LayoutKind::NestedDiscs;
+        let nested = self.metadata().source.layout == LayoutKind::NestedDiscs;
         self.for_each_tile(|t| {
             census.add(&t)?;
             t.regions.iter().try_for_each(|g| see(&mut regions, g))

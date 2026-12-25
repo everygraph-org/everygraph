@@ -135,7 +135,7 @@ there. `source` has these keys, all required:
 | `directed` | `true` or `false`: whether that graph is directed |
 | `view` | `null` when the map shows the whole graph; else an array, the steps that chose the part it shows |
 | `hierarchy` | the origin of the grouping that its regions come from (§ 3.2) |
-| `layout` | an object: `kind`, a string (§ 3.5), and the layout's parameters |
+| `layout` | an object: `kind`, a string (§ 3.5) |
 | `engine` | the engine's version string |
 | `seed` | the map's seed, a decimal string |
 
@@ -973,6 +973,12 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   kB into 5.5 GB (Fifield, WOOT'19). Hence at most two levels of leaves, run length 1, and
   tiles and leaves that fill their regions each byte once (§ 2.3): reading every tile
   inflates each byte of the file once, at most 1,032 times its size.
+- **An open is bounded too:** it holds at most 32 MiB beside the bytes of the file,
+  whatever the file. A root directory within the cap lists 262,000 tiles, the four
+  second-level tables 65,536 arrays, and 1 MiB of JSON has 131,000 steps of a view. A tree
+  of the parsed JSON would take more than 100 MiB, so a reader checks the text in place and
+  builds only what it knows; of what it does not know, it keeps what it shows (§ 2.2): a
+  name, or the text of a step, a unit or an origin.
 - **Text is bounded, and is only text.** The strings of a tile and of the metadata are
   within the cap, a region's name within 1,024 bytes, checked from its offsets before the
   bytes are read (§ 5.3). Names, titles, labels, and the keys and values of what a reader

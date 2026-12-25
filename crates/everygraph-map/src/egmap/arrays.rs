@@ -5,7 +5,9 @@
 //! One list, which the writer checks before it finishes a file and the reader when it
 //! opens one.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+use everygraph_core::widen;
 
 use super::metadata::{Layer, LayerType, MAX_BINS, MeasureKind, Metadata};
 use super::pmtiles::Span;
@@ -50,30 +52,33 @@ fn of_nodes(name: &str) -> bool {
     )
 }
 
-/// The arrays 1.0 knows in a map of `info` and `metadata`; `count` gives the length of an
-/// array that is there.
-fn rules(
+/// Calls `rule` with each array that 1.0 knows in a map of `info` and `metadata`; `count`
+/// gives the length of an array that is there. One at a time, so that a file that names
+/// thousands of measures and layers is refused at the first array it does not have.
+fn each_rule(
     info: &MapInfo,
     metadata: &Metadata,
     count: impl Fn(&str) -> Option<u64>,
-) -> BTreeMap<String, Rule> {
-    let (nodes, regions) = (info.nodes, info.regions);
-    let full = info.summary == 0;
-    let ordered = need(full && nodes > 0);
-    let links = count("adjacency.targets");
-    let linked = if links.is_some() { Optional } else { Never };
-    let pairs = count("matrix.pairs");
-    let mut rules = BTreeMap::new();
-    let mut rule = |name: String, need, element, count| {
-        rules.insert(
+    mut rule: impl FnMut(&str, Rule) -> Result<(), EgmapError>,
+) -> Result<(), EgmapError> {
+    let mut rule = |name: &str, need, element, count| {
+        rule(
             name,
             Rule {
                 need,
                 element,
                 count,
             },
-        );
+        )
     };
+    let (nodes, regions) = (info.nodes, info.regions);
+    let full = info.summary == 0;
+    let ordered = need(full && nodes > 0);
+    let directed = metadata.source.directed;
+    let links = count("adjacency.targets");
+    let optional = |may| if may { Optional } else { Never };
+    let pairs = count("matrix.pairs");
+    let named = count("regions.name.bytes");
     let each = Some(regions);
     let ends = regions.checked_add(1);
     for (name, need, element, count) in [
@@ -82,8 +87,13 @@ fn rules(
         ("regions.nodes", Required, Element::U64, each),
         ("regions.merged", Required, Element::U32, each),
         ("regions.partner", Required, Element::U32, each),
-        ("regions.name.offsets", Optional, Element::U64, ends),
         ("regions.name.bytes", Optional, Element::U8, None),
+        (
+            "regions.name.offsets",
+            need(named.is_some()),
+            Element::U64,
+            ends,
+        ),
         ("regions.first", ordered, Element::U64, each),
         ("order.map", ordered, Element::U32, Some(nodes)),
         ("order.inverse", ordered, Element::U32, Some(nodes)),
@@ -94,92 +104,87 @@ fn rules(
             Some(nodes),
         ),
         ("positions", Optional, Element::F32, nodes.checked_mul(2)),
+        ("adjacency.targets", Optional, Element::U32, None),
         (
             "adjacency.offsets",
-            Optional,
+            need(links.is_some()),
             Element::U64,
             nodes.checked_add(1),
         ),
-        ("adjacency.targets", Optional, Element::U32, None),
-        ("adjacency.dir", linked, Element::U8, links),
-        ("matrix.offsets", Optional, Element::U64, ends),
+        (
+            "adjacency.dir",
+            optional(directed && links.is_some()),
+            Element::U8,
+            links,
+        ),
         ("matrix.pairs", Optional, Element::U32, None),
+        ("matrix.offsets", need(pairs.is_some()), Element::U64, ends),
     ] {
-        rule(name.to_owned(), need, element, count);
+        rule(name, need, element, count)?;
     }
-    let directed = metadata.source.directed;
     for m in &metadata.measures {
         let Some(element) = m.kind.element() else {
             continue;
         };
-        let links_need = if m.kind == MeasureKind::Pairs {
-            Never
-        } else {
-            linked
-        };
-        for (array, this_way) in [
-            ("external", !directed),
-            ("matrix", !directed),
-            ("links", !directed),
-            ("out", directed),
-            ("in", directed),
-            ("matrix.out", directed),
-            ("matrix.in", directed),
-            ("links.out", directed),
-            ("links.in", directed),
-            ("internal", true),
+        let named = |array: &str| format!("measures.{}.{array}", m.name);
+        let matrix = need(pairs.is_some());
+        let linked = optional(links.is_some() && m.kind != MeasureKind::Pairs);
+        // The amounts of links that leave a node come with those that enter it.
+        let both = need(linked == Optional && count(&named("links.out")).is_some());
+        for (array, this_way, wanted, count) in [
+            ("internal", true, Required, each),
+            ("external", !directed, Required, each),
+            ("matrix", !directed, matrix, pairs),
+            ("links", !directed, linked, links),
+            ("out", directed, Required, each),
+            ("in", directed, Required, each),
+            ("matrix.out", directed, matrix, pairs),
+            ("matrix.in", directed, matrix, pairs),
+            ("links.out", directed, linked, links),
+            ("links.in", directed, both, links),
         ] {
-            let (wanted, count) = match array.split('.').next() {
-                Some("matrix") => (need(pairs.is_some()), pairs),
-                Some("links") => (links_need, links),
-                _ => (Required, each),
-            };
             let wanted = if this_way { wanted } else { Never };
-            rule(
-                format!("measures.{}.{array}", m.name),
-                wanted,
-                element,
-                count,
-            );
+            rule(&named(array), wanted, element, count)?;
         }
     }
     for (name, layer) in &metadata.layers {
-        let Layer::Known { values, .. } = layer else {
+        let Layer::Known(known) = layer else {
             continue;
         };
+        let values = &known.values;
         let element = values.element();
         let named = |array: &str| format!("layers.{name}.{array}");
-        let number = need(!matches!(values, LayerType::Category(_)));
-        rule(named("node"), need(full), element, Some(nodes));
-        rule(
-            named("valid"),
-            Optional,
-            Element::U8,
-            Some(nodes.div_ceil(8)),
-        );
-        rule(named("region.count"), Required, Element::U64, each);
-        rule(named("region.sum"), number, values.sum(), each);
-        rule(named("region.min"), number, element, each);
-        rule(named("region.max"), number, element, each);
-        rule(named("region.m2"), number, Element::F64, each);
-        let (bins, hist, bars) = match values {
-            LayerType::Category(kinds) => {
-                (Never, Required, Some(everygraph_core::widen(kinds.len())))
-            }
-            _ => {
-                let bars = count(&named("bins"));
-                (Optional, need(bars.is_some()), bars)
-            }
+        let numbers = !matches!(values, LayerType::Category(_));
+        let bins = count(&named("bins"));
+        if numbers && bins.is_some_and(|b| b == 0 || b > widen(MAX_BINS)) {
+            return Err(malformed(format!("layer {name} has not 1 to 256 bins")));
+        }
+        // The places in a region's part of the histogram.
+        let bars = match values {
+            LayerType::Category(kinds) => Some(widen(kinds.len())),
+            _ => bins,
         };
-        rule(named("bins"), bins, element, None);
-        rule(
-            named("hist"),
-            hist,
-            Element::U64,
-            bars.and_then(|b| b.checked_mul(regions)),
-        );
+        let number = need(numbers);
+        for (array, need, element, count) in [
+            ("node", need(full), element, Some(nodes)),
+            ("valid", Optional, Element::U8, Some(nodes.div_ceil(8))),
+            ("region.count", Required, Element::U64, each),
+            ("region.sum", number, values.sum(), each),
+            ("region.min", number, element, each),
+            ("region.max", number, element, each),
+            ("region.m2", number, Element::F64, each),
+            ("bins", optional(numbers), element, None),
+            (
+                "hist",
+                need(bars.is_some()),
+                Element::U64,
+                bars.and_then(|b| b.checked_mul(regions)),
+            ),
+        ] {
+            rule(&named(array), need, element, count)?;
+        }
     }
-    rules
+    Ok(())
 }
 
 /// Checks that a map of `info` and `metadata` has the arrays it must have and no other
@@ -197,62 +202,34 @@ pub(super) fn check(
             .ok()?;
         Some(&sections[i])
     };
-    let count = |name: &str| find(name).map(|s| s.count);
-    let rules = rules(info, metadata, count);
-    if let Some((name, _)) = skipped.iter().find(|(name, _)| rules.contains_key(name)) {
-        return Err(malformed(format!(
-            "section {name}: an unknown element type"
-        )));
-    }
-    let names = sections
-        .iter()
-        .map(|s| &s.name)
-        .chain(skipped.iter().map(|s| &s.0));
+    let skipped: BTreeSet<&str> = skipped.iter().map(|s| s.0.as_str()).collect();
+    let mut names = sections.iter().map(|s| s.name.as_str());
     if info.summary > 0
-        && let Some(name) = names.into_iter().find(|n| of_nodes(n))
+        && let Some(name) = names.find(|n| of_nodes(n)).or_else(|| {
+            let mut names = skipped.iter().copied();
+            names.find(|n| of_nodes(n))
+        })
     {
         return Err(malformed(format!("a summary map holds the array {name}")));
     }
-    for (name, rule) in &rules {
+    let count = |name: &str| find(name).map(|s| s.count);
+    each_rule(info, metadata, count, |name, rule| {
+        if skipped.contains(name) {
+            return Err(malformed(format!(
+                "section {name}: an unknown element type"
+            )));
+        }
         match (find(name), rule.need) {
-            (None, Required) => return Err(malformed(format!("the array {name} is missing"))),
-            (Some(_), Never) => {
-                return Err(malformed(format!("the array {name} is not of this map")));
-            }
+            (None, Required) => Err(malformed(format!("the array {name} is missing"))),
+            (Some(_), Never) => Err(malformed(format!("the array {name} is not of this map"))),
             (Some(s), _)
                 if s.element != rule.element || rule.count.is_some_and(|c| c != s.count) =>
             {
-                return Err(malformed(format!(
+                Err(malformed(format!(
                     "section {name} has the wrong type or length"
-                )));
+                )))
             }
-            _ => {}
+            _ => Ok(()),
         }
-    }
-    let mut together = vec![
-        ["adjacency.offsets", "adjacency.targets"].map(str::to_owned),
-        ["matrix.offsets", "matrix.pairs"].map(str::to_owned),
-        ["regions.name.offsets", "regions.name.bytes"].map(str::to_owned),
-    ];
-    for m in metadata
-        .measures
-        .iter()
-        .filter(|m| m.kind.element().is_some())
-    {
-        together.push(["out", "in"].map(|way| format!("measures.{}.links.{way}", m.name)));
-    }
-    for [a, b] in together {
-        if find(&a).is_some() != find(&b).is_some() {
-            return Err(malformed(format!("only one of {a} and {b} is there")));
-        }
-    }
-    let most = everygraph_core::widen(MAX_BINS);
-    for name in metadata.layers.keys() {
-        // An unknown layer's bins are its own business.
-        let bins = format!("layers.{name}.bins");
-        if rules.contains_key(&bins) && count(&bins).is_some_and(|b| b == 0 || b > most) {
-            return Err(malformed(format!("section {bins} has not 1 to 256 bins")));
-        }
-    }
-    Ok(())
+    })
 }

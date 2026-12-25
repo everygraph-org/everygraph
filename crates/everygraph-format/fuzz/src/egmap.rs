@@ -43,12 +43,11 @@ pub const TARGET: Target = Target {
         per_byte: 1,
         fixed: 1024 + 4 * 16_384,
     },
-    // Heap, beside the ledger of `verify`: what a piece of 1 MiB decodes to, whatever the
-    // input's length. The most is the metadata's: 5 bytes of JSON (`{"":` and its end)
-    // are an object, a B-tree node of 632 bytes.
+    // Heap, beside the ledger of `verify`: the 32 MiB that § 9 allows an open, whatever the
+    // input's length, and a few copies of the file, which is in memory here.
     heap: Linear {
-        per_byte: 256,
-        fixed: 160 << 20,
+        per_byte: 8,
+        fixed: 32 << 20,
     },
     file: Some(whole_file),
 };

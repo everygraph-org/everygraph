@@ -186,9 +186,12 @@ fn names_to_come_are_left_out_and_said() {
     assert!(reader.section("regions.partner").is_some());
     assert!(reader.partners().is_none());
     assert_eq!(m.main_measure().unwrap().kind, MeasureKind::Pairs);
-    assert_eq!(m.source.layout.kind, LayoutKind::Later("hyperbolic".into()));
-    assert!(m.source.layout.parameters.contains_key("curvature"));
-    assert!(matches!(m.source.hierarchy, Origin::Later(_)));
+    assert_eq!(m.source.layout, LayoutKind::Later("hyperbolic".into()));
+    // What it shows of them.
+    let Origin::Later(from) = &m.source.hierarchy else {
+        panic!("{:?}", m.source.hierarchy);
+    };
+    assert_eq!(from.json, r#"{"digest":7,"from":"federation"}"#);
     // A map whose main measure is known uses them.
     assert!(open(fixture("full")).unwrap().partners().is_some());
 }

@@ -470,7 +470,7 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
     json(
         &directed,
         "direction",
-        "is missing",
+        "is not of this map",
         "source/directed",
         Some(json!(false)),
     );
@@ -569,7 +569,6 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
         "layers.l2.hist",
     ] {
         let what = match name {
-            "adjacency.offsets" => "only one of",
             "matrix.pairs" => "is not of this map",
             _ => "is missing",
         };
@@ -582,7 +581,7 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
     );
     raw(
         "half-the-names",
-        "only one of",
+        "is not of this map",
         without(&grouped, "regions.name.bytes"),
     );
     raw(

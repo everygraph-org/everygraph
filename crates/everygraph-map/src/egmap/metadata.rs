@@ -4,21 +4,25 @@
 //! the types of this module as JSON; [`Metadata::parse`] reads them back and is the one
 //! check of the text, for the writer and for every reader that opens a map.
 //!
-//! A name that this version does not know is kept as the JSON object that holds it
-//! (`Later`), and [`Metadata::unknown`] names it for the user.
+//! Of an object whose name this version does not know, a reader keeps what it shows of it
+//! (`Later`), and [`Metadata::unknown`] names it for the user. The JSON is read in place:
+//! no tree of it is built, so what an open holds is a small multiple of the text (§ 9).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use everygraph_core::hex;
-use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{
+    self, DeserializeOwned, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor,
+};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use super::write::MapInfo;
 use super::{EgmapError, Element, malformed};
 
-/// A JSON object.
-pub type Object = serde_json::Map<String, Value>;
+/// A JSON object to write.
+type Object = serde_json::Map<String, Value>;
 
 const FORMAT: &str = "everygraph-egmap";
 /// The deepest that objects and arrays nest (§ 2.2).
@@ -49,8 +53,22 @@ pub struct Metadata {
     pub levels: Vec<Level>,
     /// The layers by the `<name>` of their arrays (§ 5.6).
     pub layers: BTreeMap<String, Layer>,
-    /// The definition of the time buckets, whose keys 1.0 does not define (§ 5.6).
-    pub time: Option<Object>,
+}
+
+/// An object of a name that this version does not know, which a reader shows by its keys
+/// and values (§ 2.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Later {
+    /// What it is, for the user: `unit days`.
+    pub what: String,
+    /// The object, as the JSON text of the file.
+    pub json: String,
+}
+
+impl Later {
+    fn to_json(&self) -> Value {
+        serde_json::from_str(&self.json).unwrap_or_default()
+    }
 }
 
 /// The pixel thresholds of the zoom rule (§ 3.1) the builder chose.
@@ -82,7 +100,7 @@ pub struct Source {
     /// Where the grouping that the regions come from is from.
     pub hierarchy: Origin,
     /// How the discs are placed.
-    pub layout: Layout,
+    pub layout: LayoutKind,
     /// The engine's version.
     pub engine: String,
     /// The map's seed, from −2^63 to 2^64 − 1.
@@ -102,16 +120,7 @@ impl Source {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     /// The edges of a time window.
-    Window {
-        /// The time column's name.
-        column: String,
-        /// The unit of the ends; `None` for a column of integers of its own.
-        unit: Option<TimeUnit>,
-        /// The first time in the window; `None` for an open end.
-        from: Option<i128>,
-        /// The last time in the window; `None` for an open end.
-        to: Option<i128>,
-    },
+    Window(Box<Window>),
     /// The edges for which a filter expression is true.
     Edges(String),
     /// The nodes for which a filter expression is true.
@@ -124,7 +133,20 @@ pub enum Step {
         digest: Option<[u8; 32]>,
     },
     /// A step, or the unit of a window, that this version does not know.
-    Later(Object),
+    Later(Later),
+}
+
+/// A time window (§ 2.2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    /// The time column's name.
+    pub column: String,
+    /// The unit of the ends; `None` for a column of integers of its own.
+    pub unit: Option<TimeUnit>,
+    /// The first time in the window; `None` for an open end.
+    pub from: Option<i128>,
+    /// The last time in the window; `None` for an open end.
+    pub to: Option<i128>,
 }
 
 /// The unit of a time since 1970-01-01T00:00:00 UTC.
@@ -169,19 +191,10 @@ pub enum Origin {
         digest: Option<[u8; 32]>,
     },
     /// An origin, or the type of outside values, that this version does not know.
-    Later(Object),
+    Later(Later),
 }
 
 /// How the discs are placed (§ 3.5).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Layout {
-    /// The rule of the places.
-    pub kind: LayoutKind,
-    /// The other keys of the object: the layout's parameters.
-    pub parameters: Object,
-}
-
-/// The rule of a layout (§ 3.5).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayoutKind {
     /// Each disc inside its parent's (ADR 0017).
@@ -218,7 +231,12 @@ pub enum MeasureKind {
         amount: Amount,
     },
     /// A kind or a type that this version does not know: the measure is left out.
-    Later(Object),
+    Later {
+        /// Its kind.
+        kind: String,
+        /// The type of its amounts.
+        amount: String,
+    },
 }
 
 /// The type of a sum.
@@ -243,7 +261,7 @@ impl MeasureKind {
                 Amount::Decimal256(_) => Element::I256,
                 Amount::Float64 => Element::F64,
             }),
-            Self::Later(_) => None,
+            Self::Later { .. } => None,
         }
     }
 }
@@ -263,18 +281,24 @@ pub struct Level {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Layer {
     /// A layer of a type that this version knows.
-    Known {
-        /// The name a reader shows.
-        title: String,
-        /// Where the values come from.
-        origin: Origin,
-        /// Their type.
-        values: LayerType,
-        /// Their unit.
-        unit: Option<String>,
-    },
-    /// A layer of a type that this version does not know: it is left out.
-    Later(Object),
+    Known(Box<KnownLayer>),
+    /// A layer of this type, which this version does not know: it is left out.
+    Later(String),
+}
+
+/// What the file says of a layer of a type that this version knows (§ 5.6).
+#[derive(Clone, Debug, PartialEq)]
+pub struct KnownLayer {
+    /// The name a reader shows.
+    pub title: String,
+    /// Where the values come from.
+    pub origin: Origin,
+    /// Their type.
+    pub values: LayerType,
+    /// Their unit.
+    pub unit: Option<String>,
+    /// Whether a statistic of it is not exact, which a reader shows.
+    pub approximate: bool,
 }
 
 /// The type of the values of a layer.
@@ -417,7 +441,6 @@ impl Metadata {
                 .collect();
             o.insert("layers".into(), layers.into());
         }
-        put(&mut o, "time", self.time.clone());
         o.into()
     }
 
@@ -426,50 +449,29 @@ impl Metadata {
     #[must_use]
     pub fn unknown(&self) -> Vec<String> {
         let mut names = Vec::new();
-        let word = |o: &Object, key: &str| {
-            o.get(key)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        };
-        let origin = |what: &str, origin: &Origin, names: &mut Vec<String>| {
-            if let Origin::Later(o) = origin {
-                let from = word(o, "from");
-                names.push(if from == "outside" {
-                    format!("{what}: outside values of type {}", word(o, "type"))
-                } else {
-                    format!("{what}: origin {from}")
-                });
-            }
-        };
         for step in self.source.view.iter().flatten() {
-            if let Step::Later(o) = step {
-                let unit = o.get("window").and_then(Value::as_object);
-                names.push(match unit {
-                    Some(w) => format!("view: unit {}", word(w, "unit")),
-                    None => format!("view: step {}", o.keys().next().map_or("", |k| k)),
-                });
+            if let Step::Later(later) = step {
+                names.push(format!("view: {}", later.what));
             }
         }
-        origin("hierarchy", &self.source.hierarchy, &mut names);
-        if let LayoutKind::Later(kind) = &self.source.layout.kind {
+        if let Origin::Later(later) = &self.source.hierarchy {
+            names.push(format!("hierarchy: {}", later.what));
+        }
+        if let LayoutKind::Later(kind) = &self.source.layout {
             names.push(format!("layout: kind {kind}"));
         }
         for m in &self.measures {
-            if let MeasureKind::Later(o) = &m.kind {
-                names.push(format!(
-                    "measure {}: kind {}, type {}",
-                    m.name,
-                    word(o, "kind"),
-                    word(o, "type")
-                ));
+            if let MeasureKind::Later { kind, amount } = &m.kind {
+                names.push(format!("measure {}: kind {kind}, type {amount}", m.name));
             }
         }
         for (name, layer) in &self.layers {
             match layer {
-                Layer::Later(o) => names.push(format!("layer {name}: type {}", word(o, "type"))),
-                Layer::Known { origin: from, .. } => {
-                    origin(&format!("layer {name}"), from, &mut names);
+                Layer::Later(kind) => names.push(format!("layer {name}: type {kind}")),
+                Layer::Known(known) => {
+                    if let Origin::Later(later) = &known.origin {
+                        names.push(format!("layer {name}: {}", later.what));
+                    }
                 }
             }
         }
@@ -486,13 +488,14 @@ impl Metadata {
     /// Reads and checks the metadata of a map whose section table says `info` (§ 2.2,
     /// "The check").
     pub(super) fn parse(text: &str, info: &MapInfo) -> Result<Self, EgmapError> {
-        let value = strict_json(text)
+        fingerprint(text)
             .map_err(|e| malformed(format!("the metadata is not the JSON of § 2.2: {e}")))?;
-        let m = At::new("", &value)?;
+        let m = At::new("", text.trim_ascii_start())?;
         if m.text("format")? != FORMAT {
             return Err(m.bad("format", "\"everygraph-egmap\""));
         }
-        let minor = m.text("version")?.strip_prefix("1.");
+        let version = m.text("version")?;
+        let minor = version.strip_prefix("1.");
         if !minor.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
             return Err(m.bad("version", "\"1.<n>\""));
         }
@@ -502,58 +505,54 @@ impl Metadata {
         }
         let zoom = m.object("zoom")?;
         let measures = parse_measures(&m, summary)?;
-        let levels = m.array("levels")?.iter().map(|l| {
-            let l = At::new("levels", l)?;
-            let number = |key| match l.get(key)? {
-                Value::Null => Ok(None),
-                _ => l.number(key).map(Some),
-            };
-            Ok(Level {
-                modularity: number("modularity")?,
-                baseline: number("baseline")?,
+        let mut levels = Vec::new();
+        m.items("levels", |level| {
+            let l = At::new("levels", level)?;
+            levels.push(Level {
+                modularity: l.read("modularity", "a number")?,
+                baseline: l.read("baseline", "a number")?,
                 weak: l.flag("weak")?,
-            })
-        });
+            });
+            Ok(())
+        })?;
         let mut layers = BTreeMap::new();
-        if m.has("layers") {
+        if m.has("layers")? {
             let all = m.object("layers")?;
-            for name in all.map.keys() {
+            each(all.text, |name, layer| {
                 check_name(name)?;
-                let layer = parse_layer(&all.object(name)?, summary)?;
-                layers.insert(name.clone(), layer);
-            }
+                let layer = At::new(&all.path(name), layer)?;
+                layers.insert(name.to_owned(), parse_layer(&layer, summary)?);
+                Ok(())
+            })?;
+        }
+        if m.has("time")? {
+            m.object("time")?;
         }
         Ok(Self {
-            name: m.text("name")?.to_owned(),
-            description: m.text("description")?.to_owned(),
-            attribution: m.text("attribution")?.to_owned(),
+            name: m.text("name")?,
+            description: m.text("description")?,
+            attribution: m.text("attribution")?,
             zoom: ZoomRule {
-                region_px: zoom.number("region_px")?,
-                open_px: zoom.number("open_px")?,
-                node_px: zoom.number("node_px")?,
-                label_off_px: zoom.number("label_off_px")?,
+                region_px: zoom.read("region_px", "a number")?,
+                open_px: zoom.read("open_px", "a number")?,
+                node_px: zoom.read("node_px", "a number")?,
+                label_off_px: zoom.read("label_off_px", "a number")?,
             },
             source: parse_source(&m.object("source")?, info)?,
             measures,
-            levels: levels.collect::<Result<_, EgmapError>>()?,
+            levels,
             layers,
-            time: m
-                .has("time")
-                .then(|| m.object("time").map(|t| t.map.clone()))
-                .transpose()?,
         })
     }
 }
 
 impl Source {
     fn to_json(&self) -> Value {
-        let mut layout = self.layout.parameters.clone();
-        let kind = match &self.layout.kind {
+        let layout = match &self.layout {
             LayoutKind::NestedDiscs => "nested-discs",
             LayoutKind::Coordinates => "coordinates",
             LayoutKind::Later(kind) => kind,
         };
-        layout.insert("kind".into(), kind.into());
         let view = self
             .view
             .as_ref()
@@ -564,7 +563,7 @@ impl Source {
             "directed": self.directed,
             "view": view,
             "hierarchy": self.hierarchy.to_json(),
-            "layout": layout,
+            "layout": {"kind": layout},
             "engine": self.engine,
             "seed": self.seed.to_string(),
         }));
@@ -576,16 +575,11 @@ impl Source {
 impl Step {
     fn to_json(&self) -> Value {
         match self {
-            Self::Window {
-                column,
-                unit,
-                from,
-                to,
-            } => json!({"window": {
-                "column": column,
-                "unit": unit.map(TimeUnit::name),
-                "from": from.map(|t| t.to_string()),
-                "to": to.map(|t| t.to_string()),
+            Self::Window(w) => json!({"window": {
+                "column": w.column,
+                "unit": w.unit.map(TimeUnit::name),
+                "from": w.from.map(|t| t.to_string()),
+                "to": w.to.map(|t| t.to_string()),
             }}),
             Self::Edges(filter) => json!({"edges": filter}),
             Self::Nodes(filter) => json!({"nodes": filter}),
@@ -594,7 +588,7 @@ impl Step {
                 put(&mut o, "digest", digest.map(|d| hex(&d)));
                 json!({"node_set": o})
             }
-            Self::Later(o) => o.clone().into(),
+            Self::Later(later) => later.to_json(),
         }
     }
 }
@@ -620,7 +614,7 @@ impl Origin {
                 o = object(json!({"from": "outside", "name": name, "type": kind}));
                 put(&mut o, "digest", digest.map(|d| hex(&d)));
             }
-            Self::Later(later) => o = later.clone(),
+            Self::Later(later) => return later.to_json(),
         }
         o.into()
     }
@@ -646,7 +640,7 @@ impl Measure {
                 put(&mut o, "digest", digest.map(|d| hex(&d)));
                 o
             }
-            MeasureKind::Later(later) => later.clone(),
+            MeasureKind::Later { kind, amount } => object(json!({"kind": kind, "type": amount})),
         };
         o.insert("name".into(), self.name.clone().into());
         o.into()
@@ -656,20 +650,16 @@ impl Measure {
 impl Layer {
     fn to_json(&self) -> Value {
         match self {
-            Self::Later(o) => o.clone().into(),
-            Self::Known {
-                title,
-                origin,
-                values,
-                unit,
-            } => {
+            Self::Later(kind) => json!({"type": kind}),
+            Self::Known(known) => {
                 let mut o = object(json!({
-                    "title": title,
-                    "origin": origin.to_json(),
-                    "type": values.name(),
+                    "title": known.title,
+                    "origin": known.origin.to_json(),
+                    "type": known.values.name(),
                 }));
-                put(&mut o, "unit", unit.clone());
-                match values {
+                put(&mut o, "unit", known.unit.clone());
+                put(&mut o, "approximate", known.approximate.then_some(true));
+                match &known.values {
                     LayerType::Decimal128(s) | LayerType::Decimal256(s) => {
                         put(&mut o, "scale", Some(*s));
                     }
@@ -682,21 +672,77 @@ impl Layer {
     }
 }
 
-/// An object of the metadata and its place in it, for the message of a refusal.
+/// Calls `f` with each value of the JSON object or array `text`, as its text, and with its
+/// key, "" in an array; stops at the first error of `f`.
+fn each<'a>(
+    text: &'a str,
+    f: impl FnMut(&str, &'a str) -> Result<(), EgmapError>,
+) -> Result<(), EgmapError> {
+    struct Each<'e, F> {
+        f: F,
+        stopped: &'e mut Option<EgmapError>,
+    }
+
+    impl<F> Each<'_, F> {
+        fn give<'de, E: de::Error>(&mut self, key: &str, value: &'de RawValue) -> Result<(), E>
+        where
+            F: FnMut(&str, &'de str) -> Result<(), EgmapError>,
+        {
+            (self.f)(key, value.get()).map_err(|e| {
+                *self.stopped = Some(e);
+                E::custom("stopped")
+            })
+        }
+    }
+
+    impl<'de, F: FnMut(&str, &'de str) -> Result<(), EgmapError>> Visitor<'de> for Each<'_, F> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a JSON object or array")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
+            while let Some(value) = seq.next_element()? {
+                self.give("", value)?;
+            }
+            Ok(())
+        }
+
+        fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<(), A::Error> {
+            while let Some((key, value)) = map.next_entry::<String, _>()? {
+                self.give(&key, value)?;
+            }
+            Ok(())
+        }
+    }
+
+    let mut stopped = None;
+    let done = serde_json::Deserializer::from_str(text).deserialize_any(Each {
+        f,
+        stopped: &mut stopped,
+    });
+    match (stopped, done) {
+        (Some(e), _) => Err(e),
+        (None, done) => done.map_err(|e| malformed(format!("the metadata: {e}"))),
+    }
+}
+
+/// An object of the metadata, as its text, and its place, for the message of a refusal.
 struct At<'a> {
     place: String,
-    map: &'a Object,
+    text: &'a str,
 }
 
 impl<'a> At<'a> {
-    fn new(place: &str, value: &'a Value) -> Result<Self, EgmapError> {
-        value
-            .as_object()
-            .map(|map| Self {
-                place: place.to_owned(),
-                map,
-            })
-            .ok_or_else(|| malformed(format!("the metadata: {place} is not an object")))
+    fn new(place: &str, text: &'a str) -> Result<Self, EgmapError> {
+        if !text.starts_with('{') {
+            return Err(malformed(format!("the metadata: {place} is not an object")));
+        }
+        Ok(Self {
+            place: place.to_owned(),
+            text,
+        })
     }
 
     fn path(&self, key: &str) -> String {
@@ -711,59 +757,80 @@ impl<'a> At<'a> {
         malformed(format!("the metadata: {} is not {want}", self.path(key)))
     }
 
-    fn has(&self, key: &str) -> bool {
-        self.map.contains_key(key)
+    fn find(&self, key: &str) -> Result<Option<&'a str>, EgmapError> {
+        let mut found = None;
+        each(self.text, |k, value| {
+            if k == key {
+                found = Some(value);
+            }
+            Ok(())
+        })?;
+        Ok(found)
     }
 
-    fn get(&self, key: &str) -> Result<&'a Value, EgmapError> {
-        self.map
-            .get(key)
+    fn has(&self, key: &str) -> Result<bool, EgmapError> {
+        self.find(key).map(|v| v.is_some())
+    }
+
+    fn get(&self, key: &str) -> Result<&'a str, EgmapError> {
+        self.find(key)?
             .ok_or_else(|| malformed(format!("the metadata has no {}", self.path(key))))
+    }
+
+    /// The value of `key`, of a type that holds no more than its text.
+    fn read<T: DeserializeOwned>(&self, key: &str, want: &str) -> Result<T, EgmapError> {
+        serde_json::from_str(self.get(key)?).map_err(|_| self.bad(key, want))
     }
 
     fn object(&self, key: &str) -> Result<Self, EgmapError> {
         Self::new(&self.path(key), self.get(key)?)
     }
 
-    fn array(&self, key: &str) -> Result<&'a Vec<Value>, EgmapError> {
-        let v = self.get(key)?;
-        v.as_array().ok_or_else(|| self.bad(key, "an array"))
+    /// Calls `f` with each value of the array `key`.
+    fn items(
+        &self,
+        key: &str,
+        mut f: impl FnMut(&'a str) -> Result<(), EgmapError>,
+    ) -> Result<(), EgmapError> {
+        let array = self.get(key)?;
+        if !array.starts_with('[') {
+            return Err(self.bad(key, "an array"));
+        }
+        each(array, |_, value| f(value))
     }
 
-    fn text(&self, key: &str) -> Result<&'a str, EgmapError> {
-        let v = self.get(key)?;
-        v.as_str().ok_or_else(|| self.bad(key, "a string"))
-    }
-
-    fn owned(&self, key: &str) -> Result<String, EgmapError> {
-        self.text(key).map(str::to_owned)
+    fn text(&self, key: &str) -> Result<String, EgmapError> {
+        self.read(key, "a string")
     }
 
     fn optional_text(&self, key: &str) -> Result<Option<String>, EgmapError> {
-        self.has(key).then(|| self.owned(key)).transpose()
+        self.has(key)?.then(|| self.text(key)).transpose()
     }
 
     fn flag(&self, key: &str) -> Result<bool, EgmapError> {
-        let v = self.get(key)?;
-        v.as_bool().ok_or_else(|| self.bad(key, "true or false"))
-    }
-
-    fn number(&self, key: &str) -> Result<f64, EgmapError> {
-        let v = self.get(key)?;
-        v.as_f64().ok_or_else(|| self.bad(key, "a number"))
+        self.read(key, "true or false")
     }
 
     fn count(&self, key: &str) -> Result<u64, EgmapError> {
-        let v = self.get(key)?;
-        v.as_u64().ok_or_else(|| self.bad(key, "a count"))
+        self.read(key, "a count")
+    }
+
+    /// The object as one of a name that this version does not know.
+    fn later(&self, what: String) -> Later {
+        Later {
+            what,
+            json: self.text.to_owned(),
+        }
     }
 
     fn scale(&self) -> Result<i8, EgmapError> {
-        let v = self.get("scale")?;
-        v.as_i64()
-            .and_then(|s| i8::try_from(s).ok())
-            .filter(|s| (-76..=76).contains(s))
-            .ok_or_else(|| self.bad("scale", "an integer from -76 to 76"))
+        let want = "an integer from -76 to 76";
+        let scale = self.read("scale", want)?;
+        if (-76..=76).contains(&scale) {
+            Ok(scale)
+        } else {
+            Err(self.bad("scale", want))
+        }
     }
 
     /// `N` bytes in lowercase hexadecimal.
@@ -798,33 +865,31 @@ impl<'a> At<'a> {
 
     /// Refuses `keys` where the text does not put them.
     fn without(&self, keys: &[&str]) -> Result<(), EgmapError> {
-        match keys.iter().find(|k| self.has(k)) {
-            Some(k) => Err(malformed(format!(
-                "the metadata: {} does not go with its type",
-                self.path(k)
-            ))),
-            None => Ok(()),
+        for key in keys {
+            if self.has(key)? {
+                return Err(malformed(format!(
+                    "the metadata: {} does not go with its type",
+                    self.path(key)
+                )));
+            }
         }
+        Ok(())
     }
 
     /// Refuses the keys that a summary map leaves out (§ 2.2).
     fn no_fingerprint(&self) -> Result<(), EgmapError> {
-        fn holds(v: &Value) -> bool {
-            match v {
-                Value::Object(o) => o
-                    .iter()
-                    .any(|(k, v)| k == "key" || k == "digest" || holds(v)),
-                Value::Array(a) => a.iter().any(holds),
-                _ => false,
-            }
-        }
-        let source = self.object("source")?;
-        let layers = self.map.get("layers").and_then(Value::as_object);
-        if source.has("graph")
+        // The text was checked before: it is JSON.
+        let holds = |text| fingerprint(text).unwrap_or(true);
+        let mut found = self.object("source")?.has("graph")?
             || holds(self.get("source")?)
-            || holds(self.get("measures")?)
-            || layers.is_some_and(|l| l.values().any(holds))
-        {
+            || holds(self.get("measures")?);
+        if self.has("layers")? {
+            each(self.object("layers")?.text, |_, layer| {
+                found |= holds(layer);
+                Ok(())
+            })?;
+        }
+        if found {
             return Err(malformed(
                 "the metadata of a summary map holds an identity, a key or a digest",
             ));
@@ -859,25 +924,24 @@ fn decimal(text: &str) -> Option<i128> {
 fn parse_source(s: &At<'_>, info: &MapInfo) -> Result<Source, EgmapError> {
     let summary = info.summary > 0;
     let (nodes, edges) = (s.count("nodes")?, s.count("edges")?);
-    let view = match s.get("view")? {
-        Value::Null => None,
-        _ => {
-            let steps = s.array("view")?;
-            if steps.is_empty() {
-                return Err(s.bad("view", "null or one step or more"));
-            }
-            let steps = steps.iter().map(|v| parse_step(v, summary));
-            Some(steps.collect::<Result<_, _>>()?)
+    let view = if s.get("view")? == "null" {
+        None
+    } else {
+        let mut steps = Vec::new();
+        s.items("view", |step| {
+            steps.push(parse_step(step, summary)?);
+            Ok(())
+        })?;
+        if steps.is_empty() {
+            return Err(s.bad("view", "null or one step or more"));
         }
+        Some(steps)
     };
     if nodes < info.nodes || edges < info.edges || (view.is_none() && nodes != info.nodes) {
         return Err(malformed(
             "the metadata: source counts fewer nodes or edges than the map",
         ));
     }
-    let layout = s.object("layout")?;
-    let mut parameters = layout.map.clone();
-    parameters.remove("kind");
     Ok(Source {
         graph: s.digest("graph", summary)?,
         nodes,
@@ -885,82 +949,93 @@ fn parse_source(s: &At<'_>, info: &MapInfo) -> Result<Source, EgmapError> {
         directed: s.flag("directed")?,
         view,
         hierarchy: parse_origin(&s.object("hierarchy")?, summary)?,
-        layout: Layout {
-            kind: match layout.text("kind")? {
-                "nested-discs" => LayoutKind::NestedDiscs,
-                "coordinates" => LayoutKind::Coordinates,
-                kind => LayoutKind::Later(kind.to_owned()),
-            },
-            parameters,
+        layout: match s.object("layout")?.text("kind")?.as_str() {
+            "nested-discs" => LayoutKind::NestedDiscs,
+            "coordinates" => LayoutKind::Coordinates,
+            kind => LayoutKind::Later(kind.to_owned()),
         },
-        engine: s.owned("engine")?,
-        seed: decimal(s.text("seed")?).ok_or_else(|| s.bad("seed", "a decimal string"))?,
+        engine: s.text("engine")?,
+        seed: decimal(&s.text("seed")?).ok_or_else(|| s.bad("seed", "a decimal string"))?,
     })
 }
 
-fn parse_step(value: &Value, summary: bool) -> Result<Step, EgmapError> {
-    let step = At::new("source.view", value)?;
-    let mut keys = step.map.keys();
-    let (Some(key), None) = (keys.next(), keys.next()) else {
+fn parse_step(text: &str, summary: bool) -> Result<Step, EgmapError> {
+    let step = At::new("source.view", text)?;
+    let (mut key, mut keys) = (String::new(), 0);
+    each(text, |k, _| {
+        keys += 1;
+        if keys == 1 {
+            k.clone_into(&mut key);
+        }
+        Ok(())
+    })?;
+    if keys != 1 {
         return Err(malformed("the metadata: a step of the view has one key"));
-    };
+    }
     Ok(match key.as_str() {
-        "edges" => Step::Edges(step.owned(key)?),
-        "nodes" => Step::Nodes(step.owned(key)?),
+        "edges" => Step::Edges(step.text(&key)?),
+        "nodes" => Step::Nodes(step.text(&key)?),
         "node_set" => {
-            let set = step.object(key)?;
+            let set = step.object(&key)?;
             Step::NodeSet {
                 nodes: set.count("nodes")?,
                 digest: set.digest("digest", summary)?,
             }
         }
         "window" => {
-            let w = step.object(key)?;
-            let unit = match w.get("unit")? {
-                Value::Null => None,
-                _ => match TimeUnit::parse(w.text("unit")?) {
-                    Some(unit) => Some(unit),
-                    None => return Ok(Step::Later(step.map.clone())),
-                },
-            };
-            let end = |key| match w.get(key)? {
-                Value::Null => Ok(None),
-                _ => decimal(w.text(key)?)
-                    .map(Some)
-                    .ok_or_else(|| w.bad(key, "a decimal string")),
+            let w = step.object(&key)?;
+            let unit: Option<String> = w.read("unit", "a string or null")?;
+            let known = unit.as_deref().map(TimeUnit::parse);
+            if known == Some(None) {
+                let unit = unit.unwrap_or_default();
+                return Ok(Step::Later(step.later(format!("unit {unit}"))));
+            }
+            let end = |key| {
+                let text: Option<String> = w.read(key, "a string or null")?;
+                text.map(|t| decimal(&t).ok_or_else(|| w.bad(key, "a decimal string")))
+                    .transpose()
             };
             let (from, to) = (end("from")?, end("to")?);
             if (from.is_none() && to.is_none()) || from.zip(to).is_some_and(|(a, b)| a > b) {
                 return Err(w.bad("from", "an end at or before the other"));
             }
-            Step::Window {
-                column: w.owned("column")?,
-                unit,
+            Step::Window(Box::new(Window {
+                column: w.text("column")?,
+                unit: known.flatten(),
                 from,
                 to,
-            }
+            }))
         }
-        _ => Step::Later(step.map.clone()),
+        _ => Step::Later(step.later(format!("step {key}"))),
     })
 }
 
 fn parse_origin(o: &At<'_>, summary: bool) -> Result<Origin, EgmapError> {
-    Ok(match o.text("from")? {
+    let from = o.text("from")?;
+    Ok(match from.as_str() {
         "result" => Origin::Result {
-            operation: o.owned("operation")?,
+            operation: o.text("operation")?,
             column: o.optional_text("column")?,
-            key: o.has("key").then(|| o.digits("key")).transpose()?,
+            key: o.has("key")?.then(|| o.digits("key")).transpose()?,
         },
         "column" => Origin::Column {
-            name: o.owned("name")?,
+            name: o.text("name")?,
             digest: o.digest("digest", summary)?,
         },
-        "outside" if is_column_type(o.text("type")?) => Origin::Outside {
-            name: o.owned("name")?,
-            kind: o.owned("type")?,
-            digest: o.digest("digest", summary)?,
-        },
-        _ => Origin::Later(o.map.clone()),
+        "outside" => {
+            let kind = o.text("type")?;
+            if !is_column_type(&kind) {
+                return Ok(Origin::Later(
+                    o.later(format!("outside values of type {kind}")),
+                ));
+            }
+            Origin::Outside {
+                name: o.text("name")?,
+                kind,
+                digest: o.digest("digest", summary)?,
+            }
+        }
+        _ => Origin::Later(o.later(format!("origin {from}"))),
     })
 }
 
@@ -1003,25 +1078,21 @@ fn parse_measures(m: &At<'_>, summary: bool) -> Result<Vec<Measure>, EgmapError>
     let mut measures: Vec<Measure> = Vec::new();
     let (mut names, mut counted) = (BTreeSet::new(), BTreeSet::new());
     let mut pairs = 0;
-    for value in m.array("measures")? {
-        let o = At::new("measures", value)?;
-        let (name, kind, amount) = (o.owned("name")?, o.text("kind")?, o.text("type")?);
+    m.items("measures", |text| {
+        let o = At::new("measures", text)?;
+        let (name, kind, amount) = (o.text("name")?, o.text("kind")?, o.text("type")?);
         check_name(&name)?;
         pairs += u32::from(kind == "pairs");
-        let known = ["pairs", "events", "sum"].contains(&kind)
-            && ["uint64", "decimal128", "decimal256", "float64"].contains(&amount);
-        let kind = match (kind, amount) {
-            _ if !known => {
-                let mut later = o.map.clone();
-                later.remove("name");
-                MeasureKind::Later(later)
-            }
+        let known = ["pairs", "events", "sum"].contains(&kind.as_str())
+            && ["uint64", "decimal128", "decimal256", "float64"].contains(&amount.as_str());
+        let kind = match (kind.as_str(), amount.as_str()) {
+            _ if !known => MeasureKind::Later { kind, amount },
             ("pairs", "uint64") => MeasureKind::Pairs,
             ("events", "uint64") => MeasureKind::Events,
             ("sum", "decimal128" | "decimal256" | "float64") => MeasureKind::Sum {
-                column: o.owned("column")?,
+                column: o.text("column")?,
                 digest: o.digest("digest", summary)?,
-                amount: match amount {
+                amount: match amount.as_str() {
                     "decimal128" => Amount::Decimal128(o.scale()?),
                     "decimal256" => Amount::Decimal256(o.scale()?),
                     _ => Amount::Float64,
@@ -1051,7 +1122,8 @@ fn parse_measures(m: &At<'_>, summary: bool) -> Result<Vec<Measure>, EgmapError>
             )));
         }
         measures.push(Measure { name, kind });
-    }
+        Ok(())
+    })?;
     if pairs != 1 {
         return Err(malformed(
             "the metadata: a map has one measure of kind pairs",
@@ -1061,7 +1133,8 @@ fn parse_measures(m: &At<'_>, summary: bool) -> Result<Vec<Measure>, EgmapError>
 }
 
 fn parse_layer(l: &At<'_>, summary: bool) -> Result<Layer, EgmapError> {
-    let values = match l.text("type")? {
+    let kind = l.text("type")?;
+    let values = match kind.as_str() {
         "uint8" => LayerType::Uint8,
         "uint16" => LayerType::Uint16,
         "uint32" => LayerType::Uint32,
@@ -1073,7 +1146,7 @@ fn parse_layer(l: &At<'_>, summary: bool) -> Result<Layer, EgmapError> {
         "decimal128" => LayerType::Decimal128(l.scale()?),
         "decimal256" => LayerType::Decimal256(l.scale()?),
         "category" => LayerType::Category(parse_kinds(l)?),
-        _ => return Ok(Layer::Later(l.map.clone())),
+        _ => return Ok(Layer::Later(kind)),
     };
     if !matches!(values, LayerType::Decimal128(_) | LayerType::Decimal256(_)) {
         l.without(&["scale"])?;
@@ -1081,12 +1154,13 @@ fn parse_layer(l: &At<'_>, summary: bool) -> Result<Layer, EgmapError> {
     if !matches!(values, LayerType::Category(_)) {
         l.without(&["legend"])?;
     }
-    Ok(Layer::Known {
-        title: l.owned("title")?,
+    Ok(Layer::Known(Box::new(KnownLayer {
+        title: l.text("title")?,
         origin: parse_origin(&l.object("origin")?, summary)?,
         values,
         unit: l.optional_text("unit")?,
-    })
+        approximate: l.has("approximate")? && l.flag("approximate")?,
+    })))
 }
 
 fn parse_kinds(l: &At<'_>) -> Result<Vec<String>, EgmapError> {
@@ -1096,29 +1170,26 @@ fn parse_kinds(l: &At<'_>) -> Result<Vec<String>, EgmapError> {
             "at most 256 different texts of at most 1,024 bytes",
         )
     };
-    let values = l.array("legend")?;
-    if values.len() > MAX_BINS {
-        return Err(bad());
-    }
-    let mut seen = BTreeSet::new();
-    values
-        .iter()
-        .map(|v| {
-            v.as_str()
-                .filter(|t| t.len() <= MAX_TEXT && seen.insert(*t))
-                .map(str::to_owned)
-                .ok_or_else(bad)
-        })
-        .collect()
+    let mut kinds: Vec<String> = Vec::new();
+    l.items("legend", |text| {
+        let kind: String = serde_json::from_str(text).map_err(|_| bad())?;
+        if kinds.len() == MAX_BINS || kind.len() > MAX_TEXT || kinds.contains(&kind) {
+            return Err(bad());
+        }
+        kinds.push(kind);
+        Ok(())
+    })?;
+    Ok(kinds)
 }
 
-/// `text` as JSON, with the rules of § 2.2 that a JSON parser does not have: no key twice
-/// in an object, and at most [`MAX_DEPTH`] objects and arrays in one another.
-fn strict_json(text: &str) -> Result<Value, serde_json::Error> {
+/// Checks the rules of § 2.2 on `text` that a JSON parser does not have: no key twice in an
+/// object, and at most [`MAX_DEPTH`] objects and arrays in one another. Gives whether an
+/// object in it has a `key` or a `digest`, which a summary map leaves out.
+fn fingerprint(text: &str) -> Result<bool, serde_json::Error> {
     let mut parser = serde_json::Deserializer::from_str(text);
-    let value = Strict { room: MAX_DEPTH }.deserialize(&mut parser)?;
+    let found = Strict { room: MAX_DEPTH }.deserialize(&mut parser)?;
     parser.end()?;
-    Ok(value)
+    Ok(found)
 }
 
 /// Reads a value whose objects and arrays nest at most `room` deep.
@@ -1138,63 +1209,64 @@ impl Strict {
 }
 
 impl<'de> DeserializeSeed<'de> for Strict {
-    type Value = Value;
+    type Value = bool;
 
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
         d.deserialize_any(self)
     }
 }
 
 impl<'de> Visitor<'de> for Strict {
-    type Value = Value;
+    type Value = bool;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a JSON value")
     }
 
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
+    fn visit_unit<E>(self) -> Result<bool, E> {
+        Ok(false)
     }
 
-    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
-        Ok(v.into())
+    fn visit_bool<E>(self, _: bool) -> Result<bool, E> {
+        Ok(false)
     }
 
-    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
-        Ok(v.into())
+    fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
+        Ok(false)
     }
 
-    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
-        Ok(v.into())
+    fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
+        Ok(false)
     }
 
-    fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
-        Ok(v.into())
+    fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
+        Ok(false)
     }
 
-    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
-        Ok(v.into())
+    fn visit_str<E>(self, _: &str) -> Result<bool, E> {
+        Ok(false)
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
         let inner = self.inner()?;
-        let mut out = Vec::new();
-        while let Some(v) = seq.next_element_seed(inner)? {
-            out.push(v);
+        let mut found = false;
+        while let Some(within) = seq.next_element_seed(inner)? {
+            found |= within;
         }
-        Ok(out.into())
+        Ok(found)
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
         let inner = self.inner()?;
-        let mut out = Object::new();
+        let mut found = false;
+        let mut keys = BTreeSet::new();
         while let Some(key) = map.next_key::<String>()? {
-            let value = map.next_value_seed(inner)?;
-            if out.contains_key(&key) {
+            found |= key == "key" || key == "digest";
+            found |= map.next_value_seed(inner)?;
+            if let Some(key) = keys.replace(key) {
                 return Err(de::Error::custom(format!("the key {key:?} twice")));
             }
-            out.insert(key, value);
         }
-        Ok(out.into())
+        Ok(found)
     }
 }

@@ -37,8 +37,8 @@ use everygraph_core::{MemoryError, ReadError, WriteError};
 
 pub use census::{Census, CensusReport};
 pub use metadata::{
-    Amount, Layer, LayerType, Layout, LayoutKind, Level, Measure, MeasureKind, Metadata, Object,
-    Origin, Source, Step, TimeUnit, ZoomRule,
+    Amount, KnownLayer, Later, Layer, LayerType, LayoutKind, Level, Measure, MeasureKind, Metadata,
+    Origin, Source, Step, TimeUnit, Window, ZoomRule,
 };
 pub use pmtiles::{tile_id, tile_of_id};
 pub use read::MapReader;
