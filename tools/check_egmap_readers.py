@@ -4,27 +4,26 @@
 # requires-python = ">=3.11"
 # dependencies = ["pmtiles==3.8.1"]
 # ///
-"""The map file check: three readers agree on what the Rust writer wrote (#68).
+"""The map file check: the readers agree on what the Rust writer wrote.
 
-`everygraph-map`'s example `egmap_sample` writes a sample map. Then:
+`everygraph-map`'s example `egmap_sample` writes the fixtures of its tests
+(`crates/everygraph-map/tests/support/fixtures.rs`). For each map that a reader of 1.0
+opens:
 
 1. The independent Python reader (`tools/egmap.py`, written from `docs/spec/egmap.md`
-   alone) and the Rust reader dump the whole file; the dumps must be equal, and the
-   census must find no popping.
+   alone) and the Rust reader dump the whole file: the dumps must be equal, value by
+   value, and the census must find no popping.
 2. The official PMTiles reader for Python (`pmtiles` on PyPI) opens the file, reads the
-   header and the metadata, and fetches every tile by `(z, x, y)`; each tile must decode,
-   with the Python reader, to the tile of the dumps.
+   header and the metadata, and fetches tiles by `(z, x, y)`; each must decode, with the
+   Python reader, to the tile of the dumps.
 3. The official PMTiles reader for JavaScript (`pmtiles` on npm, in Node) does the same,
    when `node` and `npm` are on the path (CI has them); without them this step is
    reported as skipped.
-4. Steps 1 to 3 again on a sample of 70,000 tiles, whose directory has leaves.
-5. Damaged copies are refused by both the Python and the Rust reader: header counts that
-   disagree, a section table of another magic, a cut file, a run length of 2, a header
-   max zoom deeper than the tiles, metadata that is not JSON, a tile block numbered 0,
-   a tile whose covering region is taken away, a region tree 256 deep, and a known
-   array name with an unknown element code.
-6. An array of an unknown element code and an unknown name is skipped by both readers,
-   which read the rest of the file the same (§ 5.1).
+
+Both readers refuse each map of the fixtures that breaks a rule, and each damaged copy
+that this script makes: header counts that disagree, a section table of another magic, a
+cut file, a run length of 2, a tile block numbered 0, and a tile whose covering region is
+taken away.
 
 Usage: uv run --script tools/check_egmap_readers.py
 Exit status 0 if the check passes, 1 otherwise.
@@ -42,6 +41,7 @@ import subprocess
 import sys
 import time
 
+from check_fuzz_readers import example
 from pmtiles.reader import MmapSource, Reader
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -50,7 +50,8 @@ WORK = ROOT / "target" / "egmap-check"
 # part, and a half-restored `node_modules` breaks the reader.
 JS_DIR = pathlib.Path(os.environ["RUNNER_TEMP"]) / "egmap-js" if os.environ.get("RUNNER_TEMP") else WORK / "js"
 READER = ROOT / "tools" / "egmap.py"
-SAMPLE = ["cargo", "run", "--quiet", "--locked", "-p", "everygraph-map", "--example", "egmap_sample", "--"]
+# The official readers fetch at most this many tiles of a map, spread over it.
+FETCHED = 400
 PMTILES_JS = "pmtiles@4.5.0"
 
 spec = importlib.util.spec_from_file_location("egmap", READER)
@@ -117,10 +118,14 @@ def npm_install(js):
                      f"{registry.stdout.strip() or 'https://registry.npmjs.org/'}")
 
 
-def dumps(path):
-    rust = json.loads(run([*SAMPLE, "dump", path]))
-    python = json.loads(run([sys.executable, "-I", READER, "dump", path]))
-    return rust, python
+def dumps(rust, path):
+    """What the Rust reader, the example at `rust`, and the Python reader say of `path`."""
+    commands = [rust, "dump", path], [sys.executable, "-I", READER, "dump", path]
+    results = [subprocess.run(c, cwd=ROOT, capture_output=True, text=True) for c in commands]
+    for c, r in zip(commands, results):
+        if r.returncode != 0:
+            raise SystemExit(f"FAILED: {c[0]} on {path}: exit status {r.returncode}\n{r.stderr[-2000:]}")
+    return [json.loads(r.stdout) for r in results]
 
 
 def key(t):
@@ -163,85 +168,68 @@ def official(path, tiles):
     return len(tiles)
 
 
-def same(path, what):
-    rust, python = dumps(path)
-    if "error" in rust or rust != python:
-        print("rust:  ", json.dumps(rust)[:2000])
-        print("python:", json.dumps(python)[:2000])
-        raise SystemExit(f"FAILED: the Rust and the Python reader read {what} differently")
-    if rust["popping"] != 0:
-        raise SystemExit(f"FAILED: {what} pops ({rust['popping']} entities)")
-    return rust
+def difference(a, b, at=""):
+    """The first place where two dumps differ."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted({*a, *b}):
+            if a.get(k) != b.get(k):
+                return difference(a.get(k), b.get(k), f"{at}.{k}")
+    if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        i = next(i for i in range(len(a)) if a[i] != b[i])
+        return difference(a[i], b[i], f"{at}[{i}]")
+    return f"{at}: rust {json.dumps(a)[:500]}, python {json.dumps(b)[:500]}"
 
 
 def main():
-    WORK.mkdir(parents=True, exist_ok=True)
-    sample = WORK / "sample.egmap"
-    run([*SAMPLE, "write", sample])
-    rust = whole = same(sample, "the sample")
-    tiles = {key(t): t for t in rust["tiles"]}
-    print(f"ok: both readers read the sample: {len(tiles)} tiles, {len(rust['sections'])} arrays, no popping")
-    js = official(sample, tiles)
-    print(f"ok: the official Python reader (pmtiles 3.8.1) fetched all {len(tiles)} tiles")
-    print(f"ok: the official JavaScript reader ({PMTILES_JS}) fetched all {js} tiles"
-          if js else "skipped: no node and npm, so the official JavaScript reader was not run")
+    shutil.rmtree(WORK / "maps", ignore_errors=True)
+    maps = WORK / "maps"
+    maps.mkdir(parents=True)
+    rust_reader = example("everygraph-map", "egmap_sample")
+    run([rust_reader, "fixtures", maps])
+    good = sorted(p for p in maps.iterdir() if not p.name.startswith("refused-"))
+    bad = sorted(p for p in maps.iterdir() if p.name.startswith("refused-"))
+    if not good or not bad:
+        raise SystemExit("FAILED: no fixtures")
+    for path in good:
+        rust, python = dumps(rust_reader, path)
+        if "error" in rust or rust != python:
+            raise SystemExit(f"FAILED: the Rust and the Python reader read {path.name} differently: "
+                             + difference(rust, python))
+        if rust["popping"] != 0:
+            raise SystemExit(f"FAILED: {path.name} pops ({rust['popping']} entities)")
+        tiles = rust["tiles"]
+        picked = {key(t): t for t in tiles[::max(1, -(-len(tiles) // FETCHED))] + tiles[-1:]}
+        js = official(path, picked)
+        print(f"ok: {path.name}: {len(tiles)} tiles, {len(rust['sections'])} arrays, "
+              f"{len(rust['unknown'])} unknown names: the two readers agree; the official ones fetched "
+              f"{len(picked)} tiles (Python{', JavaScript' if js is not None else '; JavaScript skipped: no node and npm'})")
 
-    leaves = WORK / "leaves.egmap"
-    run([*SAMPLE, "leaves", leaves])
-    rust = same(leaves, "the sample with leaf directories")
-    if struct.unpack_from("<Q", leaves.read_bytes(), 48)[0] == 0:
-        raise SystemExit("FAILED: the sample with leaf directories has none")
-    every = rust["tiles"]
-    picked = {key(t): t for t in every[:2] + every[4095:4098] + every[-2:]}
-    js = official(leaves, picked)
-    print(f"ok: both readers read {len(every)} tiles through leaf directories; the official readers "
-          f"fetched {len(picked)} of them (Python{', JavaScript' if js else ''})")
-
-    data = sample.read_bytes()
-    root_len = struct.unpack_from("<Q", data, 16)[0]
-
-    def refused(what, damaged):
-        path = WORK / "damaged.egmap"
-        path.write_bytes(damaged)
-        r, p = dumps(path)
-        if "error" not in r or "error" not in p:
-            raise SystemExit(f"FAILED: {what} was read (rust: {'error' in r}, python: {'error' in p})")
-        print(f"ok: {what}: refused by both")
-
+    # One that the crate's writer wrote, whose tile entries follow each other.
+    data = (maps / "directed.egmap").read_bytes()
     counts = bytearray(data)
     counts[80] ^= 1
-    refused("header counts that disagree", bytes(counts))
     table = bytearray(data)
-    table[127 + root_len] ^= 0x20
-    refused("a section table of another magic", bytes(table))
-    refused("a cut file", data[:-1])
-    refused("a tile entry with a run length of 2", with_root(data, run_of_two))
-    deep = bytearray(data)
-    deep[101] = 9
-    refused("a header max zoom deeper than the tiles", bytes(deep))
-    refused("metadata that is not JSON", with_metadata(data, b"not json at all"))
-    refused("a tile block number 0", retile(data, block_zero))
-    refused("a tile without the region that covers it", retile(data, uncovered))
-    # The entry of `positions`, renamed `positiont` (the order holds), with element code
-    # 200: an array of a later version, which both readers skip (§ 5.1).
-    t0 = 127 + root_len
-    n = struct.unpack_from("<I", data, t0 + 12)[0]
-    e = next(t0 + 48 + 64 * i for i in range(n) if data[t0 + 48 + 64 * i:][:10] == b"positions\0")
-    later = bytearray(data)
-    later[e + 8], later[e + 32] = ord("t"), 200
-    (WORK / "later.egmap").write_bytes(later)
-    read = same(WORK / "later.egmap", "a map with an array of an unknown element type")
-    if read["sections"] != [s for s in whole["sections"] if s["name"] != "positions"] or any(
-        read[k] != whole[k] for k in ("info", "tiles", "metadata")
+    table[127 + struct.unpack_from("<Q", data, 16)[0]] ^= 0x20
+    for name, reason, damaged in (
+        ("header-counts-that-disagree", "tile counts differ", bytes(counts)),
+        ("section-table-of-another-magic", "magic", bytes(table)),
+        ("cut-file", "outside the file", data[:-1]),
+        ("run-length-of-2", "run length", with_root(data, run_of_two)),
+        ("tile-block-number-0", "block number 0", retile(data, block_zero)),
+        ("tile-without-its-covering-region", "covering region", retile(data, uncovered)),
     ):
-        raise SystemExit("FAILED: skipping an array of an unknown element type changed what was read")
-    print("ok: an array of an unknown element type: skipped by both, the rest read the same")
-    known = bytearray(data)
-    known[e + 32] = 200
-    refused("a known array name with an unknown element type", bytes(known))
-    chain = WORK / "chain.egmap"
-    run([*SAMPLE, "chain", "256", chain])
-    refused("a region tree 256 deep", chain.read_bytes())
+        path = maps / f"damaged-{name}.egmap"
+        path.write_bytes(damaged)
+        bad.append(path)
+        python = dumps(rust_reader, path)[1]
+        if reason not in python.get("error", ""):
+            raise SystemExit(f"FAILED: {path.name}: the Python reader says {str(python)[:300]}")
+    for path in bad:
+        rust, python = dumps(rust_reader, path)
+        if "error" not in rust or "error" not in python:
+            raise SystemExit(f"FAILED: {path.name} was read "
+                             f"(rust: {rust.get('error', 'read')}, python: {python.get('error', 'read')})")
+    print(f"ok: both readers refuse {len(bad)} maps that break a rule")
 
 
 def varint(b, p):
@@ -293,16 +281,6 @@ def with_root(data, edit):
 
 def run_of_two(cols):
     cols[1][0] = 2
-
-
-def with_metadata(data, text):
-    """`data` with other metadata: the writer puts the metadata last."""
-    at, length = struct.unpack_from("<QQ", data, 24)
-    assert at + length == len(data)
-    packed = gzip.compress(text, mtime=0)
-    out = bytearray(data[:at] + packed)
-    out[32:40] = struct.pack("<Q", len(packed))
-    return bytes(out)
 
 
 def retile(data, pick):
