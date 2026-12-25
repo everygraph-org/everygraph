@@ -694,7 +694,7 @@ impl Tile {
             // The covering region's `zmin` is not in the tile: § 3.6 checks it.
             let zmin = match (self.regions.get(e), self.nodes.get(e.wrapping_sub(regions))) {
                 (Some(g), _) => g.zmin,
-                (None, Some(v)) if !covering => v.zmin,
+                (None, Some(v)) => v.zmin,
                 _ => 0,
             };
             if !(zmin <= a.z_on && a.z_on <= self.z && self.z < a.z_off && a.z_off <= MAX_ZOOM + 1)

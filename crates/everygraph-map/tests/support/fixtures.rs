@@ -886,6 +886,20 @@ fn whole(
     node("node-of-two-degrees", "different records", |v| {
         v.degree += 1;
     });
+    // A node that shows before its region does.
+    let mut map = self::small();
+    let late = |id: u32, tiles: &[everygraph_map::egmap::Tile]| {
+        let mut regions = tiles.iter().flat_map(|t| &t.regions);
+        regions.any(|g| g.id == id && g.zmin > 0)
+    };
+    let tiles = map.tiles.clone();
+    let mut nodes = map.tiles.iter_mut().flat_map(|t| &mut t.nodes);
+    nodes.find(|v| late(v.region, &tiles)).unwrap().zmin = 0;
+    raw(
+        "node-before-its-region",
+        "with its region",
+        Raw::of(&map, 64),
+    );
     // The layers.
     raw("layer-value-under-a-clear-bit", "where it has none", {
         poke(small, "layers.l1.node", 1, &7_i32.to_le_bytes())

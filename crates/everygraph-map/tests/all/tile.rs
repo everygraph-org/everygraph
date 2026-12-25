@@ -61,6 +61,24 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
         ("zoom 17", Box::new(|t| t.z = 17)),
         ("x outside the zoom", Box::new(|t| t.x = 64)),
         ("ids out of order", Box::new(|t| t.regions.swap(0, 1))),
+        ("node ids out of order", Box::new(|t| t.nodes.swap(0, 1))),
+        ("labels out of order", Box::new(|t| t.labels.swap(0, 1))),
+        (
+            "region 0 under a cover",
+            Box::new(|t| {
+                t.regions[0].id = 0;
+                t.cover = 1 << 20;
+            }),
+        ),
+        (
+            "region label before its region",
+            Box::new(|t| {
+                let i = t.labels[0].entity as usize;
+                assert!(i < t.regions.len(), "the first label is of a node");
+                t.regions[i].zmin = t.z;
+                t.labels[0].z_on = t.z - 1;
+            }),
+        ),
         ("region 0", Box::new(|t| t.regions[0].id = 0)),
         (
             "kind root",
@@ -141,6 +159,16 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
             matches!(t.encode(), Err(EgmapError::Invalid(_))),
             "the writer took a tile with {what}"
         );
+    }
+}
+
+#[test]
+fn a_refusal_names_the_tile() {
+    for (x, y) in [(2, 0), (0, 2)] {
+        match Tile::new(1, x, y).encode() {
+            Err(EgmapError::Invalid(m)) => assert!(m.contains(&format!("tile 1/{x}/{y}")), "{m}"),
+            r => panic!("{r:?}"),
+        }
     }
 }
 
