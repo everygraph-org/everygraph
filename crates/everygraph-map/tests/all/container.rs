@@ -191,7 +191,7 @@ fn an_array_of_a_second_level_table_lies_apart_from_every_other() {
     refused(open(out), "overlap");
 }
 
-/// 366 arrays: a head of 16 KiB lists 253 at most.
+/// A head of 16 KiB lists 253 arrays at most.
 #[test]
 fn a_map_of_more_arrays_than_the_head_lists_reads_back() {
     let reader = open(many().write(4)).unwrap();

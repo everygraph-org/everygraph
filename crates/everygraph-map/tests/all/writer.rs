@@ -2,9 +2,14 @@
 
 //! What the writer refuses, and a write that fails at any operation.
 
-use everygraph_core::Memory;
+use std::error::Error;
+use std::sync::Arc;
+
+use everygraph_core::{Budget, Memory};
 use everygraph_io::faults::{FaultPlan, Faulty};
-use everygraph_map::egmap::{EgmapError, Element, MapInfo, MapWriter, RegionKind, Values};
+use everygraph_map::egmap::{
+    EgmapError, Element, MapInfo, MapReader, MapWriter, RegionKind, Values,
+};
 
 use crate::support::fixtures::{directed, small};
 use crate::support::map::{Map, add_layers, choose, pyramid};
@@ -64,6 +69,22 @@ fn the_writer_refuses_what_breaks_its_order() {
         let w = MapWriter::create(Mem::new(Vec::new()), &Memory::unlimited(), info);
         invalid(w, "need .egmap 2.0");
     }
+}
+
+/// An error says what it comes from, and a broken rule comes from nothing else.
+#[test]
+fn an_error_gives_its_cause() {
+    let failing = Faulty::new(Mem::new(small().write(64)), FaultPlan::at(0));
+    let read = MapReader::open(failing).unwrap_err();
+    let none = Memory::from(Arc::new(Budget::new(0)));
+    let memory = open(small().write(64)).unwrap().verify(&none).unwrap_err();
+    let failing = Faulty::new(Mem::new(Vec::new()), FaultPlan::at(0));
+    let write = small().write_into(failing, 64).unwrap_err();
+    for e in [read, memory, write] {
+        assert!(e.source().is_some(), "{e:?}");
+    }
+    let broken = open(vec![0; 200]).unwrap_err();
+    assert!(broken.source().is_none(), "{broken:?}");
 }
 
 #[test]

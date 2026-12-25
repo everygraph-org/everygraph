@@ -126,6 +126,18 @@ fn the_census_finds_each_planted_fault() {
     }
     assert!(changed > 1);
     assert_eq!(census(&moved).inconsistent, 1);
+    // A label of another text in one zoom.
+    let labelled = |t: &Tile| {
+        t.labels
+            .iter()
+            .position(|a| (a.entity as usize) < t.regions.len() && a.z_on < t.z)
+    };
+    let mut renamed = map.tiles.clone();
+    let t = renamed.iter_mut().find(|t| labelled(t).is_some()).unwrap();
+    let a = labelled(t).unwrap();
+    t.labels[a].text = t.strings.len() as u32;
+    t.strings.push("another".into());
+    assert_eq!(census(&renamed).inconsistent, 1);
     let mut unlabelled = map.tiles.clone();
     let (z, id) = unlabelled
         .iter()

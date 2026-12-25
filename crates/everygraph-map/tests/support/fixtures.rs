@@ -98,13 +98,15 @@ pub fn small() -> Map {
 pub fn many() -> Map {
     let mut map = bare(&[(0, RegionKind::Root, 9), (0, RegionKind::Community, 9)]);
     for i in 0..60 {
+        // One layer has the most bins there may be.
+        let bins: Vec<i64> = (0..if i == 0 { 256 } else { 0 }).collect();
         add_numbers(
             &mut map,
             &format!("l{i}"),
             LayerType::Uint8,
             outside(),
             |p| Some(p as i64 + i),
-            &[],
+            &bins,
         );
     }
     map
@@ -583,6 +585,15 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
             .clone()
             .array("layers.l1.bins", |a| a.bytes.clear())
             .array("layers.l1.hist", |a| a.bytes.clear()),
+    );
+    let regions = small.info.regions as usize;
+    raw(
+        "bins-257",
+        "1 to 256 bins",
+        small
+            .clone()
+            .array("layers.l1.bins", |a| a.bytes.resize(257 * 4, 0))
+            .array("layers.l1.hist", |a| a.bytes.resize(257 * 8 * regions, 0)),
     );
     whole(&mut out, &small, &directed, &grouped);
     out.extend(framing::refused());
