@@ -191,15 +191,22 @@ rounded to a fixed point (`graph-semantics.md` § 5.5), and they do not know dir
 **measure** holds what a map shows of the same tree (ADR 0037, `egmap.md` § 5.3): one
 exact amount for every region and for every pair of siblings. It is read from the graph's
 own lists and columns, whatever weight Leiden read. It is the result
-`results/measure/<key>` (operation `measure`, version 1). Its key holds:
+`results/measure/<key>` (operation `measure`). Its key holds these parameters and no other;
+the first three are the reserved ones (`eg-container.md` § 6):
 
 | Parameter | Value |
 |---|---|
-| `tree` | the name of the map tree's result |
+| `graph` | the identity of the file's graph |
+| `version` | `1` |
+| `deterministic` | `true`, in whatever mode the tree was made: the measure of a tree has one value |
+| `tree` | the name of the map tree's result, `results/map/<key>` |
 | `counted` | `pairs`: each pair counts 1; `events`: its multiplicity; `sum`: its sum of an edge column |
 | `column` | the edge column, for `sum` only |
 
-Its inputs are the parts of the tree that it reads and the column. A pair is one of the
+Its inputs are the parts of the tree that it reads (`parent`, `membership`,
+`siblings.index` and `siblings.data`) and the column that it reads: for `sum`,
+`adjacency.out.pair/arrow/<column>`; for `events`, `adjacency.out.pair/arrow/edges` when
+the build added up repeated pairs. A pair is one of the
 analytic graph (`graph-semantics.md` § 1), an ordered pair on a directed graph; the
 amounts of the pairs are those of `adjacency.out`:
 
@@ -243,14 +250,17 @@ stored measure of the file's graph again and compares it, value for value.
 
 A **summary** holds the most common categories of the nodes of every region, or its nodes
 of highest score, from one node column. It is the result `results/summary/<key>`
-(operation `summary`, version 1). Its key holds:
+(operation `summary`). Its key holds these parameters and no other:
 
 | Parameter | Value |
 |---|---|
-| `tree` | the name of the map tree's result |
-| `by` | `category`, for a text column; `score`, for a column of numbers of at most 8 bytes |
+| `graph` | the identity of the file's graph |
+| `version` | `1` |
+| `deterministic` | `true`, as in § 7 |
+| `tree` | the name of the map tree's result, `results/map/<key>` |
+| `by` | `category`, for a text column; `score`, for a column of integers or of floats, of at most 8 bytes (a time is no score) |
 | `scope`, `column` | the column, `<scope>/arrow/<column>`, with a row per node |
-| `k` | how many values are kept of each region, 1 or more |
+| `k` | how many values are kept of each region, 1 or more, in decimal |
 
 Its inputs are the tree's `parent` and `membership`, and the column: nothing else of the
 tree is read, so a tree made in any other way has summaries too.

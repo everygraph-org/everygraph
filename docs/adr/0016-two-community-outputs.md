@@ -41,9 +41,10 @@ not serve both: its parents have up to hundreds of thousands of children (eviden
 - **The bounds are guarantees** (amended 2026-12-25). No region of a stored map tree has
   more children than the fan-out bound, and no leaf more nodes than the leaf bound, on any
   graph, stars and hubs included; `everygraph verify --deep` refuses a tree that breaks
-  either. What does not fit goes into an aggregate, or into bins where Leiden finds no
-  split. T pays nothing for them: its communities are regions of the tree whatever the
-  bounds, so its modularity is the same with and without shaping.
+  either (a tree of version 1, made before the bins, for its fan-out only). What does not
+  fit goes into an aggregate, or into bins where Leiden finds no split. T pays nothing for
+  them: its communities are regions of the tree whatever the bounds, so its modularity is
+  the same with and without shaping.
 - **What a map shows of the tree is stored beside it** (amended 2026-12-25): exact measures
   of its regions and of its pairs of siblings (ADR 0037), and summaries of a node column,
   each a result that names the tree (`docs/spec/eg-communities.md` §§ 7, 8). The counts in
