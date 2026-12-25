@@ -100,6 +100,22 @@ fn the_writer_does_not_finish_inside_an_array() {
     invalid(w.finish(&map.metadata), "still open");
 }
 
+/// The largest metadata and the largest second-level table.
+#[test]
+fn a_map_at_the_limits_of_its_tables_reads_back() {
+    let mut map = small();
+    let room = (1 << 20) - map.metadata.to_json().to_string().len();
+    map.metadata.description += &"a".repeat(room);
+    assert_eq!(map.metadata.to_json().to_string().len(), 1 << 20);
+    let others = map.arrays.len();
+    for i in 0..16_384 {
+        map.set(&format!("attributes.a{i}"), Vec::<u8>::new());
+    }
+    let reader = open(map.write(16)).unwrap();
+    assert_eq!(reader.metadata(), &map.metadata);
+    assert_eq!(reader.sections().len(), others + 16_384);
+}
+
 #[test]
 fn the_writer_refuses_a_map_that_a_reader_would() {
     type Edit = fn(&mut Map);

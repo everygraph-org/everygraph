@@ -13,7 +13,7 @@ use proptest::prelude::*;
 
 use crate::support::fixtures::{directed, many, small};
 use crate::support::framing::{self, entries, laid_out};
-use crate::support::map::{bare, chain, empty_tiles, pyramid};
+use crate::support::map::{Map, bare, chain, empty_tiles, pyramid};
 use crate::support::raw::{Entry, Raw, directory, gzip, region};
 use crate::{Mem, bounded, open, read_array, refused, verify};
 
@@ -60,6 +60,33 @@ fn many_tiles_go_through_leaf_directories() {
     assert_eq!(reader.tile(z, x, y).unwrap(), None);
     let report = reader.verify(&bounded()).unwrap();
     assert_eq!(report.tiles, count);
+    // Few tiles are in the root, which a client has with its first request.
+    assert!(region(&SMALL, 2).is_empty());
+}
+
+/// A section table that leaves 81 bytes for the root: the leaves are larger, so that
+/// fewer of them are listed.
+#[test]
+fn a_root_with_little_room_points_to_larger_leaves() {
+    let count = 150_000_u64;
+    let root_of = |map: &Map| {
+        let file = map.write(1024);
+        let root = region(&file, 0).len();
+        let reader = open(file).unwrap();
+        assert_eq!(reader.verify(&bounded()).unwrap().tiles, count);
+        let (z, x, y) = tile_of_id(tile_id(9, 0, 0) + count - 1).unwrap();
+        assert!(reader.tile(z, x, y).unwrap().is_some());
+        root
+    };
+    let mut map = empty_tiles(count);
+    let wide = root_of(&map);
+    // Those of the measures are one entry.
+    let own = map.arrays.keys().filter(|n| !n.starts_with("measures."));
+    for i in own.count() + 1..252 {
+        map.set(&format!("x{i}"), Vec::<u8>::new());
+    }
+    let narrow = root_of(&map);
+    assert!(narrow <= 81 && wide > 81, "{narrow} {wide}");
 }
 
 #[test]
