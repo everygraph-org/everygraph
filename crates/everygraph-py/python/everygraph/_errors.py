@@ -43,7 +43,7 @@ class EverygraphError(Exception):
         arithmetic: Mapping[str, object] | None = None,
         ways_forward: list[Way] | None = None,
         changed: bool = False,
-        written: bool = False,
+        written: bool | str = False,
         kept: Mapping[str, object] | None = None,
         machine_memory_bytes: int | None = None,
         cause: Mapping[str, object] | None = None,
@@ -136,12 +136,13 @@ class TruncatedWarning(UserWarning):
     """A result was cut short by its `limit` or its `timeout`."""
 
 
-def text(message: str, why: str | None, ways: list[Way], written: bool) -> str:
+def text(message: str, why: str | None, ways: list[Way], written: bool | str) -> str:
     """The message of `docs/ux-contract.md` § 6.1 as Python shows it (M-3): what, then
-    why, each wrapped at 80 columns; the ways forward as calls; and whether nothing was
-    written or nothing changed."""
+    why, each wrapped at 80 columns; the ways forward as calls; and `written`: whether
+    nothing was written or nothing changed, or the line that says what was kept (C-8)."""
     document = {"message": message, "why": why or "", "ways_forward": [w.to_dict() for w in ways]}
-    return _native.error_text(json.dumps(document), written)
+    kept = written if isinstance(written, str) else None
+    return _native.error_text(json.dumps(document), bool(written), kept)
 
 
 def _ways(document: Mapping[str, Any]) -> list[Way]:
@@ -166,7 +167,8 @@ def native(cls: str, fields: Mapping[str, Any], operation: str, call: str, where
     """The exception of an engine error `cls` with its `fields`, from the catalogue the
     command line shares, for the call `call` of `operation` on the graph `where`."""
     document = _native.message(cls, json.dumps(dict(fields)), operation, call, where, machine_memory)
-    return from_document(json.loads(document), written=written, machine_memory=machine_memory)
+    return from_document(json.loads(document), written=str(fields.get("kept_line") or "") or written,
+                         machine_memory=machine_memory)
 
 
 def usage(document: Mapping[str, Any]) -> ValueError:
@@ -188,7 +190,7 @@ _KNOWN = {"schema", "error", "message", "why", "arithmetic", "ways_forward", "ch
           "cause"}
 
 
-def from_document(document: Mapping[str, Any], *, written: bool, machine_memory: int | None) -> Exception:
+def from_document(document: Mapping[str, Any], *, written: bool | str, machine_memory: int | None) -> Exception:
     """The exception of an error document (`docs/ux-contract.md` M-5). `UsageError` is a
     `ValueError` (P-16), `IoError` is Python's own `OSError` (`docs/api-sketch.md`
     § 2.7), and a class this package does not know is an `EverygraphError`."""

@@ -221,7 +221,12 @@ fn text_rows(table: &Table) -> (Vec<Row>, Summary) {
         on_invalid: OnInvalid::Skip,
         ..TextOptions::default()
     };
-    let reader = TextReader::open(MemorySource::new(csv(table)), &options).unwrap();
+    let reader = TextReader::open_within(
+        MemorySource::new(csv(table)),
+        &options,
+        &Memory::unlimited(),
+    )
+    .unwrap();
     let out = reader.read(|b| rows_of(&b)).unwrap();
     let s = out.summary;
     (

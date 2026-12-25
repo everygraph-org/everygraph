@@ -3,10 +3,11 @@
 //! Bytes written and not yet on the drive stay within the room that a root budget of
 //! `PAGES` leaves beside its ledger, beside one `WRITE_PIECE` per thread that writes:
 //! on spill files written by several threads at once, on large writes in place, on
-//! tables in every format, when a reservation takes the room, and on every way a file
-//! ends (into its handle, a sync, a drop). With no limit nothing is written back. A file
-//! that leaves the count under its name holds no dirty page, as the kernel's `cachestat`
-//! says. One test in its own binary, so that no other test writes meanwhile.
+//! tables in every format, beside a kept block and its page tables, when a reservation
+//! takes the room, and on every way a file ends (into its handle, a sync, a drop). With
+//! no limit nothing is written back. A file that leaves the count under its name holds no
+//! dirty page, as the kernel's `cachestat` says. One test in its own binary, so that no
+//! other test writes meanwhile.
 //!
 //! Why safe code is not enough: `cachestat` is a system call that the libc crate does not
 //! name, made with `libc::syscall`.
@@ -121,6 +122,21 @@ fn written_bytes_not_on_the_drive_stay_within_the_room_beside_the_ledger() {
         "a file without a name leaves the count with its pages"
     );
     drop((held, unlimited, open));
+
+    // The page tables of a kept block take their part of the room: a block of 512 MiB,
+    // never written, leaves 2 MiB of this root, and its page tables half of them.
+    let large = 512 * MIB;
+    let root = Arc::new(Budget::new(large + 2 * MIB).with_pages(PAGES));
+    let mut block: Vec<u8, _> = Vec::new_in(PAGES.allocator());
+    let len = usize::try_from(large).expect("a length");
+    block.try_reserve_exact(len).expect("a map");
+    drop(block);
+    let mut beside = unlinked(&dir, "tables");
+    beside.write_all(&vec![b't'; 7 << 18]).expect("a write");
+    let bound = MIB + widen(WRITE_PIECE);
+    assert!(unsynced() <= bound, "{} B, more than {bound}", unsynced());
+    drop((beside, root));
+    PAGES.give_back(u64::MAX);
 
     let root = Arc::new(Budget::new(64 * MIB).with_pages(PAGES));
     let memory = Memory::from(Arc::clone(&root));

@@ -97,7 +97,9 @@ fn the_heap_of_a_build_stays_within_its_budget() {
             let ledger = std::sync::Arc::new(Budget::new(budget));
             let memory = Memory::from(ledger.clone());
             let source = MemorySource::new(text.as_bytes());
-            let reader = TextReader::open(source, &TextOptions::default()).unwrap();
+            let reader =
+                TextReader::open_within(source, &TextOptions::default(), &Memory::unlimited())
+                    .unwrap();
             let graph = GraphOptions {
                 directed,
                 ..GraphOptions::default()
@@ -222,7 +224,7 @@ fn untracked_heap(build: &Build, text: &str) -> (Vec<(&'static str, u64)>, Vec<S
         };
         let source = MemorySource::new(text.as_bytes());
         let reader = match build.chunk {
-            0 => TextReader::open(source, &text_options),
+            0 => TextReader::open_within(source, &text_options, &Memory::unlimited()),
             chunk => everygraph_ingest::hooks::open_with_chunk(source, &text_options, chunk),
         }
         .unwrap();
@@ -238,7 +240,13 @@ fn untracked_heap(build: &Build, text: &str) -> (Vec<(&'static str, u64)>, Vec<S
             cache_rows: build.cache_rows,
             ..BUILD_TUNING
         };
-        let needs = needs(&Sample::of(&reader).unwrap().unwrap(), &options, u64::MAX);
+        let needs = needs(
+            &Sample::within(&reader, &Memory::unlimited())
+                .unwrap()
+                .unwrap(),
+            &options,
+            u64::MAX,
+        );
         // The least of the plan: its largest stage, each holder at its least.
         let least = needs
             .stages
@@ -456,7 +464,12 @@ fn the_transposition_in_a_small_ledger_holds_no_heap_beyond_it() {
             time: Some(3.into()),
             ..TextOptions::default()
         };
-        let reader = TextReader::open(MemorySource::new(text.as_bytes()), &text_options).unwrap();
+        let reader = TextReader::open_within(
+            MemorySource::new(text.as_bytes()),
+            &text_options,
+            &Memory::unlimited(),
+        )
+        .unwrap();
         let graph = GraphOptions {
             directed: true,
             duplicates: case.duplicates,
@@ -613,9 +626,12 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
         let pool = NonZeroUsize::new(threads).unwrap();
         let run = |ledger: Option<u64>| {
             counting::scope(pool, || {
-                let reader =
-                    TextReader::open(MemorySource::new(text.as_bytes()), &TextOptions::default())
-                        .unwrap();
+                let reader = TextReader::open_within(
+                    MemorySource::new(text.as_bytes()),
+                    &TextOptions::default(),
+                    &Memory::unlimited(),
+                )
+                .unwrap();
                 let graph = GraphOptions {
                     directed,
                     ..GraphOptions::default()

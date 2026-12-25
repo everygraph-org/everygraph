@@ -89,3 +89,58 @@ impl Store for Quick {
         Disk.list(path)
     }
 }
+
+/// [`Quick`] that says it is held in memory: what a job then reserves is told on every
+/// system.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InMemory;
+
+impl Store for InMemory {
+    type File = Unsynced;
+    type Source = ReadBack;
+    type Lock = File;
+
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        Quick.create_dir(path)
+    }
+
+    fn owned(&self, path: &Path) -> bool {
+        Quick.owned(path)
+    }
+
+    fn lock(&self, path: &Path) -> io::Result<Option<File>> {
+        Quick.lock(path)
+    }
+
+    fn create(&self, path: &Path) -> io::Result<Unsynced> {
+        Quick.create(path)
+    }
+
+    fn open(&self, path: &Path) -> io::Result<ReadBack> {
+        Quick.open(path)
+    }
+
+    fn open_lookups(&self, path: &Path) -> io::Result<ReadBack> {
+        Quick.open_lookups(path)
+    }
+
+    fn in_memory(&self, _: &Path) -> bool {
+        true
+    }
+
+    fn persist(&self, from: &Path, to: &Path) -> io::Result<()> {
+        Quick.persist(from, to)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        Quick.remove_file(path)
+    }
+
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        Quick.remove_dir(path)
+    }
+
+    fn list(&self, path: &Path) -> io::Result<Vec<String>> {
+        Quick.list(path)
+    }
+}

@@ -17,7 +17,7 @@ use crate::{alone, counting, ledger, scope, support};
 #[test]
 fn a_read_reserves_rows_for_the_lines_that_hold_them_a_batch_at_a_time() {
     let _alone = alone();
-    use everygraph_core::MemorySource;
+    use everygraph_core::{Memory, MemorySource};
     use everygraph_ingest::text::{TextOptions, TextReader};
 
     if cfg!(miri) {
@@ -36,8 +36,11 @@ fn a_read_reserves_rows_for_the_lines_that_hold_them_a_batch_at_a_time() {
             let plain = widen(if compressed { blank.len() } else { text.len() });
             let mut rows = 0;
             let ((), held) = peak_of(|| {
-                let reader =
-                    TextReader::open(MemorySource::new(&text[..]), &TextOptions::default());
+                let reader = TextReader::open_within(
+                    MemorySource::new(&text[..]),
+                    &TextOptions::default(),
+                    &Memory::unlimited(),
+                );
                 rows = reader.unwrap().read(|b| b.len()).unwrap().summary.rows;
             });
             assert!(rows >= 2, "{what}");
@@ -179,7 +182,7 @@ fn the_layout_sample_of_a_text_stays_within_its_ledger() {
 #[test]
 fn a_line_of_many_fields_is_parsed_in_the_buffers_of_its_block() {
     let _alone = alone();
-    use everygraph_core::{MemorySource, Pages};
+    use everygraph_core::{Memory, MemorySource, Pages};
     use everygraph_ingest::text::{TextOptions, TextReader};
 
     if cfg!(miri) {
@@ -189,8 +192,12 @@ fn a_line_of_many_fields_is_parsed_in_the_buffers_of_its_block() {
         let row: Vec<String> = (0..200_000).map(|i| (i % 10).to_string()).collect();
         let row = row.join(" ");
         let text = format!("{row}\n{row}\n{row}\n");
-        let reader =
-            TextReader::open(MemorySource::new(text.as_bytes()), &TextOptions::default()).unwrap();
+        let reader = TextReader::open_within(
+            MemorySource::new(text.as_bytes()),
+            &TextOptions::default(),
+            &Memory::unlimited(),
+        )
+        .unwrap();
         let mut buffers = reader.block_buffers(Pages::HEAP);
         let mut rows = 0;
         let ((), heap) = peak_of(|| {

@@ -141,8 +141,12 @@ fn zstd_frames_that_declare_a_large_window_do_not_get_it() {
             .collect();
         let mut rows = 0;
         let ((), reader) = peak_of(|| {
-            let text =
-                TextReader::open(MemorySource::new(frames), &TextOptions::default()).unwrap();
+            let text = TextReader::open_within(
+                MemorySource::new(frames),
+                &TextOptions::default(),
+                &Memory::unlimited(),
+            )
+            .unwrap();
             rows = text.read(|batch| batch.len()).unwrap().summary.rows;
         });
         assert_eq!(rows, 64);
@@ -196,7 +200,12 @@ fn zstd_blocks_that_declare_more_than_they_hold_get_no_decoder() {
         assert!(decoder > 1 << 20, "a decoder took only {decoder} bytes");
         for frame in [&literals[..], &sequences[..]] {
             let (opened, reader) = peak_of(|| {
-                TextReader::open(MemorySource::new(frame), &TextOptions::default()).map(drop)
+                TextReader::open_within(
+                    MemorySource::new(frame),
+                    &TextOptions::default(),
+                    &Memory::unlimited(),
+                )
+                .map(drop)
             });
             assert!(
                 matches!(opened, Err(TextError::Damaged { .. })),
@@ -213,7 +222,11 @@ fn zstd_blocks_that_declare_more_than_they_hold_get_no_decoder() {
             for _ in 0..copies {
                 bytes.extend_from_slice(&sequences);
             }
-            let reader = TextReader::open(MemorySource::new(bytes), &TextOptions::default());
+            let reader = TextReader::open_within(
+                MemorySource::new(bytes),
+                &TextOptions::default(),
+                &Memory::unlimited(),
+            );
             let reader = reader.unwrap();
             let (read, held) = peak_of(|| reader.read(|batch| batch.len()).map(drop));
             assert!(matches!(read, Err(TextError::Damaged { .. })), "{read:?}");
@@ -227,7 +240,8 @@ fn zstd_blocks_that_declare_more_than_they_hold_get_no_decoder() {
 
 /// Gives `take` the plain copy of `bytes` made within `limit` bytes, and returns its
 /// result and the most it reserved: it holds no more than it reserves, but for the lists
-/// of a few entries of the reader and of the thread pool.
+/// of a few entries of the reader and of the thread pool. The reader holds the names of its
+/// header there as it does in the budget of a build (`hold_in`).
 fn plain_copy(
     name: &str,
     bytes: &[u8],
@@ -241,8 +255,9 @@ fn plain_copy(
     counting::start();
     let source = MemorySource::new(bytes);
     let copied =
-        TextReader::open_within(source, &TextOptions::default(), &memory).and_then(|reader| {
-            reader.decompress_into(|piece| {
+        TextReader::open_within(source, &TextOptions::default(), &memory).and_then(|mut reader| {
+            reader.hold_in(&memory)?;
+            reader.decompress_into(&memory, false, |piece| {
                 take(piece);
                 Ok(())
             })
@@ -254,6 +269,35 @@ fn plain_copy(
     );
     assert_eq!(ledger.budget().used(), 0, "{name}");
     (copied, ledger.budget().peak())
+}
+
+/// A plain copy counts the names of its header, here of 200,000 columns, beside the frames
+/// it decodes.
+#[test]
+fn a_plain_copy_counts_the_names_of_its_header() {
+    let _alone = alone();
+
+    if cfg!(miri) {
+        return;
+    }
+    scope(|| {
+        let columns = 200_000;
+        let names = (0..columns).flat_map(|i| format!(",c{i}").into_bytes());
+        let mut text: Vec<u8> = b"source,target".iter().copied().chain(names).collect();
+        text.extend(b"\n1,2");
+        text.extend(b",3".repeat(columns));
+        text.push(b'\n');
+        let bytes = raw_frame(0x88, &text);
+        let mut rest = &text[..];
+        let (result, peak) = plain_copy("a wide header", &bytes, None, |piece| {
+            rest = rest.strip_prefix(piece).expect("the text of the frame");
+        });
+        result.unwrap();
+        assert!(
+            rest.is_empty() && peak > widen(columns) * 24,
+            "{peak} bytes reserved"
+        );
+    });
 }
 
 /// A plain copy of many tiny frames: it counts the lists of its groups, the last one's

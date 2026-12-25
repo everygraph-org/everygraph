@@ -382,9 +382,8 @@ pub fn child() -> bool {
         group.display()
     );
     // The budget is the scope's: the ledger gets it less the reserve. The operation runs
-    // as a Python call does, inside the process's root, on a claim of its whole ledger,
-    // so that its reservations take the claim's path (`Budget::within`); the command
-    // line's path, the root alone, is the validation matrix's.
+    // as every call does, inside the process's root, on a claim of its whole ledger, so
+    // that its reservations take the claim's path (`Budget::within`).
     let ledger_limit = limit.map_or(u64::MAX, |b: u64| input.ledger_within(b, op));
     let root = Arc::new(Budget::new(ledger_limit).with_pages(everygraph_io::PAGES));
     let claim = if limit.is_some() { ledger_limit } else { 0 };

@@ -42,15 +42,6 @@ pub(crate) struct Machine {
     pub(crate) memory: Option<SystemMemory>,
 }
 
-impl From<&everygraph_engine::planner::Machine> for Machine {
-    fn from(m: &everygraph_engine::planner::Machine) -> Self {
-        Self {
-            cores: m.cores.get(),
-            memory: m.memory,
-        }
-    }
-}
-
 impl Machine {
     pub(crate) fn probe() -> Self {
         Self {

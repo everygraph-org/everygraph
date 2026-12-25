@@ -11,7 +11,8 @@ use std::sync::{Mutex, PoisonError};
 
 use everygraph_core::le::u32_at;
 use everygraph_core::{
-    ByteSource, MemoryAccountant, MemoryKind, MemorySource, Pages, Rounding, par, widen,
+    ByteSource, InsufficientBudget, MemoryAccountant, MemoryKind, MemorySource, Pages, Rounding,
+    par, widen,
 };
 
 use super::DictionaryError;
@@ -25,7 +26,8 @@ use super::hash::index;
 /// same bytes back. Dropping a source frees its storage. Native builds back this with
 /// files (in `everygraph-io`, or the page cache); [`MemoryScratch`] keeps everything in
 /// memory, for tests, small inputs and the browser. What a scratch holds is outside the
-/// memory budget: it stands for the disk. So a file-backed writer must not add a buffer
+/// memory budget: it stands for the disk, unless it says otherwise
+/// ([`in_memory`](Self::in_memory)). So a file-backed writer must not add a buffer
 /// of its own: the build already puts a reserved 64 KiB buffer in front of every
 /// writer, and a buffer inside an open writer is heap that no ledger counts.
 pub trait Scratch: Sync {
@@ -50,6 +52,24 @@ pub trait Scratch: Sync {
     ///
     /// The bytes could not be flushed or reopened.
     fn seal(&self, writer: Self::Writer) -> io::Result<Self::Source>;
+
+    /// The bytes it reserves now in the budget of the build, when its files are on a file
+    /// system held in memory (`docs/ux-contract.md` P-18); `None` when they are not.
+    fn in_memory(&self) -> Option<u64> {
+        None
+    }
+
+    /// Reserves `bytes` for all that it will hold at once, the files it has included, when
+    /// they are held in memory: a step that takes what the budget leaves then leaves room
+    /// for what it writes. What was set aside before is given back, but for the files.
+    ///
+    /// # Errors
+    ///
+    /// [`InsufficientBudget`] when the budget does not hold them.
+    fn set_aside(&self, bytes: u64) -> Result<(), InsufficientBudget> {
+        let _ = bytes;
+        Ok(())
+    }
 }
 
 /// A [`Scratch`] that keeps every writer in memory.

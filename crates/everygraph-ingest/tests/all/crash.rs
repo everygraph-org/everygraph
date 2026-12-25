@@ -311,10 +311,18 @@ fn root() -> PathBuf {
     PathBuf::from("/r")
 }
 
-/// Runs the job of [`TEXT`] to `/r/out.eg` on `model`, as a run of the command does.
-fn run(model: &Model) -> Result<(), WriteError> {
-    let reader =
-        TextReader::open(MemorySource::new(TEXT.as_bytes()), &TextOptions::default()).unwrap();
+/// Runs the job of [`TEXT`] to `/r/out.eg` on `model`, as a run of the command does; of
+/// its gzip file when `compressed`, through the job's plain copy.
+fn run(model: &Model, compressed: bool) -> Result<(), WriteError> {
+    let text = if compressed {
+        crate::support::gzip(TEXT.as_bytes())
+    } else {
+        TEXT.as_bytes().to_vec()
+    };
+    let open = |text: MemorySource<Vec<u8>>| {
+        TextReader::open_within(text, &TextOptions::default(), &Memory::unlimited()).unwrap()
+    };
+    let mut reader = open(MemorySource::new(text));
     let mut options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
     options.graph.directed = true;
     let spec = Spec {
@@ -334,6 +342,10 @@ fn run(model: &Model) -> Result<(), WriteError> {
     // A small budget: few dictionary workers, each run quick.
     let memory = Memory::from(Arc::new(everygraph_core::Budget::new(32 << 20)));
     let out = root().join("out.eg");
+    if compressed {
+        let copy = job.plain_copy(&reader, &memory, &Silent)?;
+        reader = open(copy.into_source().expect("a copy on a disk"));
+    }
     let outcome = write(
         &reader,
         &options,
@@ -417,8 +429,15 @@ fn crash_states(base: &Image, log: &[Op], k: usize) -> Vec<Image> {
 
 #[test]
 fn every_crash_state_of_a_job_continues_to_the_same_graph() {
+    // The manifest at the start and at two checkpoints, and once the plain copy is written.
+    for (compressed, manifests) in [(false, 3), (true, 4)] {
+        continues_from_every_crash_state(compressed, manifests);
+    }
+}
+
+fn continues_from_every_crash_state(compressed: bool, kept: usize) {
     let clean = Model::from_image(start());
-    run(&clean).expect("a clean run");
+    run(&clean, compressed).expect("a clean run");
     let (reference, log, end) = {
         let live = clean.live();
         let out = live.image.read(&root().join("out.eg")).unwrap().clone();
@@ -433,10 +452,7 @@ fn every_crash_state_of_a_job_continues_to_the_same_graph() {
         .iter()
         .filter(|o| matches!(o, Op::Rename(_, b) if b.ends_with("manifest.json")))
         .count();
-    assert_eq!(
-        manifests, 3,
-        "the manifest at the start and at two checkpoints"
-    );
+    assert_eq!(manifests, kept, "manifests written");
     let mut states = 0;
     for k in 0..=log.len() {
         for image in crash_states(&start(), &log, k) {
@@ -465,7 +481,8 @@ fn every_crash_state_of_a_job_continues_to_the_same_graph() {
                 // The command refuses an output in the way; the graph there is whole.
                 continue;
             }
-            run(&again).unwrap_or_else(|e| panic!("k = {k}: the next run failed: {e:?}"));
+            run(&again, compressed)
+                .unwrap_or_else(|e| panic!("k = {k}: the next run failed: {e:?}"));
             let live = again.live();
             assert_eq!(
                 live.image.read(&root().join("out.eg")),
@@ -494,7 +511,7 @@ fn every_crash_state_of_a_job_continues_to_the_same_graph() {
 #[test]
 fn a_damaged_kept_file_is_made_again() {
     let model = Model::from_image(start());
-    run(&model).unwrap();
+    run(&model, false).unwrap();
     let log = model.live().log.clone();
     let reference = model
         .live()
@@ -523,7 +540,7 @@ fn a_damaged_kept_file_is_made_again() {
     let blocks = *image.names.get(&dir.join("blocks")).unwrap();
     image.inodes.get_mut(&blocks).unwrap()[0] ^= 1;
     let again = Model::from_image(image);
-    run(&again).unwrap();
+    run(&again, false).unwrap();
     assert_eq!(
         again.live().image.read(&root().join("out.eg")),
         Some(&reference)

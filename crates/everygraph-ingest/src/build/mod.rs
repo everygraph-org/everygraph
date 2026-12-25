@@ -72,8 +72,8 @@ pub use check::{Checked, check};
 use columns::{FromRow, Layouts, Out, Tagged};
 use lists::{BeforeCut, Context, Names, Written, fill_lists, write_lists};
 pub use needs::{
-    BuildNeed, BuildNeeds, BuildStage, Cut, ITEMS, Identifiers, MappedRows, Sample, SampleError,
-    needs, resident_bytes,
+    BuildNeed, BuildNeeds, BuildStage, Cut, ITEMS, Identifiers, MappedRows, Sample, needs,
+    resident_bytes,
 };
 pub use options::{
     BuildOptions, DirectedFrom, Duplicates, GraphOptions, SelfLoops, infer_direction, parameters,
@@ -169,11 +169,13 @@ impl<K: ByteSink> Unfinished<K> {
 /// Builds the graph of the plain-text edge list `reader` into the container `out`,
 /// within the budget of `memory`, with `scratch` for what does not fit: [`keys`], then
 /// [`lists`]. The sections are written; [`Unfinished::commit`] adds the provenance and
-/// commits.
+/// commits. For tests: with no job, the identifiers are looked up in a scratch that maps
+/// nothing (`crate::native::write` keeps them in files it maps).
 ///
 /// # Errors
 ///
 /// Those of [`keys`] and [`lists`].
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn build<S, Sc, K>(
     reader: &TextReader<S>,
     options: &BuildOptions,
@@ -194,6 +196,7 @@ where
 /// rounding, thread stacks): a sixteenth of what is available.
 const SLACK_SHIFT: u32 = 4;
 
+#[cfg(any(test, feature = "test-hooks"))]
 pub(crate) fn build_tuned<S, Sc, K>(
     reader: &TextReader<S>,
     options: &BuildOptions,
@@ -244,19 +247,22 @@ pub struct KeyCounts {
 
 impl<'a, D: ByteSource> Keys<'a, D> {
     /// The keys of another run: its dictionary, its digests as [`blocks`](Self::blocks)
-    /// wrote them, held in `memory`, and its counts.
+    /// wrote them, held in `memory` with what the `reader` of the input holds
+    /// ([`TextReader::holds`]), and its counts.
     ///
     /// # Errors
     ///
     /// [`BuildError::InputChanged`] when `blocks` is not a whole number of digests;
     /// [`BuildError::Budget`] when the digests do not fit.
-    pub fn from_parts(
+    #[cfg(feature = "native")]
+    pub(crate) fn from_parts(
         dictionary: Dictionary<'a, D>,
         blocks: &[u8],
         counts: KeyCounts,
+        reader: crate::text::ReaderBytes,
         memory: &Memory,
     ) -> Result<Self, BuildError> {
-        let fingerprints = rows::Fingerprints::from_le_bytes(memory, blocks)?;
+        let fingerprints = rows::Fingerprints::from_le_bytes(memory, blocks, reader)?;
         Ok(Self {
             dictionary,
             fingerprints,
@@ -314,7 +320,7 @@ where
     ids::check_stored(rows::id_column(reader.layout().ids), options.ids.kind)?;
     progress.admit()?;
     progress.begin(BuildPhase::Reading, Some(widen(blocks)));
-    let fingerprints = rows::Fingerprints::new(memory, blocks)?;
+    let fingerprints = rows::Fingerprints::new(memory, blocks, reader.holds())?;
     // Made at the start of each read of the dictionary, which takes what the budget
     // has left, and given back at its end.
     let in_flight = InFlight::new(reader, memory, options.threads.get(), blocks, 0);
@@ -325,7 +331,7 @@ where
     if reader.layout().ids_mixed_sign {
         ids_options.kind = ids_options.kind.or(Some(KeyKind::Bytes));
     }
-    let most = keys_at_most(reader.source().len());
+    let most = keys_at_most(reader.text_len());
     ids_options.max_keys = Some(ids_options.max_keys.map_or(most, |keys| keys.min(most)));
     let built = build_dictionary(&keys, &ids_options, memory.accountant(), scratch)?;
     if blocks == 0 {
@@ -437,8 +443,8 @@ where
     let layout = reader.layout();
     let in_adjacency = graph.directed && options.in_adjacency;
     let out = (&columns[..], in_adjacency);
-    // The build's ledger in all: what is free, the digests and the dictionary's resident
-    // part.
+    // The build's ledger in all: what is free, the digests with what the reader holds, and
+    // the dictionary's resident part.
     let ledger =
         memory.available() + keys.fingerprints.reserved_bytes() + dictionary.reserved_bytes();
     let (mut writer, out) = if layout.weight.is_none() && layout.time.is_none() {
@@ -655,6 +661,7 @@ where
         },
         row,
         digests,
+        scratch: input.fingerprints.scratch(),
         dictionary,
         tallies: needs::tallies_bytes(
             widen(input.fingerprints.blocks()),

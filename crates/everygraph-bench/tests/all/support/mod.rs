@@ -16,9 +16,10 @@ use everygraph_ingest::text::{TextOptions, TextReader};
 pub fn graph_file(dir: &Path, name: &str, edges: &[(u32, u32)], graph: GraphOptions) -> PathBuf {
     let text: String = edges.iter().map(|(u, v)| format!("{u}\t{v}\n")).collect();
     let memory = Memory::from(Arc::new(Budget::new(1 << 30)));
-    let reader = TextReader::open(
+    let reader = TextReader::open_within(
         MemorySource::new(text.into_bytes()),
         &TextOptions::default(),
+        &memory,
     )
     .expect("text");
     let options = BuildOptions::new(graph, NonZeroUsize::new(2).expect("2"));

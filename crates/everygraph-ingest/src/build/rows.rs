@@ -18,7 +18,8 @@ use super::needs::{Identifiers, TALLIES, tallies_bytes};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
 use crate::ids::{Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeySource};
 use crate::text::{
-    Batch, BlockBuffers, IdType, Ids, OnInvalid, Summary, Tallies, TextError, TextReader,
+    Batch, BlockBuffers, HEADER, IdType, Ids, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY, Summary,
+    Tallies, TextError, TextReader,
 };
 
 /// The input as the dictionary reads it: the source and target keys of every row, in
@@ -203,56 +204,94 @@ fn truncated(e: &TextError) -> bool {
 /// A digest of each block's identifiers, taken the first time the block is read and
 /// compared every later time: a block that changed between passes would send other
 /// items, and a key that is not in the dictionary maps to some other node's id.
-pub(super) struct Fingerprints(NodeArray<AtomicU64>);
+/// Beside them, what the reader of the input holds for as long, since every pass reads it.
+pub(super) struct Fingerprints {
+    digests: NodeArray<AtomicU64>,
+    header: Reservation,
+    scratch: Option<Reservation>,
+}
 
 /// What [`Fingerprints`] reserve.
 const DIGESTS: &str = "block digests";
 
 impl Fingerprints {
-    pub(super) fn new(memory: &Memory, blocks: usize) -> Result<Self, MemoryError> {
-        NodeArray::try_from_fn(memory, DIGESTS, blocks, |_| AtomicU64::new(0)).map(Self)
+    /// Of `blocks` blocks, none read yet, of an input whose reader holds `reader`.
+    pub(super) fn new(
+        memory: &Memory,
+        blocks: usize,
+        reader: ReaderBytes,
+    ) -> Result<Self, MemoryError> {
+        Self::of(memory, blocks, reader, |_| 0)
+    }
+
+    fn of(
+        memory: &Memory,
+        blocks: usize,
+        reader: ReaderBytes,
+        digest: impl Fn(usize) -> u64 + Sync,
+    ) -> Result<Self, MemoryError> {
+        Ok(Self {
+            header: memory.reserve(HEADER, MemoryKind::Anonymous, reader.header)?,
+            scratch: (reader.scratch)
+                .map(|b| memory.reserve(SCRATCH_IN_MEMORY, MemoryKind::Anonymous, b))
+                .transpose()?,
+            digests: NodeArray::try_from_fn(memory, DIGESTS, blocks, |b| {
+                AtomicU64::new(digest(b))
+            })?,
+        })
     }
 
     pub(super) fn blocks(&self) -> usize {
-        self.0.len()
+        self.digests.len()
     }
 
     /// Bytes they reserve.
     pub(super) fn reserved_bytes(&self) -> u64 {
-        self.0.reserved_bytes()
+        self.digests.reserved_bytes() + self.header.bytes() + self.scratch().unwrap_or(0)
+    }
+
+    /// Of these bytes, those of the scratch where that is held in memory.
+    pub(super) fn scratch(&self) -> Option<u64> {
+        self.scratch.as_ref().map(Reservation::bytes)
     }
 
     /// The digests, 8 bytes each, little-endian.
     pub(super) fn to_le_bytes(&self) -> Vec<u8> {
-        self.0
+        self.digests
             .iter()
             .flat_map(|d| d.load(Ordering::Relaxed).to_le_bytes())
             .collect()
     }
 
-    /// The digests that [`to_le_bytes`](Self::to_le_bytes) wrote, in `memory`.
+    /// The digests that [`to_le_bytes`](Self::to_le_bytes) wrote, in `memory`, as
+    /// [`new`](Self::new).
     ///
     /// # Errors
     ///
     /// [`BuildError::InputChanged`] unless `bytes` holds a whole number of digests, none
     /// of them 0 (a block never read); [`BuildError::Budget`] if they do not fit.
-    pub(super) fn from_le_bytes(memory: &Memory, bytes: &[u8]) -> Result<Self, BuildError> {
+    #[cfg(feature = "native")]
+    pub(super) fn from_le_bytes(
+        memory: &Memory,
+        bytes: &[u8],
+        reader: ReaderBytes,
+    ) -> Result<Self, BuildError> {
         let (digests, rest) = bytes.as_chunks::<8>();
         let digest = |d: &[u8; 8]| u64::from_le_bytes(*d);
         if !rest.is_empty() || digests.iter().any(|d| digest(d) == 0) {
             return Err(BuildError::InputChanged);
         }
-        let array = NodeArray::try_from_fn(memory, DIGESTS, digests.len(), |i| {
-            AtomicU64::new(digest(&digests[i]))
-        })?;
-        Ok(Self(array))
+        Ok(Self::of(memory, digests.len(), reader, |b| {
+            digest(&digests[b])
+        })?)
     }
 
     /// Records `digest`, of block `block`, or compares it with the one recorded;
     /// `false` if they differ.
     fn check(&self, block: usize, digest: Digest) -> bool {
         let digest = digest.finish();
-        match self.0[block].compare_exchange(0, digest, Ordering::Relaxed, Ordering::Relaxed) {
+        match self.digests[block].compare_exchange(0, digest, Ordering::Relaxed, Ordering::Relaxed)
+        {
             Ok(_) => true,
             Err(earlier) => earlier == digest,
         }

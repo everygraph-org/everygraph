@@ -60,14 +60,15 @@ pub(crate) fn stop_text(stopped: &str, written: &str) -> PyResult<String> {
 }
 
 /// The text of an exception from its error document (M-3), with no line end after its
-/// last line, which says that nothing was written, or nothing changed.
+/// last line, which says what was `kept`, or that nothing was written, or nothing changed.
 #[pyfunction]
-pub(crate) fn error_text(document: &str, written: bool) -> PyResult<String> {
+#[pyo3(signature = (document, written, kept=None))]
+pub(crate) fn error_text(document: &str, written: bool, kept: Option<String>) -> PyResult<String> {
     let document = json(document)?;
-    let left = if written {
-        LastLine::Written
-    } else {
-        LastLine::Changed
+    let left = match kept {
+        Some(line) => LastLine::Kept(line),
+        None if written => LastLine::Written,
+        None => LastLine::Changed,
     };
     let text = python(&[Event::Error {
         document: &document,
@@ -165,7 +166,7 @@ pub(crate) fn message(
         available: bytes("available_bytes"),
         budget: bytes("budget_bytes"),
         machine,
-        scratch_in_memory: !f["temp_dir"].is_null(),
+        scratch_in_memory: bytes("scratch_in_memory") != 0,
         held_elsewhere: held,
         when: f["when"].as_str(),
         default: None,

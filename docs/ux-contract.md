@@ -259,7 +259,15 @@ In a terminal the space between a number and its unit is an ordinary space.
 - **P-18** Scratch on a memory-backed file system is memory. When the scratch root is
   one, the preflight counts the scratch's upper bound against the memory budget; if the
   two together do not fit, the refusal offers `--temp-dir` (`temp_dir=`) with a
-  directory on a disk, and a larger budget only if one would work (P-15).
+  directory on a disk, and a larger budget only if one would work (P-15). An ingest
+  counts there, in every stage of its plan, the files that are there with it: the plain
+  copy of a compressed input, the runs and the sections of the identifier dictionary, what
+  a job keeps, and the items sent to their buckets. A plan counts an
+  identifier that is read more than once by the most its runs or its tables take on the
+  threads planned, whichever thread reads which part of the input, so the budget that a
+  refusal names after the read holds for every run on those threads. During
+  the run each file is reserved in the ledger before it is written, so a run that needs
+  more is refused (P-22), never ended by the system.
 
 ### 3.2 Fields of a plan
 
@@ -668,7 +676,8 @@ Rules for the lines:
     does, and their streamed plans read direct: their rows hold the bounce buffers.
 
   The process's ledger counts the freed blocks that the page backend keeps for reuse,
-  and after every reservation gives back what would take it above its limit. It counts
+  each with its page tables (its bytes / 511, as in the term above), and after every
+  reservation gives back what would take it above its limit. It counts
   the same way the bytes written to files and not yet on the drive, which on Linux are
   charged to the limit and cannot be dropped until the drive has them. They stay in the
   room the limit leaves beside the ledger and the whole reserve of each call: a write
@@ -922,6 +931,12 @@ InsufficientBudget: read() cannot go on: the plain copy of edges.csv.gz holds
 8.2 MB for the text blocks in flight, 14.1 MB for the memory outside the ledger
 and 9.5 MB for the rest; the budget is 28.0 MB.
 ```
+
+  The copy is written in the budget of the first plan, and is kept (C-8): the same command
+  with a larger budget does not write it again. That plan counts what decompresses the
+  start of the input. A zstd input of several frames may have a later one with a larger
+  window, which only a read of the header of every block would show: the copy is then
+  refused where that frame starts, for at least what its window takes.
 
 - **P-13** A refusal for memory states: the step; what it needs in all on the threads
   it would take, and of that its state and what the state is, with the arithmetic
@@ -2369,7 +2384,9 @@ measured, and where it ran: `system` and `kernel_start`, as a result's.
 
 What `reading` makes is the identifier dictionary's input, which only the dictionary
 keeps: `reading` is kept together with `identifiers`, and a stop during `identifiers`
-keeps nothing.
+keeps no phase. The plain copy of a compressed input is part of `reading`: once it is whole,
+a failure for lack of room (C-8) and a stop, clean or hard, keep it without the phase, one
+that the run made and one that it found.
 
 - **R-3** Only work that will be asked for again in the same form is kept. A phase's
   kept output is valid for any number of threads. Where the layout of a phase's kept
@@ -2403,7 +2420,8 @@ anyway.
   may remain at the file's end until the next write removes them.
 - **C-3** After a clean stop the only things left are the ones the stop block names
   (§ 5.4): cached results committed by finished phases, the job's scratch directory
-  holding finished phases only, and possibly `NAME.eg.partial`. The interrupted phase's
+  holding finished phases and the whole plain copy of a compressed input only, and possibly
+  `NAME.eg.partial`. The interrupted phase's
   files are removed.
 - **C-4** A clean stop is prompt: workers check for cancellation at chunk boundaries, at
   least every 64 MiB of input or 10⁶ items of work (*placeholders*), and the stop block
@@ -2424,8 +2442,12 @@ anyway.
   SIGINT and 143 after SIGTERM. With `--json` its standard output is then the stop
   document of § 5.4 (S-2).
 - **C-8** A failure is not a stop. When an operation fails (§ 6), its scratch is removed
-  unless finished phases can still be used by the same command once the cause is fixed
-  (the disk filled up during `building`); the error's last line says which.
+  unless finished phases, or the whole plain copy of a compressed input, can still be used
+  by the same command once the cause is fixed (the disk filled up during `building`, or a
+  refusal for memory at a checkpoint); the error's last line says what is kept, the plain
+  copy first, on both surfaces (O9 of `design/preview/operations.md`):
+  `Kept the plain copy, reading in DIR: once there is room, run the same command again.`, or
+  in Python `… make the same call again.` With nothing kept it stays `Nothing was written.`
 - **C-9** On success the scratch directory is removed.
 
 ### 5.3 The scratch directory, the manifest and staleness
@@ -2464,6 +2486,7 @@ is the user's choice.
 | `input` | `path`, `bytes`, `modified` (nanoseconds), `sample_hash` |
 | `output` | the destination path and the `.partial` file, if any |
 | `phases` | for each phase: `name`, `state` (`done` or absent), `finished`, `elapsed_seconds`, `detail`, `layout` (what of its output depends on the budget, such as `{"parts": 2048}`, and the memory the following phases need to read it), and `files`: name, bytes and content hash of each kept file |
+| `plain` | the plain copy of a compressed input, as a file of `phases`, from when it is whole until `identifiers` lists it; else null |
 | `budget_bytes`, `threads`, `deterministic` | what the run that wrote it used; recorded, never compared except through `layout` |
 | `started`, `stopped` | timestamps of the first start and of the last stop |
 | `owner` | host name and process id of the run that holds the directory, while it runs |
@@ -2523,7 +2546,7 @@ Stopped at your request, during building.
 | Line | Rule |
 |---|---|
 | first | `Stopped at your request, during PHASE.` After SIGTERM to the command: `Stopped by a signal, during PHASE.` |
-| `kept` | The finished phases; then, for those kept as scratch, the size and place of the scratch. `nothing` when no phase had finished. |
+| `kept` | The whole plain copy of a compressed input, as `the plain copy`, and the finished phases; then, for those kept as scratch, the size and place of the scratch. `nothing` when there is neither. |
 | `dropped` | The interrupted phase and how far it was, and always the words `that phase starts again from its beginning`. |
 | `written` | What exists of the output. `nothing: there is no NAME.eg yet`; for an operation on an existing graph `nothing: NAME.eg is unchanged`; when finished phases were committed to the graph file as cached results, their names: `communities, hierarchy kept in NAME.eg; no NAME.egmap yet`. |
 | `continue:` | `run the same command again`; in Python `run the same call again`; in a notebook `run the cell again`. |
@@ -2739,7 +2762,8 @@ Nothing was changed.
   `threads` it needs `needs_bytes` on, what that is made of before any work as `parts`,
   the per-node state with the representation held beside it or the largest holders,
   what the budgets of a build's checkpoint are as `named`, `on_disk`,
-  `beyond_machine`, and what the plain copy of a read showed as `copy`, P-22),
+  `beyond_machine`, what the plain copy of a read showed as `copy`, P-22, and
+  `scratch_in_memory` where its scratch counts against the budget, P-18),
   `above_machine` (P-16: `asked_bytes`, `free_bytes`,
   `default_bytes`), `cannot` (`Unsupported`: the entry's own `reason`, `declared`, or
   the engine's reason by name) and `not_kept`. Its `ways` are the ways forward in the
@@ -2942,6 +2966,7 @@ Nothing was changed.
             "guessed_bytes": {"$ref": "#/$defs/count"}
           }
         },
+        "scratch_in_memory": {"type": "boolean"},
         "asked_bytes": {"$ref": "#/$defs/count"},
         "free_bytes": {"$ref": "#/$defs/count"},
         "default_bytes": {"$ref": "#/$defs/count"},
@@ -3336,7 +3361,7 @@ on an idle machine (`docs/WORKER.md` § 1).
 | S-4, P-4 | Every command runs to completion with standard input closed. The message catalogue contains no question mark at the end of a line. | #467 |
 | S-6 – S-9, W-1 – W-6, G-14 | **Golden transcripts.** Recorded event streams (one JSON object per line) are rendered for each surface in four renderings (`colour`, `plain`, `ascii`, `piped`) at widths 80 and 60 and compared with stored files, colour instructions included. A checker asserts for every golden file: no line over 80 columns; no redrawn line over 78; the `ascii` and `piped` files are pure ASCII; the `plain` file has no escape sequence; the `colour` file uses only the six instructions of S-7. | #467 |
 | §§ 2.5, 2.6, N-1, N-2 | Unit tests of the formatters on a table of inputs and expected strings (every example in § 2.6 is a row). A property test: a value with basis `sampled` or `model` never renders without `~` or "about". | #98 |
-| P-1, P-5, P-16 – P-18 | With the scratch and output directories on a file system that records writes, a refused operation performs none. Fault injection: each of the three checks of P-5 fails in turn and the matching refusal is produced. With a fake probe: a budget above the machine's memory is a usage error with exit status 2 before any plan; a budget above the free memory runs and its plan has the second `budget` line; a scratch root reported as `tmpfs` adds the scratch's upper bound to the memory check and, when that fails, the refusal's ways forward start with `--temp-dir`; a smallest budget above the machine's memory gives a refusal with no `--memory` way, and `smallest_budget_bytes` still names it. | #40, #45 |
+| P-1, P-5, P-16 – P-18 | With the scratch and output directories on a file system that records writes, a refused operation performs none. Fault injection: each of the three checks of P-5 fails in turn and the matching refusal is produced. With a fake probe: a budget above the machine's memory is a usage error with exit status 2 before any plan; a budget above the free memory runs and its plan has the second `budget` line; a scratch root reported as `tmpfs` adds the scratch's upper bound to the memory check and, when that fails, the refusal's ways forward start with `--temp-dir`; a smallest budget above the machine's memory gives a refusal with no `--memory` way, and `smallest_budget_bytes` still names it. With scratch in `/dev/shm`: an ingest of a compressed input followed through the budgets its refusals name completes, each refusal with a disk first, the copy in every plan and in the peak, on both surfaces with the same figures (`a_compressed_input_completes_at_the_budgets_named_with_scratch_in_memory`, `crates/everygraph-cli/tests/all/ingest.rs`; `test_a_read_with_scratch_in_memory_plans_the_same_on_both_surfaces`, `crates/everygraph-py/tests/test_surfaces.py`); its files never pass what the plan counts for them (`ids::tests`, `CountingScratch`). | #40, #45, #702 |
 | P-2 | Planning an ingest reads no more than the sample: counted through the I/O layer's read counters (#29). | #40 |
 | P-3 | With a fake registry entry, an operation whose counted work is just under and just over `B_PLAN` prints no plan block and no progress, respectively both. An ingest of a ten-line file prints its headline and summary. | #719 (progress and stop checks) |
 | P-6 – P-8, P-10 – P-12 | Golden transcripts of the plan for: ingest of a Parquet file, of a text file (sampled row count), an operation on a graph, an `explain`, a plan with a kept phase. A unit test: the printed ratio is `working_bytes / budget.memory_bytes` rounded to one decimal. | #40, #45 |
@@ -3344,7 +3369,7 @@ on an idle machine (`docs/WORKER.md` § 1).
 | P-7, P-9 | **Estimates against actuals.** In the suite: the ingest report, each result's provenance and the `result` event record `estimate` and `actual` for peak memory, scratch and output size, and a table-driven test checks the relative error, including `actual` = 0 (P-9). The no-OOM suite asserts that the peak never passes `peak_memory_bytes.high`. The validation matrix (#426) records the errors in every cell. | #40, #424, #426 (validation matrix) |
 | P-22 | With a fake registry entry whose upper bound is far above what it holds until its checkpoint, and with every entry of the registry that declares a checkpoint, at budgets between the two, also on a raw copy and on in-lists that the run builds first: the run goes to its checkpoint and continues when the measured counts fit, holding from there on the plan of what it counted, and is refused there when they do not, with `when: "checkpoint"`, the exact smallest budget, the ledger back at its baseline while the session lives, and the graph file byte-identical (`verify --deep` passes); a run at the budget the refusal names succeeds, and one byte less is refused there (`a_call_with_a_checkpoint_is_admitted_in_three_bands_and_refused_without_a_trace`, `crates/everygraph-engine/tests/planner/checkpoints.rs`). With a fake entry that has a holder of no bound: decided at its checkpoint at every budget, on a claim of its whole budget until it has counted (`a_call_without_a_bound_holds_its_whole_budget_until_it_has_counted`). With statistics that lie and a raw copy the session keeps beside the run: a run refused at its checkpoint drops the copy, the ledger holds what it held before the session kept anything, and the refusal names the smallest budget of the run alone, at which the same session runs the call; where the run alone fits the budget, the refusal names a budget that works and no smallest budget (`a_run_refused_at_its_checkpoint_drops_what_its_session_kept_beside_it`). With each reservation of a run refused in turn, for every call of the registry, and of a build: the memory error of that reservation, the ledger back at its start, the session with what it kept before, no result kept and no graph written; the last reservation of a run is the host's, for the result it hands out, and a run that panics leaves no trace either (`a_run_whose_kth_reservation_is_refused_leaves_no_trace`, `a_run_that_panics_leaves_no_trace`, `a_kept_result_whose_kth_reservation_is_refused_leaves_the_file_as_it_was`, `a_build_whose_kth_reservation_is_refused_writes_no_graph`). Two calls that hold their memory at once in a ledger that fits one: the second is refused before any work or runs in what is left, and neither fails during its run (`two_calls_in_a_ledger_that_fits_one_never_fail_during_their_run`). With `.stats` that lie, the statistics of another graph of the same nodes and entries: every call ends with its result, the same as with true statistics, or with a refusal or the memory error, the ledger back at its start (the fuzz target `stats`, `crates/everygraph-engine/fuzz`); a hub and a flat lie reach the kernels' own refused reservations. The words of a reservation refused past the plan, with and without a bound, and of a read refused once its plain copy is written (`a_run_that_passes_its_plan_says_by_how_much`, `the_words_of_a_refusal_come_from_its_cause`, `crates/everygraph-host/tests/all/render.rs`; `test_a_refusal_at_a_checkpoint_says_when`, `crates/everygraph-py/tests/test_kernels.py`). A reservation refused during a build has that document on both surfaces, whatever error carries it (`memory_refused_to_an_ingest_has_the_document_of_a_refusal`, `crates/everygraph-cli/src/failure.rs`; `memory_refused_to_a_read_says_whether_its_work_had_begun`, `crates/everygraph-py/src/error.rs`; `test_a_reservation_refused_during_a_read_is_a_refusal_at_a_checkpoint`, `crates/everygraph-py/tests/test_read.py`). | #424 |
 | P-11 | With a stubbed operating system reporting a given physical memory, container limit, free memory and (Windows) commit charge, and once reporting no memory figure, the default budget follows P-11 (`crates/everygraph-core/tests/all/system_memory.rs`; `the_default_budget_follows_the_figures_or_is_the_smallest_that_fits` and `without_a_memory_figure_the_default_budget_is_the_smallest_that_fits`, `crates/everygraph-engine/tests/planner/`); the Linux probe on fake cgroup trees (`memory_probe` unit tests: limits on a parent, on the root of a private namespace, `memory.high`, a file that may not be read); on the runners the system states its figures and the default follows the rule on them, on macOS against `sysctl` and `vm_stat` and on Windows against `GlobalMemoryStatusEx` (`crates/everygraph-io/tests/all/memory_query.rs`; macOS 15 and Linux arm64 green in run 47552707595, Windows not observed yet), and on Windows inside a job object with a limit on each process and with a limit on the whole job shared with a second process (`commit_limit.rs`, `job_memory_limit.rs`); two graphs opened in one process share it. | #424, #167 (allocator policy) |
-| P-21 | The no-OOM suite runs each operation in a scope with `MemoryMax` equal to its budget, its ledger the budget less the reserve, on a claim inside a root as a Python call runs (`crates/everygraph-memtest/tests/cgroup.rs`); the validation matrix admits the plan of each cell into the process's ledger, as the command line does, and runs each cold cell of the planner's choice again under a hard limit of its peak plus its plan's reserve (`tools/matrix.py`, the role `tight`). Kept blocks are given back on both paths (`crates/everygraph-io/tests/pages.rs`), and leave room for the whole reserve of a call, of its result once it has ended, of a build and of calls alive together (`kept_blocks_leave_room_for_the_whole_reserve_of_a_call`, `kept_blocks_leave_room_for_the_whole_reserve_of_a_build` and `calls_alive_together_each_hold_their_whole_reserve`, `crates/everygraph-engine/tests/planner/`). Written bytes not yet on the drive stay within the room beside the ledger on every write path (`crates/everygraph-io/tests/written.rs`), and the suite fails a run in which the kernel's `file_dirty + file_writeback` passes the process's count of them by more than a piece per thread and the counters' lag. The allocator's count beyond the ledger, less the test's input, stays within `16 MiB + t × 2 MiB` in every run of that suite; the count is within 128 KiB a thread of the blocks held (`crates/everygraph-io/tests/heap.rs`). Two graphs and two calls in one Python process share one ledger, whether the second plans after the first claims or between its plan and its claim (`test_graphs_and_calls_of_a_process_share_one_ledger`). | #167, #582 (one counted allocator), #631 (written pages bounded) |
+| P-21 | The no-OOM suite runs each operation in a scope with `MemoryMax` equal to its budget, its ledger the budget less the reserve, on a claim inside a root as a Python call runs (`crates/everygraph-memtest/tests/cgroup.rs`); the validation matrix admits the plan of each cell into the process's ledger, as the command line does, and runs each cold cell of the planner's choice again under a hard limit of its peak plus its plan's reserve (`tools/matrix.py`, the role `tight`). Kept blocks are given back on both paths (`crates/everygraph-io/tests/pages.rs`), and leave room for the whole reserve of a call, of its result once it has ended, of a build and of calls alive together (`kept_blocks_leave_room_for_the_whole_reserve_of_a_call`, `kept_blocks_leave_room_for_the_whole_reserve_of_a_build` and `calls_alive_together_each_hold_their_whole_reserve`, `crates/everygraph-engine/tests/planner/`); their page tables stay within the budget as the kernel counts it (`the_page_tables_of_kept_blocks_stay_within_the_budget`, `crates/everygraph-memtest/tests/cgroup.rs`). Written bytes not yet on the drive stay within the room beside the ledger on every write path (`crates/everygraph-io/tests/written.rs`), and the suite fails a run in which the kernel's `file_dirty + file_writeback` passes the process's count of them by more than a piece per thread and the counters' lag. The allocator's count beyond the ledger, less the test's input, stays within `16 MiB + t × 2 MiB` in every run of that suite; the count is within 128 KiB a thread of the blocks held (`crates/everygraph-io/tests/heap.rs`). Two graphs and two calls in one Python process share one ledger, whether the second plans after the first claims or between its plan and its claim (`test_graphs_and_calls_of_a_process_share_one_ledger`). | #167, #582 (one counted allocator), #631 (written pages bounded) |
 | P-19, P-20 | The plan schema has no key in seconds outside `measured`, and a lint over the message catalogue finds no duration in a plan, dry-run or `explain` text before a run. A run with a fake clock and fake read counters fills `measured` with the rates the counters give (`crates/everygraph-engine/tests/measured.rs`), and a forced change at a pass boundary appears in `measured.changes` with its pass. | #423 (measured rates), #424, #464 (python core) |
 | G-1, G-2 | Every phase name in the registry matches `^[a-z]{1,11}$`; every operation's emitted phases equal its plan's. | #45 |
 | G-5 – G-9 | Property tests on recorded streams: percentages never decrease and never reach 100 before the final event; no `eta_seconds` before the thresholds of G-7; none when `total` is null; a final event's detail contains no `~`. | #719 |
@@ -3358,7 +3383,7 @@ on an idle machine (`docs/WORKER.md` § 1).
 | M-1 – M-4, M-6 – M-10, § 6.3 | Golden transcripts of every worked example in § 6, on each surface. The corpus of malformed inputs (#32) produces `file:line` locations that are checked against the corpus's own index. | #32, #98, #81 |
 | § 6.4, M-11 | A table-driven test: each exception class raised inside the command, and each usage error, yields its exit status. A query stopped at its limit exits with 0 and has a non-null `"truncated"` in its `--json` document. | #467 |
 | G-3, G-4, G-11 – G-13 | Golden transcripts of: a run that continues (a `kept` phase); `map` when communities exist already; a result block with and without `dropped:`, with `duplicates` under `"collapse"` and with `merged:` under `"sum"`, whose counts add up to the rows read; a graph kept in memory; an operation that returns a table (no result block). Every `✓` line ends with a duration. In the `colour` files a bar contains no instruction other than faint. A check on the registry of hints: no operation has more than two. | #98, #81 |
-| C-8, C-9, R-9 | **Clean-up tests.** After a successful run the scratch root holds no `.everygraph-*` directory. With a failure injected in each phase in turn (invalid row, disk full), the scratch is gone, or holds exactly the finished phases when the error's last line says they were kept. A scratch directory with an old modification time is still there after an unrelated run. | #40 |
+| C-8, C-9, R-9 | **Clean-up tests.** After a successful run the scratch root holds no `.everygraph-*` directory. With a failure injected in each phase in turn (invalid row, disk full, a budget refused at a checkpoint), the scratch is gone, or holds exactly the finished phases when the error's last line says they were kept, or the plain copy, which the next run reads without decompressing its input and a clean stop keeps too (`the_plain_copy_is_kept_as_soon_as_it_is_whole`, `every_crash_state_of_a_job_continues_to_the_same_graph`, `crates/everygraph-ingest/tests/all/`). A scratch directory with an old modification time is still there after an unrelated run. | #40 |
 | S-5 | The same command under two locales (`LANG=C.UTF-8`, `LANG=it_IT.UTF-8`) prints identical bytes. | #467 |
 | S-10 | A long command run in a pseudo-terminal with `TERM=dumb`, and again with `--progress=plain`, writes progress on standard error with no carriage return, no cursor movement and no bar: one line per finished phase, as in the piped rendering. | #98 |
 | T-7, T-8 | A vocabulary lint over the catalogue and over the public names: "budget" never appears in an entry about nodes or seconds, "limit" never in one about memory, "groups" never appears; a user's noun reaches a message only through the one function that derives it; no public name contains one. | #467 |

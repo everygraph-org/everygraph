@@ -21,10 +21,15 @@
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 #![expect(clippy::print_stderr, reason = "the records are the tests' report")]
 
+use std::alloc::System;
 use std::io::Write as _;
 use std::path::Path;
+use std::sync::Arc;
 
-use everygraph_core::{FileBytes, reserve};
+use everygraph_core::{
+    Budget, Claim, FileBytes, Memory, NodeArray, PROCESS_RESERVE, ledger_within, reserve,
+};
+use everygraph_engine::planner;
 use everygraph_memtest::cgroup::{self, Record};
 use everygraph_memtest::graphs::{FAMILIES, Recipe};
 use everygraph_memtest::ops::{INGESTS, Input, Op, known, ops};
@@ -230,6 +235,87 @@ fn a_holder_that_nothing_counts_breaks_the_promise_beside_larger_kept_blocks() {
     assert!(clean.kept_peak > holder as u64, "{clean:?}");
     assert!(!breaks(op, &input, None, &clean), "{clean:?}");
     assert!(breaks(op, &input, None, &held), "{held:?}");
+}
+
+/// Set in the child of [`the_page_tables_of_kept_blocks_stay_within_the_budget`].
+const KEPT: &str = "EVERYGRAPH_MEMTEST_KEPT";
+
+/// The page tables of the freed blocks that the page backend keeps stay within the
+/// budget. A process holds the fixed part of its reserve but 1 MiB, in memory that nothing
+/// counts. A call fills its ledger with arrays and ends: its blocks are kept. A second call
+/// fills arrays each a little larger than any of them, so it reuses none, and the kept
+/// blocks have all that the budget leaves: 1 GiB with the second call's arrays, whose
+/// reserve has page tables for those arrays alone. The kernel judges: the hard limit is
+/// the budget. When the page tables of the kept blocks are not counted, 1.7 MiB of them
+/// pass it, and it kills the process.
+#[test]
+fn the_page_tables_of_kept_blocks_stay_within_the_budget() {
+    // What one page of page tables maps: blocks of whole regions leave no table part empty.
+    // With pages of 16 or 64 KiB the tables are far smaller, and this passes without them.
+    const REGION: u64 = 2 << 20;
+    const FIRST: u64 = 8 * REGION;
+    const SECOND: u64 = 9 * REGION;
+    const ARRAYS: usize = 8;
+    let second = ARRAYS as u64 * SECOND;
+    let budget = 512 * REGION + reserve(1, FileBytes::NONE, second);
+    if std::env::var_os(KEPT).is_none() {
+        if cgroup::required() {
+            let test = "the_page_tables_of_kept_blocks_stay_within_the_budget";
+            let out = cgroup::scoped(test, budget, &[(KEPT, "1")]);
+            assert!(out.status.success(), "within {budget} bytes: {out:?}");
+        }
+        return;
+    }
+    on_one_cpu();
+    let root = planner::process_ledger(budget, everygraph_io::PAGES).expect("the reserve");
+    let fixed = reserve(1, FileBytes::NONE, 0);
+    let mut outside: Vec<u8, _> = Vec::new_in(System);
+    outside.resize((fixed - (1 << 20) - own_bytes()) as usize, 1);
+    // A call as the planner admits it and ends it.
+    let call = |ledger: u64, arrays: &[u64]| {
+        let reserve = reserve(1, FileBytes::NONE, ledger) - PROCESS_RESERVE;
+        let run = Budget::within(&root, ledger, Claim { ledger, reserve }).expect("the claim");
+        let run = Arc::new(run);
+        let memory = Memory::from(Arc::clone(&run));
+        let array = |&bytes: &u64| {
+            NodeArray::try_from_fn(&memory, "an array", bytes as usize / 8, |i| i as u64)
+        };
+        let filled: Result<Vec<_>, _> = arrays.iter().map(array).collect();
+        run.settle(0);
+        drop(filled.expect("the ledger holds the arrays"));
+    };
+    let ledger = ledger_within(budget, 1, FileBytes::NONE);
+    let mut all = vec![FIRST; (ledger / FIRST) as usize];
+    all.push(ledger % FIRST / REGION * REGION);
+    call(ledger, &all);
+    assert!(everygraph_io::kept_blocks() > ledger - REGION);
+    call(second, &[SECOND; ARRAYS]);
+    drop(std::hint::black_box(outside));
+}
+
+/// Keeps the calling thread on one processor. The kernel charges a control group in
+/// batches of up to 64 pages for each processor that the group ran on
+/// (`MEMCG_CHARGE_BATCH`), and may kill before it takes back what is left of them: 5 MB
+/// on 32 processors (exploratory).
+fn on_one_cpu() {
+    let status = std::fs::read_to_string("/proc/thread-self/status").expect("the thread");
+    let field = |name| status.lines().find_map(|l| l.strip_prefix(name));
+    let allowed = field("Cpus_allowed_list:").expect("the processors").trim();
+    let first = allowed.split([',', '-']).next().expect("a processor");
+    let thread = field("Pid:").expect("the thread's number").trim();
+    let pinned = std::process::Command::new("taskset")
+        .args(["-cp", first, thread])
+        .output();
+    assert!(pinned.expect("taskset").status.success());
+}
+
+/// What the process's control group holds of memory that the kernel cannot drop: its
+/// anonymous memory and the kernel's. A read of `cpu.stat` flushes the counters first.
+fn own_bytes() -> u64 {
+    let group = everygraph_io::own_group().expect("a cgroup v2 membership");
+    let _ = std::fs::read(group.join("cpu.stat")).expect("cpu.stat");
+    let reading = everygraph_io::Reading::of(&group).expect("a reading");
+    reading.anon + reading.kernel
 }
 
 #[test]

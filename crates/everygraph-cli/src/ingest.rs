@@ -12,23 +12,19 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use everygraph_core::{Budget, ByteSource, Memory, par, untracked};
-use everygraph_engine::planner;
+use everygraph_core::{Budget, Memory, MemoryReport, par, untracked};
+use everygraph_engine::planner::{self, Refusal};
 use everygraph_engine::run::run_json;
 use everygraph_format::container::{Container, Provenance};
-use everygraph_host::budget;
-use everygraph_host::build::{self, PrepareError, Prepared};
+use everygraph_host::build::{self, Admitted, PrepareError, Prepared, shown};
 use everygraph_host::message::{self, PythonCall};
 use everygraph_host::render::{Event, MadeReport, Surface, render};
-use everygraph_ingest::build::{
-    BuildError, BuildOptions, BuildPhase, Duplicates, GraphOptions, Progress, Report, SelfLoops,
-};
-use everygraph_ingest::ids::KeyKind;
+use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops};
 use everygraph_ingest::native::{
-    self, Call, Held, Job, JobError, Leftover, Spec, StaleScratch, WriteError,
+    self, Call, Held, Job, JobError, Leftover, ReadBack, Spec, StaleScratch, WriteError,
 };
 use everygraph_ingest::text::{ColumnSelector, IdType, TextOptions, TextReader};
 use everygraph_io::FileSource;
@@ -40,7 +36,7 @@ use clap::builder::{PossibleValuesParser, TypedValueParser};
 use crate::args::Common;
 use crate::failure::{self, Failure};
 use crate::machine::{self, Machine, RanOn};
-use crate::plan::IngestPlan;
+use crate::plan::{IngestPlan, request};
 use crate::progress::Lines;
 use crate::render::{Style, WIDTH, age, counted, size, wrap};
 use crate::stop::{self, Reason};
@@ -138,24 +134,27 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         ids: args.ids,
         ..TextOptions::default()
     };
-    // The input is opened within no budget.
-    let opening = (budget::NO_LIMIT, machine.memory.map(|m| m.total()));
-    let prepared = build::prepare(
+    // The input is opened and sampled in a budget of its own, until the build is admitted.
+    let asked = request(args, machine)?;
+    let limits = (asked.1, machine.memory.map(|m| m.total()));
+    let opening = Budget::new(build::opening(asked.1)).with_pages(everygraph_io::PAGES);
+    let opening = Memory::from(Arc::new(opening));
+    let mut prepared = build::prepare(
         &args.input,
         &options,
         args.directed(),
         args.self_loops,
         args.duplicates,
+        &opening,
     )
     .map_err(|e| match e {
         PrepareError::Open(e) => failure::io("read", &args.input, &e),
-        PrepareError::Text(e) => failure::text(&args.input, opening, e),
+        PrepareError::Text(e) => failure::text(&args.input, limits, e),
         PrepareError::Parquet => Failure::of(
             message::parquet(Surface::Command, &args.input.display().to_string()),
             failure::USAGE,
         ),
     })?;
-    let reader = &prepared.reader;
     let output = args
         .common
         .out
@@ -172,10 +171,10 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     }
     let root = build::scratch_root(args.temp_dir.as_deref(), &output);
     let ran_on = RanOn::now(&args.input, Some(&root), machine.pages.page);
-    let directed = (prepared.graph.directed, prepared.from);
-    let plan = IngestPlan::new(args, reader, machine, directed, (&output, &root))?;
+    let plan = IngestPlan::new(args, &prepared, machine, asked, &opening, (&output, &root))?;
+    let reader = &prepared.reader;
     if args.dry_run {
-        return Ok(dry_run(args, reader, &plan, &output));
+        return Ok(dry_run(args, reader, &plan, &output, &root));
     }
     let err = crate::render::stderr();
     if !plan.fits() {
@@ -184,7 +183,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
             "{}",
             plan.text(args, reader, err, plan.long(args, reader))
         );
-        return Err(plan.refusal(args));
+        return Err(plan.refusal(args, &root));
     }
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "Promise 2").
@@ -192,16 +191,15 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         planner::process_ledger(plan.budget(), everygraph_io::PAGES).map_err(|refused| {
             failure::process(plan.budget(), plan.machine_memory(), &refused, None)
         })?;
-    let (admitted, budget) = build::admit(&plan.build, &ledger).map_err(|refused| {
-        let python = call(args).python;
-        failure::refused(&refused.refusal, PythonCall::Read(&python), &args.input)
-    })?;
+    let long = plan.long(args, reader);
+    let text = plan.text(args, reader, err, long);
+    let admitted =
+        (prepared.admit(&plan.build, &ledger)).map_err(|not| refused(args, &not.refusal, &root))?;
     let untracked = untracked::Measure::start();
-    let threads = admitted.threads();
     let spec = Spec {
         call: call(args),
         budget_bytes: plan.budget(),
-        threads: threads.get(),
+        threads: admitted.plan.threads().get(),
         ..prepared.spec(native::canonical(&output).display().to_string())
     };
     stop::handle().map_err(|e| failure::internal(&format!("Cannot handle signals: {e}.")))?;
@@ -223,11 +221,9 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
             Failure::stopped(reason.status())
         }
     })?;
-    let long = plan.long(args, reader);
     if long {
         old_scratch(&root, job.dir());
     }
-    let text = plan.text(args, reader, err, long);
     let _ = writeln!(
         io::stderr(),
         "{}",
@@ -237,43 +233,25 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let run = Run {
         args,
         plan: &plan,
-        admitted: &admitted,
-        memory: Memory::from(Arc::clone(&budget)),
-        measured: (budget, untracked),
-        refused: OnceLock::new(),
-        threads,
+        untracked,
+        copied: Mutex::default(),
         output: &output,
         started,
         started_at,
         ran_on,
         style: err,
-        graph: prepared.graph,
         job: &job,
         lines,
     };
     for phase in &job.found().kept {
         run.lines.kept(phase.name(), &kept_detail(&job, *phase));
     }
-    let limits = (plan.budget(), plan.machine_memory());
-    let blocks = reader
-        .blocks()
-        .map_err(|e| failure::text(&args.input, limits, e))?;
-    let written = if blocks.is_some() {
-        in_pool(threads, || run.write(reader))
-    } else {
-        // A compressed input is read once into a plain copy in the scratch directory.
-        in_pool(threads, || {
-            if !job.kept(BuildPhase::Reading) {
-                run.lines.begin(BuildPhase::Reading, None);
-            }
-            let plain = job.plain(reader, &options, &run.lines)?;
-            run.write(&plain)
-        })
-    };
-    match written {
-        Ok(()) => Ok(0),
-        Err(e) => Err(run.end(e)),
+    let mut admitted = admitted;
+    while prepared.compressed() {
+        admitted = run.copy(&mut prepared, admitted, &ledger, &opening)?;
     }
+    run.write(&prepared, admitted)?;
+    Ok(0)
 }
 
 /// Opens `output`, the graph that the build `prepared` would make, prints the notice of
@@ -367,6 +345,14 @@ pub(crate) fn call(args: &Args) -> Call {
     }
 }
 
+/// The failure of `refusal`, of the build of `args` before any work of it, with its scratch
+/// in `root`.
+pub(crate) fn refused(args: &Args, refusal: &Refusal, root: &Path) -> Failure {
+    let python = call(args).python;
+    let document = build::refused(refusal, PythonCall::Read(&python), root);
+    failure::refusal(refusal, &document, &args.input)
+}
+
 /// The detail of a kept phase's line: what it made.
 fn kept_detail(job: &Job, phase: BuildPhase) -> String {
     let detail = job.detail(phase).unwrap_or_default();
@@ -434,19 +420,6 @@ fn old_scratch_text(others: &[StaleScratch], style: Style) -> String {
     text
 }
 
-/// `path` relative to the working directory when it is inside it, absolute otherwise
-/// (§ 5.4, `discard:`).
-pub(crate) fn shown(path: &Path) -> String {
-    let path = native::canonical(path);
-    std::env::current_dir()
-        .ok()
-        .map(|cwd| native::canonical(&cwd))
-        .and_then(|cwd| path.strip_prefix(cwd).ok().map(Path::to_path_buf))
-        .unwrap_or(path)
-        .display()
-        .to_string()
-}
-
 /// Whether `path` is a graph file.
 pub(crate) fn is_graph(path: &Path) -> bool {
     File::open(path)
@@ -457,8 +430,14 @@ pub(crate) fn is_graph(path: &Path) -> bool {
 
 /// Prints the plan and what would happen, writes nothing, and returns the exit status
 /// (§ 2.1: all of it on standard output; with `--json` the plan document alone, S-2).
-fn dry_run(args: &Args, reader: &TextReader<FileSource>, plan: &IngestPlan, output: &Path) -> u8 {
-    let refusal = (!plan.fits()).then(|| plan.refusal(args));
+fn dry_run(
+    args: &Args,
+    reader: &TextReader<ReadBack>,
+    plan: &IngestPlan,
+    output: &Path,
+    root: &Path,
+) -> u8 {
+    let refusal = (!plan.fits()).then(|| plan.refusal(args, root));
     if args.common.json {
         let _ = writeln!(io::stdout(), "{}", plan.document(args, reader));
     } else {
@@ -482,10 +461,10 @@ fn dry_run(args: &Args, reader: &TextReader<FileSource>, plan: &IngestPlan, outp
 
 /// Runs `f` on a pool of `threads` threads: the binary decides how many exist, and the
 /// build reserves its buffers for that many.
-fn in_pool(
+fn in_pool<T: Send>(
     threads: NonZeroUsize,
-    f: impl FnOnce() -> Result<(), WriteError> + Send,
-) -> Result<(), WriteError> {
+    f: impl FnOnce() -> Result<T, WriteError> + Send,
+) -> Result<T, WriteError> {
     par::with_threads(threads, f).unwrap_or_else(|e| {
         Err(WriteError::Io {
             path: PathBuf::from("the threads"),
@@ -497,32 +476,63 @@ fn in_pool(
 /// What a run needs once its plan fits and its job is open.
 struct Run<'a> {
     args: &'a Args,
+    /// The plan the run was first admitted with.
     plan: &'a IngestPlan,
-    /// The plan admitted, the budget it was admitted in, and its threads.
-    admitted: &'a planner::BuildPlan,
-    memory: Memory,
-    /// The build's budget and the measure of what the process holds beyond its ledger:
-    /// the run facts of its file document.
-    measured: (Arc<Budget>, untracked::Measure),
-    /// The refusal at the build's checkpoint, when it did not fit with what it counted.
-    refused: OnceLock<planner::Refusal>,
-    threads: NonZeroUsize,
+    /// The measure of what the process holds beyond its ledger.
+    untracked: untracked::Measure,
+    /// What the budgets saw in which the plain copy of a compressed input was written.
+    copied: Mutex<Vec<MemoryReport>>,
     output: &'a Path,
     started: Instant,
     started_at: Option<i64>,
     ran_on: RanOn,
     style: Style,
-    graph: GraphOptions,
     job: &'a Job,
     lines: Lines,
 }
 
 impl Run<'_> {
+    /// Writes the plain copy of the compressed input `prepared` in the budget `admitted` on
+    /// the guess of its plain text (`Prepared::copied`, with the budget `opening`), then plans
+    /// the build again on the sample of the copy and admits it in `ledger` in the place of the
+    /// first.
+    fn copy(
+        &self,
+        prepared: &mut Prepared,
+        admitted: Admitted,
+        ledger: &Arc<Budget>,
+        opening: &Memory,
+    ) -> Result<Admitted, Failure> {
+        if !self.job.kept(BuildPhase::Reading) {
+            self.lines.begin(BuildPhase::Reading, None);
+        }
+        let guessed = prepared.plain_bytes();
+        let sample = in_pool(admitted.plan.threads(), || {
+            prepared.copied(self.job, &admitted, opening, &self.lines)
+        });
+        let report = admitted.budget.report();
+        let mut copied = self.copied.lock().unwrap_or_else(PoisonError::into_inner);
+        copied.push(report);
+        drop(admitted);
+        let sample = sample.map_err(|e| self.end(e))?;
+        let again = self.plan.again(self.args, prepared, sample)?;
+        (prepared.admit(&again, ledger))
+            .map_err(|refused| self.refused(prepared, refused.refusal, Some(guessed)))
+    }
+
+    /// Ends the job after `refusal`, of its build once it has its plain text, which was
+    /// `guessed` before.
+    fn refused(&self, prepared: &Prepared, refusal: Refusal, guessed: Option<u64>) -> Failure {
+        let (input, python) = (&self.args.input, call(self.args).python);
+        let asked = PythonCall::Read(&python);
+        let (refusal, document) = prepared.refused(self.job, refusal, asked, input, guessed);
+        self.failed(failure::refusal(&refusal, &document, input), true)
+    }
+
     /// Ends the job after `e`: a stop keeps the finished phases and prints the stop
-    /// block (§ 5.4); a failure removes the scratch, unless the disk filled up and
-    /// finished phases can be used once there is room (C-8).
+    /// block (§ 5.4).
     fn end(&self, e: WriteError) -> Failure {
-        let full = native::disk_full(&e);
+        let keep = native::recoverable(&e);
         let failure = match e {
             WriteError::Build(BuildError::Stopped) | WriteError::Withdrawn => {
                 let reason = stop::requested().unwrap_or(Reason::Interrupt);
@@ -537,77 +547,74 @@ impl Run<'_> {
                 stop.block(reason, during, fraction, &left);
                 return Failure::stopped(reason.status());
             }
-            WriteError::Build(e) => match self.refused.get() {
-                Some(refusal) => {
-                    let python = call(self.args).python;
-                    failure::refused(refusal, PythonCall::Read(&python), &self.args.input)
-                }
-                None => {
-                    let limits = (self.plan.budget(), self.plan.machine_memory());
-                    failure::build(&self.args.input, limits, e)
-                }
-            },
+            WriteError::Build(e) => {
+                let limits = (self.plan.budget(), self.plan.machine_memory());
+                failure::build(&self.args.input, limits, self.job.in_memory(), e)
+            }
             WriteError::Io { path, error } => failure::io("write", &path, &error),
         };
-        let left = self.job.fail(full);
-        match &left.scratch {
-            Some(dir) => {
-                let kept: Vec<&str> = left.kept.iter().map(|p| p.name()).collect();
-                failure.left(format!(
-                    "Kept {} in {}: once there is room, run the same command again.",
-                    kept.join(", "),
-                    shown(dir)
-                ))
-            }
+        self.failed(failure, keep)
+    }
+
+    /// Ends the job after `failure`: its scratch is removed, unless the same command can
+    /// use its work once the cause is fixed, as `keep` says (C-8).
+    fn failed(&self, failure: Failure, keep: bool) -> Failure {
+        match build::kept_line(&self.job.fail(keep), Surface::Command) {
+            Some(line) => failure.left(line),
             None => failure,
         }
     }
 
-    /// What was measured of the build, as `meta.run` of a result holds it
-    /// (`docs/api-sketch.md` § 5.3).
-    fn facts(&self) -> Value {
-        let (budget, untracked) = &self.measured;
+    /// What was measured of the build on `threads` threads in `budget`, as `meta.run` of a
+    /// result holds it (`docs/api-sketch.md` § 5.3).
+    fn facts(&self, threads: NonZeroUsize, budget: &Budget) -> Value {
         let mut facts = RunFacts {
-            threads: u32::try_from(self.threads.get()).ok(),
+            threads: u32::try_from(threads.get()).ok(),
             wall_ns: u64::try_from(self.started.elapsed().as_nanos()).ok(),
             ..RunFacts::default()
         };
-        facts.measured(&budget.report(), untracked);
+        let mut report = budget.report();
+        for copied in &*self.copied.lock().unwrap_or_else(PoisonError::into_inner) {
+            report.peak = report.peak.max(copied.peak);
+            report.purposes.extend(copied.purposes.iter().copied());
+        }
+        facts.measured(&report, &self.untracked);
         let mut run = run_json(&facts);
         self.ran_on.put(&mut run);
         run
     }
 
-    /// Builds the graph from `reader` into `NAME.eg.partial`, checks it, and renames it.
-    fn write<S: ByteSource + Sync>(&self, reader: &TextReader<S>) -> Result<(), WriteError> {
+    /// Builds the graph of the plain text of `prepared` into `NAME.eg.partial` as it was
+    /// `admitted`, checks it, and renames it.
+    fn write(&self, prepared: &Prepared, admitted: Admitted) -> Result<(), Failure> {
         let (args, output, job) = (self.args, self.output, self.job);
-        let mut options = BuildOptions::new(self.graph, self.threads);
-        if args.ids == IdType::String {
-            options.ids = options.ids.with_kind(KeyKind::Bytes);
-        }
+        let Admitted { plan, budget, .. } = admitted;
+        let memory = Memory::from(Arc::clone(&budget));
         let provenance = Provenance {
             engine: format!("everygraph {}", env!("CARGO_PKG_VERSION")),
             started: self.started_at,
             inputs: vec![job.input()],
             ..Provenance::default()
         };
-        let checkpoint = planner::Checkpoint::new(self.admitted, &self.memory, &self.lines);
-        let written = native::write(
-            reader,
-            &options,
-            &self.memory,
-            job.scratch(),
-            job,
-            native::Output::File(output),
-            provenance,
-            &checkpoint,
-            // A signal that came before the graph takes its name stops the run (C-2).
-            &|| stop::requested().is_none(),
-        );
-        if let Some(refusal) = checkpoint.refusal() {
-            let _ = self.refused.set(refusal.clone());
-        }
-        let (written, report, _) = written?;
+        let checkpoint = planner::Checkpoint::new(&plan, &memory, &self.lines);
+        let written = in_pool(plan.threads(), || {
+            native::write(
+                &prepared.reader,
+                plan.options(),
+                &memory,
+                job.scratch(),
+                job,
+                native::Output::File(output),
+                provenance,
+                &checkpoint,
+                // A signal that came before the graph takes its name stops the run (C-2).
+                &|| stop::requested().is_none(),
+            )
+        });
+        let (written, report, _) = written.map_err(|e| match checkpoint.refusal() {
+            Some(refusal) => self.refused(prepared, refusal.clone(), None),
+            None => self.end(e),
+        })?;
         let bytes = match written {
             native::Written::File(_, bytes) => bytes,
             native::Written::Memory(b) => b.len() as u64,
@@ -618,7 +625,7 @@ impl Run<'_> {
             let kept: Vec<&str> = job.found().kept.iter().map(|p| p.name()).collect();
             let mut document = file_document(job.id(), output, bytes, &report, &kept, elapsed);
             document["written"] = native::written(&job.wrote(), report.edges);
-            document["run"] = self.facts();
+            document["run"] = self.facts(plan.threads(), &budget);
             let _ = writeln!(io::stdout(), "{document}");
         }
         Ok(())
@@ -637,7 +644,6 @@ impl Stop<'_> {
     /// The stop block on standard error, and with `--json` the stop document on
     /// standard output (§ 5.4).
     fn block(&self, reason: Reason, during: &str, fraction: Option<f64>, left: &Leftover) {
-        let kept: Vec<&str> = left.kept.iter().map(|p| p.name()).collect();
         let name = self
             .output
             .file_name()
@@ -659,7 +665,7 @@ impl Stop<'_> {
             "reason": reason.name(),
             "during": during,
             "fraction": fraction,
-            "kept": kept,
+            "kept": build::kept(left),
             "dropped": [during],
             "scratch": left.scratch.as_ref().map(|dir| json!({
                 "path": shown(dir), "bytes": left.bytes,

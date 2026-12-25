@@ -8,8 +8,8 @@ use everygraph_core::{MemoryAccountant, Rounding, widen};
 use super::phases::{BUCKET_LISTS, BUF, Located, PART_LISTS, UNIT_ENTRY, located_header};
 use super::runs::sample_bytes;
 use super::{
-    BUCKET_SMALL, KeySource, READ_WINDOW, SAMPLE_BITS, SKETCH_BYTES, SKETCHED_BASE, WORKER_BASE,
-    above, below, mean_at_most,
+    BUCKET_SMALL, KeySource, READ_WINDOW, RUN_INDEX, SAMPLE_BITS, SKETCH_BYTES, SKETCHED_BASE,
+    SMALLEST_ARENA, SMALLEST_KEYS, SMALLEST_RUN, WORKER_BASE, above, below, mean_at_most,
 };
 use crate::ids::dense::{DenseBits, RankBitmap, SetBytes};
 use crate::ids::hash::FINE_BITS;
@@ -41,6 +41,141 @@ impl Working {
             building: held.settled + self.building,
         }
     }
+}
+
+/// The most that the files of a dictionary's scratch hold at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stored {
+    /// While it is built, the runs of the keys read among them; or while its sections are
+    /// copied ([`COPYING`]).
+    pub(crate) building: u64,
+    /// Its sections.
+    pub(crate) built: u64,
+}
+
+/// The buffer in which a job copies the sections of a dictionary, one after the other.
+pub(crate) const COPYING: u64 = 1 << 20;
+
+impl Stored {
+    fn of(building: u64, built: u64) -> Self {
+        Self {
+            building: building.max(2 * built + COPYING),
+            built,
+        }
+    }
+
+    /// Of the bitmap of integer keys that holds `resident` bytes.
+    fn bitmap(resident: u64) -> Self {
+        Self::of(0, resident + widen(WRITE_BUFFER))
+    }
+
+    /// Of the hashed form of keys of `lengths` in `layout`, which holds `resident` bytes:
+    /// its runs, `runs` bytes if they are known, then a record of each key in the buckets of
+    /// phase C, and from there the ranges of phase D and the sections. The integers of a
+    /// bitmap are records without a position or a length.
+    fn hashed(
+        lengths: &KeyLengths,
+        layout: Layout,
+        resident: u64,
+        integers: bool,
+        runs: Option<u64>,
+    ) -> Self {
+        let (keys, bytes) = (lengths.keys(), lengths.bytes());
+        let (in_run, in_bucket, in_section) = if integers { (24, 8, 8) } else { (28, 20, 16) };
+        // Their index and their sample.
+        let runs = runs.unwrap_or_else(|| {
+            let records = keys * in_run + bytes;
+            records + (records >> 6) + (1 << 20)
+        });
+        let buckets = keys * in_bucket + bytes;
+        let ranges = match layout {
+            Layout::Split => keys * 8,
+            Layout::SlotOrdered => keys * 16 + bytes,
+        };
+        let built = resident + keys * in_section + bytes + widen(WRITE_BUFFER);
+        Self::of(buckets + runs.max(ranges + built), built)
+    }
+
+    /// Of the hashed form of keys of `lengths` in `layout`, which holds `resident` bytes, and
+    /// of what `workers` workers hold beside the least of one ([`SKETCHED_BASE`]) while they
+    /// collect them from the keys `read`, each as often as it is there: enough whichever
+    /// worker reads which key, by the lesser of two bounds.
+    ///
+    /// - No table is spilled before the end: each holds every key, with room for its run.
+    /// - Every key read is spilled as often as it is read. The workers hold their bases and
+    ///   room for their smallest runs, and what their tables take more, they give back or
+    ///   leave to the last of them ([`Collector`](super::Collector)).
+    fn reading(
+        lengths: &KeyLengths,
+        layout: Layout,
+        resident: u64,
+        read: &KeyLengths,
+        workers: u64,
+    ) -> Self {
+        let (keys, bytes) = (lengths.keys(), lengths.bytes());
+        let base = workers.saturating_mul(SKETCHED_BASE + SMALLEST_RUN);
+        let spilled = runs_bytes(read, workers);
+        let within = |tables: u64, runs| {
+            let files = Self::hashed(lengths, layout, resident, false, Some(runs));
+            Self {
+                building: files.building.max(base.saturating_add(tables)),
+                ..files
+            }
+        };
+        let all_spilled = within(spilled, spilled);
+        if !KeyTable::can_hold(keys, bytes) {
+            return all_spilled;
+        }
+        let table = KeyTable::bytes_for(keys, bytes).1 + KeyTable::run_bytes_for(keys, bytes);
+        let runs = workers.saturating_mul(KeyTable::run_bytes_for(keys, bytes) + RUN_INDEX);
+        let none_spilled = within(workers.saturating_mul(table + RUN_INDEX), runs.min(spilled));
+        if none_spilled.building < all_spilled.building {
+            none_spilled
+        } else {
+            all_spilled
+        }
+    }
+
+    /// Of the dictionary of the keys of `lengths`, before `read` keys are read on `workers`
+    /// workers, in the form that the dense rule gives them, the largest `largest` if they
+    /// are integers the bitmap holds.
+    pub(crate) fn ahead(
+        lengths: &KeyLengths,
+        largest: Option<u64>,
+        layout: Layout,
+        (read, workers): (u64, u64),
+    ) -> Self {
+        let largest = largest.and_then(|m| u32::try_from(m).ok());
+        match largest.filter(|&m| dense_enough(lengths.keys(), Some(m))) {
+            Some(max) => Self::bitmap(RankBitmap::bytes(DenseBits::words_through(max))),
+            None => {
+                let resident = hashed_resident(lengths.keys(), None);
+                match largest {
+                    // Collected in the bitmap.
+                    Some(_) => Self::hashed(lengths, layout, resident, true, None),
+                    None => {
+                        let read = lengths.scaled(read);
+                        Self::reading(lengths, layout, resident, &read, workers)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The most bytes of the runs in which `workers` workers spill every key of `read`, and of
+/// their sample, whichever worker reads which key and whenever its table is spilled. A table
+/// spilled before the end is full: it has [`SMALLEST_KEYS`] keys, or its keys and the next
+/// one take [`SMALLEST_ARENA`] bytes, so that two runs in a row do. The sample takes one key
+/// in 1,024, by their hashes: 16 times that, and a few of the longest, are counted.
+fn runs_bytes(read: &KeyLengths, workers: u64) -> u64 {
+    let (keys, bytes) = (read.keys(), read.bytes());
+    let long = read.longest(1) * SMALLEST_KEYS >= SMALLEST_ARENA;
+    let runs = keys / SMALLEST_KEYS + if long { 2 * bytes / SMALLEST_ARENA } else { 0 };
+    let records = keys.saturating_mul(28).saturating_add(bytes);
+    (records + records / 64)
+        .saturating_add((runs + workers).saturating_mul(RUN_INDEX))
+        .saturating_add(4 * widen(MAX_KEY_BYTES))
 }
 
 /// What is known of the sample that sizes the passes of a hashed form
@@ -528,6 +663,48 @@ impl Collected {
                 bound: false,
                 ..*self
             },
+        }
+    }
+
+    /// What the files of its scratch hold, when those of its read hold `runs` bytes now.
+    /// Where the dense rule may keep the bitmap or not, the more of the two forms.
+    pub(crate) fn stored(&self, runs: u64) -> Stored {
+        let hashed = |integers, runs| {
+            let lengths = if integers {
+                KeyLengths::uniform(self.keys, 8)
+            } else {
+                self.lengths
+            };
+            let resident = hashed_resident(self.keys, None);
+            Stored::hashed(&lengths, self.layout, resident, integers, runs)
+        };
+        let Form::Dense { largest, held, .. } = self.form else {
+            return hashed(false, Some(runs));
+        };
+        let bitmap = RankBitmap::bytes(DenseBits::words_through(largest.unwrap_or(0)));
+        let bitmap = Stored::bitmap(bitmap);
+        match (dense_enough(self.keys, largest), held) {
+            (true, Held::Set(_)) => bitmap,
+            (true, _) => {
+                let hashed = hashed(true, None);
+                Stored {
+                    building: bitmap.building.max(hashed.building),
+                    built: bitmap.built.max(hashed.built),
+                }
+            }
+            (false, _) => hashed(true, None),
+        }
+    }
+
+    /// [`stored`](Self::stored), for any budget in which the keys are read on `workers`
+    /// workers, whatever each of them then reads and spills.
+    pub(crate) fn stored_again(&self, workers: u64) -> Stored {
+        match self.form {
+            Form::Dense { .. } => self.stored(0),
+            Form::Hashed { .. } => {
+                let resident = hashed_resident(self.keys, None);
+                Stored::reading(&self.lengths, self.layout, resident, &self.read, workers)
+            }
         }
     }
 

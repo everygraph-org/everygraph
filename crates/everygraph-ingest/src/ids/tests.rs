@@ -8,7 +8,10 @@ use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use everygraph_core::{ByteSource, MemoryAccountant, MemoryKind, MemorySource, NodeId, Rounding};
+use everygraph_core::{
+    ByteSource, InsufficientBudget, MemoryAccountant, MemoryKind, MemorySource, NodeId, Rounding,
+    widen,
+};
 use everygraph_io::faults::{FaultPlan, Faults, Faulty};
 use proptest::prelude::*;
 
@@ -68,11 +71,20 @@ impl KeySource for Keys {
     }
 }
 
-/// A scratch in memory that counts the writers sealed for each purpose, and their
-/// bytes.
+/// A scratch held in memory that counts the writers sealed for each purpose, and their
+/// bytes. Once room is [set aside](Scratch::set_aside) for its files, they never hold more:
+/// what is written fails the build that its plan counted too little for.
 #[derive(Default)]
 struct CountingScratch {
     sealed: Mutex<Vec<(&'static str, usize)>>,
+    held: Arc<Mutex<Held>>,
+}
+
+/// The bytes of the files of a [`CountingScratch`], and those set aside for them.
+#[derive(Default)]
+struct Held {
+    files: u64,
+    aside: u64,
 }
 
 impl CountingScratch {
@@ -90,12 +102,27 @@ impl CountingScratch {
     }
 }
 
-/// A writer of [`CountingScratch`]: its bytes, and what they are for.
-struct Counted(&'static str, Vec<u8>);
+/// A file of [`CountingScratch`]: its bytes, and what they are for.
+struct CountedFile {
+    purpose: &'static str,
+    bytes: Vec<u8>,
+    held: Arc<Mutex<Held>>,
+}
 
-impl io::Write for Counted {
+impl io::Write for CountedFile {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.1.write(bytes)
+        let (files, aside) = {
+            let mut held = self.held.lock().unwrap();
+            held.files += widen(bytes.len());
+            (held.files, held.aside)
+        };
+        let written = self.bytes.write(bytes);
+        assert!(
+            aside == 0 || files <= aside || std::thread::panicking(),
+            "{}: the files hold {files} B, and {aside} B were set aside",
+            self.purpose,
+        );
+        written
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -103,17 +130,43 @@ impl io::Write for Counted {
     }
 }
 
-impl Scratch for CountingScratch {
-    type Source = MemorySource<Vec<u8>>;
-    type Writer = Counted;
+impl AsRef<[u8]> for CountedFile {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
 
-    fn create(&self, purpose: &'static str) -> io::Result<Counted> {
-        Ok(Counted(purpose, Vec::new()))
+impl Drop for CountedFile {
+    fn drop(&mut self) {
+        self.held.lock().unwrap().files -= widen(self.bytes.len());
+    }
+}
+
+impl Scratch for CountingScratch {
+    type Source = MemorySource<CountedFile>;
+    type Writer = CountedFile;
+
+    fn create(&self, purpose: &'static str) -> io::Result<CountedFile> {
+        Ok(CountedFile {
+            purpose,
+            bytes: Vec::new(),
+            held: Arc::clone(&self.held),
+        })
     }
 
-    fn seal(&self, Counted(purpose, bytes): Counted) -> io::Result<Self::Source> {
-        self.sealed.lock().unwrap().push((purpose, bytes.len()));
-        Ok(MemorySource::new(bytes))
+    fn seal(&self, file: CountedFile) -> io::Result<Self::Source> {
+        let sealed = (file.purpose, file.bytes.len());
+        self.sealed.lock().unwrap().push(sealed);
+        Ok(MemorySource::new(file))
+    }
+
+    fn in_memory(&self) -> Option<u64> {
+        Some(self.held.lock().unwrap().files)
+    }
+
+    fn set_aside(&self, bytes: u64) -> Result<(), InsufficientBudget> {
+        self.held.lock().unwrap().aside = bytes;
+        Ok(())
     }
 }
 
@@ -660,20 +713,20 @@ fn ids_do_not_depend_on_the_budget_and_a_small_budget_spills() {
 struct FailingScratch(Arc<Faults>);
 
 impl Scratch for FailingScratch {
-    type Source = Faulty<MemorySource<Vec<u8>>>;
-    type Writer = Counted;
+    type Source = Faulty<MemorySource<CountedFile>>;
+    type Writer = CountedFile;
 
-    fn create(&self, purpose: &'static str) -> io::Result<Counted> {
-        Ok(Counted(purpose, Vec::new()))
+    fn create(&self, purpose: &'static str) -> io::Result<CountedFile> {
+        CountingScratch::default().create(purpose)
     }
 
-    fn seal(&self, Counted(purpose, bytes): Counted) -> io::Result<Self::Source> {
-        let faults = if purpose == "id dictionary section" {
+    fn seal(&self, file: CountedFile) -> io::Result<Self::Source> {
+        let faults = if file.purpose == "id dictionary section" {
             Faults::new(FaultPlan::NONE)
         } else {
             Arc::clone(&self.0)
         };
-        Ok(Faulty::sharing(MemorySource::new(bytes), faults))
+        Ok(Faulty::sharing(MemorySource::new(file), faults))
     }
 }
 
@@ -2383,7 +2436,7 @@ proptest! {
     /// bytes longer, and sparse integers (hashed), up to 200,000 keys, in both layouts;
     /// and integers `step` apart collected in a bitmap, which the dense rule keeps, or
     /// gives up for the hashed form, or which ends at a key of 2^32 or more; the source
-    /// holds no block in the budget.
+    /// holds no block in the budget. Its files hold no more than was set aside for them.
     #[test]
     fn a_dictionary_builds_in_the_least_its_model_names(
         n in 1_u64..200_000,
@@ -2432,7 +2485,8 @@ proptest! {
             layout,
             ..BuildOptions::default()
         };
-        let built = build_dictionary(&source, &options, &budget, &MemoryScratch);
+        let scratch = CountingScratch::default();
+        let built = build_dictionary(&source, &options, &budget, &scratch);
         prop_assert!(built.is_ok(), "{:?} in {:?}: {:?}", n, least, built.err());
     }
 
@@ -2463,7 +2517,8 @@ proptest! {
         for room in [least, least + above] {
             source.told.lock().unwrap().clear();
             let budget = Budget::new(room);
-            let built = build_dictionary(&source, &options, &budget, &MemoryScratch);
+            let scratch = CountingScratch::default();
+            let built = build_dictionary(&source, &options, &budget, &scratch);
             prop_assert!(built.is_ok(), "{} keys in {}: {:?}", n, room, built.err());
             prop_assert_eq!(source.told().len(), 1);
         }
@@ -2514,5 +2569,137 @@ proptest! {
             prop_assert!(built.is_ok(), "{} keys in {} ({:?}): {:?}", n, room, rooms, built.err());
             prop_assert_eq!(source.told().len(), 1);
         }
+    }
+}
+
+/// With scratch held in memory, a dictionary of text keys builds at what is planned for it
+/// before the read (`Stored::ahead`, beside the least of its passes) and at budgets above
+/// it, by small steps and large: whichever worker reads which chunk, its tables leave room
+/// for the runs they spill. Keys read once, keys read many times and keys drawn at random,
+/// on 1 to 8 threads.
+#[cfg(feature = "native")]
+#[test]
+fn a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned() {
+    use crate::native::in_memory::InMemory;
+    use everygraph_core::{Memory, par};
+
+    let layout = Layout::Split;
+    let drawn = |i: u64| splitmix(i) % 60_000;
+    let keys: [(&str, Vec<u64>); 3] = [
+        // They fill a table of 2^18 keys: it and their run together are more than the
+        // budgets planned.
+        ("once", (0..1 << 18).collect()),
+        (
+            "in turn",
+            (0..360_000).map(|i| i * 7_919 % 30_000).collect(),
+        ),
+        ("at random", (0..240_000).map(drawn).collect()),
+    ];
+    for (name, keys) in keys {
+        let read: Vec<In> = keys.iter().map(|k| text(format!("{k:012}"))).collect();
+        let distinct = keys.iter().collect::<std::collections::BTreeSet<_>>().len();
+        let lengths = lengths_of(&read);
+        let least = build::hashed_least(
+            &lengths,
+            build::Sampled::Unknown,
+            layout,
+            false,
+            Rounding::NONE,
+        );
+        let reads = widen(read.len());
+        let source = Keys {
+            column: IdColumnType::Utf8,
+            keys: read,
+            chunk: 1000,
+        };
+        let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+        for threads in [1, 2, 4, 8] {
+            let files = Stored::ahead(&lengths, None, layout, (reads, threads));
+            let planned = files.building + least.collecting.max(least.building);
+            for percent in [100, 101, 102, 105, 125] {
+                let budget = planned * percent / 100;
+                let ledger = Arc::new(Budget::new(budget));
+                let memory = Memory::from(Arc::clone(&ledger));
+                let scratch = InMemory::new(&MemoryScratch, Some(&memory));
+                let on = std::num::NonZeroUsize::new(usize::try_from(threads).unwrap()).unwrap();
+                let built = par::with_threads(on, || {
+                    build_dictionary(&source, &options, &*ledger, &scratch)
+                        .map(|built| u64::from(built.dictionary.len()))
+                });
+                let built = built.unwrap();
+                assert!(
+                    matches!(built, Ok(n) if n == widen(distinct)),
+                    "{name}: on {threads} threads in {budget} of {planned}: {built:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A worker that has spilled its smallest table while another holds the rest of the budget
+/// ends, and its thread goes on with the worker of the other: with scratch held in memory,
+/// no run needs room that another worker took. The budget has 8 KiB left, less than the
+/// smallest run, and the other worker comes back only once this one has asked for room, or
+/// just before. Without another worker to wait for, the refusal is that of the room.
+#[cfg(feature = "native")]
+#[test]
+fn a_worker_without_room_for_its_next_run_goes_on_with_one_returned() {
+    use crate::native::in_memory::InMemory;
+    use everygraph_core::Memory;
+    use std::sync::mpsc::channel;
+
+    let key = |i: u64| format!("{i:012}");
+    let smallest = 1_u64 << 10;
+    for alone in [false, true] {
+        let budget = Arc::new(Budget::new(64 << 20));
+        let memory = Memory::from(Arc::clone(&budget));
+        let scratch = InMemory::new(&MemoryScratch, Some(&memory));
+        let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+        let mut collector = Collector::new(
+            IdColumnType::Utf8,
+            KeyKind::Bytes,
+            &options,
+            &*budget,
+            &scratch,
+        )
+        .unwrap();
+        collector.leave_rooms().unwrap();
+        let mut worker = collector.worker().unwrap();
+        for i in 0..smallest {
+            worker.add(i, Key::Bytes(key(i).as_bytes())).unwrap();
+        }
+        let ((taken, wait), (asks, asked)) = (channel(), channel::<()>());
+        let added = std::thread::scope(|threads| {
+            if !alone {
+                let (collector, key) = (&collector, &key);
+                threads.spawn(move || {
+                    let mut other = collector.worker().unwrap();
+                    for i in smallest..40_000 {
+                        other.add(i, Key::Bytes(key(i).as_bytes())).unwrap();
+                    }
+                    taken.send(()).unwrap();
+                    asked.recv().unwrap();
+                    drop(other);
+                });
+                wait.recv().unwrap();
+            }
+            let rest = budget.available() - (8 << 10);
+            let rest = scratch::Reservation::new(&*budget, "the blocks read", rest).unwrap();
+            asks.send(()).unwrap();
+            let added = (40_000..42_000)
+                .try_for_each(|i| worker.add(i, Key::Bytes(key(i).as_bytes())).map(|_| ()));
+            drop((worker, rest));
+            added
+        });
+        if alone {
+            assert!(
+                matches!(&added, Err(DictionaryError::Budget(_))),
+                "{added:?}"
+            );
+            continue;
+        }
+        added.unwrap();
+        let built = collector.finish().unwrap().build().unwrap();
+        assert_eq!(built.len(), 42_000);
     }
 }

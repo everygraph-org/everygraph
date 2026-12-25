@@ -31,4 +31,7 @@ fi
 # The command, which tests/test_surfaces.py runs beside Python on the same files.
 cargo build -q -p everygraph-cli --locked
 export EVERYGRAPH_CLI=${CARGO_TARGET_DIR:-$PWD/target}/debug/everygraph
+# On a disk: scratch in a /tmp that is held in memory counts against a test's budget (P-18).
+export TMPDIR=$PWD/target/py-tmp
+mkdir -p "$TMPDIR"
 RAYON_NUM_THREADS=${RAYON_NUM_THREADS:-8} "$venv/bin/python" -m pytest -q crates/everygraph-py/tests

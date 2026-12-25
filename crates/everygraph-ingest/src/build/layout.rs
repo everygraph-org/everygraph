@@ -16,6 +16,7 @@ use everygraph_format::adjacency::{events_section_bytes, index_bytes_bound, reco
 use everygraph_format::identity;
 
 use super::columns::Item;
+use super::fill::CHUNK_HEADER;
 use super::fill::{SPILL_BUFFER, SPILL_BUFFERS, record};
 use super::finish::ROUND_ENTRY;
 use super::needs::DIRECTORY;
@@ -30,15 +31,19 @@ pub(super) struct Costs {
     /// While its bucket is finished: the item sorted, the record bytes (at most 4), the
     /// multiplicity when events are kept (`u32`), and a `u64` per stored column.
     pub(super) finish: u64,
+    /// While the lists are written: the values of its stored columns.
+    values: u64,
 }
 
 impl Costs {
     /// The costs of items `T` with `columns` stored columns.
     pub(super) fn of<T: Item>(events: bool, columns: usize) -> Self {
         let size = widen(size_of::<T>());
+        let values = 8 * widen(columns);
         Self {
+            values,
             item: (2 + size).max(widen(record::<T>())),
-            finish: size + 4 + if events { 4 } else { 0 } + 8 * widen(columns),
+            finish: size + 4 + if events { 4 } else { 0 } + values,
         }
     }
 }
@@ -97,6 +102,11 @@ pub(super) struct Holders {
     /// of the steps checked against [`CutMemory::after`] (a spilled round loaded and finished
     /// among them) with what the cut keeps free of them, beyond the list buffers.
     pub(super) finishing: u64,
+    /// The most that the spill files take, from the reads to the last list.
+    pub(super) spilled: u64,
+    /// The most that the values of the lists take in files, while the lists are written: the
+    /// stored columns and the multiplicities.
+    pub(super) stored: u64,
 }
 
 /// The lengths of the lists a cut is made of.
@@ -430,6 +440,7 @@ impl Lists {
 struct Placed {
     /// Buckets below this are filled in memory.
     resident: usize,
+    resident_items: u64,
     /// What the resident items take, their scatter table with them; 0 for items that are
     /// not counted, which take what the memory leaves.
     items_bytes: u64,
@@ -491,6 +502,7 @@ impl Placed {
         }
         Self {
             resident,
+            resident_items,
             items_bytes,
             finishing: costs.item * resident_items + finished.largest,
             finished,
@@ -603,6 +615,17 @@ impl Sizing {
             0 => 0,
             rounds => widen(rounds).saturating_mul(SPILL_BUFFER) + work.batches,
         };
+        let spilled = match placed.spilled.count {
+            0 => 0,
+            _ => {
+                let items = total - placed.resident_items;
+                let batches = items / widen(tuning.spill_batch) + widen(blocks);
+                let chunks = batches
+                    .saturating_mul(limits.buckets(nodes, most))
+                    .min(items);
+                items.saturating_mul(costs.item) + chunks * widen(CHUNK_HEADER)
+            }
+        };
         if spill.saturating_add(placed.items_bytes) > free {
             refused = refused.or(Some(InsufficientBudget::new(
                 SPILL_BUFFERS,
@@ -624,6 +647,9 @@ impl Sizing {
                 items: placed.items_bytes,
                 lists: work.lists,
                 finishing: (room_for(step + work.lists) - work.lists).max(placed.finishing),
+                spilled,
+                // At most a multiplicity of a byte an item.
+                stored: total.saturating_mul(costs.values + u64::from(events)),
             },
             refused,
         })
