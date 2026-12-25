@@ -17,13 +17,15 @@
 //! pages that are already faulted in: unmapping every freed block made kernels called
 //! again slower, with several times the minor page faults (`docs/FINDINGS.md`, "Memory
 //! and native I/O"). A request takes the smallest kept block that holds it, and the tail
-//! it does not need is unmapped. A root [`Budget`](everygraph_core::Budget) counts the
-//! kept bytes as held: after every reservation made in it, by itself or by a budget
-//! inside it (a call's claim included), it has blocks given back until the ledger and the
-//! kept blocks together are within its limit. A block is mapped only after the
-//! reservation that pays for it, and a free turns a live block into a kept one, so what
-//! the process maps stays within the root's limit, as long as every budget that uses
-//! these pages is the process's one root or inside it.
+//! it does not need is unmapped. A kept block counts with its page tables
+//! ([`page_tables`]), which go when it is unmapped: no reserve has them, since the
+//! reserve of a call has those of the call's own ledger. A root
+//! [`Budget`](everygraph_core::Budget) counts both as held: after every reservation made
+//! in it, by itself or by a budget inside it, and after a call's claim, it has blocks
+//! given back until they are within the limit less the ledger and the reserve of each
+//! call. A block is mapped only after the reservation that pays for it, and a free turns
+//! a live block into a kept one, so what the process maps stays within the root's limit,
+//! as long as every budget that uses these pages is the process's one root or inside it.
 //!
 //! Two costs come with mapping:
 //!
@@ -58,7 +60,7 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use everygraph_core::{Kept, Pages, Rounding};
+use everygraph_core::{Kept, Pages, Rounding, page_tables, widen};
 
 use crate::written;
 
@@ -97,8 +99,8 @@ pub(crate) fn page_size() -> usize {
 fn rounding() -> Rounding {
     if cfg!(unix) {
         Rounding {
-            from: everygraph_core::widen(LARGE_BLOCK),
-            page: everygraph_core::widen(sys::page()),
+            from: widen(LARGE_BLOCK),
+            page: widen(sys::page()),
         }
     } else {
         Rounding::NONE
@@ -107,18 +109,22 @@ fn rounding() -> Rounding {
 
 struct Maps;
 
-/// The freed blocks kept for reuse, and their bytes.
+/// The freed blocks kept for reuse.
 static SHELF: Shelf = Shelf {
     blocks: Mutex::new(Blocks {
         len: 0,
         at: [Block::NONE; KEPT_BLOCKS],
     }),
     bytes: AtomicU64::new(0),
+    held: AtomicU64::new(0),
 };
 
 struct Shelf {
     blocks: Mutex<Blocks>,
+    /// The bytes of the blocks.
     bytes: AtomicU64,
+    /// What the process holds for the blocks: their bytes and their page tables.
+    held: AtomicU64,
 }
 
 /// The kept blocks, in place: keeping one allocates nothing under the shelf's lock.
@@ -166,6 +172,13 @@ impl Block {
 // until `take` hands it out, so its pointer can move between threads.
 unsafe impl Send for Block {}
 
+/// What the process holds for a mapped block of `len` bytes: the block and its page
+/// tables. A block below 2 MiB can hold two tables of a page each, whatever its length: at
+/// most 2 MiB for all the blocks of the shelf, which the process's part of the reserve has.
+fn holds(len: usize) -> u64 {
+    widen(len) + page_tables(widen(len))
+}
+
 impl Shelf {
     fn lock(&self) -> MutexGuard<'_, Blocks> {
         crate::heap::fork::register();
@@ -198,10 +211,7 @@ impl Shelf {
             // the block's map, page-aligned, and nothing refers to it.
             unsafe { sys::unmap_tail(block.start, block.len, len) };
         }
-        // After the unmap (`maps_in_use`).
-        self.bytes
-            .fetch_sub(everygraph_core::widen(block.len), Ordering::Release);
-        written::freed(everygraph_core::widen(block.len));
+        self.count_out(block.len);
         allocated();
         Some(block.start)
     }
@@ -214,15 +224,26 @@ impl Shelf {
             return false;
         }
         // Under the lock: a `take` of the block subtracts only after these adds.
-        self.bytes
-            .fetch_add(everygraph_core::widen(len), Ordering::Relaxed);
-        written::held(everygraph_core::widen(len));
+        self.bytes.fetch_add(widen(len), Ordering::Relaxed);
+        self.held.fetch_add(holds(len), Ordering::Relaxed);
+        written::held(holds(len));
         drop(blocks);
         true
     }
 
-    /// Unmaps kept blocks, the largest first (the fewest maps to undo), until `bytes` are
-    /// unmapped or none is left; returns the bytes unmapped.
+    /// Takes a block of `len` bytes that left the shelf off the counts; returns what the
+    /// process held for it. After the unmap of what goes of it (`maps_in_use`).
+    fn count_out(&self, len: usize) -> u64 {
+        self.bytes.fetch_sub(widen(len), Ordering::Release);
+        self.held.fetch_sub(holds(len), Ordering::Relaxed);
+        written::freed(holds(len));
+        holds(len)
+    }
+
+    /// Unmaps kept blocks, the largest first (the fewest maps to undo), until they and
+    /// their page tables held `bytes`, or none is left; returns what they held. The last
+    /// one goes whole too: giving back only its tail that was still over saved no time
+    /// (`docs/FINDINGS.md`, "Memory and native I/O").
     fn unmap(&self, bytes: u64) -> u64 {
         let mut given = 0;
         while given < bytes {
@@ -234,24 +255,21 @@ impl Shelf {
                 };
                 blocks.swap_remove(at)
             };
-            let len = everygraph_core::widen(block.len);
             // SAFETY: the shelf owned the block, a whole map of `block.len` bytes that
             // `sys::map` made; nothing refers to it.
             unsafe { sys::unmap_block(block.start, block.len) };
-            // After the unmap (`maps_in_use`).
-            self.bytes.fetch_sub(len, Ordering::Release);
-            written::freed(len);
-            given += len;
+            given += self.count_out(block.len);
         }
         given
     }
 }
 
-/// The kept blocks, and the bytes written to files and not yet on the drive
-/// ([`written`]): both are memory the process holds beside its ledger and can give back.
+/// The kept blocks with their page tables, and the bytes written to files and not yet on
+/// the drive ([`written`]): all are memory the process holds beside its ledger and can
+/// give back.
 impl Kept for Shelf {
     fn bytes(&self) -> u64 {
-        self.bytes.load(Ordering::Relaxed) + written::unsynced()
+        self.held.load(Ordering::Relaxed) + written::unsynced()
     }
 
     fn give_back(&self, bytes: u64) {
@@ -285,14 +303,14 @@ pub(crate) fn lock_shelf() -> MutexGuard<'static, Blocks> {
 }
 
 /// Bytes of the freed blocks that [`PAGES`] keeps for reuse now: anonymous memory,
-/// unlike the written bytes that `PAGES.kept()` counts with them.
+/// unlike their page tables and the written bytes, which `PAGES.kept()` counts too.
 #[must_use]
 pub fn kept_blocks() -> u64 {
     SHELF.bytes.load(Ordering::Acquire)
 }
 
-/// Unmaps every kept block, and returns their bytes. The written bytes stay: a
-/// writeback does not lower the process's anonymous memory.
+/// Unmaps every kept block, and returns what they held, their page tables among it. The
+/// written bytes stay: a writeback does not lower the process's anonymous memory.
 pub(crate) fn give_back_blocks() -> u64 {
     SHELF.unmap(u64::MAX)
 }
@@ -404,9 +422,9 @@ static MAPPED: AtomicU64 = AtomicU64::new(0);
 fn remapped(grown: usize, shrunk: usize) {
     // One change, so that no reader sees both sizes counted.
     if grown >= shrunk {
-        MAPPED.fetch_add(everygraph_core::widen(grown - shrunk), Ordering::Relaxed);
+        MAPPED.fetch_add(widen(grown - shrunk), Ordering::Relaxed);
     } else {
-        MAPPED.fetch_sub(everygraph_core::widen(shrunk - grown), Ordering::Relaxed);
+        MAPPED.fetch_sub(widen(shrunk - grown), Ordering::Relaxed);
     }
     allocated();
 }
@@ -666,6 +684,11 @@ pub(crate) mod tests {
     pub(crate) fn alone() -> MutexGuard<'static, ()> {
         static ALONE: Mutex<()> = Mutex::new(());
         ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What a root counts for the kept blocks.
+    pub(crate) fn held() -> u64 {
+        SHELF.held.load(Ordering::Relaxed)
     }
 
     static WATCHING: AtomicBool = AtomicBool::new(false);
