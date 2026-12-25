@@ -722,5 +722,9 @@ mod tests {
         assert!(!placed(0.75, 0.25, 0.2499, 1, 0, 0));
         assert!(!placed(0.25, 0.25, 0.36, 1, 0, 0));
         assert!(placed(0.25, 0.25, 0.35, 1, 0, 0));
+        // Off the axes: the distance is that of both coordinates.
+        assert!(!inside((0.75, 0.75, 0.2), (0.5, 0.5, 0.5)));
+        assert!(!placed(0.6, 0.6, 0.12, 1, 0, 0));
+        assert!(in_unit(0.0) && in_unit(1.0) && !in_unit(-0.0));
     }
 }

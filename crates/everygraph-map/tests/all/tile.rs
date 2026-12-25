@@ -146,8 +146,14 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
 
 #[test]
 fn a_payload_past_the_cap_is_neither_written_nor_read() {
-    let mut tile = random_tile(&mut SplitMix64::new(7), 6, 8, 10);
-    *tile.strings.last_mut().unwrap() = "\u{10FFFF}".repeat(MAX_DECODED_BYTES / 4);
+    // The header, a block header, the end of the one string, and its bytes.
+    let mut tile = Tile::new(0, 0, 0);
+    tile.strings
+        .push("z".repeat(MAX_DECODED_BYTES - 48 - 16 - 8));
+    let bytes = tile.encode().unwrap();
+    assert_eq!(bytes.len(), MAX_DECODED_BYTES);
+    assert_eq!(Tile::decode(&bytes).unwrap(), tile);
+    tile.strings[0].push('z');
     match tile.encode() {
         Err(EgmapError::Invalid(m)) => assert!(m.contains("more than 1 MiB"), "{m}"),
         r => panic!("{r:?}"),
@@ -174,6 +180,11 @@ fn block_numbers_start_at_1_and_unknown_ones_are_skipped_only_when_optional() {
         Tile::decode(&with(0x8000_0010)),
         Err(EgmapError::Unsupported(_))
     ));
+    // Rows of no byte: the block header ends the payload.
+    let mut none = with(0x10);
+    none.truncate(bytes.len() + 16);
+    none[bytes.len() + 8] = 0;
+    assert_eq!(Tile::decode(&none).unwrap(), tile);
     // A block number 0, alone after the header.
     let mut zero = bytes[..48].to_vec();
     zero.extend_from_slice(&with(0)[bytes.len()..]);
