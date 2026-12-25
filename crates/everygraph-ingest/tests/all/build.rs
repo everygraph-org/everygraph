@@ -411,25 +411,29 @@ fn a_negative_identifier_gives_int64_nodes() {
     assert_eq!(stored.parameters["ids"], "integer");
 }
 
-/// A column that mixes negative integers with integers above `i64::MAX` is read as
-/// text, every key of both signs: also when the negative ones are too few for the
-/// dictionary's own detection, which would take the column for unsigned integers.
+/// A column of integers that is read as text keeps every identifier as it is written, also
+/// when those that make it text are too few for the dictionary's own detection, which would
+/// take it for unsigned integers: one that mixes negative integers with integers above
+/// `i64::MAX`, and one with an identifier that starts with a zero.
 #[test]
-fn mixed_sign_identifiers_are_all_kept_as_text() {
-    let mut text = String::from("-5\t18446744073709551615\n");
-    for i in 0..300_u64 {
-        text.push_str(&format!("{}\t{}\n", u64::MAX - i, u64::MAX - i - 1));
+fn a_column_of_integers_read_as_text_keeps_every_identifier() {
+    for (first, second) in [("-5", "18446744073709551615"), ("00100", "100")] {
+        let mut text = format!("{first}\t{second}\n");
+        for i in 0..300_u64 {
+            text.push_str(&format!("{}\t{}\n", u64::MAX - i, u64::MAX - i - 1));
+        }
+        let run = Run {
+            ids: IdType::Auto,
+            ..Run::new(GraphOptions::default())
+        };
+        let (bytes, _) = run.bytes(text.as_bytes()).unwrap();
+        let stored = read_back(&bytes);
+        let of_rows = if second == "100" { 303 } else { 302 };
+        assert_eq!(stored.keys.len(), of_rows);
+        assert_eq!(stored.column, IdColumnType::Utf8);
+        assert_eq!(stored.keys[..2], [first, second]);
+        assert_eq!(stored.parameters["ids"], "string");
     }
-    let run = Run {
-        ids: IdType::Auto,
-        ..Run::new(GraphOptions::default())
-    };
-    let (bytes, _) = run.bytes(text.as_bytes()).unwrap();
-    let stored = read_back(&bytes);
-    assert_eq!(stored.keys.len(), 302);
-    assert_eq!(stored.column, IdColumnType::Utf8);
-    assert_eq!(stored.keys[0], "-5");
-    assert_eq!(stored.parameters["ids"], "string");
 }
 
 /// The first pass reserves the tallies of every block, their problems included, for its
@@ -1015,7 +1019,7 @@ fn the_plan_counts_a_longest_list_seen_across_the_input() {
     };
     let text = |rows: &[(u64, u64)]| -> String {
         rows.iter()
-            .map(|(u, v)| format!("{u:07}\t{v:07}\n"))
+            .map(|(u, v)| format!("{u:7}\t{v:7}\n"))
             .collect()
     };
     let spread: Vec<_> = (0..400_000).map(row).collect();
@@ -1126,7 +1130,7 @@ fn the_plan_of_an_input_read_counts_no_item_for_the_loops_dropped() {
 fn the_plan_of_an_input_read_counts_no_hub_of_its_sample() {
     let text = |source: &dyn Fn(u64) -> u64| -> String {
         (0..200_000)
-            .map(|i| format!("{:06}\t{:06}\n", source(i), 1 + i % 5_000))
+            .map(|i| format!("{:6}\t{:6}\n", source(i), 1 + i % 5_000))
             .collect()
     };
     let (even, hub) = (text(&|i| i % 4_999), text(&|_| 0));

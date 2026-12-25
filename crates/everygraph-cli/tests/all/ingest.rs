@@ -501,6 +501,136 @@ fn invalid_rows_are_refused_with_their_lines() {
     );
     assert!(text.contains("edges.txt:2"), "{text}");
     only(&dir, &["edges.txt"]);
+    // An input that has no rows to name says why.
+    std::fs::write(dir.join("cut.gz"), b"\x1f\x8b\x08\x00cut").unwrap();
+    let (document, _) = refused(&dir, "cut.gz");
+    let reason = document["reason"].as_str().unwrap();
+    assert!(reason.starts_with("the gzip data is damaged"), "{reason}");
+}
+
+/// The error document of `ingest FILE` with `--json`, valid by its schema, and the words,
+/// the same with and without it; the exit status is 3 and nothing is written.
+fn refused(dir: &Path, file: &str) -> (serde_json::Value, String) {
+    let before = std::fs::read_dir(dir).unwrap().count();
+    let words = run(dir, &["ingest", file]);
+    let out = run(dir, &["ingest", file, "--json"]);
+    for out in [&words, &out] {
+        assert_eq!(out.status.code(), Some(3), "{file}: {}", stderr(out));
+    }
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), before, "{file}");
+    let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    schema::check("error", &document).unwrap_or_else(|e| panic!("{e}: {document}"));
+    assert_eq!(document["error"], "InvalidInput", "{document}");
+    let words = stderr(&words);
+    let error = words.find("error: ").unwrap();
+    (document, words[error..].to_owned())
+}
+
+/// `00100` and `100` are two nodes (U1 of `design/preview/first-use.md`): in the first lines
+/// it makes the column text, and the plan says why; after them it is refused with its line
+/// and the way, which works; with another invalid row, both ways are given.
+#[test]
+fn an_identifier_that_starts_with_a_zero_is_kept_or_refused() {
+    let dir = dir("ingest", "zeros");
+    std::fs::write(
+        dir.join("zips.csv"),
+        "zip_from,zip_to\n00100,20121\n20121,100\n",
+    )
+    .unwrap();
+    let out = run(&dir, &["ingest", "zips.csv"]);
+    let words = stderr(&out);
+    assert_eq!(out.status.code(), Some(0), "{words}");
+    let ids = "  ids       text (00100 starts with a zero: as an integer it would be 100)\n";
+    assert!(words.contains(ids), "{words}");
+    assert!(words.contains(" 3 nodes "), "{words}");
+
+    // More lines than those that choose the type, in blocks of their own.
+    let many: String = (0..1_000_000).map(|i| format!("{i},{}\n", i + 1)).collect();
+    let late = format!("from,to\n{many}7,00100\n");
+    std::fs::write(dir.join("late.csv"), &late).unwrap();
+    let (document, words) = refused(&dir, "late.csv");
+    assert_eq!(
+        words,
+        "error: Cannot read late.csv: some identifiers do not fit their column.\n\
+         \n  late.csv:1000002 00100 starts with a zero: as an integer it would be 100\n  \
+         1 identifier in all.\n\
+         \n  Ways forward:\n    --ids string            read every identifier as text\n\
+         \nNothing was written.\n"
+    );
+    let problem = &document["problems"][0];
+    assert_eq!(problem["line"], 1_000_002, "{document}");
+    assert_eq!(problem["column"], "to", "{document}");
+    let why = "00100 starts with a zero: as an integer it would be 100";
+    assert_eq!(problem["problem"], why, "{document}");
+    assert_eq!(document["invalid_rows"], 1, "{document}");
+    assert_eq!(document["ways_forward"][0]["command"], "--ids string");
+
+    std::fs::write(dir.join("both.csv"), format!("{late}8,x\n")).unwrap();
+    let (document, words) = refused(&dir, "both.csv");
+    assert!(words.contains("2 lines are not valid rows."), "{words}");
+    let ways = document["ways_forward"].as_array().unwrap();
+    assert_eq!(
+        (ways.len(), &ways[1]["command"]),
+        (2, &"--ids string".into())
+    );
+
+    let out = run(&dir, &["ingest", "late.csv", "--ids", "string"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(" 1,000,002 nodes "),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// A Matrix Market file and a KONECT file of two kinds of node are refused before the read
+/// (U2 of `design/preview/first-use.md`), whatever their names; what each refusal says to
+/// change makes the file one that is read. `% sym` is a comment.
+#[test]
+fn a_format_that_looks_like_an_edge_list_is_refused_before_the_read() {
+    let dir = dir("ingest", "formats");
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    write(
+        "rect.mtx",
+        "%%MatrixMarket matrix coordinate real general\n4 9 3\n1 2 1\n2 3 1\n4 9 1\n",
+    );
+    let (document, words) = refused(&dir, "rect.mtx");
+    assert_eq!(
+        words,
+        "error: Cannot read rect.mtx: it is a Matrix Market file, which is not read yet.\n\
+         \n  Its line of sizes would be read as an edge.\n\
+         \n  Ways forward:\n    remove the lines that start with % and the line of sizes after them\n\
+         \nNothing was written.\n"
+    );
+    let reason = "it is a Matrix Market file, which is not read yet";
+    assert_eq!(document["reason"], reason, "{document}");
+
+    write("out.films", "% bip unweighted\n1 1\n1 2\n2 2\n3 1\n");
+    let (document, words) = refused(&dir, "out.films");
+    assert_eq!(
+        words,
+        "error: Cannot read out.films: its first line, % bip, declares two kinds of node.\n\
+         \n  Both count from 1, so node 1 of one kind would be node 1 of the other.\n\
+         \n  Ways forward:\n    put a prefix on the identifiers of one column\n\
+         \nNothing was written.\n"
+    );
+    let reason = "its first line, % bip, declares two kinds of node";
+    assert_eq!(document["reason"], reason, "{document}");
+
+    write("matrix.txt", "1 2 1\n2 3 1\n4 9 1\n");
+    write("prefixed", "% bip unweighted\n1 f1\n1 f2\n2 f2\n3 f1\n");
+    write("minus", "% bip unweighted\n0 -0\n0 -1\n1 -1\n1 -0\n");
+    write("out.words", "% sym unweighted\n1 2\n2 3\n");
+    for (file, counts) in [
+        ("matrix.txt", " 5 nodes | 3 edges "),
+        ("prefixed", " 5 nodes | 4 edges "),
+        ("minus", " 4 nodes | 4 edges "),
+        ("out.words", " 3 nodes | 2 edges "),
+    ] {
+        let out = run(&dir, &["ingest", file, "--out", "g.eg", "--overwrite"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert!(stderr(&out).contains(counts), "{file}: {}", stderr(&out));
+    }
 }
 
 /// A file in the way is replaced only with `--overwrite`; a graph built from the same

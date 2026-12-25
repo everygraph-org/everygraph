@@ -384,7 +384,7 @@ where
     // Integer keys far above the keys the text can hold can only take the hashed form,
     // at any budget; the plan's sample counts the bitmap up to there.
     let mut ids_options = options.ids;
-    if reader.layout().ids_mixed_sign {
+    if reader.layout().ids_note().is_some() {
         ids_options.kind = ids_options.kind.or(Some(KeyKind::Bytes));
     }
     let most = keys_at_most(reader.text_len());

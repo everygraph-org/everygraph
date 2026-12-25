@@ -2928,7 +2928,8 @@ Nothing was changed.
       "then": {
         "anyOf": [
           {"required": ["problems", "invalid_rows", "rows_checked"]},
-          {"required": ["column"]}
+          {"required": ["column"]},
+          {"required": ["reason"]}
         ]
       }
     },
@@ -3208,6 +3209,9 @@ Nothing was written.
 - **M-6** Input is strict by default: one invalid row refuses the file. The whole file
   is checked before refusing, so every problem is reported in one run and the count is
   exact. At most 10 problems are shown (*placeholder*), then `and 1,204 more`.
+  Where every invalid row has an identifier that starts with a zero, the file is right
+  and its column is not of integers: the headline, the lines and the way (`--ids string`)
+  are those of U1 of `design/preview/first-use.md`.
 - **M-7** A way forward that changes the meaning of the data is offered only with its
   consequence stated (`line 1204877310 is then a valid edge`).
 

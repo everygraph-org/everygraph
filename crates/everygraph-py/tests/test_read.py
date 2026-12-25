@@ -188,6 +188,52 @@ def test_integers_no_64_bit_type_holds_are_text_and_the_summary_says_why(tmp_pat
     assert t["node"].to_pylist() == ["-1", str(2**64 - 1), "6"]
 
 
+def test_an_identifier_that_starts_with_a_zero_is_text_or_refused(tmp_path, capsys, validate):
+    # U1 of `design/preview/first-use.md`, in the words of the command line.
+    path = write_edges(tmp_path / "zips.csv", [("00100", "20121"), ("20121", "100")], header="zip_from,zip_to")
+    g = eg.read(path)
+    assert "ids       text (00100 starts with a zero: as an integer it would be 100)" in capsys.readouterr().err
+    assert pa.table(g.nodes())["node"].to_pylist() == ["00100", "20121", "100"]
+    # After the lines that choose the type.
+    late = write_edges(tmp_path / "late.csv", [(i, i + 1) for i in range(200)] + [("00100", 7)])
+    with pytest.raises(eg.InvalidInput) as e:
+        eg.read(late, progress=False)
+    text = " ".join(str(e.value).split())
+    assert "late.csv: some identifiers do not fit their column." in text
+    assert "late.csv:202 00100 starts with a zero: as an integer it would be 100 1 identifier in all." in text
+    assert 'ids="string")' in e.value.ways_forward[0].python, e.value.ways_forward
+    assert e.value.problems[0]["line"] == 202 and e.value.invalid_rows == 1
+    validate(e.value.to_dict(), "urn:everygraph:schema:error:1")
+    assert eg.read(late, ids="string", progress=False).num_nodes == 202
+
+
+@pytest.mark.parametrize(
+    ("text", "reason", "way"),
+    [
+        (
+            "%%MatrixMarket matrix coordinate real general\n4 9 3\n1 2 1\n2 3 1\n4 9 1\n",
+            "it is a Matrix Market file, which is not read yet",
+            "remove the lines that start with % and the line of sizes after them",
+        ),
+        (
+            "% bip unweighted\n1 1\n1 2\n2 2\n3 1\n",
+            "its first line, % bip, declares two kinds of node",
+            "put a prefix on the identifiers of one column",
+        ),
+    ],
+)
+def test_a_format_that_looks_like_an_edge_list_is_refused(tmp_path, validate, text, reason, way):
+    # U2 of `design/preview/first-use.md`, in the words of the command line.
+    path = tmp_path / "edges"
+    path.write_text(text)
+    with pytest.raises(eg.InvalidInput) as e:
+        eg.read(path, progress=False)
+    assert e.value.reason == reason and e.value.message == f"Cannot read {path}: {reason}."
+    assert [w.python for w in e.value.ways_forward] == [way]
+    validate(e.value.to_dict(), "urn:everygraph:schema:error:1")
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_gzip_input(tmp_path):
     plain = write_edges(tmp_path / "e.csv", [(i, i + 1) for i in range(100)])
     packed = tmp_path / "e.csv.gz"

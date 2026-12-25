@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use everygraph_core::{InsufficientBudget, ReadError};
 
+use super::parse::EXCERPT;
 use super::{Compression, Ids, Strings};
 #[cfg(doc)]
 use super::{IdType, Layout, OnInvalid, TextOptions, TextReader};
@@ -69,6 +70,13 @@ pub enum ProblemKind {
     /// The field is a negative integer, in a column whose first lines gave
     /// [`IdType::Integer`].
     Negative,
+    /// The field is a decimal integer that starts with a zero (`00100`, `-01`, not `0` or
+    /// `-0`), in a column of integers: `100` is another identifier.
+    LeadingZero,
+    /// In a file of two kinds of node, the field has digits only and those of its column
+    /// in the first lines do not, or the other way round: it may name a node of the other
+    /// kind.
+    OtherKind,
     /// The field is not a hexadecimal integer.
     NotHex,
     /// The integer does not fit in 64 bits.
@@ -132,6 +140,15 @@ impl fmt::Display for Problem {
                 f,
                 "{column} is negative, in a column read as unsigned integers from its first lines"
             ),
+            ProblemKind::LeadingZero => {
+                let id = self.span.clone().and_then(|span| self.excerpt.get(span));
+                f.write_str(&leading_zero(id))
+            }
+            ProblemKind::OtherKind => write!(
+                f,
+                "{column} is not written as in the first lines, which tell the two kinds of node \
+                 apart"
+            ),
             ProblemKind::NotHex => write!(f, "{column} is not a hexadecimal integer"),
             ProblemKind::TooLarge => write!(f, "{column} is larger than {}", u64::MAX),
             ProblemKind::OutsideI64 => {
@@ -149,6 +166,38 @@ impl fmt::Display for Problem {
     }
 }
 
+/// What is said of `id`, an identifier whose digits start with a zero, when it is known
+/// and not longer than an excerpt.
+pub(super) fn leading_zero(id: Option<&[u8]>) -> String {
+    let Some(id) = id.filter(|id| id.len() <= EXCERPT) else {
+        return "an identifier starts with a zero".to_owned();
+    };
+    let id = String::from_utf8_lossy(id);
+    let (sign, digits) = id.strip_prefix('-').map_or(("", &*id), |rest| ("-", rest));
+    let integer = match digits.trim_start_matches('0') {
+        "" => "0".to_owned(),
+        digits => format!("{sign}{digits}"),
+    };
+    format!("{id} starts with a zero: as an integer it would be {integer}")
+}
+
+/// The rows refused for an identifier that starts with a zero in a column of integers
+/// ([`ProblemKind::LeadingZero`]), and those identifiers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeadingZeros {
+    /// The rows.
+    pub rows: u64,
+    /// The identifiers, one or two in each of these rows.
+    pub identifiers: u64,
+}
+
+impl std::ops::AddAssign for LeadingZeros {
+    fn add_assign(&mut self, other: Self) {
+        self.rows += other.rows;
+        self.identifiers += other.identifiers;
+    }
+}
+
 /// Counts of a whole read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
@@ -158,6 +207,8 @@ pub struct Summary {
     pub rows: u64,
     /// Invalid rows.
     pub invalid_rows: u64,
+    /// Of the invalid rows, those refused for an identifier that starts with a zero.
+    pub leading_zeros: LeadingZeros,
     /// The first [`TextOptions::max_problems`] problems, in line order.
     pub problems: Vec<Problem>,
 }
@@ -185,6 +236,12 @@ pub enum TextError {
         /// What the decoder said.
         reason: String,
     },
+    /// A Matrix Market file, whose line of sizes would be read as an edge.
+    MatrixMarket,
+    /// The first line declares two kinds of node (KONECT's `% bip`), which both count from
+    /// 1, and no prefix on the identifiers of one column tells them apart in the first
+    /// lines: they would be read as one.
+    TwoKinds,
     /// A column was asked for by a name the header does not have.
     UnknownColumn {
         /// The name asked for.
@@ -221,6 +278,8 @@ impl fmt::Display for TextError {
                 compression,
                 reason,
             } => write!(f, "the {compression} data is damaged ({reason})"),
+            Self::MatrixMarket => f.write_str("it is a Matrix Market file, which is not read yet"),
+            Self::TwoKinds => f.write_str("its first line, % bip, declares two kinds of node"),
             Self::UnknownColumn { name, .. } => write!(f, "it has no column named {name}"),
             Self::NoHeader { name } => {
                 write!(f, "it has no header, so there is no column named {name}")

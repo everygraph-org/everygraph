@@ -63,10 +63,8 @@ fn read_with(bytes: &[u8], options: &TextOptions, tuning: TextTuning) -> Read {
     let reader =
         open_tuned(MemorySource::new(bytes), options, tuning).map_err(|e| e.to_string())?;
     let out = reader.read(|b| b).map_err(|e| e.to_string())?;
-    let layout = Layout {
-        compression: Compression::None,
-        ..reader.layout().clone()
-    };
+    let mut layout = reader.layout().clone();
+    layout.compression = Compression::None;
     Ok((layout, flatten(&out.batches), out.summary))
 }
 
@@ -477,7 +475,6 @@ proptest::proptest! {
             (true, true) => (IdType::String, ""),
         };
         proptest::prop_assert_eq!(layout.ids, ids);
-        proptest::prop_assert_eq!(layout.ids_mixed_sign, negative && above_i64);
         proptest::prop_assert_eq!(layout.ids_note().is_some(), negative && above_i64);
         proptest::prop_assert_eq!(summary.invalid_rows, 0);
         let expected: Vec<_> = rows
@@ -486,6 +483,270 @@ proptest::proptest! {
             .collect();
         let got: Vec<_> = read_rows.into_iter().map(|r| (r.0, r.1)).collect();
         proptest::prop_assert_eq!(got, expected);
+    }
+}
+
+/// A decimal identifier as it is usually written, or with zeros first.
+fn written_id() -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::strategy::Strategy as _;
+    proptest::prop_oneof![
+        8 => decimal_id().prop_map(|v| v.to_string()),
+        1 => "-?0{1,3}[0-9]{0,3}",
+    ]
+}
+
+proptest::proptest! {
+    #![proptest_config(everygraph_oracle::strategies::config(256))]
+
+    /// Two identifiers that are written in two ways are never one, `-0` apart, which is 0:
+    /// a row that is read gives back what is written in it, in the lines that choose the
+    /// type and after them, in either column, quoted or not; and the only other rows are
+    /// invalid ones.
+    #[test]
+    fn a_row_gives_back_its_identifiers_as_they_are_written(
+        rows in proptest::collection::vec([written_id(), written_id()], 1..8),
+        late in proptest::bool::ANY,
+        quoted in proptest::bool::ANY,
+    ) {
+        let quote = if quoted { "\"" } else { "" };
+        let before = if late { 100 } else { 0 };
+        let first = [String::from("1"), String::from("2")];
+        let rows: Vec<_> = std::iter::repeat_n(&first, before).chain(&rows).collect();
+        let text: String = rows
+            .iter()
+            .enumerate()
+            .map(|(i, [s, t])| format!("{quote}{s}{quote},{quote}{t}{quote},{i}\n"))
+            .collect();
+        let options = TextOptions {
+            time: Some(2.into()),
+            time_unit: TimeUnit::Microseconds,
+            ..TextOptions::default()
+        };
+        let (layout, read_rows, summary) = read(text.as_bytes(), &options);
+        for (source, target, _, row, ..) in &read_rows {
+            let row = rows[usize::try_from(row.unwrap()).unwrap()];
+            for (id, written) in [source, target].into_iter().zip(row) {
+                let id = id.trim_start_matches('#');
+                proptest::prop_assert!(id == written || (id, written.as_str()) == ("0", "-0"));
+            }
+        }
+        let invalid = usize::try_from(summary.invalid_rows).unwrap();
+        proptest::prop_assert_eq!(read_rows.len() + invalid, rows.len());
+        proptest::prop_assert!(layout.ids != IdType::String || invalid == 0);
+    }
+}
+
+/// The first lines that hold an identifier with a zero first make both columns text, and
+/// the note says which; after them its row is invalid, and says the same. `0` and `-0`
+/// are integers, and `+1` and `00x` are text of their own.
+#[test]
+fn an_identifier_that_starts_with_a_zero_is_not_an_integer() {
+    let says = |id: &str, integer: &str| {
+        format!("{id} starts with a zero: as an integer it would be {integer}")
+    };
+    let long = format!("0{}", "1".repeat(200));
+    for (id, note) in [
+        ("0", None),
+        ("-0", None),
+        ("00", Some(says("00", "0"))),
+        ("00100", Some(says("00100", "100"))),
+        ("-01", Some(says("-01", "-1"))),
+        ("-00", Some(says("-00", "0"))),
+        (&*long, Some("an identifier starts with a zero".to_owned())),
+        ("+1", None),
+        ("00x", None),
+    ] {
+        for line in [format!("{id},7\n"), format!("7,\"{id}\"\n")] {
+            for header in ["", "zip_from,zip_to\n"] {
+                let text = format!("{header}20121,100\n{line}");
+                let (layout, rows, summary) = read(text.as_bytes(), &TextOptions::default());
+                assert_eq!(layout.ids_note(), note.as_deref(), "{text}");
+                assert_eq!((rows.len(), summary.invalid_rows), (2, 0), "{text}");
+                let integers = matches!(id, "0" | "-0");
+                assert_eq!(layout.ids != IdType::String, integers, "{text}");
+            }
+            let first = "20121,100\n".repeat(100);
+            let text = format!("{first}{line}00,000\n1,x\n");
+            let (layout, _, summary) = read(text.as_bytes(), &TextOptions::default());
+            assert_eq!((layout.ids, layout.ids_note()), (IdType::Integer, None));
+            let problem = &summary.problems[0];
+            let (rows, identifiers) = match &note {
+                Some(note) => {
+                    assert_eq!(problem.kind, ProblemKind::LeadingZero, "{id}");
+                    assert_eq!((problem.line, &problem.to_string()), (101, note), "{id}");
+                    (2, 3)
+                }
+                None => (1, 2),
+            };
+            let zeros = LeadingZeros { rows, identifiers };
+            assert_eq!(summary.leading_zeros, zeros, "{id}");
+            assert_same_everywhere(
+                format!("1,2\n{line}00,000\n").as_bytes(),
+                &TextOptions {
+                    ids: IdType::Integer,
+                    ..TextOptions::default()
+                },
+            );
+        }
+    }
+    // Only the sources and the targets are identifiers.
+    let (layout, rows, _) = read(b"1,2,007,x\n", &TextOptions::default());
+    assert_eq!((layout.ids_note(), &rows[..]), (None, &[int(1, 2)][..]));
+    // Asked for as text, every identifier is kept and there is nothing to say.
+    let text = TextOptions {
+        ids: IdType::String,
+        ..TextOptions::default()
+    };
+    let (layout, rows, _) = read(b"00100,100\n", &text);
+    assert_eq!(layout.ids_note(), None);
+    assert_eq!((&*rows[0].0, &*rows[0].1), ("00100", "100"));
+}
+
+/// A file of two kinds of node is read when a prefix on one column tells them apart, the way
+/// that its refusal gives, and in no other form: one column has only digits, and no
+/// identifier of the other has only digits. A row after the first lines that breaks this is
+/// invalid, whatever the type asked for.
+#[test]
+fn two_kinds_of_node_are_read_when_a_prefix_tells_them_apart() {
+    let open = |rows: &str, ids| {
+        let text = format!("% bip unweighted\n{rows}");
+        let options = TextOptions {
+            ids,
+            ..TextOptions::default()
+        };
+        let source = MemorySource::new(text.into_bytes());
+        TextReader::open_within(source, &options, &Memory::unlimited())
+    };
+    let late = |rows: &str, last: &str| format!("{}{last}\n", rows.repeat(120));
+    for ids in [IdType::Auto, IdType::String] {
+        for rows in [
+            "1 1\n1 2\n2 2\n3 1\n",
+            "n1 n1\nn1 n2\nn2 n2\nn3 n1\n",
+            "u1 f1\nu1 f2\nu2 f2\n",
+            "\"1\" \"1\"\n\"1\" \"2\"\n",
+            "1.0 1.0\n1.0 2.0\n2.0 2.0\n",
+            "-1 -1\n-1 -2\n-2 -2\n",
+            "001 1\n002 1\n",
+            // A prefix that is not on every identifier of its column.
+            "1 1\nf1 1\n",
+            "f1 1\n1 1\n",
+            "1 1\n1 f1\n",
+            "1 f1\n1 1\n",
+            "1 f1\nx f2\n",
+            "x f1\n1 f2\n",
+            "f1 x\nf2 1\n",
+            "",
+        ] {
+            let opened = open(rows, ids);
+            assert!(matches!(opened, Err(TextError::TwoKinds)), "{rows}");
+        }
+        for (rows, last, column) in [
+            ("1 f1\n", "1 1", "column 2"),
+            ("1 f1\n", "f1 1", "column 1"),
+            ("1 f1\n", "x f1", "column 1"),
+            ("u1 1\n", "1 1", "column 1"),
+            ("u1 1\n", "u1 x", "column 2"),
+        ] {
+            let count = |rows: &str| open(rows, ids).unwrap().read(|b| b.len());
+            assert_eq!(count(&rows.repeat(120)).unwrap().summary.rows, 120);
+            let Err(TextError::InvalidRows(summary)) = count(&late(rows, last)) else {
+                panic!("{last} is read after {rows}");
+            };
+            assert_eq!(summary.invalid_rows, 1);
+            let problem = &summary.problems[0];
+            assert_eq!((problem.line, problem.kind), (122, ProblemKind::OtherKind));
+            assert_eq!(problem.column.as_deref(), Some(column), "{rows}{last}");
+        }
+    }
+    // `-` is a prefix as any other: `-0` is not 0.
+    let (layout, rows, _) = read(b"% bip\n0 -0\n0 -1\n1 -1\n1 -0\n", &TextOptions::default());
+    assert_eq!(layout.ids, IdType::String);
+    assert_eq!((&*rows[0].0, &*rows[0].1), ("0", "-0"));
+    let early: String = (1..=120).map(|i| format!("{i},-{i}\n")).collect();
+    let text = format!("% bip\n{early}0,-0\n");
+    let (_, rows, _) = read(text.as_bytes(), &TextOptions::default());
+    assert_eq!((&*rows[120].0, &*rows[120].1), ("0", "-0"));
+    // An empty field says nothing of its column, and is what is wrong with its row.
+    let text = format!("1,f1\n,f2\n{},f1\n", "2,f2\n".repeat(120));
+    let reader = open(&text, IdType::Auto).unwrap();
+    let Err(TextError::InvalidRows(summary)) = reader.read(|b| b.len()) else {
+        panic!("empty identifiers are read");
+    };
+    let problems = summary.problems.iter().map(|p| (p.line, p.kind));
+    let empty = [3, 124].map(|line| (line, ProblemKind::Empty));
+    assert_eq!(problems.collect::<Vec<_>>(), empty);
+    // A row that holds the words is a row.
+    let rows = read(b"1 % bip\n1 1\n", &TextOptions::default()).1;
+    assert_eq!(rows.len(), 2);
+}
+
+/// A first line that declares Matrix Market or two kinds of node (KONECT's `% bip`) is
+/// refused when the text is opened, whatever its case, its line end, a byte order mark, its
+/// compression and what was asked of its columns. A comment that only looks like one, and
+/// one that is not on the first line, is a comment.
+#[test]
+fn a_first_line_of_another_format_is_refused_and_a_comment_is_not() {
+    let sizes = "4 9 3\n1 2 1\n2 3 1\n4 9 1\n";
+    let bom = "\u{feff}";
+    for (first, refused) in [
+        (
+            "%%MatrixMarket matrix coordinate real general\n",
+            Some("market"),
+        ),
+        (
+            "%%matrixmarket MATRIX coordinate pattern symmetric\r\n",
+            Some("market"),
+        ),
+        ("%%MATRIXMARKET\n", Some("market")),
+        (
+            "%%MatrixMarket\tmatrix array real general\n",
+            Some("market"),
+        ),
+        ("% bip unweighted\n", Some("kinds")),
+        ("% BIP Weighted\r\n", Some("kinds")),
+        ("%\tbip\n", Some("kinds")),
+        ("%bip posweighted\n", Some("kinds")),
+        ("% sym unweighted\n", None),
+        ("% asym positive\n", None),
+        ("% bipartite unweighted\n", None),
+        ("% bip is the short name of the paper\n", None),
+        ("% bip two words\n", None),
+        ("# bip unweighted\n", None),
+        ("% MatrixMarket matrix coordinate\n", None),
+        ("%%MatrixMarketing data\n", None),
+        ("% From SuiteSparse, once %%MatrixMarket\n", None),
+        ("% sym unweighted\n% bip unweighted\n", None),
+        ("", None),
+    ] {
+        for mark in ["", bom] {
+            let text = format!("{mark}{first}{sizes}").into_bytes();
+            let encoded = [gzip(&text), zstd_frames(&text, 11), text];
+            let named = TextOptions {
+                header: Header::Absent,
+                comments: vec![b'#', b'%'],
+                ids: IdType::String,
+                ..TextOptions::default()
+            };
+            for bytes in &encoded {
+                for options in [&TextOptions::default(), &named] {
+                    let opened = TextReader::open_within(
+                        MemorySource::new(&bytes[..]),
+                        options,
+                        &Memory::unlimited(),
+                    );
+                    let found = match opened {
+                        Err(TextError::MatrixMarket) => Some("market"),
+                        Err(TextError::TwoKinds) => Some("kinds"),
+                        opened => {
+                            let rows = opened.unwrap().read(|b| b.len()).unwrap().summary.rows;
+                            assert_eq!(rows, 4, "{first:?}");
+                            None
+                        }
+                    };
+                    assert_eq!(found, refused, "{first:?}");
+                }
+            }
+        }
     }
 }
 
@@ -871,7 +1132,11 @@ fn zstd_frames_of_every_level_and_strategy_are_read() {
             let mut decoder = ruzstd::decoding::StreamingDecoder::new(&mut rest).unwrap();
             std::io::Read::read_to_end(&mut decoder, &mut plain).unwrap();
         }
-        let options = TextOptions::default();
+        // Some of its numbers start with a zero.
+        let options = TextOptions {
+            ids: IdType::String,
+            ..TextOptions::default()
+        };
         let read = read_with(&frames, &options, TEXT_TUNING);
         assert_eq!(read, read_with(&plain, &options, TEXT_TUNING), "{path:?}");
         assert!(
