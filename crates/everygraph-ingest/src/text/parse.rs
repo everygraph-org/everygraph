@@ -298,6 +298,11 @@ pub(super) fn decimal(b: &[u8]) -> Result<u64, ProblemKind> {
     }
 }
 
+/// Whether an identifier has digits and nothing else.
+pub(super) fn is_digits(b: &[u8]) -> bool {
+    !b.is_empty() && b.iter().all(u8::is_ascii_digit)
+}
+
 /// An identifier read as a decimal integer below 2^64: one that starts with a zero, but
 /// `0`, is refused, since it is another identifier than the integer without the zero.
 pub(super) fn unsigned(b: &[u8]) -> Result<u64, ProblemKind> {
@@ -446,6 +451,8 @@ pub(super) struct CompiledLayout {
     comments: Vec<u8>,
     expected: Expected,
     ids: IdType,
+    /// [`Layout::digits`].
+    digits: Option<usize>,
     time_unit: TimeUnit,
     source: usize,
     target: usize,
@@ -486,6 +493,7 @@ impl CompiledLayout {
             comments: options.comments.clone(),
             expected,
             ids: layout.ids,
+            digits: layout.digits,
             time_unit: options.time_unit,
             source: layout.source,
             target: layout.target,
@@ -686,6 +694,13 @@ impl CompiledLayout {
             let field = fields[column];
             (kind, Some(column), Some(field.start..field.end))
         };
+        if let Some(digits) = self.digits {
+            for c in [self.source, self.target] {
+                if is_digits(fields[c].value(line)) != (c == digits) {
+                    return Err(at(c, ProblemKind::OtherKind));
+                }
+            }
+        }
         self.id(line, fields[self.source], &mut batch.source)
             .map_err(|k| at(self.source, k))?;
         self.id(line, fields[self.target], &mut batch.target)

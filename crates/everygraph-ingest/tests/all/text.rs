@@ -602,32 +602,60 @@ fn an_identifier_that_starts_with_a_zero_is_not_an_integer() {
     assert_eq!((&*rows[0].0, &*rows[0].1), ("00100", "100"));
 }
 
-/// A file of two kinds of node is read once a prefix on one column, or on both, tells them
-/// apart, the way that its refusal gives; identifiers asked for as text do not, nor a file
-/// with no row in its first lines.
+/// A file of two kinds of node is read when a prefix on one column tells them apart, the way
+/// that its refusal gives, and in no other form: one column has only digits, and no
+/// identifier of the other has only digits. A row after the first lines that breaks this is
+/// invalid, whatever the type asked for.
 #[test]
 fn two_kinds_of_node_are_read_when_a_prefix_tells_them_apart() {
-    for (rows, ids, read) in [
-        ("1 f1\n2 f1\n1 f2\n", IdType::Auto, true),
-        ("u1 1\nu2 1\nu1 2\n", IdType::Auto, true),
-        ("u1 f1\nu2 f1\nu1 f2\n", IdType::String, true),
-        ("1 1\n2 1\n1 2\n", IdType::String, false),
-        ("1 f1\n2 1\n1 2\n", IdType::Auto, false),
-        ("001 1\n002 1\n1 2\n", IdType::Auto, false),
-        ("", IdType::Auto, false),
-    ] {
+    let open = |rows: &str, ids| {
         let text = format!("% bip unweighted\n{rows}");
         let options = TextOptions {
             ids,
             ..TextOptions::default()
         };
-        let source = MemorySource::new(text.as_bytes());
-        match TextReader::open_within(source, &options, &Memory::unlimited()) {
-            Ok(reader) => {
-                assert!(read, "{text}");
-                assert_eq!(reader.read(|b| b.len()).unwrap().summary.rows, 3);
-            }
-            Err(e) => assert!(!read && matches!(e, TextError::TwoKinds), "{text}: {e}"),
+        let source = MemorySource::new(text.into_bytes());
+        TextReader::open_within(source, &options, &Memory::unlimited())
+    };
+    let late = |rows: &str, last: &str| format!("{}{last}\n", rows.repeat(120));
+    for ids in [IdType::Auto, IdType::String] {
+        for rows in [
+            "1 1\n1 2\n2 2\n3 1\n",
+            "n1 n1\nn1 n2\nn2 n2\nn3 n1\n",
+            "u1 f1\nu1 f2\nu2 f2\n",
+            "\"1\" \"1\"\n\"1\" \"2\"\n",
+            "1.0 1.0\n1.0 2.0\n2.0 2.0\n",
+            "-1 -1\n-1 -2\n-2 -2\n",
+            "001 1\n002 1\n",
+            // A prefix that is not on every identifier of its column.
+            "1 1\nf1 1\n",
+            "f1 1\n1 1\n",
+            "1 1\n1 f1\n",
+            "1 f1\n1 1\n",
+            "1 f1\nx f2\n",
+            "x f1\n1 f2\n",
+            "f1 x\nf2 1\n",
+            "",
+        ] {
+            let opened = open(rows, ids);
+            assert!(matches!(opened, Err(TextError::TwoKinds)), "{rows}");
+        }
+        for (rows, last, column) in [
+            ("1 f1\n", "1 1", "column 2"),
+            ("1 f1\n", "f1 1", "column 1"),
+            ("1 f1\n", "x f1", "column 1"),
+            ("u1 1\n", "1 1", "column 1"),
+            ("u1 1\n", "u1 x", "column 2"),
+        ] {
+            let count = |rows: &str| open(rows, ids).unwrap().read(|b| b.len());
+            assert_eq!(count(&rows.repeat(120)).unwrap().summary.rows, 120);
+            let Err(TextError::InvalidRows(summary)) = count(&late(rows, last)) else {
+                panic!("{last} is read after {rows}");
+            };
+            assert_eq!(summary.invalid_rows, 1);
+            let problem = &summary.problems[0];
+            assert_eq!((problem.line, problem.kind), (122, ProblemKind::OtherKind));
+            assert_eq!(problem.column.as_deref(), Some(column), "{rows}{last}");
         }
     }
     // A row that holds the words is a row.
@@ -665,6 +693,7 @@ fn a_first_line_of_another_format_is_refused_and_a_comment_is_not() {
         ("% asym positive\n", None),
         ("% bipartite unweighted\n", None),
         ("% bip is the short name of the paper\n", None),
+        ("% bip two words\n", None),
         ("# bip unweighted\n", None),
         ("% MatrixMarket matrix coordinate\n", None),
         ("%%MatrixMarketing data\n", None),

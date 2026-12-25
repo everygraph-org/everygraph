@@ -3,7 +3,7 @@
 //! The layout of an input, from its first bytes.
 
 use super::output::leading_zero;
-use super::parse::{Field, each_field, is_skippable, signed, unsigned};
+use super::parse::{Field, each_field, is_digits, is_skippable, signed, unsigned};
 use super::{
     ColumnSelector, Compression, Delimiter, Header, IdType, Layout, ProblemKind, TextError,
     TextOptions, find, widen,
@@ -61,25 +61,33 @@ fn declares_two_kinds(first: &[u8]) -> bool {
     words.next().is_some_and(bip) && words.count() <= 1
 }
 
-/// Whether the sources and the targets of `rows` are told apart by how they are written:
-/// not both have integers, which count from 1 on each side.
-fn told_apart(
+/// Of the columns `source` and `target` of a file of two kinds of node, the one that has
+/// digits only, when a prefix tells the two apart: every row has only digits there, and
+/// none has only digits in the other.
+fn column_of_digits(
     rows: &[(usize, &[u8])],
     delimiter: Option<u8>,
     source: usize,
     target: usize,
-) -> bool {
-    let (mut sources, mut targets) = (false, false);
+) -> Option<usize> {
+    let columns = [source, target];
+    let (mut every, mut some) = ([true; 2], [false; 2]);
     for (_, line) in rows {
         let mut at = 0;
         fields(line, delimiter, |f| {
-            let integer = f.value(line).iter().all(u8::is_ascii_digit);
-            sources |= at == source && integer;
-            targets |= at == target && integer;
+            for k in 0..2 {
+                if at == columns[k] {
+                    let digits = is_digits(f.value(line));
+                    every[k] &= digits;
+                    some[k] |= digits;
+                }
+            }
             at += 1;
         });
     }
-    !rows.is_empty() && !(sources && targets)
+    (0..2)
+        .find(|&k| every[k] && some[k] && !some[1 - k])
+        .map(|k| columns[k])
 }
 
 /// Settles the layout from `sample`, the first bytes of the decompressed text
@@ -179,9 +187,12 @@ pub(super) fn detect(
         ),
     };
     let (source, target) = (resolve(&source)?, resolve(&target)?);
-    if declares_two_kinds(first) && !told_apart(rows, byte, source, target) {
-        return Err(TextError::TwoKinds);
-    }
+    let digits = if declares_two_kinds(first) {
+        let column = column_of_digits(rows, byte, source, target);
+        Some(column.ok_or(TextError::TwoKinds)?)
+    } else {
+        None
+    };
     let optional = |c: &Option<ColumnSelector>| c.as_ref().map(resolve).transpose();
     let weight = optional(&options.weight)?;
     let time = optional(&options.time)?;
@@ -208,6 +219,7 @@ pub(super) fn detect(
             extra,
             ids,
             ids_note,
+            digits,
         },
         data_start: widen(data_start),
         lines_before,

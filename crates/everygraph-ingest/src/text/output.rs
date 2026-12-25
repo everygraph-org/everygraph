@@ -73,6 +73,10 @@ pub enum ProblemKind {
     /// The field is a decimal integer that starts with a zero (`00100`, `-01`, not `0` or
     /// `-0`), in a column of integers: `100` is another identifier.
     LeadingZero,
+    /// In a file of two kinds of node, the field has digits only and those of its column
+    /// in the first lines do not, or the other way round: it may name a node of the other
+    /// kind.
+    OtherKind,
     /// The field is not a hexadecimal integer.
     NotHex,
     /// The integer does not fit in 64 bits.
@@ -140,6 +144,11 @@ impl fmt::Display for Problem {
                 let id = self.span.clone().and_then(|span| self.excerpt.get(span));
                 f.write_str(&leading_zero(id))
             }
+            ProblemKind::OtherKind => write!(
+                f,
+                "{column} is not written as in the first lines, which tell the two kinds of node \
+                 apart"
+            ),
             ProblemKind::NotHex => write!(f, "{column} is not a hexadecimal integer"),
             ProblemKind::TooLarge => write!(f, "{column} is larger than {}", u64::MAX),
             ProblemKind::OutsideI64 => {
@@ -172,11 +181,11 @@ pub(super) fn leading_zero(id: Option<&[u8]>) -> String {
     format!("{id} starts with a zero: as an integer it would be {integer}")
 }
 
-/// How many identifiers start with a zero in a column of integers
-/// ([`ProblemKind::LeadingZero`]), and in how many invalid rows.
+/// The rows refused for an identifier that starts with a zero in a column of integers
+/// ([`ProblemKind::LeadingZero`]), and those identifiers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeadingZeros {
-    /// The rows, each invalid for that.
+    /// The rows.
     pub rows: u64,
     /// The identifiers, one or two in each of these rows.
     pub identifiers: u64,
@@ -198,7 +207,7 @@ pub struct Summary {
     pub rows: u64,
     /// Invalid rows.
     pub invalid_rows: u64,
-    /// Of the invalid rows, those with an identifier that starts with a zero.
+    /// Of the invalid rows, those refused for an identifier that starts with a zero.
     pub leading_zeros: LeadingZeros,
     /// The first [`TextOptions::max_problems`] problems, in line order.
     pub problems: Vec<Problem>,
@@ -229,8 +238,9 @@ pub enum TextError {
     },
     /// A Matrix Market file, whose line of sizes would be read as an edge.
     MatrixMarket,
-    /// The first line declares two kinds of node (KONECT's `% bip`), and both columns have
-    /// integers, which count from 1 on each side: they would be read as one.
+    /// The first line declares two kinds of node (KONECT's `% bip`), which both count from
+    /// 1, and no prefix on the identifiers of one column tells them apart in the first
+    /// lines: they would be read as one.
     TwoKinds,
     /// A column was asked for by a name the header does not have.
     UnknownColumn {

@@ -207,6 +207,9 @@ pub struct Layout {
     /// Why [`IdType::Auto`] chose [`IdType::String`] for a column of decimal integers.
     /// The dictionary then keeps every key as text, so that none is an invalid row.
     pub(super) ids_note: Option<String>,
+    /// In a file of two kinds of node, the column of the source or the target that has
+    /// digits only: every row has only digits there, and not in the other.
+    pub(super) digits: Option<usize>,
 }
 
 impl Layout {
