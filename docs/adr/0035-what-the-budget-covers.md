@@ -358,6 +358,15 @@ goes, and verified on named systems.**
   from a file of 4 to 8 GB up, and on 16 threads from 12 to 22 GB (arithmetic: a
   margin of 18.9 MB and of 50.3 MB against `m / 235` for both terms and `m / 435` for
   the index).
+- **The kept blocks beside a call's reserve** (exploratory, PR 979; a loaded host; one
+  process alone in a control group whose limit is the budget, the file out of the page
+  cache). PageRank, 2 iterations, on wdc-host-2012 (a file of 10.9 GB) on the map on 8
+  threads at 3,425,599,097 bytes, a threshold that the planner names, 50 runs of each
+  version in turn. While the root held only the process's part of the reserve, the
+  kernel killed 8 runs: the anonymous peak was 3,388.1 to 3,397.9 MB beside 29.3 to
+  30.2 MB of the kernel's memory, where the budget less the call's reserve is
+  3,339.2 MB. With the whole reserve held it killed none, and the anonymous peak was
+  3,231.2 to 3,240.7 MB beside a ledger's peak of 3,229.0 to 3,238.2 MB.
 - **The monitor's readings come early.** On the tracer's Leiden case under 16 GiB the
   file refaults passed the file's size at 65.6 s and the kill came at 559.8 s
   (#566, the replay of 2026-12-06; one run).
@@ -369,10 +378,6 @@ goes, and verified on named systems.**
 
 Not measured:
 
-- The kept blocks in the room of a call's reserve. The product's root holds back only the
-  process's 16 MiB, so the ledger and the kept blocks can take the threads' part and the
-  two terms. The suite's root holds back the whole reserve and cannot show it
-  (#916).
 - Any file system but ext4, any Linux kernel but 6.12 at scale, pages above 4 KiB on
   Linux, a file above 10.7 GB.
 - What a streamed plan still maps (its indexes), and the index that a buffered window
