@@ -733,6 +733,11 @@ fn whole(
         "not its sibling",
         poke(small, "regions.partner", 2, &2_u32.to_le_bytes()),
     );
+    raw(
+        "partner-of-the-root",
+        "not its sibling",
+        poke(small, "regions.partner", 0, &1_u32.to_le_bytes()),
+    );
     // The map order.
     raw(
         "order-swap",
@@ -832,8 +837,79 @@ fn whole(
     let mut fewer = small.clone();
     fewer.info.edges -= 1;
     raw("pairs-above-the-edges", "every pair of the map", fewer);
-    raw("parent-after-its-child", "breadth first", {
-        poke(small, "regions.parent", 1, &2_u32.to_le_bytes())
+    // Each rule of the region table broken in a tree that keeps the others.
+    type Rows = &'static [(u32, RegionKind, u64)];
+    use RegionKind::{Community, Other, Root, Subcommunity, Super};
+    let trees: [(&str, &str, Rows); 11] = [
+        ("root-under-1", "not the root", &[(1, Root, 9)]),
+        ("root-of-another-kind", "not the root", &[(0, Super, 9)]),
+        (
+            "parent-after-its-child",
+            "breadth first",
+            &[(0, Root, 9), (2, Community, 5), (0, Community, 4)],
+        ),
+        (
+            "parent-of-itself",
+            "breadth first",
+            &[(0, Root, 9), (1, Community, 5)],
+        ),
+        (
+            "root-under-the-root",
+            "breadth first",
+            &[(0, Root, 9), (0, Root, 5)],
+        ),
+        (
+            "parents-backwards",
+            "breadth first",
+            &[
+                (0, Root, 9),
+                (0, Community, 5),
+                (1, Subcommunity, 3),
+                (0, Community, 2),
+            ],
+        ),
+        (
+            "larger-sibling-after",
+            "breadth first",
+            &[(0, Root, 9), (0, Community, 4), (0, Community, 5)],
+        ),
+        (
+            "children-of-too-many",
+            "more nodes than it",
+            &[(0, Root, 9), (0, Community, 5), (0, Community, 5)],
+        ),
+        (
+            "super-in-a-community",
+            "breaks a rule",
+            &[(0, Root, 9), (0, Community, 5), (1, Super, 5)],
+        ),
+        (
+            "other-in-a-full-map",
+            "breaks a rule",
+            &[(0, Root, 9), (0, Other, 5)],
+        ),
+        (
+            "region-of-no-node",
+            "breaks a rule",
+            &[(0, Root, 9), (0, Community, 0)],
+        ),
+    ];
+    for (name, what, rows) in trees {
+        raw(name, what, Raw::of(&bare(rows), 64));
+    }
+    raw("root-of-fewer-nodes", "not the root", {
+        poke(
+            small,
+            "regions.nodes",
+            0,
+            &(small.info.nodes - 1).to_le_bytes(),
+        )
+    });
+    raw("community-merged", "§ 5.3", {
+        let at = (1..)
+            .find(|&i| at::<4>(small, "regions.merged", i) == [0; 4])
+            .unwrap();
+        poke(small, "regions.merged", at, &1_u32.to_le_bytes())
     });
     // Two linked nodes, and lists that are not theirs.
     for (name, what, offsets) in [

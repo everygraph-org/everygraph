@@ -163,6 +163,15 @@ fn the_census_finds_each_planted_fault() {
     assert!(other.as_mut().unwrap().add(&map.tiles[0]).is_err());
 }
 
+/// The matrix of siblings is optional: without it, what joins two children is not known.
+#[test]
+fn a_map_without_a_matrix_passes() {
+    for mut map in [pyramid(1, 2), directed()] {
+        map.arrays.retain(|name, _| !name.contains("matrix"));
+        verify(map.write(64)).unwrap();
+    }
+}
+
 #[test]
 fn a_region_covers_a_tile_from_its_first_zoom_on() {
     verify(covered_from(1).build()).unwrap();
