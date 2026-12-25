@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 [build-system]
-requires = ["maturin>=1.9,<2"]
+# The first with the file names of the `abi3t` stable ABI (PEP 803) as Python 3.15 has them.
+requires = ["maturin>=1.16,<2"]
 build-backend = "maturin"
 
 [project]
@@ -20,6 +21,41 @@ test = ["pytest>=8", "networkx>=3.2", "pyarrow>=14", "polars>=1.0", "pandas>=2.0
 [tool.maturin]
 python-source = "python"
 module-name = "everygraph._native"
+
+# The wheels of a release (`.github/workflows/wheels.yml`), run from the repository's root.
+# `cp310-*` builds `cp310-abi3`; the builds of later CPythons with a GIL find that wheel and
+# only test it; `cp315t-*` builds `cp315-abi3.abi3t` (DESIGN D19).
+[tool.cibuildwheel]
+build = ["cp31?-*", "cp315t-*"]
+archs = ["native"]
+before-all = "python3 tools/wheel_inputs.py"
+before-build = "pip install maturin==1.16.0"
+build-frontend = { name = "build", args = ["--no-isolation"] }
+environment = { CARGO_PROFILE_RELEASE_STRIP = "symbols", MATURIN_PEP517_ARGS = "--locked" }
+test-command = "python {project}/tools/check_wheel.py run"
+
+[tool.cibuildwheel.linux]
+# The containers have no Rust; `rustup` installs the release of rust-toolchain.toml.
+before-all = [
+    "curl --retry 5 --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none",
+    "rustup toolchain install",
+    "python3 tools/wheel_inputs.py",
+]
+inherit.environment = "append"
+environment = { PATH = "$HOME/.cargo/bin:$PATH" }
+
+[tool.cibuildwheel.macos]
+inherit.environment = "append"
+environment = { MACOSX_DEPLOYMENT_TARGET = "11.0" }
+
+[tool.cibuildwheel.windows]
+before-all = "python tools/wheel_inputs.py"
+
+[[tool.cibuildwheel.overrides]]
+# abi3audit does not know `abi3t` yet (https://github.com/pypa/abi3audit/issues/215): it
+# takes the module's entry point of PEP 793 for a violation.
+select = "cp315t-*"
+audit-command = ""
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
