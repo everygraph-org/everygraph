@@ -971,9 +971,7 @@ fn parse_step(text: &str, summary: bool, chosen: &RangeInclusive<u64>) -> Result
     let (mut key, mut keys) = (String::new(), 0);
     each(text, |k, _| {
         keys += 1;
-        if keys == 1 {
-            k.clone_into(&mut key);
-        }
+        k.clone_into(&mut key);
         Ok(())
     })?;
     if keys != 1 {

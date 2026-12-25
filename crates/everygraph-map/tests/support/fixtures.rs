@@ -175,11 +175,18 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         payload.extend(8_u64.to_le_bytes());
         payload.extend([3, 0, 0, 0, 0, 0, 0, 0]);
     }
+    // The amounts of the links are optional, for each measure.
+    let mut no_amounts = directed();
+    for way in ["out", "in"] {
+        let name = format!("measures.m1.links.{way}");
+        no_amounts.arrays.remove(&name).unwrap();
+    }
     let mut two_levels = Raw::of(&pyramid(1, 5), 64);
     two_levels.leaves = (16, 5);
     vec![
         ("full", full.build()),
         ("directed", directed().write(7)),
+        ("directed-no-amounts", no_amounts.write(7)),
         ("grouped", grouped().write(5)),
         ("placed", placed().write(9)),
         ("summary", summary(self::full(), 5).write(7)),
@@ -543,6 +550,19 @@ fn counted(out: &mut Refused, small: &Raw) {
         out.push(edited(small, name, what, path, Some(value)));
     }
     out.push(edited(small, "no-pairs", "pairs", "measures/1", None));
+    let more = json!({"name": "more", "kind": "pairs", "type": "uint64"});
+    let mut two = small
+        .clone()
+        .json(|m| m["measures"].as_array_mut().unwrap().push(more));
+    for array in ["internal", "external", "matrix"] {
+        let bytes = two.data(&format!("measures.m2.{array}")).to_vec();
+        two = with_data(&two, &format!("measures.more.{array}"), 4, 8, &bytes);
+    }
+    out.push((
+        "two-of-pairs".into(),
+        "one measure of kind pairs",
+        two.build(),
+    ));
 }
 
 /// Metadata that does not go with the kind of map.
@@ -718,6 +738,12 @@ fn listed(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw, summary
         "is not of this map",
         with_data(small, "measures.m2.links", 4, 8, &[0; 8]),
     );
+    for (name, array) in [
+        ("links-that-leave", "measures.m1.links.in"),
+        ("links-that-enter", "measures.m1.links.out"),
+    ] {
+        raw(name, "is missing", without(directed, array));
+    }
     raw(
         "summary-with-nodes",
         "a summary map holds the array",

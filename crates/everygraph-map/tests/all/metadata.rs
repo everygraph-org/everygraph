@@ -81,7 +81,8 @@ fn the_metadata_takes_what_its_limits_allow() {
     let step = json!([{"window": {"column": "at", "unit": null, "from": "-5", "to": "-5"}}]);
     let raw = Raw::of(&directed(), 64).json(|m| m["source"]["view"] = step);
     open(raw.build()).unwrap();
-    let kinds: Vec<String> = (0..256).map(|i| i.to_string()).collect();
+    let mut kinds: Vec<String> = (0..255).map(|i| i.to_string()).collect();
+    kinds.push("é".repeat(512));
     let bytes = 8 * 256 * small.info.regions as usize;
     let raw = small
         .clone()
@@ -106,6 +107,36 @@ fn the_metadata_takes_what_its_limits_allow() {
             .json(|m| m["layers"]["l1"]["origin"]["type"] = kind.into());
         let unknown = open(raw.build()).unwrap().metadata().unknown();
         assert_eq!(unknown.is_empty(), known, "{kind}: {unknown:?}");
+    }
+}
+
+/// A summary map may have any value beside the names that it leaves out, and is refused
+/// for them however many it has, wherever they are.
+#[test]
+fn a_summary_map_is_refused_for_each_fingerprint_and_for_two() {
+    let summary = Raw::of(&summary(full(), 5), 64);
+    let with = |places: &[(&str, serde_json::Value)]| {
+        let raw = summary.clone().json(|m| {
+            for (place, value) in places {
+                *m.pointer_mut(place).unwrap() = value.clone();
+            }
+        });
+        open(raw.build())
+    };
+    let layout = |more: serde_json::Value| json!({"kind": "nested-discs", "of": more});
+    let any = json!([null, true, 1, -1, 1.5, "digest", {"a": []}, 1e300]);
+    with(&[("/source/layout", layout(any))]).unwrap();
+    let origin = json!({"from": "column", "name": "a", "digest": 1});
+    for places in [
+        vec![("/source/layout", layout(json!([{"key": 1}, {"key": 1}])))],
+        vec![("/source/layout", layout(json!({"key": 1, "digest": 1})))],
+        vec![("/source/layout", layout(json!({"key": {"key": 1}})))],
+        vec![
+            ("/layers/l1/origin", origin.clone()),
+            ("/layers/l2/origin", origin),
+        ],
+    ] {
+        refused(with(&places), "an identity, a key or a digest");
     }
 }
 

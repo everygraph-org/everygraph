@@ -130,7 +130,11 @@ fn each_rule(
         let matrix = need(pairs.is_some());
         let linked = optional(links.is_some() && m.kind != MeasureKind::Pairs);
         // The amounts of links that leave a node come with those that enter it.
-        let both = need(linked == Optional && count(&named("links.out")).is_some());
+        let one = ["links.out", "links.in"].map(|a| count(&named(a)).is_some());
+        let both = match linked {
+            Optional if one.contains(&true) => Required,
+            linked => linked,
+        };
         for (array, this_way, wanted, count) in [
             ("internal", true, Required, each),
             ("external", !directed, Required, each),
@@ -140,7 +144,7 @@ fn each_rule(
             ("in", directed, Required, each),
             ("matrix.out", directed, matrix, pairs),
             ("matrix.in", directed, matrix, pairs),
-            ("links.out", directed, linked, links),
+            ("links.out", directed, both, links),
             ("links.in", directed, both, links),
         ] {
             let wanted = if this_way { wanted } else { Never };

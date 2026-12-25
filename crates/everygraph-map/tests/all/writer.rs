@@ -231,7 +231,9 @@ fn a_write_that_fails_at_any_byte_leaves_no_map() {
         let clean = Faulty::new(Mem::new(Vec::new()), FaultPlan::NONE);
         let done = map.write_into(clean, 64).unwrap();
         let ops = done.ops();
+        let durable = done.durable().to_vec();
         let whole = done.into_inner().into_inner();
+        assert!(durable == whole, "a write after the last sync");
         verify(whole.clone()).unwrap();
         // The head, cut at any byte: the rest of it reads as the zeros of the hole.
         for cut in 0..16_384 {
