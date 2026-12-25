@@ -15,7 +15,9 @@ run"). 2026-12-24, by #916 (freed small blocks held): the no-OOM suite compares 
 process's anonymous memory with the ledger and the kept blocks at the same moment
 (decision 5). 2026-12-25, by the same issue: the kept blocks leave room for the whole
 reserve of each call, not for the process's part alone (decision 5; Evidence, "The kept
-blocks beside a call's reserve"); no term and no smallest budget changes
+blocks beside a call's reserve"); no term and no smallest budget changes. The same day,
+by the same issue: a kept block counts with its page tables (decision 5; Evidence, "The
+page tables of the kept blocks"); no term and no smallest budget changes
 
 ## Context
 
@@ -153,9 +155,11 @@ goes, and verified on named systems.**
    Those blocks are inside the budget less the reserve: the root ledger holds the
    process's part of the reserve, and from a call's admission the rest of the call's
    (its threads and the two terms), and has blocks given back before what it holds and
-   they would pass its limit. The term of the page tables counts the most that the call
-   can hold within its budget, not the peak of its plan, where an elastic holder is at
-   its least. When the call ends, its threads' part goes; what the file holds (decision
+   they would pass its limit. A block counts there with its page tables, by the function
+   that the reserve's term uses: that term counts those of the call's own ledger, and
+   under a budget far above it the blocks hold more. The term of the page tables counts
+   the most that the call can hold within its budget, not the peak of its plan, where an
+   elastic holder is at its least. When the call ends, its threads' part goes; what the file holds (decision
    3) stays held until the call's result is dropped. In every cell of the validation
    matrix it is checked by the anonymous peak against the budget ("the process within
    its budget").
@@ -370,6 +374,15 @@ goes, and verified on named systems.**
   30.2 MB of the kernel's memory, where the budget less the call's reserve is
   3,339.2 MB. With the whole reserve held it killed none, and the anonymous peak was
   3,231.2 to 3,240.7 MB beside a ledger's peak of 3,229.0 to 3,238.2 MB.
+- **The page tables of the kept blocks** (exploratory, PR 988; a loaded host; one process
+  alone in a control group whose limit is the budget, 1 thread). A call fills a budget of
+  12 GB with arrays of 50 MB and ends; the next, with a ledger of 1.7 GB, fills arrays 2
+  MiB larger, which reuse none. While the blocks counted without their page tables, the
+  kernel killed 3 runs of 3 at the second call's eighth array, with 11.55 GB kept,
+  11,974 MB of anonymous memory and 23.8 MB of page tables; counted with them, none of 3
+  (runs of the two in turn). With the process's 16 MiB and the thread's 2 MiB filled but
+  1 MiB, a budget of 1.09 GB is enough: 166 of 166 killed, and none of 166
+  (`crates/everygraph-memtest/tests/cgroup.rs`).
 - **The monitor's readings come early.** On the tracer's Leiden case under 16 GiB the
   file refaults passed the file's size at 65.6 s and the kill came at 559.8 s
   (#566, the replay of 2026-12-06; one run).

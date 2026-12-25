@@ -15,8 +15,8 @@
 use std::alloc::Layout;
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Memory, MemoryKind, NodeArray};
-use everygraph_io::{KEPT_BLOCKS, LARGE_BLOCK, PAGES};
+use everygraph_core::{Budget, Memory, MemoryKind, NodeArray, page_tables};
+use everygraph_io::{KEPT_BLOCKS, LARGE_BLOCK, PAGES, kept_blocks};
 
 const MIB: usize = 1 << 20;
 
@@ -48,10 +48,12 @@ fn freed_blocks_are_reused_and_counted_by_the_root() {
     unsafe { first.as_ptr().write_bytes(7, MIB) };
     // SAFETY: allocated above with this layout, not used again.
     unsafe { pages.deallocate(first, layout(MIB)) };
-    assert_eq!(PAGES.kept(), MIB as u64);
+    assert_eq!(kept_blocks(), MIB as u64);
+    let with_tables = MIB as u64 + page_tables(MIB as u64);
+    assert_eq!(PAGES.kept(), with_tables, "a root counts its page tables");
     let again = pages.allocate_zeroed(layout(MIB)).unwrap().cast::<u8>();
     assert_eq!(again, first);
-    assert_eq!(PAGES.kept(), 0);
+    assert_eq!(kept_blocks(), 0);
     // SAFETY: the block is 1 MiB and live.
     let bytes = unsafe { std::slice::from_raw_parts(again.as_ptr(), MIB) };
     assert!(bytes.iter().all(|&b| b == 0));
@@ -64,30 +66,30 @@ fn freed_blocks_are_reused_and_counted_by_the_root() {
     let big = pages.allocate(layout(4 * MIB)).unwrap().cast::<u8>();
     // SAFETY: allocated above, not used again.
     unsafe { pages.deallocate(big, layout(4 * MIB)) };
-    assert_eq!(PAGES.kept(), 5 * MIB as u64);
+    assert_eq!(kept_blocks(), 5 * MIB as u64);
     let cut = pages.allocate(layout(LARGE_BLOCK)).unwrap().cast::<u8>();
     if cfg!(miri) {
-        assert_eq!(PAGES.kept(), 5 * MIB as u64);
+        assert_eq!(kept_blocks(), 5 * MIB as u64);
     } else {
         assert_eq!(
             cut, first,
             "the 1 MiB block is the smallest that holds 128 KiB"
         );
-        assert_eq!(PAGES.kept(), 4 * MIB as u64);
+        assert_eq!(kept_blocks(), 4 * MIB as u64);
     }
     // SAFETY: allocated above with this layout, not used again.
     unsafe { pages.deallocate(cut, layout(LARGE_BLOCK)) };
 
     // A block of 2 MiB or more is reused too: it starts on a huge page.
-    let before = PAGES.kept();
+    let before = kept_blocks();
     let again = pages.allocate(layout(4 * MIB)).unwrap().cast::<u8>();
     assert_eq!(again, big);
-    assert_eq!(PAGES.kept(), before - 4 * MIB as u64);
+    assert_eq!(kept_blocks(), before - 4 * MIB as u64);
     // SAFETY: allocated above with this layout, not used again.
     unsafe { pages.deallocate(again, layout(4 * MIB)) };
     // Giving back unmaps the largest kept blocks first, and no more than it is asked.
     PAGES.give_back(4 * MIB as u64);
-    assert_eq!(PAGES.kept(), before - 4 * MIB as u64);
+    assert_eq!(kept_blocks(), before - 4 * MIB as u64);
 
     // A mapped block grows and keeps its bytes on every Unix; where the kernel moves
     // maps (Linux), by moving its pages, leaving no block behind. A fresh block maps its
@@ -102,7 +104,7 @@ fn freed_blocks_are_reused_and_counted_by_the_root() {
     let kept_bytes = unsafe { std::slice::from_raw_parts(grown.cast::<u8>().as_ptr(), MIB) };
     assert!(kept_bytes.iter().all(|&b| b == 3));
     if cfg!(target_os = "linux") && !cfg!(miri) {
-        assert_eq!(PAGES.kept(), 0, "a grown block leaves nothing behind");
+        assert_eq!(kept_blocks(), 0, "a grown block leaves nothing behind");
     }
     // SAFETY: grown above to this layout, not used again.
     unsafe { pages.deallocate(grown.cast(), layout(3 * MIB)) };
@@ -127,7 +129,7 @@ fn freed_blocks_are_reused_and_counted_by_the_root() {
         // SAFETY: allocated above with this layout, not used again.
         unsafe { pages.deallocate(b, layout(LARGE_BLOCK)) };
     }
-    assert_eq!(PAGES.kept(), (KEPT_BLOCKS * LARGE_BLOCK) as u64);
+    assert_eq!(kept_blocks(), (KEPT_BLOCKS * LARGE_BLOCK) as u64);
 
     // A root counts the kept blocks: a reservation that would take the ledger and the
     // kept blocks past its limit has blocks given back first.
@@ -145,7 +147,7 @@ fn freed_blocks_are_reused_and_counted_by_the_root() {
     assert!(ranks.as_slice().unwrap().iter().all(|&r| r == 0));
     drop(ranks);
     PAGES.give_back(u64::MAX);
-    assert_eq!(PAGES.kept(), 0);
+    assert_eq!(kept_blocks(), 0);
 
     // Inside a call's claim too: a root of 10 MiB, a call that
     // claims 9; 4 MiB reserved, allocated, freed and released, then 8 MiB. The 4 MiB
@@ -161,7 +163,7 @@ fn freed_blocks_are_reused_and_counted_by_the_root() {
     // SAFETY: allocated above with this layout, not used again.
     unsafe { pages.deallocate(block, layout(4 * MIB)) };
     drop(held);
-    assert_eq!(PAGES.kept(), 4 * MIB as u64);
+    assert_eq!(kept_blocks(), 4 * MIB as u64);
     let held = memory
         .reserve("second", MemoryKind::Anonymous, 8 * MIB as u64)
         .unwrap();

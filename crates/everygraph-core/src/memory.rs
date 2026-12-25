@@ -75,7 +75,9 @@ mod system;
 pub mod untracked;
 
 pub use budget::{Budget, Claim, MemoryReport, PurposeUsage};
-pub use reserve::{FileBytes, PROCESS_ITSELF, PROCESS_RESERVE, ledger_within, reserve};
+pub use reserve::{
+    FileBytes, PROCESS_ITSELF, PROCESS_RESERVE, ledger_within, page_tables, reserve,
+};
 pub use system::{MemoryProbe, SystemMemory};
 
 /// How a page backend rounds a block: a block of [`from`](Self::from) bytes or more
@@ -138,7 +140,8 @@ pub struct Pages {
 /// when they need it. A change that holds more is told before its reservation returns;
 /// one that holds less, after the release that makes it.
 pub trait Kept: Sync {
-    /// Bytes kept now.
+    /// Bytes that the process holds for what is kept now: the page tables of a kept block
+    /// too ([`page_tables`]), which no reserve has and which go back with it.
     fn bytes(&self) -> u64;
 
     /// Gives back to the system at least `bytes` of what is kept, or all of it.
@@ -202,13 +205,13 @@ impl Pages {
         }
     }
 
-    /// Bytes the allocator keeps of freed blocks.
+    /// Bytes that the process holds for what the allocator keeps ([`Kept::bytes`]).
     #[must_use]
     pub fn kept(&self) -> u64 {
         self.kept.map_or(0, Kept::bytes)
     }
 
-    /// Gives back at least `bytes` of the kept blocks, or all of them.
+    /// Gives back at least `bytes` of what is kept, or all of it.
     pub fn give_back(&self, bytes: u64) {
         if let Some(kept) = self.kept {
             kept.give_back(bytes);

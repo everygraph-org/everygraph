@@ -2435,6 +2435,24 @@ cites this section where a choice rests on one of them.
   16 MiB, with an anonymous peak of 3,388 to 3,398 MB; none of 50, at 3,231 to 3,241 MB,
   once they leave room for the call's threads, page tables and index too (runs of the
   two in turn). Hence a claim's reserve is held from the claim on.
+- **The page tables of kept blocks killed a run** (exploratory, a loaded host, PR 988). A
+  reserve has the page tables of its call's ledger. After a call that filled a budget of
+  12 GB, one with a ledger of 1.7 GB ran beside 11.55 GB of kept blocks and 23.8 MB of
+  page tables, and was killed in 3 runs of 3 alone under a limit equal to the budget;
+  none of 3 once a kept block counts with its page tables. Hence `Kept::bytes` and the
+  room of the written bytes both count them.
+- **A kept block is given back whole** (exploratory, a loaded host, 8 threads, PR 988).
+  Unmapping only the tail of the largest block that was still over the limit, in steps of
+  2 MiB, against the whole block, in turn, in the cases where the cut acts:
+  - The build of rmat-20-a450 at its smallest budget: 29 cuts in 716 blocks given back;
+    0.99 of the time and 0.98 of the page faults (the medians of 24 pairs).
+  - The build of com-orkut at 304,260,403 bytes: 61 cuts in 892 blocks; 0.95 of the time
+    and 1.10 of the page faults (6 pairs, enough for a large effect only).
+  - PageRank on wdc-host-2012 at 3,425,599,097 bytes: a peak of 3,340 to 3,342 MB of
+    anonymous memory in place of 3,231 to 3,240 MB, in 0.99 of the time (17 pairs).
+
+  A single run of PageRank or of the k-core on com-orkut and europe-osm gives no block
+  back at its budget, so it says nothing of the cut.
 - **The parallel fill of a per-node array.** Safe code writes a `Vec` in parallel only
   after its elements exist; that second pass costs 1.70× the parallel fill at 2^24
   four-byte elements and 2.12× at 2^27, at 16 threads; at 3 M elements the two are within
