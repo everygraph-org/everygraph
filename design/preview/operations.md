@@ -1,12 +1,12 @@
 # Preview — the new operations, and which rows come first
 
-**For the owner's eye** (#440, #833, #837). The names `distances` and `reach`, their
-columns and their first lines are approved since 2026-12-06 (E22 and E23 of
-[`explain.md`](explain.md)). This page draws what was not drawn: their parameters, what
-they print at the edges, the form of `eigenvector`, and which rows `--top N` shows for
-each operation. Three small cases of a plan and a refusal close it. Each choice draws two
-or three forms; the recommended one is first, marked ★, with its reason. Nothing here is
-built until the owner approves it.
+**Decided on 2026-12-25** (#440, #833, #837): the ★ form of each choice, by the coordinator,
+after the page was shown to the owner; the rows are in [`../DECISIONS.md`](../DECISIONS.md).
+The names `distances` and `reach`, their columns and their first lines are the owner's of
+2026-12-06 (E22 and E23 of [`explain.md`](explain.md)). This page draws what was not drawn:
+their parameters, what they print at the edges, the form of `eigenvector`, which rows
+`--top N` shows for each operation, and four small cases of a plan and a refusal. Each
+choice draws two or three forms; the recommended one is first, marked ★, with its reason.
 
 The figures of `ny.eg` (USA-road-d.NY) are those of `explain.md` § 10.15 and § 10.16;
 the blocks marked **Today** were printed on 2026-12-25 by a build of 06dffe86f; the other
@@ -258,6 +258,38 @@ Nothing was written.
 
 - When neither the bytes nor the rows are above the guess, the lead is B's.
 
+## O8. Fewer threads than asked, because of the budget
+
+Each thread holds memory of its own, so the planner takes the most threads that the budget
+holds (P-14). It never changes a result, but it changes the time, and nothing says it.
+**Today**, for `run pagerank big.eg --memory 110MB --threads 16`, the plan has `threads  12`,
+the run prints no number of threads, and the plan document has `"threads": 12` with
+`"threads_from": "argument"`, though the argument was 16.
+
+> **O8 — how a plan and a run say it.**
+> ★ **A.** The plan gives both numbers and what all the threads need; the run says it in
+> one line under its result, only when the budget is the reason. *The user learns why the
+> run is slower than it can be, and the one figure that changes it.*
+
+```text
+  threads  12 of 16 · all 16 need 118 MB · reads: pagerank read-ahead asked
+```
+
+```text
+  ran on 12 of 16 threads: all 16 need 118 MB
+```
+
+> **B.** The plan only. *A shorter output; but a run prints no plan when it is short, and
+> then nothing says it.*
+
+- The run's line is on standard error, dim, as the note of F2 in [`friction.md`](friction.md),
+  and not printed with `--json`.
+- The plan document gets `threads_asked` beside `threads`; `threads_from` says where the
+  number asked for came from.
+- When another cause lowers the threads (a small input), the plan says both numbers and no
+  figure of memory: `1 of 16 · the input is small`. The run says nothing.
+- An ingest that goes on with fewer threads at a checkpoint (#702) says the same line.
+
 ---
 
 ### The choices, in short
@@ -271,3 +303,4 @@ Nothing was written.
 | O5 a holder with no scratch | `up to 189 MB more if the budget has room` |
 | O6 a call that reads no edges | `it reads no edges`; `the lists it needs are kept from earlier calls` |
 | O7 a read refused on a copy that is not large | the copy's bytes and rows against the plan's guess |
+| O8 fewer threads than asked | `12 of 16 · all 16 need 118 MB` in the plan, one line under the run's result |
