@@ -11,9 +11,8 @@ use std::num::NonZeroUsize;
 
 use everygraph_core::{Memory, MemorySource, NodeId};
 use everygraph_format::container::Provenance;
-use everygraph_ingest::build::{BuildOptions, Duplicates, GraphOptions, SelfLoops, Silent};
+use everygraph_ingest::build::{self, BuildOptions, Duplicates, GraphOptions, SelfLoops, Silent};
 use everygraph_ingest::graph::Graph as File;
-use everygraph_ingest::hooks::{BUILD_TUNING, build_tuned};
 use everygraph_ingest::ids::{Key, MemoryScratch, OwnedKey};
 use everygraph_ingest::text::{Header, TextOptions, TextReader};
 use everygraph_kernels::edge_map::Compressed;
@@ -42,16 +41,8 @@ fn built(text: &str) -> Vec<u8> {
     let options = BuildOptions::new(graph, NonZeroUsize::MIN);
     let sink = MemorySource::new(Vec::new());
     let memory = Memory::unlimited();
-    let unfinished = build_tuned(
-        &reader,
-        &options,
-        &memory,
-        &MemoryScratch,
-        sink,
-        &Silent,
-        &BUILD_TUNING,
-    )
-    .expect("a build");
+    let unfinished =
+        build::build(&reader, &options, &memory, &MemoryScratch, sink, &Silent).expect("a build");
     let (sink, _) = unfinished.commit(Provenance::default()).expect("a commit");
     sink.into_inner()
 }

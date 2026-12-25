@@ -169,11 +169,13 @@ impl<K: ByteSink> Unfinished<K> {
 /// Builds the graph of the plain-text edge list `reader` into the container `out`,
 /// within the budget of `memory`, with `scratch` for what does not fit: [`keys`], then
 /// [`lists`]. The sections are written; [`Unfinished::commit`] adds the provenance and
-/// commits.
+/// commits. For tests: with no job, the identifiers are looked up in a scratch that maps
+/// nothing (`crate::native::write` keeps them in files it maps).
 ///
 /// # Errors
 ///
 /// Those of [`keys`] and [`lists`].
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn build<S, Sc, K>(
     reader: &TextReader<S>,
     options: &BuildOptions,
@@ -194,6 +196,7 @@ where
 /// rounding, thread stacks): a sixteenth of what is available.
 const SLACK_SHIFT: u32 = 4;
 
+#[cfg(any(test, feature = "test-hooks"))]
 pub(crate) fn build_tuned<S, Sc, K>(
     reader: &TextReader<S>,
     options: &BuildOptions,

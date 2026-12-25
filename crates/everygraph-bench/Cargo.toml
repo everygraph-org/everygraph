@@ -62,7 +62,7 @@ test-hooks = []
 
 [dev-dependencies]
 everygraph-bench = { path = ".", features = ["test-hooks"] }
-# Its hooks build a graph file with no job.
+# `build::build`, which only tests see.
 everygraph-ingest = { path = "../everygraph-ingest", features = ["test-hooks"] }
 
 [lints]

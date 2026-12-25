@@ -18,7 +18,7 @@
 //! out-adjacency stores for the event it reverses ([`Copied`]), which are copied, not
 //! computed again.
 //!
-//! [`add_in_adjacency`] adds it to a graph file built without it; [`build`](super::build)
+//! [`add_in_adjacency`] adds it to a graph file built without it; [`lists`](super::lists)
 //! makes it for every directed graph unless told not to.
 
 use std::alloc::Allocator;
@@ -1083,7 +1083,7 @@ impl<'a> Transposition<'a> {
 }
 
 /// Adds the in-adjacency to the directed graph in `sink`, a graph file that
-/// [`build`](super::build) wrote without one, and commits. The new sections point to the
+/// [`lists`](super::lists) wrote without one, and commits. The new sections point to the
 /// build's provenance record: they are the bytes the build would have written.
 /// `threads` is the size of the thread pool the call runs in, as for
 /// [`BuildOptions::threads`](super::BuildOptions::threads). Returns the sink and whether

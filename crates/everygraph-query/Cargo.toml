@@ -21,7 +21,7 @@ everygraph-ingest = { path = "../everygraph-ingest" }
 everygraph-kernels = { path = "../everygraph-kernels" }
 
 [dev-dependencies]
-# Its hooks build a graph file with no job.
+# `build::build`, which only tests see.
 everygraph-ingest = { path = "../everygraph-ingest", features = ["test-hooks"] }
 # Tests run queries on threads (`par::with_threads`).
 everygraph-core = { path = "../everygraph-core" }
