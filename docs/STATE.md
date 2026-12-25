@@ -36,18 +36,30 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## In flight
 
-- **The pace.** The weekly credits are nearly spent and come back in the night between
-  Saturday 26 and Sunday 27 December 2026. Until then no new theme starts, at most two
-  agents run at once, and none while a time is measured. The coordinator ticks every four
-  hours. The owner's representative (the monitor session) tries `dev` as a new user on
-  Saturday and sends what it finds.
-- **No pull request is open,** and no agent works.
-- **The long-run queue:** `sizes`, the matrix (validation), the tier `release`, the mutants
-  of `everygraph-map` (with the layout of #67) and those of the diff since 6c5e415cc. A
-  mutant of the map's crate that survives becomes a box of #944, and of the layout, of #67.
-- **The graph files of the data root** are being built again, because those of 1 December
-  have no identity and keep no result (`scratch/rebuild/rebuild.log`). The LDBC examples,
-  dota-league, graph500-22 and sk-2005 stay as they were: no source that ingest reads.
+- **The pace.** The weekly credits come back in the night between Saturday 26 and Sunday
+  27 December 2026. What is left goes to the defects that a trial of `dev` as a new user
+  found on 25 December (`design/preview/first-use.md` has their words): at most two lanes
+  at once and a reviewer, a push at every step that compiles, nothing new started at 98 %
+  of the credits, and no agent while a time is measured. The coordinator ticks every four
+  hours.
+- **The evening of 25 December, in order:**
+  1. The monitor session measures which change made triangles and small ingests slower
+     than the F1 close; then the profiles of #259 (the weights of communities) and of
+     SSSP on roadNet-CA (#670). Causes and numbers only, in the issues.
+  2. Two lanes: **ingest**, the first two boxes of #632 and its box on KONECT's `% bip`;
+     **engine and command line**, the first two boxes of #837, the file left longer after
+     a failed write (#936), then the first box of #719 (Ctrl-C in Python).
+  3. With credits left, one at a time: the name of the input in the `.eg` without its path
+     (#936, a format change), the wrong words (#833), the warning about a file that is
+     read again and again (#444).
+- **The long-run queue** is stopped, and starts again when the lanes do not compile; its
+  jobs are in `scratch/longrun/queue.paused`: the matrix (validation), the tier `release`,
+  the mutants of `everygraph-map` (with the layout of #67) and those of the diff since
+  6c5e415cc. A mutant of the map's crate that survives becomes a box of #944, and of the
+  layout, of #67.
+- **The graph files of the data root** were built again on 25 December, because those of 1
+  December had no identity and kept no result. `ldbc-*` and `sk-2005` stay as they were:
+  no source that ingest reads.
 - **`main`** follows a CI run on `dev` with a green `ci-ok` at the next merge
   (`tools/promote.sh`). A macOS job that finds no machine is cancelled and leaves `ci-ok`
   green: never run it again by hand, because the new attempt takes the place of the run
@@ -61,7 +73,7 @@ its issue, and what it found is a box.
 | What | Issue | In short |
 |---|---|---|
 | Today against the F1 close | #451 | Four losses: communities on directed graphs (#259), components (#444), triangles (#933), small ingests (#439) |
-| Against the best programs | #451, #670 | k-core first on most graphs; PageRank, BFS, components and SSSP 1.05 to 3 times the best |
+| Against the best programs | #451, #670 | k-core first on most graphs; PageRank, BFS, components and SSSP 1.05 to 3 times the best; triangles on a road graph 12.6 times |
 | Where the loss of communities is | #259 | The weights: about 0.3 s that do not scale |
 | Ingest at two budgets | #439 | Friendster's gzip in 214 s at 4.5 GB, 159 s at 24 GB; the disk estimate is low on text identifiers |
 | Parquet against DuckDB | #33 | 2.6 to 4.6 times slower |
@@ -71,11 +83,13 @@ its issue, and what it found is a box.
 
 ## Next
 
-1. **When the credits are back, first the rest of #440,** the critical path: the new
-   operations (`distances`, `reach`, `eigenvector`, k-hop), the column that `--top` ranks
-   by, `UnknownNode`, the matrix cells, and #641. Then #719. Beside it the four losses to
-   F1, in this order: #259 (a profile at 16 threads is the first step), components (#444,
-   with the box on forest-26), triangles (#933), small ingests (#439).
+1. **When the credits are back:** what is left of the evening's list above, then the
+   losses to the F1 close with the causes in their issues: #259 (with the memory that its
+   plan asks for), components (#444: the first run samples again in memory), triangles
+   (#933), small ingests (#439); then #282 (columns by position, `--skip-invalid`). Then
+   **the rest of #440,** the critical path: the new operations (`distances`, `reach`,
+   `eigenvector`, k-hop), the column that `--top` ranks by, `UnknownNode`, the matrix
+   cells, and #641. Then #719.
 2. **Beside it,** each finished before the next on its files:
    - Ingest: #33 with #632, then #984.
    - Storage: #566 with #442, and the box left of #916 on blocks below a page.
