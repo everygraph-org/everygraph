@@ -797,9 +797,7 @@ fn call<S: ByteSource>(
             );
             return Err(Failure::of(message, failure::USAGE).on_existing_file());
         }
-        // On a graph with no repeated pair a pair counts 1 either way: the call reads no
-        // events, as Python's does.
-        let pairs = *weight == Weight::Pairs || !file.graph().index().has_events();
+        let pairs = *weight == Weight::Pairs;
         given.push(("weight", Arg::Choice(if pairs { "pairs" } else { "edges" })));
     }
     everygraph_engine::call(asked.name, given).map_err(|e| match e {
@@ -1052,10 +1050,6 @@ impl Done<'_> {
         corrupt: &dyn Fn(DictionaryError) -> Failure,
     ) -> Result<(), Failure> {
         let args_of = self.op.args();
-        let weight = match &self.asked.weight {
-            Some(Weight::Pairs) | None => Value::Null,
-            Some(_) => json!("edges"),
-        };
         let projection = self
             .op
             .needs(self.directed)
@@ -1070,7 +1064,7 @@ impl Done<'_> {
             "parameters": self.parameters(),
             "deterministic": self.op.deterministic(),
             "version": self.op.entry().version,
-            "weight": weight,
+            "weight": self.op.weight(),
             "direction": direction,
             "cached": self.cached,
         });

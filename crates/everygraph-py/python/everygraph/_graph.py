@@ -479,8 +479,7 @@ class Graph(Operations):
         return (*budget, *pool, dry_run, forced)
 
     def _meta(self, operation: str, parameters: dict[str, Any], took: float, peak: int, projection: bool = False,
-              **more: Any) -> dict[str, Any]:
-        weight = parameters.get("weight")
+              weight: str | None = None, **more: Any) -> dict[str, Any]:
         ignored = "ignored" if projection and self.directed else None
         return {
             "operation": operation,
@@ -491,7 +490,7 @@ class Graph(Operations):
             "deterministic": parameters.get("deterministic", True),
             "seed": parameters.get("seed"),
             "precision": parameters.get("precision"),
-            "weight": None if weight in (None, False) else "edges",
+            "weight": weight,
             "direction": parameters.get("direction", ignored),
             "took_seconds": took,
             "peak_memory_bytes": peak,
@@ -545,7 +544,7 @@ class Graph(Operations):
         name, kind = param["name"], param["type"]
         if is_weight(param):
             self._no_weight(value, operation)
-            return value, "edges" if value is True and self._native.repeats else "pairs"
+            return value, "edges" if value is True else "pairs"
         if kind == "nodes":
             ids = None if value is None else self._ids(value, operation)
             if ids == []:

@@ -45,6 +45,8 @@ pub use capabilities::{Capabilities, Category, DETERMINISTIC, REGIMES, Regime, S
 pub use derived::{Building, BuiltValue, Derived, Lent, Own};
 pub use entry::{Call, Entry, Returns, Shape};
 pub use needs::{Needs, Representation, Unsupported, Usage};
-pub use param::{Arg, ArgError, Args, Key, Kind, Literal, Param, Range, Type, Value, Wants, kind};
+pub use param::{
+    Arg, ArgError, Args, Key, Kind, Literal, Param, Range, Type, Value, Wants, Weight, kind,
+};
 pub use run::{Checkpoint, Counted, Kernel, KernelInput, KernelRunner, KernelSource, ListCounts};
 pub use work::{Access, Bytes, Counts, Holder, Pass, Stage, Times, Work};

@@ -226,8 +226,9 @@ offset  size  field
 - The sum is exact before its one rounding: of the values as numbers (a decimal's stored
   integer times 10^−s), whatever their order, with no intermediate overflow. An infinity
   makes it infinite; infinities of both signs make it NaN (stored as the quiet NaN). A
-  sum that rounds to zero, or of no value, is +0.0, never −0.0. A float column is **clean** (`graph-semantics.md`
-  § 2.7) when `NaN count = 0`, `min ≥ 0` (or bit 0 is clear) and the sum is finite.
+  sum that rounds to zero, or of no value, is +0.0, never −0.0. A float column is
+  **clean** (`graph-semantics.md` § 2.7) when `NaN count = 0`, `min ≥ 0` (or bit 0 is
+  clear) and the sum is in the range given there.
 
 ## 6. Names, and what a graph stores
 

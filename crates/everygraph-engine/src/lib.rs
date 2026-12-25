@@ -53,6 +53,7 @@ pub mod hints;
 pub mod planner;
 pub mod represent;
 pub mod run;
+pub mod weights;
 
 /// Every operation, in the order the help lists them: each crate's `operations()`.
 #[must_use]

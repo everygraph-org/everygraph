@@ -31,8 +31,8 @@ directed or all undirected, the events of each pair, and columns over the three.
   and no issue builds it.
 
 Every row marked *implemented* or *partly* was run on 2026-12-25 with a build of
-`ffffd0436`, or, for the library, read in its code. Where the tree gives a wrong result,
-the row says so and names the issue.
+`ffffd0436`, or, for the library, read in its code; a row changed later, by the tests of its
+pull request. Where the tree gives a wrong result, the row says so and names the issue.
 
 ## Graph families
 
@@ -41,7 +41,7 @@ the row says so and names the issue.
 | Directed, undirected | implemented | one flag per file; `graph-semantics.md` § 2 |
 | Weighted | partly | a weight from a file becomes a 64-bit float: 9007199254740993 is stored as 9007199254740992. The format holds integers and decimals to 256 bits; the input is #839. An operation refuses a weight column until #440 |
 | Parallel edges, kept one by one | implemented | `duplicates="events"`; `.events`, ADR 0028 |
-| Parallel edges, summed | partly | `duplicates="sum"` stores the count, and PageRank and communities then count each pair once, a wrong result: #440. Two graphs that differ only in the counts have one identity: #936 |
+| Parallel edges, summed | partly | `duplicates="sum"` stores the count, and PageRank and communities weigh a pair by it. Two graphs that differ only in the counts have one identity: #936 |
 | Self-loops | implemented | `self_loops="keep"`, § 6 |
 | Mixed (some edges directed) | by convention | two opposite arcs that a column marks (#839 brings the column in); `num_edges` counts them twice, and so do weighted degrees and communities with the default weight (ADR 0038) |
 | Bipartite, no identifier on both sides | implemented | a plain graph; the validation matrix has one (`bench/matrix.toml`) |
@@ -80,8 +80,8 @@ the row says so and names the issue.
 | Ranking, components, k-core, triangles, breadth-first search, degrees, communities | implemented | nine registry entries, seven names of `everygraph run` |
 | Weighted shortest paths, neighbours, k-hop, pair queries | partly | library (`sssp.rs`, `everygraph-query`); command line and Python: #840, #440 |
 | Catalog of further families | planned | #487: #488–#494, #52 |
-| Weight chosen per call | partly | a pair counts its events, or 1 with `--no-weight`; a column is refused: #440 |
-| Direction chosen per call | partly | `--direction` of `bfs`, `--use-direction` of `triangles`; the others fix it. `communities` counts two opposite arcs once where § 3 adds them, a wrong result: #440 |
+| Weight chosen per call | partly | a pair counts its edges, or 1 with `--no-weight`; the engine weighs by a column too, the command line and Python refuse one: #440 |
+| Direction chosen per call | partly | `--direction` of `bfs`, `--use-direction` of `triangles`; the others fix it. `communities` adds the weights of two opposite arcs (§ 3) |
 | An operation that reads events, types or layers | missing | none asked for; the register says when (H, N) |
 | Eigenvector centrality | planned | #440 |
 | Spectral decomposition, embeddings, learning | external | SciPy and others through Arrow CSR (#83) and `to_scipy()` (#85) |

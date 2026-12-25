@@ -496,24 +496,19 @@ fn the_plan_document_follows_the_representations_the_tier_and_the_holders() {
     );
 
     // An operation that this graph cannot run: its name, and what to set instead.
-    let weighted = operations(300)
-        .into_iter()
-        .find(|op| {
-            let weight = ("weight", "edges".to_owned());
-            op.name() == "communities" && op.parameters().contains(&weight)
-        })
-        .unwrap();
-    let plan = planner::plan(&weighted, &built.graph(), &m, &request(PLENTY, one)).unwrap();
+    let strong = everygraph_engine::operation("components", [("strong", "true")]).unwrap();
+    let strong = strong.call([]).unwrap();
+    let plan = planner::plan(&strong, &path(9).graph(), &m, &request(PLENTY, one)).unwrap();
     let refusal = plan.refusal().unwrap();
     assert_eq!(refusal.error, "Unsupported");
     let doc = json(&refusal.to_json());
     check_schema("error:1", &doc);
-    assert_eq!(doc["operation"], "communities");
+    assert_eq!(doc["operation"], "components");
     let [way] = &refusal.ways_forward[..] else {
         panic!("one way: {doc}");
     };
     assert!(matches!(way.change, planner::Change::Instead(set) if !set.is_empty()));
-    assert!(doc.to_string().contains(r#""weight":"pairs""#), "{doc}");
+    assert!(doc.to_string().contains(r#""strong":false"#), "{doc}");
 }
 
 /// A plan document says where each choice came from and what the call gave: the

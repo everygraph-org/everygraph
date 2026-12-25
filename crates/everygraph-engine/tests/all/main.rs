@@ -7,3 +7,4 @@ mod hints;
 mod run;
 #[path = "../schema/mod.rs"]
 mod schema;
+mod weights;

@@ -6,6 +6,8 @@ use std::num::NonZeroUsize;
 
 use everygraph_kernels::operation::{ListCounts, Literal, Representation, Unsupported};
 
+use crate::weights::BadWeights;
+
 /// A way forward of a refusal (ux-contract M-5, P-14, P-15), as data: what it changes,
 /// what it gives and what it needs. `everygraph-host` words it on each surface.
 #[derive(Clone, Debug, PartialEq)]
@@ -127,12 +129,16 @@ pub enum StillNeeds {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Refusal {
     /// `InsufficientBudget`; `UsageError` for a budget above the machine (P-16);
-    /// `Unsupported` for an operation this graph or version cannot run.
+    /// `InvalidInput` for a column with values that a weight may not have; `Unsupported`
+    /// for an operation this graph or version cannot run.
     pub error: &'static str,
     /// The operation.
     pub operation: &'static str,
     /// Why.
     pub cause: Cause,
+    /// The column of the edges that it is about, when its call names one that it cannot
+    /// weigh a pair by.
+    pub column: Option<String>,
     /// For `InsufficientBudget`: what does not fit.
     pub shortfall: Option<Shortfall>,
     /// The machine's memory in all, if known.
@@ -177,8 +183,11 @@ pub enum CannotRun {
     /// It holds state of no memory bound, which a stable operation may not do: a defect
     /// of its entry.
     NoBound,
-    /// It reads an edge property, and this version reads none of a graph file.
+    /// It weighs a pair by a column that the graph file does not hold per pair, or whose
+    /// values are not numbers that this version reads.
     NoProperty,
+    /// It weighs a pair by a column with values that a weight may not have.
+    BadWeights(BadWeights),
     /// A forced raw copy needs its offsets in one segment and every list within one
     /// part (`Raw::decode`).
     NoRawCopy,
@@ -193,8 +202,8 @@ pub enum CannotRun {
     /// It needs the in-adjacency, which the file does not hold, and building it needs its
     /// offsets and entries each in one segment.
     NoTranspose,
-    /// It counts the edges of each pair along the in-adjacency, which the file does not
-    /// hold; in-lists built from the out-lists have no events.
+    /// It weighs the pairs along the in-adjacency, which the file does not hold; in-lists
+    /// built from the out-lists have no events and no columns.
     NoBuiltWeights,
     /// It needs the in-adjacency, which the lanes given to `run::run` lack.
     LacksInLists,
@@ -214,6 +223,12 @@ impl CannotRun {
             Self::Segmented => "segmented",
             Self::NoBound => "no_bound",
             Self::NoProperty => "no_property",
+            Self::BadWeights(BadWeights::Negative) => "negative_weights",
+            Self::BadWeights(BadWeights::NaN) => "nan_weights",
+            Self::BadWeights(BadWeights::Infinite) => "infinite_weights",
+            Self::BadWeights(BadWeights::TooLarge) => "weights_too_large",
+            Self::BadWeights(BadWeights::TooSmall) => "weights_too_small",
+            Self::BadWeights(BadWeights::TooFarApart) => "weights_too_far_apart",
             Self::NoRawCopy => "no_raw_copy",
             Self::NoRawIn => "no_raw_in",
             Self::RawStreamed => "raw_streamed",

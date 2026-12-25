@@ -85,7 +85,7 @@ fn exponent(x: f64) -> i32 {
 ///
 /// # Errors
 ///
-/// [`Error::Invalid`] if no single power of two can do both: the weights span more than
+/// [`Error::Spread`] if no single power of two can do both: the weights span more than
 /// the state's range.
 pub(crate) fn scale(range: Range, entries: u64, bound: i32) -> Result<f64, Error> {
     let Some((lo, hi)) = range else {
@@ -95,10 +95,7 @@ pub(crate) fn scale(range: Range, entries: u64, bound: i32) -> Result<f64, Error
     let terms = i32::try_from(64 - (2 * entries.max(1) - 1).leading_zeros()).expect("below 65");
     let (least, most) = (-bound - lo, bound - hi - 1 - terms);
     if least > most {
-        return Err(Error::Invalid(
-            "weights: the smallest and the largest positive weight are too far apart for \
-             the state's precision",
-        ));
+        return Err(Error::Spread);
     }
     Ok(pow2(0.clamp(least, most)))
 }
