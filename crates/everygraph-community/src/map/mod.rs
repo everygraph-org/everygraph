@@ -23,12 +23,17 @@
 //! Every region has a [`Kind`], so the map never draws a drawing aid as a community.
 //! [`store`] keeps the tree in the graph file by its parents, with the exact counts of
 //! every region and the graph between siblings (`docs/spec/eg-communities.md` § 6);
-//! [`StoredMap`] reads it back.
+//! [`StoredMap`] reads it back. Computed from a stored tree, and stored beside it:
+//! [`measure`], the exact amounts of its regions and of its pairs of siblings, and
+//! [`summary`], the commonest categories or the highest nodes of every region.
 
+mod amount;
 mod check;
+pub mod measure;
 mod read;
 mod split;
 mod store;
+pub mod summary;
 mod tails;
 mod upper;
 
@@ -43,6 +48,7 @@ use crate::array::{Whole, array};
 use crate::quality::communities;
 use crate::{Objective, Options, modularity};
 
+pub use amount::AmountType;
 pub(crate) use check::check;
 pub use read::StoredMap;
 pub use store::{OPERATION, VERSION, key, store};

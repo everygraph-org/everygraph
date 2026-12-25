@@ -125,6 +125,18 @@ pub enum Family {
         /// Random pairs added.
         extra: u32,
     },
+    /// Adversarial for hierarchies: `hubs` nodes, each joined to `degree` of the `body`
+    /// other nodes, a run of consecutive ids from a random start; the body is as sparse as
+    /// `body / 2` random pairs make it. So most nodes hang from a hub alone, and one
+    /// community holds a large part of them. No partition.
+    HubHeavy {
+        /// The hubs, numbered first.
+        hubs: u32,
+        /// Neighbours of each hub in the body, at most `body`.
+        degree: u32,
+        /// Nodes that are not hubs.
+        body: u32,
+    },
     /// Disjoint union; node ids are concatenated in order. The partition is the parts.
     Union {
         /// The parts.
@@ -380,6 +392,22 @@ fn skeleton(f: &Family, rng: &mut SplitMix64) -> Skeleton {
             }
             n
         }
+        Family::HubHeavy { hubs, degree, body } => {
+            for hub in 0..hubs {
+                let start = rng.below_u32(body.max(1));
+                pairs.extend((0..degree.min(body)).map(|i| {
+                    let at = (u64::from(start) + u64::from(i)) % u64::from(body);
+                    (hub, hubs + u32::try_from(at).expect("below the body"))
+                }));
+            }
+            for _ in 0..body / 2 {
+                let (u, v) = (rng.below_u32(body), rng.below_u32(body));
+                if u != v {
+                    pairs.push((hubs + u, hubs + v));
+                }
+            }
+            hubs + body
+        }
         Family::Union { ref parts } => {
             let mut base = 0u32;
             let mut labels = Vec::new();
@@ -585,6 +613,28 @@ mod tests {
             1,
         ));
         assert_eq!(g.n, 24 + 3);
+        let mut hubs = spec(
+            Family::HubHeavy {
+                hubs: 3,
+                degree: 50,
+                body: 80,
+            },
+            false,
+            1,
+        );
+        hubs.decorations = Decorations::default();
+        let g = generate(&hubs);
+        assert_eq!(g.n, 83);
+        for hub in 0..3 {
+            let mut of: Vec<u32> = (0..g.rows())
+                .filter(|&r| g.src[r] == hub)
+                .map(|r| g.dst[r])
+                .collect();
+            of.sort_unstable();
+            of.dedup();
+            assert_eq!(of.len(), 50, "the neighbours of hub {hub}");
+        }
+        assert!((150..=190).contains(&g.rows()));
         let mut empty = spec(Family::Empty, false, 1);
         empty.decorations = Decorations::default();
         let g = generate(&empty);

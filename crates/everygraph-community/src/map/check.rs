@@ -13,8 +13,8 @@ use everygraph_format::container::{Container, Provenance, StoredResult};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Settings, Source, all};
 
 use super::Kind;
-use super::read::StoredMap;
-use super::store::{children_of, conserved, invalid};
+use super::read::{Regions, StoredMap};
+use super::store::{conserved, invalid};
 use crate::array::{Whole, array};
 use crate::hierarchy::HierarchyError;
 use crate::hierarchy::check::{PRIME, add, undirected};
@@ -57,16 +57,9 @@ pub(crate) fn check<S: ByteSource>(
         .and_then(|v| v.parse().ok())
         .ok_or_else(|| invalid("no version in its record"))?;
     let r = m.regions() as usize;
-    let parent = m.parents(memory)?;
+    let tree = Regions::read(&m, memory)?;
+    let (parent, children, membership) = (&tree.parent, &tree.children, &tree.membership);
     let kind = m.kinds(memory)?;
-    let ordered_tree = parent[0] == 0
-        && (1..r).all(|x| (parent[x] as usize) < x && (x == 1 || parent[x] >= parent[x - 1]));
-    if !ordered_tree {
-        return Err(invalid(
-            "regions not numbered breadth first, children together",
-        ));
-    }
-    let children = children_of(memory, parent.whole())?;
     if children.iter().any(|&c| c > fan_out) {
         return Err(invalid("a region with more children than the fan-out"));
     }
@@ -79,15 +72,12 @@ pub(crate) fn check<S: ByteSource>(
         under[x] = ordered(p, kind[x]).ok_or_else(|| invalid("kinds out of order"))?;
     }
     let table = m.table(memory)?;
-    let membership = m.membership(memory)?;
     let mut count = array(memory, "map check", r, |_| 0_u32)?;
     let mut first = array(memory, "map check", r, |_| u32::MAX)?;
     for (v, &l) in membership.iter().enumerate() {
         let l = l as usize;
-        if children[l] > 0 || !under[l] {
-            return Err(invalid(
-                "a node in a region with children or under no community",
-            ));
+        if !under[l] {
+            return Err(invalid("a node under no community"));
         }
         count[l] += 1;
         first[l] = first[l].min(u32::try_from(v).unwrap_or(u32::MAX));
@@ -178,30 +168,13 @@ pub(crate) fn check<S: ByteSource>(
         ));
     }
     drop(made);
-    let Some((index, data)) = undirected(file)? else {
+    let Some(lists) = undirected(file)? else {
         return Ok(false);
     };
-    let source = Compressed::new(Adjacency::new(&index, data)?);
+    let source = Compressed::new(Adjacency::new(&lists.index, lists.data)?);
     if source.nodes() != m.nodes() {
         return Err(invalid("a membership of another length than the graph"));
     }
-    let mut depth = array(memory, "map check", r, |_| 0_u32)?;
-    for x in 1..r {
-        depth[x] = depth[parent[x] as usize] + 1;
-    }
-    // The pair of children of the lowest common ancestor of the leaves `a` and `b`.
-    let pair = |mut a: u32, mut b: u32| {
-        while depth[a as usize] > depth[b as usize] {
-            a = parent[a as usize];
-        }
-        while depth[b as usize] > depth[a as usize] {
-            b = parent[b as usize];
-        }
-        while parent[a as usize] != parent[b as usize] {
-            (a, b) = (parent[a as usize], parent[b as usize]);
-        }
-        (a, b)
-    };
     let made_h = array(memory, "map check", r, |_| AtomicU64::new(0))?;
     let leaves = EdgeMap::with(&source, memory, Settings::default(), |plan| {
         plan.scan((), all, |(): &mut (), (), _, row, _| {
@@ -209,7 +182,7 @@ pub(crate) fn check<S: ByteSource>(
             for &v in row.list {
                 let lv = membership[v.index()];
                 if lu != lv {
-                    let (a, b) = pair(lu, lv);
+                    let (a, b) = tree.siblings(lu, lv);
                     let cell = &made_h[a as usize];
                     let _ = cell.try_update(Relaxed, Relaxed, |old| Some(add(old, h[b as usize])));
                 }

@@ -11,7 +11,7 @@ use everygraph_format::adjacency::{
     IndexBuilder, append_record, encode_events, events_section_bytes,
 };
 use everygraph_format::container::{
-    ContainerError, GraphIdentity, Kind as Section, Provenance, ResultKey, Writer,
+    ContainerError, GraphIdentity, Input, Kind as Section, Provenance, ResultKey, Value, Writer,
 };
 use everygraph_kernels::edge_map::{EdgeMap, Error, Settings, Source};
 
@@ -79,6 +79,28 @@ pub(super) fn decode(code: u32) -> Option<Kind> {
 
 pub(super) fn invalid(what: &str) -> HierarchyError {
     HierarchyError::Invalid(format!("map: {what}"))
+}
+
+/// Stores the result of `key` with the root `head`, `parts` and the record `about`, which
+/// gets `inputs`.
+pub(super) fn store_parts<K: ByteSink, T: Value>(
+    writer: &mut Writer<K>,
+    key: &ResultKey,
+    about: &Provenance,
+    inputs: &[Input],
+    head: &[u64],
+    parts: &[(&'static str, NodeArray<T>)],
+) -> Result<(), HierarchyError> {
+    let mut about = about.clone();
+    about.inputs.extend(inputs.iter().cloned());
+    writer.add_result(key, &about, head)?;
+    for (name, values) in parts {
+        if let Err(e) = writer.add_result_part(key, name, values.iter().copied()) {
+            writer.poison();
+            return Err(e.into());
+        }
+    }
+    Ok(())
 }
 
 /// The tree renumbered as the file holds it: breadth first from the root, the children
