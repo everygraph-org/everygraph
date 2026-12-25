@@ -273,8 +273,7 @@ The values of region `r` start at `r · k`; places that are not used hold 0.
   up to `valued`, that of the children of a region to its own, and that of the root is the
   number of values of the column.
 - **By score.** The nodes come by decreasing score, those of equal scores by node id. A
-  node without a value, or whose value is not a number, has no score. Zeros of both signs
-  are equal.
+  node without a value, or whose value is not a number, has no score.
 
 `everygraph verify --deep` computes every stored summary of the file's graph again and
 compares it, value for value.

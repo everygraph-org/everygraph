@@ -1498,8 +1498,9 @@ projection.
 - **Measures and summaries** of the stored trees: pairs, events and the sum of a `float64`
   column in 0.2–0.4 s each on lj and 1.0–1.3 s on orkut at 8 threads, holding 35–48 MB and
   26–35 MB; a summary of a text column with a distinct text for every four nodes, or of a
-  score, in 0.2–0.7 s. The memory a summary declares is its measured peak on every graph
-  (k = 10, by category: 68.6 MB on lj, 49.9 MB on orkut).
+  score, in 0.2–0.7 s. The buffers a summary holds never pass
+  the bytes it declares (k = 10, by category: 65.2 of 66.7 MB on lj, 47.6 of 48.6 MB on
+  orkut; by score the two are equal).
 
 **Why the lab tree's edges look shorter on lj** (#63; exploratory; every number is a
 function of the positions, so of no load). PR #285 found the median edge length over the

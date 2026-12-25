@@ -26,13 +26,16 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 
 use everygraph_community::hierarchy::{self, HierarchyError};
 use everygraph_community::map::measure::{self, Counted, Measure};
 use everygraph_community::map::summary::{self, By, Kept, Summary};
 use everygraph_community::map::{self, AmountType, MapOptions, StoredMap};
 use everygraph_core::{
-    Budget, ByteSource, ExactSum, Memory, MemoryError, MemorySource, NodeArray, par,
+    Budget, ByteSource, ExactSum, InsufficientBudget, Memory, MemoryAccountant, MemoryError,
+    MemoryKind, MemorySource, NodeArray, par,
 };
 use everygraph_format::adjacency::{IndexBuilder, append_record, encode_events};
 use everygraph_format::columns::{
@@ -93,8 +96,8 @@ impl Weights {
             4 => integers(ColumnType::UInt64, &|i| {
                 i128::from(u64::MAX) - small(i).abs()
             }),
-            5 => integers(narrow(20), &small),
-            6 => integers(narrow(30), &|i| small(i) * 10_i128.pow(25)),
+            5 => integers(narrow(26), &small),
+            6 => integers(narrow(27), &|i| small(i) * 10_i128.pow(23)),
             7 => integers(wide(3), &|i| small(i) * 10_i128.pow(34)),
             _ => integers(ColumnType::Int64, &|i| {
                 i128::from(i64::MIN) + small(i).abs()
@@ -222,21 +225,24 @@ impl Nodes {
     }
 
     /// Writes them as the node columns `country` and `score`, the dictionary holding a text
-    /// twice and another in no row.
+    /// twice and others in no row.
     fn write(&self, w: &mut File) {
         let mut texts: Vec<&str> = self.text.iter().flatten().copied().collect();
         texts.sort_unstable();
         texts.dedup();
         texts.reverse();
         let twice = texts.first().copied().unwrap_or("x");
-        texts.extend([twice, "in no row"]);
+        let unused: Vec<String> = (0..300).map(|i| format!("in no row {i}")).collect();
+        texts.push(twice);
+        let last = texts.len() - 1;
+        texts.extend(unused.iter().map(String::as_str));
         let codes: Vec<u16> = (0..)
             .zip(&self.text)
             .map(|(v, t)| {
                 let Some(t) = t else { return 0 };
                 let first = texts.iter().position(|x| x == t).unwrap();
                 (if first == 0 && v % 2 == 1 {
-                    texts.len() - 2
+                    last
                 } else {
                     first
                 }) as u16
@@ -627,9 +633,9 @@ fn the_regions_of_a_tree_made_by_hand_hold_what_a_count_by_hand_says() {
             Some(1.0),
             None,
             Some(3.0),
-            Some(3.0),
-            Some(f64::NAN),
             Some(-0.0),
+            Some(f64::NAN),
+            Some(0.0),
         ],
     };
     let (bytes, tree) = stored(&g, &weights, &nodes, &deep());
@@ -688,7 +694,7 @@ fn the_regions_of_a_tree_made_by_hand_hold_what_a_count_by_hand_says() {
         score,
         [
             ("ranked", vec![2, 2, 2, 1, 1]),
-            ("node", vec![2, 3, 2, 0, 3, 5, 0, 0, 2, 0]),
+            ("node", vec![2, 0, 2, 0, 3, 5, 0, 0, 2, 0]),
         ]
     );
 }
@@ -705,7 +711,7 @@ fn total(values: &Weights, duplicates: Duplicates) -> Result<Vec<u64>, String> {
         ..Semantics::default()
     };
     let rows: Vec<_> = (0..count).map(|v| (v, v + 1)).collect();
-    let g = graph(count + 1, false, semantics, &rows);
+    let g = graph(count + 1, true, semantics, &rows);
     let (bytes, tree) = stored(&g, values, &Nodes::of(g.n), &MapOptions::default());
     let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
     let map = StoredMap::find(&file, &tree).unwrap().unwrap();
@@ -732,6 +738,11 @@ fn a_sum_is_exact_up_to_the_end_of_its_type_and_refused_past_it() {
     );
     assert_eq!(float(&[1.0, 2_f64.powi(-53)]), Ok(1.0));
     assert_eq!(float(&[0.0, -0.0]).map(f64::to_bits), Ok(0));
+    // Seven values whose sum needs 64 bits of the lowest one's unit, and its sign one more.
+    let (most, one) = ((1_i128 << 53) - 1, (1_i128 << 52) + 1);
+    let mut full = [(most << 8) as f64; 7];
+    full[6] = one as f64;
+    assert_eq!(float(&full), Ok((6 * (most << 8) + one) as f64));
     assert!(
         float(&[f64::MAX, f64::MAX])
             .unwrap_err()
@@ -847,34 +858,78 @@ fn the_results_have_the_same_bytes_at_any_thread_count_and_budget() {
     }
 }
 
-/// A kernel that counted a buffer short would pass its budget by, one that counted too much
-/// would refuse a budget that is enough.
+/// An unlimited budget that counts the buffers a summary holds, and not the reservation of
+/// all it declares, which it makes and frees before them.
+#[derive(Default)]
+struct Buffers {
+    held: AtomicU64,
+    peak: AtomicU64,
+}
+
+impl MemoryAccountant for Buffers {
+    fn try_reserve(
+        &self,
+        purpose: &'static str,
+        _: MemoryKind,
+        bytes: u64,
+    ) -> Result<(), InsufficientBudget> {
+        if purpose != "summary" {
+            let held = self.held.fetch_add(bytes, Relaxed) + bytes;
+            self.peak.fetch_max(held, Relaxed);
+        }
+        Ok(())
+    }
+
+    fn release(&self, purpose: &'static str, _: MemoryKind, bytes: u64) {
+        if purpose != "summary" {
+            self.held.fetch_sub(bytes, Relaxed);
+        }
+    }
+
+    fn available(&self) -> u64 {
+        u64::MAX
+    }
+}
+
+/// A declaration one buffer short, or one buffer too long, fails here.
 #[test]
 fn a_summary_runs_in_the_memory_it_declares_and_is_refused_below_it() {
-    let (_, bytes, tree) = shared_out();
-    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
-    let map = StoredMap::find(&file, &tree).unwrap().unwrap();
-    for kept in kept() {
-        for k in [1, 40] {
-            let kept = Kept { k, ..kept };
-            let within = |limit: u64| {
-                let budget = Arc::new(Budget::new(limit));
-                let memory = Memory::from(Arc::clone(&budget));
-                let done = summary::summarize(&file, &map, &kept, &memory);
-                (done.map(|s| plain(&s.parts)), budget.peak())
-            };
-            let refused = |limit| match within(limit).0 {
-                Err(HierarchyError::Graph(Error::Memory(MemoryError::Budget(e)))) => e.needed,
-                other => panic!("{kept:?} in {limit}: {other:?}"),
-            };
-            let need = refused(0);
-            assert_eq!(refused(need - 1), need);
-            let (done, peak) = within(need);
-            assert_eq!(done.unwrap(), within(u64::MAX).0.unwrap());
-            assert!(
-                (need * 9 / 10..=need).contains(&peak),
-                "{kept:?}: {peak} of {need}"
-            );
+    let (g, _, tree) = shared_out();
+    let mut nodes = Nodes::of(g.n);
+    for text in &mut nodes.text {
+        text.get_or_insert("fr");
+    }
+    let (deep, _) = stored(&g, &Weights::of(0, g.rows()), &nodes, &deep());
+    let leaves: Vec<u32> = (0..g.n).map(|v| 1 + v % 200).collect();
+    let flat = by_hand(&deep, &tree, &[0; 201], &leaves);
+    for (bytes, flat) in [(&deep, false), (&flat, true)] {
+        let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+        let map = StoredMap::find(&file, &tree).unwrap().unwrap();
+        // Before it reads anything it does not know the widest level, here all regions but
+        // the root, nor that a text is twice in the dictionary.
+        let spare = 12 * if flat { 1 } else { u64::from(map.regions()) } + 4;
+        for kept in kept() {
+            for k in [1, 40] {
+                let kept = Kept { k, ..kept };
+                let within = |memory: &Memory| {
+                    summary::summarize(&file, &map, &kept, memory).map(|s| plain(&s.parts))
+                };
+                let budget = |limit| Memory::from(Arc::new(Budget::new(limit)));
+                let refused = |limit| match within(&budget(limit)) {
+                    Err(HierarchyError::Graph(Error::Memory(MemoryError::Budget(e)))) => e.needed,
+                    other => panic!("{kept:?} in {limit}: {other:?}"),
+                };
+                let need = refused(0);
+                assert_eq!(refused(need - 1), need);
+                let buffers = Arc::new(Buffers::default());
+                let free = within(&Memory::new(buffers.clone())).unwrap();
+                assert_eq!(within(&budget(need)).unwrap(), free);
+                let peak = buffers.peak.load(Relaxed);
+                assert!(
+                    (need - spare..=need).contains(&peak),
+                    "{kept:?}: {peak} of {need}"
+                );
+            }
         }
     }
 }

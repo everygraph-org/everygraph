@@ -478,6 +478,24 @@ fn scaled(x: f64, e: i32) -> f64 {
 mod tests {
     use super::*;
 
+    /// A carry that comes to a word of all ones adds nothing there and goes on.
+    #[test]
+    fn a_carry_passes_a_full_word_in_both_directions() {
+        let memory = Memory::unlimited();
+        let cells = Cells::new(&memory, 2, 3).unwrap();
+        let ones = |negative| Value {
+            negative,
+            at: 0,
+            words: [u64::MAX, u64::MAX, 0, 0],
+        };
+        cells.add(0, &Value::count(1));
+        cells.add(0, &ones(false));
+        cells.add(1, &ones(true));
+        let sums = cells.sums(&memory).unwrap();
+        assert_eq!(sums.get(0), [0, 0, 1], "2^128");
+        assert_eq!(sums.get(1), [1, 0, u64::MAX], "1 - 2^128");
+    }
+
     #[test]
     fn a_decimal_holds_76_digits_of_either_sign_and_no_more() {
         let ty = AmountType::Decimal256 { scale: 2 };

@@ -185,8 +185,8 @@ fn score(rows: &Rows<'_>, v: u32) -> Option<u64> {
         return None;
     }
     if matches!(rows.layout.ty(), ColumnType::Float32 | ColumnType::Float64) {
-        // A zero of either sign is the same score.
-        let x = rows.float(v) + 0.0;
+        // A stored float is no negative zero, so the order of the bits is that of the values.
+        let x = rows.float(v);
         let bits = x.to_bits();
         let ordered = if x.is_sign_negative() {
             !bits
@@ -214,11 +214,11 @@ fn bytes(by: By, nodes: u64, regions: u64, codes: u64, kept: u64) -> u64 {
     // The tree: a leaf a node, and the parent, the depth and the children of each region.
     let tree = 4 * nodes + 12 * regions;
     match by {
-        // The categories in tree order; the first run and the end of each region, and the
-        // runs of a level; two numbers a text; the counts and the categories kept.
-        By::Category => {
-            (tree + 4 * nodes + 28 * regions + 8 + 8 * codes).saturating_add(kept.saturating_mul(8))
-        }
+        // Two numbers a text; the categories in tree order; for each region, the run and
+        // the nodes with a value, and at most twice the ends of its level; and the
+        // categories and the counts kept.
+        By::Category => (tree + 8 * codes + 4 * nodes + 20 * regions + 12)
+            .saturating_add(kept.saturating_mul(8)),
         By::Score => (tree + 4 * regions).saturating_add(kept.saturating_mul(4)),
     }
 }
