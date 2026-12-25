@@ -3,6 +3,7 @@
 //! The container (§ 2, § 5.1, § 5.2, § 5.4): directories, sizes and tables that a file
 //! declares, and damaged files, are checked before anything is allocated for them.
 
+use std::io::Read;
 use std::sync::LazyLock;
 
 use everygraph_map::egmap::{
@@ -71,12 +72,16 @@ fn a_root_with_little_room_points_to_larger_leaves() {
     let count = 150_000_u64;
     let root_of = |map: &Map| {
         let file = map.write(1024);
-        let root = region(&file, 0).len();
+        let root = region(&file, 0);
+        let mut entries = Vec::new();
+        flate2::read::GzDecoder::new(&file[root.clone()])
+            .read_to_end(&mut entries)
+            .unwrap();
         let reader = open(file).unwrap();
         assert_eq!(reader.verify(&bounded()).unwrap().tiles, count);
         let (z, x, y) = tile_of_id(tile_id(9, 0, 0) + count - 1).unwrap();
         assert!(reader.tile(z, x, y).unwrap().is_some());
-        root
+        (root.len(), entries[0])
     };
     let mut map = empty_tiles(count);
     let wide = root_of(&map);
@@ -86,7 +91,9 @@ fn a_root_with_little_room_points_to_larger_leaves() {
         map.set(&format!("x{i}"), Vec::<u8>::new());
     }
     let narrow = root_of(&map);
-    assert!(narrow <= 81 && wide > 81, "{narrow} {wide}");
+    assert!(narrow.0 <= 81 && wide.0 > 81, "{narrow:?} {wide:?}");
+    // The root's first number is that of its entries: leaves of 4096 tiles, then of 8192.
+    assert_eq!((wide.1, narrow.1), (37, 19));
 }
 
 #[test]
