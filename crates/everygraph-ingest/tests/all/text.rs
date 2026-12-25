@@ -589,6 +589,9 @@ fn an_identifier_that_starts_with_a_zero_is_not_an_integer() {
             );
         }
     }
+    // Only the sources and the targets are identifiers.
+    let (layout, rows, _) = read(b"1,2,007,x\n", &TextOptions::default());
+    assert_eq!((layout.ids_note(), &rows[..]), (None, &[int(1, 2)][..]));
     // Asked for as text, every identifier is kept and there is nothing to say.
     let text = TextOptions {
         ids: IdType::String,
