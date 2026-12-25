@@ -221,7 +221,7 @@ pub(crate) fn scan<S: ByteSource + Sync>(
             let group: Range<u32> = starts[g]..starts[g + 1];
             let mut leaf = digest.then(|| Leaf::new(counts.are_hashed()));
             let first = index.entry_offset(NodeId::new(group.start)).get();
-            let mut multiplicity = counts.from(group.start, first)?;
+            let mut next_count = counts.from(group.start, first)?;
             // A group holds about GROUP entries but for one long list, as a block of
             // the encoding does: its records are read at once.
             let range = index.data_range(group.clone());
@@ -257,7 +257,7 @@ pub(crate) fn scan<S: ByteSource + Sync>(
                         return Err(Stop::Bad(v, "its list is not strictly increasing"));
                     }
                     previous = Some(t);
-                    let m = multiplicity(v)?;
+                    let m = next_count(v)?;
                     found.rows = found.rows.wrapping_add(m);
                     if let Some(leaf) = &mut leaf {
                         leaf.entry(t, m);

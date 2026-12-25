@@ -93,9 +93,6 @@ fn graph(seed: u64, n: u32, degree: u64, events: u64) -> Lists {
         .collect()
 }
 
-/// The phase of the bytes allocated before an operation's first reservation.
-const BEFORE: &str = "(before any reservation)";
-
 /// Runs `op` against a fresh ledger: its result, and the most heap held beyond the
 /// ledger in each phase where there was some.
 fn beyond_ledger<R>(op: impl FnOnce(&Memory) -> R) -> (R, Vec<(&'static str, u64)>) {
@@ -106,14 +103,12 @@ fn beyond_ledger<R>(op: impl FnOnce(&Memory) -> R) -> (R, Vec<(&'static str, u64
     (result, counting::untracked_by_phase())
 }
 
-/// Checks that no phase of `what` held more than [`UNRESERVED`] bytes beyond the
-/// ledger, nor more than `before` before the first reservation.
-fn within(what: &str, phases: &[(&str, u64)], before: u64) {
+/// Checks that no phase of `what` held more than [`UNRESERVED`] bytes beyond the ledger.
+fn within(what: &str, phases: &[(&str, u64)]) {
     for &(phase, bytes) in phases {
-        let limit = if phase == BEFORE { before } else { UNRESERVED };
         assert!(
-            bytes <= limit,
-            "{what}: {bytes} B beyond the ledger in {phase:?}, above {limit}"
+            bytes <= UNRESERVED,
+            "{what}: {bytes} B beyond the ledger in {phase:?}, above {UNRESERVED}"
         );
     }
 }
@@ -166,7 +161,7 @@ fn encode(lists: &Lists) -> (Vec<u8>, Vec<u8>, Option<Vec<u8>>) {
         builder.finish(repeated).unwrap()
     });
     let entries = ms.len() as u64;
-    within("an index built", &phases, UNRESERVED);
+    within("an index built", &phases);
     assert!(
         widen(index.capacity())
             <= index_bytes_bound(u64::from(n), entries, data.len() as u64).unwrap(),
@@ -287,7 +282,7 @@ fn file(lists: &Lists, summed: bool, weight_rows: u64) -> Mem {
     write_column(&mut w, "edges", &spec, &codes[..], None).unwrap();
     let (digests, phases) =
         beyond_ledger(|memory| compute(w.sink(), w.entries(), true, memory).unwrap());
-    within("the digests", &phases, UNRESERVED);
+    within("the digests", &phases);
     assert_eq!(digests.columns.len(), 3 + usize::from(summed));
     let record = Provenance {
         parameters: [
@@ -316,20 +311,19 @@ fn operations(lists: &Lists, other: &Lists) {
         file(lists, false, batch_rows),
         file(lists, true, batch_rows),
     );
-    // From a source that lends no slice, the sections are hashed before any reservation,
-    // in a buffer of 1 MiB per thread that no reservation counts.
-    let deep = |source: &(dyn ByteSource + Sync), before: u64| {
+    let deep = |source: &(dyn ByteSource + Sync)| {
         let (report, phases) =
             beyond_ledger(|memory| verify(&source, Depth::Deep, memory).unwrap());
         assert!(
             report.problems.is_empty() && report.unchecked.is_empty(),
             "{report:?}"
         );
-        within("verify --deep", &phases, before);
+        within("verify --deep", &phases);
     };
+    // In memory, and from a source that lends no slice, whose sections are hashed first.
     for file in [&bytes, &summed] {
-        deep(file, UNRESERVED);
-        deep(&Unmapped(file), UNRESERVED + (1 << 20));
+        deep(file);
+        deep(&Unmapped(file));
     }
     dictionary_entries(&bytes);
     let (a_index, a_data, _) = encode(lists);
@@ -341,7 +335,7 @@ fn operations(lists: &Lists, other: &Lists) {
     let a = Adjacency::new(&a_index, &a_data).unwrap();
     let b = Adjacency::new(&b_index, &b_data).unwrap();
     let (_, phases) = beyond_ledger(|memory| merge(&a, &b, memory).unwrap());
-    within("a merge", &phases, UNRESERVED);
+    within("a merge", &phases);
     let ((), phases) = beyond_ledger(|memory| {
         let mut held = Reservation::empty(memory, "list", MemoryKind::Anonymous);
         let mut buf = Vec::new();
@@ -349,7 +343,7 @@ fn operations(lists: &Lists, other: &Lists) {
             a.neighbors(NodeId::new(v), &mut buf, &mut held).unwrap();
         }
     });
-    within("lists read", &phases, UNRESERVED);
+    within("lists read", &phases);
 }
 
 /// The strings of the dictionary column of [`file`], read in turn into one buffer: a
@@ -408,7 +402,7 @@ fn a_column_of_one_row_batches_is_read_within_its_reservations() {
         let bytes = file(&graph(5, 600, 2, 1), false, 1);
         let (report, phases) = beyond_ledger(|memory| verify(&bytes, Depth::Deep, memory).unwrap());
         assert!(report.problems.is_empty(), "{report:?}");
-        within("verify --deep", &phases, UNRESERVED);
+        within("verify --deep", &phases);
     });
 }
 
@@ -466,7 +460,7 @@ fn a_merge_with_an_empty_side_holds_the_union_in_its_reservation() {
             let b = Adjacency::new(&b_index, &b_data).unwrap();
             for (x, y) in [(&a, &b), (&b, &a)] {
                 let (_, phases) = beyond_ledger(|memory| merge(x, y, memory).unwrap());
-                within("a merge with an empty side", &phases, UNRESERVED);
+                within("a merge with an empty side", &phases);
             }
         }
     });
@@ -488,7 +482,7 @@ fn the_digests_hold_a_hub_list_in_their_reservation() {
             .unwrap();
         let (_, phases) =
             beyond_ledger(|memory| compute(w.sink(), w.entries(), true, memory).unwrap());
-        within("the digests of a hub", &phases, UNRESERVED);
+        within("the digests of a hub", &phases);
     });
 }
 

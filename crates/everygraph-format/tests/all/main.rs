@@ -5,6 +5,7 @@
 
 mod columns;
 mod container;
+mod damage;
 mod errors;
 mod faults;
 mod identity;

@@ -13,8 +13,8 @@ use super::{
     Provenance, SEGMENT_PREFIX,
 };
 
-/// Bytes read at a time when a section is hashed from a source that is not in memory:
-/// the buffer [`Container::verify`] holds.
+/// The most bytes read at a time when a section is hashed from a source that is not in
+/// memory: the buffer that [`Container::verify`] holds.
 pub const HASH_CHUNK: usize = 1 << 20;
 
 /// An opened `.eg` container: the committed table of contents of a [`ByteSource`].
@@ -258,7 +258,7 @@ impl<S: ByteSource> Container<S> {
         let damaged = || ContainerError::Damaged {
             name: entry.name.to_string(),
         };
-        if hash_range(&self.source, entry.offset, entry.len)? != entry.hash {
+        if hash_range(&self.source, entry.offset, entry.len, HASH_CHUNK)? != entry.hash {
             return Err(damaged());
         }
         let end = entry.offset + entry.len;
@@ -456,15 +456,16 @@ pub(crate) fn hash_range<S: ByteSource + ?Sized>(
     source: &S,
     offset: u64,
     len: u64,
-) -> Result<[u8; 32], ContainerError> {
+    piece: usize,
+) -> Result<[u8; 32], ReadError> {
     let mut hasher = blake3::Hasher::new();
     if let Some(bytes) = source.slice(offset..offset.saturating_add(len)) {
         hasher.update(bytes);
     } else {
-        let mut buf = vec![0u8; HASH_CHUNK];
+        let mut buf = vec![0u8; small(len.min(piece as u64))];
         let mut at = 0;
         while at < len {
-            let n = small((len - at).min(HASH_CHUNK as u64));
+            let n = small((len - at).min(piece as u64));
             source.read_at(offset + at, &mut buf[..n])?;
             hasher.update(&buf[..n]);
             at += n as u64;

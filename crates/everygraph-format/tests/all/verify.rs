@@ -9,8 +9,10 @@
 #![cfg(not(miri))]
 
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
 
-use everygraph_core::{ByteSource, Memory, MemorySource, ReadError};
+use everygraph_core::{Budget, ByteSource, Memory, MemorySource, ReadError, par};
 use everygraph_format::adjacency::{
     AdjacencyIndex, AdjacencyStats, DegreeProfile, InListsCounter, ListCounts, MAX_SECTION_BYTES,
     encode, encode_events,
@@ -183,8 +185,8 @@ fn every_single_bit_flip_is_detected() {
 /// The same on a file of two commits. A flip in the newest header block (block 1) makes
 /// the file read as generation 1: it cannot be told from a second commit cut short
 /// while its header block was written, so it is a note, and generation 2 is named as
-/// lost when its table of contents is whole (`design/DECISIONS.md`, "A lost newest
-/// commit"). A flip in the newest table of contents makes the file read as generation
+/// lost when the block still points to its table of contents (`design/DECISIONS.md`, "A
+/// lost newest commit"). A flip in the newest table of contents makes the file read as generation
 /// 1 too, with generation 2 named as lost. A flip in the table of generation 1, which
 /// no reader of generation 2 reads, changes nothing.
 #[test]
@@ -210,9 +212,9 @@ fn every_single_bit_flip_of_a_file_of_two_commits_is_detected_or_harmless() {
         } else if head(0).contains(&bit) {
             !report.is_intact() || (note && report.generation == Some(2))
         } else if head(1).contains(&bit) {
-            // The block's own hash: the rest of the block names generation 2 and its table.
-            let lost =
-                !(4096 + 96..4096 + 128).contains(&(bit / 8)) || report.lost_generation == Some(2);
+            // All but the position, length and hash of the table.
+            let points = !(4096 + 48..4096 + 96).contains(&(bit / 8));
+            let lost = report.lost_generation == points.then_some(2);
             !report.is_intact() || (note && report.generation == Some(1) && lost)
         } else {
             !report.is_intact()
@@ -327,10 +329,6 @@ fn a_provenance_record_is_read_once_however_many_sections_refer_to_it() {
 /// reserved against the budget; what does not fit is unchecked, never allocated.
 #[test]
 fn a_source_that_is_not_mapped_is_read_in_pieces_within_the_budget() {
-    use std::sync::Arc;
-
-    use everygraph_core::Budget;
-
     let lists: Vec<Vec<u32>> = (0..2000u32)
         .map(|v| (0..2000).filter(|&t| t != v && (t + v) % 7 == 0).collect())
         .collect();
@@ -364,6 +362,85 @@ fn a_source_that_is_not_mapped_is_read_in_pieces_within_the_budget() {
     assert!(
         report.is_intact() && report.unchecked.is_empty(),
         "{report:?}"
+    );
+}
+
+/// From a source that is not mapped, the sections are hashed through buffers that the
+/// budget names: one a thread, of the longest section up to 1 MiB, or smaller where the
+/// budget holds less, or one of 4 KiB; a budget that holds none leaves the hashes
+/// unchecked. Damage is found at each size.
+#[test]
+fn the_hash_buffers_are_reserved_and_fit_the_budget() {
+    let sections = |lens: &[usize]| {
+        let mut w = Writer::create(Mem::default()).unwrap();
+        for (i, &len) in lens.iter().enumerate() {
+            let bytes = support::bytes(i as u64, len);
+            w.add_section(&format!("x.{i}"), Kind::PRIVATE, &bytes, None)
+                .unwrap();
+        }
+        w.commit().unwrap();
+        w.into_sink().into_inner()
+    };
+    let run = |file: &[u8], threads: usize, limit: u64, depth| {
+        let budget = Arc::new(Budget::new(limit));
+        let memory = Memory::from(Arc::clone(&budget));
+        let source = Unmapped(MemorySource::new(file));
+        let threads = NonZeroUsize::new(threads).unwrap();
+        let report = par::with_threads(threads, || verify(&source, depth, &memory).unwrap());
+        let held: Vec<(&str, u64)> = budget
+            .report()
+            .purposes
+            .iter()
+            .map(|p| (p.purpose, p.peak))
+            .collect();
+        assert_eq!(budget.used(), 0);
+        (report.unwrap(), held)
+    };
+    let mib = 1 << 20;
+    let file = sections(&[3 * mib + 5, 700, 0, 40_000]);
+    let short = sections(&[5000, 70]);
+    let mut damaged = file.clone();
+    let at = Container::open(MemorySource::new(&file[..]))
+        .unwrap()
+        .get("x.0")
+        .unwrap()
+        .offset;
+    damaged[usize::try_from(at).unwrap() + 3 * mib + 4] ^= 1;
+    let mib = mib as u64;
+    for (file, threads, limit, depth, buffers) in [
+        (&file, 1, u64::MAX, Depth::Deep, mib),
+        (&file, 3, u64::MAX, Depth::Deep, 3 * mib),
+        // A section above 1 MiB is not hashed by the fast check.
+        (&file, 3, u64::MAX, Depth::Fast, 3 * 40_000),
+        (&file, 3, 3 * mib - 1, Depth::Deep, 3 * mib / 2),
+        (&file, 3, 3 << 12, Depth::Deep, 3 << 12),
+        (&file, 3, (3 << 12) - 1, Depth::Deep, 1 << 12),
+        (&file, 1, 1 << 12, Depth::Deep, 1 << 12),
+        (&short, 2, u64::MAX, Depth::Deep, 10_000),
+        (&short, 2, 9_999, Depth::Deep, 2 << 12),
+        (&short, 1, 4_999, Depth::Deep, 1 << 12),
+    ] {
+        let (report, held) = run(file, threads, limit, depth);
+        let case = format!("{threads} threads, {limit} B");
+        assert_eq!(held, [("section hashes", buffers)], "{case}");
+        assert!(report.problems.is_empty() && report.unchecked.is_empty());
+        let hashed = if depth == Depth::Deep {
+            report.sections
+        } else {
+            report.sections - 1
+        };
+        assert_eq!(report.sections_hashed, hashed, "{case}");
+    }
+    for limit in [u64::MAX, 3 << 12, 1 << 12] {
+        let (report, _) = run(&damaged, 3, limit, Depth::Deep);
+        let found: Vec<_> = report.problems.iter().map(|p| &p.section).collect();
+        assert_eq!(found, [&Some("x.0".to_owned())], "{limit}");
+    }
+    let (report, held) = run(&file, 3, (1 << 12) - 1, Depth::Deep);
+    assert!(held.is_empty() && report.sections_hashed == 0, "{held:?}");
+    assert_eq!(
+        report.unchecked,
+        ["the hashes of the sections (not enough memory for their buffers)"]
     );
 }
 
@@ -653,8 +730,10 @@ fn adjacency_sections_must_come_in_pairs_with_the_right_names() {
 }
 
 /// Three commits; then the newest table of contents, or the newest header block, is
-/// damaged. Either way the file reads as generation 2, whole, and generation 3 is named.
-/// A damaged block names a lost table only up to the largest a reader accepts, 16 MiB.
+/// damaged. Either way the file reads as generation 2, whole, and generation 3 is named,
+/// also where the damage is in the magic or in the generation that the block gives. A
+/// damaged block names a lost table only up to the largest a reader accepts, 16 MiB, and
+/// only past the end of the commit that the file reads as.
 #[test]
 fn a_file_that_reads_as_an_older_commit_names_the_lost_one() {
     let mut w = Writer::create(Mem::default()).unwrap();
@@ -666,7 +745,11 @@ fn a_file_that_reads_as_an_older_commit_names_the_lost_one() {
     let file = w.into_sink().into_inner();
     let newest_block = 0; // generation 3: blocks alternate 0, 1, 0.
     let toc = file.len() - 4096;
-    for at in [toc, newest_block * 4096 + 100] {
+    for at in [0, 24, 31, 100]
+        .map(|at| newest_block * 4096 + at)
+        .into_iter()
+        .chain([toc])
+    {
         let mut damaged = file.clone();
         damaged[at] ^= 1;
         let report = check(&damaged, Depth::Fast);
@@ -682,13 +765,26 @@ fn a_file_that_reads_as_an_older_commit_names_the_lost_one() {
     // as `MAX_TOC_BYTES` is named, one byte more is not.
     let mut w = Writer::create(Mem::default()).unwrap();
     let big = vec![7u8; usize::try_from(MAX_TOC_BYTES).unwrap() + 1];
-    for (name, bytes) in [("a", &b"a"[..]), ("big", &big), ("c", b"c")] {
+    for (name, bytes) in [("a", &b"a"[..]), ("b", b"b"), ("big", &big)] {
         w.add_section(name, Kind::PRIVATE, bytes, None).unwrap();
         w.commit().unwrap();
     }
     let at = w.get("big").unwrap().offset;
     let file = w.into_sink().into_inner();
-    for (len, lost) in [(MAX_TOC_BYTES, Some(3)), (MAX_TOC_BYTES + 1, None)] {
+    let committed = {
+        let mut second = file.clone();
+        second[..128].fill(0);
+        Container::open(Mem::new(second)).unwrap().committed_len()
+    };
+    assert_eq!(
+        committed, at,
+        "the third commit starts where the second ends"
+    );
+    for (at, len, lost) in [
+        (at, MAX_TOC_BYTES, Some(3)),
+        (at, MAX_TOC_BYTES + 1, None),
+        (at - 1, 32, None),
+    ] {
         let mut damaged = file.clone();
         let start = usize::try_from(at).unwrap();
         let hash = blake3::hash(&file[start..start + usize::try_from(len).unwrap()]);
@@ -699,7 +795,7 @@ fn a_file_that_reads_as_an_older_commit_names_the_lost_one() {
         assert_eq!(
             (report.generation, report.lost_generation),
             (Some(2), lost),
-            "a table of {len} bytes"
+            "a table of {len} bytes at {at}"
         );
     }
 }
@@ -1140,21 +1236,6 @@ fn a_part_of_a_result_adjacency_without_its_partner_is_a_problem() {
             report.problems
         );
     }
-}
-
-/// A header block without the magic names no commit, even when the rest of it still
-/// points at a newer table of contents that is whole.
-#[test]
-fn a_block_without_the_magic_names_no_lost_commit() {
-    let mut w = Writer::update(Mem::new(graph(&triangle(), UNDIRECTED))).unwrap();
-    w.add_section("results/x", Kind::PRIVATE, b"a result", None)
-        .unwrap();
-    w.commit().unwrap();
-    let mut file = w.into_sink().into_inner();
-    // Generation 2 is in block 1.
-    file[4096] ^= 1;
-    let report = check(&file, Depth::Fast);
-    assert_eq!((report.generation, report.lost_generation), (Some(1), None));
 }
 
 /// A header block that names an older commit than the one the file reads, with its
