@@ -120,7 +120,8 @@ struct Modelled {
 static TRIMMED: Shelf = Shelf::new();
 
 /// A claim that is lowered (`trim_claim`) keeps what it says, or what the call has
-/// reserved when that is more, and the root gets the rest at once. Against a model, over
+/// reserved when that is more, and the root gets the rest at once; a larger ledger takes
+/// what the reserve loses, and no more. Against a model, over
 /// reservations, releases, trims, the end of a call and new calls in a fixed pseudo-random
 /// order:
 /// the root has reserved for each call the larger of its claim and what it reserved, and
@@ -151,7 +152,7 @@ fn a_trimmed_claim_keeps_what_it_says_and_the_root_gets_the_rest() {
             .wrapping_add(1_442_695_040_888_963_407);
         (state >> 33) % below
     };
-    let (mut paid, mut trimmed) = (0, 0);
+    let (mut paid, mut trimmed, mut raised) = (0, 0, 0);
     let rounds = support::sized(20_000, 1_000);
     for round in 0..rounds {
         let i = usize::try_from(next(3)).unwrap();
@@ -189,8 +190,18 @@ fn a_trimmed_claim_keeps_what_it_says_and_the_root_gets_the_rest() {
                     reserve: next(6_000),
                 };
                 calls[i].trim_claim(to);
-                let ledger = claim.ledger.min(to.ledger.max(used));
+                let lost = if ended {
+                    0
+                } else {
+                    claim.reserve.saturating_sub(to.reserve)
+                };
+                let ledger = if to.ledger > claim.ledger {
+                    to.ledger.min(claim.ledger + lost)
+                } else {
+                    claim.ledger.min(to.ledger.max(used))
+                };
                 trimmed += usize::from(ledger < claim.ledger);
+                raised += usize::from(ledger > claim.ledger);
                 model[i].claim.ledger = ledger;
                 if !ended {
                     model[i].claim.reserve = claim.reserve.min(to.reserve);
@@ -235,8 +246,8 @@ fn a_trimmed_claim_keeps_what_it_says_and_the_root_gets_the_rest() {
         assert_eq!(told, holds, "round {round}: {model:?}");
     }
     assert!(
-        paid > rounds / 40 && trimmed > rounds / 200,
-        "{paid} {trimmed}"
+        paid > rounds / 40 && trimmed.min(raised) > rounds / 200,
+        "{paid} {trimmed} {raised}"
     );
     drop(held);
     drop(memories);

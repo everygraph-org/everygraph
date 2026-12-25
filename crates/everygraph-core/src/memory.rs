@@ -299,8 +299,9 @@ pub trait MemoryAccountant: Send + Sync {
 
     /// Lowers what the accountant has claimed of a larger ledger to `claim`, or to what
     /// it has reserved when that is more than the claim's ledger, and gives that ledger
-    /// the rest at once ([`Budget::within`]). Neither part of a claim is ever raised. An
-    /// accountant with no claim does nothing.
+    /// the rest at once ([`Budget::within`]). What the claim's reserve loses goes to its
+    /// own ledger, where that is less than the one of `claim`: the two together are never
+    /// raised. An accountant with no claim does nothing.
     fn trim_claim(&self, claim: Claim) {
         let _ = claim;
     }
