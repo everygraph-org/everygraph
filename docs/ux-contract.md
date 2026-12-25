@@ -912,8 +912,8 @@ its last line says that nothing happened to the user's files.
   (`out_adjacency`), and the in-adjacency has a cut of its own, which names the exact
   budget. A second refusal needs a list that no sample of the input shows, or a budget
   given to the byte: each run that goes on uses again the plain copy and the finished
-  phases (C-8), and one that goes on from its identifiers is at the first checkpoint
-  before it does anything else.
+  phases (C-8), and one that goes on from its identifiers is at the first checkpoint as
+  soon as it holds them. A budget that does not hold them is refused before that.
 
   With the scratch held in memory (P-18), what the read writes there counts too, and no
   sample of the input bounds it: an ingest may also be refused in the middle of its read.

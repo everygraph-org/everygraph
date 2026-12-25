@@ -1225,8 +1225,11 @@ fn a_stopped_ingest_goes_on_with_the_threads_its_budget_holds() {
     use std::io::{BufRead, BufReader};
     let dir = dir("ingest", "stopped-threads");
     let wide = (0..600_000_u64).map(|i| format!("{i} {}\n", i + 1_000_000));
-    let text = (among_few(600_000, 1).chain(wide)).chain(among_few(200_000, 1));
-    std::fs::write(dir.join("e.txt"), text.collect::<String>()).unwrap();
+    // The self-loops, which no list holds, are kept as a count with the identifiers.
+    let loops = (0..1_500_000).map(|_| "7 7\n".to_owned());
+    let text = among_few(600_000, 1).chain(wide).chain(loops);
+    let text = text.chain(among_few(200_000, 1)).collect::<String>();
+    std::fs::write(dir.join("e.txt"), text).unwrap();
     for (more, memory) in [
         (&["--directed"][..], "44MB"),
         (&["--directed"], "60MB"),
