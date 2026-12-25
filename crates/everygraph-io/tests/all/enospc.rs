@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A real full disk: a commit to a graph file on a 256 KiB `tmpfs` fails
-//! with `ENOSPC`, and the file still reads as its last commit; a block writer larger
+//! with `ENOSPC`, and the file still reads as its last commit and has its length, so
+//! the room it had taken is free again; a block writer larger
 //! than the disk is refused when it allocates its blocks, not made sparse. CI mounts the `tmpfs`
 //! with `sudo` and names it in `EVERYGRAPH_TEST_SMALL_DISK` (GitHub's Ubuntu 24.04
 //! runners refuse unprivileged user namespaces). Elsewhere the test mounts it inside an
@@ -79,6 +80,7 @@ fn on_a_small_disk(dir: &Path) {
     w.add_section("a", kind, b"the first commit", None).unwrap();
     w.commit().unwrap();
     drop(w);
+    let before = std::fs::metadata(&path).unwrap().len();
     let mut w = Writer::update(FileSink::open(&path).unwrap()).unwrap();
     let big = vec![1u8; 1 << 20];
     let error = w
@@ -92,6 +94,7 @@ fn on_a_small_disk(dir: &Path) {
     assert_eq!(kind_of, Some(io::ErrorKind::StorageFull), "{error}");
     assert!(matches!(w.commit(), Err(ContainerError::Poisoned)));
     drop(w);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), before);
     let source = FileSource::open(&path).unwrap();
     let file = Container::open(&source).unwrap();
     assert_eq!(file.generation(), 1);

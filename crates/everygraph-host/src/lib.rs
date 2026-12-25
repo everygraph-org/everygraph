@@ -513,8 +513,8 @@ pub enum PlanError {
 ///
 /// # Errors
 ///
-/// Why the result could not be kept, in words. A file that another writer holds is
-/// refused at once, with what `FileSink::open` says of it: nothing waits
+/// Why the result could not be kept, in words; the file then has its length of before
+/// ([`Writer::poison`]). A file that another writer holds is refused at once, with what `FileSink::open` says of it: nothing waits
 /// (`design/DECISIONS.md`, "A second writer on a graph file is refused").
 pub fn keep<S: ByteSource + Sync>(
     file: &GraphFile<S>,
@@ -552,10 +552,17 @@ pub fn keep<S: ByteSource + Sync>(
         ..Provenance::default()
     };
     let directed = file.graph.directed();
-    par::in_call(|| run::store(&mut writer, op, (graph, directed), &about, output, memory))
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-    writer.commit().map(drop).map_err(|e| e.to_string())
+    let kept = par::in_call(|| {
+        run::store(&mut writer, op, (graph, directed), &about, output, memory)
+            .map_err(|e| e.to_string())?;
+        writer.commit().map(drop).map_err(|e| e.to_string())
+    });
+    let kept = kept.map_err(|e| e.to_string()).flatten();
+    if kept.is_err() {
+        // Also when it is the memory that failed, between two sections.
+        writer.poison();
+    }
+    kept
 }
 
 #[cfg(test)]
