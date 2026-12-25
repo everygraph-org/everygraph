@@ -2351,13 +2351,13 @@ cites this section where a choice rests on one of them.
   16 MiB, with an anonymous peak of 3,388 to 3,398 MB; none of 50, at 3,231 to 3,241 MB,
   once they leave room for the call's threads, page tables and index too (runs of the
   two in turn). Hence a claim's reserve is held from the claim on.
-- **The page tables of kept blocks killed a run** (exploratory, a loaded host, #916). A
+- **The page tables of kept blocks killed a run** (exploratory, a loaded host, PR 988). A
   reserve has the page tables of its call's ledger. After a call that filled a budget of
   12 GB, one with a ledger of 1.7 GB ran beside 11.55 GB of kept blocks and 23.8 MB of
   page tables, and was killed in 3 runs of 3 alone under a limit equal to the budget;
   none of 3 once a kept block counts with its page tables. Hence `Kept::bytes` and the
   room of the written bytes both count them.
-- **A kept block is given back whole** (exploratory, a loaded host, 8 threads, #916).
+- **A kept block is given back whole** (exploratory, a loaded host, 8 threads, PR 988).
   Unmapping only the tail of the largest block that was still over the limit, in steps of
   2 MiB, against the whole block, in turn, at or just above the smallest budgets: the
   median of the ratios of the pairs was 0.95 to 1.03 of the time and 0.97 to 1.02 of the

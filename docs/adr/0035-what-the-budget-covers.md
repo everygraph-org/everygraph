@@ -374,7 +374,7 @@ goes, and verified on named systems.**
   30.2 MB of the kernel's memory, where the budget less the call's reserve is
   3,339.2 MB. With the whole reserve held it killed none, and the anonymous peak was
   3,231.2 to 3,240.7 MB beside a ledger's peak of 3,229.0 to 3,238.2 MB.
-- **The page tables of the kept blocks** (exploratory, #916; a loaded host; one process
+- **The page tables of the kept blocks** (exploratory, PR 988; a loaded host; one process
   alone in a control group whose limit is the budget, 1 thread). A call fills a budget of
   12 GB with arrays of 50 MB and ends; the next, with a ledger of 1.7 GB, fills arrays 2
   MiB larger, which reuse none. While the blocks counted without their page tables, the
