@@ -528,6 +528,16 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
         "in its second-level table",
         small.clone().with("layers.l9.node", 1, Some("measures")),
     );
+    raw(
+        "table-in-a-table",
+        "in its second-level table",
+        with_data(&small, "measures.more", 9, 64, &[0; 64]),
+    );
+    raw(
+        "family-of-bytes",
+        "in its second-level table",
+        small.clone().with("attributes", 1, None),
+    );
     let mut two = small.clone();
     two.arrays.push(super::raw::Array {
         name: "attributes".into(),

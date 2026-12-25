@@ -61,6 +61,7 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
     let mut out = directories(&small, &file);
     out.extend(leaves(&small, &file));
     out.extend(head(&file));
+    out.extend(cut(&small));
     out.extend(empty_array(&small));
     out.extend(tiles(&small));
     out
@@ -222,14 +223,12 @@ fn head(file: &[u8]) -> Refused {
     edited("root-of-0-bytes", what, &|f| put(f, 16, 0));
     edited("root-past-the-head", what, &|f| put(f, 16, 16_384 - 126));
     edited("root-past-64-bits", what, &|f| put(f, 16, u64::MAX));
-    edited("header-alone", "root directory lies outside", &|f| {
-        f.truncate(127);
-        for at in (24..72).step_by(8) {
-            put(f, at, 0);
-        }
-        put(f, 32, 1);
+    edited("name-of-a-capital", "name is not valid", &|f| {
+        f[table + 48] = b'A';
     });
-    edited("header-cut", "no PMTiles header", &|f| f.truncate(126));
+    edited("name-with-bytes-after", "name is not valid", &|f| {
+        f[table + 48 + 31] = b'a';
+    });
     edited("metadata-of-0-bytes", "no metadata", &|f| put(f, 32, 0));
     edited("metadata-past-the-end", "outside the file", &|f| {
         put(f, 32, 1 << 60);
@@ -279,6 +278,34 @@ fn head(file: &[u8]) -> Refused {
         put(f, end - 8, (first - at(entry + 48) - 1) as u64);
     });
     out
+}
+
+/// Files that end within the head, their spans inside what is left.
+fn cut(small: &Raw) -> Refused {
+    let mut none = small.clone();
+    none.tiles.clear();
+    let file = none.build();
+    let table = region(&file, 0).end;
+    let cut = |len: usize| {
+        let mut f = file[..len].to_vec();
+        for at in (24..72).step_by(8) {
+            put(&mut f, at, 0);
+        }
+        put(&mut f, 32, 1);
+        f
+    };
+    [
+        ("cut-in-the-header", "no PMTiles header", cut(126)),
+        ("cut-after-the-header", "directory lies outside", cut(127)),
+        (
+            "cut-in-the-table",
+            "without a map section table",
+            cut(table + 7),
+        ),
+        ("cut-after-its-head", "does not end within", cut(table + 48)),
+    ]
+    .map(|(name, what, file)| (name.into(), what, file))
+    .into()
 }
 
 /// An array without values, whose index is not one offset of 0.

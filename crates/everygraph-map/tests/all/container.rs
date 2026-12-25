@@ -90,7 +90,8 @@ fn a_whole_chunk_of_random_bytes_reads_back() {
         .collect();
     let mut map = bare(&[(0, RegionKind::Root, 0)]);
     map.set("glyphs", bytes.clone());
-    let reader = open(map.write(1 << 20)).unwrap();
+    let raw = Raw::of(&map, 64).array("glyphs", |a| a.chunk = 1 << 20);
+    let reader = open(raw.build()).unwrap();
     assert!(reader.section("glyphs").unwrap().len > 1 << 20);
     assert_eq!(read_array(&reader, "glyphs"), bytes);
 }

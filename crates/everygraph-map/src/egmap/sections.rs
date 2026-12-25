@@ -215,15 +215,8 @@ impl Values<'_> {
     }
 
     /// How many there are.
-    #[must_use]
-    pub const fn len(&self) -> usize {
+    pub(super) const fn len(&self) -> usize {
         each!(self, v => v.len())
-    }
-
-    /// Whether there are none.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 
     /// Appends the little-endian bytes of values `range` to `out`.
