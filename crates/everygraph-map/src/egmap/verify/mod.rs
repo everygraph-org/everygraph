@@ -162,8 +162,8 @@ impl<S: ByteSource> MapReader<S> {
     /// Through `memory`, before it reads the first tile, it reserves 80 bytes per region,
     /// 36 bytes and a bit per node, 128 bytes for each of at most 65,535 regions in a map
     /// with a matrix, and ten times the largest chunk of an array. Beside that it holds
-    /// one tile, or one chunk as it decodes, of at most 16 MiB (§ 9). It reads the tiles
-    /// twice.
+    /// one tile or chunk as it decodes, and a leaf directory of each level: at most
+    /// 32 MiB (§ 9). It reads the tiles twice.
     ///
     /// # Errors
     ///

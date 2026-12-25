@@ -168,7 +168,8 @@ written in full below.
   opened by users show what is wrong in the bytes before they cannot change. A file for
   sharing (#75) comes after it: once it is on other people's hosts, we cannot rewrite it.
 - **The viewer does not wait for the tiles.** It is built on the fixture maps of
-  `everygraph-map` (the example `egmap_sample`); only its sessions and measurements on built maps (#72, #77) wait for #69.
+  `everygraph-map` (the example `egmap_sample`); only its sessions and measurements on
+  built maps (#72, #77) wait for #69.
 - **Experiments** run in the long-run queue and change code only through the lane that
   owns it. F4: #308 (after #280 (Friendster hierarchy)), the layout's arms and the tile
   builder's lab variant. F3: r3 E5 of #456, #280 (its last box after the Community
@@ -208,8 +209,8 @@ Beside it, and needed before the release:
   #448 (frontier out of core) ─► #435 (directed streams) ─► #430 (ledger reclaim) with
   #434 (read mode and residency) ─► #447 (planner adaptation) ─►
   #840 (queries and views exposed), and #439 (product ingest);
-- the map: the viewer on the fixture maps: #71 (viewer core), which #722 also waits for, ─► #72 (viewer UX) ─►
-  #78 (honest map);
+- the map: the viewer on the fixture maps: #71 (viewer core), which #722 also waits for,
+  ─► #72 (viewer UX) ─► #78 (honest map);
 - communities: #430 ─► #434 ─► #60 (out-of-core Leiden), and #440 ─►
   #281 (communities in Python) ─► #457 (F3's close);
 - the command line and the docs: #722 ─► #247 (rest of the command line) ─►
