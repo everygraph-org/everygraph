@@ -264,9 +264,9 @@ Each item names the issue that owns it. The order of work is `docs/ROADMAP.md`.
 2. **The map of a 10^9-edge graph under a budget has not been built end to end.** The lab
    chain did not complete under 16 GiB (tracer, #15, FINDINGS § M1-01). Its two failures
    are not needed by `.egmap` 1.0: tiles hold no edges, and one Hilbert sort orders every
-   zoom. The parts: the map hierarchy bounded in memory (#63), a layout that never loads
-   the graph into the heap (#67), a tile builder with no edge pass (#69), the `.egmap`
-   freeze (#459). The builder on Friendster needs about 3–5 GB
+   zoom. Built: the map tree, and a layout that reads the graph's lists in passes and
+   never holds them (D17). Missing: the map tree of Friendster inside a budget (#280), a
+   tile builder with no edge pass (#69), the `.egmap` freeze (#459). The builder on Friendster needs about 3–5 GB
    (arithmetic, r4).
 3. **Map hierarchy quality.** Recursive sub-clustering of the partition T bounds fan-out
    at 64, with 90.7–99.9% of parents in 4–64 on five graphs, and keeps T exactly (#19,

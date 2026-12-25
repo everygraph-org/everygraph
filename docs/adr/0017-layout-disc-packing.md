@@ -4,7 +4,9 @@
 - **Decision:** D17 in [DESIGN.md](../DESIGN.md#4-decisions)
 - **Date:** 2026-11-25
 - **Amended:** 2026-11-26, with the result of #175 (comparison with published layouts,
-  narrower claim, stress solve per parent, new re-decision trigger)
+  narrower claim, stress solve per parent, new re-decision trigger); 2026-12-25, with the
+  layout of the product (#67: what is stored, how siblings are packed, no curve, the
+  measures on the product's map tree)
 
 ## Context
 
@@ -42,20 +44,22 @@ From the map experiment (FINDINGS § E; shared machine; `9f0476a5d069:lab/e-map/
   memory-mapped, 405.1 s and 3.7 GiB anonymous, re-reading 733 GB with default readahead
   (rows 18–19). On the
   plain Louvain hierarchy (a parent with 18.7 M children) it is killed even with 56 GiB
-  (rows 20–21): memory for a parent with millions of children is not bounded (#67).
+  (rows 20–21): memory for a parent with millions of children was not bounded. The map
+  tree bounds the children of a region now (ADR 0016), and the layout has a plan (below).
 
 ## Consequences
 
-- #67 builds the layout; it needs a good hierarchy first (ADR 0016).
+- The layout is `everygraph_map::layout` (#67), over the map tree of ADR 0016.
 - The "pull towards external neighbours" term showed no measurable gain (mean ratio 0.226
   with it, 0.223 without; `9f0476a5d069:lab/e-map/results/eval_lj_hcl_noext.json`) and is redesigned or
   dropped in #21.
 - #15 measured the 1.8 B-edge layout end to end (above); no claim about it goes beyond
-  that run until #67 bounds its memory.
+  that run until the product's layout is measured there (2026-12-25, below).
 
 ## What would change our mind
 
-- A layout with the same cost and determinism occupies at least 10× more of the map and
+- A layout with the same cost and determinism occupies at least 10× more of the map (the
+  nodes' share is 1.7% to 6.2% on four graphs, 2026-12-25) and
   keeps NP₁, NP@10 and 10-NN agreement. Power-diagram cells give 39–40× the area but lose
   all three ("Area and the global gap", below).
 - A layout with the same cost and determinism beats ours on the four measures of the
@@ -117,6 +121,71 @@ own direction, and boundary-aware placement moves the region's centroid with its
 together with compact regions. Nested discs with stress per parent stay; the narrowed
 claim above stands.
 
+## Amendment (2026-12-25, #67): the layout of the product
+
+**1. What is stored.** The layout is the result `results/layout/<key>` of the graph file
+(`docs/spec/eg-layout.md`): for every region and every node a disc **in the frame of its
+parent**. So the precision does not fall with the depth, and a region is laid out, stored
+and checked alone. The key holds the map tree's result and the version of the layout. It
+holds no seed and no option: the solver draws no random number. A second layout of one tree
+is a second key. The tile builder derives the frame of the map from the top down.
+
+**2. Siblings are drawn together a little, not packed as closely as they go.** After the
+stress solve, overlaps are pushed apart and the group is drawn together 4 times by the
+factor 0.94. Then all radii are scaled by one factor, to the first contact, and the group to
+the parent's disc. The candidate of #21, disc packing with compaction, is 24 such rounds: it
+loses. The nodes' share of the map, NP₁, and NP@10 at the deepest level (8 threads, the same
+map tree for every arm):
+
+| Graph | No drawing | 4 rounds | 24 rounds |
+|---|---|---|---|
+| lj | 2.0%, 0.307, 0.198 | 4.1%, 0.305, 0.194 | 7.9%, 0.261, 0.184 |
+| roadNet-CA | 0.6%, 0.763, 0.594 | 1.7%, 0.758, 0.581 | 6.8%, 0.467, 0.506 |
+| web-google | 3.7%, 0.322, 0.263 | 6.2%, 0.317, 0.258 | 9.2%, 0.296, 0.236 |
+
+Four rounds give 1.6 to 2.9 times the area and cost at most 1.6% of NP₁. (The two other
+columns have a coarser centre of the group, which takes up to a tenth off their areas.) They were chosen on
+these three graphs, between 0, 1, 2, 3, 4, 6, 8 and 24 rounds: 8 rounds cost up to 5% of
+NP₁ and 24 up to 39%. The small shares are products over 5 to 8 levels: the
+children of a region cover 0.26 to 0.66 of it (mean by nodes, by graph and level).
+
+- *Not taken:* to grow each disc in place to its first contact. It keeps NP, but the area of
+  a region no longer follows its number of nodes, which the map says it does.
+- The group is centred on its smallest enclosing disc. A cap of the map that stays empty (the
+  top of roadNet-CA) is the shape of the graph.
+- The number of sweeps, the gap between linked discs and the sweeps of the stress solver are
+  flat: NP₁ on lj is 0.302, 0.307 and 0.311 with 10, 30 and 100 sweeps of the solver.
+
+**3. No space-filling curve.** The nodes of a leaf are placed by the same solve as regions.
+The issue proposed a curve above some size of leaf. With leaves of at most 64, 128, 256 and
+512 nodes, on web-google, roadNet-CA, a forest and an R-MAT graph of 2^20 ids, and lj (to
+256), the solve has a higher NP₁ than a curve at every size, by 1.5 times or more:
+
+| NP₁, solve and the better curve | leaf 64 | leaf 512 (lj: 256) |
+|---|---|---|
+| web-google | 0.322, 0.198 | 0.157, 0.102 |
+| roadNet-CA | 0.763, 0.238 | 0.688, 0.163 |
+| forest-20 | 0.774, 0.447 | 0.713, 0.423 |
+| rmat-20-a570 | 0.101, 0.047 | 0.066, 0.018 |
+| lj | 0.307, 0.117 | 0.195, 0.083 |
+
+So there is no threshold to tune. A threshold that depends on the budget, the issue's other
+form, would give other bytes at another budget (ADR 0014). The map tree's bounds, 64
+children and 64 nodes of a leaf by default, keep the cubic part of the solve small.
+
+**4. Memory: batches of leaves, and no spill.** The pairs inside the leaves are read in
+batches that fit the budget, one sequential pass over the lists for each batch, and the
+plan bounds the passes: 17 at the smallest budget. 1.2 times that budget gives 2 passes and
+at most 1.35 times gives one, so an external sort would save nothing at a budget that a user
+gives. The bytes do not depend on the budget.
+
+**5. The measures on the product's map tree** (#67; exploratory times, deterministic
+metrics; `hcls` is the lab's layout of amendment 1, on the same tree; DRGraph as there):
+
+@@TABLE@@
+
+@@GAPS@@
+
 ## Closed by
 
-#67, the production layout.
+#280, the map tree of Friendster and the layout on it.
