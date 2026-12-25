@@ -11,7 +11,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use everygraph_core::{Budget, ByteSource, FileBytes, Memory};
+use everygraph_core::{Budget, ByteSource, FileBytes, Memory, par};
 use everygraph_engine::planner::{self, Origin, Request};
 use everygraph_format::container::Provenance;
 use everygraph_host::build::{self, NotAdmitted, PrepareError, Prepared};
@@ -259,8 +259,9 @@ pub(crate) fn read<'py>(
 ) -> PyResult<(Graph, Bound<'py, PyDict>)> {
     let columns = [source, target, weight, time];
     let ask = Ask::new(path, out, columns, directed, [self_loops, duplicates, ids]);
-    // The build's ledger leaves out the reserve, which no ledger counts (P-21).
-    let ledger = everygraph_core::ledger_within(memory, threads.get(), FileBytes::NONE);
+    // The ledger of the graph it opens, which one thread does, leaves out the reserve, which
+    // no ledger counts (P-21).
+    let ledger = everygraph_core::ledger_within(memory, 1, FileBytes::NONE);
     let budget = graph::budget(ledger);
     let run_on = Run {
         memory: (memory, crate::kernels::origin(memory_from)),
@@ -276,7 +277,8 @@ pub(crate) fn read<'py>(
     let left = Mutex::new(None);
     let made = run(
         py,
-        threads,
+        // The parts of the read that have work for its threads make their own pools.
+        NonZeroUsize::MIN,
         || run_on.peak(),
         &on_event,
         |events| make(&ask, &run_on, events, &left),
@@ -343,7 +345,7 @@ fn failed(py: Python<'_>, e: Fail, on_event: &Bound<'_, PyAny>) -> PyErr {
 /// How the build runs: these never change the graph.
 struct Run {
     /// The budget asked for, and where it came from; the read's ledger is `budget`,
-    /// this less the reserve.
+    /// this less the reserve of one thread.
     memory: (u64, Origin),
     /// What the read holds beside the build: the graph it opens.
     budget: Arc<Budget>,
@@ -692,8 +694,11 @@ impl Build<'_> {
         opening: &Memory,
     ) -> Result<Admitted<'_>, Fail> {
         let guessed = input.plain_bytes();
-        let sample = (input.copied(job, &admitted.build, opening, self.events))
-            .map_err(|e| self.end(job, e))?;
+        let sample = par::with_threads(admitted.build.plan.threads(), || {
+            input.copied(job, &admitted.build, opening, self.events)
+        })
+        .unwrap_or_else(|e| Err(BuildError::Threads(e).into()))
+        .map_err(|e| self.end(job, e))?;
         drop(admitted);
         if self.events.stopped() {
             return Err(self.end(job, WriteError::Build(BuildError::Stopped)));
@@ -824,7 +829,7 @@ impl Build<'_> {
             ..Provenance::default()
         };
         let keep = || !self.events.stopped();
-        let checkpoint = planner::Checkpoint::new(plan, &memory, self.events).measuring(budget);
+        let checkpoint = planner::Checkpoint::new(plan, budget, self.events);
         let built = native::write(
             &input.reader,
             plan.options(),

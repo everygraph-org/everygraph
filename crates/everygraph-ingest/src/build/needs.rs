@@ -5,6 +5,7 @@
 //! (`everygraph_engine::planner::build`, `docs/ux-contract.md` § 3.6, `holders`).
 
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::num::NonZeroUsize;
 
 use everygraph_core::{
     ByteSource, InsufficientBudget, Memory, MemoryKind, Rounding, usize_of, widen,
@@ -17,7 +18,9 @@ use super::layout::{Bounds, Costs, CutMemory, Holders, Lengths, Sizing, Uncut, a
 use super::lists::{INDEX_BYTES, batch_bytes, list_buffers, stats_bytes, tuned};
 use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
 use super::transpose::{OutPass, Transposition};
-use super::{BuildError, BuildOptions, Duplicates, SLACK_SHIFT, SelfLoops, TUNING, Tuning};
+use super::{
+    BuildError, BuildOptions, Duplicates, Resources, SLACK_SHIFT, SelfLoops, TUNING, Tuning,
+};
 use crate::ids::{
     Collected, KeyKind, KeyLengths, PLACING_BLOCKS, SetBytes, Stored, Working, bitmap_limit,
     bitmap_tried, resident_least, working_for,
@@ -131,17 +134,6 @@ impl Sample {
         self.blocks <= 1 && self.distinct > 0
     }
 
-    /// The sample of [`within`](Self::within), on the heap and reserved in no budget, so
-    /// that the process's ledger shows it as untracked heap. Callers that hold the call's
-    /// [`Memory`] take [`within`](Self::within) instead.
-    ///
-    /// # Errors
-    ///
-    /// A block could not be read.
-    pub fn of<S: ByteSource + Sync>(reader: &TextReader<S>) -> Result<Option<Self>, TextError> {
-        Self::take(reader, &Memory::unlimited(), false)
-    }
-
     /// The sample of a plain-text input: its first block, as the build reads it, and as
     /// many rows in each block; and of its middle block, how often the identifiers most
     /// often seen in the first come back (`Hubs`). `None` for a compressed input, which
@@ -156,16 +148,6 @@ impl Sample {
         reader: &TextReader<S>,
         memory: &Memory,
     ) -> Result<Option<Self>, TextError> {
-        Self::take(reader, memory, true)
-    }
-
-    /// The sample of `reader`, with its buffers in `memory`'s pages, and reserved in
-    /// `memory` when `reserve`.
-    fn take<S: ByteSource + Sync>(
-        reader: &TextReader<S>,
-        memory: &Memory,
-        reserve: bool,
-    ) -> Result<Option<Self>, TextError> {
         let Some(blocks) = reader.blocks()? else {
             return Ok(None);
         };
@@ -175,18 +157,15 @@ impl Sample {
         // Whole pages for the text, and the block's tally once it is read.
         let block =
             reader.block_memory() + memory.pages().rounding().most(2) + reader.problems_bytes();
-        let mut held = reserve
-            .then(|| memory.reserve(SAMPLED, MemoryKind::Anonymous, block))
-            .transpose()
+        let mut held = memory
+            .reserve(SAMPLED, MemoryKind::Anonymous, block)
             .map_err(TextError::Budget)?;
         let mut buffers = reader.block_buffers(memory.pages());
         let seen = reader.read_block_into(0, &mut buffers)?.tally().rows();
         // Two identifiers a row, never more than the bytes of the block's text.
         let ids = usize::try_from(2 * seen).unwrap_or_else(|_| reader.text_bytes());
         let sampled = block + 8 * widen(ids);
-        if let Some(held) = &mut held {
-            held.try_resize(sampled).map_err(TextError::Budget)?;
-        }
+        held.try_resize(sampled).map_err(TextError::Budget)?;
         let mut keys = Vec::with_capacity(ids);
         let mut loops = 0;
         let mut pieces = reader.read_block_into(0, &mut buffers)?;
@@ -720,14 +699,35 @@ pub fn needs(sample: &Sample, options: &BuildOptions, ledger: u64) -> BuildNeeds
     staged(sample, options, ledger, None)
 }
 
+/// The distinct identifiers of an input at the first checkpoint of its build.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one is made at each checkpoint of a build"
+)]
+pub(super) enum Known {
+    /// What the dictionary's read collected of them, before the dictionary is built.
+    Collected(Collected),
+    /// The dictionary that another run of the build kept: its `nodes` identifiers, its
+    /// `resident` part, and the bytes of its `sections`.
+    #[cfg_attr(
+        not(feature = "native"),
+        expect(dead_code, reason = "only a job on a file system keeps one")
+    )]
+    Kept {
+        nodes: u64,
+        resident: u64,
+        sections: u64,
+    },
+}
+
 /// What a build found when it read its input, its first checkpoint
-/// (`docs/ux-contract.md` P-22): its rows, and what the dictionary's read collected of
-/// its distinct identifiers before the dictionary is built. From these its holders up to
-/// its cut are bounded, by the rules the build applies for any budget
+/// (`docs/ux-contract.md` P-22): its rows, and its distinct identifiers. From these its
+/// holders up to its cut are bounded, by the rules the build applies for any budget
 /// ([`needs`](Self::needs)).
 #[derive(Clone, Copy, Debug)]
 pub struct Identifiers {
-    pub(super) keys: Collected,
+    pub(super) keys: Known,
     pub(super) blocks: u64,
     pub(super) rows: u64,
     /// The rows from an identifier to itself.
@@ -735,6 +735,7 @@ pub struct Identifiers {
     /// How the pages of the build's ledger round an array.
     pub(super) rounding: Rounding,
     pub(super) available: u64,
+    pub(super) threads: NonZeroUsize,
 }
 
 impl Identifiers {
@@ -742,13 +743,22 @@ impl Identifiers {
     /// deviations above, or every identifier read ([`Collected::keys`]).
     #[must_use]
     pub fn nodes(&self) -> u64 {
-        self.keys.keys()
+        match self.keys {
+            Known::Collected(keys) => keys.keys(),
+            Known::Kept { nodes, .. } => nodes,
+        }
     }
 
     /// Bytes free in the build's ledger now.
     #[must_use]
     pub fn available(&self) -> u64 {
         self.available
+    }
+
+    /// The threads the input was read on.
+    #[must_use]
+    pub fn threads(&self) -> NonZeroUsize {
+        self.threads
     }
 
     /// What the build of this input, sampled as `sample`, holds with `options` within a
@@ -759,16 +769,38 @@ impl Identifiers {
     /// The blocks the dictionary read are given back; its working set is no less than
     /// what reading them takes on the threads of `options`, with what is collected
     /// beside them (the bitmap of integer identifiers, which a budget may not have
-    /// held).
+    /// held). A dictionary that was kept is there: nothing more is counted for it.
     #[must_use]
     pub fn needs(&self, sample: &Sample, options: &BuildOptions, ledger: u64) -> BuildNeeds {
-        let keys = if sample.whole() {
-            self.keys.with(sample.nodes, lengths(sample, options))
-        } else {
-            self.keys
+        let (nodes, resident, working, stored) = match self.keys {
+            Known::Collected(keys) => {
+                let keys = if sample.whole() {
+                    keys.with(sample.nodes, lengths(sample, options))
+                } else {
+                    keys
+                };
+                // The planner rounds the arrays of each stage.
+                let (resident, working) = keys.needs(Rounding::NONE);
+                let stored = keys.stored_again(widen(options.threads.get()));
+                (keys.keys(), resident, working, stored)
+            }
+            Known::Kept {
+                nodes,
+                resident,
+                sections,
+            } => {
+                let working = Working {
+                    collecting: 0,
+                    building: resident,
+                };
+                let stored = Stored {
+                    // With the digests that are kept beside them.
+                    building: sections + 8 * self.blocks,
+                    built: sections,
+                };
+                (nodes, resident, working, stored)
+            }
         };
-        // The planner rounds the arrays of each stage.
-        let (resident, working) = keys.needs(Rounding::NONE);
         let read = Sample {
             blocks: self.blocks,
             rows: self.rows,
@@ -779,13 +811,13 @@ impl Identifiers {
             } else {
                 Hubs::default()
             },
-            nodes: keys.keys(),
+            nodes,
             ..*sample
         };
         let found = Found {
             resident,
             working,
-            stored: keys.stored_again(widen(options.threads.get())),
+            stored,
             rounding: self.rounding,
         };
         staged(&read, options, ledger, Some(found))
@@ -909,12 +941,7 @@ fn staged_in(
         f.stored
     } else {
         let reading = (sample.rows.saturating_mul(2), widen(threads));
-        Stored::ahead(
-            &lengths(sample, options),
-            largest,
-            options.ids.layout,
-            reading,
-        )
+        Stored::ahead(&lengths(sample, options), largest, reading)
     };
     let scratch = sample.reader.scratch.map(|copy| copy + stored.built + own);
     let digests = own.saturating_add(sample.reader.header);
@@ -945,8 +972,7 @@ fn staged_in(
         None => {
             let lengths = lengths(sample, options);
             let all = sample.whole();
-            let layout = options.ids.layout;
-            let built = working_for(&lengths, largest, tried, all, layout, shape.rounding);
+            let built = working_for(&lengths, largest, tried, all, shape.rounding);
             (
                 read,
                 built.collecting.max(built.building.saturating_sub(read)),
@@ -1021,13 +1047,16 @@ fn staged_in(
         in_adjacency: options.in_adjacency,
         tuning,
         held: Held {
-            ledger,
             digests,
             scratch,
             tallies: 0,
             dictionary: resident,
             counts,
             available: 0,
+        },
+        resources: Resources {
+            threads: options.threads,
+            ledger,
         },
         working: Working {
             collecting: 0,
@@ -1224,8 +1253,9 @@ pub struct Cut<'a> {
     pub(super) in_adjacency: bool,
     pub(super) tuning: Tuning,
     /// What the ledger held at the cut for the digests, the dictionary's resident part
-    /// and the item counts; what was free; and the ledger in all.
+    /// and the item counts, and what was free.
     pub(super) held: Held,
+    pub(super) resources: Resources,
     /// What building the dictionary needed at the least.
     pub(super) working: Working,
 }
@@ -1243,10 +1273,9 @@ pub enum MappedRows {
 }
 
 /// What a build's ledger holds at its cut that does not depend on its budget or its
-/// threads, what was free, and the ledger in all.
+/// threads, and what was free.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Held {
-    pub(super) ledger: u64,
     /// The digests, and what the reader holds.
     pub(super) digests: u64,
     /// Of `digests`, the scratch where that is held in memory.
@@ -1282,6 +1311,12 @@ impl Cut<'_> {
         self.directed && self.in_adjacency
     }
 
+    /// What the build ran on until here.
+    #[must_use]
+    pub fn resources(&self) -> Resources {
+        self.resources
+    }
+
     /// Bytes free in the build's ledger at the cut.
     #[must_use]
     pub fn available(&self) -> u64 {
@@ -1306,7 +1341,8 @@ impl Cut<'_> {
         // these threads.
         let read = shape.sets(threads).saturating_mul(shape.set(0));
         let least = (read + self.working.collecting).max(self.working.building);
-        let working = least.min(held.ledger.saturating_sub(held.digests + held.tallies));
+        let working =
+            least.min((self.resources.ledger).saturating_sub(held.digests + held.tallies));
         let [identifiers, mut counting, mut filling, mut writing] = before(
             shape,
             sizes,
@@ -1522,7 +1558,6 @@ mod tests {
 
     use super::*;
     use crate::build::GraphOptions;
-    use crate::ids::Layout;
     use crate::text::TextOptions;
 
     /// The plan of a compressed input once it is read rests on nothing of its guess: at
@@ -1543,12 +1578,13 @@ mod tests {
                 identity::pass_bytes(nodes, items, records, Some(items), &longest, Rounding::NONE);
             let options = BuildOptions::new(graph, NonZeroUsize::new(threads).unwrap());
             let read = Identifiers {
-                keys: Collected::of_read(KeyLengths::uniform(nodes, 8), Layout::default()),
+                keys: Known::Collected(Collected::of_read(KeyLengths::uniform(nodes, 8))),
                 blocks,
                 rows,
                 loops: 0,
                 rounding: Rounding::NONE,
                 available: 0,
+                threads: options.threads,
             };
             let plans = [(2_499_019_314, 5_000), (4, 1)].map(|(rows, blocks)| {
                 let guess = Sample::new(&reader, rows, blocks);

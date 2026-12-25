@@ -497,13 +497,13 @@ fn a_failure_while_the_plain_copy_is_made_names_the_file_that_failed() {
 #[test]
 fn a_build_refused_at_its_cut_leaves_no_trace() {
     use everygraph_core::{Budget, InsufficientBudget};
-    use everygraph_ingest::build::{Cut, MappedRows, Progress};
+    use everygraph_ingest::build::{Cut, MappedRows, Progress, Resources};
 
     /// Refuses the build at its cut, once it has counted.
     struct Refuse(std::sync::atomic::AtomicU32);
 
     impl Progress for Refuse {
-        fn checkpoint(&self, cut: &Cut<'_>) -> Result<MappedRows, InsufficientBudget> {
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
             self.0
                 .store(cut.nodes(), std::sync::atomic::Ordering::Relaxed);
             Err(InsufficientBudget::new(

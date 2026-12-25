@@ -563,8 +563,16 @@ impl MemoryAccountant for Budget {
                 share.left -= over;
                 share.claimed -= over;
                 let ended = share.lower_reserve(claim.reserve);
+                // Under the lock, so that no other call takes it from the root in between.
+                // The claim pays first what the budget reserved beyond it.
+                let raised = ended.min(claim.ledger.saturating_sub(share.claimed));
+                let paid = raised.min(share.extra);
+                share.claimed += raised;
+                share.extra -= paid;
+                let kept = raised - paid;
+                share.left += kept;
                 link.root
-                    .unbook(INSIDE, MemoryKind::Anonymous, over + ended);
+                    .unbook(INSIDE, MemoryKind::Anonymous, over + ended - kept);
                 ended
             };
             link.root.free(ended);

@@ -2,51 +2,55 @@
 
 //! A build's progress through its checkpoints (P-22).
 
+use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use everygraph_core::{Budget, InsufficientBudget, Memory};
-use everygraph_ingest::build::{BuildPhase, Cut, Identifiers, MappedRows, Progress, Transposition};
+use everygraph_core::{Budget, FileBytes, InsufficientBudget, MemoryAccountant};
+use everygraph_ingest::build::{
+    BuildPhase, Cut, Identifiers, MappedRows, Progress, Resources, Transposition,
+};
 
-use super::{BuildPlan, INGEST};
+use super::{BuildPlan, INGEST, claim};
 use crate::planner::{Refusal, Stage, total};
 
 /// A build's progress through its checkpoints (P-22): the events of the caller's
-/// progress, and at the cut the plan of the build with what it counted
-/// ([`BuildPlan::counted`]), at the transposition's cut the plan of the transposition
-/// ([`BuildPlan::transposed`]). When that plan fits, the build's claim on the process's
-/// ledger is lowered to it (at the cut only when no transposition follows); when it does
-/// not, the build ends there, and [`refusal`](Self::refusal) says why. A build whose plan
-/// does not fit its budget ends before its first read, with the plan's refusal.
+/// progress, and at each checkpoint the plan of the build with what it found until there
+/// ([`BuildPlan::identified`], [`BuildPlan::counted`], [`BuildPlan::transposed`]). The
+/// build goes on with the threads of that plan: where they are fewer, what the others held
+/// beside the build's own budget goes to that budget. At the last cut the build's claim on
+/// the process's ledger is lowered to the plan. When a plan does not fit, the build ends
+/// there, and [`refusal`](Self::refusal) says why. A build whose plan does not fit its
+/// budget ends before its first read, with the plan's refusal.
 pub struct Checkpoint<'a> {
     plan: &'a BuildPlan,
-    memory: &'a Memory,
+    /// The build's own budget.
+    budget: &'a Budget,
     progress: &'a dyn Progress,
-    identified: OnceLock<BuildPlan>,
-    /// The plan with figures of the identifiers that hold whatever they are, made when
-    /// the build failed on its budget after `identified`, which rests on their hashes.
-    replanned: OnceLock<BuildPlan>,
+    /// The plans made of the identifiers, in order. The first is of what the read found.
+    /// One follows a refusal when a single thread then counted them exactly; one follows a
+    /// plan that fits when the build then failed on its budget, with figures that hold
+    /// whatever the identifiers are, for the first rests on their hashes.
+    identified: [OnceLock<BuildPlan>; 3],
     counted: OnceLock<BuildPlan>,
     transposed: OnceLock<BuildPlan>,
-    /// The build's own budget and its peak when the build reached its last cut, when
-    /// the checkpoint reads it ([`Checkpoint::measuring`]).
-    measured: Option<(&'a Budget, AtomicU64)>,
+    /// The peak of `budget` when the build reached its last cut.
+    at_cut: AtomicU64,
 }
 
 impl<'a> Checkpoint<'a> {
-    /// The checkpoint of the build `plan`, admitted into `memory`, whose events go to
+    /// The checkpoint of the build `plan`, admitted into `budget`, whose events go to
     /// `progress`.
     #[must_use]
-    pub fn new(plan: &'a BuildPlan, memory: &'a Memory, progress: &'a dyn Progress) -> Self {
+    pub fn new(plan: &'a BuildPlan, budget: &'a Budget, progress: &'a dyn Progress) -> Self {
         Self {
             plan,
-            memory,
+            budget,
             progress,
-            identified: OnceLock::new(),
-            replanned: OnceLock::new(),
+            identified: Default::default(),
             counted: OnceLock::new(),
             transposed: OnceLock::new(),
-            measured: None,
+            at_cut: AtomicU64::new(0),
         }
     }
 
@@ -55,18 +59,23 @@ impl<'a> Checkpoint<'a> {
     /// plan does not fit ([`Progress::admit`]).
     #[must_use]
     pub fn refusal(&self) -> Option<&Refusal> {
-        (self.transposed.get().and_then(BuildPlan::refusal))
-            .or_else(|| self.counted.get()?.refusal())
-            .or_else(|| self.identified()?.refusal())
-            .or_else(|| self.plan.refusal())
+        self.last().refusal()
     }
 
-    /// The plan of the build with what its read found, once it has read its input; when
-    /// its dictionary then failed on its budget, with what holds whatever the
-    /// identifiers.
+    /// The last plan of the build: made at the last checkpoint it reached, or the plan it
+    /// was admitted with. It says what threads the build goes on with.
+    #[must_use]
+    pub fn last(&self) -> &BuildPlan {
+        (self.transposed.get())
+            .or_else(|| self.counted.get())
+            .or_else(|| self.identified())
+            .unwrap_or(self.plan)
+    }
+
+    /// The last plan of the build with what its read found, once it has read its input.
     #[must_use]
     pub fn identified(&self) -> Option<&BuildPlan> {
-        self.replanned.get().or_else(|| self.identified.get())
+        self.identified.iter().rev().find_map(OnceLock::get)
     }
 
     /// Whether the build was planned again with what holds whatever its identifiers,
@@ -75,7 +84,8 @@ impl<'a> Checkpoint<'a> {
     /// bounds, each four standard deviations above.
     #[must_use]
     pub fn replanned(&self) -> bool {
-        self.replanned.get().is_some()
+        let plans = self.identified.each_ref().map(OnceLock::get);
+        (plans.windows(2)).any(|p| matches!(p, [Some(before), Some(_)] if before.fits()))
     }
 
     /// The plan of the build with what it counted, once it has reached its cut.
@@ -90,55 +100,30 @@ impl<'a> Checkpoint<'a> {
         self.transposed.get()
     }
 
-    /// The same checkpoint, which also reads the peak of `budget`, the build's own
-    /// budget, at each cut, for [`run_bytes`](Self::run_bytes).
-    #[must_use]
-    pub fn measuring(self, budget: &'a Budget) -> Self {
-        Self {
-            measured: Some((budget, AtomicU64::new(0))),
-            ..self
-        }
-    }
-
-    /// Reads the peak of the build's budget at a cut.
-    fn at_cut(&self) {
-        if let Some((budget, at_cut)) = &self.measured {
-            at_cut.store(budget.peak(), Ordering::Relaxed);
-        }
-    }
-
     /// The bytes the build's own budget holds at the most, as the build's plans count
     /// them: the estimate beside the peak of that budget in a read's result
     /// (`docs/ux-contract.md` P-9). Until its cut a build has no bound, and its plan
-    /// counts the whole ledger ([`BuildPlan::run_bytes`]). The plan made at a cut counts
-    /// what the build holds from there on. So, once the build has reached a cut of a
-    /// checkpoint that is [`measuring`](Self::measuring), it is the larger of the peak
-    /// read at the last cut and what the plan made there counts ahead, each holder at
-    /// its most.
+    /// counts the whole budget, as [`BuildPlan::run_bytes`] does. The plan made at a cut
+    /// counts what the build holds from there on: once the build has passed a cut, this is
+    /// the larger of the peak read at the last cut and what the plan made there counts
+    /// ahead, each holder at its most.
     #[must_use]
     pub fn run_bytes(&self) -> u64 {
-        let last = self.transposed.get().or_else(|| self.counted.get());
-        let (Some(last), Some((_, at_cut))) = (last, &self.measured) else {
-            return self.plan.run_bytes();
-        };
+        let last = self.last();
+        if self.counted.get().is_none() || !last.fits() {
+            return self.budget.limit();
+        }
         let ahead = last.most_in_ledger(1).unwrap_or(u64::MAX);
         ahead
-            .max(at_cut.load(Ordering::Relaxed))
-            .min(self.plan.ledger())
+            .max(self.at_cut.load(Ordering::Relaxed))
+            .min(self.budget.limit())
     }
 }
 
 impl std::fmt::Debug for Checkpoint<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Checkpoint")
-            .field(
-                "identified",
-                &self.identified.get().map(BuildPlan::peak_bytes),
-            )
-            .field(
-                "replanned",
-                &self.replanned.get().map(BuildPlan::peak_bytes),
-            )
+            .field("identified", &self.identified().map(BuildPlan::peak_bytes))
             .field("counted", &self.counted.get().map(BuildPlan::peak_bytes))
             .field(
                 "transposed",
@@ -176,80 +161,100 @@ impl Progress for Checkpoint<'_> {
         Err(self.short(self.plan))
     }
 
-    fn identifiers(&self, read: &Identifiers) -> Result<(), InsufficientBudget> {
-        let mut first = false;
-        let mut identified = self.identified.get_or_init(|| {
-            first = true;
-            self.plan.identified(read)
-        });
-        if first {
-            debug_assert!(
-                self.plan.ledger().saturating_sub(read.available())
-                    <= identified.stages.first().map_or(0, Stage::least),
-                "what the ledger holds once the identifiers are collected is in its stage"
-            );
-        } else {
-            identified = self.replanned.get_or_init(|| self.plan.identified(read));
-        }
-        if identified.fits() {
-            return Ok(());
-        }
-        Err(self.short(identified))
+    fn fewer_threads(&self, threads: NonZeroUsize) -> bool {
+        self.go_on_with(threads);
+        true
     }
 
-    fn checkpoint(&self, cut: &Cut<'_>) -> Result<MappedRows, InsufficientBudget> {
-        self.at_cut();
-        let counted = self.counted.get_or_init(|| self.read().counted(cut));
-        debug_assert_eq!(
-            self.plan.ledger().checked_sub(cut.available()),
-            counted.stages.get(1).map(|s| total(
-                s.holders
-                    .split_last()
-                    .map_or(&[][..], |(_, ledger)| ledger)
-                    .iter()
-                    .filter(|h| h.name != "page rounding")
-                    .map(|h| h.least)
-            )),
+    fn identifiers(&self, read: &Identifiers) -> Result<NonZeroUsize, InsufficientBudget> {
+        let [first, .., last] = &self.identified;
+        let made = first.get().is_some();
+        let next = (self.identified.iter()).find(|plan| plan.get().is_none());
+        let identified = next.unwrap_or(last);
+        let identified = identified.get_or_init(|| self.last().identified(read));
+        debug_assert!(
+            made || identified.threads != read.threads()
+                || self.budget.limit().saturating_sub(read.available())
+                    <= identified.stages.first().map_or(0, Stage::least),
+            "what the ledger holds once the identifiers are collected is in its stage"
+        );
+        self.decided(identified)?;
+        Ok(identified.threads)
+    }
+
+    fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+        self.at_cut.store(self.budget.peak(), Ordering::Relaxed);
+        let last = self.last();
+        let counted = self.counted.get_or_init(|| last.counted(cut));
+        counted.assert_counting(cut.resources(), cut.available());
+        self.decided(counted)?;
+        // The transposition that writes an in-adjacency is decided at its own cut: until
+        // then the claim stays whole.
+        if !cut.in_adjacency() {
+            self.trim(counted);
+        }
+        Ok((counted.resources(), counted.rows))
+    }
+
+    fn transposition(&self, cut: &Transposition<'_>) -> Result<Resources, InsufficientBudget> {
+        self.at_cut.store(self.budget.peak(), Ordering::Relaxed);
+        let last = self.last();
+        let transposed = self.transposed.get_or_init(|| last.transposed(cut));
+        transposed.assert_counting(cut.resources(), cut.available());
+        self.decided(transposed)?;
+        self.trim(transposed);
+        Ok(transposed.resources())
+    }
+}
+
+impl BuildPlan {
+    /// What the build goes on with.
+    fn resources(&self) -> Resources {
+        Resources {
+            threads: self.threads,
+            ledger: self.ledger(),
+        }
+    }
+
+    /// The counting stage of a plan made at a cut, on the threads that counted, is what
+    /// the ledger held there: `on`, of which `available` bytes were free.
+    fn assert_counting(&self, on: Resources, available: u64) {
+        debug_assert!(
+            self.threads != on.threads
+                || on.ledger.checked_sub(available)
+                    == self.stages.get(1).map(|s| total(
+                        s.holders
+                            .split_last()
+                            .map_or(&[][..], |(_, ledger)| ledger)
+                            .iter()
+                            .filter(|h| h.name != "page rounding")
+                            .map(|h| h.least)
+                    )),
             "the counting stage is what the ledger held at the cut"
         );
-        if counted.fits() {
-            // The transposition that writes an in-adjacency is decided at its own cut:
-            // until then the claim stays whole.
-            if !cut.in_adjacency() {
-                self.trim(counted);
-            }
-            return Ok(counted.rows);
-        }
-        Err(self.short(counted))
-    }
-
-    fn transposition(&self, cut: &Transposition<'_>) -> Result<(), InsufficientBudget> {
-        self.at_cut();
-        let transposed = self.transposed.get_or_init(|| self.read().transposed(cut));
-        debug_assert_eq!(
-            self.plan.ledger().checked_sub(cut.available()),
-            transposed.stages.get(1).map(|s| total(
-                s.holders
-                    .split_last()
-                    .map_or(&[][..], |(_, ledger)| ledger)
-                    .iter()
-                    .filter(|h| h.name != "page rounding")
-                    .map(|h| h.least)
-            )),
-            "the transposition's counting stage is what the ledger held at its cut"
-        );
-        if transposed.fits() {
-            self.trim(transposed);
-            return Ok(());
-        }
-        Err(self.short(transposed))
     }
 }
 
 impl Checkpoint<'_> {
-    /// The plan of the build with what its read found, or before it.
-    fn read(&self) -> &BuildPlan {
-        self.identified.get().unwrap_or(self.plan)
+    /// The build goes on with `plan`, made at a checkpoint, on its threads; or it is
+    /// refused there.
+    fn decided(&self, plan: &BuildPlan) -> Result<(), InsufficientBudget> {
+        if plan.fits() {
+            self.go_on_with(plan.threads);
+            return Ok(());
+        }
+        Err(self.short(plan))
+    }
+
+    /// The build goes on with `threads` threads, no more than before: what the others held
+    /// beside its budget is its budget's.
+    fn go_on_with(&self, threads: NonZeroUsize) {
+        let ledger =
+            everygraph_core::ledger_within(self.plan.budget, threads.get(), FileBytes::NONE);
+        if ledger > self.budget.limit() {
+            self.budget.trim_claim(claim(self.plan.budget, threads));
+            self.budget.raise_to(ledger);
+        }
     }
 
     /// Lowers the build's claim to what `plan`, the plan at its last cut, holds from there:
@@ -259,13 +264,13 @@ impl Checkpoint<'_> {
             (plan.stages.iter().skip(1)).all(|s| s.most() == Some(s.bytes)),
             "a holder of the build can still grow after its last cut"
         );
-        let claim = plan.claim(plan.ahead_bytes());
-        self.memory.accountant().trim_claim(claim);
+        self.budget
+            .trim_claim(claim(plan.ahead_bytes(), plan.threads));
     }
 
-    /// The refusal of the build's ledger at a checkpoint whose plan, `plan`, does not fit.
+    /// The refusal of the build's ledger where `plan` does not fit.
     fn short(&self, plan: &BuildPlan) -> InsufficientBudget {
-        let available = self.memory.available();
+        let available = self.budget.available();
         let short = plan.peak_bytes().saturating_sub(plan.budget);
         InsufficientBudget::new(INGEST, available.saturating_add(short), available)
     }

@@ -375,25 +375,42 @@ def test_the_budget_refuses_before_any_work(tmp_path, validate):
     for key in ("needs_bytes", "budget_bytes", "smallest_budget_bytes"):
         assert plan["refusal"][key] == error[key]
     # The least on one thread first, then on all the threads when the two round apart
-    # (P-14). Each way reaches the build's cut, where it completes, or is refused with
-    # the exact smallest budget (P-22), which works.
-    *one, every = e.value.ways_forward
+    # (P-14), each with the threads as they were asked. Each way reaches the build's cut,
+    # where it completes, or is refused with the exact smallest budget (P-22), which works.
     for way in e.value.ways_forward:
         assert way.python.startswith("eg.read(") and "memory=" in way.python
+        assert "threads" not in way.python
         assert way.needs_bytes > 10**6
-
-    def works(memory, **threads):
         try:
-            return eg.read(path, memory=memory, progress=False, **threads)
+            g = eg.read(path, memory=way.needs_bytes, progress=False)
         except eg.InsufficientBudget as at_cut:
             assert at_cut.when == "checkpoint"
-            assert at_cut.smallest_budget_bytes > memory
-            return eg.read(path, memory=at_cut.smallest_budget_bytes, progress=False, **threads)
+            assert at_cut.smallest_budget_bytes > way.needs_bytes
+            g = eg.read(path, memory=at_cut.smallest_budget_bytes, progress=False)
+        assert g.num_edges == 1000
 
-    for way in one:
-        assert way.python.endswith("threads=1)")
-        assert works(way.needs_bytes, threads=1).num_edges == 1000
-    assert works(every.needs_bytes).num_edges == 1000
+
+def test_threads_is_the_most_a_read_takes(tmp_path, validate):
+    """`threads` is not a demand (P-14): a read in a budget that does not hold them all
+    goes on with fewer, and its plan has both numbers with what all of them need, at which
+    it takes them all."""
+    path = write_edges(tmp_path / "e.csv", [(i, i + 1_000_000) for i in range(250_000)])
+
+    def budget(memory):
+        events = []
+        g = eg.read(path, out=tmp_path / "e.eg", overwrite=True, memory=memory, threads=8, progress=events.append)
+        assert g.num_edges == 250_000
+        plan = next(e for e in events if e["event"] == "plan")
+        validate(plan, "urn:everygraph:schema:event:1")
+        return plan["plan"]["budget"]
+
+    fewer = budget("40MB")
+    assert 1 < fewer["threads"] < fewer["threads_asked"] == 8
+    need = fewer["threads_asked_need_bytes"]
+    assert need > 40 * 10**6
+    all_of_them = budget(need)
+    assert all_of_them["threads"] == all_of_them["threads_asked"] == 8
+    assert "threads_asked_need_bytes" not in all_of_them
 
 
 def test_a_read_reports_the_peak_of_its_build(tmp_path):
@@ -921,11 +938,10 @@ def test_the_result_of_a_read_compares_its_peak_with_what_the_read_builds(tmp_pa
 
 def test_a_served_read_that_cannot_open_its_file_offers_the_same_read(tmp_path):
     """A read that its graph file serves, in a budget that does not hold the open graph:
-    the error names the budget as it was given, not the 0 B that the reserve of its
-    threads leaves, and its way forward is the same read with more memory, `out`, the
-    threads and every option included, which, evaluated as written, opens the file.
-    Swept from the reserve of the process to the first budget that opens the file; every
-    larger budget opens it."""
+    the error names the budget as it was given, not the 0 B that the reserve leaves, and
+    its way forward is the same read with more memory, `out`, the threads and every option
+    included, which, evaluated as written, opens the file. Swept from the reserve of the
+    process to the first budget that opens the file; every larger budget opens it."""
     path = write_edges(tmp_path / "e.csv", [(i, (i * 7) % 5000) for i in range(1, 50_000)])
     out = tmp_path / "e.eg"
     eg.read(path, out=out, directed=True, duplicates="collapse", progress=False)
@@ -933,7 +949,8 @@ def test_a_served_read_that_cannot_open_its_file_offers_the_same_read(tmp_path):
     asked = dict(out=out, directed=True, duplicates="collapse")
     for threads in (1, 4):
         call = f'eg.read("{path}", directed=True, duplicates="collapse", out="{out}", threads={threads}, memory='
-        reserve = (16 + 2 * threads) * 2**20
+        # One thread opens the file.
+        reserve = (16 + 2) * 2**20
         budgets, opened = [reserve - 1, reserve, reserve + 1], None
         while opened is None:
             budget = budgets.pop(0)

@@ -25,7 +25,7 @@ use crate::ids::kind::{
 use crate::ids::lengths::{KeyLengths, KeySketch};
 use crate::ids::scratch::{Reservation, Scratch, Spill, buf, filled};
 use crate::ids::table::{Credit, Inserted, KeyTable};
-use crate::ids::{DictionaryError, IdOrder, Layout};
+use crate::ids::{DictionaryError, IdOrder};
 
 pub(super) fn collect<Sc: Scratch>(
     source: &dyn KeySource,
@@ -152,7 +152,6 @@ pub struct Collector<'a, Sc: Scratch> {
     column: IdColumnType,
     kind: KeyKind,
     order: IdOrder,
-    layout: Layout,
     seed: u64,
     accountant: &'a dyn MemoryAccountant,
     scratch: &'a Sc,
@@ -238,7 +237,6 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             column,
             kind,
             order,
-            layout: options.layout,
             seed: options.hash_seed,
             accountant,
             scratch,
@@ -316,9 +314,9 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
     ///
     /// # Errors
     ///
-    /// [`DictionaryError::Budget`] only in that nested case, when the budget cannot
-    /// give the extra base; the first worker's base was reserved by
-    /// [`Collector::new`].
+    /// [`DictionaryError::Budget`] only in that nested case, when the budget cannot give
+    /// the extra base or, where the scratch is held in memory, the room for a run of its
+    /// smallest table; those of the first worker were reserved before the pass.
     pub fn worker(&self) -> Result<Worker<'_, 'a, Sc>, DictionaryError> {
         let me = std::ptr::from_ref(self).addr();
         let nested = HOLDING.with(|h| h.borrow().iter().any(|&(c, _)| c == me));
@@ -654,7 +652,6 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             column: self.column,
             kind: self.kind,
             order: self.order,
-            layout: self.layout,
             seed: self.seed,
             accountant: self.accountant,
             scratch: self.scratch,

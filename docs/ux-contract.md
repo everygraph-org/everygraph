@@ -881,12 +881,14 @@ its last line says that nothing happened to the user's files.
   rest of its budget is free for other calls of the process. An operation without a
   checkpoint holds its upper bound
   from the start, so every refusal of it for memory by its plan comes before any work.
+  An ingest whose budget does not hold there what it counted, on the threads it has, goes
+  on with fewer (P-14); what the threads that end gave back is in its budget from there on.
   A refusal at a checkpoint:
   - is the same error document as a refusal before any work (`InsufficientBudget`,
     § 6.1), with `when` set to `checkpoint` and `step` naming the step that would have
     gone past the budget;
   - names the **exact** smallest budget, computed from the measured counts, never
-    `null` for a plan that has a bound;
+    `null` for a plan that has a bound (an ingest, below, counts in two steps);
   - leaves the graph file unchanged and writes no output file (`changed` is `false`),
     and gives back every reservation it made, also what the run built to keep for
     later calls (in-lists, a raw copy);
@@ -897,6 +899,27 @@ its last line says that nothing happened to the user's files.
     all the threads when that rounds to another value (P-14), and the last line
     `Nothing was changed.` (`Nothing was written.` for an ingest).
 
+  An ingest has two checkpoints before it writes any output, and may be refused at each of
+  them, at most one time. `cause.named` (§ 6.1) and the words say what the budget named
+  promises:
+
+  | Checkpoint | `cause.named` | The sentence | The budget named |
+  |---|---|---|---|
+  | its identifiers are read: it knows its nodes | `identifiers` | `ingest needs at least 34 MB, now its identifiers are read. The size of the largest lists is known only after them. The budget is 28 MB.` | completes, or reaches the cut: `smallest_budget_bytes` is null |
+  | its cut: it knows the length of each list | `exact` | `ingest needs 55 MB, now counted exactly. The budget is 34 MB.` | completes: `smallest_budget_bytes` is it |
+
+  Where the ingest stores an in-adjacency, the cut names the least of its out-adjacency
+  (`out_adjacency`), and the in-adjacency has a cut of its own, which names the exact
+  budget. A second refusal needs a list that no sample of the input shows, or a budget
+  given to the byte: each run that goes on uses again the plain copy and the finished
+  phases (C-8), and one that goes on from its identifiers is at the first checkpoint as
+  soon as it holds them. A budget that does not hold them is refused before that.
+
+  With the scratch held in memory (P-18), what the read writes there counts too, and no
+  sample of the input bounds it: an ingest may also be refused in the middle of its read.
+  It then knows no budget that completes, and names none: its way forward is a disk
+  (`--temp-dir DIR`).
+
   When a reservation past the budget happens anyway (statistics in the file that do
   not match the data, an operation with no bound), the ledger refuses it (P-7), and the
   run ends with the same document, `when` set to `checkpoint`, at that point: `step`
@@ -904,7 +927,7 @@ its last line says that nothing happened to the user's files.
   `smallest_budget_bytes` null, since the run does not know the least that would work.
   Its text says what the run held against what its plan counted; a plan without a
   bound counted nothing to compare, and its sentence stops after the first figure
-  (R1 of `design/preview/refusals.md`):
+  (R1 of `design/preview/refusals.md`), with the decimals that tell it from the budget:
 
 ```console
 ✗ Not enough memory to go on.
@@ -937,7 +960,10 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
   with a larger budget does not write it again. That plan counts what decompresses the
   start of the input. A zstd input of several frames may have a later one with a larger
   window, which only a read of the header of every block would show: the copy is then
-  refused where that frame starts, for at least what its window takes.
+  refused where that frame starts. The budget named there takes the copy past it, whatever
+  the threads asked for, since none of them works yet; `at least this`, for a frame after it
+  may have a larger window still. With the scratch held in memory the rest of the copy is
+  not known either: no budget is named, and the way forward is a disk.
 
 - **P-13** A refusal for memory states: the step; what it needs in all on the threads
   it would take, and of that its state and what the state is, with the arithmetic
@@ -957,6 +983,23 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
   Ways forward:
     --memory 150MB           the smallest budget that works (1 thread)
     --memory 240MB           the budget for all 16 threads
+```
+
+  Neither is a demand on the threads: `--threads` is the most to take. An ingest takes the
+  most that its budget holds, before any work and again at each checkpoint, and is refused
+  only when the budget does not hold one. So each budget that its refusal names is for the
+  same command, whatever its `--threads`. Integer identifiers whose bitmap does not fit
+  beside the text blocks of all the threads are read again, at the last on one: the ingest
+  may then go on with fewer than the most. When an ingest takes fewer than asked for, its
+  plan and one line under its result say so, with what all of them need (O8 of
+  `design/preview/operations.md`):
+
+```text
+  threads   12 of 16 · all 16 need 118 MB
+```
+
+```text
+  ran on 12 of 16 threads: all 16 need 118 MB
 ```
 - **P-15** A way forward is listed only if it would work: an option the operation does
   not have, or a lower-memory variant that does not exist for it, is not offered.
@@ -1343,6 +1386,8 @@ result document of `docs/api-sketch.md` § 5.3:
         "memory_from": {"$ref": "#/$defs/origin"},
         "above_free": {"type": "boolean"},
         "threads": {"type": "integer", "minimum": 1},
+        "threads_asked": {"type": "integer", "minimum": 1},
+        "threads_asked_need_bytes": {"$ref": "#/$defs/count"},
         "threads_from": {"$ref": "#/$defs/origin"}
       }
     },
@@ -1622,7 +1667,8 @@ and three of the four phases are left out here, not in the real output):
   },
   "budget": {
     "memory_bytes": 8000000000, "memory_from": "default",
-    "above_free": false, "threads": 16, "threads_from": "default"
+    "above_free": false, "threads": 16, "threads_asked": 16,
+    "threads_from": "default"
   },
   "regime": {
     "name": "on_disk",
@@ -2763,7 +2809,9 @@ Nothing was changed.
   `ways_forward` (the engine writes no words). Its `code` says why: `budget` (with the
   `threads` it needs `needs_bytes` on, what that is made of before any work as `parts`,
   the per-node state with the representation held beside it or the largest holders,
-  what the budgets of a build's checkpoint are as `named`, `on_disk`,
+  what the budgets of a build's checkpoint promise as `named` (`exact`: the build
+  completes; `identifiers` and `out_adjacency`: it completes, or is refused at the next
+  checkpoint, P-22), `on_disk`,
   `beyond_machine`, what the plain copy of a read showed as `copy`, P-22, and
   `scratch_in_memory` where its scratch counts against the budget, P-18),
   `above_machine` (P-16: `asked_bytes`, `free_bytes`,
@@ -3019,9 +3067,8 @@ Nothing was changed.
           "properties": {
             "kind": {
               "enum": [
-                "none", "free", "default", "least", "least_on_one",
-                "least_for_all", "smallest", "smallest_on_one", "works",
-                "works_on_one", "for_all", "gives"
+                "none", "free", "default", "least", "least_for_all",
+                "smallest", "works", "for_all", "gives"
               ]
             },
             "bytes": {"$ref": "#/$defs/count"},
@@ -3036,7 +3083,7 @@ Nothing was changed.
           "required": ["kind"],
           "properties": {
             "kind": {
-              "enum": ["unbounded", "per_node", "in_adjacency", "items"]
+              "enum": ["unbounded", "per_node", "in_adjacency", "largest_lists"]
             },
             "holder": {"type": ["string", "null"]}
           }
@@ -3378,7 +3425,7 @@ on an idle machine (`docs/WORKER.md` § 1).
 | P-6 – P-8, P-10 – P-12 | Golden transcripts of the plan for: ingest of a Parquet file, of a text file (sampled row count), an operation on a graph, an `explain`, a plan with a kept phase. A unit test: the printed ratio is `working_bytes / budget.memory_bytes` rounded to one decimal. | #40, #45 |
 | § 3.6, P-13 – P-15, M-5, G-15 – G-17 | **Schemas.** The plan, error, event, stop and file schemas, and the result schema of `docs/api-sketch.md` § 5.3, are kept as files beside the tests, identical to the ones in the two documents. Every plan, error, event, stop, file and result document produced in the test suite is validated against them, closed as they are; the examples in the two documents are validated by `docs/tools/check_schemas.py`. Every error class the code can raise or the command can report is in the enumeration of the error schema. A sequence check on recorded streams: `plan` first, exactly one final event, one final `phase` event per phase. A test that no refusal for `communities` offers anything but `--memory` or a phrase. | #45, #81, #98 |
 | P-7, P-9 | **Estimates against actuals.** In the suite: the ingest report, each result's provenance and the `result` event record `estimate` and `actual` for peak memory, scratch and output size, and a table-driven test checks the relative error, including `actual` = 0 (P-9). The no-OOM suite asserts that the peak never passes `peak_memory_bytes.high`. The validation matrix (#426) records the errors in every cell. | #40, #424, #426 (validation matrix) |
-| P-22 | With a fake registry entry whose upper bound is far above what it holds until its checkpoint, and with every entry of the registry that declares a checkpoint, at budgets between the two, also on a raw copy and on in-lists that the run builds first: the run goes to its checkpoint and continues when the measured counts fit, holding from there on the plan of what it counted, and is refused there when they do not, with `when: "checkpoint"`, the exact smallest budget, the ledger back at its baseline while the session lives, and the graph file byte-identical (`verify --deep` passes); a run at the budget the refusal names succeeds, and one byte less is refused there (`a_call_with_a_checkpoint_is_admitted_in_three_bands_and_refused_without_a_trace`, `crates/everygraph-engine/tests/planner/checkpoints.rs`). With a fake entry that has a holder of no bound: decided at its checkpoint at every budget, on a claim of its whole budget until it has counted (`a_call_without_a_bound_holds_its_whole_budget_until_it_has_counted`). With statistics that lie and a raw copy the session keeps beside the run: a run refused at its checkpoint drops the copy, the ledger holds what it held before the session kept anything, and the refusal names the smallest budget of the run alone, at which the same session runs the call; where the run alone fits the budget, the refusal names a budget that works and no smallest budget (`a_run_refused_at_its_checkpoint_drops_what_its_session_kept_beside_it`). With each reservation of a run refused in turn, for every call of the registry, and of a build: the memory error of that reservation, the ledger back at its start, the session with what it kept before, no result kept and no graph written; the last reservation of a run is the host's, for the result it hands out, and a run that panics leaves no trace either (`a_run_whose_kth_reservation_is_refused_leaves_no_trace`, `a_run_that_panics_leaves_no_trace`, `a_kept_result_whose_kth_reservation_is_refused_leaves_the_file_as_it_was`, `a_build_whose_kth_reservation_is_refused_writes_no_graph`). Two calls that hold their memory at once in a ledger that fits one: the second is refused before any work or runs in what is left, and neither fails during its run (`two_calls_in_a_ledger_that_fits_one_never_fail_during_their_run`). With `.stats` that lie, the statistics of another graph of the same nodes and entries: every call ends with its result, the same as with true statistics, or with a refusal or the memory error, the ledger back at its start (the fuzz target `stats`, `crates/everygraph-engine/fuzz`); a hub and a flat lie reach the kernels' own refused reservations. The words of a reservation refused past the plan, with and without a bound, and of a read refused once its plain copy is written (`a_run_that_passes_its_plan_says_by_how_much`, `the_words_of_a_refusal_come_from_its_cause`, `crates/everygraph-host/tests/all/render.rs`; `test_a_refusal_at_a_checkpoint_says_when`, `crates/everygraph-py/tests/test_kernels.py`). A reservation refused during a build has that document on both surfaces, whatever error carries it (`memory_refused_to_an_ingest_has_the_document_of_a_refusal`, `crates/everygraph-cli/src/failure.rs`; `memory_refused_to_a_read_says_whether_its_work_had_begun`, `crates/everygraph-py/src/error.rs`; `test_a_reservation_refused_during_a_read_is_a_refusal_at_a_checkpoint`, `crates/everygraph-py/tests/test_read.py`). | #424 |
+| P-22 | With a fake registry entry whose upper bound is far above what it holds until its checkpoint, and with every entry of the registry that declares a checkpoint, at budgets between the two, also on a raw copy and on in-lists that the run builds first: the run goes to its checkpoint and continues when the measured counts fit, holding from there on the plan of what it counted, and is refused there when they do not, with `when: "checkpoint"`, the exact smallest budget, the ledger back at its baseline while the session lives, and the graph file byte-identical (`verify --deep` passes); a run at the budget the refusal names succeeds, and one byte less is refused there (`a_call_with_a_checkpoint_is_admitted_in_three_bands_and_refused_without_a_trace`, `crates/everygraph-engine/tests/planner/checkpoints.rs`). With a fake entry that has a holder of no bound: decided at its checkpoint at every budget, on a claim of its whole budget until it has counted (`a_call_without_a_bound_holds_its_whole_budget_until_it_has_counted`). With statistics that lie and a raw copy the session keeps beside the run: a run refused at its checkpoint drops the copy, the ledger holds what it held before the session kept anything, and the refusal names the smallest budget of the run alone, at which the same session runs the call; where the run alone fits the budget, the refusal names a budget that works and no smallest budget (`a_run_refused_at_its_checkpoint_drops_what_its_session_kept_beside_it`). With each reservation of a run refused in turn, for every call of the registry, and of a build: the memory error of that reservation, the ledger back at its start, the session with what it kept before, no result kept and no graph written; the last reservation of a run is the host's, for the result it hands out, and a run that panics leaves no trace either (`a_run_whose_kth_reservation_is_refused_leaves_no_trace`, `a_run_that_panics_leaves_no_trace`, `a_kept_result_whose_kth_reservation_is_refused_leaves_the_file_as_it_was`, `a_build_whose_kth_reservation_is_refused_writes_no_graph`). Two calls that hold their memory at once in a ledger that fits one: the second is refused before any work or runs in what is left, and neither fails during its run (`two_calls_in_a_ledger_that_fits_one_never_fail_during_their_run`). With `.stats` that lie, the statistics of another graph of the same nodes and entries: every call ends with its result, the same as with true statistics, or with a refusal or the memory error, the ledger back at its start (the fuzz target `stats`, `crates/everygraph-engine/fuzz`); a hub and a flat lie reach the kernels' own refused reservations. An ingest of nodes and a hub that no sample shows is refused once at each of its two checkpoints, before any output, with what each budget promises in its words and in `cause.named`, and completes at the last (`an_ingest_is_refused_once_at_each_checkpoint_and_says_what_each_budget_promises`, `crates/everygraph-cli/tests/all/ingest.rs`). The words of a reservation refused past the plan, with and without a bound, and of a read refused once its plain copy is written (`a_run_that_passes_its_plan_says_by_how_much`, `the_words_of_a_refusal_come_from_its_cause`, `crates/everygraph-host/tests/all/render.rs`; `test_a_refusal_at_a_checkpoint_says_when`, `crates/everygraph-py/tests/test_kernels.py`). A reservation refused during a build has that document on both surfaces, whatever error carries it (`memory_refused_to_an_ingest_has_the_document_of_a_refusal`, `crates/everygraph-cli/src/failure.rs`; `memory_refused_to_a_read_says_whether_its_work_had_begun`, `crates/everygraph-py/src/error.rs`; `test_a_reservation_refused_during_a_read_is_a_refusal_at_a_checkpoint`, `crates/everygraph-py/tests/test_read.py`). | #424 |
 | P-11 | With a stubbed operating system reporting a given physical memory, container limit, free memory and (Windows) commit charge, and once reporting no memory figure, the default budget follows P-11 (`crates/everygraph-core/tests/all/system_memory.rs`; `the_default_budget_follows_the_figures_or_is_the_smallest_that_fits` and `without_a_memory_figure_the_default_budget_is_the_smallest_that_fits`, `crates/everygraph-engine/tests/planner/`); the Linux probe on fake cgroup trees (`memory_probe` unit tests: limits on a parent, on the root of a private namespace, `memory.high`, a file that may not be read); on the runners the system states its figures and the default follows the rule on them, on macOS against `sysctl` and `vm_stat` and on Windows against `GlobalMemoryStatusEx` (`crates/everygraph-io/tests/all/memory_query.rs`; macOS 15 and Linux arm64 green in run 47552707595, Windows not observed yet), and on Windows inside a job object with a limit on each process and with a limit on the whole job shared with a second process (`commit_limit.rs`, `job_memory_limit.rs`); two graphs opened in one process share it. | #424, #167 (allocator policy) |
 | P-21 | The no-OOM suite runs each operation in a scope with `MemoryMax` equal to its budget, its ledger the budget less the reserve, on a claim inside a root as a Python call runs (`crates/everygraph-memtest/tests/cgroup.rs`); the validation matrix admits the plan of each cell into the process's ledger, as the command line does, and runs each cold cell of the planner's choice again under a hard limit of its peak plus its plan's reserve (`tools/matrix.py`, the role `tight`). Kept blocks are given back on both paths (`crates/everygraph-io/tests/pages.rs`), and leave room for the whole reserve of a call, of its result once it has ended, of a build and of calls alive together (`kept_blocks_leave_room_for_the_whole_reserve_of_a_call`, `kept_blocks_leave_room_for_the_whole_reserve_of_a_build` and `calls_alive_together_each_hold_their_whole_reserve`, `crates/everygraph-engine/tests/planner/`); their page tables stay within the budget as the kernel counts it (`the_page_tables_of_kept_blocks_stay_within_the_budget`, `crates/everygraph-memtest/tests/cgroup.rs`). Written bytes not yet on the drive stay within the room beside the ledger on every write path (`crates/everygraph-io/tests/written.rs`), and the suite fails a run in which the kernel's `file_dirty + file_writeback` passes the process's count of them by more than a piece per thread and the counters' lag. The allocator's count beyond the ledger, less the test's input, stays within `16 MiB + t × 2 MiB` in every run of that suite; the count is within 128 KiB a thread of the blocks held (`crates/everygraph-io/tests/heap.rs`). Two graphs and two calls in one Python process share one ledger, whether the second plans after the first claims or between its plan and its claim (`test_graphs_and_calls_of_a_process_share_one_ledger`). | #167, #582 (one counted allocator), #631 (written pages bounded) |
 | P-19, P-20 | The plan schema has no key in seconds outside `measured`, and a lint over the message catalogue finds no duration in a plan, dry-run or `explain` text before a run. A run with a fake clock and fake read counters fills `measured` with the rates the counters give (`crates/everygraph-engine/tests/measured.rs`), and a forced change at a pass boundary appears in `measured.changes` with its pass. | #423 (measured rates), #424, #464 (python core) |

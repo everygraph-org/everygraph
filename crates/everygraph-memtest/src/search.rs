@@ -19,7 +19,7 @@ use crate::probe::{Boundary, Outcome, measure, top_slope};
 #[derive(Clone, Debug, Default)]
 pub struct Growth {
     /// (nodes, untracked bytes outside the phases [`KNOWN`](crate::ops::KNOWN) exempts,
-    /// above what the exempt phases hold), for the fit.
+    /// above what the exempt phases hold, at least [`Op::pools`]), for the fit.
     pub points: Vec<(f64, f64)>,
     /// (nodes, untracked bytes in the exempt phases).
     pub exempt: Vec<(f64, f64)>,
@@ -88,7 +88,10 @@ pub fn growth(ops: &[Op], recipe: &Recipe, sizes: &[u32], dir: &Path) -> Vec<Gro
                 run
             };
             let nodes = f64::from(input.nodes);
-            g.points.push((nodes, run.untracked_outside(exempt) as f64));
+            // Bytes within its pools' say nothing: a run holds more or less of them as the
+            // ends of its pools fall.
+            let outside = run.untracked_outside(exempt).max(op.pools());
+            g.points.push((nodes, outside as f64));
             let inside = run.untracked_in(exempt);
             g.exempt.push((nodes, inside as f64));
             g.budgets.push(budget);

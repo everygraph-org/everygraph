@@ -3,6 +3,8 @@
 //! The engine's refusals and the operations it cannot run, worded from the data of
 //! their documents.
 
+use std::num::NonZeroUsize;
+
 use everygraph_engine::CallError;
 use everygraph_engine::planner::{CannotRun, Refusal};
 use everygraph_engine::run::Call as Operation;
@@ -10,11 +12,11 @@ use everygraph_kernels::operation::{Literal, Param, Type, Value as Arg};
 use serde_json::{Map, Value, json};
 
 use super::memory::held_elsewhere;
-use super::{Call, Message, Way, class};
+use super::{Message, Way, class};
 use crate::render::Surface;
 use crate::text::{
-    count, counted, parse_size, printable, python_string, rough_size, shell_word, size, times,
-    to_f64, typed,
+    count, counted, parse_size, printable, python_string, rough_size, shell_word, size, size_up,
+    times, to_f64, typed,
 };
 
 /// `reason` as a sentence: its first letter capitalized, and a full stop.
@@ -47,25 +49,6 @@ pub fn unsupported(
         .key("operation", operation)
         .key("reason", reason)
         .ways(ways)
-}
-
-/// A weight column that `operation` cannot read yet on `graph`: the column `column`,
-/// named or declared by the graph; `call` is the call in Python.
-#[must_use]
-pub fn weight_unsupported(
-    surface: Surface,
-    operation: &str,
-    graph: &str,
-    column: &str,
-    call: &Call,
-) -> Message {
-    let reason = format!("the operations do not read weight columns yet, and {column} is one");
-    let ways = vec![Way::new(
-        "--no-weight",
-        &call.with("weight=False"),
-        "every connected pair counts 1",
-    )];
-    unsupported(surface, operation, graph, &reason, ways)
 }
 
 /// The call that a refusal's ways forward write again, in Python.
@@ -228,6 +211,16 @@ pub(super) fn figure(v: &Value) -> u64 {
     v.as_u64().unwrap_or(0)
 }
 
+/// The line under a result made on `on` threads, fewer than the `asked`, which needed
+/// `need` bytes (O8 of `design/preview/operations.md`).
+#[must_use]
+pub fn threads_note(on: NonZeroUsize, asked: NonZeroUsize, need: Option<u64>) -> String {
+    let need = need.map_or_else(String::new, |n| {
+        format!(": all {asked} need {}", size_up(n))
+    });
+    format!("ran on {on} of {asked} threads{need}")
+}
+
 /// The words of `n` threads: `1 thread`, `16 threads`.
 fn threads(n: u64) -> String {
     counted(n, "thread", "threads")
@@ -259,7 +252,9 @@ fn words(d: &Value) -> (String, String) {
                 Some("out_adjacency") => {
                     why.push_str(" The in-adjacency is counted once that is written.");
                 }
-                Some("identifiers") => why.push_str(" The items of each node are counted next."),
+                Some("identifiers") => {
+                    why.push_str(" The size of the largest lists is known only after them.");
+                }
                 _ => {}
             }
             match d["machine_memory_bytes"].as_u64() {
@@ -289,13 +284,49 @@ fn words(d: &Value) -> (String, String) {
         ),
         _ => {
             let code = cause["cannot"].as_str().unwrap_or_default();
-            let reason = d["reason"].as_str().unwrap_or_else(|| because(code));
-            (
-                format!("{operation} cannot be done on this graph."),
-                reason.to_owned(),
-            )
+            let reason = match (d["reason"].as_str(), d["column"].as_str()) {
+                (Some(reason), _) => reason.to_owned(),
+                (None, Some(asked)) if code == "no_property" => {
+                    no_weight(asked, array(&cause["columns"]))
+                }
+                _ => because(code).to_owned(),
+            };
+            let message = match d["column"].as_str() {
+                Some(column) if d["error"] == "InvalidInput" => {
+                    format!("Cannot use {} as a weight: {reason}.", printable(column))
+                }
+                _ => format!("{operation} cannot be done on this graph."),
+            };
+            (message, reason)
         }
     }
+}
+
+/// Why a graph has no weight in the column `asked`: the names of its columns that can be
+/// one, nearest first, the first few of many.
+fn no_weight(asked: &str, columns: &[Value]) -> String {
+    const SHOWN: usize = 5;
+    let (shown, rest) = columns.split_at(columns.len().min(SHOWN));
+    let mut names: Vec<String> = (shown.iter())
+        .filter_map(Value::as_str)
+        .map(printable)
+        .collect();
+    if !rest.is_empty() {
+        names.push(format!(
+            "{} more",
+            count(everygraph_core::widen(rest.len()))
+        ));
+    }
+    let last = names.pop();
+    let held = match (names.is_empty(), last) {
+        (_, None) => return "the graph has no column that can be a weight".to_owned(),
+        (true, Some(one)) => one,
+        (false, Some(last)) => format!("{} and {last}", names.join(", ")),
+    };
+    format!(
+        "the graph has no column {} that can be a weight; it has {held}",
+        printable(asked)
+    )
 }
 
 /// Whether the refusal `d` came at a checkpoint where the run counted what it needs
@@ -364,7 +395,7 @@ fn needs(d: &Value) -> (String, String) {
         "out_adjacency" => {
             format!("needs at least {needs} for its out-adjacency, now counted exactly")
         }
-        "identifiers" => format!("works in {needs}, now its identifiers are read"),
+        "identifiers" => format!("needs at least {needs}, now its identifiers are read"),
         _ => format!("needs {needs}, now counted exactly"),
     };
     (words, budget)
@@ -424,7 +455,7 @@ fn parts_words(parts: &Value, d: &Value) -> String {
 }
 
 /// `a` and `b` as sizes (§ 2.6), with as many more decimals as they need to read apart.
-fn apart(a: u64, b: u64) -> (String, String) {
+pub(super) fn apart(a: u64, b: u64) -> (String, String) {
     let (mut x, mut y) = (size(a), size(b));
     let unit = [
         (1_000_000_000_000, "TB"),
@@ -457,9 +488,15 @@ pub fn because(code: &str) -> &'static str {
         }
         "no_bound" => "it holds state of no memory bound, which a stable operation may not do",
         "no_property" => {
-            "it reads an edge property, and this version reads no edge property of a graph \
-             file"
+            "it weighs each pair by a column that this graph does not hold, or whose values \
+             are not one number for each pair"
         }
+        "negative_weights" => "it has negative values",
+        "nan_weights" => "it has NaN values",
+        "infinite_weights" => "it has infinite values",
+        "weights_too_large" => "it has a total too large to sum",
+        "weights_too_small" => "it has a total too small to sum",
+        "weights_too_far_apart" => "it has values too far apart",
         "no_raw_copy" => {
             "a raw copy needs its offsets in one segment and every list within one part, \
              which on this target hold at most 1 GiB, and this graph has more nodes or a \
@@ -642,14 +679,12 @@ fn number(v: &Value) -> String {
 
 /// What a way forward gives (`cause.ways[].note`).
 fn note(n: &Value) -> String {
-    let bytes = || size(figure(&n["bytes"]));
     let on = || threads(figure(&n["threads"]));
     match n["kind"].as_str().unwrap_or_default() {
         "free" => "what is free now".to_owned(),
-        "default" => format!("the default: {} now", bytes()),
+        "default" => format!("the default: {} now", size(figure(&n["bytes"]))),
         "least" if n["threads"].is_u64() => format!("the least it needs ({})", on()),
         "least" => "the least it needs".to_owned(),
-        "least_on_one" => format!("the least it needs on 1 thread is {}", bytes()),
         "least_for_all" => format!("the least for all {}", on()),
         "smallest" => {
             let mut text = "the smallest budget that works".to_owned();
@@ -661,12 +696,7 @@ fn note(n: &Value) -> String {
             }
             text
         }
-        "smallest_on_one" => format!(
-            "the smallest budget that works for this graph on 1 thread is {}",
-            bytes()
-        ),
         "works" => format!("a budget that works for this graph ({})", on()),
-        "works_on_one" => format!("on 1 thread it works in {}", bytes()),
         "for_all" => format!("the budget for all {}", on()),
         "gives" => n["words"].as_str().unwrap_or_default().to_owned(),
         _ => String::new(),
@@ -684,7 +714,9 @@ fn then(t: &Value) -> Option<String> {
         "in_adjacency" => {
             "the in-adjacency is counted once the out-adjacency is written".to_owned()
         }
-        "items" => "the items of each node are counted next".to_owned(),
+        "largest_lists" => {
+            "the size of the largest lists is known only after the identifiers".to_owned()
+        }
         _ => return None,
     })
 }
@@ -728,6 +760,11 @@ pub fn refused(surface: Surface, r: &Refused<'_>) -> Message {
                 out.keys.entry(key).or_insert(value);
             }
             out
+        }
+        // Its headline says why.
+        ("InvalidInput", _) => {
+            message.why.clear();
+            message
         }
         ("InsufficientBudget", Surface::Python) => {
             let cause = &d["cause"];

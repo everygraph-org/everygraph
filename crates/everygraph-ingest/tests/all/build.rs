@@ -70,7 +70,7 @@ impl Run<'_> {
     }
 
     /// Builds from `source` into `sink`, and commits.
-    fn build_into<S: ByteSource + Sync, K: ByteSink + Sync>(
+    fn build_into<S: ByteSource + Sync, K: ByteSink + Send + Sync>(
         &self,
         source: S,
         sink: K,
@@ -619,14 +619,9 @@ fn mixed_text(rows: u64, shift: u64) -> Vec<u8> {
 }
 
 /// A digest of builds of [`mixed_text`] under every option, with integer and text
-/// identifiers, each in memory at a large budget and with spills at a small one, the
-/// build's thread option set to the pool size. Printed for
-/// [`output_does_not_depend_on_threads_or_budget`], which runs it in child processes
-/// with different thread counts.
-#[test]
-#[ignore = "run by output_does_not_depend_on_threads_or_budget in a child process"]
-fn digest_probe() {
-    let threads = std::env::var("RAYON_NUM_THREADS").unwrap_or_default();
+/// identifiers, each in memory at a large budget and with spills at a small one, on
+/// `threads` threads.
+fn digest_on(threads: usize) -> u64 {
     let text = mixed_text(20_000, 0);
     let mut digest = 0_u64;
     for ids in [IdType::Integer, IdType::String] {
@@ -635,7 +630,7 @@ fn digest_probe() {
                 let large = Run {
                     ids,
                     chunk: 4096,
-                    threads: threads.parse().unwrap(),
+                    threads,
                     ..Run::new(graph)
                 };
                 let (in_memory, report) = large.bytes(&text).unwrap();
@@ -661,13 +656,7 @@ fn digest_probe() {
             }
         }
     }
-    #[expect(
-        clippy::print_stdout,
-        reason = "the parent test reads the digest from the output"
-    )]
-    {
-        println!("digest threads={threads} value={digest:016x}");
-    }
+    digest
 }
 
 /// The largest budget, in steps of 128 KiB down from 4 MiB, at which `large` spills
@@ -688,38 +677,12 @@ fn spilling_budget(large: &Run<'_>, text: &[u8]) -> u64 {
     panic!("no budget spills");
 }
 
-/// The output is byte-identical at 1, 3 and 8 threads (the pool and the build's own
-/// thread option, which sizes its buffers) and at two budgets, one of which spills.
+/// The output is byte-identical at 1, 3 and 8 threads and at two budgets, one of which
+/// spills.
 #[test]
 fn output_does_not_depend_on_threads_or_budget() {
-    let exe = std::env::current_exe().unwrap();
-    let mut digests = Vec::new();
-    for threads in ["1", "3", "8"] {
-        let out = std::process::Command::new(&exe)
-            .args([
-                "--exact",
-                "build::digest_probe",
-                "--ignored",
-                "--nocapture",
-                "--test-threads",
-                "1",
-            ])
-            .env("RAYON_NUM_THREADS", threads)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success(),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let line = stdout
-            .lines()
-            .find_map(|l| l.find("digest threads=").map(|at| l[at..].to_owned()))
-            .unwrap_or_else(|| panic!("no digest in {stdout}"));
-        digests.push(line.rsplit('=').next().unwrap().to_owned());
-    }
-    assert!(digests.windows(2).all(|w| w[0] == w[1]), "{digests:?}");
+    let digests = [1, 3, 8].map(digest_on);
+    assert!(digests.windows(2).all(|w| w[0] == w[1]), "{digests:x?}");
 }
 
 /// What the build reserves after the lists are cut (`Layout::new`), which checks first
@@ -1115,10 +1078,10 @@ fn planned_once_read(text: &str, graph: GraphOptions, samples: &[Sample]) -> Vec
         fn identifiers(
             &self,
             read: &Identifiers,
-        ) -> Result<(), everygraph_core::InsufficientBudget> {
+        ) -> Result<NonZeroUsize, everygraph_core::InsufficientBudget> {
             let plan = |sample| read.needs(sample, &self.options, 0);
             *self.plans.lock().unwrap() = self.samples.iter().map(plan).collect();
-            Ok(())
+            Ok(read.threads())
         }
     }
     let source = MemorySource::new(text.as_bytes());
@@ -1725,7 +1688,7 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
         fn identifiers(
             &self,
             read: &Identifiers,
-        ) -> Result<(), everygraph_core::InsufficientBudget> {
+        ) -> Result<NonZeroUsize, everygraph_core::InsufficientBudget> {
             // The plan once the identifiers are read counts the rows and the
             // identifiers read, not the sample's.
             let [needs, other] = self
@@ -1735,18 +1698,18 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
                 .lock()
                 .unwrap()
                 .push((read.nodes(), needs == other));
-            Ok(())
+            Ok(read.threads())
         }
 
         fn checkpoint(
             &self,
             cut: &Cut<'_>,
-        ) -> Result<MappedRows, everygraph_core::InsufficientBudget> {
+        ) -> Result<(Resources, MappedRows), everygraph_core::InsufficientBudget> {
             let needs = cut.needs(2, 1 << 30, MappedRows::GiveBack);
             let stage = |s: &BuildStage| s.needs.iter().map(|n| n.least).sum::<u64>();
             let least = needs.stages.iter().map(stage).max().unwrap_or(0);
             let _ = self.cut.set((least, needs.entries));
-            Ok(MappedRows::GiveBack)
+            Ok((cut.resources(), MappedRows::GiveBack))
         }
     }
 
@@ -1815,7 +1778,7 @@ fn the_cut_counts_what_the_ledger_held_before_it() {
         fn checkpoint(
             &self,
             cut: &Cut<'_>,
-        ) -> Result<MappedRows, everygraph_core::InsufficientBudget> {
+        ) -> Result<(Resources, MappedRows), everygraph_core::InsufficientBudget> {
             let needs = cut.needs(self.threads, self.budget.limit(), MappedRows::GiveBack);
             let first = &needs.stages[0].needs;
             let working = first.iter().find(|n| n.name == "identifier dictionary");
@@ -1824,7 +1787,7 @@ fn the_cut_counts_what_the_ledger_held_before_it() {
                 working.map_or(0, |n| n.least),
                 self.budget.peak(),
             ));
-            Ok(MappedRows::GiveBack)
+            Ok((cut.resources(), MappedRows::GiveBack))
         }
     }
 

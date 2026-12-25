@@ -2,7 +2,7 @@
 
 //! Text and CSV edge lists: one edge per line, read through a [`ByteSource`].
 //!
-//! [`TextReader::open`] looks at the first 64 KiB once and settles the [`Layout`]: the
+//! [`TextReader::open_within`] looks at the first 64 KiB once and settles the [`Layout`]: the
 //! compression (by magic bytes), the delimiter, whether the first line is a header,
 //! which columns are the source, target, weight, time, type and extra columns, and
 //! whether ids are integers or strings. [`TextReader::read`] then parses the whole
@@ -91,7 +91,7 @@ use parts::{Ended, Part};
 use crate::ids::Buf;
 use tuning::{TUNING, Tuning};
 
-/// Bytes looked at by [`TextReader::open`], unless they hold no row whole.
+/// Bytes looked at by [`TextReader::open_within`], unless they hold no row whole.
 const SAMPLE: usize = 64 << 10;
 
 /// What [`TextReader::open_within`] reserves for the sample and the names of a header.
@@ -184,45 +184,29 @@ impl<S> PlainCopy<S> {
 }
 
 impl<S: ByteSource + Sync> TextReader<S> {
-    /// Looks at the start of `source` and settles its [`Layout`].
+    /// Looks at the start of `source` and settles its [`Layout`]. The sample it is
+    /// settled from is in the pages of `memory` and reserved there, and with it what a
+    /// compressed source is decompressed through and the names of a header. All is given
+    /// back before it returns, but what the names hold: the reader keeps them in its
+    /// [`Layout`], and keeps that reserved until it is dropped or
+    /// [`release`](Self::release)d.
     ///
     /// # Errors
     ///
     /// [`TextError::Read`] or [`TextError::Damaged`] if the first bytes cannot be read,
-    /// and [`TextError::UnknownColumn`], [`TextError::NoHeader`] or
+    /// [`TextError::Budget`] when `memory` does not hold the sample or what the source is
+    /// decompressed through, and [`TextError::UnknownColumn`], [`TextError::NoHeader`] or
     /// [`TextError::BeyondHeader`] if a column asked for does not exist. An empty
     /// source is not an error: it has no rows.
-    pub fn open(source: S, options: &TextOptions) -> Result<Self, TextError> {
-        Self::open_tuned(source, options, TUNING)
-    }
-
-    /// [`open`](Self::open) with the sample the layout is settled from in the pages of
-    /// `memory` and reserved there, and with it what a compressed source is
-    /// decompressed through and the names of a header. All is given back before it
-    /// returns, but what the names hold: the reader keeps them in its [`Layout`], and
-    /// keeps that reserved until it is dropped or [`release`](Self::release)d.
-    ///
-    /// # Errors
-    ///
-    /// As [`open`](Self::open), and [`TextError::Budget`] when `memory` does not hold
-    /// the sample or what the source is decompressed through.
     pub fn open_within(
         source: S,
         options: &TextOptions,
         memory: &Memory,
     ) -> Result<Self, TextError> {
-        Self::open_in(source, options, TUNING, memory)
+        Self::open_tuned(source, options, TUNING, memory)
     }
 
     pub(crate) fn open_tuned(
-        source: S,
-        options: &TextOptions,
-        tuning: Tuning,
-    ) -> Result<Self, TextError> {
-        Self::open_in(source, options, tuning, &Memory::unlimited())
-    }
-
-    fn open_in(
         source: S,
         options: &TextOptions,
         tuning: Tuning,
@@ -374,7 +358,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         widen(decompress::READ_BLOCK) + self.decoder.load(Ordering::Relaxed)
     }
 
-    /// What [`open`](Self::open) settled.
+    /// What [`open_within`](Self::open_within) settled.
     #[must_use]
     pub const fn layout(&self) -> &Layout {
         &self.layout
@@ -413,7 +397,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             piece_rows: 3,
             ..TUNING
         };
-        Self::open_tuned(source, options, tuning)
+        Self::open_tuned(source, options, tuning, &Memory::unlimited())
     }
 
     /// Parses every row and calls `f` on each batch, possibly in parallel; returns what
@@ -756,7 +740,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
     }
 
     /// Gives the whole decompressed text, header and comments included, to `write`, a
-    /// piece at a time: a plain copy that [`TextReader::open`] reads with the same
+    /// piece at a time: a plain copy that [`TextReader::open_within`] reads with the same
     /// layout and the same line numbers, in blocks. What it holds is reserved in
     /// `memory`: with `streamed` no more than a piece and one decoder, whatever `memory` has
     /// free, for a caller who keeps the text there too.

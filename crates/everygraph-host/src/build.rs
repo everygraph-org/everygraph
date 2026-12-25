@@ -17,7 +17,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Claim, Memory, MemoryAccountant, PROCESS_RESERVE};
+use everygraph_core::{Budget, Claim, FileBytes, Memory, MemoryAccountant, PROCESS_RESERVE};
 use everygraph_engine::planner::{
     self, BuildInput, BuildPlan, Machine, Refusal, RefusedAt, Request,
 };
@@ -237,17 +237,22 @@ impl Prepared {
     ) -> Result<Sample, WriteError> {
         let Admitted { plan, budget, .. } = admitted;
         let memory = Memory::from(Arc::clone(budget));
+        // No thread of the build works yet: what the claim's reserve has for them is the
+        // copy's, but for the one that writes it, and then the sample's.
+        let reserve_only = |threads| {
+            let reserve = everygraph_core::reserve(threads, FileBytes::NONE, 0);
+            budget.trim_claim(Claim {
+                ledger: u64::MAX,
+                reserve: reserve - PROCESS_RESERVE,
+            });
+            budget.raise_to(plan.budget().saturating_sub(reserve));
+        };
+        reserve_only(1);
         let too_large = match job.plain_copy(&self.reader, &memory, progress)? {
             Copied::TooLarge(bytes) => Some(bytes),
             Copied::Whole(copy) => {
                 self.reader.read_copy(copy);
-                // No thread of the build works yet: what the claim's reserve has for them is
-                // the sample's too.
-                budget.trim_claim(Claim {
-                    ledger: u64::MAX,
-                    reserve: 0,
-                });
-                budget.raise_to(plan.budget().saturating_sub(PROCESS_RESERVE));
+                reserve_only(0);
                 match self.sample(&memory) {
                     Err(TextError::Budget(_)) => {}
                     taken => return Ok(taken?.0),

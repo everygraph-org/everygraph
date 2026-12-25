@@ -14,9 +14,10 @@ mod needs;
 mod phases;
 mod runs;
 
+use std::num::NonZeroUsize;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use everygraph_core::{ByteSource, InsufficientBudget, MemoryAccountant, widen};
+use everygraph_core::{ByteSource, InsufficientBudget, MemoryAccountant, par, widen};
 
 use collect::collect;
 pub use collect::{Collector, Worker};
@@ -36,7 +37,7 @@ use super::kind::{
 };
 pub(super) use super::lengths::SKETCH_BYTES;
 use super::scratch::{Reservation, Scratch, WRITE_BUFFER, filled};
-use super::{DictionaryError, IdOrder, Layout, too_many_nodes};
+use super::{DictionaryError, IdOrder, too_many_nodes};
 
 /// One key in 2^`SAMPLE_BITS` (by hash) is kept in the sample that sizes the phases.
 const SAMPLE_BITS: u32 = 10;
@@ -124,8 +125,6 @@ const SKETCH_SEEDS: u64 = 3;
 pub struct BuildOptions {
     /// How dense ids, and with them graph order, are assigned.
     pub order: IdOrder,
-    /// How the arrays behind a look-up are arranged.
-    pub layout: Layout,
     /// The kind of the keys, instead of detecting it (`ids="string"` is
     /// `Some(KeyKind::Bytes)`).
     pub kind: Option<KeyKind>,
@@ -151,7 +150,6 @@ impl Default for BuildOptions {
     fn default() -> Self {
         Self {
             order: IdOrder::Natural,
-            layout: Layout::Split,
             kind: None,
             dense: true,
             hash_seed: 0,
@@ -165,13 +163,6 @@ impl BuildOptions {
     #[must_use]
     pub fn with_order(mut self, order: IdOrder) -> Self {
         self.order = order;
-        self
-    }
-
-    /// These options with `layout`.
-    #[must_use]
-    pub fn with_layout(mut self, layout: Layout) -> Self {
-        self.layout = layout;
         self
     }
 
@@ -197,6 +188,21 @@ pub trait KeySource: Sync {
     /// Number of chunks.
     fn chunks(&self) -> usize;
 
+    /// The threads on which the next part of the build runs, in a pool made for it: each
+    /// read of the chunks, and the build of their dictionary. The caller's own pool when
+    /// `None`. They may fall when the source is [told](Self::collected) what was read.
+    fn threads(&self) -> Option<NonZeroUsize> {
+        None
+    }
+
+    /// Called when the budget did not hold what the chunks are read in on
+    /// [`threads`](Self::threads): whether these are now the fewer `threads` given, and the
+    /// chunks are read again.
+    fn fewer_threads(&self, threads: NonZeroUsize) -> bool {
+        let _ = threads;
+        false
+    }
+
     /// Called before each read of the chunks, which may hold memory while it lasts.
     ///
     /// # Errors
@@ -217,8 +223,13 @@ pub trait KeySource: Sync {
     /// ([`Collected::likely`]). When the budget did not hold the bitmap of integer keys
     /// beside the chunks read, the keys are read again and counted without it, and
     /// `keys` gives what they take in a budget that holds it: the build then ends in the
-    /// bitmap's refusal, unless an error from here ends it first. A key the bitmap
+    /// bitmap's refusal, unless an error from here ends it first. Where that error is of the
+    /// budget and one thread reads the keys ([`fewer_threads`](Self::fewer_threads)) with
+    /// the bitmap, `keys` comes a last time, counted by it. A key the bitmap
     /// cannot hold ends the count: the keys are read once more, for the hashed form.
+    ///
+    /// Where [`threads`](Self::threads) are fewer after it, the build goes on with those,
+    /// and reads the keys again when what they were read in is more than those hold.
     ///
     /// # Errors
     ///
@@ -363,8 +374,15 @@ pub fn build_dictionary<'a, Sc: Scratch>(
     // with its sample, and the seeds whose build failed.
     let mut told: Option<Collected> = None;
     let (mut disagreed, mut failed) = (0, 0);
-    // The refusal of a bitmap that the budget did not hold while the keys were read.
-    let mut bitmap_refused = None;
+    // The refusal of a bitmap that the budget did not hold while the keys were read, and
+    // the source's of the keys then counted without it, before one thread read them.
+    let (mut bitmap_refused, mut refused_on_all) = (None, None);
+    // Whether the source goes on with `threads` threads, fewer than before.
+    let on_fewer = |threads: fn(usize) -> usize| {
+        let before = source.threads().map_or(1, NonZeroUsize::get);
+        NonZeroUsize::new(threads(before))
+            .is_some_and(|fewer| fewer.get() < before && source.fewer_threads(fewer))
+    };
     loop {
         scratch.set_aside(0)?;
         let mut collector = Collector::new(column, kind, &options, accountant, scratch)?;
@@ -372,7 +390,7 @@ pub fn build_dictionary<'a, Sc: Scratch>(
         if bitmap_refused.is_some() {
             collector.count();
         }
-        match collect(source, &mut collector) {
+        match on(source, || collect(source, &mut collector)) {
             Ok(()) => {}
             // A key outside 0..2^32: the hashed form, which gives the same ids. One met
             // in a count of the keys of a refused bitmap ends the bitmap in any budget:
@@ -381,6 +399,10 @@ pub fn build_dictionary<'a, Sc: Scratch>(
                 options.dense = false;
                 bitmap_refused = None;
                 continue;
+            }
+            // One thread does not hold the bitmap either.
+            Err(e @ DictionaryError::Budget(_)) if refused_on_all.is_some() => {
+                return Err(refused_on_all.unwrap_or(e));
             }
             // The budget does not hold the bitmap beside the blocks read. The keys are
             // read again to count them, as those of a hashed form are but for the
@@ -391,6 +413,7 @@ pub fn build_dictionary<'a, Sc: Scratch>(
                 bitmap_refused = Some(e);
                 continue;
             }
+            Err(DictionaryError::Budget(_)) if on_fewer(|before| before / 2) => continue,
             Err(e) => return Err(e),
         }
         let (read, hashed) = (collector.read(), collector.dense.is_none());
@@ -402,17 +425,34 @@ pub fn build_dictionary<'a, Sc: Scratch>(
             Some((_, largest)) => keys.in_bitmap(largest, counted),
             None => keys,
         };
-        let finished = collector.finish();
+        // Tells the source of keys: whether it goes on with fewer threads; or its refusal
+        // of keys counted without their bitmap, which one thread may hold: the bounds of
+        // that count are above the keys that it counts.
+        let tell = |keys: &Collected| match tell(source, keys) {
+            Err(e @ DictionaryError::Budget(_)) if refused.is_some() && on_fewer(|_| 1) => {
+                Ok(Err(e))
+            }
+            answer => answer.map(Ok),
+        };
+        let finished = on(source, || collector.finish());
         scratch.set_aside(0)?;
         let distinct = match finished {
             Ok(distinct) => distinct,
             // The sample did not fit: the source is told the keys read.
             Err(e @ DictionaryError::Budget(_)) if told.is_none() && hashed => {
-                let read = formed(Collected::of_read(read, options.layout));
-                source.collected(&read)?;
-                return Err(replanned(source, Some(&read), e, accountant));
+                let read = formed(Collected::of_read(read));
+                options.dense |= refused.is_some();
+                match tell(&read)? {
+                    Ok(true) => told = Some(read),
+                    Ok(false) => told = Some(replanned(source, Some(&read), e, accountant)?),
+                    Err(e) => refused_on_all = Some(e),
+                }
+                continue;
             }
-            Err(e) => return Err(replanned(source, told.as_ref(), e, accountant)),
+            Err(e) => {
+                told = Some(replanned(source, told.as_ref(), e, accountant)?);
+                continue;
+            }
         };
         if let Some((refusal, largest)) = refused {
             // A sketch that disagrees with its sample is not read again: the bitmap of
@@ -420,19 +460,32 @@ pub fn build_dictionary<'a, Sc: Scratch>(
             let keys = distinct.collected();
             let keys = formed(if keys.agrees { keys } else { keys.sure() });
             drop(distinct);
-            source.collected(&keys)?;
-            // A source that takes what it is told leaves the bitmap's refusal, which
-            // names what the bitmap takes: at the most, when it was not counted.
-            let most = counted.map_or_else(
-                || DenseBits::bytes_at_most(keys.keys, largest),
-                |set| set.filled,
-            );
-            let most = InsufficientBudget::new(BITMAP, most, refusal.available);
-            let refusal = DictionaryError::Budget(refusal);
-            return Err(match replanned(source, Some(&keys), refusal, accountant) {
-                DictionaryError::Budget(e) if e.purpose == BITMAP => DictionaryError::Budget(most),
-                told => told,
+            // The bitmap fits beside the chunks read on fewer threads.
+            options.dense = true;
+            let fell = match tell(&keys)? {
+                Ok(fell) => fell,
+                Err(e) => {
+                    refused_on_all = Some(e);
+                    continue;
+                }
+            };
+            told = Some(if fell {
+                keys
+            } else {
+                // A source that takes what it is told leaves the bitmap's refusal, which
+                // names what the bitmap takes: at the most, when it was not counted.
+                let most = counted.map_or_else(
+                    || DenseBits::bytes_at_most(keys.keys, largest),
+                    |set| set.filled,
+                );
+                let most = InsufficientBudget::new(BITMAP, most, refusal.available);
+                let refusal = DictionaryError::Budget(refusal);
+                replanned(source, Some(&keys), refusal, accountant).map_err(|e| match e {
+                    DictionaryError::Budget(e) if e.purpose == BITMAP => most.into(),
+                    told => told,
+                })?
             });
+            continue;
         }
         if told.is_none() {
             let collected = distinct.collected();
@@ -448,14 +501,21 @@ pub fn build_dictionary<'a, Sc: Scratch>(
                 options.hash_seed = options.hash_seed.wrapping_add(1);
                 continue;
             };
-            source.collected(&collected)?;
+            let fell = tell(&collected)?.unwrap_or(false);
             told = Some(collected);
+            // Fewer threads read the keys in smaller runs.
+            if let (true, Some(runs), Some(threads)) = (fell, scratch.in_memory(), source.threads())
+                && collected.stored(runs).building
+                    > collected.stored_again(widen(threads.get())).building
+            {
+                continue;
+            }
         }
         if let (Some(runs), Some(told)) = (scratch.in_memory(), &told) {
             scratch.set_aside(told.stored(runs).building)?;
         }
         let invalid = distinct.invalid().clone();
-        match distinct.build() {
+        match on(source, || distinct.build()) {
             Ok(dictionary) => {
                 scratch.set_aside(0)?;
                 return Ok(Built {
@@ -474,9 +534,32 @@ pub fn build_dictionary<'a, Sc: Scratch>(
                 }
                 options.hash_seed = options.hash_seed.wrapping_add(1);
             }
-            Err(e) => return Err(replanned(source, told.as_ref(), e, accountant)),
+            Err(e) => told = Some(replanned(source, told.as_ref(), e, accountant)?),
         }
     }
+}
+
+/// Runs `f`, a part of the build of `source`, on the source's threads.
+fn on<R: Send>(
+    source: &dyn KeySource,
+    f: impl FnOnce() -> Result<R, DictionaryError> + Send,
+) -> Result<R, DictionaryError> {
+    match source.threads() {
+        Some(threads) => par::with_threads(threads, f)?,
+        None => f(),
+    }
+}
+
+/// Tells `source` of `keys` ([`KeySource::collected`]): whether it goes on with fewer
+/// threads than it read them on.
+///
+/// # Errors
+///
+/// The source's, which ends the build.
+fn tell(source: &dyn KeySource, keys: &Collected) -> Result<bool, DictionaryError> {
+    let read_on = source.threads();
+    source.collected(keys)?;
+    Ok(source.threads() != read_on)
 }
 
 /// The kind of the column, from its first keys, and whether those keys allow the

@@ -83,8 +83,6 @@ pub enum WayNote {
     Default(u64),
     /// The least the run needs, on this many threads when it says.
     Least(Option<usize>),
-    /// The least the run needs on one thread is this many bytes.
-    LeastOnOne(u64),
     /// The least the run needs on all its threads, this many.
     LeastForAll(usize),
     /// The smallest budget that works, for this graph when the run `counted` it, on this
@@ -95,12 +93,8 @@ pub enum WayNote {
         /// The threads.
         threads: Option<usize>,
     },
-    /// The smallest budget that works for this graph on one thread is this many bytes.
-    SmallestOnOne(u64),
     /// A budget that works for this graph, on this many threads.
     Works(usize),
-    /// On one thread the run works in this many bytes.
-    WorksOnOne(u64),
     /// The budget for all the threads the run takes, this many.
     ForAll(usize),
     /// What the entry says the change gives.
@@ -118,8 +112,8 @@ pub enum StillNeeds {
     PerNode,
     /// A build counts its in-adjacency once its out-adjacency is written.
     InAdjacency,
-    /// A build counts the items of each node next.
-    Items,
+    /// A build knows the size of its largest lists only after its identifiers.
+    LargestLists,
 }
 
 /// A plan that cannot run, or a budget that cannot be asked for, as data: the error
@@ -323,8 +317,7 @@ pub(crate) enum NamedBudget {
     /// The least the out-adjacency needs, at the first cut of a build whose
     /// transposition makes a cut of its own once the out-adjacency is written.
     OutAdjacency,
-    /// A budget that reaches the cut, once the input's identifiers are collected: the
-    /// items of each node are counted there. It rests on bounds of the identifiers'
-    /// count and lengths, so it is not a lower bound.
+    /// The least that goes on once the input's identifiers are collected: the build then
+    /// completes, or is refused at the cut, which alone knows its largest lists.
     Identifiers,
 }

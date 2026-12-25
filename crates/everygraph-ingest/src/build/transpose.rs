@@ -27,7 +27,9 @@ use std::ops::Range;
 use std::sync::{Condvar, Mutex, PoisonError};
 
 use everygraph_core::index as to_usize;
-use everygraph_core::{ByteSink, ByteSource, Memory, MemoryKind, NodeId, Reservation, Rounding};
+use everygraph_core::{
+    ByteSink, ByteSource, Memory, MemoryKind, NodeId, Reservation, Rounding, par,
+};
 use everygraph_format::adjacency::{
     Adjacency, AdjacencyEvents, AdjacencyIndex, BLOCK_ENTRIES, BLOCK_NODES, Batch, FormatError,
     InLists, InListsCounter, events_section_bytes, index_bytes_bound, record_bound,
@@ -46,8 +48,8 @@ use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, FINISHING, spil
 use super::rows::{BlockCounts, Ends, ItemCounts, Items};
 use super::{
     BuildError, BuildPhase, DICTIONARY_COPY, Duplicates, GraphOptions, IN_DATA, IN_EVENTS,
-    IN_INDEX, IN_STATS, ITEMS, OUT_DATA, OUT_EVENTS, OUT_INDEX, PROVENANCE, Progress, SelfLoops,
-    TUNING, Tuning, buffer, read_section, widen,
+    IN_INDEX, IN_STATS, ITEMS, ONE, OUT_DATA, OUT_EVENTS, OUT_INDEX, PROVENANCE, Progress,
+    Resources, SelfLoops, TUNING, Tuning, buffer, read_section, widen,
 };
 use crate::ids::Scratch;
 
@@ -69,7 +71,14 @@ pub(super) struct Transposed {
     pub(super) in_memory: bool,
     /// Buckets of target nodes.
     pub(super) buckets: usize,
+    /// The threads the build goes on with.
+    pub(super) threads: NonZeroUsize,
 }
+
+/// The longest lists of the out-adjacency kept to plan the pass that reads them once more,
+/// one on each thread: as many as the threads of a plan, which may be more than those the
+/// build has left.
+const LONGEST: usize = 1 << 10;
 
 /// Rows of a column read at a time.
 const PIECE_ROWS: usize = 512;
@@ -543,19 +552,18 @@ pub(super) fn count_in_lists<K: ByteSink + Sync, Sc: Scratch>(
 
 /// Writes the in-adjacency of the directed graph whose out-adjacency `writer` holds
 /// into `writer`, with the columns `columns` the out-adjacency stores, without
-/// committing, in a build whose ledger is `ledger` bytes in all. Returns what the
-/// transposition wrote, and the size of the in-lists.
-pub(super) fn transpose_into<K: ByteSink + Sync, Sc: Scratch>(
+/// committing. Returns what the transposition wrote, and the size of the in-lists.
+pub(super) fn transpose_into<K: ByteSink + Send + Sync, Sc: Scratch>(
     writer: &mut Writer<K>,
     columns: &[Out],
     cx: &Context<'_, Sc>,
-    ledger: u64,
 ) -> Result<(Transposed, InLists), BuildError> {
     let memory = cx.memory;
     let mut held = Reservation::empty(memory, "out-adjacency", MemoryKind::Anonymous);
     // The index is parsed from its bytes read whole (`read_section`).
     let parsing = writer.get(OUT_INDEX).map_or(0, |e| e.len.saturating_mul(3));
-    let (index, data) = out_adjacency(writer, &mut held)?;
+    let (index, data) =
+        par::with_threads(cx.resources.threads, || out_adjacency(writer, &mut held))??;
     let events = if index.has_events() {
         Some(read_section(
             writer.sink(),
@@ -589,7 +597,6 @@ pub(super) fn transpose_into<K: ByteSink + Sync, Sc: Scratch>(
         data,
         reading: (parsing.max(held.bytes()), held.bytes()),
         held,
-        ledger,
     };
     // An item carries as many values as there are columns (at most four, § 6).
     let (transposed, written) = match columns.len() {
@@ -606,15 +613,13 @@ pub(super) fn transpose_into<K: ByteSink + Sync, Sc: Scratch>(
 }
 
 /// What the transposition reads of the out-adjacency until its items are in their
-/// buckets, held in `held`; what reading it held, while the index was parsed and after;
-/// and the build's ledger in all.
+/// buckets, held in `held`, and what reading it held, while the index was parsed and after.
 struct Source {
     index: AdjacencyIndex,
     /// The `.events` section.
     events: Option<Vec<u8, &'static (dyn Allocator + Sync)>>,
     data: Entry,
     reading: (u64, u64),
-    ledger: u64,
     held: Reservation,
 }
 
@@ -635,9 +640,9 @@ fn layouts<K: ByteSink>(writer: &Writer<K>, columns: &[Out]) -> impl Iterator<It
 /// Passes 2 to 4 of the in-adjacency, with items `T`, from the out-adjacency `out` that
 /// `writer` holds. The items are counted with the blocks of
 /// out-lists the budget holds in flight; then, at the cut, the build's second checkpoint
-/// ([`Progress::transposition`]) decides it, the blocks in flight become as many as the
-/// cut leaves room for, the counts are given back, and the columns are opened. What is
-/// held of the out-adjacency is given back once the items are in their buckets.
+/// ([`Progress::transposition`]) decides it and its threads, the blocks in flight become as
+/// many as the cut leaves room for, the counts are given back, and the columns are opened.
+/// What is held of the out-adjacency is given back once the items are in their buckets.
 fn write_in<T, K, Sc>(
     mut out: Source,
     writer: &mut Writer<K>,
@@ -646,11 +651,11 @@ fn write_in<T, K, Sc>(
 ) -> Result<(Transposed, super::lists::Written), BuildError>
 where
     T: Item,
-    K: ByteSink + Sync,
+    K: ByteSink + Send + Sync,
     Sc: Scratch,
     for<'x> Reversed<'x, K>: Items<T> + Items<u32>,
 {
-    let memory = cx.memory;
+    let (memory, read_on) = (cx.memory, cx.resources);
     let (nodes, entries) = (out.index.nodes(), out.index.entries());
     let events = cx.graph.duplicates == Duplicates::Events;
     let sizes = InSizes::of::<T>(events, columns.len(), cx.tuning);
@@ -673,11 +678,14 @@ where
             writer.sink(),
             &out.data,
             memory,
-            (cx.threads, width, left),
+            (read_on.threads.get(), width, left),
             cx.tuning.transpose_block,
         )?;
-        let (counts, pass) = count::<u32, _>(&lists, nodes, Ends::None, memory)?;
-        let longest = longest(index.degrees(0..nodes).map(u64::from), cx.threads);
+        let (counts, pass) = par::with_threads(read_on.threads, || {
+            count::<u32, _>(&lists, nodes, Ends::None, memory)
+        })??;
+        let lists_kept = LONGEST.max(read_on.threads.get());
+        let longest = longest(index.degrees(0..nodes).map(u64::from), lists_kept);
         let layouts: Vec<u64> = layouts(writer, columns).collect();
         let digest = layouts
             .iter()
@@ -703,13 +711,17 @@ where
             ),
             longest,
             digest,
-            held: out.ledger.saturating_sub(memory.available() + own),
+            held: read_on.ledger.saturating_sub(memory.available() + own),
             available: memory.available(),
+            resources: read_on,
             scratch_in_memory: cx.scratch.in_memory().is_some(),
         };
         // A cut fails on counts alone, before the checkpoint, never on a budget.
-        let (sets, sizing) = cut.filling(cx.threads, out.ledger)?;
-        cx.progress.transposition(&cut)?;
+        let (mut sets, mut sizing) = cut.filling(read_on.threads.get(), read_on.ledger)?;
+        let resources = cx.progress.transposition(&cut)?;
+        if resources != read_on {
+            (sets, sizing) = cut.filling(resources.threads.get(), resources.ledger)?;
+        }
         let planned = cut.reading.1 + cut.columns.1;
         // The columns are opened beside what the items' pass holds (the filling stage),
         // not beside the counting pass's blocks and the counts.
@@ -726,16 +738,21 @@ where
             planned,
             "the columns hold what the transposition's checkpoint planned"
         );
-        let filled = fill_cut::<T, _, _>(&lists, layout, nodes, (pass, 0), cx)?;
+        let cx = &Context { resources, ..*cx };
+        let filled = par::with_threads(resources.threads, || {
+            fill_cut::<T, _, _>(&lists, layout, nodes, (pass, 0), cx)
+        })??;
         (filled, stored)
     };
     drop(out);
+    let threads = filled.resources.threads;
     let transposed = Transposed {
         spilled_bytes: filled.spilled_bytes,
         in_memory: filled.layout().resident() == filled.layout().buckets(),
         buckets: filled.layout().buckets(),
+        threads,
     };
-    let written = write_lists(filled, writer, IN, columns, cx)?;
+    let written = par::with_threads(threads, || write_lists(filled, writer, IN, columns, cx))??;
     if (written.pairs.entries, written.pairs.events) != (entries, stored) {
         return Err(FormatError::Invalid(
             "the in-adjacency does not hold the out-adjacency's pairs",
@@ -821,7 +838,7 @@ pub struct Transposition<'a> {
     rounding: Rounding,
     /// The out-adjacency's entries, record bytes and stored events, for the pass of the
     /// graph identity over it (`identity::pass_bytes`), and its longest lists, longest
-    /// first, one per thread of the build.
+    /// first, one per thread of any plan ([`LONGEST`]).
     identity: (u64, u64, Option<u64>),
     longest: Vec<u64>,
     /// The most a column digest holds (`columns::digest_bytes`).
@@ -830,6 +847,7 @@ pub struct Transposition<'a> {
     /// dictionary's resident part, the out-adjacency's statistics), and what was free.
     held: u64,
     available: u64,
+    resources: Resources,
     /// Whether the scratch is held in memory, its files a holder too.
     scratch_in_memory: bool,
 }
@@ -923,8 +941,18 @@ impl<'a> Transposition<'a> {
             digest: out.columns.digest(),
             held: out.held,
             available: 0,
+            resources: Resources {
+                threads: ONE,
+                ledger: 0,
+            },
             scratch_in_memory: out.scratch_in_memory,
         }
+    }
+
+    /// What the build ran on until here.
+    #[must_use]
+    pub fn resources(&self) -> Resources {
+        self.resources
     }
 
     /// Bytes free in the build's ledger at the cut.
@@ -995,8 +1023,8 @@ impl<'a> Transposition<'a> {
         }
     }
 
-    /// The blocks in flight and the holders of [`filling`](Self::filling)'s cut, which
-    /// the build made before its checkpoint: a cut fails only on counts, never on a
+    /// The blocks in flight and the holders of [`filling`](Self::filling)'s cut, of which
+    /// the build made one before its checkpoint: a cut fails only on counts, never on a
     /// budget.
     fn holders(&self, threads: usize, ledger: u64) -> (usize, Holders) {
         let (sets, sizing) = self
@@ -1100,9 +1128,8 @@ impl<'a> Transposition<'a> {
 
 /// Adds the in-adjacency to the directed graph in `sink`, a graph file that
 /// [`lists`](super::lists) wrote without one, and commits. The new sections point to the
-/// build's provenance record: they are the bytes the build would have written.
-/// `threads` is the size of the thread pool the call runs in, as for
-/// [`BuildOptions::threads`](super::BuildOptions::threads). Returns the sink and whether
+/// build's provenance record: they are the bytes the build would have written. It runs on
+/// `threads` threads, or the fewer that `progress` leaves it. Returns the sink and whether
 /// the sections were added: a file that holds them already is left as it is.
 ///
 /// # Errors
@@ -1118,7 +1145,7 @@ pub fn add_in_adjacency<K, Sc>(
     progress: &dyn Progress,
 ) -> Result<(K, bool), BuildError>
 where
-    K: ByteSink + Sync,
+    K: ByteSink + Send + Sync,
     Sc: Scratch,
 {
     add_tuned(sink, memory, scratch, threads, progress, &TUNING)
@@ -1133,7 +1160,7 @@ pub(crate) fn add_tuned<K, Sc>(
     tuning: &Tuning,
 ) -> Result<(K, bool), BuildError>
 where
-    K: ByteSink + Sync,
+    K: ByteSink + Send + Sync,
     Sc: Scratch,
 {
     let columns = {
@@ -1165,12 +1192,14 @@ where
         memory,
         scratch,
         tuning,
-        threads: threads.get(),
+        resources: Resources {
+            threads,
+            ledger: memory.available(),
+        },
         progress,
     };
     progress.begin(BuildPhase::Building, None);
-    let ledger = memory.available();
-    let (transposed, _) = transpose_into(&mut writer, &columns, &cx, ledger)?;
+    let (transposed, _) = transpose_into(&mut writer, &columns, &cx)?;
     progress.end(BuildPhase::Building, widen(transposed.buckets));
     let added: Vec<String> = writer
         .entries()
@@ -1269,7 +1298,7 @@ mod tests {
     }
 
     impl Progress for Certain {
-        fn checkpoint(&self, cut: &Cut<'_>) -> Result<MappedRows, InsufficientBudget> {
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
             *self.least.lock().unwrap() = cut.least_pairs();
             // From 64 KiB to 64 MiB, each a 32nd above the one before.
             let ledgers = std::iter::successors(Some(1_u64 << 16), |l| Some(l + l / 32));
@@ -1281,10 +1310,10 @@ mod tests {
                     (ledger, stages.iter().all(fits))
                 })
                 .collect();
-            Ok(MappedRows::GiveBack)
+            Ok((cut.resources(), MappedRows::GiveBack))
         }
 
-        fn transposition(&self, cut: &Transposition<'_>) -> Result<(), InsufficientBudget> {
+        fn transposition(&self, cut: &Transposition<'_>) -> Result<Resources, InsufficientBudget> {
             let least = *self.least.lock().unwrap();
             let counted = (cut.lengths.items(), cut.longest.first().map_or(0, |&l| l));
             assert!(
@@ -1307,7 +1336,7 @@ mod tests {
                     "refused at {ledger}, where it fits"
                 );
             }
-            Ok(())
+            Ok(cut.resources())
         }
     }
 

@@ -296,6 +296,7 @@ pub(crate) fn build(input: &Path, limits: Limits, in_memory: bool, e: BuildError
             let message = message::invalid_keys(&file, &examples, keys.count, &Call::default());
             Failure::of(message, INVALID)
         }
+        BuildError::Threads(e) => threads(&e),
         BuildError::Scratch(e) => io("write", Path::new("the scratch files"), &e),
         BuildError::ScratchRead(e) => io("read", Path::new("the scratch files"), &e),
         BuildError::ColumnClash(name) => {

@@ -14,7 +14,8 @@ use serde_json::Value;
 
 use crate::message::{LastLine, Way};
 use crate::text::{
-    Style, count, counted, duration, rough_count, rough_size, size, way_note, wrap, wrap_clauses,
+    Style, count, counted, duration, rough_count, rough_size, size, size_up, way_note, wrap,
+    wrap_clauses,
 };
 
 /// Where the text is shown: what a way forward and a next step are written as.
@@ -400,6 +401,17 @@ fn plan_text(
     };
     if let Some(note) = note {
         let _ = writeln!(out, "            {note}");
+    }
+    // O8 of `design/preview/operations.md`.
+    if let Some(need) = budget["threads_asked_need_bytes"].as_u64() {
+        let asked = bytes(&budget["threads_asked"]);
+        let _ = writeln!(
+            out,
+            "  {}   {} of {asked}{dot}all {asked} need {}",
+            style.dim("threads"),
+            bytes(&budget["threads"]),
+            size_up(need)
+        );
     }
     let regime = &doc["regime"];
     let words = match (doc["operation"].as_str(), regime["name"].as_str()) {

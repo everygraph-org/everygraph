@@ -6,6 +6,8 @@
 //! facts, each in its own form (M-1 – M-3). The words of the engine's refusals come from
 //! the data of their documents.
 
+use std::path::Path;
+
 use everygraph_core::{FileBytes, SystemMemory, reserve};
 use everygraph_host::message::{self, Call, LastLine, Problem, Shortfall, Way};
 use everygraph_host::render::{Event, Input, MadeReport, Surface, render};
@@ -128,9 +130,6 @@ fn messages() -> Vec<message::Message> {
             "g.eg",
             reason,
             ways,
-        ));
-        out.push(message::weight_unsupported(
-            surface, "pagerank", "g.eg", "w", &call,
         ));
         out.push(message::process(
             surface,
@@ -853,7 +852,7 @@ Nothing was changed.
     );
     assert_eq!(
         unbounded.why,
-        ["kcore needs at least 300 MB. The budget is 300 MB."]
+        ["kcore needs at least 300.02 MB. The budget is 300.00 MB."]
     );
     assert_eq!(unbounded.ways.len(), 1);
     // What a run still writes to scratch held in memory would pass any budget it names
@@ -1079,8 +1078,8 @@ fn the_words_of_a_refusal_come_from_its_cause() {
     };
     let ways = vec![
         way(
-            budget(None, Some(1)),
-            json!({"kind": "least_on_one", "bytes": 1_234_000_000}),
+            budget(Some(1_234_000_000), Some(1)),
+            json!({"kind": "least", "threads": 1}),
             Some("in_adjacency"),
         ),
         way(
@@ -1105,18 +1104,8 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         ),
         way(
             budget(Some(2_600_000), None),
-            json!({"kind": "works", "threads": 4}),
-            Some("items"),
-        ),
-        way(
-            budget(None, Some(1)),
-            json!({"kind": "works_on_one", "bytes": 999_000_000}),
-            None,
-        ),
-        way(
-            budget(None, Some(1)),
-            json!({"kind": "smallest_on_one", "bytes": 1_500_000_000}),
-            None,
+            json!({"kind": "least", "threads": 4}),
+            Some("largest_lists"),
         ),
         way(
             budget(Some(64), None),
@@ -1211,10 +1200,10 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         got,
         [
             [
-                "--threads 1",
-                "eg.read(\"e.txt\", threads=1)",
-                "the least it needs on 1 thread is 1.2 GB; the in-adjacency is counted once \
-                 the out-adjacency is written",
+                "--memory 1.3GB --threads 1",
+                "eg.read(\"e.txt\", memory=\"1.3GB\", threads=1)",
+                "the least it needs (1 thread); the in-adjacency is counted once the \
+                 out-adjacency is written",
             ],
             [
                 "--memory 2.5GB --threads 1",
@@ -1235,18 +1224,8 @@ fn the_words_of_a_refusal_come_from_its_cause() {
             [
                 "--memory 2.6MB",
                 "eg.read(\"e.txt\", memory=\"2.6MB\")",
-                "a budget that works for this graph (4 threads); the items of each node are \
-                 counted next",
-            ],
-            [
-                "--threads 1",
-                "eg.read(\"e.txt\", threads=1)",
-                "on 1 thread it works in 999 MB",
-            ],
-            [
-                "--threads 1",
-                "eg.read(\"e.txt\", threads=1)",
-                "the smallest budget that works for this graph on 1 thread is 1.5 GB",
+                "the least it needs (4 threads); the size of the largest lists is known only \
+                 after the identifiers",
             ],
             [
                 "--memory 64B",
@@ -1426,8 +1405,8 @@ fn the_sizes_of_a_refusal_round_as_every_size_the_product_prints() {
         "cause": {"code": "budget", "threads": 4,
                   "parts": {"holders": [{"name": "ranks", "bytes": 17_250_000}]},
                   "on_disk": true, "beyond_machine": false,
-                  "ways": [{"change": {"kind": "budget", "threads": 1},
-                            "note": {"kind": "works_on_one", "bytes": 99_960_000}}]},
+                  "ways": [{"change": {"kind": "default"},
+                            "note": {"kind": "default", "bytes": 99_960_000}}]},
         "changed": false,
     });
     let doc = message::refusal(&engine, message::PythonCall::Call(&pagerank));
@@ -1436,10 +1415,7 @@ fn the_sizes_of_a_refusal_round_as_every_size_the_product_prints() {
         "pagerank needs 100 MB on 4 threads: 17.3 MB for the ranks and 82.7 MB for the rest. \
          The budget is 17.3 MB. The edges stay on disk either way."
     );
-    assert_eq!(
-        doc["ways_forward"][0]["note"],
-        "on 1 thread it works in 100 MB"
-    );
+    assert_eq!(doc["ways_forward"][0]["note"], "the default: 100 MB now");
     // The size of each item behind a count is in bytes below 1 kB, one of them singular
     // (`design/DECISIONS.md`, "The reason of a build planned in memory"), and a size of
     // § 2.6 from 1 kB on.
@@ -1484,5 +1460,118 @@ fn the_sizes_of_a_refusal_round_as_every_size_the_product_prints() {
                 said.0, said.1
             )
         );
+    }
+}
+
+/// Every reason the engine has for an operation that cannot run, as the closed schema of
+/// `docs/ux-contract.md` § 6.1 lists them, has words, but the entry's own (`declared`).
+#[test]
+fn every_reason_an_operation_cannot_run_for_has_words() {
+    let contract = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/ux-contract.md");
+    let contract = std::fs::read_to_string(contract).unwrap();
+    let (_, codes) = contract.split_once("\"cannot\": {").unwrap();
+    let (codes, _) = codes.split_once('}').unwrap();
+    let (_, codes) = codes.split_once('[').unwrap();
+    let codes: Vec<&str> = (codes.split('"').skip(1).step_by(2)).collect();
+    assert!(codes.contains(&"declared") && codes.contains(&"negative_weights"));
+    for code in codes.into_iter().filter(|&c| c != "declared") {
+        assert!(!message::because(code).is_empty(), "{code}");
+    }
+}
+
+/// A weight column that the graph does not have: the operation, the column asked, those
+/// that can be one, nearest first, and the way forward, on both surfaces.
+#[test]
+fn a_weight_column_that_is_not_there_is_named_with_those_that_are() {
+    let pagerank = everygraph_engine::call("pagerank", []).unwrap();
+    for (columns, says) in [
+        (&[][..], "The graph has no column that can be a weight."),
+        (
+            &["amount"],
+            "The graph has no column amunt that can be a weight; it has amount.",
+        ),
+        (
+            &["amount", "fee"],
+            "The graph has no column amunt that can be a weight; it has amount and fee.",
+        ),
+        (
+            &["amount", "b", "c", "d", "e", "f", "g"],
+            "The graph has no column amunt that can be a weight; it has amount, b, c, d, e and \
+             2 more.",
+        ),
+    ] {
+        let ways: Vec<Value> = (columns.iter().take(1))
+            .map(|c| {
+                json!({
+                    "change": {"kind": "parameters", "parameters": {"weight": c}},
+                    "note": {"kind": "none"}, "then": null,
+                })
+            })
+            .collect();
+        let engine = json!({
+            "schema": 1, "error": "Unsupported", "operation": "pagerank", "column": "amunt",
+            "cause": {
+                "code": "cannot", "cannot": "no_property", "columns": columns, "ways": ways,
+            },
+            "changed": false,
+        });
+        let document = message::refusal(&engine, message::PythonCall::Call(&pagerank));
+        for way in document["ways_forward"].as_array().unwrap() {
+            assert_eq!(way["command"], "--weight amount");
+            assert_eq!(way["python"], "g.pagerank(weight=\"amount\")");
+        }
+        for (surface, named) in [
+            (Surface::Command, "pagerank"),
+            (Surface::Python, "pagerank()"),
+        ] {
+            let refused = message::Refused {
+                document: &document,
+                held_elsewhere: None,
+                operation: "pagerank",
+                graph: "roads.eg",
+            };
+            let message = message::refused(surface, &refused);
+            let headline = format!("{named} cannot be done on roads.eg.");
+            assert_eq!(
+                (message.headline, message.why),
+                (headline, vec![says.into()])
+            );
+        }
+    }
+}
+
+/// A column with values that a weight may not have (§ 6.1): one sentence that names the
+/// column and what it holds, on both surfaces.
+#[test]
+fn a_column_that_cannot_weigh_is_named_with_what_it_holds() {
+    let pagerank = everygraph_engine::call("pagerank", []).unwrap();
+    for (code, holds) in [
+        ("negative_weights", "negative values"),
+        ("nan_weights", "NaN values"),
+        ("infinite_weights", "infinite values"),
+        ("weights_too_large", "a total too large to sum"),
+        ("weights_too_small", "a total too small to sum"),
+        ("weights_too_far_apart", "values too far apart"),
+    ] {
+        let engine = json!({
+            "schema": 1, "error": "InvalidInput", "operation": "pagerank",
+            "column": "length",
+            "cause": {"code": "cannot", "cannot": code, "ways": []},
+            "changed": false,
+        });
+        let document = message::refusal(&engine, message::PythonCall::Call(&pagerank));
+        let said = format!("Cannot use length as a weight: it has {holds}.");
+        assert_eq!(document["message"], said);
+        assert_eq!(document["reason"], format!("it has {holds}"));
+        for surface in [Surface::Command, Surface::Python] {
+            let refused = message::Refused {
+                document: &document,
+                held_elsewhere: None,
+                operation: "pagerank",
+                graph: "roads.eg",
+            };
+            let message = message::refused(surface, &refused);
+            assert_eq!((message.headline, message.why), (said.clone(), vec![]));
+        }
     }
 }

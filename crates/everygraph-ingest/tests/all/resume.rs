@@ -390,7 +390,7 @@ fn the_kept_dictionary_a_build_looks_up_is_mapped() {
     let job = Job::open(root, &spec, &StopAt::new(None)).unwrap();
     assert!(job.found().kept.contains(&BuildPhase::Identifiers));
     let memory = Memory::unlimited();
-    let keys = job.keys(0, &memory).unwrap();
+    let keys = job.keys(0, NonZeroUsize::MIN, &memory).unwrap();
     let mut sections = keys.dictionary().sections().peekable();
     assert!(sections.peek().is_some());
     for (name, section) in sections {

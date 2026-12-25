@@ -35,6 +35,7 @@ mod store;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -60,7 +61,7 @@ use crate::text::{PlainCopy, ReaderBytes, SCRATCH_IN_MEMORY, TextReader};
 /// Everygraph kept.
 const VERSIONS: [(BuildPhase, u64); 3] = [
     (BuildPhase::Reading, 1),
-    (BuildPhase::Identifiers, 2),
+    (BuildPhase::Identifiers, 3),
     (BuildPhase::Building, 1),
 ];
 
@@ -806,6 +807,7 @@ impl<F: Store> Job<F> {
             "identifiers": keys.dictionary().len(),
             "rows": counts.rows,
             "invalid_rows": counts.invalid_rows,
+            "loops": counts.loops,
         });
         let detail = detail.as_object().cloned().unwrap_or_default();
         self.finish_phase(&mut state, BuildPhase::Identifiers, detail, files)?;
@@ -814,7 +816,7 @@ impl<F: Store> Job<F> {
 
     /// The kept keys, opened within `memory` with the `header` bytes that the names of the
     /// input's header hold ([`TextReader::holds`]) and the files kept where they are held in
-    /// memory.
+    /// memory, for a build that goes on with `threads` threads.
     ///
     /// # Errors
     ///
@@ -823,6 +825,7 @@ impl<F: Store> Job<F> {
     pub fn keys<'m>(
         &self,
         header: u64,
+        threads: NonZeroUsize,
         memory: &'m Memory,
     ) -> Result<Keys<'m, F::Source>, WriteError> {
         let (files, detail) = {
@@ -853,12 +856,14 @@ impl<F: Store> Job<F> {
         let counts = KeyCounts {
             rows: count("rows"),
             invalid_rows: count("invalid_rows"),
+            loops: count("loops"),
         };
         let reader = ReaderBytes {
             header,
             scratch: self.held_in_memory(),
         };
-        Keys::from_parts(dictionary, &blocks, counts, reader, memory).map_err(WriteError::Build)
+        Keys::from_parts(dictionary, &blocks, counts, reader, threads, memory)
+            .map_err(WriteError::Build)
     }
 
     /// Keeps the committed graph at `partial` and its `report`, what `building` made:

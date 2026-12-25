@@ -212,8 +212,7 @@ $ echo $?
 $ everygraph run pagerank w.eg --weight amunt
 error: pagerank cannot be done on w.eg.
 
-  It reads an edge property, and this version reads no edge property of a graph
-  file.
+  The graph has no column amunt that can be a weight; it has amount.
 
   Ways forward:
     --weight amount

@@ -147,33 +147,28 @@
 //!
 //! | Section | Present | Content |
 //! |---|---|---|
-//! | `ids.header` | always | 64 bytes: magic `EGIDDICT`; version `u32` = 1; kind (4 bytes); column type (2); order (1 = first appearance, 2 = sorted key); layout (1 = split, 2 = slot-ordered); representation (1 = hashed, 2 = dense); renumbered (0/1); 2 zero bytes; `n` `u64`; hash seed `u64`; `part_bits` `u32`; number of parts `u32` (`2^part_bits`, or 0 when dense); 16 zero bytes |
+//! | `ids.header` | always | 64 bytes: magic `EGIDDICT`; version `u32` = 1; kind (4 bytes); column type (2); order (1 = first appearance, 2 = sorted key); layout (1); representation (1 = hashed, 2 = dense); renumbered (0/1); 2 zero bytes; `n` `u64`; hash seed `u64`; `part_bits` `u32`; number of parts `u32` (`2^part_bits`, or 0 when dense); 16 zero bytes |
 //! | `ids.parts` | hashed | one row per part: `slot_base, n, slots, bucket_base, buckets, remap_base, seed, 0`, eight `u32` |
 //! | `ids.pilots` | hashed | one byte per bucket, parts one after the other |
 //! | `ids.remap` | hashed | per part, `slots − n` `u32` local slots, each below the part's `n` |
 //! | `ids.dense` | dense | bitmap of the keys (`u64` words; bit `k % 64` of word `k / 64` for key `k`) |
-//! | `ids.slot_to_id` | split | `n` `u32`: the id of the key in each slot |
-//! | `ids.keys` | split | normalized keys in id order: `w·n` bytes, or concatenated |
-//! | `ids.key_offsets` | split, variable width | `n + 1` `u64` offsets into `ids.keys`, from 0 to its length |
-//! | `ids.records` | slot-ordered | in slot order: `[key \| id u32]` (`w + 4` bytes) or, variable width, `[id u32 \| key]` |
-//! | `ids.record_offsets` | slot-ordered, variable width | `n + 1` `u64` offsets into `ids.records`, from 0 to its length |
-//! | `ids.id_to_slot` | slot-ordered | `n` `u32`: the slot of each id |
+//! | `ids.slot_to_id` | hashed | `n` `u32`: the id of the key in each slot |
+//! | `ids.keys` | hashed | normalized keys in id order: `w·n` bytes, or concatenated |
+//! | `ids.key_offsets` | hashed, variable width | `n + 1` `u64` offsets into `ids.keys`, from 0 to its length |
 //! | `ids.order` | hashed, renumbered | `n` `u32`: graph position of each id |
 //! | `ids.rank_to_id`, `ids.id_to_rank` | dense, renumbered | `n` `u32` each: the id of each rank and back (the rank is the graph position) |
 //!
 //! Every id, slot and rank stored is below `n`; two consecutive offsets are at most
-//! [`MAX_KEY_BYTES`] apart, and in `ids.record_offsets` at least 4 and at most
-//! `MAX_KEY_BYTES + 4` apart (every record holds its id); [`Dictionary::open`],
+//! [`MAX_KEY_BYTES`] apart; [`Dictionary::open`],
 //! every look-up and [`Dictionary::renumber`] check this, and refuse a section that breaks it with
 //! [`DictionaryError::Corrupt`] before allocating anything for it. The content of
 //! `ids.slot_to_id` is not otherwise verified when a dictionary is opened: a wrong id
 //! there makes [`Dictionary::lookup`] find nothing (it compares keys), and
 //! [`Dictionary::id_of_member`] (which does not) return a wrong id below `n`.
 //!
-//! A forward look-up reads the hash function from memory and then, in the split
-//! layout, `ids.slot_to_id` and `ids.keys` (two reads, one when the key is known to be
-//! present: [`Dictionary::id_of_member`]); in the slot-ordered layout one record. A
-//! reverse look-up is one read (split) or two (slot-ordered).
+//! A forward look-up reads the hash function from memory and then `ids.slot_to_id` and
+//! `ids.keys` (two reads, one when the key is known to be present:
+//! [`Dictionary::id_of_member`]). A reverse look-up is one read.
 
 mod build;
 mod dense;
@@ -189,6 +184,7 @@ mod table;
 use std::error::Error;
 use std::fmt;
 
+use everygraph_core::par::ThreadsError;
 use everygraph_core::{InsufficientBudget, NodeId, ReadError};
 
 pub use build::{
@@ -229,19 +225,6 @@ impl IdOrder {
             (order, _) => order,
         }
     }
-}
-
-/// How the arrays behind a look-up are arranged (module documentation, "Sections").
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Layout {
-    /// Slot to id, and keys in id order: a forward look-up reads two places, a reverse
-    /// look-up one.
-    #[default]
-    Split,
-    /// `[key | id]` records in slot order, and id to slot: a forward look-up reads one
-    /// place, a reverse look-up two.
-    SlotOrdered,
 }
 
 /// Why building, opening or using a dictionary failed.
@@ -294,6 +277,8 @@ pub enum DictionaryError {
     Corrupt(&'static str),
     /// The input failed, with its own error.
     Input(Box<dyn Error + Send + Sync>),
+    /// The system refused the threads of the build ([`KeySource::threads`]).
+    Threads(ThreadsError),
 }
 
 impl fmt::Display for DictionaryError {
@@ -336,6 +321,7 @@ impl fmt::Display for DictionaryError {
             Self::Unsupported(what) => write!(f, "not supported: {what}"),
             Self::Corrupt(what) => write!(f, "invalid identifier dictionary: {what}"),
             Self::Input(e) => write!(f, "reading the identifiers failed: {e}"),
+            Self::Threads(e) => e.fmt(f),
         }
     }
 }
@@ -347,8 +333,15 @@ impl Error for DictionaryError {
             Self::Read(e) | Self::ScratchRead(e) => Some(e),
             Self::Scratch(e) => Some(e),
             Self::Input(e) => Some(e.as_ref()),
+            Self::Threads(e) => Some(e),
             _ => None,
         }
+    }
+}
+
+impl From<ThreadsError> for DictionaryError {
+    fn from(e: ThreadsError) -> Self {
+        Self::Threads(e)
     }
 }
 

@@ -21,8 +21,9 @@
 #   limit and is reclaimed under it; anon_peak_bytes is the anonymous memory. The
 #   build's large buffers come from the page backend, the example's
 #   default (`--pages maps`).
-# - The two layouts ("measure both"): every benchmark runs both, and `cold-65m` times a
-#   look-up with every section evicted before each (the hash function stays in memory).
+# - `cold-65m` times a look-up with every section evicted before each (the hash function
+#   stays in memory). The runs of 2026-11 measured two layouts of the arrays; the build has
+#   made one, the split layout, since 2026-12-25 (ADR 0008).
 #
 # Lab references (shared machine; FINDINGS § F1): MPHF at 500 M 20-byte keys built in
 # 10.8 s at 32 threads, the whole dictionary with its key store in 19.4 s
@@ -39,7 +40,7 @@
 
 schema = 1
 name = "id-dictionary"
-description = "Identifier dictionary build, look-ups and mapping; split and slot-ordered layouts"
+description = "Identifier dictionary build, look-ups and mapping"
 reference = "docs/FINDINGS.md § F1; 9f0476a5d069:lab/f1-query/results/dict_mphf_*"
 
 binaries = ["{bin}"]
@@ -63,10 +64,9 @@ command = ["cargo", "build", "--release", "--offline", "--locked", "-p", "everyg
 name = "hex-65m"
 group = "build"
 description = "65 M distinct 42-character hex keys, each read once: build, warm look-ups"
-matrix = { layout = ["split", "slot"] }
-command = ["{bin}", "--keys", "eth", "--pregenerate", "yes", "--n", "65000000", "--budget", "16G", "--scratch", "memory", "--layout", "{layout}", "--lookups", "2000000"]
+command = ["{bin}", "--keys", "eth", "--pregenerate", "yes", "--n", "65000000", "--budget", "16G", "--scratch", "memory", "--lookups", "2000000"]
 env = { RAYON_NUM_THREADS = "{threads}" }
-conditions = { keys = "65 M distinct, 42-byte 0x-hex text, in memory", budget = "16 GiB", scratch = "memory", layout = "{layout}", order = "first appearance" }
+conditions = { keys = "65 M distinct, 42-byte 0x-hex text, in memory", budget = "16 GiB", scratch = "memory", order = "first appearance" }
 metric = [
   { name = "build_s", json = "/build_s", unit = "s" },
   { name = "distinct_s", json = "/distinct_s", unit = "s" },
@@ -84,12 +84,11 @@ primary = "build_s"
 name = "map-3600m"
 group = "mapping"
 description = "after a 65 M-key build: 3.6 B mappings of keys of the set, read sequentially, at 16 threads"
-matrix = { layout = ["split", "slot"] }
 repetitions = 2
 warmup = 0
-command = ["{bin}", "--keys", "eth", "--pregenerate", "yes", "--n", "65000000", "--budget", "16G", "--scratch", "memory", "--layout", "{layout}", "--lookups", "100000", "--map", "3600000000"]
+command = ["{bin}", "--keys", "eth", "--pregenerate", "yes", "--n", "65000000", "--budget", "16G", "--scratch", "memory", "--lookups", "100000", "--map", "3600000000"]
 env = { RAYON_NUM_THREADS = "{threads}" }
-conditions = { keys = "65 M distinct, 42-byte 0x-hex text, in memory", mappings = "3.6e9", layout = "{layout}" }
+conditions = { keys = "65 M distinct, 42-byte 0x-hex text, in memory", mappings = "3.6e9" }
 metric = [
   { name = "member_map_s", json = "/map/member_s", unit = "s" },
   { name = "verified_map_s", json = "/map/verified_s", unit = "s" },
@@ -102,12 +101,11 @@ primary = "member_map_s"
 name = "cold-65m"
 group = "lookups"
 description = "65 M hex keys in scratch files; 300 look-ups each way with every section evicted first"
-matrix = { layout = ["split", "slot"] }
 repetitions = 1
 warmup = 0
-command = ["{bin}", "--keys", "eth", "--n", "65000000", "--budget", "4G", "--scratch", "dir:{case_work}/scratch", "--layout", "{layout}", "--lookups", "100000", "--cold", "300"]
+command = ["{bin}", "--keys", "eth", "--n", "65000000", "--budget", "4G", "--scratch", "dir:{case_work}/scratch", "--lookups", "100000", "--cold", "300"]
 env = { RAYON_NUM_THREADS = "{threads}" }
-conditions = { keys = "65 M distinct, 42-byte 0x-hex text", sections = "files, evicted with posix_fadvise before each look-up", layout = "{layout}" }
+conditions = { keys = "65 M distinct, 42-byte 0x-hex text", sections = "files, evicted with posix_fadvise before each look-up" }
 metric = [
   { name = "cold_fwd_p50_us", json = "/cold/fwd_p50_us", unit = "us" },
   { name = "cold_fwd_p95_us", json = "/cold/fwd_p95_us", unit = "us" },
@@ -124,9 +122,9 @@ repetitions = 1
 warmup = 0
 memory_limit = "5G"
 timeout = "60m"
-command = ["{bin}", "--keys", "ethbin", "--n", "500000000", "--budget", "4G", "--scratch", "dir:{case_work}/scratch", "--layout", "split", "--lookups", "10000"]
+command = ["{bin}", "--keys", "ethbin", "--n", "500000000", "--budget", "4G", "--scratch", "dir:{case_work}/scratch", "--lookups", "10000"]
 env = { RAYON_NUM_THREADS = "{threads}" }
-conditions = { keys = "500 M distinct, 20 bytes, generated while read", budget = "4 GiB (accountant)", limit = "MemoryMax 5 GiB", scratch = "files in the work directory", layout = "split", allocator = "page backend everygraph_io::PAGES (blocks of 128 KiB or more mapped on their own), glibc defaults" }
+conditions = { keys = "500 M distinct, 20 bytes, generated while read", budget = "4 GiB (accountant)", limit = "MemoryMax 5 GiB", scratch = "files in the work directory", allocator = "page backend everygraph_io::PAGES (blocks of 128 KiB or more mapped on their own), glibc defaults" }
 metric = [
   { name = "build_s", json = "/build_s", unit = "s" },
   { name = "distinct_s", json = "/distinct_s", unit = "s" },

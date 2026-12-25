@@ -5,6 +5,7 @@
 use std::error::Error;
 use std::{fmt, io};
 
+use everygraph_core::par::ThreadsError;
 use everygraph_core::{InsufficientBudget, MemoryError};
 use everygraph_format::adjacency::{EncodeError, FormatError};
 use everygraph_format::columns::ColumnError;
@@ -137,6 +138,8 @@ pub enum BuildError {
     /// or `last` under `duplicates="sum"`, or one column read as the weight and the time
     /// (`docs/spec/eg-columns.md` § 6). Refused before any work.
     ColumnClash(String),
+    /// The system refused the build's threads.
+    Threads(ThreadsError),
     /// The caller asked to stop ([`Progress::stopped`]).
     Stopped,
 }
@@ -164,6 +167,7 @@ impl fmt::Display for BuildError {
             Self::Undirected => f.write_str("an undirected graph has no in-adjacency"),
             Self::Column(e) => e.fmt(f),
             Self::ColumnClash(name) => write!(f, "two stored columns would be named {name}"),
+            Self::Threads(e) => e.fmt(f),
             Self::Stopped => f.write_str("stopped at the caller's request"),
             Self::Digest(e) => write!(f, "the graph identity cannot be computed: {e}"),
         }
@@ -183,6 +187,7 @@ impl Error for BuildError {
             Self::Format(e) => Some(e),
             Self::Column(e) => Some(e),
             Self::Digest(e) => Some(e),
+            Self::Threads(e) => Some(e),
             _ => None,
         }
     }
@@ -204,6 +209,7 @@ impl From<DictionaryError> for BuildError {
             // A build keeps its dictionary's sections in the scratch.
             DictionaryError::Read(e) | DictionaryError::ScratchRead(e) => Self::scratch_read(e),
             DictionaryError::Scratch(e) => e.into(),
+            DictionaryError::Threads(e) => e.into(),
             DictionaryError::Input(inner) if inner.is::<rows::Changed>() => Self::InputChanged,
             DictionaryError::Input(inner) if inner.is::<rows::Stop>() => Self::Stopped,
             DictionaryError::Input(inner) => match inner.downcast::<TextError>() {
@@ -227,6 +233,12 @@ impl From<MemoryError> for BuildError {
 impl From<InsufficientBudget> for BuildError {
     fn from(e: InsufficientBudget) -> Self {
         Self::Budget(e)
+    }
+}
+
+impl From<ThreadsError> for BuildError {
+    fn from(e: ThreadsError) -> Self {
+        Self::Threads(e)
     }
 }
 

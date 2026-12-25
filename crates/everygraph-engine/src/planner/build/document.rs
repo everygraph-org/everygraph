@@ -175,6 +175,17 @@ impl BuildPlan {
         if let Some(s) = site.output_storage {
             output_place["free_bytes"] = json!(s.free_bytes);
         }
+        let mut budget = json!({
+            "memory_bytes": self.budget,
+            "memory_from": origin(self.budget_from),
+            "above_free": memory.is_some_and(|m| self.budget > m.available()),
+            "threads": self.threads.get(),
+            "threads_asked": self.threads_asked().get(),
+            "threads_from": origin(threads_from),
+        });
+        if let Some(bytes) = self.all_need {
+            budget["threads_asked_need_bytes"] = json!(bytes);
+        }
         json!({
             "schema": 1,
             "operation": INGEST,
@@ -221,13 +232,7 @@ impl BuildPlan {
                 "columns": columns,
             },
             "machine": machine_json(&self.machine),
-            "budget": {
-                "memory_bytes": self.budget,
-                "memory_from": origin(self.budget_from),
-                "above_free": memory.is_some_and(|m| self.budget > m.available()),
-                "threads": self.threads.get(),
-                "threads_from": origin(threads_from),
-            },
+            "budget": budget,
             "regime": {
                 "name": regime,
                 "because": self.because(),

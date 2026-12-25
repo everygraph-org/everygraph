@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use everygraph_core::{
-    Budget, ByteSink, ByteSource, InsufficientBudget, Memory, MemorySource, par, widen,
+    Budget, ByteSink, ByteSource, InsufficientBudget, Memory, MemorySource, widen,
 };
 use everygraph_format::columns::{ColumnLayout, ColumnReader, ColumnStats, SectionNames};
 use everygraph_format::container::{Container, Provenance};
@@ -96,6 +96,7 @@ struct Case<'t> {
     budget: u64,
     tuning: &'t BuildTuning,
     in_adjacency: bool,
+    threads: usize,
 }
 
 fn build_bytes(case: &Case<'_>, text: &[u8]) -> Result<(Vec<u8>, Report), BuildError> {
@@ -103,7 +104,7 @@ fn build_bytes(case: &Case<'_>, text: &[u8]) -> Result<(Vec<u8>, Report), BuildE
     Ok((sink.into_inner(), report))
 }
 
-fn build_into<K: ByteSink + Sync>(
+fn build_into<K: ByteSink + Send + Sync>(
     case: &Case<'_>,
     text: &[u8],
     sink: K,
@@ -112,7 +113,7 @@ fn build_into<K: ByteSink + Sync>(
 }
 
 /// [`build_into`] with text blocks of `chunk` bytes.
-fn build_chunked<K: ByteSink + Sync>(
+fn build_chunked<K: ByteSink + Send + Sync>(
     case: &Case<'_>,
     text: &[u8],
     sink: K,
@@ -127,7 +128,7 @@ fn build_chunked<K: ByteSink + Sync>(
     };
     let reader = open_with_chunk(MemorySource::new(text), &options, chunk).unwrap();
     let memory = Memory::from(Arc::new(Budget::new(case.budget)));
-    let mut options = BuildOptions::new(case.graph, NonZeroUsize::new(4).unwrap());
+    let mut options = BuildOptions::new(case.graph, NonZeroUsize::new(case.threads).unwrap());
     options.in_adjacency = case.in_adjacency;
     let unfinished = build_tuned(
         &reader,
@@ -404,6 +405,7 @@ fn cases(directed: bool, budget: u64, tuning: &BuildTuning) -> Vec<Case<'_>> {
                 budget,
                 tuning,
                 in_adjacency: true,
+                threads: 4,
             });
         }
     }
@@ -467,19 +469,17 @@ fn columns_do_not_depend_on_threads_or_budget() {
         for graph in all_options(directed) {
             let mut seen = Vec::new();
             for (budget, tuning) in [(1 << 30, &BUILD_TUNING), (4 << 20, &SPILLING)] {
-                let case = Case {
-                    graph,
-                    weight: true,
-                    time: true,
-                    budget,
-                    tuning,
-                    in_adjacency: true,
-                };
                 for threads in [1, 4, 16] {
-                    let threads = NonZeroUsize::new(threads).unwrap();
-                    let (bytes, report) = par::with_threads(threads, || build_bytes(&case, &text))
-                        .unwrap()
-                        .unwrap();
+                    let case = Case {
+                        graph,
+                        weight: true,
+                        time: true,
+                        budget,
+                        tuning,
+                        in_adjacency: true,
+                        threads,
+                    };
+                    let (bytes, report) = build_bytes(&case, &text).unwrap();
                     seen.push((bytes, report.regime));
                 }
             }
@@ -526,6 +526,7 @@ fn the_transposition_fits_a_budget_below_one_column() {
         budget,
         tuning,
         in_adjacency: true,
+        threads: 4,
     };
     let build = |case: &Case<'_>| {
         build_chunked(case, &text, MemorySource::new(Vec::new()), 1 << 10)
@@ -555,6 +556,7 @@ fn a_failed_write_of_a_column_leaves_no_graph() {
             budget: 1 << 30,
             tuning: &BUILD_TUNING,
             in_adjacency: true,
+            threads: 4,
         };
         let sink = |ok| FailingSink {
             inner: MemorySource::new(Vec::new()),
@@ -598,6 +600,7 @@ fn the_in_adjacency_added_later_has_the_columns_the_build_writes() {
             budget: 1 << 30,
             tuning: &SMALL,
             in_adjacency: true,
+            threads: 4,
         };
         let (reference, _) = build_bytes(&case, &text).unwrap();
         let without = Case {
@@ -662,7 +665,7 @@ struct Planned {
 }
 
 impl Progress for Planned {
-    fn transposition(&self, cut: &Transposition<'_>) -> Result<(), InsufficientBudget> {
+    fn transposition(&self, cut: &Transposition<'_>) -> Result<Resources, InsufficientBudget> {
         let needs = |ledger| cut.needs(self.threads, ledger);
         if let Some(top) = self.top {
             let _ = self.found.set(planned_least(&needs, top));
@@ -672,7 +675,7 @@ impl Progress for Planned {
             self.refused.store(true, Ordering::Relaxed);
             return Err(InsufficientBudget::new("ingest", peak, self.ledger));
         }
-        Ok(())
+        Ok(cut.resources())
     }
 }
 
@@ -756,20 +759,16 @@ fn added_at_its_planned_least(
     };
     let mut build = BuildOptions::new(graph, NonZeroUsize::new(threads).unwrap());
     build.in_adjacency = false;
-    let pool = NonZeroUsize::new(threads).unwrap();
-    let without = par::with_threads(pool, || {
-        build_tuned(
-            &reader,
-            &build,
-            &Memory::unlimited(),
-            &MemoryScratch,
-            MemorySource::new(Vec::new()),
-            &Silent,
-            &BUILD_TUNING,
-        )
-        .and_then(|u| u.commit(Provenance::default()))
-    })
-    .unwrap()
+    let without = build_tuned(
+        &reader,
+        &build,
+        &Memory::unlimited(),
+        &MemoryScratch,
+        MemorySource::new(Vec::new()),
+        &Silent,
+        &BUILD_TUNING,
+    )
+    .and_then(|u| u.commit(Provenance::default()))
     .unwrap()
     .0
     .into_inner();
@@ -782,22 +781,19 @@ fn added_at_its_planned_least(
             refused: AtomicBool::new(false),
             found: OnceLock::new(),
         };
-        let added = par::with_threads(pool, || {
-            if mapped {
-                let sink = MemorySource::new(without.clone());
-                add_in_adjacency(sink, &memory, &MemoryScratch, pool, &planned)
-                    .map(|(sink, _)| sink.into_inner())
-            } else {
-                let sink = FailingSink {
-                    inner: MemorySource::new(without.clone()),
-                    ok: u64::MAX,
-                    written: 0,
-                };
-                add_in_adjacency(sink, &memory, &MemoryScratch, pool, &planned)
-                    .map(|(sink, _)| sink.inner.into_inner())
-            }
-        })
-        .unwrap();
+        let sink = MemorySource::new(without.clone());
+        let added = if mapped {
+            add_in_adjacency(sink, &memory, &MemoryScratch, build.threads, &planned)
+                .map(|(sink, _)| sink.into_inner())
+        } else {
+            let sink = FailingSink {
+                inner: sink,
+                ok: u64::MAX,
+                written: 0,
+            };
+            add_in_adjacency(sink, &memory, &MemoryScratch, build.threads, &planned)
+                .map(|(sink, _)| sink.inner.into_inner())
+        };
         let ended = match added {
             Ok(bytes) => Added::Done(bytes),
             Err(_) if planned.refused.load(Ordering::Relaxed) => Added::AtCut,
@@ -865,11 +861,9 @@ fn the_transposition_completes_at_the_least_its_cut_plans() {
     let memory = Memory::from(Arc::new(Budget::new(eight - 1)));
     let pool = NonZeroUsize::new(8).unwrap();
     let sink = MemorySource::new(without);
-    let refused = par::with_threads(pool, || {
-        add_in_adjacency(sink, &memory, &MemoryScratch, pool, &Silent).map(|_| ())
-    })
-    .unwrap()
-    .unwrap_err();
+    let refused = add_in_adjacency(sink, &memory, &MemoryScratch, pool, &Silent)
+        .map(|_| ())
+        .unwrap_err();
     assert!(
         refused.to_string().contains("the largest bucket of lists"),
         "{refused}"

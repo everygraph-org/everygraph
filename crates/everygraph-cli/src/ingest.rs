@@ -459,18 +459,12 @@ fn dry_run(
     refusal.map_or(0, |refusal| refusal.status())
 }
 
-/// Runs `f` on a pool of `threads` threads: the binary decides how many exist, and the
-/// build reserves its buffers for that many.
+/// Runs `f` on a pool of `threads` threads: the binary decides how many exist.
 fn in_pool<T: Send>(
     threads: NonZeroUsize,
     f: impl FnOnce() -> Result<T, WriteError> + Send,
 ) -> Result<T, WriteError> {
-    par::with_threads(threads, f).unwrap_or_else(|e| {
-        Err(WriteError::Io {
-            path: PathBuf::from("the threads"),
-            error: io::Error::other(e.to_string()),
-        })
-    })
+    par::with_threads(threads, f).map_err(BuildError::from)?
 }
 
 /// What a run needs once its plan fits and its job is open.
@@ -596,8 +590,9 @@ impl Run<'_> {
             inputs: vec![job.input()],
             ..Provenance::default()
         };
-        let checkpoint = planner::Checkpoint::new(&plan, &memory, &self.lines);
-        let written = in_pool(plan.threads(), || {
+        let checkpoint = planner::Checkpoint::new(&plan, &budget, &self.lines);
+        // The build makes a pool for each part of it, on the threads it has there.
+        let written = in_pool(NonZeroUsize::MIN, || {
             native::write(
                 &prepared.reader,
                 plan.options(),
@@ -621,12 +616,17 @@ impl Run<'_> {
         };
         let elapsed = self.started.elapsed().as_secs_f64();
         result_block(output, bytes, &report, elapsed, self.style);
+        let last = checkpoint.last();
+        let (on, asked) = (last.threads(), last.threads_asked());
         if args.common.json {
             let kept: Vec<&str> = job.found().kept.iter().map(|p| p.name()).collect();
             let mut document = file_document(job.id(), output, bytes, &report, &kept, elapsed);
             document["written"] = native::written(&job.wrote(), report.edges);
-            document["run"] = self.facts(plan.threads(), &budget);
+            document["run"] = self.facts(on, &budget);
             let _ = writeln!(io::stdout(), "{document}");
+        } else if on < asked {
+            let note = message::threads_note(on, asked, last.all_need());
+            let _ = writeln!(io::stderr(), "  {}", self.style.dim(&note));
         }
         Ok(())
     }
