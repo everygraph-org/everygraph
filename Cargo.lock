@@ -654,10 +654,13 @@ name = "everygraph-map"
 version = "0.0.0"
 dependencies = [
  "everygraph-core",
+ "everygraph-fixtures",
+ "everygraph-format",
  "everygraph-io",
  "everygraph-oracle",
  "flate2",
  "proptest",
+ "serde",
  "serde_json",
 ]
 

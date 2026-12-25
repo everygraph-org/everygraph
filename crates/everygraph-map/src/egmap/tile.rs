@@ -17,36 +17,64 @@ const STRINGS: u32 = REQUIRED | 4;
 /// The number of region colours of the approved style (`design/DECISIONS.md`).
 pub(super) const COLOURS: u8 = 5;
 
-/// What a region is (§ 3.2), with the codes of the files.
+/// What a region is (§ 3.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RegionKind {
     /// A community of the partition the map draws.
-    Community = 0,
-    /// A part of a community that the map tree split again.
-    Subcommunity = 1,
-    /// The smaller communities of one parent drawn as one region.
-    Aggregate = 2,
+    Community,
+    /// A part of a community or of a group that the map split again.
+    Subcommunity,
+    /// The smaller children of one parent drawn as one region.
+    Aggregate,
     /// In a summary map, the regions and pairs below its `k` (§ 7).
-    Other = 3,
+    Other,
     /// A region of the super level above the partition.
-    Super = 4,
-    /// Region 0, the whole graph; never in a tile.
-    Root = 5,
+    Super,
+    /// Region 0, all the nodes; never in a tile.
+    Root,
+    /// A group of a grouping that is not communities.
+    Group,
+    /// The nodes to which that grouping gives no group.
+    Ungrouped,
+    /// The code, from 8, of a kind of a later version: drawn as a group is.
+    Later(u8),
 }
 
 impl RegionKind {
-    /// The kind of `code`, if it is one.
+    /// The kinds that this version knows, each at its code.
+    const KNOWN: [Self; 8] = [
+        Self::Community,
+        Self::Subcommunity,
+        Self::Aggregate,
+        Self::Other,
+        Self::Super,
+        Self::Root,
+        Self::Group,
+        Self::Ungrouped,
+    ];
+
+    /// Its code in the files.
     #[must_use]
-    pub(crate) fn from_code(code: u8) -> Option<Self> {
-        Some(match code {
-            0 => Self::Community,
-            1 => Self::Subcommunity,
-            2 => Self::Aggregate,
-            3 => Self::Other,
-            4 => Self::Super,
-            5 => Self::Root,
-            _ => return None,
-        })
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Community => 0,
+            Self::Subcommunity => 1,
+            Self::Aggregate => 2,
+            Self::Other => 3,
+            Self::Super => 4,
+            Self::Root => 5,
+            Self::Group => 6,
+            Self::Ungrouped => 7,
+            Self::Later(code) => code,
+        }
+    }
+}
+
+impl From<u8> for RegionKind {
+    fn from(code: u8) -> Self {
+        *Self::KNOWN
+            .get(usize::from(code))
+            .unwrap_or(&Self::Later(code))
     }
 }
 
@@ -84,7 +112,8 @@ pub struct Region {
 /// A node of the graph (§ 3.3).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
-    /// Its node id in the graph.
+    /// Its node id in the map: the graph's, or in a map of a view its place among the
+    /// nodes of the view (`nodes.graph`, § 5.3).
     pub id: u32,
     /// The deepest region that holds it.
     pub region: u32,
@@ -196,7 +225,7 @@ impl Record for Region {
             2 => bits(self.y),
             3 => bits(self.r),
             4 => self.nodes,
-            5 => self.kind as u64,
+            5 => self.kind.code().into(),
             6 => self.colour.into(),
             _ => self.zmin.into(),
         }
@@ -208,10 +237,7 @@ impl Record for Region {
             2 => self.y = f32::from_bits(narrow(v)),
             3 => self.r = f32::from_bits(narrow(v)),
             4 => self.nodes = v,
-            5 => {
-                self.kind = RegionKind::from_code(narrow(v))
-                    .ok_or_else(|| malformed("an unknown region kind"))?;
-            }
+            5 => self.kind = RegionKind::from(narrow::<u8>(v)),
             6 => self.colour = narrow(v),
             _ => self.zmin = narrow(v),
         }
@@ -309,17 +335,22 @@ fn pad(out: &mut Vec<u8>, start: usize) {
     out.extend(std::iter::repeat_n(0, pad8(len) - len));
 }
 
+/// The padded length of a column of `len` bytes; `None` past the cap of a payload, so that
+/// no sum of a few columns wraps, on 32 bits either.
+fn padded(len: Option<usize>) -> Option<usize> {
+    len.filter(|&n| n <= MAX_DECODED_BYTES).map(pad8)
+}
+
 fn body_len<R: Record>(rows: usize) -> Option<usize> {
-    R::WIDTHS.iter().try_fold(0_usize, |sum, &w| {
-        sum.checked_add(pad8(rows.checked_mul(w)?))
-    })
+    let columns = R::WIDTHS.iter().map(|&w| padded(rows.checked_mul(w)));
+    columns.sum()
 }
 
 fn strings_len(strings: &[String]) -> Option<usize> {
     let bytes = strings
         .iter()
         .try_fold(0_usize, |sum, s| sum.checked_add(s.len()))?;
-    pad8(strings.len().checked_mul(4)?).checked_add(pad8(bytes))
+    Some(padded(strings.len().checked_mul(4))? + padded(Some(bytes))?)
 }
 
 fn block_header(out: &mut Vec<u8>, tag: u32, rows: usize, len: usize) {
@@ -347,17 +378,25 @@ fn encode_block<R: Record>(out: &mut Vec<u8>, rows: &[R]) {
     }
 }
 
-/// The next `len` bytes of `body` from `*at`, then their zero padding.
-fn take<'a>(body: &'a [u8], at: &mut usize, len: usize) -> Result<&'a [u8], EgmapError> {
-    if pad8(len) > body.len() - *at {
+/// The next `rows` values of `width` bytes of `body`, from `*at`, whose zero padding it
+/// checks.
+fn take<'a>(
+    body: &'a [u8],
+    at: &mut usize,
+    rows: usize,
+    width: usize,
+) -> Result<&'a [u8], EgmapError> {
+    let len = rows.checked_mul(width);
+    let column = padded(len).and_then(|whole| body[*at..].get(..whole));
+    let Some((len, column)) = len.zip(column) else {
         return Err(malformed("a tile column overruns its block"));
-    }
-    let column = &body[*at..*at + len];
-    if body[*at + len..*at + pad8(len)].iter().any(|&b| b != 0) {
+    };
+    let (values, padding) = column.split_at(len);
+    if padding.iter().any(|&b| b != 0) {
         return Err(malformed("tile column padding is not zero"));
     }
-    *at += pad8(len);
-    Ok(column)
+    *at += column.len();
+    Ok(values)
 }
 
 fn decode_block<R: Record>(body: &[u8], rows: usize) -> Result<Vec<R>, EgmapError> {
@@ -367,7 +406,7 @@ fn decode_block<R: Record>(body: &[u8], rows: usize) -> Result<Vec<R>, EgmapErro
     let mut out: Vec<R> = (0..rows).map(|_| R::empty()).collect();
     let mut at = 0;
     for (c, &w) in R::WIDTHS.iter().enumerate() {
-        let column = take(body, &mut at, rows * w)?;
+        let column = take(body, &mut at, rows, w)?;
         for (row, value) in out.iter_mut().zip(column.chunks_exact(w)) {
             let mut word = [0_u8; 8];
             word[..w].copy_from_slice(value);
@@ -379,11 +418,11 @@ fn decode_block<R: Record>(body: &[u8], rows: usize) -> Result<Vec<R>, EgmapErro
 
 fn decode_strings(body: &[u8], rows: usize) -> Result<Vec<String>, EgmapError> {
     let mut at = 0;
-    let ends: Vec<usize> = take(body, &mut at, rows * 4)?
+    let ends: Vec<usize> = take(body, &mut at, rows, 4)?
         .chunks_exact(4)
         .map(|c| usize_of(le::u32_at(c, 0)))
         .collect();
-    let bytes = take(body, &mut at, *ends.last().unwrap_or(&0))?;
+    let bytes = take(body, &mut at, *ends.last().unwrap_or(&0), 1)?;
     if at != body.len() {
         return Err(malformed(
             "the strings block is not the length its strings give",
@@ -470,10 +509,7 @@ impl Tile {
     /// [`EgmapError::Invalid`] if the tile breaks a rule of § 4.3, or its payload would
     /// be larger than [`MAX_DECODED_BYTES`].
     pub fn encode(&self) -> Result<Vec<u8>, EgmapError> {
-        self.check().map_err(|e| match e {
-            EgmapError::Malformed(what) => EgmapError::Invalid(what),
-            e => e,
-        })?;
+        self.check().map_err(EgmapError::of_input)?;
         let too_large = || invalid(format!("tile {} decodes to more than 1 MiB", self.name()));
         let blocks = [
             (self.regions.len(), body_len::<Region>(self.regions.len())),
@@ -629,8 +665,9 @@ impl Tile {
             if (i == 0 && g.id == 0) || (i > 0 && self.regions[i - 1].id >= g.id) {
                 return fail("region ids do not increase from 1".into());
             }
-            if g.kind == RegionKind::Root || g.colour >= COLOURS || g.zmin > self.z || g.nodes == 0
-            {
+            // A known code under `Later` would decode as another value.
+            let kind = g.kind != RegionKind::Root && RegionKind::from(g.kind.code()) == g.kind;
+            if !kind || g.colour >= COLOURS || g.zmin > self.z || g.nodes == 0 {
                 return fail(format!("region {} breaks a rule of § 4.3", g.id));
             }
             if !geometry(g.x, g.y, g.r) {
@@ -670,7 +707,7 @@ impl Tile {
             // The covering region's `zmin` is not in the tile: § 3.6 checks it.
             let zmin = match (self.regions.get(e), self.nodes.get(e.wrapping_sub(regions))) {
                 (Some(g), _) => g.zmin,
-                (None, Some(v)) if !covering => v.zmin,
+                (None, Some(v)) => v.zmin,
                 _ => 0,
             };
             if !(zmin <= a.z_on && a.z_on <= self.z && self.z < a.z_off && a.z_off <= MAX_ZOOM + 1)
@@ -698,5 +735,9 @@ mod tests {
         assert!(!placed(0.75, 0.25, 0.2499, 1, 0, 0));
         assert!(!placed(0.25, 0.25, 0.36, 1, 0, 0));
         assert!(placed(0.25, 0.25, 0.35, 1, 0, 0));
+        // Off the axes: the distance is that of both coordinates.
+        assert!(!inside((0.75, 0.75, 0.2), (0.5, 0.5, 0.5)));
+        assert!(!placed(0.6, 0.6, 0.12, 1, 0, 0));
+        assert!(in_unit(0.0) && in_unit(1.0) && !in_unit(-0.0));
     }
 }
