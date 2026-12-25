@@ -234,10 +234,11 @@ jobs:
             uv: |
               tools/check_columns_python.py
               tools/check_egmap_readers.py
-          # The 32-bit tests (they link with the 32-bit C runtime).
+          # The 32-bit tests (they link with the 32-bit C runtime). The engine's are two
+          # thirds of its time (27 minutes in all on a usual runner; #866).
           - lane: i686
             only: i686
-            timeout: 30
+            timeout: 45
             targets: i686-unknown-linux-gnu
             multilib: true
           # The nested crates, the release build and the tests of the gate's own tools.
