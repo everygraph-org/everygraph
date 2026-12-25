@@ -189,10 +189,8 @@ impl Descriptor {
     /// The role of column `name`, if the result has it.
     #[must_use]
     pub(crate) fn role(&self, name: &str) -> Option<Role> {
-        self.columns
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, r)| *r)
+        let at = self.columns.binary_search_by(|(n, _)| (**n).cmp(name));
+        at.ok().map(|at| self.columns[at].1)
     }
 }
 
@@ -520,7 +518,9 @@ pub(crate) fn verify_results<S: ByteSource>(
             }
             super::Form::Parts | super::Form::Values => {
                 let columns = format!("{name}/arrow/");
-                if file.entries().iter().any(|e| e.name.starts_with(&columns)) {
+                let from = file.entries().partition_point(|e| *e.name < *columns);
+                let first = file.entries().get(from);
+                if first.is_some_and(|e| e.name.starts_with(&columns)) {
                     report.problem(
                         Some(name),
                         "a section of typed values beside the columns of a result",

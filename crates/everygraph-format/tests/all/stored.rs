@@ -649,6 +649,29 @@ fn a_result_in_the_form_before_is_listed_and_never_served() {
     assert!(deep(w.sink()).is_intact());
 }
 
+/// A result of the form before has no column: `verify` finds one under its name, and does
+/// not take the column of the result named after it for its own.
+#[test]
+fn a_column_beside_the_typed_values_of_a_result_is_found() {
+    let mut w = graph();
+    let key = key(&w, "count");
+    let name = key.section_name().unwrap();
+    w.add_result(&key, &Provenance::default(), &[3.0_f64])
+        .unwrap();
+    w.add_section(&format!("{name}.x/arrow/a"), Kind::PRIVATE, b"", None)
+        .unwrap();
+    w.commit().unwrap();
+    let beside = |w: &Writer<Mem>| {
+        let found = deep(w.sink()).problems;
+        found.iter().any(|p| p.what.contains("typed values beside"))
+    };
+    assert!(!beside(&w));
+    w.add_section(&format!("{name}/arrow/a"), Kind::PRIVATE, b"", None)
+        .unwrap();
+    w.commit().unwrap();
+    assert!(beside(&w));
+}
+
 /// A descriptor of a later version (a domain, a role or a parameter under `schema.` this
 /// reader does not know) is listed and left unchecked, never reported as damage; a result
 /// whose record cannot be read is listed as damaged, and the others are still listed.
