@@ -170,7 +170,7 @@ outside tool can draw it from three columns.
 - **#111:** a batch that removes has its own digest.
 - **#85:** a dialect that declares two identifier spaces keeps them apart.
 - **Two new issues:** identifier spaces (before the `.eg` freeze); the experiment on a map
-  from the user's positions (after 0.1), which replaces the line of #966.
+  from the user's positions (after 0.1), which takes that half of its line in #966; edge density stays there.
 
 ## Sources
 
