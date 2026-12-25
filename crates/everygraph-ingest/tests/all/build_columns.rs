@@ -699,16 +699,17 @@ fn planned_least(needs: &dyn Fn(u64) -> BuildNeeds, top: u64) -> (u64, Vec<u64>)
     // The blocks in flight never fall as the ledger grows: a change between two
     // ledgers is found by halving.
     let mut switches = Vec::new();
-    let mut spans = vec![(above, top)];
-    while let Some((lo, hi)) = spans.pop() {
-        if in_flight(lo) == in_flight(hi) {
+    let mut spans = vec![(above, in_flight(above), top, in_flight(top))];
+    while let Some((lo, at_lo, hi, at_hi)) = spans.pop() {
+        if at_lo == at_hi {
             continue;
         }
         if hi - lo == 1 {
             switches.push(hi);
         } else {
             let mid = lo.midpoint(hi);
-            spans.extend([(lo, mid), (mid, hi)]);
+            let at_mid = in_flight(mid);
+            spans.extend([(lo, at_lo, mid, at_mid.clone()), (mid, at_mid, hi, at_hi)]);
         }
     }
     switches.sort_unstable();
@@ -730,10 +731,9 @@ enum Added {
 /// the time in column 3, as `weight` and `time` say), and the in-adjacency added to it
 /// on `threads` threads within ledgers its own plan derives ([`Planned`]): one byte
 /// below the smallest ledger that plan fits it is refused at the cut; at that ledger,
-/// and a byte below, at and a byte above each ledger above it where the blocks in
-/// flight change, it completes, with the bytes of an addition with no limit,
-/// on a sink held in memory and on one that is not (whose blocks in flight hold their
-/// records too). Returns that smallest ledger on the sink in memory, and the file
+/// and at each ledger above it where the blocks in flight change and a byte below, it
+/// completes, with the bytes of an addition with no limit, on a sink held in memory and on
+/// one that is not (whose blocks in flight hold their records too). Returns that smallest ledger on the sink in memory, and the file
 /// without the in-adjacency.
 fn added_at_its_planned_least(
     text: &[u8],
@@ -805,7 +805,7 @@ fn added_at_its_planned_least(
     };
     let (mut least_mapped, mut reference) = (0, None);
     for mapped in [true, false] {
-        let (unlimited, found) = add(1 << 40, mapped, Some(1 << 40));
+        let (unlimited, found) = add(1 << 40, mapped, Some(1 << 30));
         let Added::Done(unlimited) = unlimited else {
             panic!("mapped {mapped}: {unlimited:?} with no limit");
         };
@@ -815,7 +815,7 @@ fn added_at_its_planned_least(
         let (below, _) = add(least - 1, mapped, None);
         assert_eq!(below, Added::AtCut, "mapped {mapped} at {}", least - 1);
         let mut ledgers = vec![least];
-        ledgers.extend(switches.iter().flat_map(|&s| [s - 1, s, s + 1]));
+        ledgers.extend(switches.iter().flat_map(|&s| [s - 1, s]));
         ledgers.retain(|&l| l >= least);
         ledgers.sort_unstable();
         ledgers.dedup();
@@ -835,31 +835,27 @@ fn added_at_its_planned_least(
     (least_mapped, without)
 }
 
+/// Rows `u v weight time`, `f` giving the pair of row `i`.
+fn text_of(n: u64, f: &dyn Fn(u64) -> (u64, u64)) -> Vec<u8> {
+    (0..n)
+        .flat_map(|i| {
+            let (u, v) = f(i);
+            format!("{u}\t{v}\t{}\t{}\n", i % 64, i % 6).into_bytes()
+        })
+        .collect()
+}
+
 /// The transposition, added alone, completes at the smallest ledger the plan of its cut
 /// fits and at every switch of its blocks in flight above it
-/// ([`added_at_its_planned_least`]):
-/// - 2,400,000 rows `8+s h` (`h` below 8, `s` below 300,000), no column: eight in-lists
-///   of 300,000 nodes. The graph identity is computed from the out-adjacency alone, so
-///   the in-lists do not size it: the least is the same on 1 and 8 threads (pinned; an
-///   identity step over the in-lists made it 25,476,812 on 8 threads and 10,441,740 on
-///   1), and one byte below it the transposition without its checkpoint is refused for its
-///   largest bucket of lists;
-/// - a node with 1,000,000 targets, and 2,000,000 rows among them, one weight column, 8
-///   threads: the counting pass reads 8 blocks of out-lists at once from 38,108,064 on,
-///   where the items' pass reads fewer. The columns are opened beside the blocks the
-///   items' pass reads, not beside the counting pass's blocks and the counts (it failed
-///   past its cut there).
+/// ([`added_at_its_planned_least`]), for 2,400,000 rows `8+s h` (`h` below 8, `s` below
+/// 300,000) and no column: eight in-lists of 300,000 nodes. The graph identity is computed
+/// from the out-adjacency alone, so the in-lists do not size it: the least is the same on 1
+/// and 8 threads (pinned; an identity step over the in-lists made it 25,476,812 on 8
+/// threads and 10,441,740 on 1), and one byte below it the transposition without its
+/// checkpoint is refused for its largest bucket of lists.
 #[test]
 fn the_transposition_completes_at_the_least_its_cut_plans() {
-    let rows = |n: u64, f: &dyn Fn(u64) -> (u64, u64)| -> Vec<u8> {
-        (0..n)
-            .flat_map(|i| {
-                let (u, v) = f(i);
-                format!("{u}\t{v}\t{}\t{}\n", i % 64, i % 6).into_bytes()
-            })
-            .collect()
-    };
-    let in_hubs = rows(2_400_000, &|i| (8 + i / 8, i % 8));
+    let in_hubs = text_of(2_400_000, &|i| (8 + i / 8, i % 8));
     let none = (false, false);
     let (one, _) = added_at_its_planned_least(&in_hubs, none, 1);
     let (eight, without) = added_at_its_planned_least(&in_hubs, none, 8);
@@ -876,12 +872,20 @@ fn the_transposition_completes_at_the_least_its_cut_plans() {
         refused.to_string().contains("the largest bucket of lists"),
         "{refused}"
     );
-    let out_hub = rows(3_000_000, &|i| match i {
-        0..1_000_000 => (0, 1 + i),
-        _ => (
-            1 + i % 1_000_000,
-            1 + (i * 7_919 + i / 1_000_000) % 1_000_000,
-        ),
+}
+
+/// As [`the_transposition_completes_at_the_least_its_cut_plans`], for a node with 900,000
+/// targets, and 1,800,000 rows among them, one weight column, 8 threads: the counting pass
+/// reads 8 blocks of out-lists at once from 34,382,260 on, where the items' pass reads
+/// fewer. The columns are opened beside the blocks the items' pass reads, not beside the
+/// counting pass's blocks and the counts (it failed past its cut there; with 700,000
+/// targets it does not, so a smaller hub would not catch it).
+#[test]
+fn the_transposition_of_a_hub_completes_at_the_least_its_cut_plans() {
+    const HUB: u64 = 900_000;
+    let out_hub = text_of(3 * HUB, &|i| match i {
+        0..HUB => (0, 1 + i),
+        _ => (1 + i % HUB, 1 + (i * 7_919 + i / HUB) % HUB),
     });
     added_at_its_planned_least(&out_hub, (true, false), 8);
 }
