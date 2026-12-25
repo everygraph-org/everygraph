@@ -80,10 +80,11 @@ its issue, and what it found is a box.
 1. **When the owner says to start again,** the first themes, on separate crates
    (`docs/ROADMAP.md`, "F2's lanes"): #719 (Ctrl-C in Python and the running line), #316
    (the memory of communities), #632 with #282 and #512 (a text file as it is written);
-   then #833 with #837 and #1023, when #719 is in review. Each has its cause, its numbers,
-   its design, its crates and its boxes in the issue.
-2. **After them, the rest of the pre-release's list:** #1021 with #1024, #33 with #1022,
-   #874, #1025, #852; then #450.
+   then #833 with #837, when #719 has merged. Each has its cause, its numbers, its design,
+   its crates and its boxes in the issue, and was read by an agent that had only the issue
+   and the code (#1041).
+2. **After them, the rest of the pre-release's list:** #1021 with #1024, #33 with #1022
+   and #1023, #874, #1025, #852; then #450.
 3. **The first visible map** beside it, where the crates are free: #71 and #69, then #302,
    #722, and the links of a small graph (#73).
 4. **The viewer is general** (the owner, 2026-12-24): a diagnostic tool for any graph. The
