@@ -62,9 +62,9 @@ pub enum BadWeights {
     NaN,
     /// Infinite values.
     Infinite,
-    /// Finite values whose sum is above [`LARGEST`].
+    /// Finite values whose sum is above `2^1022`.
     TooLarge,
-    /// Values that are not all 0 and whose sum is below [`SMALLEST`].
+    /// Values that are not all 0 and whose sum is below `2^-962`.
     TooSmall,
     /// Values whose smallest positive one and largest one are too far apart for the state
     /// of the operation: only a run sees it, for the statistics have no such value.
