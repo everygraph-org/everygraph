@@ -732,8 +732,6 @@ pub struct Identifiers {
     pub(super) rows: u64,
     /// The rows from an identifier to itself.
     pub(super) loops: u64,
-    /// What the dictionary's read left in scratch held in memory ([`Scratch::in_memory`]).
-    pub(super) spilled: u64,
     /// How the pages of the build's ledger round an array.
     pub(super) rounding: Rounding,
     pub(super) available: u64,
@@ -787,7 +785,7 @@ impl Identifiers {
         let found = Found {
             resident,
             working,
-            stored: keys.stored_again(self.spilled, widen(options.threads.get())),
+            stored: keys.stored_again(widen(options.threads.get())),
             rounding: self.rounding,
         };
         staged(&read, options, ledger, Some(found))
@@ -1549,7 +1547,6 @@ mod tests {
                 blocks,
                 rows,
                 loops: 0,
-                spilled: 0,
                 rounding: Rounding::NONE,
                 available: 0,
             };

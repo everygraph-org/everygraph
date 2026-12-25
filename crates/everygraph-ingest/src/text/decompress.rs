@@ -280,7 +280,7 @@ const FRAME_ENTRY: u64 = widen(
 impl<S: ByteSource + Sync> ZstdReader<'_, S> {
     /// Decodes the next group of frames into `ready`. A frame joins the group when its
     /// decoder keeps no more than [`expansion_cap`], the contents stay within that of a
-    /// whole group, and half of what the budget has free holds it beside the ones before:
+    /// whole group, and the budget holds it beside the ones before:
     /// what a group holds is bounded by its compressed size and by the budget, whatever its
     /// frames declare. A first frame that does not join is streamed.
     fn refill(&mut self) -> Result<(), FrameError> {
@@ -288,8 +288,6 @@ impl<S: ByteSource + Sync> ZstdReader<'_, S> {
         self.ready = Vec::new().into_iter();
         self.held.shrink(self.held.bytes());
         let threads = par::sum_over_threads(|| Some(1)).unwrap_or(1);
-        // The other half is for what is made of the content while the group is held.
-        let half = self.held.memory().available() / 2;
         let mut frames = Vec::new();
         let (mut budget, mut contents, mut decoder) = (self.group, 0, 0);
         while self.next < self.source.len() {
@@ -321,7 +319,6 @@ impl<S: ByteSource + Sync> ZstdReader<'_, S> {
             let joins = compressed <= budget
                 && history <= cap
                 && with.0 <= expansion_cap(self.group)
-                && holds <= half
                 && self.held.try_resize(holds).is_ok();
             if !joins && frames.is_empty() {
                 self.held.try_resize(its_decoder)?;

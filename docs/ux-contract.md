@@ -262,8 +262,10 @@ In a terminal the space between a number and its unit is an ordinary space.
   directory on a disk, and a larger budget only if one would work (P-15). An ingest
   counts there, in every stage of its plan, the files that are there with it: the plain
   copy of a compressed input, the runs and the sections of the identifier dictionary, what
-  a job keeps, and the items sent to their buckets. The plan before the read counts a text
-  identifier that is read more than once by the most its runs or its tables take. During
+  a job keeps, and the items sent to their buckets. A plan counts an
+  identifier that is read more than once by the most its runs or its tables take on the
+  threads planned, whichever thread reads which part of the input, so the budget that a
+  refusal names after the read holds for every run on those threads. During
   the run each file is reserved in the ledger before it is written, so a run that needs
   more is refused (P-22), never ended by the system.
 

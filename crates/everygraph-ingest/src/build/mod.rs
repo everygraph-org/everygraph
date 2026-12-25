@@ -324,8 +324,7 @@ where
     // Made at the start of each read of the dictionary, which takes what the budget
     // has left, and given back at its end.
     let in_flight = InFlight::new(reader, memory, options.threads.get(), blocks, 0);
-    let spilled = || scratch.in_memory().unwrap_or(0);
-    let keys = TextKeys::new(&in_flight, &fingerprints, &spilled, progress)?;
+    let keys = TextKeys::new(&in_flight, &fingerprints, progress)?;
     // Integer keys far above the keys the text can hold can only take the hashed form,
     // at any budget; the plan's sample counts the bitmap up to there.
     let mut ids_options = options.ids;

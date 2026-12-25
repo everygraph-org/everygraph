@@ -2574,21 +2574,30 @@ proptest! {
 
 /// With scratch held in memory, a dictionary of text keys builds at what is planned for it
 /// before the read (`Stored::ahead`, beside the least of its passes) and at budgets above
-/// it: its tables leave room for the runs they spill. Keys read once, and keys read many
-/// times, on 1 and 3 threads.
+/// it, by small steps and large: whichever worker reads which chunk, its tables leave room
+/// for the runs they spill. Keys read once, keys read many times and keys drawn at random,
+/// on 1 to 8 threads.
 #[cfg(feature = "native")]
 #[test]
 fn a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned() {
     use crate::native::in_memory::InMemory;
     use everygraph_core::{Memory, par};
 
-    let (layout, one) = (Layout::Split, std::num::NonZeroUsize::MIN);
-    // The first fill a table of 2^19 keys: it and their run together are more than the
-    // budgets planned.
-    for (keys, times) in [(1_u64 << 19, 1), (30_000, 12)] {
-        let read: Vec<In> = (0..keys * times)
-            .map(|i| text(format!("{:012}", i * 7_919 % keys)))
-            .collect();
+    let layout = Layout::Split;
+    let drawn = |i: u64| splitmix(i) % 60_000;
+    let keys: [(&str, Vec<u64>); 3] = [
+        // They fill a table of 2^18 keys: it and their run together are more than the
+        // budgets planned.
+        ("once", (0..1 << 18).collect()),
+        (
+            "in turn",
+            (0..360_000).map(|i| i * 7_919 % 30_000).collect(),
+        ),
+        ("at random", (0..240_000).map(drawn).collect()),
+    ];
+    for (name, keys) in keys {
+        let read: Vec<In> = keys.iter().map(|k| text(format!("{k:012}"))).collect();
+        let distinct = keys.iter().collect::<std::collections::BTreeSet<_>>().len();
         let lengths = lengths_of(&read);
         let least = build::hashed_least(
             &lengths,
@@ -2597,30 +2606,100 @@ fn a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned() {
             false,
             Rounding::NONE,
         );
+        let reads = widen(read.len());
         let source = Keys {
             column: IdColumnType::Utf8,
             keys: read,
             chunk: 1000,
         };
         let options = BuildOptions::default().with_kind(KeyKind::Bytes);
-        for threads in [one, one.saturating_add(2)] {
-            let workers = widen(threads.get());
-            let files = Stored::ahead(&lengths, None, layout, (keys * times, workers));
+        for threads in [1, 2, 4, 8] {
+            let files = Stored::ahead(&lengths, None, layout, (reads, threads));
             let planned = files.building + least.collecting.max(least.building);
-            for budget in (0..4).map(|step| planned + planned * step / 8) {
+            for percent in [100, 101, 102, 105, 125] {
+                let budget = planned * percent / 100;
                 let ledger = Arc::new(Budget::new(budget));
                 let memory = Memory::from(Arc::clone(&ledger));
                 let scratch = InMemory::new(&MemoryScratch, Some(&memory));
-                let built = par::with_threads(threads, || {
+                let on = std::num::NonZeroUsize::new(usize::try_from(threads).unwrap()).unwrap();
+                let built = par::with_threads(on, || {
                     build_dictionary(&source, &options, &*ledger, &scratch)
                         .map(|built| u64::from(built.dictionary.len()))
                 });
                 let built = built.unwrap();
                 assert!(
-                    matches!(built, Ok(n) if n == keys),
-                    "{keys} keys {times} times on {threads} threads in {budget} of {planned}: {built:?}"
+                    matches!(built, Ok(n) if n == widen(distinct)),
+                    "{name}: on {threads} threads in {budget} of {planned}: {built:?}"
                 );
             }
         }
+    }
+}
+
+/// A worker that has spilled its smallest table while another holds the rest of the budget
+/// ends, and its thread goes on with the worker of the other: with scratch held in memory,
+/// no run needs room that another worker took. The budget has 8 KiB left, less than the
+/// smallest run, and the other worker comes back only once this one has asked for room, or
+/// just before. Without another worker to wait for, the refusal is that of the room.
+#[cfg(feature = "native")]
+#[test]
+fn a_worker_without_room_for_its_next_run_goes_on_with_one_returned() {
+    use crate::native::in_memory::InMemory;
+    use everygraph_core::Memory;
+    use std::sync::mpsc::channel;
+
+    let key = |i: u64| format!("{i:012}");
+    let smallest = 1_u64 << 10;
+    for alone in [false, true] {
+        let budget = Arc::new(Budget::new(64 << 20));
+        let memory = Memory::from(Arc::clone(&budget));
+        let scratch = InMemory::new(&MemoryScratch, Some(&memory));
+        let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+        let mut collector = Collector::new(
+            IdColumnType::Utf8,
+            KeyKind::Bytes,
+            &options,
+            &*budget,
+            &scratch,
+        )
+        .unwrap();
+        collector.leave_rooms().unwrap();
+        let mut worker = collector.worker().unwrap();
+        for i in 0..smallest {
+            worker.add(i, Key::Bytes(key(i).as_bytes())).unwrap();
+        }
+        let ((taken, wait), (asks, asked)) = (channel(), channel::<()>());
+        let added = std::thread::scope(|threads| {
+            if !alone {
+                let (collector, key) = (&collector, &key);
+                threads.spawn(move || {
+                    let mut other = collector.worker().unwrap();
+                    for i in smallest..40_000 {
+                        other.add(i, Key::Bytes(key(i).as_bytes())).unwrap();
+                    }
+                    taken.send(()).unwrap();
+                    asked.recv().unwrap();
+                    drop(other);
+                });
+                wait.recv().unwrap();
+            }
+            let rest = budget.available() - (8 << 10);
+            let rest = scratch::Reservation::new(&*budget, "the blocks read", rest).unwrap();
+            asks.send(()).unwrap();
+            let added = (40_000..42_000)
+                .try_for_each(|i| worker.add(i, Key::Bytes(key(i).as_bytes())).map(|_| ()));
+            drop((worker, rest));
+            added
+        });
+        if alone {
+            assert!(
+                matches!(&added, Err(DictionaryError::Budget(_))),
+                "{added:?}"
+            );
+            continue;
+        }
+        added.unwrap();
+        let built = collector.finish().unwrap().build().unwrap();
+        assert_eq!(built.len(), 42_000);
     }
 }

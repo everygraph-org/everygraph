@@ -46,6 +46,17 @@ const TABLE_BASE: u64 = 112 << 10;
 /// What a worker needs to spill its table: the write buffers of its runs and of their
 /// sample, a run's index and one record.
 const FLUSH_BYTES: u64 = (2 * WRITE_BUFFER + (FINE + 1) * 8 + MAX_KEY_BYTES + 64) as u64;
+/// The bytes of a run's index: where each fine partition starts, where the last one ends,
+/// and the index of the run before it.
+const RUN_INDEX: u64 = ((FINE + 2) * 8) as u64;
+/// The most bytes of the run of a table that [`TABLE_BASE`] holds, every key of it in the
+/// sample too. Where the scratch is held in memory, each worker holds room for it from its
+/// start to the end of the pass, so that it can always write one run.
+const SMALLEST_RUN: u64 = 2 * (SMALLEST_KEYS * 28 + MAX_KEY_BYTES as u64) + RUN_INDEX;
+/// The keys of that table, and the bytes of keys from which one that grows step by step
+/// may be full: twice as many are made beside them, which the base does not hold.
+const SMALLEST_KEYS: u64 = 1 << 10;
+const SMALLEST_ARENA: u64 = 32 << 10;
 /// Runs are read through a window of this size (at least one record), so that the
 /// memory a reader holds does not depend on how the keys were spread over runs.
 const READ_WINDOW: usize = 256 << 10;
@@ -357,7 +368,7 @@ pub fn build_dictionary<'a, Sc: Scratch>(
     loop {
         scratch.set_aside(0)?;
         let mut collector = Collector::new(column, kind, &options, accountant, scratch)?;
-        collector.leave_rooms();
+        collector.leave_rooms()?;
         if bitmap_refused.is_some() {
             collector.count();
         }

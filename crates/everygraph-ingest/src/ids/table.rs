@@ -113,6 +113,14 @@ pub(crate) struct Entry {
 
 const EMPTY: u32 = u32::MAX;
 
+/// The records of `keys` keys of `key_bytes` bytes in a run, each the key's hash, its
+/// position, its length and its bytes (`Collector::flush`), and as much again for one key in
+/// 32, more than are sampled.
+fn records_bytes(keys: u64, key_bytes: u64) -> u64 {
+    let records = keys * 28 + key_bytes;
+    records + records / 32
+}
+
 /// A set of distinct keys with their first positions.
 #[derive(Debug)]
 pub(crate) struct KeyTable {
@@ -156,12 +164,32 @@ impl KeyTable {
         self.entries.len()
     }
 
-    /// The most bytes of the records of the keys it holds before it grows, each its hash,
-    /// its position, its length and its bytes (`Collector::flush`), and as much again for
-    /// one key in 32, more than are sampled.
+    /// The most bytes of the records of the keys it holds before it grows
+    /// ([`run_bytes_for`](Self::run_bytes_for)).
     pub(crate) fn run_bytes(&self) -> u64 {
-        let records = widen(self.entries.capacity() * 28 + self.arena.capacity());
-        records + records / 32
+        records_bytes(widen(self.entries.capacity()), widen(self.arena.capacity()))
+    }
+
+    /// [`run_bytes`](Self::run_bytes) of a table that holds `keys` keys of `key_bytes` bytes
+    /// in all.
+    pub(crate) fn run_bytes_for(keys: u64, key_bytes: u64) -> u64 {
+        records_bytes(
+            keys.max(1 << 10).next_power_of_two(),
+            key_bytes.max(1 << 14).next_power_of_two(),
+        )
+    }
+
+    /// Whether it has made room for no more than `keys` keys of `key_bytes` bytes in all.
+    pub(crate) fn within(&self, keys: u64, key_bytes: u64) -> bool {
+        widen(self.entries.capacity()) <= keys && widen(self.arena.capacity()) <= key_bytes
+    }
+
+    /// Whether one table can grow to `keys` keys of `key_bytes` bytes in all, whatever the
+    /// budget: no array is above one segment.
+    pub(crate) fn can_hold(keys: u64, key_bytes: u64) -> bool {
+        let entries = keys.max(1 << 10).next_power_of_two();
+        entries * widen(size_of::<Entry>()) <= everygraph_core::MAX_SEGMENT_BYTES
+            && key_bytes.next_power_of_two() <= everygraph_core::MAX_SEGMENT_BYTES
     }
 
     pub(crate) fn is_empty(&self) -> bool {

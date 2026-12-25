@@ -32,8 +32,6 @@ pub(super) struct TextKeys<'r, S> {
     in_flight: &'r InFlight<'r, S>,
     blocks: usize,
     fingerprints: &'r Fingerprints,
-    /// What the dictionary's scratch holds in memory now ([`Scratch::in_memory`]).
-    spilled: &'r (dyn Fn() -> u64 + Sync),
     tallies: Mutex<Tallies>,
     _tallies: Reservation,
     first_reads: AtomicUsize,
@@ -47,7 +45,6 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
     pub(super) fn new(
         in_flight: &'r InFlight<'r, S>,
         fingerprints: &'r Fingerprints,
-        spilled: &'r (dyn Fn() -> u64 + Sync),
         progress: &'r dyn Progress,
     ) -> Result<Self, MemoryError> {
         let blocks = fingerprints.blocks();
@@ -66,7 +63,6 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
             in_flight,
             blocks,
             fingerprints,
-            spilled,
             tallies: Mutex::new(reader.tallies(blocks)),
             _tallies: reserved,
             first_reads: AtomicUsize::new(0),
@@ -109,7 +105,6 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
             blocks: widen(self.blocks),
             rows: self.rows.load(Ordering::Relaxed),
             loops: self.loops.load(Ordering::Relaxed),
-            spilled: (self.spilled)(),
             rounding: self.in_flight.memory.pages().rounding(),
             available: self.in_flight.memory.available(),
         };

@@ -14,8 +14,8 @@ use super::phases::Distinct;
 use super::runs::{NO_RUN, Runs, Sample, Spilled, for_each_record, sample_bytes};
 use super::{
     Added, BITMAP_WORKER, BITMAP_WORKERS, BuildOptions, DISTINCT_KEYS, FLUSH_BYTES, InvalidKeys,
-    KeySource, MAX_WORKERS, READ_WINDOW, SAMPLE_BITS, SKETCH_BYTES, SKETCHED_BASE, TABLE_BASE,
-    WORKER_BASE, lock, refused, worker_cap,
+    KeySource, MAX_WORKERS, READ_WINDOW, RUN_INDEX, SAMPLE_BITS, SKETCH_BYTES, SKETCHED_BASE,
+    SMALLEST_KEYS, SMALLEST_RUN, TABLE_BASE, WORKER_BASE, lock, refused, worker_cap,
 };
 use crate::ids::dense::{DenseBits, Near, SetBytes};
 use crate::ids::hash::{FINE, KeyHash};
@@ -44,8 +44,15 @@ pub(super) fn collect<Sc: Scratch>(
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        let result = collector.worker().and_then(|mut worker| {
-            source.read_chunk(r.start, &mut |pos, key| worker.add(pos, key).map(|_| ()))
+        // A thread asks for a worker with its first key, once it has what it reads in: one
+        // that waits for a worker never holds what the thread of another waits for.
+        let mut lent = None;
+        let result = source.read_chunk(r.start, &mut |pos, key| {
+            let worker = match &mut lent {
+                Some(worker) => worker,
+                none => none.insert(collector.worker()?),
+            };
+            worker.add(pos, key).map(|_| ())
         });
         if let Err(e) = result {
             stop.store(true, Ordering::Relaxed);
@@ -74,7 +81,8 @@ struct WorkerState<'a, W: Write> {
     table: KeyTable,
     /// The table's memory, never below [`TABLE_BASE`].
     credit: Credit<'a>,
-    /// Its part of [`Collector::rooms`].
+    /// Its part of [`Collector::rooms`]: room for the run of its table, never below
+    /// [`SMALLEST_RUN`] while it takes keys.
     room: u64,
     /// What a spill needs ([`FLUSH_BYTES`]), held throughout.
     _flush: Reservation<'a>,
@@ -95,6 +103,9 @@ struct WorkerState<'a, W: Write> {
 
 struct Pool<'a, W: Write> {
     idle: Vec<WorkerState<'a, W>>,
+    /// The workers that ended for lack of room for one more run ([`Worker::replace`]):
+    /// their tables are empty, and the pass still has what they spilled and counted.
+    retired: Vec<WorkerState<'a, W>>,
     created: u64,
     /// The most workers there can be.
     cap: u64,
@@ -131,6 +142,12 @@ struct Pool<'a, W: Write> {
 /// once and the others with the chunks they read, each keeping its room until then,
 /// and the block waits for them: none keeps room the bitmap needs, and none holds
 /// anything outside its room.
+///
+/// Where the scratch is held in memory, the runs take the budget that the tables share:
+/// each worker holds room for its smallest run throughout, and more as its table grows. One
+/// that has spilled and finds no room for its next run ends, and its thread goes on with
+/// the next worker returned. The last one has all that the others leave, so a pass fails
+/// only when the budget does not hold the runs, whichever worker reads which chunk.
 pub struct Collector<'a, Sc: Scratch> {
     column: IdColumnType,
     kind: KeyKind,
@@ -157,7 +174,7 @@ pub struct Collector<'a, Sc: Scratch> {
     /// holds it.
     counting: Option<Counting<'a>>,
     /// What is [set aside](Scratch::set_aside) for the runs where the scratch is held in
-    /// memory: those spilled, and the most that the table of each worker makes. A table
+    /// memory: those spilled, and the room of each worker ([`WorkerState::room`]). A table
     /// that took all the budget has would leave no room to spill it.
     rooms: Option<Mutex<u64>>,
 }
@@ -227,6 +244,7 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             scratch,
             pool: Mutex::new(Pool {
                 idle: Vec::new(),
+                retired: Vec::new(),
                 created: 0,
                 cap,
                 first: Some(first),
@@ -254,11 +272,28 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
         });
     }
 
-    /// From here on the tables leave room for their runs where the scratch is held in
-    /// memory. Nothing else is set aside for the files yet.
-    pub(super) fn leave_rooms(&mut self) {
-        let spills = self.dense.is_none() && self.scratch.in_memory().is_some();
-        self.rooms = spills.then(|| Mutex::new(0));
+    /// From here on the workers hold room for their runs where the scratch is held in
+    /// memory, the first one from now. Nothing else is set aside for the files yet.
+    ///
+    /// # Errors
+    ///
+    /// The budget does not hold the first one's.
+    pub(crate) fn leave_rooms(&mut self) -> Result<(), InsufficientBudget> {
+        if self.dense.is_none() && self.scratch.in_memory().is_some() {
+            self.scratch.set_aside(SMALLEST_RUN)?;
+            self.rooms = Some(Mutex::new(SMALLEST_RUN));
+        }
+        Ok(())
+    }
+
+    /// Sets aside `more` bytes for the runs, where the scratch is held in memory.
+    fn take_room(&self, more: u64) -> Result<(), InsufficientBudget> {
+        if let Some(rooms) = &self.rooms {
+            let mut rooms = lock(rooms);
+            self.scratch.set_aside(*rooms + more)?;
+            *rooms += more;
+        }
+        Ok(())
     }
 
     pub(super) fn counts(&self) -> bool {
@@ -302,6 +337,7 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             if pool.created < pool.cap
                 && let Ok(keep) = beyond.then(|| reserve(BITMAP_WORKER)).transpose()
                 && let Ok(base) = reserve(self.base)
+                && self.take_room(SMALLEST_RUN).is_ok()
             {
                 pool.created += 1;
                 pool.keeping += u64::from(beyond);
@@ -311,7 +347,9 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             if nested {
                 drop(pool);
                 self.shared.store(true, Ordering::Relaxed);
-                break (reserve(self.base)?, None);
+                let base = reserve(self.base)?;
+                self.take_room(SMALLEST_RUN)?;
+                break (base, None);
             }
             pool = self
                 .returned
@@ -329,7 +367,7 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
         Ok(self.lend(WorkerState {
             table: KeyTable::new(self.accountant.pages()),
             credit: Credit::from_reservation(base),
-            room: 0,
+            room: self.rooms.as_ref().map_or(0, |_| SMALLEST_RUN),
             _flush: flush,
             spilled: None,
             sketch,
@@ -423,7 +461,8 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
     /// Every key the workers counted, as often as they did ([`KeySketch::read`]).
     pub(super) fn read(&self) -> KeyLengths {
         let mut read = KeyLengths::default();
-        for st in &lock(&self.pool).idle {
+        let pool = lock(&self.pool);
+        for st in pool.idle.iter().chain(&pool.retired) {
             read.merge(&st.sketch.0.read());
         }
         read
@@ -432,13 +471,19 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
     /// The largest key read, in a count of the keys of a refused bitmap.
     pub(super) fn largest(&self) -> Option<u32> {
         let pool = lock(&self.pool);
-        pool.idle.iter().filter_map(|st| st.largest).max()
+        let workers = pool.idle.iter().chain(&pool.retired);
+        workers.filter_map(|st| st.largest).max()
     }
 
-    /// Spills `st`'s table as one more run of its scratch file and empties it.
-    fn flush(&self, st: &mut WorkerState<'a, Sc::Writer>) -> Result<(), DictionaryError> {
+    /// Spills `st`'s table as one more run of its scratch file and empties it. Where the
+    /// scratch is held in memory and the budget has no room for its next run, gives that
+    /// refusal: the worker takes no more keys.
+    fn flush(
+        &self,
+        st: &mut WorkerState<'a, Sc::Writer>,
+    ) -> Result<Option<InsufficientBudget>, DictionaryError> {
         if st.table.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let fixed = self.kind.width().is_some();
         st.table.group_entries_by(FINE, |e| e.hash.fine());
@@ -485,36 +530,39 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
         runs.write_le(&starts, u64::to_le_bytes)?;
         runs.write(&last.to_le_bytes())?;
         *last = index_at;
-        if let Some(rooms) = &self.rooms {
-            let mut rooms = lock(rooms);
-            *rooms = (*rooms + runs.bytes + sample.bytes - before).saturating_sub(st.room);
-            st.room = 0;
-            self.scratch.set_aside(*rooms)?;
-        }
+        let written = runs.bytes + sample.bytes - before;
         st.table = KeyTable::new(self.accountant.pages());
+        let Some(rooms) = &self.rooms else {
+            st.credit.reset();
+            return Ok(None);
+        };
+        // The room of a table larger than the smallest is that of its run and of the
+        // smallest after it: none of it goes to another worker in between.
+        let mut rooms = lock(rooms);
+        *rooms = (*rooms + written).saturating_sub(st.room);
         st.credit.reset();
-        Ok(())
+        let refused = self.scratch.set_aside(*rooms + SMALLEST_RUN).err();
+        st.room = refused.map_or(SMALLEST_RUN, |_| 0);
+        *rooms += st.room;
+        self.scratch.set_aside(*rooms)?;
+        Ok(refused)
     }
 
-    /// Sets aside room for the run that the table of `st` makes, as it grows, where the
-    /// scratch is held in memory; spills it when the budget has none.
-    fn hold_room(&self, st: &mut WorkerState<'a, Sc::Writer>) -> Result<(), DictionaryError> {
-        let Some(rooms) = &self.rooms else {
-            return Ok(());
-        };
-        // Its records, those of its sample and its index, and the key that made it grow.
-        let run = st.table.run_bytes() + FLUSH_BYTES;
-        if run <= st.room {
-            return Ok(());
+    /// Holds room for the run of the table of `st`, as it grows, and for the smallest one
+    /// after it, where the scratch is held in memory. False if the budget has none: the
+    /// table is to be spilled, in the room it had before it grew.
+    fn hold_room(&self, st: &mut WorkerState<'a, Sc::Writer>) -> bool {
+        if self.rooms.is_none() || st.table.within(SMALLEST_KEYS, widen(MAX_KEY_BYTES)) {
+            return true;
         }
-        let mut rooms = lock(rooms);
-        let grown = *rooms + run - st.room;
-        if self.scratch.set_aside(grown).is_ok() {
-            (*rooms, st.room) = (grown, run);
-            return Ok(());
+        let room = st.table.run_bytes() + RUN_INDEX + SMALLEST_RUN;
+        if room > st.room {
+            if self.take_room(room - st.room).is_err() {
+                return false;
+            }
+            st.room = room;
         }
-        drop(rooms);
-        self.flush(st)
+        true
     }
 
     /// Ends the pass: spills what the workers hold and seals their scratch files.
@@ -526,10 +574,9 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
     pub fn finish(self) -> Result<Distinct<'a, Sc>, DictionaryError> {
         let (mut states, mut invalid) = {
             let mut pool = lock(&self.pool);
-            (
-                std::mem::take(&mut pool.idle),
-                std::mem::take(&mut pool.invalid),
-            )
+            let mut states = std::mem::take(&mut pool.idle);
+            states.append(&mut pool.retired);
+            (states, std::mem::take(&mut pool.invalid))
         };
         let (mut runs, mut samples) = (Vec::new(), Vec::new());
         for st in &mut states {
@@ -731,7 +778,7 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
                 counting.refused.store(true, Ordering::Relaxed);
             }
         }
-        Self::insert(c, st, position, norm)?;
+        self.insert(position, norm)?;
         Ok(Added::Kept)
     }
 
@@ -741,46 +788,69 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
         position: u64,
         norm: &[u8],
     ) -> Result<(), DictionaryError> {
-        let c = self.collector;
-        let st = self
-            .state
-            .as_mut()
-            .expect("a worker holds its state until dropped");
-        Self::insert(c, st, position, norm)
+        self.insert(position, norm)
     }
 
-    fn insert(
-        c: &Collector<'a, Sc>,
-        st: &mut WorkerState<'a, Sc::Writer>,
-        position: u64,
-        norm: &[u8],
-    ) -> Result<(), DictionaryError> {
+    /// The state it holds from [`Collector::worker`] until it is dropped.
+    fn held(&mut self) -> &mut WorkerState<'a, Sc::Writer> {
+        (self.state.as_mut()).expect("a worker holds its state until dropped")
+    }
+
+    fn insert(&mut self, position: u64, norm: &[u8]) -> Result<(), DictionaryError> {
+        let c = self.collector;
         let hash = KeyHash::of(norm, c.seed);
-        st.sketch.0.add(hash.hi, widen(norm.len()));
+        self.held().sketch.0.add(hash.hi, widen(norm.len()));
         if c.counts() && hash.lo.trailing_zeros() < SAMPLE_BITS {
             return Ok(());
         }
-        if st
-            .table
-            .insert(hash, position, norm, Some(&mut st.credit))?
-            == Inserted::Done
-        {
-            return c.hold_room(st);
+        loop {
+            let st = self.held();
+            let credit = Some(&mut st.credit);
+            let placed = st.table.insert(hash, position, norm, credit)? == Inserted::Done;
+            if placed && c.hold_room(st) {
+                return Ok(());
+            }
+            // The base holds a table for any key up to MAX_KEY_BYTES.
+            if !placed && st.table.is_empty() {
+                return Err(DictionaryError::Budget(InsufficientBudget::new(
+                    DISTINCT_KEYS,
+                    widen(norm.len()) + TABLE_BASE,
+                    c.accountant.available(),
+                )));
+            }
+            // The budget is taken (by this table or by others): spill, keep the base, retry.
+            if let Some(refused) = c.flush(st)? {
+                self.replace(refused)?;
+            }
+            if placed {
+                return Ok(());
+            }
         }
-        // The budget is taken (by this table or by others): spill, keep the base, retry.
-        // The base holds a table for any key up to MAX_KEY_BYTES, so this succeeds.
-        c.flush(st)?;
-        if st
-            .table
-            .insert(hash, position, norm, Some(&mut st.credit))?
-            == Inserted::Done
-        {
-            return c.hold_room(st);
+    }
+
+    /// Ends the worker's part of the pass, which was `refused` room for one more run, and
+    /// goes on with the next worker returned, whose table may hold what this one lacked. No
+    /// other worker is made from here on.
+    ///
+    /// # Errors
+    ///
+    /// That refusal when there is no worker to wait for: this is the last one, or this
+    /// thread holds another, which could only come back through it.
+    #[cold]
+    fn replace(&mut self, refused: InsufficientBudget) -> Result<(), DictionaryError> {
+        let c = self.collector;
+        let me = std::ptr::from_ref(c).addr();
+        let mut pool = lock(&c.pool);
+        let holds_another = HOLDING.with(|h| h.borrow().iter().filter(|e| e.0 == me).count() > 1);
+        if pool.created == 1 || holds_another {
+            return Err(DictionaryError::Budget(refused));
         }
-        Err(DictionaryError::Budget(InsufficientBudget::new(
-            DISTINCT_KEYS,
-            widen(norm.len()) + TABLE_BASE,
-            c.accountant.available(),
-        )))
+        pool.created -= 1;
+        pool.cap = pool.created;
+        pool.retired.extend(self.state.take());
+        drop(pool);
+        held_here(me, false, None);
+        self.state = c.worker()?.state.take();
+        Ok(())
     }
 }

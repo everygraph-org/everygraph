@@ -847,6 +847,50 @@ fn a_compressed_input_completes_at_the_budgets_named_with_scratch_in_memory() {
     }
 }
 
+/// Text identifiers that are read more than once, on several threads with scratch held in
+/// memory (P-18): each budget that a refusal names for these threads completes, and so do
+/// budgets 1 and 2 % above it, whichever thread reads which block. Three runs at each, as how
+/// the blocks fall to the threads changes from run to run.
+#[cfg(target_os = "linux")]
+#[test]
+fn text_identifiers_with_scratch_in_memory_complete_at_the_budget_named_and_above() {
+    let Some(scratch) = InMemory::new("text-in-memory") else {
+        return;
+    };
+    let dir = dir("ingest", "text-in-memory");
+    let root = scratch.0.to_str().unwrap();
+    let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut drawn = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 20) % 700_000
+    };
+    let rows = (0..700_000).map(|_| format!("{},{}\n", drawn(), drawn()));
+    std::fs::write(dir.join("text.csv"), rows.collect::<String>()).unwrap();
+    for threads in ["2", "4"] {
+        let args = [
+            &["text.csv", "--ids", "string", "--threads", threads][..],
+            &["--temp-dir", root, "--overwrite"],
+        ]
+        .concat();
+        let (refused, named) = until_it_completes(&dir, &args);
+        // Before the read, and once more when it has counted the identifiers.
+        assert!(refused.len() <= 2, "{refused:?}");
+        for budget in [100, 101, 102].map(|percent| named * percent / 100) {
+            for _ in 0..3 {
+                let memory = format!("{budget}B");
+                let out = run(
+                    &dir,
+                    &[&["ingest"], &args[..], &["--memory", &memory]].concat(),
+                );
+                let status = out.status.code();
+                assert_eq!(status, Some(0), "{threads}, {budget}: {}", stderr(&out));
+            }
+        }
+    }
+}
+
 /// The plan made on the plain copy counts the copy where it is held in memory (P-18): at
 /// the least that the first plan of a small input names, a copy of 200 MB is refused for
 /// more than its own bytes and what the same input needs with scratch on a disk.
