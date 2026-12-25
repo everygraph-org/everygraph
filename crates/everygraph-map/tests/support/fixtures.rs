@@ -850,7 +850,7 @@ fn whole(
         v.colour = if v.colour == 1 { 2 } else { 1 };
     });
     node("node-of-two-degrees", "different records", |v| {
-        v.degree += 1
+        v.degree += 1;
     });
     // The layers.
     raw("layer-value-under-a-clear-bit", "where it has none", {
