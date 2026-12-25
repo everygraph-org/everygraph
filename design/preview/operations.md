@@ -5,7 +5,7 @@ after the page was shown to the owner; the rows are in [`../DECISIONS.md`](../DE
 The names `distances` and `reach`, their columns and their first lines are the owner's of
 2026-12-06 (E22 and E23 of [`explain.md`](explain.md)). This page draws what was not drawn:
 their parameters, what they print at the edges, the form of `eigenvector`, which rows
-`--top N` shows for each operation, and four small cases of a plan and a refusal. Each
+`--top N` shows for each operation, and five small cases of a plan and a refusal. Each
 choice draws two or three forms; the recommended one is first, marked ★, with its reason.
 
 The figures of `ny.eg` (USA-road-d.NY) are those of `explain.md` § 10.15 and § 10.16;
@@ -312,6 +312,27 @@ the run prints no number of threads, and the plan document has `"threads": 12` w
   figure of memory: `1 of 16 · the input is small`. The run says nothing.
 - An ingest that goes on with fewer threads at a checkpoint (#702) says the same line.
 
+## O9. What a read keeps, in Python
+
+A read that is refused for memory after its plan keeps the plain copy and the finished
+phases, and the same call goes on from them (C-8 of `docs/ux-contract.md`). The command
+says so in its last line. **Today** Python's message ends with `Nothing was written.`
+
+> **O9 — the last line of Python's refusal and stop when work is kept.**
+> ★ **A.** The command's sentence, with the call in place of the command. *One sentence on
+> both surfaces; without it a user removes the scratch, or reads for minutes again.*
+
+```text
+Kept the plain copy, reading in edges.eg.partial: once there is room, make the
+same call again.
+```
+
+> **B.** An attribute of the exception only. *Shorter; but nobody looks for it.*
+
+- With nothing kept the line stays `Nothing was written.`
+- A stop while the plain copy is made or checked says the same, on both surfaces, in place
+  of `kept nothing` when a whole copy is there.
+
 ---
 
 ### The choices, in short
@@ -326,3 +347,4 @@ the run prints no number of threads, and the plan document has `"threads": 12` w
 | O6 a call that reads no edges | `it reads no edges`; `the lists it needs are kept from earlier calls` |
 | O7 a read refused on a copy that is not large | the copy's bytes and rows against the plan's guess |
 | O8 fewer threads than asked | `12 of 16 · all 16 need 118 MB` in the plan, one line under the run's result |
+| O9 what a read keeps, in Python | the command's sentence, with `make the same call again` |
