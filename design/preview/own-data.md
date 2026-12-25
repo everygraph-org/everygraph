@@ -271,8 +271,8 @@ file of edges.
 
 > **D9 — what 0.1 says of it.**
 > ★ **A.** It is refused with the reason and the way. It cannot name the input: only the
-> first bytes of the file keep their place in every version. *The bytes of a pre-release are not
-> frozen, and a guess could give another graph.*
+> first bytes of the file keep their place in every version. *The bytes of a pre-release
+> are not frozen, and a guess could give another graph.*
 
 ```text
 error: Cannot read t.eg: a pre-release of Everygraph wrote it.
