@@ -23,7 +23,9 @@
 //! Every region has a [`Kind`], so the map never draws a drawing aid as a community.
 //! [`store`] keeps the tree in the graph file by its parents, with the exact counts of
 //! every region and the graph between siblings (`docs/spec/eg-communities.md` § 6);
-//! [`StoredMap`] reads it back.
+//! [`StoredMap`] reads it back. Computed from a stored tree, and stored beside it:
+//! [`measure`], the exact amounts of its regions and of its pairs of siblings, and
+//! [`summary`], the commonest categories or the highest nodes of every region.
 
 mod amount;
 mod check;

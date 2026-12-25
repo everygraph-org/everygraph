@@ -20,11 +20,11 @@ use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Settings, Source,
 
 use super::amount::{AmountType, Cells, Numbers, Value};
 use super::read::{Regions, StoredMap, column_input};
-use super::store::{MEMBERSHIP, PARENT, SIBLINGS, invalid};
+use super::store::{MEMBERSHIP, PARENT, SIBLINGS, invalid, store_parts};
 use crate::array::{Whole, array};
 use crate::hierarchy::HierarchyError;
 use crate::hierarchy::check::{OutLists, out_lists};
-use crate::hierarchy::read::column;
+use crate::hierarchy::read::{column, in_memory};
 
 /// The operation of the result (`results/measure/<key>`).
 pub const OPERATION: &str = "measure";
@@ -182,17 +182,11 @@ impl<'f> Amounts<'f> {
             Counted::Pairs => Ok((Self::One, None)),
             Counted::Events if duplicates == Some("sum") => column(EDGES, false),
             Counted::Events => {
-                let Some(e) = file.get("adjacency.out.events") else {
+                let Some(bytes) = in_memory(file, "adjacency.out.events") else {
                     return Ok((Self::One, None));
                 };
-                let bytes = file
-                    .source()
-                    .slice(e.offset..e.offset + e.len)
-                    .ok_or_else(|| invalid("the file is not in memory"))?;
-                Ok((
-                    Self::Events(AdjacencyEvents::parse(bytes, &lists.index)?),
-                    None,
-                ))
+                let events = AdjacencyEvents::parse(bytes, &lists.index)?;
+                Ok((Self::Events(events), None))
             }
             // Where repeated pairs are dropped, the column holds the kept row's value, and
             // not a sum.
@@ -437,20 +431,11 @@ pub fn store<K: ByteSink>(
         code,
         scale,
     ];
-    let mut about = about.clone();
-    about.inputs.extend(measure.inputs.iter().cloned());
-    writer.add_result(key, &about, &head)?;
-    for (name, amounts) in &measure.parts {
-        if let Err(e) = writer.add_result_part(key, name, amounts.iter().copied()) {
-            writer.poison();
-            return Err(e.into());
-        }
-    }
-    Ok(())
+    store_parts(writer, key, about, &measure.inputs, &head, &measure.parts)
 }
 
 /// Checks a stored measure against the graph and the map tree of the file: it is computed
-/// again. Returns whether the file has both in memory.
+/// again. Returns whether the file has that tree.
 pub(crate) fn check<S: ByteSource + Sync>(
     file: &Container<S>,
     root: &StoredResult<'_, S>,
@@ -473,9 +458,6 @@ pub(crate) fn check<S: ByteSource + Sync>(
     let Some(tree) = tree.transpose()?.flatten() else {
         return Ok(false);
     };
-    if out_lists(file)?.is_none() {
-        return Ok(false);
-    }
     let made = measure(file, &tree, &counted, memory, Settings::default())?;
     let same = (stored.amount, stored.directed) == (made.amount, made.directed)
         && stored

@@ -25,7 +25,7 @@ use everygraph_format::container::{
 };
 
 use super::read::{Regions, Rows, StoredMap, column_input};
-use super::store::{MEMBERSHIP, PARENT, invalid};
+use super::store::{MEMBERSHIP, PARENT, invalid, store_parts};
 use crate::array::{Whole, array};
 use crate::hierarchy::HierarchyError;
 use crate::hierarchy::read::column;
@@ -208,15 +208,18 @@ const CATEGORIES: &str = "summary categories";
 const REGIONS: &str = "summary regions";
 
 /// The most bytes that a summary of a tree of `regions` regions over `nodes` nodes
-/// reserves, `codes` being the texts of its column's dictionary.
-fn bytes(by: By, nodes: u64, regions: u64, codes: u64, k: u64) -> u64 {
+/// reserves, `codes` being the texts of its column's dictionary and `kept` the
+/// places for values, `k` a region.
+fn bytes(by: By, nodes: u64, regions: u64, codes: u64, kept: u64) -> u64 {
     // The tree: a leaf a node, and the parent, the depth and the children of each region.
     let tree = 4 * nodes + 12 * regions;
     match by {
         // The categories in tree order; the first run and the end of each region, and the
         // runs of a level; two numbers a text; the counts and the categories kept.
-        By::Category => tree + 4 * nodes + 28 * regions + 8 + 8 * codes + 8 * regions * k,
-        By::Score => tree + 4 * regions + 4 * regions * k,
+        By::Category => {
+            (tree + 4 * nodes + 28 * regions + 8 + 8 * codes).saturating_add(kept.saturating_mul(8))
+        }
+        By::Score => (tree + 4 * regions).saturating_add(kept.saturating_mul(4)),
     }
 }
 
@@ -247,12 +250,15 @@ pub fn summarize<S: ByteSource>(
         return Err(invalid("a column without a row per node"));
     }
     let codes = rows.layout.dictionary().map_or(0, |d| d.values);
+    let places = (tree.regions() as usize)
+        .checked_mul(k)
+        .ok_or_else(|| invalid("more values kept than can be counted"))?;
     let need = bytes(
         kept.by,
         tree.nodes().into(),
         tree.regions().into(),
         codes,
-        kept.k.into(),
+        widen(places),
     );
     drop(
         memory
@@ -484,20 +490,11 @@ pub fn store<K: ByteSink>(
     summary: &Summary,
 ) -> Result<(), HierarchyError> {
     let head = [widen(summary.parts[0].1.len()), summary.k.into()];
-    let mut about = about.clone();
-    about.inputs.extend(summary.inputs.iter().cloned());
-    writer.add_result(key, &about, &head)?;
-    for (name, values) in &summary.parts {
-        if let Err(e) = writer.add_result_part(key, name, values.iter().copied()) {
-            writer.poison();
-            return Err(e.into());
-        }
-    }
-    Ok(())
+    store_parts(writer, key, about, &summary.inputs, &head, &summary.parts)
 }
 
 /// Checks a stored summary against its column and the map tree of the file: it is computed
-/// again. Returns whether the file has both in memory.
+/// again. Returns whether the file has that tree.
 pub(crate) fn check<S: ByteSource>(
     file: &Container<S>,
     root: &StoredResult<'_, S>,

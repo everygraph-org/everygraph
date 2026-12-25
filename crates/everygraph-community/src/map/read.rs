@@ -16,7 +16,7 @@ use super::store::{
     invalid,
 };
 use crate::array::{Whole, array};
-use crate::hierarchy::read::{adjacency, column, typed};
+use crate::hierarchy::read::{adjacency, column, in_memory, typed};
 use crate::hierarchy::{HierarchyError, StoredQuotient};
 use crate::quality::CommunityTable;
 
@@ -296,12 +296,11 @@ impl<'f> Rows<'f> {
     ) -> Result<Self, HierarchyError> {
         let names = SectionNames::new(scope, column);
         let bytes = |name: &str| {
-            let e = file
-                .get(name)
-                .ok_or_else(|| HierarchyError::Invalid(format!("no column {column} in {scope}")))?;
-            file.source()
-                .slice(e.offset..e.offset + e.len)
-                .ok_or_else(|| invalid("the file is not in memory"))
+            if file.get(name).is_none() {
+                let what = format!("no column {column} in {scope}");
+                return Err(HierarchyError::Invalid(what));
+            }
+            in_memory(file, name).ok_or_else(|| invalid("the file is not in memory"))
         };
         let (layout, bytes) = (bytes(&names.layout)?, bytes(&names.column)?);
         let broken = |e: ColumnError| match e {

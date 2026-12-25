@@ -27,7 +27,7 @@ use std::num::NonZeroUsize;
 use std::process::Command;
 use std::sync::Arc;
 
-use everygraph_community::hierarchy::HierarchyError;
+use everygraph_community::hierarchy::{self, HierarchyError};
 use everygraph_community::map::measure::{self, Counted, Measure};
 use everygraph_community::map::summary::{self, By, Kept, Summary};
 use everygraph_community::map::{self, AmountType, MapOptions, StoredMap};
@@ -40,6 +40,7 @@ use everygraph_format::columns::{
 };
 use everygraph_format::container::{Container, Kind as Section, Provenance, ResultKey, Writer};
 use everygraph_format::identity;
+use everygraph_format::verify::{Depth, verify};
 use everygraph_io::faults::{FaultPlan, Faulty};
 use everygraph_kernels::edge_map::{Error, Settings};
 use everygraph_oracle::corpus::{PYTHON_MAX_NODES, Tier, entries};
@@ -919,6 +920,25 @@ fn check_finds_a_wrong_amount_and_a_wrong_count() {
         }
     }
     assert_eq!(parts, 3 * 3 + 3 + 2);
+}
+
+/// A file that is read, not held in memory: its results are not checked, and not wrong.
+#[test]
+fn check_says_what_it_cannot_check() {
+    let (_, bytes, tree) = shared_out();
+    let (bytes, keys) = with_results(&bytes, &tree, &Memory::unlimited());
+    let read = Faulty::new(MemorySource::new(bytes), FaultPlan::NONE);
+    let memory = Memory::unlimited();
+    let mut report = verify(&read, Depth::Deep, &memory).unwrap();
+    hierarchy::check(&Container::open(&read).unwrap(), &memory, &mut report).unwrap();
+    assert!(report.is_intact(), "{report:?}");
+    for key in keys.iter().chain([&tree]) {
+        let start = format!("{}: the file is not in memory", key.section_name().unwrap());
+        assert!(
+            report.unchecked.iter().any(|u| u.starts_with(&start)),
+            "{start}"
+        );
+    }
 }
 
 /// A result of a tree that the file holds no more is not served, and not called wrong.

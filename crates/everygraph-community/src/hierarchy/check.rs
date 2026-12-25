@@ -13,6 +13,7 @@ use everygraph_format::container::{Container, ContainerError};
 use everygraph_format::verify::Report;
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Settings, Source, all};
 
+use super::read::in_memory;
 use super::{Hierarchy, HierarchyError, OPERATION};
 use crate::array::{GRAIN, Whole, array, settled};
 use crate::level::Weights;
@@ -37,10 +38,11 @@ use crate::quality::{CommunityTable, tally};
 ///
 /// A map tree (`map` results) is checked against the rules of
 /// `docs/spec/eg-communities.md` § 6: its tree and kinds, its counts against its
-/// children and its sibling graph, its leaves and sibling graph against the graph.
+/// children and its sibling graph, its leaves and sibling graph against the graph. A
+/// measure and a summary of its regions (§§ 7, 8 there) are computed again.
 ///
-/// What the budget does not hold, and results whose records cannot be read, are listed
-/// as unchecked.
+/// What the budget does not hold, stale results, those whose records cannot be read, and
+/// everything in a file that is not in memory, are listed as unchecked.
 ///
 /// # Errors
 ///
@@ -80,6 +82,11 @@ pub fn check<S: ByteSource + Sync>(
             ));
             continue;
         }
+        if in_memory(file, &result.name).is_none() {
+            let what = format!("{}: the file is not in memory", result.name);
+            report.unchecked.push(what);
+            continue;
+        }
         let root = || file.listed_result(result).map_err(HierarchyError::File);
         let mut against = |checked: Result<bool, HierarchyError>, what: &str| {
             if !checked? {
@@ -93,11 +100,11 @@ pub fn check<S: ByteSource + Sync>(
                 .and_then(|h| levels(file, &h, memory, report)),
             map::OPERATION => against(
                 root().and_then(|root| map::check(file, root, record, memory)),
-                "against the graph (no undirected adjacency.out in memory)",
+                "against the graph (no undirected adjacency.out)",
             ),
             measure::OPERATION => against(
                 root().and_then(|root| measure::check(file, &root, record, memory)),
-                "against the graph and its map tree (not in memory, or not in the file)",
+                "against its map tree (not in the file)",
             ),
             _ => against(
                 root().and_then(|root| summary::check(file, &root, record, memory)),
@@ -344,18 +351,14 @@ pub(crate) struct OutLists<'f> {
 pub(crate) fn out_lists<S: ByteSource>(
     file: &Container<S>,
 ) -> Result<Option<OutLists<'_>>, HierarchyError> {
-    let slice = |name: &str| {
-        let e = file.get(name)?;
-        file.source().slice(e.offset..e.offset + e.len)
-    };
     let directed = file
         .provenance("adjacency.out.index")
         .ok()
         .flatten()
         .and_then(|p| p.parameters.get("directed").map(|d| d != "false"));
     let (Some(index), Some(data), Some(directed)) = (
-        slice("adjacency.out.index"),
-        slice("adjacency.out.data"),
+        in_memory(file, "adjacency.out.index"),
+        in_memory(file, "adjacency.out.data"),
         directed,
     ) else {
         return Ok(None);

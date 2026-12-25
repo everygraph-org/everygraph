@@ -2,7 +2,7 @@
 
 - **Status:** accepted
 - **Decision:** D16 in [DESIGN.md](../DESIGN.md#4-decisions)
-- **Date:** 2026-11-25; amended by #19 on 2026-11-26
+- **Date:** 2026-11-25; amended by #19 on 2026-11-26 and by #63 on 2026-12-25
 
 ## Context
 
@@ -37,6 +37,17 @@ not serve both: its parents have up to hundreds of thousands of children (eviden
   aggregate. The map draws the aggregate as one hatched area, "+N smaller communities".
 - **Drawing aids.** Aggregates, subdivisions and layout-derived groups are drawing aids.
   They are drawn and labelled as such and never reported as communities.
+
+- **The bounds are guarantees** (amended 2026-12-25). No region of a stored map tree has
+  more children than the fan-out bound, and no leaf more nodes than the leaf bound, on any
+  graph, stars and hubs included; `everygraph verify --deep` refuses a tree that breaks
+  either. What does not fit goes into an aggregate, or into bins where Leiden finds no
+  split. T pays nothing for them: its communities are regions of the tree whatever the
+  bounds, so its modularity is the same with and without shaping.
+- **What a map shows of the tree is stored beside it** (amended 2026-12-25): exact measures
+  of its regions and of its pairs of siblings (ADR 0037), and summaries of a node column,
+  each a result that names the tree (`docs/spec/eg-communities.md` §§ 7, 8). The counts in
+  the tree are the weights Leiden read, and are for the layout.
 
 ## Evidence
 
