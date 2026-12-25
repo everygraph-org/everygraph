@@ -13,7 +13,9 @@ segment ends (`node-array`, with the number of segments). This script
 2. builds it for wasm32-unknown-unknown without threads, runs the module in Node,
 
 and requires both to print the same lines, with the two sources agreeing (a kernels
-hash of 0 means they did not). The toy also prints the golden digests of the core's
+hash of 0 means they did not). On the graphs of the oracle's corpus, which the native run
+writes to a file, both run Leiden, the map tree and its layout, and hash the graph files
+that hold them (`layout-hash`). The toy also prints the golden digests of the core's
 numerics (crates/everygraph-core/tests/all/numerics_golden.rs); the native run checks them
 against the frozen values, so equal lines mean wasm32 has them too. Issue #54
 (determinism CI) replaces the toy.
@@ -32,7 +34,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOY = ROOT / "tools" / "wasm-toy"
 TARGET_DIR = ROOT / "target" / "wasm-toy"
 # Large enough for many chunks (the grain is 16384 edges), small enough for a second.
-GRAPH = ["100000", "1000000", "42"]
+GRAPH = ["100000", "1000000", "42", str(TARGET_DIR / "graphs")]
 ENV = {**os.environ, "CARGO_TARGET_DIR": str(TARGET_DIR)}
 MANIFEST = ["--manifest-path", str(TOY / "Cargo.toml"), "--locked", "--release"]
 
@@ -47,6 +49,7 @@ def run(command):
 
 
 def main():
+    TARGET_DIR.mkdir(parents=True, exist_ok=True)
     native = run(["cargo", "run", *MANIFEST, "--features", "parallel", "--", *GRAPH])
     print(f"native: {native}")
     run(["cargo", "build", *MANIFEST, "--lib", "--target", "wasm32-unknown-unknown"])
@@ -54,7 +57,7 @@ def main():
     wasm = run(["node", str(TOY / "run.mjs"), str(module), *GRAPH])
     print(f"wasm32: {wasm}")
     crossed = "node-array" in wasm and "segments=1 " not in wasm
-    if native and native == wasm and "kernels-hash" in wasm and crossed and "hash=0000000000000000" not in wasm:
+    if native and native == wasm and "kernels-hash" in wasm and "layout-hash" in wasm and crossed and "hash=0000000000000000" not in wasm:
         print("ok: the native and the wasm32 runs agree")
         return 0
     print("FAILED: the native and the wasm32 runs differ")

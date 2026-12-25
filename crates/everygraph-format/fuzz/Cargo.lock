@@ -199,7 +199,10 @@ dependencies = [
 name = "everygraph-map"
 version = "0.0.0"
 dependencies = [
+ "everygraph-community",
  "everygraph-core",
+ "everygraph-format",
+ "everygraph-kernels",
  "flate2",
  "serde",
  "serde_json",
