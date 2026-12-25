@@ -19,8 +19,8 @@ missing or wrong:
 - Nothing said that a map shows a part of its graph.
 - A layer had to be a stored result of the graph file.
 
-Files of 1.0 do not exist yet: #461 writes the code of the text. A name costs nothing now
-and a major version after the freeze (#459).
+Files of 1.0 did not exist when this was decided. A name costs nothing before the freeze
+(#459) and a major version after it.
 
 **How production formats stay general.** They keep a small fixed set of physical types,
 and put the meaning in a description that a reader can check, show, or skip:
@@ -90,9 +90,16 @@ this record says what was chosen and why.
    compares. A layer has a `title` of any text beside its short `<name>`, because an
    array's name has at most 32 bytes of a few characters. `layers.<name>.valid` marks
    the nodes without a value: outside data seldom cover every node, and 0 is a value.
+   - A layer of text, or of a boolean, has the type `category`: one byte a node, the place
+     of its kind in `legend`, a list of at most 256 texts. A column of more kinds is no
+     legend that a person can read, and the writer leaves it out and says so.
+   - The bins of a layer of numbers are an array of the layer's type, `layers.<name>.bins`,
+     not a part of the JSON: a JSON parser rounds a 64-bit integer or a decimal. `.hist`
+     holds the counts bin after bin within a region, for the bins and for the kinds, so
+     that the counts of one region, or of the children of one, are one read, and those of
+     any union of regions add up exactly.
    - *0.1 writes* layers from results and node columns, and `valid` when a value is
-     missing. The form of a legend's bins and layers of text categories, which the approved
-     `--layer` needs, are still open (§ 11 of the specification).
+     missing.
 
 **One rule for what a reader does not know** (§ 2.2): it opens the map, leaves the unknown
 thing out or shows it by its name, and says so. It refuses only what breaks a rule that it
@@ -163,8 +170,11 @@ compute the measures of a directed or weighted graph.
 
 ## Consequences
 
-- #461 builds the text in both readers and the writer. The code of the earlier text
-  (`regions.internal`, `regions.volume`, `regions.communities`, `matrix.weights`) goes.
+- Both readers and the writer are built from the text; the code of the earlier one
+  (`regions.internal`, `regions.volume`, `regions.communities`, `matrix.weights`) is gone.
+  The second reader, written from the text alone, asked for the rules that it lacked: how a
+  number of the metadata is read, how deep it nests, the order of the nodes inside a
+  region, and which bytes the second level of leaves fills.
 - The map tree (#63) must give the measures of its regions and siblings, not only the
   weights Leiden read. The tile builder (#69) copies them.
 - A reader needs the metadata before it can show a number, since the scale is there. It
@@ -193,9 +203,8 @@ compute the measures of a directed or weighted graph.
   major version.
 - The measures of a real directed map with amounts take more bytes than its tiles, after
   gzip: then the siblings' part is cut to the main measure.
-- #461's second reader, written from the text alone, needs a rule that the text lacks.
 
 ## Closed by
 
-#461 (two readers built from the text agree on its fixtures), #69 (the bytes on built
-maps).
+#69 (the bytes on built maps). Two readers built from the text agree on its fixtures
+(`tools/check_egmap_readers.py`).

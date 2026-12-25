@@ -111,7 +111,7 @@ A measurable condition.
 | [0034](0034-per-node-array.md) | One per-node array type, with placement | accepted, partly validated | #114, #22 |
 | [0035](0035-what-the-budget-covers.md) | What the budget covers: exact inside, bounded outside, watched, and where it is verified (amends 0031 and 0011) | accepted, partly validated | #851 (reserve counts what the plan holds), #879, #525, #566, #719, #296 |
 | [0036](0036-repositories.md) | The organisation's repositories: the product here, the rest beside it | accepted | #451 (F2's close) |
-| [0037](0037-what-a-map-says-of-its-data.md) | What a map says of its data: named exact measures, any grouping, the layout's kind, the view, data from outside (amends 0018) | accepted, partly validated | #461, #69 |
+| [0037](0037-what-a-map-says-of-its-data.md) | What a map says of its data: named exact measures, any grouping, the layout's kind, the view, data from outside (amends 0018) | accepted, partly validated | #69 |
 
 `docs/tools/check_adrs.py` checks that this index, the ADR files and the decision table of
 `docs/DESIGN.md` agree, that each ADR has the required sections and a known status, that

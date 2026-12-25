@@ -17,10 +17,8 @@ adjacency arrays (§ 5.3), u32 ids (§ 1), two levels of leaves (§ 2.3), radius
 geometry (§ 3.3), an optional layer block (§ 4.2), the validator's memory (§ 9) and the
 writer's parallelism (§ 10). So are the five decisions of ADR 0037: measures (§ 5.3),
 regions from any grouping (§ 3.2), the layout's kind (§ 3.5), the view (§ 2.2) and data
-from outside the graph file (§ 2.2, § 5.6). The code implements the version before them
-all, except that both readers skip arrays of unknown element codes (§ 5.1); #461 (egmap
-code to spec) brings it to this text. Open before the freeze, decided by #459 (egmap
-freeze): § 11.
+from outside the graph file (§ 2.2, § 5.6). The code implements this text. Open before the
+freeze, decided by #459 (egmap freeze): § 11.
 
 A map file is a **PMTiles v3 archive** of data tiles. A tile holds what is drawn at its
 zoom: regions and nodes as discs, and the labels chosen for it at build time. Besides the
@@ -78,7 +76,8 @@ The order after byte 16384 is the writer's; a reader goes by the offsets.
   product that does not fit in 64 bits is a refusal, never a wrap.
 - **Ids are u32** in every 1.x file: node ids, region ids, map positions. A graph with
   2^32 nodes or more, or a map tree with 2^32 regions or more, needs `.egmap` 2.0. A 1.x
-  writer refuses such an input with that reason, before it writes anything.
+  writer refuses such an input with that reason, before it writes anything, and a reader
+  refuses a section table that counts so many.
 
 ## 2. The container
 
@@ -124,10 +123,10 @@ The PMTiles metadata is a JSON object, gzip, at most the cap decoded. Its keys:
 | `measures` | an array of objects: what the map counts, the main measure first (§ 5.3) |
 | `levels` | an array with one object per level of the map tree from the top: `modularity` (of the level's partition, a number, or `null` when not computed), `baseline` (the same measure on a shuffled graph, a number or `null` when not computed), `weak` (`true` when the level's partition is weak, ADR 0016) |
 
-All nine keys are required. `layers` and `time` (§ 5.6) are there when the map has such
-arrays. Other keys are allowed, in every object of the metadata but a step of a view: a
-reader ignores them, so nothing that changes what the map claims goes there. `source`
-has these keys, all required:
+All nine keys are required. `layers` and `time` (§ 5.6), each an object, are there when
+the map has such arrays. Other keys are allowed, in every object of the metadata but a
+step of a view: a reader ignores them, so nothing that changes what the map claims goes
+there. `source` has these keys, all required:
 
 | Key | Value |
 |---|---|
@@ -175,12 +174,15 @@ a column of `type`, a type of `eg-columns.md` § 2 written as there (`int32`,
 node id order, null where no value was given. Someone who holds the values in another file
 or another type converts them to `type` and compares.
 
-**Digits.** An identity or a `digest` is 64 lowercase hexadecimal digits, a `key` 32. A
-decimal string is an integer from −2^63 to 2^64 − 1: an optional `-`, then digits with no
-leading zero; zero is `"0"`.
+**Numbers and digits.** A count or a scale is a JSON integer: digits, with a `-` before a
+negative one, and no fraction or exponent; `-0` is none. Any other number of the metadata
+is read as a binary64 value. An identity or a `digest` is 64 lowercase hexadecimal digits,
+a `key` 32. A decimal string is an integer from −2^63 to 2^64 − 1: an optional `-`, then
+digits with no leading zero; zero is `"0"`.
 
 **A summary map** (§ 7) leaves out `source.graph`, and every `key` and `digest` of
-`source`, `measures` and `layers`, that of a `node_set` included: each is a fingerprint
+`source`, `measures` and `layers`, at any depth, that of a `node_set` included (a layer's
+own `<name>` is not such a key): each is a fingerprint
 that lets anyone holding a candidate graph confirm the match (r10 § 8.1, P5; the identity
 enters the hash that makes a result's key). It keeps the rest.
 
@@ -206,7 +208,9 @@ row (the digests shortened here):
 **The check.** Every reader checks the metadata when it opens a map (§ 2.4), before it
 shows anything, and refuses the map when:
 
-- the JSON is not such an object, or an object in it has the same key twice;
+- the JSON is not such an object, an object in it has the same key twice, its objects and
+  arrays nest more than 64 deep, a number in it is above the largest binary64 value, or a
+  string in it has half of a surrogate pair;
 - a required key is missing, or a key of this section, § 5.3 or § 5.6 has a value that is
   not of its type or breaks a rule given there;
 - `source.nodes` or `source.edges` is below the section table's `nodes` or `edges`, or
@@ -218,8 +222,10 @@ or a type of measure, a type of layer, a step or a unit of a view, a `from` or a
 of an origin, a kind of layout, a region kind. The reader opens the map and says what it
 does not know. It shows a step, a unit or an origin by its keys and values, leaves out a
 measure (§ 5.3) or a layer (§ 5.6), and draws a layout (§ 3.5) or a region (§ 3.2) as
-those sections say. The check asks nothing of the other keys of such an object, except
-that a summary map has none of the keys that it leaves out. A name skipped in silence
+those sections say. The check asks nothing of the other keys of such an object (a window
+of an unknown unit included), but the `name`, the `kind` and the `type` of a measure, and
+the `type` of a layer, are strings in every object, and a summary map has none of the
+keys that it leaves out. A name skipped in silence
 would let the map claim more than it holds.
 
 **What a reader shows.** The view beside the map's name and counts; where the grouping and
@@ -253,7 +259,8 @@ The **tile id** of `(z, x, y)` is the number of tiles of zooms `0 … z − 1`,
 - Leaves fill the leaf directories in id order, each byte once: the first starts at
   offset 0 of the leaf directories, each next one where the one before ended, and the
   last ends at their end. With two levels, each first-level leaf is followed by its
-  second-level leaves, in id order.
+  second-level leaves, in id order: they fill the bytes from its own end to the start of
+  the next first-level leaf.
 - Tiles fill the tile data in the same way, in tile-id order. No two entries share
   bytes.
 - A tile's payload names its own `(z, x, y)` (§ 4.1); it must be the tile its id stands
@@ -267,21 +274,24 @@ leaf (at most 15 bytes an entry, so a leaf decodes within the cap).
 
 **Open.** Read the first `min(16384, file length)` bytes. Check the header (§ 2.1).
 Inflate and parse the root directory (§ 2.3); check that each tile entry lies inside the
-tile data and that the leaf entries fill the leaf directories. The section table starts
+tile data, and that the leaf entries lie inside the leaf directories, the first at their
+start and none before the end of the one before it. The section table starts
 at `127 + root length` (§ 5.1); check it and the types and lengths of its arrays (a
 chunk index is read with its chunks, not on open). Check that no two regions overlap (§
-2.1). Fetch the metadata and check it (§ 2.2).
+2.1). Fetch the metadata and check it (§ 2.2). A second-level table (§ 5.4) is read and
+checked in the same way, at the latest before the first of its arrays: its arrays overlap
+no other region either.
 
-**A tile.** Find the last root entry whose id is at most the tile's id. A tile entry
-with that id is the tile; a leaf entry: fetch, inflate and check the leaf, then search
-it. Fetch the tile's bytes, inflate within the cap, decode and check the payload (§ 4),
-and check that it names the tile asked for, that its zoom is within the header's zooms,
-that no label is drawn past `max zoom + 1`, that its region ids, its nodes' region ids
-and its covering region are below the table's `regions` and its node ids below `nodes`,
-that only a summary map has regions of kind other, and, in a summary map, that it holds
-no node. A tile the directory does not have is not there (the lookup finds none); it
-holds no entity, and its covering region is that of its nearest ancestor tile the
-directory has (§ 3.5), or 0.
+**A tile.** Find the last root entry whose id is at most the tile's id. A tile entry with
+that id is the tile; a leaf entry: fetch, inflate and check the leaf, then search it in
+the same way (a leaf of the second level ends the search). Fetch the tile's bytes, inflate
+within the cap, decode and check the payload (§ 4), and check that it names the tile asked
+for, that its zoom is within the header's zooms, that no label is drawn past `max zoom +
+1`, that its region ids, its nodes' region ids and its covering region are below the
+table's `regions` and its node ids below `nodes`, that only a summary map has regions of
+kind other, and, in a summary map, that it holds no node. A tile the directory does not
+have is not there (the lookup finds none); it holds no entity, and its covering region is
+that of its nearest ancestor tile the directory has (§ 3.5), or 0.
 
 **The whole file** (`MapReader::verify`, and `tools/egmap.py dump`), after the open: every
 tile in tile-id order, checking that tiles and leaves fill their regions
@@ -544,8 +554,9 @@ its padded columns.
 | `0x80000004` | strings | `end` u32 (one per string: the end of its bytes), then the UTF-8 bytes of all strings, one after the other |
 
 `name` and `text` are indexes into the strings. A label's `entity` is an index into the
-tile's entities: `i` below the number of regions is region `i` of the tile,
-`regions + j` is node `j`, and `regions + nodes` is the tile's covering region. `anchor` is 0 for centre, 1 for below.
+tile's entities: `i` below the number of regions is region `i` of the tile, `regions + j`
+is node `j`, and `regions + nodes` is the tile's covering region. `anchor` is 0 for
+centre, 1 for below.
 
 Columns are aligned to 8 bytes within the body, and the header and block headers are
 multiples of 8, so a JavaScript reader can view each column of the inflated payload as a
@@ -614,7 +625,8 @@ Names increase strictly in byte order. A file whose table has another magic is n
 map; another major version is a later format. A reader ignores arrays whose names it
 does not know, **whatever their element code**: an entry gives its offset and length, so
 it can be skipped without knowing its type. An element code the reader does not know is
-refused only on a name it knows. An entry whose name and code the reader does not know
+refused only on a name it knows. The four families of § 5.4 are names that every reader
+knows. An entry whose name and code the reader does not know
 is still checked to lie inside the file and not to overlap another region (§ 2.1).
 
 ### 5.2 Chunked arrays
@@ -669,9 +681,9 @@ within 1,021 bytes and adds `…`; a reader checks the offsets before it reads t
 group's name is its value as text: text as it is; an integer in decimal; a decimal with
 exactly its scale's digits after the point (none for a scale of 0 or less); a float as the
 shortest decimal that reads back to the same bits, in the notation of ECMAScript's
-`Number::toString` (`1e+300`); `true` or `false`; an instant as
-`YYYY-MM-DDThh:mm:ss`, a point and the 3, 6 or 9 digits of its unit if it has any, and `Z`;
-bytes in lowercase hexadecimal. A label (§ 3.4) may be shorter than the name.
+`Number::toString` (`1e+300`); `true` or `false`; an instant as `YYYY-MM-DDThh:mm:ss`, a
+point and the 3, 6 or 9 digits of its unit if it has any, and `Z`; bytes in lowercase
+hexadecimal. A label (§ 3.4) may be shorter than the name.
 
 **Measures** are what the map counts. A measure gives each pair of the graph
 (`graph-semantics.md` § 1; an ordered pair on a directed graph) one amount, and a region,
@@ -716,14 +728,15 @@ undirected graph or of a directed one, by `source.directed`:
 | `measures.<name>.links` | undirected | that of `adjacency.targets` | reserved: of the pair of the node and its neighbour |
 | `measures.<name>.links.out`, `measures.<name>.links.in` | directed | that of `adjacency.targets` | reserved: of the pair from the node to its neighbour; from the neighbour to the node |
 
-What is inside a region is never part of its `external`, `out` or `in`. The region
-arrays are required for every measure, the matrix arrays exactly when the map has
-`matrix.pairs`. The arrays of links are optional and never in a summary map; `pairs` has
-none, since `adjacency.dir` says the same. The whole-file check refuses a map where,
-adding integers and decimals exactly:
+What is inside a region is never part of its `external`, `out` or `in`. The region arrays
+are required for every measure, the matrix arrays exactly when the map has `matrix.pairs`.
+The arrays of links are optional, `links.out` and `links.in` together, and never in a
+summary map; `pairs` has none, since `adjacency.dir` says the same. The whole-file check
+refuses a map where, adding integers and decimals exactly:
 
 - an array of a measure is missing, is of the other direction, or has another count or
-  element than its type's; or an amount has too many digits (§ 1);
+  element than its type's; `pairs` has an array of links; or an amount has too many
+  digits (§ 1);
 - the root's `external`, `out` or `in` is not 0, or its `internal` of `pairs` is not the
   section table's `edges`;
 - an amount of `events` is below that of `pairs` in the same place, or an entry of
@@ -735,7 +748,9 @@ adding integers and decimals exactly:
   - in a full map with `matrix.pairs`, for a region of at most 65,535 children:
     `internal = Σ_c internal` plus the amounts of its matrix, both directions;
 - the children hold fewer nodes, and in `pairs` or `events` a sum on the right is larger
-  than the left side.
+  than the left side;
+- a link has other amounts from its two ends, in any type: `links` of (`u`, `v`) is that
+  of (`v`, `u`), and `links.out` of the one is `links.in` of the other.
 
 A measure whose `kind` or `type` a reader does not know, it leaves out and says so. If it
 is the main one, the reader shows the first that it knows, and does not use
@@ -757,9 +772,11 @@ array then has one value per node of the map. A node id that leaves the map (a s
 a question to the graph) is always the graph's: a reader translates it first.
 
 The two adjacency arrays come together. The adjacency is symmetric: `v` is a neighbour of
-`u` exactly when `u` is one of `v`. `MapReader::verify` checks this in one pass with a
+`u` exactly when `u` is one of `v`. `MapReader::verify` checks this, and that a link says
+the same from both its ends (its direction and its amounts), in one pass an array with a
 hash of the pairs, which a file crafted against its fixed mixes can pass; the harm of such
-a file is a link drawn from one of its ends only. `tools/egmap.py` checks it exactly.
+a file is a link that shows from one end only, or shows differently. `tools/egmap.py`
+checks it exactly.
 
 **The connections panel**, optional, the two together (#20), with the matrix arrays of
 every measure:
@@ -780,32 +797,38 @@ on lj (1.3% of its map; 8.5 MB on orkut), with the largest parent's block at 11.
 Search arrays (`search.*`) are #70's; attribute summaries (`attributes.*`) are optional
 and come with #79.
 
-**Reserved for the direction of links**, optional, never in a summary map:
-`adjacency.dir` (u8, one per entry of `adjacency.targets`: 1 out, 2 in, 3 both). The
-adjacency arrays above are the undirected projection; that is the 1.0 contract. The
-amounts of a link are the `links` arrays of a measure. Other edge attributes, such as
-dates, come from the live engine, not from the file.
+**Reserved for the direction of links**, optional, never in a summary map: `adjacency.dir`
+(u8, one per entry of `adjacency.targets`: 1 out, 2 in, 3 both). The whole-file check
+refuses another value, and a link that is not 2 from one end where it is 1 from the other,
+or 3 from both. The adjacency arrays above are the undirected projection; that is the 1.0
+contract. The amounts of a link are the `links` arrays of a measure. Other edge
+attributes, such as dates, come from the live engine, not from the file.
 
 ### 5.4 Second-level tables
 
-The section table of § 5.1 lives in the first 16 KiB, and each entry costs 64 bytes of
-it. Families of arrays that can grow — `measures.*`, `layers.*`, `attributes.*` and
-`time.*` — are listed in a **second-level table** instead: an entry named after the
-family (`measures`, `layers`, `attributes`, `time`) with element `table` (code 9), whose
-values are entries in the layout of § 5.1, one per array of the family, with the array's
-full name, in increasing name order. An array of `measures.*` or `layers.*` is of a name
-that the reader does not know (§ 5.1) when the metadata does not describe its `<name>`,
-or describes it with a kind or type that the reader does not know. A second-level table
-holds no table. Its arrays obey every rule of § 5.1 and § 5.2.
+The section table of § 5.1 lives in the first 16 KiB, and each entry costs 64 bytes of it.
+Families of arrays that can grow — `measures.*`, `layers.*`, `attributes.*` and `time.*` —
+are listed in a **second-level table** instead: an entry named after the family
+(`measures`, `layers`, `attributes`, `time`) with element `table` (code 9), whose values
+are entries in the layout of § 5.1, one per array of the family, with the array's full
+name, in increasing name order. A second-level table is one chunk, so it holds 1 to 16,384
+entries, and a reader that opens one inflates at most the cap. An array of a family is
+only in its table: the section table refuses one, a second-level table refuses an array of
+another family, and the entry of a family is refused with another element. An array of
+`measures.*` or `layers.*` is of a name that the reader does not know (§ 5.1) when the
+metadata does not describe its `<name>`, or describes it with a kind or type that the
+reader does not know. A second-level table holds no table, and one of another name is an
+array that the reader does not know. Its arrays obey every rule of § 5.1 and § 5.2.
 
 ### 5.5 Map order
 
 A full map orders its nodes in **map order**: the depth-first order of the map tree,
-regions in id order, so that the nodes of every region are contiguous. Node ids are the
-graph's ids, or in a map of a view keep their order (`nodes.graph`): the map never
-renumbers the graph, because every stored result and map is indexed by node id and ids
-are never reused (ADR 0003). Three arrays, required in every map with nodes and never in
-a summary map:
+regions in id order, so that the nodes of every region are contiguous: first those of its
+children, child after child, then those that no child holds, in increasing id. Node ids
+are the graph's ids, or in a map of a view keep their order (`nodes.graph`): the map never
+renumbers the graph, because every stored result and map is indexed by node id and ids are
+never reused (ADR 0003). Three arrays, required in every full map with nodes and in no
+other map:
 
 | Name | Element | Count | Values |
 |---|---|---|---|
@@ -813,57 +836,74 @@ a summary map:
 | `order.inverse` | u32 | `nodes` | the map position of each node id |
 | `regions.first` | u64 | `regions` | the first map position of the region's nodes; with `regions.nodes`, its interval |
 
-`order.map` and `order.inverse` are inverse permutations. Node-level layers, selections
+`order.map` and `order.inverse` are inverse permutations. So `regions.first` and
+`order.map` follow from the map tree and each node's region, and the whole-file check
+refuses a map where: the two are not inverse; a region's first position is not where the
+children before it end, or for a first child, where its parent starts; the nodes that no
+child holds do not increase; or a node drawn in a tile is not among those that its region
+holds outside its children. Node-level layers, selections
 as intervals and member tables use map positions.
 
 ### 5.6 Layers and time
 
 **Layers** show one value per node on the map: a result, a node column, or values from
 outside the graph. A layer is a set of arrays in the `layers` second-level table (§ 5.4),
-and a description in the metadata key `layers`, an object by `<name>` (of the characters of
-a measure's, § 5.3; a writer uses `l1`, `l2`, … in the order the layers were asked for):
+and a description in the metadata key `layers`, an object by `<name>` (of the characters
+of a measure's, § 5.3; a writer uses `l1`, `l2`, … in the order the layers were asked
+for):
 
 | Key | Value |
 |---|---|
 | `title` | the name that a reader shows, any string |
 | `origin` | where the values come from (§ 2.2) |
-| `type` | `uint8`, `uint16`, `uint32`, `uint64`, `int32`, `int64`, `float32`, `float64`, `decimal128` or `decimal256`: the element of `.node`, with `i128` and `i256` for the last two. A narrower integer is widened |
+| `type` | for numbers `uint8`, `uint16`, `uint32`, `uint64`, `int32`, `int64`, `float32`, `float64`, `decimal128` or `decimal256`: the element of `.node`, with `i128` and `i256` for the last two. A narrower integer is widened. `category` for a column of a few kinds: text, or a boolean |
 | `scale` | for a decimal type only, as a measure's |
 | `unit` | optional, a string |
-| `legend` | optional, the bins of `.hist` (its form is open: § 11) |
+| `legend` | for a `category` only: its kinds, an array of 0 to 256 strings, each once and of at most 1,024 bytes. A writer puts the kind of the most nodes first, and of equals the first in byte order; a boolean's kinds are `true` and `false` |
 
 | Name | Element | Count | Values |
 |---|---|---|---|
-| `layers.<name>.node` | that of `type` | `nodes` | the value of the node at each map position (§ 5.5); never in a summary map, required in a full one |
+| `layers.<name>.node` | that of `type`; u8 for a `category` | `nodes` | the value, or the place in `legend` of the kind (from 0), of the node at each map position (§ 5.5); never in a summary map, required in a full one |
 | `layers.<name>.valid` | u8 | `⌈nodes / 8⌉` | bit `p mod 8` of byte `⌊p / 8⌋` is set when the node at map position `p` has a value; there exactly when a node of a full map has none (a null or a NaN) |
 | `layers.<name>.region.count` | u64 | `regions` | how many of the region's nodes have a value |
-| `layers.<name>.region.sum` | i128 for an integer type, i256 for a decimal one (with its scale), f64 for a float | `regions` | their sum, exact, or for a float exact and rounded once |
-| `layers.<name>.region.min`, `.max` | that of `type` | `regions` | the smallest, the largest |
-| `layers.<name>.region.m2` | f64 | `regions` | the sum of the squares of their distances from their mean |
-| `layers.<name>.hist` | u64 | open: § 11 | per region, how many of its nodes are in each bin; there exactly when the description has a `legend` |
+| `layers.<name>.region.sum` | numbers only: i128 for an integer type, i256 for a decimal one (with its scale), f64 for a float | `regions` | their sum, exact, or for a float exact and rounded once |
+| `layers.<name>.region.min`, `.max` | numbers only: that of `type` | `regions` | the smallest, the largest |
+| `layers.<name>.region.m2` | numbers only: f64 | `regions` | the sum of the squares of their distances from their mean |
+| `layers.<name>.bins` | numbers only: that of `type` | `B`, 1 to 256 | the lowest value of each bin, increasing strictly, the first at most the smallest value of the layer: bin `b` holds the values from `bins[b]` up to, not including, `bins[b + 1]`, and the last bin all from its lowest value on |
+| `layers.<name>.hist` | u64 | `regions · B` | entry `r · B + b`: how many nodes of region `r` are in bin `b`, or of the kind `legend[b]` (`B` is then the number of kinds) |
 
-The five `.region` arrays are the **sufficient statistics** of a region, required in every
-map: any union of regions has an exact count, and its mean and variance follow from them.
-Where a region's count is 0, the other four are 0. Where a bit of `valid` is clear, the
-value is 0 and a reader shows "no value", not 0.
+The `.region` arrays are the **sufficient statistics** of a region, required in every map:
+any union of regions has an exact count, and its mean and variance follow from them. Where
+a region's count is 0, the other four are 0. `.hist` is required for a `category`; for
+numbers it is optional, and `.bins` comes with it. The bins of a region add up to its
+count, so a union of regions has an exact histogram. The bins are in an array and not in
+the JSON, so that a 64-bit integer or a decimal keeps its digits. Where a bit of `valid`
+is clear, the value is 0 and a reader shows "no value", not 0.
 
 A layer changes no count and no measure of the map. A writer leaves out a layer with an
-infinite value, or with a statistic that does not fit its element or is not finite, and
-says so. A reader leaves out one whose `type` it does not know, and says so. The whole-file
-check refuses a map where, for any other layer:
+infinite value, with a statistic that does not fit its element or is not finite, with more
+than 256 kinds or a kind of more than 1,024 bytes, or of a type that the table does not
+have (a time, bytes), and says so. A reader leaves out one whose `type` it does not know,
+and says so. The whole-file check refuses a map where, for any other layer:
 
 - an array is missing, or is there against the table, or has another element or count;
 - a bit of `valid` past the last node is set, every node's bit is set, or the value under
   a clear bit is not 0;
 - in a full map, a region's `count` is not the number of its nodes with a value, over its
-  interval of map positions (§ 5.5).
+  interval of map positions (§ 5.5), or a place in `legend` is not below its number of
+  kinds;
+- a region's `count` is above its `nodes`, or is 0 where another statistic is not;
+- the bins of a region in `.hist` do not add up to its `count`, `bins` does not increase
+  strictly, or its first value is above the root's `.min` when the root's `count` is not
+  0.
 
 A statistic that cannot be merged exactly (a quantile, a distinct count) is stored only
 with `"approximate": true` in the layer's description.
 
 **Time** is reserved: `time.*` arrays in the `time` second-level table hold per-region
 counts of events in time buckets, chunked by region, with the bucket definition in the
-metadata key `time`. Buckets are half-open.
+metadata key `time`, whose keys are not defined yet: a reader of 1.0 leaves both out of
+what it shows. Buckets are half-open.
 
 ## 6. Zoom consistency
 
@@ -890,9 +930,9 @@ A map built with `reveal="summary"` (#196) has `summary k ≥ 1`
 in its section table, and:
 
 - no node entities in any tile, and no array of nodes or links: `nodes.graph`,
-  `positions`, `order.*`, `regions.first`, `adjacency.*`, `measures.<name>.links` and its
-  two directions, `layers.<name>.node`, `layers.<name>.valid`, `search.*` (readers check
-  both);
+  `positions`, `order.*`, `regions.first`, `adjacency.*`, `measures.<name>.links` with
+  every name under it, `layers.<name>.node`, `layers.<name>.valid`, `search.*` (readers
+  check both);
 - regions under `k` nodes merged into an aggregate; pairs below `k` in the matrices
   merged into a region of kind **other**, with totals that still add up;
 - no identity, key or digest in the metadata (§ 2.2), `attribution` a label only, and
@@ -921,12 +961,12 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   count is checked against its length (each entry takes at least 4 bytes) before the
   entries are allocated; every region, tile, leaf and array is checked to lie inside the
   file before it is read; a compressed item larger than the cap plus 4 KiB is refused
-  unread (deflate stores incompressible data at 5 bytes per 65,535). The whole-file
-  check reads each array forwards, so it inflates each chunk a bounded number of times
-  whatever the values point at. It keeps dense arrays indexed by region and node id: a
-  fixed number of bytes per region and per node, which the validator states and reserves
-  through the memory budget before it reads, so its memory is known from the section
-  table alone.
+  unread (deflate stores incompressible data at 5 bytes per 65,535). The whole-file check
+  reads each array forwards, so it inflates each chunk a bounded number of times whatever
+  the values point at. It keeps dense arrays indexed by region and node id: a fixed number
+  of bytes per region and per node, which the validator states and reserves through the
+  memory budget before it reads a tile, so its memory is known from the section table
+  alone; a smaller budget is refused with that size.
 - **Nothing decodes past the cap.** The 32 KB budget of #69 bounds a tile's gzip size, not
   what it decodes to. One DEFLATE stream cannot exceed a ratio of 1,032; the danger is
   pointers that let entries share bytes: overlapping entries in a zip container turned 42
@@ -940,7 +980,8 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   markup, and may cut them.
 - **The fuzz target** `egmap` (`crates/everygraph-format/fuzz`) decodes tile payloads,
   whole files raw and damaged, and files it lays out itself from uncompressed root,
-  leaf and tile bytes, so that the directory rules are reached behind gzip's check. A
+  leaf, tile and array bytes, metadata and second-level tables, so that their rules are
+  reached behind gzip's check. A
   payload that decodes must encode back to the same bytes up to its minor version and
   the optional blocks it skipped.
 
@@ -977,8 +1018,8 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   region, as one undirected measure has; with it, the tiles and
   the table together are 15% (lj) and 14% (orkut) smaller than tiles that carry the
   facts and the ancestors themselves (`9f0476a5d069:lab/m5-02-tile-format/README.md`).
-- **No edges in tiles** (§ 3.7): they were most of the lab's bytes (830.6 MB of gzip
-  tiles on lj with edges and 721.1 MB on orkut, `9f0476a5d069:lab/m5-02-tile-format/README.md`).
+- **No edges in tiles** (§ 3.7): they were most of the lab's bytes (830.6 MB of gzip tiles
+  on lj with edges and 721.1 MB on orkut, `9f0476a5d069:lab/m5-02-tile-format/README.md`).
 - **A region that covers a tile is not in it** (§ 3.5): at deep zooms the large regions
   would otherwise be repeated in every tile inside them. On the lab's tiles this drops
   567,871 region records on lj and 496,654 on orkut.
@@ -1005,6 +1046,11 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   regions from any grouping, the layout's kind, the view, the origins. Each is
   a name that a reader checks or shows; the arrays change only where a map counts more
   than one thing.
+- **The bins of a layer are an array, the kinds of a `category` are JSON** (§ 5.6). Bins
+  are numbers of the layer's type, which a JSON parser rounds; kinds are a few short
+  texts, which a legend shows with the layer's title. Bin after bin within a region, so
+  that one region, or the children of one, are one read. At most 256 kinds, one byte a
+  node: a column of more is no legend a person can read.
 - **Layers hold sufficient statistics** (§ 5.6), not means: a minor version cannot make
   old files exact later.
 - **Second-level tables** (§ 5.4): the first 16 KiB holds about 230 entries; layers would
@@ -1023,10 +1069,5 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   under that rule is decided at the freeze.
 - **The encoding of `adjacency.targets`** (a gap code in map order, or plain u32): by the
   tile builder's measurement (#69).
-- **The form of a layer's `legend`**, and with it the count and the order of
-  `layers.<name>.hist`; and **layers of text categories** (a column of a few kinds), which
-  need codes, the text of each and other statistics. Until then a writer writes no
-  `legend`, and refuses a layer of text, of booleans or of times. Decided with the code of
-  the layers (#461), before the tile builder (#69).
 - **How `layers.<name>.region.m2` is rounded**, so that its bits follow from the values
   whatever the order and the threads: by the tile builder (#69).
