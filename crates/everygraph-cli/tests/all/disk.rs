@@ -205,9 +205,8 @@ fn a_result_that_a_read_only_file_cannot_keep_is_said_before_the_work() {
 /// The disk of the graph file, or of the output, is short.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_small_disk_is_told_before_the_work_and_a_failed_write_gives_its_room_back() {
-    const TEST: &str =
-        "disk::a_small_disk_is_told_before_the_work_and_a_failed_write_gives_its_room_back";
+fn a_small_disk_is_told_before_the_work() {
+    const TEST: &str = "disk::a_small_disk_is_told_before_the_work";
     let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
         return;
     };

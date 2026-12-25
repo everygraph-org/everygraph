@@ -38,7 +38,8 @@ fn affine_cores() -> Option<NonZeroUsize> {
 
 /// Whether the files or directories `a` and `b` are on one file system, whatever their
 /// paths, so that they share its free bytes: their device is the same. False where the
-/// platform does not say it, or [`storage`] says nothing.
+/// platform does not say it, or [`storage`] says nothing, and for two subvolumes of btrfs
+/// or two datasets of a ZFS pool, which share their free bytes and not their device.
 #[must_use]
 pub fn same_disk(a: &Path, b: &Path) -> bool {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
