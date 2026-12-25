@@ -396,19 +396,19 @@ mod tests {
                     _ => 1 << (rng.next_u64() % 27),
                 })
                 .collect();
-            let mut room = vec![0.0; scratch(k)];
+            let mut room = [0.0; scratch(64)];
+            let room = &mut room[..scratch(k)];
             let one_in = 1 + rng.next_u64() % 40;
             for i in 0..k {
                 for j in 0..i {
-                    if rng.next_u64() % one_in == 0 {
+                    if rng.next_u64().is_multiple_of(one_in) {
                         // Strengths over 60 powers of two.
-                        let link = f64::from(1 << (rng.next_u64() % 30)) * 2_f64.powi(-60);
-                        let link = link * f64::from(1 << (rng.next_u64() % 30));
+                        let link = 1.0 / (1_u64 << (rng.next_u64() % 60)) as f64;
                         (room[i * k + j], room[j * k + i]) = (link, link);
                     }
                 }
             }
-            let placed = place(k, |i| f64::from(sizes[i]), &mut room);
+            let placed = place(k, |i| f64::from(sizes[i]), room);
             let found = faulty(k, |i| (placed.disc(i), sizes[i]));
             assert_eq!(found, None, "case {case}: {sizes:?}");
         }
