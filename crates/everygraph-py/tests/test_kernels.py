@@ -637,10 +637,10 @@ def test_a_weight_column_is_the_weight_until_it_is_turned_off(tmp_path, directed
         # An undirected pair is an arc each way, so a loop is two arcs.
         arcs = nx.MultiDiGraph()
         for (u, v), w in pairs.items():
-            weight = w if name else 1.0
-            arcs.add_edge(u, v, weight=weight)
+            of_pair = w if name else 1.0
+            arcs.add_edge(u, v, weight=of_pair)
             if not directed:
-                arcs.add_edge(v, u, weight=weight)
+                arcs.add_edge(v, u, weight=of_pair)
         assert by_node(ranks, "pagerank") == pytest.approx(nx.pagerank(arcs, **settings), abs=1e-9)
         found = g.communities(weight=weight, progress=False)
         degrees = g.degrees(weight=weight, progress=False)
