@@ -25,7 +25,9 @@
 //! every region and the graph between siblings (`docs/spec/eg-communities.md` § 6);
 //! [`StoredMap`] reads it back.
 
+mod amount;
 mod check;
+pub mod measure;
 mod read;
 mod split;
 mod store;
@@ -43,6 +45,7 @@ use crate::array::{Whole, array};
 use crate::quality::communities;
 use crate::{Objective, Options, modularity};
 
+pub use amount::AmountType;
 pub(crate) use check::check;
 pub use read::StoredMap;
 pub use store::{OPERATION, VERSION, key, store};

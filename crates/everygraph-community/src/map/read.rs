@@ -2,12 +2,20 @@
 
 //! [`StoredMap`]: a stored map tree, read part by part.
 
-use everygraph_core::{ByteSource, Memory, NodeArray};
-use everygraph_format::container::{Container, ResultKey, StoredResult};
+use everygraph_core::{ByteSource, Memory, MemorySource, NodeArray, index, le};
+use everygraph_format::columns::{
+    BatchLayout, ColumnError, ColumnLayout, ColumnReader, SectionNames,
+};
+use everygraph_format::container::{
+    Container, ContainerError, Entry, Input, ResultKey, SECTION_INPUT, StoredResult,
+};
 
 use super::Kind;
-use super::store::{INTERNAL, KIND, MEMBERSHIP, NODES, PARENT, SIBLINGS, VOLUME, decode, invalid};
-use crate::array::array;
+use super::store::{
+    INTERNAL, KIND, MEMBERSHIP, NODES, OPERATION, PARENT, SIBLINGS, VOLUME, children_of, decode,
+    invalid,
+};
+use crate::array::{Whole, array};
 use crate::hierarchy::read::{adjacency, column, typed};
 use crate::hierarchy::{HierarchyError, StoredQuotient};
 use crate::quality::CommunityTable;
@@ -172,6 +180,34 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
         Ok(m)
     }
 
+    /// The map of the result section `name`; `None` when
+    /// the file has none of its graph by that name, or it is stale.
+    pub(super) fn named(
+        file: &'f Container<S>,
+        name: &str,
+    ) -> Result<Option<Self>, HierarchyError> {
+        let listed = file.results()?;
+        let found = listed.iter().find(|r| {
+            r.name == name
+                && r.provenance.operation == OPERATION
+                && r.of_this_graph
+                && r.changed.is_empty()
+        });
+        found
+            .map(|r| Self::of(file, file.listed_result(r)?))
+            .transpose()
+    }
+
+    /// Its parts `names`, as the lineage of a result computed from them
+    /// (`docs/spec/eg-container.md` § 6).
+    pub(super) fn inputs(&self, names: &[&str]) -> Vec<Input> {
+        names
+            .iter()
+            .filter_map(|part| self.file.result_part_entry(&self.root, part))
+            .map(section_input)
+            .collect()
+    }
+
     /// The sibling graph: an entry between two children of one region, weighted by the
     /// pairs of nodes between them, read from a file held in memory.
     ///
@@ -181,5 +217,159 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
     /// the adjacency format.
     pub fn siblings(&self) -> Result<StoredQuotient<'f>, HierarchyError> {
         adjacency(self.file, &self.root, SIBLINGS, self.regions)
+    }
+}
+
+/// The tree of a stored map, checked as far as walking it needs.
+pub(super) struct Regions {
+    /// The parent of each region.
+    pub(super) parent: NodeArray<u32>,
+    /// The regions above each region.
+    pub(super) depth: NodeArray<u32>,
+    /// The number of children of each region.
+    pub(super) children: NodeArray<u32>,
+    /// The leaf holding each node.
+    pub(super) membership: NodeArray<u32>,
+}
+
+impl Regions {
+    pub(super) fn read<S: ByteSource>(
+        tree: &StoredMap<'_, S>,
+        memory: &Memory,
+    ) -> Result<Self, HierarchyError> {
+        let parent = tree.parents(memory)?;
+        let r = parent.len();
+        let numbered = parent[0] == 0
+            && (1..r).all(|x| (parent[x] as usize) < x && (x == 1 || parent[x] >= parent[x - 1]));
+        if !numbered {
+            return Err(invalid(
+                "regions not numbered breadth first, children together",
+            ));
+        }
+        let mut depth = array(memory, "map depths", r, |_| 0_u32)?;
+        for x in 1..r {
+            depth[x] = depth[parent[x] as usize] + 1;
+        }
+        let children = children_of(memory, parent.whole())?;
+        let membership = tree.membership(memory)?;
+        if membership.iter().any(|&l| children[l as usize] > 0) {
+            return Err(invalid("a node in a region with children"));
+        }
+        Ok(Self {
+            parent,
+            depth,
+            children,
+            membership,
+        })
+    }
+
+    /// The children of the lowest common ancestor of the leaves `a` and `b` that hold
+    /// them.
+    pub(super) fn siblings(&self, mut a: u32, mut b: u32) -> (u32, u32) {
+        let up = |x: u32| self.parent[x as usize];
+        while self.depth[a as usize] > self.depth[b as usize] {
+            a = up(a);
+        }
+        while self.depth[b as usize] > self.depth[a as usize] {
+            b = up(b);
+        }
+        while up(a) != up(b) {
+            (a, b) = (up(a), up(b));
+        }
+        (a, b)
+    }
+}
+
+/// The rows of a property column of a file in memory.
+#[derive(Debug)]
+pub(super) struct Rows<'f> {
+    pub(super) layout: ColumnLayout,
+    pub(super) bytes: &'f [u8],
+}
+
+impl<'f> Rows<'f> {
+    /// Column `column` of `scope`, its layout and its bytes checked against each other.
+    pub(super) fn open<S: ByteSource>(
+        file: &'f Container<S>,
+        scope: &str,
+        column: &str,
+    ) -> Result<Self, HierarchyError> {
+        let names = SectionNames::new(scope, column);
+        let bytes = |name: &str| {
+            let e = file
+                .get(name)
+                .ok_or_else(|| HierarchyError::Invalid(format!("no column {column} in {scope}")))?;
+            file.source()
+                .slice(e.offset..e.offset + e.len)
+                .ok_or_else(|| invalid("the file is not in memory"))
+        };
+        let (layout, bytes) = (bytes(&names.layout)?, bytes(&names.column)?);
+        let broken = |e: ColumnError| match e {
+            ColumnError::Container(e) => HierarchyError::File(e),
+            ColumnError::Read(e) => HierarchyError::File(ContainerError::Read(e)),
+            e => HierarchyError::Invalid(e.to_string()),
+        };
+        let layout = ColumnLayout::parse(layout).map_err(broken)?;
+        ColumnReader::open(&layout, MemorySource::new(bytes)).map_err(broken)?;
+        Ok(Self { layout, bytes })
+    }
+
+    /// The batch of row `row`, and its place there.
+    fn place(&self, row: u64) -> (&BatchLayout, usize) {
+        let per = self.layout.batch_rows();
+        (&self.layout.batches()[index(row / per)], index(row % per))
+    }
+
+    /// Whether row `row` has a value.
+    pub(super) fn valid(&self, row: u64) -> bool {
+        let (batch, at) = self.place(row);
+        batch.validity.is_empty()
+            || self.bytes[index(batch.validity.start) + at / 8] >> (at % 8) & 1 == 1
+    }
+
+    /// The bytes of row `row`, those of a null row 0.
+    pub(super) fn raw(&self, row: u64) -> &'f [u8] {
+        let (batch, at) = self.place(row);
+        let size = index(self.layout.ty().width());
+        &self.bytes[index(batch.values.start) + at * size..][..size]
+    }
+
+    /// The integer of row `row` in `N` bytes, `signed` or not, and whether it is negative.
+    pub(super) fn integer<const N: usize>(&self, row: u64, signed: bool) -> ([u8; N], bool) {
+        let raw = self.raw(row);
+        let negative = signed && raw.last().is_some_and(|&b| b >= 0x80);
+        let mut out = [if negative { 0xff } else { 0 }; N];
+        out[..raw.len()].copy_from_slice(raw);
+        (out, negative)
+    }
+
+    /// The float of row `row`, of a column of floats.
+    pub(super) fn float(&self, row: u64) -> f64 {
+        let raw = self.raw(row);
+        if raw.len() == 4 {
+            f32::from_le_bytes(le::array(raw, 0)).into()
+        } else {
+            f64::from_le_bytes(le::array(raw, 0))
+        }
+    }
+}
+
+/// The input that a result computed from column section `section` names: its digest, or the
+/// section itself for a column of a result, which has none (`docs/spec/eg-container.md` § 6).
+pub(super) fn column_input<S: ByteSource>(
+    file: &Container<S>,
+    section: &str,
+) -> Result<Option<Input>, HierarchyError> {
+    let digest = file.column_digest(section)?.map(|d| d.input(section));
+    Ok(digest.or_else(|| file.get(section).map(section_input)))
+}
+
+fn section_input(e: &Entry) -> Input {
+    Input {
+        name: e.name.to_string(),
+        bytes: e.len,
+        modified: None,
+        algorithm: SECTION_INPUT.to_owned(),
+        digest: Vec::from(e.hash),
     }
 }
