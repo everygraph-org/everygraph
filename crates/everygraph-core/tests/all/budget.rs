@@ -884,14 +884,33 @@ fn the_ledger_within_a_budget_is_the_largest_that_fits() {
     }
 }
 
-/// A user's budget raises the limit of the process's root, never lowers it.
+/// A user's budget raises the limit of the process's root, never lowers it; the pages are
+/// told each rise, and nothing when the limit stays.
 #[test]
 fn raising_a_limit_never_lowers_it() {
-    let root = Budget::new(1_000);
-    root.raise_to(500);
-    assert_eq!(root.limit(), 1_000);
-    root.raise_to(4_000);
-    assert_eq!(root.limit(), 4_000);
+    static TOLD: Rises = Rises(Mutex::new(Vec::new()));
+    let pages = Pages::new("rises", &Global).keeping(&TOLD);
+    let root = Budget::new(1_000).with_pages(pages);
+    for (to, limit) in [(500, 1_000), (1_000, 1_000), (4_000, 4_000), (4_000, 4_000)] {
+        root.raise_to(to);
+        assert_eq!(root.limit(), limit);
+    }
+    assert_eq!(*TOLD.0.lock().unwrap(), [4_000]);
+}
+
+/// Keeps nothing, and records the limits it is told.
+struct Rises(Mutex<Vec<u64>>);
+
+impl Kept for Rises {
+    fn bytes(&self) -> u64 {
+        0
+    }
+
+    fn give_back(&self, _: u64) {}
+
+    fn raised(&self, limit: u64) {
+        self.0.lock().unwrap().push(limit);
+    }
 }
 
 /// A [`Held`] value is freed while its reservation still covers it: the ledger shows the

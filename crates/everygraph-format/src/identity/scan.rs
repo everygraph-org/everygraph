@@ -13,11 +13,10 @@ use everygraph_core::{
     Reservation, par,
 };
 
+use super::counts::Counts;
 use super::hash::Leaf;
 use super::{GROUP, GROUPS_PER_TASK, MAX_READ, PURPOSE};
-use crate::adjacency::{
-    AdjacencyEvents, AdjacencyIndex, Decoder, InLists, InListsCounter, ListCounts, SLACK,
-};
+use crate::adjacency::{AdjacencyIndex, Decoder, InLists, InListsCounter, ListCounts, SLACK};
 use crate::container::Entry;
 use crate::container::layout::small;
 
@@ -26,7 +25,9 @@ use crate::container::layout::small;
 pub(crate) struct Scan {
     /// The counts of the lists for the `.stats` section.
     pub(crate) lists: ListCounts,
-    /// The sum of `pair(v, t)` times its stored events over every entry `t` of the list
+    /// The rows of the pairs: the sum of the multiplicities of the entries, modulo 2^64.
+    pub(crate) rows: u64,
+    /// The sum of `pair(v, t)` times its multiplicity over every entry `t` of the list
     /// of `v`.
     pub(crate) forward: u64,
     /// The sum of `pair(t, v)` over the same entries.
@@ -38,6 +39,7 @@ pub(crate) struct Scan {
 impl Scan {
     fn add(&mut self, other: Self) {
         self.lists.add(other.lists);
+        self.rows = self.rows.wrapping_add(other.rows);
         self.forward = self.forward.wrapping_add(other.forward);
         self.backward = self.backward.wrapping_add(other.backward);
         self.leaves.extend(other.leaves);
@@ -66,6 +68,8 @@ fn pair(u: u32, v: u32) -> u64 {
 pub(crate) enum Stop {
     /// A list is wrong: at this node, this.
     Bad(u32, &'static str),
+    /// The multiplicities of the pairs are wrong: at this node, this.
+    BadCounts(u32, &'static str),
     /// A buffer does not fit in the memory budget.
     Budget(InsufficientBudget),
     /// A buffer of this many bytes would pass the limit on a single allocation.
@@ -188,12 +192,12 @@ pub(super) fn group_starts(index: &AdjacencyIndex) -> Vec<u32> {
 }
 
 /// Decodes every list of an adjacency, in parallel by groups, and checks it: every
-/// neighbour below the node count, every list strictly increasing, the events whole.
+/// neighbour below the node count, every list strictly increasing, the counts whole.
 /// With `digest`, hashes each group too.
 pub(crate) fn scan<S: ByteSource + Sync>(
     index: &AdjacencyIndex,
     data: &Bytes<'_, S>,
-    events: Option<&AdjacencyEvents<'_>>,
+    counts: &Counts<'_, S>,
     memory: &Memory,
     Pass { digest, sums }: Pass,
 ) -> Result<(Scan, Reservation), Stop> {
@@ -217,16 +221,9 @@ pub(crate) fn scan<S: ByteSource + Sync>(
         let mut found = Scan::default();
         for g in groups {
             let group: Range<u32> = starts[g]..starts[g + 1];
-            // A parsed `.events` section has more events than entries.
-            let mut leaf = digest.then(|| Leaf::new(events.is_some()));
+            let mut leaf = digest.then(|| Leaf::new(counts.are_hashed()));
             let first = index.entry_offset(NodeId::new(group.start)).get();
-            let mut multiplicities = match events {
-                Some(e) => Some(
-                    e.multiplicities_from(first)
-                        .map_err(|_| Stop::Bad(group.start, "its events do not read"))?,
-                ),
-                None => None,
-            };
+            let mut next_count = counts.from(group.start, first)?;
             // A group holds about GROUP entries but for one long list, as a block of
             // the encoding does: its records are read at once.
             let range = index.data_range(group.clone());
@@ -262,10 +259,8 @@ pub(crate) fn scan<S: ByteSource + Sync>(
                         return Err(Stop::Bad(v, "its list is not strictly increasing"));
                     }
                     previous = Some(t);
-                    let m = match multiplicities.as_mut() {
-                        Some(m) => m.next().ok_or(Stop::Bad(v, "its events end early"))?,
-                        None => 1,
-                    };
+                    let m = next_count(v)?;
+                    found.rows = found.rows.wrapping_add(m);
                     if let Some(leaf) = &mut leaf {
                         leaf.entry(t, m);
                     }

@@ -14,11 +14,12 @@
 //!   structure of every adjacency — its index, every record, lists strictly increasing
 //!   with every neighbour below the node count; no self-loops and symmetric lists when
 //!   its provenance declares `self_loops` = `drop` and `directed` = `false` (spec § 6);
-//!   the `.events` section whole when the index announces one; the `.stats` section,
-//!   when there is one, whose every count is counted again from the lists (adjacency
-//!   spec § 3.3); and an in-adjacency (`<base>.in`) that is the transpose of its
-//!   out-adjacency, events included, with a `.events` section exactly when the
-//!   out-adjacency has one (adjacency spec § 5);
+//!   the `.events` section whole when the index announces one, or the column `edges` that
+//!   counts the rows of each pair of a graph built with `duplicates` = `sum`; the
+//!   `.stats` section, when there is one, whose every count is counted again from the
+//!   lists (adjacency spec § 3.3); and an in-adjacency (`<base>.in`) that is the
+//!   transpose of its out-adjacency, multiplicities included, with a `.events` section
+//!   exactly when the out-adjacency has one (adjacency spec § 5);
 //!   the graph identity its provenance gives, computed again from its lists (spec § 6);
 //!   and every property column (`docs/spec/eg-columns.md` § 7): its layout and
 //!   statistics under the names of § 6, its framing, every value, statistics that are
@@ -26,15 +27,16 @@
 //!   adjacency gives a scope `<adj>.pair` or `<adj>.event`, and what the build derives
 //!   from the events.
 //!
-//! Sections are hashed in parallel (`everygraph_core::par`), each in 1 MiB pieces unless
-//! the source is in memory or mapped. Lists are decoded in parallel by the groups of the
-//! graph identity ([`identity`](crate::identity)), a piece of a group at a time; from a
-//! source that is not mapped, each piece's bytes are read into a buffer reserved against
-//! the caller's [`Memory`], so the memory used is that of the largest pieces, not of the
-//! file; but a `.stats` record of version 2 has its in-lists counted again on one thread,
-//! with 8 bytes a node (adjacency spec § 5). Symmetry and transposition are compared
-//! through a sum of pair hashes, each times the pair's stored events, in constant memory
-//! per group. Each provenance record is decoded once.
+//! Sections are hashed in parallel (`everygraph_core::par`), each in pieces of at most
+//! 1 MiB unless the source is in memory or mapped. Lists are decoded in parallel by the
+//! groups of the graph identity ([`identity`](crate::identity)), a piece of a group at a
+//! time; from a source that is not mapped, the bytes of each piece, of a section or of a
+//! group, are read into a buffer reserved against the caller's [`Memory`], so the memory
+//! used is that of the largest pieces, not of the file; but a `.stats` record of version 2
+//! has its in-lists counted again on one thread, with 8 bytes a node (adjacency spec § 5).
+//! Symmetry and transposition are compared through a sum of pair hashes, each times the
+//! pair's multiplicity, in constant memory per group. Each provenance record is decoded
+//! once.
 //!
 //! The identifier dictionary (`ids.*`) is checked by `everygraph_ingest::ids`, which this
 //! crate does not depend on.
@@ -49,16 +51,26 @@ use everygraph_core::{ByteSource, Memory, MemoryKind, ReadError, Reservation, pa
 use crate::adjacency::{
     AdjacencyEvents, AdjacencyIndex, AdjacencyStats, DegreeProfile, FormatError, MAX_SECTION_BYTES,
 };
-use crate::container::layout::{self, BLOCK_USIZE, Block, HEADER_USED, MAGIC, padded, small};
-use crate::container::read::hash_range;
+use crate::columns::ColumnError;
+use crate::container::layout::{self, BLOCK_USIZE, Block, HEADER_USED, padded, small};
+use crate::container::read::{HASH_CHUNK, hash_range};
 use crate::container::{Container, ContainerError, Entry, GRAPH_ADJACENCY, Kind, MAX_TOC_BYTES};
-use crate::identity::{Bytes, Pass, Scan, Stop, graph_identity, in_lists, scan, whole};
+use crate::identity::{
+    Bytes, Counts, Pass, SUMMED_EVENTS, Scan, Stop, counts_section, graph_identity, hex, in_lists,
+    is_summed, scan, sections_hash, whole,
+};
 
 /// The largest section whose hash [`Depth::Fast`] checks.
 pub const FAST_SECTION_BYTES: u64 = 1 << 20;
 
 /// What the buffers of the structural check are reserved as.
 const PURPOSE: &str = "verify";
+
+/// What the buffers that read the sections to hash them are reserved as.
+const HASHES: &str = "section hashes";
+
+/// The least bytes of a section read at a time to hash it, where the memory holds no more.
+const LEAST_PIECE: usize = 1 << 12;
 
 /// How much of the file [`verify`] reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,7 +182,7 @@ pub fn verify<S: ByteSource + Sync>(
     report.generation = Some(file.generation());
     report.sections = file.entries().len();
     check_commit(&file, &mut report)?;
-    check_sections(&file, depth, &mut report)?;
+    check_sections(&file, depth, memory, &mut report)?;
     check_names(&file, &mut report);
     if depth == Depth::Deep {
         check_adjacencies(&file, memory, &mut report)?;
@@ -232,8 +244,8 @@ fn check_commit<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Resu
                         file.generation()
                     ),
                 });
-                if let Some(newer) = newer_table(source, head, file.generation())? {
-                    report.lost_generation = report.lost_generation.max(Some(newer));
+                if points_to_newer_table(file, head)? {
+                    report.lost_generation = file.generation().checked_add(1);
                 }
             }
         }
@@ -255,27 +267,29 @@ fn check_commit<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Resu
     Ok(())
 }
 
-/// The generation an invalid header block `head` names, when it is newer than
-/// `generation` and the table of contents it points to is in the file and matches its
-/// hash: a commit whose sections and table are whole, lost by its header block alone.
-fn newer_table<S: ByteSource>(
-    source: &S,
+/// Whether the table of contents that an invalid header block `head` points to is that of
+/// the commit after the one `file` reads as: it lies past that commit's end, where only a
+/// later commit writes (spec § 8), and matches its hash. Its sections and its table are
+/// whole, so its block alone lost it. The block's other fields may be the damaged ones:
+/// its magic is not asked for, nor its generation, which is the next one by the protocol.
+fn points_to_newer_table<S: ByteSource>(
+    file: &Container<S>,
     head: &[u8],
-    generation: u64,
-) -> Result<Option<u64>, ReadError> {
-    if head.len() < HEADER_USED || head[..8] != MAGIC {
-        return Ok(None);
+) -> Result<bool, ReadError> {
+    let source = file.source();
+    if head.len() < HEADER_USED {
+        return Ok(false);
     }
-    let (named, offset, len) = (u64_at(head, 24), u64_at(head, 48), u64_at(head, 56));
+    let (offset, len) = (u64_at(head, 48), u64_at(head, 56));
     let fits = offset
         .checked_add(len)
         .is_some_and(|end| end <= source.len());
-    if named <= generation || len > MAX_TOC_BYTES || !fits {
-        return Ok(None);
+    if offset < file.committed_len() || len > MAX_TOC_BYTES || !fits {
+        return Ok(false);
     }
     let mut toc = vec![0u8; small(len)];
     source.read_at(offset, &mut toc)?;
-    Ok((blake3::hash(&toc).as_bytes()[..] == head[64..96]).then_some(named))
+    Ok(blake3::hash(&toc).as_bytes()[..] == head[64..96])
 }
 
 /// Whether bytes `start..end` of `source` are zero (a range of at most one block).
@@ -289,6 +303,7 @@ fn is_zero<S: ByteSource>(source: &S, start: u64, end: u64) -> Result<bool, Read
 fn check_sections<S: ByteSource + Sync>(
     file: &Container<S>,
     depth: Depth,
+    memory: &Memory,
     report: &mut Report,
 ) -> Result<(), ReadError> {
     let mut chosen: Vec<&Entry> = file
@@ -297,9 +312,18 @@ fn check_sections<S: ByteSource + Sync>(
         .filter(|e| depth == Depth::Deep || e.len <= FAST_SECTION_BYTES)
         .collect();
     chosen.sort_by_key(|e| e.offset);
-    let found = par::map_ranges(chosen.len(), NonZeroUsize::MIN, |range| {
+    let mut held = Reservation::empty(memory, HASHES, MemoryKind::Anonymous);
+    let Some((one_by_one, piece)) = hash_pieces(file.source(), &chosen, &mut held) else {
+        report
+            .unchecked
+            .push("the hashes of the sections (not enough memory for their buffers)".to_owned());
+        return Ok(());
+    };
+    let grain = if one_by_one { chosen.len() } else { 1 };
+    let grain = NonZeroUsize::new(grain).unwrap_or(NonZeroUsize::MIN);
+    let found = par::map_ranges(chosen.len(), grain, |range| {
         range
-            .map(|i| check_section(file, chosen[i]))
+            .map(|i| check_section(file, chosen[i], piece))
             .collect::<Vec<_>>()
     });
     for (entry, outcome) in chosen.iter().zip(found.into_iter().flatten()) {
@@ -312,17 +336,42 @@ fn check_sections<S: ByteSource + Sync>(
     Ok(())
 }
 
-/// What is wrong with one section's bytes, if anything. Opening has checked that every
-/// section and its padding end before the table of contents, inside the file.
+/// The bytes of `sections` read at a time to hash them, and whether they are hashed one
+/// after another: a buffer on every thread, the largest that `held` can grow by, or one
+/// buffer of the least size; `None` when `held` cannot grow by that. A source in memory
+/// or mapped needs none.
+fn hash_pieces<S: ByteSource>(
+    source: &S,
+    sections: &[&Entry],
+    held: &mut Reservation,
+) -> Option<(bool, usize)> {
+    let copied = |e: &&&Entry| source.slice(e.offset..e.offset + e.len).is_none();
+    let Some(longest) = sections.iter().filter(copied).map(|e| e.len).max() else {
+        return Some((false, HASH_CHUNK));
+    };
+    let threads = par::sum_over_threads(|| Some(1)).unwrap_or(1);
+    let whole = small(longest.min(HASH_CHUNK as u64));
+    std::iter::successors(Some(whole), |&piece| {
+        (piece > LEAST_PIECE).then(|| (piece / 2).max(LEAST_PIECE))
+    })
+    .map(|piece| (false, piece))
+    .chain([(true, whole.min(LEAST_PIECE))])
+    .find(|&(one_by_one, piece)| {
+        let buffers = if one_by_one { 1 } else { threads };
+        held.try_grow(buffers * piece as u64).is_ok()
+    })
+}
+
+/// What is wrong with one section's bytes, if anything, read `piece` bytes at a time.
+/// Opening has checked that every section and its padding end before the table of
+/// contents, inside the file.
 fn check_section<S: ByteSource>(
     file: &Container<S>,
     entry: &Entry,
+    piece: usize,
 ) -> Result<Option<&'static str>, ReadError> {
     let source = file.source();
-    let hash = hash_range(source, entry.offset, entry.len).map_err(|e| match e {
-        ContainerError::Read(e) => e,
-        other => ReadError::Backend(other.into()),
-    })?;
+    let hash = hash_range(source, entry.offset, entry.len, piece)?;
     if hash != entry.hash {
         return Ok(Some("its bytes do not match its hash"));
     }
@@ -485,6 +534,31 @@ fn check_adjacency<S: ByteSource + Sync>(
             return Ok(None);
         }
     };
+    // Before anything is read by the entries that the index gives: a data part of its
+    // length has a byte or more for each, so that the work follows the length of the file.
+    let data = Bytes::of(file.source(), data_entry);
+    if data.len != index.data_bytes() {
+        let e = FormatError::Length {
+            expected: index.data_bytes(),
+            actual: data.len,
+        };
+        report.problem(Some(&data_name), e.to_string());
+        return Ok(None);
+    }
+    // A result's adjacency declares nothing.
+    let graph = declared.is_some();
+    let params = declared.and_then(|declared| {
+        let record = index_entry.provenance.as_ref()?;
+        declared
+            .entry(Arc::clone(record))
+            .or_insert_with(|| file.read_provenance(record).ok().map(|p| p.parameters))
+            .as_ref()
+    });
+    let summed = params.is_some_and(is_summed);
+    if summed && index.has_events() {
+        report.problem(Some(&index_name), SUMMED_EVENTS.to_string());
+        return Ok(None);
+    }
     let mut events_held = Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
     let events_bytes = match (index.has_events(), file.get(&events_name)) {
         (false, None) => None,
@@ -535,25 +609,39 @@ fn check_adjacency<S: ByteSource + Sync>(
         }
         None => None,
     };
-    let data = Bytes::of(file.source(), data_entry);
-    if data.len != index.data_bytes() {
-        let e = FormatError::Length {
-            expected: index.data_bytes(),
-            actual: data.len,
-        };
-        report.problem(Some(&data_name), e.to_string());
-        return Ok(None);
-    }
-    let graph = base == GRAPH_ADJACENCY;
+    let counts = match &events {
+        Some(events) => Counts::Events(events),
+        None if summed => {
+            match Counts::summed(file.source(), |n| file.get(n), base, index.entries()) {
+                Ok(counts) => counts,
+                Err(ColumnError::Read(e @ ReadError::Backend(_))) => return Err(e),
+                Err(e) => {
+                    let column = counts_section(base, summed);
+                    // Its record says that the graph has the column.
+                    let missing = file.get(&column).is_none();
+                    let section = if missing { &index_name } else { &column };
+                    report.problem(Some(section), e.to_string());
+                    return Ok(None);
+                }
+            }
+        }
+        None => Counts::One,
+    };
+    let identified = graph && base == GRAPH_ADJACENCY;
     let pass = Pass {
-        digest: graph && declared.is_some(),
+        digest: identified,
         sums: true,
     };
     // One value, whose fields drop in order: the scan, then its reservation.
-    let scanned = match scan(&index, &data, events.as_ref(), memory, pass) {
+    let scanned = match scan(&index, &data, &counts, memory, pass) {
         Ok(scanned) => scanned,
         Err(Stop::Bad(node, what)) => {
             report.problem(Some(&data_name), format!("node {node}: {what}"));
+            return Ok(None);
+        }
+        Err(Stop::BadCounts(node, what)) => {
+            let section = counts_section(base, summed);
+            report.problem(Some(&section), format!("node {node}: {what}"));
             return Ok(None);
         }
         Err(Stop::Budget(_) | Stop::TooLarge(_)) => {
@@ -563,20 +651,14 @@ fn check_adjacency<S: ByteSource + Sync>(
         Err(Stop::Read(e)) => return Err(e),
     };
     let scan = &scanned.0;
-    let Some(declared) = declared else {
+    if !graph {
         // A result's adjacency is an undirected graph whose loops are kept.
         if scan.forward != scan.backward {
             report.problem(Some(&data_name), "the lists are not symmetric");
         }
         return Ok(None);
-    };
+    }
     check_stats(file, base, (&index, &data), scan, memory, report)?;
-    let params = index_entry.provenance.as_ref().and_then(|record| {
-        declared
-            .entry(Arc::clone(record))
-            .or_insert_with(|| file.read_provenance(record).ok().map(|p| p.parameters))
-            .as_ref()
-    });
     let param = |key: &str| params.and_then(|p| p.get(key)).map(String::as_str);
     match param("self_loops") {
         Some("drop") if scan.lists.loops > 0 => report.problem(
@@ -604,34 +686,33 @@ fn check_adjacency<S: ByteSource + Sync>(
             )),
         }
     }
-    if graph {
+    if identified {
+        let made_for = |counts: Option<&Entry>| {
+            let sections = sections_hash(index_entry, data_entry, counts);
+            param("graph.sections") == Some(&*hex(&sections))
+        };
         match (param("directed"), param("graph")) {
             (_, None) if params.is_some() => report.problem(
                 Some(&index_name),
                 "its provenance holds no graph identity (`graph`)",
             ),
-            (_, Some(_))
-                if param("graph.sections")
-                    != Some(&*crate::identity::hex(&crate::identity::sections_hash(
-                        index_entry,
-                        data_entry,
-                        file.get(&events_name),
-                    ))) =>
-            {
+            (_, Some(_)) if summed && made_for(None) => report.unchecked.push(format!(
+                "{base}: the graph identity (an earlier version of Everygraph computed it, \
+                 without the rows of each pair; no result is served from this file until it is \
+                 built again from its input)"
+            )),
+            (_, Some(_)) if !made_for(file.get(&counts_section(base, summed))) => {
                 report.problem(
                     Some(&index_name),
                     "its provenance gives the identity of other sections (`graph.sections`)",
                 );
             }
             (Some(directed @ ("false" | "true")), Some(stored)) => {
-                let events = events
-                    .as_ref()
-                    .map_or(index.entries(), AdjacencyEvents::events);
                 let found = graph_identity(
                     u64::from(index.nodes()),
                     directed == "true",
                     index.entries(),
-                    events,
+                    scan.rows,
                     &scan.leaves,
                 );
                 if found.to_string() != stored {

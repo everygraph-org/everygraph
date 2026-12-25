@@ -12,9 +12,7 @@
 
 use everygraph_core::{ByteSource, Memory, MemorySource, ReadError};
 use everygraph_format::adjacency::encode;
-use everygraph_format::columns::{
-    Bits, ColumnError, ColumnSpec, ColumnType, MAX_LAYOUT_BYTES, Values,
-};
+use everygraph_format::columns::{Bits, ColumnError, ColumnSpec, ColumnType, Values};
 use everygraph_format::container::{
     Container, ContainerError, Domain, FACTS, Form, Input, Kind, Provenance, ResultKey, Role,
     SECTION_INPUT, Writer,
@@ -487,7 +485,10 @@ fn facts_take_no_part_in_the_lookup() {
     );
     assert!(
         key(&w, "op")
-            .describe(Domain::Nodes, [("x", Role::Value), ("x", Role::Node)])
+            .describe(
+                Domain::Nodes,
+                [("x", Role::Value), ("a", Role::Value), ("x", Role::Node)]
+            )
             .is_err()
     );
     assert!(
@@ -651,6 +652,29 @@ fn a_result_in_the_form_before_is_listed_and_never_served() {
     assert!(deep(w.sink()).is_intact());
 }
 
+/// A result of the form before has no column: `verify` finds one under its name, and does
+/// not take the column of the result named after it for its own.
+#[test]
+fn a_column_beside_the_typed_values_of_a_result_is_found() {
+    let mut w = graph();
+    let key = key(&w, "count");
+    let name = key.section_name().unwrap();
+    w.add_result(&key, &Provenance::default(), &[3.0_f64])
+        .unwrap();
+    w.add_section(&format!("{name}.x/arrow/a"), Kind::PRIVATE, b"", None)
+        .unwrap();
+    w.commit().unwrap();
+    let beside = |w: &Writer<Mem>| {
+        let found = deep(w.sink()).problems;
+        found.iter().any(|p| p.what.contains("typed values beside"))
+    };
+    assert!(!beside(&w));
+    w.add_section(&format!("{name}/arrow/a"), Kind::PRIVATE, b"", None)
+        .unwrap();
+    w.commit().unwrap();
+    assert!(beside(&w));
+}
+
 /// A descriptor of a later version (a domain, a role or a parameter under `schema.` this
 /// reader does not know) is listed and left unchecked, never reported as damage; a result
 /// whose record cannot be read is listed as damaged, and the others are still listed.
@@ -808,7 +832,7 @@ fn a_section_under_a_result_that_is_not_its_column_is_found() {
         nullable: false,
         data: Data::U32((0..N).map(Some).collect()),
     }];
-    for rest in ["", "arrow", "arrow/y", "layout/x/z", "zz"] {
+    for rest in ["", "arrow", "arrow/a", "arrow/y", "layout/x/z", "zz"] {
         let mut w = graph();
         let k = described(&w, "op", Domain::Nodes, &cols);
         write(&mut w, &k, &cols, &[]);
@@ -890,7 +914,7 @@ fn a_null_group_key_of_a_rows_result_is_found() {
 }
 
 /// A column of a stored result is read only when both its sections are the result's:
-/// a layout of another record is refused, not read; a layout of exactly 16 MiB is read
+/// a layout of another record is refused, not read; a layout of exactly 64 KiB is read
 /// (and refused as no layout), one byte more refused unread. Column errors become the
 /// container's errors of the same kind.
 #[test]
@@ -927,14 +951,14 @@ fn a_column_of_a_result_is_read_only_from_its_own_sections() {
         w.set_provenance(name, Some("provenance/other")).unwrap();
     });
     assert!(e.contains("another record"), "{e}");
-    for (len, over) in [(MAX_LAYOUT_BYTES, false), (MAX_LAYOUT_BYTES + 1, true)] {
+    for (len, over) in [(64 << 10, false), ((64 << 10) + 1, true)] {
         let e = column_error(&|w, name, record| {
             w.remove(name).unwrap();
-            let garbage = vec![0; usize::try_from(len).unwrap()];
+            let garbage = vec![0; len];
             w.add_section(name, Kind::COLUMN_LAYOUT, &garbage, Some(record))
                 .unwrap();
         });
-        assert_eq!(e.contains("a layout over 16 MiB"), over, "{len}: {e}");
+        assert_eq!(e.contains("over 64 KiB"), over, "{len}: {e}");
         assert!(!e.is_empty());
     }
     let invalid = ContainerError::from(ColumnError::Invalid("why"));
@@ -946,17 +970,16 @@ fn a_column_of_a_result_is_read_only_from_its_own_sections() {
 }
 
 /// The statistics of a column of node ids are read when the deep check looks for an id
-/// past the last node: one of exactly 16 MiB is read (and refused as no statistics),
-/// one byte more is refused unread.
+/// past the last node, and a section of another length than a record's is refused unread.
 #[test]
-fn the_statistics_of_node_ids_are_read_up_to_16_mib() {
+fn the_statistics_of_node_ids_have_the_length_of_a_record() {
     let cols = [Col {
         name: "node",
         role: Role::Node,
         nullable: false,
         data: Data::U32(vec![Some(0)]),
     }];
-    for (len, over) in [(MAX_LAYOUT_BYTES, false), (MAX_LAYOUT_BYTES + 1, true)] {
+    for (len, other) in [(112, false), (111, true), (113, true)] {
         let mut w = graph();
         let k = described(&w, "op", Domain::Rows, &cols);
         write(&mut w, &k, &cols, &[]);
@@ -966,19 +989,57 @@ fn the_statistics_of_node_ids_are_read_up_to_16_mib() {
             .unwrap();
         let (name, record) = (stats.name.to_string(), stats.provenance.clone());
         w.remove(&name).unwrap();
-        let garbage = vec![0; usize::try_from(len).unwrap()];
-        w.add_section(&name, Kind::COLUMN_STATS, &garbage, record.as_deref())
+        w.add_section(&name, Kind::COLUMN_STATS, &vec![0; len], record.as_deref())
             .unwrap();
         w.commit().unwrap();
-        let problems: Vec<String> = deep(w.sink())
-            .problems
-            .into_iter()
-            .map(|p| p.what)
-            .collect();
-        assert!(!problems.is_empty());
-        let named = problems
-            .iter()
-            .any(|p| p.contains("a statistics section over 16 MiB"));
-        assert_eq!(named, over, "{len}: {problems:?}");
+        let problems = deep(w.sink()).problems;
+        // The section is a column's too, whose own check names the section.
+        let mut of_result = problems.iter().filter(|p| {
+            let slashes = |s: &str| s.matches('/').count();
+            p.section.as_deref().is_some_and(|s| slashes(s) == 2)
+        });
+        let found = of_result.next().expect("no statistics");
+        assert_eq!(found.what.contains("not 112 bytes"), other, "{problems:?}");
+    }
+}
+
+/// A column of a result has as many batches as a layout of 64 KiB holds, and no more:
+/// the writer refuses what no reader would read.
+#[test]
+fn a_column_of_a_result_has_the_batches_a_reader_accepts() {
+    let cols = [Col {
+        name: "x",
+        role: Role::Value,
+        nullable: false,
+        data: Data::U32(Vec::new()),
+    }];
+    // The header (80 bytes), the name (8) and 40 bytes a batch.
+    let most = ((64 << 10) - 88) / 40;
+    for (batches, fits) in [(most, true), (most + 1, false)] {
+        let mut w = graph();
+        let k = described(&w, "op", Domain::Pairs, &cols);
+        w.begin_result(&k, &Provenance::default()).unwrap();
+        let spec = ColumnSpec {
+            batch_rows: 8,
+            ..ColumnSpec::new("x", ColumnType::UInt32, 8 * batches)
+        };
+        match w.result_column(&k, &spec) {
+            Ok(mut column) => {
+                assert!(fits, "{batches}");
+                for _ in 0..batches {
+                    column.write_batch(&[Values::U32(&[7; 8])], &[]).unwrap();
+                }
+                column.finish().unwrap();
+            }
+            Err(e) => {
+                assert!(!fits && matches!(e, ColumnError::TooLarge(_)), "{e}");
+                continue;
+            }
+        }
+        w.commit().unwrap();
+        let file = file_of(&w);
+        let found = file.find_columns(&k).unwrap().unwrap();
+        assert_eq!(found.column("x").unwrap().layout().rows(), 8 * batches);
+        assert!(deep(w.sink()).is_intact());
     }
 }

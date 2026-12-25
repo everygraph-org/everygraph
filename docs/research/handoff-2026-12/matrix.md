@@ -41,7 +41,7 @@ pull request. Where the tree gives a wrong result, the row says so and names the
 | Directed, undirected | implemented | one flag per file; `graph-semantics.md` § 2 |
 | Weighted | partly | a weight from a file becomes a 64-bit float: 9007199254740993 is stored as 9007199254740992. The format holds integers and decimals to 256 bits; the input is #839. An operation refuses a weight column until #440 |
 | Parallel edges, kept one by one | implemented | `duplicates="events"`; `.events`, ADR 0028 |
-| Parallel edges, summed | partly | `duplicates="sum"` stores the count, and PageRank and communities weigh a pair by it. Two graphs that differ only in the counts have one identity: #936 |
+| Parallel edges, summed | implemented | `duplicates="sum"` stores the count, and PageRank and communities weigh a pair by it; the graph identity covers it (`eg-container.md` § 6) |
 | Self-loops | implemented | `self_loops="keep"`, § 6 |
 | Mixed (some edges directed) | by convention | two opposite arcs that a column marks (#839 brings the column in); `num_edges` counts them twice, and so do weighted degrees and communities with the default weight (ADR 0038) |
 | Bipartite, no identifier on both sides | implemented | a plain graph; the validation matrix has one (`bench/matrix.toml`) |

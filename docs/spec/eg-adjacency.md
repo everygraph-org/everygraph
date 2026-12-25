@@ -401,7 +401,11 @@ hierarchy) has the same three sections with kinds 11, 12 and 13 instead of 2, 3 
 and the same rules between them (`eg-container.md` § 6, "Parts of a result"); on a directed graph, the out- and in-adjacency both have a `.events`
 section or neither has, and their `events` are equal (each event lies once in each);
 every per-event column has `events` rows, or `entries` rows when there is no `.events`
-section. A section named `<adj>.stats` has container kind 14, beside an `<adj>.index` of
+section. In a graph that sums its duplicates (`eg-container.md` § 6, "The multiplicity")
+neither adjacency has a `.events` section, and the pairs of each are counted in its column
+`edges`, each at least 1. `everygraph verify --deep` checks that a pair has one multiplicity, whether of
+events or of counts, in the out- and the in-adjacency of a directed graph and in the lists
+of both ends of an undirected one. A section named `<adj>.stats` has container kind 14, beside an `<adj>.index` of
 kind 2, and a section of kind 14 is named so; the adjacency of a result has none.
 
 Decoding: every read stays inside the data, and a record whose words do not end exactly

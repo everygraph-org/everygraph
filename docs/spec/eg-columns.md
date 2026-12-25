@@ -354,10 +354,11 @@ compares them byte for byte with the stored ones, and computes the column's dige
 (`eg-container.md` § 6) and compares it with the one its record gives. A column of scope `<adj>.pair` or
 `<adj>.event` whose adjacency is not in the file is an error; a column of an
 in-adjacency must have the statistics of the same column of its out-adjacency, whose
-values it holds in its own order. And it checks what the
+values it holds in its own order. The column `edges` of a graph that sums its duplicates
+is checked pair by pair, with the lists (`eg-adjacency.md` § 5). And it checks what the
 build derives: `multiplicity.max` against the largest `ev[e + 1] − ev[e]` of the
-adjacency, or under `duplicates="sum"` the largest `edges`; there, `edges ≥ 1` and
-`first ≤ last` on every row (`everygraph_format::verify`).
+adjacency, or under `duplicates="sum"` the largest `edges`; there, `first ≤ last` on every
+row (`everygraph_format::verify`).
 
 ## 8. Versions
 
@@ -369,7 +370,8 @@ different default `R` included) changes the golden bytes of
 `crates/everygraph-format/tests/all/columns.rs`, and needs a new version.
 
 The container kinds are 7 (column), 8 (layout) and 9 (statistics), all defined in
-container version 1.0. No column enters the graph identity. Each column has a digest of
+container version 1.0. No column enters the graph identity but `edges` of a graph that
+sums its duplicates (`eg-container.md` § 6, "The multiplicity"). Each column has a digest of
 its values (`eg-container.md` § 6, "Column digests"), which the results that read it
 name: the batch row count, the order of a dictionary's strings, the layout and the
 statistics do not change it.

@@ -14,12 +14,13 @@
 //!   stored form, which a file `verify` calls intact must give) read, and compacted into
 //!   a copy that verifies;
 //! - 3: a decision seed: the first half of the input is a list of writer operations that
-//!   build a valid file (a graph with its statistics, identity and column digests,
-//!   results in their stored form, of three domains with facts and nulls, some that
-//!   read a column), the second half damages it. `verify --deep` agrees with the
-//!   identity and digests the writer recorded and finds nothing in its results; a deep `verify` that calls the damaged file intact must read
-//!   every section as it was written; and the damaged file goes through mode 2, which
-//!   reaches `verify_all` and `compact` on real files.
+//!   build a valid file (a graph with its statistics, identity and column digests, its
+//!   duplicates summed or not, results in their stored form, of three domains with facts
+//!   and nulls, some that read a column), the second half damages it. `verify --deep`
+//!   agrees with the identity and digests the writer recorded and finds nothing in its
+//!   results; a deep `verify` that calls the damaged file intact must read every section
+//!   as it was written; and the damaged file goes through mode 2, which reaches
+//!   `verify_all` and `compact` on real files.
 
 use std::collections::BTreeMap;
 
@@ -41,7 +42,8 @@ pub const TARGET: Target = Target {
     run,
     // Work: sections and section bytes read back. A pass reads each section once, and
     // a target reads a file at most five times. A file is the input (mode 2), or has at
-    // most ten sections of at most 255 × 37 bytes (mode 3), under 128 KiB, and what its
+    // most ten sections of at most 255 × 37 bytes (mode 3) and the column of 25 counts of
+    // a summed graph, in 4 batches, together under 128 KiB, and what its
     // results append: each operation of 4 bytes appends at most three columns with a
     // record, under 64 KiB with their 4 KiB pages, so 16 KiB per input byte. Heap: about
     // four copies of that file, and the maps of its sections.
@@ -289,7 +291,8 @@ fn build(ops: &[u8]) -> Vec<u8> {
 }
 
 /// The graph `adjacency.out` (lists from `op`) and a column of its nodes, with the
-/// identity and the digest the build records.
+/// identity and the digest the build records; when `op` says so, one that sums its
+/// duplicates, whose pairs are counted in the column `edges`, in batches of 8.
 fn graph(w: &mut Writer<Mem>, op: &[u8]) -> Result<(), ContainerError> {
     if w.get("adjacency.out.index").is_some() {
         return Ok(());
@@ -330,6 +333,20 @@ fn graph(w: &mut Writer<Mem>, op: &[u8]) -> Result<(), ContainerError> {
     write_column(w, "nodes", &spec, &values[..], None).expect("a column in memory");
     let mut record = Provenance::default();
     record.parameters.insert("directed".into(), "true".into());
+    if op[1] >= 128 {
+        let rows: Vec<u64> = (0..index.entries())
+            .map(|e| 1 + (u64::from(op[3]) >> (e % 8)) % 4)
+            .collect();
+        let spec = ColumnSpec {
+            batch_rows: 8,
+            ..ColumnSpec::new("edges", ColumnType::UInt64, index.entries())
+        };
+        write_column(w, "adjacency.out.pair", &spec, &rows[..], None).expect("a column in memory");
+        let duplicates = [("duplicates", "sum"), ("self_loops", "keep")];
+        record
+            .parameters
+            .extend(duplicates.map(|(k, v)| (k.to_owned(), v.to_owned())));
+    }
     match identity::seal(w, "provenance/ingest", record, true, &Memory::unlimited()) {
         Err(DigestError::Container(e)) => Err(e),
         other => {

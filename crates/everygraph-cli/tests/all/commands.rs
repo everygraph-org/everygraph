@@ -1945,7 +1945,7 @@ fn keyed_graph(
         w.add_section(name, kind, bytes, None).unwrap();
     }
     // The graph identity, as the build records it.
-    let digests = identity::compute(w.sink(), w.entries(), false, &Memory::unlimited());
+    let digests = identity::compute(w.sink(), w.entries(), (false, false), &Memory::unlimited());
     record.parameters.extend(digests.unwrap().parameters());
     w.add_provenance("provenance/ingest", &record).unwrap();
     for name in ["adjacency.out.index", "adjacency.out.data"] {
