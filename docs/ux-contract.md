@@ -634,9 +634,9 @@ Rules for the lines:
     page cache under an earlier open can hold the index that its reserve does not count.
     Nor does a plan count the page tables of what a point query, an export or a view
     read through the map outside a call, or, after a kept result is served, the index
-    of that result's bytes. Nor does a plan on one graph count what the calls on another
-    open graph left held: a call on the second graph can be admitted into those bytes,
-    and the process can then hold more than its budget. A file system that serves a
+    of that result's bytes. The ledger holds what the calls on an open graph left held,
+    once for all of them and until the graph is closed, so a call on another graph is
+    never admitted into those bytes. A file system that serves a
     direct open through the page cache (ext4 with `data=journal`, fs-verity, inline
     data, or fscrypt without inline encryption; btrfs for compressed extents; f2fs for
     compressed, verity or inline-data files and fscrypt without inline encryption) is not
@@ -793,7 +793,8 @@ Plan for components() on transfers.eg
 ```
 
 - The headline names the operation, the graph, and the parameters set away from their
-  defaults (`plan.given`), a node as it was typed and a flag by its name (`— strong`);
+  defaults (`plan.given`), a node as it was typed and a flag by its name (`— strong`),
+  and the weight column that is read, the default one too (`— weighted by value`);
   past 80 columns it breaks after a comma and goes on at column 3.
 - `fits` gives the peak against the budget and where the budget came from, where it can
   be changed: `(default)`, `(memory=)` in Python, `(--memory)` on the command line,
@@ -2786,7 +2787,8 @@ Nothing was changed.
   `InsufficientDisk`) or free machine memory; `machine_memory_bytes` the machine's
   memory in all; `holds`, for `OutputExists`, what the file in the way holds (`other
   graph` or `not ours`); `column`, for an `InvalidInput` about a column rather than
-  rows, the column's name. Every way forward has the same three keys in every document:
+  rows, or an `Unsupported` for a column that the graph does not hold, the column's name.
+  Every way forward has the same three keys in every document:
   `command` (what the command line shows under `Ways forward:` — an option alone, a
   whole command, or a phrase, as in M-2), `python` (the same for Python) and `note`
   (its consequence, possibly empty), and may carry `needs_bytes`. In Python
@@ -2804,7 +2806,9 @@ Nothing was changed.
   `scratch_in_memory` where its scratch counts against the budget, P-18),
   `above_machine` (P-16: `asked_bytes`, `free_bytes`,
   `default_bytes`), `cannot` (`Unsupported`: the entry's own `reason`, `declared`, or
-  the engine's reason by name; `InvalidInput`: what the weight column `column` holds that
+  the engine's reason by name, with `no_property` the graph's `columns` that the call could
+  read in place of `column`, the nearest name first; `InvalidInput`: what the weight
+  column `column` holds that
   no weight may be, `negative_weights`, `nan_weights`, `infinite_weights`,
   `weights_too_large` or `weights_too_small`, a total out of range, or
   `weights_too_far_apart`, found by the run; `docs/spec/graph-semantics.md` § 2.7) and
@@ -3022,6 +3026,7 @@ Nothing was changed.
             "lacks_in_lists", "lacks_projection", "lacks_property"
           ]
         },
+        "columns": {"type": "array", "items": {"type": "string"}},
         "ways": {"type": "array", "items": {"$ref": "#/$defs/way_data"}}
       }
     },
@@ -3036,7 +3041,7 @@ Nothing was changed.
           "required": ["kind"],
           "properties": {
             "kind": {
-              "enum": ["budget", "machine", "default", "lighter", "instead"]
+              "enum": ["budget", "machine", "default", "lighter", "parameters"]
             },
             "memory_bytes": {"$ref": "#/$defs/count"},
             "threads": {"type": "integer", "minimum": 1},

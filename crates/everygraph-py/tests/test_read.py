@@ -737,14 +737,6 @@ def test_weight_and_time_columns_are_read_and_part_of_the_graph(tmp_path, capsys
     assert again._info.get("cached")
     with pytest.raises(eg.OutputExists):
         eg.read(path, out=tmp_path / "t.eg", weight="at", progress=False)
-    # The operations do not read weight columns yet: asking for one is refused, not ignored.
-    # A count of distinct neighbors reads none, so `degrees` runs, as the command's does.
-    with pytest.raises(eg.Unsupported):
-        g.pagerank(progress=False)
-    with pytest.raises(eg.Unsupported):
-        g.degrees(weight="value", progress=False)
-    assert pa.table(g.degrees(progress=False)).num_rows == 3
-    assert pa.table(g.degrees(weight=False, progress=False)).num_rows == 3
 
 
 def test_a_weight_column_named_like_a_stored_one_is_refused(tmp_path):

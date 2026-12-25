@@ -470,9 +470,10 @@ fn every_entry_declares_what_the_engine_reads() {
         Representation::Degrees => (3, Some(false)),
         Representation::Events => (4, None),
         Representation::Property => (5, None),
-        Representation::Own(_) => (6, None),
+        Representation::Values => (6, None),
+        Representation::Own(_) => (7, None),
     };
-    assert_eq!(Representation::ALL.len(), 6);
+    assert_eq!(Representation::ALL.len(), 7);
     for (i, rep) in Representation::ALL.into_iter().enumerate() {
         let (at, kept) = place(rep);
         assert_eq!(at, i);

@@ -154,7 +154,7 @@ pub(crate) fn plan(
         force: asked.force,
         ..Request::default()
     };
-    let own = g.held() + session.held_bytes();
+    let own = g.held() + session.ledger_bytes();
     let machine = everygraph_host::machine(g.path().and_then(Path::parent));
     parts
         .plan(op, session, request, (graph::root(), own), &machine)
@@ -170,7 +170,7 @@ pub(crate) fn plan(
 /// Bytes the process's ledger holds for other graphs and other calls than `g` and its
 /// session, beside the process's own part of the reserve.
 pub(crate) fn held_elsewhere(g: &Shared, session: &Session) -> u64 {
-    let own = g.held() + session.held_bytes() + everygraph_core::PROCESS_RESERVE;
+    let own = g.held() + session.ledger_bytes() + everygraph_core::PROCESS_RESERVE;
     graph::root().used().saturating_sub(own)
 }
 

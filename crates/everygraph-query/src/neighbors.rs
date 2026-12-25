@@ -129,7 +129,7 @@ pub struct Degrees {
     /// Distinct neighbours in either direction, a kept loop counted twice.
     pub degree: SegVec<u32>,
     /// The sum of the weight over the pairs, a kept loop's twice, when the graph has a
-    /// weight: as `everygraph_kernels::degrees::strengths` sums it.
+    /// weight: the column `weighted` of the operation `degrees`.
     pub weighted: Option<SegVec<f64>>,
 }
 

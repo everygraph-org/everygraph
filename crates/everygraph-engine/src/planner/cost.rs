@@ -335,6 +335,8 @@ struct Reader<'a> {
     /// Bytes of the compressed data parts that hold those lists.
     data: u64,
     counts: Counts,
+    /// Whether it reads the values of its entries as its scan goes on.
+    values: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -369,6 +371,7 @@ impl<'a> Reader<'a> {
                 weighted: on.weighs.read_by(needs, merged),
                 workers: on.threads.get() as u64,
             },
+            values: needs.uses(Representation::Values),
             on,
             graph,
             inn,
@@ -458,8 +461,12 @@ impl<'a> Reader<'a> {
         }
         let mut state: Vec<PlanHolder> = holders.iter().map(plan).collect();
         state.push(PlanHolder::upper("partial values", partials));
+        let threads = self.on.threads.get();
+        if self.values && self.on.weighs != Weighs::One {
+            let buffers = weights::buffers(self.on.weighs, threads, None);
+            state.push(PlanHolder::upper("weight buffers", buffers));
+        }
         if self.counts.weighted {
-            let threads = self.on.threads.get();
             let lists = self.merged.then(|| union_buffers(self.on.graph, threads));
             // They are given back before the kernel holds the rest of its state, so they
             // count for what they hold above it.

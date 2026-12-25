@@ -90,10 +90,10 @@ fn run_failing(
     };
     let ask = session
         .request(&heap, request(PLENTY, force))
-        .within(root, held + session.held_bytes());
+        .within(root, held + session.ledger_bytes());
     let plan = planner::plan(op, &graph, &machine(), &ask).unwrap();
     let grant = plan.admit(root, session).unwrap();
-    let before = session.held_bytes();
+    let before = (session.held_bytes(), session.ledger_bytes());
     let failing = Failing::new(Arc::clone(grant.budget()), k);
     let memory = failing.memory();
     let lists = s.lists(grant.plan().regime() == Regime::Mapped);
@@ -120,14 +120,15 @@ fn run_failing(
                 !failing.hook.failed() || elastic,
                 "{what}: reservation {k} was refused"
             );
-            assert_eq!(root.used(), baseline + session.held_bytes(), "{what}");
+            assert_eq!(root.used(), baseline + session.ledger_bytes(), "{what}");
             Some(bits)
         }
         Err(e) => {
             assert!(failing.hook.failed(), "{what} at {k}: {e}");
             assert!(refused_reservation(&e), "{what} at {k}: {e:?}");
-            assert_eq!(session.held_bytes(), before, "{what} at {k}");
-            assert_eq!(root.used(), baseline + before, "{what} at {k}");
+            let after = (session.held_bytes(), session.ledger_bytes());
+            assert_eq!(after, before, "{what} at {k}");
+            assert_eq!(root.used(), baseline + before.1, "{what} at {k}");
             None
         }
     }
@@ -200,7 +201,8 @@ fn a_run_whose_kth_reservation_is_refused_leaves_no_trace() {
 
 /// A run that panics leaves no trace either: in a phase, on a thread of its pool, and
 /// in the host's part, once it has built what its session would keep. The session drops
-/// what the run built while the panic unwinds, and the ledger is back at its start.
+/// what the run built while the panic unwinds, and the ledger is back at its start, with
+/// what the run left held of the graph file.
 #[test]
 fn a_run_that_panics_leaves_no_trace() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -239,7 +241,8 @@ fn a_run_that_panics_leaves_no_trace() {
             let mut session = Session::new();
             assert!(run(&mut session, Some(panic_in)).is_err(), "{name}");
             assert_eq!(session.held_bytes(), 0, "{name} in {panic_in}");
-            assert_eq!(root.used(), baseline, "{name} in {panic_in}");
+            let left = session.ledger_bytes();
+            assert_eq!(root.used(), baseline + left, "{name} in {panic_in}");
         }
     }
     assert_eq!(built, 3);

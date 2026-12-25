@@ -30,7 +30,7 @@ class Operations:
             personalize: restart at these nodes only; such a result is not kept in the file
             precision: 64-bit or 32-bit state
             tol: stop when the sum of absolute changes is below it, not scaled by the number of nodes (unlike NetworkX); at least 0
-            weight: True: a pair counts its edges. False: each pair counts 1. Weight columns are not read yet: a named column, or the graph's own with True, is refused
+            weight: a column of the edges, whose sum over a connected pair is its weight. True: the weight column that the graph was read with, or without one its number of edges. False: every connected pair counts 1
 
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """
@@ -54,7 +54,7 @@ class Operations:
             resolution: larger gives more, smaller communities; between 0 and 8191
             objective: what is maximized: modularity, or the Constant Potts Model
             iterations: iterations of Leiden; at least 1
-            weight: True: a pair counts its edges. False: each pair counts 1. Weight columns are not read yet: a named column, or the graph's own with True, is refused
+            weight: a column of the edges, whose sum over a connected pair is its weight. True: the weight column that the graph was read with, or without one its number of edges. False: every connected pair counts 1
             deterministic: the same communities at any thread count; false is faster and changes from run to run
             seed: seeds the visiting order, the sub-rounds and the ties; at least 0
 
@@ -112,17 +112,19 @@ class Operations:
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """
 
-    def degrees(self, *, nodes: Nodes | None = None, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
+    def degrees(self, nodes: Nodes | None = None, *, weight: bool | str = True, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
         """The edges at each node, a kept loop counted twice; on a directed graph, the edges out of it, and when the file holds the in-lists also into it and its neighbours either way.
 
-        Columns: `node`, `degree`.
-        On a directed graph: `node`, `in_degree`, `out_degree`, `degree`.
+        Columns: `node`, `degree`, `weighted`.
+        On a directed graph: `node`, `in_degree`, `out_degree`, `degree`, `weighted`.
             degree: the neighbours of the node, in either direction
+            weighted: with a weight column, its sum over the edges at the node, a kept loop counted twice
             in_degree: the edges into the node
             out_degree: the edges out of the node
 
         Parameters:
             nodes: the nodes given, in that order; every node when left out
+            weight: a column of the edges, whose sum at each node is the column `weighted`. True: the weight column that the graph was read with, if it has one. False: no column is read
 
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """

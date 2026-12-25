@@ -967,6 +967,7 @@ fn run_call(called: Called, regime: Regime, input: &Input, memory: &Memory) -> R
             .zip(inn.as_ref())
             .map(|(i, d)| (i, d as &(dyn ByteSource + Sync))),
         events: [0, 1].map(|i| events[i].as_ref().map(|(e, _)| e)),
+        pairs: None,
         directed: graph.directed(),
     };
     let mut session = Session::new();

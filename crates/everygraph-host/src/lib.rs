@@ -39,17 +39,20 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use everygraph_core::{
-    Budget, ByteSource, Memory, MemoryProbe, NoDirect, ReadError, ReadModes, Reservation, par,
+    Budget, ByteSource, Memory, MemoryError, MemoryProbe, NoDirect, ReadError, ReadModes,
+    Reservation, par,
 };
 use everygraph_format::adjacency::AdjacencyEvents;
 use everygraph_format::container::{Container, ContainerError, Provenance, Section, Writer};
 use everygraph_ingest::graph::{Graph, OpenError, Stats};
 use everygraph_io::{FileRange, FileSink, FileSource, MmapSource};
+use everygraph_kernels::edge_map::Error as KernelError;
 use everygraph_kernels::operation::Representation;
 
 use everygraph_engine::hints::Hints;
 use everygraph_engine::planner::{self, Machine, Plan, Refusal, Request};
 use everygraph_engine::run::{self, Call, FileAdjacency, RunError, Session, Table};
+use everygraph_engine::weights::PairColumns;
 
 /// Why the file at a path could not be mapped.
 #[derive(Debug)]
@@ -155,6 +158,8 @@ pub struct GraphFile<S: ByteSource> {
     graph: Graph<S>,
     /// The statistics of its adjacencies, which the planner reads, held in its budget.
     _stats: (Stats, Option<Stats>),
+    /// Its columns with a number per pair, held in its budget.
+    pairs: PairColumns,
     /// What the planner reads of it, but whether it keeps a result and what the page
     /// cache holds.
     facts: planner::GraphFacts,
@@ -197,6 +202,11 @@ impl<S: ByteSource + Sync> GraphFile<S> {
         let (stats, in_stats) =
             par::in_call(|| Ok::<_, OpenError>((graph.stats(memory)?, graph.in_stats(memory)?)))
                 .map_err(|e| OpenError::Read(ReadError::Backend(Box::new(e))))??;
+        let pairs = PairColumns::of(graph.container(), memory).map_err(|e| match e {
+            RunError::Kernel(KernelError::Memory(MemoryError::Budget(e))) => OpenError::Budget(e),
+            RunError::Stored(e) => e.into(),
+            e => OpenError::Read(ReadError::Backend(e.to_string().into())),
+        })?;
         let shown = disk.as_ref().map(|(p, _)| p.display().to_string());
         let bytes = graph.container().source().len();
         let mut facts = planner::GraphFacts {
@@ -208,6 +218,7 @@ impl<S: ByteSource + Sync> GraphFile<S> {
         if let (Some(inn), Some(in_stats)) = (graph.in_index(), &in_stats) {
             facts = facts.with_in(inn, &in_stats.profile);
         }
+        facts = facts.with_pairs(&pairs);
         let (path, disk) = match disk {
             Some((path, file)) => {
                 let data = graph.data().map_err(OpenError::from)?;
@@ -221,6 +232,7 @@ impl<S: ByteSource + Sync> GraphFile<S> {
         Ok(Self {
             graph,
             _stats: (stats, in_stats),
+            pairs,
             facts,
             path,
             disk,
@@ -350,8 +362,9 @@ pub struct DataParts<'a, S: ByteSource> {
 
 impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
     /// The parts of `file` that `op` reads, with its events held under `memory`, the
-    /// graph's budget. `results` is the file read again for the results committed since
-    /// it was opened; a file replaced by another graph keeps none of this one.
+    /// graph's budget. `results` is the same file read again ([`GraphFile::reread`]), for
+    /// the results committed since it was opened; another graph written over it keeps none
+    /// of this one.
     ///
     /// # Errors
     ///
@@ -434,6 +447,7 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
                 .zip(self.inn.as_ref())
                 .map(|(i, d)| (i, d as &(dyn ByteSource + Sync))),
             events: [0, 1].map(|i| self.events[i].as_ref().map(|(e, _)| e)),
+            pairs: Some(&self.file.pairs),
             directed: graph.directed(),
         }
     }
@@ -459,8 +473,11 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
         let lists = self.lists();
         let mut facts = self.file.facts.clone();
         facts.stored = self.file.stream().map(|s| planner::Stored::of(s));
-        facts.hints = Hints::of(lists.file, graph.directed(), graph.nodes())
-            .map_err(|e| PlanError::Run(RunError::Stored(e)))?;
+        facts.hints = Hints {
+            pairs: std::mem::take(&mut facts.hints.pairs),
+            ..Hints::of(lists.file, graph.directed(), graph.nodes())
+                .map_err(|e| PlanError::Run(RunError::Stored(e)))?
+        };
         match self.call {
             Some((budget, after)) => {
                 facts.opened = budget.peak();

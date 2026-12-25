@@ -37,7 +37,7 @@ fn the_smallest_budget_is_the_one_of_the_fewest_threads() {
     let ways: Vec<(Change, WayNote, Option<u64>)> = r
         .ways_forward
         .iter()
-        .map(|w| (w.change, w.note, w.needs_bytes))
+        .map(|w| (w.change.clone(), w.note, w.needs_bytes))
         .collect();
     let budget = |memory| Change::Budget {
         memory: Some(memory),
@@ -708,7 +708,7 @@ fn a_refusal_offers_only_what_works() {
         .unwrap()
         .ways_forward
         .iter()
-        .map(|w| w.change)
+        .map(|w| w.change.clone())
         .collect();
     assert_eq!(ways.len(), 2, "{ways:?}");
     assert!(matches!(

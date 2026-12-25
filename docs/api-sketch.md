@@ -880,7 +880,9 @@ otherwise the result says only that more exist. No partial result carries a valu
 the full run would change.
 
 A table of which only some rows are *displayed* is not cut short: its footer says
-`6 of 31,960 rows shown` and the object holds every row.
+`6 of 31,960 rows shown` and the object holds every row. The footer also names the
+weight column that the operation read, `· weighted by value`; it says nothing of a weight
+when none was read.
 
 No operation in 0.1 returns an approximate result. When a sampled method arrives (#52,
 after 0.1), its results will be marked in the result itself in the same places, under
@@ -1396,7 +1398,7 @@ returns what was found, marked `truncated` (§ 2.5).
 |---|---|---|---|
 | `num_nodes`, `num_edges`, `directed`, `file` | | On a view, the counts are the view's: computed on first access by one planned pass, then kept (§ 3.3). | #81, #93 |
 | `columns` | `name`, `on`, `type`, `role` | The columns of the graph: `on` is `nodes` or `edges`; `role` is `source`, `target`, `weight`, `time` or empty. These are the names a filter may use, with the degree names. | #37 |
-| `info()` | an `Info` | A mapping whose text form is exactly what `everygraph info` prints (below): the file, its counts and columns, and everything computed so far with its parameters, time and date. | #39, #98 |
+| `info()` | an `Info` | A mapping whose text form is exactly what `everygraph info` prints (below): the file, its counts and columns, and everything computed so far with its time, its date and the parameters that the default call of this graph does not have: `pagerank`, `pagerank (weight pairs)`. | #39, #98 |
 | `nodes()` | `node`, then node columns | One row per node, in graph order (§ 2.2). | #81, #83 |
 | `edges()` | `source`, `target`, then edge columns | One row per stored edge. Streamed: it is as large as the graph. | #81, #83 |
 | `save(path)` ‡ | the path | Writes the graph or view as a new file; the format follows the extension: `.eg`; `.parquet`, `.csv` (the edge table); `.graphml`, `.gexf`, `.mtx`. Planned like any long operation. An existing file: § 2.7. | #84, #85 |
@@ -1531,7 +1533,7 @@ class Table:
 | `truncated` | `bool` | § 2.5. | #90 |
 | `meta` | a read-only mapping | Always: `operation`, `parameters`, `graph`, `view`, `engine`, `deterministic`, `seed`, `precision`, `weight`, `direction`, `took_seconds`, `peak_memory_bytes`, `cached`, `plan`, `truncated`. Plus what the operation adds (`iterations`, `modularity`, `triangles_total`, …). Exported as the schema metadata of the Arrow stream under the key `everygraph`, which is also how a Parquet or Arrow file written by Everygraph is recognized (§ 2.7). | #45, #39 |
 | `head(n)` | `Table` | The first `n` rows. | #81 |
-| `top(n, by=…)` | `Table` | The `n` rows with the largest value of `by` (default: the table's last numeric column), largest first, with a `rank` column added; ties and ranks as in § 2.12. `by` is keyword-only, so `pr.top(5)` and `g.top("degree", 5)` cannot be confused. | #47, #81 |
+| `top(n, by=…)` | `Table` | The `n` rows with the largest value of `by` (default: the column that its operation ranks by, `degree` for `degrees`; else the table's last numeric column), largest first, with a `rank` column added; ties and ranks as in § 2.12. `by` is keyword-only, so `pr.top(5)` and `g.top("degree", 5)` cannot be confused. | #47, #81 |
 | `sizes()` | `Table` | For a table that assigns each node to a component, a core or a community: one row per value with its number of nodes, largest first (§ 2.12). | #48, #50 |
 | `on_map()` | `Map` | Shows these nodes on the graph's map: `g.map().highlight(t)`, and returns the map. Builds the map if it does not exist, after printing the plan. | #76 |
 | `write(path)` | the path | Format from the extension: `.parquet`, `.csv`, `.tsv`, `.arrow`. The Python form of `--out`. Streams the whole table; planned when long. An existing file: § 2.7. | #83, #85 |
@@ -2471,7 +2473,8 @@ One result, three forms (`cli.md` Choice 6), chosen as in `docs/ux-contract.md` 
 
 - **On a terminal**: a table aligned with spaces, numbers with separators, identifiers
   shortened only if the table would pass 80 columns, and a dim footer (story 2). Without
-  `--top`, the first ten rows and `10 of 212,418,907 rows shown`.
+  `--top`, the first ten rows and `10 of 212,418,907 rows shown`, with
+  `· weighted by value` when the operation read a weight column.
 - **Piped**: every row, tab-separated, with a header row; plain numbers; full
   identifiers; no footer. A tab, a newline, a carriage return or a backslash inside a
   value is written `\t`, `\n`, `\r` or `\\`, as PostgreSQL's text `COPY` does, so

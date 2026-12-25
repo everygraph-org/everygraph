@@ -1731,6 +1731,182 @@ fn keeping_a_result_never_waits_for_another_writer() {
     );
 }
 
+/// The graph `g.eg` of `dir`, the rows of `text` read with `options`.
+fn weighed(dir: &Path, text: &str, options: &[&str]) {
+    std::fs::write(dir.join("g.csv"), text).unwrap();
+    let ingest = ["ingest", "g.csv", "--undirected"];
+    let out = run(dir, &[&ingest, options].concat());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+/// D-17: the weight column that a graph was read with is the weight of its pairs, and
+/// `degrees` adds it up in the column `weighted`; `--weight` names it, `--no-weight` ignores
+/// it, and the result and its plan say which. The weights are whole numbers, so a pair is as
+/// many edges as it weighs in the graph of the independent computation. The first rows of
+/// `degrees` are those of the highest `degree`, whatever they weigh.
+///
+/// It fails when an operation reads the number of edges, 1 each, for the column.
+#[test]
+fn a_weight_column_is_the_weight_until_no_weight() {
+    let dir = dir("commands", "weight-column");
+    let pairs = [
+        ("a", "b", 1),
+        ("b", "c", 3),
+        ("c", "a", 2),
+        ("c", "d", 5),
+        ("d", "e", 9),
+    ];
+    let text = pairs.map(|(u, v, w)| format!("{u},{v},{w}\n")).concat();
+    weighed(
+        &dir,
+        &format!("from,to,amount\n{text}"),
+        &["--weight", "amount"],
+    );
+    let result = |args: &[&str]| {
+        let out = run(&dir, &[&["run"], args, &["--json"]].concat());
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        document(&out)
+    };
+    let bare = pairs.map(|(u, v, _)| (u, v));
+    let heavy: Vec<(&str, &str)> = (pairs.iter())
+        .flat_map(|&(u, v, w)| std::iter::repeat_n((u, v), w))
+        .collect();
+    let nodes = ["a", "b", "c", "d", "e"];
+    for (option, edges, weight, asked) in [
+        (
+            &[][..],
+            &heavy[..],
+            Value::from("amount"),
+            Value::from(true),
+        ),
+        (
+            &["--weight", "amount"],
+            &heavy,
+            "amount".into(),
+            "amount".into(),
+        ),
+        (&["--no-weight"], &bare, Value::Null, false.into()),
+    ] {
+        let doc = result(&[&["pagerank", "g.eg"], option].concat());
+        let want = pagerank(edges, &nodes);
+        for row in doc["rows"].as_array().unwrap() {
+            let (got, want) = (row[1].as_f64().unwrap(), want[row[0].as_str().unwrap()]);
+            assert!((got - want).abs() < 1e-6, "{option:?} {row}: {want}");
+        }
+        assert_eq!(doc["meta"]["weight"], weight, "{option:?}");
+        assert_eq!(doc["meta"]["parameters"]["weight"], asked, "{option:?}");
+        let communities = result(&[&["communities", "g.eg"], option].concat());
+        assert_eq!(communities["meta"]["weight"], weight, "{option:?}");
+        let plan = document(&run(
+            &dir,
+            &[&["explain", "pagerank", "g.eg", "--json"], option].concat(),
+        ));
+        let given = if weight.is_null() {
+            vec!["weight"]
+        } else {
+            vec![]
+        };
+        assert_eq!(plan["given"], serde_json::json!(given), "{option:?}");
+    }
+    let degrees = result(&["degrees", "g.eg", "--top", "3"]);
+    assert_eq!(
+        degrees["columns"],
+        serde_json::json!(["node", "degree", "weighted", "rank"])
+    );
+    assert_eq!(
+        degrees["rows"],
+        serde_json::json!([["c", 3, 10.0, 1], ["a", 2, 3.0, 2], ["b", 2, 4.0, 3]])
+    );
+    let bare = result(&["degrees", "g.eg", "--no-weight"]);
+    assert_eq!(bare["columns"], serde_json::json!(["node", "degree"]));
+}
+
+/// A column whose values cannot weigh a pair is refused before any work, by its statistics,
+/// as an invalid input with exit status 3; a name that the graph has no column of is a call
+/// that it cannot run. `degrees`, which adds up any values, runs, and so does `--no-weight`.
+#[test]
+fn a_column_that_cannot_weigh_a_pair_has_the_exit_status_of_an_invalid_input() {
+    for (value, cannot) in [
+        ("-3", "negative_weights"),
+        ("NaN", "nan_weights"),
+        ("inf", "infinite_weights"),
+    ] {
+        let dir = dir("commands", "bad-weight");
+        let text = format!("from,to,amount\na,b,1\nb,c,{value}\n");
+        weighed(&dir, &text, &["--weight", "amount"]);
+        let ask = |args: &[&str]| run(&dir, &[&["run"], args, &["--json"]].concat());
+        for name in ["pagerank", "communities"] {
+            let out = ask(&[name, "g.eg"]);
+            assert_eq!(out.status.code(), Some(3), "{name} {value}");
+            let doc = document(&out);
+            let refused = (&doc["error"], &doc["column"], &doc["cause"]["cannot"]);
+            assert_eq!(
+                refused,
+                (&"InvalidInput".into(), &"amount".into(), &cannot.into())
+            );
+            assert_eq!(doc["ways_forward"][0]["command"], "--no-weight");
+            let out = ask(&[name, "g.eg", "--no-weight"]);
+            assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+            let out = ask(&[name, "g.eg", "--weight", "price"]);
+            assert_eq!(out.status.code(), Some(2), "{name}");
+            assert_eq!(document(&out)["cause"]["cannot"], "no_property");
+        }
+        let out = ask(&["degrees", "g.eg"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    }
+}
+
+/// The name of a column comes from the graph file: in the way forward it is one word of the
+/// shell, and writes nothing to the terminal but its letters.
+#[test]
+fn a_column_name_in_a_way_forward_does_not_control_the_terminal() {
+    let dir = dir("commands", "odd-column");
+    let name = "my \u{1b}[31mcol\u{7}'s";
+    let text = format!("from,to,{name}\na,b,1\nb,c,2\n");
+    weighed(&dir, &text, &["--weight", name]);
+    let out = run(&dir, &["run", "pagerank", "g.eg", "--weight", "zzz"]);
+    assert_eq!(out.status.code(), Some(2));
+    let text = stderr(&out);
+    assert!(
+        text.contains(r"--weight 'my \u{1b}[31mcol\u{7}'\''s'"),
+        "{text}"
+    );
+    let odd = |c: char| c.is_control() && c != '\n';
+    assert!(!text.contains(odd), "{text:?}");
+}
+
+/// `info` lists a result as stale that its file does not serve because the version that
+/// made it did not read the rows summed into each pair: its record names no such column.
+#[test]
+fn info_says_that_a_result_which_did_not_read_the_summed_rows_is_stale() {
+    use everygraph_core::Memory;
+    use everygraph_format::container::{Container, Provenance, Writer};
+    use everygraph_kernels::operation::Value as Arg;
+    let dir = dir("commands", "summed-info");
+    weighed(&dir, "a,b\na,b\nb,c\n", &["--duplicates", "sum"]);
+    let stale = || document(&run(&dir, &["info", "g.eg", "--json"]))["results"][0]["stale"].clone();
+    let out = run(&dir, &["run", "pagerank", "g.eg"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stale(), Value::Null);
+
+    let (path, memory) = (dir.join("g.eg"), Memory::unlimited());
+    let call = everygraph_engine::call("pagerank", [("weight", Arg::Choice("edges"))]).unwrap();
+    let file = Container::open(everygraph_io::MmapSource::open(&path).unwrap()).unwrap();
+    let table = everygraph_engine::run::stored(&file, &call, false, 3, &memory);
+    let mut table = table.unwrap().unwrap();
+    table.inputs.clear();
+    drop(file);
+    let mut writer = Writer::update(everygraph_io::FileSink::open(&path).unwrap()).unwrap();
+    let graph = (writer.graph_identity().unwrap(), false);
+    let about = Provenance::default();
+    everygraph_engine::run::store(&mut writer, &call, graph, &about, &table, &memory).unwrap();
+    writer.commit().unwrap();
+    drop(writer);
+    assert_eq!(stale(), "version");
+    let text = stdout(&run(&dir, &["info", "g.eg"]));
+    assert!(text.contains("stale: of another version"), "{text}");
+}
+
 #[test]
 fn a_stored_result_without_one_value_per_node_is_not_served() {
     use everygraph_format::container::{Container, Provenance, Writer};
@@ -2233,6 +2409,14 @@ const PAGE: (&str, &str) = (everygraph_host::TEST_PAGE_VARIABLE, "16384");
 #[test]
 fn golden_transcripts() {
     let dir = graph("commands", "golden");
+    // A graph with a weight column.
+    let rows = "from,to,amount\na,b,1\nb,c,3\nc,a,2\nc,d,5\nd,e,9\n";
+    std::fs::write(dir.join("w.csv"), rows).unwrap();
+    let out = run(
+        &dir,
+        &["ingest", "w.csv", "--undirected", "--weight", "amount"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let sessions: &[&[&str]] = &[
         &["run", "components", "g.eg"],
         &["run", "pagerank", "g.eg", "--top", "3"],
@@ -2245,6 +2429,12 @@ fn golden_transcripts() {
         &["compact", "g.eg"],
         &["run", "pagerank", "g.eg", "--max-hops", "3"],
         &["explain", "components", "g.eg", "--memory", "1GB"],
+        // The bare name is the default call, also beside no other result.
+        &["run", "pagerank", "w.eg", "--top", "3", "--no-weight"],
+        &["info", "w.eg"],
+        &["run", "pagerank", "w.eg", "--top", "3"],
+        &["info", "w.eg"],
+        &["run", "pagerank", "w.eg", "--weight", "amunt"],
     ];
     let mut md = format!("{PREAMBLE}Piped: standard output, then standard error.\n");
     for args in sessions {
@@ -2262,6 +2452,9 @@ fn golden_transcripts() {
         &["run", "bfs", "g.eg", "a"],
         &["info", "g.eg"],
         &["explain", "components", "g.eg", "--memory", "1GB"],
+        &["run", "degrees", "w.eg", "--top", "3"],
+        &["run", "pagerank", "w.eg", "--top", "3", "--no-weight"],
+        &["run", "pagerank", "w.eg", "--memory", "1GB", "--dry-run"],
     ];
     let env = [("LANG", "C.UTF-8"), ("TERM", "dumb"), PAGE];
     let mut md = format!("{PREAMBLE}On a terminal under `TERM=dumb`: no colour.\n");

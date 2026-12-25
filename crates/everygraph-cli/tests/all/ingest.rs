@@ -1378,8 +1378,7 @@ fn a_graph_with_repeated_pairs_passes_the_deep_check() {
 }
 
 /// `--weight` and `--time` store their columns beside the lists, the plan names them,
-/// `everygraph verify --deep` reads every value and finds the file intact, and the
-/// operations that would weigh the edges refuse.
+/// and `everygraph verify --deep` reads every value and finds the file intact.
 #[test]
 fn weight_and_time_columns_are_stored() {
     let dir = dir("ingest", "columns");
@@ -1411,25 +1410,6 @@ fn weight_and_time_columns_are_stored() {
     }
     let out = run(&dir, &["verify", "--deep", "edges.eg"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    // The weight column is not read by the operations yet: one that takes a weight
-    // refuses it by default, as the Python package does, rather than count the edges
-    // instead, and runs with --no-weight; the others run.
-    let out = run(&dir, &["run", "pagerank", "edges.eg"]);
-    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains("weight columns yet, and amount is one")
-            && stderr(&out).contains("--no-weight"),
-        "{}",
-        stderr(&out)
-    );
-    for args in [
-        &["run", "pagerank", "edges.eg", "--no-weight"][..],
-        &["run", "degrees", "edges.eg"],
-        &["run", "components", "edges.eg"],
-    ] {
-        let out = run(&dir, args);
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
-    }
 }
 
 /// A weight column named like a column that `--duplicates sum` stores is refused before

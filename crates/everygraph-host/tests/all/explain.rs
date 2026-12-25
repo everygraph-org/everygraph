@@ -134,7 +134,26 @@ fn twitter() -> GraphFacts {
 }
 
 fn call(name: &str) -> Call {
-    everygraph_engine::call(name, Vec::new()).unwrap()
+    let call = everygraph_engine::call(name, Vec::new()).unwrap();
+    // The weight of a call that a user makes without one.
+    match call.entry().params.iter().find(|p| p.column) {
+        Some(p) => call.with(p.name, p.weight_of(None)).unwrap(),
+        None => call,
+    }
+}
+
+/// The column that weighs the pairs is told from a choice of the same name, and its name,
+/// which comes from the file, cannot write to the terminal.
+#[test]
+fn a_weight_is_named_by_its_column_or_its_choice() {
+    use everygraph_host::explain::shown_parameter;
+    for (value, shown) in [
+        ("pairs", "weight pairs"),
+        ("column pairs", "weighted by pairs"),
+        ("column a\u{1b}[31m", "weighted by a\\u{1b}[31m"),
+    ] {
+        assert_eq!(shown_parameter("weight", &value.into()), shown);
+    }
 }
 
 /// The bytes of a budget as a way forward types it: `39MB`, `1.5GB`.

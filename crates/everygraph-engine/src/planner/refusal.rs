@@ -4,7 +4,7 @@
 
 use std::num::NonZeroUsize;
 
-use everygraph_kernels::operation::{ListCounts, Literal, Representation, Unsupported};
+use everygraph_kernels::operation::{ListCounts, Literal, Representation, Unsupported, Value};
 
 use crate::weights::BadWeights;
 
@@ -53,7 +53,7 @@ impl Way {
 }
 
 /// What a way forward changes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     /// The budget, the threads, or both.
     Budget {
@@ -68,9 +68,8 @@ pub enum Change {
     Default,
     /// The lighter value of this parameter, which its entry declares.
     Lighter(&'static str, Literal),
-    /// These parameters of the call, which its entry declares for an operation it cannot
-    /// run.
-    Instead(&'static [(&'static str, Literal)]),
+    /// The call with these parameters.
+    Parameters(Vec<(&'static str, Value)>),
 }
 
 /// What a way forward gives (P-14, P-15, P-16, P-22).
@@ -133,6 +132,9 @@ pub struct Refusal {
     /// The column of the edges that it is about, when its call names one that it cannot
     /// weigh a pair by.
     pub column: Option<String>,
+    /// When the graph does not hold that column, the names of those that it has and the
+    /// call can read, the nearest first.
+    pub columns: Vec<String>,
     /// For `InsufficientBudget`: what does not fit.
     pub shortfall: Option<Shortfall>,
     /// The machine's memory in all, if known.

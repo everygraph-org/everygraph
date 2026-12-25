@@ -14,7 +14,10 @@ use serde_json::{Map, Value, json};
 use super::memory::held_elsewhere;
 use super::{Call, Message, Way, class};
 use crate::render::Surface;
-use crate::text::{count, counted, parse_size, rough_size, size, times, to_f64, typed};
+use crate::text::{
+    count, counted, parse_size, printable, python_string, rough_size, shell_word, size, times,
+    to_f64, typed,
+};
 
 /// `reason` as a sentence: its first letter capitalized, and a full stop.
 fn sentence(reason: &str) -> String {
@@ -658,7 +661,11 @@ fn instead(set: &Value, asked: PythonCall<'_>) -> (String, String) {
             Value::String(c) if c == "pairs" && name == "weight" => {
                 ("--no-weight".to_owned(), Some("weight=False".to_owned()))
             }
-            Value::String(c) => (format!("--{option} {c}"), Some(format!("{name}=\"{c}\""))),
+            // It can be a name that the graph file holds.
+            Value::String(c) => (
+                format!("--{option} {}", printable(&shell_word(c))),
+                Some(format!("{name}={}", python_string(c))),
+            ),
             Value::Null => (format!("leave out --{option}"), None),
             x => {
                 let x = number(x);

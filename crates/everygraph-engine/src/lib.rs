@@ -136,8 +136,9 @@ pub fn call<'n>(
 
 /// One operation as the interfaces list it: its entry (name, version, doc line,
 /// parameters with their defaults and doc lines, capability sheet), the flags that select
-/// the other entries of its name, and its result for a call at its defaults: its rows, its
-/// columns on an undirected graph and on a directed one with in-lists, and its facts.
+/// the other entries of its name, and its result for a call at its defaults, with a weight
+/// column where it takes one: its rows, its columns on an undirected graph and on a directed
+/// one with in-lists, and its facts.
 #[derive(Clone, Debug)]
 pub struct Listed {
     /// The entry a call without a flag reaches.
@@ -159,7 +160,8 @@ pub struct Listed {
 impl Listed {
     /// As the interfaces read it, one JSON object: `name`, `doc`, `domain`; `params`,
     /// each with `name`, `type` (`bool`, `count`, `int`, `real`, `node`, `nodes`,
-    /// `choice`, `property`), `choices`, `required`, `default`, `doc`, `range` (its two
+    /// `choice`, `property`), `choices`, `column` (whether it takes the name of a column of
+    /// the edges too), `required`, `default`, `doc`, `range` (its two
     /// ends, `null` for an end at infinity, or `null`) and `range_text`; `rows`, the
     /// parameter that selects the rows of its result, or `null`; `flags`, each
     /// `[flag, the entry it selects, listed the same way]`; `columns` and
@@ -186,6 +188,7 @@ impl Listed {
                     "name": p.name,
                     "type": ty,
                     "choices": choices,
+                    "column": p.column,
                     "required": p.default.is_none(),
                     "default": p.default.map_or(Json::Null, |d| match d {
                         Literal::Unset => Json::Null,
@@ -214,6 +217,7 @@ impl Listed {
             "domain": self.domain.name(),
             "params": params,
             "rows": entry.rows,
+            "ranked_by": entry.ranked_by,
             "flags": self
                 .flags
                 .iter()
@@ -259,12 +263,16 @@ pub fn list(mut entries: Vec<&'static Entry>) -> Vec<Listed> {
 /// `entry` as [`list`] lists it, with `flags`.
 fn listed(entry: &'static Entry, flags: Vec<(&'static str, Listed)>) -> Listed {
     // A parameter without a default takes any value of its type: the columns do not
-    // depend on it.
-    let given = entry
-        .params
-        .iter()
-        .filter(|p| p.default.is_none())
-        .map(|p| (p.name, placeholder(p.ty, p.range)));
+    // depend on it. One that takes a column of the edges has one, whatever its name, so
+    // that the columns are all that a call can have.
+    let given = entry.params.iter().filter_map(|p| {
+        let value = match p.default {
+            _ if p.column => Value::Text(String::new()),
+            Some(_) => return None,
+            None => placeholder(p.ty, p.range),
+        };
+        Some((p.name, value))
+    });
     let call = entry
         .call(given)
         .unwrap_or_else(|e| panic!("{}: {e}", entry.name));

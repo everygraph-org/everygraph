@@ -2,9 +2,9 @@
 
 //! The `degrees` operation (ADR 0032).
 
-use everygraph_core::Memory;
+use everygraph_core::{Memory, NodeArray, usize_of};
 
-use super::{Loop, degrees};
+use super::{Loop, degrees, weighted_degrees};
 use crate::edge_map::{Error, Source};
 use crate::operation::{
     Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, Holder, Kernel,
@@ -12,15 +12,20 @@ use crate::operation::{
     Shape, Times, Usage, Work,
 };
 
-static PARAMS: [Param; 1] = [Param::nodes(
-    "nodes",
-    "the nodes given, in that order; every node when left out",
-)];
+static PARAMS: [Param; 2] = [
+    Param::nodes(
+        "nodes",
+        "the nodes given, in that order; every node when left out",
+    ),
+    Param::weight_column("a column of the edges, whose sum at each node is the column `weighted`"),
+];
 
 /// The degree of each node: the entries of its list, a kept loop counted twice on an
 /// undirected graph (`docs/spec/graph-semantics.md` § 3). On a directed one its in- and
 /// out-degree, and its degree in the undirected projection ([`Representation::Degrees`]); only the
-/// out-degree when the file has no in-adjacency. Its `nodes` select its rows.
+/// out-degree when the file has no in-adjacency. With a column of the edges, also its sum
+/// over the pairs of each node in the undirected projection, a kept loop counted twice.
+/// Its `nodes` select its rows.
 pub(crate) static ENTRY: Entry = Entry::new(
     "degrees",
     Category::Structure,
@@ -32,26 +37,39 @@ pub(crate) static ENTRY: Entry = Entry::new(
 )
 .params(&PARAMS)
 .rows("nodes")
+.ranked_by(Representation::DEGREE)
 .sheet(Capabilities::STABLE)
-.needs(|_, _| {
-    Ok(Needs::OUT
+.needs(|args, _| {
+    let needs = Needs::OUT
         .with(Representation::InLists, Usage::Reads)
-        .with(Representation::Degrees, Usage::Reads))
+        .with(Representation::Degrees, Usage::Reads);
+    Ok(match args.column() {
+        Some(_) => needs.with(Representation::Values, Usage::Needs),
+        None => needs,
+    })
 });
 
-fn result(_: &Args, shape: Shape) -> Schema {
+fn result(args: &Args, shape: Shape) -> Schema {
     const OUT_DEGREE: ColumnSpec = ColumnSpec::new(
         "out_degree",
         ResultColumnType::U32,
         "the edges out of the node",
     );
-    const UNDIRECTED: [ColumnSpec; 1] = [ColumnSpec::new(
-        "degree",
-        ResultColumnType::U32,
-        "the edges at the node, a kept loop counted twice",
-    )];
+    const WEIGHTED: ColumnSpec = ColumnSpec::new(
+        "weighted",
+        ResultColumnType::F64,
+        "with a weight column, its sum over the edges at the node, a kept loop counted twice",
+    );
+    const UNDIRECTED: [ColumnSpec; 2] = [
+        ColumnSpec::new(
+            "degree",
+            ResultColumnType::U32,
+            "the edges at the node, a kept loop counted twice",
+        ),
+        WEIGHTED,
+    ];
     const OUT: [ColumnSpec; 1] = [OUT_DEGREE];
-    const BOTH: [ColumnSpec; 3] = [
+    const BOTH: [ColumnSpec; 4] = [
         ColumnSpec::new(
             "in_degree",
             ResultColumnType::U32,
@@ -63,11 +81,13 @@ fn result(_: &Args, shape: Shape) -> Schema {
             ResultColumnType::U32,
             "the neighbours of the node, in either direction",
         ),
+        WEIGHTED,
     ];
+    let weighted = usize::from(args.column().is_some());
     let columns: &'static [ColumnSpec] = match (shape.directed, shape.in_lists) {
-        (false, _) => &UNDIRECTED,
+        (false, _) => &UNDIRECTED[..1 + weighted],
         (true, false) => &OUT,
-        (true, true) => &BOTH,
+        (true, true) => &BOTH[..3 + weighted],
     };
     // A directed graph's columns depend on the lists its file holds.
     let schema = Schema::nodes(columns);
@@ -78,21 +98,33 @@ fn result(_: &Args, shape: Shape) -> Schema {
     }
 }
 
-/// One column, or three on a directed graph with in-lists. A directed graph's out- and
-/// in-degrees come from the indexes alone; an undirected graph's degrees read the lists
-/// for their loops, and a directed graph's degrees in the projection read both lists.
-fn work(_: &Args, c: &Counts) -> Work {
+/// One column of degrees, or three on a directed graph with in-lists, and the sums of the
+/// weight. A directed graph's out- and in-degrees come from the indexes alone. Its degrees
+/// in the projection read both lists, and so do its sums, and an undirected graph's
+/// degrees read the lists for their loops.
+fn work(args: &Args, c: &Counts) -> Work {
+    let both_ways = !c.directed || c.in_lists;
+    let weighted = u64::from(args.column().is_some() && both_ways);
     let columns = if c.directed && c.in_lists { 3 } else { 1 };
-    let passes = u64::from(!c.directed || c.in_lists);
+    let projection = u64::from(c.directed && c.in_lists);
+    let scans = u64::from(!c.directed).max(weighted);
+    let mut holders = vec![Holder::exact(
+        "degree columns",
+        Bytes::nodes(4 * columns),
+        &["degrees"],
+    )];
+    if weighted > 0 {
+        holders.push(Holder::exact(
+            "weight sums",
+            Bytes::nodes(8),
+            &["strengths"],
+        ));
+    }
     Work::one(
         "count degrees",
-        vec![Holder::exact(
-            "degree columns",
-            Bytes::nodes(4 * columns),
-            &["degrees"],
-        )],
-        u64::from(!c.directed),
-        vec![Pass::scan("degrees", Times::exactly(passes))],
+        holders,
+        scans,
+        vec![Pass::scan("degrees", Times::exactly(scans + projection))],
     )
 }
 
@@ -105,21 +137,30 @@ impl Kernel for Degrees {
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
     ) -> Result<Output, Error> {
-        let own = if lanes.directed {
-            Loop::Once
+        let (own, name) = if lanes.directed {
+            (Loop::Once, "out_degree")
         } else {
-            Loop::Twice
+            (Loop::Twice, "degree")
+        };
+        let [out, inn] = lanes.values;
+        // The strength in the projection is the sum of both directions.
+        let mut strengths = match out {
+            Some(_) if !lanes.directed || lanes.inn.is_some() => {
+                let n = usize_of(lanes.out.nodes());
+                Some(NodeArray::try_from_fn(memory, "strengths", n, |_| 0.0)?)
+            }
+            _ => None,
+        };
+        let mut count = |plan, values| match (&mut strengths, values) {
+            (Some(sums), Some(values)) => weighted_degrees(plan, memory, values, own, sums),
+            _ => degrees(plan, memory, own),
         };
         let mut columns = Vec::new();
-        if let Some(inn) = lanes.inn {
-            columns.push(("in_degree", Column::U32(degrees(inn, memory, own)?)));
+        if let Some(lists) = lanes.inn {
+            columns.push(("in_degree", Column::U32(count(lists, inn)?)));
         }
-        let name = if lanes.directed {
-            "out_degree"
-        } else {
-            "degree"
-        };
-        columns.push((name, Column::U32(degrees(lanes.out, memory, own)?)));
+        columns.push((name, Column::U32(count(lanes.out, out)?)));
+        columns.extend(strengths.map(|sums| ("weighted", Column::F64(sums))));
         Ok(Output::columns(columns))
     }
 }

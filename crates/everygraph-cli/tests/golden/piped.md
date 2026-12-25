@@ -150,3 +150,75 @@ Dry run: nothing was written.
 $ echo $?
 0
 ```
+
+```console
+$ everygraph run pagerank w.eg --top 3 --no-weight
+node	pagerank	rank
+c	0.28340315998505605	1
+d	0.21259871995065382	2
+a	0.1918217569474943	3
+$ echo $?
+0
+```
+
+```console
+$ everygraph info w.eg
+w.eg | 115 kB | created <date> from w.csv
+
+  nodes     5
+  edges     5 | undirected | duplicates kept as events | self-loops dropped
+  ids       text
+  columns   amount (weight)
+  file      generation 2 | 21 sections | 4.1 kB reclaimable
+
+  computed so far
+    pagerank (weight pairs)  <kept> | 38 iterations | <time> | <date> | <age>
+
+  next: everygraph compact w.eg
+$ echo $?
+0
+```
+
+```console
+$ everygraph run pagerank w.eg --top 3
+node	pagerank	rank
+d	0.3114171639344779	1
+c	0.26182386931946255	2
+e	0.20016744519444862	3
+$ echo $?
+0
+```
+
+```console
+$ everygraph info w.eg
+w.eg | 139 kB | created <date> from w.csv
+
+  nodes     5
+  edges     5 | undirected | duplicates kept as events | self-loops dropped
+  ids       text
+  columns   amount (weight)
+  file      generation 3 | 25 sections | 8.2 kB reclaimable
+
+  computed so far
+    pagerank                 <kept> | 47 iterations | <time> | <date> | <age>
+    pagerank (weight pairs)  <kept> | 38 iterations | <time> | <date> | <age>
+
+  next: everygraph compact w.eg
+$ echo $?
+0
+```
+
+```console
+$ everygraph run pagerank w.eg --weight amunt
+error: pagerank cannot be done on w.eg.
+
+  It reads an edge property, and this version reads no edge property of a graph
+  file.
+
+  Ways forward:
+    --weight amount
+
+Nothing was changed.
+$ echo $?
+2
+```
