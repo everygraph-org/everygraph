@@ -13,12 +13,14 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **The plan is only on GitHub**, cited by number (`docs/research/issue-names.md` has the
   old names). The rules, the role files and the merge scripts are new since #964: this is
   the first session that starts with them.
-- **Finished before the lanes start again:** representations by declaration (#584), most
+- **Finished in F2's lanes:** representations by declaration (#584), most
   of the freed small blocks (#916), a call's whole reserve held from its admission (#979),
   the page tables of the kept blocks counted (#988), the map tree with hard bounds and exact
-  measures (#63), what decompresses an input is reserved (#953), the
-  text reader's long search and no refusal after the plan (#961), shorter tests and CI
-  (#958), the oracle's nightly suite (#965, #971), the determinism grid (#899).
+  measures (#63), the reader and writer of the map file (#461), an admitted build that
+  completes at its named budget (#978), the weight of a pair in every operation (#987),
+  what decompresses an input is reserved (#953), the text reader's long search and no
+  refusal after the plan (#961), shorter tests and CI (#958), the oracle's nightly suite
+  (#965, #971), the determinism grid (#899).
 - **The memory model is closed** (ADR 0035 as amended by #949; `design/DECISIONS.md`,
   2026-12-10): the engine's ledger is exact; the reserve has the fixed part and two
   kernel terms (the page tables, the page cache's index by read mode with the session's
@@ -34,33 +36,34 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 - **The lanes,** each started by `tools/start.sh` (its `--list` says what each holds; the
   worktree is `wt-` and the branch's name, in the scratch space):
-  - `440-every-existing-kernel-reaches-the-command` (#987, a draft in its fix round): the
-    critical path. The weight of a pair: the two wrong results of #440, the two relations
-    of the oracle that would have found them, the weights read from an edge column. The
-    reviewer found the engine's weights right; what is left is a wrong result that an older
-    build stored, and the two surfaces. The second pull request exposes the new operations,
-    with #719, the boxes of #641 and the weight column on both surfaces.
-  - `702-an-ingest-its-plan-admits-completes` (#978, its last must-fix): with scratch in
-    memory, text identifiers and more than one thread, an admitted build could be refused
-    in the middle. Its second pull request deletes the unreserved readers and takes the box
-    on the most threads. Then #33 with the rest of #836 and #632, then #984 (two types of
-    node in one table).
-  - `461-egmap-reader-and-writer-brought-to` (#980, its fixes are being checked): #461.
-  - `989-measure-test-32-bits` (#990): the red of `gate (i686)` since #981, an error of the
-    test.
-- **The long-run queue** runs the mutants of the map tree (#981), about six hours from
-  04:43 on 2026-12-25, then those of `everygraph-map`. A mutant that survives beyond the
-  eight that #981 explains becomes a box of #941; `hierarchy/check.rs:73` (`&&` to `||`)
-  is one. `sizes` and the matrix's build cells are green on 2026-12-25.
-- **Waiting for GitHub:** the CI run on `dev` after #988 and #990; `main` follows it.
+  - `440-every-existing-kernel-reaches-the-command`: the critical path. The two wrong
+    results are closed (#987). This pull request is the weight column on both surfaces,
+    with #916's box on what an open graph leaves in the ledger; the next one exposes the
+    new operations (O1 to O9, the matrix cells, #641); the third is #719.
+  - `702-an-ingest-its-plan-admits-completes`: the most threads that fit, the unreserved
+    readers deleted, the words of the weights' refusals. It changes `Budget::trim_claim`
+    in core (agreed). Then #33 with the rest of #836 and #632, then #984.
+  - `936-the-storage-lane-s-crates-hold` (#996, a draft): the graph's identity covers the
+    counts of a pair, #446's two boxes, #41.
+  - `67-layout-engine-hierarchy-constrained-deterministic-parallel`: the layout of the map
+    tree, as functions with their plan; the entry of the registry is a box of #933. Its
+    specification waits for #996 (the lock `eg-format`).
+- **The long-run queue** runs the mutants of the map tree (#981), until about 11:00 on
+  2026-12-25, then `sizes` and the mutants of `everygraph-map`. A mutant that survives
+  beyond the eight that #981 explains becomes a box of #941; `hierarchy/check.rs:73` (`&&`
+  to `||`) is one. Those of the map's crate are a box of #944.
+- **Waiting for GitHub:** a whole green CI run on `dev`; `main` follows it. Each merge
+  cancels the run that waits, and a macOS job that finds no machine in 15 minutes is
+  cancelled: run it again (`gh run rerun RUN --job JOB`).
 
 ## Next
 
-1. **The wrong results come first** (#440), then the rest of #440, the critical path.
-2. **Beside it,** each finished before the next on its files: Ingest and the map, as above.
+1. **The rest of #440,** the critical path, as above.
+2. **Beside it,** each finished before the next on its files: Ingest, Storage and the map.
    After them the Command line's block 1 (#837 with #833: `export` writes one row for each
-   stored edge, a correctness finding) and Storage's blocks 2 and 3 (#566 with #442, #446
-   with #41 and the graph's identity of #936, and the two boxes left of #916).
+   stored edge, a correctness finding), when the engine lane frees the command line's
+   files, and Storage's block 2 (#566 with #442, and the box left of #916 on blocks below
+   a page).
 3. **The forms that these need are decided** (#973): `design/preview/operations.md`, O1 to
    O9, and `design/preview/node-types.md`, K1 to K5, with their rows in
    `design/DECISIONS.md`. What the engine represents and what stays outside is ADR 0038.
@@ -74,8 +77,9 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
    and the viewer's core (#71) are built, then the freeze (#459), then the export (#75).
 7. **Scratch:** the reference runs' directory (112 G) stays for F2's official window,
    `audit/ingest-partial` for #866, and `plan-snapshot` (the issues before the plan moved
-   to GitHub) until F2's close. The runner of the long-run queue was started from the
-   worktree `wt-f2-67-plan-on-github-short-rules`: remove it once the queue is empty.
+   to GitHub) until F2's close. The runner of the long-run queue was started from a
+   worktree that is gone: `wt-461-egmap-reader-and-writer-brought-to` is a link to the
+   main checkout for it. Remove the link once that runner has ended.
 
 ## Announced, to be done in a later session
 
