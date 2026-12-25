@@ -157,6 +157,10 @@ fn a_view_gives_the_ids_of_its_graph() {
         .collect();
     assert_eq!(ids.len() as u64, reader.info().nodes);
     assert!((0..).zip(&ids).all(|(v, &id)| id == 3 * v + 2));
+    // The first of them may be node 0 of the graph.
+    let mut map = directed();
+    map.u32s("nodes.graph").iter_mut().for_each(|id| *id -= 2);
+    verify(map.write(64)).unwrap();
 }
 
 #[test]

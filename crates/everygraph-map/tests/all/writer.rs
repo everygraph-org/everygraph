@@ -69,6 +69,11 @@ fn the_writer_refuses_what_breaks_its_order() {
         let w = MapWriter::create(Mem::new(Vec::new()), &Memory::unlimited(), info);
         invalid(w, "need .egmap 2.0");
     }
+    let _ = writer(MapInfo {
+        nodes: u32::MAX.into(),
+        regions: u32::MAX.into(),
+        ..map.info
+    });
 }
 
 /// An error says what it comes from, and a broken rule comes from nothing else.

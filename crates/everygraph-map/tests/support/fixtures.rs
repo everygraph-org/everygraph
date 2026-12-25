@@ -3,7 +3,7 @@
 //! The maps that every reader opens, and those that every reader refuses: for the tests,
 //! and for `tools/check_egmap_readers.py` through the example `egmap_sample`.
 
-use everygraph_map::egmap::{LayerType, Origin, RegionKind};
+use everygraph_map::egmap::{LayerType, Node, Origin, Region, RegionKind, Tile};
 use serde_json::{Value, json};
 
 use super::framing;
@@ -191,7 +191,7 @@ pub fn later() -> Raw {
 }
 
 /// Takes the covering region and its label out of a tile.
-pub fn uncover(t: &mut everygraph_map::egmap::Tile) {
+pub fn uncover(t: &mut Tile) {
     let entities = (t.regions.len() + t.nodes.len()) as u32;
     t.labels.retain(|a| a.entity < entities);
     t.cover = 0;
@@ -842,15 +842,36 @@ fn whole(
         ("lists-past-the-values", "overruns", vec![0, 1, 9]),
         ("lists-too-short", "end at the last value", vec![0, 1, 1]),
     ] {
-        let mut map = bare(&[(0, RegionKind::Root, 2), (0, RegionKind::Community, 2)]);
-        map.set("adjacency.offsets", offsets);
-        map.set("adjacency.targets", vec![1_u32, 0]);
-        raw(name, what, Raw::of(&map, 64));
+        raw(name, what, two_nodes(offsets, vec![1, 0]));
     }
+    raw(
+        "link-past-the-nodes",
+        "adjacency: row 1",
+        two_nodes(vec![0, 1, 2], vec![1, 2]),
+    );
+    raw(
+        "link-to-itself",
+        "adjacency: row 1",
+        two_nodes(vec![0, 1, 2], vec![1, 1]),
+    );
+    raw(
+        "link-twice",
+        "adjacency: row 0",
+        two_nodes(vec![0, 2, 4], vec![1, 1, 0, 0]),
+    );
+    raw("sibling-with-itself", "matrix: row", {
+        poke(small, "matrix.pairs", 0, &(1_u32 << 16 | 1).to_le_bytes())
+    });
+    let mut map = self::small();
+    let offsets = map.u64s("matrix.offsets").clone();
+    let row = offsets.windows(2).find(|w| w[1] - w[0] > 1).unwrap()[0] as usize;
+    let pairs = map.u32s("matrix.pairs");
+    pairs[row + 1] = pairs[row];
+    raw("siblings-twice", "matrix: row", Raw::of(&map, 64));
     // A tile of one region, under a parent that does not cover it.
     let mut map = self::small();
     let parents = map.u32s("regions.parent").clone();
-    let under = |g: &everygraph_map::egmap::Region| parents[g.id as usize];
+    let under = |g: &Region| parents[g.id as usize];
     let t = map
         .tiles
         .iter_mut()
@@ -861,7 +882,7 @@ fn whole(
         .iter()
         .find(|g| ![0, t.cover].contains(&under(g)))
         .unwrap();
-    let mut alone = everygraph_map::egmap::Tile::new(t.z, t.x, t.y);
+    let mut alone = Tile::new(t.z, t.x, t.y);
     alone.regions.push(g);
     alone.cover = under(&g);
     *t = alone;
@@ -874,7 +895,7 @@ fn whole(
     map.tiles[0].regions[0].nodes += 1;
     raw("region-of-two-counts", "another count", Raw::of(&map, 64));
     // One node in the first of the tiles that draw it.
-    let mut node = |name: &str, what, edit: fn(&mut everygraph_map::egmap::Node)| {
+    let mut node = |name: &str, what, edit: fn(&mut Node)| {
         let mut map = self::small();
         let t = map.tiles.iter_mut().find(|t| !t.nodes.is_empty()).unwrap();
         edit(&mut t.nodes[0]);
@@ -888,7 +909,7 @@ fn whole(
     });
     // A node that shows before its region does.
     let mut map = self::small();
-    let late = |id: u32, tiles: &[everygraph_map::egmap::Tile]| {
+    let late = |id: u32, tiles: &[Tile]| {
         let mut regions = tiles.iter().flat_map(|t| &t.regions);
         regions.any(|g| g.id == id && g.zmin > 0)
     };
@@ -899,6 +920,25 @@ fn whole(
         "node-before-its-region",
         "with its region",
         Raw::of(&map, 64),
+    );
+    let mut map = bare(&[
+        (0, RegionKind::Root, 9),
+        (0, RegionKind::Community, 9),
+        (1, RegionKind::Subcommunity, 9),
+    ]);
+    let mut both = Tile::new(2, 2, 0);
+    both.regions = vec![disc(1, 0.1, 2), disc(2, 0.05, 1)];
+    both.regions[1].kind = RegionKind::Subcommunity;
+    map.tiles = vec![both];
+    raw(
+        "region-before-its-parent",
+        "with its parent",
+        Raw::of(&map, 64),
+    );
+    raw(
+        "cover-before-it-shows",
+        "its covering region",
+        covered_from(2),
     );
     // The layers.
     raw("layer-value-under-a-clear-bit", "where it has none", {
@@ -950,6 +990,44 @@ fn whole(
         "every node",
         with_data(small, "layers.l2.valid", 1, 1, &every),
     );
+}
+
+/// A map of two nodes with these links.
+fn two_nodes(offsets: Vec<u64>, targets: Vec<u32>) -> Raw {
+    let mut map = bare(&[(0, RegionKind::Root, 2), (0, RegionKind::Community, 2)]);
+    map.set("adjacency.offsets", offsets);
+    map.set("adjacency.targets", targets);
+    Raw::of(&map, 64)
+}
+
+/// A community of 9 nodes in tile 2/2/0.
+fn disc(id: u32, r: f32, zmin: u8) -> Region {
+    Region {
+        id,
+        x: 0.6,
+        y: 0.1,
+        r,
+        nodes: 9,
+        kind: RegionKind::Community,
+        colour: 1,
+        zmin,
+    }
+}
+
+/// A map of one region, which covers a tile of zoom 1 and is drawn from `zmin` on, 1 or 2,
+/// in a tile beside it.
+pub fn covered_from(zmin: u8) -> Raw {
+    let mut map = bare(&[(0, RegionKind::Root, 9), (0, RegionKind::Community, 9)]);
+    let mut covered = Tile::new(1, 0, 0);
+    covered.cover = 1;
+    let mut beside = Tile::new(zmin, u32::from(zmin), 0);
+    beside.regions.push(Region {
+        x: 0.25,
+        y: 0.25,
+        ..disc(1, 0.45, zmin)
+    });
+    map.tiles = vec![covered, beside];
+    Raw::of(&map, 64)
 }
 
 /// A link that the directed graph has one way only.

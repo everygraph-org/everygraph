@@ -12,7 +12,7 @@ use everygraph_map::egmap::{
     Census, CensusReport, EgmapError, Element, MapInfo, MapReader, RegionKind, Tile,
 };
 
-use crate::support::fixtures::{directed, full, grouped, uncover};
+use crate::support::fixtures::{covered_from, directed, full, grouped, uncover};
 use crate::support::map::{Data, Map, bare, pyramid, set_names};
 use crate::support::raw::Raw;
 use crate::{Mem, bounded, open, read_array, refused, verify};
@@ -161,6 +161,11 @@ fn the_census_finds_each_planted_fault() {
         &bare(&[(0, RegionKind::Root, 0)]).info,
     );
     assert!(other.as_mut().unwrap().add(&map.tiles[0]).is_err());
+}
+
+#[test]
+fn a_region_covers_a_tile_from_its_first_zoom_on() {
+    verify(covered_from(1).build()).unwrap();
 }
 
 #[test]
