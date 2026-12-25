@@ -82,8 +82,8 @@ jobs:
       - name: uv run --with the wheel
         if: ${{ !startsWith(matrix.platform, 'musllinux') }}
         run: |
-          uv run --no-project --python 3.10 --with dist/*-cp310-abi3-*.whl python tools/check_wheel.py run
-          uv run --no-project --python 3.15 --with dist/*-cp315-abi3.abi3t-*.whl python tools/check_wheel.py run
+          uv run --no-project --python 3.10 --with dist/*-cp310-abi3-*.whl python tools/check_wheel.py run | tee -a wheels.log
+          uv run --no-project --python 3.15 --with dist/*-cp315-abi3.abi3t-*.whl python tools/check_wheel.py run | tee -a wheels.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.platform }}
