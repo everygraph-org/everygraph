@@ -273,16 +273,17 @@ The build computes it after the id mapping and writes it into the provenance rec
 parameter `graph.sections`: BLAKE3 of the 32-byte hashes of `adjacency.out.index`,
 `adjacency.out.data` and the section that holds the multiplicities
 (`adjacency.out.pair/arrow/edges` in a summed graph, `adjacency.out.events` when the file
-holds it in any other), in this order, as 64 lowercase hexadecimal digits. A reader takes the identity from the record, and only
-while `graph.sections` matches the hashes of those sections in the table of contents: a
-record does not vouch for bytes written after it. It never computes the identity;
+holds it in any other), in this order, as 64 lowercase hexadecimal digits. A reader takes
+the identity from the record, and only while `graph.sections` matches the hashes of those
+sections in the table of contents: a record does not vouch for bytes written after it. It never computes the identity;
 `everygraph verify --deep` computes it from the lists and compares. A file whose
 `adjacency.out.index` refers to no record, or to one without a well-formed `graph`, or
 whose `graph.sections` does not match, records no identity: no result is served from it
 or stored in it, and it must be built again. So is a summed graph without its column
 `edges`, and one written before 2026-12-25, when the identity left the multiplicities of a
-summed graph out: its `graph.sections` covers the index and the data alone. A file without `adjacency.out.index` holds
-no graph; its identity is that of the graph of no node, undirected.
+summed graph out: its `graph.sections` covers the index and the data alone. A file without
+`adjacency.out.index` holds no graph; its identity is that of the graph of no node,
+undirected.
 
 With `n` nodes, `P` pairs (the entries of the out-adjacency), `E` rows (the sum of the
 multiplicities), `e(v)` the number of entries before the list of `v`
