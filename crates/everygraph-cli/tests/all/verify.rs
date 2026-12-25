@@ -403,8 +403,8 @@ fn the_deep_check_checks_a_stored_hierarchy() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The path graph of four nodes with its map tree, which is one leaf, and a layout of it
-/// written by hand: four equal discs at `places`.
+/// The path graph of four nodes with its map tree, a root with one leaf, and a layout of
+/// it written by hand: four equal discs at `places`.
 fn with_layout(dir: &Path, places: [f32; 8]) -> PathBuf {
     let path = graph_file(dir, 4);
     let mut w = Writer::update(MemorySource::new(std::fs::read(&path).unwrap())).unwrap();
@@ -413,15 +413,15 @@ fn with_layout(dir: &Path, places: [f32; 8]) -> PathBuf {
     let (memory, options) = (Memory::unlimited(), MapOptions::default());
     let settings = Settings::default();
     let tree = map::build(&graph, &memory, settings, &[0; 4], &options).unwrap();
-    assert_eq!(tree.parent.len(), 1);
+    assert_eq!(tree.parent.len(), 2);
     let about = Provenance::default();
     let of = map::key(w.graph_identity().unwrap(), &options).unwrap();
     map::store(&mut w, &of, &about, &graph, &memory, settings, &tree).unwrap();
     let key = layout::key(of.graph(), &of).unwrap();
-    w.add_result(&key, &about, &[1_u64, 4]).unwrap();
-    w.add_result_part(&key, "discs", [0.0_f32, 0.0, 1.0])
+    w.add_result(&key, &about, &[2_u64, 4]).unwrap();
+    w.add_result_part(&key, "discs", [0.0_f32, 0.0, 1.0, 0.0, 0.0, 0.5])
         .unwrap();
-    w.add_result_part(&key, "radius", [0.25_f32]).unwrap();
+    w.add_result_part(&key, "radius", [0.0_f32, 0.25]).unwrap();
     w.add_result_part(&key, "places", places).unwrap();
     w.commit().unwrap();
     std::fs::write(&path, w.into_sink().into_inner()).unwrap();
