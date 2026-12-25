@@ -168,7 +168,7 @@ pub struct Seen {
     pub drifts: u64,
     /// The most bytes by which it did.
     pub largest_drift: u64,
-    /// Bytes of kept blocks unmapped.
+    /// What the kept blocks that it unmapped held, their page tables among it.
     pub given_back: u64,
     /// The last reading of the process's control group.
     pub last: Option<Reading>,
