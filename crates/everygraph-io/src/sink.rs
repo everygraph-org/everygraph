@@ -532,7 +532,8 @@ pub fn partial(path: &Path) -> PathBuf {
 
 /// Checks that an output can be created at `path`, before the work that makes it: its
 /// [`partial`] file is opened for writing, and removed again when it was not there. One that
-/// was there, left by a stopped run or being written by another, is not changed.
+/// was there, left by a stopped run or being written by another, is not changed; a writer
+/// that opens it between the two steps of this check loses its name.
 ///
 /// # Errors
 ///

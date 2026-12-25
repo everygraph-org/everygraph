@@ -125,7 +125,8 @@ pub fn kernel_json() -> serde_json::Value {
 }
 
 /// What the machine has (P-2): the cores and the memory this process may use, and the
-/// storage of the file or directory at `path`. The page rounding is [`TEST_PAGE_VARIABLE`]'s where it is set.
+/// storage of the file or directory at `path`. The page rounding is
+/// [`TEST_PAGE_VARIABLE`]'s where it is set.
 #[must_use]
 pub fn machine(path: Option<&Path>) -> Machine {
     let real = everygraph_io::PAGES.rounding();
@@ -490,6 +491,7 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
             run::kept(lists.file, op, graph.directed(), graph.nodes()).map_err(PlanError::Run)?;
         facts.kept = kept.is_some();
         facts.read_only = self.file.path().is_some_and(read_only);
+        facts.table_bytes = lists.file.table_bytes();
         // A call plans against what the process's ledger has left, beside what this graph
         // and its session hold already, which the plan counts (ADR 0031, "Promise 2").
         let request = session.request(&lists, request).within(root, own);
@@ -523,8 +525,9 @@ pub enum PlanError {
 /// # Errors
 ///
 /// Why the result could not be kept, in words; the file then has its length of before
-/// ([`Writer::poison`]). A file that another writer holds is refused at once, with what `FileSink::open` says of it: nothing waits
-/// (`design/DECISIONS.md`, "A second writer on a graph file is refused").
+/// ([`Writer::poison`]). A file that another writer holds is refused at once, with what
+/// `FileSink::open` says of it: nothing waits (`design/DECISIONS.md`, "A second writer on a
+/// graph file is refused").
 pub fn keep<S: ByteSource + Sync>(
     file: &GraphFile<S>,
     op: &Call,

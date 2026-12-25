@@ -6,7 +6,6 @@ from __future__ import annotations
 import importlib
 import json
 import math
-import pathlib
 import types
 from collections.abc import Mapping
 from typing import Any
@@ -30,15 +29,18 @@ class Table:
         >>> pl.from_arrow(pr).sort("pagerank", descending=True).head(3)
     """
 
-    __slots__ = ("_native", "_meta", "_order", "_of")
+    __slots__ = ("_native", "_meta", "_order", "_of", "_last")
 
     def __init__(
-        self, native: _native.Table, meta: Mapping[str, Any], order: str, of: int | None = None
+        self, native: _native.Table, meta: Mapping[str, Any], order: str, of: int | None = None,
+        last: str | None = None,
     ) -> None:
         self._native = native
         self._meta = types.MappingProxyType(dict(meta))
         self._order = order
         self._of = of
+        # A line under the footer: that no file keeps the result.
+        self._last = last
 
     @property
     def columns(self) -> list[str]:
@@ -65,7 +67,7 @@ class Table:
         return self._meta
 
     def _derived(self, native: _native.Table, order: str, of: int | None = None) -> Table:
-        return Table(native, self._meta, order, of)
+        return Table(native, self._meta, order, of, self._last)
 
     def head(self, n: int = 5) -> Table:
         """The first `n` rows."""
@@ -236,9 +238,8 @@ def _grid(t: Table) -> str:
     else:
         foot = f"{n:,} {'row' if n == 1 else 'rows'} · {t._order}"
     out.append(foot + _weighted_by(t))
-    if t.meta["graph"] and t.meta["plan"] and t.meta["plan"]["output"]["kind"] == "none" and not t.meta["cached"]:
-        file = pathlib.Path(t.meta["graph"]).name
-        out.append(f"not kept in {file}: the next call computes it again")
+    if t._last:
+        out.append(t._last)
     return "\n".join(out)
 
 

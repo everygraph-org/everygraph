@@ -188,7 +188,7 @@ fn machine() -> Machine {
         memory: None,
         storage: Some(Storage {
             memory_backed: false,
-            free_bytes: 1 << 40,
+            free_bytes: Some(1 << 40),
         }),
         pages: Rounding::NONE,
     }

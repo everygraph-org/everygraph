@@ -612,7 +612,9 @@ class Graph(Operations):
                       estimate=estimate)
         if progress is True and (events.shown or took >= T_PLAN or cached):
             print(_native.phase_line(operation, detail, None if cached else took), end="", file=sys.stderr)
-        return Table(table, meta, order)
+        last = None if kept or cached or not self.file else \
+            f"not kept in {self.file.name}: the next call computes it again"
+        return Table(table, meta, order, last=last)
 
     def _read_summary(self, path: pathlib.Path, took: float) -> str:
         file = str(self.file) if self.file else None

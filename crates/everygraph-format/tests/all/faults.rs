@@ -125,6 +125,17 @@ fn work(sink: &mut Faulty<Mem>, done: &mut Vec<State>) -> Result<(), Failed> {
         ("a".into(), bytes(1, 5000)),
         ("c".into(), bytes(3, 100)),
     ]));
+    // A second commit of one writer: its failures leave the length of the first.
+    on(&mut w, |w| {
+        w.add_section("e", PRIVATE, &bytes(4, 9000), None)
+            .map_err(|e| ("add_section", e))?;
+        w.commit().map(drop).map_err(|e| ("commit", e))
+    })?;
+    done.push(State::from([
+        ("a".into(), bytes(1, 5000)),
+        ("c".into(), bytes(3, 100)),
+        ("e".into(), bytes(4, 9000)),
+    ]));
     Ok(())
 }
 
@@ -390,7 +401,9 @@ fn a_failing_read_is_an_error_a_reported_fall_back_or_the_true_answer() {
         &mut states,
     )
     .unwrap();
-    let older = &states[0];
+    // The commit before the last, and its generation.
+    let before_last = states.len() - 1;
+    let older = &states[before_last - 1];
     let ops = clean.ops();
     let mut paths = BTreeSet::new();
     for short_read in [false, true] {
@@ -402,7 +415,7 @@ fn a_failing_read_is_an_error_a_reported_fall_back_or_the_true_answer() {
             let path = match read(&Faulty::new(Mem::new(file.clone()), plan)) {
                 Err(e) => e.split(':').next().unwrap().to_owned(),
                 Ok(answer) if answer.fell_back => {
-                    assert_eq!(answer.generation, 1, "k = {k}");
+                    assert_eq!(answer.generation, before_last as u64, "k = {k}");
                     assert_eq!(&answer.sections, older, "k = {k}");
                     "open fell back".to_owned()
                 }

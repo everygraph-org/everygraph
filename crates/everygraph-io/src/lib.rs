@@ -114,7 +114,7 @@ pub use clock::{CallClock, now_ns};
 pub use file::FileSource;
 pub use file_range::FileRange;
 pub use heap::Heap;
-pub use machine::{physical_cores, storage};
+pub use machine::{physical_cores, same_disk, storage};
 pub use memory_probe::{PeakKind, ProcessPeak, SystemMemoryProbe, memory_backed, process_peak};
 pub use mmap::MmapSource;
 pub use monitor::{Monitor, Reading, Seen, own_anon, own_group};

@@ -33,12 +33,12 @@ _ESTIMATES = ("peak_memory_bytes", "scratch_bytes", "output_bytes")
 
 
 class Progress:
-    """The receiver of the engine's events for one operation:
-    `(kind, phase, value, t, peak)`, on the calling thread (G-15). A `plan` event
-    carries the plan document in place of the phase, and a read's `input` event the
-    headline and summary of its input, printed with `progress=True` and sent to no
-    progress function. An `unkept` event carries the line that says, before the work, that
-    the graph's file will not keep the result. Without `lines`, the caller prints the phase lines itself."""
+    """The receiver of the engine's events for one operation: `(kind, phase, value, t,
+    peak)`, on the calling thread (G-15). A `plan` event carries the plan document in
+    place of the phase, and a read's `input` event the headline and summary of its
+    input, printed with `progress=True` and sent to no progress function. An `unkept`
+    event carries the line that says, before the work, that the graph's file will not
+    keep the result. Without `lines`, the caller prints the phase lines itself."""
 
     def __init__(
         self,

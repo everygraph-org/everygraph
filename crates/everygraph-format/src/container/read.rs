@@ -211,6 +211,12 @@ impl<S: ByteSource> Container<S> {
         &self.entries
     }
 
+    /// Bytes of its table of contents.
+    #[must_use]
+    pub fn table_bytes(&self) -> u64 {
+        self.header.toc_len
+    }
+
     /// The section named `name`.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Entry> {

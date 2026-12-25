@@ -502,6 +502,8 @@ def test_a_result_is_returned_at_once_when_another_writer_holds_the_file(tmp_pat
     assert re.match(r"The result could not be kept in .*g\.eg: .*; run again once it has finished\.", str(warned.message))
     assert [e["code"] for e in events if e["event"] == "warning"] == ["read-only"]
     assert result.num_rows == 4 and result.meta["cached"] is False
+    last = "not kept in g.eg: the next call computes it again"
+    assert [repr(t).splitlines()[-1] for t in (result, result.top(2))] == [last, last]
     assert g.kcore(progress=False).meta["cached"] is False
     assert g.kcore(progress=False).meta["cached"] is True
 

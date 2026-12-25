@@ -9,12 +9,13 @@
 
 use std::path::{Path, PathBuf};
 
-use everygraph_core::{ByteSource, Memory, MemorySource, ReadMode, ReadModes};
+use everygraph_core::{Budget, ByteSource, Memory, MemorySource, ReadMode, ReadModes};
 use everygraph_engine::planner::{self, Request};
 use everygraph_engine::run::{self, Call, Session, Table};
 use everygraph_format::container::{Container, Kind, RESULTS, Writer};
 use everygraph_host::{GraphFile, MapError, keep, map};
 use everygraph_io::{FileSink, MmapSource, memory_backed};
+use everygraph_kernels::operation::Value as ArgValue;
 
 /// A ring of `n` nodes, as the bytes of a committed graph file.
 fn ring(n: u32) -> Vec<u8> {
@@ -252,4 +253,70 @@ fn a_result_is_not_kept_without_its_graph_file() {
     assert_eq!(refused, expected);
     drop(held);
     keep(&file, &op, &output, None, &Memory::unlimited()).unwrap();
+}
+
+/// The memory of a keep refused once its first section is written, that of the record: the
+/// file has its bytes of before.
+#[test]
+fn a_keep_that_memory_refuses_between_two_sections_leaves_the_file_as_it_was() {
+    let path = ring_file("refused", 50);
+    let file = open(&path);
+    let op = everygraph_engine::call("bfs", [("source", ArgValue::Node(0))]).unwrap();
+    let output = computed(&file, &op);
+    let before = std::fs::read(&path).unwrap();
+    // The bitmap of a nullable column does not fit.
+    let none = Memory::from(std::sync::Arc::new(Budget::new(0)));
+    let refused = keep(&file, &op, &output, None, &none).unwrap_err();
+    assert!(refused.contains("a validity bitmap"), "{refused}");
+    assert!(std::fs::read(&path).unwrap() == before, "the file changed");
+}
+
+/// The plan's figure for the room of a kept result is no less than what the file grows
+/// by, and at most eight blocks more, also when the table of contents, which each commit
+/// writes again, has the sections of many results.
+#[test]
+fn the_room_of_a_kept_result_holds_what_the_file_grows_by() {
+    let path = ring_file("room", 3000);
+    let full = everygraph_core::Storage {
+        memory_backed: false,
+        free_bytes: Some(0),
+    };
+    let machine = planner::Machine {
+        storage: Some(full),
+        ..everygraph_host::machine(None)
+    };
+    let mut calls: Vec<Call> = ["kcore", "components", "triangles"]
+        .map(|name| everygraph_engine::call(name, []).unwrap())
+        .into();
+    calls.extend((1..=20).map(|i| {
+        let damping = ArgValue::Real(f64::from(i) / 40.0);
+        everygraph_engine::call("pagerank", [("damping", damping)]).unwrap()
+    }));
+    let memory = Memory::unlimited();
+    for op in calls {
+        let file = open(&path);
+        let output = computed(&file, &op);
+        let parts = everygraph_host::DataParts::of(&file, None, &op, &memory).unwrap();
+        let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
+        let plan = parts
+            .plan(
+                &op,
+                &Session::new(),
+                Request::default(),
+                (&root, 0),
+                &machine,
+            )
+            .unwrap();
+        let doc = everygraph_host::document::plan(&plan);
+        let room = doc["output"]["unkept"]["needs_bytes"].as_u64().unwrap();
+        let length = || std::fs::metadata(&path).unwrap().len();
+        let before = length();
+        keep(&file, &op, &output, Some(1), &memory).unwrap();
+        let grown = length() - before;
+        assert!(
+            (grown..=grown + 8 * 4096).contains(&room),
+            "{}: {grown} bytes for {room}",
+            op.name()
+        );
+    }
 }

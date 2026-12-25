@@ -539,7 +539,7 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
             Ok((Written::Memory(bytes), report, done))
         }
         Output::File(path) => {
-            let partial_path = PathBuf::from(format!("{}.partial", path.display()));
+            let partial_path = everygraph_io::partial(path);
             let mut threads = options.threads;
             let report = match job.kept_graph() {
                 Some(report) => report,

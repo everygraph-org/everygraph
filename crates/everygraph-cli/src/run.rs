@@ -24,6 +24,7 @@ use everygraph_engine::planner::{self, Machine, Origin, Plan, Refusal, Request};
 use everygraph_engine::run::{self, Call, RunError, Table};
 use everygraph_format::container::Section;
 use everygraph_host::budget;
+use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
 use everygraph_host::message;
 use everygraph_host::render::{Event, Surface};
@@ -269,6 +270,8 @@ struct Opened<'a, 'g> {
     op: &'a Call,
     parts: &'a DataParts<'g, MmapSource>,
     plan: Plan,
+    /// The most bytes that the file of `--out` takes.
+    out: Option<u64>,
     session: run::Session,
     /// From before the graph was opened: what the plan counts of the open graph is
     /// measured too.
@@ -321,6 +324,15 @@ fn planned<T>(
         args.common.out.as_deref(),
     )
     .map_err(|e| failure::corrupt(&args.graph, &e))?;
+    // An output on the disk of the graph's file goes before the result kept there (P-5).
+    let graph = file.graph();
+    let size = (u64::from(graph.nodes()), graph.edges(), graph.directed());
+    let out = (args.common.out.as_deref())
+        .map(|out| table::file_bytes(out, &nodes, &op, size))
+        .transpose()
+        .map_err(|e| failure::corrupt(&args.graph, &e))?;
+    let shared = (args.common.out.as_deref())
+        .is_some_and(|out| everygraph_io::same_disk(&args.graph, directory(out)));
     let session = run::Session::new();
     let clock = CallClock::start();
     let parts = DataParts::of(&file, None, &op, &memory)
@@ -329,6 +341,7 @@ fn planned<T>(
     let request = Request {
         memory: asked,
         threads: args.common.threads.map(|t| (t, Origin::Argument)),
+        output: out.filter(|_| shared).unwrap_or(0),
         ..Request::default()
     };
     let own = budget.used() + session.ledger_bytes();
@@ -346,6 +359,7 @@ fn planned<T>(
         op: &op,
         parts: &parts,
         plan,
+        out,
         session,
         untracked,
         clock,
@@ -373,6 +387,7 @@ fn carry_out(
         op,
         parts,
         plan,
+        out: out_bytes,
         mut session,
         untracked,
         clock,
@@ -381,10 +396,8 @@ fn carry_out(
     let corrupt = |e: DictionaryError| failure::corrupt(&args.graph, &e);
     let integers = nodes.dictionary().kind() == KeyKind::Integers;
     lock(&at.at).integers = Some(integers);
-    let no_room = match &common.out {
-        Some(out) => no_room(out, nodes, op, file).map_err(corrupt)?,
-        None => None,
-    };
+    let no_room =
+        (common.out.as_deref().zip(out_bytes)).and_then(|(out, needs)| no_room(op, out, needs));
     if args.dry_run {
         return Ok(dry_run(&plan, args, integers, no_room));
     }
@@ -531,28 +544,17 @@ fn carry_out(
     Ok(0)
 }
 
-/// The refusal of the output `out` of `op` on `file`, when its disk has no room for the
-/// rows of every node (P-5).
-fn no_room<S: ByteSource>(
-    out: &Path,
-    nodes: &Nodes<'_, S>,
-    op: &Call,
-    file: &GraphFile<MmapSource>,
-) -> Result<Option<Failure>, DictionaryError> {
-    let graph = file.graph();
-    let size = (u64::from(graph.nodes()), graph.edges(), graph.directed());
-    let needs = table::file_bytes(out, nodes, op, size)?;
-    let disk = everygraph_io::storage(everygraph_host::build::directory(out));
-    let free = disk
-        .map(|disk| disk.free_bytes)
-        .filter(|&free| free < needs);
-    Ok(free.map(|free| {
+/// The refusal of the output `out` of `op`, which takes up to `needs` bytes, when its disk
+/// has no room for it (P-5).
+fn no_room(op: &Call, out: &Path, needs: u64) -> Option<Failure> {
+    let free = everygraph_io::storage(directory(out))?.free_bytes?;
+    (free < needs).then(|| {
         let path = out.display().to_string();
         Failure::of(
             message::no_room(op.name(), &path, needs, free),
             failure::NO_MEMORY,
         )
-    }))
+    })
 }
 
 /// The dim line under the result of a process that peaked above the budget of `root`,

@@ -25,6 +25,7 @@ use std::ops::Range;
 
 use everygraph_core::{AccessHint, MAX_SEGMENT_BYTES, Rounding, widen};
 use everygraph_format::adjacency::{Batch, SLACK};
+use everygraph_format::container::result_room;
 use everygraph_kernels::edge_map::{
     Compressed, Error, FRONTIER_GRAIN, PART_ENTRIES, RUN_ENTRIES, Raw, Settings, Traversed as Done,
     block_nodes, blocks,
@@ -56,8 +57,10 @@ pub(super) struct Cost {
     /// The representations that they hold, built first or kept by the session, in the order
     /// of their declarations.
     pub held: Vec<HeldRep>,
-    /// Bytes of the result kept in the graph file.
+    /// Bytes of the result kept in the graph file, read into arrays.
     pub output: u64,
+    /// The most that the graph file grows by to keep it.
+    pub room: u64,
     /// Bytes of the compressed data parts the run reads from the file.
     pub data: u64,
     /// The edge bytes the kernel reads ([`Reader::reads`]).
@@ -230,6 +233,12 @@ impl Cost {
             nodes: graph.nodes.into(),
             // A kept column, and the validity of a nullable one, is read into an array.
             output: output.bytes(graph.nodes) + pages.most(2 * output.columns.len() as u64),
+            room: result_room(
+                graph.table_bytes,
+                output.columns.len() as u64,
+                graph.nodes.into(),
+                output.bytes(graph.nodes),
+            ),
             // A run whose kernel reads only what its session kept reads no lists.
             data: if work.passes().next().is_none() && builds.is_empty() {
                 0

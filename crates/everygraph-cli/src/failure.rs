@@ -4,7 +4,7 @@
 //! with `--json` the error document on standard output, and the exit status (§ 6.4);
 //! and the failures built from what went wrong in the library crates.
 
-use std::io::ErrorKind::{FileTooLarge, QuotaExceeded, StorageFull};
+use std::io::ErrorKind::{QuotaExceeded, StorageFull};
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -228,7 +228,7 @@ pub(crate) fn io(verb: &str, path: &Path, e: &io::Error) -> Failure {
     )
     .key("path", path.display().to_string())
     .ways(vec![(way.into(), String::new())]);
-    failure.0.full = matches!(e.kind(), StorageFull | QuotaExceeded | FileTooLarge);
+    failure.0.full = matches!(e.kind(), StorageFull | QuotaExceeded);
     failure
 }
 

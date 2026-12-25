@@ -127,7 +127,7 @@ mod view;
 
 use std::num::NonZeroUsize;
 
-use everygraph_core::{FileBytes, ReadMode, Storage};
+use everygraph_core::{FileBytes, ReadMode};
 pub use everygraph_format::adjacency::InLists;
 use everygraph_kernels::edge_map::Settings;
 pub use everygraph_kernels::operation::Regime;
@@ -201,8 +201,9 @@ pub struct Plan {
 pub enum Unkept {
     /// The file cannot be written.
     ReadOnly,
-    /// Its disk has less free than the result needs.
-    NoRoom,
+    /// Its disk has less for it than the result needs: its free bytes, less those of an
+    /// output that the call writes there ([`Request::output`]).
+    NoRoom(u64),
 }
 
 /// Decides how `call` runs on `graph` (module documentation). When the plan does not fit
@@ -414,13 +415,17 @@ impl Plan {
     /// Why the run cannot keep its result in the graph's file, when it has one to keep.
     #[must_use]
     pub fn unkept(&self) -> Option<Unkept> {
-        let short = |s: Storage| s.free_bytes < self.cost.output;
+        // An output that does not fit alone is refused, and takes nothing.
+        let left = |free: u64| free.checked_sub(self.request.output).unwrap_or(free);
         if !self.keeps() {
             None
         } else if self.graph.read_only {
             Some(Unkept::ReadOnly)
         } else {
-            (self.machine.storage.is_some_and(short)).then_some(Unkept::NoRoom)
+            let free = self.machine.storage.and_then(|s| s.free_bytes);
+            free.map(left)
+                .filter(|&left| left < self.cost.room)
+                .map(Unkept::NoRoom)
         }
     }
 

@@ -900,9 +900,10 @@ names chosen then.
   left-aligned, numbers right-aligned with thousands separators; one footer line always
   follows. A table of more than 10 rows shows its first five rows, a row of `…`, and its
   last row. The footer says how many rows are shown of how many, how they are ordered
-  (§ 2.12), and anything from § 2.5. A result of a graph in a file that the file does not
-  keep has one more line: `not kept in g.eg: the next call computes it again`. If the grid would pass 80 columns, identifiers are
-  shortened in the middle — on display only.
+  (§ 2.12), and anything from § 2.5. A result of a graph in a file that the file does
+  not keep has one more line: `not kept in g.eg: the next call computes it again`. If
+  the grid would pass 80 columns, identifiers are shortened in the middle — on display
+  only.
 - **Nothing printed starts work.** A text form shows what is known; a total that would
   need a pass over the graph (a view's counts, the distinct neighbors of a node in a
   view) is left out until it has been computed.

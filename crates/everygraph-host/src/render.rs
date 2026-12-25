@@ -357,10 +357,10 @@ fn plan_text(
         );
     }
     // The disk of the output; the disk of the scratch when there is no output.
-    let disk = output["free_bytes"]
-        .as_u64()
-        .or(doc["scratch"]["free_bytes"].as_u64());
-    if let Some(disk) = disk {
+    let disk = output
+        .get("free_bytes")
+        .or(doc["scratch"].get("free_bytes"));
+    if let Some(disk) = disk.and_then(serde_json::Value::as_u64) {
         let _ = write!(line, "{dot}{} free on disk", rough_size(disk));
     }
     let _ = writeln!(out, "  {}   {line}", style.dim("machine"));

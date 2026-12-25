@@ -250,6 +250,8 @@ In a terminal the space between a number and its unit is an ordinary space.
   when the file cannot take it, for its disk or because it cannot be written, the run
   starts, one line before the work says that the result will not be kept, and the plan
   says it too (`output.unkept`, § 3.6; U4 of `design/preview/first-use.md`).
+  When the output is on the disk of the graph file, by its device and not by its path, it
+  goes first: the result is kept only if both fit.
 - **P-16** A memory budget larger than the machine's memory in all (or than the
   container's limit, when that is lower) is refused before any work, as a usage error
   (exit status 2; in Python a `ValueError` with the same text): what was asked, what the
@@ -1224,7 +1226,7 @@ result document of `docs/api-sketch.md` § 5.3:
         "path": {"type": "string"},
         "from": {"$ref": "#/$defs/origin"},
         "memory_backed": {"type": "boolean"},
-        "free_bytes": {"$ref": "#/$defs/count"}
+        "free_bytes": {"type": ["integer", "null"], "minimum": 0}
       }
     },
     "output": {
@@ -1234,7 +1236,7 @@ result document of `docs/api-sketch.md` § 5.3:
       "properties": {
         "path": {"type": ["string", "null"]},
         "kind": {"enum": ["graph", "map", "result", "file", "none"]},
-        "free_bytes": {"$ref": "#/$defs/count"},
+        "free_bytes": {"type": ["integer", "null"], "minimum": 0},
         "unkept": {
           "type": "object",
           "additionalProperties": false,
@@ -1242,7 +1244,8 @@ result document of `docs/api-sketch.md` § 5.3:
           "properties": {
             "code": {"enum": ["no_room", "read_only"]},
             "reason": {"type": "string"},
-            "needs_bytes": {"$ref": "#/$defs/count"}
+            "needs_bytes": {"$ref": "#/$defs/count"},
+            "available_bytes": {"$ref": "#/$defs/count"}
           }
         }
       }
@@ -1634,12 +1637,16 @@ reads cannot be used by their names), and a step's `how` says its work (the hold
 no bound, what the state may grow by and its scratch, a representation `built` or
 `held` for later `calls` or `searches`, the bounds of its passes, or the words of an
 open-ended one). `output.unkept` is there when a run has a result that its graph file
-cannot take (P-5): `kind` is then `none`, `needs_bytes` what the result needs, beside
-the `free_bytes` of the file's disk. `everygraph-host` writes `regime.reason`,
-`regime.read_mode_reason`, each step's `work` and `output.unkept.reason` from them. `regime.read_mode` is null for a build that writes
-only, and `regime.read_mode_reason` and `regime.read_mode_because` for every build: they
-say why an operation on a graph reads its edges as it does (§ 3.2). `measured` is null before a run (P-20). A key whose value the platform does not
-report (`memory_bytes`, `memory_free_bytes`, `free_bytes`) is absent, never 0.
+cannot take (P-5): `kind` is then `none`, `needs_bytes` the most that the file would grow
+by, and with `no_room`, `available_bytes` what its disk has for it: its free bytes, less
+those of an `--out` on the same disk. `everygraph-host` writes `regime.reason`,
+`regime.read_mode_reason`, each step's `work` and `output.unkept.reason` from them.
+`regime.read_mode` is null for a build that writes only, and `regime.read_mode_reason` and
+`regime.read_mode_because` for every build: they say why an operation on a graph reads its
+edges as it does (§ 3.2). `measured` is null before a run (P-20). A key whose value the
+platform does not report (`memory_bytes`, `memory_free_bytes`, `free_bytes`) is absent,
+never 0. `free_bytes` is null for a file system that does not say its size (a `tmpfs`
+without a limit): the room there is unknown, and nothing is refused or left out for it.
 
 The plan of the ingest above, as that document (shortened: `call`, `detected.columns`
 and three of the four phases are left out here, not in the real output):

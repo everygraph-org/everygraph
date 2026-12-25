@@ -925,11 +925,13 @@ impl Plan {
             output["free_bytes"] = json!(free);
         }
         if let Some(unkept) = self.unkept() {
-            let code = match unkept {
-                Unkept::ReadOnly => "read_only",
-                Unkept::NoRoom => "no_room",
+            let needs = self.cost.room;
+            output["unkept"] = match unkept {
+                Unkept::ReadOnly => json!({"code": "read_only", "needs_bytes": needs}),
+                Unkept::NoRoom(free) => {
+                    json!({"code": "no_room", "needs_bytes": needs, "available_bytes": free})
+                }
             };
-            output["unkept"] = json!({"code": code, "needs_bytes": self.cost.output});
         }
         // Scratch goes beside the graph file (`docs/api-sketch.md` § 2.4).
         let scratch_dir = g

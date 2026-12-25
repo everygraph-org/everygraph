@@ -75,7 +75,7 @@ pub use result::{
     ValueType,
 };
 pub(crate) use stored::verify_results;
-pub use stored::{Descriptor, Domain, FACTS, ResultColumn, ResultColumns, Role};
+pub use stored::{Descriptor, Domain, FACTS, ResultColumn, ResultColumns, Role, result_room};
 pub use write::{SectionWriter, Writer, compact};
 
 /// Sections, the TOC and the header blocks start at multiples of this. A constant of the

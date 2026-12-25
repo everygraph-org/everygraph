@@ -11,14 +11,21 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+use everygraph_oracle::scratch::small_disk;
 use serde_json::Value;
 
 use crate::support::{dir, document, run, schema, stderr};
 
 /// A directory with the graph `g.eg`, of eight nodes.
 fn graph(name: &str) -> PathBuf {
+    graph_of(name, "a b\nb c\nc a\nc i\nd e\ne f\nh a\n")
+}
+
+/// A directory with the graph `g.eg` of `edges`.
+fn graph_of(name: &str, edges: &str) -> PathBuf {
     let dir = dir("disk", name);
-    fs::write(dir.join("g.txt"), "a b\nb c\nc a\nc i\nd e\ne f\nh a\n").unwrap();
+    fs::write(dir.join("g.txt"), edges).unwrap();
     let out = run(&dir, &["ingest", "g.txt", "--undirected"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     dir
@@ -195,65 +202,31 @@ fn a_result_that_a_read_only_file_cannot_keep_is_said_before_the_work() {
     assert_eq!(json(&dir, &["run", "bfs", "g.eg", "a"], "result").2, "");
 }
 
-/// Set in the child process, to the directory where the `tmpfs` is mounted.
-#[cfg(target_os = "linux")]
-const CHILD: &str = "EVERYGRAPH_TEST_TMPFS";
-
-/// The disk of the graph file, or of the output, is short: a `tmpfs` of 256 KiB, mounted as
-/// `everygraph-io`'s `tests/all/enospc.rs` does.
+/// The disk of the graph file, or of the output, is short.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_small_disk_is_told_before_the_work_and_a_failed_write_gives_its_room_back() {
     const TEST: &str =
         "disk::a_small_disk_is_told_before_the_work_and_a_failed_write_gives_its_room_back";
-    let mounted = std::env::var_os("EVERYGRAPH_TEST_SMALL_DISK");
-    if let Some(disk) = std::env::var_os(CHILD).or(mounted) {
-        on_a_small_disk(Path::new(&disk));
+    let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
         return;
-    }
-    let mount = dir("disk", "mount");
-    let status = std::process::Command::new("unshare")
-        .args(["--user", "--map-root-user", "--mount", "sh", "-c"])
-        .arg(r#"mount -t tmpfs -o size=256k none "$1" || exit 77; shift; exec "$@""#)
-        .arg("sh")
-        .arg(&mount)
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", TEST, "--nocapture"])
-        .env(CHILD, &mount)
-        .status();
-    match status {
-        Ok(s) if s.success() => {}
-        // libtest's status for a failed test.
-        Ok(s) if s.code() == Some(101) => panic!("the test failed on the small disk"),
-        refused => eprintln!("skipped: no user namespace with a tmpfs here ({refused:?})"),
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn on_a_small_disk(disk: &Path) {
-    let home = graph("small");
+    };
+    let disk = disk.as_path();
+    // Enough integers that an output takes more than the rounding to blocks.
+    let edges: String = (1..1500).map(|v| format!("{v} {}\n", v / 2)).collect();
+    let home = graph_of("small", &edges);
     let (small, fill) = (disk.join("g.eg"), disk.join("fill"));
     fs::copy(home.join("g.eg"), &small).unwrap();
     let before = fs::read(&small).unwrap();
     // Leaves `free` bytes of the disk.
     let leave = |free: u64| {
         let _ = fs::remove_file(&fill);
-        let now = everygraph_io::storage(disk).unwrap().free_bytes;
+        let now = everygraph_io::storage(disk).unwrap().free_bytes.unwrap();
         fs::write(&fill, vec![1; usize::try_from(now - free).unwrap()]).unwrap();
-        assert_eq!(everygraph_io::storage(disk).unwrap().free_bytes, free);
+        assert_eq!(everygraph_io::storage(disk).unwrap().free_bytes, Some(free));
     };
     let (g, rows) = (small.to_str().unwrap(), disk.join("rows.csv"));
     let rows = rows.to_str().unwrap();
-
-    // The plan's figure for the result fits, and its commit, with the record of the run
-    // and the table of contents, does not.
-    let (_, plan, _) = json(disk, &["explain", "kcore", g], "plan");
-    let needs = &plan["estimate"]["output_bytes"]["value"];
-    leave(needs.as_u64().unwrap().next_multiple_of(4096));
-    let (status, doc, said) = json(disk, &["run", "kcore", g], "result");
-    assert_eq!((status, &doc["stored_in"]), (Some(0), &Value::Null));
-    assert!(said.contains("The result could not be kept in"), "{said}");
-    assert_eq!(fs::read(&small).unwrap(), before, "the file of before");
 
     leave(4096);
     let (status, doc, said) = json(disk, &["run", "kcore", g], "result");
@@ -291,6 +264,38 @@ fn on_a_small_disk(disk: &Path) {
     let mut left: Vec<_> = files(disk).into_keys().collect();
     left.sort();
     assert_eq!(left, [fill.clone(), small.clone()]);
+    // The bound counts the digits of the integers: the file of the other disk holds it.
+    let most = doc["needs_bytes"].as_u64().unwrap();
+    assert!(fs::metadata(&elsewhere).unwrap().len() <= most, "{doc}");
+
+    // The two rooms are one: with room for each alone, the output goes first, also under
+    // another path of the disk, and the result is not kept; with room for both it is.
+    let result = plan["output"]["unkept"]["needs_bytes"].as_u64().unwrap();
+    let other_path = home.join("link");
+    std::os::unix::fs::symlink(disk, &other_path).unwrap();
+    let other_path = other_path.join("rows.csv");
+    let blocks = |bytes: u64| bytes.next_multiple_of(4096);
+    let one = blocks(result.max(most));
+    assert!(one < result + most, "{result} and {most} bytes");
+    for (free, out, kept) in [
+        (one, Path::new(rows), false),
+        (one, other_path.as_path(), false),
+        (blocks(result) + blocks(most), Path::new(rows), true),
+    ] {
+        leave(free);
+        let call = ["run", "kcore", g, "--out", out.to_str().unwrap()];
+        let (status, plan, _) = json(disk, &[&call[..], &["--dry-run"]].concat(), "plan");
+        assert_eq!((status, &plan["fits"]), (Some(0), &true.into()));
+        let unkept = &plan["output"]["unkept"]["reason"];
+        assert_eq!(unkept.is_null(), kept, "{plan}");
+        let (status, _, said) = json(disk, &call, "result");
+        assert_eq!(status, Some(0), "{said}");
+        let line = unkept.as_str().map(|line| format!("warning: {line}\n"));
+        assert_eq!(said, line.unwrap_or_default());
+        assert_eq!(fs::read(&small).unwrap() == before, !kept);
+        assert_eq!(fs::read(out).unwrap(), fs::read(&elsewhere).unwrap());
+        fs::remove_file(out).unwrap();
+    }
     fs::remove_file(fill).unwrap();
     fs::remove_file(small).unwrap();
 }

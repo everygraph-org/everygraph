@@ -43,7 +43,7 @@ pub(crate) fn will_not_keep(doc: &Value) -> Option<String> {
     let why = if unkept["code"] == "read_only" {
         "the file cannot be written".to_owned()
     } else {
-        let [needs, free] = [&unkept["needs_bytes"], &doc["output"]["free_bytes"]].map(figure);
+        let [needs, free] = ["needs_bytes", "available_bytes"].map(|key| figure(&unkept[key]));
         let (needs, free) = match (rough_size(needs), rough_size(free)) {
             (most, room) if most == room => apart(needs, free),
             words => words,
