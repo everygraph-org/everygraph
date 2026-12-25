@@ -343,6 +343,20 @@ mod tests {
     }
 
     #[test]
+    fn an_offset_that_follows_is_one_zero_byte() {
+        let entry = |id, offset, len| Entry {
+            id,
+            offset,
+            len,
+            run: 1,
+        };
+        let entries = [entry(3, 0, 7), entry(4, 7, 5), entry(9, 20, 2)];
+        let bytes = encode_directory(&entries);
+        assert_eq!(bytes, [3, 3, 1, 5, 1, 1, 1, 7, 5, 2, 1, 0, 21]);
+        assert_eq!(parse_directory(&bytes).unwrap(), entries);
+    }
+
+    #[test]
     fn varints_refuse_more_than_64_bits() {
         let mut ten = [0xFF_u8; 10];
         ten[9] = 0x01;

@@ -5,7 +5,10 @@
 
 use std::sync::LazyLock;
 
-use everygraph_map::egmap::{EgmapError, MapReader, RegionKind, Tile, tile_id, tile_of_id};
+use everygraph_map::egmap::{
+    EgmapError, MAX_DECODED_BYTES, MapReader, RegionKind, Tile, tile_id, tile_of_id,
+};
+use everygraph_oracle::rng::SplitMix64;
 use proptest::prelude::*;
 
 use crate::support::fixtures::{directed, many, small};
@@ -73,7 +76,23 @@ fn a_map_of_the_deepest_zoom_reads_and_has_the_bounds_of_the_world() {
     );
     let reader = open(file).unwrap();
     assert_eq!(reader.tile(16, 65_535, 65_535).unwrap(), Some(tile));
-    assert_eq!(reader.tile(17, 0, 0).unwrap(), None);
+    for (z, x, y) in [(17, 0, 0), (40, 0, 0), (1, 2, 0), (1, 0, 2)] {
+        assert_eq!(reader.tile(z, x, y).unwrap(), None);
+    }
+}
+
+/// Bytes that do not compress take more than the cap of what they decode to.
+#[test]
+fn a_whole_chunk_of_random_bytes_reads_back() {
+    let mut rng = SplitMix64::new(3);
+    let bytes: Vec<u8> = (0..MAX_DECODED_BYTES)
+        .map(|_| rng.next_u64() as u8)
+        .collect();
+    let mut map = bare(&[(0, RegionKind::Root, 0)]);
+    map.set("glyphs", bytes.clone());
+    let reader = open(map.write(1 << 20)).unwrap();
+    assert!(reader.section("glyphs").unwrap().len > 1 << 20);
+    assert_eq!(read_array(&reader, "glyphs"), bytes);
 }
 
 #[test]
