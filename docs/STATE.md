@@ -39,17 +39,24 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 ## In flight
 
 - **The pace.** The weekly credits come back in the night between Saturday 26 and Sunday
-  27 December 2026; on the evening of 25 December they are at 97 %. Nothing new starts
-  before: no lane, no agent. The coordinator ticks every four hours, for the queue and for
-  what turns red. No pull request is open.
+  27 December 2026; on the evening of 25 December they are near their end. Nothing new
+  starts before: no lane, no agent, only what turns red. The coordinator ticks every four
+  hours.
+- **#1018** (Windows does not shorten a file that is mapped, so a failed write leaves
+  bytes that nobody reads; it closes #1016 and #1017): it is tried on a hosted Windows
+  machine, which also runs the 622 tests that the red run left out, and merges when that
+  is green. Then the push run on `dev` must be green on every platform: the last green one
+  is 730602c18, where `main` is.
 - **The trial of `dev` as a new user** (25 December; its words are in
-  `design/preview/first-use.md`): U1 to U5 are built (#1011, #1012), U6 (#444) and U7
-  (#833) are not. The monitor session tries the first ones again on 62ca8dd41.
-- **The long-run queue** is stopped until the monitor's second trial ends, then it runs
-  through the night; its jobs are in `scratch/longrun/queue.paused`: the matrix
-  (validation), the tier `release`, the mutants of `everygraph-map` (with the layout of
-  #67) and those of the diff since 6c5e415cc. A mutant of the map's crate that survives
-  becomes a box of #944, and of the layout, of #67.
+  `design/preview/first-use.md`): U1 to U5 are built (#1011, #1012), and the monitor
+  session tried them again with success. U6 (#444) and U7 (#833) are not built.
+- **The long-run queue** runs through the night: the matrix (validation), the mutants of
+  the diff since 6c5e415cc and those of `everygraph-map` (with the layout of #67), the
+  tier `release` again (its one red test needed more time: #1014), and the no-OOM sizes. A
+  mutant of the map's crate that survives becomes a box of #944, and of the layout, of
+  #67.
+- **The planner's tests on builds** take twice the time since #1001: two limits went up
+  (#1014, #1015), and the tests themselves are a box of #866.
 - **The graph files of the data root** were built again on 25 December, because those of 1
   December had no identity and kept no result. `ldbc-*` and `sk-2005` stay as they were:
   no source that ingest reads.
