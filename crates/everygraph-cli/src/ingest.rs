@@ -12,14 +12,14 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use everygraph_core::{Budget, ByteSource, Memory, MemoryAccountant, MemoryReport, par, untracked};
-use everygraph_engine::planner;
+use everygraph_core::{Budget, Memory, MemoryReport, par, untracked};
+use everygraph_engine::planner::{self, Refusal};
 use everygraph_engine::run::run_json;
 use everygraph_format::container::{Container, Provenance};
-use everygraph_host::build::{self, PrepareError, Prepared};
+use everygraph_host::build::{self, Admitted, PrepareError, Prepared, shown};
 use everygraph_host::message::{self, PythonCall};
 use everygraph_host::render::{Event, MadeReport, Surface, render};
 use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops};
@@ -174,7 +174,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let plan = IngestPlan::new(args, &prepared, machine, asked, &opening, (&output, &root))?;
     let reader = &prepared.reader;
     if args.dry_run {
-        return Ok(dry_run(args, reader, &plan, &output));
+        return Ok(dry_run(args, reader, &plan, &output, &root));
     }
     let err = crate::render::stderr();
     if !plan.fits() {
@@ -183,7 +183,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
             "{}",
             plan.text(args, reader, err, plan.long(args, reader))
         );
-        return Err(plan.refusal(args));
+        return Err(plan.refusal(args, &root));
     }
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "Promise 2").
@@ -193,15 +193,13 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         })?;
     let long = plan.long(args, reader);
     let text = plan.text(args, reader, err, long);
-    let admitted = prepared.admit(&plan.build, &ledger).map_err(|refused| {
-        let python = call(args).python;
-        failure::refused(&refused.refusal, PythonCall::Read(&python), &args.input)
-    })?;
+    let admitted =
+        (prepared.admit(&plan.build, &ledger)).map_err(|not| refused(args, &not.refusal, &root))?;
     let untracked = untracked::Measure::start();
     let spec = Spec {
         call: call(args),
         budget_bytes: plan.budget(),
-        threads: admitted.0.threads().get(),
+        threads: admitted.plan.threads().get(),
         ..prepared.spec(native::canonical(&output).display().to_string())
     };
     stop::handle().map_err(|e| failure::internal(&format!("Cannot handle signals: {e}.")))?;
@@ -236,7 +234,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         args,
         plan: &plan,
         untracked,
-        copied: OnceLock::new(),
+        copied: Mutex::default(),
         output: &output,
         started,
         started_at,
@@ -248,11 +246,10 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     for phase in &job.found().kept {
         run.lines.kept(phase.name(), &kept_detail(&job, *phase));
     }
-    let admitted = if prepared.compressed() {
-        run.copy(&mut prepared, admitted, &ledger, (&options, &opening))?
-    } else {
-        admitted
-    };
+    let mut admitted = admitted;
+    while prepared.compressed() {
+        admitted = run.copy(&mut prepared, admitted, &ledger, &opening)?;
+    }
     run.write(&prepared, admitted)?;
     Ok(0)
 }
@@ -348,6 +345,14 @@ pub(crate) fn call(args: &Args) -> Call {
     }
 }
 
+/// The failure of `refusal`, of the build of `args` before any work of it, with its scratch
+/// in `root`.
+pub(crate) fn refused(args: &Args, refusal: &Refusal, root: &Path) -> Failure {
+    let python = call(args).python;
+    let document = build::refused(refusal, PythonCall::Read(&python), root);
+    failure::refusal(refusal, &document, &args.input)
+}
+
 /// The detail of a kept phase's line: what it made.
 fn kept_detail(job: &Job, phase: BuildPhase) -> String {
     let detail = job.detail(phase).unwrap_or_default();
@@ -415,19 +420,6 @@ fn old_scratch_text(others: &[StaleScratch], style: Style) -> String {
     text
 }
 
-/// `path` relative to the working directory when it is inside it, absolute otherwise
-/// (§ 5.4, `discard:`).
-pub(crate) fn shown(path: &Path) -> String {
-    let path = native::canonical(path);
-    std::env::current_dir()
-        .ok()
-        .map(|cwd| native::canonical(&cwd))
-        .and_then(|cwd| path.strip_prefix(cwd).ok().map(Path::to_path_buf))
-        .unwrap_or(path)
-        .display()
-        .to_string()
-}
-
 /// Whether `path` is a graph file.
 pub(crate) fn is_graph(path: &Path) -> bool {
     File::open(path)
@@ -438,8 +430,14 @@ pub(crate) fn is_graph(path: &Path) -> bool {
 
 /// Prints the plan and what would happen, writes nothing, and returns the exit status
 /// (§ 2.1: all of it on standard output; with `--json` the plan document alone, S-2).
-fn dry_run(args: &Args, reader: &TextReader<ReadBack>, plan: &IngestPlan, output: &Path) -> u8 {
-    let refusal = (!plan.fits()).then(|| plan.refusal(args));
+fn dry_run(
+    args: &Args,
+    reader: &TextReader<ReadBack>,
+    plan: &IngestPlan,
+    output: &Path,
+    root: &Path,
+) -> u8 {
+    let refusal = (!plan.fits()).then(|| plan.refusal(args, root));
     if args.common.json {
         let _ = writeln!(io::stdout(), "{}", plan.document(args, reader));
     } else {
@@ -475,9 +473,6 @@ fn in_pool<T: Send>(
     })
 }
 
-/// A plan admitted, and the budget it was admitted in.
-type Admitted = (planner::BuildPlan, Arc<Budget>);
-
 /// What a run needs once its plan fits and its job is open.
 struct Run<'a> {
     args: &'a Args,
@@ -485,8 +480,8 @@ struct Run<'a> {
     plan: &'a IngestPlan,
     /// The measure of what the process holds beyond its ledger.
     untracked: untracked::Measure,
-    /// What the budget saw in which the plain copy of a compressed input was written.
-    copied: OnceLock<MemoryReport>,
+    /// What the budgets saw in which the plain copy of a compressed input was written.
+    copied: Mutex<Vec<MemoryReport>>,
     output: &'a Path,
     started: Instant,
     started_at: Option<i64>,
@@ -498,42 +493,40 @@ struct Run<'a> {
 
 impl Run<'_> {
     /// Writes the plain copy of the compressed input `prepared` in the budget `admitted` on
-    /// the guess of its plain text, and makes it the input read from here on, as `text`
-    /// asks, opened in the budget `opening`; then plans the build again on the sample of the
-    /// copy, taken there too, and admits it in `ledger` in the place of the first.
+    /// the guess of its plain text (`Prepared::copied`, with the budget `opening`), then plans
+    /// the build again on the sample of the copy and admits it in `ledger` in the place of the
+    /// first.
     fn copy(
         &self,
         prepared: &mut Prepared,
-        (plan, budget): Admitted,
+        admitted: Admitted,
         ledger: &Arc<Budget>,
-        (text, opening): (&TextOptions, &Memory),
+        opening: &Memory,
     ) -> Result<Admitted, Failure> {
         if !self.job.kept(BuildPhase::Reading) {
             self.lines.begin(BuildPhase::Reading, None);
         }
         let guessed = prepared.plain_bytes();
-        let copy = in_pool(plan.threads(), || {
-            let memory = Memory::from(Arc::clone(&budget));
-            (self.job).plain_copy(&prepared.reader, &memory, &self.lines)
-        })
-        .map_err(|e| self.end(e))?;
-        let _ = self.copied.set(budget.report());
-        // The copy keeps its room where the scratch is held in memory, and only that.
-        budget.trim_claim(0);
-        drop(budget);
-        let bytes = copy.len();
-        let (sample, _) = (prepared.copied(copy, text, opening))
-            .and_then(|()| prepared.sample(opening))
-            .map_err(|e| self.end(e.into()))?;
+        let sample = in_pool(admitted.plan.threads(), || {
+            prepared.copied(self.job, &admitted, opening, &self.lines)
+        });
+        let report = admitted.budget.report();
+        let mut copied = self.copied.lock().unwrap_or_else(PoisonError::into_inner);
+        copied.push(report);
+        drop(admitted);
+        let sample = sample.map_err(|e| self.end(e))?;
         let again = self.plan.again(self.args, prepared, sample)?;
-        prepared.admit(&again, ledger).map_err(|refused| {
-            let (input, python) = (&self.args.input, call(self.args).python);
-            let asked = PythonCall::Read(&python);
-            let sizes = (bytes, guessed);
-            let (refusal, document) =
-                build::refused_after_copy(refused.refusal, asked, input, sizes);
-            self.failed(failure::refusal(&refusal, &document, input), true)
-        })
+        (prepared.admit(&again, ledger))
+            .map_err(|refused| self.refused(prepared, refused.refusal, Some(guessed)))
+    }
+
+    /// Ends the job after `refusal`, of its build once it has its plain text, which was
+    /// `guessed` before.
+    fn refused(&self, prepared: &Prepared, refusal: Refusal, guessed: Option<u64>) -> Failure {
+        let (input, python) = (&self.args.input, call(self.args).python);
+        let asked = PythonCall::Read(&python);
+        let (refusal, document) = prepared.refused(self.job, refusal, asked, input, guessed);
+        self.failed(failure::refusal(&refusal, &document, input), true)
     }
 
     /// Ends the job after `e`: a stop keeps the finished phases and prints the stop
@@ -556,7 +549,7 @@ impl Run<'_> {
             }
             WriteError::Build(e) => {
                 let limits = (self.plan.budget(), self.plan.machine_memory());
-                failure::build(&self.args.input, limits, e)
+                failure::build(&self.args.input, limits, self.job.in_memory(), e)
             }
             WriteError::Io { path, error } => failure::io("write", &path, &error),
         };
@@ -564,20 +557,11 @@ impl Run<'_> {
     }
 
     /// Ends the job after `failure`: its scratch is removed, unless the same command can
-    /// use the finished phases once the cause is fixed, as `keep` says (C-8).
+    /// use its work once the cause is fixed, as `keep` says (C-8).
     fn failed(&self, failure: Failure, keep: bool) -> Failure {
-        let left = self.job.fail(keep);
-        match &left.scratch {
-            // R2 of `design/preview/refusals.md`: a plain copy kept alone is no phase.
-            Some(dir) if !left.kept.is_empty() => {
-                let kept: Vec<&str> = left.kept.iter().map(|p| p.name()).collect();
-                failure.left(format!(
-                    "Kept {} in {}: once there is room, run the same command again.",
-                    kept.join(", "),
-                    shown(dir)
-                ))
-            }
-            _ => failure,
+        match build::kept_line(&self.job.fail(keep), Surface::Command) {
+            Some(line) => failure.left(line),
+            None => failure,
         }
     }
 
@@ -590,9 +574,8 @@ impl Run<'_> {
             ..RunFacts::default()
         };
         let mut report = budget.report();
-        if let Some(copied) = self.copied.get() {
-            // What it still held then, the copy in memory, the build had beside it.
-            report.peak = copied.peak.max(report.peak + copied.used);
+        for copied in &*self.copied.lock().unwrap_or_else(PoisonError::into_inner) {
+            report.peak = report.peak.max(copied.peak);
             report.purposes.extend(copied.purposes.iter().copied());
         }
         facts.measured(&report, &self.untracked);
@@ -605,7 +588,7 @@ impl Run<'_> {
     /// `admitted`, checks it, and renames it.
     fn write(&self, prepared: &Prepared, admitted: Admitted) -> Result<(), Failure> {
         let (args, output, job) = (self.args, self.output, self.job);
-        let (plan, budget) = admitted;
+        let Admitted { plan, budget, .. } = admitted;
         let memory = Memory::from(Arc::clone(&budget));
         let provenance = Provenance {
             engine: format!("everygraph {}", env!("CARGO_PKG_VERSION")),
@@ -629,11 +612,7 @@ impl Run<'_> {
             )
         });
         let (written, report, _) = written.map_err(|e| match checkpoint.refusal() {
-            Some(refusal) => {
-                let python = call(args).python;
-                let failure = failure::refused(refusal, PythonCall::Read(&python), &args.input);
-                self.failed(failure, true)
-            }
+            Some(refusal) => self.refused(prepared, refusal.clone(), None),
             None => self.end(e),
         })?;
         let bytes = match written {
@@ -665,7 +644,6 @@ impl Stop<'_> {
     /// The stop block on standard error, and with `--json` the stop document on
     /// standard output (§ 5.4).
     fn block(&self, reason: Reason, during: &str, fraction: Option<f64>, left: &Leftover) {
-        let kept: Vec<&str> = left.kept.iter().map(|p| p.name()).collect();
         let name = self
             .output
             .file_name()
@@ -687,7 +665,7 @@ impl Stop<'_> {
             "reason": reason.name(),
             "during": during,
             "fraction": fraction,
-            "kept": kept,
+            "kept": build::kept(left),
             "dropped": [during],
             "scratch": left.scratch.as_ref().map(|dir| json!({
                 "path": shown(dir), "bytes": left.bytes,

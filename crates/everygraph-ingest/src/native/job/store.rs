@@ -10,6 +10,8 @@ use std::path::Path;
 use everygraph_core::{AccessHint, ByteSink, ByteSource, ReadError};
 use everygraph_io::{FileSink, FileSource, MmapSource};
 
+use crate::text::Parts;
+
 /// The file operations of a job's directory: [`Disk`], or in a test a store that fails
 /// or that models what a crash keeps.
 pub trait Store: Sync {
@@ -230,6 +232,8 @@ pub enum ReadBack {
     Stream(FileSource),
     /// The whole file, mapped.
     Mapped(MmapSource),
+    /// Parts of a file that memory does not hold ([`super::super::sampled_copy`]).
+    Parts(Parts),
 }
 
 impl ReadBack {
@@ -237,6 +241,7 @@ impl ReadBack {
         match self {
             Self::Stream(file) => file,
             Self::Mapped(map) => map,
+            Self::Parts(parts) => parts,
         }
     }
 }

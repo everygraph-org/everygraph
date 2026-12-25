@@ -352,7 +352,7 @@ fn reader_and_build(
                 Err(native::WriteError::Build(BuildError::Text(TextError::Budget(_)))) => {
                     return None;
                 }
-                copy => copy.unwrap(),
+                copy => copy.unwrap().into_source().unwrap(),
             };
             let plain = TextReader::open_within(copy, &options, memory).unwrap();
             build(&plain, graph, threads, memory, &scratch)

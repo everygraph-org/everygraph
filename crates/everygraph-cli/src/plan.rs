@@ -90,7 +90,8 @@ impl IngestPlan {
     ) -> Result<Self, Failure> {
         let limits = (budget, machine.memory.map(|m| m.total()));
         let sample = (input.sample(memory)).map_err(|e| failure::text(&args.input, limits, e))?;
-        let build = planned(args, input, sample.0, machine, &request)?;
+        let on = everygraph_host::build::with_scratch(sample.0, scratch_root);
+        let build = planned(args, input, on, machine, &request)?;
         Ok(Self {
             build,
             request,
@@ -137,10 +138,9 @@ impl IngestPlan {
     }
 
     /// The refusal of a budget below the least the build needs, for `args`.
-    pub(crate) fn refusal(&self, args: &Args) -> Failure {
+    pub(crate) fn refusal(&self, args: &Args, root: &Path) -> Failure {
         let refusal = self.build.refusal().expect("a plan that does not fit");
-        let python = crate::ingest::call(args).python;
-        failure::refused(refusal, PythonCall::Read(&python), &args.input)
+        crate::ingest::refused(args, refusal, root)
     }
 
     /// The headline, the summary and, with `block`, the plan block (§ 3.4).

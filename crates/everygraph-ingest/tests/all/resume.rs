@@ -34,7 +34,7 @@ use everygraph_oracle::scratch::Dir;
 
 use crate::support;
 
-use support::stores::{Quick, Unsynced};
+use support::stores::{InMemory, Quick, Unsynced};
 use support::{names, text_of};
 
 /// A fresh directory for one test, removed on drop.
@@ -1278,7 +1278,7 @@ fn a_stop_while_checking_kept_work_or_copying_the_input_is_prompt() {
 /// C-8 for the plain copy of a compressed input, kept from the moment it is whole
 /// (`tests/all/crash.rs` has the runs that die there): a job refused right after it leaves
 /// the copy, the same job then reads it without decompressing the input, and a clean stop
-/// removes it (C-3). A damaged copy is written again. A decompression asks whether to stop
+/// keeps it too, one that the run made and one that it found (C-3). A damaged copy is written again. A decompression asks whether to stop
 /// before each piece, so a run that is asked to stop gets the copy only where it was kept.
 #[test]
 fn the_plain_copy_is_kept_as_soon_as_it_is_whole() {
@@ -1306,7 +1306,10 @@ fn the_plain_copy_is_kept_as_soon_as_it_is_whole() {
         &memory,
     )
     .unwrap();
-    let copy = |job: &Job<Quick>, at| job.plain_copy(&reader, &memory, &StopAt::new(at));
+    let copy = |job: &Job<Quick>, at| {
+        let copied = job.plain_copy(&reader, &memory, &StopAt::new(at));
+        copied.map(|copied| copied.into_source().unwrap())
+    };
     let reading = Some(BuildPhase::Reading);
     let is_whole = |copy: &native::ReadBack| {
         let mut bytes = vec![0; usize::try_from(copy.len()).unwrap()];
@@ -1339,7 +1342,7 @@ fn the_plain_copy_is_kept_as_soon_as_it_is_whole() {
     let mut bytes = std::fs::read(&plain).unwrap();
     bytes[0] ^= 1;
     std::fs::write(&plain, bytes).unwrap();
-    let job = open();
+    let mut job = open();
     let stopped = copy(&job, reading);
     assert!(matches!(
         stopped,
@@ -1347,27 +1350,30 @@ fn the_plain_copy_is_kept_as_soon_as_it_is_whole() {
     ));
     is_whole(&copy(&job, None).unwrap());
 
-    let left = job.stop();
-    assert!(left.scratch.is_none());
+    // Stopped, once it is made and once it is found; a failure that nothing fixes removes it.
+    for _ in 0..2 {
+        let left = job.stop();
+        assert!(left.kept.is_empty() && left.copy);
+        assert_eq!(left.bytes, small().len() as u64);
+        drop(job);
+        job = open();
+        is_whole(&copy(&job, reading).unwrap());
+    }
+    let left = job.fail(false);
+    assert!(left.scratch.is_none() && !left.copy);
     drop(job);
     assert!(names(root).is_empty(), "{:?}", names(root));
 }
 
 /// P-18: where the scratch is on a file system held in memory, the plain copy takes its
-/// bytes from the budget for as long as the job lives. A budget it does not fit is
-/// refused with the copy's whole size, once, and keeps nothing. A zstd input leaves the
-/// copy the room to grow in: a group of its frames that took all the budget has free
-/// would refuse the copy where the budget holds both.
-#[cfg(target_os = "linux")]
+/// bytes from the budget for as long as it is read, when it is made and when a later run
+/// finds it. One that the budget does not hold leaves nothing there, and says how large it
+/// is; one found that the budget does not hold is still the job's. A zstd input leaves the
+/// copy the room to grow in: a group of its frames that took all the budget has free would
+/// refuse the copy where the budget holds both.
 #[test]
 fn a_plain_copy_held_in_memory_takes_its_bytes_from_the_budget() {
-    use everygraph_ingest::native::COPY_IN_MEMORY;
-
-    let shm = Path::new("/dev/shm");
-    if !everygraph_io::memory_backed(shm) {
-        return;
-    }
-    let held = Dir::new(shm, "everygraph-resume-shm-copy");
+    let held = dir("shm-copy");
     let root = held.path();
     // 8 MB of digits, which compress to about half.
     let mut digits = everygraph_oracle::rng::SplitMix64::new(702);
@@ -1381,38 +1387,99 @@ fn a_plain_copy_held_in_memory_takes_its_bytes_from_the_budget() {
         .flat_map(|frame| ruzstd::encoding::compress_to_vec(frame, level))
         .collect();
     for (name, packed) in [("gzip", support::gzip(&text)), ("zstd", frames)] {
+        // The size of a copy too large for `budget`, what the ledger held with the copy and
+        // what the job left.
         let copied = |budget: u64| {
             let ledger = Arc::new(Budget::new(budget));
             let memory = Memory::from(Arc::clone(&ledger));
-            let options = TextOptions::default();
             let source = MemorySource::new(&packed[..]);
+            let options = TextOptions::default();
             let reader = TextReader::open_within(source, &options, &memory).unwrap();
             let spec = spec(&packed, GraphOptions::default(), Path::new(name), budget, 1);
-            let job = Job::open(root, &spec, &StopAt::new(None)).unwrap();
+            let job = Job::open_in(InMemory, root, &spec, &StopAt::new(None)).unwrap();
             // One thread: the groups of zstd frames hold no decoders beside their content.
             let copied = everygraph_core::par::with_threads(NonZeroUsize::MIN, || {
-                (job.plain_copy(&reader, &memory, &StopAt::new(None))).map(drop)
+                job.plain_copy(&reader, &memory, &StopAt::new(None))
             })
+            .unwrap()
             .unwrap();
             let used = ledger.used();
+            let too_large = match &copied {
+                native::Copied::TooLarge(bytes) => Some(*bytes),
+                native::Copied::Whole(_) => None,
+            };
             let left = job.fail(true);
-            drop((job, reader));
+            drop((copied, job, reader));
             assert_eq!(ledger.used(), 0, "{name}");
-            (copied, used, left)
+            (too_large, used, left)
         };
-        let (refused, used, left) = copied(size);
-        let Err(WriteError::Build(BuildError::Budget(refused))) = refused else {
-            panic!("{name}: {refused:?}")
-        };
-        assert_eq!((refused.purpose, refused.needed), (COPY_IN_MEMORY, size));
-        assert!(refused.available < size && used == 0 && left.scratch.is_none());
+        let (too_large, used, left) = copied(size);
+        assert_eq!((too_large, used), (Some(size), 0), "{name}");
+        assert!(left.scratch.is_none() && !left.copy);
         assert!(names(root).is_empty(), "{name}: {:?}", names(root));
-        // A piece, a decoder and the last frames beside the copy.
-        let (copied, used, left) = copied(size + (5 << 20));
-        copied.unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        assert_eq!((used, left.bytes), (size, size), "{name}");
+        // A piece, a decoder and the last frames beside the copy; then the copy found.
+        for budget in [size + (5 << 20), size] {
+            let (too_large, used, left) = copied(budget);
+            assert_eq!((too_large, used), (None, size), "{name}");
+            assert_eq!((left.copy, left.bytes), (true, size), "{name}");
+        }
+        let (too_large, used, left) = copied(size / 2);
+        assert_eq!((too_large, used, left.copy), (None, 0, true), "{name}");
         std::fs::remove_dir_all(left.scratch.unwrap()).unwrap();
     }
+}
+
+/// P-18: every file of a scratch held in memory takes its bytes from the budget before
+/// they are written. A build is refused for them, as for any other memory, at budgets that
+/// are enough with scratch on a disk; where it completes, it does so at every larger
+/// budget, with the same bytes.
+#[test]
+fn a_build_whose_scratch_is_held_in_memory_counts_its_files() {
+    let held = dir("shm-build");
+    let root = held.path();
+    let mut digits = everygraph_oracle::rng::SplitMix64::new(702);
+    let text: Vec<u8> = (0..100_000)
+        .flat_map(|_| format!("{} {}\n", digits.below(1 << 30), digits.below(1 << 30)).into_bytes())
+        .collect();
+    let (mut refused_for_files, mut completed) = (false, false);
+    let mut reference = None;
+    for budget in 8..=28_u64 {
+        let run = |in_memory: bool| {
+            let (at, graph) = ((budget << 20, 1), GraphOptions::default());
+            let none = StopAt::new(None);
+            let (made, _) = if in_memory {
+                run_on(InMemory, &text, graph, root, at, &none)
+            } else {
+                run_on(Quick, &text, graph, root, at, &none)
+            };
+            let kept = names(root);
+            match made {
+                Ok((bytes, _)) => {
+                    assert_eq!(kept, ["g.eg"], "{budget} MiB");
+                    std::fs::remove_file(root.join("g.eg")).unwrap();
+                    Ok(bytes)
+                }
+                Err(WriteError::Build(BuildError::Budget(e))) => {
+                    assert!(kept.is_empty(), "{budget} MiB: {kept:?}");
+                    Err(e.purpose)
+                }
+                Err(e) => panic!("{budget} MiB: {e:?}"),
+            }
+        };
+        let (on_disk, in_memory) = (run(false), run(true));
+        assert!(on_disk.is_ok() || in_memory.is_err(), "{budget} MiB");
+        assert!(
+            in_memory.is_ok() || !completed,
+            "{budget} MiB: {in_memory:?}"
+        );
+        completed = in_memory.is_ok();
+        refused_for_files |= in_memory == Err("scratch held in memory");
+        for bytes in [on_disk, in_memory].into_iter().flatten() {
+            let reference = reference.get_or_insert_with(|| bytes.clone());
+            assert!(bytes == *reference, "{budget} MiB: other bytes");
+        }
+    }
+    assert!(refused_for_files && completed);
 }
 
 /// The close race: a run that ends removes its lock file while it holds it, then lets

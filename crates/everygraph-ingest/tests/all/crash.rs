@@ -343,7 +343,8 @@ fn run(model: &Model, compressed: bool) -> Result<(), WriteError> {
     let memory = Memory::from(Arc::new(everygraph_core::Budget::new(32 << 20)));
     let out = root().join("out.eg");
     if compressed {
-        reader = open(job.plain_copy(&reader, &memory, &Silent)?);
+        let copy = job.plain_copy(&reader, &memory, &Silent)?;
+        reader = open(copy.into_source().expect("a copy on a disk"));
     }
     let outcome = write(
         &reader,

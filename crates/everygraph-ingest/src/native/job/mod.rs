@@ -39,9 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use everygraph_core::{
-    ByteSink, ByteSource, InsufficientBudget, Memory, MemoryKind, Reservation, widen,
-};
+use everygraph_core::{ByteSink, ByteSource, Memory, MemoryKind, Reservation, widen};
 use everygraph_format::container::Input;
 use everygraph_io::now_ns;
 use hash::graph_hash;
@@ -54,7 +52,7 @@ use xxhash_rust::xxh3::Xxh3;
 use super::{JobScratch, WriteError, io_error};
 use crate::build::{BuildError, BuildPhase, KeyCounts, Keys, Progress, Report};
 use crate::ids::Dictionary;
-use crate::text::TextReader;
+use crate::text::{PlainCopy, ReaderBytes, SCRATCH_IN_MEMORY, TextReader};
 
 /// The version of the algorithm of each phase whose output a job keeps (R-4, R-7).
 /// Raise one when a change makes that phase write other bytes, or read its kept files
@@ -77,9 +75,25 @@ const BLOCKS: &str = "blocks";
 /// The plain copy of a compressed input.
 const PLAIN: &str = "plain";
 
-/// What a job reserves for the plain copy of a compressed input while its directory is on
-/// a file system held in memory (`docs/ux-contract.md` P-18).
-pub const COPY_IN_MEMORY: &str = "the plain copy of the input, in scratch held in memory";
+/// The plain copy of a compressed input, as a job gives it ([`Job::plain_copy`]).
+#[derive(Debug)]
+pub enum Copied<S> {
+    /// The whole copy.
+    Whole(PlainCopy<S>),
+    /// None: the job's directory is on a file system held in memory, and the budget does
+    /// not hold a copy of this many bytes there.
+    TooLarge(u64),
+}
+
+impl<S> Copied<S> {
+    /// The copy's text; `None` where the budget does not hold it.
+    pub fn into_source(self) -> Option<S> {
+        match self {
+            Self::Whole(copy) => Some(copy.into_source()),
+            Self::TooLarge(_) => None,
+        }
+    }
+}
 
 /// How a job was asked for: what names it (R-4) and what its manifest records (R-5).
 /// The default names no input, no output and no parameter: a job of a test or a tool.
@@ -203,8 +217,10 @@ fn job_io(path: &Path) -> impl FnOnce(io::Error) -> JobError + '_ {
 /// What a clean stop left (`docs/ux-contract.md` § 5.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leftover {
-    /// The phases kept; none when only the plain copy of a compressed input is.
+    /// The phases kept.
     pub kept: Vec<BuildPhase>,
+    /// Whether the plain copy of a compressed input is kept.
+    pub copy: bool,
     /// The scratch directory, when it holds kept work.
     pub scratch: Option<PathBuf>,
     /// Its bytes.
@@ -294,6 +310,7 @@ struct Manifest {
 pub struct Job<F: Store = Disk> {
     store: F,
     dir: PathBuf,
+    in_memory: bool,
     scratch: JobScratch,
     id: String,
     found: ResumePoint,
@@ -304,8 +321,9 @@ struct State<F: Store> {
     manifest: Manifest,
     /// The directory, held for this run; `None` once it is closed or left.
     lock: Option<F::Lock>,
-    /// What the plain copy of a compressed input holds in memory ([`COPY_IN_MEMORY`]).
-    copy: Option<Reservation>,
+    /// This run wrote the plain copy of its compressed input, in a directory on a file
+    /// system held in memory.
+    copied_in_memory: bool,
     /// When this run's current phase began.
     since: Instant,
     /// The directory could not be removed: on Windows, a file in it was still open or
@@ -454,6 +472,7 @@ impl<F: Store> Job<F> {
             .collect::<Vec<BuildPhase>>();
         let job = Self {
             scratch: JobScratch::within(dir.clone()),
+            in_memory: store.in_memory(&dir),
             store,
             dir,
             id: spec.job_id(),
@@ -461,7 +480,7 @@ impl<F: Store> Job<F> {
             state: Mutex::new(State {
                 manifest,
                 lock: Some(lock),
-                copy: None,
+                copied_in_memory: false,
                 since: Instant::now(),
                 leftover: false,
             }),
@@ -612,52 +631,52 @@ impl<F: Store> Job<F> {
     /// The plain copy of the compressed input of `reader`: the kept one, else a new one,
     /// which the job keeps from here on. Its writing holds what
     /// [`TextReader::decompress_into`] does, in `memory`. In a directory on a file system
-    /// held in memory, the copy is reserved there too, as it is written, for as long as the
-    /// job lives (`docs/ux-contract.md` P-18).
+    /// held in memory the copy itself is reserved there too, as it is written
+    /// (`docs/ux-contract.md` P-18). Where `memory` does not hold it, its pages are given
+    /// back and the input is read to its end, which gives its size; a kept copy, there
+    /// before this run, stays, and is not reserved.
     ///
     /// # Errors
     ///
-    /// [`WriteError::Build`] when the input cannot be decompressed within `memory`, or the
-    /// copy is held in memory and does not fit there: it is then read to its end, so that
-    /// the refusal gives its whole size; [`WriteError::Io`] when the copy cannot be written
-    /// or opened.
+    /// [`WriteError::Build`] when the input cannot be decompressed within `memory`, or
+    /// `progress` asked to stop; [`WriteError::Io`] when the copy cannot be written or
+    /// opened.
     pub fn plain_copy<S: ByteSource + Sync>(
         &self,
         reader: &TextReader<S>,
         memory: &Memory,
         progress: &dyn Progress,
-    ) -> Result<F::Source, WriteError> {
+    ) -> Result<Copied<F::Source>, WriteError> {
         let path = self.dir.join(PLAIN);
-        let reopen = |path: &Path| self.store.open(path).map_err(io_error(path));
-        let mut in_memory = (self.store.in_memory(&self.dir))
-            .then(|| Reservation::empty(memory, COPY_IN_MEMORY, MemoryKind::Anonymous));
-        let budget = |e| WriteError::Build(BuildError::Budget(e));
-        let kept = {
-            let state = self.state();
-            let mut files = state.manifest.files();
-            files.find(|f| f.name == PLAIN).map(|f| f.bytes)
+        let in_memory = self.in_memory();
+        let mut held = Reservation::empty(memory, SCRATCH_IN_MEMORY, MemoryKind::Anonymous);
+        let whole = |bytes, held| {
+            Ok(Copied::Whole(PlainCopy {
+                source: self.store.open(&path).map_err(io_error(&path))?,
+                whole: true,
+                in_memory: in_memory.then_some(bytes),
+                held,
+            }))
         };
+        let kept = self.state().manifest.copy().map(|file| file.bytes);
         if let Some(bytes) = kept {
-            if let Some(held) = &mut in_memory {
-                held.try_grow(bytes).map_err(budget)?;
+            if in_memory {
+                let _ = held.try_grow(bytes);
             }
-            self.state().copy = in_memory;
-            return reopen(&path);
+            return whole(bytes, held);
         }
-        let mut file = self.store.create(&path).map_err(io_error(&path))?;
+        let mut file = Some(self.store.create(&path).map_err(io_error(&path))?);
         let (mut bytes, mut hasher) = (0, Xxh3::new());
-        // The most the budget gives a copy that does not fit, beside what decompresses it.
-        let mut room = None;
-        reader.decompress_into(memory, |piece| {
+        reader.decompress_into(memory, in_memory, |piece| {
             if progress.stopped() {
                 return Err(WriteError::Build(BuildError::Stopped));
             }
-            if let Some(held) = in_memory.as_mut().filter(|_| room.is_none())
-                && let Err(refused) = held.try_grow(widen(piece.len()))
-            {
-                room = Some(held.bytes() + refused.available);
+            if in_memory && file.is_some() && held.try_grow(widen(piece.len())).is_err() {
+                file = None;
+                self.store.remove_file(&path).map_err(io_error(&path))?;
+                held.shrink(held.bytes());
             }
-            if room.is_none() {
+            if let Some(file) = &mut file {
                 file.write_at(bytes, piece)
                     .map_err(|e| io_error(&path)(io::Error::other(e)))?;
                 hasher.update(piece);
@@ -665,36 +684,71 @@ impl<F: Store> Job<F> {
             bytes += widen(piece.len());
             Ok(())
         })?;
-        if let Some(room) = room {
-            return Err(budget(InsufficientBudget::new(COPY_IN_MEMORY, bytes, room)));
-        }
+        let Some(mut file) = file else {
+            return Ok(Copied::TooLarge(bytes));
+        };
         file.sync()
             .map_err(|e| io_error(&path)(io::Error::other(e)))?;
         let mut state = self.state();
-        state.copy = in_memory;
         state.manifest.plain = Some(KeptFile {
             name: PLAIN.to_owned(),
             bytes,
             hash: format!("{:032x}", hasher.digest128()),
         });
         self.write_manifest(&state)?;
-        reopen(&path)
+        state.copied_in_memory = in_memory;
+        whole(bytes, held)
+    }
+
+    /// Removes the plain copy that this run wrote where its directory is on a file system
+    /// held in memory; whether there was one. The caller needs its room, and reads it no
+    /// more.
+    ///
+    /// # Errors
+    ///
+    /// [`WriteError::Io`] when the copy cannot be removed or the manifest written.
+    pub fn give_up_copy(&self) -> Result<bool, WriteError> {
+        let mut state = self.state();
+        if !std::mem::take(&mut state.copied_in_memory) {
+            return Ok(false);
+        }
+        state.manifest.plain = None;
+        self.write_manifest(&state)?;
+        let path = self.dir.join(PLAIN);
+        self.store.remove_file(&path).map_err(io_error(&path))?;
+        Ok(true)
+    }
+
+    /// Whether the directory is on a file system held in memory, whose files count against
+    /// the budget (`docs/ux-contract.md` P-18); it still says so once the directory is gone.
+    #[must_use]
+    pub fn in_memory(&self) -> bool {
+        self.in_memory
+    }
+
+    /// The bytes of the files kept in the directory, where it is [held in
+    /// memory](Self::in_memory).
+    pub(super) fn held_in_memory(&self) -> Option<u64> {
+        (self.in_memory()).then(|| kept_bytes(&self.state().manifest))
     }
 
     /// Keeps `keys`, what `reading` and `identifiers` made: the dictionary's sections
     /// and the blocks' digests as files, all synced, with the plain copy of a compressed
-    /// input; then the manifest names them.
+    /// input; then the manifest names them. Returns what the files written hold of
+    /// `memory`, where they are [held in memory](Self::in_memory).
     ///
     /// # Errors
     ///
     /// [`WriteError::Io`] when a file cannot be written; [`WriteError::Build`] when a
-    /// section cannot be read or `memory` cannot hold the copy's buffer.
+    /// section cannot be read or `memory` cannot hold the copy's buffer or the files.
     pub(crate) fn keep_keys<D: ByteSource>(
         &self,
         keys: &Keys<'_, D>,
         memory: &Memory,
-    ) -> Result<(), WriteError> {
+    ) -> Result<Reservation, WriteError> {
         const PIECE: usize = 1 << 20;
+        let in_memory = self.in_memory();
+        let mut kept = Reservation::empty(memory, SCRATCH_IN_MEMORY, MemoryKind::Anonymous);
         let _held = memory
             .reserve("a kept file's copy", MemoryKind::Anonymous, widen(PIECE))
             .map_err(|e| WriteError::Build(e.into()))?;
@@ -714,6 +768,9 @@ impl<F: Store> Job<F> {
             let mut at = 0;
             while at < source.len() {
                 let n = usize::try_from((source.len() - at).min(widen(PIECE))).unwrap_or(0);
+                if in_memory {
+                    (kept.try_grow(widen(n))).map_err(|e| WriteError::Build(e.into()))?;
+                }
                 source
                     .read_at(at, &mut buf[..n])
                     .map_err(|e| WriteError::Build(BuildError::scratch_read(e)))?;
@@ -751,12 +808,13 @@ impl<F: Store> Job<F> {
             "invalid_rows": counts.invalid_rows,
         });
         let detail = detail.as_object().cloned().unwrap_or_default();
-        self.finish_phase(&mut state, BuildPhase::Identifiers, detail, files)
-            .map_err(WriteError::from)
+        self.finish_phase(&mut state, BuildPhase::Identifiers, detail, files)?;
+        Ok(kept)
     }
 
-    /// The kept keys, opened within `memory` with the `header` bytes of the input's names
-    /// ([`TextReader::header_bytes`]).
+    /// The kept keys, opened within `memory` with the `header` bytes that the names of the
+    /// input's header hold ([`TextReader::holds`]) and the files kept where they are held in
+    /// memory.
     ///
     /// # Errors
     ///
@@ -796,7 +854,11 @@ impl<F: Store> Job<F> {
             rows: count("rows"),
             invalid_rows: count("invalid_rows"),
         };
-        Keys::from_parts(dictionary, &blocks, counts, header, memory).map_err(WriteError::Build)
+        let reader = ReaderBytes {
+            header,
+            scratch: self.held_in_memory(),
+        };
+        Keys::from_parts(dictionary, &blocks, counts, reader, memory).map_err(WriteError::Build)
     }
 
     /// Keeps the committed graph at `partial` and its `report`, what `building` made:
@@ -850,13 +912,11 @@ impl<F: Store> Job<F> {
     }
 
     /// A clean stop: the files of the phase that was running are removed, the manifest
-    /// records the stop, and the directory stays when it holds a finished phase
-    /// (`docs/ux-contract.md` C-3). Returns what is left.
+    /// records the stop, and the directory stays when it holds a finished phase or the whole
+    /// plain copy of a compressed input (`docs/ux-contract.md` C-3). Returns what is left.
     #[must_use]
     pub fn stop(&self) -> Leftover {
-        let mut state = self.state();
-        state.manifest.plain = None;
-        self.leave(&mut state)
+        self.leave(&mut self.state())
     }
 
     /// The job failed: its directory is removed, unless `keep` and it holds a finished
@@ -886,6 +946,7 @@ impl<F: Store> Job<F> {
         }
         let nothing = Leftover {
             kept: Vec::new(),
+            copy: false,
             scratch: None,
             bytes: 0,
             partial: None,
@@ -909,16 +970,12 @@ impl<F: Store> Job<F> {
             return nothing;
         }
         state.lock = None;
-        let partial = state.manifest.partial.clone();
-        let bytes = (state.manifest.files())
-            .filter(|f| Some(Path::new(&f.name)) != partial.as_deref())
-            .map(|f| f.bytes)
-            .sum();
         Leftover {
             kept,
+            copy: state.manifest.copy().is_some(),
             scratch: Some(self.dir.clone()),
-            bytes,
-            partial,
+            bytes: kept_bytes(&state.manifest),
+            partial: state.manifest.partial.clone(),
         }
     }
 
@@ -930,6 +987,15 @@ impl<F: Store> Job<F> {
     }
 }
 
+/// The bytes of the files that `manifest` names in the directory: all but the partial graph.
+fn kept_bytes(manifest: &Manifest) -> u64 {
+    let partial = manifest.partial.as_deref();
+    (manifest.files())
+        .filter(|f| Some(Path::new(&f.name)) != partial)
+        .map(|f| f.bytes)
+        .sum()
+}
+
 /// Removes the directory of a held job, unless it is closed already: its files, then
 /// the manifest, then the lock and the directory itself (step 4 of the protocol). The
 /// partial graph the manifest names is removed too.
@@ -937,7 +1003,6 @@ fn close<F: Store>(store: &F, dir: &Path, state: &mut State<F>) {
     let Some(lock) = state.lock.take() else {
         return;
     };
-    state.copy = None;
     if let Some(partial) = state.manifest.partial.take() {
         let _ = store.remove_file(&partial);
     }

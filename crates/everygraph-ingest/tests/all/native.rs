@@ -85,7 +85,9 @@ fn the_plain_copy_of_a_compressed_input_holds_its_rows() {
     let job = Job::open(dir.path(), &spec("plain-copy"), &Silent).expect("a job");
     let copy = job
         .plain_copy(&reader, &Memory::unlimited(), &Silent)
-        .expect("a copy");
+        .expect("a copy")
+        .into_source()
+        .expect("on a disk");
     assert_eq!(everygraph_core::ByteSource::len(&copy), text.len() as u64);
     let plain = TextReader::open_within(copy, &options, &Memory::unlimited()).expect("text");
     let rows = plain.read(|batch| batch.len()).expect("rows").summary.rows;

@@ -42,7 +42,7 @@ use super::lists::{
     Context, INDEX_BYTES, Names, batch_bytes, count, fill_cut, laid_out, list_buffers, tuned,
     write_lists,
 };
-use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, FINISHING};
+use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, FINISHING, spilled};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items};
 use super::{
     BuildError, BuildPhase, DICTIONARY_COPY, Duplicates, GraphOptions, IN_DATA, IN_EVENTS,
@@ -705,6 +705,7 @@ where
             digest,
             held: out.ledger.saturating_sub(memory.available() + own),
             available: memory.available(),
+            scratch_in_memory: cx.scratch.in_memory().is_some(),
         };
         // A cut fails on counts alone, before the checkpoint, never on a budget.
         let (sets, sizing) = cut.filling(cx.threads, out.ledger)?;
@@ -794,6 +795,7 @@ pub(super) struct OutPass<'a> {
     pub(super) rounding: Rounding,
     /// What the ledger holds of the build when the transposition starts.
     pub(super) held: u64,
+    pub(super) scratch_in_memory: bool,
 }
 
 /// What the transposition that writes the in-adjacency counted at its cut, the build's
@@ -828,6 +830,8 @@ pub struct Transposition<'a> {
     /// dictionary's resident part, the out-adjacency's statistics), and what was free.
     held: u64,
     available: u64,
+    /// Whether the scratch is held in memory, its files a holder too.
+    scratch_in_memory: bool,
 }
 
 impl std::fmt::Debug for Transposition<'_> {
@@ -919,6 +923,7 @@ impl<'a> Transposition<'a> {
             digest: out.columns.digest(),
             held: out.held,
             available: 0,
+            scratch_in_memory: out.scratch_in_memory,
         }
     }
 
@@ -1010,6 +1015,7 @@ impl<'a> Transposition<'a> {
     pub fn needs(&self, threads: usize, ledger: u64) -> BuildNeeds {
         let (sets, cut) = self.holders(threads, ledger);
         let held = BuildNeed::exact(HELD, self.held);
+        let [in_files, in_all] = spilled(self.scratch_in_memory, cut);
         let read = self.reading.1 + self.columns.1;
         let index = BuildNeed::exact(INDEX, INDEX_BYTES * u64::from(self.nodes));
         let directory = BuildNeed::exact(DIRECTORY, cut.directory);
@@ -1030,6 +1036,10 @@ impl<'a> Transposition<'a> {
             name,
             needs,
             arrays,
+        };
+        let with = |mut needs: Vec<BuildNeed>, files| {
+            needs.extend(files);
+            needs
         };
         let items = self.lengths.items();
         let [filling, writing] = arrays(threads);
@@ -1052,26 +1062,32 @@ impl<'a> Transposition<'a> {
                 ),
                 stage(
                     "filling",
-                    vec![
-                        held,
-                        BuildNeed::exact(OUT, read),
-                        in_flight(sets),
-                        index,
-                        directory,
-                        BuildNeed::exact(SPILLS, cut.spill),
-                        BuildNeed::exact(ITEMS, cut.items),
-                    ],
+                    with(
+                        vec![
+                            held,
+                            BuildNeed::exact(OUT, read),
+                            in_flight(sets),
+                            index,
+                            directory,
+                            BuildNeed::exact(SPILLS, cut.spill),
+                            BuildNeed::exact(ITEMS, cut.items),
+                        ],
+                        in_files,
+                    ),
                     filling,
                 ),
                 stage(
                     "writing",
-                    vec![
-                        held,
-                        index,
-                        directory,
-                        BuildNeed::exact(LISTS, cut.lists),
-                        BuildNeed::exact(FINISHING, cut.finishing),
-                    ],
+                    with(
+                        vec![
+                            held,
+                            index,
+                            directory,
+                            BuildNeed::exact(LISTS, cut.lists),
+                            BuildNeed::exact(FINISHING, cut.finishing),
+                        ],
+                        in_all,
+                    ),
                     writing,
                 ),
                 stage("sealing", vec![held, BuildNeed::exact(SEALING, sealing)], 0),

@@ -156,6 +156,14 @@ impl KeyTable {
         self.entries.len()
     }
 
+    /// The most bytes of the records of the keys it holds before it grows, each its hash,
+    /// its position, its length and its bytes (`Collector::flush`), and as much again for
+    /// one key in 32, more than are sampled.
+    pub(crate) fn run_bytes(&self) -> u64 {
+        let records = widen(self.entries.capacity() * 28 + self.arena.capacity());
+        records + records / 32
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

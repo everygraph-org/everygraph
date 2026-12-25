@@ -12,7 +12,7 @@ use everygraph_core::{InsufficientBudget, MemoryError};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::graph::OpenError;
 use everygraph_ingest::ids::DictionaryError;
-use everygraph_ingest::native::{COPY_IN_MEMORY, WriteError};
+use everygraph_ingest::native::WriteError;
 use everygraph_ingest::text::TextError;
 use everygraph_kernels::edge_map::Error as KernelError;
 use pyo3::exceptions::{PyException, PyOSError};
@@ -114,6 +114,15 @@ impl Fail {
                 f.text("when", "checkpoint").into()
             }
             other => other,
+        }
+    }
+
+    /// The same failure, whose last line says what was `kept` for the same call again
+    /// (`docs/ux-contract.md` C-8).
+    pub(crate) fn kept(self, line: Option<String>) -> Self {
+        match (self, line) {
+            (Self::Engine(f), Some(line)) => f.text("kept_line", line).into(),
+            (other, _) => other,
         }
     }
 
@@ -237,11 +246,12 @@ pub(crate) fn text(input: &Path, budget_bytes: u64, e: TextError) -> Fail {
     }
 }
 
-/// A failure of the build of `input` under `budget`.
-pub(crate) fn write(input: &Path, budget_bytes: u64, e: WriteError) -> Fail {
+/// A failure of the build of `input` under `budget`; `in_memory` says that its scratch is
+/// held there (P-18).
+pub(crate) fn write(input: &Path, budget_bytes: u64, in_memory: bool, e: WriteError) -> Fail {
     match e {
         WriteError::Io { path, error } => Fail::Os(error, path.display().to_string()),
-        WriteError::Build(e) => build(input, budget_bytes, e),
+        WriteError::Build(e) => build(input, budget_bytes, in_memory, e),
         WriteError::Withdrawn => Failure::new("EverygraphError")
             .text("message", "Stopped.")
             .into(),
@@ -250,18 +260,15 @@ pub(crate) fn write(input: &Path, budget_bytes: u64, e: WriteError) -> Fail {
 
 /// A reservation that the ledger refused is a refusal at a checkpoint: the build has
 /// started (`docs/ux-contract.md` P-22).
-fn build(input: &Path, budget_bytes: u64, e: BuildError) -> Fail {
+fn build(input: &Path, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fail {
     match e {
         BuildError::Budget(refused)
         | BuildError::Text(TextError::Budget(refused))
-        | BuildError::Memory(MemoryError::Budget(refused)) => {
-            let f = budget(&refused, budget_bytes);
-            if refused.purpose == COPY_IN_MEMORY {
-                // A disk is the first way forward (P-18).
-                return Fail::from(f.text("temp_dir", "")).begun();
-            }
-            f.text("kind", "overrun").text("operation", "ingest").into()
-        }
+        | BuildError::Memory(MemoryError::Budget(refused)) => (budget(&refused, budget_bytes)
+            .text("kind", "overrun"))
+        .text("operation", "ingest")
+        .count("scratch_in_memory", in_memory.into())
+        .into(),
         BuildError::Text(e) => text(input, budget_bytes, e),
         BuildError::Memory(e) => memory(e, budget_bytes).into(),
         BuildError::InputChanged => Failure::new("InvalidInput")
@@ -357,7 +364,7 @@ mod tests {
     fn memory_refused_to_a_read_says_whether_its_work_had_begun() {
         let refused = InsufficientBudget::new("layout sample", 3_000_000, 1_000_000);
         let input = Path::new("edges.csv.zst");
-        let build = |e| super::write(input, 20_000_000, WriteError::Build(e));
+        let build = |e| super::write(input, 20_000_000, false, WriteError::Build(e));
         let text = || super::text(input, 20_000_000, TextError::Budget(refused));
         for (fail, key, value) in [
             (text(), "when", None),

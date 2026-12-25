@@ -664,6 +664,7 @@ fn until_it_completes(dir: &Path, args: &[&str]) -> (Vec<(serde_json::Value, Str
         assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
         let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         schema::check("error", &document).unwrap_or_else(|e| panic!("{e}: {document}"));
+        assert_eq!(document["budget_bytes"], memory, "{document}");
         // The way for all the threads asked is the last.
         let ways = document["ways_forward"].as_array().unwrap();
         let least = ways.last().unwrap()["needs_bytes"].as_u64().unwrap();
@@ -699,7 +700,7 @@ fn a_compressed_input_is_planned_again_on_its_plain_copy() {
         let args = [input, "--threads", "1"];
         let (refused, memory) = until_it_completes(&dir, &args);
         assert_eq!(graph_sections(&dir.join(graph)), plain, "{input}");
-        let [(first, _), (copied, words), ..] = &refused[..] else {
+        let [(first, before), (copied, words), ..] = &refused[..] else {
             panic!("{input}: {refused:?}")
         };
         assert!(first["when"].is_null(), "{first}");
@@ -707,8 +708,15 @@ fn a_compressed_input_is_planned_again_on_its_plain_copy() {
         // Its two largest holders, not what the read counted.
         assert!(copied["cause"]["parts"].is_object(), "{copied}");
         assert_eq!(copied["cause"]["copy"].is_object(), larger, "{copied}");
+        // Refused before the copy, nothing is there; refused on it, it is kept (O9 of
+        // `design/preview/operations.md`).
+        assert!(before.trim_end().ends_with("Nothing was written."));
+        let last = words.lines().map(str::trim).collect::<Vec<_>>().join(" ");
         assert!(
-            words.trim_end().ends_with("Nothing was written."),
+            last.contains("Kept the plain copy in .everygraph-")
+                && last
+                    .trim_end()
+                    .ends_with(": once there is room, run the same command again."),
             "{words}"
         );
         assert_eq!(
@@ -741,6 +749,131 @@ fn a_compressed_input_is_planned_again_on_its_plain_copy() {
     let (refused, _) = until_it_completes(&dir, &args);
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert_eq!(graph_sections(&dir.join("zstd.eg")), plain);
+}
+
+/// The peak of a run is the most that it held at once, also where that is what decompressed
+/// its input: here a window of 32 MiB, full, for a graph of 100 edges.
+#[test]
+fn the_peak_of_a_compressed_input_counts_its_decompression() {
+    let dir = dir("ingest", "compressed-peak");
+    let mut frame = zstd(edges(100).as_bytes(), 40 << 20);
+    let window = 32 << 20;
+    frame[5] = 15 << 3;
+    std::fs::write(dir.join("e.txt.zst"), frame).unwrap();
+    let out = run(&dir, &["ingest", "e.txt.zst", "--threads", "1", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let peak = document["run"]["peak_memory_bytes"].as_u64().unwrap();
+    assert!(peak > window, "{document}");
+}
+
+/// A directory of a test in the file system held in memory at `/dev/shm`, removed on drop;
+/// `None` where the system has none, which is said.
+#[cfg(target_os = "linux")]
+struct InMemory(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+impl InMemory {
+    #[expect(clippy::print_stderr, reason = "a skipped test says so")]
+    fn new(name: &str) -> Option<Self> {
+        let shm = Path::new("/dev/shm");
+        if !everygraph_io::memory_backed(shm) {
+            eprintln!("skipped {name}: /dev/shm is not a file system held in memory");
+            return None;
+        }
+        let dir = shm.join(format!("everygraph-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Some(Self(dir))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for InMemory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// With scratch on a file system held in memory (P-18), its files count against the budget:
+/// the plain copy, also one found again, is in every plan and in the peak. Each refusal
+/// shows the budget given and offers a disk first; the budgets it names are followed to the
+/// graph of the plain text, which leaves nothing there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_compressed_input_completes_at_the_budgets_named_with_scratch_in_memory() {
+    let Some(scratch) = InMemory::new("scratch-in-memory") else {
+        return;
+    };
+    let dir = dir("ingest", "scratch-in-memory");
+    let root = scratch.0.to_str().unwrap();
+    let text = edges(200_000);
+    std::fs::write(dir.join("plain.txt"), &text).unwrap();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(text.as_bytes()).unwrap();
+    std::fs::write(dir.join("gzip.txt.gz"), gz.finish().unwrap()).unwrap();
+    // 24 MB of blank lines, which the copy holds and the build does not.
+    let blank = 24_000_000;
+    std::fs::write(dir.join("zstd.txt.zst"), zstd(text.as_bytes(), blank)).unwrap();
+    let out = run(&dir, &["ingest", "plain.txt"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let plain = graph_sections(&dir.join("plain.eg"));
+    for (input, graph, copy) in [
+        ("gzip.txt.gz", "gzip.eg", text.len()),
+        ("zstd.txt.zst", "zstd.eg", text.len() + blank),
+    ] {
+        let args = [input, "--threads", "1", "--temp-dir", root];
+        let (refused, memory) = until_it_completes(&dir, &args);
+        assert_eq!(graph_sections(&dir.join(graph)), plain, "{input}");
+        // Only the first plan does not know how large the zstd input is.
+        let on_the_copy = refused.iter().any(|(d, _)| d["when"] == "checkpoint");
+        assert_eq!(on_the_copy, input == "zstd.txt.zst", "{refused:?}");
+        for (document, words) in &refused {
+            let first = &document["ways_forward"][0];
+            assert_eq!(first["command"], "--temp-dir DIR", "{words}");
+        }
+        let left = std::fs::read_dir(root).unwrap().count();
+        assert_eq!(left, 0, "{input}");
+        let memory = format!("{memory}B");
+        let args = [
+            &["ingest", "--overwrite", "--json", "--memory", &memory],
+            &args[..],
+        ]
+        .concat();
+        let out = run(&dir, &args);
+        assert_eq!(out.status.code(), Some(0), "{input}: {}", stderr(&out));
+        let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let peak = document["run"]["peak_memory_bytes"].as_u64().unwrap();
+        assert!(peak > copy as u64, "{document}");
+    }
+}
+
+/// The plan made on the plain copy counts the copy where it is held in memory (P-18): at
+/// the least that the first plan of a small input names, a copy of 200 MB is refused for
+/// more than its own bytes and what the same input needs with scratch on a disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_plan_on_a_plain_copy_in_memory_counts_the_copy() {
+    let Some(scratch) = InMemory::new("copy-in-the-plan") else {
+        return;
+    };
+    let dir = dir("ingest", "copy-in-the-plan");
+    let blank = 200_000_000;
+    std::fs::write(dir.join("e.txt.zst"), zstd(b"1 2\n", blank)).unwrap();
+    let needs = |args: &[&str]| {
+        let args = [&["e.txt.zst", "--threads", "1", "--overwrite"], args].concat();
+        let (refused, _) = until_it_completes(&dir, &args);
+        let needs = |(document, _): &(serde_json::Value, _)| document["needs_bytes"].as_u64();
+        refused.last().and_then(needs).unwrap()
+    };
+    let (on_disk, in_memory) = (
+        needs(&[]),
+        needs(&["--temp-dir", scratch.0.to_str().unwrap()]),
+    );
+    let most = on_disk + blank as u64 * 11 / 10;
+    assert!(
+        (on_disk + blank as u64..most).contains(&in_memory),
+        "{on_disk} {in_memory}"
+    );
 }
 
 /// A build is planned with the kind of identifiers it makes: numbers read as text

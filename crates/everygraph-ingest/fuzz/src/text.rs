@@ -120,7 +120,7 @@ fn read(input: Vec<u8>, memory: &Memory, seen: &mut Outcome) {
     // The plain copy that a build makes of a compressed input.
     let (mut copied, mut lines, mut ends) = (0, 0, 0);
     let (mut head, mut last) = (Vec::<u8>::new(), b'\n');
-    let copy = reader.decompress_into(memory, |piece| {
+    let copy = reader.decompress_into(memory, false, |piece| {
         copied += piece.len();
         for line in piece.split(|&b| b == b'\n') {
             lines += usize::from(!line.is_empty());

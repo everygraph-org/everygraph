@@ -19,10 +19,12 @@ use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
 use super::transpose::{OutPass, Transposition};
 use super::{BuildError, BuildOptions, Duplicates, SLACK_SHIFT, SelfLoops, TUNING, Tuning};
 use crate::ids::{
-    Collected, KeyKind, KeyLengths, PLACING_BLOCKS, SetBytes, Working, bitmap_limit, bitmap_tried,
-    resident_least, working_for,
+    Collected, KeyKind, KeyLengths, PLACING_BLOCKS, SetBytes, Stored, Working, bitmap_limit,
+    bitmap_tried, resident_least, working_for,
 };
-use crate::text::{Batch, IdType, Ids, TextError, TextReader};
+use crate::text::{
+    Batch, IdType, Ids, ReaderBytes, SCRATCH_IN_MEMORY, TextError, TextReader, sampled_blocks,
+};
 
 /// The input as sampled before the build.
 #[derive(Clone, Copy, Debug)]
@@ -61,10 +63,12 @@ pub struct Sample {
     /// bitmap of integer identifiers holds: from 0, below 2^32 and below 64 per
     /// identifier the input's text can hold.
     pub largest: Option<u64>,
-    /// What the names of the input's header hold (`TextReader::header_bytes`).
-    pub(crate) header: u64,
+    /// What the reader holds beside the build: the names of the input's header, and the
+    /// plain copy of a compressed one where that is held in memory.
+    pub(crate) reader: ReaderBytes,
     /// What was held before the build, which its budget holds too: the sample's own buffers
-    /// ([`within`](Self::within)), or what writes the plain copy of a compressed input.
+    /// ([`within`](Self::within)), or what writes the plain copy of a compressed input,
+    /// where that is still to be written.
     pub(crate) before: BuildNeed,
     /// Bytes the build's set of integer identifiers holds with the ones sampled that it
     /// can hold, which it reads until one it cannot hold ends it. None for text
@@ -98,11 +102,28 @@ impl Sample {
             distinct: 0,
             nodes: 0,
             largest: None,
-            header: reader.header_bytes(),
-            before: BuildNeed::exact(COPYING, reader.copying_bytes() + reader.header_bytes()),
+            reader: reader.holds(),
+            before: BuildNeed::exact(COPYING, reader.copying_bytes() + reader.holds().header),
             bitmap: SetBytes::default(),
             lengths: KeyLengths::default(),
         }
+    }
+
+    /// The same sample, for a build whose scratch is on a file system held in memory: its
+    /// plan counts what that holds (`docs/ux-contract.md` P-18). Before a compressed input
+    /// has its plain copy, it counts the sample of any text: where the budget does not hold
+    /// the copy, that is taken from the parts of the text it reads, held beside it.
+    #[must_use]
+    pub fn scratch_in_memory(mut self) -> Self {
+        self.reader.scratch.get_or_insert(0);
+        if self.before.name == COPYING {
+            let parts = 2 * self.text_bytes;
+            // An identifier of 8 bytes for each two bytes of a block.
+            let sample = self.block_memory + self.problems + 4 * self.text_bytes;
+            let copying = self.before.least.max(self.reader.header + sample);
+            self.before = BuildNeed::exact(COPYING, copying + parts);
+        }
+        self
     }
 
     /// Whether the rows sampled are the whole input, not a guess, which has no identifier.
@@ -177,18 +198,16 @@ impl Sample {
         }
         keys.sort_unstable();
         // The rows of the input, when each byte of it has as many as those of a block.
-        let input = reader.chunk_range(0).start..reader.source().len();
+        let input = reader.chunk_range(0).start..reader.text_len();
         let in_all = |rows: u64, block| {
             let block = reader.chunk_range(block);
             let (all, part) = (input.end - input.start, (block.end - block.start).max(1));
             let rows = (u128::from(rows) * u128::from(all)).div_ceil(part.into());
             u64::try_from(rows).unwrap_or(u64::MAX)
         };
-        // Block 0, and the middle one: rows sorted by an identifier have its run in one.
         let (often, rest) = often(&keys);
         let mut hubs = vec![Hub::MOST; often.len()];
-        for block in 0..blocks.min(2) {
-            let block = block * (blocks / 2);
+        for block in sampled_blocks(blocks) {
             let mut seen = vec![Hub::default(); often.len()];
             let mut pieces = reader.read_block_into(block, &mut buffers)?;
             while let Some(batch) = pieces.next() {
@@ -210,7 +229,7 @@ impl Sample {
         drop(buffers);
         // Text identifiers are counted by their hash, and a collision only lowers the
         // counts.
-        let limit = bitmap_limit(Some(keys_at_most(reader.source().len()))).min(1 << 32);
+        let limit = bitmap_limit(Some(keys_at_most(reader.text_len()))).min(1 << 32);
         let integers = |distinct: Frequencies| KeyLengths::uniform(distinct.distinct, 8);
         let (distinct, largest, bitmap, lengths) = match reader.layout().ids {
             IdType::String => {
@@ -240,6 +259,8 @@ impl Sample {
         };
         let rows = in_all(seen, 0);
         let nodes = estimate(2 * seen, 2 * rows, of_hubs, distinct);
+        let input = Self::new(reader, rows, widen(blocks));
+        let taken = BuildNeed::exact(SAMPLED, sampled + input.reader.header);
         Ok(Some(Self {
             distinct: distinct.distinct,
             nodes,
@@ -248,8 +269,12 @@ impl Sample {
             lengths: lengths.scaled(nodes),
             loops: if blocks == 1 { loops } else { 0 },
             hubs,
-            before: BuildNeed::exact(SAMPLED, sampled + reader.header_bytes()),
-            ..Self::new(reader, rows, widen(blocks))
+            before: if input.before.least > taken.least {
+                input.before
+            } else {
+                taken
+            },
+            ..input
         }))
     }
 }
@@ -543,6 +568,8 @@ const READING: &str = "text blocks in flight";
 const MAPPED: &str = "mapped rows";
 const SPILLS: &str = "spill buffers";
 const LISTS: &str = "list buffers";
+/// The items and the values of the lists in scratch that is held in memory.
+const SPILLED: &str = "spill files held in memory";
 const COUNTS: &str = "item counts";
 const INDEX: &str = "index";
 /// The steps after the reads, with a sixteenth of the memory kept free of them.
@@ -705,6 +732,8 @@ pub struct Identifiers {
     pub(super) rows: u64,
     /// The rows from an identifier to itself.
     pub(super) loops: u64,
+    /// What the dictionary's read left in scratch held in memory ([`Scratch::in_memory`]).
+    pub(super) spilled: u64,
     /// How the pages of the build's ledger round an array.
     pub(super) rounding: Rounding,
     pub(super) available: u64,
@@ -758,6 +787,7 @@ impl Identifiers {
         let found = Found {
             resident,
             working,
+            stored: keys.stored_again(self.spilled, widen(options.threads.get())),
             rounding: self.rounding,
         };
         staged(&read, options, ledger, Some(found))
@@ -780,6 +810,7 @@ fn lengths(sample: &Sample, options: &BuildOptions) -> KeyLengths {
 struct Found {
     resident: u64,
     working: Working,
+    stored: Stored,
     rounding: Rounding,
 }
 
@@ -869,11 +900,27 @@ fn staged_in(
         |f| f.resident,
     );
     let dictionary = per_node(RESIDENT, resident);
-    // The names of the header live as long as the digests (`rows::Fingerprints`).
-    let digests = sample
-        .blocks
-        .saturating_mul(8)
-        .saturating_add(sample.header);
+    // What the reader holds lives as long as the digests (`rows::Fingerprints`), and so do
+    // the dictionary's sections and the digests that the job keeps beside the plain copy,
+    // where they are held in memory.
+    let own = sample.blocks.saturating_mul(8);
+    let copy = sample.reader.scratch.unwrap_or(0);
+    let stored = if sample.reader.scratch.is_none() {
+        Stored::default()
+    } else if let Some(f) = found {
+        f.stored
+    } else {
+        let reading = (sample.rows.saturating_mul(2), widen(threads));
+        Stored::ahead(
+            &lengths(sample, options),
+            largest,
+            options.ids.layout,
+            reading,
+        )
+    };
+    let scratch = sample.reader.scratch.map(|copy| copy + stored.built + own);
+    let digests = own.saturating_add(sample.reader.header);
+    let (own, digests) = (digests, digests.saturating_add(scratch.unwrap_or(0)));
     let ends = Ends::of(graph.directed, options.in_adjacency, events);
     let counts = ItemCounts::bytes_for(nodes, ends);
     let beside = digests + resident + shape.reading(threads, sizes) + counts;
@@ -919,7 +966,8 @@ fn staged_in(
         sizes,
         threads,
         Through {
-            digests,
+            digests: own,
+            scratch: [copy + stored.building, scratch.unwrap_or(0)],
             read,
             working,
             dictionary,
@@ -927,8 +975,9 @@ fn staged_in(
         },
     );
     // The budget that admits the build held the sample or the plain copy first.
-    if found.is_none() && sample.before.least > identifiers.held(shape.rounding) {
-        identifiers.needs = vec![sample.before];
+    let before = sample.before.least.saturating_add(copy);
+    if found.is_none() && before > identifiers.held(shape.rounding) {
+        identifiers.needs = [sample.before].into_iter().chain(in_memory(copy)).collect();
         identifiers.arrays = 0;
     }
     counting.needs.push(per_node(COUNTS, counts));
@@ -976,6 +1025,7 @@ fn staged_in(
         held: Held {
             ledger,
             digests,
+            scratch,
             tallies: 0,
             dictionary: resident,
             counts,
@@ -1062,11 +1112,26 @@ pub(super) fn most_rows(rows: u64) -> u64 {
     rows.saturating_mul(2)
 }
 
-/// What a build holds through its first stages: the digests, the blocks the dictionary
-/// reads, its working set while it is built and its resident part once it is, and the
-/// mapped rows while the items are counted and while they are sent to their buckets.
+/// The holder of `bytes` bytes of scratch held in memory, if there are any.
+fn in_memory(bytes: u64) -> Option<BuildNeed> {
+    (bytes > 0).then(|| BuildNeed::exact(SCRATCH_IN_MEMORY, bytes))
+}
+
+/// The holders of what `cut` writes to scratch where that is held `in_memory`: while the
+/// items are sent to their buckets, and while the lists are written.
+pub(super) fn spilled(in_memory: bool, cut: Holders) -> [Option<BuildNeed>; 2] {
+    [cut.spilled, cut.spilled.saturating_add(cut.stored)]
+        .map(|bytes| (in_memory && bytes > 0).then(|| BuildNeed::exact(SPILLED, bytes)))
+}
+
+/// What a build holds through its first stages: the digests with the names of the header,
+/// its scratch where that is held in memory (while the dictionary is built, and from there),
+/// the blocks the dictionary reads, its working set while it is built and its resident part
+/// once it is, and the mapped rows while the items are counted and while they are sent to
+/// their buckets.
 struct Through {
     digests: u64,
+    scratch: [u64; 2],
     read: u64,
     working: BuildNeed,
     dictionary: BuildNeed,
@@ -1078,6 +1143,7 @@ struct Through {
 fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [BuildStage; 4] {
     let Through {
         digests,
+        scratch,
         read,
         working,
         dictionary,
@@ -1092,15 +1158,20 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
     // backend rounds.
     let maps = |mapped| shape.unrounded(if mapped > 0 { shape.pieces() } else { 0 });
     let in_flight = shape.unrounded(2 * sets);
-    let stage = |name, needs, arrays| BuildStage {
-        name,
-        needs,
-        arrays,
+    let [building, built] = scratch;
+    let stage = |name, scratch, mut needs: Vec<BuildNeed>, arrays| {
+        needs.extend(in_memory(scratch));
+        BuildStage {
+            name,
+            needs,
+            arrays,
+        }
     };
     let [counted, filled] = mapped;
     [
         stage(
             "identifiers",
+            building,
             vec![
                 BuildNeed::exact(READING, read),
                 digests,
@@ -1114,6 +1185,7 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
         ),
         stage(
             "counting",
+            built,
             vec![
                 reading,
                 digests,
@@ -1124,6 +1196,7 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
         ),
         stage(
             "filling",
+            built,
             vec![
                 reading,
                 digests,
@@ -1132,7 +1205,7 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
             ],
             in_flight + maps(filled) + 1,
         ),
-        stage("writing", vec![digests, dictionary], 1),
+        stage("writing", built, vec![digests, dictionary], 1),
     ]
 }
 
@@ -1176,7 +1249,10 @@ pub enum MappedRows {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Held {
     pub(super) ledger: u64,
+    /// The digests, and what the reader holds.
     pub(super) digests: u64,
+    /// Of `digests`, the scratch where that is held in memory.
+    pub(super) scratch: Option<u64>,
     /// What the first pass held for the tallies, given back by the cut.
     pub(super) tallies: u64,
     pub(super) dictionary: u64,
@@ -1238,7 +1314,8 @@ impl Cut<'_> {
             sizes,
             threads,
             Through {
-                digests: held.digests,
+                digests: held.digests - held.scratch.unwrap_or(0),
+                scratch: [held.scratch.unwrap_or(0); 2],
                 read: 0,
                 working: BuildNeed::exact(RESIDENT, working),
                 dictionary: BuildNeed::exact(RESIDENT, held.dictionary),
@@ -1282,7 +1359,7 @@ impl Cut<'_> {
         let directory = BuildNeed::exact(DIRECTORY, cut.directory);
         // The heap of the blocks' rows, which the cut does not count as given back.
         let heap = shape.block_memory - shape.text_bytes;
-        [
+        let mut needs = [
             vec![
                 index,
                 directory,
@@ -1296,7 +1373,14 @@ impl Cut<'_> {
                 BuildNeed::exact(LISTS, cut.lists),
                 BuildNeed::exact(FINISHING, cut.finishing),
             ],
-        ]
+        ];
+        for (needs, files) in needs
+            .iter_mut()
+            .zip(spilled(self.held.scratch.is_some(), cut))
+        {
+            needs.extend(files);
+        }
+        needs
     }
 
     /// The transposition that writes the in-adjacency, if it follows, on `threads` threads
@@ -1331,6 +1415,7 @@ impl Cut<'_> {
             tuning: self.tuning,
             rounding: self.shape.rounding,
             held: self.held.digests + self.held.dictionary + stats_bytes(self.nodes),
+            scratch_in_memory: self.held.scratch.is_some(),
         });
         next.needs(threads, ledger).stages
     }
@@ -1464,6 +1549,7 @@ mod tests {
                 blocks,
                 rows,
                 loops: 0,
+                spilled: 0,
                 rounding: Rounding::NONE,
                 available: 0,
             };

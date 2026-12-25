@@ -509,13 +509,13 @@ fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
         let memory = Memory::from(Arc::clone(&budget));
         let source = MemorySource::new(bytes);
         let reader = TextReader::open_within(source, &TextOptions::default(), &memory).unwrap();
-        let header = reader.header_bytes();
+        let header = reader.holds().header;
         assert!(header > 300_000 && budget.used() == header, "{name}");
         let before = Arc::new(Budget::new(1 << 30));
         let sample = Sample::within(&reader, &Memory::from(Arc::clone(&before))).unwrap();
         let sample = sample.unwrap_or_else(|| {
             let (memory, none) = (Memory::from(Arc::clone(&before)), |_: &[u8]| Ok(()));
-            (reader.decompress_into::<TextError>(&memory, none)).unwrap();
+            (reader.decompress_into::<TextError>(&memory, false, none)).unwrap();
             Sample::new(&reader, 1, 1)
         });
         let stages = needs(&sample, &options, 0).stages;
@@ -543,7 +543,7 @@ fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
     build(&reader, &options, &memory, &MemoryScratch, sink, &Silent).unwrap();
     let purposes = budget.report().purposes;
     let held = purposes.iter().find(|p| p.purpose == "column names");
-    assert_eq!(held.map(|p| p.peak), Some(reader.header_bytes()));
+    assert_eq!(held.map(|p| p.peak), Some(reader.holds().header));
 }
 
 /// A first row longer than the bytes the reader looks at to settle the layout (64 KiB)

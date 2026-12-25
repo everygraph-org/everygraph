@@ -74,6 +74,11 @@ impl Manifest {
         (self.plain.iter()).chain(self.done.iter().flat_map(|d| &d.files))
     }
 
+    /// The plain copy of a compressed input, kept alone or by `identifiers`.
+    pub(super) fn copy(&self) -> Option<&KeptFile> {
+        self.files().find(|file| file.name == PLAIN)
+    }
+
     pub(super) fn to_json(&self) -> Value {
         let file = |f: &KeptFile| json!({"name": f.name, "bytes": f.bytes, "hash": f.hash});
         let input = &self.input;
@@ -320,6 +325,7 @@ pub(super) fn usable<F: Store>(
             .sum();
         return Err(JobError::Stopped(Leftover {
             kept,
+            copy: old.copy().is_some(),
             scratch: Some(dir.to_path_buf()),
             bytes,
             partial: old.partial.clone(),

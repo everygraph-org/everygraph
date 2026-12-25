@@ -18,7 +18,8 @@ use super::needs::{Identifiers, TALLIES, tallies_bytes};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
 use crate::ids::{Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeySource};
 use crate::text::{
-    Batch, BlockBuffers, IdType, Ids, OnInvalid, Summary, Tallies, TextError, TextReader,
+    Batch, BlockBuffers, HEADER, IdType, Ids, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY, Summary,
+    Tallies, TextError, TextReader,
 };
 
 /// The input as the dictionary reads it: the source and target keys of every row, in
@@ -31,6 +32,8 @@ pub(super) struct TextKeys<'r, S> {
     in_flight: &'r InFlight<'r, S>,
     blocks: usize,
     fingerprints: &'r Fingerprints,
+    /// What the dictionary's scratch holds in memory now ([`Scratch::in_memory`]).
+    spilled: &'r (dyn Fn() -> u64 + Sync),
     tallies: Mutex<Tallies>,
     _tallies: Reservation,
     first_reads: AtomicUsize,
@@ -44,6 +47,7 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
     pub(super) fn new(
         in_flight: &'r InFlight<'r, S>,
         fingerprints: &'r Fingerprints,
+        spilled: &'r (dyn Fn() -> u64 + Sync),
         progress: &'r dyn Progress,
     ) -> Result<Self, MemoryError> {
         let blocks = fingerprints.blocks();
@@ -62,6 +66,7 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
             in_flight,
             blocks,
             fingerprints,
+            spilled,
             tallies: Mutex::new(reader.tallies(blocks)),
             _tallies: reserved,
             first_reads: AtomicUsize::new(0),
@@ -104,6 +109,7 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
             blocks: widen(self.blocks),
             rows: self.rows.load(Ordering::Relaxed),
             loops: self.loops.load(Ordering::Relaxed),
+            spilled: (self.spilled)(),
             rounding: self.in_flight.memory.pages().rounding(),
             available: self.in_flight.memory.available(),
         };
@@ -203,33 +209,37 @@ fn truncated(e: &TextError) -> bool {
 /// A digest of each block's identifiers, taken the first time the block is read and
 /// compared every later time: a block that changed between passes would send other
 /// items, and a key that is not in the dictionary maps to some other node's id.
-/// Beside them, what the names of the input's header hold for as long: the reader's, which
-/// every pass keeps.
+/// Beside them, what the reader of the input holds for as long, since every pass reads it.
 pub(super) struct Fingerprints {
     digests: NodeArray<AtomicU64>,
     header: Reservation,
+    scratch: Option<Reservation>,
 }
 
 /// What [`Fingerprints`] reserve.
 const DIGESTS: &str = "block digests";
-/// What they reserve for the names of the header.
-const HEADER: &str = "column names";
 
 impl Fingerprints {
-    /// Of `blocks` blocks, none read yet, of an input whose header's names hold `header`
-    /// bytes.
-    pub(super) fn new(memory: &Memory, blocks: usize, header: u64) -> Result<Self, MemoryError> {
-        Self::of(memory, blocks, header, |_| 0)
+    /// Of `blocks` blocks, none read yet, of an input whose reader holds `reader`.
+    pub(super) fn new(
+        memory: &Memory,
+        blocks: usize,
+        reader: ReaderBytes,
+    ) -> Result<Self, MemoryError> {
+        Self::of(memory, blocks, reader, |_| 0)
     }
 
     fn of(
         memory: &Memory,
         blocks: usize,
-        header: u64,
+        reader: ReaderBytes,
         digest: impl Fn(usize) -> u64 + Sync,
     ) -> Result<Self, MemoryError> {
         Ok(Self {
-            header: memory.reserve(HEADER, MemoryKind::Anonymous, header)?,
+            header: memory.reserve(HEADER, MemoryKind::Anonymous, reader.header)?,
+            scratch: (reader.scratch)
+                .map(|b| memory.reserve(SCRATCH_IN_MEMORY, MemoryKind::Anonymous, b))
+                .transpose()?,
             digests: NodeArray::try_from_fn(memory, DIGESTS, blocks, |b| {
                 AtomicU64::new(digest(b))
             })?,
@@ -242,7 +252,12 @@ impl Fingerprints {
 
     /// Bytes they reserve.
     pub(super) fn reserved_bytes(&self) -> u64 {
-        self.digests.reserved_bytes() + self.header.bytes()
+        self.digests.reserved_bytes() + self.header.bytes() + self.scratch().unwrap_or(0)
+    }
+
+    /// Of these bytes, those of the scratch where that is held in memory.
+    pub(super) fn scratch(&self) -> Option<u64> {
+        self.scratch.as_ref().map(Reservation::bytes)
     }
 
     /// The digests, 8 bytes each, little-endian.
@@ -264,14 +279,14 @@ impl Fingerprints {
     pub(super) fn from_le_bytes(
         memory: &Memory,
         bytes: &[u8],
-        header: u64,
+        reader: ReaderBytes,
     ) -> Result<Self, BuildError> {
         let (digests, rest) = bytes.as_chunks::<8>();
         let digest = |d: &[u8; 8]| u64::from_le_bytes(*d);
         if !rest.is_empty() || digests.iter().any(|d| digest(d) == 0) {
             return Err(BuildError::InputChanged);
         }
-        Ok(Self::of(memory, digests.len(), header, |b| {
+        Ok(Self::of(memory, digests.len(), reader, |b| {
             digest(&digests[b])
         })?)
     }

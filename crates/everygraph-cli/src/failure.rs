@@ -16,7 +16,6 @@ use everygraph_host::message::{
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
 use everygraph_ingest::build::BuildError;
-use everygraph_ingest::native::COPY_IN_MEMORY;
 use everygraph_ingest::text::TextError;
 use serde_json::Value;
 
@@ -280,16 +279,14 @@ pub(crate) fn text(input: &Path, limits: Limits, e: TextError) -> Failure {
 }
 
 /// A failure of the build of `input` within `limits`. A reservation that the ledger
-/// refused is a refusal at a checkpoint: the build has started (P-22).
-pub(crate) fn build(input: &Path, limits: Limits, e: BuildError) -> Failure {
+/// refused is a refusal at a checkpoint: the build has started (P-22). `in_memory` says that
+/// its scratch is held there (P-18).
+pub(crate) fn build(input: &Path, limits: Limits, in_memory: bool, e: BuildError) -> Failure {
     match e {
         BuildError::Budget(refused)
         | BuildError::Text(TextError::Budget(refused))
         | BuildError::Memory(MemoryError::Budget(refused)) => {
-            if refused.purpose == COPY_IN_MEMORY {
-                return copy_in_memory(limits, &refused);
-            }
-            overrun("ingest", limits, &refused, None)
+            overrun("ingest", limits, &refused, None, in_memory)
         }
         BuildError::Text(e) => text(input, limits, e),
         BuildError::InputChanged => changed(input),
@@ -310,20 +307,6 @@ pub(crate) fn build(input: &Path, limits: Limits, e: BuildError) -> Failure {
         }
         other => internal(&format!("The build failed: {other}.")),
     }
-}
-
-/// The plain copy of a compressed input that the budget of `limits` does not hold in
-/// scratch held in memory: a disk is its first way forward (P-18, P-22).
-fn copy_in_memory((budget, machine): Limits, refused: &InsufficientBudget) -> Failure {
-    let shortfall = Shortfall {
-        scratch_in_memory: true,
-        when: Some("checkpoint"),
-        ..shortfall("The build", budget, machine, refused, None)
-    };
-    Failure::of(
-        message::budget(Surface::Command, &shortfall, &Call::default()),
-        NO_MEMORY,
-    )
 }
 
 /// An error of the engine that no other class describes.
@@ -353,15 +336,18 @@ pub(crate) fn memory(
 
 /// A reservation that the ledger refused during the run of `operation`, within the
 /// budget of `limits` (P-22): past the plan of `on`, on the graph file there; a build has
-/// neither, and its plan has no bound until its cut.
+/// neither, and its plan has no bound until its cut; `in_memory` says that its scratch is
+/// held there (P-18).
 pub(crate) fn overrun(
     operation: &str,
     (budget, machine): Limits,
     refused: &InsufficientBudget,
     on: Option<(&Plan, &Path)>,
+    in_memory: bool,
 ) -> Failure {
     let shortfall = Shortfall {
         step: operation,
+        scratch_in_memory: in_memory,
         ..shortfall(operation, budget, machine, refused, None)
     };
     let counted = on.and_then(|(plan, _)| plan.bounded().then(|| plan.peak_bytes()));
@@ -472,7 +458,7 @@ mod tests {
             BuildError::Text(TextError::Budget(refused)),
             BuildError::Memory(MemoryError::Budget(refused)),
         ] {
-            let failure = super::build(input, limits, e);
+            let failure = super::build(input, limits, false, e);
             let text = failure.text(Style::PLAIN);
             let doc = checked(failure);
             assert_eq!(doc["when"], "checkpoint", "{doc}");

@@ -23,7 +23,8 @@ pub use collect::{Collector, Worker};
 pub use needs::Collected;
 use needs::replanned;
 pub(crate) use needs::{
-    Sampled, Working, bitmap_least, bitmap_limit, dense_enough, hashed_least, hashed_resident,
+    Sampled, Stored, Working, bitmap_least, bitmap_limit, dense_enough, hashed_least,
+    hashed_resident,
 };
 pub use phases::Distinct;
 
@@ -354,7 +355,9 @@ pub fn build_dictionary<'a, Sc: Scratch>(
     // The refusal of a bitmap that the budget did not hold while the keys were read.
     let mut bitmap_refused = None;
     loop {
+        scratch.set_aside(0)?;
         let mut collector = Collector::new(column, kind, &options, accountant, scratch)?;
+        collector.leave_rooms();
         if bitmap_refused.is_some() {
             collector.count();
         }
@@ -388,7 +391,9 @@ pub fn build_dictionary<'a, Sc: Scratch>(
             Some((_, largest)) => keys.in_bitmap(largest, counted),
             None => keys,
         };
-        let distinct = match collector.finish() {
+        let finished = collector.finish();
+        scratch.set_aside(0)?;
+        let distinct = match finished {
             Ok(distinct) => distinct,
             // The sample did not fit: the source is told the keys read.
             Err(e @ DictionaryError::Budget(_)) if told.is_none() && hashed => {
@@ -435,9 +440,13 @@ pub fn build_dictionary<'a, Sc: Scratch>(
             source.collected(&collected)?;
             told = Some(collected);
         }
+        if let (Some(runs), Some(told)) = (scratch.in_memory(), &told) {
+            scratch.set_aside(told.stored(runs).building)?;
+        }
         let invalid = distinct.invalid().clone();
         match distinct.build() {
             Ok(dictionary) => {
+                scratch.set_aside(0)?;
                 return Ok(Built {
                     dictionary,
                     invalid,

@@ -247,8 +247,8 @@ pub struct KeyCounts {
 
 impl<'a, D: ByteSource> Keys<'a, D> {
     /// The keys of another run: its dictionary, its digests as [`blocks`](Self::blocks)
-    /// wrote them, held in `memory` with the `header` bytes of the input's names
-    /// ([`TextReader::header_bytes`]), and its counts.
+    /// wrote them, held in `memory` with what the `reader` of the input holds
+    /// ([`TextReader::holds`]), and its counts.
     ///
     /// # Errors
     ///
@@ -259,10 +259,10 @@ impl<'a, D: ByteSource> Keys<'a, D> {
         dictionary: Dictionary<'a, D>,
         blocks: &[u8],
         counts: KeyCounts,
-        header: u64,
+        reader: crate::text::ReaderBytes,
         memory: &Memory,
     ) -> Result<Self, BuildError> {
-        let fingerprints = rows::Fingerprints::from_le_bytes(memory, blocks, header)?;
+        let fingerprints = rows::Fingerprints::from_le_bytes(memory, blocks, reader)?;
         Ok(Self {
             dictionary,
             fingerprints,
@@ -320,18 +320,19 @@ where
     ids::check_stored(rows::id_column(reader.layout().ids), options.ids.kind)?;
     progress.admit()?;
     progress.begin(BuildPhase::Reading, Some(widen(blocks)));
-    let fingerprints = rows::Fingerprints::new(memory, blocks, reader.header_bytes())?;
+    let fingerprints = rows::Fingerprints::new(memory, blocks, reader.holds())?;
     // Made at the start of each read of the dictionary, which takes what the budget
     // has left, and given back at its end.
     let in_flight = InFlight::new(reader, memory, options.threads.get(), blocks, 0);
-    let keys = TextKeys::new(&in_flight, &fingerprints, progress)?;
+    let spilled = || scratch.in_memory().unwrap_or(0);
+    let keys = TextKeys::new(&in_flight, &fingerprints, &spilled, progress)?;
     // Integer keys far above the keys the text can hold can only take the hashed form,
     // at any budget; the plan's sample counts the bitmap up to there.
     let mut ids_options = options.ids;
     if reader.layout().ids_mixed_sign {
         ids_options.kind = ids_options.kind.or(Some(KeyKind::Bytes));
     }
-    let most = keys_at_most(reader.source().len());
+    let most = keys_at_most(reader.text_len());
     ids_options.max_keys = Some(ids_options.max_keys.map_or(most, |keys| keys.min(most)));
     let built = build_dictionary(&keys, &ids_options, memory.accountant(), scratch)?;
     if blocks == 0 {
@@ -443,8 +444,8 @@ where
     let layout = reader.layout();
     let in_adjacency = graph.directed && options.in_adjacency;
     let out = (&columns[..], in_adjacency);
-    // The build's ledger in all: what is free, the digests with the header's names, and the
-    // dictionary's resident part.
+    // The build's ledger in all: what is free, the digests with what the reader holds, and
+    // the dictionary's resident part.
     let ledger =
         memory.available() + keys.fingerprints.reserved_bytes() + dictionary.reserved_bytes();
     let (mut writer, out) = if layout.weight.is_none() && layout.time.is_none() {
@@ -661,6 +662,7 @@ where
         },
         row,
         digests,
+        scratch: input.fingerprints.scratch(),
         dictionary,
         tallies: needs::tallies_bytes(
             widen(input.fingerprints.blocks()),

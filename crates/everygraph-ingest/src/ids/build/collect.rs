@@ -74,6 +74,8 @@ struct WorkerState<'a, W: Write> {
     table: KeyTable,
     /// The table's memory, never below [`TABLE_BASE`].
     credit: Credit<'a>,
+    /// Its part of [`Collector::rooms`].
+    room: u64,
     /// What a spill needs ([`FLUSH_BYTES`]), held throughout.
     _flush: Reservation<'a>,
     /// The worker's scratch files, made when it first spills.
@@ -154,6 +156,10 @@ pub struct Collector<'a, Sc: Scratch> {
     /// keys are set in a set that counts ([`DenseBits::counting`]) while the budget
     /// holds it.
     counting: Option<Counting<'a>>,
+    /// What is [set aside](Scratch::set_aside) for the runs where the scratch is held in
+    /// memory: those spilled, and the most that the table of each worker makes. A table
+    /// that took all the budget has would leave no room to spill it.
+    rooms: Option<Mutex<u64>>,
 }
 
 /// The count of the keys of a refused bitmap.
@@ -236,6 +242,7 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             dense_limit,
             shared: AtomicBool::new(false),
             counting: None,
+            rooms: None,
         })
     }
 
@@ -245,6 +252,13 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             set: None,
             refused: AtomicBool::new(false),
         });
+    }
+
+    /// From here on the tables leave room for their runs where the scratch is held in
+    /// memory. Nothing else is set aside for the files yet.
+    pub(super) fn leave_rooms(&mut self) {
+        let spills = self.dense.is_none() && self.scratch.in_memory().is_some();
+        self.rooms = spills.then(|| Mutex::new(0));
     }
 
     pub(super) fn counts(&self) -> bool {
@@ -315,6 +329,7 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
         Ok(self.lend(WorkerState {
             table: KeyTable::new(self.accountant.pages()),
             credit: Credit::from_reservation(base),
+            room: 0,
             _flush: flush,
             spilled: None,
             sketch,
@@ -436,6 +451,7 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             }),
         };
         let Spilled { runs, last, sample } = spilled;
+        let before = runs.bytes + sample.bytes;
         let mut starts = vec![runs.bytes; FINE + 1];
         // The record of the longest key, made once: grown as keys come, it would double
         // past what `FLUSH_BYTES` holds for it.
@@ -469,9 +485,36 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
         runs.write_le(&starts, u64::to_le_bytes)?;
         runs.write(&last.to_le_bytes())?;
         *last = index_at;
+        if let Some(rooms) = &self.rooms {
+            let mut rooms = lock(rooms);
+            *rooms = (*rooms + runs.bytes + sample.bytes - before).saturating_sub(st.room);
+            st.room = 0;
+            self.scratch.set_aside(*rooms)?;
+        }
         st.table = KeyTable::new(self.accountant.pages());
         st.credit.reset();
         Ok(())
+    }
+
+    /// Sets aside room for the run that the table of `st` makes, as it grows, where the
+    /// scratch is held in memory; spills it when the budget has none.
+    fn hold_room(&self, st: &mut WorkerState<'a, Sc::Writer>) -> Result<(), DictionaryError> {
+        let Some(rooms) = &self.rooms else {
+            return Ok(());
+        };
+        // Its records, those of its sample and its index, and the key that made it grow.
+        let run = st.table.run_bytes() + FLUSH_BYTES;
+        if run <= st.room {
+            return Ok(());
+        }
+        let mut rooms = lock(rooms);
+        let grown = *rooms + run - st.room;
+        if self.scratch.set_aside(grown).is_ok() {
+            (*rooms, st.room) = (grown, run);
+            return Ok(());
+        }
+        drop(rooms);
+        self.flush(st)
     }
 
     /// Ends the pass: spills what the workers hold and seals their scratch files.
@@ -722,7 +765,7 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
             .insert(hash, position, norm, Some(&mut st.credit))?
             == Inserted::Done
         {
-            return Ok(());
+            return c.hold_room(st);
         }
         // The budget is taken (by this table or by others): spill, keep the base, retry.
         // The base holds a table for any key up to MAX_KEY_BYTES, so this succeeds.
@@ -732,7 +775,7 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
             .insert(hash, position, norm, Some(&mut st.credit))?
             == Inserted::Done
         {
-            return Ok(());
+            return c.hold_room(st);
         }
         Err(DictionaryError::Budget(InsufficientBudget::new(
             DISTINCT_KEYS,
