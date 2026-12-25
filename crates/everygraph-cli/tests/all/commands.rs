@@ -1856,8 +1856,42 @@ fn a_column_that_cannot_weigh_a_pair_has_the_exit_status_of_an_invalid_input() {
     }
 }
 
+/// `text` with each run of white space as one space.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The whole message of a weight column that cannot be used: the values that no weight may
+/// be, by the headline of § 6.1, and a name that the graph does not have, by the operation
+/// and the columns that it has.
+#[test]
+fn a_weight_column_that_cannot_be_used_is_refused_in_these_words() {
+    let dir = dir("commands", "weight-words");
+    for (value, holds) in [("-3", "negative"), ("NaN", "NaN"), ("inf", "infinite")] {
+        let _ = std::fs::remove_file(dir.join("g.eg"));
+        let text = format!("from,to,amount\na,b,1\nb,c,{value}\n");
+        weighed(&dir, &text, &["--weight", "amount"]);
+        let out = run(&dir, &["run", "pagerank", "g.eg"]);
+        assert_eq!(out.status.code(), Some(3));
+        let said = format!(
+            "error: Cannot use amount as a weight: it has {holds} values. Ways forward: \
+             --no-weight each pair weighs 1 Nothing was changed."
+        );
+        assert_eq!(flat(&stderr(&out)), said);
+    }
+    std::fs::remove_file(dir.join("g.eg")).unwrap();
+    weighed(&dir, "from,to,amount\na,b,1\n", &["--weight", "amount"]);
+    let out = run(&dir, &["run", "pagerank", "g.eg", "--weight", "amunt"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        flat(&stderr(&out)),
+        "error: pagerank cannot be done on g.eg. The graph has no column amunt that can be a \
+         weight; it has amount. Ways forward: --weight amount Nothing was changed."
+    );
+}
+
 /// The name of a column comes from the graph file: in the way forward it is one word of the
-/// shell, and writes nothing to the terminal but its letters.
+/// shell, and the message writes nothing to the terminal but its letters.
 #[test]
 fn a_column_name_in_a_way_forward_does_not_control_the_terminal() {
     let dir = dir("commands", "odd-column");
@@ -1867,10 +1901,12 @@ fn a_column_name_in_a_way_forward_does_not_control_the_terminal() {
     let out = run(&dir, &["run", "pagerank", "g.eg", "--weight", "zzz"]);
     assert_eq!(out.status.code(), Some(2));
     let text = stderr(&out);
-    assert!(
-        text.contains(r"--weight 'my \u{1b}[31mcol\u{7}'\''s'"),
-        "{text}"
-    );
+    for said in [
+        r"--weight 'my \u{1b}[31mcol\u{7}'\''s'",
+        r"it has my \u{1b}[31mcol\u{7}'s.",
+    ] {
+        assert!(flat(&text).contains(said), "{text}");
+    }
     let odd = |c: char| c.is_control() && c != '\n';
     assert!(!text.contains(odd), "{text:?}");
 }

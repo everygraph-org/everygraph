@@ -349,8 +349,28 @@ def test_a_column_name_in_a_way_forward_does_not_control_the_terminal(tmp_path):
     with pytest.raises(eg.Unsupported) as e:
         g.pagerank(weight="zzz")
     assert not [c for c in str(e.value) if c != "\n" and not c.isprintable()]
+    assert r"it has my \u{1b}[31mcol\u{7}\'s." in " ".join(str(e.value).split())
     call = e.value.ways_forward[0].python
     assert ast.literal_eval(call.removeprefix("g.pagerank(weight=").removesuffix(")")) == name
+
+
+def test_a_weight_column_that_cannot_be_used_is_refused_in_these_words(tmp_path):
+    for value, holds in (("-3", "negative"), ("NaN", "NaN"), ("inf", "infinite")):
+        path = tmp_path / f"{holds}.csv"
+        path.write_text(f"from,to,amount\na,b,1\nb,c,{value}\n")
+        g = eg.read(path, weight="amount", progress=False)
+        with pytest.raises(eg.InvalidInput) as e:
+            g.pagerank()
+        assert " ".join(str(e.value).split()) == (
+            f"Cannot use amount as a weight: it has {holds} values. Ways forward: "
+            "g.pagerank(weight=False) each pair weighs 1 Nothing was changed.")
+    path = tmp_path / "good.csv"
+    path.write_text("from,to,amount\na,b,1\n")
+    with pytest.raises(eg.Unsupported) as e:
+        eg.read(path, weight="amount", progress=False).pagerank(weight="amunt")
+    assert " ".join(str(e.value).split()) == (
+        "pagerank() cannot be done on this graph. The graph has no column amunt that can be "
+        'a weight; it has amount. Ways forward: g.pagerank(weight="amount") Nothing was changed.')
 
 
 def test_weight_is_a_bool_or_a_column_name(tmp_path):

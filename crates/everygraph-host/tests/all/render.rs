@@ -131,9 +131,6 @@ fn messages() -> Vec<message::Message> {
             reason,
             ways,
         ));
-        out.push(message::weight_unsupported(
-            surface, "pagerank", "g.eg", "w", &call,
-        ));
         out.push(message::process(
             surface,
             &shortfall(Some(61_000_000_000), false),

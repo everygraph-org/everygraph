@@ -12,7 +12,7 @@ use everygraph_kernels::operation::{Literal, Param, Type, Value as Arg};
 use serde_json::{Map, Value, json};
 
 use super::memory::held_elsewhere;
-use super::{Call, Message, Way, class};
+use super::{Message, Way, class};
 use crate::render::Surface;
 use crate::text::{
     count, counted, parse_size, printable, python_string, rough_size, shell_word, size, times,
@@ -49,25 +49,6 @@ pub fn unsupported(
         .key("operation", operation)
         .key("reason", reason)
         .ways(ways)
-}
-
-/// A weight column that `operation` cannot read yet on `graph`: the column `column`,
-/// named or declared by the graph; `call` is the call in Python.
-#[must_use]
-pub fn weight_unsupported(
-    surface: Surface,
-    operation: &str,
-    graph: &str,
-    column: &str,
-    call: &Call,
-) -> Message {
-    let reason = format!("the operations do not read weight columns yet, and {column} is one");
-    let ways = vec![Way::new(
-        "--no-weight",
-        &call.with("weight=False"),
-        "every connected pair counts 1",
-    )];
-    unsupported(surface, operation, graph, &reason, ways)
 }
 
 /// The call that a refusal's ways forward write again, in Python.
@@ -310,7 +291,7 @@ fn words(d: &Value) -> (String, String) {
             };
             let message = match d["column"].as_str() {
                 Some(column) if d["error"] == "InvalidInput" => {
-                    format!("Cannot use {column} as a weight: {reason}.")
+                    format!("Cannot use {} as a weight: {reason}.", printable(column))
                 }
                 _ => format!("{operation} cannot be done on this graph."),
             };
@@ -326,7 +307,7 @@ fn no_weight(asked: &str, columns: &[Value]) -> String {
     let (shown, rest) = columns.split_at(columns.len().min(SHOWN));
     let mut names: Vec<String> = (shown.iter())
         .filter_map(Value::as_str)
-        .map(str::to_owned)
+        .map(printable)
         .collect();
     if !rest.is_empty() {
         names.push(format!(
@@ -340,7 +321,10 @@ fn no_weight(asked: &str, columns: &[Value]) -> String {
         (true, Some(one)) => one,
         (false, Some(last)) => format!("{} and {last}", names.join(", ")),
     };
-    format!("the graph has no column {asked} that can be a weight; it has {held}")
+    format!(
+        "the graph has no column {} that can be a weight; it has {held}",
+        printable(asked)
+    )
 }
 
 /// Whether the refusal `d` came at a checkpoint where the run counted what it needs

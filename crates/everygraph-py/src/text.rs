@@ -254,9 +254,6 @@ pub(crate) fn message(
         ),
         ("InvalidInput", _) => catalogue::unreadable(&text("file"), &text("reason")),
         ("Unsupported", Some("parquet")) => catalogue::parquet(Surface::Python, &text("file")),
-        ("Unsupported", Some("weight")) => {
-            catalogue::weight_unsupported(Surface::Python, operation, graph, &text("column"), &call)
-        }
         ("Unsupported", _) => catalogue::unsupported(
             Surface::Python,
             operation,
