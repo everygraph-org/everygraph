@@ -256,7 +256,8 @@ fn a_result_is_not_kept_without_its_graph_file() {
 }
 
 /// The memory of a keep refused once its first section is written, that of the record: the
-/// file has its bytes of before.
+/// file has its bytes of before. On Windows, which does not shorten a file that is mapped,
+/// as the open graph does, more may follow them, and the next keep writes over it.
 #[test]
 fn a_keep_that_memory_refuses_between_two_sections_leaves_the_file_as_it_was() {
     let path = ring_file("refused", 50);
@@ -268,7 +269,13 @@ fn a_keep_that_memory_refuses_between_two_sections_leaves_the_file_as_it_was() {
     let none = Memory::from(std::sync::Arc::new(Budget::new(0)));
     let refused = keep(&file, &op, &output, None, &none).unwrap_err();
     assert!(refused.contains("a validity bitmap"), "{refused}");
-    assert!(std::fs::read(&path).unwrap() == before, "the file changed");
+    let after = std::fs::read(&path).unwrap();
+    assert!(after.starts_with(&before), "the file changed");
+    assert!(
+        cfg!(windows) || after.len() == before.len(),
+        "the file is longer"
+    );
+    keep(&file, &op, &output, None, &Memory::unlimited()).unwrap();
 }
 
 /// The plan's figure for the room of a kept result is no less than what the file grows
