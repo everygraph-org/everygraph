@@ -326,7 +326,10 @@ fn no_weight(asked: &str, columns: &[Value]) -> String {
         .map(str::to_owned)
         .collect();
     if !rest.is_empty() {
-        names.push(format!("{} more", count(everygraph_core::widen(rest.len()))));
+        names.push(format!(
+            "{} more",
+            count(everygraph_core::widen(rest.len()))
+        ));
     }
     let last = names.pop();
     let held = match (names.is_empty(), last) {
