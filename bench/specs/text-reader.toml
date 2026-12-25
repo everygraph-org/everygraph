@@ -6,7 +6,7 @@
 # What is timed: `TextReader::read` over the whole file through the example
 # `crates/everygraph-ingest/examples/text_parse.rs` (a positional-read file adapter in
 # place of everygraph-io, #29), handing out batches of integer (source, target) ids
-# that are dropped at once. Layout detection (`TextReader::open`, 64 KiB) is outside
+# that are dropped at once. Layout detection (`TextReader::open_within`, 64 KiB) is outside
 # the clock. Each process parses the file 3 times and prints the time and rate of each
 # pass; `seconds` is their median, `seconds_min` the fastest.
 #

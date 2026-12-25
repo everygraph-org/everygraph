@@ -370,7 +370,7 @@ const HEX40: KeyKind = KeyKind::Hex {
 };
 
 #[test]
-fn every_kind_order_and_layout_matches_the_reference_and_survives_reopening() {
+fn every_kind_and_order_matches_the_reference_and_survives_reopening() {
     let utf8 = IdColumnType::Utf8;
     let cases: Vec<(IdColumnType, Vec<In>, KeyKind)> = vec![
         (utf8, addresses(3000, 9000), HEX40),
@@ -474,23 +474,19 @@ fn every_kind_order_and_layout_matches_the_reference_and_survives_reopening() {
             IdOrder::FirstAppearance,
             IdOrder::SortedKey,
         ] {
-            for layout in [Layout::Split, Layout::SlotOrdered] {
-                let budget = Budget::new(1 << 30);
-                let options = BuildOptions::default()
-                    .with_order(order)
-                    .with_layout(layout);
-                let built = build_all(*column, keys, options, &budget, &MemoryScratch);
-                let dict = built.dictionary;
-                assert_eq!(built.invalid.count, 0);
-                assert_eq!(dict.kind(), *kind);
-                assert_eq!(dict.order(), order.resolve(*kind));
-                check(&dict, *column, keys, order);
-                let again = reopen(&dict, &budget);
-                check(&again, *column, keys, order);
-                assert_eq!(section_bytes(&again), section_bytes(&dict));
-                drop((dict, again));
-                assert_eq!(budget.available(), budget.limit(), "everything released");
-            }
+            let budget = Budget::new(1 << 30);
+            let options = BuildOptions::default().with_order(order);
+            let built = build_all(*column, keys, options, &budget, &MemoryScratch);
+            let dict = built.dictionary;
+            assert_eq!(built.invalid.count, 0);
+            assert_eq!(dict.kind(), *kind);
+            assert_eq!(dict.order(), order.resolve(*kind));
+            check(&dict, *column, keys, order);
+            let again = reopen(&dict, &budget);
+            check(&again, *column, keys, order);
+            assert_eq!(section_bytes(&again), section_bytes(&dict));
+            drop((dict, again));
+            assert_eq!(budget.available(), budget.limit(), "everything released");
         }
     }
 }
@@ -659,27 +655,13 @@ fn dense_integers_keep_the_bitmap_and_the_same_ids_either_way() {
 #[test]
 fn ids_do_not_depend_on_the_budget_and_a_small_budget_spills() {
     let utf8 = IdColumnType::Utf8;
-    for (keys, order, layout) in [
-        (
-            addresses(160_000, 200_000),
-            IdOrder::FirstAppearance,
-            Layout::Split,
-        ),
-        (
-            addresses(160_000, 200_000),
-            IdOrder::SortedKey,
-            Layout::SlotOrdered,
-        ),
-        (users(160_000, 200_000), IdOrder::SortedKey, Layout::Split),
-        (
-            users(160_000, 200_000),
-            IdOrder::FirstAppearance,
-            Layout::SlotOrdered,
-        ),
+    for (keys, order) in [
+        (addresses(160_000, 200_000), IdOrder::FirstAppearance),
+        (addresses(160_000, 200_000), IdOrder::SortedKey),
+        (users(160_000, 200_000), IdOrder::SortedKey),
+        (users(160_000, 200_000), IdOrder::FirstAppearance),
     ] {
-        let options = BuildOptions::default()
-            .with_order(order)
-            .with_layout(layout);
+        let options = BuildOptions::default().with_order(order);
         let big = Budget::new(1 << 32);
         let big_scratch = CountingScratch::default();
         let reference_dict = build(utf8, &keys, options, &big, &big_scratch);
@@ -690,11 +672,11 @@ fn ids_do_not_depend_on_the_budget_and_a_small_budget_spills() {
         let scratch = CountingScratch::default();
         let dict = build(utf8, &keys, options, &small, &scratch);
         // Byte-identical sections: every id, key and slot is the same.
-        assert_eq!(section_bytes(&dict), reference, "{order:?} {layout:?}");
+        assert_eq!(section_bytes(&dict), reference, "{order:?}");
         assert!(small.peak() <= budget);
         // Tables spilled under pressure: the number of workers follows the budget, not
         // the threads, and the one worker of this budget cannot hold the keys.
-        assert!(spills(&dict, &keys, budget), "{order:?} {layout:?}");
+        assert!(spills(&dict, &keys, budget), "{order:?}");
         // However many runs a worker spills, it makes one file of runs and one of
         // their sample.
         for (scratch, budget) in [(&scratch, budget), (&big_scratch, big.limit())] {
@@ -848,7 +830,7 @@ fn an_empty_input_gives_an_empty_dictionary() {
 #[test]
 fn a_renumbering_takes_ranges_that_fit_its_budget() {
     let keys = addresses(1 << 18, 1 << 18);
-    let options = BuildOptions::default().with_layout(Layout::Split);
+    let options = BuildOptions::default();
     let building = Budget::new(1 << 30);
     let dict = build(
         IdColumnType::Utf8,
@@ -876,51 +858,49 @@ fn renumbering_changes_ids_and_keeps_keys_and_graph_order() {
         ),
     ];
     for (column, keys) in &cases {
-        for layout in [Layout::Split, Layout::SlotOrdered] {
-            let budget = Budget::new(1 << 30);
-            let dict = build(
-                *column,
-                keys,
-                BuildOptions::default().with_layout(layout),
-                &budget,
-                &MemoryScratch,
-            );
-            let n = dict.len();
-            let perm: Vec<u32> = {
-                let mut p: Vec<u32> = (0..n).collect();
-                p.sort_by_key(|&i| splitmix(u64::from(i)));
-                p
-            };
-            let once = dict.renumber(&perm, &MemoryScratch, &budget).unwrap();
-            let perm2: Vec<u32> = (0..n).map(|i| (i + 7) % n).collect();
-            let twice = once.renumber(&perm2, &MemoryScratch, &budget).unwrap();
-            let reopened = reopen(&twice, &budget);
-            for old in 0..n {
-                let key = dict.key(NodeId::new(old)).unwrap();
-                let new = perm2[usize::try_from(perm[usize::try_from(old).unwrap()]).unwrap()];
-                for d in [&twice, &reopened] {
-                    assert_eq!(d.key(NodeId::new(new)).unwrap(), key);
-                    assert_eq!(d.graph_position(NodeId::new(new)).unwrap(), old);
-                }
-                let k = keys
-                    .iter()
-                    .find(|k| dict.lookup(k.key()).unwrap() == Some(NodeId::new(old)))
-                    .unwrap();
-                assert_eq!(twice.lookup(k.key()).unwrap(), Some(NodeId::new(new)));
+        let budget = Budget::new(1 << 30);
+        let dict = build(
+            *column,
+            keys,
+            BuildOptions::default(),
+            &budget,
+            &MemoryScratch,
+        );
+        let n = dict.len();
+        let perm: Vec<u32> = {
+            let mut p: Vec<u32> = (0..n).collect();
+            p.sort_by_key(|&i| splitmix(u64::from(i)));
+            p
+        };
+        let once = dict.renumber(&perm, &MemoryScratch, &budget).unwrap();
+        let perm2: Vec<u32> = (0..n).map(|i| (i + 7) % n).collect();
+        let twice = once.renumber(&perm2, &MemoryScratch, &budget).unwrap();
+        let reopened = reopen(&twice, &budget);
+        for old in 0..n {
+            let key = dict.key(NodeId::new(old)).unwrap();
+            let new = perm2[usize::try_from(perm[usize::try_from(old).unwrap()]).unwrap()];
+            for d in [&twice, &reopened] {
+                assert_eq!(d.key(NodeId::new(new)).unwrap(), key);
+                assert_eq!(d.graph_position(NodeId::new(new)).unwrap(), old);
             }
-            assert!(matches!(
-                dict.renumber(
-                    &vec![0; usize::try_from(n).unwrap()],
-                    &MemoryScratch,
-                    &budget
-                ),
-                Err(DictionaryError::InvalidPermutation)
-            ));
-            assert!(matches!(
-                dict.renumber(&[0], &MemoryScratch, &budget),
-                Err(DictionaryError::InvalidPermutation)
-            ));
+            let k = keys
+                .iter()
+                .find(|k| dict.lookup(k.key()).unwrap() == Some(NodeId::new(old)))
+                .unwrap();
+            assert_eq!(twice.lookup(k.key()).unwrap(), Some(NodeId::new(new)));
         }
+        assert!(matches!(
+            dict.renumber(
+                &vec![0; usize::try_from(n).unwrap()],
+                &MemoryScratch,
+                &budget
+            ),
+            Err(DictionaryError::InvalidPermutation)
+        ));
+        assert!(matches!(
+            dict.renumber(&[0], &MemoryScratch, &budget),
+            Err(DictionaryError::InvalidPermutation)
+        ));
     }
 }
 
@@ -1039,13 +1019,6 @@ fn hostile_sections_are_refused_without_aborting() {
         &budget,
         &MemoryScratch,
     );
-    let slot = build(
-        utf8,
-        &keys,
-        BuildOptions::default().with_layout(Layout::SlotOrdered),
-        &budget,
-        &MemoryScratch,
-    );
     let ints: Vec<In> = (0..300).map(|i| In::UInt(i % 100)).collect();
     let dense = build(
         IdColumnType::UInt { bits: 64 },
@@ -1076,47 +1049,13 @@ fn hostile_sections_are_refused_without_aborting() {
     refused(&split, &keys, &|b| {
         fill_u64(b.get_mut("ids.key_offsets").unwrap(), 8, 1 << 40);
     });
-    refused(&slot, &keys, &|b| {
-        fill_u64(b.get_mut("ids.record_offsets").unwrap(), 8, 1 << 40);
-    });
     refused(&split, &keys, &|b| {
         let k = b.get_mut("ids.keys").unwrap();
         k.truncate(k.len() / 2);
     });
-    // A record shorter than its id (two equal offsets): refused by the look-up and by
-    // `renumber`, which must not panic.
-    refused(&slot, &keys, &|b| {
-        let o = b.get_mut("ids.record_offsets").unwrap();
-        let first: [u8; 8] = o[0..8].try_into().unwrap();
-        o[8..16].copy_from_slice(&first);
-    });
-    {
-        let mut bytes: Sections = section_bytes(&slot).into_iter().collect();
-        let o = bytes.get_mut("ids.record_offsets").unwrap();
-        let first: [u8; 8] = o[0..8].try_into().unwrap();
-        o[8..16].copy_from_slice(&first);
-        let opened = open_bytes(&bytes, &budget).unwrap();
-        let perm: Vec<u32> = (0..opened.len()).collect();
-        assert!(matches!(
-            opened.renumber(&perm, &MemoryScratch, &budget),
-            Err(DictionaryError::Corrupt(_))
-        ));
-    }
     // Ids of u32::MAX.
     refused(&split, &keys, &|b| {
         fill_u32(b.get_mut("ids.slot_to_id").unwrap(), u32::MAX);
-    });
-    refused(&slot, &keys, &|b| {
-        // The id of every record is its first 4 bytes; spoil them all.
-        let o = b.get("ids.record_offsets").unwrap().clone();
-        let r = b.get_mut("ids.records").unwrap();
-        for c in o.chunks_exact(8).take(o.len() / 8 - 1) {
-            let at = usize::try_from(u64::from_le_bytes(c.try_into().unwrap())).unwrap();
-            r[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        }
-    });
-    refused(&slot, &keys, &|b| {
-        fill_u32(b.get_mut("ids.id_to_slot").unwrap(), u32::MAX);
     });
     refused(&renumbered, &keys, &|b| {
         fill_u32(b.get_mut("ids.order").unwrap(), u32::MAX);
@@ -1210,33 +1149,25 @@ fn damaged_sections_are_refused() {
 #[test]
 fn verify_finds_ids_and_keys_that_are_not_a_bijection() {
     let budget = Budget::new(1 << 28);
-    for (layout, section) in [
-        (Layout::Split, "ids.slot_to_id"),
-        (Layout::SlotOrdered, "ids.id_to_slot"),
-    ] {
-        let dict = build(
-            IdColumnType::Utf8,
-            &users(100, 200),
-            BuildOptions::default().with_layout(layout),
-            &budget,
-            &MemoryScratch,
-        );
-        let mut bytes: Sections = section_bytes(&dict).into_iter().collect();
-        open_bytes(&bytes, &budget).unwrap().verify().unwrap();
-        let ids = bytes.get_mut(section).unwrap();
-        let (first, second) = ids.split_at_mut(4);
-        first.swap_with_slice(&mut second[..4]);
-        let swapped = open_bytes(&bytes, &budget).unwrap();
-        assert!(
-            matches!(swapped.verify(), Err(DictionaryError::Corrupt(_))),
-            "{layout:?}"
-        );
-    }
+    let dict = build(
+        IdColumnType::Utf8,
+        &users(100, 200),
+        BuildOptions::default(),
+        &budget,
+        &MemoryScratch,
+    );
+    let mut bytes: Sections = section_bytes(&dict).into_iter().collect();
+    open_bytes(&bytes, &budget).unwrap().verify().unwrap();
+    let ids = bytes.get_mut("ids.slot_to_id").unwrap();
+    let (first, second) = ids.split_at_mut(4);
+    first.swap_with_slice(&mut second[..4]);
+    let swapped = open_bytes(&bytes, &budget).unwrap();
+    assert!(matches!(swapped.verify(), Err(DictionaryError::Corrupt(_))));
 }
 
 /// `verify` returns the error of the first id that fails, in id order, whatever the
-/// threads and their schedule. An id whose slot is out of range and two ids whose slots
-/// are swapped fail with different errors; each layout puts its first failure in an
+/// threads and their schedule. An id out of range in its slot and two ids each in the
+/// slot of the other fail with different errors; each case puts its first failure in an
 /// earlier range than failures of the other kind.
 #[test]
 fn verify_returns_the_first_failure_in_id_order_at_any_thread_count() {
@@ -1249,21 +1180,25 @@ fn verify_returns_the_first_failure_in_id_order_at_any_thread_count() {
     let dict = build(
         IdColumnType::Utf8,
         &keys,
-        BuildOptions::default().with_layout(Layout::SlotOrdered),
+        BuildOptions::default(),
         &budget,
         &MemoryScratch,
     );
     let sections: Sections = section_bytes(&dict).into_iter().collect();
+    let mut slot_of = vec![0; n];
+    for (slot, id) in sections["ids.slot_to_id"].chunks_exact(4).enumerate() {
+        slot_of[usize::try_from(u32::from_le_bytes(id.try_into().unwrap())).unwrap()] = slot;
+    }
     drop(dict);
     let at = |range: usize, offset: usize| range * RANGE + offset;
     // Failures at the first id of every range from the second on fail at about the same
     // time, so the errors of later ranges race the first one.
     let firsts: Vec<usize> = (2..=16).map(|r| at(r, 0)).collect();
     let first_pairs: Vec<(usize, usize)> = (2..=16).map(|r| (at(r, 0), at(r, 1))).collect();
-    // The ids given a slot out of range, the pairs of ids whose slots are swapped, and
-    // the error expected.
+    // The ids whose slot holds one out of range, the pairs of ids whose slots are swapped,
+    // and the error expected.
     type Damage<'a> = (&'a [usize], &'a [(usize, usize)], &'a str);
-    let layouts: [Damage<'_>; 8] = [
+    let cases: [Damage<'_>; 8] = [
         (
             &[at(2, 5)],
             &[(at(5, 1), at(9, 7)), (at(9, 8), n - 1)],
@@ -1281,15 +1216,16 @@ fn verify_returns_the_first_failure_in_id_order_at_any_thread_count() {
         (&[at(1, 0)], &first_pairs, OUT_OF_RANGE),
         (&firsts, &[(at(1, 0), at(1, 1))], SWAPPED),
     ];
-    for (out_of_range, swapped, expected) in layouts {
+    for (out_of_range, swapped, expected) in cases {
         let mut damaged = sections.clone();
-        let slots = damaged.get_mut("ids.id_to_slot").unwrap();
+        let ids = damaged.get_mut("ids.slot_to_id").unwrap();
         for &id in out_of_range {
-            slots[4 * id..4 * id + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            let at = 4 * slot_of[id];
+            ids[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         }
         for &(a, b) in swapped {
             for i in 0..4 {
-                slots.swap(4 * a + i, 4 * b + i);
+                ids.swap(4 * slot_of[a] + i, 4 * slot_of[b] + i);
             }
         }
         let dict = open_bytes(&damaged, &budget).unwrap();
@@ -1316,31 +1252,29 @@ fn verify_returns_the_first_failure_in_id_order_at_any_thread_count() {
 fn digest_probe() {
     let keys = addresses(160_000, 200_000);
     let mut digest = 0_u64;
-    for layout in [Layout::Split, Layout::SlotOrdered] {
-        for budget in [12 << 20, 1 << 30] {
-            let budget = Budget::new(budget);
-            let scratch = CountingScratch::default();
-            let dict = build(
-                IdColumnType::Utf8,
-                &keys,
-                BuildOptions::default().with_layout(layout),
-                &budget,
-                &scratch,
+    for budget in [12 << 20, 1 << 30] {
+        let budget = Budget::new(budget);
+        let scratch = CountingScratch::default();
+        let dict = build(
+            IdColumnType::Utf8,
+            &keys,
+            BuildOptions::default(),
+            &budget,
+            &scratch,
+        );
+        if budget.limit() < 1 << 24 {
+            assert!(
+                spills(&dict, &keys, budget.limit()),
+                "no spill at {}",
+                budget.limit()
             );
-            if budget.limit() < 1 << 24 {
-                assert!(
-                    spills(&dict, &keys, budget.limit()),
-                    "no spill at {}",
-                    budget.limit()
-                );
-            }
-            for (name, bytes) in section_bytes(&dict) {
-                digest = splitmix(
-                    digest
-                        ^ xxhash_rust::xxh3::xxh3_64(name.as_bytes())
-                        ^ xxhash_rust::xxh3::xxh3_64(&bytes),
-                );
-            }
+        }
+        for (name, bytes) in section_bytes(&dict) {
+            digest = splitmix(
+                digest
+                    ^ xxhash_rust::xxh3::xxh3_64(name.as_bytes())
+                    ^ xxhash_rust::xxh3::xxh3_64(&bytes),
+            );
         }
     }
     let threads = std::env::var("RAYON_NUM_THREADS").unwrap_or_default();
@@ -1427,14 +1361,14 @@ fn threshold_input() -> Vec<In> {
 }
 
 /// Whether the threshold input builds under `budget` (bytes), in this process.
-fn builds_under(budget: u64, layout: Layout) -> bool {
+fn builds_under(budget: u64) -> bool {
     let source = Keys {
         column: IdColumnType::Utf8,
         keys: threshold_input(),
         chunk: 97,
     };
     let budget = Budget::new(budget);
-    let options = BuildOptions::default().with_layout(layout);
+    let options = BuildOptions::default();
     match build_dictionary(&source, &options, &budget, &MemoryScratch) {
         Ok(_) => true,
         Err(DictionaryError::Budget(_)) => false,
@@ -1450,12 +1384,7 @@ fn threshold_probe() {
         .unwrap()
         .parse()
         .unwrap();
-    let layout = if std::env::var("EVERYGRAPH_PROBE_SLOT").is_ok() {
-        Layout::SlotOrdered
-    } else {
-        Layout::Split
-    };
-    let ok = builds_under(budget, layout);
+    let ok = builds_under(budget);
     #[expect(
         clippy::print_stdout,
         reason = "the parent test reads the outcome from the output"
@@ -1470,54 +1399,49 @@ fn threshold_probe() {
 /// it every run succeeds.
 #[test]
 fn success_at_the_threshold_does_not_depend_on_threads_or_runs() {
-    for layout in [Layout::Split, Layout::SlotOrdered] {
-        // The smallest budget that works, to 1 KiB, in this process.
-        let (mut lo, mut hi) = (1_u64 << 20, 64_u64 << 20);
-        assert!(!builds_under(lo, layout) && builds_under(hi, layout));
-        while hi - lo > 1024 {
-            let mid = lo + (hi - lo) / 2;
-            if builds_under(mid, layout) {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
+    // The smallest budget that works, to 1 KiB, in this process.
+    let (mut lo, mut hi) = (1_u64 << 20, 64_u64 << 20);
+    assert!(!builds_under(lo) && builds_under(hi));
+    while hi - lo > 1024 {
+        let mid = lo + (hi - lo) / 2;
+        if builds_under(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
         }
-        let exe = std::env::current_exe().unwrap();
-        for threads in ["1", "16", "128"] {
-            for _ in 0..3 {
-                for (budget, expected) in [(lo, "refused"), (hi, "ok")] {
-                    let mut command = std::process::Command::new(&exe);
-                    command
-                        .args([
-                            "--exact",
-                            "ids::tests::threshold_probe",
-                            "--ignored",
-                            "--nocapture",
-                            "--test-threads",
-                            "1",
-                        ])
-                        .env("RAYON_NUM_THREADS", threads)
-                        .env("EVERYGRAPH_PROBE_BUDGET", budget.to_string());
-                    if layout == Layout::SlotOrdered {
-                        command.env("EVERYGRAPH_PROBE_SLOT", "1");
-                    }
-                    let out = command.output().unwrap();
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    assert!(
-                        out.status.success(),
-                        "{stdout}\n{}",
-                        String::from_utf8_lossy(&out.stderr)
-                    );
-                    let outcome = stdout
-                        .lines()
-                        .find_map(|l| l.find("outcome=").map(|at| &l[at + 8..]))
-                        .unwrap_or_else(|| panic!("no outcome in {stdout}"));
-                    assert_eq!(
-                        outcome.trim(),
-                        expected,
-                        "{layout:?}, {threads} threads, budget {budget}"
-                    );
-                }
+    }
+    let exe = std::env::current_exe().unwrap();
+    for threads in ["1", "16", "128"] {
+        for _ in 0..3 {
+            for (budget, expected) in [(lo, "refused"), (hi, "ok")] {
+                let mut command = std::process::Command::new(&exe);
+                command
+                    .args([
+                        "--exact",
+                        "ids::tests::threshold_probe",
+                        "--ignored",
+                        "--nocapture",
+                        "--test-threads",
+                        "1",
+                    ])
+                    .env("RAYON_NUM_THREADS", threads)
+                    .env("EVERYGRAPH_PROBE_BUDGET", budget.to_string());
+                let out = command.output().unwrap();
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    out.status.success(),
+                    "{stdout}\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let outcome = stdout
+                    .lines()
+                    .find_map(|l| l.find("outcome=").map(|at| &l[at + 8..]))
+                    .unwrap_or_else(|| panic!("no outcome in {stdout}"));
+                assert_eq!(
+                    outcome.trim(),
+                    expected,
+                    "{threads} threads, budget {budget}"
+                );
             }
         }
     }
@@ -1525,13 +1449,12 @@ fn success_at_the_threshold_does_not_depend_on_threads_or_runs() {
 
 proptest! {
     #![proptest_config(everygraph_oracle::strategies::config(48))]
-    /// Small random inputs of every shape, both layouts: ids as the reference says.
+    /// Small random inputs of every shape: ids as the reference says.
     #[test]
     fn random_inputs_match_the_reference(
         raw in proptest::collection::vec((0_u64..400, 0_u8..4), 0..600),
         text_keys in any::<bool>(),
         order in prop_oneof![Just(IdOrder::Natural), Just(IdOrder::FirstAppearance), Just(IdOrder::SortedKey)],
-        layout in prop_oneof![Just(Layout::Split), Just(Layout::SlotOrdered)],
     ) {
         let (column, keys): (IdColumnType, Vec<In>) = if text_keys {
             (IdColumnType::Utf8, raw.iter().map(|&(v, f)| text("k".repeat(usize::from(f) + 1) + &v.to_string())).collect())
@@ -1539,18 +1462,17 @@ proptest! {
             (IdColumnType::Int { bits: 64 }, raw.iter().map(|&(v, f)| In::Int(i64::try_from(v).unwrap() - if f == 0 { 1000 } else { 0 })).collect())
         };
         let budget = Budget::new(1 << 28);
-        let dict = build(column, &keys, BuildOptions::default().with_order(order).with_layout(layout), &budget, &MemoryScratch);
+        let dict = build(column, &keys, BuildOptions::default().with_order(order), &budget, &MemoryScratch);
         check(&dict, column, &keys, order);
     }
 
-    /// Keys of 0 to 1,600 bytes from two letters, so that many share long prefixes, in
-    /// both layouts: every key is found; a key changed in one byte (around the
+    /// Keys of 0 to 1,600 bytes from two letters, so that many share long
+    /// prefixes: every key is found; a key changed in one byte (around the
     /// 512-byte reads of a comparison too), one byte longer or one shorter is found only
     /// if it is a key; a prefix search gives what a scan of the sorted keys gives.
     #[test]
     fn long_keys_near_misses_and_prefixes_match_a_scan(
         raw in proptest::collection::vec((0_usize..1600, any::<u64>()), 1..40),
-        slot_ordered in any::<bool>(),
         changes in proptest::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..8),
         cuts in proptest::collection::vec((any::<prop::sample::Index>(), any::<prop::sample::Index>(), 0_usize..6), 1..8),
     ) {
@@ -1558,10 +1480,9 @@ proptest! {
             (0..len).map(|i| b"ab"[usize::from(bits >> (i % 64) & 1 == 1 && i >= len / 2)]).collect()
         };
         let keys: Vec<In> = raw.iter().map(|r| In::Bytes(make(r))).collect();
-        let layout = if slot_ordered { Layout::SlotOrdered } else { Layout::Split };
         let budget = Budget::new(1 << 28);
         let column = IdColumnType::Binary;
-        let dict = build(column, &keys, BuildOptions::default().with_layout(layout), &budget, &MemoryScratch);
+        let dict = build(column, &keys, BuildOptions::default(), &budget, &MemoryScratch);
         check(&dict, column, &keys, IdOrder::Natural);
         let expected = reference(KeyKind::Bytes, column, &keys, IdOrder::Natural);
         let id_of = |k: &[u8]| expected.get(k).map(|&id| NodeId::new(id));
@@ -1595,27 +1516,25 @@ proptest! {
     }
 
     /// A cheap fuzz target: random bytes changed anywhere in the sections of small
-    /// dictionaries of every layout. Opening and every look-up end in a value or an
+    /// dictionaries of every form. Opening and every look-up end in a value or an
     /// error — no panic, no abort — and an id found is always below `len`.
     #[test]
     fn opening_and_looking_up_damaged_sections_never_panics(
-        case in 0_usize..8,
-        edits in proptest::collection::vec((0_usize..14, any::<u32>(), any::<u8>(), 0_u8..3), 1..8),
+        case in 0_usize..6,
+        edits in proptest::collection::vec((0_usize..11, any::<u32>(), any::<u8>(), 0_u8..3), 1..8),
     ) {
         let budget = Budget::new(1 << 28);
         let utf8 = IdColumnType::Utf8;
         let ints: Vec<In> = (0..120).map(|i| In::UInt(i % 40)).collect();
         let keys = users(40, 120);
-        let slot = BuildOptions::default().with_layout(Layout::SlotOrdered);
-        let (column, input, options) = match case % 4 {
-            0 => (utf8, keys, BuildOptions::default()),
-            1 => (utf8, keys, slot),
-            2 => (utf8, addresses(40, 120), slot),
-            _ => (IdColumnType::UInt { bits: 64 }, ints, BuildOptions::default()),
+        let (column, input) = match case % 3 {
+            0 => (utf8, keys),
+            1 => (utf8, addresses(40, 120)),
+            _ => (IdColumnType::UInt { bits: 64 }, ints),
         };
-        let built = build(column, &input, options, &budget, &MemoryScratch);
-        // Cases 4 to 7: the same, renumbered.
-        let dict = if case >= 4 {
+        let built = build(column, &input, BuildOptions::default(), &budget, &MemoryScratch);
+        // Cases 3 to 5: the same, renumbered.
+        let dict = if case >= 3 {
             let perm: Vec<u32> = (0..built.len()).map(|i| (i * 7 + 3) % built.len()).collect();
             built.renumber(&perm, &MemoryScratch, &budget).unwrap()
         } else {
@@ -1667,16 +1586,10 @@ fn lengths_of(keys: &[In]) -> KeyLengths {
     lengths
 }
 
-/// What the hashed form of keys of `lengths` needs at the least in the default layout,
-/// before its sample is taken.
+/// What the hashed form of keys of `lengths` needs at the least, before its
+/// sample is taken.
 fn hashed_least(lengths: &KeyLengths) -> Working {
-    build::hashed_least(
-        lengths,
-        build::Sampled::Unknown,
-        Layout::Split,
-        false,
-        Rounding::NONE,
-    )
+    build::hashed_least(lengths, build::Sampled::Unknown, false, Rounding::NONE)
 }
 
 /// Builds the dictionary of `keys` (text, ids in first-appearance order) in exactly the
@@ -2433,7 +2346,7 @@ proptest! {
     })]
     /// A dictionary builds in the least its model names (`build::hashed_least`,
     /// `dict::working_for`): text keys of 1 to 15 bytes, the first `long` of them 200
-    /// bytes longer, and sparse integers (hashed), up to 200,000 keys, in both layouts;
+    /// bytes longer, and sparse integers (hashed), up to 200,000 keys;
     /// and integers `step` apart collected in a bitmap, which the dense rule keeps, or
     /// gives up for the hashed form, or which ends at a key of 2^32 or more; the source
     /// holds no block in the budget. Its files hold no more than was set aside for them.
@@ -2444,10 +2357,9 @@ proptest! {
         width in 1_usize..16,
         long in 0_u64..2_000,
         step in prop_oneof![Just(1_u64), 2_u64..200, 1_000_u64..100_000],
-        layout in prop_oneof![Just(Layout::Split), Just(Layout::SlotOrdered)],
     ) {
         let hashed_least = |lengths: &KeyLengths| {
-            build::hashed_least(lengths, build::Sampled::Unknown, layout, false, Rounding::NONE)
+            build::hashed_least(lengths, build::Sampled::Unknown, false, Rounding::NONE)
         };
         let spread = |i: u64| i.wrapping_mul(2_654_435_761) % n;
         let name = |i: u64| {
@@ -2474,7 +2386,7 @@ proptest! {
                 let held: Vec<u64> = (0..n).map(|i| i * step).filter(|&k| k < 1 << 32).collect();
                 let largest = Some((n - 1) * step).filter(|&k| k < 1 << 32);
                 let tried = dict::bitmap_tried(&held);
-                dict::working_for(&KeyLengths::uniform(n, 8), largest, tried, true, layout, Rounding::NONE)
+                dict::working_for(&KeyLengths::uniform(n, 8), largest, tried, true, Rounding::NONE)
             }
         };
         let source = Keys { column, keys, chunk: 4096 };
@@ -2482,7 +2394,6 @@ proptest! {
         let options = BuildOptions {
             max_keys: (form < 2).then_some(2 * n),
             dense: form >= 2,
-            layout,
             ..BuildOptions::default()
         };
         let scratch = CountingScratch::default();
@@ -2494,14 +2405,13 @@ proptest! {
     /// ([`Collected::needs`]: the sketch's figures, the sample taken), and in any room
     /// above it, the source told once: text keys of 1 to 15 bytes, each read twice, up
     /// to 200,000 of them, `long` of them up to 3,000 bytes longer, first in the order
-    /// or spread over it, in both layouts.
+    /// or spread over it.
     #[test]
     fn a_dictionary_builds_in_the_least_named_once_its_keys_are_collected(
         n in 1_u64..200_000,
         width in 1_usize..16,
         (long, pad, first) in (0_u64..2_000, 1_usize..3_000, any::<bool>()),
         above in 0_u64..(64 << 20),
-        layout in prop_oneof![Just(Layout::Split), Just(Layout::SlotOrdered)],
     ) {
         let spread = |i: u64| i.wrapping_mul(2_654_435_761) % n;
         let name = |i: u64| {
@@ -2509,7 +2419,7 @@ proptest! {
             let pad = if key < long { pad } else { 0 };
             text(format!("{:0>w$}", key, w = width + pad))
         };
-        let options = BuildOptions::default().with_kind(KeyKind::Bytes).with_layout(layout);
+        let options = BuildOptions::default().with_kind(KeyKind::Bytes);
         let source = Told::new((0..2 * n).map(name).collect(), |_| false);
         build_dictionary(&source, &options, &Budget::unlimited(), &MemoryScratch).unwrap();
         let collected = source.first();
@@ -2541,7 +2451,6 @@ proptest! {
         n in prop_oneof![1_u64..700, 700_u64..30_000],
         (long, most, even, first) in (0_u64..1_200, 1_usize..=MAX_KEY_BYTES, any::<bool>(), any::<bool>()),
         above in 0_u64..(64 << 20),
-        layout in prop_oneof![Just(Layout::Split), Just(Layout::SlotOrdered)],
     ) {
         let spread = |i: u64| i.wrapping_mul(2_654_435_761) % n;
         let name = |i: u64| {
@@ -2553,9 +2462,9 @@ proptest! {
             }
             In::Bytes(bytes)
         };
-        let options = BuildOptions::default().with_kind(KeyKind::Bytes).with_layout(layout);
+        let options = BuildOptions::default().with_kind(KeyKind::Bytes);
         let source = Told::new((0..n + n / 2).map(name).collect(), |_| false);
-        let before = build::hashed_least(&lengths_of(&source.keys.keys), build::Sampled::Unknown, layout, false, Rounding::NONE);
+        let before = build::hashed_least(&lengths_of(&source.keys.keys), build::Sampled::Unknown, false, Rounding::NONE);
         let mut rooms = vec![before.collecting.max(before.building)];
         for i in 0..4 {
             if i == 1 {
@@ -2583,7 +2492,6 @@ fn a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned() {
     use crate::native::in_memory::InMemory;
     use everygraph_core::{Memory, par};
 
-    let layout = Layout::Split;
     let drawn = |i: u64| splitmix(i) % 60_000;
     let keys: [(&str, Vec<u64>); 3] = [
         // They fill a table of 2^18 keys: it and their run together are more than the
@@ -2599,13 +2507,7 @@ fn a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned() {
         let read: Vec<In> = keys.iter().map(|k| text(format!("{k:012}"))).collect();
         let distinct = keys.iter().collect::<std::collections::BTreeSet<_>>().len();
         let lengths = lengths_of(&read);
-        let least = build::hashed_least(
-            &lengths,
-            build::Sampled::Unknown,
-            layout,
-            false,
-            Rounding::NONE,
-        );
+        let least = build::hashed_least(&lengths, build::Sampled::Unknown, false, Rounding::NONE);
         let reads = widen(read.len());
         let source = Keys {
             column: IdColumnType::Utf8,
@@ -2614,7 +2516,7 @@ fn a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned() {
         };
         let options = BuildOptions::default().with_kind(KeyKind::Bytes);
         for threads in [1, 2, 4, 8] {
-            let files = Stored::ahead(&lengths, None, layout, (reads, threads));
+            let files = Stored::ahead(&lengths, None, (reads, threads));
             let planned = files.building + least.collecting.max(least.building);
             for percent in [100, 101, 102, 105, 125] {
                 let budget = planned * percent / 100;

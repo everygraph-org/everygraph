@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use everygraph_core::widen;
 use everygraph_core::{Budget, ByteSource};
 use everygraph_ingest::ids::{
-    BuildOptions, Dictionary, DictionaryError, IdColumnType, IdOrder, Key, KeySource, Layout,
+    BuildOptions, Dictionary, DictionaryError, IdColumnType, IdOrder, Key, KeySource,
     MAX_KEY_BYTES, build_dictionary,
 };
 
@@ -25,7 +25,6 @@ struct Case {
     n: u64,
     budget: u64,
     order: IdOrder,
-    layout: Layout,
 }
 
 /// Builds `case` and returns (heap peak above the start, ledger peak).
@@ -44,9 +43,7 @@ fn measure(case: &Case) -> (u64, u64) {
         stream: case.n + case.n / 2,
         make: case.make,
     };
-    let options = BuildOptions::default()
-        .with_order(case.order)
-        .with_layout(case.layout);
+    let options = BuildOptions::default().with_order(case.order);
     let start = counting::start();
     let built = build_dictionary(&source, &options, &ledger, &scratch).unwrap();
     let heap = counting::peak() - start;
@@ -82,22 +79,12 @@ fn cases(scale: u64) -> Vec<Case> {
     let utf8 = IdColumnType::Utf8;
     vec![
         Case {
-            name: "short-sorted-split",
+            name: "short-sorted",
             column: utf8,
             make: short,
             n: 600_000 * scale,
             budget: (16 << 20) * scale,
             order: IdOrder::SortedKey,
-            layout: Layout::Split,
-        },
-        Case {
-            name: "short-sorted-slot",
-            column: utf8,
-            make: short,
-            n: 600_000 * scale,
-            budget: (16 << 20) * scale,
-            order: IdOrder::SortedKey,
-            layout: Layout::SlotOrdered,
         },
         Case {
             name: "short-first",
@@ -106,7 +93,6 @@ fn cases(scale: u64) -> Vec<Case> {
             n: 600_000 * scale,
             budget: (16 << 20) * scale,
             order: IdOrder::FirstAppearance,
-            layout: Layout::Split,
         },
         Case {
             name: "hex",
@@ -115,7 +101,6 @@ fn cases(scale: u64) -> Vec<Case> {
             n: 400_000 * scale,
             budget: (16 << 20) * scale,
             order: IdOrder::Natural,
-            layout: Layout::Split,
         },
         Case {
             name: "url",
@@ -124,7 +109,6 @@ fn cases(scale: u64) -> Vec<Case> {
             n: 300_000 * scale,
             budget: (16 << 20) * scale,
             order: IdOrder::Natural,
-            layout: Layout::SlotOrdered,
         },
         Case {
             name: "binary20",
@@ -133,7 +117,6 @@ fn cases(scale: u64) -> Vec<Case> {
             n: 500_000 * scale,
             budget: (16 << 20) * scale,
             order: IdOrder::Natural,
-            layout: Layout::Split,
         },
         Case {
             name: "sparse-int",
@@ -142,7 +125,6 @@ fn cases(scale: u64) -> Vec<Case> {
             n: 500_000 * scale,
             budget: (16 << 20) * scale,
             order: IdOrder::Natural,
-            layout: Layout::Split,
         },
     ]
 }
@@ -224,17 +206,13 @@ impl KeySource for Long {
 /// detected), searches it by prefix, looks every key of the input up and checks it as
 /// `verify --deep` does; then renumbers it, each id to the one after it, and checks the
 /// result: returns the heap held beyond the ledger, by phase.
-fn untracked_in_dictionary(
-    source: &dyn KeySource,
-    layout: Layout,
-    budget: u64,
-) -> Vec<(&'static str, u64)> {
+fn untracked_in_dictionary(source: &dyn KeySource, budget: u64) -> Vec<(&'static str, u64)> {
     let scratch = Files::new(
         std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("heap-{}-dictionary", std::process::id())),
     );
     let ledger = ledger::Ledger::new(Some(budget), everygraph_core::Pages::HEAP, None);
-    let options = BuildOptions::default().with_layout(layout);
+    let options = BuildOptions::default();
     counting::start();
     let built = build_dictionary(source, &options, &ledger, &scratch).unwrap();
     let dict = built.dictionary;
@@ -293,55 +271,41 @@ fn every_reservation_of_a_dictionary_covers_its_heap() {
             make,
         })
     };
-    let (utf8, split, slot) = (IdColumnType::Utf8, Layout::Split, Layout::SlotOrdered);
+    let utf8 = IdColumnType::Utf8;
     let integers = |n, make| source(IdColumnType::UInt { bits: 64 }, n, make);
     let cases = [
         (
             "short",
             source(utf8, (1 << 20) + (1 << 16), short),
-            split,
             48 << 20,
         ),
         // Few enough to renumber in one range, whose records are mostly heads.
-        ("few short", source(utf8, 1 << 17, short), split, 256 << 20),
-        ("long", Box::new(Long::new(600)), slot, 64 << 20),
-        ("url", source(utf8, 200_000, url), slot, 48 << 20),
-        ("hex", source(utf8, 200_000, hex), split, 16 << 20),
+        ("few short", source(utf8, 1 << 17, short), 256 << 20),
+        ("long", Box::new(Long::new(600)), 64 << 20),
+        ("url", source(utf8, 200_000, url), 48 << 20),
+        ("hex", source(utf8, 200_000, hex), 16 << 20),
         (
             "sparse-int",
             source(IdColumnType::UInt { bits: 64 }, 200_000, sparse_int),
-            split,
             16 << 20,
         ),
         (
             "binary20",
             source(IdColumnType::FixedBinary { width: 20 }, 200_000, binary20),
-            slot,
             16 << 20,
         ),
-        (
-            "dense-int",
-            integers(200_000, |i, _| Some(i)),
-            split,
-            16 << 20,
-        ),
+        ("dense-int", integers(200_000, |i, _| Some(i)), 16 << 20),
         (
             "spread-int",
             integers(200_000, |i, _| Some(i * 1_000)),
-            split,
             16 << 20,
         ),
-        (
-            "lone-int",
-            integers(120, |i, _| Some(i << 25)),
-            split,
-            16 << 20,
-        ),
+        ("lone-int", integers(120, |i, _| Some(i << 25)), 16 << 20),
     ];
     let mut failures = Vec::new();
-    for (name, source, layout, budget) in cases {
+    for (name, source, budget) in cases {
         let phases = counting::scope(NonZeroUsize::new(4).unwrap(), || {
-            untracked_in_dictionary(source.as_ref(), layout, budget)
+            untracked_in_dictionary(source.as_ref(), budget)
         });
         #[expect(clippy::print_stderr, reason = "the bytes are the test's report")]
         {

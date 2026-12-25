@@ -22,7 +22,7 @@ use super::{
 use crate::ids::dense::{DenseBits, PURPOSE as BITMAP, RankBitmap, Settled};
 use crate::ids::dict::{Dictionary, Header, Repr, SectionWriters};
 use crate::ids::hash::{FINE, FINE_BITS, KeyHash, index, top_bits};
-use crate::ids::kind::{IdColumnType, KeyKind, MAX_KEY_BYTES, dense_base};
+use crate::ids::kind::{IdColumnType, KeyKind, dense_base};
 use crate::ids::lengths::{KeyLengths, KeySketch};
 use crate::ids::mphf::{Mphf, Part, PartError, build_part, part_bits_for};
 use crate::ids::scratch::{
@@ -30,7 +30,10 @@ use crate::ids::scratch::{
     round_entry,
 };
 use crate::ids::table::{Credit, Inserted, KeyTable};
-use crate::ids::{DictionaryError, IdOrder, Layout, check_node_count};
+use crate::ids::{DictionaryError, IdOrder, check_node_count};
+
+/// The bytes of an id, the payload of a record of phase D.
+const ID: usize = size_of::<u32>();
 
 /// The distinct keys of an input, spilled; [`Distinct::build`] turns them into a
 /// dictionary.
@@ -38,7 +41,6 @@ pub struct Distinct<'a, Sc: Scratch> {
     pub(super) column: IdColumnType,
     pub(super) kind: KeyKind,
     pub(super) order: IdOrder,
-    pub(super) layout: Layout,
     pub(super) seed: u64,
     pub(super) accountant: &'a dyn MemoryAccountant,
     pub(super) scratch: &'a Sc,
@@ -110,7 +112,6 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
                 agrees: true,
                 anywhere: false,
                 failed_below: 0,
-                layout: self.layout,
                 form: Form::Dense {
                     largest,
                     held: Held::Set(dense.held()),
@@ -132,7 +133,6 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
             agrees: sketch.agrees(&sampled, 1 << SAMPLE_BITS),
             anywhere: false,
             failed_below: 0,
-            layout: self.layout,
             form: Form::Hashed {
                 sample: Sampled::Keys {
                     keys: sampled.keys(),
@@ -273,21 +273,15 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
 
         // Phase C: per bucket, sort by order value and assign ids; write the arrays that
         // are in id order, and send each (slot, …) to phase D's scatter.
-        let slot_layout = self.layout == Layout::SlotOrdered;
-        let payload_width = match (slot_layout, width) {
-            (false, _) => Some(4),
-            (true, Some(w)) => Some(w + 4),
-            (true, None) => None,
-        };
         let mut scatter = Scatter::new(
             self.scratch,
             self.accountant,
             n,
-            payload_width,
+            Some(ID),
             8 + avg_key,
             task_bytes / 3,
         )?;
-        let mut out = SectionWriters::new(self.scratch, self.accountant, self.layout, width)?;
+        let mut out = SectionWriters::new(self.scratch, self.accountant, width)?;
         let mut bucket_sources = Vec::with_capacity(bucket_count);
         for spill in bucket_spills {
             bucket_sources.push(spill.seal(self.scratch)?);
@@ -309,20 +303,10 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
             let count = bucket_counts[r];
             let keys = bytes.saturating_sub(count * widen(located_header(order, width)));
             let located = count * widen(std::mem::size_of::<Located<'_>>());
-            let outputs = if slot_layout {
-                // id_to_slot, and records of slot + (length) + payload.
-                count * 4 + count * (4 + 4 + if width.is_none() { 4 } else { 0 }) + keys
-            } else {
-                // keys, lengths, and records of slot + id.
-                keys + if width.is_none() { count * 8 } else { 0 } + count * 8
-            };
-            // Plus the payload buffer (one key) and small vectors.
-            bytes
-                + located
-                + outputs
-                + widen(range_count) * (24 + 8)
-                + widen(MAX_KEY_BYTES)
-                + (1 << 12)
+            // Keys, lengths, and records of slot + id.
+            let outputs = keys + if width.is_none() { count * 8 } else { 0 } + count * 8;
+            // Plus small vectors.
+            bytes + located + outputs + widen(range_count) * (24 + 8) + (1 << 12)
         };
         let mut key_offset = 0_u64;
         in_rounds(
@@ -341,59 +325,34 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
                 let slot_of = |it: &Located<'_>| unit_base[index(u64::from(it.unit))] + it.local;
                 // Exact sizes of every output.
                 let key_bytes: usize = items.iter().map(|it| it.key.len()).sum();
-                let record_len = |it: &Located<'_>| {
-                    4 + usize::from(payload_width.is_none()) * 4
-                        + match (slot_layout, width) {
-                            (false, _) => 4,
-                            (true, Some(w)) => w + 4,
-                            (true, None) => 4 + it.key.len(),
-                        }
-                };
                 let mut range_sizes = vec![0_usize; range_count];
                 for it in &items {
-                    range_sizes[index(u64::from(slot_of(it)) / range_len)] += record_len(it);
+                    range_sizes[index(u64::from(slot_of(it)) / range_len)] += 4 + ID;
                 }
                 let mut ranges = range_sizes
                     .iter()
                     .map(|&s| buf(pages, s))
                     .collect::<Result<Vec<Buf<u8>>, _>>()?;
-                let mut keys = buf(pages, if slot_layout { 0 } else { key_bytes })?;
-                let mut lens = buf(
-                    pages,
-                    if slot_layout || width.is_some() {
-                        0
-                    } else {
-                        count
-                    },
-                )?;
-                let mut id_to_slot = buf(pages, if slot_layout { 4 * count } else { 0 })?;
-                let mut payload = Vec::with_capacity(4 + MAX_KEY_BYTES);
+                let mut keys = buf(pages, key_bytes)?;
+                let mut lens = buf(pages, if width.is_some() { 0 } else { count })?;
                 for (i, it) in items.iter().enumerate() {
                     let id = u32::try_from(bucket_base[r] + widen(i)).expect("checked below 2^32");
                     let slot = slot_of(it);
-                    payload.clear();
-                    if slot_layout {
-                        id_to_slot.extend_from_slice(&slot.to_le_bytes());
-                        if width.is_some() {
-                            payload.extend_from_slice(it.key);
-                            payload.extend_from_slice(&id.to_le_bytes());
-                        } else {
-                            payload.extend_from_slice(&id.to_le_bytes());
-                            payload.extend_from_slice(it.key);
-                        }
-                    } else {
-                        keys.extend_from_slice(it.key);
-                        if width.is_none() {
-                            lens.push(widen(it.key.len()));
-                        }
-                        payload.extend_from_slice(&id.to_le_bytes());
+                    keys.extend_from_slice(it.key);
+                    if width.is_none() {
+                        lens.push(widen(it.key.len()));
                     }
                     let range = index(u64::from(slot) / range_len);
-                    Scatter::<'_, Sc>::encode(payload_width, slot, &payload, &mut ranges[range]);
+                    Scatter::<'_, Sc>::encode(
+                        Some(ID),
+                        slot,
+                        &id.to_le_bytes(),
+                        &mut ranges[range],
+                    );
                 }
-                Ok(((keys, lens, id_to_slot, ranges), grant))
+                Ok(((keys, lens, ranges), grant))
             },
-            |_, (keys, lens, id_to_slot, ranges)| {
+            |_, (keys, lens, ranges)| {
                 if let Some(w) = out.keys.as_mut() {
                     w.write(&keys)?;
                 }
@@ -402,9 +361,6 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
                         key_offset += l;
                         offsets.write(&key_offset.to_le_bytes())?;
                     }
-                }
-                if let Some(w) = out.id_to_slot.as_mut() {
-                    w.write(&id_to_slot)?;
                 }
                 for (range, bytes) in ranges.iter().enumerate() {
                     scatter.append(range, bytes)?;
@@ -416,14 +372,13 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         resident.shrink_to(resident.bytes() - unit_bases);
 
         // Phase D: arrays in slot order.
-        let (slot_main, slot_offsets) = out.slot_ordered();
-        scatter.finish(self.scratch, self.accountant, slot_main, slot_offsets)?;
+        let slot_to_id = out.slot_to_id.as_mut().expect("a hashed form");
+        scatter.finish(self.scratch, self.accountant, slot_to_id, None)?;
 
         let header = Header {
             kind: self.kind,
             column: self.column,
             order: self.order,
-            layout: self.layout,
             repr: Repr::Hashed,
             renumbered: false,
             n,
@@ -574,7 +529,6 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
             return Self::rehash(
                 self.column,
                 self.kind,
-                self.layout,
                 self.seed,
                 self.accountant,
                 self.scratch,
@@ -589,7 +543,6 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
             kind: self.kind,
             column: self.column,
             order: IdOrder::SortedKey,
-            layout: self.layout,
             repr: Repr::Dense,
             renumbered: false,
             n: u64::from(bitmap.len()),
@@ -609,14 +562,9 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
     }
 
     /// Builds the hashed form of the keys of a bitmap.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the fields of a consumed Distinct"
-    )]
     fn rehash(
         column: IdColumnType,
         kind: KeyKind,
-        layout: Layout,
         seed: u64,
         accountant: &'a dyn MemoryAccountant,
         scratch: &'a Sc,
@@ -625,7 +573,6 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
     ) -> Result<Dictionary<'a, Sc::Source>, DictionaryError> {
         let options = BuildOptions {
             order: IdOrder::SortedKey,
-            layout,
             kind: Some(kind),
             dense: false,
             hash_seed: seed,

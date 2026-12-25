@@ -36,7 +36,7 @@ use super::kind::{
 };
 pub(super) use super::lengths::SKETCH_BYTES;
 use super::scratch::{Reservation, Scratch, WRITE_BUFFER, filled};
-use super::{DictionaryError, IdOrder, Layout, too_many_nodes};
+use super::{DictionaryError, IdOrder, too_many_nodes};
 
 /// One key in 2^`SAMPLE_BITS` (by hash) is kept in the sample that sizes the phases.
 const SAMPLE_BITS: u32 = 10;
@@ -124,8 +124,6 @@ const SKETCH_SEEDS: u64 = 3;
 pub struct BuildOptions {
     /// How dense ids, and with them graph order, are assigned.
     pub order: IdOrder,
-    /// How the arrays behind a look-up are arranged.
-    pub layout: Layout,
     /// The kind of the keys, instead of detecting it (`ids="string"` is
     /// `Some(KeyKind::Bytes)`).
     pub kind: Option<KeyKind>,
@@ -151,7 +149,6 @@ impl Default for BuildOptions {
     fn default() -> Self {
         Self {
             order: IdOrder::Natural,
-            layout: Layout::Split,
             kind: None,
             dense: true,
             hash_seed: 0,
@@ -165,13 +162,6 @@ impl BuildOptions {
     #[must_use]
     pub fn with_order(mut self, order: IdOrder) -> Self {
         self.order = order;
-        self
-    }
-
-    /// These options with `layout`.
-    #[must_use]
-    pub fn with_layout(mut self, layout: Layout) -> Self {
-        self.layout = layout;
         self
     }
 
@@ -408,7 +398,7 @@ pub fn build_dictionary<'a, Sc: Scratch>(
             Ok(distinct) => distinct,
             // The sample did not fit: the source is told the keys read.
             Err(e @ DictionaryError::Budget(_)) if told.is_none() && hashed => {
-                let read = formed(Collected::of_read(read, options.layout));
+                let read = formed(Collected::of_read(read));
                 source.collected(&read)?;
                 return Err(replanned(source, Some(&read), e, accountant));
             }

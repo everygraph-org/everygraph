@@ -18,7 +18,7 @@ use crate::ids::lengths::KeyLengths;
 use crate::ids::mphf::{Part, part_bits_for};
 use crate::ids::scratch::{WRITE_BUFFER, placing};
 use crate::ids::table::KeyTable;
-use crate::ids::{DictionaryError, IdOrder, Layout};
+use crate::ids::{DictionaryError, IdOrder};
 
 /// What [`build_dictionary`] needs at the least, beside the blocks it reads
 /// ([`bitmap_least`], [`hashed_least`]).
@@ -69,17 +69,11 @@ impl Stored {
         Self::of(0, resident + widen(WRITE_BUFFER))
     }
 
-    /// Of the hashed form of keys of `lengths` in `layout`, which holds `resident` bytes:
+    /// Of the hashed form of keys of `lengths`, which holds `resident` bytes:
     /// its runs, `runs` bytes if they are known, then a record of each key in the buckets of
     /// phase C, and from there the ranges of phase D and the sections. The integers of a
     /// bitmap are records without a position or a length.
-    fn hashed(
-        lengths: &KeyLengths,
-        layout: Layout,
-        resident: u64,
-        integers: bool,
-        runs: Option<u64>,
-    ) -> Self {
+    fn hashed(lengths: &KeyLengths, resident: u64, integers: bool, runs: Option<u64>) -> Self {
         let (keys, bytes) = (lengths.keys(), lengths.bytes());
         let (in_run, in_bucket, in_section) = if integers { (24, 8, 8) } else { (28, 20, 16) };
         // Their index and their sample.
@@ -88,15 +82,12 @@ impl Stored {
             records + (records >> 6) + (1 << 20)
         });
         let buckets = keys * in_bucket + bytes;
-        let ranges = match layout {
-            Layout::Split => keys * 8,
-            Layout::SlotOrdered => keys * 16 + bytes,
-        };
+        let ranges = keys * 8;
         let built = resident + keys * in_section + bytes + widen(WRITE_BUFFER);
         Self::of(buckets + runs.max(ranges + built), built)
     }
 
-    /// Of the hashed form of keys of `lengths` in `layout`, which holds `resident` bytes, and
+    /// Of the hashed form of keys of `lengths`, which holds `resident` bytes, and
     /// of what `workers` workers hold beside the least of one ([`SKETCHED_BASE`]) while they
     /// collect them from the keys `read`, each as often as it is there: enough whichever
     /// worker reads which key, by the lesser of two bounds.
@@ -105,18 +96,12 @@ impl Stored {
     /// - Every key read is spilled as often as it is read. The workers hold their bases and
     ///   room for their smallest runs, and what their tables take more, they give back or
     ///   leave to the last of them ([`Collector`](super::Collector)).
-    fn reading(
-        lengths: &KeyLengths,
-        layout: Layout,
-        resident: u64,
-        read: &KeyLengths,
-        workers: u64,
-    ) -> Self {
+    fn reading(lengths: &KeyLengths, resident: u64, read: &KeyLengths, workers: u64) -> Self {
         let (keys, bytes) = (lengths.keys(), lengths.bytes());
         let base = workers.saturating_mul(SKETCHED_BASE + SMALLEST_RUN);
         let spilled = runs_bytes(read, workers);
         let within = |tables: u64, runs| {
-            let files = Self::hashed(lengths, layout, resident, false, Some(runs));
+            let files = Self::hashed(lengths, resident, false, Some(runs));
             Self {
                 building: files.building.max(base.saturating_add(tables)),
                 ..files
@@ -142,7 +127,6 @@ impl Stored {
     pub(crate) fn ahead(
         lengths: &KeyLengths,
         largest: Option<u64>,
-        layout: Layout,
         (read, workers): (u64, u64),
     ) -> Self {
         let largest = largest.and_then(|m| u32::try_from(m).ok());
@@ -152,10 +136,10 @@ impl Stored {
                 let resident = hashed_resident(lengths.keys(), None);
                 match largest {
                     // Collected in the bitmap.
-                    Some(_) => Self::hashed(lengths, layout, resident, true, None),
+                    Some(_) => Self::hashed(lengths, resident, true, None),
                     None => {
                         let read = lengths.scaled(read);
-                        Self::reading(lengths, layout, resident, &read, workers)
+                        Self::reading(lengths, resident, &read, workers)
                     }
                 }
             }
@@ -237,20 +221,19 @@ pub(crate) fn bitmap_least(held: SetBytes, largest: u32) -> Working {
 }
 
 /// What [`build_dictionary`] needs at the least for the hashed form of keys of `lengths`
-/// in `layout`, its passes sized as `sample` says, by the sizes they take; counts that
+/// its passes sized as `sample` says, by the sizes they take; counts that
 /// follow the keys' hashes are taken four standard deviations above their mean, or, with
 /// `anywhere`, as high as any keys can make them; the blocks of phase D rounded as
 /// `rounding` says.
 pub(crate) fn hashed_least(
     lengths: &KeyLengths,
     sample: Sampled,
-    layout: Layout,
     anywhere: bool,
     rounding: Rounding,
 ) -> Working {
     Working {
         collecting: SKETCHED_BASE,
-        building: Passes::new(lengths, sample, layout, anywhere, rounding).least(),
+        building: Passes::new(lengths, sample, anywhere, rounding).least(),
     }
 }
 
@@ -304,7 +287,6 @@ fn writers(ranges: u64) -> u64 {
 struct Passes<'a> {
     lengths: &'a KeyLengths,
     sample: Sampled,
-    layout: Layout,
     anywhere: bool,
     /// How the pages round the blocks of a range of phase D.
     rounding: Rounding,
@@ -317,13 +299,7 @@ struct Passes<'a> {
 }
 
 impl<'a> Passes<'a> {
-    fn new(
-        lengths: &'a KeyLengths,
-        sample: Sampled,
-        layout: Layout,
-        anywhere: bool,
-        rounding: Rounding,
-    ) -> Self {
+    fn new(lengths: &'a KeyLengths, sample: Sampled, anywhere: bool, rounding: Rounding) -> Self {
         let sampled = match sample {
             Sampled::Keys { keys, bytes } => (keys, bytes),
             _ if anywhere => (lengths.keys(), lengths.bytes()),
@@ -339,7 +315,6 @@ impl<'a> Passes<'a> {
         Self {
             lengths,
             sample,
-            layout,
             anywhere,
             rounding,
             sampled,
@@ -430,7 +405,6 @@ impl<'a> Passes<'a> {
         let bucket = bucket_keys * (header + widen(size_of::<Located<'_>>()) + 16)
             + 2 * lengths.longest(bucket_keys)
             + ranges * 32
-            + widen(MAX_KEY_BYTES)
             + (1 << 12);
         finish
             .max(held + unit)
@@ -438,17 +412,9 @@ impl<'a> Passes<'a> {
     }
 
     /// The most phase D holds to place a range of at most `keys` keys: its records
-    /// loaded, which hold the keys in the slot-ordered layout alone, and placed.
+    /// loaded and placed.
     fn range(&self, keys: u64) -> u64 {
-        match self.layout {
-            Layout::Split => placing(Some(4), keys * 8, keys, self.rounding),
-            Layout::SlotOrdered => placing(
-                None,
-                keys * 12 + self.lengths.longest(keys),
-                keys,
-                self.rounding,
-            ),
-        }
+        placing(Some(4), keys * 8, keys, self.rounding)
     }
 
     /// The least room from which the passes fit in every room. More room makes larger
@@ -538,7 +504,6 @@ pub struct Collected {
     /// A room the passes failed in, with what the reservation refused there lacked: they
     /// need at least this.
     pub(super) failed_below: u64,
-    pub(super) layout: Layout,
     pub(super) form: Form,
 }
 
@@ -571,9 +536,9 @@ pub(super) enum Held {
 }
 
 impl Collected {
-    /// The figures of the keys read, `read`, in the hashed form in `layout`, when the
+    /// The figures of the keys read, `read`, in the hashed form, when the
     /// sample was not made.
-    pub(crate) fn of_read(read: KeyLengths, layout: Layout) -> Self {
+    pub(crate) fn of_read(read: KeyLengths) -> Self {
         Self {
             keys: read.keys(),
             lengths: read,
@@ -582,7 +547,6 @@ impl Collected {
             agrees: true,
             anywhere: false,
             failed_below: 0,
-            layout,
             form: Form::Hashed {
                 sample: Sampled::Unknown,
             },
@@ -676,7 +640,7 @@ impl Collected {
                 self.lengths
             };
             let resident = hashed_resident(self.keys, None);
-            Stored::hashed(&lengths, self.layout, resident, integers, runs)
+            Stored::hashed(&lengths, resident, integers, runs)
         };
         let Form::Dense { largest, held, .. } = self.form else {
             return hashed(false, Some(runs));
@@ -703,7 +667,7 @@ impl Collected {
             Form::Dense { .. } => self.stored(0),
             Form::Hashed { .. } => {
                 let resident = hashed_resident(self.keys, None);
-                Stored::reading(&self.lengths, self.layout, resident, &self.read, workers)
+                Stored::reading(&self.lengths, resident, &self.read, workers)
             }
         }
     }
@@ -719,7 +683,7 @@ impl Collected {
         let hashed = |lengths: &KeyLengths, sample: Sampled| {
             (
                 hashed_resident(keys, sample.bits()),
-                hashed_least(lengths, sample, self.layout, self.anywhere, rounding),
+                hashed_least(lengths, sample, self.anywhere, rounding),
             )
         };
         let (resident, working) = match self.form {
@@ -783,10 +747,10 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use everygraph_core::{InsufficientBudget, MemoryKind, Pages};
+    use everygraph_core::{ByteSource, InsufficientBudget, MemoryKind, Pages};
     use proptest::prelude::*;
 
-    use super::super::lock;
+    use super::super::{Collector, lock};
     use super::*;
     use crate::ids::dict::SectionWriters;
     use crate::ids::kind::{IdColumnType, Key, KeyKind};
@@ -839,10 +803,6 @@ mod tests {
         ]
     }
 
-    fn layouts() -> impl Strategy<Value = Layout> {
-        prop_oneof![Just(Layout::Split), Just(Layout::SlotOrdered)]
-    }
-
     /// No rounding, or pages of 4 KiB to 64 KiB from the native backend's threshold.
     fn roundings() -> impl Strategy<Value = Rounding> {
         prop_oneof![
@@ -888,7 +848,7 @@ mod tests {
     fn a_build_that_failed_needs_more_than_the_room_it_failed_in() {
         let room = 1 << 30;
         let budget = everygraph_core::Budget::new(room);
-        let told = Collected::of_read(KeyLengths::uniform(10, 8), Layout::Split);
+        let told = Collected::of_read(KeyLengths::uniform(10, 8));
         assert!(told.sure().needs(Rounding::NONE).1.building < room);
         let source = Told(Mutex::new(Vec::new()));
         let refused = InsufficientBudget::new("a pass", 5_000, 1_000);
@@ -911,12 +871,11 @@ mod tests {
         fn the_passes_fit_in_every_room_from_their_least(
             lengths in lengths(),
             sample in sampled(),
-            layout in layouts(),
             anywhere in any::<bool>(),
             rounding in roundings(),
             above in proptest::collection::vec((0_u32..37, any::<u64>()), 24),
         ) {
-            let passes = Passes::new(&lengths, sample, layout, anywhere, rounding);
+            let passes = Passes::new(&lengths, sample, anywhere, rounding);
             let least = passes.least();
             let held = passes.sample_bytes();
             let records = (passes.sampled.0 << SAMPLE_BITS) * (20 + passes.key.0) * 3;
@@ -944,7 +903,6 @@ mod tests {
             groups in groups(),
             more in lengths(),
             sample in sample(),
-            layout in layouts(),
             anywhere in any::<bool>(),
             rounding in roundings(),
             rooms in proptest::collection::vec((20_u32..37, any::<u64>()), 16),
@@ -963,7 +921,7 @@ mod tests {
                 larger.merge(&KeyLengths::uniform(keys, len));
             }
             larger.merge(&more);
-            let plan = (sample, layout, anywhere, rounding);
+            let plan = (sample, anywhere, rounding);
             needs_no_less(&grouped(&groups), &larger, plan, &rooms)?;
         }
     }
@@ -973,12 +931,12 @@ mod tests {
     fn needs_no_less(
         few: &KeyLengths,
         many: &KeyLengths,
-        (sample, layout, anywhere, rounding): (Sampled, Layout, bool, Rounding),
+        (sample, anywhere, rounding): (Sampled, bool, Rounding),
         rooms: &[(u32, u64)],
     ) -> Result<(), TestCaseError> {
         let (few, many) = (
-            Passes::new(few, sample, layout, anywhere, rounding),
-            Passes::new(many, sample, layout, anywhere, rounding),
+            Passes::new(few, sample, anywhere, rounding),
+            Passes::new(many, sample, anywhere, rounding),
         );
         prop_assert!(
             few.least() <= many.least(),
@@ -993,10 +951,10 @@ mod tests {
         Ok(())
     }
 
-    /// 503 distinct keys of 4,035 bytes each, read once.
-    struct Long;
+    /// 50,000 distinct keys, read once.
+    struct Many;
 
-    impl KeySource for Long {
+    impl KeySource for Many {
         fn column(&self) -> IdColumnType {
             IdColumnType::Utf8
         }
@@ -1010,8 +968,8 @@ mod tests {
             _: usize,
             f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
         ) -> Result<(), DictionaryError> {
-            for i in 0..503 {
-                f(i, Key::Bytes(format!("{i:.<4035}").as_bytes()))?;
+            for i in 0..50_000 {
+                f(i, Key::Bytes(format!("{i:09}").as_bytes()))?;
             }
             Ok(())
         }
@@ -1049,11 +1007,9 @@ mod tests {
         }
     }
 
-    /// Phase D places 503 keys of 4,035 bytes in the slot-ordered layout in one range,
-    /// whose records and keys are blocks above the native backend's 128 KiB: with 64 KiB
-    /// pages the scatter reserves the range 127,046 bytes above their sizes. The plan's
-    /// range holds that reservation, and it is these keys' largest pass: the least with
-    /// those pages is above the least without them.
+    /// Phase D places 50,000 keys in one range, whose records and ids are blocks above the
+    /// native backend's 128 KiB: with 64 KiB pages the scatter reserves the range 120,896
+    /// bytes above their sizes, and the plan's range holds that reservation.
     #[test]
     fn the_plan_holds_a_range_of_phase_d_as_its_pages_round_it() {
         static PAGES: Pages = Pages::HEAP.with_rounding(|| Rounding {
@@ -1061,27 +1017,22 @@ mod tests {
             page: 64 << 10,
         });
         let rounding = PAGES.rounding();
-        let layout = Layout::SlotOrdered;
         let ranges = Ranges {
             budget: everygraph_core::Budget::unlimited().with_pages(PAGES),
             largest: AtomicU64::new(0),
         };
-        let options = BuildOptions::default()
-            .with_kind(KeyKind::Bytes)
-            .with_layout(layout);
-        let built = super::super::build_dictionary(&Long, &options, &ranges, &MemoryScratch);
-        assert_eq!(built.unwrap().dictionary.len(), 503);
-        let (keys, records) = (503, 503 * (12 + 4035));
+        let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+        let built = super::super::build_dictionary(&Many, &options, &ranges, &MemoryScratch);
+        assert_eq!(built.unwrap().dictionary.len(), 50_000);
+        let (keys, records) = (50_000, 50_000 * 8);
         let measured = ranges.largest.into_inner();
         assert_eq!(
             measured,
-            placing(None, records, keys, Rounding::NONE) + 127_046
+            placing(Some(4), records, keys, Rounding::NONE) + 120_896
         );
-        let lengths = KeyLengths::uniform(keys, 4035);
-        let least = |rounding| Passes::new(&lengths, Sampled::Unknown, layout, false, rounding);
-        let (paged, plain) = (least(rounding), least(Rounding::NONE));
-        assert!(paged.range(keys) >= measured, "{}", paged.range(keys));
-        assert!(paged.least() > plain.least(), "{}", paged.least());
+        let lengths = KeyLengths::uniform(keys, 9);
+        let plan = Passes::new(&lengths, Sampled::Unknown, false, rounding);
+        assert!(plan.range(keys) >= measured, "{}", plan.range(keys));
     }
 
     /// Phase C holds the write buffers of a scatter of 192 ranges and of the sections,
@@ -1092,9 +1043,40 @@ mod tests {
         let scatter = Scatter::new(&MemoryScratch, &budget, 3 << 18, Some(4), 8, 1).unwrap();
         let ranges = widen(scatter.range_count());
         assert_eq!(ranges, 192);
-        let sections = SectionWriters::new(&MemoryScratch, &budget, Layout::SlotOrdered, None);
+        let sections = SectionWriters::new(&MemoryScratch, &budget, None);
         assert!(sections.is_ok());
         assert!(writers(ranges) >= budget.used(), "{}", budget.used());
+    }
+
+    /// The runs of a collector whose workers have their bases alone, so that every table is
+    /// spilled at its smallest, are within `runs_bytes`: 64 workers that end with a few keys
+    /// each, one worker whose tables are full of keys, and one whose tables are full of
+    /// bytes. The indexes of the runs are most of what they take: a bound without them, or
+    /// with the last run of one worker alone, is below.
+    #[test]
+    fn the_runs_of_a_collector_are_within_their_bound() {
+        for (workers, keys, len) in [(64, 1_000, 12), (1, 200_000, 12), (1, 1_000, 17_000)] {
+            let budget = everygraph_core::Budget::new(workers * SKETCHED_BASE);
+            let options = BuildOptions::default();
+            let kind = (IdColumnType::Utf8, KeyKind::Bytes);
+            let collector = Collector::new(kind.0, kind.1, &options, &budget, &MemoryScratch);
+            let collector = collector.unwrap();
+            let mut lent: Vec<_> = (0..workers).map(|_| collector.worker().unwrap()).collect();
+            let mut read = KeyLengths::default();
+            for i in 0..keys {
+                let worker = &mut lent[usize::try_from(i % workers).unwrap()];
+                let key = format!("{i:0>len$}");
+                worker.add(i, Key::Bytes(key.as_bytes())).unwrap();
+                read.add(widen(key.len()));
+            }
+            drop(lent);
+            // The end of the pass takes more than the bases.
+            budget.raise_to(1 << 30);
+            let runs = collector.finish().unwrap().runs;
+            let taken: u64 = runs.iter().map(|runs| runs.source.len()).sum();
+            let bound = runs_bytes(&read, workers);
+            assert!(taken <= bound, "{taken} above {bound}: {workers} workers");
+        }
     }
 
     /// A key made longer by a byte moves to the next bin of lengths, and the bin it
@@ -1107,11 +1089,9 @@ mod tests {
             bytes: 98 * 32_768,
         };
         let rooms: Vec<_> = (20..37).map(|bits| (bits, u64::MAX)).collect();
-        for layout in [Layout::Split, Layout::SlotOrdered] {
-            for anywhere in [false, true] {
-                let plan = (sample, layout, anywhere, Rounding::NONE);
-                needs_no_less(&lengths(65_535), &lengths(65_536), plan, &rooms).unwrap();
-            }
+        for anywhere in [false, true] {
+            let plan = (sample, anywhere, Rounding::NONE);
+            needs_no_less(&lengths(65_535), &lengths(65_536), plan, &rooms).unwrap();
         }
     }
 }

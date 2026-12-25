@@ -237,7 +237,9 @@ fn input_of(
     use everygraph_ingest::hooks::open_with_chunk;
     let reader = open_with_chunk(MemorySource::new(text), &text_options(text), block).unwrap();
     BuildInput {
-        sample: Sample::of(&reader).unwrap().unwrap(),
+        sample: Sample::within(&reader, &Memory::unlimited())
+            .unwrap()
+            .unwrap(),
         options,
     }
 }
@@ -871,9 +873,10 @@ fn a_way_of_a_build_whose_threads_fell_completes_as_written() {
     let block = 1 << 20;
     let input = {
         let reader = open_with_chunk(MemorySource::new(&text[..]), &text_options(&text), block);
-        let sample = everygraph_ingest::build::Sample::of(&reader.unwrap())
-            .unwrap()
-            .unwrap();
+        let sample =
+            everygraph_ingest::build::Sample::within(&reader.unwrap(), &Memory::unlimited())
+                .unwrap()
+                .unwrap();
         let graph = everygraph_ingest::build::GraphOptions::default();
         let options = everygraph_ingest::build::BuildOptions::new(graph, threads(1));
         BuildInput { sample, options }
@@ -1775,7 +1778,11 @@ fn a_build_is_admitted_in_one_reservation_and_gives_it_back() {
     assert!(within.admit(&tight).unwrap_err().refusal().is_some());
     drop(busy);
     let made = |memory: &Memory, progress: &dyn everygraph_ingest::build::Progress| {
-        let reader = TextReader::open(MemorySource::new(&text[..]), &TextOptions::default());
+        let reader = TextReader::open_within(
+            MemorySource::new(&text[..]),
+            &TextOptions::default(),
+            &Memory::unlimited(),
+        );
         let sink = MemorySource::new(Vec::new());
         let unfinished = build(
             &reader.unwrap(),
@@ -1829,7 +1836,7 @@ fn a_single_block_build_completes_at_its_least_and_no_lower() {
             block,
         )
         .unwrap();
-        let sample = everygraph_ingest::build::Sample::of(&reader)
+        let sample = everygraph_ingest::build::Sample::within(&reader, &Memory::unlimited())
             .unwrap()
             .unwrap();
         assert_eq!(sample.blocks, 1);
@@ -2119,7 +2126,9 @@ fn a_build_whose_dictionary_binds_once_its_identifiers_are_read_completes_at_the
     let mut options = BuildOptions::new(GraphOptions::default(), threads(1));
     options.ids = options.ids.with_kind(KeyKind::Bytes);
     let input = BuildInput {
-        sample: Sample::of(&reader.unwrap()).unwrap().unwrap(),
+        sample: Sample::within(&reader.unwrap(), &Memory::unlimited())
+            .unwrap()
+            .unwrap(),
         options,
     };
     for host in Host::both(cores) {

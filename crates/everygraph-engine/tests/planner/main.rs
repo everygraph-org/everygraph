@@ -1229,9 +1229,10 @@ fn band(n: u32) -> Stored {
 /// not; and the same file without its `.stats` sections.
 fn built(text: &str, directed: bool, in_adjacency: bool) -> [Vec<u8>; 2] {
     use everygraph_ingest::build::{self, BuildOptions, GraphOptions, IN_STATS, OUT_STATS};
-    let reader = everygraph_ingest::text::TextReader::open(
+    let reader = everygraph_ingest::text::TextReader::open_within(
         MemorySource::new(text.as_bytes()),
         &everygraph_ingest::text::TextOptions::default(),
+        &Memory::unlimited(),
     )
     .unwrap();
     let graph = GraphOptions {

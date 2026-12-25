@@ -261,6 +261,20 @@ pull request 877):
 Not measured again: the 83 M keys of 2026-12-05 (the ignored test
 `a_dictionary_above_2_26_keys_builds_and_searches_by_prefix`).
 
+## One layout of the arrays (amended 2026-12-25, #702)
+
+The hashed form had two layouts: *split* (the id of each slot, and the keys in id order)
+and *slot-ordered* (a record of key and id in each slot, and the slot of each id). No
+command and no call ever asked for the second, so no graph file has it, and its sections
+(`ids.records`, `ids.record_offsets`, `ids.id_to_slot`) and its layout code 2 are gone with
+its code: a dictionary that says 2 is refused as unreadable. The official runs above, and
+those of `bench/results/id-dictionary/` until this date, measured both.
+
+Why the split layout: it built 65 M hex keys in 9.3–9.6 s against 10.0 s, and the build's
+second pass, which looks up every identifier of every row and compares none, reads 4 bytes
+a key in it and a whole record in the other. What is lost is a look-up of an unknown key
+in one read of a cold file in place of two.
+
 ## Rules for files built by appends (2026-11-25, ADR 0028; for #111, not built in 0.1)
 
 Segments do not exist yet; these rules are written now so that the dictionary and graph

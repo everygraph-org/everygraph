@@ -131,17 +131,6 @@ impl Sample {
         self.blocks <= 1 && self.distinct > 0
     }
 
-    /// The sample of [`within`](Self::within), on the heap and reserved in no budget, so
-    /// that the process's ledger shows it as untracked heap. Callers that hold the call's
-    /// [`Memory`] take [`within`](Self::within) instead.
-    ///
-    /// # Errors
-    ///
-    /// A block could not be read.
-    pub fn of<S: ByteSource + Sync>(reader: &TextReader<S>) -> Result<Option<Self>, TextError> {
-        Self::take(reader, &Memory::unlimited(), false)
-    }
-
     /// The sample of a plain-text input: its first block, as the build reads it, and as
     /// many rows in each block; and of its middle block, how often the identifiers most
     /// often seen in the first come back (`Hubs`). `None` for a compressed input, which
@@ -156,16 +145,6 @@ impl Sample {
         reader: &TextReader<S>,
         memory: &Memory,
     ) -> Result<Option<Self>, TextError> {
-        Self::take(reader, memory, true)
-    }
-
-    /// The sample of `reader`, with its buffers in `memory`'s pages, and reserved in
-    /// `memory` when `reserve`.
-    fn take<S: ByteSource + Sync>(
-        reader: &TextReader<S>,
-        memory: &Memory,
-        reserve: bool,
-    ) -> Result<Option<Self>, TextError> {
         let Some(blocks) = reader.blocks()? else {
             return Ok(None);
         };
@@ -175,18 +154,15 @@ impl Sample {
         // Whole pages for the text, and the block's tally once it is read.
         let block =
             reader.block_memory() + memory.pages().rounding().most(2) + reader.problems_bytes();
-        let mut held = reserve
-            .then(|| memory.reserve(SAMPLED, MemoryKind::Anonymous, block))
-            .transpose()
+        let mut held = memory
+            .reserve(SAMPLED, MemoryKind::Anonymous, block)
             .map_err(TextError::Budget)?;
         let mut buffers = reader.block_buffers(memory.pages());
         let seen = reader.read_block_into(0, &mut buffers)?.tally().rows();
         // Two identifiers a row, never more than the bytes of the block's text.
         let ids = usize::try_from(2 * seen).unwrap_or_else(|_| reader.text_bytes());
         let sampled = block + 8 * widen(ids);
-        if let Some(held) = &mut held {
-            held.try_resize(sampled).map_err(TextError::Budget)?;
-        }
+        held.try_resize(sampled).map_err(TextError::Budget)?;
         let mut keys = Vec::with_capacity(ids);
         let mut loops = 0;
         let mut pieces = reader.read_block_into(0, &mut buffers)?;
@@ -909,12 +885,7 @@ fn staged_in(
         f.stored
     } else {
         let reading = (sample.rows.saturating_mul(2), widen(threads));
-        Stored::ahead(
-            &lengths(sample, options),
-            largest,
-            options.ids.layout,
-            reading,
-        )
+        Stored::ahead(&lengths(sample, options), largest, reading)
     };
     let scratch = sample.reader.scratch.map(|copy| copy + stored.built + own);
     let digests = own.saturating_add(sample.reader.header);
@@ -945,8 +916,7 @@ fn staged_in(
         None => {
             let lengths = lengths(sample, options);
             let all = sample.whole();
-            let layout = options.ids.layout;
-            let built = working_for(&lengths, largest, tried, all, layout, shape.rounding);
+            let built = working_for(&lengths, largest, tried, all, shape.rounding);
             (
                 read,
                 built.collecting.max(built.building.saturating_sub(read)),
@@ -1522,7 +1492,6 @@ mod tests {
 
     use super::*;
     use crate::build::GraphOptions;
-    use crate::ids::Layout;
     use crate::text::TextOptions;
 
     /// The plan of a compressed input once it is read rests on nothing of its guess: at
@@ -1543,7 +1512,7 @@ mod tests {
                 identity::pass_bytes(nodes, items, records, Some(items), &longest, Rounding::NONE);
             let options = BuildOptions::new(graph, NonZeroUsize::new(threads).unwrap());
             let read = Identifiers {
-                keys: Collected::of_read(KeyLengths::uniform(nodes, 8), Layout::default()),
+                keys: Collected::of_read(KeyLengths::uniform(nodes, 8)),
                 blocks,
                 rows,
                 loops: 0,

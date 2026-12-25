@@ -661,7 +661,7 @@ impl BuildPlan {
 
 #[cfg(test)]
 mod tests {
-    use everygraph_core::{MemorySource, Rounding, SystemMemory};
+    use everygraph_core::{Memory, MemorySource, Rounding, SystemMemory};
     use everygraph_ingest::build::{Duplicates, GraphOptions, SelfLoops};
     use everygraph_ingest::text::{TextOptions, TextReader};
 
@@ -672,7 +672,8 @@ mod tests {
     /// bytes of memory: `refused_at_cut` reads its budget, its threads and its machine.
     fn at(threads: usize, budget: u64, total: Option<u64>) -> BuildPlan {
         let text = MemorySource::new(&b"1 2\n2 3\n"[..]);
-        let reader = TextReader::open(text, &TextOptions::default()).unwrap();
+        let reader =
+            TextReader::open_within(text, &TextOptions::default(), &Memory::unlimited()).unwrap();
         let threads = NonZeroUsize::new(threads).unwrap();
         let graph = GraphOptions {
             directed: false,

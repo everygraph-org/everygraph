@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! id_dictionary --keys eth|ethbin|user|int|sparse|file:PATH [--n N] [--stream M]
-//!     [--budget BYTES] [--scratch memory|dir:PATH] [--layout split|slot]
+//!     [--budget BYTES] [--scratch memory|dir:PATH]
 //!     [--order natural|first|sorted] [--lookups Q] [--map M] [--pregenerate yes]
 //!     [--cold Q] [--build-only yes] [--pages maps|heap]
 //! ```
@@ -47,7 +47,7 @@ mod bench {
     use everygraph_core::{Budget, ByteSource, MemorySource, NodeId, Pages, ReadError, par};
     use everygraph_ingest::ids::{
         BuildOptions, Collector, Dictionary, DictionaryError, IdColumnType, IdOrder, Key, KeyKind,
-        Layout, MemoryScratch, SAMPLE_SIZE, Scratch,
+        MemoryScratch, SAMPLE_SIZE, Scratch,
     };
 
     pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -58,7 +58,6 @@ mod bench {
         stream: u64,
         budget: u64,
         scratch: String,
-        layout: Layout,
         order: IdOrder,
         lookups: u64,
         map: u64,
@@ -76,7 +75,6 @@ mod bench {
             stream: 0,
             budget: 4 << 30,
             scratch: "memory".into(),
-            layout: Layout::Split,
             order: IdOrder::Natural,
             lookups: 1_000_000,
             map: 0,
@@ -95,13 +93,6 @@ mod bench {
                 "--stream" => a.stream = value.parse()?,
                 "--budget" => a.budget = parse_bytes(&value)?,
                 "--scratch" => a.scratch = value,
-                "--layout" => {
-                    a.layout = match value.as_str() {
-                        "split" => Layout::Split,
-                        "slot" => Layout::SlotOrdered,
-                        _ => return Err("--layout split|slot".into()),
-                    }
-                }
                 "--order" => {
                     a.order = match value.as_str() {
                         "natural" => IdOrder::Natural,
@@ -468,9 +459,7 @@ mod bench {
                 .into_iter()
                 .chain(sample_bufs.iter().map(|b| Key::Bytes(b))),
         );
-        let mut options = BuildOptions::default()
-            .with_layout(args.layout)
-            .with_order(args.order);
+        let mut options = BuildOptions::default().with_order(args.order);
 
         let t0 = Instant::now();
         let chunks = usize::try_from(args.stream.div_ceil(CHUNK))?;
@@ -581,7 +570,7 @@ mod bench {
         Ok(format!(
             concat!(
                 "{{\"keys\":\"{}\",\"kind\":\"{:?}\",\"n\":{},\"stream\":{},\"threads\":\"{}\",\"budget\":{},\"pages\":\"{}\",\"scratch\":\"{}\",",
-                "\"layout\":\"{:?}\",\"order\":\"{:?}\",\"build_s\":{:.4},\"distinct_s\":{:.4},\"phases_s\":{:.4},",
+                "\"order\":\"{:?}\",\"build_s\":{:.4},\"distinct_s\":{:.4},\"phases_s\":{:.4},",
                 "\"keys_per_s\":{:.0},\"peak_reserved_bytes\":{},\"hash_function_bits_per_key\":{:.4},",
                 "\"bytes_per_key\":{:.3},\"invalid\":{},\"sections\":{{{}}},{},{}}}"
             ),
@@ -593,7 +582,6 @@ mod bench {
             args.budget,
             args.pages.name(),
             args.scratch,
-            args.layout,
             args.order,
             build_s,
             distinct_s,

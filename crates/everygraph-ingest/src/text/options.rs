@@ -123,7 +123,7 @@ impl fmt::Display for Compression {
     }
 }
 
-/// Options of [`TextReader::open`]. The default detects everything and refuses
+/// Options of [`TextReader::open_within`]. The default detects everything and refuses
 /// invalid rows.
 #[derive(Clone, Debug)]
 pub struct TextOptions {
@@ -177,7 +177,7 @@ impl Default for TextOptions {
     }
 }
 
-/// What [`TextReader::open`] settled. Delimiter and id type are never `Auto` here.
+/// What [`TextReader::open_within`] settled. Delimiter and id type are never `Auto` here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
     /// Compression of the source.

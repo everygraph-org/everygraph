@@ -24,25 +24,25 @@ pub const BUILD_TUNING: BuildTuning = build::tuning::TUNING;
 /// The sizes of the product's text reader.
 pub const TEXT_TUNING: TextTuning = crate::text::tuning::TUNING;
 
-/// [`TextReader::open`] with other sizes.
+/// [`TextReader::open_within`] with other sizes, in no budget.
 ///
 /// # Errors
 ///
-/// As [`TextReader::open`].
+/// As [`TextReader::open_within`].
 pub fn open_tuned<S: ByteSource + Sync>(
     source: S,
     options: &TextOptions,
     tuning: TextTuning,
 ) -> Result<TextReader<S>, TextError> {
-    TextReader::open_tuned(source, options, tuning)
+    TextReader::open_tuned(source, options, tuning, &Memory::unlimited())
 }
 
-/// [`TextReader::open`] with blocks of `chunk` bytes, lines of at most `chunk` bytes
-/// (256 at least) and pieces of three rows.
+/// [`TextReader::open_within`] with blocks of `chunk` bytes, lines of at most `chunk` bytes
+/// (256 at least) and pieces of three rows, in no budget.
 ///
 /// # Errors
 ///
-/// As [`TextReader::open`].
+/// As [`TextReader::open_within`].
 pub fn open_with_chunk<S: ByteSource + Sync>(
     source: S,
     options: &TextOptions,

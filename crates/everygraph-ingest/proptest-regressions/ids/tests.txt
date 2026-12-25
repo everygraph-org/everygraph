@@ -6,5 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 76c9d82a70a2a3dd5c3c73e6e42e0bfe9ee1ae8b3bb6d37963ed63b3d9706722 # shrinks to case = 6, edits = [(11, 138574994, 0, 1)]
 cc 05101841384a030fcf8dcf920d60b59e411a4aea28f6b518b2fe92e21de17cf0 # shrinks to n = 10955, form = 0, width = 13, long = 1740, layout = Split
-cc 58def2b4bb0e97757d26302aca089d3ddcb6d492bf83202707ca80a79a4f0aa7 # shrinks to n = 2049, form = 2, width = 1, long = 0, step = 1, layout = SlotOrdered
 cc ede3e37edf412f478cee780e7996ec8899978035124a6aee6a5967489d51e941 # shrinks to n = 3995, (long, most, even, first) = (211, 32294, false, false), above = 43, layout = Split

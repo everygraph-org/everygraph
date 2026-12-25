@@ -23,7 +23,7 @@ use super::lengths::KeyLengths;
 use super::mphf::{Mphf, Part, PartRow, part_shape};
 use super::prefix::PrefixIndex;
 use super::scratch::{Reservation, Scatter, Scratch, Spill, WRITE_BUFFER, buf, filled, read_range};
-use super::{DictionaryError, IdOrder, Layout};
+use super::{DictionaryError, IdOrder};
 
 /// How the keys are found: through the hash function, or (dense integers in sorted
 /// order) through the rank bitmap.
@@ -39,7 +39,6 @@ pub(crate) struct Header {
     pub(crate) kind: KeyKind,
     pub(crate) column: IdColumnType,
     pub(crate) order: IdOrder,
-    pub(crate) layout: Layout,
     pub(crate) repr: Repr,
     pub(crate) renumbered: bool,
     pub(crate) n: u64,
@@ -66,12 +65,7 @@ const fn order_code(order: IdOrder) -> u8 {
     }
 }
 
-const fn layout_code(layout: Layout) -> u8 {
-    match layout {
-        Layout::Split => 1,
-        Layout::SlotOrdered => 2,
-    }
-}
+const LAYOUT: u8 = 1;
 
 const fn repr_code(repr: Repr) -> u8 {
     match repr {
@@ -92,7 +86,7 @@ impl Header {
         h[12..16].copy_from_slice(&self.kind.encode());
         h[16..18].copy_from_slice(&self.column.encode());
         h[18] = order_code(self.order);
-        h[19] = layout_code(self.layout);
+        h[19] = LAYOUT;
         h[20] = repr_code(self.repr);
         h[21] = u8::from(self.renumbered);
         h[24..32].copy_from_slice(&self.n.to_le_bytes());
@@ -110,6 +104,9 @@ impl Header {
         if u32_at(h, 8) != VERSION {
             return Err(bad("unknown identifier dictionary version"));
         }
+        if h[19] != LAYOUT {
+            return Err(bad("unknown layout"));
+        }
         if h[22..24].iter().chain(&h[48..64]).any(|&b| b != 0) || h[21] > 1 {
             return Err(bad("reserved header bytes are not zero"));
         }
@@ -122,8 +119,6 @@ impl Header {
                 h[18],
             )
             .ok_or(bad("unknown id order"))?,
-            layout: decoded(&[Layout::Split, Layout::SlotOrdered], layout_code, h[19])
-                .ok_or(bad("unknown layout"))?,
             repr: decoded(&[Repr::Hashed, Repr::Dense], repr_code, h[20])
                 .ok_or(bad("unknown representation"))?,
             renumbered: h[21] == 1,
@@ -146,10 +141,10 @@ impl Header {
     }
 }
 
-/// The sections of a dictionary, by name. Which are present depends on the layout,
-/// the representation and whether the dictionary was renumbered (module
-/// documentation, "Sections").
-pub const SECTION_NAMES: [&str; 14] = [
+/// The sections of a dictionary, by name. Which are present depends on the
+/// representation and whether the dictionary was renumbered (module documentation,
+/// "Sections").
+pub const SECTION_NAMES: [&str; 11] = [
     "ids.header",
     "ids.parts",
     "ids.pilots",
@@ -158,9 +153,6 @@ pub const SECTION_NAMES: [&str; 14] = [
     "ids.slot_to_id",
     "ids.keys",
     "ids.key_offsets",
-    "ids.records",
-    "ids.record_offsets",
-    "ids.id_to_slot",
     "ids.order",
     "ids.rank_to_id",
     "ids.id_to_rank",
@@ -176,9 +168,6 @@ enum Sec {
     SlotToId,
     Keys,
     KeyOffsets,
-    Records,
-    RecordOffsets,
-    IdToSlot,
     Order,
     RankToId,
     IdToRank,
@@ -186,7 +175,7 @@ enum Sec {
 
 impl Sec {
     /// Every section, in the order of [`SECTION_NAMES`].
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 11] = [
         Self::Header,
         Self::Parts,
         Self::Pilots,
@@ -195,9 +184,6 @@ impl Sec {
         Self::SlotToId,
         Self::Keys,
         Self::KeyOffsets,
-        Self::Records,
-        Self::RecordOffsets,
-        Self::IdToSlot,
         Self::Order,
         Self::RankToId,
         Self::IdToRank,
@@ -216,22 +202,14 @@ enum Want {
 fn wanted(h: &Header, sec: Sec) -> Want {
     let n = h.n;
     let hashed = h.repr == Repr::Hashed;
-    let split = hashed && h.layout == Layout::Split;
-    let slots = hashed && h.layout == Layout::SlotOrdered;
     let width = h.kind.width().map(widen);
     let (wanted, want) = match sec {
         Sec::Header => (true, Want::Present),
         Sec::Parts | Sec::Pilots | Sec::Remap => (hashed, Want::Present),
         Sec::Dense => (!hashed, Want::Present),
-        Sec::SlotToId => (split, Want::Len(4 * n)),
-        Sec::Keys => (split, width.map_or(Want::Present, |w| Want::Len(w * n))),
-        Sec::KeyOffsets => (split && width.is_none(), Want::Len(8 * (n + 1))),
-        Sec::Records => (
-            slots,
-            width.map_or(Want::Present, |w| Want::Len((w + 4) * n)),
-        ),
-        Sec::RecordOffsets => (slots && width.is_none(), Want::Len(8 * (n + 1))),
-        Sec::IdToSlot => (slots, Want::Len(4 * n)),
+        Sec::SlotToId => (hashed, Want::Len(4 * n)),
+        Sec::Keys => (hashed, width.map_or(Want::Present, |w| Want::Len(w * n))),
+        Sec::KeyOffsets => (hashed && width.is_none(), Want::Len(8 * (n + 1))),
         Sec::Order => (hashed && h.renumbered, Want::Len(4 * n)),
         Sec::RankToId | Sec::IdToRank => (!hashed && h.renumbered, Want::Len(4 * n)),
     };
@@ -242,10 +220,8 @@ fn wanted(h: &Header, sec: Sec) -> Want {
 pub(crate) struct SectionWriters<'a, W: std::io::Write> {
     pub(crate) keys: Option<Spill<W>>,
     pub(crate) key_offsets: Option<Spill<W>>,
-    pub(crate) id_to_slot: Option<Spill<W>>,
-    slot_main: Option<Spill<W>>,
-    slot_offsets: Option<Spill<W>>,
-    layout: Layout,
+    /// What phase D fills.
+    pub(crate) slot_to_id: Option<Spill<W>>,
     /// The write buffers of the writers above and of the ones `finish` makes.
     _buffers: Option<Reservation<'a>>,
 }
@@ -254,7 +230,6 @@ impl<'a, W: std::io::Write + Send> SectionWriters<'a, W> {
     pub(crate) fn new<Sc: Scratch<Writer = W>>(
         scratch: &Sc,
         accountant: &'a dyn MemoryAccountant,
-        layout: Layout,
         width: Option<usize>,
     ) -> Result<Self, DictionaryError> {
         let buffers = Reservation::new(
@@ -263,31 +238,16 @@ impl<'a, W: std::io::Write + Send> SectionWriters<'a, W> {
             widen(4 * WRITE_BUFFER),
         )?;
         let spill = || Spill::new(scratch, "id dictionary section");
-        let var = width.is_none();
         let mut w = Self {
-            keys: None,
+            keys: Some(spill()?),
             key_offsets: None,
-            id_to_slot: None,
-            slot_main: Some(spill()?),
-            slot_offsets: None,
-            layout,
+            slot_to_id: Some(spill()?),
             _buffers: Some(buffers),
         };
-        match layout {
-            Layout::Split => {
-                w.keys = Some(spill()?);
-                if var {
-                    let mut o = spill()?;
-                    o.write(&0_u64.to_le_bytes())?;
-                    w.key_offsets = Some(o);
-                }
-            }
-            Layout::SlotOrdered => {
-                w.id_to_slot = Some(spill()?);
-                if var {
-                    w.slot_offsets = Some(spill()?);
-                }
-            }
+        if width.is_none() {
+            let mut offsets = spill()?;
+            offsets.write(&0_u64.to_le_bytes())?;
+            w.key_offsets = Some(offsets);
         }
         Ok(w)
     }
@@ -296,21 +256,9 @@ impl<'a, W: std::io::Write + Send> SectionWriters<'a, W> {
         Self {
             keys: None,
             key_offsets: None,
-            id_to_slot: None,
-            slot_main: None,
-            slot_offsets: None,
-            layout: Layout::Split,
+            slot_to_id: None,
             _buffers: None,
         }
-    }
-
-    /// The writers phase D fills: slot to id (split layout) or the records and their
-    /// offsets (slot-ordered layout).
-    pub(crate) fn slot_ordered(&mut self) -> (&mut Spill<W>, Option<&mut Spill<W>>) {
-        (
-            self.slot_main.as_mut().expect("hashed layout"),
-            self.slot_offsets.as_mut(),
-        )
     }
 
     /// Writes the remaining sections and opens the dictionary.
@@ -330,7 +278,7 @@ impl<'a, W: std::io::Write + Send> SectionWriters<'a, W> {
             "id dictionary write buffers",
             widen(WRITE_BUFFER),
         )?;
-        let mut sections: [Option<Sc::Source>; 14] = Default::default();
+        let mut sections: [Option<Sc::Source>; 11] = Default::default();
         let mut put = |sec: Sec, spill: Option<Spill<W>>| -> Result<(), DictionaryError> {
             if let Some(s) = spill {
                 sections[sec as usize] = Some(s.seal(scratch)?);
@@ -368,15 +316,9 @@ impl<'a, W: std::io::Write + Send> SectionWriters<'a, W> {
             words.write_le(d.words(), u64::to_le_bytes)?;
             put(Sec::Dense, Some(words))?;
         }
-        let (slot_sec, slot_off_sec) = match self.layout {
-            Layout::Split => (Sec::SlotToId, Sec::RecordOffsets),
-            Layout::SlotOrdered => (Sec::Records, Sec::RecordOffsets),
-        };
-        put(slot_sec, self.slot_main)?;
-        put(slot_off_sec, self.slot_offsets)?;
+        put(Sec::SlotToId, self.slot_to_id)?;
         put(Sec::Keys, self.keys)?;
         put(Sec::KeyOffsets, self.key_offsets)?;
-        put(Sec::IdToSlot, self.id_to_slot)?;
         Dictionary::assemble(
             header,
             mphf.unwrap_or_default(),
@@ -398,7 +340,7 @@ pub struct Dictionary<'a, S> {
     header: Header,
     pub(super) mphf: Mphf,
     dense: Option<RankBitmap>,
-    sections: [Option<S>; 14],
+    sections: [Option<S>; 11],
     accountant: &'a dyn MemoryAccountant,
     resident: Reservation<'a>,
     prefix: OnceLock<PrefixIndex<'a>>,
@@ -410,7 +352,6 @@ impl<S> std::fmt::Debug for Dictionary<'_, S> {
             .field("len", &self.header.n)
             .field("kind", &self.header.kind)
             .field("order", &self.header.order)
-            .field("layout", &self.header.layout)
             .finish_non_exhaustive()
     }
 }
@@ -446,7 +387,7 @@ pub(crate) fn bitmap_tried(sorted: &[u64]) -> SetBytes {
 
 /// What building a dictionary needs at the least ([`bitmap_least`], [`hashed_least`]),
 /// for keys of `lengths`, the largest `largest` if they are integers the bitmap holds,
-/// and no other keys if `all`; the hashed form in `layout`. Integer keys are collected in
+/// and no other keys if `all`. Integer keys are collected in
 /// a set first, which holds `tried` with the keys counted: the dense form, where the
 /// dense rule keeps it; else the hashed form, built while the set is still held. When a
 /// key the set cannot hold ends it, it is given back before the hashed form is
@@ -456,10 +397,9 @@ pub(crate) fn working_for(
     largest: Option<u64>,
     tried: SetBytes,
     all: bool,
-    layout: Layout,
     rounding: Rounding,
 ) -> Working {
-    let hashed = hashed_least(lengths, Sampled::Unknown, layout, false, rounding);
+    let hashed = hashed_least(lengths, Sampled::Unknown, false, rounding);
     let Some(max) = largest.and_then(|m| u32::try_from(m).ok()) else {
         return Working {
             collecting: hashed.collecting + tried.filled,
@@ -483,7 +423,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         header: Header,
         mphf: Mphf,
         dense: Option<RankBitmap>,
-        sections: [Option<S>; 14],
+        sections: [Option<S>; 11],
         accountant: &'a dyn MemoryAccountant,
         resident: Reservation<'a>,
     ) -> Result<Self, DictionaryError> {
@@ -520,7 +460,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         accountant: &'a dyn MemoryAccountant,
         section: &mut dyn FnMut(&str) -> Option<S>,
     ) -> Result<Self, DictionaryError> {
-        let mut sections: [Option<S>; 14] = Default::default();
+        let mut sections: [Option<S>; 11] = Default::default();
         for (slot, name) in sections.iter_mut().zip(SECTION_NAMES) {
             *slot = section(name);
         }
@@ -681,7 +621,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         for sec in Sec::ALL {
             let problem = match (wanted(h, sec), self.sec(sec)) {
                 (Want::Absent, Some(_)) => {
-                    "a section that does not belong to this layout is present"
+                    "a section that does not belong to this representation is present"
                 }
                 (Want::Present | Want::Len(_), None) => "a section the header requires is missing",
                 (Want::Len(len), Some(s)) if s.len() != len => "a section has the wrong size",
@@ -690,28 +630,18 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
             return Err(DictionaryError::Corrupt(problem));
         }
         if h.repr == Repr::Hashed && h.kind.width().is_none() {
-            match h.layout {
-                Layout::Split => self.offsets_cover(Sec::KeyOffsets, Sec::Keys, n)?,
-                Layout::SlotOrdered => {
-                    self.offsets_cover(Sec::RecordOffsets, Sec::Records, n)?;
-                    // Every record holds its id: at least 4 bytes each.
-                    if self.need(Sec::Records)?.len() < 4 * n {
-                        return Err(DictionaryError::Corrupt("ids.records is too short"));
-                    }
-                }
-            }
+            self.key_offsets_cover()?;
         }
         Ok(())
     }
 
-    /// Checks that the `n + 1` offsets of `offsets` start at 0 and end at the length of
-    /// `data` (each look-up then checks its own pair).
-    fn offsets_cover(&self, offsets: Sec, data: Sec, n: u64) -> Result<(), DictionaryError> {
-        let offsets = self.need(offsets)?;
-        let data = self.need(data)?;
+    /// Checks that the `n + 1` offsets of the keys start at 0 and end at the length of
+    /// the keys (each look-up then checks its own pair).
+    fn key_offsets_cover(&self) -> Result<(), DictionaryError> {
+        let offsets = self.need(Sec::KeyOffsets)?;
         let first = read_u64(offsets, 0)?;
-        let last = read_u64(offsets, n)?;
-        if first != 0 || last != data.len() {
+        let last = read_u64(offsets, self.header.n)?;
+        if first != 0 || last != self.need(Sec::Keys)?.len() {
             return Err(DictionaryError::Corrupt(
                 "offsets do not cover their section",
             ));
@@ -769,12 +699,6 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         self.header.order
     }
 
-    /// The layout of its arrays.
-    #[must_use]
-    pub fn layout(&self) -> Layout {
-        self.header.layout
-    }
-
     /// Bytes reserved for what it holds in memory.
     pub(crate) fn reserved_bytes(&self) -> u64 {
         self.resident.bytes()
@@ -811,7 +735,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     }
 
     /// The id of `key`, which must be one of the dictionary's keys: the key read back
-    /// is not compared, which saves one read in the split layout. For any other key the
+    /// is not compared, which saves one read. For any other key the
     /// result is some id, or `None` if the key is not of the dictionary's kind. This is
     /// the mapping of the build's second pass, whose keys are those of the first.
     ///
@@ -842,38 +766,14 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
             return self.rank_to_id(rank).map(Some);
         }
         let slot = u64::from(self.mphf.eval(KeyHash::of(norm, self.header.hash_seed)));
-        let found = match (self.header.layout, self.header.kind.width()) {
-            (Layout::Split, _) => {
-                let id =
-                    self.checked_id(read_u32(self.sec(Sec::SlotToId).expect("validated"), slot)?)?;
-                if verify {
-                    let (keys, at, len) = self.key_place(id)?;
-                    (len == norm.len() && head_and_equal(keys, at, 0, norm)?.1).then_some(id)
-                } else {
-                    Some(id)
-                }
+        let id = self.checked_id(read_u32(self.sec(Sec::SlotToId).expect("validated"), slot)?)?;
+        if verify {
+            let (keys, at, len) = self.key_place(id)?;
+            if len != norm.len() || !equal_at(keys, at, norm)? {
+                return Ok(None);
             }
-            (Layout::SlotOrdered, Some(w)) => {
-                let mut record = [0_u8; MAX_FIXED_WIDTH + 4];
-                let record = &mut record[..w + 4];
-                self.sec(Sec::Records)
-                    .expect("validated")
-                    .read_at(slot * widen(w + 4), record)?;
-                let id = self.checked_id(u32_at(record, w))?;
-                (&record[..w] == norm).then_some(id)
-            }
-            (Layout::SlotOrdered, None) => {
-                let records = self.sec(Sec::Records).expect("validated");
-                let offsets = self.sec(Sec::RecordOffsets).expect("validated");
-                let (a, b) = read_offsets(offsets, slot, records.len(), 4)?;
-                // A key of another length is not compared, but the id is still checked.
-                let same = index(b - a - 4) == norm.len();
-                let (head, equal) = head_and_equal(records, a, 4, if same { norm } else { &[] })?;
-                let id = self.checked_id(u32::from_le_bytes(head))?;
-                (same && equal).then_some(id)
-            }
-        };
-        Ok(found.map(NodeId::new))
+        }
+        Ok(Some(NodeId::new(id)))
     }
 
     fn rank_to_id(&self, rank: u32) -> Result<NodeId, DictionaryError> {
@@ -890,29 +790,12 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     pub(crate) fn key_place(&self, id: u32) -> Result<(&S, u64, usize), DictionaryError> {
         let id = u64::from(id);
         let width = self.header.kind.width();
-        Ok(match self.header.layout {
-            Layout::Split => {
-                let keys = self.need(Sec::Keys)?;
-                match width {
-                    Some(w) => (keys, id * widen(w), w),
-                    None => {
-                        let offsets = self.need(Sec::KeyOffsets)?;
-                        let (a, b) = read_offsets(offsets, id, keys.len(), 0)?;
-                        (keys, a, index(b - a))
-                    }
-                }
-            }
-            Layout::SlotOrdered => {
-                let records = self.need(Sec::Records)?;
-                let slot = u64::from(self.checked_id(read_u32(self.need(Sec::IdToSlot)?, id)?)?);
-                match width {
-                    Some(w) => (records, slot * widen(w + 4), w),
-                    None => {
-                        let offsets = self.need(Sec::RecordOffsets)?;
-                        let (a, b) = read_offsets(offsets, slot, records.len(), 4)?;
-                        (records, a + 4, index(b - a - 4))
-                    }
-                }
+        let keys = self.need(Sec::Keys)?;
+        Ok(match width {
+            Some(w) => (keys, id * widen(w), w),
+            None => {
+                let (a, b) = read_offsets(self.need(Sec::KeyOffsets)?, id, keys.len())?;
+                (keys, a, index(b - a))
             }
         })
     }
@@ -937,7 +820,6 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         let hashed = hashed_least(
             &self.lengths()?,
             Sampled::Parts(self.header.part_bits),
-            self.header.layout,
             false,
             rounding,
         );
@@ -970,11 +852,10 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     /// Read errors; [`DictionaryError::Corrupt`] when the offsets decrease.
     fn lengths(&self) -> Result<KeyLengths, DictionaryError> {
         let n = self.header.n;
-        let (offsets, id) = match (self.header.kind.width(), self.header.layout) {
-            (Some(w), _) => return Ok(KeyLengths::uniform(n, widen(w))),
-            (None, Layout::Split) => (self.need(Sec::KeyOffsets)?, 0),
-            (None, Layout::SlotOrdered) => (self.need(Sec::RecordOffsets)?, 4),
-        };
+        if let Some(w) = self.header.kind.width() {
+            return Ok(KeyLengths::uniform(n, widen(w)));
+        }
+        let offsets = self.need(Sec::KeyOffsets)?;
         let mut lengths = KeyLengths::default();
         let mut start = None;
         for_each_record_chunk(offsets, 8, LENGTHS_PIECE, self.accountant, |_, bytes| {
@@ -982,7 +863,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
                 let end = u64_at(c, 0);
                 if let Some(start) = start {
                     let len = end
-                        .checked_sub(start + id)
+                        .checked_sub(start)
                         .ok_or(DictionaryError::Corrupt("an offset is out of its section"))?;
                     lengths.add(len);
                 }
@@ -996,17 +877,14 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     /// The bytes of every normalized key together, as the sections give them.
     pub(crate) fn key_bytes(&self) -> u64 {
         let n = self.header.n;
-        match (self.header.kind.width(), self.header.layout) {
-            (Some(w), _) => n * widen(w),
-            (None, Layout::Split) => self.sec(Sec::Keys).map_or(0, ByteSource::len),
-            (None, Layout::SlotOrdered) => self
-                .sec(Sec::Records)
-                .map_or(0, |r| r.len().saturating_sub(4 * n)),
+        match self.header.kind.width() {
+            Some(w) => n * widen(w),
+            None => self.sec(Sec::Keys).map_or(0, ByteSource::len),
         }
     }
 
-    /// Key of `id` in the split layout, normalized.
-    fn read_key_split(&self, id: u32, out: &mut Vec<u8>) -> Result<(), DictionaryError> {
+    /// Key of `id`, normalized.
+    fn read_key(&self, id: u32, out: &mut Vec<u8>) -> Result<(), DictionaryError> {
         let (keys, at, len) = self.key_place(id)?;
         out.resize(len, 0);
         Ok(keys.read_at(at, out)?)
@@ -1211,7 +1089,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         let longest = self.header.kind.width().unwrap_or(MAX_KEY_BYTES);
         let held = |bytes: usize| Reservation::new(accountant, RENUMBERING, widen(bytes));
         let task_bytes = (accountant.available() / 8).clamp(1 << 20, 1 << 30);
-        let mut sections: [Option<Sc::Source>; 14] = Default::default();
+        let mut sections: [Option<Sc::Source>; 11] = Default::default();
         let copy = |src: &S| -> Result<Sc::Source, DictionaryError> {
             let mut s = Spill::new(scratch, "id dictionary section")?;
             for_each_record_chunk(src, 1, READ_PIECE, accountant, |_, b| Ok(s.write(b)?))?;
@@ -1260,7 +1138,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
             })?;
             Ok(s.seal(scratch)?)
         };
-        let put = |sections: &mut [Option<Sc::Source>; 14], sec: Sec, s: Sc::Source| {
+        let put = |sections: &mut [Option<Sc::Source>; 11], sec: Sec, s: Sc::Source| {
             sections[sec as usize] = Some(s);
         };
         let mut header = self.header;
@@ -1299,96 +1177,33 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
                 };
                 put(&mut sections, Sec::Order, order);
                 let width = self.header.kind.width();
-                match self.header.layout {
-                    Layout::Split => {
-                        put(
-                            &mut sections,
-                            Sec::SlotToId,
-                            map_ids(self.need(Sec::SlotToId)?)?,
-                        );
-                        // Keys to their new ids.
-                        let record = width.map_or(8 + 16, |w| 4 + w);
-                        let mut scatter = Scatter::new(
-                            scratch,
-                            accountant,
-                            n,
-                            width,
-                            widen(record),
-                            task_bytes / 3,
-                        )?;
-                        let _key = held(longest)?;
-                        let mut key = Vec::with_capacity(longest);
-                        for old in 0..n {
-                            let id = u32::try_from(old).expect("below 2^32");
-                            self.read_key_split(id, &mut key)?;
-                            scatter.put(permutation[index(old)], &key)?;
-                        }
-                        let mut keys = Spill::new(scratch, "id dictionary section")?;
-                        let mut offsets = Spill::new(scratch, "id dictionary section")?;
-                        scatter.finish(
-                            scratch,
-                            accountant,
-                            &mut keys,
-                            width.is_none().then_some(&mut offsets),
-                        )?;
-                        put(&mut sections, Sec::Keys, keys.seal(scratch)?);
-                        if width.is_none() {
-                            put(&mut sections, Sec::KeyOffsets, offsets.seal(scratch)?);
-                        }
-                    }
-                    Layout::SlotOrdered => {
-                        put(
-                            &mut sections,
-                            Sec::IdToSlot,
-                            scatter_u32(&stored, Some(self.need(Sec::IdToSlot)?))?,
-                        );
-                        let records = self.need(Sec::Records)?;
-                        let mut s = Spill::new(scratch, "id dictionary section")?;
-                        match width {
-                            Some(w) => {
-                                for_each_record_chunk(
-                                    records,
-                                    w + 4,
-                                    READ_PIECE,
-                                    accountant,
-                                    |_, bytes| {
-                                        let _chunk = held(bytes.len())?;
-                                        let mut chunk = buf(accountant.pages(), bytes.len())?;
-                                        chunk.extend_from_slice(bytes);
-                                        for rec in chunk.chunks_exact_mut(w + 4) {
-                                            let old = self.checked_id(u32_at(rec, w))?;
-                                            rec[w..].copy_from_slice(
-                                                &permutation[index(u64::from(old))].to_le_bytes(),
-                                            );
-                                        }
-                                        Ok(s.write(&chunk)?)
-                                    },
-                                )?;
-                            }
-                            None => {
-                                let offsets = self.need(Sec::RecordOffsets)?;
-                                let _record = held(longest + 4)?;
-                                let mut rec = Vec::with_capacity(longest + 4);
-                                for slot in 0..n {
-                                    let (a, b) = read_offsets(offsets, slot, records.len(), 4)?;
-                                    rec.resize(index(b - a), 0);
-                                    records.read_at(a, &mut rec)?;
-                                    if rec.len() < 4 {
-                                        return Err(DictionaryError::Corrupt(
-                                            "a record shorter than its id",
-                                        ));
-                                    }
-                                    let old = self.checked_id(u32_at(&rec, 0))?;
-                                    rec[..4].copy_from_slice(
-                                        &permutation[index(u64::from(old))].to_le_bytes(),
-                                    );
-                                    s.write(&rec)?;
-                                }
-                                put(&mut sections, Sec::RecordOffsets, copy(offsets)?);
-                            }
-                        }
-                        put(&mut sections, Sec::Records, s.seal(scratch)?);
-                    }
+                put(
+                    &mut sections,
+                    Sec::SlotToId,
+                    map_ids(self.need(Sec::SlotToId)?)?,
+                );
+                // Keys to their new ids.
+                let record = width.map_or(8 + 16, |w| 4 + w);
+                let mut scatter =
+                    Scatter::new(scratch, accountant, n, width, widen(record), task_bytes / 3)?;
+                let _key = held(longest)?;
+                let mut key = Vec::with_capacity(longest);
+                for old in 0..n {
+                    let id = u32::try_from(old).expect("below 2^32");
+                    self.read_key(id, &mut key)?;
+                    scatter.put(permutation[index(old)], &key)?;
+                }
+                let mut keys = Spill::new(scratch, "id dictionary section")?;
+                let mut offsets = Spill::new(scratch, "id dictionary section")?;
+                scatter.finish(
+                    scratch,
+                    accountant,
+                    &mut keys,
+                    width.is_none().then_some(&mut offsets),
+                )?;
+                put(&mut sections, Sec::Keys, keys.seal(scratch)?);
+                if width.is_none() {
+                    put(&mut sections, Sec::KeyOffsets, offsets.seal(scratch)?);
                 }
                 Reservation::new(accountant, HASH_FUNCTION, self.resident_bytes())?
             }
@@ -1422,50 +1237,31 @@ fn read_u64(source: &dyn ByteSource, i: u64) -> Result<u64, ReadError> {
 /// Bytes of a stored key compared per read, on the stack.
 const COMPARE_CHUNK: usize = 512;
 
-/// Reads the `head` bytes (at most 4) at `at` of `source` and compares the bytes after
-/// them with `key`, [`COMPARE_CHUNK`] bytes at a time: returns the head and whether they
-/// are `key`. The first read takes the head with the start of the key.
-fn head_and_equal(
-    source: &dyn ByteSource,
-    at: u64,
-    head: usize,
-    key: &[u8],
-) -> Result<([u8; 4], bool), DictionaryError> {
+/// Whether the bytes at `at` of `source` are `key`, read [`COMPARE_CHUNK`] bytes at a time.
+fn equal_at(source: &dyn ByteSource, mut at: u64, key: &[u8]) -> Result<bool, DictionaryError> {
     let mut chunk = [0_u8; COMPARE_CHUNK];
-    let first = (head + key.len()).min(COMPARE_CHUNK);
-    source.read_at(at, &mut chunk[..first])?;
-    let mut h = [0_u8; 4];
-    h[..head].copy_from_slice(&chunk[..head]);
-    let (start, rest) = key.split_at(first - head);
-    if chunk[head..first] != *start {
-        return Ok((h, false));
-    }
-    let mut next = at + widen(first);
-    for part in rest.chunks(COMPARE_CHUNK) {
+    for part in key.chunks(COMPARE_CHUNK) {
         let got = &mut chunk[..part.len()];
-        source.read_at(next, got)?;
+        source.read_at(at, got)?;
         if got != part {
-            return Ok((h, false));
+            return Ok(false);
         }
-        next += widen(part.len());
+        at += widen(part.len());
     }
-    Ok((h, true))
+    Ok(true)
 }
 
 /// Offsets `i` and `i + 1` of an offsets section, checked before anything is
-/// allocated: increasing, within `data_len`, and at most a key (plus `extra` bytes)
-/// apart.
+/// allocated: increasing, within `data_len`, and at most a key apart.
 fn read_offsets(
     source: &dyn ByteSource,
     i: u64,
     data_len: u64,
-    extra: usize,
 ) -> Result<(u64, u64), DictionaryError> {
     let mut b = [0_u8; 16];
     source.read_at(i * 8, &mut b)?;
     let (a, c) = (u64_at(&b, 0), u64_at(&b, 8));
-    // `extra` is the id stored in each record: a record is at least that long.
-    if c < a || c > data_len || c - a > widen(MAX_KEY_BYTES + extra) || c - a < widen(extra) {
+    if c < a || c > data_len || c - a > widen(MAX_KEY_BYTES) {
         return Err(DictionaryError::Corrupt("an offset is out of its section"));
     }
     Ok((a, c))
