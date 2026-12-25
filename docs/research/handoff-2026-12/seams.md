@@ -23,7 +23,7 @@ prepare before the freeze*; *specialized on purpose*.
 | **The provenance record** | **to prepare** | a later version of it is `InvalidProvenance`, "unknown record version" (`Provenance::decode`, `crates/everygraph-format/src/container/provenance.rs`): damage too, and § 6 has no rule for it. The record holds the graph identity and the key of every result, so the rule comes before the first file that must last |
 | The other records | general already | the index, the events and the columns have an "unsupported" error; statistics of a later version count as absent |
 | The digest of an appended batch | later without disruption | `eg-container.md` § 6 says what a digest must tell apart: events added, events retracted, and which. No file of 1.0 has a batch |
-| One graph per file, no mixed directions, no hyperedges | specialized on purpose | ADR 0007, ADR 0038 |
+| One graph per file; pairs all directed or all undirected; no hyperedges | specialized on purpose | ADR 0007, ADR 0038 |
 
 **What the planner reads and records** (`docs/research/planner-review-2026-12/review.md`
 § 2.8) is ready:

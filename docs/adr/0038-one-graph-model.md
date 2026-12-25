@@ -44,15 +44,16 @@ version. The general form is built when a second concrete use exists.** By that 
    enter as Arrow; a program embeds the engine in Rust. The registry (ADR 0032) stays
    internal, with no interface for plugins.
 
-**Mixed graphs are outside the model.** A graph with directed and undirected edges can only
-be written with two opposite arcs for each undirected edge, and then the file no longer
-says which edges had no direction. What follows arcs, or asks only whether two nodes are
-joined, answers as on the mixed graph: PageRank, breadth-first search, paths, components,
-core numbers, triangles, distinct neighbours. What counts edges or adds both directions
-does not: `num_edges`, weighted degrees, and communities, where such an edge weighs two and
-any other one (`docs/spec/graph-semantics.md` § 3, § 6).
+**A mixed graph** (some edges directed, some not) has no form of its own. Each undirected
+edge is written as two opposite arcs, with a column that marks them. What follows arcs, or
+asks only whether two nodes are joined, answers as on the mixed graph: PageRank,
+breadth-first search, paths, components, core numbers, triangles, distinct neighbours. What
+counts edges, or adds both directions, counts such an edge twice: `num_edges`, and weighted
+degrees and communities with the default weight. For those two, `weight=False` or a column
+with half of the weight on each arc gives the right answer (`docs/spec/graph-semantics.md`
+§ 3, § 6); that column is wrong for PageRank, so the weight is chosen for each call.
 
-Also outside: hyperedges as an adjacency of their own, graphs whose neighbours are
+Outside the model: hyperedges as an adjacency of their own, graphs whose neighbours are
 computed, change in place, a schema with constraints, eigensolvers and the training of
 embeddings, maps in three dimensions. Deferred, with the event that brings each back: the
 register's table (a language for visualizations, plugins, temporal algorithms, layers that

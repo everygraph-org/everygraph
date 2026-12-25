@@ -43,13 +43,13 @@ the row says so and names the issue.
 | Parallel edges, kept one by one | implemented | `duplicates="events"`; `.events`, ADR 0028 |
 | Parallel edges, summed | partly | `duplicates="sum"` stores the count, and PageRank and communities then count each pair once, a wrong result: #440. Two graphs that differ only in the counts have one identity: #936 |
 | Self-loops | implemented | `self_loops="keep"`, § 6 |
-| Mixed (some edges directed) | excluded | written as two opposite arcs, the file no longer says which edges had no direction, and what adds both directions counts them twice (ADR 0038) |
+| Mixed (some edges directed) | by convention | two opposite arcs that a column marks (#839 brings the column in); `num_edges` counts them twice, and so do weighted degrees and communities with the default weight (ADR 0038) |
 | Bipartite, no identifier on both sides | implemented | a plain graph; the validation matrix has one (`bench/matrix.toml`) |
-| Bipartite or multipartite, a set of identifiers for each type | missing | read as one set, a wrong graph: the first new issue (register, G) |
+| Bipartite or multipartite, a set of identifiers for each type | planned | read as one set today, a wrong graph: #984 (register, G) |
 | Edge types | planned | the format has the column (§ 2.6); no input fills it: #839, #183 |
 | Node properties, a type among them | planned | node tables: #714, #183 |
 | Directed acyclic, tree, forest | implemented | plain graphs; an order or a proof of a cycle: #491 |
-| Spatial | by convention | coordinates are two node columns (#714); a map from them: the second new issue |
+| Spatial | by convention | coordinates are two node columns (#714); a map from them: #985 |
 | Knowledge graph | by convention | the predicate is the edge type; patterns by GQL are #110, reasoning is external |
 | Property graph with a schema | external | Neo4j, LadybugDB; a schema is not a promise of ours |
 | Signed | by convention | a negative weight is stored; no command filters by it or exports it yet (#840, #839), and a ranking must refuse it (`graph-semantics.md` § 2.7, #440) |
@@ -119,7 +119,7 @@ the row says so and names the issue.
 |---|---|---|
 | Nested discs over a hierarchy | planned | #67; the lab has a prototype |
 | Several layouts of one graph | planned | a layout is a result with its own key (#67), so a second one replaces nothing |
-| Positions from outside (geography, embeddings, another tool) | missing | the name `coordinates` is reserved (`egmap.md` § 3.5); one line of the polish list (#966); new issue |
+| Positions from outside (geography, embeddings, another tool) | research only | the name `coordinates` is reserved (`egmap.md` § 3.5); #985 |
 | Power-diagram cells | research only | #311 |
 | A selection laid out by its own links | planned | #312 |
 | Force-directed, layered, spectral, for a whole graph | external | export a part to Gephi, igraph, graph-tool (#466) |

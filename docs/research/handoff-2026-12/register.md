@@ -14,12 +14,12 @@ costs is given in work, not time; no cost here was measured.
 | | Proposal | Verdict | Carried by |
 |---|---|---|---|
 | A | Graph transformation algebra | adapt | #840, #93, #495 |
-| B | Generic layout infrastructure | adapt | #67, #459, a new issue |
-| C | Generic multiscale cartography | adapt | #459, #69, a new issue |
+| B | Generic layout infrastructure | adapt | #67, #459, #985 |
+| C | Generic multiscale cartography | adapt | #459, #69, #985 |
 | D | Coordinated multi-view | adopt | #72, #76, #486, #504 |
 | E | Artifact identity and provenance | adopt | #936, #273, #93, #495, #111 |
 | F | Declarative visualization specifications | defer | — |
-| G | Heterogeneous graph semantics | adapt | a new issue, #273, #459, #70, #839, #714, #85 |
+| G | Heterogeneous graph semantics | adapt | #984, #273, #459, #70, #839, #714, #85 |
 | H | Advanced temporal analytics | defer | #94 prepares it |
 | I | Fully dynamic evolution | adapt | #111, #198, #497 |
 | J | Analytical primitives | adopt | #641, #487 |
@@ -80,7 +80,7 @@ Graphistry binds `x` and `y` columns and turns its layout off [4], graph-tool dr
 position map [5], deck.gl makes each layer say its coordinate system [6]. The uses are
 concrete: road networks, a family of our own validation matrix, where nested discs hide
 the geography; and embeddings.
-*Decided:* the format is made ready before it freezes (#459); an experiment (new issue)
+*Decided:* the format is made ready before it freezes (#459); an experiment (#985)
 says what a flat map of many points needs from the builder.
 *Cost:* the rules of `seams.md` § 2 in the three readers; one experiment.
 *Boundary:* no layout trait or interface until a second layout is in the tree.
@@ -103,7 +103,7 @@ any table with the columns user and film, KONECT's bipartite files, which number
 from 1 [9], and the `neo4j-admin` layout that #85 reads. The way around is a prefix on
 every identifier, which turns integers into text; our own converter does it by hand for
 DBLP's authors and papers (`datasets/to_edge_list.py`).
-*Decided:* build it now (the first new issue), before the pre-release (#450), because the
+*Decided:* build it now (#984), before the pre-release (#450), because the
 graph is wrong and the bytes of the dictionary change. `--node-types user,film` names a
 type for each column; a node is `film:1`. The dictionary holds any number of sets, since
 Neo4j's files have more than two. A table where a column gives the type of each row is a
@@ -176,8 +176,8 @@ outside tool can draw it from three columns.
   above 2^53, what an export leaves out.
 - **#93, #495:** a derived graph names its parent, in one form of the registry.
 - **#111:** a digest tells apart what a batch adds and what it retracts.
-- **Two new issues:** node types (in F2, before the pre-release); the experiment on a map
-  from the user's positions (after 0.1), which takes that half of its line in #966.
+- **Two new issues:** node types (#984, in F2, before the pre-release); the experiment on
+  a map from the user's positions (#985, after 0.1), which took its half of a line of #966.
 
 ## The rest of § 27
 
