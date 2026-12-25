@@ -918,6 +918,9 @@ InsufficientBudget: read() cannot go on: the plain copy of edges.csv.gz holds
 and 9.5 MB for the rest; the budget is 28.0 MB.
 ```
 
+  The copy is written in the budget of the first plan, which counts what decompresses the
+  input, and is kept (C-8): the same command with a larger budget does not write it again.
+
 - **P-13** A refusal for memory states: the step; what it needs in all on the threads
   it would take, and of that its state and what the state is, with the arithmetic
   (count × bytes each), or where the state grows mostly with the entries or the threads,
@@ -2364,7 +2367,8 @@ measured, and where it ran: `system` and `kernel_start`, as a result's.
 
 What `reading` makes is the identifier dictionary's input, which only the dictionary
 keeps: `reading` is kept together with `identifiers`, and a stop during `identifiers`
-keeps nothing.
+keeps nothing. The plain copy of a compressed input is part of `reading`: a failure for lack
+of room keeps it without the phase (C-8), and so does a hard stop once it is whole.
 
 - **R-3** Only work that will be asked for again in the same form is kept. A phase's
   kept output is valid for any number of threads. Where the layout of a phase's kept
@@ -2419,8 +2423,11 @@ anyway.
   SIGINT and 143 after SIGTERM. With `--json` its standard output is then the stop
   document of § 5.4 (S-2).
 - **C-8** A failure is not a stop. When an operation fails (§ 6), its scratch is removed
-  unless finished phases can still be used by the same command once the cause is fixed
-  (the disk filled up during `building`); the error's last line says which.
+  unless finished phases, or the whole plain copy of a compressed input, can still be used
+  by the same command once the cause is fixed (the disk filled up during `building`, or a
+  refusal for memory at a checkpoint); the error's last line says which phases. The plain
+  copy alone is no phase, and the line stays `Nothing was written.` (R2 of
+  `design/preview/refusals.md`).
 - **C-9** On success the scratch directory is removed.
 
 ### 5.3 The scratch directory, the manifest and staleness
@@ -2459,6 +2466,7 @@ is the user's choice.
 | `input` | `path`, `bytes`, `modified` (nanoseconds), `sample_hash` |
 | `output` | the destination path and the `.partial` file, if any |
 | `phases` | for each phase: `name`, `state` (`done` or absent), `finished`, `elapsed_seconds`, `detail`, `layout` (what of its output depends on the budget, such as `{"parts": 2048}`, and the memory the following phases need to read it), and `files`: name, bytes and content hash of each kept file |
+| `plain` | the plain copy of a compressed input, as a file of `phases`, from when it is whole until `identifiers` lists it; else null |
 | `budget_bytes`, `threads`, `deterministic` | what the run that wrote it used; recorded, never compared except through `layout` |
 | `started`, `stopped` | timestamps of the first start and of the last stop |
 | `owner` | host name and process id of the run that holds the directory, while it runs |
@@ -3353,7 +3361,7 @@ on an idle machine (`docs/WORKER.md` § 1).
 | M-1 – M-4, M-6 – M-10, § 6.3 | Golden transcripts of every worked example in § 6, on each surface. The corpus of malformed inputs (#32) produces `file:line` locations that are checked against the corpus's own index. | #32, #98, #81 |
 | § 6.4, M-11 | A table-driven test: each exception class raised inside the command, and each usage error, yields its exit status. A query stopped at its limit exits with 0 and has a non-null `"truncated"` in its `--json` document. | #467 |
 | G-3, G-4, G-11 – G-13 | Golden transcripts of: a run that continues (a `kept` phase); `map` when communities exist already; a result block with and without `dropped:`, with `duplicates` under `"collapse"` and with `merged:` under `"sum"`, whose counts add up to the rows read; a graph kept in memory; an operation that returns a table (no result block). Every `✓` line ends with a duration. In the `colour` files a bar contains no instruction other than faint. A check on the registry of hints: no operation has more than two. | #98, #81 |
-| C-8, C-9, R-9 | **Clean-up tests.** After a successful run the scratch root holds no `.everygraph-*` directory. With a failure injected in each phase in turn (invalid row, disk full), the scratch is gone, or holds exactly the finished phases when the error's last line says they were kept. A scratch directory with an old modification time is still there after an unrelated run. | #40 |
+| C-8, C-9, R-9 | **Clean-up tests.** After a successful run the scratch root holds no `.everygraph-*` directory. With a failure injected in each phase in turn (invalid row, disk full, a budget refused at a checkpoint), the scratch is gone, or holds exactly the finished phases when the error's last line says they were kept, or the plain copy, which the next run reads without decompressing its input (`the_plain_copy_is_kept_as_soon_as_it_is_whole`, `every_crash_state_of_a_job_continues_to_the_same_graph`, `crates/everygraph-ingest/tests/all/`). A scratch directory with an old modification time is still there after an unrelated run. | #40 |
 | S-5 | The same command under two locales (`LANG=C.UTF-8`, `LANG=it_IT.UTF-8`) prints identical bytes. | #467 |
 | S-10 | A long command run in a pseudo-terminal with `TERM=dumb`, and again with `--progress=plain`, writes progress on standard error with no carriage return, no cursor movement and no bar: one line per finished phase, as in the piped rendering. | #98 |
 | T-7, T-8 | A vocabulary lint over the catalogue and over the public names: "budget" never appears in an entry about nodes or seconds, "limit" never in one about memory, "groups" never appears; a user's noun reaches a message only through the one function that derives it; no public name contains one. | #467 |

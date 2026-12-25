@@ -9,8 +9,8 @@
 mod job;
 
 pub use job::{
-    Call, Disk, Job, JobError, Leftover, PhaseWrite, ReadBack, Restart, ResumePoint, Spec,
-    StaleScratch, Store, others, written,
+    COPY_IN_MEMORY, Call, Disk, Job, JobError, Leftover, PhaseWrite, ReadBack, Restart,
+    ResumePoint, Spec, StaleScratch, Store, others, written,
 };
 
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
-use everygraph_core::{ByteSource, Memory, MemorySource};
+use everygraph_core::{ByteSource, Memory, MemoryError, MemorySource};
 use everygraph_format::container::{Container, Input, Provenance};
 use everygraph_io::{FileSource, ScratchFile, now_ns};
 
@@ -180,10 +180,19 @@ fn user_root_in(cache: Option<&Path>, temp: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// Whether `e` comes from a full disk, wherever in its chain of causes: then the
-/// finished phases can be used once there is room (`docs/ux-contract.md` C-8).
+/// Whether the same command can use the finished phases once the cause of `e` is fixed
+/// (`docs/ux-contract.md` C-8): a full disk, wherever in its chain of causes, or a budget
+/// that did not hold the build, since a job is the same job at every budget (R-4).
 #[must_use]
-pub fn disk_full(e: &WriteError) -> bool {
+pub fn recoverable(e: &WriteError) -> bool {
+    if let WriteError::Build(
+        BuildError::Budget(_)
+        | BuildError::Text(TextError::Budget(_))
+        | BuildError::Memory(MemoryError::Budget(_)),
+    ) = e
+    {
+        return true;
+    }
     let mut cause: Option<&(dyn std::error::Error + 'static)> = match e {
         WriteError::Build(e) => Some(e),
         WriteError::Io { error, .. } => Some(error),
@@ -468,7 +477,7 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
             let keys = build::keys(reader, options, memory, scratch, progress)?;
             job.keep_keys(&keys, memory)?;
         }
-        job.keys(memory)
+        job.keys(reader.header_bytes(), memory)
     };
     match output {
         Output::Memory => {

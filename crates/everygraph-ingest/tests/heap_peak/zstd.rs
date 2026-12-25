@@ -141,8 +141,12 @@ fn zstd_frames_that_declare_a_large_window_do_not_get_it() {
             .collect();
         let mut rows = 0;
         let ((), reader) = peak_of(|| {
-            let text =
-                TextReader::open(MemorySource::new(frames), &TextOptions::default()).unwrap();
+            let text = TextReader::open_within(
+                MemorySource::new(frames),
+                &TextOptions::default(),
+                &Memory::unlimited(),
+            )
+            .unwrap();
             rows = text.read(|batch| batch.len()).unwrap().summary.rows;
         });
         assert_eq!(rows, 64);
@@ -196,7 +200,12 @@ fn zstd_blocks_that_declare_more_than_they_hold_get_no_decoder() {
         assert!(decoder > 1 << 20, "a decoder took only {decoder} bytes");
         for frame in [&literals[..], &sequences[..]] {
             let (opened, reader) = peak_of(|| {
-                TextReader::open(MemorySource::new(frame), &TextOptions::default()).map(drop)
+                TextReader::open_within(
+                    MemorySource::new(frame),
+                    &TextOptions::default(),
+                    &Memory::unlimited(),
+                )
+                .map(drop)
             });
             assert!(
                 matches!(opened, Err(TextError::Damaged { .. })),
@@ -213,7 +222,11 @@ fn zstd_blocks_that_declare_more_than_they_hold_get_no_decoder() {
             for _ in 0..copies {
                 bytes.extend_from_slice(&sequences);
             }
-            let reader = TextReader::open(MemorySource::new(bytes), &TextOptions::default());
+            let reader = TextReader::open_within(
+                MemorySource::new(bytes),
+                &TextOptions::default(),
+                &Memory::unlimited(),
+            );
             let reader = reader.unwrap();
             let (read, held) = peak_of(|| reader.read(|batch| batch.len()).map(drop));
             assert!(matches!(read, Err(TextError::Damaged { .. })), "{read:?}");
@@ -242,7 +255,7 @@ fn plain_copy(
     let source = MemorySource::new(bytes);
     let copied =
         TextReader::open_within(source, &TextOptions::default(), &memory).and_then(|reader| {
-            reader.decompress_into(|piece| {
+            reader.decompress_into(&memory, |piece| {
                 take(piece);
                 Ok(())
             })

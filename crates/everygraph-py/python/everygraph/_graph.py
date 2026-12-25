@@ -215,7 +215,7 @@ def read(
     call = f"eg.read({json.dumps(str(data))})"
     events: Progress | None = None
     try:
-        job, call = _native.inspect(str(path), **asked)
+        job, call = _native.inspect(str(path), **asked, memory=budget)
         if threads is not None:
             call = f"{call[:-1]}, threads={pool})"
         events = Progress("ingest", _READ_PHASES, job, progress)

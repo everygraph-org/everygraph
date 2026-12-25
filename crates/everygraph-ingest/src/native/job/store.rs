@@ -64,6 +64,13 @@ pub trait Store: Sync {
         self.open(path)
     }
 
+    /// Whether the directory `path` is on a file system held in memory, whose files count
+    /// as memory (`docs/ux-contract.md` P-18).
+    fn in_memory(&self, path: &Path) -> bool {
+        let _ = path;
+        false
+    }
+
     /// Renames `from` over `to` and syncs the directory of `to`
     /// ([`everygraph_io::persist`]).
     ///
@@ -169,6 +176,10 @@ impl Store for Disk {
 
     fn open_lookups(&self, path: &Path) -> io::Result<ReadBack> {
         MmapSource::open(path).map(ReadBack::Mapped)
+    }
+
+    fn in_memory(&self, path: &Path) -> bool {
+        everygraph_io::memory_backed(path)
     }
 
     fn persist(&self, from: &Path, to: &Path) -> io::Result<()> {

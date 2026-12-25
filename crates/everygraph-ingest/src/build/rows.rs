@@ -203,56 +203,84 @@ fn truncated(e: &TextError) -> bool {
 /// A digest of each block's identifiers, taken the first time the block is read and
 /// compared every later time: a block that changed between passes would send other
 /// items, and a key that is not in the dictionary maps to some other node's id.
-pub(super) struct Fingerprints(NodeArray<AtomicU64>);
+/// Beside them, what the names of the input's header hold for as long: the reader's, which
+/// every pass keeps.
+pub(super) struct Fingerprints {
+    digests: NodeArray<AtomicU64>,
+    header: Reservation,
+}
 
 /// What [`Fingerprints`] reserve.
 const DIGESTS: &str = "block digests";
+/// What they reserve for the names of the header.
+const HEADER: &str = "column names";
 
 impl Fingerprints {
-    pub(super) fn new(memory: &Memory, blocks: usize) -> Result<Self, MemoryError> {
-        NodeArray::try_from_fn(memory, DIGESTS, blocks, |_| AtomicU64::new(0)).map(Self)
+    /// Of `blocks` blocks, none read yet, of an input whose header's names hold `header`
+    /// bytes.
+    pub(super) fn new(memory: &Memory, blocks: usize, header: u64) -> Result<Self, MemoryError> {
+        Self::of(memory, blocks, header, |_| 0)
+    }
+
+    fn of(
+        memory: &Memory,
+        blocks: usize,
+        header: u64,
+        digest: impl Fn(usize) -> u64 + Sync,
+    ) -> Result<Self, MemoryError> {
+        Ok(Self {
+            header: memory.reserve(HEADER, MemoryKind::Anonymous, header)?,
+            digests: NodeArray::try_from_fn(memory, DIGESTS, blocks, |b| {
+                AtomicU64::new(digest(b))
+            })?,
+        })
     }
 
     pub(super) fn blocks(&self) -> usize {
-        self.0.len()
+        self.digests.len()
     }
 
     /// Bytes they reserve.
     pub(super) fn reserved_bytes(&self) -> u64 {
-        self.0.reserved_bytes()
+        self.digests.reserved_bytes() + self.header.bytes()
     }
 
     /// The digests, 8 bytes each, little-endian.
     pub(super) fn to_le_bytes(&self) -> Vec<u8> {
-        self.0
+        self.digests
             .iter()
             .flat_map(|d| d.load(Ordering::Relaxed).to_le_bytes())
             .collect()
     }
 
-    /// The digests that [`to_le_bytes`](Self::to_le_bytes) wrote, in `memory`.
+    /// The digests that [`to_le_bytes`](Self::to_le_bytes) wrote, in `memory`, as
+    /// [`new`](Self::new).
     ///
     /// # Errors
     ///
     /// [`BuildError::InputChanged`] unless `bytes` holds a whole number of digests, none
     /// of them 0 (a block never read); [`BuildError::Budget`] if they do not fit.
-    pub(super) fn from_le_bytes(memory: &Memory, bytes: &[u8]) -> Result<Self, BuildError> {
+    pub(super) fn from_le_bytes(
+        memory: &Memory,
+        bytes: &[u8],
+        header: u64,
+    ) -> Result<Self, BuildError> {
         let (digests, rest) = bytes.as_chunks::<8>();
         let digest = |d: &[u8; 8]| u64::from_le_bytes(*d);
         if !rest.is_empty() || digests.iter().any(|d| digest(d) == 0) {
             return Err(BuildError::InputChanged);
         }
-        let array = NodeArray::try_from_fn(memory, DIGESTS, digests.len(), |i| {
-            AtomicU64::new(digest(&digests[i]))
-        })?;
-        Ok(Self(array))
+        Ok(Self::of(memory, digests.len(), header, |b| {
+            digest(&digests[b])
+        })?)
     }
 
     /// Records `digest`, of block `block`, or compares it with the one recorded;
     /// `false` if they differ.
     fn check(&self, block: usize, digest: Digest) -> bool {
         let digest = digest.finish();
-        match self.0[block].compare_exchange(0, digest, Ordering::Relaxed, Ordering::Relaxed) {
+        match self.digests[block].compare_exchange(0, digest, Ordering::Relaxed, Ordering::Relaxed)
+        {
             Ok(_) => true,
             Err(earlier) => earlier == digest,
         }

@@ -28,11 +28,13 @@ use everygraph_determinism::{
     with_source,
 };
 use everygraph_format::container::Provenance;
-use everygraph_ingest::build::{BuildOptions, Duplicates, GraphOptions, Regime, SelfLoops, Silent};
+use everygraph_ingest::build::{
+    BuildError, BuildOptions, Duplicates, GraphOptions, Regime, SelfLoops, Silent,
+};
 use everygraph_ingest::native::{self, Job, Output, Spec, Written};
 
 static JOBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-use everygraph_ingest::text::{TextOptions, TextReader};
+use everygraph_ingest::text::{TextError, TextOptions, TextReader};
 use everygraph_io::{FileSource, MmapSource};
 use everygraph_kernels::edge_map::{EdgeMap, Reduce, all};
 use everygraph_oracle::rng::SplitMix64;
@@ -292,7 +294,7 @@ fn build<S: ByteSource + Sync>(
     ) {
         Ok((Written::Memory(bytes), report, _)) => Some((bytes, report.regime)),
         Ok(_) => unreachable!("built in memory"),
-        Err(native::WriteError::Build(everygraph_ingest::build::BuildError::Budget(_))) => None,
+        Err(native::WriteError::Build(BuildError::Budget(_))) => None,
         Err(e) => panic!("{e:?}"),
     }
 }
@@ -316,15 +318,28 @@ fn reader_and_build(
         ..Spec::default()
     };
     let scratch = Job::open(&dir(), &spec, &Silent).unwrap();
-    let open = |p: &Path| TextReader::open(FileSource::open(p).unwrap(), &options).unwrap();
+    let open = |p: &Path| {
+        TextReader::open_within(FileSource::open(p).unwrap(), &options, &Memory::unlimited())
+            .unwrap()
+    };
     match input {
         Input::Memory => {
-            let r = TextReader::open(MemorySource::new(&paths.text[..]), &options).unwrap();
+            let r = TextReader::open_within(
+                MemorySource::new(&paths.text[..]),
+                &options,
+                &Memory::unlimited(),
+            )
+            .unwrap();
             build(&r, graph, threads, memory, &scratch)
         }
         Input::File => build(&open(&paths.plain), graph, threads, memory, &scratch),
         Input::Mapped => {
-            let r = TextReader::open(MmapSource::open(&paths.plain).unwrap(), &options).unwrap();
+            let r = TextReader::open_within(
+                MmapSource::open(&paths.plain).unwrap(),
+                &options,
+                &Memory::unlimited(),
+            )
+            .unwrap();
             build(&r, graph, threads, memory, &scratch)
         }
         Input::Gzip | Input::Zstd => {
@@ -333,7 +348,13 @@ fn reader_and_build(
             } else {
                 &paths.zstd
             };
-            let plain = scratch.plain(&open(p), &options, &Silent).unwrap();
+            let copy = match scratch.plain_copy(&open(p), memory, &Silent) {
+                Err(native::WriteError::Build(BuildError::Text(TextError::Budget(_)))) => {
+                    return None;
+                }
+                copy => copy.unwrap(),
+            };
+            let plain = TextReader::open_within(copy, &options, memory).unwrap();
             build(&plain, graph, threads, memory, &scratch)
         }
     }

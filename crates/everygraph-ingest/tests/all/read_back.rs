@@ -5,7 +5,7 @@
 
 use std::error::Error;
 
-use everygraph_core::{ByteSource, MemorySource, ReadError};
+use everygraph_core::{ByteSource, Memory, MemorySource, ReadError};
 use everygraph_ingest::text::{Delimiter, Ids, Strings, TextError, TextOptions, TextReader};
 
 #[test]
@@ -14,8 +14,12 @@ fn a_batch_gives_its_columns_back() {
         kind: Some(2.into()),
         ..TextOptions::default()
     };
-    let reader =
-        TextReader::open(MemorySource::new(&b"a,b,x\nc,d,\"y\"\"z\"\n"[..]), &options).unwrap();
+    let reader = TextReader::open_within(
+        MemorySource::new(&b"a,b,x\nc,d,\"y\"\"z\"\n"[..]),
+        &options,
+        &Memory::unlimited(),
+    )
+    .unwrap();
     let batches = reader.read(|b| b).unwrap().batches;
     let [batch] = &batches[..] else {
         panic!("one batch: {batches:?}")
@@ -36,9 +40,14 @@ fn a_compressed_input_decompresses_to_its_text() {
         .flat_map(|i| format!("{i} {}\n", i * 7).into_bytes())
         .collect();
     let gzip = crate::support::gzip(&text);
-    let reader = TextReader::open(MemorySource::new(&gzip[..]), &TextOptions::default()).unwrap();
+    let reader = TextReader::open_within(
+        MemorySource::new(&gzip[..]),
+        &TextOptions::default(),
+        &Memory::unlimited(),
+    )
+    .unwrap();
     let mut plain = Vec::new();
-    let copied: Result<(), TextError> = reader.decompress_into(|piece| {
+    let copied: Result<(), TextError> = reader.decompress_into(&Memory::unlimited(), |piece| {
         plain.extend_from_slice(piece);
         Ok(())
     });
@@ -50,14 +59,19 @@ fn a_compressed_input_decompresses_to_its_text() {
 /// not a header.
 #[test]
 fn detection_skips_quoted_delimiters_and_keeps_a_lone_line() {
-    let reader = TextReader::open(
+    let reader = TextReader::open_within(
         MemorySource::new(&b"\"a,b\";c\n\"d,e\";f\n"[..]),
         &TextOptions::default(),
+        &Memory::unlimited(),
     )
     .unwrap();
     assert_eq!(reader.layout().delimiter, Delimiter::Byte(b';'));
-    let reader =
-        TextReader::open(MemorySource::new(&b"a b\n"[..]), &TextOptions::default()).unwrap();
+    let reader = TextReader::open_within(
+        MemorySource::new(&b"a b\n"[..]),
+        &TextOptions::default(),
+        &Memory::unlimited(),
+    )
+    .unwrap();
     assert!(reader.layout().header.is_none());
     assert_eq!(reader.read(|b| b.len()).unwrap().batches, [1]);
 }
@@ -78,7 +92,8 @@ impl ByteSource for Failing {
 
 #[test]
 fn a_failed_read_keeps_its_cause() {
-    let error = TextReader::open(Failing, &TextOptions::default()).unwrap_err();
+    let error = TextReader::open_within(Failing, &TextOptions::default(), &Memory::unlimited())
+        .unwrap_err();
     assert!(matches!(error, TextError::Read(_)), "{error}");
     let cause = error.source().unwrap();
     assert!(cause.is::<ReadError>(), "{cause}");

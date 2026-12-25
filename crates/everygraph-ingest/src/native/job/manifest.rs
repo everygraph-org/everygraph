@@ -12,7 +12,9 @@ use everygraph_io::now_ns;
 use serde_json::{Map, Value, json};
 
 use super::hash::{file_hash, graph_hash};
-use super::{Call, Done, JobError, KeptFile, Leftover, Manifest, Restart, Spec, Store, VERSIONS};
+use super::{
+    Call, Done, JobError, KeptFile, Leftover, Manifest, PLAIN, Restart, Spec, Store, VERSIONS,
+};
 use crate::build::{BuildPhase, Progress, Regime, Report};
 
 /// The name of this computer, as the manifest's `owner` records it.
@@ -57,6 +59,7 @@ impl Manifest {
             input: spec.input.clone(),
             output: spec.output.clone(),
             partial: None,
+            plain: None,
             done: Vec::new(),
             budget_bytes: spec.budget_bytes,
             threads: spec.threads,
@@ -66,7 +69,13 @@ impl Manifest {
         }
     }
 
+    /// The kept files: the plain copy, and those of the finished phases.
+    pub(super) fn files(&self) -> impl Iterator<Item = &KeptFile> {
+        (self.plain.iter()).chain(self.done.iter().flat_map(|d| &d.files))
+    }
+
     pub(super) fn to_json(&self) -> Value {
+        let file = |f: &KeptFile| json!({"name": f.name, "bytes": f.bytes, "hash": f.hash});
         let input = &self.input;
         let phases: Vec<Value> = [
             BuildPhase::Reading,
@@ -82,9 +91,7 @@ impl Manifest {
                 "elapsed_seconds": d.elapsed_seconds,
                 "detail": d.detail,
                 "layout": d.layout,
-                "files": d.files.iter().map(|f| json!({
-                    "name": f.name, "bytes": f.bytes, "hash": f.hash,
-                })).collect::<Vec<_>>(),
+                "files": d.files.iter().map(file).collect::<Vec<_>>(),
             }),
             None => json!({"name": phase.name()}),
         })
@@ -107,6 +114,7 @@ impl Manifest {
                 "path": self.output,
                 "partial": self.partial.as_ref().map(|p| p.display().to_string()),
             },
+            "plain": self.plain.as_ref().map(file),
             "phases": phases,
             "budget_bytes": self.budget_bytes,
             "threads": self.threads,
@@ -126,6 +134,17 @@ impl Manifest {
         let text = |v: &Value| v.as_str().map(str::to_owned);
         let int = |v: &Value| v.as_i64();
         let count = |v: &Value| v.as_u64();
+        let file = |f: &Value| {
+            Some(KeptFile {
+                name: text(&f["name"])?,
+                bytes: count(&f["bytes"])?,
+                hash: text(&f["hash"])?,
+            })
+        };
+        let plain = match &v["plain"] {
+            Value::Null => None,
+            kept => Some(file(kept).filter(|f| f.name == PLAIN)?),
+        };
         let input = &v["input"];
         let (algorithm, digest) = input["sample_hash"].as_str()?.split_once(':')?;
         let digest = (0..digest.len())
@@ -140,13 +159,7 @@ impl Manifest {
             let files = p["files"]
                 .as_array()?
                 .iter()
-                .map(|f| {
-                    Some(KeptFile {
-                        name: text(&f["name"])?,
-                        bytes: count(&f["bytes"])?,
-                        hash: text(&f["hash"])?,
-                    })
-                })
+                .map(file)
                 .collect::<Option<Vec<_>>>()?;
             done.push(Done {
                 phase: phase_named(p["name"].as_str()?)?,
@@ -188,6 +201,7 @@ impl Manifest {
             },
             output: text(&v["output"]["path"])?,
             partial: text(&v["output"]["partial"]).map(PathBuf::from),
+            plain,
             done,
             budget_bytes: count(&v["budget_bytes"])?,
             threads: usize::try_from(count(&v["threads"])?).ok()?,
@@ -224,11 +238,18 @@ fn checkpoint_start(phase: BuildPhase) -> BuildPhase {
     }
 }
 
-/// The kept phases a run uses, its partial graph, and why the others are not used.
-type Usable = (Vec<Done>, Option<PathBuf>, Vec<Restart>);
+/// What a run uses of the work kept before.
+pub(super) struct Usable {
+    pub(super) done: Vec<Done>,
+    pub(super) partial: Option<PathBuf>,
+    pub(super) plain: Option<KeptFile>,
+    /// Why the other phases are not used.
+    pub(super) restarts: Vec<Restart>,
+}
 
-/// The phases of `old` that a run under `budget` can use, with its partial graph, and
-/// why the others cannot be (R-7, the checks after the input's identity, in order).
+/// The phases of `old` that a run under `budget` can use, with its partial graph and the
+/// plain copy no phase keeps, and why the others cannot be (R-7, the checks after the
+/// input's identity, in order).
 pub(super) fn usable<F: Store>(
     store: &F,
     dir: &Path,
@@ -285,11 +306,15 @@ pub(super) fn usable<F: Store>(
     }) {
         cut(&mut done, at, Restart::Missing);
     }
+    let plain = old.plain.clone().filter(|f| {
+        versions.get(BuildPhase::Reading.name()) == Some(&version(BuildPhase::Reading))
+            && file_hash(store, &dir.join(&f.name), progress).ok()
+                == Some((f.bytes, f.hash.clone()))
+    });
     if progress.stopped() {
         let mut kept: Vec<BuildPhase> = old.done.iter().map(|d| d.phase).collect();
         kept.sort_by_key(|p| order(*p));
-        let files = old.done.iter().flat_map(|d| &d.files);
-        let bytes = files
+        let bytes = (old.files())
             .filter(|f| Some(Path::new(&f.name)) != old.partial.as_deref())
             .map(|f| f.bytes)
             .sum();
@@ -308,7 +333,12 @@ pub(super) fn usable<F: Store>(
         .partial
         .clone()
         .filter(|_| done.iter().any(|d| d.phase == BuildPhase::Building));
-    Ok((done, partial, restarts))
+    Ok(Usable {
+        done,
+        partial,
+        plain,
+        restarts,
+    })
 }
 
 pub(super) fn report_json(r: &Report) -> Map<String, Value> {

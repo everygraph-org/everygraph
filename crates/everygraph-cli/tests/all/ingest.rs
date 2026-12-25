@@ -58,6 +58,15 @@ fn only(dir: &Path, expected: &[&str]) {
     assert_eq!(names, expected);
 }
 
+/// The name of the scratch directory a job left in `dir`.
+fn scratch_of(dir: &Path) -> String {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|n| n.starts_with(".everygraph-"))
+        .expect("a job that kept its work")
+}
+
 #[test]
 fn ingest_writes_a_graph_and_says_so() {
     let dir = dir("ingest", "writes");
@@ -222,8 +231,9 @@ fn a_budget_that_cannot_hold_the_build_is_refused_before_any_work() {
 /// whose least it holds, and completes, as it does at the least of all its threads. Where
 /// 1,500,000 rows of one source follow 250,000 rows with none so long, only the cut knows
 /// the longest list, and that least is refused there (P-22): with `when: "checkpoint"`,
-/// the exact smallest budget, at which the build completes, and nothing written; the way
-/// on one thread completes at the least it names.
+/// the exact smallest budget, at which the build completes, and with what it keeps (C-8):
+/// the next run goes on from there, and one from nothing completes at the same budgets;
+/// the way on one thread completes at the least it names.
 #[test]
 fn a_refused_build_offers_one_thread_and_that_way_completes() {
     let dir = dir("ingest", "one-thread");
@@ -285,18 +295,34 @@ fn a_refused_build_offers_one_thread_and_that_way_completes() {
     schema::check("error", &document).unwrap_or_else(|e| panic!("{e}: {document}"));
     assert_eq!(document["when"], "checkpoint", "{document}");
     assert!(stderr(&out).contains("Not enough memory to go on."));
-    assert!(stderr(&out).trim_end().ends_with("Nothing was written."));
+    let kept = scratch_of(&dir);
+    let last = format!(
+        "Kept reading, identifiers in {kept}: once there is room, run the same command again."
+    );
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words(&stderr(&out)).ends_with(&last), "{}", stderr(&out));
     let way = &document["ways_forward"][0];
     assert_eq!(way["command"], "--threads 1", "{document}");
-    only(&dir, &["a.txt", "hub.txt"]);
+    only(&dir, &["a.txt", "hub.txt", &kept]);
     let smallest = document["smallest_budget_bytes"].as_u64().unwrap();
     let one = format!("{}B", needs(way));
     let (out, document) = ingest("hub.txt", &format!("{}B", smallest - 1), "8");
     assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
     assert_eq!(document["smallest_budget_bytes"], smallest, "{document}");
-    for (memory, threads) in [(format!("{smallest}B"), "8"), (one, "1")] {
-        let (out, _) = ingest("hub.txt", &memory, threads);
+    let smallest = format!("{smallest}B");
+    for (memory, threads, kept) in [
+        (&smallest, "8", true),
+        (&smallest, "8", false),
+        (&one, "1", false),
+    ] {
+        let (out, document) = ingest("hub.txt", memory, threads);
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let phases = if kept {
+            serde_json::json!(["reading", "identifiers"])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(document["kept"], phases, "{document}");
         std::fs::remove_file(dir.join("hub.eg")).unwrap();
     }
     only(&dir, &["a.txt", "hub.txt"]);
@@ -603,11 +629,57 @@ fn a_compressed_input_gives_the_same_graph() {
     );
 }
 
-/// A compressed input is planned from a guess, and once its plain copy is read, from what
-/// was read (P-22): refused there, it completes at the budget it names, with the graph of
-/// the plain text. gzip, and zstd in raw blocks.
+/// A zstd frame of `text`, each of its blocks the bytes as they are, then `blank`
+/// line ends, a block of 4 bytes for each 128 KiB of them. Its window is of 128 KiB
+/// (RFC 8878, § 3.1.1).
+fn zstd(text: &[u8], blank: usize) -> Vec<u8> {
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 7 << 3];
+    let mut block = |bytes: &[u8], size: usize, kind: u32| {
+        let header = u32::try_from(size).unwrap() << 3 | kind << 1;
+        frame.extend_from_slice(&header.to_le_bytes()[..3]);
+        frame.extend_from_slice(bytes);
+    };
+    for piece in text.chunks(100_000) {
+        block(piece, piece.len(), 0);
+    }
+    for at in (0..blank).step_by(128 << 10) {
+        block(b"\n", (blank - at).min(128 << 10), 1);
+    }
+    // The last block of the frame, which holds nothing.
+    frame.extend_from_slice(&[1, 0, 0]);
+    frame
+}
+
+/// Runs the ingest of `args` in `dir` at 1 MB, then at each budget its refusals name,
+/// until it completes: the document of each refusal with its text, and that budget.
+fn until_it_completes(dir: &Path, args: &[&str]) -> (Vec<(serde_json::Value, String)>, u64) {
+    let (mut refused, mut memory) = (Vec::new(), 1_000_000);
+    loop {
+        let budget = format!("{memory}B");
+        let args = [&["ingest"], args, &["--memory", &budget, "--json"]].concat();
+        let out = run(dir, &args);
+        if out.status.code() == Some(0) {
+            return (refused, memory);
+        }
+        assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+        let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        schema::check("error", &document).unwrap_or_else(|e| panic!("{e}: {document}"));
+        // The way for all the threads asked is the last.
+        let ways = document["ways_forward"].as_array().unwrap();
+        let least = ways.last().unwrap()["needs_bytes"].as_u64().unwrap();
+        assert!(least > memory, "{document}");
+        refused.push((document, stderr(&out)));
+        memory = least;
+    }
+}
+
+/// A compressed input is planned from a guess, and once its plain copy is written, on a
+/// sample of that, before the read (P-22): refused there, it goes on from the copy at the
+/// budget named, to the graph of the plain text. gzip, and zstd whose text is many times
+/// what its size says, which is told so (R2 of `design/preview/refusals.md`). A run told
+/// the last budget at once completes as well.
 #[test]
-fn a_compressed_input_completes_at_the_budget_named_once_it_is_read() {
+fn a_compressed_input_is_planned_again_on_its_plain_copy() {
     let dir = dir("ingest", "compressed-budget");
     let text: Vec<u8> = (0..300_000_u64)
         .flat_map(|i| format!("{i} {}\n", i + 1).into_bytes())
@@ -616,48 +688,78 @@ fn a_compressed_input_completes_at_the_budget_named_once_it_is_read() {
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     gz.write_all(&text).unwrap();
     std::fs::write(dir.join("gzip.txt.gz"), gz.finish().unwrap()).unwrap();
-    // A frame with a window of 128 KiB (RFC 8878, § 3.1.1), each block its bytes as they are.
-    let mut zstd = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 7 << 3];
-    let blocks = text.chunks(100_000);
-    let last = blocks.len() - 1;
-    for (i, block) in blocks.enumerate() {
-        let header = u32::try_from(block.len()).unwrap() << 3 | u32::from(i == last);
-        zstd.extend_from_slice(&header.to_le_bytes()[..3]);
-        zstd.extend_from_slice(block);
-    }
-    std::fs::write(dir.join("zstd.txt.zst"), zstd).unwrap();
+    std::fs::write(dir.join("zstd.txt.zst"), zstd(&text, 40 << 20)).unwrap();
     let out = run(&dir, &["ingest", "plain.txt"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let plain = graph_sections(&dir.join("plain.eg"));
-    for (input, graph) in [("gzip.txt.gz", "gzip.eg"), ("zstd.txt.zst", "zstd.eg")] {
-        let ingest = |memory: u64| {
-            let memory = format!("{memory}B");
-            let args = [
-                "ingest",
-                input,
-                "--memory",
-                &memory,
-                "--threads",
-                "1",
-                "--json",
-            ];
-            let out = run(&dir, &args);
-            let document = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
-            (out, document)
-        };
-        let needs = |memory: u64| {
-            let (out, document) = ingest(memory);
-            assert_eq!(out.status.code(), Some(4), "{input}: {}", stderr(&out));
-            (document["needs_bytes"].as_u64().unwrap(), document)
-        };
-        let (guessed, _) = needs(1_000_000);
-        let (read, document) = needs(guessed);
-        assert_eq!(document["when"], "checkpoint", "{input}: {document}");
-        assert_eq!(document["cause"]["named"], "identifiers", "{document}");
-        let (out, _) = ingest(read);
-        assert_eq!(out.status.code(), Some(0), "{input}: {}", stderr(&out));
+    for (input, graph, larger) in [
+        ("gzip.txt.gz", "gzip.eg", false),
+        ("zstd.txt.zst", "zstd.eg", true),
+    ] {
+        let args = [input, "--threads", "1"];
+        let (refused, memory) = until_it_completes(&dir, &args);
         assert_eq!(graph_sections(&dir.join(graph)), plain, "{input}");
+        let [(first, _), (copied, words), ..] = &refused[..] else {
+            panic!("{input}: {refused:?}")
+        };
+        assert!(first["when"].is_null(), "{first}");
+        assert_eq!(copied["when"], "checkpoint", "{copied}");
+        // Its two largest holders, not what the read counted.
+        assert!(copied["cause"]["parts"].is_object(), "{copied}");
+        assert_eq!(copied["cause"]["copy"].is_object(), larger, "{copied}");
+        assert!(
+            words.trim_end().ends_with("Nothing was written."),
+            "{words}"
+        );
+        assert_eq!(
+            words.contains("Not enough memory to go on."),
+            larger,
+            "{words}"
+        );
+        only(
+            &dir,
+            &[
+                "gzip.txt.gz",
+                "plain.eg",
+                "plain.txt",
+                "zstd.txt.zst",
+                graph,
+            ],
+        );
+        std::fs::remove_file(dir.join(graph)).unwrap();
+        let memory = format!("{memory}B");
+        let out = run(
+            &dir,
+            &[&["ingest", "--memory", &memory], &args[..]].concat(),
+        );
+        assert_eq!(out.status.code(), Some(0), "{input}: {}", stderr(&out));
+        std::fs::remove_file(dir.join(graph)).unwrap();
     }
+    // The blocks of 8 threads, which the guess had too few of, do not fit the least it
+    // named for them: the plan on the copy goes on with fewer.
+    let args = ["zstd.txt.zst", "--threads", "8"];
+    let (refused, _) = until_it_completes(&dir, &args);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(graph_sections(&dir.join("zstd.eg")), plain);
+}
+
+/// A build is planned with the kind of identifiers it makes: numbers read as text
+/// (`--ids string`) take more memory than as integers, and the first budget named counts
+/// it, so the build that follows it completes.
+#[test]
+fn an_ingest_is_planned_with_the_kind_of_its_identifiers() {
+    let dir = dir("ingest", "planned-kind");
+    std::fs::write(dir.join("e.txt"), edges(200_000)).unwrap();
+    let needs = |ids: &str| {
+        let args = ["e.txt", "--ids", ids, "--threads", "1", "--overwrite"];
+        let (refused, _) = until_it_completes(&dir, &args);
+        let [(document, _)] = &refused[..] else {
+            panic!("{ids}: {refused:?}")
+        };
+        document["needs_bytes"].as_u64().unwrap()
+    };
+    let (integers, text) = (needs("auto"), needs("string"));
+    assert!(integers < text, "{integers} {text}");
 }
 
 /// `kill -9` at drifting moments: `NAME.eg` is never there unless whole, and the next
@@ -912,11 +1014,7 @@ fn a_changed_input_starts_again_and_says_so() {
         }
         std::fs::remove_file(dir.join("edges.eg")).unwrap();
     }
-    let kept = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with(".everygraph-"))
-        .expect("a run stopped with kept phases");
+    let kept = scratch_of(&dir);
     std::fs::write(dir.join("edges.txt"), format!("{text}1 2\n")).unwrap();
     let out = run(&dir, &["ingest", "edges.txt"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));

@@ -12,7 +12,7 @@ use everygraph_core::{InsufficientBudget, MemoryError};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::graph::OpenError;
 use everygraph_ingest::ids::DictionaryError;
-use everygraph_ingest::native::WriteError;
+use everygraph_ingest::native::{COPY_IN_MEMORY, WriteError};
 use everygraph_ingest::text::TextError;
 use everygraph_kernels::edge_map::Error as KernelError;
 use pyo3::exceptions::{PyException, PyOSError};
@@ -254,10 +254,14 @@ fn build(input: &Path, budget_bytes: u64, e: BuildError) -> Fail {
     match e {
         BuildError::Budget(refused)
         | BuildError::Text(TextError::Budget(refused))
-        | BuildError::Memory(MemoryError::Budget(refused)) => budget(&refused, budget_bytes)
-            .text("kind", "overrun")
-            .text("operation", "ingest")
-            .into(),
+        | BuildError::Memory(MemoryError::Budget(refused)) => {
+            let f = budget(&refused, budget_bytes);
+            if refused.purpose == COPY_IN_MEMORY {
+                // A disk is the first way forward (P-18).
+                return Fail::from(f.text("temp_dir", "")).begun();
+            }
+            f.text("kind", "overrun").text("operation", "ingest").into()
+        }
         BuildError::Text(e) => text(input, budget_bytes, e),
         BuildError::Memory(e) => memory(e, budget_bytes).into(),
         BuildError::InputChanged => Failure::new("InvalidInput")

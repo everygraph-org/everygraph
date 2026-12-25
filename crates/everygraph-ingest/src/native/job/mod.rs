@@ -20,6 +20,10 @@
 //!    then the graph takes its name. A crash in between leaves a manifest that names
 //!    missing files, or no manifest, and the next run starts again.
 //!
+//! The plain copy of a compressed input is kept so as soon as it is written, by a manifest
+//! that names it beside the phases: it is no finished phase, and it is the first of the
+//! files of `identifiers` once that is kept.
+//!
 //! A directory with no manifest and no live owner holds nothing a run can use: the
 //! next run of a job whose name it has takes it over.
 
@@ -35,7 +39,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use everygraph_core::{ByteSink, ByteSource, Memory, MemoryKind, widen};
+use everygraph_core::{
+    ByteSink, ByteSource, InsufficientBudget, Memory, MemoryKind, Reservation, widen,
+};
 use everygraph_format::container::Input;
 use everygraph_io::now_ns;
 use hash::graph_hash;
@@ -48,7 +54,7 @@ use xxhash_rust::xxh3::Xxh3;
 use super::{JobScratch, WriteError, io_error};
 use crate::build::{BuildError, BuildPhase, KeyCounts, Keys, Progress, Report};
 use crate::ids::Dictionary;
-use crate::text::{TextOptions, TextReader};
+use crate::text::TextReader;
 
 /// The version of the algorithm of each phase whose output a job keeps (R-4, R-7).
 /// Raise one when a change makes that phase write other bytes, or read its kept files
@@ -70,6 +76,10 @@ const HOLDER: &str = "holder";
 const BLOCKS: &str = "blocks";
 /// The plain copy of a compressed input.
 const PLAIN: &str = "plain";
+
+/// What a job reserves for the plain copy of a compressed input while its directory is on
+/// a file system held in memory (`docs/ux-contract.md` P-18).
+pub const COPY_IN_MEMORY: &str = "the plain copy of the input, in scratch held in memory";
 
 /// How a job was asked for: what names it (R-4) and what its manifest records (R-5).
 /// The default names no input, no output and no parameter: a job of a test or a tool.
@@ -193,7 +203,7 @@ fn job_io(path: &Path) -> impl FnOnce(io::Error) -> JobError + '_ {
 /// What a clean stop left (`docs/ux-contract.md` § 5.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leftover {
-    /// The phases kept.
+    /// The phases kept; none when only the plain copy of a compressed input is.
     pub kept: Vec<BuildPhase>,
     /// The scratch directory, when it holds kept work.
     pub scratch: Option<PathBuf>,
@@ -270,6 +280,8 @@ struct Manifest {
     input: Input,
     output: String,
     partial: Option<PathBuf>,
+    /// The plain copy of a compressed input, until `identifiers` keeps it.
+    plain: Option<KeptFile>,
     done: Vec<Done>,
     budget_bytes: u64,
     threads: usize,
@@ -292,8 +304,8 @@ struct State<F: Store> {
     manifest: Manifest,
     /// The directory, held for this run; `None` once it is closed or left.
     lock: Option<F::Lock>,
-    /// The plain copy of a compressed input, written and not yet synced.
-    plain: Option<(F::File, KeptFile)>,
+    /// What the plain copy of a compressed input holds in memory ([`COPY_IN_MEMORY`]).
+    copy: Option<Reservation>,
     /// When this run's current phase began.
     since: Instant,
     /// The directory could not be removed: on Windows, a file in it was still open or
@@ -420,11 +432,11 @@ impl<F: Store> Job<F> {
                     &spec.input.digest,
                 );
             if same_input {
-                let (done, partial, restarts) =
-                    usable(&store, &dir, &old, spec.budget_bytes, progress)?;
-                found.restarts = restarts;
-                manifest.done = done;
-                manifest.partial = partial;
+                let usable = usable(&store, &dir, &old, spec.budget_bytes, progress)?;
+                found.restarts = usable.restarts;
+                manifest.done = usable.done;
+                manifest.partial = usable.partial;
+                manifest.plain = usable.plain;
             } else {
                 found.restarts.push(Restart::InputChanged);
                 manifest.started = now_ns().unwrap_or(0);
@@ -449,7 +461,7 @@ impl<F: Store> Job<F> {
             state: Mutex::new(State {
                 manifest,
                 lock: Some(lock),
-                plain: None,
+                copy: None,
                 since: Instant::now(),
                 leftover: false,
             }),
@@ -467,9 +479,7 @@ impl<F: Store> Job<F> {
     fn sweep(&self, state: &State<F>) -> Result<(), JobError> {
         let listed: Vec<&str> = state
             .manifest
-            .done
-            .iter()
-            .flat_map(|d| &d.files)
+            .files()
             .map(|f| f.name.as_str())
             .chain([MANIFEST, LOCK, HOLDER])
             .collect();
@@ -575,13 +585,7 @@ impl<F: Store> Job<F> {
     /// The bytes the directory holds.
     #[must_use]
     pub fn bytes(&self) -> u64 {
-        self.state()
-            .manifest
-            .done
-            .iter()
-            .flat_map(|d| &d.files)
-            .map(|f| f.bytes)
-            .sum()
+        self.state().manifest.files().map(|f| f.bytes).sum()
     }
 
     /// Records `phase` as finished with `files`, and writes the manifest.
@@ -605,65 +609,81 @@ impl<F: Store> Job<F> {
         self.write_manifest(state)
     }
 
-    /// [`plain_copy`](Self::plain_copy), opened with `options` in the budget of
-    /// `reader`.
+    /// The plain copy of the compressed input of `reader`: the kept one, else a new one,
+    /// which the job keeps from here on. Its writing holds what
+    /// [`TextReader::decompress_into`] does, in `memory`. In a directory on a file system
+    /// held in memory, the copy is reserved there too, as it is written, for as long as the
+    /// job lives (`docs/ux-contract.md` P-18).
     ///
     /// # Errors
     ///
-    /// As [`plain_copy`](Self::plain_copy), and [`WriteError::Build`] when the copy
-    /// cannot be read.
-    pub fn plain<S: ByteSource + Sync>(
-        &self,
-        reader: &TextReader<S>,
-        options: &TextOptions,
-        progress: &dyn Progress,
-    ) -> Result<TextReader<F::Source>, WriteError> {
-        let copy = self.plain_copy(reader, progress)?;
-        TextReader::open_within(copy, options, reader.memory()).map_err(WriteError::from)
-    }
-
-    /// The plain copy of the compressed input of `reader`: the kept one when
-    /// `identifiers` is kept, else a new one, kept with the dictionary. Its writing holds
-    /// what [`TextReader::decompress_into`] does, in the budget of `reader`.
-    ///
-    /// # Errors
-    ///
-    /// [`WriteError::Build`] when the input cannot be decompressed within that budget;
-    /// [`WriteError::Io`] when the copy cannot be written or opened.
+    /// [`WriteError::Build`] when the input cannot be decompressed within `memory`, or the
+    /// copy is held in memory and does not fit there: it is then read to its end, so that
+    /// the refusal gives its whole size; [`WriteError::Io`] when the copy cannot be written
+    /// or opened.
     pub fn plain_copy<S: ByteSource + Sync>(
         &self,
         reader: &TextReader<S>,
+        memory: &Memory,
         progress: &dyn Progress,
     ) -> Result<F::Source, WriteError> {
         let path = self.dir.join(PLAIN);
         let reopen = |path: &Path| self.store.open(path).map_err(io_error(path));
-        if self.kept(BuildPhase::Identifiers) {
+        let mut in_memory = (self.store.in_memory(&self.dir))
+            .then(|| Reservation::empty(memory, COPY_IN_MEMORY, MemoryKind::Anonymous));
+        let budget = |e| WriteError::Build(BuildError::Budget(e));
+        let kept = {
+            let state = self.state();
+            let mut files = state.manifest.files();
+            files.find(|f| f.name == PLAIN).map(|f| f.bytes)
+        };
+        if let Some(bytes) = kept {
+            if let Some(held) = &mut in_memory {
+                held.try_grow(bytes).map_err(budget)?;
+            }
+            self.state().copy = in_memory;
             return reopen(&path);
         }
         let mut file = self.store.create(&path).map_err(io_error(&path))?;
         let (mut bytes, mut hasher) = (0, Xxh3::new());
-        reader.decompress_into(|piece| {
+        // The most the budget gives a copy that does not fit, beside what decompresses it.
+        let mut room = None;
+        reader.decompress_into(memory, |piece| {
             if progress.stopped() {
                 return Err(WriteError::Build(BuildError::Stopped));
             }
-            file.write_at(bytes, piece)
-                .map_err(|e| io_error(&path)(io::Error::other(e)))?;
-            hasher.update(piece);
+            if let Some(held) = in_memory.as_mut().filter(|_| room.is_none())
+                && let Err(refused) = held.try_grow(widen(piece.len()))
+            {
+                room = Some(held.bytes() + refused.available);
+            }
+            if room.is_none() {
+                file.write_at(bytes, piece)
+                    .map_err(|e| io_error(&path)(io::Error::other(e)))?;
+                hasher.update(piece);
+            }
             bytes += widen(piece.len());
             Ok(())
         })?;
-        let kept = KeptFile {
+        if let Some(room) = room {
+            return Err(budget(InsufficientBudget::new(COPY_IN_MEMORY, bytes, room)));
+        }
+        file.sync()
+            .map_err(|e| io_error(&path)(io::Error::other(e)))?;
+        let mut state = self.state();
+        state.copy = in_memory;
+        state.manifest.plain = Some(KeptFile {
             name: PLAIN.to_owned(),
             bytes,
             hash: format!("{:032x}", hasher.digest128()),
-        };
-        self.state().plain = Some((file, kept));
+        });
+        self.write_manifest(&state)?;
         reopen(&path)
     }
 
     /// Keeps `keys`, what `reading` and `identifiers` made: the dictionary's sections
-    /// and the blocks' digests as files, with the plain copy of a compressed input, all
-    /// synced; then the manifest names them.
+    /// and the blocks' digests as files, all synced, with the plain copy of a compressed
+    /// input; then the manifest names them.
     ///
     /// # Errors
     ///
@@ -709,12 +729,7 @@ impl<F: Store> Job<F> {
             });
         }
         let mut state = self.state();
-        if let Some((mut file, kept)) = state.plain.take() {
-            let path = self.dir.join(PLAIN);
-            file.sync()
-                .map_err(|e| io_error(&path)(io::Error::other(e)))?;
-            files.push(kept);
-        }
+        files.extend(state.manifest.plain.take());
         let counts = keys.counts();
         let rows = json!({"rows": counts.rows});
         let reading = rows.as_object().cloned().unwrap_or_default();
@@ -740,13 +755,18 @@ impl<F: Store> Job<F> {
             .map_err(WriteError::from)
     }
 
-    /// The kept keys, opened within `memory`.
+    /// The kept keys, opened within `memory` with the `header` bytes of the input's names
+    /// ([`TextReader::header_bytes`]).
     ///
     /// # Errors
     ///
     /// [`WriteError::Build`] when `identifiers` is not kept, or a kept file cannot be
     /// read as it was written.
-    pub fn keys<'m>(&self, memory: &'m Memory) -> Result<Keys<'m, F::Source>, WriteError> {
+    pub fn keys<'m>(
+        &self,
+        header: u64,
+        memory: &'m Memory,
+    ) -> Result<Keys<'m, F::Source>, WriteError> {
         let (files, detail) = {
             let state = self.state();
             let done = state
@@ -776,7 +796,7 @@ impl<F: Store> Job<F> {
             rows: count("rows"),
             invalid_rows: count("invalid_rows"),
         };
-        Keys::from_parts(dictionary, &blocks, counts, memory).map_err(WriteError::Build)
+        Keys::from_parts(dictionary, &blocks, counts, header, memory).map_err(WriteError::Build)
     }
 
     /// Keeps the committed graph at `partial` and its `report`, what `building` made:
@@ -834,16 +854,20 @@ impl<F: Store> Job<F> {
     /// (`docs/ux-contract.md` C-3). Returns what is left.
     #[must_use]
     pub fn stop(&self) -> Leftover {
-        self.leave(&mut self.state())
+        let mut state = self.state();
+        state.manifest.plain = None;
+        self.leave(&mut state)
     }
 
-    /// The job failed: its directory is removed, unless `keep` and a phase is kept,
-    /// which a run once the cause is fixed can use (C-8). Returns what is left.
+    /// The job failed: its directory is removed, unless `keep` and it holds a finished
+    /// phase or the whole plain copy of a compressed input, which a run once the cause is
+    /// fixed can use (C-8). Returns what is left.
     #[must_use]
     pub fn fail(&self, keep: bool) -> Leftover {
         let mut state = self.state();
         if !keep {
             state.manifest.done.clear();
+            state.manifest.plain = None;
         }
         self.leave(&mut state)
     }
@@ -860,7 +884,6 @@ impl<F: Store> Job<F> {
                 state.manifest.partial = None;
             }
         }
-        state.plain = None;
         let nothing = Leftover {
             kept: Vec::new(),
             scratch: None,
@@ -871,7 +894,7 @@ impl<F: Store> Job<F> {
             return nothing;
         }
         let kept: Vec<BuildPhase> = state.manifest.done.iter().map(|d| d.phase).collect();
-        if kept.is_empty() {
+        if kept.is_empty() && state.manifest.plain.is_none() {
             close(&self.store, &self.dir, state);
             return nothing;
         }
@@ -882,14 +905,12 @@ impl<F: Store> Job<F> {
             .and_then(|()| self.write_manifest(state))
             .is_err()
         {
-            state.manifest.done.clear();
             close(&self.store, &self.dir, state);
             return nothing;
         }
         state.lock = None;
-        let files = state.manifest.done.iter().flat_map(|d| &d.files);
         let partial = state.manifest.partial.clone();
-        let bytes = files
+        let bytes = (state.manifest.files())
             .filter(|f| Some(Path::new(&f.name)) != partial.as_deref())
             .map(|f| f.bytes)
             .sum();
@@ -916,7 +937,7 @@ fn close<F: Store>(store: &F, dir: &Path, state: &mut State<F>) {
     let Some(lock) = state.lock.take() else {
         return;
     };
-    state.plain = None;
+    state.copy = None;
     if let Some(partial) = state.manifest.partial.take() {
         let _ = store.remove_file(&partial);
     }

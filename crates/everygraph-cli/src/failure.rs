@@ -16,6 +16,7 @@ use everygraph_host::message::{
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
 use everygraph_ingest::build::BuildError;
+use everygraph_ingest::native::COPY_IN_MEMORY;
 use everygraph_ingest::text::TextError;
 use serde_json::Value;
 
@@ -285,6 +286,9 @@ pub(crate) fn build(input: &Path, limits: Limits, e: BuildError) -> Failure {
         BuildError::Budget(refused)
         | BuildError::Text(TextError::Budget(refused))
         | BuildError::Memory(MemoryError::Budget(refused)) => {
+            if refused.purpose == COPY_IN_MEMORY {
+                return copy_in_memory(limits, &refused);
+            }
             overrun("ingest", limits, &refused, None)
         }
         BuildError::Text(e) => text(input, limits, e),
@@ -306,6 +310,20 @@ pub(crate) fn build(input: &Path, limits: Limits, e: BuildError) -> Failure {
         }
         other => internal(&format!("The build failed: {other}.")),
     }
+}
+
+/// The plain copy of a compressed input that the budget of `limits` does not hold in
+/// scratch held in memory: a disk is its first way forward (P-18, P-22).
+fn copy_in_memory((budget, machine): Limits, refused: &InsufficientBudget) -> Failure {
+    let shortfall = Shortfall {
+        scratch_in_memory: true,
+        when: Some("checkpoint"),
+        ..shortfall("The build", budget, machine, refused, None)
+    };
+    Failure::of(
+        message::budget(Surface::Command, &shortfall, &Call::default()),
+        NO_MEMORY,
+    )
 }
 
 /// An error of the engine that no other class describes.
@@ -395,15 +413,19 @@ fn shortfall<'a>(
 /// of a build), with the exit status of its error. A refusal of a call on a graph file
 /// says so with [`Failure::on_existing_file`].
 pub(crate) fn refused(r: &Refusal, asked: PythonCall<'_>, graph: &Path) -> Failure {
+    refusal(r, &message::refused_document(r, asked), graph)
+}
+
+/// [`refused`], with the error document of `r` as given.
+pub(crate) fn refusal(r: &Refusal, document: &Value, graph: &Path) -> Failure {
     let status = match r.error {
         "InsufficientBudget" => NO_MEMORY,
         "UsageError" | "Unsupported" => USAGE,
         _ => FAILED,
     };
-    let document = message::refused_document(r, asked);
     let graph = graph.display().to_string();
     let refused = message::Refused {
-        document: &document,
+        document,
         held_elsewhere: None,
         operation: r.operation,
         graph: &graph,

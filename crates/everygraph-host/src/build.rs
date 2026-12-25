@@ -2,26 +2,35 @@
 
 //! The build of a text edge list into a graph, as both surfaces drive it
 //! (`docs/api-sketch.md` § 3.1, § 5): [`prepare`] opens the input and reads what its
-//! first lines say, [`plan`] plans the build on the input's [`sample`], [`admit`] takes
-//! the plan's budget from a ledger, and [`Prepared::spec`] names the job that
-//! `native::Job::open` opens. Each surface calls these steps in its own order: that order
-//! is its memory promise (ADR 0031, "Promise 2").
+//! first lines say, [`plan`] plans the build with the input's [`Prepared::options`] on its
+//! [`Prepared::sample`], [`Prepared::admit`] takes the plan's budget from a ledger, and
+//! [`Prepared::spec`] names the job that `native::Job::open` opens. A compressed input is
+//! planned on a guess; once the job holds its plain copy ([`Prepared::copied`]) it is
+//! sampled, planned and admitted again. The input is opened and sampled in a budget of
+//! [`opening`] bytes. Each surface calls these steps in its own order: that order is its
+//! memory promise (ADR 0031, "Promise 2").
 
 use std::collections::BTreeMap;
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use everygraph_core::{Budget, ByteSource};
-use everygraph_engine::planner::{self, BuildInput, BuildPlan, Machine, Refusal, Request};
+use everygraph_core::{Budget, ByteSource, Memory, PROCESS_RESERVE};
+use everygraph_engine::planner::{
+    self, BuildInput, BuildPlan, Machine, Refusal, RefusedAt, Request,
+};
 use everygraph_format::container::Input;
 use everygraph_ingest::build::{
     self, BuildOptions, DirectedFrom, Duplicates, GraphOptions, Sample, SelfLoops,
 };
-use everygraph_ingest::native::{self, Held, Restart, ResumePoint, Spec};
+use everygraph_ingest::ids::KeyKind;
+use everygraph_ingest::native::{self, Held, ReadBack, Restart, ResumePoint, Spec};
 use everygraph_ingest::parquet;
-use everygraph_ingest::text::{TextError, TextOptions, TextReader};
-use everygraph_io::FileSource;
+use everygraph_ingest::text::{Compression, TextError, TextOptions, TextReader};
+use serde_json::Value;
+
+use crate::message::{self, PlainCopy, PythonCall};
 
 /// A compressed edge list holds about this many times its size in text, in lines of
 /// about this many bytes: placeholders until a compressed input is sampled before it is
@@ -29,44 +38,25 @@ use everygraph_io::FileSource;
 pub const MODEL_COMPRESSION_RATIO: u64 = 4;
 const MODEL_LINE_BYTES: u64 = 15;
 
-/// What the start of a text input says about its rows: the build's sample, and whether
-/// its count of rows is exact (`docs/ux-contract.md` N-1). A compressed input, which is
-/// not sampled, gets the model's guess.
-///
-/// # Errors
-///
-/// The start of the input cannot be read.
-pub fn sample<S: ByteSource + Sync>(reader: &TextReader<S>) -> Result<(Sample, bool), TextError> {
-    Ok(rows(reader, Sample::of(reader)?))
-}
+/// What an input is opened and sampled in at the least: a header and a row of the longest
+/// lines, a block of the text and an identifier for each two bytes of it.
+const OPENING_LEAST: u64 = 32 << 20;
 
-/// [`sample`] of `reader`, from the build's own `sampled` (`build::Sample::of`), so that
-/// the input is sampled once.
+/// The budget in which the input of a call of `budget` bytes is opened and sampled, before
+/// its plan: all it has beside the process's part of the reserve. A smaller one does not
+/// hold what its plan needs: the input is then sampled in what any text takes, for a
+/// refusal that names the least it needs, which counts the sample.
 #[must_use]
-pub fn rows<S: ByteSource + Sync>(
-    reader: &TextReader<S>,
-    sampled: Option<Sample>,
-) -> (Sample, bool) {
-    let bytes = reader.source().len();
-    let block_bytes = u64::try_from(reader.block_bytes()).unwrap_or(u64::MAX);
-    match sampled {
-        Some(sample) => {
-            let exact = sample.blocks <= 1;
-            (sample, exact)
-        }
-        None => {
-            let rows = bytes * MODEL_COMPRESSION_RATIO / MODEL_LINE_BYTES;
-            let blocks = (bytes * MODEL_COMPRESSION_RATIO).div_ceil(block_bytes);
-            (Sample::new(reader, rows, blocks), false)
-        }
-    }
+pub fn opening(budget: u64) -> u64 {
+    budget.saturating_sub(PROCESS_RESERVE).max(OPENING_LEAST)
 }
 
 /// The input of a build, opened, and what follows from its first lines.
 #[derive(Debug)]
 pub struct Prepared {
-    /// The input as an edge list.
-    pub reader: TextReader<FileSource>,
+    /// The input as an edge list; of a compressed one, its plain copy once the job holds
+    /// it ([`copied`](Self::copied)).
+    pub reader: TextReader<ReadBack>,
     /// The input's identity (R-6), taken once, when it was opened.
     pub identity: Input,
     /// The graph the build makes.
@@ -92,7 +82,8 @@ pub enum PrepareError {
 
 /// Opens the input at `path` and reads its first lines as `text` asks: their layout
 /// and, unless `directed` is asked, whether the graph is directed
-/// (`build::infer_direction`). The graph keeps `self_loops` and `duplicates`.
+/// (`build::infer_direction`). The graph keeps `self_loops` and `duplicates`. What it
+/// holds is reserved in `memory`, a budget of [`opening`] bytes.
 ///
 /// # Errors
 ///
@@ -105,12 +96,14 @@ pub fn prepare(
     directed: Option<bool>,
     self_loops: SelfLoops,
     duplicates: Duplicates,
+    memory: &Memory,
 ) -> Result<Prepared, PrepareError> {
     let (source, identity) = native::open_input(path).map_err(PrepareError::Open)?;
     if parquet::is_parquet(path, &source) {
         return Err(PrepareError::Parquet);
     }
-    let reader = TextReader::open(source, text).map_err(PrepareError::Text)?;
+    let source = ReadBack::Stream(source);
+    let reader = TextReader::open_within(source, text, memory).map_err(PrepareError::Text)?;
     let (directed, from) = build::infer_direction(reader.layout(), directed);
     let graph = GraphOptions {
         directed,
@@ -128,6 +121,98 @@ pub fn prepare(
 }
 
 impl Prepared {
+    /// Whether the input is compressed and its plain copy is not written yet.
+    #[must_use]
+    pub fn compressed(&self) -> bool {
+        self.reader.layout().compression != Compression::None
+    }
+
+    /// The bytes of the input's plain text, as they are guessed for a compressed one.
+    #[must_use]
+    pub fn plain_bytes(&self) -> u64 {
+        match self.compressed() {
+            true => (self.identity.bytes).saturating_mul(MODEL_COMPRESSION_RATIO),
+            false => self.reader.source().len(),
+        }
+    }
+
+    /// The options of its build on `threads` threads: the graph, and the kind of the
+    /// identifiers its user gave.
+    #[must_use]
+    pub fn options(&self, threads: NonZeroUsize) -> BuildOptions {
+        let mut options = BuildOptions::new(self.graph, threads);
+        if self.parameters["ids"] == "string" {
+            options.ids = options.ids.with_kind(KeyKind::Bytes);
+        }
+        options
+    }
+
+    /// What the start of the input says about its rows: the build's sample, taken within
+    /// `memory`, and whether its count of rows is exact (`docs/ux-contract.md` N-1). A
+    /// compressed input, which has no blocks to sample, gets the model's guess.
+    ///
+    /// # Errors
+    ///
+    /// The start of the input cannot be read, or `memory` does not hold the sample.
+    pub fn sample(&self, memory: &Memory) -> Result<(Sample, bool), TextError> {
+        Ok(
+            if let Some(sample) = Sample::within(&self.reader, memory)? {
+                let exact = sample.blocks <= 1;
+                (sample, exact)
+            } else {
+                let block = u64::try_from(self.reader.block_bytes()).unwrap_or(u64::MAX);
+                let (rows, blocks) = (
+                    self.plain_bytes() / MODEL_LINE_BYTES,
+                    self.plain_bytes().div_ceil(block),
+                );
+                (Sample::new(&self.reader, rows, blocks), false)
+            },
+        )
+    }
+
+    /// Takes the budget of `plan` from `ledger` in one reservation (ADR 0031, "Promise 2";
+    /// `BuildPlan::admit`): the plan admitted and its budget, which gives the rest back to
+    /// the ledger when it is dropped. What the reader holds is in that budget from here
+    /// on, where the build reserves it.
+    ///
+    /// # Errors
+    ///
+    /// [`NotAdmitted`] when the ledger cannot give the least the plan needs.
+    ///
+    /// # Panics
+    ///
+    /// Never: a plan that is not admitted carries its refusal.
+    pub fn admit(
+        &mut self,
+        plan: &BuildPlan,
+        ledger: &Arc<Budget>,
+    ) -> Result<(BuildPlan, Arc<Budget>), Box<NotAdmitted>> {
+        self.reader.release();
+        plan.admit(ledger).map_err(|plan| {
+            let refusal = plan
+                .refusal()
+                .expect("a plan that was not admitted")
+                .clone();
+            Box::new(NotAdmitted { plan, refusal })
+        })
+    }
+
+    /// Reads `copy`, the plain copy of the compressed input (`Job::plain_copy`), from here
+    /// on, as `text` asks: opened within `memory`, as [`prepare`] does.
+    ///
+    /// # Errors
+    ///
+    /// The start of the copy cannot be read, or `memory` does not hold it.
+    pub fn copied(
+        &mut self,
+        copy: ReadBack,
+        text: &TextOptions,
+        memory: &Memory,
+    ) -> Result<(), TextError> {
+        self.reader = TextReader::open_within(copy, text, memory)?;
+        Ok(())
+    }
+
     /// What the file at `out` holds for this build (`native::held`).
     #[must_use]
     pub fn held(&self, out: &Path) -> Held {
@@ -195,28 +280,32 @@ pub struct NotAdmitted {
     pub refusal: Refusal,
 }
 
-/// Takes the budget of `plan` from `ledger` in one reservation (ADR 0031, "Promise 2";
-/// `BuildPlan::admit`): the plan admitted and its budget, which gives the rest back to
-/// the ledger when it is dropped.
-///
-/// # Errors
-///
-/// [`NotAdmitted`] when the ledger cannot give the least the plan needs.
-///
-/// # Panics
-///
-/// Never: a plan that is not admitted carries its refusal.
-pub fn admit(
-    plan: &BuildPlan,
-    ledger: &Arc<Budget>,
-) -> Result<(BuildPlan, Arc<Budget>), Box<NotAdmitted>> {
-    plan.admit(ledger).map_err(|plan| {
-        let refusal = plan
-            .refusal()
-            .expect("a plan that was not admitted")
-            .clone();
-        Box::new(NotAdmitted { plan, refusal })
-    })
+/// The refusal of the build of `input` planned again once its plain copy of `bytes` bytes
+/// was written, `guessed` bytes as its first plan took it, for a call asked as `asked`:
+/// it comes at a checkpoint (`docs/ux-contract.md` P-22), and its document says what the
+/// copy showed when that is more than the guess.
+#[must_use]
+pub fn refused_after_copy(
+    refusal: Refusal,
+    asked: PythonCall<'_>,
+    input: &Path,
+    (bytes, guessed): (u64, u64),
+) -> (Refusal, Value) {
+    let refusal = Refusal {
+        when: RefusedAt::Checkpoint,
+        ..refusal
+    };
+    let document = if bytes > guessed {
+        let copy = PlainCopy {
+            input: &input.display().to_string(),
+            bytes,
+            guessed,
+        };
+        message::refused_after_copy(&refusal, asked, copy)
+    } else {
+        message::refused_document(&refusal, asked)
+    };
+    (refusal, document)
 }
 
 /// The summary `summary` of a build's input (a headline, then its lines) as a build that

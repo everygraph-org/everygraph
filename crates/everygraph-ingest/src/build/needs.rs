@@ -7,7 +7,7 @@
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use everygraph_core::{
-    ByteSource, InsufficientBudget, Memory, MemoryKind, ReadError, Rounding, usize_of, widen,
+    ByteSource, InsufficientBudget, Memory, MemoryKind, Rounding, usize_of, widen,
 };
 
 use super::columns::{FromRow, Layouts, Tagged};
@@ -61,6 +61,11 @@ pub struct Sample {
     /// bitmap of integer identifiers holds: from 0, below 2^32 and below 64 per
     /// identifier the input's text can hold.
     pub largest: Option<u64>,
+    /// What the names of the input's header hold (`TextReader::header_bytes`).
+    pub(crate) header: u64,
+    /// What was held before the build, which its budget holds too: the sample's own buffers
+    /// ([`within`](Self::within)), or what writes the plain copy of a compressed input.
+    pub(crate) before: BuildNeed,
     /// Bytes the build's set of integer identifiers holds with the ones sampled that it
     /// can hold, which it reads until one it cannot hold ends it. None for text
     /// identifiers.
@@ -93,6 +98,8 @@ impl Sample {
             distinct: 0,
             nodes: 0,
             largest: None,
+            header: reader.header_bytes(),
+            before: BuildNeed::exact(COPYING, reader.copying_bytes() + reader.header_bytes()),
             bitmap: SetBytes::default(),
             lengths: KeyLengths::default(),
         }
@@ -111,10 +118,7 @@ impl Sample {
     ///
     /// A block could not be read.
     pub fn of<S: ByteSource + Sync>(reader: &TextReader<S>) -> Result<Option<Self>, TextError> {
-        Self::take(reader, &Memory::unlimited(), false).map_err(|e| match e {
-            SampleError::Text(e) => e,
-            SampleError::Budget(e) => TextError::Read(ReadError::Backend(Box::new(e))),
-        })
+        Self::take(reader, &Memory::unlimited(), false)
     }
 
     /// The sample of a plain-text input: its first block, as the build reads it, and as
@@ -125,12 +129,12 @@ impl Sample {
     ///
     /// # Errors
     ///
-    /// [`SampleError::Text`] when a block could not be read,
-    /// [`SampleError::Budget`] when `memory` does not hold the sample.
+    /// [`TextError::Read`] when a block could not be read, [`TextError::Budget`] when
+    /// `memory` does not hold the sample.
     pub fn within<S: ByteSource + Sync>(
         reader: &TextReader<S>,
         memory: &Memory,
-    ) -> Result<Option<Self>, SampleError> {
+    ) -> Result<Option<Self>, TextError> {
         Self::take(reader, memory, true)
     }
 
@@ -140,7 +144,7 @@ impl Sample {
         reader: &TextReader<S>,
         memory: &Memory,
         reserve: bool,
-    ) -> Result<Option<Self>, SampleError> {
+    ) -> Result<Option<Self>, TextError> {
         let Some(blocks) = reader.blocks()? else {
             return Ok(None);
         };
@@ -152,13 +156,15 @@ impl Sample {
             reader.block_memory() + memory.pages().rounding().most(2) + reader.problems_bytes();
         let mut held = reserve
             .then(|| memory.reserve(SAMPLED, MemoryKind::Anonymous, block))
-            .transpose()?;
+            .transpose()
+            .map_err(TextError::Budget)?;
         let mut buffers = reader.block_buffers(memory.pages());
         let seen = reader.read_block_into(0, &mut buffers)?.tally().rows();
         // Two identifiers a row, never more than the bytes of the block's text.
         let ids = usize::try_from(2 * seen).unwrap_or_else(|_| reader.text_bytes());
+        let sampled = block + 8 * widen(ids);
         if let Some(held) = &mut held {
-            held.try_resize(block + 8 * widen(ids))?;
+            held.try_resize(sampled).map_err(TextError::Budget)?;
         }
         let mut keys = Vec::with_capacity(ids);
         let mut loops = 0;
@@ -242,6 +248,7 @@ impl Sample {
             lengths: lengths.scaled(nodes),
             loops: if blocks == 1 { loops } else { 0 },
             hubs,
+            before: BuildNeed::exact(SAMPLED, sampled + reader.header_bytes()),
             ..Self::new(reader, rows, widen(blocks))
         }))
     }
@@ -384,40 +391,10 @@ fn often(sorted: &[u64]) -> (Vec<u64>, u64) {
 }
 
 /// What [`Sample::within`] reserves: the buffers of a block and the identifiers of the first.
-const SAMPLED: &str = "the plan's sample";
+const SAMPLED: &str = "plan's sample";
 
-/// Why the sample of an input could not be taken.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum SampleError {
-    /// A block could not be read.
-    Text(TextError),
-    /// The budget does not hold the sample.
-    Budget(InsufficientBudget),
-}
-
-impl From<TextError> for SampleError {
-    fn from(e: TextError) -> Self {
-        Self::Text(e)
-    }
-}
-
-impl From<InsufficientBudget> for SampleError {
-    fn from(e: InsufficientBudget) -> Self {
-        Self::Budget(e)
-    }
-}
-
-impl std::fmt::Display for SampleError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Text(e) => e.fmt(f),
-            Self::Budget(e) => e.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for SampleError {}
+/// The holder of what writes the plain copy of a compressed input.
+const COPYING: &str = "decompression";
 
 /// How often the values of `sorted` are seen; `each` is called with every distinct value.
 fn frequencies(sorted: &[u64], mut each: impl FnMut(u64)) -> Frequencies {
@@ -692,7 +669,9 @@ impl Shape {
 /// What a build of `sample` with `options` holds within a ledger of `ledger` bytes,
 /// stage by stage (`docs/ux-contract.md` § 3.6), before its input is read:
 /// - `identifiers`: the blocks the dictionary reads and its working set, as its passes
-///   take it at the least (`ids::working_least`), given back once it is built;
+///   take it at the least (`ids::working_least`), given back once it is built; or what was
+///   held before the build, the sample or what writes the plain copy of a compressed input,
+///   where that is more;
 /// - `counting`: the items of each node counted;
 /// - `filling`: the counts given back for the index, the items sent to their buckets, in
 ///   memory or to spill files;
@@ -890,7 +869,11 @@ fn staged_in(
         |f| f.resident,
     );
     let dictionary = per_node(RESIDENT, resident);
-    let digests = sample.blocks.saturating_mul(8);
+    // The names of the header live as long as the digests (`rows::Fingerprints`).
+    let digests = sample
+        .blocks
+        .saturating_mul(8)
+        .saturating_add(sample.header);
     let ends = Ends::of(graph.directed, options.in_adjacency, events);
     let counts = ItemCounts::bytes_for(nodes, ends);
     let beside = digests + resident + shape.reading(threads, sizes) + counts;
@@ -931,7 +914,7 @@ fn staged_in(
         most: None,
         elastic: true,
     };
-    let [identifiers, mut counting, mut filling, mut writing] = before(
+    let [mut identifiers, mut counting, mut filling, mut writing] = before(
         &shape,
         sizes,
         threads,
@@ -943,6 +926,11 @@ fn staged_in(
             mapped: [mapped; 2],
         },
     );
+    // The budget that admits the build held the sample or the plain copy first.
+    if found.is_none() && sample.before.least > identifiers.held(shape.rounding) {
+        identifiers.needs = vec![sample.before];
+        identifiers.arrays = 0;
+    }
     counting.needs.push(per_node(COUNTS, counts));
     counting.arrays += 2;
     // Before the read, an input that was not sampled, only guessed at, has no items to
@@ -1461,7 +1449,8 @@ mod tests {
     #[test]
     fn a_guess_of_the_input_counts_nothing_once_it_is_read() {
         let text = MemorySource::new(&b"101\t102\n101\t104\n"[..]);
-        let reader = TextReader::open(text, &TextOptions::default()).unwrap();
+        let reader =
+            TextReader::open_within(text, &TextOptions::default(), &Memory::unlimited()).unwrap();
         let (blocks, rows, nodes) = (7_454, 1_806_067_135, 65_608_366);
         let (items, records) = (2 * rows, record_bound(2 * rows) + nodes);
         let graph = GraphOptions::default();

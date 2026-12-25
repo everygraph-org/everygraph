@@ -803,9 +803,19 @@ def test_every_read_sends_its_plan_first_and_one_final_event(tmp_path, validate)
     assert error["message"].startswith(f"read() cannot go on: the plain copy of {keys} holds "), error["message"]
     assert ", so it needs " in error["message"] and error["cause"]["parts"]["holders"]
     assert error == refused.to_dict() and not (tmp_path / "k.eg").exists()
-    assert not list(tmp_path.glob(".everygraph-*")), "the refused read keeps no scratch"
+    # The job keeps the copy for the read that follows the way forward (C-8), which removes it.
+    [scratch] = tmp_path.glob(".everygraph-*")
+    assert sorted(f.name for f in scratch.iterdir() if f.name != "holder") == ["lock", "manifest.json", "plain"]
+    assert (scratch / "plain").read_bytes() == gzip.decompress(keys.read_bytes())
+    written = (scratch / "plain").stat().st_mtime_ns
+    times = []
+
+    def look(event):
+        times.extend(p.stat().st_mtime_ns for p in tmp_path.glob(".everygraph-*/plain"))
     assert eg.read(keys, out=tmp_path / "k.eg", memory=error["ways_forward"][0]["needs_bytes"], threads=1,
-                   progress=False).num_edges == 3000
+                   progress=look).num_edges == 3000
+    assert times and set(times) == {written}, "the copy is not written again"
+    assert not list(tmp_path.glob(".everygraph-*"))
     # A row that does not parse fails the build: the plan first, the error last.
     bad = tmp_path / "bad.csv"
     bad.write_text("a,b\n1,2\n3\n4,5\n")

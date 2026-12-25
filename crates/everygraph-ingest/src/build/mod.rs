@@ -72,8 +72,8 @@ pub use check::{Checked, check};
 use columns::{FromRow, Layouts, Out, Tagged};
 use lists::{BeforeCut, Context, Names, Written, fill_lists, write_lists};
 pub use needs::{
-    BuildNeed, BuildNeeds, BuildStage, Cut, ITEMS, Identifiers, MappedRows, Sample, SampleError,
-    needs, resident_bytes,
+    BuildNeed, BuildNeeds, BuildStage, Cut, ITEMS, Identifiers, MappedRows, Sample, needs,
+    resident_bytes,
 };
 pub use options::{
     BuildOptions, DirectedFrom, Duplicates, GraphOptions, SelfLoops, infer_direction, parameters,
@@ -244,19 +244,21 @@ pub struct KeyCounts {
 
 impl<'a, D: ByteSource> Keys<'a, D> {
     /// The keys of another run: its dictionary, its digests as [`blocks`](Self::blocks)
-    /// wrote them, held in `memory`, and its counts.
+    /// wrote them, held in `memory` with the `header` bytes of the input's names
+    /// ([`TextReader::header_bytes`]), and its counts.
     ///
     /// # Errors
     ///
     /// [`BuildError::InputChanged`] when `blocks` is not a whole number of digests;
     /// [`BuildError::Budget`] when the digests do not fit.
-    pub fn from_parts(
+    pub(crate) fn from_parts(
         dictionary: Dictionary<'a, D>,
         blocks: &[u8],
         counts: KeyCounts,
+        header: u64,
         memory: &Memory,
     ) -> Result<Self, BuildError> {
-        let fingerprints = rows::Fingerprints::from_le_bytes(memory, blocks)?;
+        let fingerprints = rows::Fingerprints::from_le_bytes(memory, blocks, header)?;
         Ok(Self {
             dictionary,
             fingerprints,
@@ -314,7 +316,7 @@ where
     ids::check_stored(rows::id_column(reader.layout().ids), options.ids.kind)?;
     progress.admit()?;
     progress.begin(BuildPhase::Reading, Some(widen(blocks)));
-    let fingerprints = rows::Fingerprints::new(memory, blocks)?;
+    let fingerprints = rows::Fingerprints::new(memory, blocks, reader.header_bytes())?;
     // Made at the start of each read of the dictionary, which takes what the budget
     // has left, and given back at its end.
     let in_flight = InFlight::new(reader, memory, options.threads.get(), blocks, 0);
@@ -437,8 +439,8 @@ where
     let layout = reader.layout();
     let in_adjacency = graph.directed && options.in_adjacency;
     let out = (&columns[..], in_adjacency);
-    // The build's ledger in all: what is free, the digests and the dictionary's resident
-    // part.
+    // The build's ledger in all: what is free, the digests with the header's names, and the
+    // dictionary's resident part.
     let ledger =
         memory.available() + keys.fingerprints.reserved_bytes() + dictionary.reserved_bytes();
     let (mut writer, out) = if layout.weight.is_none() && layout.time.is_none() {
