@@ -1107,8 +1107,8 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         ),
         way(
             budget(Some(2_600_000), None),
-            json!({"kind": "works", "threads": 4}),
-            Some("items"),
+            json!({"kind": "least", "threads": 4}),
+            Some("largest_lists"),
         ),
         way(
             budget(Some(64), None),
@@ -1227,8 +1227,8 @@ fn the_words_of_a_refusal_come_from_its_cause() {
             [
                 "--memory 2.6MB",
                 "eg.read(\"e.txt\", memory=\"2.6MB\")",
-                "a budget that works for this graph (4 threads); the items of each node are \
-                 counted next",
+                "the least it needs (4 threads); the size of the largest lists is known only \
+                 after the identifiers",
             ],
             [
                 "--memory 64B",

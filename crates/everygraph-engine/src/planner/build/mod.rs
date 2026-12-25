@@ -697,10 +697,10 @@ mod tests {
             ),
             (
                 Some(NamedBudget::Identifiers),
-                StillNeeds::Items,
-                WayNote::Works(1),
-                WayNote::Works(4),
-                WayNote::ForAll(4),
+                StillNeeds::LargestLists,
+                WayNote::Least(Some(1)),
+                WayNote::Least(Some(4)),
+                WayNote::LeastForAll(4),
             ),
             (
                 Some(NamedBudget::OutAdjacency),

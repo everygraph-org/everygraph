@@ -266,7 +266,9 @@ fn words(d: &Value) -> (String, String) {
                 Some("out_adjacency") => {
                     why.push_str(" The in-adjacency is counted once that is written.");
                 }
-                Some("identifiers") => why.push_str(" The items of each node are counted next."),
+                Some("identifiers") => {
+                    why.push_str(" The size of the largest lists is known only after them.");
+                }
                 _ => {}
             }
             match d["machine_memory_bytes"].as_u64() {
@@ -374,7 +376,7 @@ fn needs(d: &Value) -> (String, String) {
         "out_adjacency" => {
             format!("needs at least {needs} for its out-adjacency, now counted exactly")
         }
-        "identifiers" => format!("works in {needs}, now its identifiers are read"),
+        "identifiers" => format!("needs at least {needs}, now its identifiers are read"),
         _ => format!("needs {needs}, now counted exactly"),
     };
     (words, budget)
@@ -689,7 +691,9 @@ fn then(t: &Value) -> Option<String> {
         "in_adjacency" => {
             "the in-adjacency is counted once the out-adjacency is written".to_owned()
         }
-        "items" => "the items of each node are counted next".to_owned(),
+        "largest_lists" => {
+            "the size of the largest lists is known only after the identifiers".to_owned()
+        }
         _ => return None,
     })
 }

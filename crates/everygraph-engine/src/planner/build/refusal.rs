@@ -32,15 +32,14 @@ pub(super) fn refusal(
         None => StillNeeds::PerNode,
         Some(NamedBudget::Exact) => StillNeeds::Nothing,
         Some(NamedBudget::OutAdjacency) => StillNeeds::InAdjacency,
-        Some(NamedBudget::Identifiers) => StillNeeds::Items,
+        Some(NamedBudget::Identifiers) => StillNeeds::LargestLists,
     };
     let gives = |threads: usize| match named {
-        None | Some(NamedBudget::OutAdjacency) => WayNote::Least(Some(threads)),
-        Some(NamedBudget::Identifiers) => WayNote::Works(threads),
         Some(NamedBudget::Exact) => WayNote::Smallest {
             counted: true,
             threads: Some(threads),
         },
+        _ => WayNote::Least(Some(threads)),
     };
     let mut ways = Vec::new();
     if !fits_machine(least) {
@@ -59,9 +58,10 @@ pub(super) fn refusal(
     } else {
         ways.push(Way::budget(least, gives(1)).then(then));
         if fits_machine(most) {
-            let note = match named {
-                None | Some(NamedBudget::OutAdjacency) => WayNote::LeastForAll(threads),
-                _ => WayNote::ForAll(threads),
+            let note = if exact {
+                WayNote::ForAll(threads)
+            } else {
+                WayNote::LeastForAll(threads)
             };
             ways.push(Way::budget(most, note));
         }

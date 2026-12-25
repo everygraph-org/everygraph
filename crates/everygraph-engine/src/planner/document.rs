@@ -382,7 +382,7 @@ impl Way {
             StillNeeds::Unbounded(holder) => Some(kind("unbounded", &[("holder", json!(holder))])),
             StillNeeds::PerNode => Some(kind("per_node", &[])),
             StillNeeds::InAdjacency => Some(kind("in_adjacency", &[])),
-            StillNeeds::Items => Some(kind("items", &[])),
+            StillNeeds::LargestLists => Some(kind("largest_lists", &[])),
         };
         if let Some(then) = then {
             way["then"] = then;

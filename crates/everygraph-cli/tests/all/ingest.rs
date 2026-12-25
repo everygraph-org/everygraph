@@ -239,7 +239,7 @@ fn wide_and_hub(dir: &Path) {
 /// P-14: `--threads` is the most threads, not a demand. A refusal names the least on one
 /// thread and that on all, as budgets, and each completes with the same command as it is
 /// typed, on 1 to 8 threads, with the scratch on a disk and in memory. After the read a
-/// build is refused once at the most (P-22), with `when: "checkpoint"` and the exact smallest
+/// build of these files is refused once at the most (P-22), with `when: "checkpoint"` and the exact smallest
 /// budget: one byte less is refused with the same, and there it goes on from what it kept
 /// (C-8), as one from nothing does.
 #[test]
@@ -329,6 +329,75 @@ fn the_budgets_a_build_names_complete_whatever_the_threads_asked() {
         assert_eq!(document["kept"], serde_json::json!(kept), "{document}");
     }
     only(&dir, &["a.txt", "hub.txt"]);
+}
+
+/// P-22: nodes and a hub that no sample of the input shows, after its middle. An ingest is
+/// refused once at each of its two checkpoints, each time before any output, and says what
+/// the budget named promises: at the first the least it needs, for only the cut knows the
+/// largest lists; at the cut the exact one, which completes with the same command.
+#[test]
+fn an_ingest_is_refused_once_at_each_checkpoint_and_says_what_each_budget_promises() {
+    let dir = dir("ingest", "both-checkpoints");
+    let text = (0..2_500_000_u64)
+        .map(|i| format!("{} {}\n", i % 1_000, i * 7_919 % 1_000))
+        .chain((0..300_000).map(|i| format!("{i} {}\n", i + 1_000_000)))
+        .chain((0..1_200_000).map(|i| format!("0 {}\n", i % 100_000)));
+    std::fs::write(dir.join("e.txt"), text.collect::<String>()).unwrap();
+    let ingest = |memory: &str| {
+        let args = ["ingest", "e.txt", "--threads", "4", "--json", "--memory"];
+        let out = run(&dir, &[&args[..], &[memory]].concat());
+        let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out, document)
+    };
+    let mut memory = "1MB".to_owned();
+    let sizes = "The size of the largest lists is known only after them.";
+    for (named, note, says) in [
+        (
+            None,
+            "the least it needs (1 thread); the per-node state",
+            "",
+        ),
+        (
+            Some("identifiers"),
+            "the least it needs (1 thread); the size of the largest lists is known only \
+             after the identifiers",
+            sizes,
+        ),
+        (
+            Some("exact"),
+            "the smallest budget that works for this graph",
+            "now counted exactly",
+        ),
+    ] {
+        let (out, document) = ingest(&memory);
+        assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+        schema::check("error", &document).unwrap_or_else(|e| panic!("{e}: {document}"));
+        assert_eq!(document["cause"]["named"].as_str(), named, "{document}");
+        assert_eq!(document["when"] == "checkpoint", named.is_some());
+        let exact = named == Some("exact");
+        assert_eq!(document["smallest_budget_bytes"].is_u64(), exact);
+        let why = document["why"].as_str().unwrap();
+        assert!(why.contains(says), "{why}");
+        assert_eq!(why.contains("needs at least"), says == sizes, "{why}");
+        let way = &document["ways_forward"][0];
+        assert!(
+            way["note"].as_str().unwrap().starts_with(note),
+            "{document}"
+        );
+        // No output; the cut comes after two finished phases, which the next run uses again.
+        if exact {
+            only(&dir, &["e.txt", &scratch_of(&dir)]);
+        } else {
+            only(&dir, &["e.txt"]);
+        }
+        let command = way["command"].as_str().unwrap();
+        memory = command.strip_prefix("--memory ").unwrap().to_owned();
+    }
+    let (out, document) = ingest(&memory);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let kept = serde_json::json!(["reading", "identifiers"]);
+    assert_eq!(document["kept"], kept, "{document}");
+    only(&dir, &["e.txt", "e.eg"]);
 }
 
 /// O8 of `design/preview/operations.md`: a build whose budget does not hold the threads
