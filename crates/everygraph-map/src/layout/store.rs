@@ -193,3 +193,62 @@ impl<'f, S: ByteSource> StoredLayout<'f, S> {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use everygraph_community::map::{self, MapOptions, StoredMap};
+    use everygraph_core::{Memory, MemorySource};
+    use everygraph_fixtures::file;
+    use everygraph_format::container::{Container, Provenance, Writer};
+    use everygraph_kernels::edge_map::{Raw, Settings};
+
+    use super::super::{Plan, build};
+    use super::{Layout, StoredLayout, key, store, whole_mut};
+
+    /// Whatever made it, a value that is not finite is refused before anything is written,
+    /// and the writer goes on.
+    #[test]
+    fn a_value_that_is_not_finite_is_never_stored() {
+        let (offsets, targets) = ([0, 1, 2], [1, 0]);
+        let lists = Raw::new(&offsets, &targets).unwrap();
+        let (memory, settings, options) = (
+            Memory::unlimited(),
+            Settings::default(),
+            MapOptions::default(),
+        );
+        let made = map::build(&lists, &memory, settings, &[0, 0], &options).unwrap();
+        let mut w = file::undirected(&offsets, &targets);
+        let tree = map::key(w.graph_identity().unwrap(), &options).unwrap();
+        let about = Provenance::default();
+        map::store(&mut w, &tree, &about, &lists, &memory, settings, &made).unwrap();
+        w.commit().unwrap();
+        let bytes = w.into_sink().into_inner();
+
+        let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+        let read = StoredMap::find(&file, &tree).unwrap().unwrap();
+        let plan = Plan::new(&read, &memory, 1, 0, 4096).unwrap();
+        let mut layout = build(&read, &lists, &memory, settings, &plan).unwrap();
+        let key = key(tree.graph(), &tree).unwrap();
+        let mut w = Writer::update(MemorySource::new(bytes.clone())).unwrap();
+        type Value = fn(&mut Layout) -> &mut f32;
+        let parts: [Value; 3] = [
+            |l| &mut whole_mut(&mut l.discs)[1][2],
+            |l| &mut whole_mut(&mut l.radius)[1],
+            |l| &mut whole_mut(&mut l.places)[1][0],
+        ];
+        for value in parts {
+            for bad in [f32::NAN, f32::INFINITY] {
+                let good = std::mem::replace(value(&mut layout), bad);
+                let refused = store(&mut w, &key, &about, &read, &layout).unwrap_err();
+                assert!(
+                    refused.to_string().contains("a value that is not finite"),
+                    "{refused}"
+                );
+                *value(&mut layout) = good;
+            }
+        }
+        w.commit().unwrap();
+        let file = Container::open(MemorySource::new(w.into_sink().into_inner())).unwrap();
+        assert!(StoredLayout::find(&file, &key).unwrap().is_none());
+    }
+}

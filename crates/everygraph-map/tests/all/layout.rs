@@ -12,7 +12,9 @@
 //! - Determinism: the same file at 1, 4 and 16 threads, at two budgets, and from sources
 //!   in memory and read in windows.
 //! - Memory: the plan bounds the ledger's peak; one byte below the least it names nothing
-//!   runs, and at it the layout does.
+//!   runs, and at it the layout does. Each stage holds what the plan says of it.
+//! - A tree that breaks its rules is refused, and lists of one direction give the layout of
+//!   both.
 //! - A write that fails, or a run that stops, leaves the file without a layout, and the
 //!   next run gives the same bytes.
 
@@ -84,6 +86,31 @@ impl Mapped {
             bytes: self.bytes.clone(),
             tree: self.tree.clone(),
         }
+    }
+
+    /// The file as a source that is never in memory, and its graph's index.
+    fn streamed(&self) -> (Counted<MemorySource<&[u8]>>, AdjacencyIndex) {
+        let bytes = Counted::new(MemorySource::new(&self.bytes[..]));
+        let file = Container::open(&bytes).unwrap();
+        let index = file.section("adjacency.out.index").unwrap();
+        let mut held = vec![0; index.len() as usize];
+        index.read_at(0, &mut held).unwrap();
+        (bytes, AdjacencyIndex::parse(&held).unwrap())
+    }
+
+    /// What a reader of the graph's lists in windows holds at most.
+    fn reader(&self, index: &AdjacencyIndex) -> u64 {
+        let n = self.lists.nodes();
+        let longest = (0..n).map(|v| self.lists.list(v).len() as u32).max();
+        let batch = Settings::default().batch_entries;
+        Compressed::reader_bytes(
+            n,
+            index.entries(),
+            index.data_bytes(),
+            longest.unwrap(),
+            WINDOW,
+            batch,
+        )
     }
 
     fn key(&self) -> ResultKey {
@@ -416,26 +443,12 @@ fn the_same_bytes_at_any_thread_count_budget_and_source_within_the_plan() {
         assert!(wide.peak() <= plan.peak(), "{} > {plan:?}", wide.peak());
         assert!(checked(&first).is_intact());
 
-        // The file and the graph read in windows, never in memory.
-        let bytes = Counted::new(MemorySource::new(&m.bytes[..]));
+        let (bytes, index) = m.streamed();
         let file = Container::open(&bytes).unwrap();
-        let index = file.section("adjacency.out.index").unwrap();
-        let mut held = vec![0; index.len() as usize];
-        index.read_at(0, &mut held).unwrap();
-        let index = AdjacencyIndex::parse(&held).unwrap();
         let data = file.section("adjacency.out.data").unwrap();
         let lists = Compressed::streamed(&index, &data, WINDOW).unwrap();
         let tree = StoredMap::find(&file, &m.tree).unwrap().unwrap();
-        let longest = (0..n).map(|v| m.lists.list(v).len() as u32).max().unwrap();
-        let batch = Settings::default().batch_entries;
-        let reader = Compressed::reader_bytes(
-            n,
-            index.entries(),
-            index.data_bytes(),
-            longest,
-            WINDOW,
-            batch,
-        );
+        let reader = m.reader(&index);
         for workers in [1, 4, 16] {
             let least = least(&tree, workers, reader);
             let refused = Memory::from(Arc::new(Budget::new(least - 1)));
@@ -753,29 +766,107 @@ impl MemoryAccountant for Stages {
     }
 }
 
-/// Each stage holds what the plan says, less than 4 bytes a region or a byte a node below
-/// it: a plan one array short fails here, and one an array too long. On a page backend,
-/// whose pages are larger here than all arrays together, the number of arrays is right.
+/// Each stage holds what the plan says: a plan that is one array short fails here, 4 bytes a
+/// region, a byte a node, or an array of a page backend, and one that is an array too long.
+/// The first tree has more regions than nodes, the second few.
 #[test]
 fn each_stage_holds_what_the_plan_says() {
     static GLOBAL: Global = Global;
+    // Larger than all that is held: the peak in pages is the number of arrays.
     const PAGE: u64 = 1 << 40;
     let pages = Pages::new("pages", &GLOBAL).with_rounding(|| Rounding {
         from: 1,
         page: PAGE,
     });
-    let one = MapOptions { leaf: 1, ..small() };
+    // The entries that a reader of the sibling graph decodes at once, as in the plan.
+    const BATCH: usize = 4096;
     let (n, pairs) = nested(&[30, 20, 20], &[5, 2, 1, 0], 7);
-    let m = Mapped::new("nested", Plain::from_pairs(n, &pairs), None, &one);
-    for pages in [Pages::HEAP, pages] {
-        let ledger = Arc::new(Stages {
-            pages,
-            held: Mutex::default(),
-        });
-        let (_, plan) = m.laid(&Memory::new(ledger.clone()), 1);
-        let peaks = ledger.held.lock().unwrap().2;
-        eprintln!("{n} nodes {plan:?} {peaks:?}");
+    let thirty = (0..n).map(|v| v / 400).collect();
+    for (leaf, widest, partition) in [(1, 8, None), (400, 400, Some(thirty))] {
+        let o = MapOptions { leaf, ..small() };
+        let m = Mapped::new("nested", Plain::from_pairs(n, &pairs), partition, &o);
+        // The tree is read, not lent, so its parts are held too.
+        let (bytes, _) = m.streamed();
+        let file = Container::open(&bytes).unwrap();
+        let tree = StoredMap::find(&file, &m.tree).unwrap().unwrap();
+        let regions = u64::from(tree.regions());
+        let held = |pages: Pages, work: &(dyn Fn(&Memory) + Sync)| {
+            let ledger = Arc::new(Stages {
+                pages,
+                held: Mutex::default(),
+            });
+            par::with_threads(NonZeroUsize::MIN, || work(&Memory::new(ledger.clone()))).unwrap();
+            ledger.held.lock().unwrap().2
+        };
+        let siblings = |memory: &Memory| {
+            let scanned = tree.read_siblings(memory, WINDOW, |lists, _| {
+                let mut reader = lists.reader(memory, BATCH, 64)?;
+                for from in (0..tree.regions()).step_by(64) {
+                    let some = from..tree.regions().min(from + 64);
+                    lists.scan(&mut reader, some, |_| true, |_, _, _| ())?;
+                }
+                Ok(())
+            });
+            scanned.unwrap();
+        };
+        let (most, reader) = tree.sibling_bytes(widest, WINDOW, BATCH).unwrap();
+        // What the sibling graph takes less than its own bound.
+        let unused = most + reader - held(Pages::HEAP, &siblings)[0];
+        // Leaves of one node have no pairs, which are one array.
+        let many = regions > n.into();
+        for (pages, paged) in [(Pages::HEAP, false), (pages, true)] {
+            let plan = Mutex::new(None);
+            let peaks = held(pages, &|memory| {
+                let made = laid_out(&tree, &m.lists.csr(), memory, 0, 1).unwrap();
+                *plan.lock().unwrap() = Some(made.0);
+            });
+            let plan = plan.into_inner().unwrap().unwrap();
+            let [first, second] = plan.stages.map(|s| s.state + s.workers);
+            let planned = [first, second + plan.pairs];
+            let what = format!("{regions} regions, {n} nodes: {peaks:?} of {planned:?}");
+            assert!(peaks[0] <= planned[0] && peaks[1] <= planned[1], "{what}");
+            let spare = [planned[0] - peaks[0] - unused, planned[1] - peaks[1]];
+            if paged {
+                let [arrays, planned] = [peaks, planned].map(|of| of.map(|bytes| bytes / PAGE));
+                let pairs = u64::from(!many);
+                assert_eq!([arrays[0], arrays[1] + 1 - pairs], planned, "{what}");
+            } else if many {
+                assert!(spare.iter().all(|&s| s < 4 * regions), "{what}, {spare:?}");
+            } else {
+                assert!(spare[1] < n.into(), "{what}, {spare:?}");
+            }
+        }
     }
+}
+
+/// A layout that the check cannot check is said to be unchecked, and is no problem.
+#[test]
+fn a_stale_layout_and_too_little_memory_are_unchecked() {
+    let m = Mapped::new("nested", nested_lists(), None, &small());
+    let (bytes, _) = m.laid(&Memory::unlimited(), 1);
+    // A changed volume leaves the tree as it is for the geometry.
+    let laid = Mapped { bytes, ..m.again() };
+    let changed = damaged(&laid, "volume", |of| of[1] = u64::MAX.to_le_bytes());
+    let unchecked = |bytes: &[u8], memory: &Memory| {
+        let mut report = Report::default();
+        let file = Container::open(MemorySource::new(bytes)).unwrap();
+        layout::check(&file, memory, &mut report).unwrap();
+        assert!(report.problems.is_empty(), "{report:?}");
+        report.unchecked.join("\n")
+    };
+    let free = Arc::new(Budget::unlimited());
+    let within = |limit| Memory::from(Arc::new(Budget::new(limit)));
+    assert_eq!(unchecked(&laid.bytes, &Memory::from(free.clone())), "");
+    assert_eq!(unchecked(&laid.bytes, &within(2 * free.peak())), "");
+    for limit in [0, free.peak() / 2] {
+        let found = unchecked(&laid.bytes, &within(limit));
+        assert!(found.ends_with(": not enough memory"), "{limit}: {found}");
+    }
+    let found = unchecked(&changed, &Memory::unlimited());
+    assert!(
+        found.contains(": stale, ") && found.ends_with("/volume changed"),
+        "{found}"
+    );
 }
 
 /// A run stopped at each step of its writes, as a killed process leaves the file, and a

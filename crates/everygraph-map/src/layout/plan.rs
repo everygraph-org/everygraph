@@ -25,8 +25,10 @@ pub(super) const SIBLING_BATCH: usize = 4096;
 /// most 8 bytes a node in leaves of 64 nodes, so a smaller budget would save less than half
 /// a byte a node and read the graph more times.
 const LEAST_SHARE: u64 = 16;
-/// The arrays that a stage holds at once, at most: what a page backend rounds.
-const ARRAYS: u64 = 12;
+/// The arrays that each stage holds at once, at most, each of which a page backend rounds.
+/// The first: the five of [`REGION_PLACES`] and a part of the sibling graph. The second: the
+/// seven of [`REGION_NODES`] and [`PER_NODE`], the pairs, and the starts of the blocks.
+const ARRAYS: [u64; 2] = [6, 9];
 
 /// The cells of 64 bits that hold which nodes of a leaf of `nodes` nodes are neighbours: a
 /// bit for each two. A leaf of one node has none.
@@ -104,18 +106,18 @@ impl Plan {
             return Err(refused.into());
         }
         let (siblings, sibling_reader) = tree.sibling_bytes(widest, window, SIBLING_BATCH)?;
-        let rounding = memory.pages().rounding().most(ARRAYS);
+        let rounding = ARRAYS.map(|arrays| memory.pages().rounding().most(arrays));
         let each = workers as u64;
         let stages = [
             Stage {
                 name: "regions",
-                state: REGION_PLACES * (regions + 1) + siblings + rounding,
+                state: REGION_PLACES * (regions + 1) + siblings + rounding[0],
                 workers: each * (sibling_reader + room),
                 least_pairs: 0,
             },
             Stage {
                 name: "nodes",
-                state: REGION_NODES * (regions + 1) + PER_NODE * nodes + rounding,
+                state: REGION_NODES * (regions + 1) + PER_NODE * nodes + rounding[1],
                 workers: each * (reader + room),
                 least_pairs: largest.max(all.div_ceil(LEAST_SHARE)),
             },
