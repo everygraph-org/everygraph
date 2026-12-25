@@ -5,12 +5,14 @@
 use everygraph_core::{
     ByteSource, Memory, MemoryError, MemoryKind, MemorySource, NodeArray, index, le,
 };
+use everygraph_format::adjacency::AdjacencyEvents;
 use everygraph_format::columns::{
     BatchLayout, ColumnError, ColumnLayout, ColumnReader, SectionNames,
 };
 use everygraph_format::container::{
     Container, ContainerError, Entry, Input, ResultKey, SECTION_INPUT, StoredResult,
 };
+use everygraph_kernels::edge_map::Compressed;
 
 use super::Kind;
 use super::store::{
@@ -18,7 +20,9 @@ use super::store::{
     invalid,
 };
 use crate::array::{Whole, array};
-use crate::hierarchy::read::{adjacency, column, in_memory, typed};
+use crate::hierarchy::read::{
+    adjacency, adjacency_bytes, column, in_memory, typed, with_adjacency,
+};
 use crate::hierarchy::{HierarchyError, StoredQuotient};
 use crate::quality::CommunityTable;
 
@@ -168,6 +172,52 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
         })
     }
 
+    /// Calls `f(region, nodes, children)` with the counts of every region in order, read
+    /// through small buffers: what a plan counts before it holds anything.
+    ///
+    /// # Errors
+    ///
+    /// [`HierarchyError::Invalid`] for parents that are not numbered breadth first, the
+    /// children of a region together; the file's errors.
+    pub fn each_region(&self, mut f: impl FnMut(u32, u32, u32)) -> Result<(), HierarchyError> {
+        const PIECE: usize = 1024;
+        let nodes = typed::<u32, S>(self.file, &self.root, NODES)?;
+        let parents = typed::<u32, S>(self.file, &self.root, PARENT)?;
+        let mut buffers = [[0_u32; PIECE]; 2];
+        // The value `x` of `part`; each is asked for once, in order.
+        let read = |part: &StoredResult<'_, S>, buffer: &mut [u32; PIECE], x: u32| {
+            let at = x as usize % PIECE;
+            if at == 0 {
+                let len = PIECE.min((self.regions - x) as usize);
+                part.read(u64::from(x), &mut buffer[..len])?;
+            }
+            Ok::<u32, HierarchyError>(buffer[at])
+        };
+        let [sizes, above] = &mut buffers;
+        // The next region that is no child yet, and its parent; the root is no child.
+        let mut parent = |child: u32| match child < self.regions {
+            true => read(&parents, above, child).map(Some),
+            false => Ok(None),
+        };
+        parent(0)?;
+        let mut child = 1;
+        let mut next = parent(child)?;
+        for x in 0..self.regions {
+            let first = child;
+            while next == Some(x) {
+                child += 1;
+                next = parent(child)?;
+            }
+            f(x, read(&nodes, sizes, x)?, child - first);
+        }
+        if next.is_some() {
+            return Err(invalid(
+                "regions not numbered breadth first, children together",
+            ));
+        }
+        Ok(())
+    }
+
     /// The leaf holding every node.
     ///
     /// # Errors
@@ -184,10 +234,11 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
 
     /// The map of the result section `name`; `None` when
     /// the file has none of its graph by that name, or it is stale.
-    pub(super) fn named(
-        file: &'f Container<S>,
-        name: &str,
-    ) -> Result<Option<Self>, HierarchyError> {
+    ///
+    /// # Errors
+    ///
+    /// As [`find`](Self::find).
+    pub fn named(file: &'f Container<S>, name: &str) -> Result<Option<Self>, HierarchyError> {
         let listed = file.results()?;
         let found = listed.iter().find(|r| {
             r.name == name
@@ -202,7 +253,8 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
 
     /// Its parts `names`, as the lineage of a result computed from them
     /// (`docs/spec/eg-container.md` § 6).
-    pub(super) fn inputs(&self, names: &[&str]) -> Vec<Input> {
+    #[must_use]
+    pub fn inputs(&self, names: &[&str]) -> Vec<Input> {
         names
             .iter()
             .filter_map(|part| self.file.result_part_entry(&self.root, part))
@@ -219,6 +271,55 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
     /// the adjacency format.
     pub fn siblings(&self) -> Result<StoredQuotient<'f>, HierarchyError> {
         adjacency(self.file, &self.root, SIBLINGS, self.regions)
+    }
+
+    /// The most that [`read_siblings`](Self::read_siblings) holds, and the most that one
+    /// reader of its lists holds, made for `window` and for batches of `batch` entries,
+    /// when no region has more than `widest` children.
+    ///
+    /// # Errors
+    ///
+    /// [`HierarchyError::Invalid`] when a part is missing.
+    pub fn sibling_bytes(
+        &self,
+        widest: u32,
+        window: usize,
+        batch: usize,
+    ) -> Result<(u64, u64), HierarchyError> {
+        let (held, data) = adjacency_bytes(self.file, &self.root, SIBLINGS)?;
+        let entries = u64::from(self.regions) * u64::from(widest);
+        let lists = self.regions.max(widest);
+        let reader = Compressed::reader_bytes(lists, entries, data, widest, window, batch);
+        Ok((held, reader))
+    }
+
+    /// Calls `f` with the sibling graph: its lists, and the weight of each entry as its
+    /// events, `None` when every entry weighs 1. The file may be in memory, mapped or
+    /// neither: lists that are not in memory are read in windows of `window` bytes
+    /// ([`Compressed::streamed`]). The index and the weights are held in `memory`
+    /// meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// [`HierarchyError::Invalid`] when the parts break the adjacency format; the errors
+    /// of `f`, the file's and the budget's.
+    pub fn read_siblings<R>(
+        &self,
+        memory: &Memory,
+        window: usize,
+        f: impl FnOnce(&Compressed<'_>, Option<&AdjacencyEvents<'_>>) -> Result<R, HierarchyError>,
+    ) -> Result<R, HierarchyError>
+    where
+        S: Sync,
+    {
+        with_adjacency(
+            self.file,
+            &self.root,
+            SIBLINGS,
+            self.regions,
+            (memory, window),
+            f,
+        )
     }
 }
 

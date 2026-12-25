@@ -121,7 +121,10 @@ impl Room<'_> {
     /// Turns the links into the target distances; false when there is no link.
     fn distances(&mut self) -> bool {
         let k = self.k;
-        let strongest = self.d.iter().fold(0.0, |m: f64, &a| if a > m { a } else { m });
+        let strongest = self
+            .d
+            .iter()
+            .fold(0.0, |m: f64, &a| if a > m { a } else { m });
         if strongest <= 0.0 {
             return false;
         }
@@ -366,7 +369,11 @@ fn eigenvector(b: &[f64], v: &mut [f64], next: &mut [f64], other: Option<&[f64]>
         // Any start that no symmetry of the children maps to itself.
         #[allow(clippy::cast_precision_loss)]
         let angle = GOLDEN * (i + 1) as f64;
-        *a = if other.is_some() { cos(angle) } else { sin(angle) };
+        *a = if other.is_some() {
+            cos(angle)
+        } else {
+            sin(angle)
+        };
     }
     for _ in 0..POWER_STEPS {
         for i in 0..k {
@@ -374,7 +381,9 @@ fn eigenvector(b: &[f64], v: &mut [f64], next: &mut [f64], other: Option<&[f64]>
         }
         if let Some(other) = other {
             let along = dot(next, other);
-            next.iter_mut().zip(other).for_each(|(a, o)| *a -= along * o);
+            next.iter_mut()
+                .zip(other)
+                .for_each(|(a, o)| *a -= along * o);
         }
         let len = dot(next, next).sqrt();
         if len < 1e-12 {

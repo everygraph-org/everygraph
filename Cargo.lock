@@ -653,10 +653,12 @@ dependencies = [
 name = "everygraph-map"
 version = "0.0.0"
 dependencies = [
+ "everygraph-community",
  "everygraph-core",
  "everygraph-fixtures",
  "everygraph-format",
  "everygraph-io",
+ "everygraph-kernels",
  "everygraph-oracle",
  "flate2",
  "proptest",

@@ -2,9 +2,10 @@
 
 //! [`Hierarchy`]: a stored hierarchy, read part by part.
 
-use everygraph_core::{ByteSource, Memory, NodeArray, par};
+use everygraph_core::{ByteSource, Memory, MemoryKind, NodeArray, par, widen};
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
-use everygraph_format::container::{Container, Kind, ResultKey, StoredResult, Value};
+use everygraph_format::container::{Container, Entry, Kind, ResultKey, StoredResult, Value};
+use everygraph_kernels::edge_map::{Compressed, Error};
 
 use super::{HierarchyError, INTERNAL, MEMBERSHIP, NODES, PARENT, QUOTIENT, VOLUME, part};
 use crate::array::{GRAIN, Whole, array};
@@ -383,50 +384,158 @@ pub(crate) fn in_memory<'f, S: ByteSource>(file: &'f Container<S>, name: &str) -
     file.source().slice(e.offset..e.offset + e.len)
 }
 
-/// The adjacency stored as the parts `<name>.index`, `.data` and `.events` of the result
-/// `root` over `count` nodes, read from a file held in memory.
+/// The sections of the adjacency stored as the parts `<name>.index`, `.data` and
+/// `.events` of the result `root`, the last when it has one.
+fn sections<'f, S: ByteSource>(
+    file: &'f Container<S>,
+    root: &StoredResult<'f, S>,
+    name: &str,
+) -> Result<(&'f Entry, &'f Entry, Option<&'f Entry>), HierarchyError> {
+    let section = |suffix: &str, kind: Kind| -> Result<Option<&'f Entry>, HierarchyError> {
+        let name = format!("{name}.{suffix}");
+        match file.result_part_entry(root, &name) {
+            Some(e) if e.kind != kind => Err(HierarchyError::Invalid(format!(
+                "{name} is of kind {}",
+                e.kind.code()
+            ))),
+            found => Ok(found),
+        }
+    };
+    let missing = || invalid("an adjacency part is missing");
+    Ok((
+        section("index", Kind::RESULT_ADJACENCY_INDEX)?.ok_or_else(missing)?,
+        section("data", Kind::RESULT_ADJACENCY_DATA)?.ok_or_else(missing)?,
+        section("events", Kind::RESULT_ADJACENCY_EVENTS)?,
+    ))
+}
+
+/// The index in `bytes` of an adjacency over `count` nodes, whose file has a section of
+/// events when `events`.
+fn parsed(bytes: &[u8], count: u32, events: bool) -> Result<AdjacencyIndex, HierarchyError> {
+    let index = AdjacencyIndex::parse(bytes)?;
+    if index.has_events() && !events {
+        return Err(invalid("an adjacency part is missing"));
+    }
+    if index.nodes() != count {
+        return Err(invalid("an adjacency of another size than its part"));
+    }
+    Ok(index)
+}
+
+/// The adjacency stored as the part `name` of the result `root` over `count` nodes, read
+/// from a file held in memory.
 pub(crate) fn adjacency<'f, S: ByteSource>(
     file: &'f Container<S>,
     root: &StoredResult<'f, S>,
     name: &str,
     count: u32,
 ) -> Result<StoredQuotient<'f>, HierarchyError> {
-    let bytes = |suffix: &str, kind: Kind| -> Result<Option<&'f [u8]>, HierarchyError> {
-        let name = format!("{name}.{suffix}");
-        let Some(e) = file.result_part_entry(root, &name) else {
-            return Ok(None);
-        };
-        if e.kind != kind {
-            return Err(HierarchyError::Invalid(format!(
-                "{name} is of kind {}",
-                e.kind.code()
-            )));
-        }
-        in_memory(file, &e.name)
-            .map(Some)
-            .ok_or_else(|| invalid("the file is not in memory"))
+    let (index, data, events) = sections(file, root, name)?;
+    let bytes =
+        |e: &Entry| in_memory(file, &e.name).ok_or_else(|| invalid("the file is not in memory"));
+    let index = parsed(bytes(index)?, count, events.is_some())?;
+    let data = bytes(data)?;
+    let events = match events {
+        Some(e) => Some(AdjacencyEvents::parse(bytes(e)?, &index)?),
+        None => None,
     };
-    let missing = || invalid("an adjacency part is missing");
-    let index =
-        AdjacencyIndex::parse(bytes("index", Kind::RESULT_ADJACENCY_INDEX)?.ok_or_else(missing)?)?;
-    let data = bytes("data", Kind::RESULT_ADJACENCY_DATA)?.ok_or_else(missing)?;
-    let events = match (
-        bytes("events", Kind::RESULT_ADJACENCY_EVENTS)?,
-        index.has_events(),
-    ) {
-        (Some(b), _) => Some(AdjacencyEvents::parse(b, &index)?),
-        (None, false) => None,
-        (None, true) => return Err(missing()),
-    };
-    if index.nodes() != count {
-        return Err(invalid("an adjacency of another size than its part"));
-    }
     Adjacency::new(&index, data)?;
     Ok(StoredQuotient {
         index,
         data,
         events,
     })
+}
+
+/// The bytes of a section: where the file holds them in memory, or a copy.
+enum Bytes<'f> {
+    Lent(&'f [u8]),
+    Read(NodeArray<u8>),
+}
+
+impl<'f> Bytes<'f> {
+    fn of<S: ByteSource>(
+        file: &'f Container<S>,
+        section: &Entry,
+        memory: &Memory,
+    ) -> Result<Self, HierarchyError> {
+        if let Some(bytes) = in_memory(file, &section.name) {
+            return Ok(Self::Lent(bytes));
+        }
+        let len = usize::try_from(section.len).map_err(|_| invalid("a part too large"))?;
+        let mut out = array(memory, "adjacency part", len, |_| 0_u8)?;
+        file.section(&section.name)?
+            .read_at(0, out.whole_mut())
+            .map_err(Error::from)?;
+        Ok(Self::Read(out))
+    }
+
+    fn get(&self) -> &[u8] {
+        match self {
+            Self::Lent(bytes) => bytes,
+            Self::Read(bytes) => bytes.whole(),
+        }
+    }
+}
+
+/// The most a parsed index, or parsed events, hold: about their section again.
+fn parsed_bytes(section: &Entry) -> u64 {
+    section.len.saturating_add(section.len / 8)
+}
+
+/// The most that [`with_adjacency`] holds for the part `name`, and beside it the bytes of
+/// its records.
+pub(crate) fn adjacency_bytes<S: ByteSource>(
+    file: &Container<S>,
+    root: &StoredResult<'_, S>,
+    name: &str,
+) -> Result<(u64, u64), HierarchyError> {
+    let (index, data, events) = sections(file, root, name)?;
+    let held = [Some(index), events].into_iter().flatten().map(|e| {
+        let copy = match in_memory(file, &e.name) {
+            Some(_) => 0,
+            None => e.len,
+        };
+        parsed_bytes(e).saturating_add(copy)
+    });
+    Ok((held.sum(), data.len))
+}
+
+/// Calls `f` with the lists of the adjacency stored as the part `name` of the result
+/// `root` over `count` nodes, and their events, whatever holds the file: lists in memory
+/// are decoded in place, others are read in windows of `window` bytes. The index and the
+/// events are held in `memory` meanwhile.
+pub(crate) fn with_adjacency<S: ByteSource + Sync, R>(
+    file: &Container<S>,
+    root: &StoredResult<'_, S>,
+    name: &str,
+    count: u32,
+    (memory, window): (&Memory, usize),
+    f: impl FnOnce(&Compressed<'_>, Option<&AdjacencyEvents<'_>>) -> Result<R, HierarchyError>,
+) -> Result<R, HierarchyError> {
+    let (index, data, events) = sections(file, root, name)?;
+    let hold = |e: &Entry| {
+        memory
+            .reserve("parsed adjacency", MemoryKind::Anonymous, parsed_bytes(e))
+            .map_err(Error::from)
+    };
+    let mut held = hold(index)?;
+    let index = {
+        let bytes = Bytes::of(file, index, memory)?;
+        parsed(bytes.get(), count, events.is_some())?
+    };
+    held.try_resize(widen(index.heap_bytes()))
+        .map_err(Error::from)?;
+    let data = file.section(&data.name)?;
+    let lists = Compressed::streamed(&index, &data, window)?;
+    let Some(events) = events else {
+        return f(&lists, None);
+    };
+    let _held = hold(events)?;
+    let bytes = Bytes::of(file, events, memory)?;
+    let events = AdjacencyEvents::parse(bytes.get(), &index)?;
+    events.check()?;
+    f(&lists, Some(&events))
 }
 
 fn invalid(what: &str) -> HierarchyError {

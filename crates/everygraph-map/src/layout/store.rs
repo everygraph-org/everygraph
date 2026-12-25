@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! [`store`] and [`StoredLayout`]: the layout as a result of the graph file
+//! (`docs/spec/eg-layout.md`).
+
+use everygraph_community::hierarchy::HierarchyError;
+use everygraph_community::map::StoredMap;
+use everygraph_core::{ByteSink, ByteSource, Memory, NodeArray};
+use everygraph_format::container::{
+    Container, ContainerError, GraphIdentity, Provenance, ResultKey, StoredResult, Value, Writer,
+};
+
+use super::build::Layout;
+use super::{Disc, array, invalid, whole_mut};
+
+/// The operation of the result (`results/layout/<key>`).
+pub const OPERATION: &str = "layout";
+/// The version of the bytes and of the algorithm that fills them, in the key.
+pub const VERSION: u32 = 1;
+
+/// The parameter of the key that names the map tree.
+pub(super) const TREE: &str = "tree";
+const DISCS: &str = "discs";
+const RADIUS: &str = "radius";
+const PLACES: &str = "places";
+/// The parts of the map tree that a layout is a function of, beside the graph.
+const INPUTS: [&str; 7] = [
+    "parent",
+    "nodes",
+    "volume",
+    "membership",
+    "siblings.index",
+    "siblings.data",
+    "siblings.events",
+];
+
+/// The key of the layout of the map tree stored under `tree`, on the graph `graph`.
+///
+/// # Errors
+///
+/// None in practice: the names are valid.
+pub fn key(graph: GraphIdentity, tree: &ResultKey) -> Result<ResultKey, ContainerError> {
+    ResultKey::new(graph, OPERATION, VERSION, true)?.with(TREE, &tree.section_name()?)
+}
+
+/// Stores `layout`, made by [`build`](super::build) of `tree`, as the result of `key`
+/// with the record `about`; one stored under `key` is replaced. Nothing is stored until
+/// the writer commits: a run that stops before leaves the file as it was.
+///
+/// # Errors
+///
+/// The errors of the writer. One found after the first write poisons it.
+pub fn store<S: ByteSource, K: ByteSink>(
+    writer: &mut Writer<K>,
+    key: &ResultKey,
+    about: &Provenance,
+    tree: &StoredMap<'_, S>,
+    layout: &Layout,
+) -> Result<(), HierarchyError> {
+    let mut about = about.clone();
+    about.inputs.extend(tree.inputs(&INPUTS));
+    let head = [layout.discs.len() as u64, layout.position.len() as u64];
+    writer.add_result(key, &about, &head)?;
+    let places = layout.position.iter().map(|&at| layout.places[at as usize]);
+    let written = writer
+        .add_result_part(key, DISCS, layout.discs.iter().flatten().copied())
+        .and_then(|_| writer.add_result_part(key, RADIUS, layout.radius.iter().copied()))
+        .and_then(|_| writer.add_result_part(key, PLACES, places.flatten()));
+    if written.is_err() {
+        writer.poison();
+    }
+    Ok(written.map(drop)?)
+}
+
+/// A layout found in a graph file.
+#[derive(Debug)]
+pub struct StoredLayout<'f, S> {
+    file: &'f Container<S>,
+    root: StoredResult<'f, S>,
+    regions: u32,
+    nodes: u32,
+}
+
+impl<'f, S: ByteSource> StoredLayout<'f, S> {
+    /// The layout stored under `key` ([`key`]); `None` when there is none for this graph.
+    ///
+    /// # Errors
+    ///
+    /// [`HierarchyError::Invalid`] for parts that are missing, of another type or of the
+    /// wrong length; the file's errors.
+    pub fn find(file: &'f Container<S>, key: &ResultKey) -> Result<Option<Self>, HierarchyError> {
+        match file.find_result(key)? {
+            Some(root) => Self::of(file, root).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) fn of(
+        file: &'f Container<S>,
+        root: StoredResult<'f, S>,
+    ) -> Result<Self, HierarchyError> {
+        let mut head = [0_u64; 2];
+        if root.len() != 2 {
+            return Err(invalid("its root does not hold the regions and the nodes"));
+        }
+        root.read(0, &mut head)?;
+        let [regions, nodes] = head.map(u32::try_from);
+        let (Ok(regions), Ok(nodes)) = (regions, nodes) else {
+            return Err(invalid("too many regions or nodes"));
+        };
+        let found = Self {
+            file,
+            root,
+            regions,
+            nodes,
+        };
+        for (part, len) in [
+            (DISCS, 3 * u64::from(regions)),
+            (RADIUS, regions.into()),
+            (PLACES, 2 * u64::from(nodes)),
+        ] {
+            if found.part(part)?.len() != len {
+                return Err(invalid(&format!("the part {part} is of another length")));
+            }
+        }
+        Ok(found)
+    }
+
+    fn part(&self, name: &str) -> Result<StoredResult<'f, S>, HierarchyError> {
+        let part = self.file.result_part(&self.root, name)?;
+        part.filter(|p| p.value_type() == f32::TYPE)
+            .ok_or_else(|| invalid(&format!("no part {name} of 32-bit floats")))
+    }
+
+    /// The number of regions.
+    #[must_use]
+    pub fn regions(&self) -> u32 {
+        self.regions
+    }
+
+    /// The number of nodes.
+    #[must_use]
+    pub fn nodes(&self) -> u32 {
+        self.nodes
+    }
+
+    /// The disc of each region in its parent's unit disc; the root's is the unit disc.
+    ///
+    /// # Errors
+    ///
+    /// The file's errors and the budget's.
+    pub fn discs(&self, memory: &Memory) -> Result<NodeArray<Disc>, HierarchyError> {
+        self.rows(DISCS, self.regions, memory)
+    }
+
+    /// The radius of the nodes of each leaf in the leaf's unit disc; 0 for a region that
+    /// is no leaf.
+    ///
+    /// # Errors
+    ///
+    /// As [`discs`](Self::discs).
+    pub fn radius(&self, memory: &Memory) -> Result<NodeArray<f32>, HierarchyError> {
+        let mut out = array(memory, "stored layout", self.regions as usize, |_| 0.0)?;
+        self.part(RADIUS)?.read(0, whole_mut(&mut out))?;
+        Ok(out)
+    }
+
+    /// The centre of each node in its leaf's unit disc.
+    ///
+    /// # Errors
+    ///
+    /// As [`discs`](Self::discs).
+    pub fn places(&self, memory: &Memory) -> Result<NodeArray<[f32; 2]>, HierarchyError> {
+        self.rows(PLACES, self.nodes, memory)
+    }
+
+    /// Part `name`, `rows` rows of `N` values.
+    fn rows<const N: usize>(
+        &self,
+        name: &str,
+        rows: u32,
+        memory: &Memory,
+    ) -> Result<NodeArray<[f32; N]>, HierarchyError> {
+        let mut out = array(memory, "stored layout", rows as usize, |_| [0.0; N])?;
+        self.part(name)?
+            .read(0, whole_mut(&mut out).as_flattened_mut())?;
+        Ok(out)
+    }
+}
