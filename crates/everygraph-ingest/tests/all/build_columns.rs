@@ -676,8 +676,9 @@ impl Progress for Planned {
     }
 }
 
-/// The smallest ledger at which the stages of `needs` fit, and the ledgers above it, up
-/// to `top`, where the blocks of out-lists in flight of a stage change.
+/// The smallest ledger at which the stages of `needs` fit, and ledgers above it, up to
+/// `top`, where the blocks of out-lists in flight of a stage change: at least one of each
+/// group of changes that lie close together.
 fn planned_least(needs: &dyn Fn(u64) -> BuildNeeds, top: u64) -> (u64, Vec<u64>) {
     let fits = |ledger| stage_peak(&needs(ledger)) <= ledger;
     let (mut below, mut above) = (0, top);
@@ -696,8 +697,8 @@ fn planned_least(needs: &dyn Fn(u64) -> BuildNeeds, top: u64) -> (u64, Vec<u64>)
         let blocks = stages.filter(|n| n.name == "out-lists in flight");
         blocks.map(|n| n.least).collect()
     };
-    // The blocks in flight never fall as the ledger grows: a change between two
-    // ledgers is found by halving.
+    // A change between two ledgers is found by halving. Near a change the blocks in
+    // flight can fall and rise again as the ledger grows: one change of these is found.
     let mut switches = Vec::new();
     let mut spans = vec![(above, in_flight(above), top, in_flight(top))];
     while let Some((lo, at_lo, hi, at_hi)) = spans.pop() {
@@ -731,10 +732,11 @@ enum Added {
 /// the time in column 3, as `weight` and `time` say), and the in-adjacency added to it
 /// on `threads` threads within ledgers its own plan derives ([`Planned`]): one byte
 /// below the smallest ledger that plan fits it is refused at the cut; at that ledger,
-/// and at each ledger above it where the blocks in flight change and a byte below, it
-/// completes, with the bytes of an addition with no limit, on a sink held in memory and on
-/// one that is not (whose blocks in flight hold their records too). Returns that smallest ledger on the sink in memory, and the file
-/// without the in-adjacency.
+/// and at each ledger above it where [`planned_least`] finds that the blocks in flight
+/// change, and a byte below, it completes, with the bytes of an addition with no limit, on
+/// a sink held in memory and on one that is not (whose blocks in flight hold their records
+/// too). Returns that smallest ledger on the sink in memory, and the file without the
+/// in-adjacency.
 fn added_at_its_planned_least(
     text: &[u8],
     (weight, time): (bool, bool),
@@ -846,7 +848,7 @@ fn text_of(n: u64, f: &dyn Fn(u64) -> (u64, u64)) -> Vec<u8> {
 }
 
 /// The transposition, added alone, completes at the smallest ledger the plan of its cut
-/// fits and at every switch of its blocks in flight above it
+/// fits and at the switches of its blocks in flight that the search finds above it
 /// ([`added_at_its_planned_least`]), for 2,400,000 rows `8+s h` (`h` below 8, `s` below
 /// 300,000) and no column: eight in-lists of 300,000 nodes. The graph identity is computed
 /// from the out-adjacency alone, so the in-lists do not size it: the least is the same on 1
