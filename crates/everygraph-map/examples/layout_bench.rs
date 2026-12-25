@@ -198,8 +198,9 @@ fn phase<T>(name: &str, work: impl FnOnce(&Memory) -> T) -> T {
             }
             most.max(anonymous())
         });
+        let ended = Ended(&done);
         let made = work(&memory);
-        done.store(true, Ordering::Relaxed);
+        drop(ended);
         (made, watch.join().expect("the watch"))
     });
     println!(
@@ -208,6 +209,16 @@ fn phase<T>(name: &str, work: impl FnOnce(&Memory) -> T) -> T {
         ledger.peak(),
     );
     made
+}
+
+/// Tells the watch of a phase to stop, also when the phase panics: the scope would wait
+/// for it for ever.
+struct Ended<'a>(&'a AtomicBool);
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// The anonymous memory of the process now, 0 where the system does not say.

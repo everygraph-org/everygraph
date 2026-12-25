@@ -110,5 +110,4 @@ promise is restated with the product's numbers.
 ## Closed by
 
 #439 (ingest product) measures the build pipeline on Friendster, writing the default
-format, under the warm-up protocol, with bytes written and the drive's state; #836 (ingest buffers reserved)
-bounds the first pass's memory.
+format, under the warm-up protocol, with bytes written and the drive's state.

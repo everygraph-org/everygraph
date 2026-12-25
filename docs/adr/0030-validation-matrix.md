@@ -356,7 +356,6 @@ through the product. Above 2^27 nodes the `scale` subset has run once (explorato
 
 ## Closed by
 
-The F1 close (`docs/reports/F1.md`: the guarantees in every cell of the validation subset, 0 broken) met its first part; the rest: #702 (dictionary leftovers: no OOM under
-`MemoryMax` = the budget at every thread count); #566 (cgroup monitor: the monitor
+The F1 close (`docs/reports/F1.md`: the guarantees in every cell of the validation subset, 0 broken) met its first part; the rest: #566 (cgroup monitor: the monitor
 and the peaks of macOS and Windows); #447
 (the resident share's three ways); #451 (the official runs of the paired-round gate and the references).
