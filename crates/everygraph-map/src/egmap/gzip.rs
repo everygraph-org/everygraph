@@ -41,6 +41,8 @@ pub(super) fn decompress(data: &[u8], cap: usize, what: &str) -> Result<Vec<u8>,
     if !decoder.into_inner().is_empty() {
         return Err(malformed(format!("{what}: bytes follow the gzip member")));
     }
+    // Reading to the end grew it past its bytes.
+    out.shrink_to_fit();
     Ok(out)
 }
 

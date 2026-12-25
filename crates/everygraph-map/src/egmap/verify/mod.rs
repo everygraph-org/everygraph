@@ -9,11 +9,15 @@ mod layers;
 mod measures;
 mod regions;
 
+use measures::{Joined, MAX_RANKS};
+
 use everygraph_core::rng::mix64;
-use everygraph_core::{ByteSource, Memory, MemoryKind, NodeArray, index, usize_of};
+use everygraph_core::{
+    ByteSource, Memory, MemoryKind, NodeArray, Reservation, index, usize_of, widen,
+};
 
 use super::census::{Census, CensusReport};
-use super::metadata::LayoutKind;
+use super::metadata::{LayoutKind, Measure, MeasureKind};
 use super::read::{ArrayReader, MapReader};
 use super::sections::Section;
 use super::tile::{Region as Drawn, covers, inside};
@@ -84,36 +88,48 @@ impl Bits {
     }
 }
 
-/// The dense arrays of the check: 80 bytes per region, and 36 bytes and a bit per node,
-/// the census's 32 of each included.
+/// The most arrays that the check reads side by side, each through a cache of one chunk.
+const READERS: u64 = 10;
+
+/// What the check keeps: 80 bytes per region, and 36 bytes and a bit per node, the
+/// census's 32 of each included; 128 bytes for each child that one parent may have in the
+/// matrix; and the chunks of the arrays that it reads side by side.
 struct Dense {
     census: Census,
     regions: NodeArray<Region>,
     /// The map position of each node.
     position: NodeArray<u32>,
     bits: Bits,
+    joined: NodeArray<Joined>,
+    _chunks: Reservation,
 }
 
 impl Dense {
-    /// Reserves all of it, known from the section table alone: a budget below it is
+    /// Reserves all of it, known from the tables of arrays alone: a budget below it is
     /// refused with the whole size.
-    fn new(memory: &Memory, info: &MapInfo) -> Result<Self, EgmapError> {
+    fn new(memory: &Memory, info: &MapInfo, sections: &[Section]) -> Result<Self, EgmapError> {
         const PURPOSE: &str = "the check of a map";
         let words = info.nodes.div_ceil(64);
+        let matrix = sections.iter().any(|s| s.name == "matrix.pairs");
+        let children = info.regions.min(if matrix { MAX_RANKS.into() } else { 0 });
+        let chunk = sections.iter().map(|s| widen(s.chunk_bytes(0))).max();
+        let chunks = READERS * chunk.unwrap_or(0);
         let round = memory.pages().rounding();
         // The counts are below 2^32 (§ 1).
         let sizes = [
             NodeArray::<Region>::bytes_for(info.regions),
             NodeArray::<u32>::bytes_for(info.nodes),
             NodeArray::<u64>::bytes_for(words),
+            NodeArray::<Joined>::bytes_for(children),
         ];
         let own: u64 = sizes.iter().flatten().map(|&b| round.block(b)).sum();
-        let all = own + Census::bytes(info, round);
-        drop(
+        let all = own + Census::bytes(info, round) + chunks;
+        let reserve = |bytes| {
             memory
-                .reserve(PURPOSE, MemoryKind::Anonymous, all)
-                .map_err(|e| EgmapError::Memory(e.into()))?,
-        );
+                .reserve(PURPOSE, MemoryKind::Anonymous, bytes)
+                .map_err(|e| EgmapError::Memory(e.into()))
+        };
+        drop(reserve(all)?);
         let (regions, nodes) = (index(info.regions), index(info.nodes));
         Ok(Self {
             census: Census::new(memory, info)?,
@@ -125,6 +141,10 @@ impl Dense {
                 index(words),
                 |_| 0,
             )?),
+            joined: NodeArray::try_from_fn(memory, PURPOSE, index(children), |_| {
+                Joined::default()
+            })?,
+            _chunks: reserve(chunks)?,
         })
     }
 }
@@ -132,8 +152,18 @@ impl Dense {
 impl<S: ByteSource> MapReader<S> {
     /// Reads all of the file and checks every rule a reader can (§ 2.4); gives the
     /// census of the whole pyramid (§ 6), whose faults are not errors of the format.
-    /// It keeps 80 bytes per region, and 36 bytes and a bit per node, reserved through
-    /// `memory` before it reads the first tile, and reads the tiles twice.
+    ///
+    /// A map that passes is whole and agrees with itself where § 2.4 says so; it need not
+    /// be true. Nothing here has seen the graph: what the metadata claims of it, the
+    /// amounts of the measures and the values of the layers are the writer's. § 2.4 lists
+    /// what the arrays of a file may still say against one another, among them the
+    /// statistics of a layer's regions that have no children, and every `region.m2`.
+    ///
+    /// Through `memory`, before it reads the first tile, it reserves 80 bytes per region,
+    /// 36 bytes and a bit per node, 128 bytes for each of at most 65,535 regions in a map
+    /// with a matrix, and ten times the largest chunk of an array. Beside that it holds
+    /// one tile, or one chunk as it decodes, of at most 16 MiB (§ 9). It reads the tiles
+    /// twice.
     ///
     /// # Errors
     ///
@@ -143,7 +173,7 @@ impl<S: ByteSource> MapReader<S> {
     pub fn verify(&self, memory: &Memory) -> Result<CensusReport, EgmapError> {
         let info = self.info();
         let full = info.summary == 0;
-        let mut dense = Dense::new(memory, &info)?;
+        let mut dense = Dense::new(memory, &info, self.sections())?;
         self.check_regions(&mut dense.regions)?;
         if full && info.nodes > 0 {
             self.check_order(&mut dense)?;
@@ -153,6 +183,8 @@ impl<S: ByteSource> MapReader<S> {
             mut regions,
             position,
             mut bits,
+            mut joined,
+            _chunks,
         } = dense;
         let nested = self.metadata().source.layout == LayoutKind::NestedDiscs;
         self.for_each_tile(|t| {
@@ -198,7 +230,7 @@ impl<S: ByteSource> MapReader<S> {
             }
         }
         self.check_arrays(&regions)?;
-        self.check_measures(&regions)?;
+        self.check_measures(&regions, &mut joined)?;
         self.check_layers(&regions, &mut bits)?;
         let report = census.finish(self.zooms().1);
         if report.inconsistent > 0 {
@@ -250,7 +282,8 @@ impl<S: ByteSource> MapReader<S> {
         self.check_lists("matrix", info.regions, "pairs", |p, prev, pair| {
             let (i, j) = (pair >> 16, pair & 0xFFFF);
             let children = u64::from(regions[index(p)].children);
-            1 <= i && i < j && j <= children && prev.is_none_or(|q| q < pair)
+            let ranked = j <= children && children <= MAX_RANKS.into();
+            1 <= i && i < j && ranked && prev.is_none_or(|q| q < pair)
         })
     }
 
@@ -297,6 +330,39 @@ impl<S: ByteSource> MapReader<S> {
                     "measure {}: a link has other amounts from its two ends",
                     m.name
                 )));
+            }
+            self.check_directions(m)?;
+        }
+        Ok(())
+    }
+
+    /// The amounts of the links of `m` are of the pairs that `adjacency.dir` says there
+    /// are, or that an undirected graph has (§ 5.3).
+    fn check_directions(&self, m: &Measure) -> Result<(), EgmapError> {
+        if m.kind.element().is_none() {
+            return Ok(());
+        }
+        let mut dir = self.optional("adjacency.dir");
+        for (array, way) in [("links", 1), ("links.out", 1), ("links.in", 2)] {
+            let Some(mut links) = self.optional(&format!("measures.{}.{array}", m.name)) else {
+                continue;
+            };
+            if array != "links" && dir.is_none() {
+                continue;
+            }
+            let counted = m.kind == MeasureKind::Events;
+            for i in 0..links.count() {
+                let there = match &mut dir {
+                    Some(dir) => dir.get(i)? & way != 0,
+                    None => true,
+                };
+                let none = is_zero(links.bytes(i)?);
+                if if there { none && counted } else { !none } {
+                    return Err(malformed(format!(
+                        "measure {}: {array} has an amount of no pair, or a pair of no event",
+                        m.name
+                    )));
+                }
             }
         }
         Ok(())
@@ -469,4 +535,4 @@ fn is_zero(bytes: &[u8]) -> bool {
 }
 
 // The figures of the docs of `verify`.
-const _: () = assert!(size_of::<Region>() == 48);
+const _: () = assert!(size_of::<Region>() == 48 && size_of::<Joined>() == 128);

@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use everygraph_core::hex;
 use serde::de::{
@@ -737,6 +738,7 @@ struct At<'a> {
 impl<'a> At<'a> {
     fn new(place: &str, text: &'a str) -> Result<Self, EgmapError> {
         if !text.starts_with('{') {
+            let place = if place.is_empty() { "it" } else { place };
             return Err(malformed(format!("the metadata: {place} is not an object")));
         }
         Ok(Self {
@@ -929,7 +931,7 @@ fn parse_source(s: &At<'_>, info: &MapInfo) -> Result<Source, EgmapError> {
     } else {
         let mut steps = Vec::new();
         s.items("view", |step| {
-            steps.push(parse_step(step, summary)?);
+            steps.push(parse_step(step, summary, &(info.nodes..=nodes))?);
             Ok(())
         })?;
         if steps.is_empty() {
@@ -959,7 +961,8 @@ fn parse_source(s: &At<'_>, info: &MapInfo) -> Result<Source, EgmapError> {
     })
 }
 
-fn parse_step(text: &str, summary: bool) -> Result<Step, EgmapError> {
+/// A step of a view; a set of nodes has a count in `chosen`.
+fn parse_step(text: &str, summary: bool, chosen: &RangeInclusive<u64>) -> Result<Step, EgmapError> {
     let step = At::new("source.view", text)?;
     let (mut key, mut keys) = (String::new(), 0);
     each(text, |k, _| {
@@ -977,8 +980,13 @@ fn parse_step(text: &str, summary: bool) -> Result<Step, EgmapError> {
         "nodes" => Step::Nodes(step.text(&key)?),
         "node_set" => {
             let set = step.object(&key)?;
+            let nodes = set.count("nodes")?;
+            // The steps after it only take nodes away.
+            if !chosen.contains(&nodes) {
+                return Err(set.bad("nodes", "from the nodes of the map to those of the graph"));
+            }
             Step::NodeSet {
-                nodes: set.count("nodes")?,
+                nodes,
                 digest: set.digest("digest", summary)?,
             }
         }
@@ -1046,7 +1054,7 @@ fn is_column_type(text: &str) -> bool {
         text.strip_prefix(name)
             .and_then(|rest| rest.strip_suffix(close))
     };
-    let of = |digits: &str, range: std::ops::RangeInclusive<i128>| {
+    let of = |digits: &str, range: RangeInclusive<i128>| {
         decimal(digits).is_some_and(|v| range.contains(&v))
     };
     let is_decimal = |name: &str, most: i128| {

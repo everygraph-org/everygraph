@@ -72,7 +72,8 @@ struct Open {
 }
 
 /// Writes a map file into a sink (§ 2.3). Tiles come first, in increasing tile id;
-/// then arrays, one at a time; then [`finish`](Self::finish).
+/// then arrays, one at a time; then [`finish`](Self::finish). After a call that fails,
+/// every later one is refused: what is in the sink then is no map.
 #[derive(Debug)]
 pub struct MapWriter<K: ByteSink> {
     sink: K,
@@ -84,6 +85,7 @@ pub struct MapWriter<K: ByteSink> {
     tile_bytes: u64,
     sections: Vec<Section>,
     open: Option<Open>,
+    failed: bool,
 }
 
 /// The largest leaf directory, in entries: at most 15 bytes each, so a leaf always
@@ -115,7 +117,20 @@ impl<K: ByteSink> MapWriter<K> {
             tile_bytes: 0,
             sections: Vec::new(),
             open: None,
+            failed: false,
         })
+    }
+
+    fn attempt<T>(
+        &mut self,
+        call: impl FnOnce(&mut Self) -> Result<T, EgmapError>,
+    ) -> Result<T, EgmapError> {
+        if self.failed {
+            return Err(invalid("an earlier call failed"));
+        }
+        let result = call(self);
+        self.failed = result.is_err();
+        result
     }
 
     /// Encodes, compresses and appends `tile`.
@@ -127,6 +142,10 @@ impl<K: ByteSink> MapWriter<K> {
     /// array; [`EgmapError::Write`] or [`EgmapError::Memory`] from the sink and the
     /// budget.
     pub fn add_tile(&mut self, tile: &Tile) -> Result<(), EgmapError> {
+        self.attempt(|w| w.tile(tile))
+    }
+
+    fn tile(&mut self, tile: &Tile) -> Result<(), EgmapError> {
         if !self.sections.is_empty() || self.open.is_some() {
             return Err(invalid("tiles come before the arrays"));
         }
@@ -164,29 +183,31 @@ impl<K: ByteSink> MapWriter<K> {
     /// # Errors
     ///
     /// [`EgmapError::Invalid`] if the name is not valid or taken, if an array is
-    /// still open, or if a chunk would decode to more than 1 MiB.
+    /// still open, or if a chunk would decode to less than 1 KiB or more than 1 MiB.
     pub fn begin_array(
         &mut self,
         name: &str,
         element: Element,
         chunk: u32,
     ) -> Result<(), EgmapError> {
-        if self.open.is_some() {
-            return Err(invalid("an array is still open"));
-        }
-        if !sections::valid_name(name)
-            || element == Element::Table
-            || sections::FAMILIES.contains(&name)
-            || self.sections.iter().any(|s| s.name == name)
-        {
-            return Err(invalid(format!("{name:?} is not a free section name")));
-        }
-        self.begin(name, element, chunk)
+        self.attempt(|w| {
+            if w.open.is_some() {
+                return Err(invalid("an array is still open"));
+            }
+            if !sections::valid_name(name)
+                || element == Element::Table
+                || sections::FAMILIES.contains(&name)
+                || w.sections.iter().any(|s| s.name == name)
+            {
+                return Err(invalid(format!("{name:?} is not a free section name")));
+            }
+            w.begin(name, element, chunk)
+        })
     }
 
     fn begin(&mut self, name: &str, element: Element, chunk: u32) -> Result<(), EgmapError> {
-        if chunk == 0 || usize_of(chunk).saturating_mul(element.width()) > MAX_DECODED_BYTES {
-            return Err(invalid("a chunk holds 1 value to 1 MiB"));
+        if !sections::CHUNK_BYTES.contains(&usize_of(chunk).saturating_mul(element.width())) {
+            return Err(invalid("a chunk decodes to 1 KiB to 1 MiB"));
         }
         let mut index = SegVec::new(&self.memory, "map chunk index");
         index.try_push(0)?;
@@ -210,9 +231,13 @@ impl<K: ByteSink> MapWriter<K> {
     /// # Errors
     ///
     /// [`EgmapError::Invalid`] if no array is open, the values are of another type, or
-    /// one breaks § 1 (a float that is not finite or is −0.0, too long a decimal); [`EgmapError::Write`] or
-    /// [`EgmapError::Memory`] from the sink and the budget.
+    /// one breaks § 1 (a float that is not finite or is −0.0, too long a decimal);
+    /// [`EgmapError::Write`] or [`EgmapError::Memory`] from the sink and the budget.
     pub fn write_values(&mut self, values: Values<'_>) -> Result<(), EgmapError> {
+        self.attempt(|w| w.values(values))
+    }
+
+    fn values(&mut self, values: Values<'_>) -> Result<(), EgmapError> {
         let open = self
             .open
             .as_mut()
@@ -254,7 +279,7 @@ impl<K: ByteSink> MapWriter<K> {
     ///
     /// [`EgmapError::Invalid`] if no array is open; [`EgmapError::Write`] from the sink.
     pub fn end_array(&mut self) -> Result<(), EgmapError> {
-        let section = self.end()?;
+        let section = self.attempt(Self::end)?;
         self.sections.push(section);
         Ok(())
     }
@@ -322,6 +347,11 @@ impl<K: ByteSink> MapWriter<K> {
     /// it, or the directory cannot fit the first 16 KiB; [`EgmapError::Write`] from the
     /// sink.
     pub fn finish(mut self, metadata: &Metadata) -> Result<K, EgmapError> {
+        self.attempt(|w| w.close(metadata))?;
+        Ok(self.sink)
+    }
+
+    fn close(&mut self, metadata: &Metadata) -> Result<(), EgmapError> {
         if self.open.is_some() {
             return Err(invalid("an array is still open"));
         }
@@ -373,9 +403,11 @@ impl<K: ByteSink> MapWriter<K> {
         head.extend_from_slice(&header.encode());
         head.extend_from_slice(&root);
         head.extend_from_slice(&table);
+        // The head makes the file a map: all that it points to is durable before it.
+        self.sink.sync()?;
         self.sink.write_at(0, &head)?;
         self.sink.sync()?;
-        Ok(self.sink)
+        Ok(())
     }
 
     /// Writes the leaf directories at the current offset, if any are needed, and gives

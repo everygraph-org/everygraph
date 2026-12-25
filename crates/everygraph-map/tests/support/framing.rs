@@ -5,8 +5,8 @@
 
 use everygraph_map::egmap::{Node, Tile};
 
-use super::fixtures::{full, small};
-use super::map::summary;
+use super::fixtures::{Refused, full, small};
+use super::map::{chunk_of, summary};
 use super::raw::{Entry, Raw, directory, gzip, plain_directory, region};
 
 /// `file` with another root directory (gzip) and other leaves (gzip, one after the other),
@@ -55,7 +55,7 @@ fn holding_its_length(entries: impl Fn(u64) -> Vec<Entry>) -> Vec<u8> {
 }
 
 /// As [`refused`](super::fixtures::refused).
-pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
+pub fn refused() -> Refused {
     let small = Raw::of(&small(), 5);
     let file = small.build();
     let mut out = directories(&small, &file);
@@ -66,8 +66,6 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
     out.extend(tiles(&small));
     out
 }
-
-type Refused = Vec<(String, &'static str, Vec<u8>)>;
 
 /// The root directory.
 fn directories(small: &Raw, file: &[u8]) -> Refused {
@@ -85,7 +83,7 @@ fn directories(small: &Raw, file: &[u8]) -> Refused {
     edited("equal-ids", "ids do not increase", &|e| e[1].0 = e[0].0);
     edited("tile-of-0-bytes", "entry of 0 bytes", &|e| e[1].2 = 0);
     edited("no-first-offset", "has no offset", &|e| e[0].3 = u64::MAX);
-    edited("whole-shared-bytes", "share or skip bytes", &|e| {
+    edited("whole-shared-bytes", "tiles share or skip bytes", &|e| {
         (e[1].2, e[1].3) = (e[0].2, e[0].3);
     });
     let mut plain = |name: &str, what, bytes: &[u8]| {
@@ -98,7 +96,7 @@ fn directories(small: &Raw, file: &[u8]) -> Refused {
     let mut large = vec![2];
     large.extend([0xFF; 9]);
     large.extend([1, 1, 1, 1, 1, 1, 1, 0]);
-    plain("id-past-64-bits", "a tile id does not fit", &large);
+    plain("id-past-64-bits", "tile id does not fit in 64 bits", &large);
     out
 }
 
@@ -113,7 +111,7 @@ fn leaves(small: &Raw, file: &[u8]) -> Refused {
     };
     raw(
         "leaves-past-64-bits",
-        "leaf directories share or skip bytes",
+        "leaf directories",
         &[(0, 0, u64::MAX, 0), (1, 0, 2, u64::MAX)],
         &[0],
     );
@@ -212,14 +210,14 @@ fn head(file: &[u8]) -> Refused {
     };
     edited("no-magic", "no PMTiles header", &|f| f[0] = b'p');
     edited("pmtiles-2", "version other than 3", &|f| f[7] = 2);
-    edited("not-clustered", "not a map", &|f| f[96] = 0);
-    edited("contents-shared", "stores each tile once", &|f| f[88] -= 1);
+    edited("not-clustered", "order", &|f| f[96] = 0);
+    edited("contents-shared", "contents differ", &|f| f[88] -= 1);
     edited("zoom-17", "at most 0 to 16", &|f| f[101] = 17);
     edited("zooms-backwards", "at most 0 to 16", &|f| {
         f[100] = f[101] + 1;
     });
-    edited("root-elsewhere", "must follow the header", &|f| f[8] += 1);
-    let what = "must follow the header";
+    edited("root-elsewhere", "root directory must", &|f| f[8] += 1);
+    let what = "root directory must";
     edited("root-of-0-bytes", what, &|f| put(f, 16, 0));
     edited("root-past-the-head", what, &|f| put(f, 16, 16_384 - 126));
     edited("root-past-64-bits", what, &|f| put(f, 16, u64::MAX));
@@ -234,23 +232,29 @@ fn head(file: &[u8]) -> Refused {
         put(f, 32, 1 << 60);
     });
     // Refused from its length, whatever its bytes are.
-    edited("metadata-past-the-cap", "larger than its cap", &|f| {
+    edited("metadata-past-the-cap", "cap", &|f| {
         f.resize(metadata.start + (1 << 20) + 8192, 0);
         put(f, 32, (1 << 20) + 8192);
     });
-    edited("no-section-table", "without a map section table", &|f| {
+    edited("no-section-table", "not a map", &|f| {
         f[table] = b'e';
     });
-    edited("section-table-2", "section table version 2", &|f| {
+    edited("section-table-2", "version 2", &|f| {
         f[table + 8] = 2;
     });
-    edited("reserved-bytes", "table bytes are not zero", &|f| {
+    edited("reserved-bytes", "reserved", &|f| {
         f[table + 47] = 1;
     });
     edited("no-region", "counts no region", &|f| put(f, table + 24, 0));
     edited("names-backwards", "not in increasing order", &|f| {
         let (a, b) = f[table + 48..table + 176].split_at_mut(64);
         a.swap_with_slice(b);
+    });
+    // The chunk of the first array, at 36 of its entry.
+    edited("chunk-below-1-kib", "1 KiB to 1 MiB", &|f| {
+        let width = [1, 2, 4, 8, 4, 4, 8, 8, 64, 16, 32][usize::from(f[table + 80]) - 1];
+        let chunk = chunk_of(width, 0) - 1;
+        f[table + 84..table + 88].copy_from_slice(&chunk.to_le_bytes());
     });
     edited("whole-tile-counts", "account for every tile", &|f| {
         for at in [72, 80, 88] {
@@ -267,10 +271,14 @@ fn head(file: &[u8]) -> Refused {
         .unwrap();
     let at = |i: usize| u64::from_le_bytes(file[i..i + 8].try_into().unwrap()) as usize;
     let end = at(entry + 48) + at(entry + 56);
-    let first = end - 8 * (at(entry + 40).div_ceil(5) + 1);
-    edited("whole-chunk-of-no-bytes", "does not increase", &|f| {
-        put(f, first + 8, 0);
-    });
+    let first = end - 8 * (at(entry + 40).div_ceil(chunk_of(4, 0) as usize) + 1);
+    edited(
+        "whole-chunk-of-no-bytes",
+        "the chunk index does not increase",
+        &|f| {
+            put(f, first + 8, 0);
+        },
+    );
     edited("whole-chunks-after-a-gap", "do not fill it", &|f| {
         put(f, first, 1);
     });
@@ -295,13 +303,9 @@ fn cut(small: &Raw) -> Refused {
         f
     };
     [
-        ("cut-in-the-header", "no PMTiles header", cut(126)),
+        ("cut-in-the-header", "PMTiles header", cut(126)),
         ("cut-after-the-header", "directory lies outside", cut(127)),
-        (
-            "cut-in-the-table",
-            "without a map section table",
-            cut(table + 7),
-        ),
+        ("cut-in-the-table", "section table", cut(table + 7)),
         ("cut-after-its-head", "does not end within", cut(table + 48)),
     ]
     .map(|(name, what, file)| (name.into(), what, file))
@@ -344,14 +348,21 @@ fn tiles(small: &Raw) -> Refused {
         tile.labels[0].z_off = 9;
         *t = tile.encode().unwrap();
     });
-    edited("tile-region-past-the-table", "does not have", &|t| {
-        let mut tile = Tile::decode(t).unwrap();
-        tile.regions.last_mut().unwrap().id = 1 << 20;
-        *t = tile.encode().unwrap();
-    });
-    // The first block is of regions: its rows are at 52, the strings are the last.
+    edited(
+        "tile-region-past-the-table",
+        "the map does not have",
+        &|t| {
+            let mut tile = Tile::decode(t).unwrap();
+            tile.regions.last_mut().unwrap().id = 1 << 20;
+            *t = tile.encode().unwrap();
+        },
+    );
+    // The first block is of regions: its rows are at 52, its length at 56 and its body at
+    // 64; the strings are the last.
     edited("tile-block-rows", "the length its rows give", &|t| {
-        t[52] += 1;
+        let len = usize::from(t[56]) + 256 * usize::from(t[57]);
+        t.splice(64 + len..64 + len, [0; 8]);
+        t[56..58].copy_from_slice(&(len as u16 + 8).to_le_bytes());
     });
     edited("tile-strings-length", "the length its strings give", &|t| {
         let mut tile = Tile::decode(t).unwrap();
@@ -363,10 +374,10 @@ fn tiles(small: &Raw) -> Refused {
         t[len] += 8;
         t.extend([0; 8]);
     });
-    edited("tile-reserved-bytes", "header bytes are not zero", &|t| {
+    edited("tile-reserved-bytes", "reserved", &|t| {
         t[9] = 1;
     });
-    edited("tile-block-of-nothing", "a tile block of 0 rows", &|t| {
+    edited("tile-block-of-nothing", "block of 0 rows", &|t| {
         t[52] = 0;
     });
     edited("tile-past-the-cap", "more than 1048576 bytes", &|t| {
@@ -397,7 +408,7 @@ fn tiles(small: &Raw) -> Refused {
     nodes.tiles[0].1 = tile.encode().unwrap();
     out.push((
         "whole-summary-with-a-node".into(),
-        "holds no nodes",
+        "a summary map holds no nodes",
         nodes.build(),
     ));
     out

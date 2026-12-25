@@ -29,18 +29,20 @@ fn every_fixture_opens_and_passes_the_whole_file_check() {
 
 #[test]
 fn every_map_that_breaks_a_rule_is_refused_by_its_name() {
+    let mut wrong = Vec::new();
     for (name, what, file) in refused_maps() {
-        let on_open = !name.starts_with("whole-");
-        let error = match open(file) {
-            Ok(_) if on_open => panic!("{name}: opened"),
-            Ok(reader) => reader.verify(&bounded()).expect_err(&name),
-            Err(e) => {
-                assert!(on_open, "{name}: refused on open: {e}");
-                e
-            }
+        let (on_open, error) = match open(file) {
+            Ok(reader) => (false, reader.verify(&bounded()).err()),
+            Err(e) => (true, Some(e)),
         };
-        assert!(error.to_string().contains(what), "{name}: {error}");
+        let said = error.map_or("it passed".into(), |e| e.to_string());
+        if on_open == name.starts_with("whole-") || !said.contains(what) {
+            wrong.push(format!(
+                "{name}: wanted {what:?}, on open {on_open}: {said}"
+            ));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -53,7 +55,7 @@ fn the_metadata_reads_back_as_it_was_written() {
         let check = |map: &Map| {
             let reader = open(map.write(50)).unwrap();
             assert_eq!(reader.metadata(), &map.metadata);
-            assert_eq!(reader.metadata().unknown(), Vec::<String>::new());
+            assert_eq!(reader.unknown(), Vec::<String>::new());
             reader.metadata().clone()
         };
         let kept = check(&map);
@@ -168,7 +170,7 @@ fn names_to_come_are_left_out_and_said() {
     let reader = open(fixture("later")).unwrap();
     let m = reader.metadata();
     assert_eq!(
-        m.unknown(),
+        reader.unknown(),
         [
             "view: unit days",
             "view: step sample",
@@ -179,6 +181,8 @@ fn names_to_come_are_left_out_and_said() {
             "layer l3: type timestamp[us]",
             "layer l4: origin oracle",
             "layer l5: outside values of type list(int8)",
+            "layer l99: arrays without a description",
+            "measure m9: arrays without a description",
         ]
     );
     // The partners follow the main measure, which is not known: they are not used, and
@@ -201,14 +205,18 @@ fn the_names_of_groups_are_their_values() {
     let map = grouped();
     let reader = open(map.write(5)).unwrap();
     let mut long = 0;
-    let mut named = 0;
+    let (mut named, mut empty) = (0, 0);
     for (i, &k) in (0..).zip(map.clone().u8s("regions.kind").iter()) {
-        let name = reader.region_name(i).unwrap().unwrap();
-        assert!(k == 6 || name.is_empty(), "region {i}: {name}");
+        // A group of the empty text has a name, which is empty; a region of another kind
+        // has none.
+        let name = reader.region_name(i).unwrap();
+        assert_eq!(name.is_some(), k == 6, "region {i}: {name:?}");
+        let name = name.unwrap_or_default();
         long += u32::from(name.len() == 1024);
         named += u32::from(name == "Zürich");
+        empty += u32::from(k == 6 && name.is_empty());
     }
-    assert!(long > 0 && named > 0, "{long} {named}");
+    assert!(long > 0 && named > 0 && empty > 0, "{long} {named} {empty}");
     let none = open(fixture("directed")).unwrap();
     assert_eq!(none.region_name(1).unwrap(), None);
     refused(reader.region_name(u32::MAX), "no value");

@@ -191,19 +191,28 @@ fn sizes_the_file_cannot_hold_are_refused_before_they_are_allocated() {
         );
     }
     let positions = entry(b"positions");
-    refused(open_with(&put(positions + 56, u64::MAX / 2)), "§ 5.1");
+    refused(
+        open_with(&put(positions + 56, u64::MAX / 2)),
+        "outside the file",
+    );
     refused(open_with(&put(32, 1 << 60)), "");
     // The one chunk of a second-level table: a length past the file, more entries than
     // its bytes, and more than a table holds.
     let layers = entry(b"layers");
-    refused(open_with(&put(layers + 56, u64::MAX / 2)), "§ 5.1");
+    refused(
+        open_with(&put(layers + 56, u64::MAX / 2)),
+        "outside the file",
+    );
     refused(open_with(&put(layers + 40, 16_384)), "a chunk is short");
     refused(open_with(&put(layers + 40, 16_385)), "not one chunk");
-    refused(open_with(&put(layers + 40, u64::MAX)), "§ 5.1");
+    refused(
+        open_with(&put(layers + 40, u64::MAX)),
+        "shorter than its chunk index",
+    );
     refused(open_with(&put(layers + 40, 0)), "not one chunk");
     refused(
         open_with(&|f| f[layers + 36..layers + 40].copy_from_slice(&16_385_u32.to_le_bytes())),
-        "§ 5.1",
+        "1 KiB to 1 MiB",
     );
     refused(open_with(&|f| f[80] ^= 1), "");
     assert!(matches!(
@@ -271,8 +280,8 @@ fn a_map_of_more_arrays_than_the_head_lists_reads_back() {
     let reader = open(many().write(4)).unwrap();
     assert!(reader.sections().len() > 16_384 / 64);
     let last = reader.section("layers.l59.node").unwrap();
-    assert_eq!(reader.chunk(last, 2).unwrap(), [67]);
-    assert!(matches!(reader.chunk(last, 3), Err(EgmapError::Invalid(_))));
+    assert_eq!(reader.chunk(last, 0).unwrap().last(), Some(&67));
+    assert!(matches!(reader.chunk(last, 1), Err(EgmapError::Invalid(_))));
     reader.verify(&bounded()).unwrap();
 }
 

@@ -3,7 +3,11 @@
 //! The maps that every reader opens, and those that every reader refuses: for the tests,
 //! and for `tools/check_egmap_readers.py` through the example `egmap_sample`.
 
-use everygraph_map::egmap::{LayerType, Node, Origin, Region, RegionKind, Tile};
+use std::iter::repeat_n;
+
+use everygraph_map::egmap::{
+    LayerType, Measure, MeasureKind, Node, Origin, Region, RegionKind, Tile,
+};
 use serde_json::{Value, json};
 
 use super::framing;
@@ -94,6 +98,28 @@ pub fn small() -> Map {
     map
 }
 
+/// A root over 1,500 communities of three nodes: arrays of several of the least chunks.
+pub fn siblings() -> Map {
+    let mut rows = vec![(0, RegionKind::Root, 4500)];
+    rows.extend(repeat_n((0, RegionKind::Community, 3), 1500));
+    let mut map = bare(&rows);
+    let names: Vec<String> = (0..1501).map(|i| format!("№ {i}")).collect();
+    set_names(&mut map, &names);
+    let ages = |p: u64| (p % 11 != 4).then_some((p * 7919 % 1000) as i64 - 300);
+    add_numbers(
+        &mut map,
+        "l1",
+        LayerType::Float32,
+        outside(),
+        ages,
+        &[-300, 0, 500],
+    );
+    add_category(&mut map, "l2", outside(), |p| {
+        Some(["b", "a", "b"][p as usize % 3])
+    });
+    map
+}
+
 /// More arrays than the first 16 KiB can list.
 pub fn many() -> Map {
     let mut map = bare(&[(0, RegionKind::Root, 9), (0, RegionKind::Community, 9)]);
@@ -120,7 +146,11 @@ pub fn many() -> Map {
 /// The maps that a reader of 1.0 opens.
 pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     let mut full = Raw::of(&full(), 7)
-        .json(|m| m["time"] = json!({"unit": "days", "buckets": [1, 2]}))
+        .json(|m| {
+            m["time"] = json!({"unit": "days", "buckets": [1, 2]});
+            m["layers"]["l7"]["approximate"] = true.into();
+            m["layers"]["l12"]["approximate"] = false.into();
+        })
         .with("attributes.age", 1, Some("attributes"))
         .with("time.events", 1, Some("time"))
         .with("search.tokens", 1, None);
@@ -142,6 +172,7 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         ("summary-of-a-view", summary(directed(), 3).write(7)),
         ("later", later().build()),
         ("many", many().write(4)),
+        ("siblings", siblings().write(1)),
         ("leaves", empty_tiles(70_000).write(1024)),
         ("two-levels", two_levels.build()),
         ("deep", chain(255).write(100)),
@@ -186,6 +217,10 @@ pub fn later() -> Raw {
     raw.with("search.index", 200, None)
         .with("measures.m1.quantiles", 201, Some("measures"))
         .with("layers.l3.node.more", 202, Some("layers"))
+        // Arrays that the metadata does not describe.
+        .with("measures.m9.internal", 1, Some("measures"))
+        .with("layers.l99.hist", 203, Some("layers"))
+        .with("layers.l99.node", 1, Some("layers"))
         .with("glyphs", 1, None)
         .with("icons.shape", 1, Some("icons"))
 }
@@ -197,20 +232,47 @@ pub fn uncover(t: &mut Tile) {
     t.cover = 0;
 }
 
-/// The maps that every reader refuses, each with a part of the Rust reader's message:
-/// a rule that the open checks unless the name starts with `whole-`, which only the
-/// whole-file check sees.
-pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
-    let mut out: Vec<(String, &'static str, Vec<u8>)> = Vec::new();
+/// A name, a part of the error, and the file.
+pub type Refused = Vec<(String, &'static str, Vec<u8>)>;
+
+/// The maps that every reader refuses, each with words that every reader's error holds
+/// and that name the rule: one that the open checks unless the name starts with `whole-`,
+/// which only the whole-file check sees. Each map keeps the other rules.
+pub fn refused() -> Refused {
+    let mut out = Refused::new();
     let small = Raw::of(&small(), 5);
     let directed = Raw::of(&directed(), 64);
     let grouped = Raw::of(&grouped(), 64);
-    let full_summary = Raw::of(&summary(full(), 5), 64);
-    let mut json =
-        |from: &Raw, name: &str, what: &'static str, path: &str, value: Option<Value>| {
-            let raw = from.clone().json(|m| put(m, path, value));
-            out.push((name.into(), what, raw.build()));
-        };
+    let summary = Raw::of(&summary(full(), 5), 64);
+    sourced(&mut out, &small);
+    counted(&mut out, &small);
+    misplaced(&mut out, &directed, &summary);
+    written(&mut out, &small);
+    listed(&mut out, &small, &directed, &grouped, &summary);
+    whole(&mut out, &small, &directed, &grouped);
+    disagreeing(&mut out, &small, &directed, &summary);
+    out.extend(framing::refused());
+    out
+}
+
+/// `raw` with another value at `path` of its metadata, or none.
+fn edited(
+    raw: &Raw,
+    name: &str,
+    what: &'static str,
+    path: &str,
+    value: Option<Value>,
+) -> (String, &'static str, Vec<u8>) {
+    let raw = raw.clone().json(|m| put(m, path, value));
+    (name.into(), what, raw.build())
+}
+
+fn digest() -> Value {
+    json!("5c".repeat(32))
+}
+
+/// Metadata without a required key, or of another source.
+fn sourced(out: &mut Refused, small: &Raw) {
     for key in [
         "format",
         "version",
@@ -235,25 +297,25 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
         "layers/l1/title",
     ] {
         let name = format!("no-{}", key.replace('/', "-"));
-        json(&small, &name, "has no", key, None);
+        out.push(edited(small, &name, "has no", key, None));
     }
     let window = |unit: Value, from: Value, to: Value| json!([{"window": {"column": "at", "unit": unit, "from": from, "to": to}}]);
     let nodes = small.info.nodes;
     for (name, what, path, value) in [
-        ("format-other", "everygraph-egmap", "format", json!("egmap")),
-        ("version-2", "version", "version", json!("2.0")),
-        ("version-1x", "version", "version", json!("1.x")),
-        ("zoom-text", "a number", "zoom/node_px", json!("1")),
-        ("graph-short", "hexadecimal", "source/graph", json!("ab")),
+        ("format-other", "format is not", "format", json!("egmap")),
+        ("version-2", "version is not", "version", json!("2.0")),
+        ("version-1x", "version is not", "version", json!("1.x")),
+        ("zoom-text", "node_px is not", "zoom/node_px", json!("1")),
+        ("graph-short", "graph is not", "source/graph", json!("ab")),
         (
             "graph-capital",
-            "hexadecimal",
+            "graph is not",
             "source/graph",
             json!("A7".repeat(32)),
         ),
         (
             "nodes-float",
-            "a count",
+            "nodes is not",
             "source/nodes",
             json!(nodes as f64),
         ),
@@ -262,21 +324,21 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
         ("edges-fewer", "fewer", "source/edges", json!(0)),
         (
             "directed-text",
-            "true or false",
+            "directed is not",
             "source/directed",
             json!("no"),
         ),
-        ("seed-number", "a string", "source/seed", json!(1)),
-        ("seed-zeros", "a decimal", "source/seed", json!("007")),
-        ("seed-plus", "a decimal", "source/seed", json!("+7")),
-        ("seed-minus-zero", "a decimal", "source/seed", json!("-0")),
+        ("seed-number", "seed is not", "source/seed", json!(1)),
+        ("seed-zeros", "seed is not", "source/seed", json!("007")),
+        ("seed-plus", "seed is not", "source/seed", json!("+7")),
+        ("seed-minus-zero", "seed is not", "source/seed", json!("-0")),
         (
             "seed-large",
-            "a decimal",
+            "seed is not",
             "source/seed",
             json!("18446744073709551616"),
         ),
-        ("view-empty", "one step", "source/view", json!([])),
+        ("view-empty", "view is not", "source/view", json!([])),
         (
             "view-two-keys",
             "one key",
@@ -285,25 +347,25 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
         ),
         (
             "window-open",
-            "an end",
+            "from is not",
             "source/view",
             window(json!("s"), Value::Null, Value::Null),
         ),
         (
             "window-backwards",
-            "an end",
+            "from is not",
             "source/view",
             window(Value::Null, json!("3"), json!("2")),
         ),
         (
             "window-number",
-            "a string",
+            "from is not",
             "source/view",
             window(Value::Null, json!(3), Value::Null),
         ),
         (
             "window-unit-number",
-            "a string",
+            "unit is not",
             "source/view",
             window(json!(1), json!("3"), Value::Null),
         ),
@@ -311,7 +373,25 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
             "node-set-no-digest",
             "has no",
             "source/view",
-            json!([{"node_set": {"nodes": 3}}]),
+            json!([{"node_set": {"nodes": nodes}}]),
+        ),
+        (
+            "node-set-fewer",
+            "nodes of the map",
+            "source/view",
+            json!([{"node_set": {"nodes": nodes - 1, "digest": digest()}}]),
+        ),
+        (
+            "node-set-more",
+            "nodes of the map",
+            "source/view",
+            json!([{"node_set": {"nodes": nodes + 1, "digest": digest()}}]),
+        ),
+        (
+            "layer-approximate-text",
+            "approximate is not",
+            "layers/l1/approximate",
+            json!("yes"),
         ),
         (
             "origin-no-digest",
@@ -321,25 +401,33 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
         ),
         (
             "origin-short-key",
-            "hexadecimal",
+            "key is not",
             "source/hierarchy/key",
             json!("00"),
         ),
         (
             "layout-text",
-            "an object",
+            "layout is not",
             "source/layout",
             json!("nested-discs"),
         ),
+    ] {
+        out.push(edited(small, name, what, path, Some(value)));
+    }
+}
+
+/// Other measures and layers.
+fn counted(out: &mut Refused, small: &Raw) {
+    for (name, what, path, value) in [
         (
             "measure-name",
-            "does not name",
+            "does not name a",
             "measures/0/name",
             json!("M1"),
         ),
         (
             "measure-long-name",
-            "does not name",
+            "does not name a",
             "measures/0/name",
             json!("a123456789012"),
         ),
@@ -358,25 +446,25 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
         ),
         (
             "measure-type",
-            "a type of its kind",
+            "type is not",
             "measures/1/type",
             json!("float64"),
         ),
         (
             "measure-kind-number",
-            "a string",
+            "kind is not",
             "measures/0/kind",
             json!(3),
         ),
         (
             "measure-scale-77",
-            "from -76",
+            "scale is not",
             "measures/0/scale",
             json!(77),
         ),
         (
             "measure-scale-float",
-            "from -76",
+            "scale is not",
             "measures/0/scale",
             json!(18.0),
         ),
@@ -399,10 +487,10 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
             "measures/0/type",
             json!("decimal128"),
         ),
-        ("layers-array", "an object", "layers", json!([])),
+        ("layers-array", "layers is not", "layers", json!([])),
         (
             "layer-name",
-            "does not name",
+            "does not name a",
             "layers/L1",
             json!({"type": "later"}),
         ),
@@ -414,19 +502,19 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
         ),
         (
             "category-twice",
-            "256",
+            "legend is not",
             "layers/l2/legend",
             json!(["a", "a"]),
         ),
         (
             "category-long",
-            "256",
+            "legend is not",
             "layers/l2/legend",
             json!(["a", "b".repeat(1025)]),
         ),
         (
             "category-257",
-            "256",
+            "legend is not",
             "layers/l2/legend",
             (0..257).map(|i| i.to_string()).collect(),
         ),
@@ -437,10 +525,13 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
             json!(["a", "b", "c"]),
         ),
     ] {
-        json(&small, name, what, path, Some(value));
+        out.push(edited(small, name, what, path, Some(value)));
     }
-    json(&small, "no-pairs", "pairs", "measures/1", None);
-    let digest = || json!("5c".repeat(32));
+    out.push(edited(small, "no-pairs", "pairs", "measures/1", None));
+}
+
+/// Metadata that does not go with the kind of map.
+fn misplaced(out: &mut Refused, directed: &Raw, summary: &Raw) {
     for (name, path, value) in [
         ("summary-graph", "source/graph", json!("0")),
         (
@@ -451,29 +542,33 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
         (
             "summary-node-set",
             "source/view",
-            json!([{"node_set": {"nodes": 3, "digest": digest()}}]),
+            json!([{"node_set": {"nodes": summary.info.nodes, "digest": digest()}}]),
         ),
         ("summary-measure", "measures/0/digest", digest()),
         ("summary-layer", "layers/l3/origin/digest", digest()),
         ("summary-deep", "source/layout/of", json!([{"digest": 1}])),
     ] {
-        let what = "a summary map holds an identity";
-        json(&full_summary, name, what, path, Some(value));
+        let what = "an identity, a key or a digest";
+        out.push(edited(summary, name, what, path, Some(value)));
     }
-    json(
-        &directed,
+    out.push(edited(
+        directed,
         "view-null-with-graph-ids",
         "fewer",
         "source/view",
         Some(Value::Null),
-    );
-    json(
-        &directed,
+    ));
+    out.push(edited(
+        directed,
         "direction",
         "is not of this map",
         "source/directed",
         Some(json!(false)),
-    );
+    ));
+}
+
+/// Metadata of another text.
+fn written(out: &mut Refused, small: &Raw) {
     let mut text = |name: &str, what: &'static str, edit: &dyn Fn(&str) -> String| {
         let mut raw = small.clone();
         raw.metadata = edit(&raw.metadata);
@@ -495,7 +590,7 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
     text("half-surrogate", "not the JSON", &|m| {
         m.replacen('{', "{\"later\":\"\\ud83d\",", 1)
     });
-    text("nodes-minus-zero", "a count", &|m| {
+    text("nodes-minus-zero", "edges is not", &|m| {
         let at = m.find("\"edges\":").unwrap() + 8;
         let end = at + m[at..].find([',', '}']).unwrap();
         format!("{}-0{}", &m[..at], &m[end..])
@@ -503,6 +598,10 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
     text("not-json", "not the JSON", &|_| "not json at all".into());
     text("json-array", "an object", &|_| "[]".into());
     text("after-the-end", "not the JSON", &|m| format!("{m} 1"));
+}
+
+/// Other arrays than the counts and the metadata say.
+fn listed(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw, summary: &Raw) {
     let mut raw = |name: &str, what: &'static str, raw: Raw| {
         out.push((name.into(), what, raw.build()));
     };
@@ -531,7 +630,7 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
     raw(
         "table-in-a-table",
         "in its second-level table",
-        with_data(&small, "measures.more", 9, 64, &[0; 64]),
+        with_data(small, "measures.more", 9, 64, &[0; 64]),
     );
     raw(
         "family-of-bytes",
@@ -543,8 +642,8 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
         name: "attributes".into(),
         code: 9,
         width: 64,
-        chunk: 1,
-        bytes: vec![b'a'; 128],
+        chunk: 16,
+        bytes: vec![b'a'; 17 * 64],
         table: None,
     });
     raw("table-of-two-chunks", "not one chunk", two);
@@ -572,32 +671,42 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
             "matrix.pairs" => "is not of this map",
             _ => "is missing",
         };
-        raw(&format!("no-array-{name}"), what, without(&small, name));
+        raw(&format!("no-array-{name}"), what, without(small, name));
     }
     raw(
         "no-graph-ids",
         "is missing",
-        without(&directed, "nodes.graph"),
+        without(directed, "nodes.graph"),
     );
     raw(
         "half-the-names",
         "is not of this map",
-        without(&grouped, "regions.name.bytes"),
+        without(grouped, "regions.name.bytes"),
     );
     raw(
         "graph-ids-of-a-whole-graph",
         "is not of this map",
-        with_data(&small, "nodes.graph", 3, 4, &[0; 4]),
+        with_data(small, "nodes.graph", 3, 4, &[0; 4]),
+    );
+    raw(
+        "direction-of-undirected-links",
+        "is not of this map",
+        small
+            .clone()
+            .with("adjacency.dir", 1, None)
+            .array("adjacency.dir", |a| {
+                a.bytes = vec![3; small.data("adjacency.targets").len() / 4];
+            }),
     );
     raw(
         "links-of-pairs",
         "is not of this map",
-        with_data(&small, "measures.m2.links", 4, 8, &[0; 8]),
+        with_data(small, "measures.m2.links", 4, 8, &[0; 8]),
     );
     raw(
         "summary-with-nodes",
         "a summary map holds the array",
-        with_data(&full_summary, "layers.l99.node", 1, 1, &[0; 1]),
+        with_data(summary, "layers.l99.node", 1, 1, &[0; 1]),
     );
     raw(
         "no-bins",
@@ -616,9 +725,6 @@ pub fn refused() -> Vec<(String, &'static str, Vec<u8>)> {
             .array("layers.l1.bins", |a| a.bytes.resize(257 * 4, 0))
             .array("layers.l1.hist", |a| a.bytes.resize(257 * 8 * regions, 0)),
     );
-    whole(&mut out, &small, &directed, &grouped);
-    out.extend(framing::refused());
-    out
 }
 
 /// Puts `value` at `path` in the JSON `m`, keys and places with `/` between them.
@@ -654,24 +760,19 @@ fn with_data(from: &Raw, name: &str, code: u8, width: usize, bytes: &[u8]) -> Ra
 }
 
 /// What only the whole-file check sees.
-fn whole(
-    out: &mut Vec<(String, &'static str, Vec<u8>)>,
-    small: &Raw,
-    directed: &Raw,
-    grouped: &Raw,
-) {
+fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
     let mut raw = |name: &str, what: &'static str, raw: Raw| {
         out.push((format!("whole-{name}"), what, raw.build()));
     };
     // The same tiles and arrays under the rules of nested discs.
     raw(
         "coordinates-as-nested-discs",
-        "zmin or disc",
+        "with its parent",
         Raw::of(&placed(), 64).json(|m| m["source"]["layout"]["kind"] = "nested-discs".into()),
     );
     raw(
         "coordinates-with-a-cover",
-        "names a covering region",
+        "the layout is not of nested discs",
         Raw::of(&pyramid(1, 5), 64).json(|m| m["source"]["layout"]["kind"] = "coordinates".into()),
     );
     let mut both = bare(&[
@@ -696,7 +797,7 @@ fn whole(
     both.u8s("regions.kind")[1..].fill(RegionKind::Group.code());
     raw(
         "groups-without-names",
-        "no names of regions",
+        "groups has no names",
         Raw::of(&both, 4),
     );
     set_names(&mut both, &[String::new(), "a".repeat(1025), String::new()]);
@@ -718,10 +819,10 @@ fn whole(
     );
     raw(
         "root-merged",
-        "not the root",
+        "merged regions",
         poke(small, "regions.merged", 0, &1_u32.to_le_bytes()),
     );
-    raw("aggregate-merged-0", "§ 5.3", {
+    raw("aggregate-merged-0", "merged regions", {
         let at = (0..)
             .find(|&i| at::<4>(small, "regions.merged", i) != [0; 4])
             .unwrap();
@@ -729,32 +830,37 @@ fn whole(
     });
     raw(
         "partner-of-itself",
-        "not its sibling",
+        "partner that is not its sibling",
         poke(small, "regions.partner", 2, &2_u32.to_le_bytes()),
     );
     raw(
         "partner-of-the-root",
-        "not its sibling",
+        "partner that is not its sibling",
         poke(small, "regions.partner", 0, &1_u32.to_le_bytes()),
     );
     // The map order.
     raw(
         "order-swap",
-        "disagree at position",
+        "order.map and order.inverse",
         swap(small, "order.map", 0, 1),
     );
     raw(
         "inverse-swap",
-        "disagree at position",
+        "order.map and order.inverse",
         swap(small, "order.inverse", 0, 1),
     );
     let of = |name: &str, i| u32::from_le_bytes(at(small, name, i));
-    let (a, b) = (of("order.map", 0), of("order.map", 9));
+    // The nodes of two regions that hold one node each.
+    let mut alone = (1..small.info.regions as usize)
+        .filter(|&i| at::<8>(small, "regions.nodes", i) == 1_u64.to_le_bytes())
+        .map(|i| u64::from_le_bytes(at(small, "regions.first", i)) as usize);
+    let (p, q) = (alone.next().unwrap(), alone.next().unwrap());
+    let (a, b) = (of("order.map", p), of("order.map", q));
     raw(
         "order-swap-of-two-regions",
-        "map position",
+        "not at a map position of its region",
         swap(
-            &swap(small, "order.map", 0, 9),
+            &swap(small, "order.map", p, q),
             "order.inverse",
             a as usize,
             b as usize,
@@ -764,7 +870,7 @@ fn whole(
     let (a, b) = (of("order.map", 0), of("order.map", 1));
     raw(
         "order-swap-in-a-region",
-        "nodes of one region do not increase",
+        "do not increase",
         swap(
             &swap(small, "order.map", 0, 1),
             "order.inverse",
@@ -774,16 +880,16 @@ fn whole(
     );
     raw(
         "first-moved",
-        "not where its nodes start",
+        "regions.first",
         poke(small, "regions.first", 2, &0_u64.to_le_bytes()),
     );
     // The arrays of nodes and links.
     raw(
         "graph-ids-equal",
-        "does not increase",
+        "nodes.graph",
         poke(directed, "nodes.graph", 1, &2_u32.to_le_bytes()),
     );
-    raw("graph-ids-past-the-graph", "does not increase", {
+    raw("graph-ids-past-the-graph", "nodes.graph", {
         let last = directed.info.nodes as usize - 1;
         poke(
             directed,
@@ -818,12 +924,18 @@ fn whole(
         "−0.0",
         poke(small, "measures.m5.links", 0, &(-0.0_f64).to_le_bytes()),
     );
-    raw("fewer-events-than-pairs", "fewer events", {
-        let i = small.info.regions as usize - 1;
-        let pairs = at::<8>(small, "measures.m2.internal", i);
-        let few = u64::from_le_bytes(pairs).saturating_sub(1);
-        poke(small, "measures.m3.internal", i, &few.to_le_bytes())
+    // One pair, without an event.
+    let mut one = bare(&[(0, RegionKind::Root, 9), (0, RegionKind::Community, 9)]);
+    one.info.edges = 1;
+    one.metadata.source.edges = 1;
+    one.metadata.measures.push(Measure {
+        name: "m2".into(),
+        kind: MeasureKind::Events,
     });
+    one.set("measures.m1.internal", vec![1_u64; 2]);
+    one.set("measures.m2.internal", vec![0_u64; 2]);
+    one.set("measures.m2.external", vec![0_u64; 2]);
+    raw("fewer-events-than-pairs", "fewer events", Raw::of(&one, 64));
     raw("position-outside", "outside the unit square", {
         poke(small, "positions", 0, &1.5_f32.to_le_bytes())
     });
@@ -831,7 +943,7 @@ fn whole(
         poke(small, "measures.m5.external", 0, &1.0_f64.to_le_bytes())
     });
     raw("siblings-without-a-pair", "has no pair", {
-        poke(small, "measures.m2.matrix", 0, &[0; 8])
+        Raw::of(&two_siblings(vec![2, 1]), 64)
     });
     let mut fewer = small.clone();
     fewer.info.edges -= 1;
@@ -879,17 +991,17 @@ fn whole(
         ),
         (
             "super-in-a-community",
-            "breaks a rule",
+            "a super region under",
             &[(0, Root, 9), (0, Community, 5), (1, Super, 5)],
         ),
         (
             "other-in-a-full-map",
-            "breaks a rule",
+            "of kind other in a full map",
             &[(0, Root, 9), (0, Other, 5)],
         ),
         (
             "region-of-no-node",
-            "breaks a rule",
+            "has no node",
             &[(0, Root, 9), (0, Community, 0)],
         ),
     ];
@@ -904,7 +1016,7 @@ fn whole(
             &(small.info.nodes - 1).to_le_bytes(),
         )
     });
-    raw("community-merged", "§ 5.3", {
+    raw("community-merged", "merged regions", {
         let at = (1..)
             .find(|&i| at::<4>(small, "regions.merged", i) == [0; 4])
             .unwrap();
@@ -913,8 +1025,12 @@ fn whole(
     // Two linked nodes, and lists that are not theirs.
     for (name, what, offsets) in [
         ("lists-not-from-0", "does not start at 0", vec![1_u64, 1, 2]),
-        ("lists-backwards", "decreases", vec![0, 1, 0]),
-        ("lists-past-the-values", "overruns", vec![0, 1, 9]),
+        ("lists-backwards", "decreases or overruns", vec![0, 1, 0]),
+        (
+            "lists-past-the-values",
+            "decreases or overruns",
+            vec![0, 1, 9],
+        ),
         ("lists-too-short", "end at the last value", vec![0, 1, 1]),
     ] {
         raw(name, what, two_nodes(offsets, vec![1, 0]));
@@ -967,19 +1083,28 @@ fn whole(
         Raw::of(&map, 64),
     );
     let mut map = self::small();
-    map.tiles[0].regions[0].nodes += 1;
-    raw("region-of-two-counts", "another count", Raw::of(&map, 64));
-    // One node in the first of the tiles that draw it.
-    let mut node = |name: &str, what, edit: fn(&mut Node)| {
+    for g in map.tiles.iter_mut().flat_map(|t| &mut t.regions) {
+        g.nodes += u64::from(g.id == 1);
+    }
+    raw(
+        "region-of-two-counts",
+        "another count or kind",
+        Raw::of(&map, 64),
+    );
+    // One node, in every tile that draws it or in the first of them.
+    let mut node = |name: &str, what, tiles: usize, edit: fn(&mut Node)| {
         let mut map = self::small();
-        let t = map.tiles.iter_mut().find(|t| !t.nodes.is_empty()).unwrap();
-        edit(&mut t.nodes[0]);
+        let mut nodes = map.tiles.iter_mut().flat_map(|t| &mut t.nodes).peekable();
+        let id = nodes.peek().unwrap().id;
+        let same: Vec<&mut Node> = nodes.filter(|v| v.id == id).collect();
+        assert!(same.len() > 1);
+        same.into_iter().take(tiles).for_each(edit);
         raw(name, what, Raw::of(&map, 64));
     };
-    node("node-of-another-colour", "with its region", |v| {
+    node("node-of-another-colour", "with its region", 99, |v| {
         v.colour = if v.colour == 1 { 2 } else { 1 };
     });
-    node("node-of-two-degrees", "different records", |v| {
+    node("node-of-two-degrees", "different records", 1, |v| {
         v.degree += 1;
     });
     // A node that shows before its region does.
@@ -989,8 +1114,10 @@ fn whole(
         regions.any(|g| g.id == id && g.zmin > 0)
     };
     let tiles = map.tiles.clone();
-    let mut nodes = map.tiles.iter_mut().flat_map(|t| &mut t.nodes);
-    nodes.find(|v| late(v.region, &tiles)).unwrap().zmin = 0;
+    let mut nodes = map.tiles.iter_mut().flat_map(|t| &mut t.nodes).peekable();
+    while nodes.next_if(|v| !late(v.region, &tiles)).is_some() {}
+    let id = nodes.peek().unwrap().id;
+    nodes.filter(|v| v.id == id).for_each(|v| v.zmin = 0);
     raw(
         "node-before-its-region",
         "with its region",
@@ -1010,11 +1137,7 @@ fn whole(
         "with its parent",
         Raw::of(&map, 64),
     );
-    raw(
-        "cover-before-it-shows",
-        "its covering region",
-        covered_from(2),
-    );
+    raw("cover-before-it-shows", "covering region", covered_from(2));
     // The layers.
     raw("layer-value-under-a-clear-bit", "where it has none", {
         poke(small, "layers.l1.node", 1, &7_i32.to_le_bytes())
@@ -1024,6 +1147,14 @@ fn whole(
     });
     raw("layer-count", "disagree", {
         poke(small, "layers.l1.region.count", 1, &3_u64.to_le_bytes())
+    });
+    raw("layer-min-above-max", "disagree", {
+        poke(
+            small,
+            "layers.l1.region.max",
+            last(small),
+            &(-10_i32).to_le_bytes(),
+        )
     });
     let mut none = self::small();
     add_numbers(&mut none, "l3", LayerType::Int32, outside(), |_| None, &[]);
@@ -1038,13 +1169,14 @@ fn whole(
         ),
     );
     raw("layer-hist", "disagree", {
-        let first = u64::from_le_bytes(at(small, "layers.l2.hist", 0)) + 1;
-        poke(small, "layers.l2.hist", 0, &first.to_le_bytes())
+        let i = 2 * last(small);
+        let more = u64::from_le_bytes(at(small, "layers.l2.hist", i)) + 1;
+        poke(small, "layers.l2.hist", i, &more.to_le_bytes())
     });
     raw("layer-bins-equal", "do not increase", {
         poke(small, "layers.l1.bins", 1, &(-9_i32).to_le_bytes())
     });
-    raw("layer-bins-above-the-least", "do not increase", {
+    raw("layer-bins-above-the-least", "below its first bin", {
         poke(small, "layers.l1.bins", 0, &(-8_i32).to_le_bytes())
     });
     raw("layer-bit-past-the-end", "past the last", {
@@ -1065,6 +1197,172 @@ fn whole(
         "every node",
         with_data(small, "layers.l2.valid", 1, 1, &every),
     );
+}
+
+/// Two communities, a pair of the matrix that no pair of the graph joins, and these
+/// partners.
+fn two_siblings(partners: Vec<u32>) -> Map {
+    let mut map = bare(&[
+        (0, RegionKind::Root, 9),
+        (0, RegionKind::Community, 5),
+        (0, RegionKind::Community, 4),
+    ]);
+    map.set("regions.partner", [vec![0], partners].concat());
+    map.set("matrix.offsets", vec![0_u64, 1, 1, 1]);
+    map.set("matrix.pairs", vec![1_u32 << 16 | 2]);
+    map.set("measures.m1.matrix", vec![0_u64]);
+    map
+}
+
+/// The last region, which has no children.
+fn last(raw: &Raw) -> usize {
+    raw.info.regions as usize - 1
+}
+
+/// Arrays that each hold what they may, and do not agree.
+fn disagreeing(out: &mut Refused, small: &Raw, directed: &Raw, summary: &Raw) {
+    let mut raw = |name: &str, what: &'static str, raw: Raw| {
+        out.push((format!("whole-{name}"), what, raw.build()));
+    };
+    // The two directions of a kind of array in each other's place, in every measure.
+    for (name, what, ways) in [
+        ("regions-turned", "what crosses the edge", ["out", "in"]),
+        (
+            "matrix-turned",
+            "what crosses the edge",
+            ["matrix.out", "matrix.in"],
+        ),
+        ("links-turned", "of no pair", ["links.out", "links.in"]),
+    ] {
+        let mut turned = directed.clone();
+        for a in &mut turned.arrays {
+            let m = a.name.splitn(3, '.').collect::<Vec<_>>();
+            if let ["measures", m, array] = m[..]
+                && let Some(way) = ways.iter().position(|w| *w == array)
+            {
+                a.name = format!("measures.{m}.{}", ways[1 - way]);
+            }
+        }
+        raw(name, what, turned);
+    }
+    // Two more pairs leave the first region, and two fewer the second, each down one
+    // chain of children, so that every parent still adds up.
+    let mut moved = small.clone();
+    let parents: Vec<u32> = (0..=last(small))
+        .map(|i| u32::from_le_bytes(at(small, "regions.parent", i)))
+        .collect();
+    let external = |i: usize| u64::from_le_bytes(at(small, "measures.m2.external", i));
+    for (top, by) in [(1, 2_i64), (2, -2)] {
+        let mut next = Some(top);
+        while let Some(i) = next {
+            for m in ["m2", "m3"] {
+                let name = format!("measures.{m}.external");
+                let amount = u64::from_le_bytes(at(&moved, &name, i));
+                let amount = amount.checked_add_signed(by).unwrap();
+                moved = poke(&moved, &name, i, &amount.to_le_bytes());
+            }
+            next = (i + 1..parents.len())
+                .filter(|&c| parents[c] as usize == i)
+                .max_by_key(|&c| external(c));
+        }
+    }
+    raw("pairs-moved-to-a-sibling", "what crosses the edge", moved);
+    raw(
+        "link-of-no-event",
+        "of no event",
+        small
+            .clone()
+            .array("measures.m3.links", |a| a.bytes.fill(0)),
+    );
+    raw("partner-of-another-region", "another partner", {
+        let (i, other) = (1..parents.len())
+            .filter_map(|i| {
+                let mate = u32::from_le_bytes(at(small, "regions.partner", i)) as usize;
+                let other = |&c: &usize| parents[c] == parents[i] && c != i && c != mate;
+                Some((i, (1..parents.len()).find(other)?))
+            })
+            .next()
+            .unwrap();
+        poke(small, "regions.partner", i, &(other as u32).to_le_bytes())
+    });
+    let mut rows = vec![(0, RegionKind::Root, 65_536)];
+    rows.extend(repeat_n((0, RegionKind::Community, 1), 65_536));
+    let mut wide = bare(&rows);
+    wide.set("matrix.offsets", [vec![0_u64], vec![1; 65_537]].concat());
+    wide.set("matrix.pairs", vec![1_u32 << 16 | 2]);
+    wide.set("measures.m1.matrix", vec![0_u64]);
+    raw(
+        "matrix-of-65536-children",
+        "matrix: row 0",
+        Raw::of(&wide, 64),
+    );
+    // The root of a layer against its nodes.
+    let i32_at = |name: &str, i| i32::from_le_bytes(at(small, name, i));
+    raw("layer-root-min", "the root's min", {
+        let v = i32_at("layers.l1.region.min", 0) + 1;
+        poke(small, "layers.l1.region.min", 0, &v.to_le_bytes())
+    });
+    raw("layer-root-max", "the root's max", {
+        let v = i32_at("layers.l1.region.max", 0) + 1;
+        poke(small, "layers.l1.region.max", 0, &v.to_le_bytes())
+    });
+    raw("layer-root-sum", "the root's sum", {
+        let sum = i128::from_le_bytes(at(small, "layers.l1.region.sum", 0)) + 1;
+        poke(small, "layers.l1.region.sum", 0, &sum.to_le_bytes())
+    });
+    raw("layer-kinds-swapped", "the root's hist", {
+        small.clone().array("layers.l2.hist", |a| {
+            a.bytes.chunks_mut(16).for_each(|b| b.rotate_left(8));
+        })
+    });
+    raw("layer-bins-backwards", "the root's hist", {
+        small.clone().array("layers.l1.hist", |a| {
+            let bars: Vec<[u8; 24]> = a.bytes.chunks(24).map(|b| b.try_into().unwrap()).collect();
+            let turned = bars.iter().flat_map(|b| b.chunks(8).rev().flatten());
+            a.bytes = turned.copied().collect();
+        })
+    });
+    // A region without children against its parent.
+    let leaf = (1..parents.len())
+        .rev()
+        .find(|&i| u64::from_le_bytes(at(small, "layers.l1.region.count", i)) > 1)
+        .unwrap();
+    raw("layer-child-below-its-parent", "the children of region", {
+        poke(
+            small,
+            "layers.l1.region.min",
+            leaf,
+            &(-10_i32).to_le_bytes(),
+        )
+    });
+    raw("layer-child-above-its-parent", "the children of region", {
+        poke(small, "layers.l1.region.max", leaf, &9999_i32.to_le_bytes())
+    });
+    raw("layer-child-sum", "the children of region", {
+        let sum = i128::from_le_bytes(at(small, "layers.l1.region.sum", leaf)) + 1;
+        poke(small, "layers.l1.region.sum", leaf, &sum.to_le_bytes())
+    });
+    raw("layer-child-hist", "the children of region", {
+        let bars = 3 * leaf..3 * leaf + 3;
+        let full = bars
+            .clone()
+            .find(|&b| at::<8>(small, "layers.l1.hist", b) != [0; 8])
+            .unwrap();
+        swap(
+            small,
+            "layers.l1.hist",
+            full,
+            if full == bars.start {
+                full + 1
+            } else {
+                bars.start
+            },
+        )
+    });
+    raw("summary-layer-count", "the children of region 0", {
+        let few = u64::from_le_bytes(at(summary, "layers.l2.region.count", 0)) - 1;
+        poke(summary, "layers.l2.region.count", 0, &few.to_le_bytes())
+    });
 }
 
 /// A map of two nodes with these links.
@@ -1114,8 +1412,7 @@ fn one_way(raw: &Raw) -> usize {
 
 /// The bytes of value `i` of the array `name`.
 pub fn at<const N: usize>(raw: &Raw, name: &str, i: usize) -> [u8; N] {
-    let a = raw.arrays.iter().find(|a| a.name == name).unwrap();
-    a.bytes[i * N..(i + 1) * N].try_into().unwrap()
+    raw.data(name)[i * N..(i + 1) * N].try_into().unwrap()
 }
 
 /// `raw` with value `i` of the array `name` replaced.

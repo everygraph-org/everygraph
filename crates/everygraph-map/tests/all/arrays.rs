@@ -61,7 +61,10 @@ fn a_written_map_reads_back_whole_and_its_census_is_clean() {
         "{covered} {empty} {labelled}"
     );
     let s = reader.section("positions").unwrap();
-    assert_eq!((s.element, s.chunk, s.count), (Element::F32, 7, 2 * nodes));
+    assert_eq!(
+        (s.element, s.chunk, s.count),
+        (Element::F32, 256, 2 * nodes)
+    );
     // Every array of every element type.
     let mut elements = std::collections::BTreeSet::new();
     for map in [full(), directed(), grouped()] {
@@ -414,9 +417,9 @@ fn the_check_reserves_its_memory_before_it_reads() {
         r => panic!("{r:?}"),
     };
     let needed = refusal(0);
-    // The figures that the check states, for 3,001 regions and 3,000 nodes, before the
-    // rounding of each block.
-    let least = 80 * 3_001 + 36 * 3_000 + 3_000 / 8;
+    // The figures that the check states, for 3,001 regions and 3,000 nodes and chunks of
+    // 1,024 values of 8 bytes, before the rounding of each block.
+    let least = 80 * 3_001 + 36 * 3_000 + 3_000 / 8 + 10 * 8 * 1_024;
     assert!(
         (least..least + 8 * 4096).contains(&needed),
         "{needed} against {least}"

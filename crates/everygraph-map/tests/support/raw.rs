@@ -10,7 +10,7 @@ use std::ops::Range;
 use everygraph_map::egmap::{MapInfo, tile_id};
 use serde_json::Value;
 
-use super::map::Map;
+use super::map::{Map, chunk_of};
 
 /// One array of a section table: `code` need not be a known element.
 #[derive(Clone, Debug)]
@@ -87,7 +87,7 @@ pub fn plain_directory(entries: &[Entry]) -> Vec<u8> {
 }
 
 impl Raw {
-    /// The parts of `map`, its arrays in chunks of `chunk` values.
+    /// The parts of `map`, its arrays in chunks as [`Map::write_into`] has them.
     pub fn of(map: &Map, chunk: u32) -> Self {
         let zooms = map.tiles.iter().map(|t| t.z);
         let families = ["attributes", "layers", "measures", "time"];
@@ -95,7 +95,7 @@ impl Raw {
             name: name.clone(),
             code: data.element() as u8,
             width: data.element().width(),
-            chunk,
+            chunk: chunk_of(data.element().width(), chunk),
             bytes: data.bytes(),
             table: families
                 .iter()
@@ -124,6 +124,12 @@ impl Raw {
         self
     }
 
+    /// The bytes of the values of the array `name`.
+    pub fn data(&self, name: &str) -> &[u8] {
+        let a = self.arrays.iter().find(|a| a.name == name);
+        &a.unwrap_or_else(|| panic!("no array {name}")).bytes
+    }
+
     /// Edits the array `name`.
     pub fn array(mut self, name: &str, edit: impl FnOnce(&mut Array)) -> Self {
         let a = self.arrays.iter_mut().find(|a| a.name == name);
@@ -137,7 +143,7 @@ impl Raw {
             name: name.into(),
             code,
             width: 1,
-            chunk: 4,
+            chunk: 1024,
             bytes: b"later".to_vec(),
             table: table.map(Into::into),
         });

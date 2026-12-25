@@ -3,7 +3,7 @@
 //! The rules of the measures (§ 5.3): integers and decimals add up exactly from the
 //! children to their parent.
 
-use everygraph_core::{ByteSource, NodeArray, index};
+use everygraph_core::{ByteSource, NodeArray, index, usize_of};
 
 use super::super::metadata::{Measure, MeasureKind};
 use super::super::read::{ArrayReader, MapReader};
@@ -12,7 +12,19 @@ use super::super::{EgmapError, Element, malformed};
 use super::{Region, is_zero};
 
 /// Ranks fit 16 bits: a parent of more children has no matrix (§ 5.3).
-const MAX_RANKS: u32 = 65_535;
+pub(super) const MAX_RANKS: u32 = 65_535;
+
+/// What the matrix says of one child of a parent.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Joined {
+    /// The amounts between it and its siblings, one for each array of what crosses a
+    /// region's edge.
+    crossing: [Wide; 2],
+    /// The largest amount between it and one of them, both directions added, and that
+    /// sibling; 0 for none.
+    most: Wide,
+    partner: u32,
+}
 
 impl<S: ByteSource> MapReader<S> {
     /// The arrays of what crosses a region's edge, and of what joins two siblings.
@@ -33,7 +45,11 @@ impl<S: ByteSource> MapReader<S> {
 
     /// Checks every measure that this version knows; the pairs of the matrix are checked
     /// before.
-    pub(super) fn check_measures(&self, regions: &NodeArray<Region>) -> Result<(), EgmapError> {
+    pub(super) fn check_measures(
+        &self,
+        regions: &NodeArray<Region>,
+        joined: &mut NodeArray<Joined>,
+    ) -> Result<(), EgmapError> {
         let measures = &self.metadata().measures;
         let (crossing, between) = self.directions();
         let between = if self.section("matrix.pairs").is_some() {
@@ -48,7 +64,7 @@ impl<S: ByteSource> MapReader<S> {
             crossing,
             between,
         )?;
-        for m in measures {
+        for (rank, m) in measures.iter().enumerate() {
             let Some(element) = m.kind.element() else {
                 continue;
             };
@@ -62,6 +78,9 @@ impl<S: ByteSource> MapReader<S> {
             }
             if element != Element::F64 {
                 self.check_sums(m, regions, crossing, between)?;
+                if self.info().summary == 0 && !between.is_empty() {
+                    self.check_siblings(m, rank == 0, regions, joined)?;
+                }
             }
         }
         Ok(())
@@ -176,6 +195,77 @@ impl<S: ByteSource> MapReader<S> {
             }
         }
         debug_assert_eq!(index(child), regions.len());
+        Ok(())
+    }
+
+    /// Each child of `m` against the matrix of its siblings: what joins it to them crosses
+    /// its edge, and under a root whose children hold all nodes nothing else does. For the
+    /// `main` measure, `regions.partner` too.
+    fn check_siblings(
+        &self,
+        m: &Measure,
+        main: bool,
+        regions: &NodeArray<Region>,
+        joined: &mut NodeArray<Joined>,
+    ) -> Result<(), EgmapError> {
+        let counts = matches!(m.kind, MeasureKind::Pairs | MeasureKind::Events);
+        let (crossing, between) = self.directions();
+        let mut offsets = self.array("matrix.offsets")?;
+        let mut pairs = self.array("matrix.pairs")?;
+        let mut matrix = self.amounts(m, between)?;
+        let mut around = self.amounts(m, crossing)?;
+        let mut partners = self.array("regions.partner")?;
+        let last = between.len() - 1;
+        let mut first = 1_u32;
+        for (p, r) in (0_u64..).zip(regions.iter()) {
+            let children = first..first + r.children;
+            first = children.end;
+            if r.children > MAX_RANKS {
+                continue;
+            }
+            for child in 0..usize_of(r.children) {
+                joined[child] = Joined::default();
+            }
+            for e in offsets.get(p)?..offsets.get(p + 1)? {
+                let pair = pairs.id(e)?;
+                let (i, j) = ((pair >> 16) - 1, (pair & 0xFFFF) - 1);
+                let mut both = Wide::default();
+                for (side, a) in matrix.iter_mut().enumerate() {
+                    let amount = a.wide(e)?;
+                    both = both.plus(amount);
+                    // What leaves the one enters the other.
+                    for (child, side) in [(i, side), (j, last - side)] {
+                        let sum = &mut joined[usize_of(child)].crossing[side];
+                        *sum = sum.plus(amount);
+                    }
+                }
+                // The siblings of a child come in the order of their ids: the first of
+                // equals stays.
+                for (child, mate) in [(i, j), (j, i)] {
+                    let child = &mut joined[usize_of(child)];
+                    if child.partner == 0 || both.above(child.most) {
+                        (child.most, child.partner) = (both, children.start + mate);
+                    }
+                }
+            }
+            let whole = p == 0 && r.held == r.nodes;
+            for (c, child) in children.zip(joined.iter()) {
+                for (a, &within) in around.iter_mut().zip(&child.crossing) {
+                    let all = a.wide(c.into())?;
+                    if (whole && all != within) || (counts && within.above(all)) {
+                        return Err(malformed(format!(
+                            "measure {}: what crosses the edge of region {c} is not what the matrix has",
+                            m.name
+                        )));
+                    }
+                }
+                if main && partners.id(c.into())? != child.partner {
+                    return Err(malformed(format!(
+                        "region {c} has another partner than the matrix gives"
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 }

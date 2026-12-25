@@ -27,9 +27,12 @@ impl<S: ByteSource> MapReader<S> {
                 kind: code,
                 ..Region::default()
             };
-            let holds = merged.get(i)? > 0;
+            let bad = |what: &str| Err(malformed(format!("region {i} {what}")));
+            if (merged.get(i)? > 0) != matches!(k, RegionKind::Aggregate | RegionKind::Other) {
+                return bad("has merged regions that its kind does not have, or none");
+            }
             if i == 0 {
-                if r.parent != 0 || k != RegionKind::Root || r.nodes != info.nodes || holds {
+                if r.parent != 0 || k != RegionKind::Root || r.nodes != info.nodes {
                     return Err(malformed("region 0 is not the root of all nodes"));
                 }
                 regions[0] = r;
@@ -40,9 +43,13 @@ impl<S: ByteSource> MapReader<S> {
                 || r.parent < last.parent
                 || (i > 1 && r.parent == last.parent && r.nodes > last.nodes)
             {
-                return Err(malformed(format!(
-                    "region {i} is not numbered breadth first, larger siblings first"
-                )));
+                return bad("is not numbered breadth first, larger siblings first");
+            }
+            if r.nodes == 0 {
+                return bad("has no node");
+            }
+            if k == RegionKind::Other && info.summary == 0 {
+                return bad("is of kind other in a full map");
             }
             communities |= k == RegionKind::Community;
             groups |= matches!(k, RegionKind::Group | RegionKind::Ungrouped);
@@ -64,12 +71,8 @@ impl<S: ByteSource> MapReader<S> {
                     ))
                 })?;
             let above = RegionKind::from(p.kind);
-            if (k == RegionKind::Super && !matches!(above, RegionKind::Root | RegionKind::Super))
-                || (k == RegionKind::Other && info.summary == 0)
-                || r.nodes == 0
-                || holds != matches!(k, RegionKind::Aggregate | RegionKind::Other)
-            {
-                return Err(malformed(format!("region {i} breaks a rule of § 5.3")));
+            if k == RegionKind::Super && !matches!(above, RegionKind::Root | RegionKind::Super) {
+                return bad("is a super region under one that is not");
             }
             regions[index(i)] = r;
             last = r;

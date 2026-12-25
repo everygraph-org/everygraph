@@ -28,29 +28,67 @@ fn writer(info: MapInfo) -> MapWriter<Mem> {
 
 #[test]
 fn the_writer_refuses_what_breaks_its_order() {
+    type Call<'a> = &'a dyn Fn(&mut MapWriter<Mem>) -> Result<(), EgmapError>;
     let map = pyramid(5, 3);
-    let mut w = writer(map.info);
-    w.add_tile(&map.tiles[1]).unwrap();
-    invalid(w.add_tile(&map.tiles[0]), "increasing tile id");
-    invalid(w.write_values(Values::F32(&[0.0])), "no array is open");
-    w.begin_array("positions", Element::F32, 4).unwrap();
-    invalid(w.write_values(Values::U32(&[1])), "another type");
-    invalid(w.write_values(Values::F32(&[f32::NAN])), "a NaN");
-    invalid(w.begin_array("other", Element::U8, 4), "still open");
-    w.end_array().unwrap();
-    invalid(w.end_array(), "no array is open");
-    invalid(w.add_tile(&map.tiles[2]), "before the arrays");
+    // After one tile, and after the array `positions`: the call is refused, and so is
+    // every one after it.
+    let refuses = |array: Option<bool>, what: &str, call: Call<'_>| {
+        let mut w = writer(map.info);
+        w.add_tile(&map.tiles[1]).unwrap();
+        if let Some(ended) = array {
+            w.begin_array("positions", Element::F32, 1024).unwrap();
+            w.write_values(Values::F32(&[0.0])).unwrap();
+            if ended {
+                w.end_array().unwrap();
+            }
+        }
+        invalid(call(&mut w), what);
+        for again in [
+            w.add_tile(&map.tiles[2]),
+            w.begin_array("free", Element::U8, 1024),
+            w.write_values(Values::F32(&[0.0])),
+            w.end_array(),
+            w.finish(&map.metadata).map(drop),
+        ] {
+            invalid(again, "an earlier call failed");
+        }
+    };
+    let none = None;
+    let (open, ended) = (Some(false), Some(true));
+    let tiles = &map.tiles;
+    let tile = |i: usize| move |w: &mut MapWriter<Mem>| w.add_tile(&tiles[i]);
+    let begin = |name: &'static str, element, chunk| {
+        move |w: &mut MapWriter<Mem>| w.begin_array(name, element, chunk)
+    };
+    refuses(none, "increasing tile id", &tile(0));
+    refuses(ended, "before the arrays", &tile(2));
+    refuses(none, "no array is open", &|w| {
+        w.write_values(Values::F32(&[0.0]))
+    });
+    refuses(ended, "no array is open", &|w| w.end_array());
+    refuses(open, "another type", &|w| w.write_values(Values::U32(&[1])));
+    refuses(open, "a NaN", &|w| w.write_values(Values::F32(&[f32::NAN])));
+    refuses(open, "still open", &begin("other", Element::U8, 1024));
     // The names of the second-level tables are the writer's.
     for name in ["positions", "Bad name", "", "measures"] {
-        invalid(w.begin_array(name, Element::U8, 4), "free section name");
+        refuses(ended, "free section name", &begin(name, Element::U8, 1024));
     }
-    invalid(
-        w.begin_array("table", Element::Table, 4),
+    refuses(
+        none,
         "free section name",
+        &begin("table", Element::Table, 16),
     );
-    invalid(w.begin_array("big", Element::U64, 1 << 18), "1 MiB");
-    invalid(w.begin_array("big", Element::I256, (1 << 15) + 1), "1 MiB");
-    w.begin_array("wide", Element::I128, 4).unwrap();
+    for (element, chunk) in [
+        (Element::U8, 0),
+        (Element::U8, 1023),
+        (Element::I256, 31),
+        (Element::U64, 1 << 18),
+        (Element::I256, (1 << 15) + 1),
+    ] {
+        refuses(none, "1 KiB to 1 MiB", &begin("chunk", element, chunk));
+    }
+    let mut w = writer(map.info);
+    w.begin_array("wide", Element::I128, 64).unwrap();
     let most = 10_i128.pow(38);
     w.write_values(Values::I128(&[most - 1, 1 - most])).unwrap();
     invalid(w.write_values(Values::I128(&[-most])), "more digits");
@@ -96,7 +134,7 @@ fn an_error_gives_its_cause() {
 fn the_writer_does_not_finish_inside_an_array() {
     let map = small();
     let mut w = writer(map.info);
-    w.begin_array("positions", Element::F32, 4).unwrap();
+    w.begin_array("positions", Element::F32, 256).unwrap();
     invalid(w.finish(&map.metadata), "still open");
 }
 
@@ -210,11 +248,18 @@ fn a_write_that_fails_at_any_byte_leaves_no_map() {
                 matches!(result, Err(EgmapError::Write(_))),
                 "operation {k} failed and the write gave {result:?}"
             );
-            // The last operation makes the file durable: its bytes are whole.
             if k + 1 < ops {
                 let left = left.into_inner().into_inner();
                 assert!(verify(left).is_err(), "a map after a failure at {k}");
+                continue;
             }
+            // A crash before the last sync may keep the head and lose any other write
+            // that no sync made durable: there is none.
+            let mut kept = left.durable().to_vec();
+            assert!(open(kept.clone()).is_err());
+            kept.resize(whole.len(), 0);
+            kept[..16_384].copy_from_slice(&whole[..16_384]);
+            assert!(kept == whole, "a write that the head came before");
         }
     }
 }

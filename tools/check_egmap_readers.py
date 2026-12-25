@@ -12,7 +12,8 @@ opens:
 
 1. The independent Python reader (`tools/egmap.py`, written from `docs/spec/egmap.md`
    alone) and the Rust reader dump the whole file: the dumps must be equal, value by
-   value, and the census must find no popping.
+   value, and the census must find no popping. The Python reader computes the statistics
+   of every layer and region again from the values of the nodes.
 2. The official PMTiles reader for Python (`pmtiles` on PyPI) opens the file, reads the
    header and the metadata, and fetches tiles by `(z, x, y)`; each must decode, with the
    Python reader, to the tile of the dumps.
@@ -20,8 +21,8 @@ opens:
    when `node` and `npm` are on the path (CI has them); without them this step is
    reported as skipped.
 
-Both readers refuse each map of the fixtures that breaks a rule, and each damaged copy
-that this script makes: header counts that disagree, a section table of another magic, a
+Both readers refuse each map of the fixtures that breaks a rule, each with the words of
+the fixture that name the rule. So they do each damaged copy that this script makes: header counts that disagree, a section table of another magic, a
 cut file, a run length of 2, a tile block numbered 0, and a tile whose covering region is
 taken away.
 
@@ -187,7 +188,9 @@ def main():
     rust_reader = example("everygraph-map", "egmap_sample")
     run([rust_reader, "fixtures", maps])
     good = sorted(p for p in maps.iterdir() if not p.name.startswith("refused-"))
-    bad = sorted(p for p in maps.iterdir() if p.name.startswith("refused-"))
+    good = [p for p in good if p.suffix == ".egmap"]
+    bad = {maps / f"refused-{name}.egmap": words
+           for name, words in json.loads((maps / "refused.json").read_text()).items()}
     if not good or not bad:
         raise SystemExit("FAILED: no fixtures")
     for path in good:
@@ -195,6 +198,13 @@ def main():
         if "error" in rust or rust != python:
             raise SystemExit(f"FAILED: the Rust and the Python reader read {path.name} differently: "
                              + difference(rust, python))
+        read = egmap.open_map(path)
+        try:
+            egmap.check_statistics(read, read.values())
+        except egmap.EgmapError as e:
+            raise SystemExit(f"FAILED: {path.name}: {e}") from None
+        finally:
+            read.close()
         if rust["popping"] != 0:
             raise SystemExit(f"FAILED: {path.name} pops ({rust['popping']} entities)")
         tiles = rust["tiles"]
@@ -210,26 +220,26 @@ def main():
     counts[80] ^= 1
     table = bytearray(data)
     table[127 + struct.unpack_from("<Q", data, 16)[0]] ^= 0x20
-    for name, reason, damaged in (
-        ("header-counts-that-disagree", "tile counts differ", bytes(counts)),
-        ("section-table-of-another-magic", "magic", bytes(table)),
+    for name, words, damaged in (
+        ("header-counts-that-disagree", "contents differ", bytes(counts)),
+        ("section-table-of-another-magic", "not a map", bytes(table)),
         ("cut-file", "outside the file", data[:-1]),
-        ("run-length-of-2", "run length", with_root(data, run_of_two)),
-        ("tile-block-number-0", "block number 0", retile(data, block_zero)),
+        ("run-length-of-2", "repeats a tile", with_root(data, run_of_two)),
+        ("tile-block-number-0", "block", retile(data, block_zero)),
         ("tile-without-its-covering-region", "covering region", retile(data, uncovered)),
     ):
         path = maps / f"damaged-{name}.egmap"
         path.write_bytes(damaged)
-        bad.append(path)
-        python = dumps(rust_reader, path)[1]
-        if reason not in python.get("error", ""):
-            raise SystemExit(f"FAILED: {path.name}: the Python reader says {str(python)[:300]}")
-    for path in bad:
-        rust, python = dumps(rust_reader, path)
-        if "error" not in rust or "error" not in python:
-            raise SystemExit(f"FAILED: {path.name} was read "
-                             f"(rust: {rust.get('error', 'read')}, python: {python.get('error', 'read')})")
-    print(f"ok: both readers refuse {len(bad)} maps that break a rule")
+        bad[path] = words
+    wrong = 0
+    for path, words in sorted(bad.items()):
+        said = [d.get("error", "it was read") for d in dumps(rust_reader, path)]
+        if not all(words in s for s in said):
+            wrong += 1
+            print(f"{path.name}: not refused by both for {words!r} (rust: {said[0]}; python: {said[1]})")
+    if wrong:
+        raise SystemExit(f"FAILED: {wrong} of {len(bad)} maps that break a rule")
+    print(f"ok: both readers refuse {len(bad)} maps that break a rule, for the same reason")
 
 
 def varint(b, p):
@@ -325,7 +335,9 @@ def block_zero(payload):
 
 def uncovered(payload):
     """A tile with a covering region and no label of it, its cover set to 0."""
-    if struct.unpack_from("<I", payload, 20)[0] == 0 or len(payload) == 48:
+    tile = egmap.decode_tile(bytes(payload))
+    entities = len(tile["regions"]) + len(tile["nodes"])
+    if not tile["cover"] or not entities or any(label[0] == entities for label in tile["labels"]):
         return None
     payload[20:24] = bytes(4)
     return payload

@@ -5,7 +5,8 @@
 //!
 //! - `fixtures DIR` writes the maps of `tests/support/fixtures.rs` into `DIR`: those that
 //!   every reader opens as `NAME.egmap`, those that every reader refuses as
-//!   `refused-NAME.egmap`;
+//!   `refused-NAME.egmap`, and `refused.json`: by `NAME`, the words that every reader's
+//!   error holds;
 //! - `dump PATH` prints what the map at `PATH` holds, as the Rust reader reads all of it,
 //!   or `{"error": "…"}`.
 //!
@@ -144,7 +145,7 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
         .filter(|k| matches!(k, RegionKind::Later(_)))
         .map(RegionKind::code)
         .collect();
-    let mut unknown = metadata.unknown();
+    let mut unknown = reader.unknown();
     unknown.extend(later.iter().map(|k| format!("region kind {k}")));
     let names = (0..info.regions)
         .map(|i| reader.region_name(i as u32))
@@ -177,9 +178,13 @@ fn main() {
             for (name, file) in support::fixtures::fixtures() {
                 write(name, file);
             }
-            for (name, _, file) in support::fixtures::refused() {
+            let mut words = serde_json::Map::new();
+            for (name, what, file) in support::fixtures::refused() {
                 write(&format!("refused-{name}"), file);
+                words.insert(name, what.into());
             }
+            std::fs::write(dir.join("refused.json"), Value::Object(words).to_string())
+                .expect("the directory can be written");
         }
         [cmd, path] if cmd == "dump" => {
             let bytes = std::fs::read(path).expect("the file can be read");

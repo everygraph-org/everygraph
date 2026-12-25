@@ -3,6 +3,7 @@
 //! The reader of a map file (§ 2.4): on open the first 16 KiB, the metadata and the
 //! second-level tables; then a directory or two and one tile, or one chunk, per request.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use everygraph_core::{ByteSource, le, widen};
@@ -13,7 +14,8 @@ use super::sections::{self, Element, Section};
 use super::wide::Wide;
 use super::write::MapInfo;
 use super::{
-    EgmapError, HEAD_BYTES, HEAD_LEN, MAX_DECODED_BYTES, Tile, arrays, gzip, invalid, malformed,
+    EgmapError, HEAD_BYTES, HEAD_LEN, MAX_DECODED_BYTES, RegionKind, Tile, arrays, gzip, invalid,
+    malformed,
 };
 
 /// The most compressed bytes that can decode within [`MAX_DECODED_BYTES`]: deflate
@@ -41,6 +43,8 @@ pub struct MapReader<S> {
     info: MapInfo,
     metadata: Metadata,
     sections: Vec<Section>,
+    /// The measures and layers that have arrays and no description, for the user.
+    undescribed: BTreeSet<String>,
 }
 
 impl<S: ByteSource> MapReader<S> {
@@ -99,6 +103,8 @@ impl<S: ByteSource> MapReader<S> {
         }
         arrays.sort_by(|a, b| a.name.cmp(&b.name));
         arrays::check(&info, &metadata, &arrays, &skipped)?;
+        let names = arrays.iter().map(|s| &s.name);
+        let undescribed = undescribed(&metadata, names.chain(skipped.iter().map(|s| &s.0)));
         Ok(Self {
             source,
             header,
@@ -106,6 +112,7 @@ impl<S: ByteSource> MapReader<S> {
             info,
             metadata,
             sections: arrays,
+            undescribed,
         })
     }
 
@@ -119,6 +126,16 @@ impl<S: ByteSource> MapReader<S> {
     #[must_use]
     pub fn metadata(&self) -> &Metadata {
         &self.metadata
+    }
+
+    /// What the file holds that this version does not know, for the user (§ 2.2): the names
+    /// of [`Metadata::unknown`], and the measures and layers with arrays that the metadata
+    /// does not describe.
+    #[must_use]
+    pub fn unknown(&self) -> Vec<String> {
+        let mut names = self.metadata.unknown();
+        names.extend(self.undescribed.iter().cloned());
+        names
     }
 
     /// The shallowest and deepest zoom with a tile.
@@ -159,16 +176,26 @@ impl<S: ByteSource> MapReader<S> {
             .and_then(|_| self.section("regions.partner"))
     }
 
-    /// The name of region `region`, or `None` when the map names no region (§ 5.3).
+    /// The name of region `region`, or `None` for a region without one (§ 5.3). A group
+    /// whose value is the empty text has that as its name.
     ///
     /// # Errors
     ///
     /// [`EgmapError::Malformed`] if there is no such region, or if its offsets give a name
     /// of more than 1,024 bytes, whose bytes are then not read; as [`chunk`](Self::chunk).
     pub fn region_name(&self, region: u32) -> Result<Option<String>, EgmapError> {
-        RegionNames::new(self)
-            .map(|mut names| names.get(region.into()))
-            .transpose()
+        let Some(mut names) = RegionNames::new(self) else {
+            return Ok(None);
+        };
+        let name = names.get(region.into())?;
+        if name.is_empty() {
+            let kinds = self.section("regions.kind");
+            let kind = kinds.map(|s| ArrayReader::new(self, s).get(region.into()));
+            if kind.transpose()? != Some(RegionKind::Group.code().into()) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(name))
     }
 
     fn read(&self, span: Span, what: &str) -> Result<Vec<u8>, EgmapError> {
@@ -374,6 +401,29 @@ impl<S: ByteSource> MapReader<S> {
     }
 }
 
+/// The measures and layers among the arrays `names` that `metadata` does not describe.
+fn undescribed<'a>(
+    metadata: &Metadata,
+    names: impl Iterator<Item = &'a String>,
+) -> BTreeSet<String> {
+    let measures: BTreeSet<&str> = metadata.measures.iter().map(|m| m.name.as_str()).collect();
+    let mut found = BTreeSet::new();
+    for name in names {
+        let mut parts = name.split('.');
+        let (what, there) = match (parts.next(), parts.next()) {
+            (Some("layers"), Some(name)) => {
+                (format!("layer {name}"), metadata.layers.contains_key(name))
+            }
+            (Some("measures"), Some(name)) => (format!("measure {name}"), measures.contains(name)),
+            _ => continue,
+        };
+        if !there {
+            found.insert(format!("{what}: arrays without a description"));
+        }
+    }
+    found
+}
+
 /// The bytes of `span`, refused unread when they could not decode within the cap.
 fn read(source: &impl ByteSource, span: Span, what: &str) -> Result<Vec<u8>, EgmapError> {
     if span.len > MAX_PACKED_BYTES {
@@ -501,6 +551,7 @@ impl<'r, S: ByteSource> ArrayReader<'r, S> {
         }
         let c = i / u64::from(s.chunk);
         if self.chunk.as_ref().is_none_or(|(k, _)| *k != c) {
+            self.chunk = None;
             self.chunk = Some((c, self.reader.chunk(s, c)?));
         }
         let w = s.element.width();

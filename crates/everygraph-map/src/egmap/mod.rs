@@ -53,6 +53,8 @@ pub const TILE_PX: u32 = 256;
 pub const MAX_ZOOM: u8 = 16;
 /// The most bytes a tile payload, a directory, the metadata or a chunk decodes to.
 pub const MAX_DECODED_BYTES: usize = 1 << 20;
+/// The least bytes that a chunk of an array decodes to, but the last (§ 5.1).
+pub const MIN_CHUNK_BYTES: usize = 1 << 10;
 /// Bytes at the start of the file that hold the header, the root directory and the
 /// section table: what one request of a PMTiles client fetches.
 pub(crate) const HEAD_BYTES: u64 = 16_384;

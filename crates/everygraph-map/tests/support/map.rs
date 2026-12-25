@@ -104,6 +104,12 @@ fn wide(x: i128) -> [u8; 32] {
     out
 }
 
+/// The values of a chunk: `chunk`, or the fewest of `width` bytes that a chunk may hold
+/// (§ 5.1).
+pub fn chunk_of(width: usize, chunk: u32) -> u32 {
+    chunk.max(1024_usize.div_ceil(width) as u32)
+}
+
 /// A map: what the section table, the metadata, the tiles and the arrays hold.
 #[derive(Clone)]
 pub struct Map {
@@ -139,15 +145,19 @@ impl Map {
         }
     }
 
-    /// Writes the map into `sink`, every array in chunks of `chunk` values, in an order
-    /// that is not the names'.
+    /// Writes the map into `sink`, every array in chunks of `chunk` values, or of 1 KiB
+    /// where that is more ([`chunk_of`]), in an order that is not the names'.
     pub fn write_into<K: ByteSink>(&self, sink: K, chunk: u32) -> Result<K, EgmapError> {
         let mut w = MapWriter::create(sink, &Memory::unlimited(), self.info)?;
         for t in &self.tiles {
             w.add_tile(t)?;
         }
         for (name, data) in self.arrays.iter().rev() {
-            w.begin_array(name, data.element(), chunk)?;
+            w.begin_array(
+                name,
+                data.element(),
+                chunk_of(data.element().width(), chunk),
+            )?;
             for part in data.parts() {
                 w.write_values(part)?;
             }
@@ -905,12 +915,17 @@ pub fn add_numbers(
     };
     let least = of(&|v| v.iter().min().copied().unwrap_or(0));
     let most = of(&|v| v.iter().max().copied().unwrap_or(0));
+    // The unit of the values that `column` stores, squared (§ 5.6): a decimal's integer.
+    let unit = match element {
+        Element::F32 | Element::F64 => 0.25,
+        Element::I128 => 1e20,
+        Element::I256 => (1_u128 << 120) as f64,
+        _ => 1.0,
+    };
     let spread = |v: &Vec<i64>| {
         let mean = v.iter().sum::<i64>() as f64 / v.len().max(1) as f64;
-        v.iter()
-            .map(|&x| x as f64 - mean)
-            .map(|d| d * d)
-            .fold(0.0, f64::add)
+        let far = v.iter().map(|&x| (x as f64 - mean) * unit);
+        far.map(|d| d * d).fold(0.0, f64::add)
     };
     map.set(&format!("layers.{name}.region.sum"), sum);
     map.set(
