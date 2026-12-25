@@ -141,6 +141,11 @@ impl Pairs {
         for a in 0..r {
             starts[a + 1] = starts[a] + widen(after(a).len());
         }
+        if 2 * starts[r] != s.index().entries() {
+            return Err(invalid(
+                "a sibling graph that does not hold each pair twice",
+            ));
+        }
         let mut to = array(memory, "map siblings", index(starts[r]), |_| 0_u32)?;
         for a in 0..r {
             to.whole_mut()[index(starts[a])..index(starts[a + 1])].copy_from_slice(after(a));
@@ -292,8 +297,9 @@ fn bytes(
 /// [`Error::Memory`] before any work but a pass over the column, when the budget has not the
 /// bytes it needs, which the error says; [`HierarchyError::Invalid`] for a file without its
 /// lists in memory or without the column, a column that has no sum (one that is not of
-/// numbers, or holds a value that is not finite), a sum past its type, or a tree of another
-/// graph; the errors of the lists and the file.
+/// numbers, or holds a value that is not finite), a sum past its type, a tree of another
+/// graph, or one whose sibling graph does not hold each pair twice; the errors of the lists
+/// and the file.
 pub fn measure<S: ByteSource + Sync>(
     file: &Container<S>,
     tree: &StoredMap<'_, S>,

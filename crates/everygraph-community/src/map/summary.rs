@@ -55,8 +55,9 @@ pub enum By {
     /// Categories, of a text column: the most common are kept, those of equal counts by
     /// their text.
     Category,
-    /// Scores, of a column of integers or floats: the nodes of highest score are kept, those of equal
-    /// scores in graph order. A node without a value, or with a NaN, has no score.
+    /// Scores, of a column of integers or floats: the nodes of highest score are kept,
+    /// those of equal scores in graph order. A node without a value, or with a NaN, has no
+    /// score.
     Score,
 }
 
@@ -513,6 +514,11 @@ pub(crate) fn check<S: ByteSource>(
         k,
     };
     let stored = Summary::of(file, root, memory)?;
+    if stored.k != k {
+        return Err(HierarchyError::Invalid(
+            "summary: a root that holds another k than its record".into(),
+        ));
+    }
     let tree = given("tree").map(|name| StoredMap::named(file, name));
     let Some(tree) = tree.transpose()?.flatten() else {
         return Ok(false);

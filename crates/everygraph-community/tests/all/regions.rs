@@ -26,9 +26,10 @@ use std::alloc::Global;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use everygraph_community::hierarchy::{self, HierarchyError};
 use everygraph_community::map::measure::{self, Counted, Measure};
@@ -859,6 +860,14 @@ fn what_cannot_be_counted_or_summarized_is_refused_by_name() {
     let smaller = StoredMap::find(&other, &tree).unwrap().unwrap();
     let e = sum(&smaller, &other, "w");
     assert!(e.contains("a tree of another graph"), "{e}");
+    let two = by_hand(&bytes, &tree, &[0, 0, 0], &[1, 2, 2]);
+    let two = Container::open(MemorySource::new(&two[..])).unwrap();
+    let mut p = Parts::of(&StoredMap::find(&two, &tree).unwrap().unwrap(), &two, &tree);
+    p.siblings.retain(|&(a, b), _| a < b);
+    let once = p.written(&bytes, &tree);
+    let once = Container::open(MemorySource::new(&once[..])).unwrap();
+    let e = sum(&StoredMap::find(&once, &tree).unwrap().unwrap(), &once, "w");
+    assert!(e.contains("does not hold each pair twice"), "{e}");
 
     let [category, score] = kept();
     for (k, what) in [
@@ -1007,6 +1016,11 @@ const DECLARED: [&str; 2] = ["measure", "summary"];
 struct Buffers {
     held: AtomicU64,
     peak: AtomicU64,
+    /// The readers of the edge map that wait for each other, each with its first batch, so
+    /// that a pass on as many threads holds them all at once; and those made.
+    readers: usize,
+    made: Mutex<usize>,
+    all: Condvar,
 }
 
 impl MemoryAccountant for Buffers {
@@ -1019,6 +1033,15 @@ impl MemoryAccountant for Buffers {
         if !DECLARED.contains(&purpose) {
             let held = self.held.fetch_add(bytes, Relaxed) + bytes;
             self.peak.fetch_max(held, Relaxed);
+        }
+        if purpose == "edge-map decode batch" {
+            let mut made = self.made.lock().unwrap();
+            *made += 1;
+            self.all.notify_all();
+            // A pass that makes fewer goes on, and its peak is too low.
+            let limit = Duration::from_secs(20);
+            let few = |made: &mut usize| *made < self.readers;
+            drop(self.all.wait_timeout_while(made, limit, few).unwrap());
         }
         Ok(())
     }
@@ -1144,6 +1167,43 @@ fn a_measure_declares_a_batch_for_each_thread_that_holds_the_longest_list() {
     assert_eq!(middle, one + batch(LEAVES + 100) - batch(LEAVES));
 }
 
+/// On four threads the pass holds four readers and nothing else that one thread does not: a
+/// buffer of the edge map that only several threads hold fails here.
+#[test]
+fn a_measure_holds_on_several_threads_what_it_declares() {
+    const THREADS: usize = 4;
+    let (n, rows) = nested(&[30, 6, 12], &[5, 2, 1, 0], 1);
+    let g = graph(n, false, KEPT_LOOPS, &rows);
+    let (bytes, tree) = stored(&g, &Weights::of(0, g.rows()), &Nodes::of(n), &deep());
+    let bytes = by_hand(&bytes, &tree, &[0], &vec![0; n as usize]);
+    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+    let map = StoredMap::find(&file, &tree).unwrap().unwrap();
+    // A task for each block, and batches smaller than the room for the ends of the lists
+    // that a reader starts with.
+    let settings = Settings {
+        chunk_entries: 1,
+        batch_entries: 64,
+        ..Settings::default()
+    };
+    let work = |memory: &Memory| measure::measure(&file, &map, &Counted::Pairs, memory, settings);
+    let run = |memory: &Memory| {
+        let threads = NonZeroUsize::new(THREADS).unwrap();
+        par::with_threads(threads, || work(memory).map(drop)).unwrap()
+    };
+    let none = Memory::from(Arc::new(Budget::new(0)));
+    let Err(HierarchyError::Graph(Error::Memory(MemoryError::Budget(e)))) = run(&none) else {
+        panic!("a run in no memory");
+    };
+    let buffers = Arc::new(Buffers {
+        readers: THREADS,
+        ..Buffers::default()
+    });
+    run(&Memory::new(buffers.clone())).unwrap();
+    // The blocks that hubs would add.
+    let spare = 4 * (u64::from(n.div_ceil(4 * block_nodes(n))) - 1);
+    assert_eq!(buffers.peak.load(Relaxed) + spare, e.needed);
+}
+
 /// A declaration one buffer short, or one buffer too long, fails here.
 #[test]
 fn a_summary_runs_in_the_memory_it_declares_and_is_refused_below_it() {
@@ -1255,6 +1315,30 @@ fn check_finds_a_wrong_root() {
             "{problems:?}"
         );
     }
+}
+
+/// A record that asks for far more values than its result holds: it is damaged, and the
+/// check does not ask for the memory of so many.
+#[test]
+fn check_finds_a_record_with_another_k_before_the_work() {
+    let g = graph(6, false, KEPT_LOOPS, &[(0, 1), (1, 2), (3, 4), (0, 5)]);
+    let (bytes, tree) = stored(&g, &Weights::of(0, g.rows()), &Nodes::of(6), &deep());
+    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+    let map = StoredMap::find(&file, &tree).unwrap().unwrap();
+    let [_, kept] = kept();
+    let s = summary::summarize(&file, &map, &kept, &Memory::unlimited()).unwrap();
+    let many = Kept { k: 1 << 30, ..kept };
+    let key = summary::key(file.graph_identity().unwrap(), &tree, &many).unwrap();
+    let wrong = with_columns(&bytes, |w| summary::store(w, &key, &about(), &s).unwrap());
+    let source = MemorySource::new(&wrong[..]);
+    let mut report = verify(&source, Depth::Deep, &Memory::unlimited()).unwrap();
+    let little = Memory::from(Arc::new(Budget::new(1 << 20)));
+    hierarchy::check(&Container::open(&source).unwrap(), &little, &mut report).unwrap();
+    let what = "another k than its record";
+    assert!(
+        report.problems.iter().any(|p| p.what.contains(what)),
+        "{report:?}"
+    );
 }
 
 /// The amounts of an undirected graph under the names of a directed one. The tree has as many

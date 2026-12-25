@@ -1515,10 +1515,9 @@ the regions: the lab's tree is deeper, and the layout shrinks a region at every 
 The product's tree is not the one of PR #285: at the same φ it now gives 0.01197 instead
 of 0.01239, so half of the 7.6% is gone. Leiden's local moving (#526), the jobs of each
 region (#687) and the bins (#699) changed the builder since; the part of each was not
-measured. The
-cause below is that of the 3.7% that is left. Same binary (`9f0476a5d069:lab/e-map/gmap
-layout --graph lj --hier TREE --phi F`, 8 threads), the measures of ADR 0017 on both
-layouts:
+measured. The cause below is that of the 3.7% that is left. Same binary
+(`9f0476a5d069:lab/e-map/gmap layout --graph lj --hier TREE --phi F`, 8 threads), the
+measures of ADR 0017 on both layouts:
 
 | | lab tree | product tree |
 |---|---|---|
