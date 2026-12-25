@@ -1475,11 +1475,37 @@ fn typed<T: Value>(values: &[T]) -> Vec<u8> {
 
 /// A copy of `bytes` with part `name` of the result of `key` holding `section` instead.
 pub fn forged(bytes: &[u8], key: &ResultKey, name: &str, section: Vec<u8>) -> Vec<u8> {
+    rewritten(
+        bytes,
+        key,
+        |_| {},
+        |part, b| {
+            if part == name {
+                b.clone_from(&section);
+            }
+        },
+    )
+}
+
+/// `bytes` with the root of the result of `key` changed by `head`.
+pub fn reheaded(bytes: &[u8], key: &ResultKey, head: impl Fn(&mut [u64])) -> Vec<u8> {
+    rewritten(bytes, key, head, |_, _| {})
+}
+
+/// `bytes` with the result of `key` written again, its root changed by `change_root` and
+/// each of its parts by `change`.
+fn rewritten(
+    bytes: &[u8],
+    key: &ResultKey,
+    change_root: impl Fn(&mut [u64]),
+    change: impl Fn(&str, &mut Vec<u8>),
+) -> Vec<u8> {
     let source = MemorySource::new(bytes.to_vec());
     let file = Container::open(&source).unwrap();
     let root = file.find_result(key).unwrap().unwrap();
     let mut head = vec![0_u64; root.len() as usize];
     root.read(0, &mut head).unwrap();
+    change_root(&mut head);
     let prefix = format!("{}/", root.name());
     let parts: Vec<(String, Section, Vec<u8>)> = file
         .entries()
@@ -1493,9 +1519,10 @@ pub fn forged(bytes: &[u8], key: &ResultKey, name: &str, section: Vec<u8>) -> Ve
         .collect();
     let mut w = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
     w.add_result(key, &about(), &head).unwrap();
-    for (part, kind, buf) in parts {
+    for (part, kind, mut buf) in parts {
+        change(&part, &mut buf);
         let mut s = w.begin_result_part(key, &part, kind).unwrap();
-        s.write(if part == name { &section } else { &buf }).unwrap();
+        s.write(&buf).unwrap();
         s.finish().unwrap();
     }
     w.commit().unwrap();

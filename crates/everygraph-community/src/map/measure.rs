@@ -10,16 +10,18 @@
 use std::fmt;
 use std::ops::ControlFlow;
 
-use everygraph_core::{ByteSink, ByteSource, Memory, NodeArray, index, widen};
-use everygraph_format::adjacency::{Adjacency, AdjacencyEvents};
+use everygraph_core::{ByteSink, ByteSource, Memory, NodeArray, index, par, widen};
+use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex, Batch};
 use everygraph_format::columns::SectionNames;
 use everygraph_format::container::{
     Container, ContainerError, GraphIdentity, Input, Provenance, ResultKey, StoredResult, Writer,
 };
-use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Settings, Source, all};
+use everygraph_kernels::edge_map::{
+    Compressed, EdgeMap, Error, FRONTIER_GRAIN, Settings, Source, all, block_nodes, blocks,
+};
 
 use super::amount::{AmountType, Cells, Numbers, Value};
-use super::read::{Regions, StoredMap, column_input};
+use super::read::{Regions, StoredMap, column_input, declared, same};
 use super::store::{MEMBERSHIP, PARENT, SIBLINGS, invalid, store_parts};
 use crate::array::{Whole, array};
 use crate::hierarchy::HierarchyError;
@@ -231,6 +233,54 @@ impl<'f> Amounts<'f> {
     }
 }
 
+/// The most bytes that a pass over all the lists of `lists` reserves: the start of each
+/// block, and for each reader its batch, which starts with room for the ends of
+/// `FRONTIER_GRAIN` lists or a block's, and grows to the lists of a block, whole and of
+/// about `batch_entries` entries. A task but the last has `chunk_entries` entries or more.
+fn pass(lists: &AdjacencyIndex, settings: Settings) -> u64 {
+    let n = lists.nodes();
+    let longest = lists.degrees(0..n).max().unwrap_or(0) as usize;
+    let batch = longest
+        .max(settings.batch_entries)
+        .min(index(lists.entries()));
+    let block = block_nodes(n) as usize;
+    let first = Batch::bytes_for(0, FRONTIER_GRAIN);
+    let reader = widen(first.max(Batch::bytes_for(Batch::entries_for(batch), block)));
+    let tasks = lists.entries() / settings.chunk_entries.max(1) + 1;
+    let threads = par::sum_over_threads(|| Some(1)).unwrap_or(1);
+    4 * (u64::from(blocks(n)) + 1) + tasks.min(threads) * reader
+}
+
+/// The most bytes that a measure reserves of a tree of `regions` regions over `nodes` nodes
+/// with `pairs` pairs of siblings: a sum of `width` words and an amount of `words` for each
+/// region in every part of `of_regions`, and for each pair in every one of `of_pairs`;
+/// `pass` is what the pass over the lists takes.
+fn bytes(
+    (nodes, regions, pairs): (u64, u64, u64),
+    (of_regions, of_pairs): (usize, usize),
+    (width, words): (usize, usize),
+    pass: u64,
+) -> u64 {
+    let (width, words) = (8 * widen(width), 8 * widen(words));
+    let lens = std::iter::repeat_n(regions, of_regions).chain(std::iter::repeat_n(pairs, of_pairs));
+    let sums = width * lens.clone().sum::<u64>();
+    // The starts and the ends of the pairs. Making them takes less than the pass does.
+    let siblings = 8 * (regions + 1) + 4 * pairs;
+    // A leaf a node, and the parent, the depth and the children of each region.
+    let passing = 4 * nodes + 12 * regions + siblings + sums + pass;
+    // The parents alone, then a second copy of one part, then the amounts, a part at a time.
+    let after = 4 * regions + siblings;
+    let copied = after + sums + width * regions.max(pairs);
+    let mut held = after + sums;
+    let mut most = passing.max(copied);
+    for len in lens {
+        held += words * len;
+        most = most.max(held);
+        held -= width * len;
+    }
+    most
+}
+
 /// The measure of `counted` on the map tree `tree` of the graph of `file`, which is held
 /// in memory (a memory map). Every pair of the graph goes to the one leaf that holds both
 /// its nodes, or to the two siblings that hold one each; the amounts of the regions with
@@ -239,10 +289,11 @@ impl<'f> Amounts<'f> {
 ///
 /// # Errors
 ///
-/// [`HierarchyError::Invalid`] for a file without its lists in memory or without the
-/// column, a column that has no sum (one that is not of numbers, or holds a value that is
-/// not finite), a sum past its type, or a tree of another graph; the errors of the lists,
-/// the file and the budget.
+/// [`Error::Memory`] before any work but a pass over the column, when the budget has not the
+/// bytes it needs, which the error says; [`HierarchyError::Invalid`] for a file without its
+/// lists in memory or without the column, a column that has no sum (one that is not of
+/// numbers, or holds a value that is not finite), a sum past its type, or a tree of another
+/// graph; the errors of the lists and the file.
 pub fn measure<S: ByteSource + Sync>(
     file: &Container<S>,
     tree: &StoredMap<'_, S>,
@@ -257,9 +308,20 @@ pub fn measure<S: ByteSource + Sync>(
     }
     let (amounts, read) = Amounts::open(file, &lists, counted)?;
     let (ty, width, unit) = amounts.sums(counted);
+    let (regions, siblings) = PARTS[usize::from(lists.directed)];
+    let need = bytes(
+        (
+            tree.nodes().into(),
+            tree.regions().into(),
+            tree.siblings()?.index().entries() / 2,
+        ),
+        (regions.len(), siblings.len()),
+        (width, ty.words()),
+        pass(&lists.index, settings),
+    );
+    declared(memory, "measure", need)?;
     let above = Regions::read(tree, memory)?;
     let pairs = Pairs::new(tree, memory)?;
-    let (regions, siblings) = PARTS[usize::from(lists.directed)];
     let cells = |len: usize, names: &[&str]| {
         (0..names.len())
             .map(|_| Cells::new(memory, len, width))
@@ -297,7 +359,7 @@ pub fn measure<S: ByteSource + Sync>(
             })
         })
     })?;
-    let Regions { parent, .. } = above;
+    let parent = above.into_parent();
     let settled = |cells: Vec<Cells>| {
         cells
             .into_iter()
@@ -459,13 +521,7 @@ pub(crate) fn check<S: ByteSource + Sync>(
         return Ok(false);
     };
     let made = measure(file, &tree, &counted, memory, Settings::default())?;
-    let same = (stored.amount, stored.directed) == (made.amount, made.directed)
-        && stored
-            .parts
-            .iter()
-            .zip(&made.parts)
-            .all(|(a, b)| a.1.whole() == b.1.whole());
-    if same {
+    if stored.amount == made.amount && same(&stored.parts, &made.parts) {
         Ok(true)
     } else {
         Err(HierarchyError::Invalid(

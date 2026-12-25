@@ -2,7 +2,9 @@
 
 //! [`StoredMap`]: a stored map tree, read part by part.
 
-use everygraph_core::{ByteSource, Memory, MemorySource, NodeArray, index, le};
+use everygraph_core::{
+    ByteSource, Memory, MemoryError, MemoryKind, MemorySource, NodeArray, index, le,
+};
 use everygraph_format::columns::{
     BatchLayout, ColumnError, ColumnLayout, ColumnReader, SectionNames,
 };
@@ -263,6 +265,11 @@ impl Regions {
         })
     }
 
+    /// The parents, the rest being freed.
+    pub(super) fn into_parent(self) -> NodeArray<u32> {
+        self.parent
+    }
+
     /// The children of the lowest common ancestor of the leaves `a` and `b` that hold
     /// them.
     pub(super) fn siblings(&self, mut a: u32, mut b: u32) -> (u32, u32) {
@@ -278,6 +285,30 @@ impl Regions {
         }
         (a, b)
     }
+}
+
+/// Refuses the work of `purpose` when the budget has not the `bytes` it holds at most, with
+/// what a page backend adds to its arrays, of which it holds at most 13 at once.
+pub(super) fn declared(
+    memory: &Memory,
+    purpose: &'static str,
+    bytes: u64,
+) -> Result<(), MemoryError> {
+    let need = bytes.saturating_add(memory.pages().rounding().most(13));
+    memory
+        .reserve(purpose, MemoryKind::Anonymous, need)
+        .map(drop)
+        .map_err(MemoryError::from)
+}
+
+/// Whether two results of one operation have the same parts: their names, which say the
+/// direction of a measure, and their values.
+pub(super) fn same<T: PartialEq>(
+    a: &[(&'static str, NodeArray<T>)],
+    b: &[(&'static str, NodeArray<T>)],
+) -> bool {
+    let mut both = a.iter().zip(b);
+    both.all(|(a, b)| a.0 == b.0 && a.1.whole() == b.1.whole())
 }
 
 /// The rows of a property column of a file in memory.

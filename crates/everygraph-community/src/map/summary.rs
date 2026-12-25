@@ -8,23 +8,22 @@
 //!
 //! - **Categories.** The categories of the nodes are laid out leaf by leaf in the order of
 //!   the tree, so the nodes of every region are one run of them. From the deepest regions
-//!   up, each run is sorted in place, which costs little where its children are sorted, and
-//!   its equal values are counted: exact counts without a table, whatever the number of
-//!   categories.
+//!   up, each run is sorted in place and its equal values are counted: exact counts without
+//!   a table, whatever the number of categories. The sort gains nothing from the sorted runs
+//!   of the children, so each level of the tree sorts all the nodes again, the root's in one
+//!   task.
 //! - **Nodes.** The highest nodes of a region are among the highest of its children.
 
 use std::cmp::Reverse;
 use std::num::NonZeroUsize;
 
-use everygraph_core::{
-    ByteSink, ByteSource, Memory, MemoryError, MemoryKind, NodeArray, index, le, par, widen,
-};
+use everygraph_core::{ByteSink, ByteSource, Memory, NodeArray, index, le, par, widen};
 use everygraph_format::columns::{ColumnType, SectionNames};
 use everygraph_format::container::{
     Container, ContainerError, GraphIdentity, Input, Provenance, ResultKey, StoredResult, Writer,
 };
 
-use super::read::{Regions, Rows, StoredMap, column_input};
+use super::read::{Regions, Rows, StoredMap, column_input, declared, same};
 use super::store::{MEMBERSHIP, PARENT, invalid, store_parts};
 use crate::array::{Whole, array};
 use crate::hierarchy::HierarchyError;
@@ -56,7 +55,7 @@ pub enum By {
     /// Categories, of a text column: the most common are kept, those of equal counts by
     /// their text.
     Category,
-    /// Scores, of a column of numbers: the nodes of highest score are kept, those of equal
+    /// Scores, of a column of integers or floats: the nodes of highest score are kept, those of equal
     /// scores in graph order. A node without a value, or with a NaN, has no score.
     Score,
 }
@@ -177,6 +176,12 @@ impl<'f> Categories<'f> {
     }
 }
 
+/// Whether a column of type `ty` holds scores: integers or floats of at most 8 bytes. A time
+/// is no score.
+fn scores(ty: ColumnType) -> bool {
+    ty.is_numeric() && ty.width() <= 8 && !matches!(ty, ColumnType::Timestamp(_))
+}
+
 /// The score of node `v` as an integer of the same order; `None` when it has none.
 fn score(rows: &Rows<'_>, v: u32) -> Option<u64> {
     const SIGN: u64 = 1 << 63;
@@ -253,29 +258,20 @@ pub fn summarize<S: ByteSource>(
     let places = (tree.regions() as usize)
         .checked_mul(k)
         .ok_or_else(|| invalid("more values kept than can be counted"))?;
-    let need = bytes(
-        kept.by,
-        tree.nodes().into(),
-        tree.regions().into(),
-        codes,
-        widen(places),
-    );
-    drop(
-        memory
-            .reserve("summary", MemoryKind::Anonymous, need)
-            .map_err(MemoryError::from)?,
-    );
+    let (nodes, regions) = (tree.nodes().into(), tree.regions().into());
+    let need = bytes(kept.by, nodes, regions, codes, widen(places));
+    declared(memory, "summary", need)?;
     let values = match kept.by {
         By::Category => {
             let categories = Categories::new(rows, memory)?;
             common(&Regions::read(tree, memory)?, &categories, k, memory)?
         }
-        By::Score if rows.layout.ty().is_numeric() && rows.layout.ty().width() <= 8 => {
+        By::Score if scores(rows.layout.ty()) => {
             highest(&Regions::read(tree, memory)?, &rows, k, memory)?
         }
         By::Score => {
             return Err(invalid(
-                "a score column that is not of numbers of at most 8 bytes",
+                "a score column that is not of integers or floats of at most 8 bytes",
             ));
         }
     };
@@ -522,8 +518,7 @@ pub(crate) fn check<S: ByteSource>(
         return Ok(false);
     };
     let made = summarize(file, &tree, &kept, memory)?;
-    let mut parts = stored.parts.iter().zip(&made.parts);
-    if stored.k == made.k && parts.all(|(a, b)| a.1.whole() == b.1.whole()) {
+    if same(&stored.parts, &made.parts) {
         Ok(true)
     } else {
         Err(HierarchyError::Invalid(

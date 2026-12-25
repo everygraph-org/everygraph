@@ -22,6 +22,7 @@
     clippy::print_stderr
 )]
 
+use std::alloc::Global;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::process::Command;
@@ -35,24 +36,25 @@ use everygraph_community::map::summary::{self, By, Kept, Summary};
 use everygraph_community::map::{self, AmountType, MapOptions, StoredMap};
 use everygraph_core::{
     Budget, ByteSource, ExactSum, InsufficientBudget, Memory, MemoryAccountant, MemoryError,
-    MemoryKind, MemorySource, NodeArray, par,
+    MemoryKind, MemorySource, NodeArray, Pages, Rounding, par,
 };
-use everygraph_format::adjacency::{IndexBuilder, append_record, encode_events};
+use everygraph_format::adjacency::{Batch, IndexBuilder, append_record, encode_events};
 use everygraph_format::columns::{
-    Bits, CodeWidth, ColumnSpec, ColumnType, ColumnWriter, Dictionary, Values, write_column,
+    Bits, CodeWidth, ColumnSpec, ColumnType, ColumnWriter, Dictionary, TimeUnit, Values,
+    write_column,
 };
 use everygraph_format::container::{Container, Kind as Section, Provenance, ResultKey, Writer};
 use everygraph_format::identity;
 use everygraph_format::verify::{Depth, verify};
 use everygraph_io::faults::{FaultPlan, Faulty};
-use everygraph_kernels::edge_map::{Error, Settings};
+use everygraph_kernels::edge_map::{Error, Settings, block_nodes};
 use everygraph_oracle::corpus::{PYTHON_MAX_NODES, Tier, entries};
 use everygraph_oracle::graph::{Duplicates, Graph, SelfLoops, Semantics};
 use everygraph_oracle::projection::Projection;
 use everygraph_oracle::tier::tier;
 use serde_json::{Value, json};
 
-use crate::map::{Parts, forged, tree};
+use crate::map::{Parts, forged, reheaded, tree};
 use crate::support::{Plain as Lists, about, checked, nested};
 
 /// A graph file being written.
@@ -79,10 +81,7 @@ impl Weights {
             precision: 50,
             scale,
         };
-        let narrow = |precision: u8| ColumnType::Decimal128 {
-            precision,
-            scale: 2,
-        };
+        let narrow = |precision, scale| ColumnType::Decimal128 { precision, scale };
         let integers =
             |ty, f: &dyn Fn(usize) -> i128| Self::Integer(ty, (0..rows).map(f).collect());
         match kind % 9 {
@@ -96,8 +95,8 @@ impl Weights {
             4 => integers(ColumnType::UInt64, &|i| {
                 i128::from(u64::MAX) - small(i).abs()
             }),
-            5 => integers(narrow(26), &small),
-            6 => integers(narrow(27), &|i| small(i) * 10_i128.pow(23)),
+            5 => integers(narrow(26, -2), &small),
+            6 => integers(narrow(27, 2), &|i| small(i) * 10_i128.pow(23)),
             7 => integers(wide(3), &|i| small(i) * 10_i128.pow(34)),
             _ => integers(ColumnType::Int64, &|i| {
                 i128::from(i64::MIN) + small(i).abs()
@@ -182,9 +181,13 @@ fn add_numbers(w: &mut File, scope: &str, name: &str, ty: ColumnType, values: &[
             let v: Vec<f32> = values.iter().map(|x| x.0 as f32).collect();
             write_column(w, scope, &spec, &v[..], None)
         }
+        ColumnType::Int8 => integers!(i8),
+        ColumnType::Int16 => integers!(i16),
         ColumnType::Int32 => integers!(i32),
         ColumnType::Int64 => integers!(i64),
         ColumnType::UInt8 => integers!(u8),
+        ColumnType::UInt16 => integers!(u16),
+        ColumnType::UInt32 => integers!(u32),
         ColumnType::UInt64 => integers!(u64),
         ColumnType::Decimal128 { .. } => integers!(i128),
         ColumnType::Decimal256 { .. } => {
@@ -781,17 +784,53 @@ fn a_sum_is_exact_up_to_the_end_of_its_type_and_refused_past_it() {
     assert_eq!(sum, [u64::MAX, u64::MAX - 1], "-2^64 - 1");
 }
 
+/// `bytes`, a graph file, with more columns that `add` writes.
+fn with_columns(bytes: &[u8], add: impl FnOnce(&mut File)) -> Vec<u8> {
+    let mut w = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
+    add(&mut w);
+    w.commit().unwrap();
+    w.into_sink().into_inner()
+}
+
 #[test]
 fn what_cannot_be_counted_or_summarized_is_refused_by_name() {
     let g = graph(3, false, KEPT_LOOPS, &[(0, 1), (1, 2)]);
     let weights = Weights::of(0, 2);
     let (bytes, tree) = stored(&g, &weights, &Nodes::of(3), &deep());
+    let bytes = with_columns(&bytes, |w| {
+        add_numbers(w, "nodes", "wide", DECIMAL_OF_SUMS, &[(0.0, 1); 3]);
+        let time = ColumnType::Timestamp(TimeUnit::Second);
+        let spec = ColumnSpec::new("time", time, 3);
+        write_column(w, "nodes", &spec, &[1_i64, 2, 3][..], None).unwrap();
+        let pairs = "adjacency.out.pair";
+        add_numbers(w, pairs, "short", ColumnType::Int64, &[(0.0, 1); 3]);
+        add_numbers(w, pairs, "long", ColumnType::Int64, &[(0.0, 1); 5]);
+    });
     let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
     let map = StoredMap::find(&file, &tree).unwrap().unwrap();
     let memory = Memory::unlimited();
-    let c = Counted::Sum("price".into());
-    let e = measure::measure(&file, &map, &c, &memory, Settings::default()).unwrap_err();
-    assert!(e.to_string().contains("no column price"), "{e}");
+    let sum = |map: &StoredMap<'_, _>, file: &Container<_>, column: &str| {
+        let c = Counted::Sum(column.into());
+        let e = measure::measure(file, map, &c, &memory, Settings::default()).unwrap_err();
+        e.to_string()
+    };
+    for (column, what) in [
+        ("price", "no column price"),
+        ("short", "another length than the pairs"),
+        ("long", "another length than the pairs"),
+    ] {
+        let e = sum(&map, &file, column);
+        assert!(e.contains(what), "{e}");
+    }
+    let mut p = Parts::of(&map, &file, &tree);
+    p.membership.pop();
+    p.head[1] -= 1;
+    let other = p.written(&bytes, &tree);
+    let other = Container::open(MemorySource::new(&other[..])).unwrap();
+    let smaller = StoredMap::find(&other, &tree).unwrap().unwrap();
+    let e = sum(&smaller, &other, "w");
+    assert!(e.contains("a tree of another graph"), "{e}");
+
     let [category, score] = kept();
     for (k, what) in [
         (Kept { k: 0, ..score }, "keeps nothing"),
@@ -807,7 +846,21 @@ fn what_cannot_be_counted_or_summarized_is_refused_by_name() {
                 column: "country",
                 ..score
             },
-            "not of numbers",
+            "not of integers or floats",
+        ),
+        (
+            Kept {
+                column: "wide",
+                ..score
+            },
+            "not of integers or floats",
+        ),
+        (
+            Kept {
+                column: "time",
+                ..score
+            },
+            "not of integers or floats",
         ),
         (
             Kept {
@@ -827,6 +880,64 @@ fn what_cannot_be_counted_or_summarized_is_refused_by_name() {
     ] {
         let e = summary::summarize(&file, &map, &k, &memory).unwrap_err();
         assert!(e.to_string().contains(what), "{k:?}: {e}");
+    }
+}
+
+/// The highest nodes of the root by a column of each type, whose values have both ends of the
+/// type among them, against a sort of the values.
+#[test]
+fn a_score_of_any_type_ranks_as_its_value() {
+    const N: u32 = 40;
+    let rows: Vec<_> = (0..N - 1).map(|v| (v, v + 1)).collect();
+    let g = graph(N, false, KEPT_LOOPS, &rows);
+    let (bytes, tree) = stored(&g, &Weights::of(0, g.rows()), &Nodes::of(N), &deep());
+    let types = [
+        (ColumnType::Int8, i8::MIN.into(), i8::MAX.into()),
+        (ColumnType::Int16, i16::MIN.into(), i16::MAX.into()),
+        (ColumnType::Int32, i32::MIN.into(), i32::MAX.into()),
+        (ColumnType::Int64, i64::MIN.into(), i64::MAX.into()),
+        (ColumnType::UInt8, 0, u8::MAX.into()),
+        (ColumnType::UInt16, 0, u16::MAX.into()),
+        (ColumnType::UInt32, 0, u32::MAX.into()),
+        (ColumnType::UInt64, 0, u64::MAX.into()),
+        (ColumnType::Float32, -1000, 1000),
+        (ColumnType::Float64, -1000, 1000),
+    ];
+    let columns: Vec<(String, ColumnType, Vec<i128>)> = types
+        .iter()
+        .map(|&(ty, lowest, highest): &(_, i128, i128)| {
+            // Both ends, values near them and near 0, and ties.
+            let value = |v: u32| {
+                let step = i128::from(v / 8);
+                match v * 5 % 4 {
+                    0 => lowest + step,
+                    1 => highest - step,
+                    2 => step,
+                    _ => (-step).max(lowest),
+                }
+            };
+            (format!("{ty:?}"), ty, (0..N).map(value).collect())
+        })
+        .collect();
+    let bytes = with_columns(&bytes, |w| {
+        for (name, ty, values) in &columns {
+            let values: Vec<_> = values.iter().map(|&x| (x as f64, x)).collect();
+            add_numbers(w, "nodes", name, *ty, &values);
+        }
+    });
+    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+    let map = StoredMap::find(&file, &tree).unwrap().unwrap();
+    for (name, _, values) in &columns {
+        let [_, kept] = kept();
+        let kept = Kept {
+            column: name,
+            k: N,
+            ..kept
+        };
+        let s = summary::summarize(&file, &map, &kept, &Memory::unlimited()).unwrap();
+        let mut order: Vec<u32> = (0..N).collect();
+        order.sort_by_key(|&v| std::cmp::Reverse(values[v as usize]));
+        assert_eq!(plain(&s.parts)[1].1[..N as usize], order, "{name}");
     }
 }
 
@@ -858,8 +969,11 @@ fn the_results_have_the_same_bytes_at_any_thread_count_and_budget() {
     }
 }
 
-/// An unlimited budget that counts the buffers a summary holds, and not the reservation of
-/// all it declares, which it makes and frees before them.
+/// The purposes of what a result declares: a reservation of all it needs, freed before its
+/// first buffer.
+const DECLARED: [&str; 2] = ["measure", "summary"];
+
+/// An unlimited budget that counts the buffers a result holds, and not what it declares.
 #[derive(Default)]
 struct Buffers {
     held: AtomicU64,
@@ -873,7 +987,7 @@ impl MemoryAccountant for Buffers {
         _: MemoryKind,
         bytes: u64,
     ) -> Result<(), InsufficientBudget> {
-        if purpose != "summary" {
+        if !DECLARED.contains(&purpose) {
             let held = self.held.fetch_add(bytes, Relaxed) + bytes;
             self.peak.fetch_max(held, Relaxed);
         }
@@ -881,7 +995,7 @@ impl MemoryAccountant for Buffers {
     }
 
     fn release(&self, purpose: &'static str, _: MemoryKind, bytes: u64) {
-        if purpose != "summary" {
+        if !DECLARED.contains(&purpose) {
             self.held.fetch_sub(bytes, Relaxed);
         }
     }
@@ -889,6 +1003,116 @@ impl MemoryAccountant for Buffers {
     fn available(&self) -> u64 {
         u64::MAX
     }
+}
+
+/// Runs `work` in the memory it declares, and in one byte less, where it is refused and names
+/// what it needs. Returns that and the most its buffers hold.
+fn declared<T: PartialEq + std::fmt::Debug>(
+    work: impl Fn(&Memory) -> Result<T, HierarchyError>,
+) -> (u64, u64) {
+    let budget = |limit| Memory::from(Arc::new(Budget::new(limit)));
+    let refused = |limit| match work(&budget(limit)) {
+        Err(HierarchyError::Graph(Error::Memory(MemoryError::Budget(e)))) => e.needed,
+        other => panic!("in {limit}: {other:?}"),
+    };
+    let need = refused(0);
+    assert_eq!(refused(need - 1), need);
+    let buffers = Arc::new(Buffers::default());
+    let free = work(&Memory::new(buffers.clone())).unwrap();
+    assert_eq!(work(&budget(need)).unwrap(), free);
+    // Arrays of whole pages take more, which the need has too.
+    static GLOBAL: Global = Global;
+    let pages = Pages::new("pages", &GLOBAL).with_rounding(|| Rounding {
+        from: 1,
+        page: 4096,
+    });
+    let paged = |limit| Memory::from(Arc::new(Budget::new(limit).with_pages(pages)));
+    let Err(HierarchyError::Graph(Error::Memory(MemoryError::Budget(e)))) = work(&paged(0)) else {
+        panic!("a run in no memory");
+    };
+    assert_eq!(work(&paged(e.needed)).unwrap(), free);
+    (need, buffers.peak.load(Relaxed))
+}
+
+/// A declaration one buffer short, or one buffer too long, fails here.
+#[test]
+fn a_measure_runs_in_the_memory_it_declares_and_is_refused_below_it() {
+    let (n, rows) = nested(&[30, 6, 12], &[5, 2, 1, 0], 1);
+    let settings = Settings {
+        batch_entries: 64,
+        ..Settings::default()
+    };
+    // What the pass declares and does not use here: the blocks that hubs would add.
+    let spare = 4 * (u64::from(n.div_ceil(4 * block_nodes(n))) - 1);
+    let collapse = Semantics {
+        duplicates: Duplicates::Collapse,
+        ..KEPT_LOOPS
+    };
+    for directed in [false, true] {
+        let g = graph(n, directed, collapse, &rows);
+        // An amount of one word more than its sum, of two and of four words; and of fewer.
+        for weights in [3, 6, 0] {
+            let weights = Weights::of(weights, g.rows());
+            let (deep, tree) = stored(&g, &weights, &Nodes::of(n), &deep());
+            // More pairs of siblings than regions, and none.
+            let leaves: Vec<u32> = (0..n).map(|v| 1 + v % 60).collect();
+            let wide = by_hand(&deep, &tree, &[0; 61], &leaves);
+            let one = by_hand(&deep, &tree, &[0], &vec![0; n as usize]);
+            for bytes in [&deep, &wide, &one] {
+                let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+                let map = StoredMap::find(&file, &tree).unwrap().unwrap();
+                for c in &counted() {
+                    let (need, peak) = declared(|memory| {
+                        measure::measure(&file, &map, c, memory, settings).map(|m| plain(&m.parts))
+                    });
+                    // Past the pass, it holds arrays of known lengths only.
+                    let sums = matches!(c, Counted::Sum(_)) && map.regions() > 1;
+                    let unused = if sums { 0 } else { spare };
+                    assert_eq!(peak + unused, need, "{c}, {} regions", map.regions());
+                }
+            }
+        }
+    }
+}
+
+/// The pass over the lists has a reader on each thread, whose batch holds the longest list.
+#[test]
+fn a_measure_declares_a_batch_for_each_thread_that_holds_the_longest_list() {
+    const LEAVES: u32 = 3000;
+    let rows: Vec<_> = (1..=LEAVES).map(|v| (0, v)).collect();
+    let g = graph(LEAVES + 1, false, KEPT_LOOPS, &rows);
+    let weights = Weights::of(0, g.rows());
+    let (bytes, tree) = stored(&g, &weights, &Nodes::of(g.n), &MapOptions::default());
+    let bytes = by_hand(&bytes, &tree, &[0], &vec![0; g.n as usize]);
+    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+    let map = StoredMap::find(&file, &tree).unwrap().unwrap();
+    let need = |threads, chunk_entries, batch_entries| {
+        let settings = Settings {
+            chunk_entries,
+            batch_entries,
+            ..Settings::default()
+        };
+        let work = |memory: &Memory| {
+            measure::measure(&file, &map, &Counted::Pairs, memory, settings)
+                .map(|m| plain(&m.parts))
+        };
+        let threads = NonZeroUsize::new(threads).unwrap();
+        par::with_threads(threads, || declared(work).0).unwrap()
+    };
+    let batch = |entries: u32| {
+        let block = block_nodes(g.n) as usize;
+        Batch::bytes_for(Batch::entries_for(entries as usize), block) as u64
+    };
+    let one = need(1, 1, 64);
+    assert_eq!(need(4, 1, 64), one + 3 * batch(LEAVES), "a task a block");
+    assert_eq!(need(4, 1 << 16, 64), one, "one task");
+    let three = u64::from(LEAVES);
+    assert_eq!(need(4, three, 64), one + 2 * batch(LEAVES), "three tasks");
+    // A batch of more entries than the longest list has at most all of them.
+    let large = need(1, 1, 1 << 13);
+    assert_eq!(large, one + batch(2 * LEAVES) - batch(LEAVES));
+    let middle = need(1, 1, LEAVES as usize + 100);
+    assert_eq!(middle, one + batch(LEAVES + 100) - batch(LEAVES));
 }
 
 /// A declaration one buffer short, or one buffer too long, fails here.
@@ -911,20 +1135,9 @@ fn a_summary_runs_in_the_memory_it_declares_and_is_refused_below_it() {
         for kept in kept() {
             for k in [1, 40] {
                 let kept = Kept { k, ..kept };
-                let within = |memory: &Memory| {
+                let (need, peak) = declared(|memory| {
                     summary::summarize(&file, &map, &kept, memory).map(|s| plain(&s.parts))
-                };
-                let budget = |limit| Memory::from(Arc::new(Budget::new(limit)));
-                let refused = |limit| match within(&budget(limit)) {
-                    Err(HierarchyError::Graph(Error::Memory(MemoryError::Budget(e)))) => e.needed,
-                    other => panic!("{kept:?} in {limit}: {other:?}"),
-                };
-                let need = refused(0);
-                assert_eq!(refused(need - 1), need);
-                let buffers = Arc::new(Buffers::default());
-                let free = within(&Memory::new(buffers.clone())).unwrap();
-                assert_eq!(within(&budget(need)).unwrap(), free);
-                let peak = buffers.peak.load(Relaxed);
+                });
                 assert!(
                     (need - spare..=need).contains(&peak),
                     "{kept:?}: {peak} of {need}"
@@ -975,6 +1188,70 @@ fn check_finds_a_wrong_amount_and_a_wrong_count() {
         }
     }
     assert_eq!(parts, 3 * 3 + 3 + 2);
+}
+
+/// A root whose lengths are right and whose type is not that of the graph's amounts, or
+/// whose direction or number of values is not that of the parts.
+#[test]
+fn check_finds_a_wrong_root() {
+    let g = graph(6, false, KEPT_LOOPS, &[(0, 1), (1, 2), (3, 4), (0, 5)]);
+    // Decimals of scale -2.
+    let weights = Weights::of(5, g.rows());
+    let (bytes, tree) = stored(&g, &weights, &Nodes::of(6), &deep());
+    let (bytes, keys) = with_results(&bytes, &tree, &Memory::unlimited());
+    assert!(checked(&bytes).is_intact());
+    let [pairs, _, sum, category, score] = &keys[..] else {
+        panic!("{keys:?}");
+    };
+    let not_those = "that are not those";
+    for (key, at, value, what) in [
+        (sum, 4, 2, not_those),
+        (pairs, 3, 3, not_those),
+        (pairs, 2, 1, "the part out is missing"),
+        (pairs, 2, 2, "a root that cannot be"),
+        (category, 1, K.into(), ""),
+        (category, 1, u64::from(K) + 1, "is of another length"),
+        (score, 1, u64::from(K) - 1, "is of another length"),
+    ] {
+        let wrong = reheaded(&bytes, key, |head| head[at] = value);
+        let problems = checked(&wrong).problems;
+        let found = problems.iter().any(|p| p.what.contains(what));
+        assert_eq!(found, !what.is_empty(), "{at}, {value}: {problems:?}");
+    }
+}
+
+/// The amounts of an undirected graph under the names of a directed one. The tree has as many
+/// pairs of siblings as regions, so every part has a length that can be.
+#[test]
+fn check_finds_amounts_of_the_other_direction() {
+    let g = graph(6, false, KEPT_LOOPS, &[(0, 1), (1, 2), (3, 4), (0, 5)]);
+    let (bytes, tree) = stored(&g, &Weights::of(0, g.rows()), &Nodes::of(6), &deep());
+    let bytes = by_hand(&bytes, &tree, &[0, 0, 0, 0, 0, 1, 1], &[5, 6, 2, 3, 4, 2]);
+    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+    let map = StoredMap::find(&file, &tree).unwrap().unwrap();
+    let (c, memory) = (Counted::Pairs, Memory::unlimited());
+    let m = measure::measure(&file, &map, &c, &memory, Settings::default()).unwrap();
+    let parts: BTreeMap<_, _> = plain(&m.parts).into_iter().collect();
+    let key = measure::key(file.graph_identity().unwrap(), &tree, &c).unwrap();
+    let wrong = with_columns(&bytes, |w| {
+        w.add_result(&key, &about(), &[7_u64, 7, 1, 0, 0]).unwrap();
+        for (name, of) in [
+            ("internal", "internal"),
+            ("out", "external"),
+            ("in", "matrix"),
+            ("matrix.out", "matrix"),
+            ("matrix.in", "matrix"),
+        ] {
+            w.add_result_part(&key, name, parts[of].iter().copied())
+                .unwrap();
+        }
+    });
+    let problems = checked(&wrong).problems;
+    let what = "amounts that are not those of the graph";
+    assert!(
+        problems.iter().any(|p| p.what.contains(what)),
+        "{problems:?}"
+    );
 }
 
 /// A file that is read, not held in memory: its results are not checked, and not wrong.
