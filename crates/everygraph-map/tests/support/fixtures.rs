@@ -798,6 +798,47 @@ fn whole(
     let mut fewer = small.clone();
     fewer.info.edges -= 1;
     raw("pairs-above-the-edges", "every pair of the map", fewer);
+    raw("parent-after-its-child", "breadth first", {
+        poke(small, "regions.parent", 1, &2_u32.to_le_bytes())
+    });
+    // Two linked nodes, and lists that are not theirs.
+    for (name, what, offsets) in [
+        ("lists-not-from-0", "does not start at 0", vec![1_u64, 1, 2]),
+        ("lists-backwards", "decreases", vec![0, 1, 0]),
+        ("lists-past-the-values", "overruns", vec![0, 1, 9]),
+        ("lists-too-short", "end at the last value", vec![0, 1, 1]),
+    ] {
+        let mut map = bare(&[(0, RegionKind::Root, 2), (0, RegionKind::Community, 2)]);
+        map.set("adjacency.offsets", offsets);
+        map.set("adjacency.targets", vec![1_u32, 0]);
+        raw(name, what, Raw::of(&map, 64));
+    }
+    // A tile of one region, under a parent that does not cover it.
+    let mut map = self::small();
+    let parents = map.u32s("regions.parent").clone();
+    let under = |g: &everygraph_map::egmap::Region| parents[g.id as usize];
+    let t = map
+        .tiles
+        .iter_mut()
+        .find(|t| t.regions.iter().any(|g| ![0, t.cover].contains(&under(g))))
+        .unwrap();
+    let g = *t
+        .regions
+        .iter()
+        .find(|g| ![0, t.cover].contains(&under(g)))
+        .unwrap();
+    let mut alone = everygraph_map::egmap::Tile::new(t.z, t.x, t.y);
+    alone.regions.push(g);
+    alone.cover = under(&g);
+    *t = alone;
+    raw(
+        "cover-of-another-tile",
+        "covering region",
+        Raw::of(&map, 64),
+    );
+    let mut map = self::small();
+    map.tiles[0].regions[0].nodes += 1;
+    raw("region-of-two-counts", "another count", Raw::of(&map, 64));
     // One node in the first of the tiles that draw it.
     let mut node = |name: &str, what, edit: fn(&mut everygraph_map::egmap::Node)| {
         let mut map = self::small();

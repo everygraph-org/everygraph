@@ -67,9 +67,17 @@ fn the_writer_refuses_what_breaks_its_order() {
 }
 
 #[test]
+fn the_writer_does_not_finish_inside_an_array() {
+    let map = small();
+    let mut w = writer(map.info);
+    w.begin_array("positions", Element::F32, 4).unwrap();
+    invalid(w.finish(&map.metadata), "still open");
+}
+
+#[test]
 fn the_writer_refuses_a_map_that_a_reader_would() {
     type Edit = fn(&mut Map);
-    let cases: [(&str, Edit); 8] = [
+    let cases: [(&str, Edit); 10] = [
         ("is missing", |m| {
             m.arrays.remove("regions.parent");
         }),
@@ -92,6 +100,14 @@ fn the_writer_refuses_a_map_that_a_reader_would() {
         }),
         ("fewer nodes or edges", |m| m.metadata.source.nodes = 0),
         ("a summary map holds", |m| m.info.summary = 4),
+        ("larger than 1 MiB", |m| {
+            m.metadata.description = "a".repeat(1 << 20);
+        }),
+        ("table holds 16384", |m| {
+            for i in 0..=16_384 {
+                m.set(&format!("attributes.a{i}"), Vec::<u8>::new());
+            }
+        }),
     ];
     for (what, edit) in cases {
         let mut map = small();

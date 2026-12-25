@@ -9,7 +9,7 @@ use everygraph_map::egmap::{EgmapError, MapReader, Tile, tile_id, tile_of_id};
 use proptest::prelude::*;
 
 use crate::support::fixtures::{directed, many, small};
-use crate::support::framing::{entries, laid_out};
+use crate::support::framing::{self, entries, laid_out};
 use crate::support::map::{chain, empty_tiles, pyramid};
 use crate::support::raw::{Entry, Raw, directory, gzip, region};
 use crate::{Mem, bounded, open, read_array, refused, verify};
@@ -74,9 +74,9 @@ fn two_levels_of_leaves_read() {
     assert_eq!(report.tiles, map.tiles.len() as u64);
 }
 
-/// A viewer reads single tiles: a leaf is refused before any tile of it is read.
+/// A viewer reads single tiles, without the whole-file check.
 #[test]
-fn a_leaf_that_breaks_a_rule_gives_no_tile() {
+fn a_leaf_or_a_tile_that_breaks_a_rule_gives_no_tile() {
     let raw = Raw::of(&small(), 5);
     let mut entries = entries(&raw);
     let (z, x, y) = tile_of_id(entries[0].0).unwrap();
@@ -88,6 +88,11 @@ fn a_leaf_that_breaks_a_rule_gives_no_tile() {
     assert!(with(&entries).tile(z, x, y).unwrap().is_some());
     entries[2].3 += 1;
     refused(with(&entries).tile(z, x, y), "tiles share or skip bytes");
+    let file = framing::refused()
+        .into_iter()
+        .find(|f| f.0 == "whole-summary-with-a-node");
+    let reader = open(file.unwrap().2).unwrap();
+    refused(reader.tile(0, 0, 0), "holds no nodes");
 }
 
 #[test]
