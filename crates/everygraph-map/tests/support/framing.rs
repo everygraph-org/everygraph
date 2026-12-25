@@ -245,6 +245,9 @@ fn head(file: &[u8]) -> Refused {
     edited("reserved-bytes", "reserved", &|f| {
         f[table + 47] = 1;
     });
+    edited("reserved-bytes-of-an-entry", "reserved", &|f| {
+        f[table + 48 + 34] = 1;
+    });
     edited("no-region", "counts no region", &|f| put(f, table + 24, 0));
     edited("names-backwards", "not in increasing order", &|f| {
         let (a, b) = f[table + 48..table + 176].split_at_mut(64);

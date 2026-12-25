@@ -1282,6 +1282,18 @@ fn disagreeing(out: &mut Refused, small: &Raw, directed: &Raw, summary: &Raw) {
         }
     }
     raw("pairs-moved-to-a-sibling", "what crosses the edge", moved);
+    // The same with an amount, which may be negative.
+    let mut moved = small.clone();
+    for (top, by) in [(1, 1_i128), (2, -1)] {
+        let mut next = Some(top);
+        while let Some(i) = next {
+            let name = "measures.m4.external";
+            let amount = i128::from_le_bytes(at(&moved, name, i)) + by;
+            moved = poke(&moved, name, i, &amount.to_le_bytes());
+            next = (i + 1..parents.len()).find(|&c| parents[c] as usize == i);
+        }
+    }
+    raw("amount-moved-to-a-sibling", "what crosses the edge", moved);
     // The same below the first level, between two regions without children: only what
     // joins them bounds it.
     let leaf = |i: usize| !parents.contains(&(i as u32));
@@ -1306,6 +1318,24 @@ fn disagreeing(out: &mut Refused, small: &Raw, directed: &Raw, summary: &Raw) {
         small
             .clone()
             .array("measures.m3.links", |a| a.bytes.fill(0)),
+    );
+    // An amount on the way back of a link that goes one way.
+    let there = one_way(directed);
+    let (back, way) = (
+        mirror(directed, there),
+        at::<1>(directed, "adjacency.dir", there)[0],
+    );
+    let [none, turned] = if way == 1 {
+        ["in", "out"]
+    } else {
+        ["out", "in"]
+    };
+    let one = 1_i128.to_le_bytes();
+    let more = poke(directed, &format!("measures.m4.links.{none}"), there, &one);
+    raw(
+        "link-of-no-pair",
+        "of no pair",
+        poke(&more, &format!("measures.m4.links.{turned}"), back, &one),
     );
     raw("partner-of-another-region", "another partner", {
         let (i, other) = (1..parents.len())
@@ -1396,6 +1426,20 @@ fn disagreeing(out: &mut Refused, small: &Raw, directed: &Raw, summary: &Raw) {
         let few = u64::from_le_bytes(at(summary, "layers.l2.region.count", 0)) - 1;
         poke(summary, "layers.l2.region.count", 0, &few.to_le_bytes())
     });
+    // One region has a value more than it has nodes, and so has every region above it.
+    let mut past = summary.clone();
+    let mut i = last(summary);
+    loop {
+        let name = "layers.l2.region.count";
+        let more = u64::from_le_bytes(at(summary, "regions.nodes", last(summary))) + 1;
+        let count = u64::from_le_bytes(at(summary, name, i)) + more;
+        past = poke(&past, name, i, &count.to_le_bytes());
+        if i == 0 {
+            break;
+        }
+        i = u32::from_le_bytes(at(summary, "regions.parent", i)) as usize;
+    }
+    raw("summary-layer-count-past-the-nodes", "disagree", past);
     raw("summary-layer-count-above", "the children of region 0", {
         let many = u64::from_le_bytes(at(summary, "layers.l2.region.count", 0)) + 1;
         poke(summary, "layers.l2.region.count", 0, &many.to_le_bytes())
@@ -1417,7 +1461,13 @@ fn outside_the_children(out: &mut Refused, grouped: &Raw) {
         let group = (1..regions)
             .find(|&p| {
                 let mut children = (p + 1..regions).filter(|&c| parent(c) == p);
-                of(&end, p) != of(&end, parent(p)) && children.any(|c| of(&end, c) == of(&end, p))
+                let own = children
+                    .clone()
+                    .map(|c| of("regions.nodes", c))
+                    .sum::<i64>()
+                    < of("regions.nodes", p);
+                own && of(&end, p) != of(&end, parent(p))
+                    && children.any(|c| of(&end, c) == of(&end, p))
             })
             .unwrap();
         let raw = poke(grouped, &end, group, &of(&other, group).to_le_bytes());
@@ -1468,6 +1518,15 @@ fn one_way(raw: &Raw) -> usize {
     (0..)
         .find(|&i| at::<1>(raw, "adjacency.dir", i) != [3])
         .unwrap()
+}
+
+/// The entry of the link of entry `i` from its other end.
+pub fn mirror(raw: &Raw, i: usize) -> usize {
+    let start = |v: usize| u64::from_le_bytes(at(raw, "adjacency.offsets", v)) as usize;
+    let target = |i| u32::from_le_bytes(at(raw, "adjacency.targets", i)) as usize;
+    let from = (0..).find(|&v| start(v + 1) > i).unwrap();
+    let mut back = start(target(i))..start(target(i) + 1);
+    back.find(|&j| target(j) == from).unwrap()
 }
 
 /// The bytes of value `i` of the array `name`.

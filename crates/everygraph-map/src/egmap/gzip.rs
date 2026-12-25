@@ -54,7 +54,9 @@ mod tests {
     fn decompression_stops_at_the_cap_and_refuses_trailing_bytes() {
         let data: Vec<u8> = std::iter::repeat_n(7, 5000).collect();
         let packed = compress(&data);
-        assert_eq!(decompress(&packed, 5000, "t").unwrap(), data);
+        let whole = decompress(&packed, 5000, "t").unwrap();
+        assert_eq!(whole, data);
+        assert_eq!(whole.capacity(), data.len(), "room past its bytes");
         let above = decompress(&packed, 4999, "t").unwrap_err().to_string();
         assert!(above.contains("more than 4999 bytes"), "{above}");
         let mut twice = packed.clone();

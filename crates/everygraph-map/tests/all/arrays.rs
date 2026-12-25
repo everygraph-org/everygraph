@@ -13,7 +13,9 @@ use everygraph_map::egmap::{
     Census, CensusReport, EgmapError, Element, MapInfo, MapReader, RegionKind, Tile,
 };
 
-use crate::support::fixtures::{covered_from, directed, full, grouped, uncover};
+use crate::support::fixtures::{
+    covered_from, directed, full, grouped, mirror, poke, small, uncover,
+};
 use crate::support::map::{Data, Map, bare, pyramid, set_names};
 use crate::support::raw::Raw;
 use crate::{Mem, bounded, open, read_array, refused, verify};
@@ -186,32 +188,86 @@ fn a_directed_map_without_the_direction_of_its_links_passes() {
     verify(map.write(64)).unwrap();
 }
 
-/// A parent of more children than a rank can number has no row in the matrix, and its
-/// children may have: two of the 65,539 regions have a pair between them.
+/// The rules of the matrix hold for a parent of 65,535 children, as many as a rank can
+/// number. One of more has no pairs there, though the graph joins two of its children, and
+/// the children below it may have.
 #[test]
 fn a_matrix_leaves_out_a_parent_of_too_many_children() {
-    let mut rows = vec![(0, RegionKind::Root, 65_538), (0, RegionKind::Community, 2)];
-    rows.extend(repeat_n((0, RegionKind::Community, 1), 65_536));
-    rows.extend([(1, RegionKind::Subcommunity, 1); 2]);
-    let mut map = bare(&rows);
-    let last = rows.len();
-    map.info.edges = 1;
-    map.metadata.source.edges = 1;
-    let mut internal = vec![0_u64; last];
-    internal[..2].fill(1);
-    let mut external = vec![0_u64; last];
-    external[last - 2..].fill(1);
-    let mut partner = vec![0_u32; last];
-    partner[last - 2..].copy_from_slice(&[last as u32 - 1, last as u32 - 2]);
-    let mut offsets = vec![1_u64; last + 1];
-    offsets[..2].fill(0);
-    map.set("measures.m1.internal", internal);
-    map.set("measures.m1.external", external);
-    map.set("measures.m1.matrix", vec![1_u64]);
-    map.set("regions.partner", partner);
-    map.set("matrix.offsets", offsets);
-    map.set("matrix.pairs", vec![1_u32 << 16 | 2]);
-    verify(map.write(1 << 14)).unwrap();
+    let map = |children: usize| {
+        let nodes = children as u64 + 1;
+        let mut rows = vec![(0, RegionKind::Root, nodes), (0, RegionKind::Community, 2)];
+        rows.extend(repeat_n((0, RegionKind::Community, 1), children - 1));
+        rows.extend([(1, RegionKind::Subcommunity, 1); 2]);
+        let mut map = bare(&rows);
+        let last = rows.len();
+        // One pair between regions 2 and 3, and one between the two of the lower level.
+        map.info.edges = 2;
+        map.metadata.source.edges = 2;
+        let mut internal = vec![0_u64; last];
+        internal[..2].copy_from_slice(&[2, 1]);
+        let mut external = vec![0_u64; last];
+        external[2..4].fill(1);
+        external[last - 2..].fill(1);
+        map.set("measures.m1.internal", internal);
+        map.set("measures.m1.external", external);
+        let ranked = children <= 65_535;
+        let mut partner = vec![0_u32; last];
+        partner[last - 2..].copy_from_slice(&[last as u32 - 1, last as u32 - 2]);
+        let mut offsets = vec![1_u64 + u64::from(ranked); last + 1];
+        offsets[..2].copy_from_slice(&[0, u64::from(ranked)]);
+        let mut pairs = vec![1_u32 << 16 | 2];
+        if ranked {
+            partner[2..4].copy_from_slice(&[3, 2]);
+            pairs.insert(0, 2_u32 << 16 | 3);
+        }
+        map.set("regions.partner", partner);
+        map.set("measures.m1.matrix", vec![1_u64; pairs.len()]);
+        map.set("matrix.offsets", offsets);
+        map.set("matrix.pairs", pairs);
+        map
+    };
+    verify(map(65_536).write(1 << 14)).unwrap();
+    let mut most = map(65_535);
+    verify(most.write(1 << 14)).unwrap();
+    most.u32s("regions.partner")[2] = 4;
+    refused(verify(most.write(1 << 14)), "another partner");
+}
+
+/// The partner is the sibling of the most pairs, both directions together: here 3 leave
+/// the first region for the second, and 2 come back from the third.
+#[test]
+fn a_partner_counts_both_directions() {
+    let mut map = bare(&[
+        (0, RegionKind::Root, 9),
+        (0, RegionKind::Community, 3),
+        (0, RegionKind::Community, 3),
+        (0, RegionKind::Community, 3),
+    ]);
+    map.info.edges = 5;
+    map.metadata.source.edges = 5;
+    map.metadata.source.directed = true;
+    map.arrays.remove("measures.m1.external");
+    map.set("measures.m1.internal", vec![5_u64, 0, 0, 0]);
+    map.set("measures.m1.out", vec![0_u64, 3, 0, 2]);
+    map.set("measures.m1.in", vec![0_u64, 2, 3, 0]);
+    map.set("matrix.offsets", vec![0_u64, 2, 2, 2, 2]);
+    map.set("matrix.pairs", vec![1_u32 << 16 | 2, 1 << 16 | 3]);
+    map.set("measures.m1.matrix.out", vec![3_u64, 0]);
+    map.set("measures.m1.matrix.in", vec![0_u64, 2]);
+    map.set("regions.partner", vec![0_u32, 2, 1, 1]);
+    verify(map.write(64)).unwrap();
+    map.u32s("regions.partner")[1] = 3;
+    refused(verify(map.write(64)), "another partner");
+}
+
+/// Amounts of 0 are amounts: a pair can sum to nothing, and still has its event.
+#[test]
+fn a_link_may_have_the_amount_0() {
+    let map = Raw::of(&small(), 64);
+    let nothing = 0_i128.to_le_bytes();
+    let one = poke(&map, "measures.m4.links", 0, &nothing);
+    let both = poke(&one, "measures.m4.links", mirror(&map, 0), &nothing);
+    verify(both.build()).unwrap();
 }
 
 #[test]
