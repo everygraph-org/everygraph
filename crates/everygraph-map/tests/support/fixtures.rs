@@ -143,7 +143,7 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
 
 /// A map with a name of each open list that 1.0 does not know (§ 2.2), the main measure
 /// and the layout among them, and an array of an element code that it does not know.
-fn later() -> Raw {
+pub fn later() -> Raw {
     let mut map = pyramid_of(Shape {
         seed: 5,
         zmax: 4,

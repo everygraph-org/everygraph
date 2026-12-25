@@ -912,7 +912,8 @@ pub fn add_numbers(
     let spread = |v: &Vec<i64>| {
         let mean = v.iter().sum::<i64>() as f64 / v.len().max(1) as f64;
         v.iter()
-            .map(|&x| (x as f64 - mean).powi(2))
+            .map(|&x| x as f64 - mean)
+            .map(|d| d * d)
             .fold(0.0, f64::add)
     };
     map.set(&format!("layers.{name}.region.sum"), sum);

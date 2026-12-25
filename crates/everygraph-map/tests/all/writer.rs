@@ -8,7 +8,7 @@ use everygraph_map::egmap::{EgmapError, Element, MapInfo, MapWriter, RegionKind,
 
 use crate::support::fixtures::{directed, small};
 use crate::support::map::{Map, add_layers, choose, pyramid};
-use crate::{Mem, verify};
+use crate::{Mem, open, verify};
 
 fn invalid<T: std::fmt::Debug>(r: Result<T, EgmapError>, what: &str) {
     match r {
@@ -127,7 +127,7 @@ fn the_writer_refuses_a_map_that_a_reader_would() {
 
 /// The bytes that a failed write leaves behind are no map: the header is written last.
 #[test]
-fn a_write_that_fails_at_any_operation_leaves_no_map() {
+fn a_write_that_fails_at_any_byte_leaves_no_map() {
     let mut whole = pyramid(6, 2);
     choose(&mut whole);
     add_layers(&mut whole);
@@ -135,7 +135,14 @@ fn a_write_that_fails_at_any_operation_leaves_no_map() {
         let clean = Faulty::new(Mem::new(Vec::new()), FaultPlan::NONE);
         let done = map.write_into(clean, 64).unwrap();
         let ops = done.ops();
-        verify(done.into_inner().into_inner()).unwrap();
+        let whole = done.into_inner().into_inner();
+        verify(whole.clone()).unwrap();
+        // The head, cut at any byte: the rest of it reads as the zeros of the hole.
+        for cut in 0..16_384 {
+            let mut torn = whole.clone();
+            torn[cut..16_384].fill(0);
+            assert!(torn == whole || open(torn).is_err(), "a map cut at {cut}");
+        }
         // Two writes an array, and the tables, the directory, the metadata, the head.
         assert!(ops > 2 * map.arrays.len() as u64, "{ops} operations");
         for k in 0..ops {
