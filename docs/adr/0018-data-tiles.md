@@ -2,7 +2,7 @@
 
 - **Status:** accepted, partly validated
 - **Decision:** D18 in [DESIGN.md](../DESIGN.md#4-decisions)
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25; amended 2026-12-25 by [ADR 0037](0037-what-a-map-says-of-its-data.md)
 
 ## Context
 
@@ -15,6 +15,10 @@ whole graph does not scale.
 The map is a pyramid of data tiles (positions, sizes, aggregates), not pixels, stored in
 one PMTiles v3 file and drawn by a dependency-free WebGL2 viewer, in a static mode (file
 only) and a live mode (engine behind it).
+
+The file also says what its numbers count, where its regions and layers come from, how it
+was laid out and which part of the graph it shows, so that one format serves any graph and
+any grouping ([ADR 0037](0037-what-a-map-says-of-its-data.md)).
 
 ## Evidence
 
