@@ -250,7 +250,8 @@ goes, and verified on named systems.**
    not refused or stopped because it reads its file again and again: the pages of the
    file are the system's to drop, the result is right, and only the user knows whether
    the wait is worth it. The plan says before the run that the file does not stay in
-   memory beside the state, what is read again, and the budget from which the file fits;
+   memory beside the state, what is read again, and how much more free memory holds it (the
+   budget does not: it counts no file pages);
    the progress says it while the run goes (#1021). A run does not change its regime
    while it goes. **The plan counts no room for file pages:** they get what the
    run leaves unused of the limit. A scan on the map needs no more: at its smallest

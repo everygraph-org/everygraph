@@ -418,8 +418,8 @@ documents, nothing run):
      that fits the plan, which leaves the page cache none: at the default a graph that
      was written stays on disk, since nothing says that the machine can hold it. Mapped
      file pages are not holders: the system can drop them. A plan whose file does not
-     stay in memory beside its state says so before the run, with the budget from which
-     it does (#1021).
+     stay in memory beside its state (S above M, step 2) says so before the run, with the
+     memory that is missing (#1021).
    - *Streamed* otherwise. A stream does not read the data part through the map, so
      its reserve counts no page tables for it ("The reserve"). Where those are more
      than its readers, a scan's stream fits in a budget that no plan on the map fits

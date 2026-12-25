@@ -139,30 +139,42 @@ With no room for `--out` the run is refused before the work, as § 3.5 of
 10 of 3,155 rows shown · not kept in g.eg: the next call computes it again
 ```
 
-## U6. A budget that holds the run and not the file
+## U6. A run whose file does not fit beside it
 
-A run whose budget holds its state and not the pages of the graph file beside it reads
-the file many times: seconds become many minutes. **Today** nothing says so.
+**Drawn again on 2026-12-26** (#1021): the first form named a budget, `--memory 1.7GB`.
+The memory for the pages of the graph file is not in the budget. It is what the machine
+has free, or what a container's limit leaves, beside the run. So a small budget on a
+machine with free memory reads the file once, and a larger one would change nothing.
+
+A run whose graph file does not fit in that memory reads it many times: seconds become
+many minutes. **Today** nothing says so.
 
 > **U6 — how it is said.**
-> ★ **A.** A warning before the work, in the form of M-8, with the budget that holds
-> both; the running line says how much was read. *The budget is a limit that the user
-> gave: it is kept, and what it costs is said.*
+> ★ **A.** A warning before the work, in the form of M-8, with what is missing; the
+> running line says how much was read. *The run is right and only slow: what it costs is
+> said, and the user decides.*
 
 ```text
-! g.eg does not fit in memory beside this run, so it is read again and again.
+! g.eg does not fit in memory beside this run: it is read many times.
 
-  The run holds 943 MB of its budget of 1.1 GB, and the edges take 644 MB.
+  The run holds 943 MB, the edges take 644 MB, and 130 MB are free for them.
 
-  Faster, if the machine has it:
-    --memory 1.7GB
+  Faster:
+    with 514 MB more free on the machine, or in the container's limit
 
-  Continuing with this budget. Ctrl-C stops it safely.
+  The run goes on. Ctrl-C stops it safely.
 ```
 
 ```text
   kcore     round 12 · 38 GB read, 59 times the edges
 ```
+
+- Only a run that reads the edges through the graph file's map says it. The plan of a
+  stream says already that it reads in passes.
+- Where the number of passes is known, the second line ends with it: `…, and 130 MB are
+  free for them: 12 passes read 7.7 GB.`
+- The bytes read are the process's reads from the disk, on Linux; elsewhere the running
+  line has the round alone.
 
 > **B.** The least budget is raised to the one that holds both. *A run that ends slowly
 > would be refused.*
@@ -208,16 +220,7 @@ error: edges.txt is not a graph file.
 Nothing was changed.
 ```
 
-- **JSON lines:**
-
-```text
-error: Cannot read edges.jsonl: it holds JSON, which is not read.
-
-  Ways forward:
-    write it as CSV or Parquet, one edge in each row
-
-Nothing was written.
-```
+- **JSON lines:** the sentence is that of D6 of [`own-data.md`](own-data.md).
 
 - **A name that is almost right,** of an operation, an option or a command, has the words
   that `docs/api-sketch.md` approves for Python; the rest of the message stays. An
@@ -248,5 +251,5 @@ error: Unknown command pagerank: did you mean everygraph run pagerank?
 | U3 an output that cannot be written | said before the work; after it, what was kept |
 | U4 a result that cannot be kept | the run starts, one line says it before the work |
 | U5 a result that is never kept | the line under the table says it |
-| U6 a budget that does not hold the file | a warning with the budget that holds both |
+| U6 a run whose file does not fit beside it | a warning with what is missing; the run goes on |
 | U7 the other lines | the words above |

@@ -65,7 +65,8 @@ ok transfers.eg | 9.3 GB | 212,417,905 nodes | 1,830,402,117 edges | 9 min 14 s
   dropped: 2 invalid rows | 41 self-loops
 ```
 
-- `info` and the `--json` document keep the count (`dropped.invalid_rows`).
+- `info` and the `--json` document keep the count (`dropped.rejected`, the name that
+  `docs/spec/graph-semantics.md` § 2.8 gives it).
 - It is not offered where almost no row is valid: that file is no table of edges (D6).
 
 ## D3. A time that is a number
@@ -134,9 +135,12 @@ The file has four rows; three of them start with `#ai`, `#ml` and `#data`.
 - One case stays open to doubt: no header, and `#ai,#ml` as the first line. It is passed
   over and said, and `--no-comments` (`comments=False`) reads every line as a row. The line
   then says so: `if they are rows: --no-comments`. This half is there only when a line
-  passed over has as many fields as the first row.
+  passed over has as many fields as the first row and no blank after its `#`, so SNAP's
+  `# FromNodeId ToNodeId` does not bring it.
 - `# Directed graph` at the head sets the direction that the user did not give:
-  `directed (from the comment # Directed graph)`.
+  `directed (from the comment # Directed graph)`. So do `# Undirected graph` and KONECT's
+  `% asym` and `% sym`. The option comes first, then the comment, then the names of the
+  columns.
 
 ## D5. Rows of different lengths
 
@@ -162,7 +166,8 @@ error: Cannot read adj.txt: 3 lines are not valid rows.
 Nothing was written.
 ```
 
-- Blanks at the end of a line are no field.
+- In a file separated by blanks, those at the end of a line are no field. With another
+  separator an empty last field is a value.
 - Such a file does not get `--skip-invalid` as a way: what is left would be another graph.
 
 ## D6. Files that are not a table of edges
@@ -191,11 +196,14 @@ Nothing was written.
 | GML, GraphML, GEXF, JSON | `it is a GraphML file, which is not read yet.` | in Python, `networkx.read_graphml` and `eg.from_networkx`; or one edge in each row as CSV |
 | another binary file | `it is not a text file.` | `write the table as CSV or Parquet, one edge in each row` |
 | no bytes | `it is empty: there is no header and no row to read.` | `check the step that wrote it` |
-| one line and no row | `its only line was read as the header: a,b.` | with lines that end in `\r` only: `its lines end with \r, which is not read.` and `tr '\r' '\n' < FILE > NEW` |
-| almost no row of the first is valid | `it does not look like a table of edges: 97 of its first 100 lines are not valid rows.` | the first of them, as M-6 shows a row |
+| lines that end with `\r` only | `its lines end with \r, which is not read.` | `tr '\r' '\n' < FILE > NEW` |
+| fewer than 1 in 10 of its first rows, of at least 10, is valid | `it does not look like a table of edges: 97 of its first 100 lines are not valid rows.` | the first of them, as M-6 shows a row; when the number of fields is what is wrong, the way of D5 |
 
-A header written as one (`source,target`) and no row still gives an empty graph, as § 2.13
-of `docs/api-sketch.md` says.
+The only line of a file is a header when it holds a name that the reader knows
+(`source,target`) or one that an option names; then the graph is empty, as § 2.13 of
+`docs/api-sketch.md` says. Any other only line is a row: `a,b` is one edge.
+
+Until `eg.from_networkx` exists (#1025), the way of a GraphML file is the CSV alone.
 
 ## D7. What the read changed or could not show
 
@@ -262,17 +270,17 @@ file of edges.
 ## D9. A graph file of a pre-release
 
 > **D9 — what 0.1 says of it.**
-> ★ **A.** It is refused with the version and the way. *The bytes of a pre-release are not
+> ★ **A.** It is refused with the reason and the way. It cannot name the input: only the
+> first bytes of the file keep their place in every version. *The bytes of a pre-release are not
 > frozen, and a guess could give another graph.*
 
 ```text
-error: Cannot read t.eg: a pre-release (0.1.0a1) wrote it.
+error: Cannot read t.eg: a pre-release of Everygraph wrote it.
 
   Version 0.1 and later do not read the files of the pre-releases.
 
   Ways forward:
-    everygraph ingest t.csv --overwrite
-                            read the input again
+    read the input again    with everygraph ingest
 
 Nothing was changed.
 ```
