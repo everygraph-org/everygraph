@@ -13,13 +13,13 @@ result block of `map` (`docs/ux-contract.md` § 4.1, § 4.4), the notice of `ope
 
 | | Choice | Issue that waits for it |
 |---|---|---|
-| [M1](#m1-the-names-of-regions) | how a region gets its name, and the option that chooses a column | #279 (community summary stats), #69 (tile builder) |
-| [M2](#m2-layers-colour-by-a-result-or-a-property) | how a result or a property becomes a colour of the map | #69 |
-| [M3](#m3-a-summary-map-the-smallest-group) | the smallest group of a summary map: its option, its default, its words | #196 (summary export) |
+| [M1](#m1-the-names-of-regions) | how a region gets its name, and the option that chooses a column | #69 (tile builder), #1031 (layers and names), #1033 (`--label`, `label=`) |
+| [M2](#m2-layers-colour-by-a-result-or-a-property) | how a result or a property becomes a colour of the map | #1031, #1033 |
+| [M3](#m3-a-summary-map-the-smallest-group) | the smallest group of a summary map: its option, its default, its words | #196 (summary export), #75 (the warning) |
 | [M4](#m4-what-an-export-prints-and-detail-presets) | what an export prints, and whether it has detail presets | #75 (static export) |
 | [M5](#m5-open-when-there-is-no-map-an-old-map-a-shared-folder) | `open` with no map, with a map older than its graph, on a shared folder | #722 (map entry points), #75 |
-| [M6](#m6-the-embed) | the element that embeds a map in a page | #75 |
-| [M7](#m7-the-map-in-python-after-an-export) | `Map`'s text form once it has layers and exports | #722 |
+| [M6](#m6-the-embed) | the element that embeds a map in a page | #1032, #75 |
+| [M7](#m7-the-map-in-python-after-an-export) | `Map`'s text form once it has layers and exports | #1033 |
 
 ---
 

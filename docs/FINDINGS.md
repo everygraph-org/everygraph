@@ -248,7 +248,7 @@ Query bar on lj, 3 threads, warm (answers cross-checked against igraph):
   gives PageRank at 0.09× for 1% selectivity and 0.09–0.17× for 10% (4 / 32 threads), and
   was faster per iteration than the mask at every selectivity measured (1–90%). The
   mask/materialize crossover depends on the number of passes and on memory; it was not
-  measured (#93 derives the rule). Roaring only below ~5% density.
+  measured (#834 derives the rule). Roaring only below ~5% density.
 - **Temporal:** time-sorted lists make window scans 2–4× faster but lose sorted-merge
   intersection; prefer neighbor-sorted canonical CSR plus time-partitioned segments.
 

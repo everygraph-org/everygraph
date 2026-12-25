@@ -510,8 +510,8 @@ G = nx.read_graphml('big-transfers.graphml')"
 On the command line the hand-over is a file, and the piece is chosen by a filter or a
 time window; picking a community or a neighborhood as the piece is Python-only in 0.1.
 
-Issues: #87 (subgraph and the bridge to small-graph tools, with size guards), #85
-(converters and file formats), #93 (the view), #90 (`khop`).
+Issues: #1037 (`g.subgraph`), #85 (converters and file formats, with size guards), #466
+(map positions and communities, 0.2), #93 (the view), #90 (`khop`).
 
 ### Story 8 — An operation that does not fit the budget
 
@@ -720,7 +720,7 @@ node  triangles  clustering
    4          1      1.0000
 ```
 
-Issues: #84 (graphs from arrays and tables, kept in memory below a size), #51
+Issues: #1025 (graphs from arrays and tables), #84 (kept on disk above a size), #51
 (triangles), #83 (arrays in without copying).
 
 ---
@@ -1247,7 +1247,7 @@ def open(
     temp_dir: str | os.PathLike | None = None,
 ) -> Graph: ...
 
-def from_edges(                                                    # ‡ #84
+def from_edges(                                                    # ‡ #1025
     source: ArrayLike,
     target: ArrayLike,
     *,
@@ -1275,7 +1275,7 @@ __version__: str
 |---|---|---|
 | `eg.read` | Reads a file or a table of edges and returns a graph. **`data`**: a path — text or CSV, optionally `.gz` or `.zst` (#32); Parquet (#33); GraphML, GEXF, Matrix Market (#85); a `.eg` file, which is simply opened — or any table (`TableLike`), read without copying (#83, #95). **`source`, `target`**: column names; when omitted, the columns named `from`/`to` or `source`/`target`, else the first two. **`weight`, `time`**: optional column names; they become the graph's weight and time columns. Other columns are ignored, and listed. **`directed`**: when `None`, directed if the columns are named like a direction (`from`/`to`, `source`/`target`), undirected otherwise; the summary says which and why. **`self_loops`**: `"drop"` (default, `choices.md` A3) drops edges from a node to itself and counts them on the `dropped:` line; `"keep"` keeps them. **`ids`**: how identifiers are read. `"auto"` (default) detects their kind — integers, hexadecimal, UUIDs, base58, fixed-size binary, else text — from a sample of the first keys; a key that does not fit the detected kind is an invalid row, reported with its line. `"string"` keeps every key as text, as it is written (`design/DECISIONS.md`, "Identifier columns: hex prefixes, UUIDs, stray keys"; `everygraph_ingest::ids`, #34). **`duplicates`** — what to do with several edges between the same pair (on an undirected graph `a,b` and `b,a` are the same pair): `"events"` (default, A1) keeps every edge as a separate event, and the algorithms analyse the pair once with its weight; `"collapse"` keeps one edge per pair, the first in input order with its columns, and counts the others as dropped — smaller, history gone; `"sum"` keeps one edge per pair carrying the sum of the weight column, the number of edges it replaces (`edges`) and the earliest and latest time (`first`, `last`). The summary's `edges` line says which (`duplicates kept as events`, `duplicates collapsed`, `duplicates summed`: `docs/ux-contract.md` § 3.4) and whether self-loops were dropped or kept. **`out`**: where to write the `.eg`. Default: beside the input, named as in § 2.7, when the input is a file of at least 100 MB † (a `.gz` or `.zst` file counts as 4 times its size †, the plan's guess of its text: the place is decided before the plan and kept); smaller inputs and tables stay in memory. An existing `.eg` is opened, continued or refused as § 2.7 says; `overwrite=True` replaces it. `memory`, `threads` and `temp_dir` given here become the defaults of the returned graph. Prints the summary always, and the plan and progress when long (`docs/ux-contract.md` § 3, § 4). | #81; #32, #33, #34, #35, #36, #40, #83, #84, #85 |
 | `eg.open` | Opens a `.eg` file. Reads its header and its table of contents only, whatever the file's size (#28). Raises `CorruptFile` if the quick integrity check fails (#41). | #81; #28, #41 |
-| `eg.from_edges` ‡ | A graph from two equal-length arrays of identifiers (NumPy or Arrow), with the same `self_loops` and `duplicates` as `eg.read`. Kept in memory below 100 MB of edges †; above, spilled to a hidden `.eg` in the scratch directory, removed when the graph object is released unless `g.save()` keeps it. | #84 |
+| `eg.from_edges` ‡ | A graph from two equal-length arrays of identifiers (NumPy or Arrow), with the same `self_loops` and `duplicates` as `eg.read`. Kept in memory below 100 MB of edges †; above, spilled to a hidden `.eg` in the scratch directory, removed when the graph object is released unless `g.save()` keeps it. | #1025; the spill: #84 |
 | `eg.from_scipy` ‡ | A graph from a SciPy sparse matrix; `directed=None` means directed unless the matrix is symmetric. | #84 |
 | `eg.config` ‡ | Sets the process-wide defaults of `memory`, `threads` and `temp_dir` (§ 2.4, "Where a default comes from"). A value given to a call, or to `eg.read` and `eg.open`, still wins. `None` restores the built-in default. Optional: nothing needs it. | #464 (python core) |
 
@@ -1300,7 +1300,7 @@ class Graph:
     def nodes(self) -> Table: ...
     def edges(self) -> Table: ...
     def save(self, path: str | os.PathLike, *, overwrite: bool = False,
-             **run: Unpack[Run]) -> pathlib.Path: ...              # ‡ #84
+             **run: Unpack[Run]) -> pathlib.Path: ...              # ‡ #1025
 
     # --- questions about the whole graph ---------------------------------
     def pagerank(self, *, damping: float = 0.85, tol: float = 1e-6,
@@ -1379,7 +1379,7 @@ is kept for the session (§ 2.8).
 | `bfs(source)` | `node`, `distance`, `parent` | Hops from `source` to every node; null where unreachable. `max_hops` stops early. `parent`: § 2.12. `meta["hops"]` is the largest distance reached. Not stored; kept for the session from 0.2 (§ 2.8). | #49 |
 | `top(by, n)` | `node`, the measure, `rank` | The `n` nodes with the highest value of a per-node measure: `"degree"`, `"in_degree"`, `"out_degree"`, `"weighted"`, `"pagerank"`, `"core"`, `"triangles"`, `"clustering"`. Computes the measure with default parameters if it is not stored. Ties and ranks: § 2.12. Same as `g.pagerank().top(n)` and so on. | #81 |
 | `communities()` | a `Communities` (§ 3.5) | `method`: `"leiden"`, the only method in 0.1; the parameter is where other methods will go. `resolution`: larger gives more, smaller communities. `objective`: `"modularity"` or `"cpm"` (#58). `iterations`: 1 by default, as #57 specifies, to be confirmed by #57's measurements (`design/DECISIONS.md`, "Default number of Leiden iterations"). `weight`: § 2.4; the summary says which was used. `use_direction=False`: direction is ignored when finding communities, and the result says so (`choices.md` A2); `True` uses it (#58), and is `Unsupported` on an undirected graph. | #57, #58, #60, #62 |
-| `map()` | a `Map` (§ 3.8) | Does everything that is missing — communities, hierarchy, layout, tiles — after printing the plan, and writes the working map `NAME.egmap` beside the graph (a view's or a graph in memory's is kept in scratch until exported). `communities=`: draw these instead of the default ones. | #63, #67, #69, #76 |
+| `map()` | a `Map` (§ 3.8) | Does everything that is missing — communities, hierarchy, layout, tiles — after printing the plan, and writes the working map `NAME.egmap` beside the graph (a view's or a graph in memory's is kept in scratch until exported). `communities=`: draw these instead of the default ones. | #722, #1033, #76 |
 | `explain(operation, **parameters)` | a `Plan` (§ 3.9) | `g.explain("communities", memory="4GB")` is `g.communities(memory="4GB", dry_run=True)`. `operation` is the name of any method that takes `**run`. Never raises a refusal: a plan that does not fit says so. | #45 |
 
 **Particular nodes.** These are answered at once: no plan, no progress, nothing stored.
@@ -1405,7 +1405,7 @@ returns what was found, marked `truncated` (§ 2.5).
 | `nodes()` | `node`, then node columns | One row per node, in graph order (§ 2.2). | #81, #83 |
 | `edges()` | `source`, `target`, then edge columns | One row per stored edge. Streamed: it is as large as the graph. | #81, #83 |
 | `save(path)` ‡ | the path | Writes the graph or view as a new file; the format follows the extension: `.eg`; `.parquet`, `.csv` (the edge table); `.graphml`, `.gexf`, `.mtx`. Planned like any long operation. An existing file: § 2.7. | #84, #85 |
-| `to_networkx()` ‡ | `networkx.Graph` or `DiGraph` | Each connected pair becomes one edge with attributes `edges` (how many) and the summed weight. Nodes are the original identifiers and carry `community` and the map position `x`, `y` when those are computed. Above `max_edges` it raises `Unsupported` with the ways forward (story 7). | #85, #87 |
+| `to_networkx()` ‡ | `networkx.Graph` or `DiGraph` | Each connected pair becomes one edge with attributes `edges` (how many) and the summed weight. Nodes are the original identifiers. From 0.2 they carry `community` and the map position `x`, `y` when those are computed (#466). Above `max_edges` it raises `Unsupported` with the ways forward (story 7). | #85 |
 | `to_igraph()`, `to_scipy()` ‡ | an `igraph.Graph`; a SciPy sparse matrix | Same guard and same projection. | #85 |
 
 **What it prints.** A graph in a file prints the first block of `everygraph info`;
@@ -1453,7 +1453,7 @@ class View(Graph):
 | `g.filter(edges="value > 10")` | The edges for which the expression is true, and the nodes that still have an edge. A node left without a kept edge is not in the view, so no result on the view has a row for it. | The expression language is below. | #93, #37 |
 | `g.filter(nodes="in_degree > 100")` | The nodes for which it is true, and the edges with both ends among them. | Names available in 0.1: the graph's node columns, and `in_degree`, `out_degree`, `degree` — the degrees of the graph or view the filter is applied to. | #93 |
 | `g.window(start, end)` | The edges whose time is from `start` to `end`, both included, and the nodes that still have an edge. | Times as in § 2.3: a date means its whole day. Either bound may be `None`. Needs a time column and a graph not read with `duplicates="sum"`, else `Unsupported` (§ 2.13). | #94 |
-| `g.subgraph(nodes)` | The given nodes and the edges with both ends among them. | Accepts any node set (§ 2.2): `g.subgraph(c[0])`, `g.subgraph(m.selection)`, `g.subgraph(g.khop(a, k=2))`. | #440; #87 |
+| `g.subgraph(nodes)` | The given nodes and the edges with both ends among them. | Accepts any node set (§ 2.2): `g.subgraph(c[0])`, `g.subgraph(m.selection)`, `g.subgraph(g.khop(a, k=2))`. | #1037 |
 | `a & b` | The edges both keep, and the nodes both keep; when either filters edges, only those of these nodes that still have an edge. | Both must be views of the same graph, and each part keeps its meaning on that graph. A chain (`g.window(…).filter(…)`) applies each part to the view before it. `a & b` is the chain with its node filters first, `g.filter(nodes=…).filter(edges=…)`; in the other order the node filter keeps its nodes that the edge filter left with edges leading outside it only, without edges. A node filter on degrees reads the degrees of the view it is applied to. | #93 |
 
 **Views, subgraphs and selections.** These words have one meaning each (§ 3.8, the
@@ -1614,7 +1614,7 @@ class Community:
 | `c.table(level=1)` | one row per community | Level 1 is the partition — the answer. Level 2 and beyond are the finer levels the method built it from, each row with its `parent` at the level above. Communities are numbered from 0 by decreasing size at every level, so `community` 0 is the largest; ties: § 2.12. Counts are exact at every level (§ 3.4 for what they count). | #62 |
 | `c.nodes(level=1)` | `node`, `community` | The community of every node. Handing `c` itself to Polars or DuckDB gives this table. | #57, #62, #83 |
 | `c.of(nodes)` | `level`, `community`, `nodes` | Which community a node is in at every level, and how large that community is. For several nodes, a leading `node` column. | #62 |
-| `c[i]` | a `Community` | Community `i` of the partition, usable wherever a node set is expected: `g.subgraph(c[0])`, `avoid=c[3]`, `m.highlight(c[0])`. `Community.id` is `i`. | #62, #87 |
+| `c[i]` | a `Community` | Community `i` of the partition, usable wherever a node set is expected: `g.subgraph(c[0])`, `avoid=c[3]`, `m.highlight(c[0])`. `Community.id` is `i`. | #62, #281 |
 
 It prints as approved in `api.md` § 3 (stories 1 and 4). The lines, in order: what and
 how (`Leiden, resolution 1.0, deterministic` — or `fast`); the number of communities,
@@ -1706,7 +1706,7 @@ class Map:
                reveal: Literal["full", "summary"],
                overwrite: bool = False,
                **run: Unpack[Run]) -> pathlib.Path: ...
-    def show(self) -> None: ...                          # ‡ #722 (map entry points)
+    def show(self) -> None: ...                          # ‡ #1033
     def highlight(self, nodes: Nodes | None) -> None: ...
     def select(self, *clauses: Clause | Nodes) -> Selection: ...
     # one constructor for each clause kind but `list` (a node set is a list clause)
@@ -1734,9 +1734,9 @@ class Selection:
 
 | Member | Notes | Implemented by |
 |---|---|---|
-| `g.map()` | § 3.2. The working map is `NAME.egmap` beside the graph, and it is full: every identifier, for this computer (a view or a graph in memory keeps it in scratch until exported). Calling it again returns the same map without rebuilding. | #63, #67, #69 |
+| `g.map()` | § 3.2. The working map is `NAME.egmap` beside the graph, and it is full: every identifier, for this computer (a view or a graph in memory keeps it in scratch until exported). Calling it again returns the same map without rebuilding. | #1033 |
 | displaying `m` | In a notebook: the interactive map, the same viewer as `everygraph open`, with its caption strip. At a prompt: the text form of story 5. The notebook widget moved to 0.2 (#76); in 0.1 a notebook shows the text form and `m.show()` opens the viewer. `m.highlight` and `m.selection` need the widget and come with it. | #76, #71, #78 |
-| `m.show()` ‡ | Opens the map in the browser, from this computer only, as `everygraph open` does; returns once the page is served. The 0.1 way to look at a map from Python. | #722 |
+| `m.show()` ‡ | Opens the map in the browser, from this computer only, as `everygraph open` does; returns once the page is served. The 0.1 way to look at a map from Python. | #1033 |
 | `m.export(path, reveal=…)` | Writes a map file for sharing, with `viewer.html` beside it: one static file to host anywhere. **`reveal` is required and has no default** (`design/DECISIONS.md`, "What a shared map reveals"): `"full"`, every node identifier and the links shown; `"summary"`, regions and counts only, no individual identifiers (`choices.md` C3). A map never contains more than it shows. Leaving `reveal` out raises a `TypeError` whose message gives the two ways forward (below). | #75 |
 | `m.highlight(nodes)` | Marks these nodes on the displayed map; `None` or an empty set clears. It reads only the `node` column of a table: a result column is shown as a layer (colour by the result, `layers.*`) or selected as an `interval` clause, never as a highlight (the model below). | #76 |
 | `m.selection` | What is selected on the displayed map right now. `clauses` is empty before anything is clicked. | #76 |
@@ -1744,8 +1744,8 @@ class Selection:
 | `str(m.selection)` | The panel's sentence (the caption of the model below). | #76 |
 | `Selection.save(name)` | Keeps the selection's clauses under a name, beside the working map, for `m.saved(name)`; the viewer offers the same names. | #76 |
 | `m.selection.nodes()` | The selected nodes as a table (story 5): every node the clauses resolve to (the node itself, or every node of a selected region), ordered as in § 2.12. `community` is the community of the partition (level 1 of `Communities`) each node belongs to: for a region of kind `community`, that community for every row; for a `subdivision`, the community it is a part of; for an `aggregate`, each node's own small community, so the rows carry several numbers. The degree columns are those of the graph the map was made from. Nothing selected gives a table with the same columns and no rows, whose footer says how to select — not an error. A `Selection` is a node set (§ 2.2). | #76 |
-| `m.hierarchy` | § 3.6. | #63 |
-| `m.file`, `m.levels` | | #69 |
+| `m.hierarchy` | § 3.6. | #1033 |
+| `m.file`, `m.levels` | | #1033 |
 
 ```text
 >>> m.export("shared.egmap")
@@ -2369,6 +2369,7 @@ everygraph export GRAPH  [VIEW] [--topology-only] --out FILE
 everygraph verify FILE   [--deep] [--strict]
 everygraph compact FILE  [--out NEW]
 everygraph doctor
+everygraph completions SHELL
 
 VIEW := [--window START END] [--edges EXPRESSION] [--nodes EXPRESSION]
 ```
@@ -2386,6 +2387,7 @@ VIEW := [--window START END] [--edges EXPRESSION] [--nodes EXPRESSION]
 | `compact FILE` | Writes a copy of the graph file that holds only what its newest commit uses, and so reclaims the bytes of replaced or removed results (`docs/spec/eg-container.md` § 9; ADR 0027). Without `--out`, the result replaces `FILE` in place: it is written as `FILE.partial` and renamed over `FILE` once durable, so a stop leaves `FILE` as it was. With `--out NEW`, `FILE` is not changed. `info` says how many bytes `compact` would reclaim. | — | #98; #28 |
 | `verify FILE` | Checks that a `.eg` or `.egmap` is intact: quickly, or with `--deep` every byte and every invariant. Exit status 5 if not. | — | #41 |
 | `doctor` | What this machine offers — cores, memory, limits, the read modes the platform supports, graphics — and the default memory budget. | — | #247 |
+| `completions SHELL` | Prints the completion script of `bash`, `zsh`, `fish` or `powershell` on standard output, made from the operations of this binary. | — | #247 |
 
 ### 5.2 Options
 
@@ -2934,7 +2936,7 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `eg.read` | #81; #32, #33, #34, #35, #36, #40 | 1, 2, 9 |
 | `eg.read` with a table as `data` | #83, #95 | — |
 | `eg.open` | #81; #28, #41 | 3 |
-| `eg.from_edges` ‡ | #84 | 10 |
+| `eg.from_edges` ‡ | #1025 | 10 |
 | `eg.from_scipy` ‡ | #84 | — |
 | `eg.config` ‡ | #464 | — |
 | `eg.__version__` | #81 | — |
@@ -2942,7 +2944,7 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `g.columns` | #37 | — |
 | `g.info()` | #39, #98 | — (§ 3.2) |
 | `g.nodes()`, `g.edges()` | #81, #83 | — |
-| `g.save()` ‡ | #84, #85 | 7, 10 |
+| `g.save()` ‡ | #1025, #85 | 7, 10 |
 | `g.pagerank()` | #47 | 2, 5, 6 |
 | `g.components()` | #48 | — |
 | `g.kcore()` | #50 | — |
@@ -2959,8 +2961,8 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `g.has_edge()`, `g.common_neighbors()`, `g.edges_between()` ‡ | #90 | — |
 | `g.filter()`, its `edges=` and `nodes=` | #93, #37 | 4 |
 | `g.window()` (0.2) | #94, #93 | 4 |
-| `g.subgraph()` | #440; #87, #62 | 7 |
-| `g.to_networkx()` ‡ | #85, #87 | 7 |
+| `g.subgraph()` | #1037; #62 | 7 |
+| `g.to_networkx()` ‡ | #85 | 7 |
 | `g.to_igraph()`, `g.to_scipy()` ‡ | #85 | — |
 
 **Python: the other objects**
@@ -2975,14 +2977,14 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `Table.top()`, its `by=` | #47, #81 | 2, 5, 6 |
 | `Table.sizes()` | #48, #50 | — |
 | `Table.on_map()` | #76 | — |
-| `Table.write()` | #83, #85 | 1 |
+| `Table.write()` | #1025 | 1 |
 | `Table.to_arrow()`, `Table.to_pandas()` | #83 | — |
 | the Arrow interface of `Table` and `Communities` | #83 | 6 |
 | `len(c)`, `c.modularity`, `c.levels`, `c.meta` | #57, #62 | 1 |
 | `c.table()` | #62 | 1 |
 | `c.nodes()` | #57, #62 | 1, 6 |
 | `c.of()` | #62 | — |
-| `c[i]`, `Community.id`, `Community.nodes()`, `len(Community)` | #62, #87 | 7 |
+| `c[i]`, `Community.id`, `Community.nodes()`, `len(Community)` | #62, #281 | 7 |
 | `Hierarchy.depth`, `Hierarchy.table()`, `Hierarchy.siblings()` | #63 | — |
 | `Hierarchy.of()` | #62 | — |
 | `Path`: `p.found`, `p.hops`, `p.truncated`, `p.meta` | #91 | 3 |
@@ -2992,10 +2994,10 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `Map`, displaying it | #76, #71, #78 | 5 |
 | `m.export()` | #75 | 5 |
 | `m.highlight()` (0.2) | #76 | 5 |
-| `m.show()` ‡ | #722 | — |
+| `m.show()` ‡ | #1033 | — |
 | `m.selection`, `Selection.clauses`, `Selection.nodes()`, `Selection.save()`, `Clause` | #76 | 5 |
-| `m.select()`, `m.region()`, `m.interval()` with `start=` and `end=`, `m.match()`, `m.where()`, `m.saved()` | #464, #76 | 5 |
-| `m.hierarchy`, `m.file`, `m.levels` | #63, #69 | — |
+| `m.select()`, `m.region()`, `m.interval()` with `start=` and `end=`, `m.match()`, `m.where()`, `m.saved()` | #1039, #76 | 5 |
+| `m.hierarchy`, `m.file`, `m.levels` | #1033 | — |
 | `Plan.fits`, `Plan.operation`, `Plan.estimate`, `Plan.measured`, `Plan.refusal`, `Plan.to_dict()` | #424 (planner v2), #40 | 8 |
 | `EverygraphError.message`, `EverygraphError.why`, `EverygraphError.arithmetic`, `EverygraphError.ways_forward`, `EverygraphError.changed`, `EverygraphError.kept`, `EverygraphError.machine_memory_bytes`, `EverygraphError.to_dict()` | #81 | 8 |
 | `Way`, with `command`, `python`, `note`, `needs_bytes` | #81 | 8 |
@@ -3031,9 +3033,9 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `ids=`; `--ids` | #34, #98 | — |
 | `damping=`, `tol=`, `max_iter=`, `personalize=`; `--damping`, `--tol`, `--max-iter`, `--personalize` | #47 | — |
 | `strong=`, `--strong` | #48 | — |
-| `method=`, `resolution=`, `objective=`, `iterations=`, `use_direction=` of `communities`; `--method`, `--resolution`, `--objective`, `--iterations`, `--use-direction` | #57, #58 | 4 (`use_direction`, default) |
+| `method=`, `resolution=`, `objective=`, `iterations=`, `use_direction=` of `communities`; `--method`, `--resolution`, `--objective`, `--iterations`, `--use-direction` | #57, #58; `use_direction`: #1036, 0.2 | 4 (`use_direction`, default) |
 | `communities=` of `g.map()` | #63 | — |
-| `max_edges=` | #85, #87 | 7 |
+| `max_edges=` | #85 | 7 |
 | `reveal=`, `--reveal` | #75 | 5 |
 | `out=`, `--out` | #81, #98 | 1, 6, 7 |
 
@@ -3046,7 +3048,7 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `everygraph run` with `pagerank`, `communities` | #98; #47, #57 | 1, 2, 4, 6, 8 |
 | `everygraph run` with `components`, `kcore`, `triangles`, `degrees`, `bfs` | #98; #48–#51 | — |
 | `everygraph query` with `neighbors`, `khop`, `path` | #98; #90, #91 | 3 |
-| `everygraph map` | #247; #63, #67, #69, #75 | 5 |
+| `everygraph map` | #722, #75 | 5 |
 | `everygraph open` | #74 | 5 |
 | `everygraph export` | #98; #85 | 7 |
 | `everygraph verify`, `--deep` | #41 | — |
@@ -3068,16 +3070,16 @@ in. Issues already built are not listed:
 
 | Story | F1 | F2 | F3 | F4 | F5 | 0.2 |
 |---|---|---|---|---|---|---|
-| 1 A file to communities | #418 (engine registry), #431 (python from registry) | | #453 (leiden registry) | | #464, #83, #84, #467 | |
+| 1 A file to communities | #418 (engine registry), #431 (python from registry) | #1025 (data in memory) | #281 (communities in Python), #302 | | #464, #83, #467 | |
 | 2 Larger than memory | #424 | #33, #40, #53, #434 (read mode residency) | | | #464, #467 | |
 | 3 Neighbors and a path | | #440 (expose kernels) | | | #467 | #81, #91, #92 |
 | 4 Between two dates | | #440 | | | #467 | #81, #93, #94 |
-| 5 Map and share | | | #60, #63 | #67, #69, #75, #78 | #247, #467 | #74, #76 |
+| 5 Map and share | | | #60, #302 | #69, #71, #722, #1033, #75, #78 | #247, #467 | #74, #76 |
 | 6 Joined with my table | | | | | #83, #467 | #95 |
-| 7 A piece to NetworkX | | #440 | | | #85, #467 | #87, #93 |
+| 7 A piece to NetworkX | | #1037 (views) | | | #85, #467 | #466, #93 |
 | 8 Does not fit | #424 | #53 | #60 | | #464, #467 | |
 | 9 Interrupted, resumed | | #40 | | | #464, #467 | |
-| 10 From arrays | | #51 | | | #83, #84, #467 | |
+| 10 From arrays | | #51, #1025 | | | #83, #84, #467 | |
 
 ---
 
@@ -3095,7 +3097,7 @@ Gaps that an issue now settles are not repeated here.
 | A unit on path weights (`12.400 ETH`). Nothing in the API declares a unit. | `api.md` § 4 | The weight is labelled with its column's name (§ 9, item 4). |
 | Automatic names for regions ("around 0x28c6…1d60 and 2 others", or from a `label` column). | `choices.md` B3 | `Hierarchy.table()` has a `name` column; who fills it is open (#63; the summaries it would use are #279). |
 | The user's own nouns in summaries ("addresses", "transfers"). | `design/preview/README.md` N3, `SPEC.md` "Words" | The noun for nodes comes from the kind of identifier (`hex addresses` → "addresses"); no noun is derived for edges in text. |
-| Node columns. `g.filter(nodes=…)`, colouring a map by a label and B3 assume nodes can have columns; every preview reads edges only. | `api.md` § 5 | `nodes=` works on `in_degree`, `out_degree`, `degree` and on node columns if a format supplies them (GraphML, GEXF). Attaching a node table is #183's. |
+| Node columns. `g.filter(nodes=…)`, colouring a map by a label and B3 assume nodes can have columns; every preview reads edges only. | `api.md` § 5 | `nodes=` works on `in_degree`, `out_degree`, `degree` and on node columns if a format supplies them (GraphML, GEXF). Attaching a node table is #714's. |
 
 **Promised by an issue, not exposed here (or exposed differently)**
 
@@ -3107,11 +3109,13 @@ Gaps that an issue now settles are not repeated here.
 | Betweenness, closeness, harmonic and eigenvector centrality | #52 (after 0.1); eigenvector #47 | Not in § 3. By the naming rule they are `g.betweenness()`, `g.closeness()`, `g.harmonic()`, `g.eigenvector()`. Eigenvector centrality is exact and in 0.1; the other three are sampled and mark their results as § 2.8 says. |
 | A quick preview by label propagation | #65 | `method=` takes `"leiden"` only in 0.1; a second method comes under the same parameter. |
 | The giant component and the k-core "as a reusable view" | #48, #50 | `g.subgraph(t)` with a table filtered in Polars. Filters over computed columns (`nodes="component == 0"`) are not specified. |
-| Degree histogram and quantiles | #183 | The `degrees()` table; statistics are left to the table library. |
+| Degree histogram and quantiles, the counts of loops and repeated edges | #183 | In 0.2, as `g.profile()`. In 0.1 the `degrees()` table; statistics are left to the table library. |
 | Comparing partitions (NMI, ARI), per-community metrics, stability reports | #64 | Not in § 3; no previewed names. |
 | Activity series and counts per time bucket | #94 | Not in 0.1: no previewed names. |
 | "Results … back as a node property" | #83 | No call attaches a table to a graph (it is immutable). The join happens in the table library (story 6); node sets come back through `subgraph`, `highlight`, `avoid`. |
-| All shortest paths, k shortest paths, a batch of pairs | #91, #183 | `p.alternatives()` covers the first. The other two have no name here. |
+| All shortest paths, k shortest paths, a batch of pairs | #91, #81 | `p.alternatives()` covers the first. The other two have no name here. |
+| The type of an edge (layers, relationship types) as a filter | #839 | No name yet: the option that reads the column has a preview first. |
+| Values bound to a filter (`g.filter("value > $v", v=10)`) | #183 | Not in 0.1: a filter is a text. |
 | A `MultiGraph` with one edge per event from `to_networkx` | #85 | Not in 0.1: each connected pair becomes one edge carrying the count and the summed weight. |
 | `everygraph compact` in the approved help | #98 | A command (§ 5.1; `design/DECISIONS.md`, "The compact command"), not yet in `design/preview/cli.md`. |
 | NumPy views of numeric columns | #83 | Through Arrow (`pl.from_arrow(t)["pagerank"].to_numpy()` does not copy); no direct `t["pagerank"]` in 0.1. |
@@ -3144,7 +3148,8 @@ Decided, and deliberately absent from everything above.
 | Asking before a long job; a short command alias; translated messages; telemetry of any kind. | `api.md` Choice 2, `cli.md` Choices 1, 3 and 10, `choices.md` D7. |
 | A hidden cache directory. | `api.md` Choice 1. |
 | A server, remote graphs, more than one machine. | `docs/DESIGN.md` § 2. `everygraph open` listens on this computer only. |
-| A browser build, an MCP server, a desktop application, GPU layout, graphs of more than 2³² nodes. | After 0.1: #108, #109, #113, #112, #114. |
+| A browser build, an MCP server, a desktop application, graphs of more than 2³² nodes. | After 0.1: #108, #109, #113, #114. |
+| A layout on the GPU. | Not planned: the layout on the CPU is not what a user waits for (ADR 0017). |
 | Graph neural networks, a figure editor, styling of small graphs. | `docs/DESIGN.md` § 2: it exports to the tools that do these (story 7, #85). |
 | Parity on Windows for out-of-core work. | `choices.md` D6: builds and is tested, without that performance work. |
 
@@ -3310,8 +3315,8 @@ approved preview says so, with its reason.
 
 | Name | From | Kept because |
 |---|---|---|
-| `eg.from_edges`, `eg.from_scipy`, `g.save` | #84 | Story 10 needs the first; the names are already in the plan. |
-| `m.show` | #463 (F5's epic), #722 | The owner's contract for 0.1 ends in `g.map().show()`; the widget is 0.2. |
+| `eg.from_edges`, `eg.from_scipy`, `g.save` | #1025, #84 | Story 10 needs the first; the names are already in the plan. |
+| `m.show` | #463 (F5's epic), #1033 | The owner's contract for 0.1 ends in `g.map().show()`; the widget is 0.2. |
 | `eg.config` | #464 | The one place to set a budget for a whole session, as DuckDB's `SET memory_limit` and Polars' `pl.Config` do. |
 | `g.has_edge`, `g.common_neighbors`, `g.edges_between` | #90 | Named in the plan; they follow the short-name rule. |
 | `g.to_networkx`, `g.to_igraph`, `g.to_scipy` | #85 | Story 7 needs the first. |

@@ -17,7 +17,9 @@ process's anonymous memory with the ledger and the kept blocks at the same momen
 reserve of each call, not for the process's part alone (decision 5; Evidence, "The kept
 blocks beside a call's reserve"); no term and no smallest budget changes. The same day,
 by the same issue: a kept block counts with its page tables (decision 5; Evidence, "The
-page tables of the kept blocks"); no term and no smallest budget changes
+page tables of the kept blocks"); no term and no smallest budget changes. 2026-12-26: a
+run is never refused or stopped because it reads its file again; the plan and the
+progress say it (decision 9)
 
 ## Context
 
@@ -243,10 +245,14 @@ goes, and verified on named systems.**
    every tight-limit run complete (decision 6). A run's record says the system it ran
    on (the kernel, the file systems of the data and of the scratch, the page size, the
    limit), so that a report from another system carries its evidence.
-9. **A thrashing run is refused, not switched.** When the monitor sees a mapped run
-   read its data again beyond what its plan reads by design, the run stops with a
-   refusal that names what works (#296). A run does not change its
-   regime while it goes. **The plan counts no room for file pages:** they get what the
+9. **A slow run is said, never refused.** A run is refused when it does not fit the
+   budget or the disk, and stopped when the system is about to kill it (#296). It is
+   not refused or stopped because it reads its file again and again: the pages of the
+   file are the system's to drop, the result is right, and only the user knows whether
+   the wait is worth it. The plan says before the run that the file does not stay in
+   memory beside the state, what is read again, and the budget from which the file fits;
+   the progress says it while the run goes (#1021). A run does not change its regime
+   while it goes. **The plan counts no room for file pages:** they get what the
    run leaves unused of the limit. A scan on the map needs no more: at its smallest
    budget it read the pages of its lists once a pass (Evidence). A kernel that reads
    lists at random on the map, beside less room than its lists, reads its file many
@@ -468,8 +474,8 @@ Not measured:
 - The stop rule stops a run on a verified system, or its test shows a kill before the
   stop: the cause gets a term or the rule changes; a rule that stops runs that would
   have ended is removed.
-- The matrix records runs that the thrash refusal stops and that a change to a direct
-  stream would have finished: the change of regime at a pass boundary enters
+- The matrix records runs on the map that read their file again and that a direct
+  stream would have finished sooner: the change of regime at a pass boundary enters
   (a line of the polish list).
 - An interleaved A/B shows that a direct stream on the most threads it fits on is no
   slower than the stream through the page cache on the threads that fit, with the
@@ -486,5 +492,5 @@ Not measured:
 #851 (`m` for a run and a build, the
 measurement of decision 9, and the tight-limit run on the validation subset); #879 (the build cells of every validation
 graph); #525 (the hard limit in the matrix's cells); #566 (the run facts); #719 (the
-stop checks); #296 (the stop rule and the thrash refusal). The footprint on macOS is a line
-of the polish list.
+stop checks); #1021 (a run that reads its file again says so); #296 (the stop rule). The
+footprint on macOS is a line of the polish list.

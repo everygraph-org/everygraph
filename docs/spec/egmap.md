@@ -1165,6 +1165,6 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   family per top-level region"; no format change). What the baked `colour` field means
   under that rule is decided at the freeze.
 - **The encoding of `adjacency.targets`** (a gap code in map order, or plain u32): by the
-  tile builder's measurement (#69).
+  measurement of #1031.
 - **How `layers.<name>.region.m2` is rounded**, so that its bits follow from the values
-  whatever the order and the threads: by the tile builder (#69).
+  whatever the order and the threads: by #1031.

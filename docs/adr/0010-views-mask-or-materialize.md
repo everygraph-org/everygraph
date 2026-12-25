@@ -45,7 +45,7 @@ PageRank iteration and one BFS; time relative to the unfiltered graph;
 
 ## Consequences
 
-- The planner rule comes from a crossover measurement (#93), not from the ~25% figure.
+- The planner rule comes from a crossover measurement (#834), not from the ~25% figure.
 - Both exist: `everygraph_kernels::edge_map::View` is a mask (a node and an entry
   bitset, a rank directory, the map to parent ids and the view's offsets) until it
   copies its lists into a `Raw` copy. Until the measurement, the planner's rule
@@ -73,5 +73,5 @@ memory, and the planner rule is written from it.
 
 ## Closed by
 
-#713 (the measurement above and the planner rule written from it, before views ship in 0.1;
-#713). #93 builds saved views and views that skip work.
+#834 (the measurement above and the planner rule written from it, before views ship with
+#1037). #93 builds saved views and views that skip work.

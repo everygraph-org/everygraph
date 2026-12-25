@@ -1,6 +1,6 @@
 # Preview — what a new user met
 
-**Decided 2026-12-25** (#632, #837, #453, #444, #833). A trial of `dev` as a new user
+**Decided 2026-12-25** (#632, #837, #281, #1021, #833). A trial of `dev` as a new user
 found lines that are false, late or missing. Each choice draws its forms; the one marked
 ★ is built, with its reason. The figures are invented to show the shape. Python has the
 same words where § 6.1 of `docs/ux-contract.md` says so.
@@ -132,7 +132,7 @@ With no room for `--out` the run is refused before the work, as § 3.5 of
 
 `communities` keeps nothing in the graph file **today**, and nothing says so.
 
-> **U5 — until it is kept (#453).**
+> **U5 — until it is kept (#281).**
 > ★ **A.** The grey line under the table says it.
 
 ```text

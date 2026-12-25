@@ -9,8 +9,8 @@
   gains a read mode chosen from what the operating system states and a resident share
   chosen from rates measured during the run; frontier kernels read active lists; the
   trigger on #46 fired and is recorded; promise 2's cost sentence is corrected. On
-  2026-12-08, by ADR 0035: a thrashing run is refused; it does not switch to direct
-  streams while it goes (Consequences).
+  2026-12-08 and 2026-12-26, by ADR 0035: a run that reads its file again says so, is
+  not refused, and does not switch to direct streams while it goes (Consequences).
 
 ## Context
 
@@ -60,8 +60,8 @@ result's run facts (#419).
 a declared upper bound (ADR 0032). **Mapped file pages are not holders:** the operating
 system can drop them, so the engine does not count them and its correctness does not
 rely on them. Buffered reads fill the page cache outside the ledger, and it still costs
-CPU time (r1 E4). A page cache that shrinks under a mapped run is caught by the thrash
-refusal (#296).
+CPU time (r1 E4). A plan whose file does not stay in the page cache beside its state says
+so before the run (#1021).
 
 ## Evidence
 
@@ -219,8 +219,8 @@ drives, a page cache shared with other programs.
   compute-bound kernels; one read of the data per pass for drive-bound
   kernels unless data stays resident. Promise 2 of DESIGN § 2 says this, with the
   numbers above.
-- Thrashing is refused when the cgroup monitor sees it (#296, #167). A run does not
-  change its regime while it goes (ADR 0035).
+- A run that reads its file again says so and goes on (#1021). It does not change its
+  regime while it goes (ADR 0035).
 
 - Regime 2 for random access whose working set exceeds the budget: amended by
   [ADR 0029](0029-random-access-under-a-budget.md), accepted 2026-11-26, from #172: an
@@ -244,6 +244,6 @@ drives, a page cache shared with other programs.
 
 ## Closed by
 
-#60 (production out-of-core Leiden) for community detection; #296 (thrash refusal);
+#60 (production out-of-core Leiden) for community detection; #1021 (slow runs said);
 #434 and #447 for the resident share; #448 for frontier kernels; #525 and ADR 0030 for
 graphs beyond the four social ones.

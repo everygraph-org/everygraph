@@ -272,7 +272,7 @@ Each field names its reader (a field without one is not written):
 |---|---|
 | `nodes`, `entries` | they bind the record to its index; their ratio, the entries per node, chooses a flat index (#337) |
 | `max_degree` | the registry's memory formulas: a reader's longest batch, a merge task, the long lists of a wave (#418, #424) |
-| `lists`, `bucket_entries` | the graph profile's degree histogram (#183); the registry's formulas over the lists and entries above a degree (#444, #453); hub residency |
+| `lists`, `bucket_entries` | the graph profile's degree histogram (#183); the registry's formulas over the lists and entries above a degree (#444, #316); hub residency |
 | `loops` | the graph profile; `verify` against the provenance `self_loops` |
 | `gap_bits`, `hubs`, `hub_lines` | the choice to offer a reorder, and its line in `explain` (#179) |
 | `range_entries` | partition-centric layouts (#22) |
