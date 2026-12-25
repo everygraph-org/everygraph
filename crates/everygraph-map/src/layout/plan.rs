@@ -5,7 +5,7 @@
 
 use everygraph_community::hierarchy::HierarchyError;
 use everygraph_community::map::StoredMap;
-use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryError};
+use everygraph_core::{ByteSource, InsufficientBudget, MAX_ALLOCATION_BYTES, Memory, MemoryError};
 
 use super::place;
 
@@ -75,7 +75,9 @@ impl Plan {
     /// # Errors
     ///
     /// A budget error whose `needed` is the least that the layout runs in, before
-    /// anything is held; the errors of the stored tree.
+    /// anything is held; [`MemoryError::AllocationFailed`] for a tree with a region of more
+    /// than 8,191 children or nodes to place, whose room is more than one allocation
+    /// ([`MAX_ALLOCATION_BYTES`]); the errors of the stored tree.
     pub fn new<S: ByteSource + Sync>(
         tree: &StoredMap<'_, S>,
         memory: &Memory,
@@ -84,18 +86,25 @@ impl Plan {
         window: usize,
     ) -> Result<Self, HierarchyError> {
         let (regions, nodes) = (u64::from(tree.regions()), u64::from(tree.nodes()));
-        let (mut widest, mut all, mut largest) = (0, 0, 0);
+        let (mut widest, mut all, mut largest) = (0, 0_u64, 0);
         tree.each_region(|_, nodes, children| {
             let leaf = children == 0;
             widest = widest.max(if leaf { nodes } else { children });
             if leaf {
-                all += 8 * cells(nodes);
+                all = all.saturating_add(8 * cells(nodes));
                 largest = largest.max(8 * cells(nodes));
             }
         })?;
+        let room = place::scratch(widest as usize).saturating_mul(8);
+        if room > MAX_ALLOCATION_BYTES {
+            let refused = MemoryError::AllocationFailed {
+                purpose: "layout room",
+                bytes: room,
+            };
+            return Err(refused.into());
+        }
         let (siblings, sibling_reader) = tree.sibling_bytes(widest, window, SIBLING_BATCH)?;
         let rounding = memory.pages().rounding().most(ARRAYS);
-        let room = 8 * place::scratch(widest as usize) as u64;
         let each = workers as u64;
         let stages = [
             Stage {

@@ -3,11 +3,13 @@
 //! [`check`]: the geometry of every stored layout, for `everygraph verify --deep`
 //! (`docs/spec/eg-layout.md`).
 
+use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
+use std::ops::Bound::{Excluded, Unbounded};
 
 use everygraph_community::hierarchy::HierarchyError;
 use everygraph_community::map::StoredMap;
-use everygraph_core::{ByteSource, Memory, NodeArray, ReadError, par};
+use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, NodeArray, ReadError, par};
 use everygraph_format::container::{Container, ContainerError, ListedResult};
 use everygraph_format::verify::Report;
 use everygraph_kernels::edge_map::Error;
@@ -17,6 +19,11 @@ use super::{Disc, array, invalid, whole, whole_mut};
 
 /// Regions of one task.
 const GRAIN: NonZeroUsize = NonZeroUsize::new(256).expect("non-zero");
+/// Bytes that the ordered set of [`overlap`] takes a disc at most: its blocks hold 11 keys
+/// of 8 bytes, some 12 pointers too, and all but the first have 5 keys or more. The first
+/// takes what [`LEAST`] discs do.
+const CUT: u64 = 32;
+const LEAST: u64 = 4;
 
 /// Checks every layout stored for the graph of `file`, and adds what is wrong to `report`:
 /// every disc is in the unit disc of its parent, no two siblings and no two nodes of a
@@ -93,8 +100,8 @@ fn one<S: ByteSource + Sync>(
     broken(r, |p| {
         let children = children(p);
         let of = |i: usize| (whole(&discs)[children.start + i], sizes[children.start + i]);
-        faulty(children.len(), of)
-    })
+        faulty(memory, children.len(), of)
+    })?
     .map_or(Ok(()), |(p, what)| {
         Err(invalid(&format!("the children of region {p}: {what}")))
     })?;
@@ -108,10 +115,10 @@ fn one<S: ByteSource + Sync>(
             ([a, b, radius[x]], 1)
         };
         if nodes.is_empty() && radius[x] != 0.0 {
-            return Some("a radius without nodes");
+            return Ok(Some("a radius without nodes"));
         }
-        faulty(nodes.len(), of)
-    })
+        faulty(memory, nodes.len(), of)
+    })?
     .map_or(Ok(true), |(x, what)| {
         Err(invalid(&format!("the nodes of leaf {x}: {what}")))
     })
@@ -120,49 +127,106 @@ fn one<S: ByteSource + Sync>(
 /// The first region that `find` finds something wrong with, and what.
 fn broken(
     regions: usize,
-    find: impl Fn(usize) -> Option<&'static str> + Send + Sync,
-) -> Option<(usize, &'static str)> {
-    par::map_ranges(regions, GRAIN, |range| {
-        range.into_iter().find_map(|x| Some((x, find(x)?)))
-    })
-    .into_iter()
-    .flatten()
-    .next()
+    find: impl Fn(usize) -> Result<Option<&'static str>, MemoryError> + Send + Sync,
+) -> Result<Option<(usize, &'static str)>, MemoryError> {
+    let first = |x: usize| find(x).map(|what| Some((x, what?))).transpose();
+    par::map_ranges(regions, GRAIN, |range| range.into_iter().find_map(first))
+        .into_iter()
+        .flatten()
+        .next()
+        .transpose()
 }
 
-/// What breaks the rules among the `k` discs, with their nodes, of one region.
-pub(super) fn faulty(k: usize, of: impl Fn(usize) -> (Disc, u32)) -> Option<&'static str> {
+/// What breaks the rules among the `k` discs, with their nodes, of one region. The work
+/// grows as `k log k`, whatever the discs: a file made to stop its reader has one region of
+/// very many.
+///
+/// # Errors
+///
+/// The budget's, for what [`overlap`] holds.
+pub(super) fn faulty(
+    memory: &Memory,
+    k: usize,
+    of: impl Fn(usize) -> (Disc, u32) + Sync,
+) -> Result<Option<&'static str>, MemoryError> {
     // The largest difference that the rounding of two radii to `f32` can make.
     const ROUNDED: f64 = 1e-6;
-    let wide = |i: usize| {
-        let (disc, nodes) = of(i);
-        (disc.map(f64::from), f64::from(nodes))
-    };
+    // The discs of the most and of the least area a node, as `(r², nodes)`.
+    let mut ends: Option<[(f64, f64); 2]> = None;
     for i in 0..k {
-        let ([x, y, r], n) = wide(i);
+        let (disc, nodes) = of(i);
+        let [x, y, r] = disc.map(f64::from);
         if !(r > 0.0 && r <= 1.0) {
-            return Some("a radius that is not in (0, 1]");
+            return Ok(Some("a radius that is not in (0, 1]"));
         }
         let room = 1.0 - r;
         // Written so that a NaN breaks the rule.
         let inside = x * x + y * y <= room * room;
         if !inside {
-            return Some("a disc that is not in its parent's");
+            return Ok(Some("a disc that is not in its parent's"));
         }
-        for j in i + 1..k {
-            let ([a, b, s], m) = wide(j);
-            let (dx, dy, apart) = (x - a, y - b, r + s);
-            let clear = dx * dx + dy * dy >= apart * apart;
-            if !clear {
-                return Some("two discs that overlap");
-            }
-            let (one, other) = (r * r * m, s * s * n);
-            if (one - other).abs() > ROUNDED * (one + other) {
-                return Some("areas that are not as the nodes");
-            }
+        let one = (r * r, f64::from(nodes));
+        let larger = |a: (f64, f64), b: (f64, f64)| a.0 * b.1 > b.0 * a.1;
+        let [most, least] = ends.unwrap_or([one; 2]);
+        ends = Some([
+            if larger(one, most) { one } else { most },
+            if larger(least, one) { one } else { least },
+        ]);
+    }
+    if let Some([most, least]) = ends {
+        let (a, b) = (most.0 * least.1, least.0 * most.1);
+        if a - b > ROUNDED * (a + b) {
+            return Ok(Some("areas that are not as the nodes"));
         }
     }
-    None
+    Ok(overlap(memory, k, |i| of(i).0)?.then_some("two discs that overlap"))
+}
+
+/// Whether two of `k` discs of finite numbers overlap.
+///
+/// A vertical line sweeps over them (Shamos and Hoey 1976). It cuts a disc in an interval
+/// around the disc's centre, so as long as no two overlap, the discs that it cuts are in the
+/// order of their centres. Two that overlap are neighbours in that order when the line gets
+/// to the first point of both, so a disc is compared with its neighbours alone: with two when
+/// the line reaches it, and its two with each other when the line leaves it.
+fn overlap(
+    memory: &Memory,
+    k: usize,
+    disc: impl Fn(usize) -> Disc + Sync,
+) -> Result<bool, MemoryError> {
+    /// `y` as an integer of the same order.
+    fn rank(y: f32) -> i32 {
+        let bits = y.to_bits().cast_signed();
+        if bits < 0 { i32::MIN - bits } else { bits }
+    }
+    let set = CUT * (k as u64 + LEAST);
+    let _held = memory.reserve("layout check", MemoryKind::Anonymous, set)?;
+    // Where the line reaches each disc and where it leaves it.
+    let mut edges = array(memory, "layout check", 2 * k, |e| {
+        let (i, leaves) = (e / 2, e % 2 == 1);
+        let [x, _, r] = disc(i).map(f64::from);
+        let i = u32::try_from(i).expect("a node or a region");
+        (if leaves { x + r } else { x - r }, leaves, i)
+    })?;
+    let edges = whole_mut(&mut edges);
+    edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+    let near = |i: u32, j: u32| {
+        let [[x, y, r], [a, b, s]] = [i, j].map(|i| disc(i as usize).map(f64::from));
+        let (dx, dy, apart) = (x - a, y - b, r + s);
+        dx * dx + dy * dy < apart * apart
+    };
+    let mut cut = BTreeSet::new();
+    Ok(edges.iter().any(|&(_, leaves, i)| {
+        let at = (rank(disc(i as usize)[1]), i);
+        let below = cut.range(..at).next_back().map(|&(_, j)| j);
+        let above = cut.range((Excluded(at), Unbounded)).next().map(|&(_, j)| j);
+        if leaves {
+            cut.remove(&at);
+            return below.zip(above).is_some_and(|(a, b)| near(a, b));
+        }
+        cut.insert(at);
+        [below, above].into_iter().flatten().any(|j| near(i, j))
+    }))
 }
 
 /// The nodes of each leaf.
@@ -210,4 +274,94 @@ fn grouped<S: ByteSource>(
         next[l] += 1;
     }
     Ok(Grouped { start, nodes })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use everygraph_oracle::rng::SplitMix64;
+
+    use super::{Disc, Memory, faulty, overlap};
+
+    /// The sweep finds an overlap where comparing every two discs does, among discs of any
+    /// sizes and of many equal ordinates and edges.
+    #[test]
+    fn the_sweep_agrees_with_every_pair() {
+        let memory = Memory::unlimited();
+        let mut rng = SplitMix64::new(3);
+        let mut found = [0; 2];
+        for case in 0..20_000 {
+            let k = (rng.next_u64() % 12) as usize;
+            let steps = 1 << (1 + rng.next_u64() % 10);
+            let mut of = |most: u64| (rng.next_u64() % (most + 1)) as f32 / steps as f32;
+            let discs: Vec<Disc> = (0..k)
+                .map(|_| {
+                    [
+                        of(steps) - 0.5,
+                        of(steps) - 0.5,
+                        of(steps.div_ceil(8)) + 1e-3,
+                    ]
+                })
+                .collect();
+            let wide = |i: usize| discs[i].map(f64::from);
+            let any = (0..k).any(|i| {
+                (0..i).any(|j| {
+                    let ([x, y, r], [a, b, s]) = (wide(i), wide(j));
+                    (x - a) * (x - a) + (y - b) * (y - b) < (r + s) * (r + s)
+                })
+            });
+            assert_eq!(
+                overlap(&memory, k, |i| discs[i]).unwrap(),
+                any,
+                "case {case}: {discs:?}"
+            );
+            found[usize::from(any)] += 1;
+        }
+        assert!(found.iter().all(|&n| n > 4000), "{found:?}");
+    }
+
+    /// The work of the check grows about as the discs, not as their pairs, for one region of
+    /// very many: a file that holds one may be made to stop its reader. The discs of a column
+    /// are all cut by one line, and those of a row by none two.
+    #[test]
+    fn a_region_of_many_discs_is_read_a_few_times_a_disc() {
+        const K: usize = 1 << 14;
+        let side = 1 << 7;
+        let step = |i: usize, of: usize| (2 * i + 1) as f32 / of as f32 - 1.0;
+        let r = 0.7 / side as f32;
+        let grid = |i: usize| {
+            [
+                0.7 * step(i % side, side),
+                0.7 * step(i / side, side),
+                0.99 * r,
+            ]
+        };
+        let column = |i: usize| [0.0, step(i, K), 0.9 / K as f32];
+        let row = |i: usize| [step(i, K), 0.0, 0.9 / K as f32];
+        // The last disc on the one before it.
+        let last = |i: usize| column(i.min(K - 2));
+        let kinds: [(_, &(dyn Fn(usize) -> Disc + Sync), _); 4] = [
+            ("grid", &grid, false),
+            ("column", &column, false),
+            ("row", &row, false),
+            ("last", &last, true),
+        ];
+        for (name, disc, overlaps) in kinds {
+            let read = AtomicUsize::new(0);
+            let of = |i| {
+                read.fetch_add(1, Ordering::Relaxed);
+                (disc(i), 1)
+            };
+            let expected = overlaps.then_some("two discs that overlap");
+            assert_eq!(
+                faulty(&Memory::unlimited(), K, of).unwrap(),
+                expected,
+                "{name}"
+            );
+            // Two for each disc alone, two at its edges, and three pairs.
+            let read = read.into_inner();
+            assert!(read <= 11 * K, "{name}: {read} reads");
+        }
+    }
 }

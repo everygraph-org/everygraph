@@ -49,7 +49,8 @@ pub fn key(graph: GraphIdentity, tree: &ResultKey) -> Result<ResultKey, Containe
 ///
 /// # Errors
 ///
-/// The errors of the writer. One found after the first write poisons it.
+/// [`HierarchyError::Invalid`] for a value that is not finite, before anything is written;
+/// the errors of the writer. One found after the first write poisons it.
 pub fn store<S: ByteSource, K: ByteSink>(
     writer: &mut Writer<K>,
     key: &ResultKey,
@@ -57,13 +58,18 @@ pub fn store<S: ByteSource, K: ByteSink>(
     tree: &StoredMap<'_, S>,
     layout: &Layout,
 ) -> Result<(), HierarchyError> {
+    let discs = || layout.discs.iter().flatten();
+    let (radius, places) = (layout.radius.iter(), layout.places.iter().flatten());
+    if !discs().chain(radius).chain(places).all(|x| x.is_finite()) {
+        return Err(invalid("a value that is not finite"));
+    }
     let mut about = about.clone();
     about.inputs.extend(tree.inputs(&INPUTS));
     let head = [layout.discs.len() as u64, layout.position.len() as u64];
     writer.add_result(key, &about, &head)?;
     let places = layout.position.iter().map(|&at| layout.places[at as usize]);
     let written = writer
-        .add_result_part(key, DISCS, layout.discs.iter().flatten().copied())
+        .add_result_part(key, DISCS, discs().copied())
         .and_then(|_| writer.add_result_part(key, RADIUS, layout.radius.iter().copied()))
         .and_then(|_| writer.add_result_part(key, PLACES, places.flatten()));
     if written.is_err() {

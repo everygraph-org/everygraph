@@ -45,9 +45,10 @@ const CENTRE_STEPS: u32 = 128;
 /// The golden angle, `π (3 − √5)`.
 const GOLDEN: f64 = 2.399_963_229_728_653;
 
-/// The numbers that [`place`] works in for `k` children.
-pub(super) const fn scratch(k: usize) -> usize {
-    2 * k * k + 4 * k
+/// The numbers that [`place`] works in for `k` children, `u64::MAX` when they are more.
+pub(super) const fn scratch(k: usize) -> u64 {
+    let k = k as u64;
+    k.saturating_mul(k.saturating_add(2)).saturating_mul(2)
 }
 
 /// The places of `k` children in the unit disc.
@@ -64,7 +65,8 @@ impl Placed<'_> {
     }
 }
 
-/// `x` as the layout stores it. No value here is a NaN or past the range.
+/// `x` as the layout stores it. The callers of [`place`] give it areas and links above 0
+/// alone, so it is finite; [`store`](super::store) refuses one that is not.
 #[allow(clippy::cast_possible_truncation)]
 fn narrow(x: f64) -> f32 {
     everygraph_core::math::canonical_f32(x as f32)
@@ -389,10 +391,18 @@ fn eigenvector(b: &[f64], v: &mut [f64], next: &mut [f64], other: Option<&[f64]>
 
 #[cfg(test)]
 mod tests {
+    use everygraph_core::{Memory, index};
     use everygraph_oracle::rng::SplitMix64;
 
     use super::super::check::faulty;
     use super::{place, scratch};
+
+    #[test]
+    fn the_room_of_any_width_is_counted_in_64_bits() {
+        assert_eq!([0, 1, 64].map(scratch), [0, 6, 8448]);
+        assert_eq!(scratch(1 << 16), (1 << 33) + (1 << 18));
+        assert_eq!(scratch(u32::MAX as usize), u64::MAX);
+    }
 
     /// The stored rules hold after the rounding to `f32` for siblings of any sizes, up to
     /// all the ids of a graph beside one node, and any links.
@@ -409,8 +419,8 @@ mod tests {
                     _ => 1 << (rng.next_u64() % 27),
                 })
                 .collect();
-            let mut room = [0.0; scratch(64)];
-            let room = &mut room[..scratch(k)];
+            let mut room = [0.0; 8448];
+            let room = &mut room[..index(scratch(k))];
             let one_in = 1 + rng.next_u64() % 40;
             for i in 0..k {
                 for j in 0..i {
@@ -422,8 +432,8 @@ mod tests {
                 }
             }
             let placed = place(k, |i| f64::from(sizes[i]), room);
-            let found = faulty(k, |i| (placed.disc(i), sizes[i]));
-            assert_eq!(found, None, "case {case}: {sizes:?}");
+            let found = faulty(&Memory::unlimited(), k, |i| (placed.disc(i), sizes[i]));
+            assert_eq!(found.unwrap(), None, "case {case}: {sizes:?}");
         }
     }
 }

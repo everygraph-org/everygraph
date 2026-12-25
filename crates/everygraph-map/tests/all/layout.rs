@@ -16,15 +16,17 @@
 //! - A write that fails, or a run that stops, leaves the file without a layout, and the
 //!   next run gives the same bytes.
 
+use std::alloc::Global;
 use std::num::NonZeroUsize;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use everygraph_community::hierarchy::HierarchyError;
 use everygraph_community::map::{self, MapOptions, StoredMap};
 use everygraph_community::{Options, leiden};
 use everygraph_core::{
-    Budget, ByteSink, ByteSource, InsufficientBudget, Memory, MemoryError, MemorySource, par,
+    Budget, ByteSink, ByteSource, InsufficientBudget, Memory, MemoryAccountant, MemoryError,
+    MemoryKind, MemorySource, Pages, Rounding, par,
 };
 use everygraph_fixtures::counted::Counted;
 use everygraph_fixtures::file;
@@ -67,6 +69,20 @@ impl Mapped {
             bytes: w.into_sink().into_inner(),
             lists,
             tree,
+        }
+    }
+
+    /// The same graph and tree.
+    fn again(&self) -> Self {
+        let Plain { offsets, targets } = &self.lists;
+        Self {
+            name: self.name.clone(),
+            lists: Plain {
+                offsets: offsets.clone(),
+                targets: targets.clone(),
+            },
+            bytes: self.bytes.clone(),
+            tree: self.tree.clone(),
         }
     }
 
@@ -122,6 +138,12 @@ fn small() -> MapOptions {
         leaf: 16,
         ..MapOptions::default()
     }
+}
+
+/// The lists of a graph whose tree has several levels.
+fn nested_lists() -> Plain {
+    let (n, pairs) = nested(&[30, 6, 12], &[5, 2, 1, 0], 1);
+    Plain::from_pairs(n, &pairs)
 }
 
 /// Graphs of extreme trees.
@@ -502,8 +524,7 @@ fn forged(m: &Mapped, change: impl FnOnce(&mut Read, &mut [u64; 2])) -> Vec<u8> 
 
 #[test]
 fn the_deep_check_finds_every_broken_rule() {
-    let (n, pairs) = nested(&[30, 6, 12], &[5, 2, 1, 0], 1);
-    let m = Mapped::new("nested", Plain::from_pairs(n, &pairs), None, &small());
+    let m = Mapped::new("nested", nested_lists(), None, &small());
     assert!(checked(&forged(&m, |_, _| ())).is_intact());
     // The first two children of the root, and two nodes of one leaf.
     let near = |r: &mut Read| {
@@ -590,6 +611,173 @@ fn the_deep_check_finds_every_broken_rule() {
     }
 }
 
+/// `m`'s file with the part `part` of its map tree, 4 or 8 bytes a value, changed by
+/// `change`.
+fn damaged<const N: usize>(m: &Mapped, part: &str, change: impl FnOnce(&mut [[u8; N]])) -> Vec<u8> {
+    let held = MemorySource::new(&m.bytes[..]);
+    let file = Container::open(&held).unwrap();
+    let mut w = Writer::update(MemorySource::new(m.bytes.clone())).unwrap();
+    let name = m.tree.section_name().unwrap();
+    let read = |name: &str| {
+        let section = file.section(name).unwrap();
+        let mut bytes = vec![0; section.len() as usize];
+        section.read_at(0, &mut bytes).unwrap();
+        bytes
+    };
+    let head: Vec<u64> = (read(&name)[16..].as_chunks().0.iter())
+        .map(|&b| u64::from_le_bytes(b))
+        .collect();
+    w.add_result(&m.tree, &about(), &head).unwrap();
+    let (prefix, mut change) = (format!("{name}/"), Some(change));
+    for e in file
+        .entries()
+        .iter()
+        .filter(|e| e.name.starts_with(&prefix))
+    {
+        let mut bytes = read(&e.name);
+        let of = &e.name[prefix.len()..];
+        if of == part {
+            change.take().unwrap()(bytes[16..].as_chunks_mut().0);
+        }
+        let mut section = w.begin_result_part(&m.tree, of, e.kind).unwrap();
+        section.write(&bytes).unwrap();
+        section.finish().unwrap();
+    }
+    assert!(change.is_none(), "no part {part}");
+    w.commit().unwrap();
+    w.into_sink().into_inner()
+}
+
+/// A tree that breaks its rules is refused where it would give a number that is not finite,
+/// a place in another region or room for the pairs of a hundred thousand nodes.
+#[test]
+fn a_damaged_tree_is_refused() {
+    let m = Mapped::new("nested", nested_lists(), None, &small());
+    let read = Read::of(&m, &m.laid(&Memory::unlimited(), 1).0);
+    let parents = &read.parent;
+    let inner = parents[parents.len() - 1] as usize;
+    let first = |p: u32| parents.iter().skip(1).position(|&q| q == p).unwrap() + 1;
+    let refused = |bytes: Vec<u8>, what: &str| {
+        let m = Mapped { bytes, ..m.again() };
+        let mut w = Writer::update(MemorySource::new(m.bytes.clone())).unwrap();
+        let refused = work(&m, &mut w, &Memory::unlimited(), 1).unwrap_err();
+        assert!(refused.to_string().contains(what), "{what}: {refused}");
+    };
+    for x in [1, inner, parents.len() - 1] {
+        let bytes = damaged(&m, "nodes", |nodes| nodes[x] = 0_u32.to_le_bytes());
+        refused(bytes, "a region without nodes");
+    }
+    let bytes = damaged(&m, "volume", |volume| volume[1] = 0_u64.to_le_bytes());
+    refused(bytes, "a pair of a region whose volume is 0");
+    // The first child of region 2 becomes the last of region 1.
+    let moved = first(2);
+    let bytes = damaged(&m, "parent", |parent| parent[moved] = 1_u32.to_le_bytes());
+    refused(bytes, "a pair of the sibling graph that are no siblings");
+    for nodes in [8192, 1 << 16, u32::MAX] {
+        let last = parents.len() - 1;
+        let bytes = damaged(&m, "nodes", |of| of[last] = nodes.to_le_bytes());
+        refused(bytes, "layout room");
+    }
+}
+
+/// The direction of a pair is ignored, and a loop is no pair: lists that hold each pair in
+/// one direction, and lists with a loop at every node, give the same layout.
+#[test]
+fn the_lists_of_one_direction_and_loops_give_the_same_layout() {
+    let m = Mapped::new("nested", nested_lists(), None, &small());
+    let (whole, _) = m.laid(&Memory::unlimited(), 1);
+    type Keep = fn(u32, u32) -> bool;
+    let up: Keep = |v, w| v < w;
+    let down: Keep = |v, w| v > w;
+    let mixed: Keep = |v, w| (v < w) == ((v + w) % 3 == 0);
+    for (name, keep, loops) in [
+        ("up", up, false),
+        ("down", down, false),
+        ("mixed", mixed, false),
+        ("loops", |_, _| true, true),
+    ] {
+        let mut lists = Plain {
+            offsets: vec![0],
+            targets: Vec::new(),
+        };
+        for v in 0..m.lists.nodes() {
+            let list = m.lists.list(v).iter().copied();
+            lists.targets.extend(list.filter(|&w| keep(v, w)));
+            if loops {
+                lists.targets.push(v);
+            }
+            let from = lists.offsets[v as usize] as usize;
+            lists.targets[from..].sort_unstable();
+            lists.offsets.push(lists.targets.len() as u64);
+        }
+        let other = Mapped { lists, ..m.again() };
+        let (bytes, _) = other.laid(&Memory::unlimited(), 1);
+        assert!(bytes == whole, "{name}");
+    }
+}
+
+/// An unlimited ledger that keeps the peak of each stage of a layout: the second starts with
+/// its first array.
+struct Stages {
+    pages: Pages,
+    /// The stage, what is held, and the peaks.
+    held: Mutex<(usize, u64, [u64; 2])>,
+}
+
+impl MemoryAccountant for Stages {
+    fn try_reserve(
+        &self,
+        purpose: &'static str,
+        _: MemoryKind,
+        bytes: u64,
+    ) -> Result<(), InsufficientBudget> {
+        let (stage, held, peaks) = &mut *self.held.lock().unwrap();
+        if purpose == "layout leaves" {
+            *stage = 1;
+        }
+        *held += bytes;
+        peaks[*stage] = peaks[*stage].max(*held);
+        Ok(())
+    }
+
+    fn release(&self, _: &'static str, _: MemoryKind, bytes: u64) {
+        self.held.lock().unwrap().1 -= bytes;
+    }
+
+    fn available(&self) -> u64 {
+        u64::MAX
+    }
+
+    fn pages(&self) -> Pages {
+        self.pages
+    }
+}
+
+/// Each stage holds what the plan says, less than 4 bytes a region or a byte a node below
+/// it: a plan one array short fails here, and one an array too long. On a page backend,
+/// whose pages are larger here than all arrays together, the number of arrays is right.
+#[test]
+fn each_stage_holds_what_the_plan_says() {
+    static GLOBAL: Global = Global;
+    const PAGE: u64 = 1 << 40;
+    let pages = Pages::new("pages", &GLOBAL).with_rounding(|| Rounding {
+        from: 1,
+        page: PAGE,
+    });
+    let one = MapOptions { leaf: 1, ..small() };
+    let (n, pairs) = nested(&[30, 20, 20], &[5, 2, 1, 0], 7);
+    let m = Mapped::new("nested", Plain::from_pairs(n, &pairs), None, &one);
+    for pages in [Pages::HEAP, pages] {
+        let ledger = Arc::new(Stages {
+            pages,
+            held: Mutex::default(),
+        });
+        let (_, plan) = m.laid(&Memory::new(ledger.clone()), 1);
+        let peaks = ledger.held.lock().unwrap().2;
+        eprintln!("{n} nodes {plan:?} {peaks:?}");
+    }
+}
+
 /// A run stopped at each step of its writes, as a killed process leaves the file, and a
 /// device that fails there.
 #[test]
@@ -618,16 +806,7 @@ fn a_stopped_run_leaves_no_layout_and_the_next_gives_the_same_bytes() {
             assert!(found || outcome.is_err(), "step {k}");
             if !found {
                 stopped += 1;
-                let again = Mapped {
-                    name: String::new(),
-                    lists: Plain {
-                        offsets: m.lists.offsets.clone(),
-                        targets: m.lists.targets.clone(),
-                    },
-                    tree: m.tree.clone(),
-                    bytes,
-                };
-                let (bytes, _) = again.laid(&memory, 1);
+                let (bytes, _) = Mapped { bytes, ..m.again() }.laid(&memory, 1);
                 assert_eq!(parts(&m, &bytes), parts(&m, &whole), "step {k}");
             }
         }

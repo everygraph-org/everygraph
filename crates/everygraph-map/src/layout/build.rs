@@ -53,12 +53,15 @@ impl Layout {
 
 /// Lays out `tree`, the map tree of the graph `source`, within `plan`: made for the same
 /// tree with what `memory` has left now, and run on the threads it counts at most.
-/// `settings` are the source's.
+/// `settings` are the source's. The direction of a pair is ignored, as the map tree ignores
+/// it: a pair counts when one of its nodes has the other in its list, so the lists of one
+/// direction give the layout of both.
 ///
 /// # Errors
 ///
 /// [`HierarchyError::Invalid`] for a stored tree that breaks its rules or is of another
-/// graph; the errors of the source, the file and the budget.
+/// graph, a region without nodes before any region is placed; the errors of the source, the
+/// file and the budget.
 pub fn build<S: ByteSource + Sync, G: Source>(
     tree: &StoredMap<'_, S>,
     source: &G,
@@ -69,9 +72,9 @@ pub fn build<S: ByteSource + Sync, G: Source>(
     if tree.nodes() != source.nodes() {
         return Err(invalid("a map tree of another graph"));
     }
-    let len = place::scratch(plan.widest as usize);
-    let room = ScratchPool::try_new(memory, "layout room", plan.workers, len, 0.0)?;
     let first = first_children(tree, memory)?;
+    let len = index(place::scratch(plan.widest as usize));
+    let room = ScratchPool::try_new(memory, "layout room", plan.workers, len, 0.0)?;
     let discs = regions(tree, memory, whole(&first), &room, plan.window)?;
     let leaves = Leaves::of(tree, memory, whole(&first))?;
     drop(first);
@@ -93,14 +96,21 @@ pub fn build<S: ByteSource + Sync, G: Source>(
 }
 
 /// The first child of each region, and past the last region the end: the children of `p`
-/// are `first[p]..first[p + 1]`.
+/// are `first[p]..first[p + 1]`. A child without nodes would have a disc without area.
 fn first_children<S: ByteSource>(
     tree: &StoredMap<'_, S>,
     memory: &Memory,
 ) -> Result<NodeArray<u32>, HierarchyError> {
     let mut first = array(memory, "layout tree", tree.regions() as usize + 1, |_| 1)?;
     let of = whole_mut(&mut first);
-    tree.each_region(|x, _, children| of[x as usize + 1] = of[x as usize] + children)?;
+    let mut empty = false;
+    tree.each_region(|x, nodes, children| {
+        empty |= x > 0 && nodes == 0;
+        of[x as usize + 1] = of[x as usize] + children;
+    })?;
+    if empty {
+        return Err(invalid("a map tree with a region without nodes"));
+    }
     Ok(first)
 }
 
@@ -177,7 +187,7 @@ fn regions<S: ByteSource + Sync>(
                         }
                         let (mine, rest) = std::mem::take(&mut out).split_at_mut(k);
                         out = rest;
-                        let used = &mut room[..place::scratch(k)];
+                        let used = &mut room[..index(place::scratch(k))];
                         let size = |i| f64::from(sizes[children.start as usize + i]);
                         let linked =
                             links(lists, weights, &mut reader, children.clone(), volumes, used);
@@ -236,8 +246,13 @@ fn links(
                         broken = Some(invalid("a pair of the sibling graph that are no siblings"));
                         return;
                     }
+                    let volumes = volume(a) * volume(b);
+                    if volumes <= 0.0 {
+                        broken = Some(invalid("a pair of a region whose volume is 0"));
+                        return;
+                    }
                     #[allow(clippy::cast_precision_loss)]
-                    let link = weight as f64 / (volume(a) * volume(b)).sqrt();
+                    let link = weight as f64 / volumes.sqrt();
                     links[(a - children.start) as usize * k + (b - children.start) as usize] = link;
                 }
             },
@@ -351,7 +366,7 @@ impl Leaves {
                     let at = (position[v] - start[l]) as usize * words;
                     let mine = &bits[index(self.cells[l] - base) + at..][..words];
                     for w in row.list.iter().map(|w| w.index()) {
-                        if leaf[w] as usize == l && w != v {
+                        if leaf[w] as usize == l {
                             let b = position[w] - start[l];
                             // Only the task of `v` writes these cells.
                             mine[b as usize / 64].fetch_or(1 << (b % 64), Ordering::Relaxed);
@@ -389,7 +404,7 @@ fn nodes(
                     if k == 0 {
                         continue;
                     }
-                    let used = &mut room[..place::scratch(k)];
+                    let used = &mut room[..index(place::scratch(k))];
                     let words = k.div_ceil(64);
                     let row =
                         |i: usize| &inside[index(leaves.cells[x] - base) + i * words..][..words];
@@ -410,24 +425,28 @@ fn nodes(
     )
 }
 
-/// The links of the `k` nodes of a leaf, whose neighbours there `row` gives: 1 over the
-/// root of the product of their degrees inside the leaf.
+/// The links of the `k` nodes of a leaf: 1 over the root of the product of their degrees
+/// inside the leaf. `row(i)` has a bit for each node in the list of node `i`; a pair in one
+/// of the two lists is a pair, and a loop is none.
 fn neighbours<'a>(k: usize, row: impl Fn(usize) -> &'a [AtomicU64], links: &mut [f64]) {
     if k < 2 {
         return;
     }
-    let word = |i: usize, w: usize| row(i)[w].load(Ordering::Relaxed);
+    let has = |i: usize, j: usize| row(i)[j / 64].load(Ordering::Relaxed) >> (j % 64) & 1 == 1;
     let (links, rest) = links.split_at_mut(k * k);
     let degree = &mut rest[..k];
-    for (i, d) in degree.iter_mut().enumerate() {
-        let count: u32 = (0..k.div_ceil(64)).map(|w| word(i, w).count_ones()).sum();
-        *d = f64::from(count);
+    for i in 0..k {
+        for j in 0..i {
+            if has(i, j) || has(j, i) {
+                (links[i * k + j], links[j * k + i]) = (1.0, 1.0);
+                degree[i] += 1.0;
+                degree[j] += 1.0;
+            }
+        }
     }
     for i in 0..k {
         for j in 0..k {
-            if word(i, j / 64) >> (j % 64) & 1 == 1 {
-                links[i * k + j] = 1.0 / (degree[i] * degree[j]).sqrt();
-            }
+            links[i * k + j] /= (degree[i] * degree[j]).max(1.0).sqrt();
         }
     }
 }
