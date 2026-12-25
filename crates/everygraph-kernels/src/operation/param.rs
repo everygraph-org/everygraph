@@ -269,6 +269,25 @@ impl Param {
         }
     }
 
+    /// `value`, one that it takes, as the key of a stored result and a plan's document
+    /// write it: a real number as Rust's `{}` does, a node by its number, nodes by their
+    /// count and their digest, and a column in place of a choice as `column NAME`, so that a
+    /// column named as a choice has a key of its own. `None` for one that is not set.
+    #[must_use]
+    pub fn text(&self, value: &Value) -> Option<String> {
+        Some(match value {
+            Value::Unset => return None,
+            Value::Bool(b) => b.to_string(),
+            Value::Count(x) | Value::Node(x) => x.to_string(),
+            Value::Int(x) => x.to_string(),
+            Value::Real(x) => x.to_string(),
+            Value::Nodes(v) => digest(v),
+            Value::Choice(c) => (*c).to_owned(),
+            Value::Text(name) if self.column => format!("column {name}"),
+            Value::Text(name) => name.clone(),
+        })
+    }
+
     /// An edge property, which a call may leave unset: every entry weighs 1.
     #[must_use]
     pub const fn property(name: &'static str, doc: &'static str) -> Self {
@@ -661,6 +680,17 @@ const fn wants(w: Wants, p: &Param) -> bool {
             | (Type::Property, Type::Property)
     );
     ty && unset == w.unset && p.column == w.column
+}
+
+/// Nodes as a key holds them: their count, and the first 128 bits of the BLAKE3 hash of
+/// their ids in order, each 4 bytes little-endian, in hexadecimal.
+fn digest(nodes: &[u32]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for v in nodes {
+        hasher.update(&v.to_le_bytes());
+    }
+    let hex = everygraph_core::hex(&hasher.finalize().as_bytes()[..16]);
+    format!("{} nodes {hex}", nodes.len())
 }
 
 /// The parameters of a call, each with its value, in the order of the entry's list.

@@ -58,7 +58,7 @@ fn result(args: &Args, shape: Shape) -> Schema {
     const WEIGHTED: ColumnSpec = ColumnSpec::new(
         "weighted",
         ResultColumnType::F64,
-        "the sum of the weight column over the edges at the node, a kept loop counted twice",
+        "with a weight column, its sum over the edges at the node, a kept loop counted twice",
     );
     const UNDIRECTED: [ColumnSpec; 2] = [
         ColumnSpec::new(

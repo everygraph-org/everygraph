@@ -7,19 +7,14 @@
 //! graph or another writer, at once. The source of truth is the container read again
 //! from the file.
 
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use everygraph_core::{ByteSource, Memory, MemorySource, ReadMode, ReadModes};
 use everygraph_engine::planner::{self, Request};
 use everygraph_engine::run::{self, Call, Session, Table};
-use everygraph_format::container::{Container, Kind, Provenance, RESULTS, Writer};
-use everygraph_host::{DataParts, GraphFile, MapError, keep, map};
-use everygraph_ingest::build::{self, BuildOptions, GraphOptions, Silent};
-use everygraph_ingest::ids::MemoryScratch;
-use everygraph_ingest::text::{Header, TextOptions, TextReader};
+use everygraph_format::container::{Container, Kind, RESULTS, Writer};
+use everygraph_host::{GraphFile, MapError, keep, map};
 use everygraph_io::{FileSink, MmapSource, memory_backed};
-use everygraph_kernels::operation::Value;
 
 /// A ring of `n` nodes, as the bytes of a committed graph file.
 fn ring(n: u32) -> Vec<u8> {
@@ -68,7 +63,7 @@ fn commit_section(path: &Path, name: &str, bytes: &[u8]) {
 /// The result of `op` on `file`, computed in memory.
 fn computed<S: ByteSource + Sync>(file: &GraphFile<S>, op: &Call) -> Table {
     let memory = Memory::unlimited();
-    let parts = DataParts::of(file, None, op, &memory).unwrap();
+    let parts = everygraph_host::DataParts::of(file, None, op, &memory).unwrap();
     let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
     let mut session = Session::new();
     let machine = everygraph_host::machine(None);
@@ -211,63 +206,6 @@ fn a_kept_result_is_found_again_under_its_graph_with_this_engine_named() {
     );
     assert_eq!(record.started, Some(1));
     assert!(record.finished.is_some());
-}
-
-/// The path of three nodes whose two edges weigh `values`, read from text, as the bytes of
-/// a graph file.
-fn weighted(values: [u32; 2]) -> Vec<u8> {
-    let text = format!("a,b,amount\n0,1,{}\n1,2,{}\n", values[0], values[1]);
-    let read = TextOptions {
-        header: Header::Present,
-        weight: Some("amount".into()),
-        ..TextOptions::default()
-    };
-    let memory = Memory::unlimited();
-    let text = MemorySource::new(text.into_bytes());
-    let reader = TextReader::open(text, &read).unwrap();
-    let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
-    let sink = MemorySource::new(Vec::new());
-    build::build(&reader, &options, &memory, &MemoryScratch, sink, &Silent)
-        .unwrap()
-        .commit(Provenance::default())
-        .unwrap()
-        .0
-        .into_inner()
-}
-
-/// An open graph is served the results that were kept in its file since it was opened, and
-/// none of a file that took its place with the same edges and other weights, although the
-/// key of the result is the same.
-///
-/// It fails when `DataParts::of` compares the graphs alone.
-#[test]
-fn a_file_replaced_by_one_with_other_weights_gives_none_of_its_results() {
-    // Windows does not rename over a file that is mapped.
-    if !cfg!(unix) {
-        return;
-    }
-    let path = ring_file("replaced-weights", 10);
-    let op = everygraph_engine::call("pagerank", []).unwrap();
-    let op = op.with("weight", Value::Text("amount".into())).unwrap();
-    let memory = Memory::unlimited();
-    for (now, served) in [([4, 1], true), ([1, 1], false)] {
-        std::fs::write(&path, weighted([4, 1])).unwrap();
-        let file = open(&path);
-        let other = path.with_extension("new");
-        std::fs::write(&other, weighted(now)).unwrap();
-        let replacement = open(&other);
-        let result = computed(&replacement, &op);
-        keep(&replacement, &op, &result, None, &memory).unwrap();
-        std::fs::rename(&other, &path).unwrap();
-
-        let results = Container::open(map(&path).unwrap().1).unwrap();
-        let there = run::kept(&results, &op, false, 3).unwrap();
-        assert!(there.is_some(), "the file at the path has the result");
-        let parts = DataParts::of(&file, Some(results), &op, &memory).unwrap();
-        let kept = run::kept(parts.lists().file, &op, false, 3).unwrap();
-        assert_eq!(kept.is_some(), served, "{now:?}");
-        std::fs::remove_file(&path).unwrap();
-    }
 }
 
 #[test]

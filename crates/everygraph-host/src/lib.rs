@@ -362,9 +362,9 @@ pub struct DataParts<'a, S: ByteSource> {
 
 impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
     /// The parts of `file` that `op` reads, with its events held under `memory`, the
-    /// graph's budget. `results` is the file read again for the results committed since
-    /// it was opened; a file replaced by another graph, or by one with other values of
-    /// its columns, keeps none of this one.
+    /// graph's budget. `results` is the same file read again ([`GraphFile::reread`]), for
+    /// the results committed since it was opened; another graph written over it keeps none
+    /// of this one.
     ///
     /// # Errors
     ///
@@ -381,11 +381,10 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
             .needs(graph.directed())
             .is_ok_and(|n| n.reads(Representation::Events));
         let results = results.filter(|c| {
-            let same = matches!(
+            matches!(
                 (c.graph_identity(), graph.container().graph_identity()),
                 (Ok(a), Ok(b)) if a == b
-            );
-            same && file.pairs.are_of(graph.container(), c)
+            )
         });
         let events = if counted {
             [

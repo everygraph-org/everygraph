@@ -161,17 +161,6 @@ impl PairColumns {
         self.held.bytes()
     }
 
-    /// Whether `other`, a later state of `file`, whose columns they are, holds the same
-    /// values in them, as the digests in both say.
-    #[must_use]
-    pub fn are_of<S: ByteSource>(&self, file: &Container<S>, other: &Container<S>) -> bool {
-        self.columns.iter().all(|c| {
-            let column = SectionNames::new(PAIRS[0], &c.name).column;
-            let digests = [file, other].map(|f| f.column_digest(&column));
-            matches!(digests, [Ok(a), Ok(b)] if a == b)
-        })
-    }
-
     /// The layout of the column `name` by the entries of the out-lists, or with `inn` of
     /// the in-lists.
     fn layout(&self, name: &str, inn: bool) -> Option<&ColumnLayout> {
@@ -405,6 +394,35 @@ pub(crate) fn refused(call: &Call, graph: &GraphFacts) -> Option<CannotRun> {
     };
     let weighs = call.needs(graph.directed).is_ok_and(|n| weighs(&n));
     column.refused.filter(|_| weighs).map(CannotRun::BadWeights)
+}
+
+/// The names of the columns of the input that `graph` holds and `call` can read in place of
+/// the one that it names, the nearest to that name first.
+pub(crate) fn others(call: &Call, graph: &GraphFacts) -> Vec<String> {
+    let asked = call.args().column().unwrap_or_default();
+    let weighs = call.needs(graph.directed).is_ok_and(|n| weighs(&n));
+    let columns = graph.hints.pairs.iter();
+    let mut names: Vec<String> = columns
+        .filter(|c| !c.counts && !(weighs && c.refused.is_some()))
+        .map(|c| c.name.clone())
+        .collect();
+    names.sort_by_cached_key(|name| edits(asked, name));
+    names
+}
+
+/// The fewest characters to add, drop or replace that turn `a` into `b`.
+fn edits(a: &str, b: &str) -> usize {
+    // Of what is read of `a`, to each start of `b`.
+    let mut row: Vec<usize> = (0..=b.chars().count()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut before = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.chars().enumerate() {
+            let replaced = before + usize::from(x != y);
+            before = row[j + 1];
+            row[j + 1] = replaced.min(before + 1).min(row[j] + 1);
+        }
+    }
+    row.last().copied().unwrap_or(0)
 }
 
 /// The section of the column of `file` that a result of `call` depends on, a graph that is

@@ -31,7 +31,11 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
         (Cause::Budget, RefusedAt::Checkpoint, &None)
     );
     assert_eq!(s.smallest_budget_bytes, Some(s.needs_bytes));
-    let ways: Vec<(Change, WayNote)> = r.ways_forward.iter().map(|w| (w.change, w.note)).collect();
+    let ways: Vec<(Change, WayNote)> = r
+        .ways_forward
+        .iter()
+        .map(|w| (w.change.clone(), w.note))
+        .collect();
     let smallest = WayNote::Smallest {
         counted: true,
         threads: None,

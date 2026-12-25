@@ -2390,6 +2390,14 @@ const PAGE: (&str, &str) = (everygraph_host::TEST_PAGE_VARIABLE, "16384");
 #[test]
 fn golden_transcripts() {
     let dir = graph("commands", "golden");
+    // A graph with a weight column.
+    let rows = "from,to,amount\na,b,1\nb,c,3\nc,a,2\nc,d,5\nd,e,9\n";
+    std::fs::write(dir.join("w.csv"), rows).unwrap();
+    let out = run(
+        &dir,
+        &["ingest", "w.csv", "--undirected", "--weight", "amount"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let sessions: &[&[&str]] = &[
         &["run", "components", "g.eg"],
         &["run", "pagerank", "g.eg", "--top", "3"],
@@ -2402,6 +2410,12 @@ fn golden_transcripts() {
         &["compact", "g.eg"],
         &["run", "pagerank", "g.eg", "--max-hops", "3"],
         &["explain", "components", "g.eg", "--memory", "1GB"],
+        // The bare name is the default call, also beside no other result.
+        &["run", "pagerank", "w.eg", "--top", "3", "--no-weight"],
+        &["info", "w.eg"],
+        &["run", "pagerank", "w.eg", "--top", "3"],
+        &["info", "w.eg"],
+        &["run", "pagerank", "w.eg", "--weight", "amunt"],
     ];
     let mut md = format!("{PREAMBLE}Piped: standard output, then standard error.\n");
     for args in sessions {
@@ -2419,6 +2433,9 @@ fn golden_transcripts() {
         &["run", "bfs", "g.eg", "a"],
         &["info", "g.eg"],
         &["explain", "components", "g.eg", "--memory", "1GB"],
+        &["run", "degrees", "w.eg", "--top", "3"],
+        &["run", "pagerank", "w.eg", "--top", "3", "--no-weight"],
+        &["run", "pagerank", "w.eg", "--memory", "1GB", "--dry-run"],
     ];
     let env = [("LANG", "C.UTF-8"), ("TERM", "dumb"), PAGE];
     let mut md = format!("{PREAMBLE}On a terminal under `TERM=dumb`: no colour.\n");

@@ -5,17 +5,19 @@
 //! `--json`, the info document (`urn:everygraph:schema:info:1`, § 5.3), which also
 //! lists every section.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use everygraph_core::ByteSource;
 use everygraph_format::container::{FACTS, Form, Kind, ListedResult, Provenance};
+use everygraph_host::explain::shown_parameter;
 use everygraph_ingest::build::PROVENANCE;
 use everygraph_ingest::graph::Graph;
 use everygraph_ingest::ids::KeyKind;
 use everygraph_io::MmapSource;
-use everygraph_kernels::operation::Shape;
+use everygraph_kernels::operation::{Key, Shape};
 use everygraph_kernels::result::{Fact, FactSpec, RunFacts};
 use serde_json::{Map, Value, json};
 
@@ -328,34 +330,52 @@ impl Info<'_> {
         t
     }
 
-    /// The operation of `r`, with the parameters in which it differs from the other
-    /// results of that operation: `pagerank (damping 0.5)`.
+    /// The operation of `r`, whose bare name is the call that gives no parameter on this
+    /// graph, with the parameters that differ from that call's, as the headline of a plan
+    /// shows them: `pagerank`, `pagerank (damping 0.5)`, `pagerank (weight pairs)`.
     fn label(&self, r: &ListedResult) -> String {
         let p = &r.provenance;
-        let others: Vec<&ListedResult> = self
-            .results
-            .iter()
-            .filter(|o| o.provenance.operation == p.operation && o.name != r.name)
-            .collect();
-        let differ: Vec<String> = p
+        let mut asked: BTreeMap<&str, String> = p
             .parameters
             .iter()
-            .filter(|(k, v)| {
-                k.as_str() != "graph"
-                    && !k.starts_with(FACTS)
-                    // What a column is for follows from the parameters.
-                    && !k.starts_with("schema.")
-                    && others
-                        .iter()
-                        .any(|o| o.provenance.parameters.get(k.as_str()) != Some(v))
-            })
-            .map(|(k, v)| format!("{k} {v}"))
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            // What a column is for follows from the parameters.
+            .filter(|(k, _)| *k != "graph" && !k.starts_with(FACTS) && !k.starts_with("schema."))
+            .collect();
+        let recorded = asked.iter().map(|(k, v)| (*k, v.as_str()));
+        let entry = everygraph_engine::operation(&p.operation, recorded);
+        // The key of that call; an operation that this version does not have shows all of
+        // its own.
+        let mut bare: BTreeMap<&str, String> = BTreeMap::new();
+        if let Some(entry) = entry {
+            bare.insert("version", entry.version.to_string());
+            bare.insert("deterministic", entry.sheet.deterministic.to_string());
+        }
+        for param in entry.iter().flat_map(|e| e.params) {
+            if let Key::Unless(value) = param.key
+                && let Some(text) = param.text(&value.into())
+            {
+                asked.entry(param.name).or_insert(text);
+            }
+            let default = if param.column {
+                Some(param.weight_of(self.edge_column("weight")))
+            } else {
+                param.default.map(Into::into)
+            };
+            if let Some(text) = default.and_then(|v| param.text(&v)) {
+                bare.insert(param.name, text);
+            }
+        }
+        asked.retain(|name, text| bare.get(name) != Some(text));
+        let asked: Vec<String> = asked
+            .into_iter()
+            .map(|(name, text)| shown_parameter(name, &text.into()))
             .collect();
         let operation = printable(&p.operation);
-        if differ.is_empty() {
+        if asked.is_empty() {
             operation
         } else {
-            printable(&format!("{operation} ({})", differ.join(", ")))
+            format!("{operation} ({})", asked.join(", "))
         }
     }
 

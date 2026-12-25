@@ -312,8 +312,9 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
         common.extend([
             (
                 "--top N",
-                "the N rows of the largest values in the last column that is not of \
-                 nodes, ranked (default: the first 10 rows on a terminal)",
+                "the N rows of the largest values in the column that the operation ranks \
+                 by, else the last that is not of nodes, ranked (default: the first 10 \
+                 rows on a terminal)",
             ),
             ("--dry-run", "print the plan, and run and write nothing"),
             (

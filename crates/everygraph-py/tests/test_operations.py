@@ -60,9 +60,11 @@ def test_every_operation_of_the_registry_is_a_method_with_its_parameters_and_def
 
 def test_every_operation_runs_with_its_columns_facts_and_run(tmp_path):
     for directed in (False, True):
-        path = write_edges(tmp_path / f"g{directed}.csv", list(nx.barbell_graph(5, 2).edges()) + [(20, 21)],
-                           header="from,to" if directed else "a,b")
-        g = eg.read(path, progress=False)
+        # With a weight, a result has all the columns that the listing names.
+        path = write_edges(tmp_path / f"g{directed}.csv",
+                           [(u, f"{v},2") for u, v in [*nx.barbell_graph(5, 2).edges(), (20, 21)]],
+                           header="from,to,amount" if directed else "a,b,amount")
+        g = eg.read(path, weight="amount", progress=False)
         # The module's allocator counts, so the read and every run say how much heap the
         # process held beyond its ledger (docs/ux-contract.md P-21).
         untracked = g._info["untracked_peak_bytes"]
@@ -267,6 +269,7 @@ NATIVE = {"NativeError", "Graph", "Table", "open", "operations", "process_budget
           "machine_memory", "default_threads", "job_id",
           # The text of the renderer the command line shares.
           "plan_text", "long", "phase_line", "stop_text", "error_text", "warning_text", "made_text", "counted", "size",
+          "weighted_by",
           "duration", "parse_size", "message", "unkept",
           "budget_above_machine"}
 NATIVE_GRAPH = {"num_nodes", "num_edges", "directed", "file", "pages", "bytes", "nodes", "lookup", "run"}

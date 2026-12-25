@@ -24,7 +24,7 @@ use everygraph_engine::planner::{self, Machine, Origin, Plan, Refusal, Request};
 use everygraph_engine::run::{self, Call, RunError, Table};
 use everygraph_format::container::Section;
 use everygraph_host::budget;
-use everygraph_host::explain::explain;
+use everygraph_host::explain::{explain, weighted_by};
 use everygraph_host::message;
 use everygraph_host::render::{Event, Surface};
 use everygraph_host::{DataParts, GraphFile, PartsError, PlanError};
@@ -502,7 +502,7 @@ fn carry_out(
             shown.aligned(nodes, memory, (stdout, &head), &mut out, &corrupt)?;
             footer(
                 &args.graph,
-                name,
+                op,
                 &shown,
                 file.graph().nodes(),
                 cached,
@@ -960,8 +960,9 @@ fn shown<'o>(
     })
 }
 
-/// The dim lines under a table on a terminal, on standard error (M-10, § 6.3).
-fn footer(graph: &Path, name: &str, shown: &Shown<'_>, nodes: u32, cached: bool, stored: bool) {
+/// The dim lines under a table on a terminal, on standard error (M-10, § 6.3); the first
+/// names the column that the result of `op` is weighted by.
+fn footer(graph: &Path, op: &Call, shown: &Shown<'_>, nodes: u32, cached: bool, stored: bool) {
     let style = crate::render::stderr();
     let dot = style.dot();
     let mut text = format!(
@@ -969,7 +970,10 @@ fn footer(graph: &Path, name: &str, shown: &Shown<'_>, nodes: u32, cached: bool,
         count(shown.rows.len() as u64),
         counted(u64::from(nodes), "row", "rows")
     );
-    let export = format!("export with --out {name}.parquet");
+    if let Some(column) = op.args().column() {
+        text.push_str(&format!("{dot}{}", weighted_by(column)));
+    }
+    let export = format!("export with --out {}.parquet", op.name());
     if stored {
         let file = graph
             .file_name()

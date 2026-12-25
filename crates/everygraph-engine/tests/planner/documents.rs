@@ -507,7 +507,7 @@ fn the_plan_document_follows_the_representations_the_tier_and_the_holders() {
     let [way] = &refusal.ways_forward[..] else {
         panic!("one way: {doc}");
     };
-    assert!(matches!(way.change, planner::Change::Instead(set) if !set.is_empty()));
+    assert!(matches!(way.change, planner::Change::Parameters(ref set) if !set.is_empty()));
     assert!(doc.to_string().contains(r#""strong":false"#), "{doc}");
 }
 

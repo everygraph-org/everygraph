@@ -651,8 +651,16 @@ def test_a_weight_column_is_the_weight_until_it_is_turned_off(tmp_path, directed
             # `d` has the largest sum; the first rows are those of the largest degree.
             assert pa.table(degrees.top(1))["node"].to_pylist() == ["c"]
             assert pa.table(degrees.top(1, by="weighted"))["node"].to_pylist() == ["d"]
+            assert pa.table(g.top("weighted", 1))["node"].to_pylist() == ["d"]
         else:
             assert "weighted" not in pa.table(degrees).column_names
+        # The footer and the plan name the column, the graph's own too.
+        footer = repr(ranks.head(2)).splitlines()[-1]
+        assert footer.endswith(" · weighted by amount") if name else "weight" not in footer
+        headline = repr(g.explain("pagerank", weight=weight)).splitlines()[0]
+        assert headline.endswith(" — weighted by amount" if name else " — weight pairs")
+    with pytest.raises(ValueError, match="no column weighted: its columns are node, "):
+        g.top("weighted", weight=False, progress=False)
     some = pa.table(g.degrees(["d", "zz"], progress=False))
     assert some["weighted"].to_pylist() == [multi.degree("d", weight="weight"), None]
 

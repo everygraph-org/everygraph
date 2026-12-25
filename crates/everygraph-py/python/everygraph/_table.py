@@ -73,8 +73,9 @@ class Table:
 
     def top(self, n: int = 10, *, by: str | None = None) -> Table:
         """The `n` rows with the largest value of `by` (default: the column that the
-        operation ranks by, else the last numeric one), largest first, with a `rank` column from 1. Ties keep the table's
-        order; rows whose value is null are left out::
+        operation ranks by, else the last numeric one), largest first, with a `rank`
+        column from 1. Ties keep the table's order; rows whose value is null are left
+        out::
 
             >>> g.pagerank().top(5)
         """
@@ -228,9 +229,18 @@ def _grid(t: Table) -> str:
     shown = len(shown)
     total = t._of if t._of is not None else n
     if t._order.startswith("top ") and n <= _SHOWN:
-        out.append(t._order)
+        foot = t._order
     elif shown < total:
-        out.append(f"{shown:,} of {total:,} rows shown · {t._order}")
+        foot = f"{shown:,} of {total:,} rows shown · {t._order}"
     else:
-        out.append(f"{n:,} {'row' if n == 1 else 'rows'} · {t._order}")
+        foot = f"{n:,} {'row' if n == 1 else 'rows'} · {t._order}"
+    out.append(foot + _weighted_by(t))
     return "\n".join(out)
+
+
+def _weighted_by(t: Table) -> str:
+    """The column that the result is weighted by, for its footer, if it is by one."""
+    plan = t.meta["plan"]
+    weight = plan["parameters"].get("weight") if plan else None
+    kind, _, column = str(weight).partition(" ")
+    return f" · {_native.weighted_by(column)}" if kind == "column" else ""

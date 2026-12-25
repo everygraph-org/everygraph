@@ -26,7 +26,7 @@ Size = str | int
 ProgressArg = bool | Callable[[dict[str, Any]], None]
 
 _READ_PHASES = ["reading", "identifiers", "building", "checking"]
-_MEASURES = ("degree", "in_degree", "out_degree", "pagerank", "core")
+_MEASURES = ("degree", "in_degree", "out_degree", "weighted", "pagerank", "core")
 
 
 def _machine() -> tuple[int, int, int] | None:
@@ -383,8 +383,9 @@ class Graph(Operations):
 
     def top(self, by: str, n: int = 10, **run: Any) -> Table:
         """The `n` nodes with the highest value of a per-node measure (`"degree"`,
-        `"in_degree"`, `"out_degree"`, `"pagerank"`, `"core"`), largest first, ties in
-        graph order, with `rank`. The same as `g.pagerank().top(n)` and so on::
+        `"in_degree"`, `"out_degree"`, `"weighted"` with a weight column, `"pagerank"`,
+        `"core"`), largest first, ties in graph order, with `rank`. The same as
+        `g.pagerank().top(n)` and so on::
 
             >>> g.top("degree", 100)
         """

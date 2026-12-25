@@ -688,7 +688,7 @@ proptest! {
                     memory: Some(one),
                     threads: Some(threads(1)),
                 };
-                prop_assert_eq!(way.change, alone);
+                prop_assert_eq!(&way.change, &alone);
                 prop_assert!(on(way, 1).fits());
             }
             let way = ways.last().unwrap();
@@ -697,7 +697,7 @@ proptest! {
                 memory: Some(all),
                 threads: None,
             };
-            prop_assert_eq!(way.change, every);
+            prop_assert_eq!(&way.change, &every);
             prop_assert!(on(way, cores).fits());
         }
     }

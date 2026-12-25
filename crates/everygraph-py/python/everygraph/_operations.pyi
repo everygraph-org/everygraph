@@ -115,9 +115,10 @@ class Operations:
     def degrees(self, nodes: Nodes | None = None, *, weight: bool | str = True, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
         """The edges at each node, a kept loop counted twice; on a directed graph, the edges out of it, and when the file holds the in-lists also into it and its neighbours either way.
 
-        Columns: `node`, `degree`.
-        On a directed graph: `node`, `in_degree`, `out_degree`, `degree`.
+        Columns: `node`, `degree`, `weighted`.
+        On a directed graph: `node`, `in_degree`, `out_degree`, `degree`, `weighted`.
             degree: the neighbours of the node, in either direction
+            weighted: with a weight column, its sum over the edges at the node, a kept loop counted twice
             in_degree: the edges into the node
             out_degree: the edges out of the node
 

@@ -309,10 +309,8 @@ impl Call {
 
     /// Every parameter that enters the key of a stored result, with its value as the key
     /// holds it (`docs/spec/eg-container.md` § 6): the entry's flag first, then its
-    /// parameters but the one that selects its rows ([`Entry::rows`]); a real number as
-    /// Rust's `{}` writes it, a node by its number, nodes by their count and their
-    /// digest, a column that a parameter takes in place of a choice as `column NAME`, so
-    /// that a column named as a choice has a key of its own.
+    /// parameters but the one that selects its rows ([`Entry::rows`]), each as
+    /// [`Param::text`] writes it.
     #[must_use]
     pub fn parameters(&self) -> Vec<(&'static str, String)> {
         self.written(|p, v| !matches!(p.key, Key::Unless(at) if Value::from(at) == *v))
@@ -332,20 +330,7 @@ impl Call {
             .iter()
             .filter(|(p, v)| with(p, v))
             .filter(|(p, _)| self.entry.rows != Some(p.name))
-            .filter_map(|(p, v)| {
-                let text = match v {
-                    Value::Unset => return None,
-                    Value::Bool(b) => b.to_string(),
-                    Value::Count(x) | Value::Node(x) => x.to_string(),
-                    Value::Int(x) => x.to_string(),
-                    Value::Real(x) => x.to_string(),
-                    Value::Nodes(v) => digest(v),
-                    Value::Choice(c) => (*c).to_owned(),
-                    Value::Text(name) if p.column => format!("{COLUMN}{name}"),
-                    Value::Text(name) => name.clone(),
-                };
-                Some((p.name, text))
-            });
+            .filter_map(|(p, v)| Some((p.name, p.text(v)?)));
         flag.into_iter().chain(params).collect()
     }
 
@@ -420,19 +405,4 @@ impl Call {
         };
         S::run(self.entry.kernel, &self.args, &lanes, memory)
     }
-}
-
-/// What stands before the name of a column in a key, where the parameter also takes
-/// choices.
-const COLUMN: &str = "column ";
-
-/// Nodes as a key holds them: their count, and the first 128 bits of the BLAKE3 hash of
-/// their ids in order, each 4 bytes little-endian, in hexadecimal.
-fn digest(nodes: &[u32]) -> String {
-    let mut hasher = blake3::Hasher::new();
-    for v in nodes {
-        hasher.update(&v.to_le_bytes());
-    }
-    let hex = everygraph_core::hex(&hasher.finalize().as_bytes()[..16]);
-    format!("{} nodes {hex}", nodes.len())
 }

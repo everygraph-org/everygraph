@@ -443,7 +443,7 @@ pub fn execute_then<S: ByteSource + Sync, T>(
                 let Some(refusal) = gate.refusal() else {
                     return Err(match e {
                         RunError::Kernel(Error::Spread) => {
-                            RunError::Refused(Box::new(planner::Refusal::spread(call)))
+                            RunError::Refused(Box::new(planner::Refusal::spread(plan)))
                         }
                         e => e,
                     });
