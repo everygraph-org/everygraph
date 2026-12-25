@@ -298,16 +298,43 @@ fn words(d: &Value) -> (String, String) {
         ),
         _ => {
             let code = cause["cannot"].as_str().unwrap_or_default();
-            let reason = d["reason"].as_str().unwrap_or_else(|| because(code));
+            let reason = match (d["reason"].as_str(), d["column"].as_str()) {
+                (Some(reason), _) => reason.to_owned(),
+                (None, Some(asked)) if code == "no_property" => {
+                    no_weight(asked, array(&cause["columns"]))
+                }
+                _ => because(code).to_owned(),
+            };
             let message = match d["column"].as_str() {
                 Some(column) if d["error"] == "InvalidInput" => {
                     format!("Cannot use {column} as a weight: {reason}.")
                 }
                 _ => format!("{operation} cannot be done on this graph."),
             };
-            (message, reason.to_owned())
+            (message, reason)
         }
     }
+}
+
+/// Why a graph has no weight in the column `asked`: the names of its columns that can be
+/// one, nearest first, the first few of many.
+fn no_weight(asked: &str, columns: &[Value]) -> String {
+    const SHOWN: usize = 5;
+    let (shown, rest) = columns.split_at(columns.len().min(SHOWN));
+    let mut names: Vec<String> = (shown.iter())
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    if !rest.is_empty() {
+        names.push(format!("{} more", count(everygraph_core::widen(rest.len()))));
+    }
+    let last = names.pop();
+    let held = match (names.is_empty(), last) {
+        (_, None) => return "the graph has no column that can be a weight".to_owned(),
+        (true, Some(one)) => one,
+        (false, Some(last)) => format!("{} and {last}", names.join(", ")),
+    };
+    format!("the graph has no column {asked} that can be a weight; it has {held}")
 }
 
 /// Whether the refusal `d` came at a checkpoint where the run counted what it needs

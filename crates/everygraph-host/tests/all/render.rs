@@ -1482,6 +1482,67 @@ fn every_reason_an_operation_cannot_run_for_has_words() {
     }
 }
 
+/// A weight column that the graph does not have: the operation, the column asked, those
+/// that can be one, nearest first, and the way forward, on both surfaces.
+#[test]
+fn a_weight_column_that_is_not_there_is_named_with_those_that_are() {
+    let pagerank = everygraph_engine::call("pagerank", []).unwrap();
+    for (columns, says) in [
+        (&[][..], "The graph has no column that can be a weight."),
+        (
+            &["amount"],
+            "The graph has no column amunt that can be a weight; it has amount.",
+        ),
+        (
+            &["amount", "fee"],
+            "The graph has no column amunt that can be a weight; it has amount and fee.",
+        ),
+        (
+            &["amount", "b", "c", "d", "e", "f", "g"],
+            "The graph has no column amunt that can be a weight; it has amount, b, c, d, e and \
+             2 more.",
+        ),
+    ] {
+        let ways: Vec<Value> = (columns.iter().take(1))
+            .map(|c| {
+                json!({
+                    "change": {"kind": "parameters", "parameters": {"weight": c}},
+                    "note": {"kind": "none"}, "then": null,
+                })
+            })
+            .collect();
+        let engine = json!({
+            "schema": 1, "error": "Unsupported", "operation": "pagerank", "column": "amunt",
+            "cause": {
+                "code": "cannot", "cannot": "no_property", "columns": columns, "ways": ways,
+            },
+            "changed": false,
+        });
+        let document = message::refusal(&engine, message::PythonCall::Call(&pagerank));
+        for way in document["ways_forward"].as_array().unwrap() {
+            assert_eq!(way["command"], "--weight amount");
+            assert_eq!(way["python"], "g.pagerank(weight=\"amount\")");
+        }
+        for (surface, named) in [
+            (Surface::Command, "pagerank"),
+            (Surface::Python, "pagerank()"),
+        ] {
+            let refused = message::Refused {
+                document: &document,
+                held_elsewhere: None,
+                operation: "pagerank",
+                graph: "roads.eg",
+            };
+            let message = message::refused(surface, &refused);
+            let headline = format!("{named} cannot be done on roads.eg.");
+            assert_eq!(
+                (message.headline, message.why),
+                (headline, vec![says.into()])
+            );
+        }
+    }
+}
+
 /// A column with values that a weight may not have (§ 6.1): one sentence that names the
 /// column and what it holds, on both surfaces.
 #[test]
