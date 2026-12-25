@@ -224,7 +224,9 @@ pub fn kept<S: ByteSource>(
 }
 
 /// The kept result of `call` that [`stored`] serves: one of `nodes` rows when its
-/// domain is the nodes. Reads its record and the layout of its first column.
+/// domain is the nodes, and one that names the column that it weighs the pairs by. One that
+/// names none was made by a build that did not read it. Reads its record and the layout of
+/// its first column.
 fn find<'f, S: ByteSource>(
     file: &'f Container<S>,
     call: &Call,
@@ -244,6 +246,16 @@ fn find<'f, S: ByteSource>(
     let Some(found) = file.find_columns(&key(call, graph, directed)?)? else {
         return Ok(None);
     };
+    let named = |column: &String| {
+        let mut inputs = found.provenance().inputs.iter();
+        inputs.any(|i| i.name == *column)
+    };
+    if !weights::input(file, call, directed)?
+        .as_ref()
+        .is_none_or(named)
+    {
+        return Ok(None);
+    }
     // A result of the domain nodes has one row per node: its first column says.
     if let (Domain::Nodes, Some(first)) = (schema.domain, schema.columns.first())
         && found.column(first.name)?.layout().rows() != u64::from(nodes)
@@ -255,18 +267,17 @@ fn find<'f, S: ByteSource>(
 
 /// Adds `table` to `writer` as the result of `call` on the graph `graph` it was computed
 /// on, a graph that is `directed` or not, with `about` for the engine and the times, the
-/// column of the edges it weighed the pairs by as an input, and the facts of `table`; [`Writer::commit`] makes it stored. It is keyed as
-/// [`stored`] finds it. The validity bitmap of one batch of a nullable column is held in
-/// `memory`.
+/// column that it weighed the pairs by as an input ([`Table::input`]), and the facts of
+/// `table`; [`Writer::commit`] makes it stored. It is keyed as [`stored`] finds it. The
+/// validity bitmap of one batch of a nullable column is held in `memory`.
 ///
 /// # Errors
 ///
 /// [`RunError::Stored`] with [`ContainerError::InvalidResult`] when `table` has another
 /// schema than the one the file keeps for `call`, or when the writer's file holds
 /// another graph than `graph` (it was replaced during the run) or a column without a
-/// digest, and the other errors of
-/// [`Writer::begin_result`] and [`Writer::result_column`]; [`RunError::Kernel`] when the
-/// bitmap does not fit `memory`.
+/// digest, and the other errors of [`Writer::begin_result`] and
+/// [`Writer::result_column`]; [`RunError::Kernel`] when the bitmap does not fit `memory`.
 pub fn store<K: ByteSink>(
     writer: &mut Writer<K>,
     call: &Call,
@@ -288,12 +299,12 @@ pub fn store<K: ByteSink>(
             .into_iter()
             .map(|(k, v)| (format!("{FACTS}{k}"), v)),
     );
-    if let Some(column) = weights::input(call, directed).filter(|c| writer.get(c).is_some()) {
-        let digest = writer.column_digest(&column)?;
+    if let Some(column) = &table.input {
+        let digest = writer.column_digest(column)?;
         let digest = digest.ok_or(ContainerError::InvalidResult(
             "a result of a column without a digest",
         ))?;
-        about.inputs.push(digest.input(&column));
+        about.inputs.push(digest.input(column));
     }
     writer.begin_result(&key, &about)?;
     for (spec, column, valid) in table.columns() {

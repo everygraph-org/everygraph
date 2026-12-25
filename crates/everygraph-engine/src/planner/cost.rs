@@ -125,9 +125,9 @@ pub(super) struct StageCost {
 }
 
 /// What a cost is counted on: the graph, where the run reads what a pair of it weighs, the
-/// threads of the run, the tier it reads, how
-/// the page backend rounds a block, and the bytes of the holders the run has counted at
-/// its checkpoint, each taken as exact and as no less than the holder's least.
+/// threads of the run, the tier it reads, how the page backend rounds a block, and the
+/// bytes of the holders the run has counted at its checkpoint, each taken as exact and as
+/// no less than the holder's least.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct On<'a> {
     pub graph: &'a GraphFacts,
@@ -461,7 +461,11 @@ impl<'a> Reader<'a> {
         if self.counts.weighted {
             let threads = self.on.threads.get();
             let lists = self.merged.then(|| union_buffers(self.on.graph, threads));
-            let buffers = weights::buffers(self.on.weighs, threads, lists);
+            // They are given back before the kernel holds the rest of its state, so they
+            // count for what they hold above it.
+            let rest = state.iter().filter(|h| h.name != weights::WEIGHTS);
+            let buffers = weights::buffers(self.on.weighs, threads, lists)
+                .saturating_sub(rest.map(PlanHolder::counting).sum());
             if buffers > 0 {
                 state.push(PlanHolder::upper("weight buffers", buffers));
             }

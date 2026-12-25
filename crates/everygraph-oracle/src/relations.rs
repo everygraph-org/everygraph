@@ -181,7 +181,9 @@ pub fn summed(g: &Graph) -> Option<Graph> {
 /// reading and a repeated row in the other (`docs/spec/graph-semantics.md` § 2.3).
 ///
 /// An operation that ignores the direction gives the same result on both: it reads the
-/// undirected projection, where a pair weighs `w(u, v) + w(v, u)` (§ 3).
+/// undirected projection, where a pair weighs `w(u, v) + w(v, u)` (§ 3). The two weights are
+/// rounded before they are added, so the results are equal to the bit only where every sum of
+/// weights is exact, as with counts and multiples of 1/4.
 #[must_use]
 pub fn undirected(g: &Graph) -> Option<Graph> {
     if !g.directed || g.semantics.duplicates == Duplicates::Collapse {

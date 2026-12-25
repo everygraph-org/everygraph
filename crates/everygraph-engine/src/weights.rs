@@ -62,14 +62,28 @@ pub enum BadWeights {
     NaN,
     /// Infinite values.
     Infinite,
-    /// Finite values whose sum is above the largest `f64`.
+    /// Finite values whose sum is above [`LARGEST`].
     TooLarge,
+    /// Values that are not all 0 and whose sum is below [`SMALLEST`].
+    TooSmall,
+    /// Values whose smallest positive one and largest one are too far apart for the state
+    /// of the operation: only a run sees it, for the statistics have no such value.
+    TooFarApart,
 }
+
+/// The sums of a column that an operation can use, 0 aside (`docs/spec/graph-semantics.md`
+/// § 2.7). An operation sums from that to twice it, but for the rounding of the pair weights:
+/// a pair of the projection at both its ends, a kept loop twice. That stays below the
+/// largest `f64`, and above the `2^-963` from which on `communities` scales a total to an
+/// integer.
+const SMALLEST: f64 = f64::from_bits((1023 - 962) << 52);
+const LARGEST: f64 = f64::from_bits((1023 + 1022) << 52);
 
 impl PairColumn {
     /// The columns of `file` with a number per pair, of the types that this version reads.
     /// Reads their layouts and statistics, not their values. One whose layout or statistics
-    /// are damaged is listed with nothing known of it: the run that reads it gives the error.
+    /// are damaged is listed with nothing known of it: a run that weighs by it reads its
+    /// layout and its values, and the kernel checks each value.
     ///
     /// # Errors
     ///
@@ -130,20 +144,17 @@ impl Stated {
     /// keeps them, and not on their sums.
     fn of<S: ByteSource>(file: &Container<S>, name: &str) -> Result<Option<Self>, RunError> {
         let pairs = SectionNames::new(PAIRS[0], name);
-        let ty = layout(file, &pairs, &Memory::unlimited())?.ty();
-        if number(ty, &[0; 32]).is_none() {
+        let Some(sums) = Values::of(file, &pairs)? else {
             return Ok(None);
-        }
-        let sums = Values::of(file, &pairs)?;
-        let events = SectionNames::new(EVENTS, name);
-        let refused = match file.get(&events.layout) {
-            Some(_) => Values::of(file, &events)?.bad(),
-            None => sums.bad(),
         };
-        Ok(Some(Self {
-            ones: sums.ones,
-            refused,
-        }))
+        let ones = sums.ones;
+        let events = SectionNames::new(EVENTS, name);
+        let values = match file.get(&events.layout) {
+            Some(_) => Values::of(file, &events)?,
+            None => Some(sums),
+        };
+        let refused = values.and_then(|v| v.bad());
+        Ok(Some(Self { ones, refused }))
     }
 }
 
@@ -158,9 +169,16 @@ struct Values {
 }
 
 impl Values {
-    fn of<S: ByteSource>(file: &Container<S>, names: &SectionNames) -> Result<Self, RunError> {
+    /// Those of the column of these `names`; `None` for a type that no weight is read from.
+    fn of<S: ByteSource>(
+        file: &Container<S>,
+        names: &SectionNames,
+    ) -> Result<Option<Self>, RunError> {
         let memory = Memory::unlimited();
         let layout = layout(file, names, &memory)?;
+        if number(layout.ty(), &[0; 32]).is_none() {
+            return Ok(None);
+        }
         let stats = parsed(file, &names.stats, &memory, |b| {
             ColumnStats::parse(b, &layout)
         })?;
@@ -168,13 +186,13 @@ impl Values {
         let range = stats.range.map(|(min, max)| (at(min), at(max)));
         let (min, max) = range.unwrap_or_default();
         let numbers = stats.null_count == 0 && stats.nan_count == 0;
-        Ok(Self {
+        Ok(Some(Self {
             ones: numbers && range.is_none_or(|r| r == (1.0, 1.0)),
             min,
             max,
             sum: stats.sum,
             nan: stats.nan_count > 0,
-        })
+        }))
     }
 
     /// What they hold that a weight may not be.
@@ -185,8 +203,10 @@ impl Values {
             Some(BadWeights::Infinite)
         } else if self.min < 0.0 {
             Some(BadWeights::Negative)
-        } else if !self.sum.is_finite() {
+        } else if self.sum > LARGEST {
             Some(BadWeights::TooLarge)
+        } else if self.max > 0.0 && self.sum < SMALLEST {
+            Some(BadWeights::TooSmall)
         } else {
             None
         }
@@ -287,15 +307,24 @@ pub(crate) fn refused(call: &Call, graph: &GraphFacts) -> Option<CannotRun> {
     }
 }
 
-/// The section of the column that a run of `call` on a graph that is `directed` or not
-/// reads weights from, when the file has one of that name: an input of its result. The
-/// in-adjacency's copy of a column is that of the out-adjacency
-/// (`docs/spec/eg-container.md` § 6).
-pub(crate) fn input(call: &Call, directed: bool) -> Option<String> {
-    let needs = call.needs(directed).ok()?;
-    let counts = needs.uses(Representation::Events).then_some(COUNTS);
-    let name = call.args().column().or(counts)?;
-    Some(SectionNames::new(PAIRS[0], name).column)
+/// The section of the column of `file` that a result of `call` depends on, a graph that is
+/// `directed` or not: the column that it names, or for the edges of a pair, the number of
+/// rows summed into it, never a column of the input called `edges`. Also when its statistics
+/// say that each pair weighs 1. The in-adjacency's copy of a column is that of the
+/// out-adjacency (`docs/spec/eg-container.md` § 6).
+pub(crate) fn input<S: ByteSource>(
+    file: &Container<S>,
+    call: &Call,
+    directed: bool,
+) -> Result<Option<String>, ContainerError> {
+    let counts = |needs: Needs| needs.uses(Representation::Events);
+    let name = match call.args().column() {
+        Some(name) => name,
+        None if call.needs(directed).is_ok_and(counts) && sums_rows(file)? => COUNTS,
+        None => return Ok(None),
+    };
+    let column = SectionNames::new(PAIRS[0], name).column;
+    Ok(file.get(&column).is_some().then_some(column))
 }
 
 /// The column of `columns` that `call` names.
@@ -310,7 +339,7 @@ pub(crate) fn weighs(needs: &Needs) -> bool {
 }
 
 /// The purpose of the weights, as the entries that weigh declare it.
-const WEIGHTS: &str = "pair weights";
+pub(crate) const WEIGHTS: &str = "pair weights";
 
 /// The purpose of what the tasks hold beside them.
 const PURPOSE: &str = "weight buffers";

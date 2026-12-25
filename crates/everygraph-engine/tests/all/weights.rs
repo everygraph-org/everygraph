@@ -13,10 +13,10 @@ use std::sync::Arc;
 use everygraph_core::{Budget, ByteSource, Memory, MemorySource, NodeId, Rounding};
 use everygraph_engine::hints::Hints;
 use everygraph_engine::planner::{
-    self, Force, GraphFacts, Machine, Origin, Plan, Regime, Request, Tier,
+    self, Force, GraphFacts, Machine, Origin, Plan, RefusedAt, Regime, Request, Tier,
 };
 use everygraph_engine::run::{
-    Call, Column, FileAdjacency, RunError, Session, Table, execute, store, stored,
+    Call, Column, FileAdjacency, RunError, Session, Table, execute, kept, store, stored,
 };
 use everygraph_format::container::{Container, Provenance, Writer};
 use everygraph_ingest::build::{self, BuildOptions, Duplicates, GraphOptions, SelfLoops, Silent};
@@ -125,25 +125,24 @@ struct File {
 /// The rows of `g` in a graph file, by its semantics, its weights declared as `amount`;
 /// with its in-lists or not. Node `v` of the oracle is node `v` of the file.
 fn file(g: &Graph, in_adjacency: bool) -> File {
-    let mut text = String::new();
+    file_of(g, in_adjacency, "amount")
+}
+
+/// As [`file`], its weights declared as `column`.
+fn file_of(g: &Graph, in_adjacency: bool, column: &str) -> File {
+    let mut text = match g.weight {
+        Some(_) => format!("a\tb\t{column}\n"),
+        None => "a\tb\n".to_owned(),
+    };
     for (i, (u, v)) in g.src.iter().zip(&g.dst).enumerate() {
         text += &match &g.weight {
             Some(w) => format!("{u}\t{v}\t{:?}\n", w[i]),
             None => format!("{u}\t{v}\n"),
         };
     }
-    written(&text, g, in_adjacency)
-}
-
-/// As [`file`], from the rows of `text`, whose third column is the weight when there is one.
-fn written(text: &str, g: &Graph, in_adjacency: bool) -> File {
-    let text = match text.lines().next().map(|l| l.split('\t').count()) {
-        Some(3) => format!("a\tb\tamount\n{text}"),
-        _ => format!("a\tb\n{text}"),
-    };
     let read = TextOptions {
         header: Header::Present,
-        weight: text.starts_with("a\tb\tamount").then(|| "amount".into()),
+        weight: g.weight.is_some().then(|| column.into()),
         ..TextOptions::default()
     };
     let reader = TextReader::open(MemorySource::new(text.as_bytes()), &read).unwrap();
@@ -266,14 +265,15 @@ fn column(table: &Table, name: &str) -> Vec<u64> {
     }
 }
 
-/// Asserts that `a` and `b` have the same bits in each column that both have, and the same
-/// facts.
+/// The names of the columns of `table`.
+fn names(table: &Table) -> Vec<&'static str> {
+    table.columns().map(|(spec, ..)| spec.name).collect()
+}
+
+/// Asserts that `a` has the columns of `b`, with the same bits in each, and the same facts;
+/// `a` may have more.
 fn assert_same(a: &Table, b: &Table, what: &str) {
-    let names = |t: &Table| -> Vec<&str> { t.columns().map(|(spec, ..)| spec.name).collect() };
-    let of_b = names(b);
-    let both: Vec<&str> = names(a).into_iter().filter(|n| of_b.contains(n)).collect();
-    assert!(!both.is_empty(), "{what}");
-    for name in both {
+    for name in names(b) {
         assert_eq!(column(a, name), column(b, name), "{what}: {name}");
     }
     let facts = |t: &Table| -> Vec<(&str, Fact)> { t.facts().map(|(s, f)| (s.name, f)).collect() };
@@ -281,12 +281,21 @@ fn assert_same(a: &Table, b: &Table, what: &str) {
 }
 
 /// Every call of every operation of the registry that runs on `g`, with its weight column
-/// too when it has one.
+/// too when it has one. Only what follows a direction is refused, on an undirected graph.
 fn calls(g: &Graph) -> Vec<Call> {
     let entries = everygraph_engine::operations();
     let variants = entries.iter().flat_map(|e| e.variants(g.n / 2));
     let mut calls = Vec::new();
-    for call in variants.filter(|c| c.needs(g.directed).is_ok()) {
+    for call in variants {
+        if call.needs(g.directed).is_err() {
+            let flag = (call.name(), call.entry().flag);
+            let directed = [
+                ("components", Some("strong")),
+                ("triangles", Some("use_direction")),
+            ];
+            assert!(!g.directed && directed.contains(&flag), "{flag:?}");
+            continue;
+        }
         let edges = call.args().value("weight") == Some(&Value::Choice("edges"));
         if edges && g.weight.is_some() {
             calls.push(by_column(&call, "amount"));
@@ -317,7 +326,9 @@ fn rows_summed_into_one_edge_give_the_result_of_the_same_rows_as_events() {
         let (events, summed) = (file(&g, true), file(&h, true));
         for call in calls(&g) {
             let what = format!("{} {} {:?}", g.name, call.name(), call.parameters());
-            assert_same(&events.run(&call), &summed.run(&call), &what);
+            let (events, summed) = (events.run(&call), summed.run(&call));
+            assert_eq!(names(&events), names(&summed), "{what}");
+            assert_same(&events, &summed, &what);
             checked += 1;
         }
     }
@@ -537,14 +548,15 @@ fn document(refusal: &planner::Refusal) -> serde_json::Value {
 /// refused too.
 #[test]
 fn a_column_that_cannot_weigh_is_refused_before_any_work() {
-    let undirected = graph("bad", false, &[(0, 1), (0, 1), (1, 2)]);
     for (values, code) in [
         ([1.0, -1.0, 2.0], "negative_weights"),
         ([1.0, 0.5, f64::NAN], "nan_weights"),
         ([f64::INFINITY, 1.0, 1.0], "infinite_weights"),
-        ([1.0, f64::MAX, f64::MAX], "weights_too_large"),
+        ([1.0, 9e307, 8e307], "weights_too_large"),
+        ([1e-300, 0.0, 2e-300], "weights_too_small"),
     ] {
-        let mut g = undirected.clone();
+        // Directed, so that the column holds each value once: a run sums them twice.
+        let mut g = graph("bad", true, &[(0, 1), (0, 1), (1, 2)]);
         g.weight = Some(values.to_vec());
         let file = file(&g, true);
         for name in ["pagerank", "communities"] {
@@ -612,58 +624,231 @@ fn a_plan_without_the_columns_of_the_file_does_not_run() {
     }
 }
 
-/// A result of a call that reads a column names it as an input
-/// (`docs/spec/eg-container.md` § 6), so that the file serves it only while the column has
-/// its values: the identity of a graph does not hold them. It is served for the same column
-/// alone, also when the column has the name of another weight.
+/// The largest and the smallest total that a column may have run in every operation that
+/// weighs a pair, where it sums the pairs at both ends and the kept loops twice: no clean
+/// column fails in a kernel (`docs/spec/graph-semantics.md` § 2.7). One whose values are too
+/// far apart for the state of `PageRank` is refused by the run, as an invalid input, which keeps
+/// nothing.
+///
+/// It fails when the bounds are those of the column's own sum.
 #[test]
-fn a_stored_result_names_the_column_that_it_read() {
-    let mut g = graph("stored", true, &[(0, 1), (0, 1), (1, 2), (2, 0)]);
-    g.semantics.duplicates = oracle::Duplicates::Sum;
-    g.weight = Some(vec![1.0, 2.0, 4.0, 0.5]);
-    let file = file(&g, true);
-    let bytes = file.graph.container().source().as_slice().unwrap();
-    let memory = Memory::unlimited();
-    let edges = everygraph_engine::call("pagerank", [("weight", Value::Choice("edges"))]).unwrap();
-    let pairs = edges.with("weight", Value::Choice("pairs")).unwrap();
-    for (call, input) in [
-        (&pairs, None),
-        (&edges, Some("adjacency.out.pair/arrow/edges")),
-        (
-            &by_column(&edges, "amount"),
-            Some("adjacency.out.pair/arrow/amount"),
-        ),
-    ] {
-        let mut writer = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
-        let graph = (writer.graph_identity().unwrap(), true);
-        let table = file.run(call);
-        store(
-            &mut writer,
-            call,
-            graph,
-            &Provenance::default(),
-            &table,
-            &memory,
-        )
-        .unwrap();
-        writer.commit().unwrap();
-        let kept = Container::open(writer.into_sink()).unwrap();
-        let [listed] = &kept.results().unwrap()[..] else {
-            panic!("one result");
-        };
-        let inputs = listed.provenance.inputs.iter().map(|i| i.name.as_str());
-        assert_eq!(inputs.collect::<Vec<_>>(), Vec::from_iter(input));
-        assert!(listed.changed.is_empty());
-        let others = [
-            &pairs,
-            &edges,
-            &by_column(&edges, "amount"),
-            &by_column(&edges, "pairs"),
-        ];
-        for other in others {
-            let served = stored(&kept, other, true, g.n, &memory).unwrap();
-            let same = other.parameters() == call.parameters();
-            assert_eq!(served.is_some(), same, "{:?}", other.parameters());
+fn a_column_that_the_plan_accepts_never_fails_as_a_damaged_file() {
+    let (largest, smallest) = (2.0_f64.powi(1022), 2.0_f64.powi(-962));
+    let rows = [
+        &[(0, 1), (1, 0), (1, 2)][..],
+        &[(0, 0), (1, 1), (0, 0)],
+        &[(0, 1), (0, 1), (1, 1)],
+    ];
+    for (rows, directed) in rows.into_iter().flat_map(|r| [(r, false), (r, true)]) {
+        let mut g = graph("limits", directed, rows);
+        g.semantics.self_loops = oracle::SelfLoops::Keep;
+        // The column holds a pair of an undirected graph in both its lists.
+        let copies = |&(u, v): &(u32, u32)| if directed || u == v { 1 } else { 2 };
+        let sum: u32 = rows.iter().zip([2, 1, 1]).map(|(r, s)| copies(r) * s).sum();
+        let up = sum.next_power_of_two();
+        for share in [largest / f64::from(up), smallest / 4.0] {
+            g.weight = Some([2.0, 1.0, 1.0].map(|s| s * share).to_vec());
+            let file = file(&g, true);
+            for name in ["pagerank", "communities"] {
+                file.run(&by_column(
+                    &everygraph_engine::call(name, []).unwrap(),
+                    "amount",
+                ));
+            }
         }
+    }
+    let mut g = graph("apart", false, &[(0, 1), (1, 2)]);
+    for (precision, values) in [("full", [5e-324, 1e300]), ("low", [1e-40, 1e40])] {
+        g.weight = Some(values.to_vec());
+        let file = file(&g, true);
+        file.run(&by_column(
+            &everygraph_engine::call("communities", []).unwrap(),
+            "amount",
+        ));
+        let call = everygraph_engine::call("pagerank", [("precision", Value::Choice(precision))]);
+        let ran = file.run_forced(&by_column(&call.unwrap(), "amount"), Force::default());
+        let Err(RunError::Refused(refusal)) = ran else {
+            panic!("{precision}: {ran:?}");
+        };
+        let doc = document(&refusal);
+        assert_eq!(doc["error"], "InvalidInput");
+        assert_eq!(doc["cause"]["cannot"], "weights_too_far_apart");
+        assert_eq!(doc["column"], "amount");
+        assert_eq!(refusal.when, RefusedAt::Checkpoint);
+    }
+}
+
+/// 200,000 rows on 20,000 nodes, with repeated rows, opposite arcs, loops that are dropped, and
+/// a hub of more entries in both directions than a reader takes at a time (8,192), by a
+/// linear congruential generator. A task takes the lists of 4,096 nodes or 65,536 entries.
+fn large(directed: bool) -> Graph {
+    let mut x = 7_u64;
+    let mut below = |n: u64| {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        u32::try_from((x >> 33) % n).unwrap()
+    };
+    let n = 20_000;
+    let mut rows: Vec<(u32, u32)> = (0..n).map(|v| (v, (v + 1) % n)).collect();
+    for v in (0..n).step_by(2) {
+        rows.extend([(v, 9_000), (9_000, v), (9_000, v)]);
+    }
+    while rows.len() < 200_000 {
+        // Most rows stay near, so that the graph has communities.
+        let u = below(n.into());
+        rows.push((u, (u + below(12)) % n));
+        if below(4) == 0 {
+            rows.extend([*rows.last().unwrap(); 2]);
+        }
+    }
+    let mut g = graph("large", directed, &rows);
+    g.weight = Some(rows.iter().map(|_| f64::from(below(16)) / 4.0).collect());
+    g
+}
+
+/// The modularity of `communities` on a graph whose lists and weights the run reads in many
+/// tasks and pieces is that of the rows: `Σ_c (L_c / W - (S_c / 2W)²)`, where `L_c` is the
+/// weight of the rows inside `c`, `S_c` that of their ends in `c`, and `W` that of all.
+///
+/// It fails when a task or a piece reads the weights of another.
+#[test]
+fn a_large_graph_is_weighed_by_its_own_rows_in_every_task() {
+    let call = everygraph_engine::call("communities", []).unwrap();
+    let edges = call.with("weight", Value::Choice("edges")).unwrap();
+    for directed in [false, true] {
+        let mut g = large(directed);
+        for rule in [oracle::Duplicates::Events, oracle::Duplicates::Sum] {
+            g.semantics.duplicates = rule;
+            let file = file(&g, true);
+            for (call, amount) in [(&edges, false), (&by_column(&edges, "amount"), true)] {
+                let table = file.run(call);
+                let community = column(&table, "community");
+                let (mut inside, mut all) = (0.0, 0.0);
+                let mut ends = vec![0.0; community.len()];
+                let values = g.weight.as_ref().unwrap();
+                for ((&u, &v), &w) in g.src.iter().zip(&g.dst).zip(values) {
+                    if u == v {
+                        continue;
+                    }
+                    let w = if amount { w } else { 1.0 };
+                    let [a, b] = [u, v].map(|v| usize::try_from(community[v as usize]).unwrap());
+                    all += w;
+                    inside += if a == b { w } else { 0.0 };
+                    ends[a] += w;
+                    ends[b] += w;
+                }
+                let squares: f64 = ends.iter().map(|s| (s / (2.0 * all)).powi(2)).sum();
+                let want = inside / all - squares;
+                let (_, got) = table.facts().find(|(s, _)| s.name == "modularity").unwrap();
+                assert!(
+                    matches!(got, Fact::Real(q) if (q - want).abs() < 1e-9),
+                    "directed {directed} {rule:?} {:?}: {got:?} against {want}",
+                    call.weight()
+                );
+            }
+        }
+    }
+}
+
+/// `file` with the result `table` of `call` stored in it.
+fn with_result(file: &File, call: &Call, table: &Table) -> Container<MemorySource<Vec<u8>>> {
+    let bytes = file.graph.container().source().as_slice().unwrap();
+    let mut writer = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
+    let graph = (writer.graph_identity().unwrap(), file.graph.directed());
+    let (about, memory) = (Provenance::default(), Memory::unlimited());
+    store(&mut writer, call, graph, &about, table, &memory).unwrap();
+    writer.commit().unwrap();
+    Container::open(writer.into_sink()).unwrap()
+}
+
+/// A result names the column of the pairs that it depends on as an input
+/// (`docs/spec/eg-container.md` § 6), so that the file serves it only while the column has
+/// its values: the identity of a graph does not hold them. With `edges` that is the number of
+/// rows summed into each pair, never a column of the input of that name. Of the five weights
+/// below, each is served to the call that asked for it, and to no other.
+///
+/// It fails when the key of a column named `edges` is that of the number of edges, and when
+/// a run that counted events names such a column.
+#[test]
+fn a_stored_result_is_served_to_the_weight_that_it_read_and_names_its_column() {
+    use oracle::Duplicates::{Collapse, Events, Sum};
+    let pagerank = everygraph_engine::call("pagerank", []).unwrap();
+    let edges = pagerank.with("weight", Value::Choice("edges")).unwrap();
+    let column = |name| (by_column(&pagerank, name), name);
+    let columns = ["amount", "edges", "pairs"].map(column);
+    let of_column = |i: usize| (i + 2, &columns[i]);
+    let calls: Vec<&Call> = [&pagerank, &edges]
+        .into_iter()
+        .chain(columns.iter().map(|(call, _)| call))
+        .collect();
+    let keys = [
+        None,
+        Some("edges"),
+        Some("column amount"),
+        Some("column edges"),
+        Some("column pairs"),
+    ];
+    for (call, key) in calls.iter().zip(keys) {
+        let parameters = call.parameters();
+        let weight = parameters.iter().find(|(name, _)| *name == "weight");
+        assert_eq!(weight.map(|(_, text)| &**text), key);
+    }
+    for (rule, (own, (_, name))) in [
+        (Sum, of_column(0)),
+        (Events, of_column(1)),
+        (Events, of_column(2)),
+        (Collapse, of_column(1)),
+    ] {
+        let mut g = graph("stored", true, &[(0, 1), (0, 1), (1, 2), (2, 0)]);
+        g.semantics.duplicates = rule;
+        g.weight = Some(vec![1.0, 2.0, 4.0, 0.5]);
+        let file = file_of(&g, true, name);
+        let section = |name: &str| format!("adjacency.out.pair/arrow/{name}");
+        let counted = (rule == Sum).then(|| section("edges"));
+        for (asked, input) in [(0, None), (1, counted), (own, Some(section(name)))] {
+            let kept = with_result(&file, calls[asked], &file.run(calls[asked]));
+            let [listed] = &kept.results().unwrap()[..] else {
+                panic!("one result");
+            };
+            let inputs = listed.provenance.inputs.iter().map(|i| i.name.clone());
+            assert_eq!(
+                inputs.collect::<Vec<_>>(),
+                Vec::from_iter(input),
+                "{rule:?} {name}"
+            );
+            assert!(listed.changed.is_empty());
+            for (at, call) in calls.iter().enumerate() {
+                let served = stored(&kept, call, true, g.n, &Memory::unlimited()).unwrap();
+                assert_eq!(
+                    served.is_some(),
+                    at == asked,
+                    "{rule:?} {name}: {at} of {asked}"
+                );
+            }
+        }
+    }
+}
+
+/// A result under the key of `edges` that names no input was made by a build that did not
+/// read the number of rows summed into a pair, and weighed each pair 1: it is not served on a
+/// graph of summed rows. On one that keeps its events it is right, and is.
+///
+/// It fails when a result is served by its key alone.
+#[test]
+fn a_result_that_does_not_name_the_column_it_should_have_read_is_not_served() {
+    let edges = everygraph_engine::call("pagerank", [("weight", Value::Choice("edges"))]).unwrap();
+    for (rule, right) in [
+        (oracle::Duplicates::Sum, false),
+        (oracle::Duplicates::Events, true),
+    ] {
+        let mut g = graph("older", false, &[(0, 1), (0, 1), (0, 1), (0, 1), (1, 2)]);
+        g.semantics.duplicates = rule;
+        let file = file(&g, true);
+        let mut table = file.run(&edges);
+        table.input = None;
+        let older = with_result(&file, &edges, &table);
+        let served = stored(&older, &edges, false, g.n, &Memory::unlimited()).unwrap();
+        assert_eq!(served.is_some(), right, "{rule:?}");
+        let facts = kept(&older, &edges, false, g.n).unwrap();
+        assert_eq!(facts.is_some(), right, "{rule:?}");
     }
 }

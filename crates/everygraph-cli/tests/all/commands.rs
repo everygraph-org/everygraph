@@ -206,6 +206,56 @@ fn a_directed_file_runs_what_reads_its_in_lists() {
     assert!((sum - 1.0).abs() < 1e-9, "{sum}");
 }
 
+/// With no option a pair counts its edges (`docs/spec/graph-semantics.md` § 3, § 4.1): the
+/// rows that `--duplicates sum` adds up, and on a directed graph the arcs of both
+/// directions; `--no-weight` counts each pair once. The result says which. `a` of the first
+/// graph, whose edge to `b` is there four times, has the rank 0.3808 of its rows kept one by
+/// one; the ring with one arc back has the modularity 0.2245 = 4/7 - (6² + 4² + 4²)/14².
+///
+/// It fails when the default asks for pairs that weigh 1 on a file without events.
+#[test]
+fn a_pair_counts_its_edges_by_default_whatever_its_file_holds() {
+    let dir = dir("commands", "edges-of-a-pair");
+    std::fs::write(dir.join("rows.txt"), "a b\na b\na b\na b\nb c\n").unwrap();
+    std::fs::write(dir.join("ring.txt"), "a b\nb c\nc d\nd e\ne f\nf a\nb a\n").unwrap();
+    for (input, options) in [
+        ("rows.txt", &["--duplicates", "sum", "--out", "sum.eg"][..]),
+        ("rows.txt", &["--out", "events.eg"]),
+        ("ring.txt", &["--directed"]),
+    ] {
+        let out = run(&dir, &[&["ingest", input], options].concat());
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    }
+    let result = |args: &[&str]| {
+        let out = run(&dir, &[&["run"], args, &["--json"]].concat());
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        document(&out)
+    };
+    let close = |got: &Value, want: f64| {
+        let got = got.as_f64().unwrap();
+        assert!((got - want).abs() < 5e-5, "{got} against {want}");
+    };
+    let summed = result(&["pagerank", "sum.eg"]);
+    assert_eq!(summed["rows"][0][0], "a");
+    close(&summed["rows"][0][1], 0.3808);
+    assert_eq!(summed["rows"], result(&["pagerank", "events.eg"])["rows"]);
+    let ring = result(&["communities", "ring.eg"]);
+    close(&ring["summary"]["modularity"], 0.2245);
+    for doc in [&summed, &ring] {
+        assert_eq!(doc["meta"]["weight"], "edges");
+    }
+    let summed = result(&["pagerank", "sum.eg", "--no-weight"]);
+    close(&summed["rows"][0][1], 0.2568);
+    let ring = result(&["communities", "ring.eg", "--no-weight"]);
+    close(&ring["summary"]["modularity"], 0.1667);
+    for doc in [&summed, &ring] {
+        assert_eq!(doc["meta"]["weight"], Value::Null);
+    }
+    // The default is no parameter that the user set.
+    let plan = result(&["pagerank", "sum.eg", "--dry-run"]);
+    assert_eq!(plan["given"], serde_json::json!([]));
+}
+
 #[test]
 fn results_do_not_depend_on_the_order_or_the_names_of_the_input() {
     let dir = graph("commands", "relabel");

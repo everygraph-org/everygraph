@@ -738,6 +738,9 @@ pub struct Table {
     facts: Vec<(&'static str, Fact)>,
     /// What the executor measured.
     pub run: RunFacts,
+    /// The section of the graph file, beside its lists, that the result depends on: the
+    /// column of the pairs that it weighs them by. A stored result names it as an input.
+    pub input: Option<String>,
 }
 
 impl Table {
@@ -796,6 +799,7 @@ impl Table {
             valid,
             facts: output.facts,
             run: RunFacts::default(),
+            input: None,
         })
     }
 

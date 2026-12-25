@@ -235,9 +235,9 @@ impl Param {
         )
     }
 
-    /// The parameter `weight`, of a pair (`docs/spec/graph-semantics.md` § 4.1): `pairs`, every pair
-    /// weighs 1, left out of the key; `edges`, its number of edges; or the name of a
-    /// numeric column of the edges, its sum over the pair. [`kind::Weight`] reads it.
+    /// The parameter `weight`, of a pair (`docs/spec/graph-semantics.md` § 4.1): `pairs`,
+    /// every pair weighs 1, left out of the key; `edges`, its number of edges; or the name
+    /// of a numeric column of the edges, its sum over the pair. [`kind::Weight`] reads it.
     #[must_use]
     pub const fn weight(doc: &'static str) -> Self {
         Self {

@@ -3,12 +3,11 @@
 //! What a plan reads in a graph file besides its adjacencies: the columns that weigh a
 //! pair ([`crate::weights`]), and counts of the graph that the build cannot make, from the
 //! results its file keeps: the nodes of the largest component, and the levels of a
-//! breadth-first search. A result
-//! gives one only when the file would serve it, by the rule of `run::stored`: the call
-//! its record names, rebuilt from the record, has the key the result is stored under,
-//! and the file finds the result under that key (this graph, the current version, no
-//! changed input, a row per node). A count that no such result gives is unknown, never
-//! 0 and never guessed.
+//! breadth-first search. A result gives one only when the file would serve it, by the rule
+//! of `run::stored`: the call its record names, rebuilt from the record, has the key the
+//! result is stored under, and the file finds the result under that key (this graph, the
+//! current version, no changed input, a row per node). A count that no such result gives is
+//! unknown, never 0 and never guessed.
 
 use everygraph_core::ByteSource;
 use everygraph_format::container::{

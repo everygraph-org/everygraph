@@ -545,7 +545,7 @@ class Graph(Operations):
         name, kind = param["name"], param["type"]
         if is_weight(param):
             self._no_weight(value, operation)
-            return value, "edges" if value is True and self._native.repeats else "pairs"
+            return value, "edges" if value is True else "pairs"
         if kind == "nodes":
             ids = None if value is None else self._ids(value, operation)
             if ids == []:

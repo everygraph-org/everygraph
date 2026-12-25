@@ -227,6 +227,8 @@ impl CannotRun {
             Self::BadWeights(BadWeights::NaN) => "nan_weights",
             Self::BadWeights(BadWeights::Infinite) => "infinite_weights",
             Self::BadWeights(BadWeights::TooLarge) => "weights_too_large",
+            Self::BadWeights(BadWeights::TooSmall) => "weights_too_small",
+            Self::BadWeights(BadWeights::TooFarApart) => "weights_too_far_apart",
             Self::NoRawCopy => "no_raw_copy",
             Self::NoRawIn => "no_raw_in",
             Self::RawStreamed => "raw_streamed",

@@ -12,7 +12,7 @@ use everygraph_core::{AccessHint, NoDirect, SystemMemory};
 use serde_json::{Map, Value, json};
 
 use everygraph_kernels::operation::{
-    Call, Literal, Representation, Stability, Times, Value as Arg,
+    Call, Literal, Param, Representation, Stability, Times, Value as Arg,
 };
 use everygraph_kernels::result::regime_name;
 
@@ -22,6 +22,7 @@ use super::{
     Way, WayNote,
 };
 use crate::represent::{self, Read};
+use crate::weights::BadWeights;
 
 /// The step between two budgets that can be typed (P-14), at `bytes`: one unit of their
 /// second significant digit.
@@ -126,6 +127,14 @@ impl Refusal {
         };
         refusal.why = refusal.cause_json().to_string();
         refusal
+    }
+
+    /// The run of `call` found the weights of its column too far apart for its state.
+    pub(crate) fn spread(call: &Call) -> Self {
+        Self {
+            when: RefusedAt::Checkpoint,
+            ..unsupported(call, CannotRun::BadWeights(BadWeights::TooFarApart))
+        }
     }
 
     /// A plan that serves a kept result the file does not hold.
@@ -787,11 +796,14 @@ impl Plan {
 
     /// The parameters set away from their defaults, in the order of `parameters`: the
     /// entry's flag, and each parameter a call must give or gives another value than its
-    /// default.
+    /// default. The default of the weight of a pair is that of a user's call, its edges
+    /// (`docs/api-sketch.md` § 2.4), not that of the entry, which reads no weights.
     fn given(&self) -> Vec<&'static str> {
         let flag = self.call.entry().flag;
+        let edges = Some(Literal::Choice("edges"));
+        let default = |p: &Param| if p.column { edges } else { p.default };
         let away = self.call.args().iter().filter(|(p, v)| {
-            !matches!(v, Arg::Unset) && p.default.is_none_or(|d| Arg::from(d) != **v)
+            !matches!(v, Arg::Unset) && default(p).is_none_or(|d| Arg::from(d) != **v)
         });
         let names: Vec<&str> = flag.into_iter().chain(away.map(|(p, _)| p.name)).collect();
         self.call

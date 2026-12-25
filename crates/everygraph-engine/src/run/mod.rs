@@ -326,8 +326,8 @@ impl Session {
 /// # Errors
 ///
 /// [`RunError::Refused`] for a plan that does not fit, for a run that does not fit with
-/// what it counted at its checkpoint, and for a kept result that the file no longer
-/// serves; [`RunError::Threads`]; [`RunError::Kernel`] with
+/// what it counted at its checkpoint, for weights that its kernel finds too far apart for
+/// its state, and for a kept result that the file no longer serves; [`RunError::Threads`]; [`RunError::Kernel`] with
 /// [`Error::Invalid`] when a data part is not in memory and the plan does not stream
 /// it; the errors of [`run`] and [`stored`].
 pub fn execute<S: ByteSource + Sync>(
@@ -401,7 +401,12 @@ pub fn execute_then<S: ByteSource + Sync, T>(
             Ok(ran) => ran,
             Err(e) => {
                 let Some(refusal) = gate.refusal() else {
-                    return Err(e);
+                    return Err(match e {
+                        RunError::Kernel(Error::Spread) => {
+                            RunError::Refused(Box::new(planner::Refusal::spread(call)))
+                        }
+                        e => e,
+                    });
                 };
                 session.drop_beside(plan);
                 return Err(RunError::Refused(refusal));
@@ -414,6 +419,7 @@ pub fn execute_then<S: ByteSource + Sync, T>(
             in_lists: plan.reads(Representation::InLists),
         };
         let mut table = Table::new(call.result(shape), ran.output, lists.index.nodes())?;
+        table.input = weights::input(lists.file, call, lists.directed)?;
         let end = clock.map(read);
         let cpu = match (first, end) {
             (Some((_, Some(a))), Some((_, Some(b)))) => Some(b.saturating_sub(a)),

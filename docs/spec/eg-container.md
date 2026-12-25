@@ -515,7 +515,11 @@ the first 16 bytes of the BLAKE3 hash of its node numbers in order, each 4 bytes
 little-endian, in lowercase hexadecimal (32 digits). Two sets of one count have two keys.
 The parameter `weight` is `edges`, or for a column of the edges the word `column`, a space
 and the column's name, so that a column named `edges` has a key of its own; it is left out
-when each pair weighs 1.
+when each pair weighs 1. A result that depends on a column of the pairs (the one that
+`weight` names, or with `edges` the column `edges` of a graph read with `duplicates="sum"`)
+names the column's section in the out-adjacency as an input. A reader does not serve a
+result that depends on such a column and does not name it: a build that did not read the
+column made it.
 
 ## 7. Reading
 
