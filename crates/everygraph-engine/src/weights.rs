@@ -935,7 +935,7 @@ mod tests {
             offsets.push(offsets[offsets.len() - 1] + u64::from(d));
         }
         let nodes = 1000 - 15;
-        offsets.resize(1001, offsets[15]);
+        offsets.extend([offsets[15]; 1000 - 15]);
         let targets: Vec<u32> = degrees.iter().flat_map(|&d| nodes - d..nodes).collect();
         let encoded = encode(&offsets, &targets).unwrap();
         let index = AdjacencyIndex::parse(&encoded.index).unwrap();
