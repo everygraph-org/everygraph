@@ -325,7 +325,7 @@ implementation. 0.1 ships when:
 | A file becomes a graph; every 0.1 operation runs inside a budget, also on a graph of more than 2^27 nodes | the matrix; the product ingest on Friendster |
 | Communities run on Friendster under a budget smaller than in RAM, deterministic, with quality compared with the best references on six graph families | #60, #61 |
 | The map of a 10^9-edge graph is built under a budget and opens from a static URL | the map chain (#69, #71, #722, #1034, #75) |
-| `pip install` works on Linux, macOS and Windows; the CLI and Python list the same operations from one registry | the wheels, built and checked by `wheels.yml`, and their upload (#450); the registry (D28) |
+| `pip install` works on Linux, macOS and Windows; the CLI and Python list the same operations from one registry | the wheels, built and checked by `wheels.yml`, and their upload (#1045, else #105); the registry (D28) |
 | The certificates catch the wrong outputs of r7 E3; the paired-round gate runs on benchmark changes | #192, #55 |
 | Every kernel has an official like-for-like comparison with the best known implementation, and every gap is recorded with its cause and an issue | the milestone windows; #100 |
 | The F0 rework is closed, and the last simplification pass found no unused or duplicated code | the F0 issues; the milestone cleanup |

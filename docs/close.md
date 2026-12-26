@@ -44,7 +44,7 @@ gate and the agents (`CLAUDE.md` § 6).
    boxes. It writes no file.
 10. **The plan:** `tools/status.py` finds nothing wrong in it, and each open issue of the
     milestone is moved or closed. The next milestone's issues are studied again, and take
-    the lines of the polish list that now pay.
+    the lines of the polish list, and of the issues "Ideas not tried" (#473), that now pay.
 11. **The report,** `docs/reports/<milestone>.md`; the coordinator runs the numbers it
     cites. It has each exit criterion with its evidence and result file, each gap to the
     best known implementation with its cause and issue, what slipped and why, the

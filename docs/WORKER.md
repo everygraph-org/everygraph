@@ -123,7 +123,9 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
   - A criterion you cannot meet is not relaxed: leave it open, with the measured value and
     the reason.
   - A finding you cannot fix here is a line `BOX #N: text`, which becomes a box of issue
-    N. For one that no issue holds, propose the title.
+    N. For one that no issue holds, propose the title. An idea that looked good and was
+    not tried is such a line too, for the issue "Ideas not tried" of its area (#473): the
+    idea, why it may pay, the trial that decides it.
 - **A decision merges with its code:** its ADR, its rows in `docs/DESIGN.md` § 4,
   `docs/adr/README.md` and `design/DECISIONS.md` are in this pull request. Update each
   place that cites your issue (`git grep '#N\b'`).
