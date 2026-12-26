@@ -110,7 +110,11 @@ number from another day.
 one machine (ADR 0030). A fixed constant needs a result that is flat across the
 validation matrix (`bench/README.md`, "The validation matrix"); else the value comes from
 counts of the graph and the operation, rates measured in the run, or the user's budget.
-The pull request names the matrix run that supports it.
+The pull request names the matrix run that supports it. **When a solution helps one kind of
+graph and harms another** (ADR 0039): first one that is good for both; else the engine
+chooses, by such a count and never by a family's name; else the smaller harm in the worst
+case. An option is added only when it changes what a result means or promises, or when the
+user knows what the engine cannot; one that serves only to go faster is a defect.
 
 **No numeric bars.** No criterion says "within N×" or "under N seconds"
 (`docs/WORKER.md` § 1).

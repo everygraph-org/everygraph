@@ -521,11 +521,10 @@ either.
 
 ### 3.7 Edges
 
-A tile holds no edges. The approved viewer draws links for the selection only, from the
-per-node adjacency (§ 5.3); the connections panel draws the sibling matrices of § 5.3,
-and names their rows from the region table (`design/DECISIONS.md`, 2026-11-26, #20). The
-figures the caption shows are the file's measures (§ 5.3), inside, out of and between
-regions, and a selection's links are its whole adjacency list.
+A tile holds no edges, at any zoom. A viewer draws the links between regions and between
+nodes from the arrays of § 5.3, by a rule of its own (ADR 0040), and no zoom of a line is
+stored. The figures the caption shows are the file's measures (§ 5.3), inside, out of and
+between regions, and the links of a selected node are its whole adjacency list.
 
 ## 4. The tile payload
 
@@ -1162,14 +1161,16 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
 
 ## 11. Still open
 
-- **The edges.** Whether a tile holds edges (§ 3.7), and the arrays of § 5.3 that serve
-  them: on the map an edge counts as much as a node, at every zoom (the owner, 2026-12-26).
-  Under study, for #69 and #73; the stage that writes them waits.
+- **The arrays of the edges** (ADR 0040), which #69 writes here in § 5.3, § 5.5 and § 7, and
+  in both readers, before the builder's code: `positions` and `adjacency.*` in map order,
+  plain u32 targets; `matrix.*` and, of a directed graph, `adjacency.dir` in every full map;
+  the `links` arrays of the main measure when it is not `pairs`; the new `outer.offsets`,
+  `outer.regions`, `measures.<name>.outer`, `.outer.out` and `.outer.in` (the amount of each
+  region to each sibling of the regions around it) and `regions.disc`; the least and the
+  largest amount of each measure in the metadata. Until then § 5.3 is what the readers check.
 - **Region colour** (`colour` 0–4, § 3.2): the viewer draws a hue family per top-level
   region, derived from `regions.parent` (`design/DECISIONS.md`, "Region colours: a hue
   family per top-level region"; no format change). What the baked `colour` field means
   under that rule is decided by #459.
-- **The encoding of `adjacency.targets`** (a gap code in map order, or plain u32): by the
-  measurement of #69, before the builder writes it.
 - **How `layers.<name>.region.m2` is rounded**, so that its bits follow from the values
   whatever the order and the threads: by #1031.

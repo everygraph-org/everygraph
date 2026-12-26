@@ -8,7 +8,7 @@ ADRs from 0026 on record a decision that is not one of D1…D25, such as the wor
 product promise in `docs/DESIGN.md` § 2; their header names what they decide (a promise,
 a decision row or a section) instead of `DN`. ADRs 0030–0033 are the rows D26–D29 of
 `docs/DESIGN.md` § 4; ADR 0034 records the array type of D2; ADRs 0035 to
-0038 are rows D30 to D33.
+0040 are rows D30 to D35.
 
 A decision changes only through a new or amended ADR, with `docs/DESIGN.md` updated in the
 same pull request (`CLAUDE.md` § 5). Implementing
@@ -107,12 +107,14 @@ A measurable condition.
 | [0030](0030-validation-matrix.md) | Every graph, every machine: the validation matrix | accepted, partly validated | #566, #447, #451 |
 | [0031](0031-planner-v2.md) | The planner: exact memory, the obvious choice, adaptation from measured rates; what promise 2 bounds | accepted, partly validated | #53, #296, #1021, #447, #448 |
 | [0032](0032-operation-registry.md) | The operation registry and the engine crate | accepted, partly validated | #54 |
-| [0033](0033-result-model.md) | The result model | accepted, partly validated | #273 |
+| [0033](0033-result-model.md) | The result model | accepted, partly validated | #1059 |
 | [0034](0034-per-node-array.md) | One per-node array type, with placement | accepted, partly validated | #114, #22 |
 | [0035](0035-what-the-budget-covers.md) | What the budget covers: exact inside, bounded outside, watched, and where it is verified (amends 0031 and 0011) | accepted, partly validated | #851 (reserve counts what the plan holds), #879, #525, #566, #719, #1021, #296 |
 | [0036](0036-repositories.md) | The organisation's repositories: the product here, the rest beside it | accepted | #451 (F2's close) |
 | [0037](0037-what-a-map-says-of-its-data.md) | What a map says of its data: named exact measures, any grouping, the layout's kind, the view, data from outside (amends 0018) | accepted, partly validated | #1031 |
 | [0038](0038-one-graph-model.md) | One graph model, and what stays outside it | accepted | — |
+| [0039](0039-how-a-default-is-chosen.md) | How a default or an option is chosen when graphs disagree | accepted | — |
+| [0040](0040-every-link-has-one-mark.md) | Every link of a map has one mark, at every zoom (amends 0018 and 0025) | accepted, partly validated | #69, #73, #77 |
 
 `docs/tools/check_adrs.py` checks that this index, the ADR files and the decision table of
 `docs/DESIGN.md` agree, that each ADR has the required sections and a known status, that

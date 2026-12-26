@@ -62,6 +62,7 @@ td.n, th.n { text-align: right; font-family: var(--font-mono); }
 </div>
 
 <h2>L1. When all the links are drawn</h2>
+<p class="muted"><b>Replaced on 2026-12-26</b> (<code>design/DECISIONS.md</code>, "Which links a map draws" and "How a link looks"; ADR 0040): no limit counts the whole graph; every map shows its links, by the room on the screen. The page <code>links.html</code> draws the new form before the code of #73.</p>
 <div class="ask"><b>L1 — the limit.</b> A: a graph of at most 2,000 links starts with all of them drawn; above, links are drawn for the selection only, as approved. The limit counts the whole graph, so that a zoom never makes links come and go. B: at most 600, the limit of the software renderer. Without a GPU the limit is 600 in both. In both the reader turns the links on and off, and the caption says which of the two it is.</div>
 <div class="pair">
 <figure><div class="canvas" data-g="n500b" data-strip="Distance is not a measurement · 500 nodes · all 1,507 links drawn"></div>
@@ -75,6 +76,7 @@ td.n, th.n { text-align: right; font-family: var(--font-mono); }
 </div>
 
 <h2>L2. How a link looks when nothing is selected</h2>
+<p class="muted"><b>Replaced on 2026-12-26</b> (<code>design/DECISIONS.md</code>, "Which links a map draws" and "How a link looks"; ADR 0040): the ink says how strong a link is inside its region, 25 to 90 %. The page <code>links.html</code> draws the new form before the code of #73.</p>
 <div class="ask"><b>L2 — the strength at rest.</b> A: the ink at 37 % (50 % on the light canvas), 1 px, under the nodes; the selection brings its links to 55 % and to their full width. B: at rest as in a selection, 55 % and 2 px.</div>
 <div class="pair">
 <figure><div class="canvas" data-g="plain" data-strip="Distance is not a measurement · 34 nodes · all 78 links drawn"></div>
@@ -90,6 +92,7 @@ td.n, th.n { text-align: right; font-family: var(--font-mono); }
 </div>
 
 <h2>L3. The direction of a link</h2>
+<p class="muted"><b>Replaced on 2026-12-26</b> (<code>design/DECISIONS.md</code>, "Which links a map draws" and "How a link looks"; ADR 0040): the arrowhead is at the end that receives, not in the middle. The page <code>links.html</code> draws the new form before the code of #73.</p>
 <div class="ask"><b>L3 — from where to where.</b> A: a small arrowhead in the middle of the curve. B: the line gets thinner towards its end. C: no sign on the map; the panel says it.</div>
 <div class="pair">
 <figure><div class="canvas" data-g="flows" data-dir="arrow" data-strip="Distance is not a measurement · 41 nodes · all 135 links drawn"></div>
@@ -103,6 +106,7 @@ td.n, th.n { text-align: right; font-family: var(--font-mono); }
 </div>
 
 <h2>L4. Amounts and repeated edges</h2>
+<p class="muted"><b>Replaced on 2026-12-26</b> (<code>design/DECISIONS.md</code>, "Which links a map draws" and "How a link looks"; ADR 0040): one line for each pair stays; its width follows the fourth root of the amount, 1.5 to 6 px, on one scale for the whole map. The page <code>links.html</code> draws the new form before the code of #73.</p>
 <div class="ask"><b>L4 — a pair with a weight, or with many edges.</b> A: one line for each pair (and direction), its width by the square root of its amount (the sum of the weight column, else the number of edges): 1 to 3 px at rest, 1 to 5 px in a selection. B: one line for each edge, side by side. C: one line of 1 px; the amount is only in the panel.</div>
 <div class="pair">
 <figure><div class="canvas" data-g="events" data-dir="arrow" data-w="1" data-strip="Distance is not a measurement · 60 nodes · all 262 links drawn · width: edges"></div>
@@ -160,8 +164,8 @@ td.n, th.n { text-align: right; font-family: var(--font-mono); }
 <p>Three of the recommended forms need something that the file does not write today. It is not frozen, so they come in with the builder (#69), before its code.</p>
 <table>
 <tr><th>For</th><th>Today (<code>docs/spec/egmap.md</code> § 5.3)</th><th>Needed</th></tr>
-<tr><td>L3 A, the direction</td><td><code>adjacency.dir</code> is reserved and not written</td><td>Written for a graph that starts with its links drawn. For a larger one its size is measured with the encoding of the links, first box of #69</td></tr>
-<tr><td>L4 A, the amounts</td><td><code>measures.*.links</code> are reserved and not written</td><td>The same</td></tr>
+<tr><td>L3 A, the direction</td><td><code>adjacency.dir</code> is reserved and not written</td><td>Written for every directed graph (ADR 0040, #69)</td></tr>
+<tr><td>L4 A, the amounts</td><td><code>measures.*.links</code> are reserved and not written</td><td>Written for the main measure, unless it only counts pairs (ADR 0040, #69)</td></tr>
 <tr><td>L5 A, the loops</td><td>A node is never its own neighbour; the file says only how many loops there are</td><td>The list of the nodes with a loop, optional</td></tr>
 </table>
 <p class="muted" style="margin-top:12px">For a directed graph of 2,000 links the three together are about 70 KB before compression: 4,000 entries, each with 1 byte for the direction and 8 bytes for the amount of each direction.</p>
