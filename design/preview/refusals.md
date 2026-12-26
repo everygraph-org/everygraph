@@ -1,6 +1,6 @@
 # Preview — refusals and ways forward the contract does not draw yet
 
-**For the owner's eye** (#833). Seven cases where the
+**For the owner's eye** (#833), R8 decided 2026-12-26 (#1021). Eight cases where the
 command line or Python prints words that no approved page gives, so the code prints the
 nearest approved form today, which is wrong or misleading in each. Each choice draws two
 or three forms; the recommended one is first, marked ★, with its reason. Nothing here is
@@ -309,6 +309,81 @@ word a line:
                                       at least this; the whole run may need more
 ```
 
+## R8. A run that counts twice
+
+**Decided 2026-12-26** (#1021). Most operations know their memory before they start. The
+communities learn it in two steps: the run counts its first quotient graph (the graph
+whose nodes are the communities) after half of its time or more, and the second one close
+to its end. After the first count one size is still open: it is at most the first, and
+often a tenth of it. An ingest has the same case at its identifiers (P-22).
+
+> **R8 — what is said at the first count.**
+> ★ **A.** A refusal only when what is counted does not fit, with the safe budget first.
+> When it fits and the safe budget does not, the run goes on and a warning says it at
+> that moment. *Who copies the first line comes to the end, and a refusal close to the
+> end surprises nobody.*
+
+The first count does not fit:
+
+```text
+✗ Not enough memory to go on.
+
+  communities needs at least 31 GB, now its first quotient graph is counted. The
+  size of the second is known only close to the end of the run. The budget is
+  24 GB.
+
+  Ways forward:
+    --memory 51GB           enough, whatever the size of the second
+    --memory 31GB           at least this; it may be refused again at the second
+
+Nothing was changed.
+```
+
+It fits, and the run may still need more:
+
+```text
+! communities may need more than its budget, close to the end of the run.
+
+  It needs at least 31 GB, now its first quotient graph is counted, and at most
+  51 GB, by the size of the second. The budget is 40 GB.
+
+  To be sure:
+    --memory 51GB           enough, whatever the size of the second
+
+  The run goes on. Ctrl-C stops it safely.
+```
+
+The second count does not fit, in the words of today:
+
+```text
+✗ Not enough memory to go on.
+
+  communities needs 41 GB, now counted exactly. The budget is 40 GB.
+
+  Ways forward:
+    --memory 41GB           the smallest budget that works for this graph
+
+Nothing was changed.
+```
+
+The plan says it before the run:
+
+```text
+  fits     8.1 GB of 40.0 GB budget (--memory) to count the first quotient
+           graph, then up to 104 GB: decided once it is counted, and again at the
+           second
+```
+
+- A run with the first way comes to its end on the threads that it takes with it.
+- When the safe budget is more than the machine has, the other way stands alone, and the
+  warning has no way: its second line ends with `more than this machine has`.
+- In the document of the refusal `when` is `checkpoint`, `cause.named` is `first_count`,
+  and `smallest_budget_bytes` is `null`: no run knows it yet. The warning is an event
+  with the code `memory-open`, and in Python a warning with the same text.
+
+> **B.** A refusal at the first count whenever the safe budget does not fit. *It never
+> refuses late, and it refuses most runs that would come to their end.*
+
 ---
 
 ### The choices, in short
@@ -322,3 +397,4 @@ word a line:
 | R5 free disk on two drives | two figures on the `machine` line when the drives differ |
 | R6 `info` and a dictionary that does not fit | the kind read from the header, always |
 | R7 a way after a long call | the note on the next line at its column when the call leaves its first clause no room |
+| R8 a run that counts twice | at the first count the safe budget first, then the least; a warning when only the least fits |
