@@ -56,20 +56,24 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   on that lane: the speed of the text reader is an issue of its own after #632; the kernels
   that use `edge_map/` start after #719; a gain at 16 threads is protected by a count;
   times at 1 to 32 threads need a window with no lane.
-- **The plan was read again,** all 205 open issues (#1040). The first pre-release (#450)
-  waits for a short list, F2's lanes are in two tables, the issues of the first themes
-  stand by themselves, and the words that they need are drawn
+- **The owner's words of 2026-12-26** are in the issues and in #1044: the trial of the
+  engine is made by the owner and the monitor session, by profiles (#450); the publication
+  is #1045, frozen until the owner speaks of it, and nothing waits for it; the first map is
+  the product with few functions, its basic choices before its code; an idea not tried goes
+  to "Ideas not tried" of its area (#473; the first ones come with the speed part).
+- **The first map has its last preview** (`design/preview/style/small-graphs.html`,
+  approved). It waits also for #1047: the places of a small graph. The study is finished and the
+  choice is in #1047 with its tests (2026-12-26): its lane writes the ADRs first.
+- **The plan was read again,** all open issues (#1040): F2's lanes are in two tables, and
+  the issues of the first themes stand by themselves, with the words that they need drawn
   (`design/preview/own-data.md`).
 - **The long-run queue:** the matrix (validation) on 1942e1eac ended well on 26 December:
   886 cells, no guarantee broken (#525). The next jobs, and what to do with each result:
-  - `mutants diff 6c5e415cc` stops at its limit of 12 hours, at 14:32 on 26 December, and
-    is written as failed: that is no defect. Copy `missed.txt`, `timeout.txt` and
-    `caught.txt` from `scratch/longrun/wt/target/mutants/mutants.out/` to
-    `scratch/mutants-6c5e415cc/` before the next mutants job writes over them. The
-    survivors become one box for each crate: map and layout #944, ingest #621, engine #933
-    or #934, format #936, community #941. The lane that holds the crate does it with its
-    first theme. The mutants that were not tried go to the queue again in smaller parts.
-  - **Then the queue is held** for a quiet window of the monitor's measurements:
+  - `mutants diff 6c5e415cc` ended on 26 December at 13:35, with every one of its 1,973
+    mutants tried: 185 missed. They are test gaps, not defects: a box each in #621, #933,
+    #934, #936 and #941, with the list in a comment; the lane that holds the crate does it
+    with its first theme. Those of the map (38) wait for the next job and for #1047.
+  - **The queue is held since 13:35** for a quiet window of the monitor's measurements:
     `scratch/quiet-hold/hold.sh` has the lock of the queue. No build, gate, merge or agent
     in that time. When the monitor writes that the queue is free, make the file
     `scratch/quiet-hold/release`; without it the hold ends after 3 hours.
@@ -129,8 +133,8 @@ its issue, and what it found is a box.
 
 ## Announced, to be done in a later session
 
-- The pre-release (#450): on TestPyPI first, then on PyPI and GitHub, when the issues it
-  waits for close (announced on 2026-12-24; on 2026-12-26 crates.io left it, and goes with
+- The pre-release (#1045), when the owner says so: on TestPyPI first, then on PyPI and GitHub, after #450
+  (announced on 2026-12-24; on 2026-12-26 crates.io left it, and goes with
   the Rust interface, #723).
 - New repositories of `everygraph-org` (ADR 0036): `everygraph-bench` and the private
   `everygraph-research` at the F2 close; #100, #209 and #470 wait for the first.
@@ -138,7 +142,7 @@ its issue, and what it found is a box.
 
 ## Waiting on the owner's hands
 
-- **TestPyPI** (#450; the wheels are built and checked by `wheels.yml`, and the upload is
+- **TestPyPI** (#1045, no hurry; the wheels are built and checked by `wheels.yml`, and the upload is
   off): on test.pypi.org a pending publisher (project `everygraph`, owner `everygraph-org`,
   repository `everygraph`, workflow `wheels.yml`, environment `testpypi`); on GitHub the
   environment `testpypi` and the variable `PUBLISH_TO_TESTPYPI` = `true`.
