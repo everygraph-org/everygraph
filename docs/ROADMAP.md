@@ -29,7 +29,20 @@ this order are in `docs/research/review-2026-12/REPORT.md` (§ 6 the target arch
   - memory estimates monotone in the budget; a view never needs more than its parent;
   - recorded in every cell of the validation matrix: regret against the best measured
     plan, steps across budgets, and the gap to the best known implementation, like for
-    like. A large regret, a step or a gap is a finding with an issue, not a failed bar.
+    like, with the form of the graph that each row ran on.
+- **A piece is finished** when its issue says, with the proof, which of these it is: near
+  the limit (the least that the hardware and the problem allow); limited by a promise
+  (which one, and its price); not worth it (why). A piece that can still be improved is
+  not finished, and its issue says by how much and how. Work on it also stops when the
+  attempts give no gain that a user notices. A figure written as a goal is indicative: the
+  measure is the distance from the limit.
+- **A gain is protected.** The theme that brings it adds its case to the nightly gate
+  (`bench/specs/gate.toml`), or a count that the load does not change (instructions,
+  rounds, entries read). The gate runs small graphs on 4 cores, so a gain at 16 threads
+  needs a count.
+- **The common piece first.** An improvement that serves many operations goes before one
+  that serves one. What a faster program does enters if it fits an engine that is general,
+  exact, deterministic and inside its budget; else its issue says why not.
 - **Every graph, every machine.** No default rests on a few graphs or on this host. The
   validation matrix (graph families × sizes × budgets × machine shapes, REPORT § 8.1, § 8.3)
   gates every default.
@@ -49,7 +62,7 @@ this order are in `docs/research/review-2026-12/REPORT.md` (§ 6 the target arch
 | **F4 · The map** | `.egmap` freeze, selection model, layout, tile builder, viewer, edges, honest captions, static and summary export, accessibility | the map of a 10^9-edge graph built under a budget opens from a static URL |
 | **F5 · Packages and v0.1 launch** | Python 0.1 core, Arrow interop, the Rust interface, triangles and LCC on a graph that does not fit the budget, the `.eg` freeze, docs, benchmark report, showcase 1, the release: the first frozen one | the exit criteria of 0.1 below |
 | **G · Graphalytics** | the six algorithms on every official dataset, by the official rules, fully disclosed; the build's scratch within about 1–2× its output. The runs and their results are in `everygraph-bench` (ADR 0036) | every algorithm validated on every dataset; SLA failures reported |
-| **0.2 · Queries and the live map** | shortest paths, the out-of-core query path, live mode, overlays, the widget, temporal windows, DuckDB/SQL, the profile of a graph, a subgraph with its map positions for small-graph tools, notes and session history, the benchmark kit, tutorials for all ten stories, showcases 2 and 3 | each story runs from a notebook; ADR 0004's query-level test recorded on the matrix |
+| **0.2 · Queries and the live map** | the other questions on paths, the out-of-core query path, live mode, overlays, the widget, temporal windows, DuckDB/SQL, the profile of a graph, a subgraph with its map positions for small-graph tools, notes and session history, the benchmark kit, tutorials for all ten stories, showcases 2 and 3 | each story runs from a notebook; ADR 0004's query-level test recorded on the matrix |
 | **0.x · Scale** | in this order: ingest at 10^11 edges, on the compressed runs of milestone G, ids beyond 2^32, node state on disk; also many cores, NUMA and huge pages, resume inside long phases, the WDC 2012 map. PageRank and WCC first | a graph above 2^32 nodes and one of 10^11 edges run PageRank and WCC under a budget |
 | **0.x · Dynamic** | appends, merges that never change a result or the identity, carried-forward and maintained results | any merge order gives the same bits |
 | **0.x · Interfaces** | browser tier, Pyodide, MCP server, GQL bridge, NetworkX backend, local view, desktop | each interface derived from the registry |
@@ -72,6 +85,28 @@ this order are in `docs/research/review-2026-12/REPORT.md` (§ 6 the target arch
 - Every kernel has an official like-for-like comparison with the best known
   implementation, and every gap is recorded with its cause and an issue.
 - The last simplification pass found no unused or duplicated code.
+
+## The order of the work
+
+The engine comes first, then the official measurements, then the public. Nothing is
+hurried for the public, and what is found is repaired soon, by priority, not at a close.
+
+1. **Right, and inside the memory:** the list of the pre-release (#450), below.
+2. **Fast, from the common pieces:** #438 (kernel gaps), #670 (frontier per level cost) and
+   #838 (connectivity gaps), beside 1, 3 and 4.
+3. **The algorithms that people look for,** each after the common piece it builds on:
+   what is written and not exposed (#440); one path between two nodes (#1043); label
+   propagation (#65); closeness, harmonic and betweenness, then HITS and Katz (#52); the
+   spanning forest, bridges and cut nodes (#489); then the rest of #487 (catalog epic).
+   Those that no 0.1 list holds come out as `experimental` when they are ready, and 0.1
+   does not wait for them. A new algorithm is also a test of the engine: what it touches
+   beside its module and its entry is a box of #641 (one declaration per operation).
+4. **The pre-release (#450),** for a few people and with no announcement. It does not wait
+   for the speed.
+5. **The first map that a person sees** (below), beside 2 and 3.
+6. **The official measurements,** once, when the themes of 2 are finished, on this host
+   (REPORT § 8.3): #451 (F2's close), then #100 (public benchmarks).
+7. **The paper (#104), the announcement and the rest of the map,** one feature at a time.
 
 ## Order between milestones
 
@@ -145,12 +180,10 @@ the reader first; its options, words and Python arguments come last, when the la
   questions before #273) and #713 (planner evidence).
 - **At the close.** #613 (node array one allocation) goes first and alone, as a lane a
   of `docs/close.md` (it changes core's public items); #621 (mutation audit of ids)
-  with the ingest boxes of #866; then #451 (F2's close).
-- **Frozen until the close** (the label `later`): the arms that close a gap to the best
-  known implementation, #438 (kernel gaps), #670 (frontier per level cost) and
-  #838 (connectivity gaps; the close records each gap with these as its issue);
-  #714 (rest of Parquet), #879 (build cells for every validation graph),
-  #520 (relations at scale) and #835 (bounds audited).
+  with the ingest boxes of #866; then #451 (F2's close), whose official window waits for
+  the speed themes.
+- **Frozen until the close** (the label `later`): #714 (rest of Parquet), #879 (build
+  cells for every validation graph), #520 (relations at scale) and #835 (bounds audited).
 
 ## F3's and F4's lanes
 
@@ -175,15 +208,17 @@ written in full below.
 first form, also for graphs of 0, 1 and 2 nodes, then #302, then `everygraph map` and
 `everygraph open` (#722), then the links of a small graph (#73's first box). After it, one
 feature at a time: the panel of a node, the search, the links of the selection, the
-colours, `g.map()`, the shared page. #69, #71 and #302 can start now; no approval is
+colours, `g.map()`, the shared page. Each works on any graph and appears from what the
+graph has. #69, #71 and #302 can start now; no approval is
 missing, and the one preview still to draw is that of the small graph.
 
 - **What F4 shares with F2.** Nothing but the Entry points lane's crates. The Map and
   Viewer lanes read the engine's crates and change none: the layout and the tile builder
   are functions of `everygraph-map`, called by #722; their entries in the registry come
   with #1034. The Viewer
-  lane compiles no Rust, so it runs beside F2's builders; the Map lane takes a builder
-  slot when one is free, before F2's later lanes, since the map is the longest chain.
+  lane compiles no Rust, so it runs beside F2's builders. The Map lane takes a free
+  builder slot before F2's later lanes until the first map is out; after it, only when no
+  engine lane waits for one.
 - **The map opens before its format freezes.** #722 comes before #459, because real maps
   opened by users show what is wrong in the bytes before they cannot change. A file for
   sharing (#75) comes after it: once it is on other people's hosts, we cannot rewrite it.
@@ -219,8 +254,8 @@ Beside it, and needed before the release:
 
 - the pre-release: #450 waits for the issues of its list, of which the Ingest lane has the
   longest queue: #632 (text as written), then #33 (Parquet) ─► #1025 (data in memory);
-- the freeze of `.eg`: #450 and #451 (F2's close, which holds #984, #834, #752, #839 and
-  #439) ─► #273 (`.eg` freeze) ─► #467;
+- the freeze of `.eg`: #450 and #451 (F2's close, which holds #984, #834, #752, #839,
+  #439, and the speed themes #438, #670 and #838) ─► #273 (`.eg` freeze) ─► #467;
 - the engine after the pre-release, for F2's exit: #444 (pass counts) ─► #434 (memory
   given back, residency) ─► #447 (adaptation); #440 (kernels exposed), #448 (frontier out
   of core) and #435 (directed streams) ─► #54 (determinism CI) and #53 (no-OOM CI); #840
