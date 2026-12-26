@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Everygraph style — a small graph with its links (preview)</title>
+<title>Everygraph style — a small graph with its links (preview, approved 2026-12-26)</title>
 <!--
   STYLE PREVIEW — NOT PRODUCT CODE. Issue #73 (its first box), for the first map that a person sees.
   Invented graphs, laid out by the engine's own layout (viewer-assets/small-graphs-data.js). Colours and sizes come
@@ -48,7 +48,7 @@ td.n, th.n { text-align: right; font-family: var(--font-mono); }
 <body>
 <main>
 <h1>A small graph with its links</h1>
-<p class="muted">For the first map that a person sees (#73, #71, #69). The approved map draws links for the selection only. On a graph of 34 nodes that is a picture of circles. This page asks how a small graph shows its links with nothing selected. The graphs are invented, of three kinds; their places are those of the engine's own layout. Click a node to select it; click it again to go back.</p>
+<p class="muted">Approved on 2026-12-26: the A forms. For the first map that a person sees (#73, #71, #69). The approved map draws links for the selection only. On a graph of 34 nodes that is a picture of circles. This page draws how a small graph shows its links with nothing selected. The graphs are invented, of three kinds; their places are those of the engine's own layout. Click a node to select it; click it again to go back.</p>
 
 <h2>The same drawing, three kinds of graph</h2>
 <p>The drawing follows what the graph has. No word of one field is in it: the names of nodes and of measures come from the file.</p>
@@ -99,11 +99,11 @@ td.n, th.n { text-align: right; font-family: var(--font-mono); }
 <figure><div class="canvas" data-g="flows" data-strip="Distance is not a measurement · 41 nodes · all 135 links drawn"></div>
 <figcaption><b>C. No sign.</b> The quietest; but a directed graph looks like one that is not.</figcaption></figure>
 <figure><div class="canvas" data-g="flows" data-dir="arrow" data-w="1" data-strip="Distance is not a measurement · 41 nodes · all 135 links drawn · width: tonnes"></div>
-<figcaption><b class="star">A together with the amounts</b> of L4. A link that is too short on the screen gets its arrowhead when one zooms in or selects.</figcaption></figure>
+<figcaption><b class="star">A together with the amounts</b> of L4, at most 3 px at rest, so that the arrowheads and the names stay in front. A link that is too short on the screen gets its arrowhead when one zooms in or selects.</figcaption></figure>
 </div>
 
 <h2>L4. Amounts and repeated edges</h2>
-<div class="ask"><b>L4 — a pair with a weight, or with many edges.</b> A: one line for each pair (and direction), from 1 to 5 px wide by the square root of its amount: the sum of the weight column, else the number of edges. B: one line for each edge, side by side. C: one line of 1 px; the amount is only in the panel.</div>
+<div class="ask"><b>L4 — a pair with a weight, or with many edges.</b> A: one line for each pair (and direction), its width by the square root of its amount (the sum of the weight column, else the number of edges): 1 to 3 px at rest, 1 to 5 px in a selection. B: one line for each edge, side by side. C: one line of 1 px; the amount is only in the panel.</div>
 <div class="pair">
 <figure><div class="canvas" data-g="events" data-dir="arrow" data-w="1" data-strip="Distance is not a measurement · 60 nodes · all 262 links drawn · width: edges"></div>
 <figcaption><b class="star">A. One line, its width the amount.</b> <span class="muted">Reason: it is how the engine counts a pair, and the strong links show at once. The legend names the measure as the file does.</span></figcaption></figure>
@@ -153,11 +153,11 @@ td.n, th.n { text-align: right; font-family: var(--font-mono); }
 <figure><div class="canvas" data-g="star60" data-strip="Distance is not a measurement · 61 nodes · all 60 links drawn"></div>
 <figcaption><b>One node linked to all, 61 nodes.</b> The node at the centre of the links is found by its lines and has its name first: names go to the most connected nodes.</figcaption></figure>
 <figure><div class="canvas" data-g="star300" data-strip="Distance is not a measurement · 301 nodes · all 300 links drawn"></div>
-<figcaption><b>The same with 301 nodes.</b> The layout cuts the group into parts to keep it readable (dashed, as approved). <span class="muted">The hub is in one of the parts and not in the middle: that is the layout's, not of this page, and a point for its next study.</span></figcaption></figure>
+<figcaption><b>The same with 301 nodes.</b> The layout cuts the group into parts to keep it readable (dashed, as approved). <span class="muted">The hub is in one of the parts and not in the middle: that is the layout's, and #1047 decides it before the first map.</span></figcaption></figure>
 </div>
 
 <h2>What the map file must hold</h2>
-<p>Three of the recommended forms need something that the file does not write today. It is not frozen, so this is decided with the builder (#69), before its code.</p>
+<p>Three of the recommended forms need something that the file does not write today. It is not frozen, so they come in with the builder (#69), before its code.</p>
 <table>
 <tr><th>For</th><th>Today (<code>docs/spec/egmap.md</code> § 5.3)</th><th>Needed</th></tr>
 <tr><td>L3 A, the direction</td><td><code>adjacency.dir</code> is reserved and not written</td><td>Written for a graph that starts with its links drawn. For a larger one its size is measured with the encoding of the links, first box of #69</td></tr>
@@ -204,7 +204,7 @@ function draw(el) {
   };
   if (links) for (const pass of sel < 0 ? [0] : [0, 1]) for (const [a, b, w] of d.l) {
     const on = sel >= 0 && (a === sel || b === sel); if (sel >= 0 && on !== !!pass) continue;
-    const rel = Math.sqrt((w || 1) / mx), wide = on ? 1 + 7 * rel : o.w ? 1 + 4 * rel : +(o.lw || 1), op = sel < 0 ? base : on ? .55 : base * .35;
+    const rel = Math.sqrt((w || 1) / mx), wide = on ? 1 + 4 * rel : o.w ? 1 + 2 * rel : +(o.lw || 1), op = sel < 0 ? base : on ? .55 : base * .35;
     if (o.multi) { for (let q = 0; q < (w || 1); q++) s += line(a, b, 1, base, .08 + .03 * q); continue; }
     s += line(a, b, on && !o.w ? 2 : wide, op, .16);
   }
