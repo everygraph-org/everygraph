@@ -97,8 +97,9 @@ hurried for the public, and what is found is repaired soon, by priority, not at 
 
 1. **Right, and inside the memory:** the list of #450 (ready for a person's own data),
    below.
-2. **Fast, from the common pieces:** #438 (kernel gaps), #670 (frontier per level cost) and
-   #838 (connectivity gaps), beside 1, 3 and 4.
+2. **Fast, from the common pieces:** the speed themes (below), beside 1, 3 and 4. What
+   serves every operation goes first: how a list is found and read (#1049), and how the
+   rows of an input enter (#1050).
 3. **The algorithms that people look for,** each after the common piece it builds on:
    what is written and not exposed (#440); one path between two nodes (#1043); label
    propagation (#65); closeness, harmonic and betweenness, then HITS and Katz (#52); the
@@ -151,14 +152,15 @@ by path where another lane holds the crate in review. A finished block leaves it
 and the others keep their numbers.
 
 **First, the list of #450:** what a person meets who tries the engine on their own data.
-It is short, and does not wait for the rest of F2: a calculation stops and speaks, a slow run says so, the memory asked is the memory taken, a file is read as it is
-written, the data that is already in memory is accepted, and the words are right.
+It is short, and does not wait for the rest of F2: a calculation stops and speaks, a
+slow run says so, the memory asked is the memory taken, a file is read as it is written,
+the data that is already in memory is accepted, and the words are right.
 
 | Lane | Effort | Crates and locks | Blocks of the first list, in order |
 |---|---|---|---|
 | Engine | high | `everygraph-core`, `everygraph-engine` (`engine-run`, `planner` from block 2), `everygraph-kernels` (`edge-map`), `everygraph-py` | 1. #719 (Ctrl-C and the running line) [`everygraph-host`, and one arm of `everygraph-cli`]. 2. #1021 (a file read again is said; the threads and the two counts of a run that counts first; it waits for #316) with #1024 (the rows and refusals of the operations) [`everygraph-host`, `everygraph-cli`; `everygraph-community` by path, after #316]. 3. #874 (opening planned) [by path: io's `storage.rs` and `table.rs`, ingest's `graph.rs`] |
-| Community | xhigh | `everygraph-community` | 1. #316 (the memory of communities) |
-| Ingest | high | `everygraph-ingest`, `ingest-dict` | 1. #632 (text as written) with #282 (columns and invalid rows) and #512 (files that are no table) [by path `crates/everygraph-cli/src/ingest.rs`, `crates/everygraph-py/src/read.rs`, `crates/everygraph-engine/src/planner/build/document.rs`, and the words in `everygraph-host`]. 2. #33 (Parquet) with #1022 (disk checks and true figures) and #1023 (input name, major version 0) [`everygraph-format` with `eg-format`; `crates/everygraph-engine/src/planner/build/` by path]. 3. #1025 (data in memory in Python) [`everygraph-py`] |
+| Community | xhigh | `everygraph-community` | 1. #316 (the memory of communities) [`crates/everygraph-core/src/par.rs` by path, for its tasks handed out one at a time, when #719 has merged] |
+| Ingest | high | `everygraph-ingest`, `ingest-dict` | 1. #632 (text as written) with #282 (columns and invalid rows) and #512 (files that are no table) [by path `crates/everygraph-cli/src/ingest.rs`, `crates/everygraph-py/src/read.rs`, `crates/everygraph-engine/src/planner/build/document.rs`, and the words in `everygraph-host`]. 2. #1050 (the input as columns), the door that the next two use. 3. #33 (Parquet) with #1022 (disk checks and true figures) and #1023 (input name, major version 0) [`everygraph-format` with `eg-format`; `crates/everygraph-engine/src/planner/build/` by path]. 4. #1025 (data in memory in Python) [`everygraph-py`] |
 | Command line | high | `everygraph-cli` (`cli-run`, `cli-output`), `everygraph-host` | 1. #833 (right words) with #837 (faithful export) [by path the planner's `mod.rs` and `document.rs`, the help of `everygraph-kernels` and the words of `everygraph-py`] |
 | Evidence and release | medium | the workflows, `bench/`, `docs/` | 1. #852 (the default budget on three systems). 2. #450 (the package and its trial by profiles), when its list is closed |
 
@@ -168,12 +170,31 @@ start together. #833 with #837 is the fourth. It needs the command line and
 the reader first; its options, words and Python arguments come last, when the lanes of
 #719 and #833 have merged or are in review.
 
+**The speed themes** go on beside that list, in the same lanes: a crate has one owner,
+and this table gives the place of each theme in the queue of its crates. The widest gap
+of the engine is the ingest, so #1050 and #439 do not slip to the end.
+
+| Lane | Effort | Crates and locks | Speed themes, in order |
+|---|---|---|---|
+| Reading | xhigh for #1049, then high | `everygraph-kernels` (`edge-map`), `everygraph-format` (`eg-format`) | 1. #1049 (short lists). Its measurement and its ADR come first and touch no code of the product; its code waits for #719, and takes the writer of the ingest by path if the bytes change. 2. #438 (scans) with #670 (rounds) |
+| Kernels, file by file | high | `everygraph-kernels` by path | 1. #1038 (SSSP and k-core) with #838 (components, strong components, triangles), after #719 and before the code of #1049. 2. #1054 (threads and places), after #1049 [`planner`]. 3. #1051 (identifiers walked), when the ingest's lane is in review [`ingest-dict`, and by path `everygraph-cli` and `everygraph-py`] |
+| Ingest | high | as above | 1. #1050 (the input as columns), between #632 and #33. 2. #439 (no step on one thread, and Friendster), after #1049. 3. #1026 (Parquet's speed) |
+| Community | xhigh | as above | 1. #316, which holds the quotient in one pass and the tasks one at a time. 2. After #302: #1052 (the cost of the map tree) [`crates/everygraph-core/src/memory/` by path] |
+| Map | high | `everygraph-map` | 1. #1047 (small graphs), after #69. 2. #1053 (the layout's lanes) |
+
+- **#1049 is an open choice** between new bytes for the short lists and a better reader of
+  today's. Its ADR closes it, by one measurement of both, before the freeze (#273). What
+  follows from it: no cursor and no decoded copy for scans with the first, no change of
+  the format with the second.
+- **Each theme brings** the count that protects its gain, the same results on the
+  determinism grid, and the class of its piece at the end ("How work is accepted").
+
 **Then, F2's exit.**
 
 | Lane | Effort | Crates and locks | Blocks after the first list, in order |
 |---|---|---|---|
-| Engine | high | as above | 1. #444 (pass counts) with #448 (frontier out of core), #1038 (SSSP's small rounds), #298 (kernel memory bounds) and the driver of #641 (one declaration per operation); the lab arm of #448 runs in the queue before. 2. #1028 (a stop's cause and bound) with the rest of #440 (kernels exposed). 3. #435 (directed streams) with #65 (label propagation) [the format's `adjacency/`]. 4. #434 (memory given back, read mode and residency) [`everygraph-core`, `pages`]. 5. #447 (adaptation) with #585 (read advice) (its words need a preview first). 6. #840 (queries on nodes), then #1037 (views) after the view rule of #834 (representation measurements) [`everygraph-query`, `everygraph-cli`] |
-| Ingest | high | as above | 1. #984 (two types of node) [`eg-format`, `everygraph-cli`, `everygraph-py` and `everygraph-query` by path]. 2. #439 (product ingest) with #752 (identifier sketch per bin), its builds in the queue. 3. #839 (property columns round trip) [`eg-format`]; its edge-type option needs a preview first. 4. #1026 (Parquet's speed) |
+| Engine | high | as above | 1. #444 (pass counts) with #448 (frontier out of core), #298 (kernel memory bounds) and the driver of #641 (one declaration per operation); the lab arm of #448 runs in the queue before. 2. #1028 (a stop's cause and bound) with the rest of #440 (kernels exposed). 3. #435 (directed streams) with #65 (label propagation) [the format's `adjacency/`]. 4. #434 (memory given back, read mode and residency) [`everygraph-core`, `pages`]. 5. #447 (adaptation) with #585 (read advice) (its words need a preview first). 6. #840 (queries on nodes), then #1037 (views) after the view rule of #834 (representation measurements) [`everygraph-query`, `everygraph-cli`] |
+| Ingest | high | as above | 1. #984 (two types of node) [`eg-format`, `everygraph-cli`, `everygraph-py` and `everygraph-query` by path]. 2. #439 (product ingest) with #752 (identifier sketch per bin), its builds in the queue, after #1049. 3. #839 (property columns round trip) [`eg-format`]; its edge-type option needs a preview first. 4. #1026 (Parquet's speed) |
 | Storage | high | `everygraph-io`, `everygraph-core` (`pages`), `everygraph-format` (`eg-format`), `everygraph-memtest`, `everygraph-bench` | 1. #566 (cgroup monitor) with #442 (`unsafe` review), the reserve of #851 and the load-sensitive tests of #866 (test suite time) [by path `crates/everygraph-cli/src/ingest.rs` and `run.rs`]. 2. #296 (a stop before the system kills), after #1028. 3. #41 (`verify`) with what is left of #936. 4. #53 (no-OOM CI) [`memtest-ops`, `ci-yml`], after #434 |
 | Command line | high | as above | 1. #1027 (the last words of plans and refusals) with #617 (written pages) |
 | Tools and evidence | medium; a small fix is the coordinator's | `tools/`, the workflows, `everygraph-determinism`, `everygraph-oracle`, `everygraph-bench` when Storage does not hold it | 1. The oracle's nightly suite, a box of #866. 2. #525 (matrix extensions). 3. #54 (determinism CI) |
@@ -204,9 +225,9 @@ written in full below.
 
 | Lane | Effort | Crates and locks | Blocks, in order |
 |---|---|---|---|
-| Map (F4) | high, xhigh for the freeze; tier 2 review | `everygraph-map`, `tools/egmap.py`, `tools/check_egmap_readers.py`, `docs/spec/egmap.md` | 1. #69 (tile builder), then #1047 (the places of a small graph) [`everygraph-community` by path, `map/split.rs`, after #316], then #1031 (layers, names and the measurements of the freeze) with #70 (search index). 2. #459 (`.egmap` freeze), after #1031, the Viewer's block 1 and the Entry points' block 1. 3. #196 (summary export), on the names that the spec reserves, and the export of #75 (static export). 4. #1034 (the whole map planned as one, Friendster) |
+| Map (F4) | high, xhigh for the freeze; tier 2 review | `everygraph-map`, `tools/egmap.py`, `tools/check_egmap_readers.py`, `docs/spec/egmap.md` | 1. #69 (tile builder), then #1047 (the places of a small graph) [`everygraph-community` by path, `map/split.rs`, after #316], then #1031 (layers, names and the measurements of the freeze) with #70 (search index). 2. #459 (`.egmap` freeze), after #1031, the Viewer's block 1 and the Entry points' block 1. 3. #196 (summary export), on the names that the spec reserves, and the export of #75 (static export). 4. #1034 (the whole map planned as one, Friendster). 5. #1053 (the layout's lanes) |
 | Viewer (F4) | high; tier 2 review of the reader, the coordinator's read of the rest | `viewer/`, a TypeScript package and no crate; `design/system/` by path | 1. #71 (viewer core), on the fixture maps of `everygraph-map`. 2. The first box of #73 (the links of a small graph), after #722. 3. #72 (viewer UX), after #70. 4. The rest of #73 with the structure layer of #197 (non-visual navigation) and the probes of #77 (performance and accessibility). 5. #1032 (hostile files, lost context, embedding). 6. #78 (honest map), after #456 and #459. 7. The page and the recipes of #75 |
-| Community (F3; F4 needs its first block) | high, xhigh for block 5; tier 2 review | `everygraph-community`, after F2's #316 (the memory of communities); `eg-format` by the path `docs/spec/eg-communities.md` in block 1 | 1. #302 (weights and repeated pairs in the map tree), which #722 and #281 wait for. 2. #61 (quality protocol) with #455 (quality mode, iterations, stopping rule). 3. #456 (level strength), r3 E5 in the queue first. 4. #280 (Friendster's tree and layout). 5. #60 (out-of-core Leiden), after #434 (memory given back, residency). 6. #259 (performance pass) |
+| Community (F3; F4 needs its first block) | high, xhigh for block 6; tier 2 review | `everygraph-community`, after F2's #316 (the memory of communities); `eg-format` by the path `docs/spec/eg-communities.md` in block 1 | 1. #302 (weights and repeated pairs in the map tree), which #722 and #281 wait for. 2. #1052 (the cost of the map tree). 3. #61 (quality protocol) with #455 (quality mode, iterations, stopping rule). 4. #456 (level strength), r3 E5 in the queue first. 5. #280 (Friendster's tree and layout). 6. #60 (out-of-core Leiden), after #434 (memory given back, residency). 7. #259 (performance pass) |
 | Quality (F3) | high | `oracle/` (Python), `bench/specs/` and a workflow of its own; no crate | The references and the workflow of #61 (the registry entry it measures exists) |
 | Communities in Python (F3) | medium | `everygraph-py`, `everygraph-community`, when no other lane holds them | #281 (communities kept in the file and read by level), after #302 and #1024 |
 | Entry points (F4) | high | `everygraph-cli` with `cli-run` and `cli-output`, `everygraph-py`, `everygraph-host`; when F2's lanes do not hold them | 1. #722 (`map` and `open` on the command line), after #69, #71, #302 and #1047. 2. #1033 (`g.map()`), after #1031. 3. The option and the method of #75. 4. #1039 (a selection as code), after #72 |
@@ -266,9 +287,11 @@ The longest chain of open issues that each wait for the one before is the map's:
 Beside it, and needed before the release:
 
 - the engine for a person's own data: #450 waits for the issues of its list, of which the Ingest lane has the
-  longest queue: #632 (text as written), then #33 (Parquet) ─► #1025 (data in memory);
-- the freeze of `.eg`: #450 and #451 (F2's close, which holds #984, #834, #752, #839,
-  #439, and the speed themes #438, #670 and #838) ─► #273 (`.eg` freeze) ─► #467;
+  longest queue: #632 (text as written) ─► #1050 (the input as columns) ─► #33
+  (Parquet) ─► #1025 (data in memory);
+- the freeze of `.eg`: #1049 (the form of the short lists), #450 and #451 (F2's close,
+  which holds #984, #834, #752, #839, #439 and the other speed themes) ─► #273 (`.eg`
+  freeze) ─► #467;
 - the engine after that list, for F2's exit: #444 (pass counts) ─► #434 (memory
   given back, residency) ─► #447 (adaptation); #440 (kernels exposed), #448 (frontier out
   of core) and #435 (directed streams) ─► #54 (determinism CI) and #53 (no-OOM CI); #840
