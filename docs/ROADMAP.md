@@ -204,24 +204,26 @@ written in full below.
 
 | Lane | Effort | Crates and locks | Blocks, in order |
 |---|---|---|---|
-| Map (F4) | high, xhigh for the freeze; tier 2 review | `everygraph-map`, `tools/egmap.py`, `tools/check_egmap_readers.py`, `docs/spec/egmap.md` | 1. #69 (tile builder), then #1031 (layers, names and the measurements of the freeze) with #70 (search index). 2. #459 (`.egmap` freeze), after #1031, the Viewer's block 1 and the Entry points' block 1. 3. #196 (summary export), on the names that the spec reserves, and the export of #75 (static export). 4. #1034 (the whole map planned as one, Friendster) |
+| Map (F4) | high, xhigh for the freeze; tier 2 review | `everygraph-map`, `tools/egmap.py`, `tools/check_egmap_readers.py`, `docs/spec/egmap.md` | 1. #69 (tile builder), then #1047 (the places of a small graph) [`everygraph-community` by path, `map/split.rs`, after #316], then #1031 (layers, names and the measurements of the freeze) with #70 (search index). 2. #459 (`.egmap` freeze), after #1031, the Viewer's block 1 and the Entry points' block 1. 3. #196 (summary export), on the names that the spec reserves, and the export of #75 (static export). 4. #1034 (the whole map planned as one, Friendster) |
 | Viewer (F4) | high; tier 2 review of the reader, the coordinator's read of the rest | `viewer/`, a TypeScript package and no crate; `design/system/` by path | 1. #71 (viewer core), on the fixture maps of `everygraph-map`. 2. The first box of #73 (the links of a small graph), after #722. 3. #72 (viewer UX), after #70. 4. The rest of #73 with the structure layer of #197 (non-visual navigation) and the probes of #77 (performance and accessibility). 5. #1032 (hostile files, lost context, embedding). 6. #78 (honest map), after #456 and #459. 7. The page and the recipes of #75 |
 | Community (F3; F4 needs its first block) | high, xhigh for block 5; tier 2 review | `everygraph-community`, after F2's #316 (the memory of communities); `eg-format` by the path `docs/spec/eg-communities.md` in block 1 | 1. #302 (weights and repeated pairs in the map tree), which #722 and #281 wait for. 2. #61 (quality protocol) with #455 (quality mode, iterations, stopping rule). 3. #456 (level strength), r3 E5 in the queue first. 4. #280 (Friendster's tree and layout). 5. #60 (out-of-core Leiden), after #434 (memory given back, residency). 6. #259 (performance pass) |
 | Quality (F3) | high | `oracle/` (Python), `bench/specs/` and a workflow of its own; no crate | The references and the workflow of #61 (the registry entry it measures exists) |
 | Communities in Python (F3) | medium | `everygraph-py`, `everygraph-community`, when no other lane holds them | #281 (communities kept in the file and read by level), after #302 and #1024 |
-| Entry points (F4) | high | `everygraph-cli` with `cli-run` and `cli-output`, `everygraph-py`, `everygraph-host`; when F2's lanes do not hold them | 1. #722 (`map` and `open` on the command line), after #69, #71 and #302. 2. #1033 (`g.map()`), after #1031. 3. The option and the method of #75. 4. #1039 (a selection as code), after #72 |
+| Entry points (F4) | high | `everygraph-cli` with `cli-run` and `cli-output`, `everygraph-py`, `everygraph-host`; when F2's lanes do not hold them | 1. #722 (`map` and `open` on the command line), after #69, #71, #302 and #1047. 2. #1033 (`g.map()`), after #1031. 3. The option and the method of #75. 4. #1039 (a selection as code), after #72 |
 
 **The first map that a person sees** comes before the rest of F4: #71 and #69, also for
-graphs of 0, 1 and 2 nodes, then #302, then `everygraph map` and `everygraph open` (#722),
-then the links of a small graph (#73's first box). It is the product and not a prototype:
-what is limited is the number of its functions, never their quality. The reader, the
-tiles, the structure of the package and the drawing are the final ones, with their tests,
-and a basic choice is made before the code that rests on it: the viewer's ADR (#71), the
-encoding of the links (#69), the directed weights of the stored tree (#302). After it, one
-feature at a time, the ones that make the most sense first: the panel of a node, the
-search, the links of the selection, the colours, `g.map()`, the shared page. Each works on
-any graph and appears from what the graph has. #69, #71 and #302 can start now; no approval
-is missing, and the one preview still to draw is that of the small graph.
+graphs of 0, 1 and 2 nodes, the places of a small graph (#1047), then #302, then
+`everygraph map` and `everygraph open` (#722), then the links of a small graph (#73's
+first box). It is the product and not a prototype: what is limited is the number of its
+functions, never their quality. The reader, the tiles, the structure of the package and
+the drawing are the final ones, with their tests, and a basic choice is made before the
+code that rests on it: the viewer's ADR (#71), the encoding of the links and what each
+one carries (#69), the places of a small graph (#1047), the directed weights of the
+stored tree (#302). After it, one feature at a time, the ones that make the most sense
+first: the panel of a node, the search, the links of the selection, the colours,
+`g.map()`, the shared page. Each works on any graph and appears from what the graph has.
+#69, #71 and #302 can start now, and no approval or preview is missing (a small graph:
+`design/preview/style/small-graphs.html`).
 
 - **What F4 shares with F2.** Nothing but the Entry points lane's crates. The Map and
   Viewer lanes read the engine's crates and change none: the layout and the tile builder
@@ -254,7 +256,7 @@ is missing, and the one preview still to draw is that of the small graph.
 The longest chain of open issues that each wait for the one before is the map's:
 
 ```
-#69 (tile builder), #71 (viewer core), #302 (weights in the map tree)
+#69 (tile builder), #71 (viewer core), #302 (weights in the map tree), #1047 (small graphs)
   ─► #722 (`map` and `open`), with #1031 (layers and measurements)
   ─► #459 (`.egmap` freeze), with #1033 (`g.map()`), #1032 (embedding), #196 (summary)
   ─► #75 (static export) ─► #462 (F4's close) ─► #467 (0.1 acceptance)
