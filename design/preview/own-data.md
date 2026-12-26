@@ -267,28 +267,39 @@ file of edges.
 - The names that NetworkX has and we call otherwise: `connected_components`,
   `core_number`, `louvain_communities`, `single_source_shortest_path_length`, `degree`.
 
-## D9. A graph file of a pre-release
+## D9. A graph file of another version
 
-> **D9 — what 0.1 says of it.**
+> **D9 — what a version says of a file that it does not read.** (Amended on 2026-12-26: no
+> release freezes the format, so this holds for every version, not for the pre-releases
+> alone.)
 > ★ **A.** It is refused with the reason and the way. It cannot name the input: only the
-> first bytes of the file keep their place in every version. *The bytes of a pre-release
-> are not frozen, and a guess could give another graph.*
+> first bytes of the file keep their place in every version. *A guess could give another
+> graph.*
 
 ```text
-error: Cannot read t.eg: a pre-release of Everygraph wrote it.
+error: Cannot read t.eg: an earlier version of Everygraph wrote it.
 
-  Version 0.1 and later do not read the files of the pre-releases.
+  The file has format 0.3, and this version reads format 0.4 only.
 
   Ways forward:
-    read the input again    with everygraph ingest
+    build it again    from your data, with everygraph ingest
 
 Nothing was changed.
 ```
 
-`info` and `eg.open` of a pre-release say it before anyone relies on the file:
+A file of a later version says `a later version of Everygraph wrote it`, and has one more
+way, the first:
 
 ```text
-  format    pre-release: version 0.1 will not open this file; keep the input
+  Ways forward:
+    update            Everygraph, to the version that wrote the file
+    build it again    from your data, with everygraph ingest
+```
+
+`info` and `eg.open` say it before anyone relies on the file:
+
+```text
+  format    0.4: a later version may not open this file; keep your data
 ```
 
 ---
@@ -305,4 +316,4 @@ Nothing was changed.
 | D6 files that are not a table of edges | refused before the read, by name |
 | D7 what the read changed | one line under the result for each |
 | D8 data in memory | `eg.read(table)`, `eg.from_edges`, `eg.from_networkx`; "did you mean" |
-| D9 a graph file of a pre-release | said by `info`, refused by 0.1 |
+| D9 a graph file of another version | refused with both formats and the way; `info` says it before |

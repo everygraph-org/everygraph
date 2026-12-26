@@ -12,7 +12,7 @@ constant covers every operation. It cannot hold a scalar, a table of pairs, a hi
 or a top-k list, so each operation that needs one invents its own shape, and an upgrade
 of one algorithm changes the cache key of all (r11 § 3.1 fact 9, code read). The `.eg`
 results section (`docs/spec/eg-container.md` § 6) and the Python types bind whatever is
-decided, so it must be decided before the `.eg` freeze (#273) and 0.1.
+decided, so it is decided before the operations are built on it.
 
 Production systems fix the schema of a result from the parameters alone, before the run:
 Polars' field function, DuckDB's bind step. NetworKit puts ranking and top-k once on the
@@ -80,8 +80,8 @@ would read it.
 - #419 (result model) builds it, takes #248's run facts, and moves every result of the
   registry to it, in the stored form of `eg-container.md` § 6; a result written before
   is listed and never served. Results with parts (the hierarchy and the map of
-  `eg-communities.md`) keep typed values (kind 10) until the `.eg` freeze (#273, in F5)
-  fixes the stored form and decides whether they move to columns.
+  `eg-communities.md`) keep typed values (kind 10) until #1059 decides, by a
+  measurement, whether they move to columns.
 - `docs/api-sketch.md` describes results by domain and schema; the Python `Table` and the
   CLI's table output read the schema from the registry.
 - A derived result names the results it was computed from, by key and section hash
@@ -91,8 +91,8 @@ would read it.
 
 - An operation's result cannot be stated as columns over one of the five domains (a
   result whose shape depends on the data in a way the parameters cannot declare): the
-  model gains a domain, by an amendment, before the `.eg` freeze if possible.
+  model gains a domain, by an amendment.
 
 ## Closed by
 
-#273 (the `.eg` freeze fixes the stored form).
+#1059 (one stored form of every kept result).

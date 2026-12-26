@@ -1,6 +1,6 @@
 # The layout of a map tree: layout, version 1
 
-Status: specification for 0.1, not frozen until the `.eg` freeze (#273). Implemented by
+Status: specification, not frozen (`eg-container.md`, "Status"). Implemented by
 `crates/everygraph-map/src/layout/`. A **layout** gives a disc to every region of a map
 tree (`eg-communities.md` § 6) and to every node, nested (DESIGN D17, ADR 0017).
 
