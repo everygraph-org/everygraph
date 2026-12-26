@@ -313,15 +313,16 @@ word a line:
 
 **Decided 2026-12-26** (#1021). Most operations know their memory before they start. The
 communities learn it in two steps: the run counts its first quotient graph (the graph
-whose nodes are the communities) after half of its time or more, and the second one close
-to its end. After the first count one size is still open: it is at most the first, and
-often a tenth of it. An ingest has the same case at its identifiers (P-22).
+whose nodes are the communities) after about half of its time, and the second one late:
+at 86 to 95 % of the run on Friendster. After the first count one size is still open. It
+is at most the first; on five graphs it was a tenth to a half of it (#316). An ingest has
+the same case at its identifiers (P-22).
 
 > **R8 — what is said at the first count.**
 > ★ **A.** A refusal only when what is counted does not fit, with the safe budget first.
 > When it fits and the safe budget does not, the run goes on and a warning says it at
-> that moment. *Who copies the first line comes to the end, and a refusal close to the
-> end surprises nobody.*
+> that moment. *Who copies the first line comes to the end, and a late refusal surprises
+> nobody.*
 
 The first count does not fit:
 
@@ -329,8 +330,7 @@ The first count does not fit:
 ✗ Not enough memory to go on.
 
   communities needs at least 31 GB, now its first quotient graph is counted. The
-  size of the second is known only close to the end of the run. The budget is
-  24 GB.
+  size of the second is known only late in the run. The budget is 24 GB.
 
   Ways forward:
     --memory 51GB           enough, whatever the size of the second
@@ -342,7 +342,7 @@ Nothing was changed.
 It fits, and the run may still need more:
 
 ```text
-! communities may need more than its budget, close to the end of the run.
+! communities may need more than its budget, late in the run.
 
   It needs at least 31 GB, now its first quotient graph is counted, and at most
   51 GB, by the size of the second. The budget is 40 GB.
@@ -370,8 +370,8 @@ The plan says it before the run:
 
 ```text
   fits     8.1 GB of 40.0 GB budget (--memory) to count the first quotient
-           graph, then up to 104 GB: decided once it is counted, and again at the
-           second
+           graph, then up to 104 GB: decided once it is counted, and again at
+           the second
 ```
 
 - A run with the first way comes to its end on the threads that it takes with it.
