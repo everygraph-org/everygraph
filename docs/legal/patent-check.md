@@ -26,7 +26,7 @@ prior art against later filings by anyone. Uncharted's code is archived: `apertu
 
 | Patent | Owner | What the independent claims require (summarised) | Present in our design? |
 |---|---|---|---|
-| US 9,299,176 B2 "Visualizing large graphs" (filed 2013-11-19; estimated expiry about 2034) | Microsoft (GraphMaps) | Zoom levels assigned to vertices so that the most important ones fill each region up to a prescribed maximum; zoom levels assigned to "rails" (shared curve segments standing for edges); rendering what intersects the viewport at or below the current zoom | Viewport rendering by zoom level: yes. A per-region quota of nodes ranked by importance: only where tiles pick the top-k entities under a budget (labels, omitted entities). Rails: no — edges are drawn for the selection only. Community hierarchy and aggregates are not part of these claims. |
+| US 9,299,176 B2 "Visualizing large graphs" (filed 2013-11-19; estimated expiry about 2034) | Microsoft (GraphMaps) | Zoom levels assigned to vertices so that the most important ones fill each region up to a prescribed maximum; zoom levels assigned to "rails" (shared curve segments standing for edges); rendering what intersects the viewport at or below the current zoom | Viewport rendering by zoom level: yes. A per-region quota of nodes ranked by importance: only where tiles pick the top-k entities under a budget (labels, omitted entities). Zoom levels for edges: since 2026-12-26 each link has a zoom from which it shows (ADR 0040); the viewer computes it from exact amounts and the room on the screen, and the file does not hold it. Shared curve segments: no, each link or band is one curve of its own. Community hierarchy and aggregates are not part of these claims. |
 | US 11,030,249 B2 and continuation US 11,748,412 B2 (provisional 2018-10-01; estimated expiry about 2039) | Palo Alto Networks | A tree of levels of tiles over data points, with a maximum number of points per tile tied to a client resource; a manifest giving the number of points in each tile, sent to the client; tile requests chosen from the manifest | A tile pyramid with an index in one file: yes in kind (PMTiles). Per-tile caps: yes, as byte and entity budgets. A manifest of per-tile point counts sent to the client, levels chosen from client resources, sampling ratios: not in the design. Not specific to graphs. |
 | US 8,823,709 B2 (provisional 2007-11-01; estimated expiry about 2031) | eBay | Nodes that are search queries on a host site, clusters of search results, image tiles per zoom level | No: data tiles, and nodes are not search queries. |
 
@@ -57,10 +57,12 @@ Recent and very close in spirit, as both competition and prior art: Nachmanson a
   any living relative or could be revived; the status and European counterparts of
   US 9,299,176 and US 11,030,249 / 11,748,412; and how "a prescribed maximum number of
   vertices", "rails", "manifest" and "client resource" would be read against our tile
-  format. Tracked as a release gate.
+  format, and, since links have a zoom from which they show (ADR 0040), how the claim's
+  zoom levels for edges are read when no quota of vertices is assigned. Tracked as a
+  release gate (#122).
 - **Design notes carried into the tile format issue:** choose what a tile shows from the
   community hierarchy and exact aggregates rather than from a per-region quota of nodes
   ranked by importance wherever that is equally good; do not introduce shared edge-route
-  segments with zoom levels; keep the index a plain tile directory rather than a manifest
+  segments with zoom levels (no bundles), nor store the zoom of a line; keep the index a plain tile directory rather than a manifest
   of per-tile point counts negotiated against client resources. These are engineering
   preferences recorded early, not conclusions about infringement.
