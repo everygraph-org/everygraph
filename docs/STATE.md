@@ -56,9 +56,21 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   writes the ADR from it. No other theme waits for it but those that name it.
 - **The owner's words of 2026-12-26** are in the issues and in the roadmap: the trial of
   the engine is made by the owner and the monitor session, by profiles (#450); the
-  publication is #1045, frozen until the owner speaks of it, and nothing waits for it; the
+  publication is #1045, when the owner says so, and nothing waits for it; the
   first map is the product with few functions, its basic choices before its code; an idea
   not tried goes to "Ideas not tried" of its area (#1048, #1055 to #1058).
+- **A release and a freeze are two acts** (the owner, 2026-12-26; #1060; `docs/ROADMAP.md`,
+  "A release and a freeze"): no release freezes a format or a name. The freeze is #273 and
+  #465, when the owner says so, and nothing waits for it; #459 holds the last choices of
+  `.egmap` alone. Until then a file of another version is refused with "build it again"
+  (#1023, #69), and no reader of an earlier form stays in the code.
+- **The edges of the map are open again** (the owner, 2026-12-26): an edge counts as much as
+  a node, at every zoom, with its measures and details. The monitor session has two studies
+  under way and sends the result for #69, #71 and #73. Until then the stage of #69 that
+  writes `adjacency.*`, `matrix.*` and the links waits, with § 5.3 of `docs/spec/egmap.md`;
+  the rest of #69 can start, and the ADR of #71 has a layer of edges from the start. To come
+  from the monitor too: the rule for a choice that helps one kind of graph and harms
+  another, what may be an option, the site, the documentation and the repositories.
 - **The first map has its last preview** (`design/preview/style/small-graphs.html`,
   approved). It waits also for #1047: the places of a small graph. The study is finished and the
   choice is in #1047 with its tests (2026-12-26): its lane writes the ADRs first.
@@ -116,7 +128,8 @@ less (#439).
 1. **When the owner says to start again,** the first themes, on separate crates
    (`docs/ROADMAP.md`, "F2's lanes"): #719 (Ctrl-C in Python and the running line), #316
    (the memory of communities), #632 with #282 and #512 (a text file as it is written),
-   and #69 (the tiles of the map), whose crates are free; then #833 with #837, when #719
+   and #69 (the tiles of the map, without the stage of the edges until it is decided), whose
+   crates are free; then #833 with #837, when #719
    has merged. At most 6 agents that compile. Each has its cause, its numbers, its design,
    its crates and its boxes in the issue, and was read by an agent that had only the issue
    and the code (#1041).
@@ -125,7 +138,7 @@ less (#439).
    after #719; the tasks of `par.rs` (#316) after #719. Then #1021 with #1024, #33 with #1022
    and #1023, #874, #1025, #852; then #450.
 3. **The first visible map** beside it: #71, which compiles no Rust and waits for no lane,
-   #1047 after #69 and #316, then #302, #722, and the links of a small graph (#73).
+   #1047 after #69 and #316, then #302 (after it #1059, one stored form of every result), #722, and the links of a small graph (#73).
 4. **The engine first** (the owner, 2026-12-26): right and inside the memory, then fast from
    common pieces, beside it the algorithms that people look for; then the official
    measurements; then the paper, the announcement and the rich viewer. The viewer is
