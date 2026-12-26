@@ -64,15 +64,20 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   #465, when the owner says so, and nothing waits for it; #459 holds the last choices of
   `.egmap` alone. Until then a file of another version is refused with "build it again"
   (#1023, #69), and no reader of an earlier form stays in the code.
-- **The edges of the map are open again** (the owner, 2026-12-26): an edge counts as much as
-  a node, at every zoom, with its measures and details. The monitor session has two studies
-  under way and sends the result for #69, #71 and #73. Until then the stage of #69 that
-  writes `adjacency.*`, `matrix.*` and the links waits, with § 5.3 of `docs/spec/egmap.md`;
-  the rest of #69 can start, and the ADR of #71 has a layer of edges from the start. To come
-  from the monitor too: the rule for a choice that helps one kind of graph and harms
-  another, what may be an option, the site, the documentation and the repositories.
+- **The edges of the map are decided** (the owner, 2026-12-26; #1065, #1066): links have
+  levels of detail as nodes have (ADR 0040), and a default or an option is chosen by the
+  rule of ADR 0039. #69 is whole again: its first pull request is the arrays of the edges in
+  `docs/spec/egmap.md` § 5.3 with both readers. #71 has a layer of links for each depth. New:
+  #1061 (a link as an object), #1062 (a figure without a browser), #1063 (pictures and
+  viewers compared) and #1064 (the site), the last two `later`. #312 is a trial inside F4 that
+  its close does not wait for.
+- **To do before the code of #73, and not before the restart:** the preview
+  `design/preview/style/links.html`, which the monitor session approves. Its views are the
+  first box of #73; `scratch/links-preview/` has a copy of the study's drawing code and an
+  exporter not yet run (it needs a Python with `numba`). The page takes the place of L1 to L4
+  of `small-graphs.html`, which are then removed.
 - **The first map has its last preview** (`design/preview/style/small-graphs.html`,
-  approved). It waits also for #1047: the places of a small graph. The study is finished and the
+  approved; its L1 to L4 are replaced by ADR 0040). It waits also for #1047: the places of a small graph. The study is finished and the
   choice is in #1047 with its tests (2026-12-26): its lane writes the ADRs first.
 - **The plan was read again,** all open issues (#1040): F2's lanes are in two tables, and
   the issues of the first themes stand by themselves, with the words that they need drawn
@@ -128,8 +133,7 @@ less (#439).
 1. **When the owner says to start again,** the first themes, on separate crates
    (`docs/ROADMAP.md`, "F2's lanes"): #719 (Ctrl-C in Python and the running line), #316
    (the memory of communities), #632 with #282 and #512 (a text file as it is written),
-   and #69 (the tiles of the map, without the stage of the edges until it is decided), whose
-   crates are free; then #833 with #837, when #719
+   and #69 (the tiles of the map, its arrays of the edges first), whose crates are free; then #833 with #837, when #719
    has merged. At most 6 agents that compile. Each has its cause, its numbers, its design,
    its crates and its boxes in the issue, and was read by an agent that had only the issue
    and the code (#1041).
@@ -138,7 +142,8 @@ less (#439).
    after #719; the tasks of `par.rs` (#316) after #719. Then #1021 with #1024, #33 with #1022
    and #1023, #874, #1025, #852; then #450.
 3. **The first visible map** beside it: #71, which compiles no Rust and waits for no lane,
-   #1047 after #69 and #316, then #302 (after it #1059, one stored form of every result), #722, and the links of a small graph (#73).
+   #1047 after #69 and #316, then #302 (after it #1059, one stored form of every result) and
+   #722, with the links at every zoom (#73, after its preview).
 4. **The engine first** (the owner, 2026-12-26): right and inside the memory, then fast from
    common pieces, beside it the algorithms that people look for; then the official
    measurements; then the paper, the announcement and the rich viewer. The viewer is
@@ -175,7 +180,7 @@ less (#439).
   `GOVERNANCE.md` says, or does it come after, as the plan has it (#105, #115)?
 - Accounts with 2FA on PyPI, crates.io and npm, and trusted publishers, at the first
   release (the names are reserved as 0.0.0 placeholders).
-- A trademark professional (#122).
+- A trademark and a patent professional (#122; one question more since links have a zoom).
 - The registries' organizations: npm `@everygraph` created and the PyPI Organization
   `everygraph` requested (2026-12-09; PyPI approves by hand). At the first release:
   `everygraph` into each, the crates.io team, trusted publishers (#841).
