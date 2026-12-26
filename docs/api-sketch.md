@@ -292,11 +292,12 @@ avoided 100 hub nodes · 2 other shortest paths exist
 The first two commands print the same tables without borders on standard output, and
 the same "cut short" message on standard error, in its command-line form.
 
-Issues: #90 (point queries, `limit`, `timeout`, `truncated`), #91 (paths, hop limit,
-avoid-set, alternatives, the choice among equal paths), #38 (in-edges for directed
-paths), #92 (the same queries with the graph on disk), #50 (degrees stored at ingest, for
+Issues: #90 (point queries, `limit`, `timeout`, `truncated`), #1043 (one path, the
+choice among equal paths), #91 (hop limit, avoid-set, alternatives), #38 (in-edges for
+directed paths), #92 (the same queries with the graph on disk), #50 (degrees stored at ingest, for
 `top("degree")` and the footer's total). In 0.1: the neighbours and the k-hop ball;
-`g.path()`, `Path` and `query path` are 0.2 (#91, #81).
+`g.path()`, `Path` and `query path` are 0.2 (#1043, #91, #81); one path comes out before,
+as `experimental`, if it is ready.
 
 ### Story 4 — The graph between two dates
 
@@ -1145,7 +1146,7 @@ not only the same set of rows. Ties are broken by graph order (§ 2.2).
 | `g.top()`, `t.top()` | largest value first, ties in graph order; `rank` is 1, 2, 3 … with no shared ranks (tied rows take consecutive ranks in graph order: "ordinal"); rows whose value is null are left out |
 | `khop()` | by distance, then by discovery order. A node's parent is the first node of the previous distance, in that distance's order, with an edge to it (in the direction searched); within one distance, nodes come in the order of their parents' positions in the previous distance's order, then of their positions in that parent's list of neighbors, which is in graph order. The traversal stops as soon as `limit` rows exist and returns them: the same nodes on every run and at any thread count, at a cost bounded by what is returned |
 | `bfs()`, the `parent` column | the earliest node in graph order among those one hop closer to the source that have an edge to the node (in the direction searched) |
-| `path()` | the same path on every run. Which of several shortest paths is returned, and the order of `p.alternatives()`, are defined and tested by #91. A step shows the earliest edge of that pair inside the view — its weight and its time — and says how many edges join the pair when there are more than one (`· 3 events`); with `weight=` (a cost) it shows the cheapest, the earliest among equal costs |
+| `path()` | the same path on every run: of several shortest paths, the one that the `parent` column of `bfs()` gives from the target back to the source; with `weight=`, at each node the earliest in graph order among those that give the smallest cost with the fewest hops (#1043). The order of `p.alternatives()` is defined and tested by #91. A step shows the earliest edge of that pair inside the view — its weight and its time — and says how many edges join the pair when there are more than one (`· 3 events`); with `weight=` (a cost) it shows the cheapest, the earliest among equal costs |
 | `neighbors()` | neighbors in graph order. With several nodes, one block per node in the order the nodes were given (an identifier given twice appears once, at its first place), and `limit` applies to each node |
 | `common_neighbors()`, `edges_between()` | graph order of `neighbor`; of `source`, then `target` |
 | `c.of()`, `Hierarchy.of()` | level 1 first (the top), down to the finest |
@@ -1390,7 +1391,7 @@ returns what was found, marked `truncated` (§ 2.5).
 |---|---|---|---|
 | `neighbors(nodes)` | `neighbor`, `edges`, then the weight column under its own name, `first`, `last` | One row per distinct neighbor: how many edges join the pair, the sum of their weight, the first and last time. The weight is present when the graph has a weight column, and `first` and `last` when it has a time column. With several nodes, a leading `node` column says whose neighbor each row is. Order, and `limit` per node: § 2.12. | #90 |
 | `khop(node, k=…)` | `node`, `distance` | Every node within `k` hops, nearest first. `limit` counts nodes returned; which are kept: § 2.12. | #90 |
-| `path(source, target)` | a `Path` (§ 3.7) | A shortest path by number of hops; with `weight="column"`, by the smallest sum of that column (a cost — this is not the `weight` of § 2.4). `max_hops`: give up beyond this length. `avoid`: nodes the path may not pass through. `limit` counts nodes the search may visit. On a view, the path stays inside the view. | #91, #38 |
+| `path(source, target)` | a `Path` (§ 3.7) | A shortest path by number of hops; with `weight="column"`, by the smallest sum of that column (a cost — this is not the `weight` of § 2.4). `max_hops`: give up beyond this length. `avoid`: nodes the path may not pass through. `limit` counts nodes the search may visit. On a view, the path stays inside the view. | #1043; `max_hops`, `avoid`: #91 |
 | `has_edge(source, target)` ‡ | `bool` | | #90 |
 | `common_neighbors(a, b)` ‡ | `neighbor`, `edges_a`, `edges_b` | | #90 |
 | `edges_between(a, b)` ‡ | `source`, `target`, `edges`, weight, `first`, `last` | Pairs joined by at least one edge, one end in each set. | #90 |
@@ -1674,11 +1675,11 @@ class Path:
 
 | Member | Notes | Implemented by |
 |---|---|---|
-| `found`, `hops` | No path within the constraints is a result, not an error: `found` is `False`. If the search was cut short as well, a path may still exist, and the text says so. | #91 |
-| `nodes()`, `edges()` | The path as tables. `edges()` has one row per step: the pair, how many edges join it inside the view (`edges`), and the weight and time of the one edge the step shows (§ 2.12). | #91 |
+| `found`, `hops` | No path within the constraints is a result, not an error: `found` is `False`. If the search was cut short as well, a path may still exist, and the text says so. | #1043 |
+| `nodes()`, `edges()` | The path as tables. `edges()` has one row per step: the pair, how many edges join it inside the view (`edges`), and the weight and time of the one edge the step shows (§ 2.12). | #1043 |
 | `alternatives(limit=…)` | The other shortest paths of the same length, at most `limit` †, in the order #91 defines. The only place a Python list is returned; it is short by construction. | #91 |
 | `on_map()` | Draws the path on the graph's map, dimming the rest. | #76 |
-| `meta` | `avoided` (how many nodes were excluded), `alternatives` (how many other shortest paths exist, counted up to a bound), `visited`, `took_seconds`. | #91 |
+| `meta` | `avoided` (how many nodes were excluded), `alternatives` (how many other shortest paths exist, counted up to a bound), `visited`, `took_seconds`. | #1043; `avoided`, `alternatives`: #91 |
 
 Text form, approved in `api.md` § 4 (story 3): `Path`, the hops, the time; one line per
 step with the weight and the time of the earliest edge of the pair inside the view, and
@@ -2380,7 +2381,7 @@ VIEW := [--window START END] [--edges EXPRESSION] [--nodes EXPRESSION]
 | `info GRAPH` | What the file holds and what was computed so far. | `g.info()` | #98; #39 |
 | `run NAME GRAPH` | A whole-graph algorithm. `NAME`: `pagerank`, `components`, `kcore`, `triangles`, `degrees`, `bfs` (takes one `NODE`), `communities`. Its options are the method's parameters (§ 3.2) with dashes. | `g.NAME(…)` | #98; #47–#51, #57 |
 | `explain NAME GRAPH` | The plan of `run NAME GRAPH` with the same options, as `run … --dry-run` prints it; runs and writes nothing. `--top N` and `--out FILE` change the plan as they change the run's: the rows it prints or writes. | `g.explain("NAME", …)` | #425 |
-| `query NAME GRAPH NODE …` | A question about particular nodes. `NAME`: `neighbors`, `khop`, `path` (takes two nodes). | `g.NAME(…)` | #98; #90, #91 |
+| `query NAME GRAPH NODE …` | A question about particular nodes. `NAME`: `neighbors`, `khop`, `path` (takes two nodes). | `g.NAME(…)` | #98; #90, #1043 |
 | `map GRAPH` | Builds whatever is missing and writes the working map `GRAPH.egmap`, full, beside the graph. With `--out FILE`, writes a map for sharing there instead, with `viewer.html` beside it; `--reveal` is then required. A map of a view needs `--out`, since only the whole graph's map is kept beside it (§ 2.8). | `g.map()`, `m.export(…)` | #247; #63, #67, #69, #75 |
 | `open GRAPH` | Serves the map to a browser on this computer only (`127.0.0.1`) until `Ctrl-C`. | displaying `m` | #74 |
 | `export GRAPH --out FILE` | Writes the graph, or a view of it, in the format of `FILE`'s extension. With `--topology-only`, only the structure: the edges, without any property column, so that a user can share a failing case without its properties (the feedback loop, #106). The output is **not anonymized**, and the command prints a one-line notice that says so: structure alone can identify people (`docs/research/README.md` H7). | `g.save(path)` | #85; #106 |
@@ -2957,7 +2958,7 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `g.explain()` | #45 | 8 |
 | `g.neighbors()` | #90, #92 | 3 |
 | `g.khop()` | #90, #92 | 3, 7 |
-| `g.path()` (0.2) | #91, #38, #92 | 3 |
+| `g.path()` (0.2) | #1043, #91, #92 | 3 |
 | `g.has_edge()`, `g.common_neighbors()`, `g.edges_between()` ‡ | #90 | — |
 | `g.filter()`, its `edges=` and `nodes=` | #93, #37 | 4 |
 | `g.window()` (0.2) | #94, #93 | 4 |
@@ -2987,8 +2988,8 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `c[i]`, `Community.id`, `Community.nodes()`, `len(Community)` | #62, #281 | 7 |
 | `Hierarchy.depth`, `Hierarchy.table()`, `Hierarchy.siblings()` | #63 | — |
 | `Hierarchy.of()` | #62 | — |
-| `Path`: `p.found`, `p.hops`, `p.truncated`, `p.meta` | #91 | 3 |
-| `p.nodes()`, `p.edges()` | #91 | — |
+| `Path`: `p.found`, `p.hops`, `p.truncated`, `p.meta` | #1043 | 3 |
+| `p.nodes()`, `p.edges()` | #1043 | — |
 | `p.alternatives()` | #91 | 3 |
 | `p.on_map()` | #76 | — |
 | `Map`, displaying it | #76, #71, #78 | 5 |
@@ -3022,8 +3023,8 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `seed=`, `--seed` | #57 | — |
 | `precision=`, `--precision` of `pagerank` | #45, #47 | — (story 8 names it) |
 | `weight=`, `--weight`, `--no-weight` | #36, #47, #58 | 2 (`eg.read`), 4 |
-| `limit=`, `--limit` | #90, #91 | 3, 7 |
-| `timeout=`, `--timeout` | #90, #91 | — |
+| `limit=`, `--limit` | #90, #1043 | 3, 7 |
+| `timeout=`, `--timeout` | #90, #1043 | — |
 | `dry_run=`, `--dry-run` | #40, #45 | 8 |
 | `progress=` | #81 | — |
 | `overwrite=`, `--overwrite` | #81, #98; #28 | — |
@@ -3047,7 +3048,7 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `everygraph info` | #98; #39 | — (§ 3.2) |
 | `everygraph run` with `pagerank`, `communities` | #98; #47, #57 | 1, 2, 4, 6, 8 |
 | `everygraph run` with `components`, `kcore`, `triangles`, `degrees`, `bfs` | #98; #48–#51 | — |
-| `everygraph query` with `neighbors`, `khop`, `path` | #98; #90, #91 | 3 |
+| `everygraph query` with `neighbors`, `khop`, `path` | #98; #90, #1043 | 3 |
 | `everygraph map` | #722, #75 | 5 |
 | `everygraph open` | #74 | 5 |
 | `everygraph export` | #98; #85 | 7 |
@@ -3072,7 +3073,7 @@ in. Issues already built are not listed:
 |---|---|---|---|---|---|---|
 | 1 A file to communities | #418 (engine registry), #431 (python from registry) | #1025 (data in memory) | #281 (communities in Python), #302 | | #464, #83, #467 | |
 | 2 Larger than memory | #424 | #33, #40, #53, #434 (read mode residency) | | | #464, #467 | |
-| 3 Neighbors and a path | | #440 (expose kernels) | | | #467 | #81, #91, #92 |
+| 3 Neighbors and a path | | #440 (expose kernels) | | | #467 | #1043, #81, #91, #92 |
 | 4 Between two dates | | #440 | | | #467 | #81, #93, #94 |
 | 5 Map and share | | | #60, #302 | #69, #71, #722, #1033, #75, #78 | #247, #467 | #74, #76 |
 | 6 Joined with my table | | | | | #83, #467 | #95 |
