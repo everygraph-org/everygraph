@@ -8,8 +8,8 @@
 
 "Every graph" is the product's first aim. A strategic handoff
 (`docs/research/handoff-2026-12/handoff.md`) proposed 18 generalizations, from a
-transformation algebra to hypergraphs and three-dimensional maps. The two formats freeze
-at 0.1 (#273, #459): a name that is missing then can cost a major version. Until this record
+transformation algebra to hypergraphs and three-dimensional maps. The two formats
+will freeze one day (#273): a name that is missing then can cost a major version. Until this record
 no text said which kinds of graph are outside the model, so each could be proposed again.
 
 ## Decision
@@ -69,9 +69,9 @@ one set of nodes, a wrong graph without a warning.
 
 ## Consequences
 
-- The dictionary holds a set of identifiers for each type before the `.eg` freeze, and a map
-  names the type of a node before the `.egmap` freeze.
-- The two formats need no other change of principle; what must be true before each freeze is
+- The dictionary holds a set of identifiers for each type (#984), and a map names the type
+  of a node (#459).
+- The two formats need no other change of principle; what must be true before the freeze is
   in `docs/research/handoff-2026-12/seams.md`.
 - A request for one of the kinds above is answered with its expression in the model, or
   with this record.

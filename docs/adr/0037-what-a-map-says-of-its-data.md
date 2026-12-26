@@ -19,8 +19,8 @@ missing or wrong:
 - Nothing said that a map shows a part of its graph.
 - A layer had to be a stored result of the graph file.
 
-Files of 1.0 did not exist when this was decided. A name costs nothing before the freeze
-(#459) and a major version after it.
+No map file was in use when this was decided. A name costs little before the freeze
+(#273) and a major version after it.
 
 **How production formats stay general.** They keep a small fixed set of physical types,
 and put the meaning in a description that a reader can check, show, or skip:
@@ -179,7 +179,7 @@ compute the measures of a directed or weighted graph.
   weights Leiden read. The tile builder (#69) copies them.
 - A reader needs the metadata before it can show a number, since the scale is there. It
   needed it before for the thresholds and the "About" text.
-- The freeze (#459) decides `adjacency.dir` with the encoding of the adjacency, not the
+- `adjacency.dir` is decided with the encoding of the adjacency (#69), not with the
   amounts of links.
 - What a viewer's words for a view, an origin or a group look like is a visible choice
   with a preview of its own; the format only makes them possible.

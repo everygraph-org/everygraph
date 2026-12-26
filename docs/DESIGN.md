@@ -155,7 +155,7 @@ The map's super-level rule is our heuristic; no prior art was found for it.
                              · resident share · raw tier · flat index · view
                            │
               FORMATS: .eg (identity chain, sections, stats, results with lineage)
-                       .egmap (frozen after its checklist)
+                       .egmap (one file: tiles and arrays)
 ```
 
 **The rule that holds it together:** every physical choice changes time and bytes, never
@@ -267,7 +267,7 @@ Each item names the issue that owns it. The order of work is `docs/ROADMAP.md`.
    zoom. Built: the map tree, and a layout that reads the graph's lists in passes and
    never holds them (D17). Missing: the map tree of Friendster inside a budget (#280), a
    tile builder with no edge pass (#69), one plan for the whole chain (#1034), the
-   `.egmap` freeze (#459). The builder on Friendster needs about 3–5 GB
+   last choices of `.egmap` (#459). The builder on Friendster needs about 3–5 GB
    (arithmetic, r4).
 3. **Map hierarchy quality.** Recursive sub-clustering of the partition T bounds fan-out
    at 64, with 90.7–99.9% of parents in 4–64 on five graphs, and keeps T exactly (#19,

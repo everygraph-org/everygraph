@@ -23,9 +23,8 @@ memory budget is the one optional setting, per call (`memory=`) or for the proce
 methods, command-line options, help, completions and the JSON usage are derived from it,
 so they list the same operations. `explain` shows the plan — holders and bytes, regime,
 read mode, resident share, counted passes — and after a run the measured rates; it never
-shows a predicted time (`docs/ux-contract.md` P-19, P-20). Names may still change before
-the 0.1 freeze where the review asks (r12: next-step methods on results, a cross-library
-name map, "did you mean" errors); a renamed operation changes in the registry only.
+shows a predicted time (`docs/ux-contract.md` P-19, P-20). Names may still change
+(§ 2.10); a renamed operation changes in the registry only.
 
 **Every figure in an example is invented.** Sizes, counts, scores and durations are
 carried over from the approved previews, or made up in their style, to show shape. None
@@ -1073,9 +1072,14 @@ these are the names § 2.5 left open:
   way, by a lock the process holds for the file; both succeed, one after the other. If
   both computed the same result, it is stored once and both get it.
 
-### 2.10 What is stable in 0.1
+### 2.10 What is stable
 
-Promised not to change without a deprecation in a later 0.x release:
+Nothing is frozen yet, and no release freezes it, 0.1 included. The names freeze when the
+owner says so (#465). Until then a better name, default or document takes the place of the
+one before, which leaves the code; the change is made here, with its reason in § 9, and
+the release notes name it. A file of another version of Everygraph is built again (#1023).
+
+From the freeze on, these do not change without a deprecation:
 
 - the Python names, parameters and defaults of § 3 that are not marked † or ‡;
 - the column names of result tables and their types (§ 3.4), except the width of the
@@ -1087,11 +1091,7 @@ Promised not to change without a deprecation in a later 0.x release:
   document of § 5.3;
 - the promise of § 2.11, within one version of Everygraph.
 
-These names freeze when 0.1 is released, after the pre-launch review by outside
-practitioners (#105) has been through them; until then a change is made here, with its
-reason in § 9.
-
-Not promised:
+Not promised, after the freeze either:
 
 - the exact wording and layout of printed text (it is covered by golden tests, and it
   may still improve);
@@ -1983,7 +1983,7 @@ instead of keywords, `Result` instead of exceptions.
 These are signatures, not code: the workspace exists (#2), and the crates' internals
 belong to their own issues. Lifetimes, generic bounds and the exact module paths are
 indicative; the names, the shape of the parameters and results, and which crate owns
-what are the specification. The Rust API is unstable in 0.1 (§ 2.10).
+what are the specification. The Rust API is not frozen (§ 2.10).
 
 **After the review of 2026-12.** Operations are entries of the registry in a new crate,
 `everygraph-engine`, above the kernels and community crates (#418).

@@ -7,12 +7,12 @@ this order are in `docs/research/review-2026-12/REPORT.md` (§ 6 the target arch
 
 ## Goals
 
-1. **Version 0.1, when the product is really usable,** the first release with frozen
-   formats and names. In 0.1 a file becomes a graph; the kernels and community detection
-   run inside a memory budget; the map opens in a browser; the command line and the Python
-   package install on Linux, macOS and Windows. The user configures nothing:
-   `eg.read(...)`, `g.pagerank()`, `g.communities()`, `g.map().show()`; a budget only if
-   they want another one.
+1. **Version 0.1, when the product is really usable.** In 0.1 a file becomes a graph; the
+   kernels and community detection run inside a memory budget; the map opens in a browser;
+   the command line and the Python package install on Linux, macOS and Windows. The user
+   configures nothing: `eg.read(...)`, `g.pagerank()`, `g.communities()`,
+   `g.map().show()`; a budget only if they want another one. No release freezes a format
+   or a name, 0.1 included ("A release and a freeze", below).
 2. **The full LDBC Graphalytics suite on one machine,** beside 0.1: all six algorithms on
    every official dataset up to graph500-30 (447 M nodes, 17 B edges), which does not fit
    in this machine's memory.
@@ -63,8 +63,8 @@ this order are in `docs/research/review-2026-12/REPORT.md` (§ 6 the target arch
 | **F1 · Foundations** | Engine crate and operation registry; result model; one per-node array type with the segment lift; sealed Source with read modes; graph statistics in the file; planner v2 (declared memory, the obvious choice, the default budget); one memory ledger per process, the reserve and the allocators; the CLI and Python derived from the registry; the audit's defects; every `.eg` byte decision (a logical identity, how results are stored); the validation-matrix harness | the guarantees hold on the matrix subset, with the operating system's peaks recorded on Linux, macOS and Windows |
 | **F2 · Engine on every machine** | Adaptation at pass boundaries and the resident share; the ledger's reclaimable kind; pass-count fixes; frontier kernels out of core by active-list reads; BFS parents in the traversal; in-list and projection streams; a slow run said before it starts, a run stopped before the system ends it; no-OOM and determinism on the product sources; oracle certificates; triangles, LCC, label propagation; every existing kernel exposed; product ingest on Friendster; the wheels; **the engine tried from its package** by a person with their own data (no map, no out-of-core Leiden) | every 0.1 kernel on the matrix with recorded comparisons; the trial by profiles done (#450) |
 | **F3 · Communities and hierarchy** | Leiden through the registry; its schedule chosen by experiment; out-of-core Leiden; the hierarchy and map hierarchy; quality checks on six graph families; communities in Python | deterministic communities on Friendster under a budget smaller than in RAM, quality compared with the best references |
-| **F4 · The map** | `.egmap` freeze, selection model, layout, tile builder, viewer, edges, honest captions, static and summary export, accessibility | the map of a 10^9-edge graph built under a budget opens from a static URL |
-| **F5 · Packages and v0.1 launch** | Python 0.1 core, Arrow interop, the Rust interface, triangles and LCC on a graph that does not fit the budget, the `.eg` freeze, docs, benchmark report, showcase 1, the release: the first frozen one | the exit criteria of 0.1 below |
+| **F4 · The map** | the last choices of `.egmap`, selection model, layout, tile builder, viewer, edges, honest captions, static and summary export, accessibility | the map of a 10^9-edge graph built under a budget opens from a static URL |
+| **F5 · Packages and v0.1 launch** | Python 0.1 core, Arrow interop, the Rust interface, triangles and LCC on a graph that does not fit the budget, docs, benchmark report, showcase 1, the release | the exit criteria of 0.1 below |
 | **G · Graphalytics** | the six algorithms on every official dataset, by the official rules, fully disclosed; the build's scratch within about 1–2× its output. The runs and their results are in `everygraph-bench` (ADR 0036) | every algorithm validated on every dataset; SLA failures reported |
 | **0.2 · Queries and the live map** | the other questions on paths, the out-of-core query path, live mode, overlays, the widget, temporal windows, DuckDB/SQL, the profile of a graph, a subgraph with its map positions for small-graph tools, notes and session history, the benchmark kit, tutorials for all ten stories, showcases 2 and 3 | each story runs from a notebook; ADR 0004's query-level test recorded on the matrix |
 | **0.x · Scale** | in this order: ingest at 10^11 edges, on the compressed runs of milestone G, ids beyond 2^32, node state on disk; also many cores, NUMA and huge pages, resume inside long phases, the WDC 2012 map. PageRank and WCC first | a graph above 2^32 nodes and one of 10^11 edges run PageRank and WCC under a budget |
@@ -89,6 +89,19 @@ this order are in `docs/research/review-2026-12/REPORT.md` (§ 6 the target arch
 - Every kernel has an official like-for-like comparison with the best known
   implementation, and every gap is recorded with its cause and an issue.
 - The last simplification pass found no unused or duplicated code.
+
+### A release and a freeze
+
+They are two acts (the owner, 2026-12-26; `design/DECISIONS.md`). A version that people
+can install comes out when it is useful, and freezes nothing: any later version may change
+a name, a result or a format, and its notes say what changed. **The freeze** is one act
+that the owner asks for: the formats (#273) and the public names (#465). No issue and no
+milestone waits for it.
+
+Until then the repository has one state of each format, the last. A file of another version
+is refused with "build it again" (#1023, #69), and no reader of an earlier form stays in the
+code. So a change of the bytes needs no reason but its worth, and is never hurried by a
+date.
 
 ## The order of the work
 
@@ -131,8 +144,7 @@ F1 ─► F2 ─┬─► F3 ─┐
    Research tracks start when their inputs exist
 ```
 
-- F2 runs in the lanes below, first the list of #450. The `.eg` freeze (#273) waits for
-  that list and for the decisions on the format's bytes, and is an act of F5.
+- F2 runs in the lanes below, first the list of #450.
 - F3 and F4 run side by side, and beside F2 where their crates are disjoint (below): the
   map hierarchy and the layout do not wait for out-of-core Leiden; the showcase and the
   0.1 acceptance do.
@@ -183,9 +195,9 @@ of the engine is the ingest, so #1050 and #439 do not slip to the end.
 | Map | high | `everygraph-map` | 1. #1047 (small graphs), after #69. 2. #1053 (the layout's lanes) |
 
 - **#1049 is an open choice** between new bytes for the short lists and a better reader of
-  today's. Its ADR closes it, by one measurement of both, before the freeze (#273). What
-  follows from it: no cursor and no decoded copy for scans with the first, no change of
-  the format with the second.
+  today's. Its ADR closes it, by one measurement of both. It is P0 because every operation
+  reads through it. What follows from it: no cursor and no decoded copy for scans with
+  the first, no change of the format with the second.
 - **Each theme brings** the count that protects its gain, the same results on the
   determinism grid, and the class of its piece at the end ("How work is accepted").
 
@@ -204,8 +216,8 @@ of the engine is the ingest, so #1050 and #439 do not slip to the end.
   planner), #936 (Storage), #621 (Ingest), #1027 (Command line).
 - **P0 is for the list of #450 and the critical path.** The rest of F2 is P1.
 - **Experiments** run in the long-run queue (an `experimenter`, at high effort) and change
-  code only through the lane that owns it: #834 (its view rule before #1037; its format
-  questions before #273) and #713 (planner evidence).
+  code only through the lane that owns it: #834 (its view rule before #1037) and
+  #713 (planner evidence).
 - **At the close.** #613 (node array one allocation) goes first and alone, as a lane a
   of `docs/close.md` (it changes core's public items); #621 (mutation audit of ids)
   with the ingest boxes of #866; then #451 (F2's close), whose official window waits for
@@ -225,9 +237,9 @@ written in full below.
 
 | Lane | Effort | Crates and locks | Blocks, in order |
 |---|---|---|---|
-| Map (F4) | high, xhigh for the freeze; tier 2 review | `everygraph-map`, `tools/egmap.py`, `tools/check_egmap_readers.py`, `docs/spec/egmap.md` | 1. #69 (tile builder), then #1047 (the places of a small graph) [`everygraph-community` by path, `map/split.rs`, after #316], then #1031 (layers, names and the measurements of the freeze) with #70 (search index). 2. #459 (`.egmap` freeze), after #1031, the Viewer's block 1 and the Entry points' block 1. 3. #196 (summary export), on the names that the spec reserves, and the export of #75 (static export). 4. #1034 (the whole map planned as one, Friendster). 5. #1053 (the layout's lanes) |
+| Map (F4) | high, xhigh for the format; tier 2 review | `everygraph-map`, `tools/egmap.py`, `tools/check_egmap_readers.py`, `docs/spec/egmap.md` | 1. #69 (tile builder), then #1047 (the places of a small graph) [`everygraph-community` by path, `map/split.rs`, after #316], then #1031 (layers, names, exact statistics) with #70 (search index). 2. #459 (the last choices of `.egmap`), after #1031 and the Viewer's block 1. 3. #196 (summary export), on the names that the spec reserves, and the export of #75 (static export). 4. #1034 (the whole map planned as one, Friendster). 5. #1053 (the layout's lanes) |
 | Viewer (F4) | high; tier 2 review of the reader, the coordinator's read of the rest | `viewer/`, a TypeScript package and no crate; `design/system/` by path | 1. #71 (viewer core), on the fixture maps of `everygraph-map`. 2. The first box of #73 (the links of a small graph), after #722. 3. #72 (viewer UX), after #70. 4. The rest of #73 with the structure layer of #197 (non-visual navigation) and the probes of #77 (performance and accessibility). 5. #1032 (hostile files, lost context, embedding). 6. #78 (honest map), after #456 and #459. 7. The page and the recipes of #75 |
-| Community (F3; F4 needs its first block) | high, xhigh for block 6; tier 2 review | `everygraph-community`, after F2's #316 (the memory of communities); `eg-format` by the path `docs/spec/eg-communities.md` in block 1 | 1. #302 (weights and repeated pairs in the map tree), which #722 and #281 wait for. 2. #1052 (the cost of the map tree). 3. #61 (quality protocol) with #455 (quality mode, iterations, stopping rule). 4. #456 (level strength), r3 E5 in the queue first. 5. #280 (Friendster's tree and layout). 6. #60 (out-of-core Leiden), after #434 (memory given back, residency). 7. #259 (performance pass) |
+| Community (F3; F4 needs its first block) | high, xhigh for block 6; tier 2 review | `everygraph-community`, after F2's #316 (the memory of communities); `eg-format` by the path `docs/spec/eg-communities.md` in block 1 | 1. #302 (weights and repeated pairs in the map tree), which #722 and #281 wait for. 2. #1052 (the cost of the map tree), then #1059 (one stored form of every result) [`everygraph-format` with `eg-format`]. 3. #61 (quality protocol) with #455 (quality mode, iterations, stopping rule). 4. #456 (level strength), r3 E5 in the queue first. 5. #280 (Friendster's tree and layout). 6. #60 (out-of-core Leiden), after #434 (memory given back, residency). 7. #259 (performance pass) |
 | Quality (F3) | high | `oracle/` (Python), `bench/specs/` and a workflow of its own; no crate | The references and the workflow of #61 (the registry entry it measures exists) |
 | Communities in Python (F3) | medium | `everygraph-py`, `everygraph-community`, when no other lane holds them | #281 (communities kept in the file and read by level), after #302 and #1024 |
 | Entry points (F4) | high | `everygraph-cli` with `cli-run` and `cli-output`, `everygraph-py`, `everygraph-host`; when F2's lanes do not hold them | 1. #722 (`map` and `open` on the command line), after #69, #71, #302 and #1047. 2. #1033 (`g.map()`), after #1031. 3. The option and the method of #75. 4. #1039 (a selection as code), after #72 |
@@ -253,9 +265,10 @@ first: the panel of a node, the search, the links of the selection, the colours,
   lane compiles no Rust, so it runs beside F2's builders. The Map lane takes a free
   builder slot before F2's later lanes until the first map is out; after it, only when no
   engine lane waits for one.
-- **The map opens before its format freezes.** #722 comes before #459, because real maps
-  opened by users show what is wrong in the bytes before they cannot change. A file for
-  sharing (#75) comes after it: once it is on other people's hosts, we cannot rewrite it.
+- **The map opens before the last choices of its format.** #722 comes before #459, because
+  real maps opened by a person show what is missing in the file. A shared map (#75) opens
+  with the `viewer.html` that was exported beside it, so a later change of the format does
+  not break it.
 - **The viewer does not wait for the tiles.** It is built on the fixture maps of
   `everygraph-map` (the example `egmap_sample`); only its sessions and measurements on
   built maps (#72, #77) wait for #69.
@@ -279,8 +292,9 @@ The longest chain of open issues that each wait for the one before is the map's:
 ```
 #69 (tile builder), #71 (viewer core), #302 (weights in the map tree), #1047 (small graphs)
   ─► #722 (`map` and `open`), with #1031 (layers and measurements)
-  ─► #459 (`.egmap` freeze), with #1033 (`g.map()`), #1032 (embedding), #196 (summary)
-  ─► #75 (static export) ─► #462 (F4's close) ─► #467 (0.1 acceptance)
+  ─► #1033 (`g.map()`), with #1032 (embedding), #196 (summary)
+  ─► #75 (static export), with #459 (the last choices of `.egmap`)
+  ─► #462 (F4's close) ─► #467 (0.1 acceptance)
   ─► #468 (F5's close) ─► #105 (release)
 ```
 
@@ -289,9 +303,8 @@ Beside it, and needed before the release:
 - the engine for a person's own data: #450 waits for the issues of its list, of which the Ingest lane has the
   longest queue: #632 (text as written) ─► #1050 (the input as columns) ─► #33
   (Parquet) ─► #1025 (data in memory);
-- the freeze of `.eg`: #1049 (the form of the short lists), #450 and #451 (F2's close,
-  which holds #984, #834, #752, #839, #439 and the other speed themes) ─► #273 (`.eg`
-  freeze) ─► #467;
+- F2's close, #451, which holds #1049 (the form of the short lists), the other speed
+  themes, #984, #834, #752, #839 and #439 ─► #467;
 - the engine after that list, for F2's exit: #444 (pass counts) ─► #434 (memory
   given back, residency) ─► #447 (adaptation); #440 (kernels exposed), #448 (frontier out
   of core) and #435 (directed streams) ─► #54 (determinism CI) and #53 (no-OOM CI); #840

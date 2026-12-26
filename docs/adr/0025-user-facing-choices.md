@@ -39,5 +39,5 @@ changed by adding a row there, not by building something different.
 
 ## What would change our mind
 
-- The pre-launch review by outside practitioners (#105) asks to rename public names or
-  change defaults; those changes are rows in `design/DECISIONS.md`, frozen at 0.1.
+- The trial of the engine (#450) or the pre-launch review (#105) asks to rename public
+  names or to change defaults; those changes are rows in `design/DECISIONS.md`.

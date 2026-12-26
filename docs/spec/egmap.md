@@ -1,6 +1,8 @@
 # The `.egmap` map file: version 1.0
 
-Status: specification for 0.1, written by #68 (tile format). Implemented by
+Status: specification, not frozen: no release freezes it, and only the owner's word does
+(#273). Until then the code reads and writes the last state alone, and the version number
+becomes 0.N with the tile builder (#69). Written by #68 (tile format). Implemented by
 `crates/everygraph-map/src/egmap/`. An independent reader written from this text alone
 is `tools/egmap.py`; `tools/check_egmap_readers.py` compares it with the Rust reader and
 opens the file with the official PMTiles readers for Python and JavaScript. The
@@ -9,7 +11,7 @@ decisions it implements are DESIGN D18 with ADR 0018 (data tiles in PMTiles v3),
 of #63 (its region kinds), and the rows of `design/DECISIONS.md` on the viewer, the
 super level, the connections panel (#20) and WebGL 2 (#26).
 
-The freeze decisions of the review of 2026-12
+The decisions on the format of the review of 2026-12
 (`docs/research/review-2026-12/r4-maps/synthesis.md` § 2, items F1–F14) are written into
 this text: element codes and skipping (§ 5.1), second-level tables (§ 5.4), map order (§
 5.5), source and levels in the metadata (§ 2.2), layers and time (§ 5.6), reserved
@@ -17,8 +19,8 @@ adjacency arrays (§ 5.3), u32 ids (§ 1), two levels of leaves (§ 2.3), radius
 geometry (§ 3.3), an optional layer block (§ 4.2), the validator's memory (§ 9) and the
 writer's parallelism (§ 10). So are the five decisions of ADR 0037: measures (§ 5.3),
 regions from any grouping (§ 3.2), the layout's kind (§ 3.5), the view (§ 2.2) and data
-from outside the graph file (§ 2.2, § 5.6). The code implements this text. Open before the
-freeze, decided by #459 (egmap freeze): § 11.
+from outside the graph file (§ 2.2, § 5.6). The code implements this text. What is
+still open: § 11.
 
 A map file is a **PMTiles v3 archive** of data tiles. A tile holds what is drawn at its
 zoom: regions and nodes as discs, and the labels chosen for it at build time. Besides the
@@ -30,7 +32,7 @@ tile, or one chunk of an array, per request.
 
 Contents: 1 Conventions · 2 The container · 3 What the map holds · 4 The tile payload ·
 5 Arrays · 6 Zoom consistency · 7 Summary maps · 8 Versions · 9 Hostile input ·
-10 Decided here · 11 Open before the freeze.
+10 Decided here · 11 Still open.
 
 ```
 offset 0       PMTiles v3 header          127 bytes
@@ -1158,12 +1160,15 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   digest computed at build: a map still matches its graph after the graph file is
   re-encoded or compacted, or gains a column.
 
-## 11. Open before the freeze
+## 11. Still open
 
+- **The edges.** Whether a tile holds edges (§ 3.7), and the arrays of § 5.3 that serve
+  them: on the map an edge counts as much as a node, at every zoom (the owner, 2026-12-26).
+  Under study, for #69 and #73; the stage that writes them waits.
 - **Region colour** (`colour` 0–4, § 3.2): the viewer draws a hue family per top-level
   region, derived from `regions.parent` (`design/DECISIONS.md`, "Region colours: a hue
   family per top-level region"; no format change). What the baked `colour` field means
-  under that rule is decided at the freeze.
+  under that rule is decided by #459.
 - **The encoding of `adjacency.targets`** (a gap code in map order, or plain u32): by the
   measurement of #69, before the builder writes it.
 - **How `layers.<name>.region.m2` is rounded**, so that its bits follow from the values
