@@ -27,6 +27,7 @@ A later row of `DECISIONS.md` wins over this page where the two differ.
 | [13. Two types of node in one table](node-types.md) | the line that says how the nodes were read, the option `--node-types`, how a node of a type is named and shown — decided 2026-12-25 (the ★ forms) |
 | [14. What a new user met](first-use.md) | identifiers that start with a zero, two formats that are refused, what is said before a run (an output, a result that is not kept, a file read many times), seven lines with wrong words — decided 2026-12-25 (the ★ forms) |
 | [15. The data of a new user](own-data.md) | a column by its position, rows that are not valid, times that are numbers, comments, files that are no table of edges, data in memory in Python, a file of a pre-release — decided 2026-12-26 (the ★ forms) |
+| [16. A small graph with its links](style/small-graphs.html) | when all the links of a graph are drawn, their strength, direction, amounts and loops, the size of a node, graphs of 0, 1 and 2 nodes — approved 2026-12-26 (the A forms) |
 
 ---
 
