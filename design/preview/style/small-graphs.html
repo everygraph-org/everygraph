@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Everygraph style — a small graph with its links (preview)</title>
+<!--
+  STYLE PREVIEW — NOT PRODUCT CODE. Issue #73 (its first box), for the first map that a person sees.
+  Invented graphs, laid out by the engine's own layout (viewer-assets/small-graphs-data.js). Colours and sizes come
+  from design/system/tokens.css. Each choice draws the recommended form first, marked with a star. Nothing here is
+  built before its row in design/DECISIONS.md.
+-->
+<link rel="stylesheet" href="../../system/fonts.css">
+<link rel="stylesheet" href="../../system/tokens.css">
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: var(--weight-regular) var(--text-md)/var(--lh-md, 1.5) var(--font-sans); -webkit-font-smoothing: antialiased; }
+main { max-width: 1200px; margin: 0 auto; padding: var(--space-5, 24px); }
+h1 { font-size: var(--text-2xl); margin: 0 0 8px; }
+h2 { font-size: var(--text-xl); margin: 48px 0 8px; padding-top: 16px; border-top: 1px solid var(--line); }
+p, li { margin: 0 0 12px; max-width: 82ch; }
+.muted { color: var(--muted); }
+.num, code { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-variant-ligatures: none; font-size: 0.95em; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 0 0 16px; }
+.three { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; margin: 0 0 16px; }
+@media (max-width: 900px) { .pair, .three { grid-template-columns: 1fr; } }
+figure { color: var(--ink); margin: 0; border: 1px solid var(--line); border-radius: var(--radius-md, 6px); overflow: hidden; background: var(--surface); }
+figcaption { padding: 10px 12px; border-top: 1px solid var(--line); font-size: var(--text-sm); }
+figcaption b { font-weight: var(--weight-semibold); }
+.star::before { content: "\2605  "; color: var(--accent-ink); }
+.canvas { position: relative; background: var(--map-bg); color: var(--map-ink); overflow: hidden; }
+.canvas svg { display: block; width: 100%; height: auto; }
+.canvas text { font: 12px var(--font-mono); font-variant-ligatures: none; fill: var(--map-ink); paint-order: stroke; stroke: var(--map-bg); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
+.canvas text.name { font-family: var(--font-sans); font-weight: 600; }
+.canvas .node { cursor: pointer; }
+.three .strip { white-space: normal; }
+.strip { padding: 5px 10px; font-size: var(--text-xs); background: var(--surface); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side { position: absolute; top: 0; right: 0; bottom: 27px; width: 36%; background: var(--surface); color: var(--ink); border-left: 1px solid var(--line); padding: 10px 12px; font-size: var(--text-sm); overflow: hidden; }
+.side h4 { margin: 0 0 2px; font-size: var(--text-md); font-weight: var(--weight-semibold); }
+.side h5 { margin: 12px 0 2px; font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+table { border-collapse: collapse; width: 100%; font-size: var(--text-sm); }
+th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.n, th.n { text-align: right; font-family: var(--font-mono); }
+.ask { border: 1px solid var(--line-strong); border-radius: var(--radius-md, 6px); padding: 10px 12px; margin: 12px 0; background: var(--surface-2); max-width: none; }
+.empty { display: flex; align-items: center; justify-content: center; text-align: center; font-size: var(--text-md); }
+</style>
+</head>
+<body>
+<main>
+<h1>A small graph with its links</h1>
+<p class="muted">For the first map that a person sees (#73, #71, #69). The approved map draws links for the selection only. On a graph of 34 nodes that is a picture of circles. This page asks how a small graph shows its links with nothing selected. The graphs are invented, of three kinds; their places are those of the engine's own layout. Click a node to select it; click it again to go back.</p>
+
+<h2>The same drawing, three kinds of graph</h2>
+<p>The drawing follows what the graph has. No word of one field is in it: the names of nodes and of measures come from the file.</p>
+<div class="three">
+<figure><div class="canvas" data-g="plain" data-strip="Distance is not a measurement · 34 nodes · all 78 links drawn"></div>
+<figcaption><b>Only nodes and edges.</b> No direction, no weight, no date; identifiers that are numbers. Every link is the same line.</figcaption></figure>
+<figure><div class="canvas" data-g="flows" data-dir="arrow" data-w="1" data-strip="Distance is not a measurement · 41 nodes · all 135 links drawn · width: tonnes"></div>
+<figcaption><b>With direction and weight.</b> <code>from, to, tonnes</code>. The arrow says from where to where, the width says the sum of <code>tonnes</code>. Two nodes that send to each other have two curves.</figcaption></figure>
+<figure><div class="canvas" data-g="events" data-dir="arrow" data-w="1" data-strip="Distance is not a measurement · 60 nodes · all 262 links drawn · width: edges"></div>
+<figcaption><b>With dates.</b> <code>sender, receiver, sent_at</code>, where a pair repeats. The width is the number of edges of the pair. The dates do not change this map: "About this map" says that the graph has them; the time window comes in 0.2.</figcaption></figure>
+</div>
+
+<h2>L1. When all the links are drawn</h2>
+<div class="ask"><b>L1 — the limit.</b> A: a graph of at most 2,000 links starts with all of them drawn; above, links are drawn for the selection only, as approved. The limit counts the whole graph, so that a zoom never makes links come and go. B: at most 600, the limit of the software renderer. Without a GPU the limit is 600 in both. In both the reader turns the links on and off, and the caption says which of the two it is.</div>
+<div class="pair">
+<figure><div class="canvas" data-g="n500b" data-strip="Distance is not a measurement · 500 nodes · all 1,507 links drawn"></div>
+<figcaption><b class="star">A. 500 nodes, 1,507 links: drawn.</b> One can still see which groups touch and which nodes hold them together. <span class="muted">Reason: a common small graph has two to four links for each node, so with 600 a graph of 500 nodes would open as circles.</span></figcaption></figure>
+<figure><div class="canvas" data-g="n500b" data-links="0" data-strip="Distance is not a measurement · 500 nodes · no links drawn until you select something"></div>
+<figcaption><b>B. The same graph with the limit at 600: not drawn.</b> The reader sees groups and has to click to learn that anything is connected.</figcaption></figure>
+<figure><div class="canvas" data-g="n500c" data-strip="Distance is not a measurement · 500 nodes · 3,002 links"></div>
+<figcaption><b>Why there is a limit: 500 nodes, 3,002 links.</b> In the groups the lines join into fog, and no single link can be followed. <span class="muted">The figure is an estimate from these drawings; #77 measures it on real maps, on several families of graphs, before it freezes.</span></figcaption></figure>
+<figure><div class="canvas" data-large="1" data-strip="Distance is not a measurement · 71 regions · no links drawn until you select something"></div>
+<figcaption><b>A large graph: nothing changes.</b> com-livejournal, 3,997,962 nodes, its real top regions as the lab drew them. Links for the selection only, as approved.</figcaption></figure>
+</div>
+
+<h2>L2. How a link looks when nothing is selected</h2>
+<div class="ask"><b>L2 — the strength at rest.</b> A: the ink at 37 % (50 % on the light canvas), 1 px, under the nodes; the selection brings its links to 55 % and to their full width. B: at rest as in a selection, 55 % and 2 px.</div>
+<div class="pair">
+<figure><div class="canvas" data-g="plain" data-strip="Distance is not a measurement · 34 nodes · all 78 links drawn"></div>
+<figcaption><b class="star">A. A quiet line.</b> <span class="muted">Reason: it is the least that keeps 3:1 against the canvas, the rule of the strongest-links ribbons; the groups and the names stay first, and a selection still stands out.</span></figcaption></figure>
+<figure><div class="canvas" data-g="plain" data-a="0.55" data-lw="2" data-strip="Distance is not a measurement · 34 nodes · all 78 links drawn"></div>
+<figcaption><b>B. As in a selection.</b> Stronger, but the lines come before the nodes, and a selection changes little.</figcaption></figure>
+</div>
+<div class="pair">
+<figure data-theme="light"><div class="canvas" data-g="plain" data-strip="Distance is not a measurement · 34 nodes · all 78 links drawn"></div>
+<figcaption><b>A on the light canvas.</b> Only the values of the tokens change.</figcaption></figure>
+<figure><div class="canvas" data-g="flows" data-dir="arrow" data-w="1" data-sel="HUB" data-panel="1" data-strip="Distance is not a measurement · 41 nodes · links of the selection"></div>
+<figcaption><b>A node selected.</b> As approved: two rings, its links at 55 %, the rest at 60 %, the exact figures in the panel. With a direction the panel has two lists.</figcaption></figure>
+</div>
+
+<h2>L3. The direction of a link</h2>
+<div class="ask"><b>L3 — from where to where.</b> A: a small arrowhead in the middle of the curve. B: the line gets thinner towards its end. C: no sign on the map; the panel says it.</div>
+<div class="pair">
+<figure><div class="canvas" data-g="flows" data-dir="arrow" data-strip="Distance is not a measurement · 41 nodes · all 135 links drawn"></div>
+<figcaption><b class="star">A. An arrowhead.</b> <span class="muted">Reason: nobody has to learn it, and the approved drawing of a path already has it at the same place. In the middle it does not pile up on a node that many reach.</span></figcaption></figure>
+<figure><div class="canvas" data-g="flows" data-dir="taper" data-strip="Distance is not a measurement · 41 nodes · all 135 links drawn · from the wide end to the thin end"></div>
+<figcaption><b>B. A line that thins out.</b> Fewer marks; but it needs a legend, and the width can no longer say an amount.</figcaption></figure>
+<figure><div class="canvas" data-g="flows" data-strip="Distance is not a measurement · 41 nodes · all 135 links drawn"></div>
+<figcaption><b>C. No sign.</b> The quietest; but a directed graph looks like one that is not.</figcaption></figure>
+<figure><div class="canvas" data-g="flows" data-dir="arrow" data-w="1" data-strip="Distance is not a measurement · 41 nodes · all 135 links drawn · width: tonnes"></div>
+<figcaption><b class="star">A together with the amounts</b> of L4. A link that is too short on the screen gets its arrowhead when one zooms in or selects.</figcaption></figure>
+</div>
+
+<h2>L4. Amounts and repeated edges</h2>
+<div class="ask"><b>L4 — a pair with a weight, or with many edges.</b> A: one line for each pair (and direction), from 1 to 5 px wide by the square root of its amount: the sum of the weight column, else the number of edges. B: one line for each edge, side by side. C: one line of 1 px; the amount is only in the panel.</div>
+<div class="pair">
+<figure><div class="canvas" data-g="events" data-dir="arrow" data-w="1" data-strip="Distance is not a measurement · 60 nodes · all 262 links drawn · width: edges"></div>
+<figcaption><b class="star">A. One line, its width the amount.</b> <span class="muted">Reason: it is how the engine counts a pair, and the strong links show at once. The legend names the measure as the file does.</span></figcaption></figure>
+<figure><div class="canvas" data-g="events" data-multi="1" data-strip="Distance is not a measurement · 60 nodes · every edge drawn"></div>
+<figcaption><b>B. One line for each edge.</b> True for two or three edges; with many, a pair becomes a stripe and nobody counts it.</figcaption></figure>
+<figure><div class="canvas" data-g="events" data-dir="arrow" data-strip="Distance is not a measurement · 60 nodes · all 262 links drawn"></div>
+<figcaption><b>C. All alike.</b> A pair with 40 edges looks like a pair with one.</figcaption></figure>
+</div>
+
+<h2>L5. A node linked to itself</h2>
+<p>By default a read drops the edges from a node to itself and says how many. This is for a graph read with <code>self_loops="keep"</code>.</p>
+<div class="ask"><b>L5 — the loop.</b> A: a small ring beside the node, of the same line as the other links. B: not drawn; the caption counts them.</div>
+<div class="pair">
+<figure><div class="canvas" data-g="mix" data-loops="1,6" data-strip="Distance is not a measurement · 14 nodes · all 6 links drawn"></div>
+<figcaption><b class="star">A. A small ring.</b> <span class="muted">Reason: who kept the loops wants to see them, and the count of the links stays the graph's.</span></figcaption></figure>
+<figure><div class="canvas" data-g="mix" data-strip="Distance is not a measurement · 14 nodes · 4 of 6 links drawn · 2 join a node to itself"></div>
+<figcaption><b>B. Only counted.</b> Nothing new in the map file; the reader does not see which nodes.</figcaption></figure>
+</div>
+
+<h2>L6. The size of a node</h2>
+<p>The layout gives each node a share of its group's area. In a graph of 34 nodes that is a large disc, and the discs hide the links.</p>
+<div class="ask"><b>L6 — the largest node.</b> A: a node is drawn at most 14 px in radius, at the centre of its place. B: as large as its place.</div>
+<div class="pair">
+<figure><div class="canvas" data-g="plain" data-strip="Distance is not a measurement · 34 nodes · all 78 links drawn"></div>
+<figcaption><b class="star">A. At most 14 px.</b> There is room for the links and for the names. <span class="muted">Zooming in moves the nodes apart and does not blow them up. In a larger graph nothing changes: there the place is smaller.</span></figcaption></figure>
+<figure><div class="canvas" data-g="plain" data-cap="999" data-strip="Distance is not a measurement · 34 nodes · all 78 links drawn"></div>
+<figcaption><b>B. The whole place.</b> The area keeps its meaning, but most of the links are under the discs.</figcaption></figure>
+</div>
+
+<h2>L7. The smallest graphs, and one node linked to all</h2>
+<div class="ask"><b>L7 — rings that say nothing.</b> A: no ring around one node alone, nor around a group that is the whole graph; nodes with no edge share the approved grey, hatched area, with their count. B: every region has its ring, as in a large map.</div>
+<div class="three">
+<figure><div class="canvas empty" style="aspect-ratio:560/400">This graph has no nodes.</div><div class="strip">0 nodes · 0 edges</div>
+<figcaption><b class="star">0 nodes.</b> One sentence, in place of an empty canvas. It is not an error.</figcaption></figure>
+<figure><div class="canvas" data-g="one" data-h="400" data-strip="1 node · 0 edges"></div>
+<figcaption><b class="star">A. 1 node.</b> Its name, and no ring.</figcaption></figure>
+<figure><div class="canvas" data-g="one" data-h="400" data-rings="1" data-strip="1 node · 0 edges"></div>
+<figcaption><b>B. 1 node with its ring.</b> A community of one node says nothing.</figcaption></figure>
+<figure><div class="canvas" data-g="two" data-h="400" data-strip="Distance is not a measurement · 2 nodes · 1 link drawn"></div>
+<figcaption><b class="star">A. 2 nodes with a link.</b></figcaption></figure>
+<figure><div class="canvas" data-g="twono" data-h="400" data-strip="Distance is not a measurement · 2 nodes · 0 edges"></div>
+<figcaption><b class="star">A. 2 nodes with no edge.</b></figcaption></figure>
+<figure><div class="canvas" data-g="mix" data-h="400" data-strip="Distance is not a measurement · 14 nodes · all 4 links drawn · 9 nodes have no edge"></div>
+<figcaption><b class="star">A. Nodes with no edge</b> beside two groups: together, in grey, with their count.</figcaption></figure>
+</div>
+<div class="pair">
+<figure><div class="canvas" data-g="star60" data-strip="Distance is not a measurement · 61 nodes · all 60 links drawn"></div>
+<figcaption><b>One node linked to all, 61 nodes.</b> The node at the centre of the links is found by its lines and has its name first: names go to the most connected nodes.</figcaption></figure>
+<figure><div class="canvas" data-g="star300" data-strip="Distance is not a measurement · 301 nodes · all 300 links drawn"></div>
+<figcaption><b>The same with 301 nodes.</b> The layout cuts the group into parts to keep it readable (dashed, as approved). <span class="muted">The hub is in one of the parts and not in the middle: that is the layout's, not of this page, and a point for its next study.</span></figcaption></figure>
+</div>
+
+<h2>What the map file must hold</h2>
+<p>Three of the recommended forms need something that the file does not write today. It is not frozen, so this is decided with the builder (#69), before its code.</p>
+<table>
+<tr><th>For</th><th>Today (<code>docs/spec/egmap.md</code> § 5.3)</th><th>Needed</th></tr>
+<tr><td>L3 A, the direction</td><td><code>adjacency.dir</code> is reserved and not written</td><td>Written for a graph that starts with its links drawn. For a larger one its size is measured with the encoding of the links, first box of #69</td></tr>
+<tr><td>L4 A, the amounts</td><td><code>measures.*.links</code> are reserved and not written</td><td>The same</td></tr>
+<tr><td>L5 A, the loops</td><td>A node is never its own neighbour; the file says only how many loops there are</td><td>The list of the nodes with a loop, optional</td></tr>
+</table>
+<p class="muted" style="margin-top:12px">For a directed graph of 2,000 links the three together are about 70 KB before compression: 4,000 entries, each with 1 byte for the direction and 8 bytes for the amount of each direction.</p>
+</main>
+<script src="viewer-assets/small-graphs-data.js"></script>
+<script src="viewer-assets/overview-lj.js"></script>
+<script>
+"use strict";
+const f1 = v => v.toFixed(1), fmt = n => n.toLocaleString('en-US');
+let uid = 0;
+function draw(el) {
+  const o = el.dataset, d = SMALL[o.g], W = 560, H = +(o.h || 480), k = Math.min(W, H) / 2 - 16, panel = !!o.panel;
+  /* the view fits what is drawn */
+  const B = [1, 1, -1, -1]; d.r.forEach(q => { if (q[4] === 1) { B[0] = Math.min(B[0], q[0] - q[2]); B[1] = Math.min(B[1], q[1] - q[2]); B[2] = Math.max(B[2], q[0] + q[2]); B[3] = Math.max(B[3], q[1] + q[2]); } });
+  const cx = panel ? W * .32 : W / 2, K = Math.min(((panel ? W * .64 : W) - 32) / (B[2] - B[0]), (H - 40) / (B[3] - B[1]), k * 1.6), X = v => cx + K * (v - (B[0] + B[2]) / 2), Y = v => H / 2 + K * (v - (B[1] + B[3]) / 2);
+  const light = !!el.closest('[data-theme=light]'), R = d.r, deg = d.n.map(() => 0), id = i => d.id ? d.id[i] : String(i + 1);
+  for (const [a, b] of d.l) { deg[a]++; deg[b]++; }
+  const top = i => { while (R[i][4] > 1) i = R[i][3]; return i; }, kids = R.map(() => 0); R.forEach((r, i) => { if (i) kids[r[3]]++; });
+  const grey = i => R[i][6] === 4 || (R[i][3] && R[R[i][3]][6] === 4), col = i => 'var(--d' + (grey(i) ? 10 : 1 + (top(i) - 1) % 9) + ')';
+  const cap = +(o.cap || 14), P = d.n.map(n => [X(n[0]), Y(n[1]), Math.min(K * n[2], cap)]);
+  const links = o.links !== '0', base = +(o.a || (light ? .5 : .37)), sel = o.sel === undefined || o.sel === '' ? -1 : +o.sel, h = 'h' + uid++;
+  const near = new Set(sel < 0 ? [] : [sel]); if (sel >= 0) for (const [a, b] of d.l) { if (a === sel) near.add(b); if (b === sel) near.add(a); }
+  let s = `<defs><pattern id="${h}" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="7" stroke="var(--d10)" stroke-width="1.4" stroke-opacity=".45"/></pattern></defs>`;
+  const dimOpen = sel >= 0 ? '<g opacity=".6">' : '<g>';
+  s += dimOpen;
+  R.forEach((r, i) => {
+    if (!i) return; const n = r[5], agg = r[6] === 4;
+    if (!o.rings && (n === 1 || n === d.n.length)) return;
+    s += `<circle cx="${f1(X(r[0]))}" cy="${f1(Y(r[1]))}" r="${f1(K * r[2])}" fill="${agg ? `url(#${h})` : col(i)}" fill-opacity="${agg ? .8 : kids[i] ? .05 : .12}" stroke="${col(i)}" stroke-width="${r[4] === 1 ? 2 : 1}"${r[6] === 3 ? ' stroke-dasharray="5 4"' : ''}/>`;
+  });
+  s += '</g>';
+  /* links under the nodes: quadratic curves, centre to centre, bent by 16 % of their length */
+  const mx = Math.max(1, ...d.l.map(l => l[2] || 1));
+  const line = (a, b, w, op, bend) => {
+    const [x0, y0] = P[a], [x1, y1] = P[b], dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy) || 1, qx = (x0 + x1) / 2 - dy * bend, qy = (y0 + y1) / 2 + dx * bend, ink = `var(--map-ink)`;
+    if (o.dir === 'taper') { const nx = -dy / L * 1.8, ny = dx / L * 1.8; return `<path d="M${f1(x0 + nx)} ${f1(y0 + ny)}Q${f1(qx + nx * .55)} ${f1(qy + ny * .55)} ${f1(x1)} ${f1(y1)}Q${f1(qx - nx * .55)} ${f1(qy - ny * .55)} ${f1(x0 - nx)} ${f1(y0 - ny)}Z" fill="${ink}" fill-opacity="${op}"/>`; }
+    let t = `<path d="M${f1(x0)} ${f1(y0)}Q${f1(qx)} ${f1(qy)} ${f1(x1)} ${f1(y1)}" fill="none" stroke="${ink}" stroke-opacity="${op}" stroke-width="${w.toFixed(2)}" stroke-linecap="round"/>`;
+    if (o.dir === 'arrow' && L > P[a][2] + P[b][2] + 16) { const ux = dx / L, uy = dy / L, z = 2.4 + w * .7, ax = (x0 + 2 * qx + x1) / 4, ay = (y0 + 2 * qy + y1) / 4; t += `<path d="M${f1(ax + ux * z * 1.3)} ${f1(ay + uy * z * 1.3)}L${f1(ax - ux * z - uy * z)} ${f1(ay - uy * z + ux * z)}L${f1(ax - ux * z + uy * z)} ${f1(ay - uy * z - ux * z)}Z" fill="${ink}" fill-opacity="${Math.min(.9, op * 1.6)}"/>`; }
+    return t;
+  };
+  if (links) for (const pass of sel < 0 ? [0] : [0, 1]) for (const [a, b, w] of d.l) {
+    const on = sel >= 0 && (a === sel || b === sel); if (sel >= 0 && on !== !!pass) continue;
+    const rel = Math.sqrt((w || 1) / mx), wide = on ? 1 + 7 * rel : o.w ? 1 + 4 * rel : +(o.lw || 1), op = sel < 0 ? base : on ? .55 : base * .35;
+    if (o.multi) { for (let q = 0; q < (w || 1); q++) s += line(a, b, 1, base, .08 + .03 * q); continue; }
+    s += line(a, b, on && !o.w ? 2 : wide, op, .16);
+  }
+  if (o.loops) for (const v of o.loops.split(',').map(Number)) { const [x, y, r] = P[v]; s += `<circle cx="${f1(x + r * .9)}" cy="${f1(y - r * .9)}" r="${f1(r * .85)}" fill="none" stroke="var(--map-ink)" stroke-opacity="${base}" stroke-width="1"/>`; }
+  P.forEach((p, i) => { s += `<circle class="node" data-v="${i}" cx="${f1(p[0])}" cy="${f1(p[1])}" r="${f1(p[2])}" fill="${col(d.n[i][3])}" stroke="var(--map-bg)" stroke-width="1"${sel >= 0 && !near.has(i) ? ' opacity=".45"' : ''}><title>${id(i)}</title></circle>`; });
+  if (sel >= 0) for (const e of [3, 7]) s += `<circle cx="${f1(P[sel][0])}" cy="${f1(P[sel][1])}" r="${f1(P[sel][2] + e)}" fill="none" stroke="var(--map-ink)" stroke-width="2"/>`;
+  /* names: the most connected first, each where it covers no node and no other name */
+  const boxes = P.map(p => [p[0] - p[2], p[1] - p[2], p[0] + p[2], p[1] + p[2]]), edge = panel ? W * .64 : W; let left = P.length <= 80 ? P.length : 12;
+  const order = P.map((_, i) => i).sort((a, b) => (b === sel) - (a === sel) || deg[b] - deg[a] || a - b);
+  if (cap < 100) for (const i of order) {
+    if (!left || (P[i][2] < 3)) continue; if (sel >= 0 && !near.has(i)) continue; const t = id(i), w = t.length * 7.3, [x, y, r] = P[i];
+    if (w < 2 * r - 6 && sel !== i) { s += `<text x="${f1(x)}" y="${f1(y + 4)}" text-anchor="middle" style="fill:var(--map-bg);stroke:none;font-weight:500">${t}</text>`; left--; continue; }
+    for (const [tx, ty] of [[x + r + 4, y + 4], [x - r - 4 - w, y + 4], [x - w / 2, y - r - 5], [x - w / 2, y + r + 13]]) {
+      const b = [tx, ty - 10, tx + w, ty + 3]; if (b[0] < 2 || b[2] > edge - 2 || b[1] < 2 || b[3] > H - 2) continue;
+      if (boxes.some((c, j) => j !== i && (sel < 0 || j >= P.length || near.has(j)) && b[0] < c[2] + 1 && b[2] > c[0] - 1 && b[1] < c[3] && b[3] > c[1])) continue;
+      boxes.push(b); s += `<text x="${f1(tx)}" y="${f1(ty)}">${t}</text>`; left--; break;
+    }
+  }
+  R.forEach((r, i) => { if (i && r[6] === 4 && r[5] !== d.n.length) s += `<text class="name" x="${f1(X(r[0]))}" y="${f1(Y(r[1]) + K * r[2] + 16)}" text-anchor="middle">${r[5]} with no edge</text>`; });
+  let side = '';
+  if (panel && sel >= 0) {
+    const row = l => `<tr><td>${l[0]}</td><td class="n">${fmt(l[1])}</td></tr>`, out = d.l.filter(l => l[0] === sel).map(l => [id(l[1]), l[2]]).sort((a, b) => b[1] - a[1]), inn = d.l.filter(l => l[1] === sel).map(l => [id(l[0]), l[2]]).sort((a, b) => b[1] - a[1]);
+    const list = (t, L) => `<h5>${t} ${L.length}</h5><table><tr><th></th><th class="n">tonnes</th></tr>${L.slice(0, 4).map(row).join('')}${L.length > 4 ? `<tr><td class="muted">${L.length - 4} more</td><td class="n">${fmt(L.slice(4).reduce((q, l) => q + l[1], 0))}</td></tr>` : ''}</table>`;
+    side = `<div class="side"><h4>${id(sel)}</h4><span class="muted">node · ${near.size - 1} neighbours</span>${list('To', out)}${list('From', inn)}</div>`;
+  }
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${o.strip}">${s}</svg>${side}<div class="strip">${o.strip}</div>`;
+  el.querySelectorAll('.node').forEach(c => c.addEventListener('click', () => { o.sel = o.sel === c.dataset.v ? '' : c.dataset.v; draw(el); }));
+}
+function large(el) {
+  const W = 560, H = 480, k = H - 24; let s = '';
+  OVERVIEW_DATA.lj.parents['0'].kids.forEach((r, i) => { const x = W / 2 + (r.x - .5) * k, y = H / 2 + (r.y - .5) * k, q = r.r * k, c = `var(--d${1 + i % 9})`; s += `<circle cx="${f1(x)}" cy="${f1(y)}" r="${f1(q)}" fill="${c}" fill-opacity=".12" stroke="${c}" stroke-width="${q < 9 ? 1 : 2}"/>`; if (q > 34) s += `<text x="${f1(x)}" y="${f1(y + 4)}" text-anchor="middle">${fmt(r.n)}</text>`; });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${el.dataset.strip}">${s}</svg><div class="strip">${el.dataset.strip}</div>`;
+}
+document.querySelectorAll('.canvas').forEach(el => {
+  if (el.dataset.large) return large(el); if (!el.dataset.g) return;
+  if (el.dataset.sel === 'HUB') { const g = SMALL[el.dataset.g].l, c = {}; for (const [a, b] of g) { c[a] = (c[a] || 0) + 1; c[b] = (c[b] || 0) + 1; } el.dataset.sel = Object.keys(c).sort((a, b) => c[b] - c[a])[0]; }
+  draw(el);
+});
+</script>
+</body>
+</html>
