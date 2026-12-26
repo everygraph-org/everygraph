@@ -62,8 +62,8 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   the product with few functions, its basic choices before its code; an idea not tried goes
   to "Ideas not tried" of its area (#473; the first ones come with the speed part).
 - **The first map has its last preview** (`design/preview/style/small-graphs.html`,
-  approved). It waits also for #1047: the places of a small graph. The monitor has a study
-  of it made (read only); its result corrects the boxes of #1047.
+  approved). It waits also for #1047: the places of a small graph. The study is finished and the
+  choice is in #1047 with its tests (2026-12-26): its lane writes the ADRs first.
 - **The plan was read again,** all open issues (#1040): F2's lanes are in two tables, and
   the issues of the first themes stand by themselves, with the words that they need drawn
   (`design/preview/own-data.md`).
