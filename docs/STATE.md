@@ -40,16 +40,45 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 ## In flight
 
 - **No code lane is open, by the owner's word (2026-12-26):** the project is put in order
-  first, then the work starts again. Only a red CI run or a red long-run result is repaired.
+  first. Code starts again only when the owner writes that it does, which is expected in
+  the night of 26 to 27 December. Until then a tick only reads: a red CI run is repaired
+  without asking; for a red long-run result, write to the monitor session which it is and
+  its probable cause, before a fix.
+- **The monitor session** ("Pianificazione F2 e sviluppo F4 Everygraph", on this host)
+  answers for the owner (the owner's word, 2026-12-25). Visibility, publications, payments,
+  credentials and permissions stay with the owner alone.
+- **The plan of the engine first is #1044, a draft.** The issues are already changed; the
+  pull request has the order of the work and waits for its last part, the speed themes. The
+  monitor writes that part, the third of its document PIANO, from its studies in
+  `scratch/monitor-newuser/speed/` (the document is beside them). Then, in the same pull
+  request: the issues of the speed themes, their lane in the tables of the roadmap, the
+  merge. The studies are evidence only, until what they found is in the issues. The limits
+  on that lane: the speed of the text reader is an issue of its own after #632; the kernels
+  that use `edge_map/` start after #719; a gain at 16 threads is protected by a count;
+  times at 1 to 32 threads need a window with no lane.
 - **The plan was read again,** all 205 open issues (#1040). The first pre-release (#450)
   waits for a short list, F2's lanes are in two tables, the issues of the first themes
   stand by themselves, and the words that they need are drawn
   (`design/preview/own-data.md`).
 - **The long-run queue:** the matrix (validation) on 1942e1eac ended well on 26 December:
-  886 cells, no guarantee broken (#525). Now the mutants of the diff since 6c5e415cc, then
-  those of `everygraph-map`, the tier `release` again (its one red test needed more time:
-  #1014), and the no-OOM sizes. A mutant of the map's crate or of the layout that survives
-  becomes a box of #944.
+  886 cells, no guarantee broken (#525). The next jobs, and what to do with each result:
+  - `mutants diff 6c5e415cc` stops at its limit of 12 hours, at 14:32 on 26 December, and
+    is written as failed: that is no defect. Copy `missed.txt`, `timeout.txt` and
+    `caught.txt` from `scratch/longrun/wt/target/mutants/mutants.out/` to
+    `scratch/mutants-6c5e415cc/` before the next mutants job writes over them. The
+    survivors become one box for each crate: map and layout #944, ingest #621, engine #933
+    or #934, format #936, community #941. The lane that holds the crate does it with its
+    first theme. The mutants that were not tried go to the queue again in smaller parts.
+  - **Then the queue is held** for a quiet window of the monitor's measurements:
+    `scratch/quiet-hold/hold.sh` has the lock of the queue. No build, gate, merge or agent
+    in that time. When the monitor writes that the queue is free, make the file
+    `scratch/quiet-hold/release`; without it the hold ends after 3 hours.
+  - `mutants crate everygraph-map`: its survivors are a box of #944.
+  - `tier release`: green is expected (its one red test needed more time: #1014).
+  - `sizes`: a refusal or a kill is a bug of the crate it names, in its lane's issue.
+- **What dies with a session and is made again by the next:** the scheduled tick (every
+  4 hours in this phase, every hour when code lanes run) and the waits on the queue (one
+  that ends when `scratch/longrun/results.txt` has a new line).
 - **Communities on Friendster are measured** (#316, its table): the plan asks 158 GB on 16
   threads and the run holds 33; on one thread 104 and 26. Both runs end on 64 GB.
 - **`main`** follows a CI run on `dev` with a green `ci-ok` at the next merge
@@ -65,7 +94,7 @@ its issue, and what it found is a box.
 | What | Issue | In short |
 |---|---|---|
 | Today against the F1 close | #451 | Four losses, each with its cause: communities on directed graphs (#259: the ledger's lock, repaired by #1011, and the tasks of the quotient), components (#444: PR #890), triangles (#933: where the code lies in the binary, 11 %), small ingests (#439: the sample of the plain copy) |
-| Against the best programs | #451, #670 | k-core first on most graphs; PageRank, BFS, components and SSSP 1.05 to 3 times the best; triangles on a road graph 12.6 times |
+| Against the best programs | #451, #670 | k-core first on most graphs; PageRank, BFS, components and SSSP 1.05 to 3 times the best; triangles on a road graph 12.6 times. These are the kernels on raw arrays: the product decodes compressed lists, and on graphs of short lists (roads, web) it is slower (#451) |
 | SSSP on roadNet-CA | #1038 | 3 times GAP at 16 threads: too many rounds (a trial gives 36 → 23 ms), and threads on two L3 caches, where 16 are slower than 8 |
 | Friendster with 8 GB and 4 cores | #316, #1021, #472 | All within the limit; communities refused also with 64 GB (158 GB asked, 33 held), k-core reads its file 23 times, triangles have no way on disk |
 | Ingest at two budgets | #439 | Friendster's gzip in 214 s at 4.5 GB, 159 s at 24 GB; the disk estimate is low on text identifiers |
@@ -87,9 +116,10 @@ its issue, and what it found is a box.
    and #1023, #874, #1025, #852; then #450.
 3. **The first visible map** beside it, where the crates are free: #71 and #69, then #302,
    #722, and the links of a small graph (#73).
-4. **The viewer is general** (the owner, 2026-12-24): a diagnostic tool for any graph. The
-   engine, its runs under stress and its speed come first; then the map's base, then one
-   feature at a time.
+4. **The engine first** (the owner, 2026-12-26): right and inside the memory, then fast from
+   common pieces, beside it the algorithms that people look for; then the official
+   measurements; then the paper, the announcement and the rich viewer (#1044). The viewer is
+   general, a diagnostic tool for any graph, one feature at a time.
 5. **Scratch:** the reference runs' directory (112 G) stays for F2's official window,
    `audit/ingest-partial` for #866, and `plan-snapshot` (the issues before the plan moved
    to GitHub, and those before 26 December) until F2's close. `lane67` (graph files with
@@ -114,6 +144,10 @@ its issue, and what it found is a box.
   environment `testpypi` and the variable `PUBLISH_TO_TESTPYPI` = `true`.
 - **The domain everygraph.org:** the site is deployed at https://everygraph-site.vercel.app;
   the domain still shows the registrar's parking page until its DNS records name Vercel.
+- **A decision, after the ingest's theme:** the number of promise 1 (`docs/DESIGN.md` § 2,
+  "about 100 M edges a second"), from the measure of the product (#439).
+- **A second machine for the official measurements,** or this host alone, as REPORT § 8.3
+  says (#451, #100). The monitor asks.
 - **A decision:** is a second holder of release rights a condition of 0.1, as
   `GOVERNANCE.md` says, or does it come after, as the plan has it (#105, #115)?
 - Accounts with 2FA on PyPI, crates.io and npm, and trusted publishers, at the first
