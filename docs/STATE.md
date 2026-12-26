@@ -47,20 +47,18 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **The monitor session** ("Pianificazione F2 e sviluppo F4 Everygraph", on this host)
   answers for the owner (the owner's word, 2026-12-25). Visibility, publications, payments,
   credentials and permissions stay with the owner alone.
-- **The plan of the engine first is #1044, a draft.** The issues are already changed; the
-  pull request has the order of the work and waits for its last part, the speed themes. The
-  monitor writes that part, the third of its document PIANO, from its studies in
-  `scratch/monitor-newuser/speed/` (the document is beside them). Then, in the same pull
-  request: the issues of the speed themes, their lane in the tables of the roadmap, the
-  merge. The studies are evidence only, until what they found is in the issues. The limits
-  on that lane: the speed of the text reader is an issue of its own after #632; the kernels
-  that use `edge_map/` start after #719; a gain at 16 threads is protected by a count;
-  times at 1 to 32 threads need a window with no lane.
-- **The owner's words of 2026-12-26** are in the issues and in #1044: the trial of the
-  engine is made by the owner and the monitor session, by profiles (#450); the publication
-  is #1045, frozen until the owner speaks of it, and nothing waits for it; the first map is
-  the product with few functions, its basic choices before its code; an idea not tried goes
-  to "Ideas not tried" of its area (#473; the first ones come with the speed part).
+- **The plan of the engine first is in the roadmap** (#1044): the order of the work, the
+  classes of a finished piece, and the speed themes with their place in the lanes. The
+  studies behind them are comments of #1038, #438, #1052 and #439.
+- **#1049, the form of the short lists, is an open choice:** new bytes (A), or a better
+  reader of today's (B). The monitor session has both measured in one program, in the
+  afternoon of 26 December when the queue is empty; the result goes in #1049, and its lane
+  writes the ADR from it. No other theme waits for it but those that name it.
+- **The owner's words of 2026-12-26** are in the issues and in the roadmap: the trial of
+  the engine is made by the owner and the monitor session, by profiles (#450); the
+  publication is #1045, frozen until the owner speaks of it, and nothing waits for it; the
+  first map is the product with few functions, its basic choices before its code; an idea
+  not tried goes to "Ideas not tried" of its area (#1048, #1055 to #1058).
 - **The first map has its last preview** (`design/preview/style/small-graphs.html`,
   approved). It waits also for #1047: the places of a small graph. The study is finished and the
   choice is in #1047 with its tests (2026-12-26): its lane writes the ADRs first.
@@ -73,10 +71,9 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
     mutants tried: 185 missed. They are test gaps, not defects: a box each in #621, #933,
     #934, #936 and #941, with the list in a comment; the lane that holds the crate does it
     with its first theme. Those of the map (38) wait for the next job and for #1047.
-  - **The queue is held since 13:35** for a quiet window of the monitor's measurements:
-    `scratch/quiet-hold/hold.sh` has the lock of the queue. No build, gate, merge or agent
-    in that time. When the monitor writes that the queue is free, make the file
-    `scratch/quiet-hold/release`; without it the hold ends after 3 hours.
+  - The queue goes on since 14:23, after the monitor's window on the quiet host. **After the
+    three jobs below, put nothing else in it** until the monitor writes that the measurement
+    of #1049 is made: it needs the host quiet.
   - `mutants crate everygraph-map`: its survivors are a box of #944.
   - `tier release`: green is expected (its one red test needed more time: #1014).
   - `sizes`: a refusal or a kill is a bug of the crate it names, in its lane's issue.
@@ -108,6 +105,12 @@ its issue, and what it found is a box.
 | The map's precision | #308 | `.egmap` 1.x keeps one f32 frame (at most 2^32 nodes); Friendster confirms it later |
 | Memory of communities | #316 | Four graphs: the plan declares 3.3 to 13 times what the run holds; the tables of a worker and the quotient graphs are most of it |
 
+On 26 December, on the same quiet host, the product as a user runs it (the graph file) against
+GAP at 16 threads: PageRank 0.97 to 3.4 times, components 2.0 to 2.7, BFS 3.1 to 4.8,
+triangles 0.97 to 11, the worst always on the road graph (a comment of #451). The widest gap is
+the ingest: kron-25 in 33.3 s, 25.9 with the parts of #1050, and 4.6 in a prototype that does
+less (#439).
+
 ## Next
 
 1. **When the owner says to start again,** the first themes, on separate crates
@@ -116,13 +119,15 @@ its issue, and what it found is a box.
    then #833 with #837, when #719 has merged. Each has its cause, its numbers, its design,
    its crates and its boxes in the issue, and was read by an agent that had only the issue
    and the code (#1041).
-2. **After them, the rest of the pre-release's list:** #1021 with #1024, #33 with #1022
+2. **After them, the rest of the list of #450,** with the speed themes in the same lanes
+   (`docs/ROADMAP.md`, "The speed themes"): #1050 after #632 and before #33; #1038 with #838
+   after #719; the tasks of `par.rs` (#316) after #719. Then #1021 with #1024, #33 with #1022
    and #1023, #874, #1025, #852; then #450.
 3. **The first visible map** beside it, where the crates are free: #71 and #69, then #302,
    #722, and the links of a small graph (#73).
 4. **The engine first** (the owner, 2026-12-26): right and inside the memory, then fast from
    common pieces, beside it the algorithms that people look for; then the official
-   measurements; then the paper, the announcement and the rich viewer (#1044). The viewer is
+   measurements; then the paper, the announcement and the rich viewer. The viewer is
    general, a diagnostic tool for any graph, one feature at a time.
 5. **Scratch:** the reference runs' directory (112 G) stays for F2's official window,
    `audit/ingest-partial` for #866, and `plan-snapshot` (the issues before the plan moved
