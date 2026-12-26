@@ -115,16 +115,17 @@ less (#439).
 
 1. **When the owner says to start again,** the first themes, on separate crates
    (`docs/ROADMAP.md`, "F2's lanes"): #719 (Ctrl-C in Python and the running line), #316
-   (the memory of communities), #632 with #282 and #512 (a text file as it is written);
-   then #833 with #837, when #719 has merged. Each has its cause, its numbers, its design,
+   (the memory of communities), #632 with #282 and #512 (a text file as it is written),
+   and #69 (the tiles of the map), whose crates are free; then #833 with #837, when #719
+   has merged. At most 6 agents that compile. Each has its cause, its numbers, its design,
    its crates and its boxes in the issue, and was read by an agent that had only the issue
    and the code (#1041).
 2. **After them, the rest of the list of #450,** with the speed themes in the same lanes
    (`docs/ROADMAP.md`, "The speed themes"): #1050 after #632 and before #33; #1038 with #838
    after #719; the tasks of `par.rs` (#316) after #719. Then #1021 with #1024, #33 with #1022
    and #1023, #874, #1025, #852; then #450.
-3. **The first visible map** beside it, where the crates are free: #71 and #69, then #302,
-   #722, and the links of a small graph (#73).
+3. **The first visible map** beside it: #71, which compiles no Rust and waits for no lane,
+   #1047 after #69 and #316, then #302, #722, and the links of a small graph (#73).
 4. **The engine first** (the owner, 2026-12-26): right and inside the memory, then fast from
    common pieces, beside it the algorithms that people look for; then the official
    measurements; then the paper, the announcement and the rich viewer. The viewer is
