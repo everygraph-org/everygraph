@@ -45,13 +45,13 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   waits for a short list, F2's lanes are in two tables, the issues of the first themes
   stand by themselves, and the words that they need are drawn
   (`design/preview/own-data.md`).
-- **The long-run queue:** the matrix (validation), since 20:19 on 25 December on
-  1942e1eac; then the mutants of the diff since 6c5e415cc and those of `everygraph-map`,
-  the tier `release` again (its one red test needed more time: #1014), and the no-OOM
-  sizes. A mutant of the map's crate or of the layout that survives becomes a box of #944.
-- **When the matrix ends:** the memory of communities on Friendster, declared against
-  held, as on four graphs already (#316, its table); only a measurement. The traced build
-  is in `scratch/measure-259/`.
+- **The long-run queue:** the matrix (validation) on 1942e1eac ended well on 26 December:
+  886 cells, no guarantee broken (#525). Now the mutants of the diff since 6c5e415cc, then
+  those of `everygraph-map`, the tier `release` again (its one red test needed more time:
+  #1014), and the no-OOM sizes. A mutant of the map's crate or of the layout that survives
+  becomes a box of #944.
+- **Communities on Friendster are measured** (#316, its table): the plan asks 158 GB on 16
+  threads and the run holds 33; on one thread 104 and 26. Both runs end on 64 GB.
 - **`main`** follows a CI run on `dev` with a green `ci-ok` at the next merge
   (`tools/promote.sh`). A macOS job that finds no machine is cancelled and leaves `ci-ok`
   green: never run it again by hand, because the new attempt takes the place of the run
@@ -67,7 +67,7 @@ its issue, and what it found is a box.
 | Today against the F1 close | #451 | Four losses, each with its cause: communities on directed graphs (#259: the ledger's lock, repaired by #1011, and the tasks of the quotient), components (#444: PR #890), triangles (#933: where the code lies in the binary, 11 %), small ingests (#439: the sample of the plain copy) |
 | Against the best programs | #451, #670 | k-core first on most graphs; PageRank, BFS, components and SSSP 1.05 to 3 times the best; triangles on a road graph 12.6 times |
 | SSSP on roadNet-CA | #1038 | 3 times GAP at 16 threads: too many rounds (a trial gives 36 → 23 ms), and threads on two L3 caches, where 16 are slower than 8 |
-| Friendster with 8 GB and 4 cores | #316, #1021, #472 | All within the limit; communities refused also with 64 GB (158 GB asked, about 38 used), k-core reads its file 23 times, triangles have no way on disk |
+| Friendster with 8 GB and 4 cores | #316, #1021, #472 | All within the limit; communities refused also with 64 GB (158 GB asked, 33 held), k-core reads its file 23 times, triangles have no way on disk |
 | Ingest at two budgets | #439 | Friendster's gzip in 214 s at 4.5 GB, 159 s at 24 GB; the disk estimate is low on text identifiers |
 | Parquet against DuckDB | #1026 | 2.6 to 4.6 times slower |
 | k-core on forest-26 | #1021, #670 | 2 s; but under a hard limit below 1.6 GB it reads its file again and again and does not end |
