@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Reservation, widen};
 use everygraph_format::adjacency::{Adjacency, Batch, SLACK};
+use everygraph_host::render::B_PLAN;
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError, TableWriter};
 use serde_json::json;
@@ -23,7 +24,7 @@ use crate::args::Common;
 use crate::failure::{self, Failure, usage};
 use crate::graph;
 use crate::machine::{Limits, Machine};
-use crate::progress::{self, Lines};
+use crate::progress::{self, Lines, Phase};
 use crate::render::{counted, size};
 use crate::table::{self, Nodes};
 use everygraph_ingest::native;
@@ -109,8 +110,16 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let bytes = everygraph_core::ByteSource::as_slice(&data)
         .ok_or_else(|| failure::internal("The adjacency data is not in memory."))?;
     let adjacency = Adjacency::new(graph.index(), bytes).map_err(|e| failure::corrupt(path, &e))?;
-    let lines = Lines::new(crate::render::stderr().progress(common.plain()));
-    lines.start();
+    // Every list is read once; an undirected graph writes about half of its entries.
+    let long = widen(bytes.len()) >= B_PLAN;
+    let lines = Lines::new(crate::render::stderr().progress(common.plain()), long);
+    let entries = graph.index().entries();
+    let total = if graph.directed() {
+        entries
+    } else {
+        entries.div_ceil(2)
+    };
+    lines.start(Phase::told("writing", "rows", Some(total)));
     let mut rows = 0_u64;
     let schema = [
         ("source", nodes.file_type(false)),
@@ -124,11 +133,11 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
             &nodes,
             (&memory, limits),
             (writer, format, failed),
-            path,
+            (path, &lines),
         )?;
         Ok(())
     })?;
-    lines.done_if_long("writing", &counted(rows, "row", "rows"));
+    lines.done("writing", &counted(rows, "row", "rows"));
 
     let seconds = started.elapsed().as_secs_f64();
     progress::made(
@@ -168,14 +177,14 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
 /// their identifiers, the batch's buffer, which holds the graph's largest list whole,
 /// and what the writer holds for every batch; a budget that cannot hold them is refused
 /// before a row is written, with the least budget that holds them. The writer then
-/// reserves its part itself.
+/// reserves its part itself. `lines` hears of the rows as they are written.
 fn pairs<S: everygraph_core::ByteSource>(
     adjacency: &Adjacency<'_>,
     directed: bool,
     nodes: &Nodes<'_, S>,
     (memory, limits): (&Memory, Limits),
     (writer, format, failed): (&mut TableWriter, Format, &dyn Fn(TableError) -> Failure),
-    graph: &Path,
+    (graph, lines): (&Path, &Lines),
 ) -> Result<u64, Failure> {
     let index = adjacency.index();
     let n = index.nodes();
@@ -208,6 +217,7 @@ fn pairs<S: everygraph_core::ByteSource>(
         let t = nodes.ids(targets.iter().copied()).map_err(corrupt)?;
         writer.write(&[s.values(), t.values()]).map_err(failed)?;
         rows += sources.len() as u64;
+        lines.advance(sources.len() as u64);
         sources.clear();
         targets.clear();
         Ok::<(), Failure>(())

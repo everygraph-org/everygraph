@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use crate::failure::{self, Failure};
 use crate::machine::Limits;
+use crate::progress::Lines;
 use crate::render::{Style, WIDTH, count};
 
 /// Rows per batch.
@@ -778,7 +779,8 @@ pub(crate) fn write(
 }
 
 /// Writes the whole result (`node`, then its columns, for every node) to `path`, a
-/// batch at a time, each held in `memory`, within `limits`.
+/// batch at a time, each held in `memory`, within `limits`; `lines` hears of the rows as
+/// they are written.
 ///
 /// # Errors
 ///
@@ -789,6 +791,7 @@ pub(crate) fn write_result<S: ByteSource>(
     nodes: &Nodes<'_, S>,
     (memory, limits): (&Memory, Limits),
     table: &Table,
+    lines: &Lines,
     corrupt: &dyn Fn(DictionaryError) -> Failure,
 ) -> Result<u64, Failure> {
     let mut schema = vec![("node", nodes.file_type(false))];
@@ -847,7 +850,9 @@ pub(crate) fn write_result<S: ByteSource>(
                         _ => unreachable!("every type the schema above takes"),
                     });
                 }
-                writer.write(&values).map_err(failed)
+                writer.write(&values).map_err(failed)?;
+                lines.advance(batch.ids.len() as u64);
+                Ok(())
             },
             corrupt,
         )
