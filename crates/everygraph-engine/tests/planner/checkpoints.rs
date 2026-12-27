@@ -93,31 +93,28 @@ fn a_refusal_at_the_checkpoint_offers_the_budget_for_all_threads() {
     );
 }
 
-/// The hook of a run. When the run first reserves the entries it keeps, which is
-/// after its checkpoint, it notes what the process's ledger holds, and another call
-/// takes all that the ledger has left: from there on only the run's claim pays.
+/// The hook of a run. Once the run has counted and gives back what it does not need, it
+/// notes what the process's ledger holds, and another call takes all that the ledger has
+/// left: from there on only the run's claim pays.
 struct Watch {
     root: Arc<Budget>,
     seen: Mutex<Option<(u64, everygraph_core::Reservation)>>,
 }
 
 impl Hook for Watch {
-    fn before(&self, _: &Budget, purpose: &'static str, _: u64) -> Result<(), InsufficientBudget> {
-        let mut seen = self.seen.lock().unwrap();
-        if purpose == counting::KEPT && seen.is_none() {
-            let (held, left) = (self.root.used(), self.root.limit() - self.root.used());
-            let others = Memory::from(Arc::clone(&self.root));
-            let other = others.reserve("a later call", MemoryKind::Anonymous, left);
-            *seen = Some((held, other.unwrap()));
-        }
-        Ok(())
+    fn counted(&self) {
+        let (held, left) = (self.root.used(), self.root.limit() - self.root.used());
+        let others = Memory::from(Arc::clone(&self.root));
+        let other = others.reserve("a later call", MemoryKind::Anonymous, left);
+        let before = self.seen.lock().unwrap().replace((held, other.unwrap()));
+        assert!(before.is_none(), "a run counts once");
     }
 }
 
 /// What a call left: the result's bits or the error of its run, the estimate its run
 /// recorded, the phases that began, what the process's ledger held for it when it was
-/// admitted and when it reserved after its checkpoint, and what the ledger still held
-/// for it once its grant was dropped, its session alive.
+/// admitted and once it had given back what it does not need, and what the ledger still
+/// held for it once its grant was dropped, its session alive.
 struct Admitted {
     plan: Plan,
     out: Result<Vec<u64>, RunError>,
@@ -281,7 +278,7 @@ fn a_call_with_a_checkpoint_is_admitted_in_three_bands_and_refused_without_a_tra
             assert_eq!(wide.plan.band(), planner::Band::Run, "{what}");
             let phases = wide.plan.phases().len();
             let builds = force.tier.is_some() || s.directed;
-            assert_eq!(phases, 1 + usize::from(builds), "{what}");
+            assert_eq!(phases > 1, builds, "{what}");
             assert_eq!(wide.left > 0, builds, "{what}");
 
             // Within the budget: it runs, on a claim of its peak, lowered to the plan of
@@ -318,7 +315,8 @@ fn a_call_with_a_checkpoint_is_admitted_in_three_bands_and_refused_without_a_tra
                     (doc["fits"].as_bool(), peak["high"].as_u64()),
                     (Some(true), Some(b))
                 );
-                assert_eq!(doc["checkpoint"]["counts"], "the kept lists");
+                let counts = op.entry().checkpoint.unwrap();
+                assert_eq!(doc["checkpoint"]["counts"], counts);
                 // The reason of a regime on disk says what the run holds until its
                 // checkpoint leaves of the budget, not what its peak after would.
                 if let Some(left) = doc["regime"]["because"]["bytes"].as_u64() {
@@ -408,8 +406,8 @@ fn a_call_without_a_bound_holds_its_whole_budget_until_it_has_counted() {
             assert_eq!(wide.plan.band(), planner::Band::Checkpoint, "{what}");
             assert_eq!(wide.claimed, PLENTY - own, "{what}");
             if op.parameters().contains(&("keep", "unsaid".to_owned())) {
-                // The plan of what it counted has no bound either: the claim stays.
-                assert_eq!(wide.counted, Some(PLENTY - own), "{what}");
+                // The plan of what it counted has no bound either: the claim stays whole.
+                assert_eq!(wide.counted, None, "{what}");
                 assert_eq!(wide.estimate, Some(wide.plan.run_bytes()), "{what}");
                 assert!(wide.out.is_ok(), "{what}");
                 continue;

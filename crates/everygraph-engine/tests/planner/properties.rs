@@ -659,7 +659,7 @@ proptest! {
             if p.kept() || p.tier() != Tier::Compressed {
                 continue;
             }
-            prop_assert!(p.peak_bytes() <= b);
+            prop_assert!(p.counting_bytes() <= b);
             let data = json(&p.to_json())["regime"]["working_bytes"].as_u64().unwrap();
             let held = Force {
                 regime: Some(Regime::InMemory),
@@ -755,7 +755,7 @@ proptest! {
                 ..Force::default()
             };
             let below = plan(&machine(), Some(p.budget() - 1), fixed);
-            prop_assert!(!below.fits(), "{} fits a byte below its default: {:?}", op.name(), below);
+            prop_assert!(below.band() != Band::Run, "{} fits a byte below its default: {:?}", op.name(), below);
             let data = json(&p.to_json())["regime"]["working_bytes"].as_u64().unwrap();
             if !p.kept() && p.tier() == Tier::Compressed {
                 prop_assert_eq!(p.regime() == Regime::InMemory, !written || data == 0, "{:?}", p);

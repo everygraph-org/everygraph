@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The memory of Leiden and of the map tree against the thread count.
+
+#![allow(clippy::disallowed_methods, reason = "test code on small graphs")]
+
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex};
+
+use everygraph_community::map::{self, MapOptions};
+use everygraph_community::{Communities, Mode, Options, leiden, operations};
+use everygraph_core::{Budget, InsufficientBudget, Memory, NodeArray, par};
+use everygraph_kernels::edge_map::{EdgeMap, Settings};
+use everygraph_kernels::operation::{Checkpoint, Counted, Counts, Holder, KernelInput, Value};
+
+use crate::support::{Pairs, Plain, sparse_planted};
+
+/// Three hubs, each joined to one node of each of 36,000 triangles: rows with more keys
+/// than a worker's table holds, in local moving, in refinement and in the quotient graph.
+fn hubs() -> Pairs {
+    const TRIANGLES: u32 = 36_000;
+    let corner = |t: u32, i: u32| 3 + 3 * t + i % 3;
+    let sides = (0..TRIANGLES).flat_map(|t| (0..3).map(move |i| (t, i)));
+    let sides = sides.map(|(t, i)| (corner(t, i), corner(t, i + 1)));
+    let spokes = (0..3).flat_map(|h| (0..TRIANGLES).map(move |t| (h, corner(t, h))));
+    (3 + 3 * TRIANGLES, sides.chain(spokes).collect())
+}
+
+/// A clique of 700 nodes in a sparse graph: a community whose lists are cut into pieces.
+fn clique() -> Pairs {
+    let (n, mut pairs) = sparse_planted(40, 200, 6, 2, 3);
+    pairs.extend((0..700).flat_map(|u| (u + 1..700).map(move |v| (u, v))));
+    (n, pairs)
+}
+
+fn on<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+    par::with_threads(NonZeroUsize::new(threads).unwrap(), f).unwrap()
+}
+
+/// Leiden's result to the bit.
+fn bits(c: &Communities) -> (Vec<u32>, Vec<Vec<u32>>, u64) {
+    let whole = |a: &everygraph_core::NodeArray<u32>| a.iter().copied().collect();
+    let levels = c.levels.iter().map(whole).collect();
+    (whole(&c.membership), levels, c.modularity.to_bits())
+}
+
+/// What one thread reserved is enough for more: the same bits, and nothing refused. The
+/// tables of up to 16 threads are in the peak of one, and no other buffer of Leiden or of
+/// the map tree is one a thread on lists held in memory.
+#[test]
+fn more_threads_need_no_more_memory_than_one() {
+    let planted = sparse_planted(256, 256, 8, 2, 7);
+    for (name, (n, pairs)) in [("hubs", hubs()), ("clique", clique()), ("planted", planted)] {
+        let lists = Plain::from_pairs(n, &pairs);
+        let csr = lists.csr();
+        for mode in [Mode::Deterministic, Mode::Fast] {
+            let options = Options {
+                mode,
+                ..Options::default()
+            };
+            let run = |threads, budget: &Arc<Budget>| {
+                let memory = Memory::from(Arc::clone(budget));
+                on(threads, || {
+                    leiden(&csr, &memory, Settings::default(), &options)
+                })
+            };
+            let free = Arc::new(Budget::unlimited());
+            let one = run(1, &free).unwrap();
+            for threads in [8, 16] {
+                let what = format!("{name}, {mode:?}, {threads} threads");
+                let budget = Arc::new(Budget::new(free.peak()));
+                let c = run(threads, &budget).unwrap_or_else(|e| panic!("{what}: {e}"));
+                if mode == Mode::Deterministic {
+                    assert!(bits(&c) == bits(&one), "{what}");
+                }
+            }
+            if mode == Mode::Fast {
+                continue;
+            }
+            let communities = one.membership.as_slice().unwrap();
+            let o = MapOptions::default();
+            let tree = |threads, budget: &Arc<Budget>| {
+                let memory = Memory::from(Arc::clone(budget));
+                let settings = Settings::default();
+                on(threads, || {
+                    map::build(&csr, &memory, settings, communities, &o).map(|t| {
+                        let whole = |a: &[u32]| a.to_vec();
+                        (
+                            whole(t.parent.as_slice().unwrap()),
+                            whole(t.leaf.as_slice().unwrap()),
+                        )
+                    })
+                })
+            };
+            let free = Arc::new(Budget::unlimited());
+            let one = tree(1, &free).unwrap();
+            for threads in [8, 16] {
+                let budget = Arc::new(Budget::new(free.peak()));
+                let found = tree(threads, &budget);
+                assert!(found.unwrap() == one, "{name}, the map, {threads} threads");
+            }
+        }
+    }
+}
+
+/// The most that a budget held for `purpose`.
+fn peak_of(budget: &Budget, purpose: &str) -> u64 {
+    let purposes = budget.report().purposes;
+    let of = purposes.iter().filter(|p| p.purpose == purpose);
+    of.map(|p| p.peak).sum()
+}
+
+const QUOTIENTS: &str = "quotient graphs";
+
+/// The checkpoint of a run in a budget.
+#[derive(Debug)]
+struct Watched {
+    budget: Arc<Budget>,
+    /// The bytes of the quotient graphs that the run counted there, and those it had held
+    /// of them until then.
+    said: Mutex<Vec<(u64, u64)>>,
+}
+
+impl Checkpoint for Watched {
+    fn reached(&self, counted: Counted<'_>) -> Result<(), InsufficientBudget> {
+        let [(QUOTIENTS, bytes)] = *counted.holders else {
+            panic!("{counted:?}")
+        };
+        let before = peak_of(&self.budget, QUOTIENTS);
+        self.said.lock().unwrap().push((bytes, before));
+        Ok(())
+    }
+}
+
+/// A run of every variant of the entry holds what its plan says and no more: each exact
+/// holder to the byte, and as quotient graphs at most what it counted at its checkpoint. In
+/// a budget of just that it comes to its end too, and until its checkpoint it holds only
+/// the exact holders (P-22). On rows too wide for a table; on a community whose lists are
+/// cut into pieces; on a planted graph; and on a dense graph without communities, whose
+/// second quotient graph has most of the entries of the first.
+#[test]
+fn a_run_holds_what_its_entry_declares() {
+    /// For the edge map's buffers, which are the planner's to count.
+    const BUFFERS: u64 = 1 << 18;
+    let [entry] = operations()[..] else {
+        unreachable!("one operation")
+    };
+    let graphs = [
+        ("hubs", hubs()),
+        ("clique", clique()),
+        ("planted", sparse_planted(64, 128, 8, 2, 7)),
+        ("dense", sparse_planted(1, 1500, 100, 0, 4)),
+    ];
+    let calls = entry.variants(0).into_iter().flat_map(|call| {
+        let iterations = |n| (n, call.with("iterations", Value::Count(n)).unwrap());
+        [1, 2].map(iterations)
+    });
+    let calls: Vec<_> = calls.collect();
+    for (name, (n, pairs)) in graphs {
+        let lists = Plain::from_pairs(n, &pairs);
+        let csr = lists.csr();
+        let entries = lists.targets.len();
+        let free = Memory::unlimited();
+        let weights = NodeArray::try_from_fn(&free, "test", entries, |_| 1.5).unwrap();
+        for (iterations, call) in &calls {
+            let what = format!("{name}, {:?}", call.all_parameters());
+            let weighted = call.weight().is_some();
+            // The fast mode gives one result again on one thread only.
+            let threads = if call.deterministic() { 4 } else { 1 };
+            let run = |limit| {
+                let budget = Arc::new(Budget::new(limit));
+                let memory = Memory::from(Arc::clone(&budget));
+                let checkpoint = Watched {
+                    budget: Arc::clone(&budget),
+                    said: Mutex::default(),
+                };
+                let run = || {
+                    EdgeMap::with(&csr, &free, Settings::default(), |plan| {
+                        let lanes = KernelInput {
+                            checkpoint: &checkpoint,
+                            ..KernelInput::out(&plan, false)
+                                .weighted([weighted.then_some(&weights), None])
+                        };
+                        call.run(&lanes, &memory)
+                    })
+                };
+                on(threads, run).unwrap_or_else(|e| panic!("{what}, in {limit} bytes: {e}"));
+                let said = checkpoint.said.into_inner().unwrap();
+                assert_eq!(said.len(), 1, "{what}: one checkpoint");
+                (budget, said[0])
+            };
+            let (budget, (quotients, _)) = run(u64::MAX);
+            let counts = Counts {
+                nodes: n,
+                entries: entries as u64,
+                max_degree: 0,
+                directed: false,
+                in_lists: false,
+                weighted,
+                workers: threads as u64,
+            };
+            let (work, mut exact, mut most) = (call.work(&counts), 0, 0);
+            // The weights are the caller's.
+            for h in work.holders().filter(|h| h.name != "pair weights") {
+                if h.name == QUOTIENTS {
+                    most = h.most(&counts).unwrap();
+                    let held = peak_of(&budget, QUOTIENTS);
+                    assert!(held <= quotients && quotients <= most, "{what}");
+                } else {
+                    let held: u64 = h.purposes.iter().map(|p| peak_of(&budget, p)).sum();
+                    assert_eq!(held, h.least(&counts), "{what}: {}", h.name);
+                    exact += held;
+                }
+            }
+            let (_, (again, before)) = run(exact + quotients + BUFFERS);
+            assert_eq!(again, quotients, "{what}");
+            // Where the budget holds the most that its plan says, it may hold it at once.
+            assert!(
+                before == 0 || quotients + BUFFERS >= most,
+                "{what}: {before}"
+            );
+            assert_eq!(*iterations > 1, quotients == most, "{what}");
+        }
+    }
+}
+
+/// The bytes that the entry declares, holder by holder, are the same on 1 thread and on
+/// 16; on more, only the tables of the workers grow, by one a thread. What the buffers of
+/// the readers take is not the entry's: the planner adds it.
+#[test]
+fn only_the_tables_grow_with_the_threads() {
+    let [entry] = operations()[..] else {
+        unreachable!("one operation")
+    };
+    let counts = |workers| Counts {
+        nodes: 4_000_000,
+        entries: 69_000_000,
+        max_degree: 15_000,
+        directed: false,
+        in_lists: false,
+        weighted: false,
+        workers,
+    };
+    for call in entry.variants(0) {
+        for iterations in [1, 3] {
+            let call = call.with("iterations", Value::Count(iterations)).unwrap();
+            let holders = |workers| -> Vec<(&str, u64, Option<u64>)> {
+                let (counts, work) = (counts(workers), call.work(&counts(workers)));
+                let of = |h: &Holder| (h.name, h.least(&counts), h.most(&counts));
+                work.holders().map(of).collect()
+            };
+            assert_eq!(holders(1), holders(16));
+            let mut tables = 0;
+            let more = holders(16).into_iter().zip(holders(32)).zip(holders(48));
+            for ((on_16, on_32), on_48) in more {
+                if on_16.0 == "community tables" {
+                    let more = on_32.1 - on_16.1;
+                    assert!(more > 0 && more == on_48.1 - on_32.1);
+                    // 16 tables of at most 2^16 slots of 20 bytes.
+                    assert!(more <= (16 * 20) << 16, "{more}");
+                    tables += 1;
+                } else {
+                    assert!(on_16 == on_32 && on_32 == on_48, "{}", on_16.0);
+                }
+            }
+            assert_eq!(tables, 1);
+        }
+    }
+}

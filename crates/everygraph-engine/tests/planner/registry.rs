@@ -755,7 +755,7 @@ fn the_estimate_is_monotone_in_the_budget() {
                     let named = p.bounded().then_some(smallest);
                     assert_eq!(r.smallest_budget_bytes, named, "{name} {}", op.name());
                 }
-                assert!(!p.fits() || p.peak_bytes() <= budget);
+                assert!(!p.fits() || p.counting_bytes() <= budget);
                 last = Some(p);
             }
             assert!(last.unwrap().fits(), "{name} {}", op.name());
@@ -839,7 +839,7 @@ fn leiden_within_its_plan(s: &Stored) {
             .report()
             .purposes
             .iter()
-            .filter(|u| u.purpose == "quotient weights")
+            .filter(|u| u.purpose == "quotient graphs")
             .map(|u| u.peak)
             .sum::<u64>();
         assert!(quotient > 0, "{t} threads: no quotient graph built");

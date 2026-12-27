@@ -4,19 +4,23 @@
 //! work.
 
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
-use everygraph_core::Memory;
+use everygraph_core::{Memory, MemoryKind, Reservation, par};
 use everygraph_kernels::edge_map::{Error, Source, one_segment};
 use everygraph_kernels::operation::{
-    Arg, Args, Bytes, Category, Column, ColumnSpec, Counts, DETERMINISTIC, Entry, Fact, FactSpec,
-    FactType, Holder, Kernel, KernelInput, Literal, Needs, Output, Param, Pass, Range,
-    Representation, ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
+    Arg, Args, Bytes, Category, Column, ColumnSpec, Counted, Counts, DETERMINISTIC, Entry, Fact,
+    FactSpec, FactType, Holder, Kernel, KernelInput, ListCounts, Literal, Needs, Output, Param,
+    Pass, Range, Representation, ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
 };
 
-use crate::leiden::{Coarsening, MAX_RESOLUTION, Mode, Objective, Options, leiden_weighted};
-use crate::level::MAX_SWEEPS;
-use crate::table;
+use crate::leiden::{
+    Coarsening, Communities as Found, Ledger, MAX_RESOLUTION, Mode, Objective, Options, leiden_with,
+};
+use crate::level::{MAX_SWEEPS, Weights};
+use crate::room::Room;
 use crate::weights::{EdgeWeights, power_of_two};
+use crate::{aggregate, table};
 
 static PARAMS: [Param; 7] = [
     Param::choice(
@@ -108,6 +112,7 @@ pub(crate) static ENTRY: Entry = Entry::new(
     &Communities,
 )
 .params(&PARAMS)
+.checkpoint("the lists of the first merged graph")
 .needs(|args, _| {
     let needs = Needs::OUT.with(Representation::Projection, Usage::Needs);
     Ok(args.get(WEIGHT).needs(needs))
@@ -117,95 +122,128 @@ fn cpm(args: &Args) -> bool {
     args.get(OBJECTIVE) == "cpm"
 }
 
-/// Bytes a node at the peak of one level of `n` nodes, besides its quotient graphs
-/// (`leiden::level`, each array 1 byte a value per byte of its type):
-///
-/// - local moving (`level::Moving`): a community, a tie draw and a volume (16), an
-///   active flag (1), and in the deterministic mode a size (4);
-/// - the schedule (4), and the deterministic mode's sub-round: its frontier (4) and its
-///   moves, 96 bytes a node of the round (`level::local_move`), a round being at most
-///   every node. The fast mode's frontier is reserved at 8 bytes a node and 24 per
-///   1,024 nodes while it is cut (`level::take`), 9 a node here;
-/// - refinement (`level::Refining`): a refined community and its mass (12), and in the
-///   deterministic mode a proposal (8); beside the schedule and a frontier as it is cut
-///   (9);
-/// - the quotient graph's build (`aggregate`): the communities, at most one a node, and
-///   their first members (16), the members and their starts (12), the strengths, the
-///   positive entries and the starts of the rows (28 at most), and the next level's
-///   starting communities (8); for the Constant Potts Model, the communities' masses
-///   (8, 16 while they are summed);
-/// - the last level: its communities and their table (`quality::tally`, 36).
-fn node_state(deterministic: bool, cpm: bool) -> u64 {
-    let moving = if deterministic { 21 } else { 17 };
-    let local = 4 + moving + if deterministic { 100 } else { 9 };
-    let refine = 4 + moving + if deterministic { 20 } else { 12 } + 9;
-    let merge = moving + if cpm { 52 } else { 48 };
-    local.max(refine).max(merge).max(40)
+/// The holders that a run reserves whole before it works, each under its name, and works in
+/// ([`Room`]).
+const STRENGTHS: &str = "strengths";
+const LEVEL_STATE: &str = "level state";
+const TABLES: &str = "community tables";
+/// The holder that the run counts at its checkpoint.
+const QUOTIENTS: &str = "quotient graphs";
+const PAIR_WEIGHTS: &str = "pair weights";
+
+/// The buckets of the sub-rounds and of the members (`par::scatter`), on a level of `nodes`
+/// nodes: a count and a slice (24 bytes) for each of at most 1,024 buckets of each block of
+/// 2^16 nodes, and 48 bytes a block.
+fn buckets(nodes: u64) -> u64 {
+    let buckets = nodes.div_ceil(256).clamp(4, 1024);
+    nodes.div_ceil(1 << 16) * (24 * buckets + 48)
 }
 
-/// The sub-rounds' and the members' buckets (`par::scatter`): a count and a slice per
-/// bucket of each block of 2^16 nodes, at most 1,024 buckets, and four words a block.
-const SCATTER_BLOCK: u64 = 1024 * 24 + 64;
-
-/// The counted work of a run (an upper bound of what it reserves, ADR 0032):
+/// What a level of `c` nodes and entries holds at its peak, besides its strengths, the
+/// tables and the quotient graphs: at most the most of its steps, by the bytes a node of
+/// their arrays (`leiden::level`), each a value per node or per community, of which there
+/// are no more:
 ///
-/// - the strengths of level 0 (8 bytes a node), its entries of positive weight with
-///   weights (4) and its node counts for the Constant Potts Model (8), held to the end;
-/// - each level's communities of the nodes below it (4 bytes a node a level, at most
-///   [`Coarsening::USUAL`]'s levels but the last), and the communities of the previous
-///   iteration (4);
-/// - the quotient graph a coarse level reads and the one it builds, each at most the
-///   level-0 entries (12 bytes an entry), with the strengths, the positive entries, the
-///   starts and the starting communities of the first (24 bytes a node, 32 with the node
-///   counts of the Constant Potts Model). The planner learns their real size only when
-///   a level ends (#60);
-/// - the peak of one level ([`node_state`]), at most the nodes of level 0; with the
-///   buckets of [`SCATTER_BLOCK`] and the framework's partial values of 16 bytes a block,
-///   at most 1.25 blocks per 64 nodes (`edge_map::blocks`), at most 1 byte a node more;
-/// - a table per worker (`table::Tables`), as large as the most keys a row brings: a
-///   list of level 0, or a row of a quotient graph, at most the nodes and the entries
-///   (#316 makes it independent of the workers);
-/// - the weight of each entry, with weights.
+/// - local moving: the schedule (4), a community, a tie draw, a volume and an active flag
+///   (17); in the deterministic mode a size (4), the frontier of a round (4) and its moves
+///   (20), in the fast mode the frontier as it is cut (8). A round is at most every node;
+/// - refinement: of local moving a community, a tie draw and a volume (16); the schedule
+///   (4), a refined community and its mass (12), in the deterministic mode a proposal (8),
+///   and a frontier as it is cut (8);
+/// - the quotient graph's build: the communities of local moving and of refinement (8),
+///   the members (4), and for each refined community where its members start, the entries
+///   before it and its number of keys (20);
+/// - the last level: its communities and their table (`quality::tally`, 40).
+///
+/// Where a row can be too wide for a table, also the shared sums (8), and in the quotient
+/// graph's build their places (8), with 24 bytes a piece of the row, and at most three
+/// pieces per 2^15 entries, while the list of the pieces doubles.
+///
+/// Besides, a list of a frontier and where it starts for each 1,024 nodes (32), the heavy
+/// nodes of the fast mode, and at most 128 bytes of ends. With `before`, the communities of
+/// the iteration before (4).
+fn level_state(deterministic: bool, before: bool, c: &Counts) -> Bytes {
+    let (nodes, wide) = (
+        u64::from(c.nodes),
+        table::wide(c.nodes.into(), c.entries) > 0,
+    );
+    let shared = if wide { 8 } else { 0 };
+    let (moving, refining) = if deterministic { (49, 48) } else { (29, 40) };
+    let merging = 32 + 2 * shared;
+    let per_node = (moving + shared)
+        .max(refining + shared)
+        .max(merging)
+        .max(40);
+    let pieces = if wide { c.entries / 128 + 1024 } else { 0 };
+    let heavy = if deterministic {
+        0
+    } else {
+        4 * nodes.min(1000)
+    };
+    let lists = 32 * nodes.div_ceil(1024);
+    Bytes::nodes(per_node + if before { 4 } else { 0 })
+        .and(buckets(nodes) + lists + heavy + pieces + 128)
+}
+
+/// Whether the quotient graphs of a run take their weights in 4 bytes an entry.
+fn narrow(c: &Counts) -> bool {
+    !c.weighted && Weights::Unit.narrow(c.nodes, c.entries)
+}
+
+/// The counted work of a run (ADR 0032). It reserves, before it works:
+///
+/// - the strengths of level 0 (8 bytes a node), with weights its entries of positive
+///   weight (4), and for the Constant Potts Model its node counts (8), held to the end;
+/// - the community of each node, which is the result (4);
+/// - the most that a level holds ([`level_state`]);
+/// - the tables, one a worker and never fewer than 16 (`table::bytes_for`).
+///
+/// It then counts the first quotient graph, at its checkpoint. What it holds besides is
+/// the graph that a level reads and the one that it builds, of at most the nodes and the
+/// entries of the first; before that count, of the graph's own. A later iteration makes a
+/// first quotient graph again, of any size up to the graph's, so more than one iteration
+/// keeps that bound.
+///
+/// The weight of each entry is the engine's to reserve. The plan counts the entries of a
+/// projection at their most, and so their weights.
 ///
 /// Each iteration reads the lists of level 0 in local moving (one sweep at least,
-/// [`MAX_SWEEPS`] at most), in refinement, and in the quotient graph's two passes or the
-/// last level's split and table.
+/// [`MAX_SWEEPS`] at most), in refinement, and to build the quotient graph (once or
+/// twice), or for the last level's split and table. A list too wide for a table is read
+/// twice in a sweep and in refinement, and five times more to build the quotient graph.
 fn work(args: &Args, c: &Counts) -> Work {
     let (deterministic, cpm) = (args.get(REPEATABLE), cpm(args));
-    let weighted = c.weighted;
     let iterations = u64::from(args.get(ITERATIONS));
-    let levels = u64::from(Coarsening::USUAL.levels());
-    let keys = u64::from(c.nodes).min(c.entries).max(c.max_degree.into());
-    let scatter = u64::from(c.nodes).div_ceil(1 << 16) * SCATTER_BLOCK;
+    let strengths = 8 + 4 * u64::from(c.weighted) + 8 * u64::from(cpm);
+    let tables = table::bytes_for(c.nodes.into(), c.entries, c.workers);
+    let narrow = narrow(c);
+    let one = |nodes, entries| aggregate::bytes_for(nodes, entries, narrow, cpm);
     let mut holders = vec![
-        Holder::upper(
-            "strengths",
-            Bytes::nodes(8 + 4 * u64::from(weighted) + 8 * u64::from(cpm)),
+        Holder::exact(STRENGTHS, Bytes::nodes(strengths), &[STRENGTHS]),
+        Holder::exact("communities", Bytes::nodes(4), &["membership"]),
+        Holder::exact(
+            LEVEL_STATE,
+            level_state(deterministic, iterations > 1, c),
+            &[LEVEL_STATE],
         ),
+        Holder::exact(TABLES, Bytes::fixed(tables), &[TABLES]),
         Holder::upper(
-            "levels",
-            Bytes::nodes(4 * (levels - 1) + 4 * u64::from(iterations > 1)),
-        ),
-        Holder::upper(
-            "quotient graphs",
-            Bytes::nodes(24 + 8 * u64::from(cpm))
-                .and_entries(24)
-                .and(24),
-        ),
-        Holder::upper(
-            "level state",
-            Bytes::nodes(node_state(deterministic, cpm) + 1).and(scatter),
-        ),
-        Holder::upper(
-            "community tables",
-            Bytes::ZERO.and_workers(table::bytes_for(keys)),
+            QUOTIENTS,
+            Bytes::nodes(2 * (one(1, 0) - one(0, 0)))
+                .and_entries(2 * (one(0, 1) - one(0, 0)))
+                .and(2 * one(0, 0)),
         ),
     ];
-    if weighted {
-        // A pair of a projection has one entry where its two directions have two.
-        holders.push(Holder::upper("pair weights", Bytes::ZERO.and_entries(8)));
+    if c.weighted {
+        holders.push(Holder::exact(
+            PAIR_WEIGHTS,
+            Bytes::ZERO.and_entries(8),
+            &[PAIR_WEIGHTS],
+        ));
     }
     let per = if c.entries == 0 { 0 } else { iterations };
+    let again = u64::from(table::wide(c.nodes.into(), c.entries) > 0);
+    let sweeps = u64::from(MAX_SWEEPS);
     Work::one(
         "find communities",
         holders,
@@ -215,7 +253,7 @@ fn work(args: &Args, c: &Counts) -> Work {
             Pass::scan("strengths", Times::exactly(1)),
             Pass::mixed(
                 "move nodes, refine and merge",
-                Times::Between(4 * per, (u64::from(MAX_SWEEPS) + 3) * per),
+                Times::Between(3 * per, (sweeps + 3 + again * (sweeps + 6)) * per),
             ),
         ],
     )
@@ -251,24 +289,34 @@ impl Kernel for Communities {
             Some(w) => EdgeWeights::Pairs(one_segment(w)?),
             None => EdgeWeights::Unit,
         };
-        let found = leiden_weighted(
-            lanes.out.source(),
-            weights,
-            memory,
-            lanes.settings,
-            &options,
-        )?;
+        let source = lanes.out.source();
+        let counts = Counts {
+            nodes: source.nodes(),
+            entries: source.entries(),
+            // Not in the formula.
+            max_degree: 0,
+            directed: lanes.directed,
+            in_lists: false,
+            weighted: lanes.weights[0].is_some(),
+            workers: par::sum_over_threads(|| Some(1)).unwrap_or(1),
+        };
+        let found = leiden_in(args, lanes, memory, &counts, &options, weights)?;
         let sweeps = found
             .stats
             .iter()
             .filter(|s| s.level == 0)
             .map(|s| u64::from(s.sweeps))
             .sum();
+        // The last level counts when it merged nodes, or is the only one.
+        let last = found.stats.iter().filter(|s| {
+            let merged = s.communities < s.nodes || s.level == 0;
+            s.iteration + 1 == found.iterations && merged
+        });
         let mut facts = vec![
             ("communities", Fact::Count(found.count.into())),
             ("modularity", Fact::Real(found.modularity)),
             ("iterations", Fact::Count(found.iterations.into())),
-            ("levels", Fact::Count(found.levels.len() as u64)),
+            ("levels", Fact::Count(last.count() as u64)),
             ("sweeps", Fact::Count(sweeps)),
         ];
         if let Some(s) = found.weight_scale {
@@ -276,4 +324,79 @@ impl Kernel for Communities {
         }
         Ok(Output::column("community", Column::U32(found.membership)).with_facts(facts))
     }
+}
+
+/// Leiden in the memory that [`work`] says for `counts`: what it certainly holds, reserved
+/// first; and the quotient graphs, at most as the plan bounds them, and once the first is
+/// counted, as its checkpoint says.
+fn leiden_in<S: Source>(
+    args: &Args,
+    lanes: &KernelInput<'_, '_, '_, S>,
+    memory: &Memory,
+    counts: &Counts,
+    options: &Options,
+    weights: EdgeWeights<'_>,
+) -> Result<Found, Error> {
+    let work = work(args, counts);
+    let of = |name| {
+        let mut holders = work.holders();
+        holders
+            .find(|h| h.name == name)
+            .expect("a holder of `work`")
+    };
+    let held: Vec<Reservation> = [STRENGTHS, LEVEL_STATE, TABLES]
+        .into_iter()
+        .map(|name| memory.reserve(name, MemoryKind::Anonymous, of(name).least(counts)))
+        .collect::<Result<_, _>>()?;
+    let quotients = of(QUOTIENTS);
+    let most = quotients.most(counts).expect("an upper bound");
+    // A page backend rounds the arrays, which the plan counts beside the holders.
+    let pages = memory.pages().rounding();
+    let rounded = |counts: &Counts| {
+        let arrays = work.holders().map(|h| h.blocks(counts, pages.from)).sum();
+        pages.most(arrays)
+    };
+    let room = Arc::new(Room::new(memory, held, QUOTIENTS, most + rounded(counts)));
+    let again = args.get(ITERATIONS) > 1;
+    let state = |c: &Counts| level_state(args.get(REPEATABLE), again, c).of(c);
+    let counted = |nodes: u64, entries: u64| {
+        let first = Counts {
+            nodes: u32::try_from(nodes).expect("no more than the graph's"),
+            entries,
+            ..*counts
+        };
+        // While the first is built, the level holds its state; from then on two graphs are
+        // held beside the state of a level that is no larger than the first.
+        let one = if nodes == 0 {
+            0
+        } else {
+            aggregate::bytes_for(nodes, entries, narrow(counts), cpm(args))
+        };
+        let bytes = if again {
+            most
+        } else {
+            one.max((state(&first) + 2 * one).saturating_sub(state(counts)))
+        };
+        lanes.checkpoint.reached(Counted {
+            holders: &[(QUOTIENTS, bytes)],
+            lists: ListCounts { nodes, entries },
+        })?;
+        room.limit(bytes + rounded(counts));
+        Ok(())
+    };
+    let ledger = Ledger {
+        memory: &Memory::from(Arc::clone(&room)),
+        outer: memory,
+        keep: memory.available() >= most,
+        counted: &counted,
+        levels: false,
+    };
+    leiden_with(
+        lanes.out.source(),
+        weights,
+        &ledger,
+        lanes.settings,
+        options,
+        Coarsening::USUAL,
+    )
 }

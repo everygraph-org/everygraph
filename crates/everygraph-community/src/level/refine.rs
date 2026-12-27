@@ -8,17 +8,18 @@ use std::sync::atomic::{AtomicI64, AtomicU64};
 
 use everygraph_core::rng::{Purpose, draw, unit_f64};
 use everygraph_core::{Memory, NodeArray, math};
-use everygraph_kernels::edge_map::{Error, Node, NodeCells, Row, Source, all};
+use everygraph_kernels::edge_map::{Error, Node, NodeCells, Source, all};
 
-use super::schedule::{drive, each, take};
-use super::{Ctx, LevelGraph, Moving, Ranks, Schedule, before, node, real, signed};
+use super::schedule::{Together, drive, each, take};
+use super::{Best, Ctx, LevelGraph, Moving, Schedule, node, real, signed};
 use crate::array::{Whole, array};
 use crate::leiden::Refinement;
-use crate::table::{SumTable, Tables};
+use crate::shared::Sums;
+use crate::table::Tables;
 
 /// The refinement state: the refined partition inside the communities of local moving.
-pub(crate) struct Refining<'g> {
-    pub(crate) rcomm: NodeCells<'g>,
+struct Refining<'g> {
+    rcomm: NodeCells<'g>,
     /// The mass and the skew of each refined community.
     rsigma: NodeArray<AtomicU64>,
     rdelta: NodeArray<AtomicI64>,
@@ -28,8 +29,24 @@ pub(crate) struct Refining<'g> {
     /// of its community, and what a merging node adds to it.
     cut: NodeArray<AtomicI64>,
     cut_change: NodeArray<AtomicI64>,
-    /// Randomized refinement: each node's draw.
-    draws: NodeArray<u64>,
+}
+
+impl<'g> Refining<'g> {
+    /// Whether `u` is still the refined community that it started as.
+    fn alone<S: Source>(&self, g: LevelGraph<'_, '_, 'g, S>, u: Node<'g>) -> bool {
+        self.rcomm.load(u, Relaxed) == u
+            && self.rsigma[u.index()].load(Relaxed) == g.mass[u.index()]
+    }
+
+    /// The key of the entries of `u`: the refined community of the other node, inside the
+    /// community of `u`.
+    fn key(&self, st: &Moving<'g>, u: Node<'g>) -> impl Fn(Node<'g>) -> Option<u32> + Copy + Sync {
+        let b = st.comm.load(u, Relaxed);
+        move |v| {
+            let inside = v != u && st.comm.load(v, Relaxed) == b;
+            inside.then(|| self.rcomm.load(v, Relaxed).get())
+        }
+    }
 }
 
 /// The refinement of `st`'s partition: every node starts alone and may join, once, a
@@ -44,12 +61,11 @@ pub(crate) struct Refining<'g> {
 pub(crate) fn refine<'g, S: Source>(
     g: LevelGraph<'_, '_, 'g, S>,
     memory: &Memory,
-    ranks: &Ranks<'_>,
     st: &Moving<'g>,
     schedule: &Schedule,
     tables: &Tables,
     ctx: &Ctx<'_>,
-) -> Result<Refining<'g>, Error> {
+) -> Result<NodeCells<'g>, Error> {
     let (plan, w, k, mass) = (g.plan, g.w, g.k, g.mass);
     let n = plan.nodes() as usize;
     let det = ctx.det();
@@ -72,13 +88,6 @@ pub(crate) fn refine<'g, S: Source>(
         cut_change: array(memory, "cut changes", per(theta.is_some() && det), |_| {
             AtomicI64::new(0)
         })?,
-        draws: if theta.is_some() {
-            ranks.column(memory, "refinement draws", |r| {
-                draw(ctx.options.seed, Purpose::LEIDEN_REFINE, ctx.counter(r))
-            })?
-        } else {
-            array(memory, "refinement draws", 0, |_| 0)?
-        },
     };
     let (rsigma, rdelta, proposal) = (r.rsigma.whole(), r.rdelta.whole(), r.proposal.whole());
     let (cut, cut_change) = (r.cut.whole(), r.cut_change.whole());
@@ -112,23 +121,56 @@ pub(crate) fn refine<'g, S: Source>(
         }
     };
     let alive = |v: Node<'g>| k[v.index()] > 0;
+    let mut together = Together::new(tables, memory);
+    // `join(u, picked)` for each node of `frontier` that is alone and picks a refined
+    // community; for those set aside last, one after another.
+    type Pick<'g> = (Node<'g>, i64);
+    let mut each_pick = |frontier: &[Node<'g>], join: &(dyn Fn(Node<'g>, Pick<'g>) + Sync)| {
+        let (): () = drive(plan, frontier, tables, |(), row, worker| {
+            let u = row.node;
+            if !r.alone(g, u) {
+                return ControlFlow::Continue(());
+            }
+            let picked = worker.scratch.table().and_then(|table| {
+                if table.fill(w, &row, r.key(st, u)) {
+                    return pick(g, u, st, &r, table, ctx, theta);
+                }
+                tables.set_aside(u.get());
+                Ok(None)
+            });
+            match picked {
+                Ok(Some(picked)) => join(u, picked),
+                Ok(None) => {}
+                Err(e) => return ControlFlow::Break(e),
+            }
+            ControlFlow::Continue(())
+        })?;
+        together.each(
+            g,
+            |u| r.key(st, u),
+            |row, sums| {
+                let u = row.node;
+                let picked = pick(g, u, st, &r, sums, ctx, theta)?;
+                // In the fast mode another node may have joined it since it was set aside.
+                if let Some(picked) = picked.filter(|_| r.alone(g, u)) {
+                    join(u, picked);
+                }
+                Ok(())
+            },
+        )
+    };
     match schedule {
         Schedule::Rounds { ids, starts } => {
             for (stamp, b) in (0_u64..).zip(starts.windows(2)) {
-                let frontier = take(plan, tables, &ids.whole()[b[0]..b[1]], alive)?;
+                let frontier = take(plan, memory, &ids.whole()[b[0]..b[1]], alive)?;
                 if frontier.is_empty() {
                     continue;
                 }
-                let (): () = drive(plan, &frontier, tables, |(), row, worker| {
-                    let u = row.node;
-                    let table = worker.scratch.begin(row.list.len())?;
-                    if let Some((d, change)) = pick(g, &row, st, &r, table, ctx, theta) {
-                        proposal[u.index()].store(stamp << 32 | u64::from(d.get()), Relaxed);
-                        if theta.is_some() {
-                            cut_change[u.index()].store(change, Relaxed);
-                        }
+                each_pick(&frontier, &|u, (d, change)| {
+                    proposal[u.index()].store(stamp << 32 | u64::from(d.get()), Relaxed);
+                    if theta.is_some() {
+                        cut_change[u.index()].store(change, Relaxed);
                     }
-                    ControlFlow::Continue(())
                 })?;
                 each(&frontier, |u| {
                     let p = proposal[u.index()].load(Relaxed);
@@ -148,21 +190,16 @@ pub(crate) fn refine<'g, S: Source>(
             }
         }
         Schedule::Order { ids } => {
-            let frontier = take(plan, tables, ids.whole(), alive)?;
-            let (): () = drive(plan, &frontier, tables, |(), row, worker| {
-                let u = row.node;
-                let table = worker.scratch.begin(row.list.len())?;
-                let Some((d, change)) = pick(g, &row, st, &r, table, ctx, theta) else {
-                    return ControlFlow::Continue(());
-                };
-                // `rsigma[x] == 0` exactly while `x` is claimed (nodes of strength 0
-                // never refine, and the others have a mass above 0): a claimed node
-                // takes no member, and a node with a member cannot be claimed, so every
-                // join follows an edge into a community that holds its seed.
+            let frontier = take(plan, memory, ids.whole(), alive)?;
+            // `rsigma[x] == 0` exactly while `x` is claimed (nodes of strength 0 never
+            // refine, and the others have a mass above 0): a claimed node takes no member,
+            // and a node with a member cannot be claimed, so every join follows an edge
+            // into a community that holds its seed.
+            each_pick(&frontier, &|u, (d, change)| {
                 let mu = mass[u.index()];
                 let claimed = rsigma[u.index()].compare_exchange(mu, 0, Relaxed, Relaxed);
                 if claimed.is_err() {
-                    return ControlFlow::Continue(());
+                    return;
                 }
                 let joined =
                     rsigma[d.index()].try_update(Relaxed, Relaxed, |s| (s != 0).then(|| s + mu));
@@ -175,39 +212,28 @@ pub(crate) fn refine<'g, S: Source>(
                 } else {
                     rsigma[u.index()].store(mu, Relaxed);
                 }
-                ControlFlow::Continue(())
             })?;
         }
     }
-    Ok(r)
+    Ok(r.rcomm)
 }
 
-/// The refined community `row.node` joins, and the change of that community's cut;
-/// `None` to stay alone.
+/// The refined community that `u` joins, and the change of that community's cut; `None` to
+/// stay alone. `sums` are its weights to the refined communities inside its own community,
+/// and `u` is [`alone`](Refining::alone).
 #[inline]
 fn pick<'g, S: Source>(
     g: LevelGraph<'_, '_, 'g, S>,
-    row: &Row<'_, 'g>,
+    u: Node<'g>,
     st: &Moving<'g>,
     r: &Refining<'g>,
-    table: &mut SumTable,
+    sums: &impl Sums,
     ctx: &Ctx<'_>,
     theta: Option<f64>,
-) -> Option<(Node<'g>, i64)> {
-    let (u, w) = (row.node, g.w);
+) -> Result<Option<(Node<'g>, i64)>, Error> {
     let (rsigmas, rdeltas, cuts) = (r.rsigma.whole(), r.rdelta.whole(), r.cut.whole());
     let mu = g.mass[u.index()];
-    if r.rcomm.load(u, Relaxed) != u || rsigmas[u.index()].load(Relaxed) != mu {
-        return None;
-    }
     let b = st.comm.load(u, Relaxed);
-    let mut inside = 0;
-    w.each(row, |v, x| {
-        if v != u && st.comm.load(v, Relaxed) == b {
-            table.add(r.rcomm.load(v, Relaxed).get(), x);
-            inside += x;
-        }
-    });
     let gamma = ctx.options.resolution * ctx.coefficient;
     let f = gamma * real(mu);
     let su = g.skew.map_or(0, |s| s[u.index()]);
@@ -223,19 +249,19 @@ fn pick<'g, S: Source>(
             v
         }
     };
+    let salts = st.salt.whole();
+    let salt = salts[u.index()];
     let Some(theta) = theta else {
-        let salts = st.salt.whole();
-        let salt = salts[u.index()];
-        let mut best = None::<(f64, u32)>;
-        for (d, kud) in table.entries() {
-            let value = value(kud, d);
-            let better =
-                best.is_none_or(|(b, bd)| value > b || (value == b && before(salts, salt, d, bd)));
-            if kud > 0 && value > 0.0 && d != u.get() && better {
-                best = Some((value, d));
-            }
-        }
-        return best.map(|(_, d)| (g.node(d), 0));
+        let best = sums.fold(
+            |best: &mut Best, d, kud| {
+                let value = value(kud, d);
+                if value > 0.0 && d != u.get() {
+                    best.offer(salts, salt, (value, d, kud));
+                }
+            },
+            |a, b| a.merge(salts, salt, b),
+        )?;
+        return Ok(best.0.map(|(_, d, _)| (g.node(d), 0)));
     };
     // Traag et al.: only a node well connected to its community moves, and only into a
     // refined community that is. The weight between a set and the rest of its community
@@ -252,34 +278,34 @@ fn pick<'g, S: Source>(
             p
         }
     };
-    if real(inside) < penalty(real(mu), signed(su)) {
-        return None;
-    }
-    table.sort();
-    let candidates = || {
-        table.sorted.iter().filter_map(|&(d, kud)| {
+    // The candidate with the largest sum of `gain / θ` and a draw of the standard Gumbel
+    // distribution is a draw weighted by `exp(gain / θ)`: the largest is found in any
+    // order and in no memory.
+    let unit = ctx.weight_unit();
+    let drawn = |value: f64, d: u32| {
+        let of = [salt, salts[d as usize], 0, 0];
+        let x = unit_f64(draw(ctx.options.seed, Purpose::LEIDEN_REFINE, of));
+        value * unit / theta - math::ln(-math::ln(x))
+    };
+    let (inside, mut best) = sums.fold(
+        |(inside, best): &mut (u64, Best), d, kud| {
+            *inside += kud;
             let cut = signed(cuts[d as usize].load(Relaxed));
             let rd = if g.skew.is_some() { rdelta(d) } else { 0.0 };
             let value = value(kud, d);
-            (kud > 0 && d != u.get() && value >= 0.0 && cut >= penalty(rsigma(d), rd))
-                .then_some((d, kud, value))
-        })
-    };
-    let top = candidates().fold(0.0_f64, |m, c| if c.2 > m { c.2 } else { m });
-    let unit = ctx.weight_unit();
-    let weight = |value: f64| math::exp((value - top) * unit / theta);
-    let sum = candidates().fold(weight(0.0), |s, c| s + weight(c.2));
-    let mut at = unit_f64(r.draws[u.index()]) * sum - weight(0.0);
-    for (d, kud, value) in candidates() {
-        if at < 0.0 {
-            break;
-        }
-        at -= weight(value);
-        if at < 0.0 {
-            let change = i64::try_from(inside).expect("below 2^62")
-                - 2 * i64::try_from(kud).expect("below 2^62");
-            return Some((g.node(d), change));
-        }
+            if d != u.get() && value >= 0.0 && cut >= penalty(rsigma(d), rd) {
+                best.offer(salts, salt, (drawn(value, d), d, kud));
+            }
+        },
+        |a, b| (a.0 + b.0, a.1.merge(salts, salt, b.1)),
+    )?;
+    if real(inside) < penalty(real(mu), signed(su)) {
+        return Ok(None);
     }
-    None
+    best.offer(salts, salt, (drawn(0.0, u.get()), u.get(), 0));
+    Ok(best.0.filter(|b| b.1 != u.get()).map(|(_, d, kud)| {
+        let change = i64::try_from(inside).expect("below 2^62")
+            - 2 * i64::try_from(kud).expect("below 2^62");
+        (g.node(d), change)
+    }))
 }

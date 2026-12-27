@@ -60,6 +60,8 @@ pub mod map;
 mod quality;
 #[cfg(test)]
 mod recorded;
+mod room;
+mod shared;
 mod table;
 #[cfg(test)]
 mod tests;

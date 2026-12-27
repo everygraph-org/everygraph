@@ -1301,9 +1301,10 @@ fn run_bytes(plan: &Value) -> u64 {
 
 /// Every call of the registry, as the JSON usage lists it, on an undirected and a
 /// directed graph: below the smallest budget its plan names it is refused before any
-/// work, and at that budget it runs, its run within what the plan gives it
-/// beside the open graph. A call the graph cannot take is `Unsupported`; a plan without
-/// a bound names no smallest budget.
+/// work, or its plan says that it is decided at its checkpoint, where a graph this small
+/// passes; and at that budget it runs, its run within what the plan gives it beside the
+/// open graph. A call the graph cannot take is `Unsupported`; a plan without a bound
+/// names no smallest budget.
 #[test]
 fn every_call_runs_at_the_smallest_budget_its_plan_names() {
     let dir = graph("commands", "smallest");
@@ -1313,7 +1314,7 @@ fn every_call_runs_at_the_smallest_budget_its_plan_names() {
     let usage = document(&run(&dir, &["--json-usage"]));
     // Enough for the process and the opening of a tiny graph, not for a run.
     let start = format!("{}", everygraph_core::PROCESS_RESERVE + 100_000);
-    let (mut ran, mut unsupported, mut unbounded) = (0, 0, 0);
+    let (mut ran, mut unsupported, mut unbounded, mut counted) = (0, 0, 0, 0);
     for op in usage["operations"].as_array().unwrap() {
         let name = op["name"].as_str().unwrap();
         let flags = op["flags"].as_array().unwrap().iter();
@@ -1348,20 +1349,29 @@ fn every_call_runs_at_the_smallest_budget_its_plan_names() {
                     unbounded += 1;
                     continue;
                 };
-                let out = at(&format!("{}", smallest - 1), &[]);
-                assert_eq!(out.status.code(), Some(4), "{args:?}: {}", stderr(&out));
+                let below = format!("{}", smallest - 1);
+                let plan = document(&at(&below, &["--dry-run", "--json"]));
+                let counts = plan.get("checkpoint").is_some();
+                counted += u32::from(counts);
+                let status = |fits| Some(if fits { 0 } else { 4 });
+                let out = at(&below, &[]);
+                assert_eq!(
+                    out.status.code(),
+                    status(counts),
+                    "{args:?}: {}",
+                    stderr(&out)
+                );
                 // A dry run of a plan that does not fit says how to run it only once it
                 // fits: the refusal follows it instead.
-                let below = format!("{}", smallest - 1);
                 let mut explain = args.clone();
                 explain[0] = "explain";
-                for (budget, fits) in [(below.as_str(), false), (&format!("{smallest}"), true)] {
+                for (budget, fits) in [(below.as_str(), counts), (&format!("{smallest}"), true)] {
                     let explained = run(&dir, &[&explain[..], &["--memory", budget]].concat());
                     for out in [at(budget, &["--dry-run"]), explained] {
                         let text = stdout(&out);
                         assert!(text.contains("Dry run: nothing was written.\n"), "{text}");
                         assert_eq!(text.contains("to run it:"), fits, "{args:?}: {text}");
-                        assert_eq!(out.status.code(), Some(if fits { 0 } else { 4 }));
+                        assert_eq!(out.status.code(), status(fits));
                     }
                 }
                 let smallest = format!("{smallest}");
@@ -1380,8 +1390,8 @@ fn every_call_runs_at_the_smallest_budget_its_plan_names() {
         }
     }
     assert!(
-        ran >= 2 * 7 && unsupported >= 2,
-        "{ran} ran, {unsupported} unsupported, {unbounded} without a bound"
+        ran >= 2 * 7 && unsupported >= 2 && counted >= 2,
+        "{ran} ran, {unsupported} unsupported, {unbounded} without a bound, {counted} counted"
     );
 }
 

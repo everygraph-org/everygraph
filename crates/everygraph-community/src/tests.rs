@@ -10,11 +10,9 @@ use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, Source};
 use everygraph_oracle::corpus::{Tier, entries};
 use everygraph_oracle::projection::Projection;
 
-use crate::aggregate::{Members, Quotient, dense, quotient};
+use crate::aggregate::{Quotient, dense, quotient};
 use crate::array::{Whole, array};
-use crate::level::Weights;
 use crate::quality::{CommunityTable, tally};
-use crate::table::Tables;
 use crate::{EdgeWeights, Options, leiden, leiden_weighted, weighted_table};
 
 /// The quotient graph of a partition of a graph with `weights` (`membership` as
@@ -31,9 +29,7 @@ pub(crate) fn quotient_of<S: Source>(
     let w = crate::weights::scaled(source, weights)?.w;
     EdgeMap::with(source, memory, settings, |plan| {
         let d = dense(&plan, memory, |v| membership[v.index()])?;
-        let members = Members::new(memory, d.parts())?;
-        let q = quotient(&plan, memory, w, d.parts(), &members, &Tables::new(memory))?;
-        Ok(q.0)
+        Ok(quotient(&plan, memory, w, d.parts())?.0)
     })
 }
 
@@ -52,15 +48,7 @@ impl Quotient {
             u32::try_from(v).expect("a node id")
         })?;
         EdgeMap::with(&csr, memory, settings, |plan| {
-            tally(
-                &plan,
-                memory,
-                Weights::Entries(self.weights.whole()),
-                None,
-                None,
-                single.whole(),
-                n,
-            )
+            tally(&plan, memory, self.weights(), None, None, single.whole(), n)
         })
     }
 }

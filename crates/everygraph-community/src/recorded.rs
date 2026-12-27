@@ -116,7 +116,8 @@ fn hash((offsets, targets): &Csr, weights: EdgeWeights<'_>, options: &Options) -
         let q = quotient_of(&csr, weights, &memory, settings, &prefix).unwrap();
         h.words(q.offsets.whole().iter().copied());
         h.words(q.targets.whole().iter().map(|&x| x.into()));
-        h.words(q.weights.whole().iter().copied());
+        let rows = (0..q.offsets.len() - 1).flat_map(|c| q.row(c));
+        h.words(rows.map(|(_, x)| x));
     }
     format!("{:016x}", h.0)
 }
