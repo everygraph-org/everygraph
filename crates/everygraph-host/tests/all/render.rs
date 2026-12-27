@@ -1021,14 +1021,14 @@ fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
             None,
             "Everygraph needs 18.9 MB for the process's reserve on 1 thread. The default \
              budget is 0 B: the 17 MB free now is less than the process's reserve.",
-            &[("a machine with at least 100 MB of memory", "", None)],
+            &[("a machine with at least 20 MB of memory", "", None)],
         ),
         (
             1,
             45,
             Some(17_000_000),
             "Everygraph needs 18.9 MB for the process itself.",
-            &[("--memory 19MB", at_least, Some(one))],
+            &[("--memory 20MB", at_least, Some(one))],
         ),
         (
             16,
@@ -1037,8 +1037,8 @@ fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
             "Everygraph needs 50.3 MB for the process's reserve on 16 threads. The budget \
              is 12.6 MB.",
             &[
-                ("--memory 19MB --threads 1", at_least, Some(one)),
-                ("--memory 51MB", at_least, Some(all)),
+                ("--memory 20MB --threads 1", at_least, Some(one)),
+                ("--memory 52MB", at_least, Some(all)),
             ],
         ),
         (
@@ -1047,7 +1047,7 @@ fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
             None,
             "Everygraph needs 50.3 MB for the process's reserve on 16 threads. The default \
              budget is 0 B: the 31 MB free now is less than the process's reserve.",
-            &[("--memory 19MB --threads 1", at_least, Some(one))],
+            &[("--memory 20MB --threads 1", at_least, Some(one))],
         ),
         (
             16,
@@ -1061,7 +1061,7 @@ fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
                     "the least it needs on 1 thread is 18.9 MB",
                     Some(one),
                 ),
-                ("--memory 100MB", at_least, Some(all)),
+                ("--memory 52MB", at_least, Some(all)),
             ],
         ),
         (
@@ -1070,7 +1070,7 @@ fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
             None,
             "Everygraph needs 50.3 MB for the process's reserve on 16 threads. The default \
              budget is 0 B: the 18 MB free now is less than the process's reserve.",
-            &[("a machine with at least 100 MB of memory", "", None)],
+            &[("a machine with at least 20 MB of memory", "", None)],
         ),
     ];
     for (threads, limit, given, why, ways) in cases {

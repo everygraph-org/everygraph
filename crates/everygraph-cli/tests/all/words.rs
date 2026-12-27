@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::support::{dir, document, run, schema, stderr, stdout};
+use crate::support::{dir, document, run, run_with, schema, stderr, stdout};
 
 /// `info` says how many pairs the edges are between, where it is another number: the
 /// degrees count the pairs. A line that does not fit goes on under its value.
@@ -222,4 +222,39 @@ fn a_plan_says_what_the_run_says_of_its_output() {
     let plan = run(&dir, &["explain", "pagerank", "g.eg", "--out", "x.csv"]);
     assert_eq!(plan.status.code(), Some(0), "{}", stderr(&plan));
     assert_eq!(fs::read_dir(&dir).unwrap().count(), before);
+}
+
+/// A budget that does not hold the process is refused with one that works: the command
+/// with it, as typed, opens a small graph and ends well.
+#[test]
+fn the_least_budget_that_is_offered_works() {
+    let dir = graph("least");
+    for args in [
+        &["info", "g.eg"][..],
+        &["verify", "g.eg"],
+        &["run", "pagerank", "g.eg"],
+        &["export", "g.eg", "--out", "x.csv"],
+    ] {
+        let at = |memory: &str| run_with(&dir, args, &[("EVERYGRAPH_MEMORY", memory)]);
+        let refused = at("1KB");
+        let said = stderr(&refused);
+        assert_eq!(refused.status.code(), Some(4), "{args:?}: {said}");
+        assert!(!said.contains("arena"), "{said}");
+        let way = said.split("Ways forward:\n    ").nth(1).unwrap();
+        let words: Vec<&str> = way.split_whitespace().take(4).collect();
+        let threads = if words[2] == "--threads" {
+            &words[2..4]
+        } else {
+            &[]
+        };
+        let typed = words[0].trim_start_matches("EVERYGRAPH_MEMORY=");
+        let typed = if typed == "--memory" { words[1] } else { typed };
+        assert_eq!(typed, "20MB", "{said}");
+        let out = run_with(
+            &dir,
+            &[args, threads].concat(),
+            &[("EVERYGRAPH_MEMORY", typed)],
+        );
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+    }
 }

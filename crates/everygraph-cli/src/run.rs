@@ -1365,7 +1365,7 @@ mod tests {
             if note.starts_with("at least this") {
                 // What is free does not hold the open graph: the least any budget holds.
                 assert!(opens.is_none(), "{free} free after {opens:?}: {refused}");
-                assert_eq!(typed, "--memory 100MB", "{free} free: {refused}");
+                assert_eq!(typed, "--memory 20MB", "{free} free: {refused}");
                 least += 1;
             } else {
                 assert!(default < smallest, "{free} free: {refused}");

@@ -532,8 +532,10 @@ Rules for the lines:
     forward offers a budget above the machine (P-16): on a machine with less than
     100 MB, the least a way offers is the reserve of the process and one thread
     (`--memory 19MB`), and below that the way is `a machine with at least 100 MB of
-    memory`. A command that takes no `--memory` (`info`, `verify`) is offered the
-    variable: `EVERYGRAPH_MEMORY=19MB`. The refusal of `run` and `explain` at a default
+    memory`. A budget that does not hold the process itself (`It is what the process
+    itself takes, whatever it does.`) is offered that reserve and 1 MiB, which opens a
+    small graph: `--memory 20MB`, on both surfaces. A command that takes no `--memory`
+    (`info`, `verify`) is offered the variable: `EVERYGRAPH_MEMORY=20MB`. The refusal of `run` and `explain` at a default
     that does not hold the process, or the open graph beside it, names the smallest
     budget of the call in one step: the call is planned, not run, in a ledger of what is
     free now, and the ways forward are those of its plan's refusal (`--memory 21MB  the
@@ -989,7 +991,8 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
   rounded **up** to a value that can be typed: two significant digits at every size
   (`2.9MB`, `110MB`, `6.6GB`, `84GB`), so it is at most a tenth above what the plan
   needs. A budget that is only a lower bound (`at least this; the whole run may need
-  more`) follows the same rule from 100 MB, the least it offers (P-11). The exact figure
+  more`) follows the same rule from 100 MB, or for the process itself from 20 MB, the
+  least it offers (P-11). The exact figure
   is in the machine-readable form. The smallest budget is the one of a single thread;
   when the budget for all the threads the call would take rounds to another value, and
   the machine has it, the refusal names both (`design/preview/cli.md` § 2):

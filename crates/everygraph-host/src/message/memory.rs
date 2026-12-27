@@ -49,16 +49,29 @@ const LEAST_OFFERED: u64 = 100_000_000;
 /// The note of a budget that is only a bound.
 const AT_LEAST: &str = "at least this; the whole run may need more";
 
-/// A budget of `bytes` or [`LEAST_OFFERED`] as a way forward types it (`100MB`), on a
-/// machine of `machine` bytes of memory in all. A budget above the machine is a usage
-/// error (P-16), so it is never offered. On a machine with less than [`LEAST_OFFERED`],
-/// the least offered is the reserve of the process and one thread (P-21), which every
-/// budget that works holds. On a machine with less than that, the error is the phrase
-/// that names the machine the budget needs.
-fn offered(bytes: u64, machine: Option<u64>) -> Result<String, String> {
-    let size_of = |budget: &str| parse_size(budget).unwrap_or(bytes);
-    let [least, small] =
-        [LEAST_OFFERED, reserve(1, FileBytes::NONE, 0)].map(|floor| typed(bytes.max(floor)));
+/// What opens a small graph beside the process, which its reserve does not count.
+const OPENING: u64 = 1 << 20;
+
+/// The least budget for a step that needs `bytes`, and the least where the machine does not
+/// have that one: the reserve of the process and one thread (P-21), which every budget that
+/// works holds.
+fn for_a_step(bytes: u64) -> [u64; 2] {
+    [LEAST_OFFERED, reserve(1, FileBytes::NONE, 0)].map(|floor| bytes.max(floor))
+}
+
+/// [`for_a_step`] of a reserve of `bytes`, which is exact: with room to open a small graph.
+fn for_the_process(bytes: u64) -> [u64; 2] {
+    let least = bytes.max(reserve(1, FileBytes::NONE, 0));
+    [least.saturating_add(OPENING), least]
+}
+
+/// The first of `budgets` that a machine of `machine` bytes of memory in all has, as a way
+/// forward types it (`100MB`): one above the machine is a usage error (P-16), so it is never
+/// offered. On a machine that has neither, the error is the phrase that names the machine
+/// the first one needs.
+fn offered(budgets: [u64; 2], machine: Option<u64>) -> Result<String, String> {
+    let size_of = |budget: &str| parse_size(budget).unwrap_or(budgets[0]);
+    let [least, small] = budgets.map(typed);
     let machine_bytes = rough_size(size_of(&least));
     [least, small]
         .into_iter()
@@ -117,7 +130,9 @@ pub fn default_zero(memory: &SystemMemory, threads: usize) -> Option<String> {
 /// document's `smallest_budget_bytes` is `null`, and the way forward says "at least".
 #[must_use]
 pub fn budget(surface: Surface, s: &Shortfall<'_>, call: &Call) -> Message {
-    refused_step(surface, s, call, at_least(s))
+    let bytes = at_least(s);
+    let way = at_least_way(bytes, for_a_step(bytes), s.machine, call);
+    refused_step(surface, s, way)
 }
 
 /// The least budget that holds the step refused in `s`: what was spent before it, its
@@ -130,9 +145,8 @@ fn at_least(s: &Shortfall<'_>) -> u64 {
     s.budget.saturating_add(more).saturating_add(tables)
 }
 
-/// [`budget`], its way forward `at_least`.
-fn refused_step(surface: Surface, s: &Shortfall<'_>, call: &Call, at_least: u64) -> Message {
-    let ways = vec![at_least_way(at_least, s.machine, call)];
+/// [`budget`], with its way forward.
+fn refused_step(surface: Surface, s: &Shortfall<'_>, way: Way) -> Message {
     let held = held_elsewhere(s.held_elsewhere);
     let (headline, why) = match surface {
         Surface::Command => (
@@ -183,7 +197,7 @@ fn refused_step(surface: Surface, s: &Shortfall<'_>, call: &Call, at_least: u64)
     };
     let mut message = Message::new("InsufficientBudget", headline)
         .why(why)
-        .ways(ways)
+        .ways(vec![way])
         .key("step", s.step)
         .key("needs_bytes", s.needs)
         .key("budget_bytes", s.budget)
@@ -194,10 +208,10 @@ fn refused_step(surface: Surface, s: &Shortfall<'_>, call: &Call, at_least: u64)
     message
 }
 
-/// The way of a budget of at least `bytes`, on a machine of `machine` bytes, which
-/// `call` takes in Python.
-fn at_least_way(bytes: u64, machine: Option<u64>, call: &Call) -> Way {
-    match offered(bytes, machine) {
+/// The way of a budget of at least `bytes`, one of `budgets` on a machine of `machine`
+/// bytes, which `call` takes in Python.
+fn at_least_way(bytes: u64, budgets: [u64; 2], machine: Option<u64>, call: &Call) -> Way {
+    match offered(budgets, machine) {
         Ok(budget) => {
             let python = call.with(&format!("memory=\"{budget}\""));
             Way::new(&format!("--memory {budget}"), &python, AT_LEAST).needs(bytes)
@@ -239,7 +253,8 @@ pub fn overrun(
     let mut ways = vec![if s.scratch_in_memory {
         on_disk(&call.with("temp_dir=\"DIR\""))
     } else {
-        at_least_way(at_least(s), s.machine, call)
+        let bytes = at_least(s);
+        at_least_way(bytes, for_a_step(bytes), s.machine, call)
     }];
     if let Some(counted) = counted {
         needs.push_str(&format!(
@@ -310,8 +325,8 @@ pub fn budget_above_machine(
 /// `free` of them free, as the option or, when the budget came from it, as the
 /// `variable`: `free` rounded down, so that it is never more than is free. With less
 /// free than the reserve of the process and one thread (P-21), which every budget that
-/// works holds, the way is the least budget offered ([`offered`]), and says that it is a
-/// lower bound.
+/// works holds, the way is the least budget offered ([`for_the_process`]), and says that it
+/// is a lower bound.
 fn free_now(free: u64, total: u64, variable: bool) -> Way {
     let memory = |budget: &str, note: &str| {
         if variable {
@@ -325,7 +340,7 @@ fn free_now(free: u64, total: u64, variable: bool) -> Way {
     if within >= reserve(1, FileBytes::NONE, 0) {
         return memory(&typed(within), "what is free now");
     }
-    match offered(0, Some(total)) {
+    match offered(for_the_process(0), Some(total)) {
         Ok(budget) => memory(&budget, AT_LEAST),
         Err(machine) => Way::phrase(&machine, ""),
     }
@@ -350,27 +365,24 @@ pub(super) fn held_elsewhere(held: Option<(u64, u64)>) -> Option<String> {
 #[must_use]
 pub fn process(surface: Surface, s: &Shortfall<'_>) -> Message {
     let smallest = s.budget.saturating_sub(s.available).saturating_add(s.needs);
+    let budgets = for_the_process(smallest);
     let mut message = refused_step(
         surface,
         &Shortfall {
             subject: "Everygraph",
             ..*s
         },
-        &Call::default(),
-        smallest,
+        at_least_way(smallest, budgets, s.machine, &Call::default()),
     );
     for way in &mut message.ways {
         if let Some(typed) = way.command.strip_prefix("--memory ") {
             way.python = format!("{MEMORY_VARIABLE}={typed}");
         }
     }
-    // What is left of the budget says nothing here: nothing was spent before. What the
-    // reserve is for says why the budget must hold it (P-21). A default of 0 says its
-    // reason in the sentence instead (E11 of `design/preview/explain.md`).
+    // What is left of the budget says nothing here: nothing was spent before. A default of
+    // 0 says its reason in the sentence instead (E11 of `design/preview/explain.md`).
     if s.default.is_none() {
-        let reserve = "It is the process's reserve, held once beside every call: the \
-                       runtime's data, the main thread's stack and the allocator's first arena."
-            .to_owned();
+        let reserve = "It is what the process itself takes, whatever it does.".to_owned();
         match surface {
             Surface::Command => message.why.truncate(1),
             Surface::Python => message.why.clear(),
@@ -433,15 +445,17 @@ pub fn below_reserve(r: &Reserve<'_>) -> Message {
         let memory = |budget: &str, threads: &str, bytes: u64| {
             Way::new(&format!("--memory {budget}{threads}"), "", AT_LEAST).needs(bytes)
         };
-        message.ways = match offered(r.on_one, r.machine) {
+        let [on_one, on_all] =
+            [r.on_one, r.needs].map(|bytes| offered(for_the_process(bytes), r.machine));
+        message.ways = match &on_one {
             Ok(_) if r.budget >= r.on_one => {
                 let note = format!("the least it needs on 1 thread is {}", size(r.on_one));
                 vec![Way::new("--threads 1", "", &note).needs(r.on_one)]
             }
-            Ok(budget) => vec![memory(&budget, " --threads 1", r.on_one)],
-            Err(machine) => vec![Way::phrase(&machine, "")],
+            Ok(budget) => vec![memory(budget, " --threads 1", r.on_one)],
+            Err(machine) => vec![Way::phrase(machine, "")],
         };
-        if let (Ok(_), Ok(budget)) = (offered(r.on_one, r.machine), offered(r.needs, r.machine)) {
+        if let (Ok(_), Ok(budget)) = (on_one, on_all) {
             message.ways.push(memory(&budget, "", r.needs));
         }
     }
