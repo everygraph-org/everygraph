@@ -1188,7 +1188,7 @@ def check_measures(m, vals, children):
                 rows = rows_of(vals, children, of, between, outer)
                 check_siblings(vals, children, split, named, rows, [of[a] for a in crossing], counts, what)
                 if name == m.metadata.said["measures"][0]["name"]:
-                    check_partners(vals, rows)
+                    check_partners(vals, children, rows)
         check_extents(vals, name, measure, [of[a] for a in between], [of[a] for a in outer], ways, what)
     return [sum(named[1:]), len(named) - 1 - sum(named[1:])] if full and between else [0, 0]
 
@@ -1248,11 +1248,11 @@ def check_siblings(vals, children, split, named, sides, edges, counts, what):
                  f"{what}: the outer rows of the children of region {r} do not add up to its amounts")
 
 
-def check_partners(vals, sides):
+def check_partners(vals, children, sides):
     """`regions.partner`: the sibling of the largest amount of the main measure, both
-    directions added, the lowest id of equals."""
-    par = vals["regions.parent"]
-    for r in range(1, len(par)):
+    directions added, the lowest id of equals. The matrix says it only of the children of a
+    parent of at most 65,535."""
+    for r in (c for kids in children if len(kids) <= MAX_RANK for c in kids):
         joined = {g: sum(mates[r][g] for mates, _ in sides) for g in sides[0][0][r]}
         best = min(joined, key=lambda g: (-joined[g], g), default=0)
         need(vals["regions.partner"][r] == best, f"region {r} has another partner than the matrix gives")

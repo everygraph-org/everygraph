@@ -5,18 +5,17 @@
 //! it, its census finds no fault, and each fault planted in it is found.
 
 use std::collections::BTreeSet;
-use std::iter::repeat_n;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{Budget, ByteSource, Memory, MemoryError, ReadError};
 use everygraph_map::egmap::{
-    Census, CensusReport, EgmapError, Element, Extent, MapInfo, MapReader, RegionKind, Tile,
+    Census, CensusReport, EgmapError, Element, MapInfo, MapReader, RegionKind, Tile,
 };
 
 use crate::support::RULE;
 use crate::support::fixtures::{directed, full, grouped, mirror, poke, small};
-use crate::support::map::{Data, Map, Shape, bare, map_of, once, pyramid, set_names};
+use crate::support::map::{Data, Map, Shape, bare, crowd, map_of, once, pyramid, set_names};
 use crate::support::raw::Raw;
 use crate::support::tree::{ROOT, Tree};
 use crate::{Mem, bounded, open, read_array, refused, verify};
@@ -175,63 +174,14 @@ fn the_census_finds_each_planted_fault() {
 /// the children below it may have.
 #[test]
 fn a_matrix_leaves_out_a_parent_of_too_many_children() {
-    let map = |children: usize| {
-        let nodes = children as u64 + 1;
-        let mut rows = vec![(0, RegionKind::Root, nodes), (0, RegionKind::Community, 2)];
-        rows.extend(repeat_n((0, RegionKind::Community, 1), children - 1));
-        rows.extend([(1, RegionKind::Subcommunity, 1); 2]);
-        let mut map = bare(&rows);
-        let last = rows.len();
-        // One pair between the nodes of regions 2 and 3, and one between those of the two of
-        // the lower level, the first in map order.
-        map.info.edges = 2;
-        map.metadata.source.edges = 2;
-        let mut one = [0; 32];
-        one[0] = 1;
-        let extent = Some(Box::new(Extent::Exact {
-            least: one,
-            most: one,
-        }));
-        map.metadata.measures[0].between_regions = extent.clone();
-        map.metadata.measures[0].between_nodes = extent;
-        let ends = map.u64s("adjacency.offsets").iter_mut().zip(0..);
-        ends.for_each(|(end, p)| *end = p.min(4));
-        map.set("adjacency.targets", vec![1_u32, 0, 3, 2]);
-        // A node alone in its region is its main member when it has a link.
-        for (region, place) in [(2, 2), (3, 3), (last - 2, 0), (last - 1, 1)] {
-            map.u32s("regions.main")[3 * region] = place;
-        }
-        let mut internal = vec![0_u64; last];
-        internal[..2].copy_from_slice(&[2, 1]);
-        let mut external = vec![0_u64; last];
-        external[2..4].fill(1);
-        external[last - 2..].fill(1);
-        map.set("measures.m1.internal", internal);
-        map.set("measures.m1.external", external);
-        let ranked = children <= 65_535;
-        let mut partner = vec![0_u32; last];
-        partner[last - 2..].copy_from_slice(&[last as u32 - 1, last as u32 - 2]);
-        let mut offsets = vec![1_u64 + u64::from(ranked); last + 1];
-        offsets[..2].copy_from_slice(&[0, u64::from(ranked)]);
-        let mut pairs = vec![1_u32 << 16 | 2];
-        if ranked {
-            partner[2..4].copy_from_slice(&[3, 2]);
-            pairs.insert(0, 2_u32 << 16 | 3);
-        }
-        map.set("regions.partner", partner);
-        map.set("measures.m1.matrix", vec![1_u64; pairs.len()]);
-        map.set("matrix.offsets", offsets);
-        map.set("matrix.pairs", pairs);
-        map
-    };
-    let mut more = map(65_536);
+    let mut more = crowd(65_536);
     let report = verify(more.write(1 << 14)).unwrap();
     // Only the two of the lower level have few enough siblings.
     assert_eq!((report.whole_rows, report.part_rows), (2, 65_536));
     let last = more.u32s("regions.partner").len() - 1;
     more.u32s("regions.partner")[last] = 0;
     refused(verify(more.write(1 << 14)), "another partner");
-    let mut most = map(65_535);
+    let mut most = crowd(65_535);
     let report = verify(most.write(1 << 14)).unwrap();
     assert_eq!((report.whole_rows, report.part_rows), (65_537, 0));
     most.u32s("regions.partner")[2] = 4;

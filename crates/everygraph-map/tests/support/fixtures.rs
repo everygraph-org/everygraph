@@ -9,7 +9,7 @@ use everygraph_map::egmap::{LayerType, Line, Node, Origin, Region, RegionKind, T
 use serde_json::{Value, json};
 
 use super::map::{
-    Map, Shape, TINY, add_category, add_layers, add_numbers, bare, chain, choose, city,
+    Map, Shape, TINY, add_category, add_layers, add_numbers, bare, chain, choose, city, crowd,
     empty_tiles, map_of, once, pyramid, pyramid_of, set_names, summary,
 };
 use super::raw::Raw;
@@ -302,6 +302,7 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         ("siblings", siblings().write(1)),
         ("equals", equals().write(8)),
         ("folded", folded().write(64)),
+        ("crowd", crowd(65_536).write(1 << 14)),
         ("grid", grid().write(256)),
         ("one-node", alone(&[node(0.5, 0.3)], &[]).write(64)),
         (

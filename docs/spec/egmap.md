@@ -340,8 +340,9 @@ itself in all that these sections say. It need not be true, and these may still 
   `float64` measure.
 - In a layer, the `min`, the `max`, the `sum` and the bins of a region without children
   against the values of its nodes, but for its count: they are checked against its parent.
-- `regions.partner` when the main measure is `float64`, or in a summary map; and in a summary
-  map, the matrix and the outer rows against the amounts of the regions.
+- `regions.partner` when the main measure is `float64`, in a summary map, or under a parent of
+  more than 65,535 children, whose pairs the matrix leaves out; and in a summary map, the
+  matrix and the outer rows against the amounts of the regions.
 - `attributes.*`, `time.*` and `search.*`, beyond the bytes of their chunks.
 - What a file crafted against the hashes of § 5.3 hides behind them.
 
@@ -779,7 +780,7 @@ map with nodes has it, and no other:
 | `regions.kind` | u8 | the kind code of § 3.2 |
 | `regions.nodes` | u64 | its nodes, exactly; the root's is `nodes` |
 | `regions.merged` | u32 | for an aggregate or other, how many regions were merged into it, those merged into an aggregate inside it counted one by one; 0 otherwise |
-| `regions.partner` | u32 | the sibling with the largest amount of the main measure between the two, both directions added exactly, the lowest id of equals (the glyph's tick); 0 when no pair joins it to a sibling |
+| `regions.partner` | u32 | the sibling with the largest amount of the main measure between the two, both directions added exactly, the lowest id of equals (the glyph's tick); 0 when no pair joins it to a sibling. Also where the parent has too many children for the matrix |
 | `regions.disc` | f32 | its disc: `x`, `y`, then the radius. So a line can end at a region that no loaded tile holds |
 | `regions.main` | u32 | its main members, the first first: their map positions (§ 5.5), and 4294967295 in each place without one |
 
@@ -925,16 +926,16 @@ those. The whole-file check refuses a map where, adding integers and decimals ex
 - in a full map, for a type other than `float64`, **the rows of a region do not add up to
   what crosses its edge**: its amounts in the matrix of its parent and in its outer row
   together are its `external`, or in each direction its `out` and its `in`. This is exact
-  for a region where the children of every region around it, the root included, hold all its
-  nodes, and whose siblings are at most 65,535. For any other region some pairs go where no
+  for a region where the children of every region around it hold all its nodes, and whose
+  parent has at most 65,535 children. For any other region some pairs go where no
   row says it: there the rows have at most as much, checked for `pairs` and `events`, and
   the check says of how many regions this holds;
 - in a full map, for such a type, **the outer rows of the children of a region do not add up
   to its own amounts**: the amounts of its children to a region `g`, added, are its own
   amount to `g`, from its outer row or from the matrix of its parent. Checked for a region
-  whose children hold all its nodes and whose siblings are at most 65,535;
-- in a full map whose main measure is not `float64`, `regions.partner` is not the sibling
-  that the matrix gives;
+  whose children hold all its nodes and whose parent has at most 65,535 children;
+- in a full map whose main measure is not `float64`, `regions.partner` of a child of a parent
+  of at most 65,535 children is not the sibling that the matrix gives;
 - `between_regions` or `between_nodes` is not the least and the largest amount that the
   arrays give, in any type; for `between_nodes` of a measure without links, only that it is
   `null` exactly when no pair joins two nodes;

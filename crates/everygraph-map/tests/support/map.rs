@@ -5,6 +5,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::iter::repeat_n;
 use std::ops::Add;
 
 use everygraph_core::{ByteSink, Memory, MemorySource};
@@ -308,6 +309,55 @@ fn firsts(rows: &[(u32, RegionKind, u64)]) -> Vec<u64> {
         next[p] += r.2;
     }
     first
+}
+
+/// A root over `children` communities, the first of two nodes in a region each and the others
+/// of one. A pair joins the second and the third community, and one the two regions below the
+/// first: the matrix has the first of them only when the root has at most 65,535 children.
+pub fn crowd(children: usize) -> Map {
+    let nodes = children as u64 + 1;
+    let mut rows = vec![(0, RegionKind::Root, nodes), (0, RegionKind::Community, 2)];
+    rows.extend(repeat_n((0, RegionKind::Community, 1), children - 1));
+    rows.extend([(1, RegionKind::Subcommunity, 1); 2]);
+    let mut map = bare(&rows);
+    let last = rows.len();
+    map.info.edges = 2;
+    map.metadata.source.edges = 2;
+    let one = extent(|v| Data::U64(v.iter().map(|&x| x as u64).collect()), &[1]);
+    map.metadata.measures[0].between_regions = one.clone();
+    map.metadata.measures[0].between_nodes = one;
+    // The two nodes of the first community are the first in map order.
+    let ends = map.u64s("adjacency.offsets").iter_mut().zip(0..);
+    ends.for_each(|(end, p)| *end = p.min(4));
+    map.set("adjacency.targets", vec![1_u32, 0, 3, 2]);
+    // A node alone in its region is its main member when it has a link.
+    let joined = [
+        (2, 2, 3),
+        (3, 3, 2),
+        (last - 2, 0, last - 1),
+        (last - 1, 1, last - 2),
+    ];
+    let mut external = vec![0_u64; last];
+    for (region, place, partner) in joined {
+        map.u32s("regions.main")[3 * region] = place;
+        map.u32s("regions.partner")[region] = partner as u32;
+        external[region] = 1;
+    }
+    let mut internal = vec![0_u64; last];
+    internal[..2].copy_from_slice(&[2, 1]);
+    map.set("measures.m1.internal", internal);
+    map.set("measures.m1.external", external);
+    let ranked = children <= 65_535;
+    let mut offsets = vec![1 + u64::from(ranked); last + 1];
+    offsets[..2].copy_from_slice(&[0, u64::from(ranked)]);
+    let mut pairs = vec![1_u32 << 16 | 2];
+    if ranked {
+        pairs.insert(0, 2 << 16 | 3);
+    }
+    map.set("measures.m1.matrix", vec![1_u64; pairs.len()]);
+    map.set("matrix.offsets", offsets);
+    map.set("matrix.pairs", pairs);
+    map
 }
 
 /// A map of `count` empty tiles from zoom 9 on, with the root alone: enough tiles for
