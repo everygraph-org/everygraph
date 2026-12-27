@@ -370,7 +370,8 @@ com-orkut and rmat-20-a570 at 1 and 16 threads) or on a quiet host (the rest).
   8 cores of their own, paired rounds): 0.91 on ldbc-graph500-22 and 0.94 on rmat-20-a570 in
   11 rounds, 0.94 and 0.97 in 21 new ones, where the second does not pass the rule of the last
   point below; within 2.5 % on com-orkut, com-youtube, web-google, com-livejournal,
-  ego-facebook, roadnet-ca and sx-stackoverflow.
+  ego-facebook, roadnet-ca and sx-stackoverflow. They cost 3 and 1 MB on the first two, for
+  the list of the pieces.
 - *Time and work* against the tables of before (A) and against a table for each worker that
   starts small and grows with the keys it finds (B). The times are medians of paired ratios:
   11 pairs at 16 threads (com-orkut 7, com-friendster 2), 5 at one (com-orkut 3). They are from
@@ -403,7 +404,10 @@ com-orkut and rmat-20-a570 at 1 and 16 threads) or on a quiet host (the rest).
   more than 0.54. There the count on rmat-20-a570 has encoded about 85 % of the rows when it meets
   the first task without room, about 1.8 of the 38.6 G instructions of the run. To keep the
   tasks that fit and build only the others again would spare them, with a third way to write
-  a row; it was not built.
+  a row; it was not built. Since the count holds the room of the arrays beside the rows, it
+  has filled what the checkpoint left when it stops: the ledger's peak is 2,105 MB on
+  ldbc-graph500-22 and 535 on rmat-20-a570, where a count that keeps every row first and then
+  drops them has 1,925 and 492. The plan at the count says 2,158 and 552.
 - *With no budget* the kept rows take memory too: on com-friendster, on raw lists at 16
   threads, the ledger's peak is 27.7 GB, against 32.5 to 33.9 of A and 25.3 of B. In the
   budget above it is 17.2 GB.
@@ -417,9 +421,10 @@ com-orkut and rmat-20-a570 at 1 and 16 threads) or on a quiet host (the rest).
   held 1.8 times the mean of its second quotient graph. With the sizes above, 2^16 keys count
   on none of five graphs with wide rows: ldbc-graph500-22 0.96 (9 of 11 rounds, p 0.07),
   rmat-20-a570 1.00, com-orkut 0.99, com-livejournal 1.00, sx-stackoverflow 0.97 (9 of 11,
-  p 0.07; its copy 0.98). So the smaller table stays: 1.3 MB a thread, not 2.6. Smaller ones
-  were run on a loaded host only: 2^14 and 2^13 keys took 1.43 and 1.94 of the time on
-  ldbc-graph500-22, and 1.31 and 2.16 on rmat-20-a700.
+  p 0.07; its copy 0.98). Two of the five lean towards the larger table, below the rule. So
+  the smaller one stays: 1.3 MB a thread, not 2.6. Smaller ones were run on a loaded host
+  only: 2^14 and 2^13 keys took 1.43 and 1.94 of the time on ldbc-graph500-22, and 1.31 and
+  2.16 on rmat-20-a700.
 
 **Rejected.** *A table that grows with the keys it finds, with no second phase* (B above): it
 is less code, but it is slower than A on every graph, a worker still holds the largest row it
