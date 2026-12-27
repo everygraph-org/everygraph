@@ -49,6 +49,8 @@ KEPT = {
     # The map file: its builder, the viewer's figures, and the refusal of another graph.
     "MapWriter": "#69", "add_tile": "#69", "begin_array": "#69", "end_array": "#69",
     "main_measure": "#72", "is_of": "#74",
+    # The stored hierarchies reserve the lists in lines with it.
+    "list_bytes_bound": "#1049",
     # The probe of a graph file goes on to the map of its range.
     "with_source": "#874",
 }
