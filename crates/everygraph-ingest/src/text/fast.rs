@@ -303,5 +303,174 @@ impl FastRow {
 
 /// Appends `value` to `strings` when it has room.
 fn push(strings: &mut Strings, value: &[u8]) -> Option<()> {
-    strings.has_room(value.len()).then(|| strings.push_bytes(value))
+    strings
+        .has_room(value.len())
+        .then(|| strings.push_bytes(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use everygraph_core::{Memory, MemorySource};
+    use proptest::prelude::*;
+
+    use super::super::{TextOptions, TextReader};
+    use super::*;
+
+    /// Every byte in every place of a word, after digits and before them.
+    #[test]
+    fn a_number_ends_at_the_first_byte_that_is_no_digit() {
+        for place in 0..16 {
+            for byte in 0..=u8::MAX {
+                let mut text = *b"12345678901234567890123456";
+                text[place] = byte;
+                let end = text.iter().position(|b| !b.is_ascii_digit());
+                let digits = std::str::from_utf8(&text[..end.unwrap_or(text.len())]).unwrap();
+                let expected = (digits.parse().ok())
+                    .filter(|_| digits.len() == 1 || !digits.starts_with('0'))
+                    .map(|value: u64| (value, digits.len()));
+                // Without an end there are 26 digits, more than a `u64` has.
+                assert_eq!(integer(&text, 0), expected, "{byte} at {place}");
+            }
+        }
+    }
+
+    #[test]
+    fn integers_of_every_length_are_read_up_to_the_largest() {
+        let mut values = vec![0, u64::MAX, u64::MAX - 1, i64::MAX.unsigned_abs()];
+        values.extend((0..20).flat_map(|n| [10_u64.pow(n) - 1, 10_u64.pow(n)]));
+        for value in values {
+            let text = format!("x{value}\t       ");
+            let end = text.find('\t').unwrap();
+            assert_eq!(integer(text.as_bytes(), 1), Some((value, end)));
+            let text = format!("-{value}\t       ");
+            let negative = 0_i64.checked_sub_unsigned(value).map(|v| (v, end));
+            assert_eq!(signed(text.as_bytes(), 0), negative);
+        }
+        for text in [
+            "18446744073709551616",
+            "99999999999999999999",
+            "00",
+            "01",
+            "",
+            "+1",
+        ] {
+            assert_eq!(integer(format!("{text}\t       ").as_bytes(), 0), None);
+        }
+        assert_eq!(signed(b"9223372036854775808\t       ", 0), None);
+        assert_eq!(signed(b"--1\t       ", 0), None);
+    }
+
+    proptest! {
+        #![proptest_config(everygraph_oracle::strategies::config(256))]
+
+        #[test]
+        fn a_byte_is_found_where_it_is_first(
+            text in proptest::collection::vec(
+                proptest::sample::select(b"\x00\x01\t\n\x0b \x20\x21,-\x89\x8a\xff".to_vec()),
+                0..40,
+            )
+        ) {
+            let wanted = [b'\t', b'\n', b' '];
+            let first = text.iter().position(|b| wanted.contains(b));
+            prop_assert_eq!(find_any(wanted, &text), first);
+        }
+    }
+
+    /// The lines of `rest` that are taken, of a text that starts with `head` and is read as
+    /// `options` say; `None` where the general parser reads all.
+    fn taken(head: &str, options: &TextOptions, rest: &[&str]) -> Option<Vec<bool>> {
+        let source = MemorySource::new(head.as_bytes());
+        let reader = TextReader::open_within(source, options, &Memory::unlimited()).unwrap();
+        let fast = FastRow::new(reader.layout())?;
+        let take = |line: &&str| {
+            let mut batch = reader.plan.empty_batch(1, 100);
+            let text = format!("{line}\n1 2\n       ");
+            fast.row(text.as_bytes(), 0, &mut batch) == Some(line.len() + 1)
+        };
+        Some(rest.iter().map(take).collect())
+    }
+
+    /// What the differential tests cannot see: a row that files have most is not left to the
+    /// general parser, which would read it as well.
+    #[test]
+    fn the_rows_that_files_have_most_are_taken() {
+        let options = |ids, weight: Option<&str>, time: Option<&str>| TextOptions {
+            ids,
+            weight: weight.map(str::to_owned),
+            time: time.map(str::to_owned),
+            ..TextOptions::default()
+        };
+        let auto = |weight, time| options(IdType::Auto, weight, time);
+        for (head, options, rest) in [
+            (
+                "1 2\n",
+                auto(None, None),
+                &[
+                    "3 4",
+                    "3\t4",
+                    "  3   4  ",
+                    "3 4\r",
+                    "4294967296 18446744073709551615",
+                ][..],
+            ),
+            (
+                "1,2,x\n",
+                auto(None, None),
+                &["3,4,", "3, 4, y z", "3,4,\u{e9}\r"],
+            ),
+            (
+                "-1;2\n",
+                auto(None, None),
+                &["3;-4", "-9223372036854775808;0"],
+            ),
+            (
+                "a\tb\n",
+                auto(None, None),
+                &["c\td e", "\u{e9} \t 7", "a\"b\t\u{4e2d}"],
+            ),
+            ("0x1f 2\n", options(IdType::Hex, None, None), &["0Xff ff"]),
+            (
+                "1 2 0.5 7\n",
+                auto(Some("3"), Some("4")),
+                &["3 4 -1e3 -8", "3 4 9007199254740992 8"],
+            ),
+            (
+                "1 2 2024-01-02\n",
+                auto(None, Some("3")),
+                &["3 4 2024-01-02T03:04:05Z"],
+            ),
+        ] {
+            let all = vec![true; rest.len()];
+            assert_eq!(taken(head, &options, rest), Some(all), "after {head:?}");
+        }
+        // And one that has something to be said of it is left.
+        for (head, options, rest) in [
+            (
+                "1 2\n",
+                auto(None, None),
+                &[
+                    "", "3", "3 4 5", "03 4", "3 -4", "3 \"4\"", "3 x", "3 4\r ", "3,4",
+                ][..],
+            ),
+            (
+                "1,2,x\n",
+                auto(None, None),
+                &["3,4", ",4,x", "3,4,\"y\"", "3,4,x,", "3,4 5,x"],
+            ),
+            ("a\tb\n", auto(None, None), &["\tb", "a\t", "\"a\"\tb", "a"]),
+            (
+                "1 2 0.5 7\n",
+                auto(Some("3"), Some("4")),
+                &["3 4 x 1", "3 4 9007199254740993 1", "3 4 1 1.5"],
+            ),
+            (
+                "1 2 2024-01-02\n",
+                auto(None, Some("3")),
+                &["3 4 2024-01-02T03:04:05.1234567Z"],
+            ),
+        ] {
+            let none = vec![false; rest.len()];
+            assert_eq!(taken(head, &options, rest), Some(none), "after {head:?}");
+        }
+    }
 }

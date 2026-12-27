@@ -246,8 +246,9 @@ impl<S: ByteSource + Send + Sync + 'static> ChunkReader<S> {
     pub(super) fn each(&self, mut f: impl FnMut(Cell<'_>) -> Option<()>) -> Option<()> {
         // A loop for each type, so that what `f` does of a cell is chosen once.
         match &self.values {
-            Values::I32(t) if self.unsigned => (t.values.iter())
-                .try_for_each(|v| f(Cell::Unsigned(u64::from(v.cast_unsigned())))),
+            Values::I32(t) if self.unsigned => {
+                (t.values.iter()).try_for_each(|v| f(Cell::Unsigned(u64::from(v.cast_unsigned()))))
+            }
             Values::I32(t) => (t.values.iter()).try_for_each(|&v| f(Cell::Int(i64::from(v)))),
             Values::I64(t) if self.unsigned => {
                 (t.values.iter()).try_for_each(|v| f(Cell::Unsigned(v.cast_unsigned())))

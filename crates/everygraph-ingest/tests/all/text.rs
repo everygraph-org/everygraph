@@ -1299,6 +1299,58 @@ fn every_source_and_tuning_agree_on_generated_inputs() {
     }
 }
 
+/// A field of a row of numbers: of every length, and now and then one that is no number.
+fn field() -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::strategy::Strategy as _;
+    proptest::prop_oneof![
+        8 => (proptest::num::u64::ANY, 0..64_u32).prop_map(|(v, s)| (v >> s).to_string()),
+        2 => (proptest::num::i64::ANY, 0..64_u32).prop_map(|(v, s)| (v >> s).to_string()),
+        1 => proptest::sample::select(vec![
+            "", "0", "00", "-0", "-", "18446744073709551616", "1.5", "\"1\"", "\"", "x", "+1",
+            "2024-01-02", "9007199254740993", "\u{e9}", "0x1f", "1 ",
+        ])
+        .prop_map(str::to_owned),
+    ]
+}
+
+proptest::proptest! {
+    #![proptest_config(everygraph_oracle::strategies::config(256))]
+
+    /// Rows of every separator, line end and type of identifier, with a weight and a time or
+    /// without, read 8 bytes at a time and by the general parser ([`read_with`]) alike.
+    #[test]
+    fn rows_read_8_bytes_at_a_time_are_those_of_the_general_parser(
+        rows in proptest::collection::vec(
+            (proptest::collection::vec(field(), 4), 0..12_usize, 0..12_usize), 1..12),
+        separator in proptest::sample::select(vec![" ", "\t", ",", ", ", ";", "  "]),
+        ids in proptest::sample::select(vec![
+            IdType::Auto, IdType::Integer, IdType::Signed, IdType::Hex, IdType::String,
+        ]),
+        columns in proptest::bool::ANY,
+        bytes in proptest::sample::select(vec![7, 64, 4096_usize]),
+    ) {
+        let mut text = format!("1{separator}2{separator}3{separator}4\n");
+        for (fields, length, end) in rows {
+            // Most rows have the four fields of the first one.
+            let length = if length < 3 { length + 1 } else { 4 };
+            text += &fields[..length].join(separator);
+            text += ["\r\n", " \n", "\r \n", "\n\n", "\t\n"].get(end).unwrap_or(&"\n");
+        }
+        let options = skip_all(TextOptions {
+            header: Header::Absent,
+            ids,
+            weight: columns.then(|| "3".to_owned()),
+            time: columns.then(|| "4".to_owned()),
+            extra: if columns { Vec::new() } else { vec!["4".to_owned()] },
+            ..TextOptions::default()
+        });
+        let tuning = TextTuning { chunk: bytes, step: 8, max_line: 90, piece_rows: 3, ..TEXT_TUNING };
+        let whole = read_with(text.as_bytes(), &options, TEXT_TUNING);
+        let _ = read_with(text.as_bytes(), &options, tuning);
+        proptest::prop_assert_eq!(read_blocks(text.as_bytes(), &options, TEXT_TUNING), whole);
+    }
+}
+
 #[test]
 fn arbitrary_bytes_do_not_panic() {
     let mut state = 0x2545_F491_4F6C_DD1D_u64;
