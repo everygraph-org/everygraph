@@ -7,12 +7,13 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { find, readDirectory, readHeader, tileId } from "../../src/format/directory.ts";
-import { scaleOf, toMap, type Camera } from "../../src/view/view.ts";
+import { toMap, type Camera } from "../../src/view/view.ts";
 import * as words from "../../src/words.ts";
 import { withMadeTiles } from "../made.ts";
 import { answerRange, mapBytes } from "../server.ts";
 import { atRest, captionIs, colours, drawn, moved, text } from "./map.ts";
 import { test } from "./page.ts";
+import { said } from "./said.ts";
 
 const DIST = new URL("../../dist/", import.meta.url);
 
@@ -72,7 +73,7 @@ test("nodes without an edge lie on a grey hatched area that stays, with the rest
 });
 
 test("an animated zoom asks only for the tiles of its goal, and leaves those of the goal before", async ({ viewer, server }) => {
-  const name = "full.egmap";
+  const name = "placed.egmap";
   const file = mapBytes(name);
   const header = readHeader(file.subarray(0, 16384), file.length);
   const directory = readDirectory(gunzipSync(file.subarray(127, 127 + header.root.length)), "root");
@@ -98,15 +99,17 @@ test("an animated zoom asks only for the tiles of its goal, and leaves those of 
   /** Each request is one or more of these spans, end to end. */
   const isMadeOf = ({ from, to }: { from: number; to: number }, spans: Set<string>): boolean => {
     let at = from - header.tiles.offset;
-    for (const [start, end] of [...spans].map((span) => span.split(" ").map(Number)).sort((a, b) => a[0]! - b[0]!)) if (start === at) at = end!;
+    for (const [start, end] of [...spans].map((span) => span.split(" ").map(Number)).sort((a, b) => a[0]! - b[0]!)) {
+      if (start === at && at < to - header.tiles.offset) at = end!;
+    }
     return at === to - header.tiles.offset;
   };
 
   await viewer.clock.install();
-  await drawn(viewer, server, "full", { motion: true });
+  await drawn(viewer, server, "placed", { motion: true });
   await viewer.clock.pauseAt(Date.now() + 60_000);
   const opened = server.asked.length;
-  const goal = { x: 0.7973, y: 0.5652, zoom: 4 };
+  const goal = { x: 0.3, y: 0.16, zoom: 4 };
   await viewer.evaluate((goal) => window.map.set({ goal }, "step"), goal);
   const zooms = new Set<number>();
   for (let zoom = -1; zoom !== goal.zoom;) {
@@ -125,7 +128,7 @@ test("an animated zoom asks only for the tiles of its goal, and leaves those of 
   // Two flights in a row, while the server says nothing: the first one's tiles are left.
   const before = server.asked.length;
   server.answer = () => {};
-  const [one, two] = [{ x: 0.36, y: 0.24, zoom: 4 }, { x: 0.4, y: 0.7, zoom: 4 }];
+  const [one, two] = [{ x: 0.33, y: 0.72, zoom: 4 }, { x: 0.85, y: 0.85, zoom: 4 }];
   await viewer.evaluate((goal) => window.map.set({ goal }, "step"), one);
   await expect.poll(() => server.asked.length).toBeGreaterThan(before);
   await viewer.evaluate((goal) => window.map.set({ goal }, "step"), two);
@@ -414,10 +417,13 @@ test("the fonts of the page go with their licences", () => {
   expect(page).not.toMatch(/\/\* [A-Z]+ \*\/|FONT_\d/);
 });
 
-test("a view that starts deep is not asked for from far", async ({ viewer, server }) => {
-  // The map of leaves.egmap has tiles of zoom 9 only: from far they would be 262,144.
+test("a map with nothing between its top and zoom 10 asks for the top alone, until one is there", async ({ viewer, server }) => {
   await drawn(viewer, server, "leaves");
-  expect(await viewer.evaluate(() => window.map.home.zoom)).toBe(8);
-  expect(scaleOf(8)).toBe(65536);
-  expect(server.asked.length).toBeLessThan(200);
+  // The head, the tables, one tile, and the leaves that say that there is no other.
+  expect(server.asked.length).toBeLessThan(8);
+  const { x, y } = (await said("leaves")).nodes.get(0)!;
+  await moved(viewer, { x, y, zoom: 9.4 });
+  expect(await viewer.evaluate(() => window.map.shown.nodes.length)).toBe(0);
+  await moved(viewer, { x, y, zoom: 10 });
+  expect(await viewer.evaluate(() => window.map.shown.nodes.length)).toBeGreaterThan(0);
 });

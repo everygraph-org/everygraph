@@ -20,10 +20,21 @@ interface SaidTile {
 const all = Infinity;
 const opened = async (name: string): Promise<Source> => openMap(await mapFile(`${name}.egmap`), 1 << 26);
 
-async function tilesAt(map: Source, z: number): Promise<Tile[]> {
-  const places = Array.from({ length: 4 ** z }, (_, i) => [z, i % 2 ** z, Math.floor(i / 2 ** z)] as const);
-  return (await Promise.all(places.map((place) => map.tile(...place)))).filter((tile) => tile !== null);
+/** Each tile of a zoom, or the nearest one above that is there, once. */
+async function nearest<T>(z: number, at: (z: number, x: number, y: number) => T | null | Promise<T | null>): Promise<T[]> {
+  const found = new Map<string, T>();
+  for (let i = 0; i < 4 ** z; i++) {
+    for (let up = 0; up <= z; up++) {
+      const place = [z - up, (i % 2 ** z) >> up, Math.floor(i / 2 ** z) >> up] as const;
+      const tile = found.get(place.join()) ?? (await at(...place));
+      if (tile === null) continue;
+      found.set(place.join(), tile);
+      break;
+    }
+  }
+  return [...found.values()];
 }
+const tilesAt = (map: Source, z: number): Promise<Tile[]> => nearest(z, (...place) => map.tile(...place));
 const sceneAt = async (map: Source, z: number): Promise<Scene> => sceneOf(await tilesAt(map, z), map.about, [], all);
 
 const bits = (values: Float32Array<ArrayBuffer>): number[] => [...new Uint32Array(values.buffer, values.byteOffset, values.length)];
@@ -44,9 +55,9 @@ test("at each zoom the lists have the regions, the nodes and the labels of its t
     if (!("map" in line) || !("dump" in line) || line.dump === undefined) continue;
     const said = line.dump["tiles"] as unknown as SaidTile[];
     const map = await opened(line.map.replace(".egmap", ""));
-    for (const z of new Set(said.map(({ z }) => Number(z)))) {
-      if (z > 5) continue;
-      const tiles = said.filter((tile) => Number(tile.z) === z);
+    const byPlace = new Map(said.map((tile) => [[tile.z, tile.x, tile.y].join(), tile]));
+    for (let z = 0; z <= Math.min(Math.max(...said.map(({ z }) => Number(z))), 5); z++) {
+      const tiles = await nearest(z, (...place) => byPlace.get(place.join()) ?? null);
       const what: string = `${line.map} at zoom ${z}`;
       const scene = await sceneAt(map, z);
       const [zmin, zOn] = [8, 9];
@@ -73,13 +84,13 @@ test("at each zoom the lists have the regions, the nodes and the labels of its t
 test("tiles of several zooms together give each entity once, with every line of its label", async () => {
   const map = await opened("full");
   const alone = await sceneAt(map, 3);
-  const mixed = sceneOf([...(await tilesAt(map, 3)), ...(await tilesAt(map, 1)), ...(await tilesAt(map, 2))], map.about, [], all);
-  const { labels, ...lists } = mixed;
+  const tiles = [...(await tilesAt(map, 3)), ...(await tilesAt(map, 1)), ...(await tilesAt(map, 2))];
+  assert.ok(tiles.reduce((sum, { regions }) => sum + regions.id.length, 0) > 2 * alone.regions.count);
+  const { labels, ...lists } = sceneOf(tiles, map.about, [], all);
   const { labels: own, ...ownLists } = alone;
   assert.deepEqual(lists, ownLists);
-  // The tiles above have labels too that are gone at zoom 3.
+  // The tiles above also have lines of labels that have ended.
   assert.deepEqual(labels.filter(({ off }) => off > 12), own.filter(({ off }) => off > 12));
-  assert.ok(labels.length > own.length);
 });
 
 /** Some discs of a scene by id: zooms and look. */
@@ -101,15 +112,23 @@ test("the outline of a community stays, and that of a subdivision goes when its 
   assert.equal(closed.get(5)!.gone, 1, "no node is there at zoom 0, and the tile says when");
 });
 
-test("a region of one node, and one of all, goes when that is there, with its label", async () => {
-  for (const name of ["one-node", "two-nodes", "no-edge"]) {
-    const { regions, labels } = await sceneAt(await opened(name), 0);
-    assert.equal(looks(regions).get(1)!.gone, 0, name);
-    assert.equal(labels.find(({ kind }) => kind === "region")!.off, 0, name);
+test("the outline and the label of a region end together, when what they are around shows", async () => {
+  // [map, zoom, region, zoom at which its outline ends, quarter at which its label does]
+  for (const [name, z, id, gone, off] of [
+    ["one-node", 0, 1, 0, null], ["two-nodes", 0, 1, 0, null], ["no-edge", 0, 1, 0, null],
+    // One of one node, which is drawn from zoom 2, and one beside it of two: its radius is 330 px from zoom 3.69.
+    ["lone", 0, 2, 2, 8], ["lone", 2, 1, NEVER, 15],
+    // One of all, which opens at zoom 1, and one in a map that draws no node.
+    ["opening", 1, 1, 1, 4], ["summary-of-one", 1, 1, NEVER, 20],
+  ] as const) {
+    const { regions, labels } = await sceneAt(await opened(name), z);
+    assert.equal(looks(regions).get(id)!.gone, gone, `${name}: region ${id}`);
+    assert.equal(labels.find((label) => label.kind === "region" && label.id === id)?.off ?? null, off, `${name}: region ${id}`);
   }
-  // Region 2 of touching.egmap has one node, which is drawn from zoom 5.
-  const map = await opened("touching");
-  for (const z of [4, 5]) assert.equal(looks((await sceneAt(map, z)).regions).get(2)!.gone, 5);
+  // One of all that is too small to open at any zoom.
+  const map = await opened("closed");
+  const tile = await map.tile(15, 9830, 19660);
+  assert.equal(looks(sceneOf([tile!], map.about, [], all).regions).get(1)!.gone, NEVER);
 });
 
 test("an aggregate is hatched while it is closed, and each disc has the colour of the file", async () => {
@@ -138,7 +157,7 @@ test("an aggregate is hatched while it is closed, and each disc has the colour o
 
 test("nodes without an edge stay on their hatched area", async () => {
   const map = await opened("touching");
-  // Region 1 as the aggregate that a map puts them in; two of its nodes come at zoom 5.
+  // Region 1 as the aggregate that a map puts them in.
   const tiles = (await tilesAt(map, 5)).map((tile) =>
     ({ ...tile, regions: { ...tile.regions, kind: tile.regions.kind.map((kind, i) => (tile.regions.id[i] === 1 ? 2 : kind)) } }));
   const { open, how, gone } = looks(sceneOf(tiles, map.about, [], all).regions).get(1)!;
