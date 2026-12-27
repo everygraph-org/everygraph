@@ -73,10 +73,10 @@ const DIRECTIONS: [(&str, &str); 3] = [("from", "to"), ("source", "target"), ("s
 
 /// Where the source and the target columns are, `asked` being those asked for: at a pair of
 /// [`DIRECTIONS`] among `names`, the one that holds a column asked for before another, else
-/// the first two. A column that was not asked for is never the one that was: it is then the
-/// other of the pair. Nor is it one that `has_other_role` or has no name among those that
-/// have one, as the index that pandas writes before the columns of a table: so it may be past
-/// the last column.
+/// the first two that have a name. A column that was not asked for is never the one that was:
+/// it is then the other of the pair. Nor is it one that `has_other_role`, or one that a header
+/// leaves without a name, as pandas does with the index that it writes first. An end for which
+/// no column is left is past the last column, and the opening is refused.
 pub(crate) fn source_and_target<'n>(
     asked: [Option<usize>; 2],
     has_other_role: impl Fn(usize) -> bool,
@@ -281,10 +281,12 @@ pub struct TextOptions {
     pub comments: bool,
     /// The source column: its name in the header, or its position from 1. Default: of the
     /// columns without another role, the one named `from`, `source` or `src` if they have the
-    /// pair `from`/`to`, `source`/`target` or `src`/`dst`, else the first; or the other of
-    /// the two when this one is the target that was asked for.
+    /// pair `from`/`to`, `source`/`target` or `src`/`dst`, else the first that a header does
+    /// not leave without a name; or the other of the two when this one is the target that was
+    /// asked for.
     pub source: Option<String>,
-    /// The target column. Default: `to`, `target` or `dst` as for the source, else the second.
+    /// The target column. Default: `to`, `target` or `dst` as for the source, else the
+    /// second that a header does not leave without a name.
     pub target: Option<String>,
     /// A weight column, read as a 64-bit float.
     pub weight: Option<String>,
@@ -303,10 +305,6 @@ pub struct TextOptions {
     pub on_invalid: OnInvalid,
     /// How many problems to keep for the report; all are counted.
     pub max_problems: usize,
-    /// Whether the text was opened before, and is of no other [`Format`](super::Format). What
-    /// looks like the comments of a DIMACS file is then not read again to its end: it may be
-    /// a whole table whose first column is `c`.
-    pub opened_before: bool,
 }
 
 impl Default for TextOptions {
@@ -325,7 +323,6 @@ impl Default for TextOptions {
             time_unit: None,
             on_invalid: OnInvalid::Refuse,
             max_problems: 10,
-            opened_before: false,
         }
     }
 }

@@ -201,10 +201,9 @@ pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
 /// returns.
 pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Layout> {
     let memory = Memory::from(Arc::new(Budget::new(opening(budget))));
-    let mut again = asked.clone();
-    again.text.opened_before = true;
-    let prepared = prepare(&again, &memory).ok()?;
-    Some(prepared.reader.layout().clone())
+    let (source, _) = native::open_input(&asked.path).ok()?;
+    let reader = TextReader::open_again(ReadBack::Stream(source), &asked.text, &memory).ok()?;
+    Some(reader.layout().clone())
 }
 
 /// The option that asks for the column `column`, a name or a position, as `name`: as Python

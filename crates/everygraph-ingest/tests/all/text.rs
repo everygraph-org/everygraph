@@ -624,6 +624,25 @@ fn odd_name() -> impl proptest::strategy::Strategy<Value = String> {
     proptest::prop_oneof![3 => made, 1 => known.prop_map(str::to_owned)]
 }
 
+/// The table of edges that an export writes as CSV, with the ends `rows`.
+fn written(rows: &[[String; 2]]) -> Vec<u8> {
+    use everygraph_io::table::{Format, TableWriter, Type, Values};
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("names-{}.csv", std::process::id()));
+    let file = std::fs::File::create(&path).unwrap();
+    let columns = [("source", Type::Text(false)), ("target", Type::Text(false))];
+    let memory = Memory::unlimited();
+    let mut table = TableWriter::create(file, Format::Csv, &columns, &memory).unwrap();
+    let ends = [0, 1].map(|at| -> Vec<_> { rows.iter().map(|r| Some(r[at].clone())).collect() });
+    table
+        .write(&[Values::Text(&ends[0]), Values::Text(&ends[1])])
+        .unwrap();
+    table.finish().unwrap();
+    let text = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    text
+}
+
 proptest::proptest! {
     #![proptest_config(everygraph_oracle::strategies::config(256))]
 
@@ -633,25 +652,23 @@ proptest::proptest! {
     fn a_written_table_of_edges_gives_back_its_names(
         rows in proptest::collection::vec([odd_name(), odd_name()], 1..20)
     ) {
-        use everygraph_io::table::{Format, TableWriter, Type, Values};
-        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("names-{}.csv", std::process::id()));
-        let file = std::fs::File::create(&path).unwrap();
-        let columns = [("source", Type::Text(false)), ("target", Type::Text(false))];
-        let memory = Memory::unlimited();
-        let mut table =
-            TableWriter::create(file, Format::Csv, &columns, &memory).unwrap();
-        let ends = [0, 1].map(|at| rows.iter().map(|r| Some(r[at].clone())).collect::<Vec<_>>());
-        table.write(&[Values::Text(&ends[0]), Values::Text(&ends[1])]).unwrap();
-        table.finish().unwrap();
-        let text = std::fs::read(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
         let options = TextOptions { ids: IdType::String, ..TextOptions::default() };
-        let (_, read_rows, summary) = read(&text, &options);
+        let (_, read_rows, summary) = read(&written(&rows), &options);
         proptest::prop_assert_eq!(summary.invalid_rows, 0);
         let got: Vec<_> = read_rows.into_iter().map(|r| [r.0, r.1]).collect();
         proptest::prop_assert_eq!(got, rows);
     }
+}
+
+/// Two names that differ only in a zero at the start stay two when nothing says how the
+/// written table is read.
+#[test]
+fn a_written_table_with_a_zero_first_is_read_as_text() {
+    let rows = [["007", "7"], ["7", "8"]].map(|ends| ends.map(str::to_owned));
+    let (layout, got, _) = read(&written(&rows), &TextOptions::default());
+    assert_eq!(layout.ids, IdType::String);
+    let got: Vec<_> = got.into_iter().map(|r| [r.0, r.1]).collect();
+    assert_eq!(got, rows);
 }
 
 /// The first lines that hold an identifier with a zero first make both columns text, and

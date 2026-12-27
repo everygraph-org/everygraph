@@ -1132,17 +1132,22 @@ impl everygraph_core::ByteSource for Counting<'_> {
 fn a_text_that_was_opened_before_is_not_searched_again() {
     let table = "c a\n".repeat(1 << 20).into_bytes();
     let len = widen(table.len());
-    let open = |options: &TextOptions| {
+    let open = |again: bool| {
         let read = std::sync::atomic::AtomicU64::new(0);
         let source = Counting(MemorySource::new(table.clone()), &read);
-        let reader = TextReader::open_within(source, options, &Memory::unlimited()).unwrap();
+        let (options, memory) = (&TextOptions::default(), &Memory::unlimited());
+        let reader = match again {
+            true => TextReader::open_again(source, options, memory),
+            false => TextReader::open_within(source, options, memory),
+        }
+        .unwrap();
         let layout = reader.layout().clone();
         drop(reader);
         (layout, read.into_inner())
     };
-    let (first, read) = open(&TextOptions::default());
+    let (first, read) = open(false);
     assert!(read >= len, "{read} of {len}");
-    let (again, read) = open(&with(|o| o.opened_before = true));
+    let (again, read) = open(true);
     assert_eq!(first, again);
     assert!(read < len / 8, "{read} of {len}");
 }
