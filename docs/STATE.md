@@ -43,53 +43,32 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   nothing back. So that a sudden stop loses nothing, each lane commits and pushes to its draft
   often. Two aims decide what goes first: the owner's trial of the engine (#450), then the first
   whole map (#73, #1047, #302, #722).
-- **Until `scratch/window/rows/free.log` ends with ` done`** (about midnight of 27 December) nobody
-  compiles; agents read and write.
-- **The lanes of now:** #1078, below; #73 (`wt-73-…`: first the box of the software renderer, as a
-  pull request of its own); the sweep (`wt-sweep`), with the repair of `tools/record.py` and the
-  platforms run on the branch when a pull request leaves draft.
-- **#1049, draft #1078, is the critical path:** it holds the crates that the next lanes need. Part
-  2 (every reader takes the lists from the lines) is written and reviewed: the form, the results
-  and the reads of damaged bytes held. The rows of the quiet host are in #1049: no kernel and no
-  random read loses. One must-fix is open: `gather` and `materialize` of a sparse compressed graph
-  hold memory that the budget does not count. After it: three tests, `dev` merged once, the check
-  of the fixes by the same reviewer (only the must-fix and the tests). Then, without holding the
-  merge, the limit from which the read-ahead works (`are_far`): on lists near each other it costs
-  up to 10 %. Its author builds nothing until the trials have ended, and is then resumed. It
-  changes the format: after its merge every graph file of `data/` is built again
-  (`scratch/window/lines-data.py` does it for 14 graphs in five minutes, with the options of the
-  old files).
-- **Done today:** #71 (the map is drawn, #1086), the memory of communities (#1080; #316
-  closes with the repair of #1117), #833 with most of #837 (the words of a new user, the faithful export,
-  #1098). What stays open of #837 and #1024 is one pull request after #1078, on the command line,
-  the host and Python. The viewer goes on with #73, its first box first (at rest a software
-  renderer draws everything); `scratch/maps-0.2/` has four real maps for it.
-- **The free days have a script,** which needs no session: `scratch/window/free.py`, the unit
-  `everygraph-free` of the user's systemd, started on 27 December at 19:52. It waits until the host
-  is quiet for ten minutes, holds the locks `gate` and `long` for at most 21 hours, and then starts
-  the long queue. Its course is `scratch/window/rows/free.log`; each row says the share of the CPUs
-  that others used. What it gives, in order:
-
-  | Rows | What they decide |
-  |---|---|
-  | `window/rows/busy32.txt` | done: the busiest thread at 32 threads has 1.1 to 1.5 times the mean (#316) |
-  | `lane-1049/ahead.txt`, `reads.txt`, `kernels.txt` | done: the comment of 27 December in #1049 |
-  | `window/rows/sssp.txt` | the box of #670: SSSP before and after #1088, 16 sources |
-  | `window/rows/triangles.txt` | the box of #838: triangles on one thread before and after #1088 |
-  | `longrun/results.txt` | then the queue: `sizes`, `tier release`, the seeded oracle, the mutants of the map, `matrix validation` (better after #1078), `mutants diff last`; last the times, which hold no merge: `matrix calibration` and `matrix timing` on six graphs, on the branch `measure-lists-v1` (`dev` before #1078) with the graphs of `window/data-v1/` (hard links to the old files), and on the branch of #1078 with those of `window/data-lines/` (does the planner choose worse than the best mode? #476; the two formats at each budget and thread count) |
-
-  A first look at `matrix timing`, on a loaded host: with little memory the planner sometimes
-  takes for `wcc` a mode up to 1.6 times slower than the best; the rows of the free days say it.
-- **The quiet window of 27 December is done** (`scratch/window/`): the tables of communities,
-  the lists in lines (faster than version 1 everywhere) and the kernels of #1088 are decided.
-  Friendster's communities end at 1 thread (985 s) and at 16 (113 s) with the same result.
+- **The critical path is #1049, draft #1078:** it holds the crates that the next lanes need. Its fix
+  round is pushed (aa4f0d450, `dev` merged in, `gate changed` green); the same reviewer checks the
+  must-fix, the tests and four files of the merge; the hosted runs of the branch go on. It merges as
+  `Part of #1049`: the timing rows and the limit from which the read-ahead works (`are_far`, up to
+  10 % lost on lists near each other) stay open and hold nothing. It changes the format, so after its
+  merge every graph file of `data/` is made again, before any new program reads one:
+  `scratch/window/renew-data.py NEW-PROGRAM` (or `lines-data.py`, a new ingest).
+- **#1119** repairs three tests that macOS and Windows refuse (#1117, #1118) and closes #316. The
+  product is right. It merges when its platforms run is green, and `main` moves after it.
+- **#73, the links of the map:** #1121 (at rest a software renderer draws everything) is approved;
+  #1122, a draft on top of it, holds the rest of the issue. `scratch/maps-0.2/` has four real maps.
+- **The sweep, draft #1120:** macOS, Windows, Linux aarch64 and the 32-bit tests on a branch when its
+  pull request leaves draft (`only=ready`). It is read; it merges after #1078.
+- **The timed trials of the free days have ended,** and each result is in its issue: the short lists
+  (#1049), SSSP (#670), triangles (#838), the threads of communities (#316). None loses.
+- **The long queue runs** (`tools/longrun.sh`, the unit `everygraph-queue`): `sizes`, `tier release`,
+  the seeded oracle, the mutants of the map, `matrix validation` (better after #1078), `mutants diff
+  last`; then the times, which hold no merge: `matrix calibration` and `matrix timing` on six graphs,
+  once on the branch `measure-lists-v1` (`dev` before #1078, graphs in `window/data-v1/`) and once on
+  that of #1078 with `window/data-lines/` (#476: does the planner choose worse than the best mode;
+  and the two formats at each budget). The merge of #1078 deletes its branch: push `measure-lines`
+  at the merge commit and write that name in the seven jobs.
+- **Memory of a lane:** 12G for a build, 16G for a gate. `everygraph-community` with the feature
+  `arms` takes 4.7 GB for one compile, and nextest makes two at once.
 - **Red: the nightly comparison of speed on 0142c07d6** (#1096): a counter in a loop on one
   thread, repaired by #1080; the nightly run closes it.
-- **Red: macOS on `dev`** (#1117): the product is right, a test asks for too much where a page has
-  16 KiB. The repair is a commit of the local branch `1117-the-smallest-budget-on-every-page`
-  (`scratch/wt-1117`), which holds the last figures of #316 too. When the trials of the free days
-  have ended: push it, run the platforms on it, merge it; `main` moves after that. It has the
-  repair of two tests that fail on Windows too (#1118).
 - **All that runs is under one memory cap** (#1101): `tools/bound.sh LIMIT COMMAND…`, a slice with
   4/5 of the host's memory. On Linux 7.0 the kernel often ends two processes for one (the header
   of the script): look there before this host changes its kernel. The server of the shared compile cache is a service in it, on the
@@ -183,7 +162,7 @@ less (#439).
 
 ## Next
 
-1. **Now:** the repair of #1117 and #1118 with #316; #1078, then `data/` built again.
+1. **Now:** #1121 and #1119; #1078, then `data/` made again; then #1120.
 2. **When #1078 is merged, three lanes together:** the engine and the command line (#1021 with
    #1024 and the two boxes of #837, then #874); the ingest (#1050, then #33 with #1022 and #1023,
    then #1025); the communities and the map (#302, then #1047, then #722). In the viewer, after
