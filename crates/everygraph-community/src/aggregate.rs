@@ -335,10 +335,8 @@ fn encode(row: &SumTable, bytes: &mut SegVec<u8>) -> Result<(), MemoryError> {
             bytes.try_extend_from_slice(&part[..len])?;
             len = 0;
         }
-        let mut value = [0; leb128::MAX_BYTES];
-        let value = leb128::encode(x, &mut value);
-        part[len..len + value.len()].copy_from_slice(value);
-        len += value.len();
+        let place = part[len..].first_chunk_mut().expect("room for a value");
+        len += leb128::encode(x, place).len();
     }
     bytes.try_extend_from_slice(&part[..len])
 }
