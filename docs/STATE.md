@@ -43,19 +43,26 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   nothing back. So that a sudden stop loses nothing, each lane commits and pushes to its draft
   often. Two aims decide what goes first: the owner's trial of the engine (#450), then the first
   whole map (#73, #1047, #302, #722).
-- **The critical path is #1049, draft #1078:** it holds the crates that the next lanes need. Its fix
-  round is pushed (aa4f0d450, `dev` merged in, `gate changed` green); the same reviewer checks the
-  must-fix, the tests and four files of the merge; the hosted runs of the branch go on. It merges as
+- **The critical path is #1049, pull request #1078:** it holds the crates that the next lanes need. It
+  is approved, and waits for one repair: on 32 bits two counts of bytes pass 4 GiB in `usize` (the
+  tests of the plan at large counts found it). The same reviewer checks that diff, then it merges as
   `Part of #1049`: the timing rows and the limit from which the read-ahead works (`are_far`, up to
   10 % lost on lists near each other) stay open and hold nothing. It changes the format, so after its
   merge every graph file of `data/` is made again, before any new program reads one:
   `scratch/window/renew-data.py NEW-PROGRAM` (or `lines-data.py`, a new ingest).
-- **#1119** repairs three tests that macOS and Windows refuse (#1117, #1118) and closes #316. The
-  product is right. It merges when its platforms run is green, and `main` moves after it.
-- **#73, the links of the map:** #1121 (at rest a software renderer draws everything) is approved;
-  #1122, a draft on top of it, holds the rest of the issue. `scratch/maps-0.2/` has four real maps.
+- **#1050, the input of an ingest as columns,** has started on the files that #1078 does not touch
+  (`text/`, `parquet/`, `ids/build/`); it merges `dev` after #1078 and then takes `build/`.
+- **#73, the links of the map:** its first box is merged (#1121). #1122, a draft, holds the rest of the
+  issue. `scratch/maps-0.2/` has four real maps.
 - **The sweep, draft #1120:** macOS, Windows, Linux aarch64 and the 32-bit tests on a branch when its
-  pull request leaves draft (`only=ready`). It is read; it merges after #1078.
+  pull request leaves draft (`only=ready`), and the time limits of `ci.yml` by the rule of
+  `docs/checks.md`. It is read; it makes one last round after #1078 and merges.
+- **The quick start (#450), #1123,** is approved and waits for the wheels of its run.
+- **The plan is read again, every milestone** (the monitor session, for the owner). One agent corrects
+  the texts, the dependencies and the holes in the issues now. No issue changes its milestone, closes
+  or joins another before the new structure is written: milestones by what a person gets, and in each
+  the themes, one theme for one pull request. The owner's word on it: nothing that makes sense
+  leaves the product only to be faster.
 - **The timed trials of the free days have ended,** and each result is in its issue: the short lists
   (#1049), SSSP (#670), triangles (#838), the threads of communities (#316). None loses.
 - **The long queue runs** (`tools/longrun.sh`, the unit `everygraph-queue`): `sizes`, `tier release`,
@@ -162,7 +169,7 @@ less (#439).
 
 ## Next
 
-1. **Now:** #1121 and #1119; #1078, then `data/` made again; then #1120.
+1. **Now:** #1078, then `data/` made again; then #1120.
 2. **When #1078 is merged, three lanes together:** the engine and the command line (#1021 with
    #1024 and the two boxes of #837, then #874); the ingest (#1050, then #33 with #1022 and #1023,
    then #1025); the communities and the map (#302, then #1047, then #722). In the viewer, after
