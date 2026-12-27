@@ -4,7 +4,7 @@
 
 import type { Values } from "../format/arrays.ts";
 import { EgmapError } from "../format/bytes.ts";
-import { mayPass } from "../source/bytes.ts";
+import { mayPass, SourceError } from "../source/bytes.ts";
 import type { Source } from "../source/source.ts";
 
 const ARRAY = "regions.parent";
@@ -31,7 +31,7 @@ export function readAhead(source: Source, signal?: AbortSignal): void {
  *   for good: nothing is held or read after it.
  * - `#missing`: regions of one scene, whose tiles the loader bounds.
  * - `#failed`: one region for each way of the scenes between two changes of the tiles, which
- *   are scenes of the same tiles.
+ *   are scenes of the same tiles, and of what no new request can change, between two views.
  * - `#climbing`: one, that of the last scene. What only the scene before it needed is taken back.
  */
 export class Parents {
@@ -40,7 +40,8 @@ export class Parents {
   #known = new Map<number, number>();
   #before = new Map<number, number>();
   #missing = new Set<number>();
-  readonly #failed = new Set<number>();
+  /** Why these could not be read. */
+  readonly #failed = new Map<number, unknown>();
   #climbing: AbortController | undefined;
   #isGivenUp = false;
   /** Why some could not be read, until all are. */
@@ -85,14 +86,19 @@ export class Parents {
     return this.#damage ?? this.#unread;
   }
 
-  /** What could not be read is asked for again with the next scene. */
+  /** What could not be read, and may be now, is asked for again with the next scene. */
   retry(): void {
+    for (const [id, why] of this.#failed) if (mayPass(why)) this.#failed.delete(id);
+  }
+
+  /** A view of other tiles asks for all that could not be read, as it asks for its tiles. */
+  renew(): void {
     this.#failed.clear();
   }
 
   /** Whether some could not be read that may be if they are asked for again. */
   get isMissing(): boolean {
-    return this.#failed.size > 0;
+    return [...this.#failed.values()].some(mayPass);
   }
 
   /** Whether nothing is being read. */
@@ -160,8 +166,8 @@ export class Parents {
         parents = await this.#source.values(ARRAY, first, run.at(-1)! + 1, stop);
       } catch (e) {
         if (stop.aborted) return;
-        if (mayPass(e)) {
-          for (const id of run) this.#failed.add(id);
+        if (e instanceof SourceError) {
+          for (const id of run) this.#failed.set(id, e);
           this.#unread = e;
         } else {
           for (const id of run) this.#keep(id, 0);

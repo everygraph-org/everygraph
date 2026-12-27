@@ -219,13 +219,15 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   "loading" until the requests end, and then that a part of the map could not be loaded.
 - **What could not be fetched is asked for again after 1, 4 and 16 seconds,** and then no more.
   The first wait is for a network that has just come back: in Chromium the page may hear of it
-  before a request can go out. The last is for a server that starts again. A move asks at once,
-  and the count begins again with it and each time that the page is seen or online again
-  (`visibilitychange`, `online`). A browser promises neither event after a sleep, and one that is
-  online may still not reach the server (HTML Standard, "Page visibility" and "Browser state").
+  before a request can go out. The last is for a server that starts again. A move asks at once
+  for the tiles that it needs; the parents of regions that are missing alone wait for other tiles
+  or for a try. The count begins again with a move and each time that the page is seen or online
+  again (`visibilitychange`, `online`). A browser promises neither event after a sleep, and one that
+  is online may still not reach the server (HTML Standard, "Page visibility" and "Browser state").
   The caption says that a part is missing until it is there, also during a try.
-- **What a new request cannot change is not asked for again:** a damaged part, a file that is not
-  there (404) or is another one now. An answer 5xx, 408 or 429 may pass, as no answer does.
+- **What a new request cannot change is not tried again:** a damaged part, a file that is not
+  there (404) or is another one now. A view of other tiles asks for all it needs but the damaged
+  parents. An answer 5xx, 408 or 429 may pass, as no answer does.
 - The caches count what a decoded tile holds, its strings too, and at least 1 KiB for each, and
   drop what was used longest ago; the tiles of the view stay. Together they take 1/64 of
   the memory that the browser reports: three quarters for the source, of which three quarters
@@ -255,10 +257,16 @@ square, whatever a file says (`egmap.md` § 9): the page has one thread for it a
   one node and one of every node, at the zoom of its first node, which the tile says. So the
   outline goes while the node comes, and a graph that is not empty never has an empty canvas. A
   pointer over a subdivision brings back the outline alone.
-- **A line is never wider than its writer counted.** A character that the shipped fonts do not have
-  comes from the system, at any width: an emoji takes 1.25 em, and Firefox's box for one that no
-  font has 13 px, where the file counts 1 em. Such a line is drawn narrower (the last argument of
-  `fillText`), else it lies on its neighbours.
+- **A line is never wider than its writer counted.** The viewer counts the room of each line by the
+  writer's rule (`docs/spec/egmap.md` § 3.4), and draws the line narrower where the browser gives it
+  more (the last argument of `fillText`), else it lies on its neighbours. A character that the
+  shipped fonts do not have comes from the system, at any width: the file counts 1 em, an emoji
+  takes 1.25. A figure is drawn in the font of figures, and such a character in it is wider still
+  than the 0.6 em that each one has there. `design/system/tools/widths.mjs` writes the widths of the
+  font for the builder and for the viewer, and the hosted check refuses one that is out of date.
+  They are 4 KB of `viewer.js` with gzip. *Not taken:* which characters the font has, without their
+  widths, is 0.4 KB; but then a measure in the browser is the count, and a system that rounds each
+  width to a pixel gives another one than the file.
 - **Before zoom 0 labels may be left out.** An element narrower than about 320 px has the whole
   map there, and the places of the file have room from zoom 0 on. Of two labels that would lie on
   each other, the later one in the order of the file's writer is not drawn.
@@ -347,7 +355,7 @@ lists.
 | `load` | in Node, with a source that answers when told: joining, cancelling, dropping, the count of what is kept. In a browser: a flight; a server that delays each tile, or is silent; what is left after `stop` | the tiles of the last view, computed in the test; the nearest tile that was sent |
 | `view`, `scene` | in Node: at each zoom of a dive the lists equal the tiles; a pan changes no list; the fade is 0, then 1; how often a parent is asked for in a deep tree | the dump of `tools/egmap.py` |
 | `links` | shared cases in JSON under `viewer/tests/shared/`, read also by the Rust of #1062; the properties of #73 | a recount by an independent script |
-| `draw` | in both browsers: the ink at a crossing, under one disc and under two; the colour of each region and node, the tints and the widths of the outlines; no label outside the room that the file has for it; the entity at each sampled pixel. Firefox sees no font but the shipped ones there | arithmetic on the fixed list; the dump and `design/system/tokens.css` |
+| `draw` | in both browsers: the ink at a crossing, under one disc and under two; the colour of each region and node, the tints and the widths of the outlines; no label outside the room that the file has for it, and in Node the room of a line; the entity at each sampled pixel. Firefox sees no font but the shipped ones there | arithmetic on the fixed list; the dump and `design/system/tokens.css`; a list of texts that a test of the builder is held to as well |
 | `core`, `tools` | in both browsers: the caption, the notices, no frame while nothing changes, the smallest maps | the approved words and the dump |
 | the borders, the built files | the checks of § 4, each with a seeded fault | — |
 

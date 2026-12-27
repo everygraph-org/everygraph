@@ -303,6 +303,25 @@ pub fn meeting() -> Map {
     map_of(&Tree::of(&regions, &nodes), &once(&pairs), Shape::default())
 }
 
+/// Four pairs of nodes, each beside the other, whose names come as soon as both have room. Drawn as
+/// wide as their characters are, most of them lie on each other: the fonts of the viewer do not have
+/// all of these, and a figure has another width for each character than the builder counts.
+pub fn beside() -> Map {
+    let regions = [(0, KIND[0], ROOT), (0, KIND[1], (0.5, 0.5, 0.4))];
+    let names = [
+        ["中文维基百科:1911-11-21", "中央电视台台:2011-11-21"],
+        ["😀😀😀😀😀😀-1111111111", "😀😀😀😀😀😀-1111111112"],
+        ["↮⇎↮⇎↮⇎↮⇎", "😀😀😀😀😀😀😀😀"],
+        ["ⓐⓑⓒ-1111111111", "WWWWWWWW"],
+    ];
+    let mut nodes = Vec::new();
+    for (y, pair) in [0.35, 0.45, 0.55, 0.65].into_iter().zip(names) {
+        nodes.extend([(1, (0.44, y, 0.01), pair[0]), (1, (0.56, y, 0.01), pair[1])]);
+    }
+    let pairs: Vec<(usize, usize)> = (1..nodes.len()).map(|v| (0, v)).collect();
+    map_of(&Tree::of(&regions, &nodes), &once(&pairs), Shape::default())
+}
+
 /// Discs that touch, and do not overlap: at the corner of a tile that one of them covers and the
 /// other is not in, two communities, and a part and a node of one; and two nodes of that part.
 pub fn touching() -> Map {
@@ -448,6 +467,7 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         ("folded", folded().write(64)),
         ("middle", middle().write(64)),
         ("meeting", meeting().write(64)),
+        ("beside", beside().write(64)),
         ("touching", touching().write(64)),
         ("uneven", uneven().write(64)),
         ("crowd", crowd(65_536).write(1 << 14)),

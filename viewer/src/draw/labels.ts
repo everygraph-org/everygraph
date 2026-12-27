@@ -3,6 +3,7 @@
 // § 3.4), so nothing is moved here, and nothing left out from zoom 0 on.
 
 import type { Label } from "../scene/scene.ts";
+import { isFigure, room } from "./room.ts";
 import {
   fade, NODE_PX, quarterOf, scaleOf, toScreen, zoomIn, type Camera, type Disc, type Entity, type Size,
 } from "../view/view.ts";
@@ -38,8 +39,6 @@ export interface LabelPlace extends Box {
 /** What is under the pointer, as far as the labels lie over it. */
 export interface Under extends Entity, Disc {}
 
-/** The size of the text, for which the writer counted. */
-const EM_PX = 12;
 const LINE_PX = 14;
 /** From the highest point of a region to its label. */
 const TOP_PX = 6;
@@ -48,30 +47,15 @@ const MARGIN_PX = 2;
 /** From the edge of a node to the outer one of the ring around it. */
 const RING_PX = 3;
 
-/** Whether a text is a number, an address or the like. The writer gave these their room (§ 3.4). */
-const isFigure = (text: string): boolean => /[0-9]/.test(text) && !text.includes(" ");
-
 const widths = new Map<string, number>();
-/**
- * How wide a line is drawn: as wide as its text, and no wider than its writer counted. A character
- * that the font does not have counts 1 em there (§ 3.4), and the system draws it at any width: an
- * emoji has 1.25 em. Such a one is as wide without the font as with it.
- */
+/** How wide a line is drawn: as wide as its text, and no wider than its writer counted. */
 function widthOf(on: CanvasRenderingContext2D, font: string, text: string): number {
   const key = `${font}\n${text}`;
   const known = widths.get(key);
   if (known !== undefined) return known;
   if (widths.size > 20_000) widths.clear();
-  const measured = (font: string, texts: readonly string[]): number[] => {
-    on.font = font;
-    return texts.map((text) => on.measureText(text).width);
-  };
-  let [width] = measured(font, [text]) as [number];
-  if (!/^[ -~]*$/.test(text)) {
-    const without = measured(font.replace(/("[^"]*"|[^ ,"]+), */, ""), [...text]);
-    const room = measured(font, [...text]).map((w, i) => w === without[i] ? Math.min(w, EM_PX) : w);
-    width = Math.min(width, room.reduce((sum, w) => sum + w, 0));
-  }
+  on.font = font;
+  const width = Math.min(on.measureText(text).width, room(text));
   widths.set(key, width);
   return width;
 }

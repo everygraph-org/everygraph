@@ -318,7 +318,7 @@ class DrawnMap implements MapHandle {
       return;
     }
     this.#asked = performance.now();
-    this.#loader.want(this.#state.goal, this.#size);
+    if (this.#loader.want(this.#state.goal, this.#size)) this.#parents.renew();
     this.#tries.restart(this.#isMissing);
   }
 

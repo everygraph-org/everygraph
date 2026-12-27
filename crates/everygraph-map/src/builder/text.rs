@@ -136,4 +136,20 @@ mod tests {
         // Two characters that the font has without a width have a pixel for each of 6 bytes.
         assert_eq!(px("\u{200B}\u{200B}"), 6.0);
     }
+
+    /// The viewer draws no line wider than it was counted here. Its own count is held to this list
+    /// too (`viewer/tests/unit/room.test.ts`): each text, and its width in sixteenths of a pixel.
+    #[test]
+    fn the_list_that_the_viewer_counts_by_has_the_widths_of_the_builder() {
+        let list = include_str!("../../../../viewer/tests/shared/widths.json");
+        let list: Vec<(String, u16)> = serde_json::from_str(list).unwrap();
+        let counted: Vec<(String, u16)> = list.iter().map(|(t, _)| (t.clone(), width(t))).collect();
+        assert!(list.len() > 20);
+        assert_eq!(
+            list,
+            counted,
+            "{}",
+            serde_json::to_string(&counted).unwrap()
+        );
+    }
 }

@@ -9,7 +9,7 @@ import { drawn, moved } from "./map.ts";
 import { test } from "./page.ts";
 import { said, type Disc, type Node, type Region } from "./said.ts";
 
-for (const name of ["full", "directed-pairs", "grid", "folded", "grouped"]) {
+for (const name of ["full", "directed-pairs", "grid", "folded", "grouped", "beside"]) {
   test(`${name}: at rest a label is there or it is not, once, in its place, and on no other`, async ({ viewer, server }) => {
     const map = await said(name);
     await drawn(viewer, server, name);
@@ -169,7 +169,7 @@ for (const [name, rows] of Object.entries(ROOMS)) {
       }, rooms);
       expect(left, `quarter ${q}: pixels outside`).toBe(0);
     }
-    for (const where of { full: ["region", "below"], meeting: ["below"], middle: ["box", "below"] }[name]!) {
+    for (const where of { beside: ["below"], full: ["region", "below"], meeting: ["below"], middle: ["box", "below"] }[name]!) {
       expect(seen[where as keyof typeof seen], where).toBeGreaterThan(0);
     }
   });

@@ -73,15 +73,15 @@ export class Loader {
     this.#changed = changed;
   }
 
-  /** Asks for the tiles of this view, again for those that failed and may come, and leaves those that it does not need any more. */
-  want(goal: Camera, size: Size): void {
+  /** Asks for the tiles of this view, again for those that failed and may come, and leaves those that it does not need any more. Says whether it has another tile than the view before. */
+  want(goal: Camera, size: Size): boolean {
     const old = this.#wanted;
     const wanted = new Map(tilesOf(goal, size, this.#source.about).map((place) => {
       const asked = old.get(nameOf(place));
       const isKept = asked !== undefined && !mayPass(asked.failure);
       return [nameOf(place), isKept ? asked : { place, stop: new AbortController(), before: asked?.failure }];
     }));
-    if (wanted.size === old.size && [...wanted].every(([name, asked]) => old.get(name) === asked)) return;
+    if (wanted.size === old.size && [...wanted].every(([name, asked]) => old.get(name) === asked)) return false;
     // Through many views of which none gets whole, no more is held than what is kept.
     this.#before = this.held.tiles.filter((tile) => this.#kept.get(nameOf([tile.z, tile.x, tile.y])) === tile);
     this.#wanted = wanted;
@@ -89,6 +89,7 @@ export class Loader {
     for (const [name, asked] of wanted) if (old.get(name) !== asked) void this.#load(asked);
     for (const [name, asked] of old) if (wanted.get(name) !== asked) asked.stop.abort();
     this.#tell();
+    return [...wanted.keys()].some((name) => !old.has(name));
   }
 
   get held(): Held {

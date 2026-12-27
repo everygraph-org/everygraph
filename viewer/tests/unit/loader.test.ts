@@ -124,9 +124,9 @@ test("a view beside the map needs no tile", () => {
 
 test("only the tiles of the view are asked for, and each of them once", async () => {
   const { loader, asked, answer, changes, held } = started();
-  loader.want(at(0.5, 0.5, 1), SIZE);
+  assert.equal(loader.want(at(0.5, 0.5, 1), SIZE), true);
   assert.deepEqual([...asked].sort(), ["1/0/0", "1/0/1", "1/1/0", "1/1/1"]);
-  loader.want(at(0.51, 0.5, 1.1), SIZE);
+  assert.equal(loader.want(at(0.51, 0.5, 1.1), SIZE), false, "no other tile");
   assert.equal(asked.length, 4);
   assert.equal(loader.held.isSettled, false);
   const before = changes();

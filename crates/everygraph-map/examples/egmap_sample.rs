@@ -256,6 +256,7 @@ fn main() {
                 write(name, file);
             }
             let labels = json!({
+                "beside": places(&fixtures::beside().tiles),
                 "full": places(&fixtures::full().tiles),
                 "meeting": places(&fixtures::meeting().tiles),
                 "middle": places(&fixtures::middle().tiles),

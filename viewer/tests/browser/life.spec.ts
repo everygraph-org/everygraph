@@ -236,12 +236,16 @@ test("a map that is stopped before it knows its tree draws no more", async ({ vi
 });
 
 test("a tree that could not be read is said, and read with the next tiles", async ({ viewer, server }) => {
-  withParents(server, (_request, response) => void response.writeHead(503).end());
-  await drawn(viewer, server, "full");
-  await captionIs(viewer, `${FULL} · a part of the map could not be loaded`);
-  withParents(server, answerRange);
-  await moved(viewer, { x: 0.8, y: 0.56, zoom: 4 });
-  await captionIs(viewer, FULL);
+  // An error that may pass, and one that no try can change.
+  for (const status of [503, 404]) {
+    withParents(server, (_request, response) => void response.writeHead(status).end());
+    await drawn(viewer, server, "full");
+    await captionIs(viewer, `${FULL} · a part of the map could not be loaded`);
+    withParents(server, answerRange);
+    await moved(viewer, { x: 0.8, y: 0.56, zoom: 4 });
+    await captionIs(viewer, FULL);
+    await viewer.evaluate(() => window.showing.stop());
+  }
 });
 
 /** What the caption said since this was called, each time that it changed. */
@@ -296,6 +300,9 @@ test("what failed is asked for a few times, and again when the page is online or
     await sayings(viewer);
     await asked(async () => {});
     expect(await asked(async () => {}), "no try is left").toBe(0);
+    await moved(viewer, { x: 0.3, y: 0.4, zoom: 4 });
+    expect(await asked(async () => {}), "a move begins the count again").toBeGreaterThan(0);
+    expect(await asked(async () => {}), "and it ends again").toBe(0);
     const tries = await asked(() => seen("visible"));
     expect(tries).toBeGreaterThan(0);
     expect(tries % 3).toBe(0);

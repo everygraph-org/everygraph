@@ -175,8 +175,8 @@ test("one that cannot be read is told, and asked for again only when it is said 
   assert.deepEqual([parents.of(100), parents.failure], [50, undefined]);
 });
 
-test("one that a new request cannot bring is told, and not asked for again", async () => {
-  const { parents, asked, scene } = started();
+test("one that a new request cannot bring is told, and not asked for again; with the next view it is, but for damage", async () => {
+  const { parents, asked, answer, scene } = started();
   for (const [id, error] of [[100, new SourceError("status", "404")], [200, new EgmapError("damaged")]] as const) {
     scene([id]);
     asked.splice(0)[0]!.answer.reject(error);
@@ -186,6 +186,11 @@ test("one that a new request cannot bring is told, and not asked for again", asy
     await settle();
     assert.deepEqual([asked, parents.isMissing, parents.failure], [[], false, error]);
   }
+  parents.renew();
+  scene([100, 200]);
+  assert.deepEqual(asked.map(({ from, to }) => [from, to]), [[100, 101]]);
+  await answer();
+  assert.deepEqual([parents.of(100), parents.of(200), String(parents.failure)], [50, 0, "EgmapError: damaged"]);
 });
 
 test("why one could not be read is said until no scene needs it", async () => {

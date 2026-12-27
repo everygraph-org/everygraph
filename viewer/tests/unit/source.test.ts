@@ -318,6 +318,7 @@ test("an answer is not read past what was asked for, nor when it is refused", as
     ["an earlier end", "incomplete", 206, range(0, 9), 1], ["no size", "incomplete", 206, { "Content-Range": "bytes 0-16383/*" }, 1],
     ["the whole file", "no-ranges", 200, {}, 64], ["an error", "status", 404, {}, 64],
     ["an error that may pass", "busy", 503, {}, 64], ["too many requests", "busy", 429, {}, 64],
+    ["a request that took too long", "busy", 408, {}, 64], ["an error of the server", "busy", 500, {}, 64],
     ["no range that can be read", "hidden", 206, {}, 64],
   ] as const) {
     let [parts, isStopped] = [0, false];
