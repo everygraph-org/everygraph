@@ -209,9 +209,10 @@ smooth at zoom 16.
   top or gets a line does it in 190 ms (`--dur-base`), the one form over the other; with
   `prefers-reduced-motion` at once. The picture at rest follows from the zoom alone, and that is
   the one that an export or a test takes. While labels change, only their canvas is drawn.
-- **The name of a region ends with its outline,** if not before: for a subdivision and a region
-  of one node at the zoom of its first node, which the tile says, and for a region of every node
-  where it opens. A pointer over a subdivision brings back the outline alone.
+- **The name of a region ends with its outline,** if not before: for a subdivision, a region of
+  one node and one of every node, at the zoom of its first node, which the tile says. So the
+  outline goes while the node comes, and a graph that is not empty never has an empty canvas. A
+  pointer over a subdivision brings back the outline alone.
 - **What a region holds is known from the tiles held.** Which region is in which follows from
   the places, in a layout of nested discs; in another, a node counts for its own region only.
 - **The filter** (#72) is one value for each instance and a range with soft ends, as a uniform.

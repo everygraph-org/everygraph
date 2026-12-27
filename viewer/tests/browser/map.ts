@@ -66,9 +66,9 @@ export async function atRest(viewer: Page): Promise<void> {
   });
 }
 
-/** The colours of the canvas of the map at these points, without the labels, in the next picture. */
-export const colours = (viewer: Page, points: readonly (readonly [number, number])[]): Promise<number[][]> =>
-  viewer.evaluate((points) => new Promise<number[][]>((resolve) => {
+/** The next picture on the canvas of the map, without the labels: its colours at these points, and whether it has one alone. */
+const pictureOf = (viewer: Page, points: readonly (readonly [number, number])[]): Promise<{ colours: number[][]; isEmpty: boolean }> =>
+  viewer.evaluate((points) => new Promise<{ colours: number[][]; isEmpty: boolean }>((resolve) => {
     const canvas = document.querySelector("div")!.shadowRoot!.querySelector<HTMLCanvasElement>("canvas.ground")!;
     const { pointer } = window.map.state;
     window.map.set({ pointer: pointer === null ? { kind: "node", id: -1 } : null }, "move");
@@ -80,9 +80,20 @@ export const colours = (viewer: Page, points: readonly (readonly [number, number
       const on = copy.getContext("2d", { willReadFrequently: true })!;
       on.drawImage(canvas, 0, 0);
       const { data, width } = on.getImageData(0, 0, copy.width, copy.height);
-      resolve(points.map(([x, y]) => [...data.subarray(4 * (Math.floor(y) * width + Math.floor(x))).subarray(0, 3)]));
+      const pixels = new Uint32Array(data.buffer);
+      resolve({
+        colours: points.map(([x, y]) => [...data.subarray(4 * (Math.floor(y) * width + Math.floor(x))).subarray(0, 3)]),
+        isEmpty: pixels.every((pixel) => pixel === pixels[0]),
+      });
     });
   }), points);
+
+/** The colours at these points. */
+export const colours = async (viewer: Page, points: readonly (readonly [number, number])[]): Promise<number[][]> =>
+  (await pictureOf(viewer, points)).colours;
+
+/** Whether nothing is drawn. */
+export const isEmpty = async (viewer: Page): Promise<boolean> => (await pictureOf(viewer, [])).isEmpty;
 
 export const text = (viewer: Page, part: string): Promise<string | null> =>
   viewer.evaluate((part) => document.querySelector("div")!.shadowRoot!.querySelector(part)?.textContent ?? null, part);

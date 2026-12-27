@@ -118,14 +118,14 @@ test("the outline and the label of a region end together, when what they are aro
     ["one-node", 0, 1, 0, null], ["two-nodes", 0, 1, 0, null], ["no-edge", 0, 1, 0, null],
     // One of one node, which is drawn from zoom 2, and one beside it of two: its radius is 330 px from zoom 3.69.
     ["lone", 0, 2, 2, 8], ["lone", 2, 1, NEVER, 15],
-    // One of all, which opens at zoom 1, and one in a map that draws no node.
-    ["opening", 1, 1, 1, 4], ["summary-of-one", 1, 1, NEVER, 20],
+    // One of all, whose nodes are drawn from zoom 2, and one in a map that draws no node.
+    ["opening", 1, 1, 2, 8], ["summary-of-one", 1, 1, NEVER, 20],
   ] as const) {
     const { regions, labels } = await sceneAt(await opened(name), z);
     assert.equal(looks(regions).get(id)!.gone, gone, `${name}: region ${id}`);
     assert.equal(labels.find((label) => label.kind === "region" && label.id === id)?.off ?? null, off, `${name}: region ${id}`);
   }
-  // One of all that is too small to open at any zoom.
+  // One of all that is too small to open at any zoom, so its nodes are never drawn.
   const map = await opened("closed");
   const tile = await map.tile(15, 9830, 19660);
   assert.equal(looks(sceneOf([tile!], map.about, [], all).regions).get(1)!.gone, NEVER);

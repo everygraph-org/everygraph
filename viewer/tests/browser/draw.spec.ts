@@ -2,12 +2,15 @@
 // What the renderer draws, by the colours at places that the test computes from the fixtures.
 
 import { expect } from "@playwright/test";
+import { readdirSync } from "node:fs";
 import { ABOVE, type End, type Line } from "../../src/links/line.ts";
 import { scaleOf, toScreen } from "../../src/view/view.ts";
 import { withMadeTiles, type MadeTile } from "../made.ts";
 import { answerRange, mapBytes } from "../server.ts";
-import { colours, drawn, moved } from "./map.ts";
+import { OUT } from "../unit/expected.ts";
+import { colours, drawn, isEmpty, moved } from "./map.ts";
 import { test } from "./page.ts";
+import { said } from "./said.ts";
 
 const SIZE = { width: 900, height: 700 };
 const [CANVAS, INK] = [[0x13, 0x12, 0x10], [0xec, 0xe8, 0xdd]];
@@ -228,3 +231,28 @@ test("a small subdivision has a whole outline with less ink, a larger one dashes
   expect(Math.min(...large), "gaps").toBeLessThan(0.3 * mean(large));
   expect(mean(small)).toBeLessThan(0.75 * mean(community));
 });
+
+for (const name of readdirSync(new URL("maps/", OUT)).filter((name) => /^(?!refused).*\.egmap$/.test(name)).map((name) => name.slice(0, -6))) {
+  test(`${name}: at each quarter of a zoom something is drawn, if the map has anything`, async ({ viewer, server }) => {
+    const { nodes, regions, zooms } = await said(name);
+    const [disc] = [...nodes.values(), ...regions.values()].sort((a, b) => a.zmin - b.zmin);
+    test.skip(disc === undefined, "no tile has a node or a region");
+    await drawn(viewer, server, name, { width: 500, height: 400 });
+    const home = await viewer.evaluate(() => window.map.home);
+    if (disc!.zmin === 0) expect(await isEmpty(viewer), "the first view").toBe(false);
+    // Where to look: at the first node, and at the upper edge of the largest regions.
+    const places = [
+      ...[...nodes.values()].sort((a, b) => a.zmin - b.zmin).slice(0, 1),
+      ...[...regions.values()].sort((a, b) => b.r - a.r).slice(0, 8).map(({ x, y, r }) => ({ x, y: y - r })),
+    ];
+    for (let q = Math.ceil(4 * Math.max(home.zoom, disc!.zmin)); q <= 4 * Math.max(...zooms); q++) {
+      let isNothing = true;
+      for (const { x, y } of places) {
+        await moved(viewer, { x, y, zoom: q / 4 });
+        isNothing = await isEmpty(viewer);
+        if (!isNothing) break;
+      }
+      expect(isNothing, `zoom ${q / 4}`).toBe(false);
+    }
+  });
+}
