@@ -5,8 +5,8 @@
 # the gate is the one list of the Linux checks. The job fails when a name of ONLY is no
 # step or job of the gate (it would select nothing and pass) or when a step is skipped
 # (a missing tool, such as the 32-bit C runtime). On a failure the whole log of the gate
-# follows its messages; on a run cut by the job's time limit, the end of the log. A run that
-# passes shows its slow tests, so that the next cut has something to be compared with.
+# follows its messages; when the job's time limit cuts a run, the end of what the cut
+# steps wrote. A run that passes shows its slow tests, to compare the next cut with.
 
 name: Steps of the gate
 description: Runs tools/gate.sh full --only ONLY and fails on a skipped step.
@@ -44,4 +44,12 @@ runs:
     - name: Show the end of the log of a run that was cut
       if: cancelled()
       shell: bash
-      run: tail -n 300 "$RUNNER_TEMP/gate.log"
+      # The gate adds a step's output to its log at the step's end: until then it is in a
+      # file of its own.
+      run: |
+        for out in "$RUNNER_TEMP"/gate.log.*/*.out; do
+          if [ -e "$out" ] && [ ! -e "${out%.out}.status" ]; then
+            echo "=== $(basename "$out" .out), cut:"
+            tail -n 300 "$out"
+          fi
+        done
