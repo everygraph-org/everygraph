@@ -2,7 +2,7 @@
 
 //! The wasm codec check: every decoder of `everygraph-format` the
 //! platform has is compared with the scalar one, on every reading API, over generated
-//! graphs — lists of any length (one longer than a block), targets anywhere in `u32` —
+//! graphs — short lists and long ones of any length, targets anywhere in `u32` —
 //! and over damaged copies of their data. In wasm32 built with `simd128` the second
 //! decoder is the `simd128` one, which nothing else runs.
 //!
@@ -12,9 +12,8 @@
 //! x86-64 with SSSE3 or on AArch64, 2 in wasm32 with `simd128`).
 
 use everygraph_core::{Memory, MemoryKind, NodeId, Reservation};
-use everygraph_format::adjacency::{
-    Adjacency, AdjacencyIndex, Batch, DecodeError, Decoder, ListError, encode,
-};
+use everygraph_format::adjacency::lines::{Adjacency, Batch, encode};
+use everygraph_format::adjacency::{DecodeError, Decoder, ListError};
 
 fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -24,27 +23,32 @@ fn splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// A CSR of `nodes` sorted lists: mostly short, a few hubs, one longer than a block;
+/// A CSR of `nodes` sorted lists: mostly of fewer than 16 entries, a few hubs, one of 70,000;
 /// targets near the node, anywhere, or near `u32::MAX`.
 fn generate(nodes: u32, state: &mut u64) -> (Vec<u64>, Vec<u32>) {
     let mut offsets = vec![0u64];
     let mut targets = Vec::new();
     for v in 0..nodes {
         let r = splitmix64(state);
+        // Its steps are small, so that all of it fits before 2^32.
+        let longest = v == nodes / 2;
         let degree = match r % 100 {
-            0 if v == nodes / 2 => 70_000,
+            _ if longest => 70_000,
             0..=2 => 200 + r % 2000,
             3..=30 => 0,
+            31..=80 => r % 16,
             _ => r % 40,
         };
         let mut x = match (r >> 8) % 3 {
+            _ if longest => 0,
             0 => v.saturating_sub(100),
             1 => u32::try_from(splitmix64(state) >> 33).unwrap_or(0),
             _ => u32::MAX - 1_000_000,
         };
+        let widest = if longest { 14 } else { 26 };
         for _ in 0..degree {
-            let step =
-                1 + u32::try_from(splitmix64(state) % (1 << (splitmix64(state) % 26))).unwrap_or(0);
+            let bits = splitmix64(state) % widest;
+            let step = 1 + u32::try_from(splitmix64(state) % (1 << bits)).unwrap_or(0);
             let Some(next) = x.checked_add(step) else {
                 break;
             };
@@ -80,23 +84,22 @@ fn outcomes(adj: Adjacency<'_>) -> Vec<Outcome> {
         }
     }
     let mut batch = Batch::default();
-    for b in 0..index.blocks() {
-        let nodes = index.block_nodes(b);
-        for budget in [7, usize::MAX] {
-            let mut at = nodes.start;
-            while at < nodes.end {
-                match adj.decode_nodes(at..nodes.end, budget, &mut batch) {
-                    Ok(next) => {
-                        out.push(Ok(batch.targets().to_vec()));
-                        at = next;
-                    }
-                    Err(e) => {
-                        out.push(Err(e));
-                        break;
-                    }
-                }
-            }
+    for budget in [7, 500, usize::MAX] {
+        let mut at = 0;
+        while at < index.nodes() {
+            let got = adj.decode_nodes(at..index.nodes(), budget, &mut batch);
+            // After an error, from the list after the corrupt one on.
+            at = got.map_or_else(|e| e.end, |next| next);
+            out.push(got.map(|_| batch.targets().to_vec()));
         }
+    }
+    let mut some = (0..index.nodes()).step_by(3).peekable();
+    while some.peek().is_some() {
+        let got = adj.decode_picked(&mut some, 6, 500, &mut batch);
+        if got.is_err() {
+            some.next();
+        }
+        out.push(got.map(|()| batch.targets().to_vec()));
     }
     let mut offsets = vec![0; index.nodes() as usize + 1];
     let mut targets = vec![0; usize::try_from(index.entries()).expect("small graphs")];
@@ -141,7 +144,6 @@ pub fn check(seed: u64, graphs: u32, nodes: u32) -> Report {
     for _ in 0..graphs {
         let (offsets, targets) = generate(nodes, &mut state);
         let encoded = encode(&offsets, &targets).expect("a valid CSR");
-        let index = AdjacencyIndex::parse(&encoded.index).expect("an index the encoder wrote");
         let mut damaged = encoded.data.clone();
         for _ in 0..4 {
             if !damaged.is_empty() {
@@ -150,7 +152,7 @@ pub fn check(seed: u64, graphs: u32, nodes: u32) -> Report {
             }
         }
         for data in [&encoded.data, &damaged] {
-            let adj = Adjacency::new(&index, data).expect("the data the index describes");
+            let adj = Adjacency::new(&encoded.index, data).expect("the data the index describes");
             let reference = outcomes(adj.with_decoder(Decoder::SCALAR));
             for o in &reference {
                 match o {
