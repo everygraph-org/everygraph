@@ -372,8 +372,6 @@ pub fn scc<'g, S: Source>(
     let mut sources = out.node_list(memory)?;
     let mut frontier = Frontier::new(out, memory)?;
     let mut seen = [out.node_set(memory)?, out.node_set(memory)?];
-    // The nodes and entries left when the copy of the rest last did not fit.
-    let mut refused = u64::MAX;
     for b in 0..=64 {
         let (taken, left) = out.vertices((), |count: &mut (u64, u64), (), _, v, degree| {
             if !state.done.contains(v) {
@@ -387,17 +385,18 @@ pub fn scc<'g, S: Source>(
         if left == 0 {
             break;
         }
-        if left <= (u64::from(n) + out.source().entries()) / REST && left < refused {
+        if taken == 0 {
+            continue;
+        }
+        if left <= (u64::from(n) + out.source().entries()) / REST {
             match rest(out, &state, &mut seen[0], &mut sources, memory) {
-                Err(Error::Memory(_)) => refused = left,
+                // This round makes the rest smaller, before the next try.
+                Err(Error::Memory(_)) => {}
                 found => {
                     found?;
                     break;
                 }
             }
-        }
-        if taken == 0 {
-            continue;
         }
         batch.drain_into(&mut sources)?;
         let lists = Lists { out, inn };
@@ -802,6 +801,37 @@ mod tests {
         let all = 40 * u64::from(n) + 4 * targets.len() as u64;
         let fits: Vec<bool> = (0..2 * all).step_by(64).map(run).collect();
         assert!(fits.is_sorted() && !fits[0] && fits[fits.len() - 1]);
+    }
+
+    /// The tasks of a large set may not fit once the copy does: no list is read, and the set
+    /// is empty for the rounds that go on.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "safe code; Miri checks the unsafe code, which the framework tests reach"
+    )]
+    fn a_rest_whose_tasks_do_not_fit_leaves_the_set_empty() {
+        // More than 1,024 marked words, which a pass cuts into tasks.
+        let n = 64 * 2048;
+        let offsets: Vec<u64> = (0..=n).map(|_| 0).collect();
+        let csr = Raw::new(&offsets, &[]).unwrap();
+        let large = Memory::unlimited();
+        EdgeMap::with(&csr, &large, Settings::default(), |out| {
+            let measured = Arc::new(Budget::unlimited());
+            drop(out.node_set(&Memory::from(Arc::clone(&measured))).unwrap());
+            let own = Memory::from(Arc::new(Budget::new(measured.peak())));
+            let mut set = out.node_set(&own).unwrap();
+            let state = State {
+                part: NodeArray::try_from_fn(&large, "parts", ix(n), |_| AtomicU64::new(0))
+                    .unwrap(),
+                done: out.node_set(&large).unwrap(),
+                parent: out.node_cells(&large).unwrap(),
+            };
+            let mut nodes = out.node_list(&large).unwrap();
+            let e = rest(&out, &state, &mut set, &mut nodes, &large).unwrap_err();
+            assert!(matches!(e, Error::Memory(_)), "{e}");
+            assert_eq!(set.sum(|_| 1), 0);
+        });
     }
 
     /// What a node's pairs make a body do is not bounded by its entries: a search of them
