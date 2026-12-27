@@ -766,6 +766,16 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
     }
 }
 
+/// The advice of a phase on the file's lists, which stay mapped after the run: it ends with
+/// the phase, also when a stop, an error or a panic does.
+struct Advised<'a, F: Fn(AccessHint)>(&'a F);
+
+impl<F: Fn(AccessHint)> Drop for Advised<'_, F> {
+    fn drop(&mut self) {
+        (self.0)(AccessHint::Normal);
+    }
+}
+
 /// Runs the kernel of `plan` on its tier: the raw copy of the out-lists, or the compressed
 /// lists of `lists`, held in memory or streamed in the plan's read mode; after the builds
 /// of the representations the plan builds first, for the session to keep or for the kernel
@@ -792,15 +802,14 @@ fn compute<S: ByteSource + Sync>(
     };
     let mut phases = plan.phases().iter();
     // The next phase begins; its reads of the file's lists where they are get its advice,
-    // which ends with the phase. Gives whether there are any.
+    // which ends when what this gives is dropped.
     let mut next = |in_place: bool, pass: u64| {
-        phases.next().is_some_and(|p| {
-            begin(p, pass);
-            let advised = in_place && p.bytes_read.is_none_or(|b| b.high > 0);
-            if advised {
-                advise(p.advice);
-            }
-            advised
+        let p = phases.next()?;
+        begin(p, pass);
+        let advised = in_place && p.bytes_read.is_none_or(|b| b.high > 0);
+        advised.then(|| {
+            advise(p.advice);
+            Advised(&advise)
         })
     };
     // The stream advises its own reads, by phase. Opening it for direct reads opens
@@ -859,9 +868,7 @@ fn compute<S: ByteSource + Sync>(
                 })
             }
         };
-        if advised {
-            advise(AccessHint::Normal);
-        }
+        drop(advised);
         let built = built?;
         match d.rep {
             Representation::Own(declared) if plan.supply(d.rep) == Some(Supply::Alone) => {
@@ -892,9 +899,7 @@ fn compute<S: ByteSource + Sync>(
         let degrees = (Representation::DEGREE, Column::U32(degrees));
         output.columns.insert(at, degrees);
     }
-    if advised {
-        advise(AccessHint::Normal);
-    }
+    drop(advised);
     Ok(Ran {
         output,
         reads: match (mode, &edges.out) {

@@ -38,14 +38,15 @@
 use std::alloc::Global;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use everygraph_core::{
     AccessHint, Budget, ByteSource, Claim, FileBytes, InsufficientBudget, Kept, Memory,
-    MemoryAccountant, MemoryKind, MemorySource, NoDirect, PROCESS_RESERVE, Pages, ReadMode,
-    Rounding, Storage, SystemMemory, par, reserve,
+    MemoryAccountant, MemoryKind, MemorySource, NoDirect, PROCESS_RESERVE, Pages, ReadError,
+    ReadMode, Rounding, Storage, SystemMemory, par, reserve,
 };
 use everygraph_engine::planner::{
     self, Band, BuildInput, Cause, Change, Force, GraphFacts, InLists, Machine, Origin, Plan,
@@ -830,6 +831,33 @@ impl MemoryAccountant for Apart {
 
     fn pages(&self) -> Pages {
         self.budget.pages()
+    }
+}
+
+/// A data part that keeps the advice it was given.
+struct Advised<'a>(&'a (dyn ByteSource + Sync), Mutex<Vec<AccessHint>>);
+
+impl<'a> Advised<'a> {
+    fn new(data: &'a (dyn ByteSource + Sync)) -> Self {
+        Self(data, Mutex::default())
+    }
+}
+
+impl ByteSource for Advised<'_> {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.0.read_at(offset, buf)
+    }
+
+    fn as_slice(&self) -> Option<&[u8]> {
+        self.0.as_slice()
+    }
+
+    fn advise(&self, _: Range<u64>, hint: AccessHint) {
+        self.1.lock().unwrap().push(hint);
     }
 }
 

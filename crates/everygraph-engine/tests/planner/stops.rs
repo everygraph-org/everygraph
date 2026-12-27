@@ -2,24 +2,46 @@
 
 //! A run that is asked to stop, and what a run counts of its passes (`run::Follow`).
 
+use std::collections::BTreeSet;
+
 use everygraph_core::par::Watch;
 use everygraph_engine::run::Follow;
 
 use super::faults::fault_graphs;
+use super::own::ONE;
 use super::*;
 
-/// The hook of a run that `watch` asks to stop at the run's `at`-th reservation.
+/// Where a run is asked to stop.
+#[derive(Clone, Copy, Debug)]
+enum Stop {
+    Never,
+    /// At its n-th reservation.
+    Reservation(u64),
+    /// At its first reservation for this purpose.
+    Purpose(&'static str),
+    /// Once it has read that many entries.
+    Entries(u64),
+}
+
+/// The hook of a run that `watch` asks to stop at a reservation, as `stop` says.
 struct Stopping {
-    at: u64,
+    stop: Stop,
     asked: AtomicU64,
     watch: Arc<Watch>,
 }
 
 impl Hook for Stopping {
-    fn after(&self, _: &Budget) {
-        if self.asked.fetch_add(1, Ordering::Relaxed) + 1 == self.at {
+    fn before(&self, _: &Budget, purpose: &'static str, _: u64) -> Result<(), InsufficientBudget> {
+        let asked = self.asked.fetch_add(1, Ordering::Relaxed) + 1;
+        let here = match self.stop {
+            Stop::Reservation(at) => asked == at,
+            Stop::Purpose(at) => purpose == at,
+            Stop::Never | Stop::Entries(_) => false,
+        };
+        if here {
             self.watch.stop();
         }
+        Ok(())
     }
 }
 
@@ -39,7 +61,7 @@ fn grid(side: u32) -> Stored {
     Stored::new(offsets, targets, false)
 }
 
-/// The same with the streets one way, in turns, and no in-lists in its file.
+/// The same with the streets one way, in turns.
 fn one_way_grid(side: u32) -> Stored {
     let mut offsets = vec![0];
     let mut targets = Vec::new();
@@ -60,7 +82,11 @@ fn one_way_grid(side: u32) -> Stored {
         targets.extend(list);
         offsets.push(targets.len() as u64);
     }
-    let mut s = Stored::new(offsets, targets, true);
+    Stored::new(offsets, targets, true)
+}
+
+/// The graph of a file without in-lists.
+fn without_in_lists(mut s: Stored) -> Stored {
     s.inn = None;
     s
 }
@@ -73,7 +99,7 @@ fn graphs() -> Vec<(&'static str, Stored, Force)> {
     };
     let mut graphs = fault_graphs();
     graphs.push(("grid", grid(40), four));
-    graphs.push(("one-way grid", one_way_grid(40), four));
+    graphs.push(("one-way grid", without_in_lists(one_way_grid(40)), four));
     graphs
 }
 
@@ -96,16 +122,17 @@ struct Counted {
     read: u64,
 }
 
-/// Runs `op` on `s` with `force` in `session`, admitted into `root`, asked to stop at its
-/// `at`-th reservation. Gives its bits, or `None` if it stopped, and what its phases read.
-/// A run whose calculation ended before the stop was asked for completes, also when it is
-/// asked for while the host has the result.
+/// Runs `op` on `s` with `force` in `session`, admitted into `root`, asked to stop at
+/// `stop`. Gives its bits, or `None` if it stopped, and what its phases read. A run whose
+/// calculation ended before the stop was asked for completes, also when it is asked for
+/// while the host has the result. However it ends, the system has back its advice on the
+/// lists.
 fn run_stopping(
     s: &Stored,
     op: &Call,
     force: Force,
     (root, session): (&Arc<Budget>, &mut Session),
-    at: u64,
+    stop: Stop,
 ) -> (Option<Vec<u64>>, Vec<Counted>) {
     let ask = session
         .request(&s.lists(false), request(PLENTY, force))
@@ -113,14 +140,25 @@ fn run_stopping(
     let plan = planner::plan(op, &s.graph(), &machine(), &ask).unwrap();
     let grant = plan.admit(root, session).unwrap();
     let before = (session.held_bytes(), session.ledger_bytes());
-    let watch = Arc::new(Watch::default());
+    let watch = Arc::new(match stop {
+        Stop::Entries(entries) => Watch::until(entries),
+        _ => Watch::default(),
+    });
     let hook = Stopping {
-        at,
+        stop,
         asked: AtomicU64::new(0),
         watch: Arc::clone(&watch),
     };
     let memory = Hooked::new(Arc::clone(grant.budget()), hook).memory();
-    let lists = s.lists(grant.plan().regime() == Regime::Mapped);
+    let mapped = grant.plan().regime() == Regime::Mapped;
+    let out_data = Advised::new(s.out.data(mapped));
+    let inn = s.inn.as_ref();
+    let inn_data = inn.map(|side| (&side.index, Advised::new(side.data(mapped))));
+    let lists = FileAdjacency {
+        data: &out_data,
+        inn: inn_data.as_ref().map(|(index, data)| (*index, data as _)),
+        ..s.lists(mapped)
+    };
     let phases = Mutex::new(Vec::<Counted>::new());
     let begin = |p: &planner::Phase, pass| {
         let mut phases = phases.lock().unwrap();
@@ -150,6 +188,11 @@ fn run_stopping(
     if let Some(last) = phases.last_mut() {
         last.read = watch.read() - last.read;
     }
+    for data in [Some(&out_data), inn_data.as_ref().map(|(_, data)| data)] {
+        let advice = data.map(|d| d.1.lock().unwrap());
+        let last = advice.and_then(|a| a.last().copied());
+        assert!(matches!(last, None | Some(AccessHint::Normal)), "{last:?}");
+    }
     let held = s.graph().held + PROCESS_RESERVE;
     assert_eq!(root.used(), held + session.ledger_bytes());
     let out = match out {
@@ -176,19 +219,20 @@ fn a_run_stopped_at_a_reservation_leaves_no_trace() {
         for op in runs(&s, force) {
             let what = format!("{name} {} {:?}", op.name(), op.parameters());
             let mut fresh = Session::new();
-            let (reference, _) = run_stopping(&s, &op, force, (&root, &mut fresh), u64::MAX);
+            let (reference, _) = run_stopping(&s, &op, force, (&root, &mut fresh), Stop::Never);
             drop(fresh);
             let mut session = Session::new();
             let mut at = 1;
             loop {
-                let run = run_stopping(&s, &op, force, (&root, &mut session), at);
+                let run =
+                    run_stopping(&s, &op, force, (&root, &mut session), Stop::Reservation(at));
                 if run.0.is_some() {
                     break;
                 }
                 *stopped.entry(op.name()).or_insert(0) += 1;
                 at += 1 + at / 4;
             }
-            let (again, _) = run_stopping(&s, &op, force, (&root, &mut session), u64::MAX);
+            let (again, _) = run_stopping(&s, &op, force, (&root, &mut session), Stop::Never);
             assert!(again == reference || !op.deterministic(), "{what}");
         }
     }
@@ -212,7 +256,7 @@ fn every_phase_counts_the_passes_it_declares() {
         for op in runs(&s, force).into_iter().chain([set]) {
             let what = format!("{name} {} {:?}", op.name(), op.parameters());
             let mut session = Session::new();
-            let (_, phases) = run_stopping(&s, &op, force, (&root, &mut session), u64::MAX);
+            let (_, phases) = run_stopping(&s, &op, force, (&root, &mut session), Stop::Never);
             for phase in phases {
                 let what = format!("{what} {phase:?}");
                 assert!(phase.read > 0 || phase.bytes == Some(0), "{what}");
@@ -224,4 +268,76 @@ fn every_phase_counts_the_passes_it_declares() {
         }
     }
     assert!(fixed > 0);
+}
+
+/// Asked to stop once it has read an entry of a phase, a run of any call of the registry
+/// leaves most of that phase undone: the count that its line shows is between the start
+/// and the end of the phase, and its bodies look at the stop there.
+#[test]
+fn every_phase_counts_and_stops_before_its_end() {
+    let mut cut = BTreeSet::new();
+    for (name, s) in [
+        ("grid", grid(300)),
+        ("one-way grid", one_way_grid(300)),
+        (
+            "one-way grid, no in-lists",
+            without_in_lists(one_way_grid(300)),
+        ),
+    ] {
+        let root = process(PLENTY, s.graph().held);
+        for op in runs(&s, ONE()) {
+            let run = |stop| run_stopping(&s, &op, ONE(), (&root, &mut Session::new()), stop);
+            let (_, whole) = run(Stop::Never);
+            let mut before = 0;
+            for (k, phase) in whole.iter().enumerate() {
+                if phase.read > 0 {
+                    let (out, stopped) = run(Stop::Entries(before + 1));
+                    let what = format!("{name} {} {:?} {phase:?}", op.name(), op.parameters());
+                    assert!(out.is_none() && stopped.len() == k + 1, "{what}");
+                    let read = stopped[k].read;
+                    assert!(0 < read && read < phase.read / 2, "{what}: {read}");
+                    cut.insert(op.name());
+                }
+                before += phase.read;
+            }
+        }
+    }
+    for entry in everygraph_engine::operations() {
+        assert!(cut.contains(entry.name), "{} in {cut:?}", entry.name);
+    }
+}
+
+/// A row of a dense graph is much work for few entries, and a task of its rows many
+/// entries. A count of triangles, asked to stop in the first row of a clique of 900 nodes,
+/// ends in that row, which compares fewer than 10^6 entries; it counts the entries of its
+/// rows as it goes, not of its tasks, and so does the merge of the lists of a directed one.
+#[test]
+fn a_dense_graph_counts_and_stops_within_its_tasks() {
+    let n = 900;
+    let clique = |directed| {
+        let offsets = (0..=u64::from(n)).map(|v| v * u64::from(n - 1)).collect();
+        let row = |v| (0..n).filter(move |&w| w != v);
+        Stored::new(offsets, (0..n).flat_map(row).collect(), directed)
+    };
+    let run = |s: &Stored, name, stop| {
+        let root = process(PLENTY, s.graph().held);
+        let op = call(name, Vec::new());
+        let (out, phases) = run_stopping(s, &op, ONE(), (&root, &mut Session::new()), stop);
+        assert!(out.is_none(), "{phases:?}");
+        phases.iter().map(|p| p.read).collect::<Vec<_>>()
+    };
+    let s = clique(false);
+    // The first row reserves the counts of the longest list.
+    let read = run(&s, "triangles", Stop::Purpose("triangle scratch"));
+    assert!(read.len() == 2 && read[1] == 0, "{read:?}");
+    let read = run(&s, "triangles", Stop::Entries(read[0] + 1));
+    assert!(
+        read.len() == 2 && 0 < read[1] && read[1] < 4 * u64::from(n),
+        "{read:?}"
+    );
+    let read = run(&clique(true), "kcore", Stop::Entries(1));
+    assert!(
+        read.len() == 1 && 0 < read[0] && read[0] < 1 << 17,
+        "{read:?}"
+    );
 }
