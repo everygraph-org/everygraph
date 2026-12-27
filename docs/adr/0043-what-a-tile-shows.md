@@ -3,6 +3,7 @@
 - **Status:** accepted, partly validated
 - **Decision:** § 4 in [DESIGN.md](../DESIGN.md#4-decisions), row D37
 - **Date:** 2026-12-27
+- **Amended:** 2026-12-27, with decision 4, a region that fills the one around it (#69)
 
 ## Context
 
@@ -34,12 +35,28 @@ They were chosen on their merit for a reader of the map, by the rule of ADR 0039
    + × ÷ alone. There is no `exp`, so each machine writes the same bytes.
 3. **The least size of what is drawn is the only limit of a tile.** A node shows from a radius
    of 2 px, a region from 3 px, and at the deepest zoom the smallest node has 2 px. There is no
-   budget, and no count of what was left out, because nothing is. The specification has the
-   bound of a tile, which counts the depth of the tree, and shows that it is under the 1 MiB of
-   a payload.
-4. **The viewer computes the zoom of a link.** The file does not hold it. The exact rule is in
+   budget, and no count of what was left out, because nothing is left out for its bytes. The
+   specification has the bound of a tile, which counts the depth of the tree, and shows that it
+   is under the 1 MiB of a payload.
+4. **A region that fills the one around it is never drawn:** its radius is above 9/10 of that of
+   the nearest drawn region that holds it. It has no outline and no label at any zoom, and what
+   it holds is drawn in the region around it. A region of the top level is always drawn.
+   - *Why:* an open region holds its children, so a chain of 255 regions, each a little smaller
+     than the one before, would lie whole in one tile. The regions of a tile alone could then
+     take 1.33 MB, and the bound of decision 3 would not hold. With the rule it is 1,007,423
+     bytes (`docs/spec/egmap.md` § 3.5).
+   - *An only child loses nothing on the map:* its outline would lie along that of its parent,
+     and it has most of the same nodes.
+   - *A region with siblings loses its name and its count on the map.* The area of a region
+     follows its number of nodes, so such a one has more than four fifths of the nodes that its
+     parent's children hold. A reader sees its small siblings as regions, and what it holds
+     beside them.
+   - *What stays reachable:* its rows in the arrays are as any other's, and `regions.disc` has
+     its disc. The panel of the region around it lists it with its name and its count, and a
+     selection of it draws the disc (#72).
+5. **The viewer computes the zoom of a link.** The file does not hold it. The exact rule is in
    the specification, with test data that the viewer (#73) and the static image (#1062) share.
-5. **The file gains `regions.main`,** the main members of each region: a click on a name goes to
+6. **The file gains `regions.main`,** the main members of each region: a click on a name goes to
    the node, and the panel names it.
 
 ## Evidence
@@ -96,8 +113,9 @@ screen, and the part of the bands' ink that lies under words, medians of views o
   view orders at most 6,318 pairs. A filter needs the computation in any case: with one region
   in ten hidden, up to 5 % of the pairs move by more than half a zoom.
 
-**Not measured:** the real builder; a map with names on a second graph; the bound on a chain of
-regions that are each an only child.
+**Not measured:** the real builder; a map with names on a second graph; how many regions the
+rule of 9/10 hides on real graphs, how many of them have a drawn sibling, and how large the
+largest is.
 
 ## Consequences
 
@@ -117,9 +135,9 @@ regions that are each an only child.
 - On the real builder a tile of a real graph weighs more than the first view should (#77).
 - The sessions on built maps (#72) show that people read the names as the whole content of a
   region.
-- A tree whose chains of single children break the bound: then the rule of what is drawn
-  changes, not the cap.
+- The rule of 9/10 hides large communities that have drawn siblings: a reader would see the
+  second and the third region of a group and never the first.
 
 ## Closed by
 
-#69 (the bound, the numbers on the real builder), #77 (the first view).
+#69 (the numbers on the real builder, what the rule of 9/10 hides), #77 (the first view).

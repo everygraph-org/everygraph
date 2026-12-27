@@ -370,10 +370,11 @@ its size in bytes (§ 3.5 bounds that).
 region around them:
 
 - a region that **fills** the region around it: its radius is above 9/10 of that of the
-  nearest drawn region that holds it (`10·r > 9·r_D`, in binary64). Its outline would be a
-  second one inside the first. An only child is such a region, and one of a few nodes less
-  than its parent. Without this rule a chain of 255 regions, each almost all of the one
-  before, would lie in every tile that it meets;
+  nearest drawn region that holds it (`10·r > 9·r_D`, in binary64). Its outline would lie
+  along that of the region around it. Such are an only child with almost all the nodes of its
+  parent, and a region whose siblings are small; the siblings are drawn. Without this rule a
+  chain of 255 regions, each almost all of the one before, would lie in every tile that it
+  meets;
 - an aggregate whose parent is an aggregate (`eg-communities.md` § 6).
 
 Their rows in the arrays are as any other's, and a viewer that selects one draws its disc
@@ -1344,7 +1345,7 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
 - **A tile has no budget and counts nothing that it leaves out** (§ 3.1, ADR 0043). A limit in
   bytes would let the length of the names decide what one sees; the least size of what is
   drawn bounds a tile by arithmetic, and an entity cannot pop.
-- **A region that fills the one around it is not drawn** (§ 3.1). Nine tenths is the largest
+- **A region that fills the one around it is not drawn** (§ 3.1, ADR 0043). Nine tenths is the largest
   simple share at which the count of § 3.5 stays below the cap: at 15/16 the regions and their
   labels alone could pass what the nodes leave.
 - **The zoom at which a label goes off is not stored:** it is a function of the region's
