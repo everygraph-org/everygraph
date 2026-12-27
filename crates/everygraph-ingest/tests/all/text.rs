@@ -624,11 +624,12 @@ fn odd_name() -> impl proptest::strategy::Strategy<Value = String> {
     proptest::prop_oneof![3 => made, 1 => known.prop_map(str::to_owned)]
 }
 
-/// The table of edges that an export writes as CSV, with the ends `rows`.
-fn written(rows: &[[String; 2]]) -> Vec<u8> {
+/// The table of edges that an export writes as CSV, with the ends `rows`, by way of a file
+/// that the test `test` alone writes.
+fn written(test: &str, rows: &[[String; 2]]) -> Vec<u8> {
     use everygraph_io::table::{Format, TableWriter, Type, Values};
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("names-{}.csv", std::process::id()));
+        .join(format!("{test}-{}.csv", std::process::id()));
     let file = std::fs::File::create(&path).unwrap();
     let columns = [("source", Type::Text(false)), ("target", Type::Text(false))];
     let memory = Memory::unlimited();
@@ -653,7 +654,7 @@ proptest::proptest! {
         rows in proptest::collection::vec([odd_name(), odd_name()], 1..20)
     ) {
         let options = TextOptions { ids: IdType::String, ..TextOptions::default() };
-        let (_, read_rows, summary) = read(&written(&rows), &options);
+        let (_, read_rows, summary) = read(&written("names", &rows), &options);
         proptest::prop_assert_eq!(summary.invalid_rows, 0);
         let got: Vec<_> = read_rows.into_iter().map(|r| [r.0, r.1]).collect();
         proptest::prop_assert_eq!(got, rows);
@@ -665,7 +666,7 @@ proptest::proptest! {
 #[test]
 fn a_written_table_with_a_zero_first_is_read_as_text() {
     let rows = [["007", "7"], ["7", "8"]].map(|ends| ends.map(str::to_owned));
-    let (layout, got, _) = read(&written(&rows), &TextOptions::default());
+    let (layout, got, _) = read(&written("zero-first", &rows), &TextOptions::default());
     assert_eq!(layout.ids, IdType::String);
     let got: Vec<_> = got.into_iter().map(|r| [r.0, r.1]).collect();
     assert_eq!(got, rows);

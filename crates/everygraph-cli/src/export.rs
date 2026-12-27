@@ -615,14 +615,7 @@ mod tests {
             ("hashes", hashes.as_bytes(), true, None),
             ("unsigned", b"1 2\n2 3\n", true, None),
             ("signed", b"-1 2\n2 3\n", true, None),
-            (
-                "asked",
-                b"1 2
-2 3
-",
-                true,
-                Some("--ids int64"),
-            ),
+            ("asked", b"1 2\n2 3\n", true, Some("--ids int64")),
         ] {
             let path = dir.join(format!("{name}.txt"));
             std::fs::write(&path, text).unwrap();
