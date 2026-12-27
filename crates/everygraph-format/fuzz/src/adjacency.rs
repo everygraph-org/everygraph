@@ -3,13 +3,15 @@
 //! The adjacency reader on untrusted bytes: it never panics or reads out of bounds, every
 //! decoder returns what the scalar one returns, and every way to read a list gives that list.
 //!
-//! The first byte picks the mode:
+//! The first byte picks how many of the first entries of a list some reads take, and the mode:
 //! - even: the rest is raw input, a little-endian `u16` length of the index part, the
 //!   index part, and the data part;
 //! - odd: the first half of the rest describes a small graph (`lists`), which is encoded,
 //!   decoded back (it must round-trip), and then damaged, with the bytes overwritten that the
 //!   second half names. This reaches lists that go wrong at their end, and an index that
 //!   disagrees with itself in one place, which raw input rarely does.
+
+use std::ops::Range;
 
 use everygraph_core::{Memory, MemoryKind, NodeId, Reservation};
 use everygraph_format::adjacency::lines::{Adjacency, AdjacencyIndex, Batch, encode};
@@ -19,11 +21,11 @@ use everygraph_fuzz_harness::{Linear, Outcome, Target};
 pub const TARGET: Target = Target {
     name: "adjacency",
     run,
-    // Work: the entries and lists that `outcomes` reads, seven times, with up to three
+    // Work: the entries and lists that `outcomes` reads, eight times, with up to three
     // decoders. The most is what `lists` makes of 9 bytes and as many of damage: 31 entries
-    // and 8 lists, 89 for each byte. Heap: the lists of the passes that keep them.
+    // and 8 lists. Heap: the lists of the passes that keep them.
     work: Linear {
-        per_byte: 96,
+        per_byte: 192,
         fixed: 1 << 16,
     },
     heap: Linear {
@@ -35,8 +37,18 @@ pub const TARGET: Target = Target {
 
 type Decoded = Result<Vec<u32>, DecodeError>;
 
-/// The entries of a long list that a read of its first entries takes: not a multiple of four.
-const PREFIX: usize = 5;
+/// The entries of a long list that a read of its first entries takes. A damaged list of 16 can
+/// pass the end of its record from the fifth on.
+const PREFIXES: [usize; 8] = [5, 1, 4, 8, 13, 16, 17, 30];
+
+/// The lists of `nodes` from their bytes alone.
+fn window<'a>(adjacency: Adjacency<'a>, data: &'a [u8], nodes: Range<u32>) -> Adjacency<'a> {
+    let bytes = adjacency.index().data_ranges(nodes.clone());
+    let bytes = bytes.map(|r| &data[r.start as usize..r.end as usize]);
+    Adjacency::window(adjacency.index(), nodes, bytes)
+        .expect("the bytes of the lists")
+        .with_decoder(adjacency.decoder())
+}
 
 /// Each list alone, its first `prefix` entries.
 fn alone(adjacency: Adjacency<'_>, prefix: usize) -> Vec<Decoded> {
@@ -70,20 +82,33 @@ fn same<'a>(
     }
 }
 
-/// What a decoder makes of these bytes: each list alone, and its entries from the fourth on
-/// after a value that is not theirs. The other ways to read agree with the lists alone.
-fn outcomes(adjacency: Adjacency<'_>, data: &[u8], seen: &mut Outcome) -> Vec<Decoded> {
+/// What a decoder makes of these bytes: each list alone, its first `prefix` entries, and as many
+/// from the fourth on, after a value that is not theirs. The other ways to read agree with the
+/// lists alone, and so does a read of a list whose bytes nothing follows.
+fn outcomes(
+    adjacency: Adjacency<'_>,
+    data: &[u8],
+    prefix: usize,
+    seen: &mut Outcome,
+) -> Vec<Decoded> {
     let (index, nodes) = (adjacency.index(), adjacency.index().nodes());
-    let mut out = alone(adjacency, usize::MAX);
-    let (lists, heads) = (out.clone(), alone(adjacency, PREFIX));
+    let (lists, heads) = (alone(adjacency, usize::MAX), alone(adjacency, prefix));
+    let mut out = [&lists[..], &heads].concat();
     let mut batch = Batch::default();
     for (v, list) in (0..nodes).zip(&lists) {
-        let got = adjacency.decode_list(NodeId::new(v), &mut batch);
+        let own = window(adjacency, data, v..v + 1);
+        let got = own.decode_list(NodeId::new(v), &mut batch);
         same(got.err(), &batch, usize::MAX, std::iter::once(list));
+        assert_eq!(alone(own, prefix)[0], heads[v as usize], "node {v}");
         let degree = index.degree(NodeId::new(v)) as usize;
         if degree > 4 {
-            let got = adjacency.decode_part(NodeId::new(v), (4, v), degree, &mut batch);
-            out.push(got.map(|()| batch.list(0).to_vec()));
+            let [whole, own] = [adjacency, own].map(|adjacency| {
+                let to = degree.min(4 + prefix);
+                let got = adjacency.decode_part(NodeId::new(v), (4, v), to, &mut batch);
+                got.map(|()| batch.list(0).to_vec())
+            });
+            assert_eq!(own, whole, "node {v}");
+            out.push(whole);
         }
     }
     let mut at = 0;
@@ -93,19 +118,14 @@ fn outcomes(adjacency: Adjacency<'_>, data: &[u8], seen: &mut Outcome) -> Vec<De
         let got = adjacency.decode_nodes(at..nodes, 100, &mut batch);
         assert!(got.is_err() || got == Ok(end));
         same(got.err(), &batch, usize::MAX, lists[own.clone()].iter());
-        // The same from the bytes of these lists alone.
-        let bytes = index.data_ranges(at..end);
-        let bytes = bytes.map(|r| &data[r.start as usize..r.end as usize]);
-        let window = Adjacency::window(index, at..end, bytes)
-            .expect("the bytes of the lists")
-            .with_decoder(adjacency.decoder());
+        let window = window(adjacency, data, at..end);
         let got = window.decode_nodes(at..end, usize::MAX, &mut batch);
         same(got.err(), &batch, usize::MAX, lists[own.clone()].iter());
         let picked = own.filter(|v| v % 3 != 1);
         let mut some = picked.clone().map(|v| v as u32).peekable();
         if some.peek().is_some() {
-            let got = window.decode_picked(&mut some, PREFIX, usize::MAX, &mut batch);
-            same(got.err(), &batch, PREFIX, picked.map(|v| &heads[v]));
+            let got = window.decode_picked(&mut some, prefix, usize::MAX, &mut batch);
+            same(got.err(), &batch, prefix, picked.map(|v| &heads[v]));
         }
         at = end;
     }
@@ -118,21 +138,21 @@ fn outcomes(adjacency: Adjacency<'_>, data: &[u8], seen: &mut Outcome) -> Vec<De
         assert!(targets.iter().eq(lists.iter().flatten().flatten()));
     }
     let entries: usize = out.iter().flatten().map(|list| 1 + list.len()).sum();
-    seen.work(7 * (out.len() + entries));
+    seen.work(8 * (out.len() + entries));
     out
 }
 
-fn check(index: &[u8], data: &[u8], seen: &mut Outcome) {
+fn check(index: &[u8], data: &[u8], prefix: usize, seen: &mut Outcome) {
     let Ok(index) = AdjacencyIndex::parse(index) else {
         return;
     };
     let Ok(adjacency) = Adjacency::new(&index, data) else {
         return;
     };
-    let reference = outcomes(adjacency.with_decoder(Decoder::SCALAR), data, seen);
+    let reference = outcomes(adjacency.with_decoder(Decoder::SCALAR), data, prefix, seen);
     seen.see(&reference);
     for decoder in Decoder::available() {
-        let got = outcomes(adjacency.with_decoder(decoder), data, seen);
+        let got = outcomes(adjacency.with_decoder(decoder), data, prefix, seen);
         assert_eq!(got, reference, "{}", decoder.name());
     }
 }
@@ -167,7 +187,7 @@ fn lists(bytes: &[u8]) -> (Vec<u64>, Vec<u32>) {
     (offsets, targets)
 }
 
-fn structured(bytes: &[u8], seen: &mut Outcome) {
+fn structured(bytes: &[u8], prefix: usize, seen: &mut Outcome) {
     let (described, damage) = bytes.split_at(bytes.len() / 2);
     let (offsets, targets) = lists(described);
     let mut e = encode(&offsets, &targets).expect("lists that increase");
@@ -184,18 +204,19 @@ fn structured(bytes: &[u8], seen: &mut Outcome) {
             index_or_data[at] = *byte;
         }
     }
-    check(&index, &e.data, seen);
+    check(&index, &e.data, prefix, seen);
 }
 
 fn run(bytes: &[u8], seen: &mut Outcome) {
     let Some((&mode, rest)) = bytes.split_first() else {
         return;
     };
+    let prefix = PREFIXES[usize::from(mode >> 1) % PREFIXES.len()];
     if mode & 1 == 1 {
-        structured(rest, seen);
+        structured(rest, prefix, seen);
     } else if let Some((len, rest)) = rest.split_first_chunk() {
         let len = usize::from(u16::from_le_bytes(*len)).min(rest.len());
         let (index, data) = rest.split_at(len);
-        check(index, data, seen);
+        check(index, data, prefix, seen);
     }
 }
