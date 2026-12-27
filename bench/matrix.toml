@@ -202,7 +202,8 @@ ingest = ["--directed"]
 ingest = ["--directed"]
 
 [graphs.roadnet-ca]
-ingest = ["--duplicates", "collapse"]
+# Its head says "Directed graph", but each road is there in both directions.
+ingest = ["--undirected", "--duplicates", "collapse"]
 
 [graphs.synth-rmat-12]
 ingest = ["--duplicates", "collapse"]
