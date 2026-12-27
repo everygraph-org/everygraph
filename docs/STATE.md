@@ -42,15 +42,17 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **Nothing else is merged before 3 January** (about 01:00, when the week's credits start again),
   so that the measurements below have a quiet host.
 - **#1049, draft #1078, is the one open lane:** part 2 (every reader takes the lists from the
-  lines) is written and reviewed: the form, the results and the reads of damaged bytes held. One
-  must-fix is open: `gather` and `materialize` of a sparse compressed graph hold memory that the
-  budget does not count. After it: three tests, `dev` merged once, the check of the fixes by the
-  same reviewer (only the must-fix and the tests), then the boxes that wait for the rows below.
-  It changes the format: after its merge every graph file of `data/` is built again
-  (`scratch/window/lines-data.py` does it for 14 graphs in five minutes, with the options of the old
-  files).
-- **Done today:** #71 (the map is drawn, #1086), the memory of communities (#1080; one box of
-  #316 waits for `busy32`), #833 with most of #837 (the words of a new user, the faithful export,
+  lines) is written and reviewed: the form, the results and the reads of damaged bytes held. The
+  rows of the quiet host are in #1049: no kernel and no random read loses. One must-fix is open:
+  `gather` and `materialize` of a sparse compressed graph hold memory that the budget does not
+  count. After it: three tests, `dev` merged once, the check of the fixes by the same reviewer
+  (only the must-fix and the tests). Then, without holding the merge, the limit from which the
+  read-ahead works (`are_far`): on lists near each other it costs up to 10 %. Its author builds
+  nothing until the trials have ended, and is then resumed. It changes the format: after its merge
+  every graph file of `data/` is built again (`scratch/window/lines-data.py` does it for 14 graphs
+  in five minutes, with the options of the old files).
+- **Done today:** #71 (the map is drawn, #1086), the memory of communities (#1080; #316
+  closes with the repair of #1117), #833 with most of #837 (the words of a new user, the faithful export,
   #1098). What stays open of #837 and #1024 is one pull request after #1078, on the command line,
   the host and Python. The viewer goes on with #73, its first box first (at rest a software
   renderer draws everything); `scratch/maps-0.2/` has four real maps for it.
@@ -62,8 +64,8 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
   | Rows | What they decide |
   |---|---|
-  | `window/rows/busy32.txt` | the open box of #316: the busiest thread at 32 threads |
-  | `lane-1049/ahead.txt`, `reads.txt`, `kernels.txt` | #1078: the group of the read-ahead, and no loss against the lists of before |
+  | `window/rows/busy32.txt` | done: the busiest thread at 32 threads has 1.1 to 1.5 times the mean (#316) |
+  | `lane-1049/ahead.txt`, `reads.txt`, `kernels.txt` | done: the comment of 27 December in #1049 |
   | `window/rows/sssp.txt` | the box of #670: SSSP before and after #1088, 16 sources |
   | `window/rows/triangles.txt` | the box of #838: triangles on one thread before and after #1088 |
   | `longrun/results.txt` | then the queue: `sizes`, `matrix validation` (it covers #1080 and #1088), `matrix calibration` and `matrix timing` on six graphs (does the planner choose worse than the best mode? #476), the same two on the branch of #1078 with the graphs of `window/data-lines/` (the two formats at each budget and thread count), `tier release`, the seeded oracle, the mutants of the map in four parts, `mutants diff last` |
@@ -74,8 +76,12 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   the lists in lines (faster than version 1 everywhere) and the kernels of #1088 are decided.
   Friendster's communities end at 1 thread (985 s) and at 16 (113 s) with the same result.
 - **Red: the nightly comparison of speed on 0142c07d6** (#1096): a counter in a loop on one
-  thread, repaired by #1080; the nightly run closes it. The portability canary and the fuzz
-  replay (#1113, #1114) were red on `dev` after #1086: repaired by #1115.
+  thread, repaired by #1080; the nightly run closes it.
+- **Red: macOS on `dev`** (#1117): the product is right, a test asks for too much where a page has
+  16 KiB. The repair is a commit of the local branch `1117-the-smallest-budget-on-every-page`
+  (`scratch/wt-1117`), which holds the last figures of #316 too. When the trials of the free days
+  have ended: push it, run the platforms on it, merge it; `main` moves after that. It is the one
+  exception to "nothing else is merged".
 - **All that runs is under one memory cap** (#1101): `tools/bound.sh LIMIT COMMAND…`, a slice with
   4/5 of the host's memory. On Linux 7.0 the kernel often ends two processes for one (the header
   of the script): look there before this host changes its kernel. The server of the shared compile cache is a service in it, on the
