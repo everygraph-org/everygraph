@@ -11,8 +11,9 @@
 # swap. So a run without a bound, or many at once, never slow the host down or end a
 # session. Above the cap the kernel ends the largest process of the slice: one without
 # --first goes before one with it (the merge gate, the queue, a timed trial), whose memory
-# would have to be half the cap larger. --weight is the share of the CPU among them
-# (CPUWeight, 100 for the others).
+# would have to be half the cap larger. Linux 7.0 often ends a second one too, before the
+# memory of the first is back, when that one is growing; 6.12 does not (0 of 145 collisions).
+# --weight is the share of the CPU among them (CPUWeight, 100 for the others).
 #
 # The server of the shared compile cache is a service of its own in the slice, on the lanes'
 # half of the cores (tools/host_lock.sh) and with a limit of 20G. Else the first command that

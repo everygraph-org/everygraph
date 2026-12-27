@@ -241,5 +241,5 @@ it is #722's, and its entry in the registry #1034's.
 ## Closed by
 
 #77 (the viewer on an integrated GPU and Firefox; WebGL 2 is the minimum, `design/DECISIONS.md`),
-#69 (the builder), #1034 (the tile pyramid of a 1.8 B-edge graph under a budget, its lists in
-map order through scratch), #726 (WebKit and Safari, after 0.1).
+#1034 (the tile pyramid of a 1.8 B-edge graph under a budget, its lists in map order through
+scratch), #726 (WebKit and Safari, after 0.1).

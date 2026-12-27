@@ -92,7 +92,7 @@ A measurable condition.
 | [0015](0015-leiden-visiting-order.md) | Leiden with block-permuted order and a connectivity guarantee | accepted, partly validated | #455, #259 |
 | [0016](0016-two-community-outputs.md) | Two community outputs, one artifact: the partition T inside the map tree (amended by #63: the bounds are guarantees, measures and summaries beside the tree) | accepted | #280 |
 | [0017](0017-layout-disc-packing.md) | Layout by hierarchy-constrained disc packing (amended by #67: what is stored, the packing, no curve, the product's measures) | accepted, partly validated | #280 |
-| [0018](0018-data-tiles.md) | Data tiles in PMTiles v3 and a WebGL2 viewer (amended by 0037: what the file says of its data; by 0040: every link; and with the arrays of the edges, the builder's stages, the number of the format, and the tiles that are not in the file) | accepted, partly validated | #69, #77, #1034, #726 |
+| [0018](0018-data-tiles.md) | Data tiles in PMTiles v3 and a WebGL2 viewer (amended by 0037: what the file says of its data; by 0040: every link; and with the arrays of the edges, the builder's stages, the number of the format, and the tiles that are not in the file) | accepted, partly validated | #77, #1034, #726 |
 | [0019](0019-python-pyo3-arrow.md) | Python through PyO3 abi3 and Arrow PyCapsule | accepted | — |
 | [0020](0020-networkx-backend.md) | The NetworkX backend is an adoption channel | accepted | — |
 | [0021](0021-queries-traversal-api.md) | Queries in v0.1: a traversal API, no query language | accepted, partly validated | #91 |
@@ -114,10 +114,10 @@ A measurable condition.
 | [0037](0037-what-a-map-says-of-its-data.md) | What a map says of its data: named exact measures, any grouping, the layout's kind, the view, data from outside (amends 0018) | accepted, partly validated | #1031 |
 | [0038](0038-one-graph-model.md) | One graph model, and what stays outside it | accepted | — |
 | [0039](0039-how-a-default-is-chosen.md) | How a default or an option is chosen when graphs disagree | accepted | — |
-| [0040](0040-every-link-has-one-mark.md) | Every link of a map has one mark, at every zoom (amends 0018 and 0025) | accepted, partly validated | #69, #73, #77 |
+| [0040](0040-every-link-has-one-mark.md) | Every link of a map has one mark, at every zoom (amends 0018 and 0025) | accepted, partly validated | #73, #77 |
 | [0041](0041-viewer-package.md) | The viewer package and its checks: the tools, the browsers, the modules, the order of drawing, the seam for tools | accepted, partly validated | #71, #73, #77 |
 | [0042](0042-lines.md) | Lists are found by lines of 48 nodes, and short lists have a form of their own (amends 0004) | accepted, partly validated | #1049 |
-| [0043](0043-what-a-tile-shows.md) | From far, a region has the names of its main members; a tile leaves nothing out; labels change at quarters of a zoom (amends 0018) | accepted, partly validated | #69, #77 |
+| [0043](0043-what-a-tile-shows.md) | From far, a region has the names of its main members; a tile leaves nothing out; labels change at quarters of a zoom (amends 0018) | accepted, partly validated | #1047, #77 |
 
 `docs/tools/check_adrs.py` checks that this index, the ADR files and the decision table of
 `docs/DESIGN.md` agree, that each ADR has the required sections and a known status, that

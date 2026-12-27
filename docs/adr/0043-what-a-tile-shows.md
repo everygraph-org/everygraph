@@ -186,8 +186,7 @@ ten has the main members of its parent, so its names are on the map, on the pare
 
 ## Consequences
 
-- #69 writes this in `docs/spec/egmap.md` § 3 to § 5 with both readers, then builds it. The
-  three numbers (2 px, 3 px, a tenth) are measured again there.
+- `docs/spec/egmap.md` § 3 to § 5 has this, and both readers and the builder follow it.
 - **What is lost.** The place of a main member inside a closed region does not show; the click
   goes there. Nodes under 2 px show one zoom later. Tiles have no flat size. Two programs that
   draw links could differ: the shared test data is what holds them together.
@@ -207,4 +206,4 @@ ten has the main members of its parent, so its names are on the map, on the pare
 
 ## Closed by
 
-#69 (the numbers on the real builder), #77 (the first view).
+#1047 (tiles with a leaf of thousands of nodes), #77 (the first view).
