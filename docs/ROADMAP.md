@@ -65,7 +65,7 @@ this order are in `docs/research/review-2026-12/REPORT.md` (§ 6 the target arch
 | **F3 · Communities and hierarchy** | Leiden through the registry; its schedule chosen by experiment; out-of-core Leiden; the hierarchy and map hierarchy; quality checks on six graph families; communities in Python | deterministic communities on Friendster under a budget smaller than in RAM, quality compared with the best references |
 | **F4 · The map** | the last choices of `.egmap`, selection model, layout, tile builder, viewer, edges, honest captions, static and summary export, accessibility | the map of a 10^9-edge graph built under a budget opens from a static URL |
 | **F5 · Packages and v0.1 launch** | Python 0.1 core, Arrow interop, the Rust interface, triangles and LCC on a graph that does not fit the budget, docs, benchmark report, showcase 1, the release | the exit criteria of 0.1 below |
-| **G · Graphalytics** | the six algorithms on every official dataset, by the official rules, fully disclosed; the build's scratch within about 1–2× its output. The runs and their results are in `everygraph-bench` (ADR 0036) | every algorithm validated on every dataset; SLA failures reported |
+| **G · Graphalytics** | the six algorithms on every official dataset, by the official rules, fully disclosed; the sorted runs of the build compressed. The runs and their results are in `everygraph-bench` (ADR 0036) | every algorithm validated on every dataset; SLA failures reported |
 | **0.2 · Queries and the live map** | the other questions on paths, the out-of-core query path, live mode, overlays, the widget, temporal windows, DuckDB/SQL, the profile of a graph, a subgraph with its map positions for small-graph tools, notes and session history, the benchmark kit, tutorials for all ten stories, showcases 2 and 3 | each story runs from a notebook; ADR 0004's query-level test recorded on the matrix |
 | **0.x · Scale** | in this order: ingest at 10^11 edges, on the compressed runs of milestone G, ids beyond 2^32, node state on disk; also many cores, NUMA and huge pages, resume inside long phases, the WDC 2012 map. PageRank and WCC first | a graph above 2^32 nodes and one of 10^11 edges run PageRank and WCC under a budget |
 | **0.x · Dynamic** | appends, merges that never change a result or the identity, carried-forward and maintained results | any merge order gives the same bits |
@@ -115,7 +115,7 @@ hurried for the public, and what is found is repaired soon, by priority, not at 
    rows of an input enter (#1050).
 3. **The algorithms that people look for,** each after the common piece it builds on:
    what is written and not exposed (#440); one path between two nodes (#1043); label
-   propagation (#65); closeness, harmonic and betweenness, then HITS and Katz (#52); the
+   propagation (#65); HITS and Katz (#1128); closeness, harmonic and betweenness (#52); the
    spanning forest, bridges and cut nodes (#489); then the rest of #487 (catalog epic).
    Those that no 0.1 list holds come out as `experimental` when they are ready, and 0.1
    does not wait for them. A new algorithm is also a test of the engine: what it touches
@@ -170,10 +170,9 @@ the data that is already in memory is accepted, and the words are right.
 
 | Lane | Effort | Crates and locks | Blocks of the first list, in order |
 |---|---|---|---|
-| Engine | high | `everygraph-core`, `everygraph-engine` (`engine-run`, `planner`), `everygraph-kernels` (`edge-map`), `everygraph-py` | 1. #1021 (a file read again is said; the threads and the two counts of a run that counts first; it waits for #316) with #1024 (the rows and refusals of the operations) [`everygraph-host`, `everygraph-cli`; `everygraph-community` by path, after #316]. 2. #874 (opening planned) [by path: io's `storage.rs` and `table.rs`, ingest's `graph.rs`] |
-| Community | xhigh | `everygraph-community` | 1. #316 (the memory of communities) [`crates/everygraph-core/src/par.rs` by path, for its tasks handed out one at a time] |
+| Engine | high | `everygraph-core`, `everygraph-engine` (`engine-run`, `planner`), `everygraph-kernels` (`edge-map`), `everygraph-py` | 1. #1021 (a file read again is said; the threads and the two counts of a run that counts first) with #1024 (the rows and refusals of the operations) [`everygraph-host`, `everygraph-cli`; `everygraph-community` by path]. 2. #874 (opening planned) [by path: io's `storage.rs` and `table.rs`, ingest's `graph.rs`] |
 | Ingest | high | `everygraph-ingest`, `ingest-dict` | 2. #1050 (the input as columns), the door that the next two use. 3. #33 (Parquet) with #1022 (disk checks and true figures) and #1023 (input name, major version 0) [`everygraph-format` with `eg-format`; `crates/everygraph-engine/src/planner/build/` by path]. 4. #1025 (data in memory in Python) [`everygraph-py`] |
-| Command line | high | `everygraph-cli` (`cli-run`, `cli-output`), `everygraph-host` | 1. What is left of #837 (faithful export), with the Engine lane's #1024. 2. #1079 (a run that leaves the graph's file as it is) [`everygraph-py`; by path the engine where a result is kept] |
+| Command line | high | `everygraph-cli` (`cli-run`, `cli-output`), `everygraph-host` | 1. What is left of #837 (faithful export): first the box on Windows, where data is lost; with the Engine lane's #1024. 2. #1079 (a run that leaves the graph's file as it is) [`everygraph-py`; by path the engine where a result is kept] |
 | Evidence and release | medium | the workflows, `bench/`, `docs/` | 1. #852 (the default budget on three systems). 2. #450 (the package and its trial by profiles), when its list is closed |
 
 **The speed themes** go on beside that list, in the same lanes: a crate has one owner,
@@ -185,8 +184,8 @@ of the engine is the ingest, so #1050 and #439 do not slip to the end.
 | Reading | xhigh for #1049, then high | `everygraph-kernels` (`edge-map`), `everygraph-format` (`eg-format`) | 1. #1049 (short lists, ADR 0042): the format, its writer and its second reader first, then the edge map, then the builders by path. 2. #438 (scans) with #670 (rounds) and the three boxes of #838 that read the form of the lists |
 | Kernels, file by file | high | `everygraph-kernels` by path | 1. #1054 (threads and places), after #1049 [`planner`]. 2. #1051 (identifiers walked), when the ingest's lane is in review [`ingest-dict`, and by path `everygraph-cli` and `everygraph-py`] |
 | Ingest | high | as above | 1. #1050 (the input as columns), before #33. 2. #439 (no step on one thread, and Friendster), after #1049. 3. #1026 (Parquet's speed) |
-| Community | xhigh | as above | 1. #316, which holds the quotient in one pass and the tasks one at a time. 2. After #302: #1052 (the cost of the map tree) [`crates/everygraph-core/src/memory/` by path] |
-| Map | high | `everygraph-map` | 1. #1047 (small graphs), after #316. 2. #1053 (the layout's lanes) |
+| Community | xhigh | `everygraph-community` | 2. After #302: #1052 (the cost of the map tree) [`crates/everygraph-core/src/memory/` by path] |
+| Map | high | `everygraph-map` | 1. #1047 (small graphs). 2. #1053 (the layout's lanes) |
 
 - **#1049 is chosen:** new bytes for the index and the short lists (ADR 0042), by one
   measurement against a better reader of version 1. It is P0 because every operation
@@ -230,26 +229,26 @@ written in full below.
 
 | Lane | Effort | Crates and locks | Blocks, in order |
 |---|---|---|---|
-| Map (F4) | high, xhigh for the format; tier 2 review | `everygraph-map`, `tools/egmap.py`, `tools/check_egmap_readers.py`, `docs/spec/egmap.md` | 1. #1047 (the places of a small graph) [`everygraph-community` by path, `map/split.rs`, after #316], then #1031 (layers, names, exact statistics) with #70 (search index). 2. #459 (the last choices of `.egmap`), after #1031. 3. #196 (summary export), on the names that the spec reserves, and the export of #75 (static export). 4. #1062 (a figure without a browser), after #722 and #73. 5. #1034 (the whole map planned as one, Friendster). 6. #1053 (the layout's lanes) |
-| Viewer (F4) | high; tier 2 review of the reader, the coordinator's read of the rest | `viewer/`, a TypeScript package and no crate; `design/system/` by path | 2. #73 (the links): what a software renderer draws, the rule, and what is drawn with nothing selected come before #722. 3. #72 (viewer UX), after #70, with the selection's links of #73. 4. #312 (a selection laid out by its own links): its test, then yes or no. 5. #1061 (a link as an object). 6. The structure layer of #197 (non-visual navigation) and the probes of #77 (performance and accessibility). 7. #1032 (hostile files, lost context, embedding). 8. #78 (honest map), after #456 and #459. 9. The page and the recipes of #75 |
-| Community (F3; F4 needs its first block) | high, xhigh for block 6; tier 2 review | `everygraph-community`, after F2's #316 (the memory of communities); `eg-format` by the path `docs/spec/eg-communities.md` in block 1 | 1. #302 (weights and repeated pairs in the map tree), which #722 and #281 wait for. 2. #1052 (the cost of the map tree), then #1059 (one stored form of every result) [`everygraph-format` with `eg-format`]. 3. #61 (quality protocol) with #455 (quality mode, iterations, stopping rule). 4. #456 (level strength), r3 E5 in the queue first. 5. #280 (Friendster's tree and layout). 6. #60 (out-of-core Leiden), after #434 (memory given back, residency). 7. #259 (performance pass) |
+| Map (F4) | high, xhigh for the format; tier 2 review | `everygraph-map`, `tools/egmap.py`, `tools/check_egmap_readers.py`, `docs/spec/egmap.md` | 1. #1047 (the places of a small graph) [`everygraph-community` by path, `map/split.rs`], with #1124 (what was not computed, and the colours of regions side by side) before #722; then #1031 (layers, names, exact statistics) with #70 (search index). 2. #459 (the last choices of `.egmap`), after #1031. 3. #196 (summary export), on the names that the spec reserves, and the export of #75 (static export). 4. #1062 (a figure without a browser), after #722 and #73. 5. #1034 (the whole map planned as one, Friendster). 6. #1053 (the layout's lanes) |
+| Viewer (F4) | high; tier 2 review of the reader, the coordinator's read of the rest | `viewer/`, a TypeScript package and no crate; `design/system/` by path | 2. #73 (the links): what a software renderer draws, the rule, and what is drawn with nothing selected come before #722. 3. #72 (the selection and the panel), with the selection's links of #73; then #1129 (search, colours, export), after #70 and #1031, #1127 (filters, sizes, colours of links) and the page of #1126 (a map of the user's own groups). 4. #312 (a selection laid out by its own links): its test, then yes or no. 5. #1061 (a link as an object). 6. The structure layer of #197 (non-visual navigation) and the probes of #77 (performance and accessibility). 7. #1032 (hostile files, lost context, embedding). 8. #78 (honest map), after #456, #1124 and #1129. 9. The page and the recipes of #75 |
+| Community (F3; F4 needs its first block) | high, xhigh for block 6; tier 2 review | `everygraph-community`; `eg-format` by the path `docs/spec/eg-communities.md` in block 1 | 1. #302 (weights and repeated pairs in the map tree), which #722 and #281 wait for. 2. #1052 (the cost of the map tree), then #1059 (one stored form of every result) [`everygraph-format` with `eg-format`]. 3. #61 (quality protocol) with #455 (quality mode, iterations, stopping rule). 4. #456 (level strength), r3 E5 in the queue first. 5. #280 (Friendster's tree and layout). 6. #60 (out-of-core Leiden), after #434 (memory given back, residency). 7. #259 (performance pass) |
 | Quality (F3) | high | `oracle/` (Python), `bench/specs/` and a workflow of its own; no crate | The references and the workflow of #61 (the registry entry it measures exists) |
 | Communities in Python (F3) | medium | `everygraph-py`, `everygraph-community`, when no other lane holds them | #281 (communities kept in the file and read by level), after #302 and #1024 |
-| Entry points (F4) | high | `everygraph-cli` with `cli-run` and `cli-output`, `everygraph-py`, `everygraph-host`; when F2's lanes do not hold them | 1. #722 (`map` and `open` on the command line), after #302 and #1047. 2. #1033 (`g.map()`), after #1031. 3. The option and the method of #75. 4. #1039 (a selection as code), after #72 |
+| Entry points (F4) | high | `everygraph-cli` with `cli-run` and `cli-output`, `everygraph-py`, `everygraph-host`; when F2's lanes do not hold them | 1. #722 (`map` and `open` on the command line), after #302, #1047 and #1124; then #1126 (a map of the user's own groups). 2. #1033 (`g.map()`), after #1031. 3. The option and the method of #75. 4. #1039 (a selection as code), after #72 |
 
 **The first map that a person sees** comes before the rest of F4: the places of a small
-graph (#1047), then #302, then `everygraph map` and `everygraph open` (#722), with the
-links between regions and between nodes at every zoom (#73, ADR 0040). It is the product
-and not a prototype: what is limited is the number of its functions, never their
-quality. The reader, the tiles, the structure of the package and the drawing are the
-final ones, with their tests, and a basic choice is made before the code that rests on
-it: the places of a small graph (#1047), the directed weights of the stored tree (#302).
-After it, one feature at a time, the ones that make the most sense first: the panel of a
-node, the search, the links of the selection, a selection laid out by its own links
-(#312), a link as an object (#1061), the figure from a script (#1062), the colours,
-`g.map()`, the shared page. Each works on any graph and appears from what the graph has.
-#73 and #302 can start now, #1047 after #316. The approved previews are
-`design/preview/style/links.html` for the links, and
+graph (#1047), what the map says of itself and the colours of its regions (#1124), then
+#302, then `everygraph map` and `everygraph open` (#722), with the links between regions
+and between nodes at every zoom (#73, ADR 0040). It is the product and not a prototype:
+what is limited is the number of its functions, never their quality. The reader, the
+tiles, the structure of the package and the drawing are the final ones, with their tests,
+and a basic choice is made before the code that rests on it: the places of a small graph
+(#1047), the directed weights of the stored tree (#302). After it, one feature at a time,
+the ones that make the most sense first: the panel of a node, the search, the links of
+the selection, a selection laid out by its own links (#312), a link as an object (#1061),
+the figure from a script (#1062), the colours, `g.map()`, the shared page. Each works on
+any graph and appears from what the graph has. #73, #302 and #1047 can start now. The
+approved previews are `design/preview/style/links.html` for the links, and
 `design/preview/style/small-graphs.html` for loops, the size of a node and the smallest
 graphs.
 
@@ -269,8 +268,7 @@ graphs.
   phase profile of #259.
 - **F3 is one crate.** Its feature work is the Community lane's queue, one block at a
   time; the order puts first what others wait for: the weights of the stored hierarchy
-  (#722, #281), the quality protocol, the strength of each level (#78). The tight plan and
-  the peak that does not grow with the threads are #316's, in F2: #60 and #280 wait for it.
+  (#722, #281), the quality protocol, the strength of each level (#78).
 - **Previews.** What a user sees or types and no approved page draws is in
   `design/preview/map.md` and `design/preview/style/map-states.html`, both approved.
 - **Findings** of each lane go to its milestone's findings issue, #941 (F3) or #944 (F4),
@@ -281,7 +279,8 @@ graphs.
 The longest chain of open issues that each wait for the one before is the map's:
 
 ```
-#302 (weights in the map tree), #1047 (small graphs), #73 (the links)
+#302 (weights in the map tree), #1047 (small graphs), #73 (the links),
+#1124 (colours, what was not computed)
   ─► #722 (`map` and `open`), with #1031 (layers and measurements)
   ─► #1033 (`g.map()`), with #1032 (embedding), #196 (summary)
   ─► #75 (static export), with #459 (the last choices of `.egmap`)
@@ -299,10 +298,10 @@ Beside it, and needed before the release:
   given back, residency) ─► #447 (adaptation); #440 (kernels exposed), #448 (frontier out
   of core) and #435 (directed streams) ─► #54 (determinism CI) and #53 (no-OOM CI); #840
   (queries on nodes) ─► #1037 (views); #984 and #439 (product ingest);
-- communities: #316 and #434 ─► #60 (out-of-core Leiden); #302 and #1024 ─► #281
+- communities: #434 ─► #60 (out-of-core Leiden); #302 and #1024 ─► #281
   (communities in Python); both ─► #457 (F3's close);
-- the viewer: #72 (viewer UX) ─► #1039 (a selection as code), and #78 (honest map) after
-  #456 and #459;
+- the viewer: #72 (the selection and the panel) ─► #1039 (a selection as code) and #1129
+  (search, colours, export), and #78 (honest map) after #456 and #1129;
 - the command line and the docs: #722 ─► #247 (rest of the command line) ─► #99 (docs
   site);
 - the packages: #464 (Python core) with #83, #84 and #85, #723 (Rust interface), #841
@@ -321,10 +320,11 @@ GitHub runners; the owner's laptop and rented servers are optional (REPORT § 8.
 
 ## The risks that decide the plan
 
-1. **Out-of-core deterministic Leiden.** About 70% of its level-0 bytes come from
-   refinement draws, and the remedy has no run yet (r3 E1 decides the schedule). The
-   escape hatch is a seeded relabelled working copy (lab: 1.28× and 1.43× of in RAM at 8
-   and 4 GiB; FINDINGS § M1-02).
+1. **Out-of-core deterministic Leiden.** The refinement is chosen: it reads the store in
+   the order of the blocks (option B, ADR 0015, second amendment). In the lab level 0 of
+   Friendster at 8 GiB reads 83.7 GB with it, against 296 (FINDINGS § F3-05). The product
+   does not have it yet (#60). The escape hatch is a seeded relabelled working copy (lab:
+   1.28× and 1.43× of in RAM at 8 and 4 GiB; FINDINGS § M1-02).
 2. **The planner without a time model.** Planner v2 decides by declared memory and the
    obvious choice; the resident share fills the leftover budget unless rates measured in
    the run show it gains nothing. If the matrix shows regret, the research track

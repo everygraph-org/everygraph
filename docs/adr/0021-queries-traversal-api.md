@@ -71,7 +71,7 @@ review, `docs/research/sota-review-2026-11.md` S13).
 - Point queries on the default format stay slower than raw at the query level after
   the flat-index tier and a leaner single-list decode (ADR 0004, #337), so that
   traversal queries need a resident raw copy.
-- Feedback collected after release (#106) shows that most target users cannot express
+- Feedback collected after release shows that most target users cannot express
   their questions with the traversal API.
 
 ## Closed by

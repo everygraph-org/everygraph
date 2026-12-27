@@ -447,9 +447,9 @@ Not measured:
   with its tight-limit run, and cells that build. It and the no-OOM suite record the
   kernel's figures and compare none with a term
   (#851).
-- The monitor gains the run facts and the stop rule (#566). A run looks at a stop between
-  its chunks (`par.rs`); the cause of a stop is #1028's. The refusal's words need a preview
-  (`CLAUDE.md` § 8).
+- The monitor gains the run facts (#566) and the stop rule (#296). A run looks at a stop
+  between its chunks (`par.rs`); the cause of a stop is #1028's. The refusal's words need a
+  preview (`CLAUDE.md` § 8).
 - Not built: a term for a kind of the kernel's memory that killed no run; a check of
   one figure of the kernel against one term; a count of what readers outside a session
   leave; a constant per platform; a calibration; a monitor on macOS or Windows; a change

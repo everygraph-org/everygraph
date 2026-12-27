@@ -237,7 +237,7 @@ a `File`. The live engine (#74) is another source with the same three and its ow
 
 **The scene** is a pure function: tiles, figures of the map, parents, lines → lists of typed
 arrays, one array for each channel (place, zooms, look). It is made again when the tiles, the
-parents or the lines change (#72 adds the selection and the colours), not when the view or the
+parents or the lines change (#72 adds the selection, #1129 the colours), not when the view or the
 pointer moves: the camera and the tokens are uniforms. The centre is given in two binary32 parts,
 so a pan is smooth at zoom 16. Its work grows with the number of entities, and not with their
 square, whatever a file says (`egmap.md` § 9): the page has one thread for it and the pointer.
@@ -273,7 +273,7 @@ square, whatever a file says (`egmap.md` § 9): the page has one thread for it a
 - **The name of a node** stands below its disc. Up to a quarter that the tile says it may be over
   the disc instead, on a box in the colour of the canvas, where it may hide nodes without a
   name. The pointer still reaches them, and the one under it is seen above the box.
-- **The filter** (#72) is one value for each instance and a range with soft ends, as a uniform.
+- **The filter** (#1127) is one value for each instance and a range with soft ends, as a uniform.
 - The 600 nodes of a software renderer are the first by `zmin`, degree, then id; the scene
   returns how many it left out.
 
@@ -323,7 +323,8 @@ Step 4, the marks at the ends of a line and the dashes of a weak split come with
 | what is under the pointer or the focus | #71 | no |
 | links: automatic, of the selection, none | #73 | yes |
 | their order, measure, least amount, direction | #1061 | yes |
-| the clauses of the selection; the colour | #72 | yes |
+| the clauses of the selection | #72 | yes |
+| the colour | #1129 | yes |
 
 A field comes with its issue, not before. What is a taste (theme, density, size of the text)
 is another object, kept by the browser, and never in a link (ADR 0039).
@@ -343,7 +344,7 @@ element to fill and this handle, and nothing else:
 
 A tool never gets the renderer. When it needs something new on the map (a path, a mark), that
 is a new field of the state that the scene reads. So #486, #504 and #312 are each one file in
-`tools`, with a canvas or elements of their own. Export (#72) is another reader of the scene's
+`tools`, with a canvas or elements of their own. Export (#1129) is another reader of the scene's
 lists.
 
 ### 8. How each part is tested
