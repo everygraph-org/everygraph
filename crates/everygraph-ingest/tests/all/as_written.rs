@@ -166,6 +166,12 @@ fn comments_longer_than_the_sample_are_passed_over() {
             alone.unwrap_err(),
             "it is empty: there is no header and no row to read"
         );
+        let text = format!("{comment}\r1 2\r2 3\r");
+        let refused = read_with(text.as_bytes(), &TextOptions::default(), tuning);
+        assert_eq!(
+            refused.unwrap_err(),
+            "its lines end with \\r, which is not read"
+        );
     }
 }
 
@@ -350,6 +356,13 @@ fn a_row_of_another_length_than_the_first_is_invalid() {
                     header: 2,
                 },
             )],
+        ),
+        // Blanks give the first line two fields: a comma that gives each line two or more is
+        // no separator.
+        (
+            "a 1,2\nb 1,2,3\nc 1,2,3,4\n",
+            &["a>1,2", "b>1,2,3", "c>1,2,3,4"],
+            &[],
         ),
         // The first row that is not malformed counts.
         (
@@ -808,8 +821,8 @@ fn two_columns_that_may_be_two_types_are_told_apart() {
 /// A file of another format is refused with its name, by its first bytes, compressed or not.
 #[test]
 fn a_file_of_another_format_is_refused_by_its_name() {
-    let tar = |name: &[u8]| {
-        let mut header = [name, &vec![0; 257 - name.len()], b"ustar\x0000"].concat();
+    let tar = |name: &[u8], magic: &[u8]| {
+        let mut header = [name, &vec![0; 257 - name.len()], magic].concat();
         header.resize(512, 0);
         [header, b"from,to\n1,2\n".to_vec()].concat()
     };
@@ -836,7 +849,8 @@ fn a_file_of_another_format_is_refused_by_its_name() {
             Format::Excel,
         ),
         (b"7z\xBC\xAF\x27\x1C\0\x04".to_vec(), Format::SevenZip),
-        (tar(b"edges.csv"), Format::Tar),
+        (tar(b"edges.csv", b"ustar\x0000"), Format::Tar),
+        (tar(b"edges.csv", b"ustar  \0"), Format::Tar),
         (b"BZh91AY&SY\x01".to_vec(), Format::Bzip2),
         (b"BZh9\x17\x72\x45\x38\x50\x90\0".to_vec(), Format::Bzip2),
         (b"\xFD7zXZ\0\0\x04".to_vec(), Format::Xz),
@@ -861,6 +875,8 @@ fn a_file_of_another_format_is_refused_by_its_name() {
             Format::Gml,
         ),
         (b"graph[ directed 1\n".to_vec(), Format::Gml),
+        (b"graph [node [ id 1 ] ]\n".to_vec(), Format::Gml),
+        (b"graph[directed 1\n".to_vec(), Format::Gml),
         (
             b"<?xml version=\"1.0\"?>\n<graphml xmlns=\"a\">\n".to_vec(),
             Format::GraphMl,
@@ -905,10 +921,14 @@ fn a_file_of_another_format_is_refused_by_its_name() {
         "ARROW1 b\nb c\n",
         "graph [deleted]\n[deleted] a\n",
         "graph[1],a\n",
+        "graph [node]\n[node] a\n",
+        "graphs [\n",
         "# a\rb\n1 2\n",
         "p sp 3\n",
         "p 1 3 2\n",
-        "p q 3 2.5\n",
+        "p sp 3 2.5\n",
+        "p sp 3 4 5\nq max 5 6 7\n",
+        "c d 1 2\np q 3 4\nq r 5 6\n",
         "p,q,3,2\n",
         "c a\np q\n",
         "1,2\r",

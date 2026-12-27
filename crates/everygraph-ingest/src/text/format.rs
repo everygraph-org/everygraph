@@ -185,8 +185,12 @@ fn matrix_market(text: &[u8]) -> bool {
     words(first_line(text)).next().is_some_and(banner)
 }
 
+/// The names of the problems of DIMACS files: flows and assignment, cliques and colours,
+/// shortest paths, satisfiability.
+const PROBLEMS: [&[u8]; 7] = [b"max", b"min", b"asn", b"edge", b"col", b"sp", b"cnf"];
+
 /// Whether `text` is of a DIMACS challenge: after comments, which start with the word `c`,
-/// `p WORD N M`, the problem and its sizes.
+/// `p WORD N M`, the name of a problem and its sizes.
 fn dimacs(text: &[u8]) -> bool {
     let mut lines = text.split(|&b| b == b'\n').map(words);
     let first = lines.find_map(|mut line| {
@@ -201,11 +205,23 @@ fn dimacs(text: &[u8]) -> bool {
     });
     let number = |word: &[u8]| word.iter().all(u8::is_ascii_digit);
     matches!(first, Some([Some(b"p"), Some(problem), Some(nodes), Some(edges), None])
-        if !number(problem) && number(nodes) && number(edges))
+        if PROBLEMS.contains(&problem) && number(nodes) && number(edges))
 }
 
+/// The keys that a graph of GML may start with.
+const KEYS: [&[u8]; 8] = [
+    b"node",
+    b"edge",
+    b"directed",
+    b"multigraph",
+    b"comment",
+    b"id",
+    b"label",
+    b"name",
+];
+
 /// Whether `text` is GML: after comments, and the lines that name its maker and version,
-/// `graph` and a bracket.
+/// `graph` and a bracket, with nothing or one of [`KEYS`] right after it.
 fn gml(text: &[u8]) -> bool {
     let mut words = text
         .split(|&b| b == b'\n')
@@ -215,10 +231,12 @@ fn gml(text: &[u8]) -> bool {
             })
         })
         .flat_map(words);
-    match words.next() {
-        Some(b"graph") => words.next() == Some(b"["),
-        word => word == Some(b"graph["),
-    }
+    let list = match words.next().and_then(|word| word.strip_prefix(b"graph")) {
+        Some(b"") => words.next(),
+        rest => rest,
+    };
+    list.and_then(|list| list.strip_prefix(b"["))
+        .is_some_and(|key| key.is_empty() || KEYS.contains(&key))
 }
 
 /// The word that KONECT gives the first line of a file: `% WORD`, then at most a word, the

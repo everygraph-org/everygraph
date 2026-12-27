@@ -163,8 +163,9 @@ with `skip_invalid=True`:
   7z or tar archive, bzip2, xz, an Excel workbook, an SQLite database, an Arrow file, UTF-16,
   GML, GraphML, GEXF, JSON (a `{` before `"` or `}`, or a `[` before a value: `[deleted]` is a
   name), Matrix Market (`%%MatrixMarket`, in any case; #85) and DIMACS (a first line
-  `p WORD N M` with two whole numbers, after lines whose first word is `c`), whose line of
-  sizes would be an edge, and any other with a zero byte in what is looked at;
+  `p WORD N M` with two whole numbers, after lines whose first word is `c`; WORD is the name
+  of a problem: `max`, `min`, `asn`, `edge`, `col`, `sp`, `cnf`), whose line of sizes would be
+  an edge, and any other with a zero byte in what is looked at;
 - one whose lines end with `\r` alone;
 - one whose header, or first row, is longer than what is looked at for the columns (2 MiB). A
   comment may have any length; any other line above 1 MiB is a row that cannot be read;

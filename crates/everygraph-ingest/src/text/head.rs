@@ -66,6 +66,8 @@ impl Head {
                     return at;
                 }
                 self.comment(line);
+            }
+            if comment || self.within {
                 self.carriage_returns = end.is_none() && line.contains(&b'\r');
             }
             self.within = end.is_none() && !complete;
