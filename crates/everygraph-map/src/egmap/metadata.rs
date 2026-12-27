@@ -21,8 +21,9 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use super::bound::METADATA;
+use super::wide::Wide;
 use super::write::MapInfo;
-use super::{EgmapError, Element, malformed};
+use super::{EgmapError, Element, VERSION, check_version, malformed};
 
 /// A JSON object to write.
 type Object = serde_json::Map<String, Value>;
@@ -51,6 +52,8 @@ pub struct Metadata {
     pub attribution: String,
     /// The pixel thresholds of the zoom rule the tiles were built with.
     pub zoom: ZoomRule,
+    /// How many nodes of the map no tile holds (§ 3.1).
+    pub undrawn_nodes: u64,
     /// What the map was made from.
     pub source: Source,
     /// What the map counts, the main measure first (§ 5.3).
@@ -77,7 +80,7 @@ impl Later {
     }
 }
 
-/// The pixel thresholds of the zoom rule (§ 3.1) the builder chose.
+/// The pixel thresholds of what is drawn (§ 3.1) that the builder chose.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZoomRule {
     /// A region is drawn once its radius reaches this many pixels.
@@ -218,6 +221,32 @@ pub struct Measure {
     pub name: String,
     /// What an amount is.
     pub kind: MeasureKind,
+    /// The least and the largest amount between two regions that the map has a line for;
+    /// `None` when it has none, or when this version does not know the measure.
+    pub between_regions: Option<Box<Extent>>,
+    /// The same between two nodes; `None` in a summary map too.
+    pub between_nodes: Option<Box<Extent>>,
+}
+
+/// The least and the largest of some amounts of a measure, both directions of a pair added
+/// (§ 5.3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Extent {
+    /// Of integers, or of decimals without their scale: each in two's complement,
+    /// little-endian.
+    Exact {
+        /// The least.
+        least: [u8; 32],
+        /// The largest.
+        most: [u8; 32],
+    },
+    /// Of `float64` amounts.
+    Rounded {
+        /// The least.
+        least: f64,
+        /// The largest.
+        most: f64,
+    },
 }
 
 /// What an amount of a measure is.
@@ -425,7 +454,7 @@ impl Metadata {
             .collect();
         let mut o = object(json!({
             "format": FORMAT,
-            "version": "1.0",
+            "version": format!("{}.{}", VERSION[0], VERSION[1]),
             "name": self.name,
             "description": self.description,
             "attribution": self.attribution,
@@ -435,6 +464,7 @@ impl Metadata {
                 "node_px": z.node_px,
                 "label_off_px": z.label_off_px,
             },
+            "undrawn_nodes": self.undrawn_nodes,
             "source": self.source.to_json(),
             "measures": self.measures.iter().map(Measure::to_json).collect::<Vec<_>>(),
             "levels": levels,
@@ -506,15 +536,20 @@ impl Metadata {
             return Err(m.bad("format", "\"everygraph-egmap\""));
         }
         let version = m.text("version")?;
-        let minor = version.strip_prefix("1.");
-        if !minor.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
-            return Err(m.bad("version", "\"1.<n>\""));
-        }
+        let number = |n: &str| n.parse::<u16>().ok().filter(|v| v.to_string() == n);
+        let found = version
+            .split_once('.')
+            .and_then(|(major, minor)| Some([number(major)?, number(minor)?]));
+        check_version(found.ok_or_else(|| m.bad("version", "two numbers and a point"))?)?;
         let summary = info.summary > 0;
         if summary {
             m.no_fingerprint()?;
         }
         let zoom = m.object("zoom")?;
+        let undrawn_nodes = m.count("undrawn_nodes")?;
+        if undrawn_nodes > info.nodes || (summary && undrawn_nodes < info.nodes) {
+            return Err(m.bad("undrawn_nodes", "at most the nodes, or all in a summary map"));
+        }
         let measures = parse_measures(&m, summary)?;
         let blank = Level {
             modularity: None,
@@ -552,6 +587,7 @@ impl Metadata {
                 node_px: zoom.read("node_px", "a number")?,
                 label_off_px: zoom.read("label_off_px", "a number")?,
             },
+            undrawn_nodes,
             source: parse_source(&m.object("source")?, info)?,
             measures,
             levels,
@@ -657,7 +693,53 @@ impl Measure {
             MeasureKind::Later { kind, amount } => object(json!({"kind": kind, "type": amount})),
         };
         o.insert("name".into(), self.name.clone().into());
+        if self.kind.element().is_some() {
+            for (key, extent) in [
+                ("between_regions", &self.between_regions),
+                ("between_nodes", &self.between_nodes),
+            ] {
+                let extent = extent.as_ref().map(|e| e.to_json());
+                o.insert(key.into(), extent.unwrap_or_default());
+            }
+        }
         o.into()
+    }
+}
+
+impl Extent {
+    fn to_json(self) -> Value {
+        match self {
+            Self::Exact { least, most } => {
+                let text = |v: [u8; 32]| Wide::signed(&v).text();
+                json!({"least": text(least), "most": text(most)})
+            }
+            Self::Rounded { least, most } => json!({"least": least, "most": most}),
+        }
+    }
+
+    /// The value of `key` in the measure `o`, whose amounts are floats or not.
+    fn parse(o: &At<'_>, key: &str, float: bool) -> Result<Option<Box<Self>>, EgmapError> {
+        if o.get(key)? == "null" {
+            return Ok(None);
+        }
+        let e = o.object(key)?;
+        let (extent, ordered) = if float {
+            let end = |key| e.read::<f64>(key, "a number");
+            let (least, most) = (end("least")?, end("most")?);
+            (Self::Rounded { least, most }, least <= most)
+        } else {
+            let end = |key| {
+                Wide::parse(&e.text(key)?)
+                    .ok_or_else(|| e.bad(key, "a decimal string of at most 32 bytes"))
+            };
+            let (least, most) = (end("least")?, end("most")?);
+            let ordered = !Wide::signed(&least).above(Wide::signed(&most));
+            (Self::Exact { least, most }, ordered)
+        };
+        if !ordered {
+            return Err(e.bad("least", "at most the largest"));
+        }
+        Ok(Some(Box::new(extent)))
     }
 }
 
@@ -1118,6 +1200,8 @@ fn parse_measures(m: &At<'_>, summary: bool) -> Result<Vec<Measure>, EgmapError>
     let blank = Measure {
         name: String::new(),
         kind: MeasureKind::Pairs,
+        between_regions: None,
+        between_nodes: None,
     };
     let measures = m.list("measures", blank, |text| {
         let o = At::new("measures", text)?;
@@ -1162,7 +1246,20 @@ fn parse_measures(m: &At<'_>, summary: bool) -> Result<Vec<Measure>, EgmapError>
                 "the metadata: measure {name} is there twice"
             )));
         }
-        Ok(Measure { name, kind })
+        let of = |key| match kind.element() {
+            Some(element) => Extent::parse(&o, key, element == Element::F64),
+            None => Ok(None),
+        };
+        let (between_regions, between_nodes) = (of("between_regions")?, of("between_nodes")?);
+        if summary && between_nodes.is_some() {
+            return Err(o.bad("between_nodes", "null in a summary map"));
+        }
+        Ok(Measure {
+            name,
+            kind,
+            between_regions,
+            between_nodes,
+        })
     })?;
     if pairs != 1 {
         return Err(malformed(

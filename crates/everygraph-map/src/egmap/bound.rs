@@ -9,7 +9,7 @@
 
 use std::mem::size_of;
 
-use super::metadata::{KnownLayer, Layer, Level, Measure, Step, Window};
+use super::metadata::{Extent, KnownLayer, Layer, Level, Measure, Step, Window};
 use super::pmtiles::{Entry, Span};
 use super::sections::{ENTRY, NAME, Section, TABLE_ENTRIES, TABLE_HEADER};
 use super::{HEAD_LEN, MAX_DECODED_BYTES, pmtiles};
@@ -29,7 +29,7 @@ const STRING: usize = size_of::<String>();
 /// Each kind of element of the metadata of which there can be many: its least text, with
 /// the comma, and what the reader holds of it. A longer text adds at most two bytes for
 /// each of its own: a name is held twice at most.
-const ELEMENTS: [(&str, usize); 10] = [
+const ELEMENTS: [(&str, usize); 11] = [
     // A step to come: what it is, `step `, and its text.
     (r#"{"":0},"#, size_of::<Step>() + 5 + 6),
     (r#"{"edges":""},"#, size_of::<Step>()),
@@ -47,10 +47,19 @@ const ELEMENTS: [(&str, usize); 10] = [
         r#"{"name":"a","kind":"","type":""},"#,
         size_of::<Measure>() + 1 + in_tree::<String>() + 1 + in_tree::<&str>(),
     ),
-    // The columns of the sums are in a set.
+    // The columns of the sums are in a set. An extent is a block of its own.
     (
-        r#"{"name":"a","kind":"sum","type":"float64","column":""},"#,
+        r#"{"name":"a","kind":"sum","type":"float64","column":"","between_nodes":null,"between_regions":null},"#,
         size_of::<Measure>() + 1 + 2 * in_tree::<String>() + 1 + in_tree::<&str>(),
+    ),
+    (
+        r#"{"name":"a","kind":"sum","type":"float64","column":"","between_nodes":{"least":0,"most":0},"between_regions":{"least":0,"most":0}},"#,
+        size_of::<Measure>()
+            + 1
+            + 2 * in_tree::<String>()
+            + 1
+            + in_tree::<&str>()
+            + 2 * size_of::<Extent>(),
     ),
     (r#""a":{"type":""},"#, in_tree::<(String, Layer)>() + 1),
     // An origin to come: what it is, `origin `, and its text.

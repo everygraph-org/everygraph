@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The section table, the second-level tables and their chunked arrays (§ 5.1, § 5.2,
-//! § 5.4): how an array is found and typed. What the arrays of version 1.0 are is in
+//! § 5.4): how an array is found and typed. What the arrays of a map are is in
 //! [`arrays`](super::arrays).
 
 use std::ops::{Range, RangeInclusive};
@@ -11,11 +11,11 @@ use everygraph_core::{le, usize_of};
 use super::pmtiles::Span;
 use super::wide::Wide;
 use super::write::MapInfo;
-use super::{EgmapError, MAX_DECODED_BYTES, MIN_CHUNK_BYTES, invalid, malformed};
+use super::{
+    EgmapError, MAX_DECODED_BYTES, MIN_CHUNK_BYTES, VERSION, check_version, invalid, malformed,
+};
 
 const MAGIC: &[u8; 8] = b"EGMAPTBL";
-const MAJOR: u16 = 1;
-const MINOR: u16 = 0;
 pub(super) const TABLE_HEADER: usize = 48;
 pub(super) const ENTRY: usize = 64;
 pub(super) const NAME: usize = 32;
@@ -340,8 +340,9 @@ pub(super) fn encode_entries<'a>(sections: impl IntoIterator<Item = &'a Section>
 pub(super) fn encode_table(info: &MapInfo, sections: &[Section]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&MAJOR.to_le_bytes());
-    out.extend_from_slice(&MINOR.to_le_bytes());
+    for v in VERSION {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
     out.extend_from_slice(
         &u32::try_from(sections.len())
             .unwrap_or(u32::MAX)
@@ -356,18 +357,22 @@ pub(super) fn encode_table(info: &MapInfo, sections: &[Section]) -> Vec<u8> {
     out
 }
 
+/// Refuses a map of another version, whose section table is `at` this place in `head`. A
+/// file without such a table is no map of any version, which the other checks say.
+pub(super) fn check_table_version(head: &[u8], at: usize) -> Result<(), EgmapError> {
+    let table = head.get(at..).unwrap_or_default();
+    if table.len() < 12 || &table[..8] != MAGIC {
+        return Ok(());
+    }
+    check_version([le::u16_at(table, 8), le::u16_at(table, 10)])
+}
+
 /// The byte length of the section table that starts `head`, all of which `head` holds.
 pub(super) fn table_len(head: &[u8]) -> Result<usize, EgmapError> {
     if head.len() < TABLE_HEADER || &head[..8] != MAGIC {
         return Err(EgmapError::Foreign(
             "a PMTiles archive without a map section table",
         ));
-    }
-    let major = le::u16_at(head, 8);
-    if major != MAJOR {
-        return Err(EgmapError::Unsupported(format!(
-            "section table version {major}"
-        )));
     }
     usize_of(le::u32_at(head, 12))
         .checked_mul(ENTRY)
@@ -400,7 +405,7 @@ pub(super) fn parse_table(bytes: &[u8], file_len: u64) -> Result<(MapInfo, Liste
         return Err(malformed("the section table counts no region"));
     }
     if let Some(what) = info.too_many() {
-        return Err(EgmapError::Unsupported(what));
+        return Err(malformed(what));
     }
     Ok((info, parse_entries(&bytes[TABLE_HEADER..], file_len, None)?))
 }

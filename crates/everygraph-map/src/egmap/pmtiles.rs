@@ -100,6 +100,13 @@ pub(super) struct Header {
     pub max_zoom: u8,
 }
 
+/// Where the section table starts in `head`, by the length of the root directory that the
+/// header gives (§ 5.1).
+pub(super) fn table_at(head: &[u8]) -> usize {
+    let root = head.get(16..24).map_or(0, |len| le::u64_at(len, 0));
+    HEADER_BYTES.saturating_add(usize::try_from(root).unwrap_or(usize::MAX))
+}
+
 impl Header {
     pub(crate) fn encode(&self) -> [u8; HEADER_BYTES] {
         let mut h = [0_u8; HEADER_BYTES];
