@@ -77,6 +77,12 @@ fn an_export_names_the_command_that_reads_it_as_the_same_graph() {
         ),
         ("a,b\nb,c\n".to_owned(), "--directed", ""),
         ("1,-2\n2,3\n".to_owned(), "--directed", ""),
+        // Names that a reader takes for one without their quotes.
+        (
+            "\" x\",x\nx,\"x \"\n\"a\rb\",#c\n".to_owned(),
+            "--directed",
+            "",
+        ),
         (late, "--directed --ids string", "--ids string"),
     ];
     for (i, (text, asked, options)) in cases.iter().enumerate() {
@@ -157,5 +163,30 @@ fn an_export_read_again_is_the_same_graph() {
         let pairs = ok(&dir, &args)["counts"]["rows"].as_u64().unwrap();
         assert!(pairs < 608, "{pairs}");
         ok(&dir, &["verify", "again.eg", "--deep"]);
+    }
+}
+
+/// Names that are not UTF-8 fit no table, and two of them could be written as one: the
+/// export is refused before it writes anything.
+#[test]
+fn an_export_of_names_that_are_not_utf_8_is_refused() {
+    let dir = dir("export", "not-utf-8");
+    fs::write(dir.join("in.csv"), b"a,b\n\xe9a,\xe8a\n").unwrap();
+    ok(&dir, &["ingest", "in.csv", "--out", "g.eg"]);
+    for name in ["e.csv", "e.json", "e.arrow", "e.parquet"] {
+        let out = run(&dir, &["export", "g.eg", "--out", name]);
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        let said = stderr(&out);
+        assert!(
+            said.starts_with(
+                "error: export cannot be done on g.eg.\n\n  Some of its names are not UTF-8"
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains("iconv -f LATIN1 -t UTF-8 ") && said.ends_with("Nothing was changed.\n"),
+            "{said}"
+        );
+        assert!(!dir.join(name).exists());
     }
 }

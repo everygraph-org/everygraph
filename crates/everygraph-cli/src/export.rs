@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Reservation, widen};
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, Batch, FormatError, SLACK};
+use everygraph_host::message;
 use everygraph_host::render::MadeReport;
 use everygraph_host::text::command;
 use everygraph_ingest::build::PROVENANCE;
@@ -102,6 +103,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let limits = (budget, machine.total());
     let graph = graph::open(path, &memory, limits)?;
     let nodes = Nodes::new(graph::dictionary(&graph, path, &memory, limits)?);
+    names_are_text(&graph, path)?;
     let left_out = graph.edge_columns();
     if topology {
         let _ = writeln!(
@@ -186,6 +188,22 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         output::document(&doc).map_err(|failure| failure.written(out))?;
     }
     Ok(0)
+}
+
+/// Refuses, before the work, a graph with names that are not UTF-8, as its record counts
+/// them: a table holds text in UTF-8, and two such names could be written as one.
+fn names_are_text<S: everygraph_core::ByteSource + Sync>(
+    graph: &Graph<S>,
+    path: &Path,
+) -> Result<(), Failure> {
+    let record = (graph.container().read_provenance(PROVENANCE))
+        .map_err(|e| graph::container_error(path, &e))?;
+    if (record.parameters.get("counts.not_utf8")).is_none_or(|n| n == "0") {
+        return Ok(());
+    }
+    let input = record.inputs.first().map_or("FILE", |input| &input.name);
+    let message = message::names_not_utf8(&path.display().to_string(), input);
+    Err(Failure::of(message, failure::USAGE).on_existing_file())
 }
 
 /// The command that reads `out`, a text of the edges of `graph`, as the same graph; `None`

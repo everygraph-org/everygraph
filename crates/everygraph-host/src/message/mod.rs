@@ -21,8 +21,8 @@ pub use engine::{
     refused_document, refused_read, threads_note, unsupported,
 };
 pub use input::{
-    busy, corrupt, internal, invalid_input, not_converged, output_exists, over_input, parquet,
-    tolerance, unkept, unknown_node,
+    busy, corrupt, internal, invalid_input, names_not_utf8, not_converged, output_exists,
+    over_input, parquet, tolerance, unkept, unknown_node,
 };
 pub use memory::{
     Reserve, Shortfall, below_reserve, budget, budget_above_machine, default_zero, memory_note,

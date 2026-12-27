@@ -846,6 +846,17 @@ pub fn parquet(surface: Surface, file: &str) -> Message {
     super::unsupported(surface, operation, file, reason, ways)
 }
 
+/// An export of `graph`, read from `input`, whose names are not all UTF-8: no format of a
+/// table holds them.
+#[must_use]
+pub fn names_not_utf8(graph: &str, input: &str) -> Message {
+    let reason = "some of its names are not UTF-8, and a table holds text in UTF-8: two names \
+                  could become one";
+    let convert = format!("iconv -f LATIN1 -t UTF-8 {} > NEW", text::shell_word(input));
+    let way = Way::phrase(&convert, "for a text in Latin-1; then read NEW");
+    super::unsupported(Surface::Command, "export", graph, reason, vec![way])
+}
+
 /// Another run of the same job holds its scratch directory.
 #[must_use]
 pub fn busy() -> Message {
