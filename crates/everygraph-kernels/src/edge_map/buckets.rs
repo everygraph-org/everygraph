@@ -3,7 +3,7 @@
 //! [`Buckets`]: nodes ordered by an integer key whose values only go down while a node
 //! is held, for peeling (k-core) and bucketed shortest paths (SSSP). The interface is
 //! Julienne's (Dhulipala, Blelloch and Shun, SPAA 2017): the nodes of the smallest key
-//! become a [`Frontier`], and the moves between buckets are applied in batches.
+//! become a [`Frontier`].
 //!
 //! The kernel owns the keys; the buckets read them through a closure when they need
 //! them. Bucket 0 holds the smallest key, `base`. Bucket `j ≥ 1` holds the keys whose
@@ -19,20 +19,19 @@
 //! move reads a key once. Where keys are dense, as SSSP's, the two agree; elsewhere the
 //! nodes of the least key take a few more splits to reach bucket 0, each a move down.
 //!
-//! A change of key is not applied when it is made. [`Buckets::decreased`] marks the node
-//! when its bucket changes; the marks are applied at the next [`peek`](Buckets::peek)
-//! or [`pop`](Buckets::pop). A node may then sit in several buckets at once: each copy
-//! is checked against the node's key when its bucket is read, and dropped if it is out
-//! of date. A key below `base` is refused: the buckets above would no longer hold the
-//! ranges they were filled for.
+//! A node goes to its bucket when the kernel tells its key ([`Buckets::insert`],
+//! [`Buckets::decreased`]), from the worker that changed it: no pass applies the changes. A
+//! node may then sit in several buckets at once: each copy is checked against the node's key
+//! when its bucket is read, and dropped if it is out of date. A key below `base` is refused:
+//! the buckets above would no longer hold the ranges they were filled for.
 //!
-//! **Memory.** Each bucket is a [`NodeSet`], a bit per node, made with the buckets: 34
-//! node sets with the set of marks, about 4.3 bytes a node, whatever the keys and the
-//! copies. Reading a bucket visits only the words that hold its nodes.
+//! **Memory.** Each bucket is a [`NodeSet`], a bit per node, made with the buckets: 33
+//! node sets, about 4.2 bytes a node, whatever the keys and the copies. Reading a bucket
+//! visits only the words that hold its nodes.
 //!
 //! **Determinism.** [`pop`](Buckets::pop) gives the nodes of the smallest key, each
 //! once, in a node set, which lists them in increasing order, whatever the order of the
-//! marks and the thread count.
+//! changes and the thread count.
 
 #![forbid(unsafe_code)]
 
@@ -71,12 +70,10 @@ pub struct Buckets<'g> {
     /// Whether each bucket may hold a node: set when one is added, cleared when the
     /// bucket is found empty.
     filled: [AtomicBool; BUCKETS],
-    /// Nodes whose bucket changed since the last `peek`.
-    moved: NodeSet<'g>,
-    /// Some node was marked since the last `peek`.
-    marked: AtomicBool,
-    /// The last `peek` left bucket 0 holding nodes of key `base` only, and nothing was
-    /// marked since.
+    /// Some key told since the last `peek` is below `base`.
+    below: AtomicBool,
+    /// The last `peek` left bucket 0 holding nodes of key `base` only. A node added since
+    /// has that key too.
     ready: bool,
 }
 
@@ -101,14 +98,13 @@ impl<'g> Buckets<'g> {
             base: 0,
             open: open.map(|set| set.expect("no error")),
             filled: [const { AtomicBool::new(false) }; BUCKETS],
-            moved: plan.node_set(memory)?,
-            marked: AtomicBool::new(false),
+            below: AtomicBool::new(false),
             ready: false,
         })
     }
 
-    /// The node sets the buckets hold: 33 buckets and the marks.
-    pub const NODE_SETS: u64 = BUCKETS as u64 + 1;
+    /// The node sets the buckets hold.
+    pub const NODE_SETS: u64 = BUCKETS as u64;
 
     /// The smallest key the buckets may hold: the last key [`peek`](Self::peek)
     /// returned, or 0.
@@ -117,12 +113,17 @@ impl<'g> Buckets<'g> {
         self.base
     }
 
-    /// Adds `v`, or tells that its key changed. Its key is read at the next
-    /// [`peek`](Self::peek) or [`pop`](Self::pop), and must then be at least
-    /// [`base`](Self::base). May be called from many workers.
-    pub fn insert(&self, v: Node<'g>) {
-        self.moved.insert(v);
-        raise(&self.marked);
+    /// Adds `v`, whose key is `key`, at least [`base`](Self::base): a smaller one is
+    /// refused by the next [`peek`](Self::peek) or [`pop`](Self::pop). May be called from
+    /// many workers.
+    pub fn insert(&self, v: Node<'g>, key: u32) {
+        if key < self.base {
+            raise(&self.below);
+            return;
+        }
+        let b = bucket(key, self.base);
+        self.open[b].insert(v);
+        raise(&self.filled[b]);
     }
 
     /// Tells that the key of `v`, which the buckets hold, went from `old` down to `new`,
@@ -131,15 +132,16 @@ impl<'g> Buckets<'g> {
     #[inline]
     pub fn decreased(&self, v: Node<'g>, old: u32, new: u32) {
         if bucket(new, self.base) != bucket(old, self.base) {
-            self.insert(v);
+            self.insert(v, new);
         }
     }
 
     /// The smallest key of the nodes held, where `key(v)` is the key of node `v`, or
     /// `None` if `v` is no longer held. `None` if no node is held.
     ///
-    /// `key` must not change while this runs. Every change of key since the last call
-    /// was told by [`insert`](Self::insert) or [`decreased`](Self::decreased).
+    /// `key` must not change while this runs. Every change of key was told by
+    /// [`insert`](Self::insert) or [`decreased`](Self::decreased), and a node of the key
+    /// that the last call returned is held until a [`pop`](Self::pop).
     ///
     /// # Errors
     ///
@@ -149,43 +151,24 @@ impl<'g> Buckets<'g> {
         &mut self,
         key: impl Fn(Node<'g>) -> Option<u32> + Sync,
     ) -> Result<Option<u32>, Error> {
-        if self.ready && !self.marked.load(Relaxed) {
+        if *self.below.get_mut() {
+            return Err(BELOW);
+        }
+        if self.ready {
             return Ok(Some(self.base));
         }
-        self.ready = false;
-        if self.marked.swap(false, Relaxed) {
-            let (open, filled, base) = (&self.open, &self.filled, self.base);
-            let below = AtomicBool::new(false);
-            self.moved.retain(|v| {
-                match key(v) {
-                    Some(k) if k < base => raise(&below),
-                    Some(k) => {
-                        let b = bucket(k, base);
-                        open[b].insert(v);
-                        raise(&filled[b]);
-                    }
-                    None => {}
-                }
-                false
-            });
-            if below.load(Relaxed) {
-                return Err(BELOW);
-            }
+        let base = self.base;
+        if *self.filled[0].get_mut() && self.open[0].retain(|v| key(v) == Some(base)) == 0 {
+            *self.filled[0].get_mut() = false;
         }
-        // Bucket 0 was empty, so each node it gets in this call has its key read here.
-        let checked = !self.filled[0].load(Relaxed);
         loop {
             let Some(j) = self.filled.iter().position(|f| f.load(Relaxed)) else {
                 return Ok(None);
             };
             let base = self.base;
             if j == 0 {
-                if checked || self.open[0].retain(|v| key(v) == Some(base)) > 0 {
-                    self.ready = true;
-                    return Ok(Some(base));
-                }
-                self.filled[0].store(false, Relaxed);
-                continue;
+                self.ready = true;
+                return Ok(Some(base));
             }
             // The least key bucket `j` may hold. Its keys agree with `least` from bit
             // `j − 1` up, so each node moves to a bucket below `j`, and a key above
@@ -193,12 +176,12 @@ impl<'g> Buckets<'g> {
             // `bucket(k, base) == j` is needed: a node popped and added again with a
             // higher key leaves an old copy in a lower bucket, whose key is now above it.
             let least = (base >> (j - 1) | 1) << (j - 1);
-            let below = AtomicBool::new(false);
+            let below = &self.below;
             let (lower, rest) = self.open.split_at_mut(j);
             let filled = &self.filled;
             rest[0].retain(|v| {
                 match key(v) {
-                    Some(k) if k < base => raise(&below),
+                    Some(k) if k < base => raise(below),
                     Some(k) if bucket(k, base) == j => {
                         let b = bucket(k, least);
                         lower[b].insert(v);
@@ -223,7 +206,7 @@ impl<'g> Buckets<'g> {
     /// The nodes of the smallest key become the nodes of `into`'s round; returns that
     /// key, or `None` if no node is held. They are no longer held: bucket 0 and the
     /// round's set, emptied, swap. As [`peek`](Self::peek) otherwise, which it does not
-    /// repeat if nothing changed since.
+    /// repeat.
     ///
     /// # Errors
     ///
@@ -272,28 +255,33 @@ mod tests {
         assert_eq!(bucket(u32::MAX, 0), 32);
     }
 
-    /// A key below the smallest key is refused, on the calling thread and in parallel
-    /// tasks alike: the marks of 2,048 words are read in parallel (`NodeSet`).
+    /// A key below the smallest key is refused: one that is told, and one that a bucket's
+    /// split reads, on the calling thread and in parallel tasks alike (the marks of 2,048
+    /// words are read in parallel, `NodeSet`).
     #[test]
     #[cfg_attr(
         miri,
         ignore = "safe code; Miri checks the unsafe code, which the node tests reach"
     )]
     fn a_key_below_the_base_is_refused() {
-        for n in [4_u32, 64 * 2048] {
+        for (n, told) in [(4_u32, true), (4, false), (64 * 2048, false)] {
             let offsets: Vec<u64> = (0..=n).map(|_| 0).collect();
             let csr = Raw::new(&offsets, &[]).unwrap();
             let memory = Memory::unlimited();
             EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
-                let low = AtomicU32::new(0);
-                let key = |v: Node<'_>| Some(if v.get() == 0 { low.load(Relaxed) } else { 10 });
+                let low = AtomicU32::new(20);
+                let key = |v: Node<'_>| Some(if v.get() == 0 { low.load(Relaxed) } else { 20 });
                 let mut b = Buckets::new(&plan, &memory).unwrap();
-                b.insert(plan.node(1).unwrap());
-                assert_eq!(b.peek(key).unwrap(), Some(10));
+                let mut out = Frontier::new(&plan, &memory).unwrap();
+                b.insert(plan.node(1).unwrap(), 10);
+                assert_eq!(b.pop(|_| Some(10), &mut out).unwrap(), Some(10));
                 (0..plan.nodes())
                     .filter_map(|v| plan.node(v))
-                    .for_each(|v| b.insert(v));
+                    .for_each(|v| b.insert(v, 20));
                 low.store(9, Relaxed);
+                if told {
+                    b.decreased(plan.node(0).unwrap(), 20, 9);
+                }
                 let e = b.peek(key).unwrap_err();
                 assert!(matches!(e, Error::Invalid(_)), "{e}");
             });
@@ -326,7 +314,7 @@ mod tests {
                     .collect();
                 let mut b = Buckets::new(&plan, &memory).unwrap();
                 for v in (0..plan.nodes()).filter_map(|v| plan.node(v)) {
-                    b.insert(v);
+                    b.insert(v, keys[v.index()].load(Relaxed));
                 }
                 let mut out = Frontier::new(&plan, &memory).unwrap();
                 let mut round = 0;
@@ -365,34 +353,38 @@ mod tests {
         }
     }
 
-    /// A node put back with the current key comes out again with that key; one that
-    /// leaves bucket 0 between two peeks does not.
+    /// A node put back with the current key comes out again with that key; one that is no
+    /// longer held does not.
     #[test]
     fn a_node_inserted_at_the_base_comes_out_again() {
         let offsets = [0_u64; 5];
         let csr = Raw::new(&offsets, &[]).unwrap();
         let memory = Memory::unlimited();
         EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
-            let keys = [5_u32, 9, 9, 40];
+            let keys = [5_u32, 9, 9, 40].map(AtomicU32::new);
+            let node = |v: usize| plan.node(u32::try_from(v).unwrap()).unwrap();
             let mut b = Buckets::new(&plan, &memory).unwrap();
-            (0..plan.nodes())
-                .filter_map(|v| plan.node(v))
-                .for_each(|v| b.insert(v));
+            (0..4).for_each(|v| b.insert(node(v), keys[v].load(Relaxed)));
             let mut out = Frontier::new(&plan, &memory).unwrap();
             let live = AtomicU32::new(0b1111);
-            let key =
-                |v: Node<'_>| (live.load(Relaxed) >> v.get() & 1 == 1).then(|| keys[v.index()]);
+            let key = |v: Node<'_>| {
+                (live.load(Relaxed) >> v.get() & 1 == 1).then(|| keys[v.index()].load(Relaxed))
+            };
             assert_eq!(b.peek(key).unwrap(), Some(5));
             assert_eq!(b.pop(key, &mut out).unwrap(), Some(5));
-            b.insert(plan.node(0).unwrap());
+            b.insert(node(0), 5);
+            // Node 1 goes down, between a peek and the pop, to the key that the peek returned.
             assert_eq!(b.peek(key).unwrap(), Some(5));
-            // Node 0 waits in bucket 0 and leaves without a mark; another mark makes the
-            // next peek read the buckets again, and bucket 0 with them.
+            keys[1].store(5, Relaxed);
+            b.decreased(node(1), 9, 5);
+            assert_eq!(b.pop(key, &mut out).unwrap(), Some(5));
+            assert_eq!(listed(&mut out), [0, 1]);
+            live.fetch_and(!0b10, Relaxed);
+            b.insert(node(0), 5);
             live.fetch_and(!1, Relaxed);
-            b.insert(plan.node(3).unwrap());
             assert_eq!(b.pop(key, &mut out).unwrap(), Some(9));
-            assert_eq!(listed(&mut out), [1, 2]);
-            live.fetch_and(!0b110, Relaxed);
+            assert_eq!(listed(&mut out), [2]);
+            live.fetch_and(!0b100, Relaxed);
             assert_eq!(b.pop(key, &mut out).unwrap(), Some(40));
             live.store(0, Relaxed);
             assert_eq!(b.pop(key, &mut out).unwrap(), None);
@@ -416,7 +408,7 @@ mod tests {
             let mut b = Buckets::new(&plan, &memory).unwrap();
             (0..plan.nodes())
                 .filter_map(|v| plan.node(v))
-                .for_each(|v| b.insert(v));
+                .for_each(|v| b.insert(v, keys[v.index()].load(Relaxed)));
             let mut out = Frontier::new(&plan, &memory).unwrap();
             assert_eq!(b.pop(key, &mut out).unwrap(), Some(1));
             live.fetch_and(!0b100, Relaxed);
@@ -425,7 +417,7 @@ mod tests {
             assert_eq!(b.pop(key, &mut out).unwrap(), Some(2));
             // Node 0 is added again with 50; its copy of key 8 is still in bucket 4.
             keys[0].store(50, Relaxed);
-            b.insert(plan.node(0).unwrap());
+            b.insert(plan.node(0).unwrap(), 50);
             assert_eq!(b.pop(key, &mut out).unwrap(), Some(50));
             live.fetch_and(!0b001, Relaxed);
             assert_eq!(b.pop(key, &mut out).unwrap(), Some(100));

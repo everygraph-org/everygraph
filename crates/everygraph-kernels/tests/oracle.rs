@@ -454,7 +454,7 @@ fn unregistered<S: Source>(
             let costs = Weights::check(&stored.0.lists.cost).map_err(e)?;
             // What SSSP reserves stays within what it declares (`sssp::sssp`): 8
             // bytes a node, the frontier's two node sets, the buckets, a fusion queue
-            // per worker, the tasks of the 36 node sets, and a round's long lists.
+            // per worker, the tasks of the 35 node sets, and a round's long lists.
             let budget = Arc::new(Budget::unlimited());
             let held = Memory::from(Arc::clone(&budget));
             let d = sssp(po, costs, *source, &Sssp::default(), &held).map_err(e)?;
@@ -467,7 +467,7 @@ fn unregistered<S: Source>(
                 weighted: false,
                 workers: config.threads as u64,
             };
-            let queues = counts.workers * (FUSE.next_power_of_two() * 4) as u64;
+            let queues = counts.workers * (FUSE.next_power_of_two() * 16) as u64;
             let sets = Buckets::NODE_SETS + 2;
             let declared = 8 * u64::from(p.n)
                 + sets * counts.node_set()

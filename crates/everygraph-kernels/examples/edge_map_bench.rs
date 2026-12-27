@@ -270,9 +270,10 @@ fn time_plan<S: Source>(
                 let hash = fnv(d.bits.iter().map(|b| b.load(Relaxed)));
                 let summary = format!(
                     "{{\"source\": {hub}, \"reached\": {reached}, \"delta\": {}, \"costs\": \"{}\", \
-                     \"entries_relaxed\": {relaxed}}}",
+                     \"rounds\": {}, \"entries_relaxed\": {relaxed}}}",
                     d.delta,
-                    a.get("costs").map_or("uniform", String::as_str)
+                    a.get("costs").map_or("uniform", String::as_str),
+                    d.rounds,
                 );
                 (hash, summary)
             }

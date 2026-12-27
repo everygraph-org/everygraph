@@ -108,7 +108,7 @@ impl Sampler {
 /// spares a pass over the lists; if it is not so, the peel is lost and made again.
 ///
 /// The state has a size that the node count sets, made before the peel: degrees and core
-/// numbers (4 bytes a node each) and 37 node sets: the [`Buckets`]', the frontier's two
+/// numbers (4 bytes a node each) and 36 node sets: the [`Buckets`]', the frontier's two
 /// and the hubs to count again. A graph with hubs to sample adds 8 bytes a node and four
 /// lists with room for the hubs.
 ///
@@ -271,7 +271,7 @@ impl<'g, S: Source> Peel<'_, '_, 'g, S> {
                 self.degree[v].store(SAMPLED | alive, Relaxed);
             } else {
                 self.degree[v].store(alive, Relaxed);
-                buckets.insert(v);
+                buckets.insert(v, alive);
             }
         })
     }
@@ -404,8 +404,8 @@ fn peel<'g, S: Source>(
 
     let mut buckets = Buckets::new(plan, memory)?;
     let hubs = plan.vertices((), |hubs: &mut u64, (), _, v, _| {
+        let d = p.degree[v].load(Relaxed);
         if let Some(s) = p.samples {
-            let d = p.degree[v].load(Relaxed);
             if let Some(rate) = s.sampler.rate(d, 0) {
                 s.rate[v].store(rate, Relaxed);
                 p.degree[v].store(SAMPLED | d, Relaxed);
@@ -414,7 +414,7 @@ fn peel<'g, S: Source>(
                 return;
             }
         }
-        buckets.insert(v);
+        buckets.insert(v, d);
     })?;
     // Only these nodes are ever in sample mode, so each list of them has room for all.
     let room = u32::try_from(hubs).expect("at most the nodes");
