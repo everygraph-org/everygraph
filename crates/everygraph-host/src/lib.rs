@@ -64,9 +64,9 @@ pub enum MapError {
     Container(ContainerError),
 }
 
-/// Refuses, before it is opened, what is at `path` and is no file: a directory, and a pipe,
-/// also the one that `-` names for other programs. A pipe has no length and cannot be read
-/// twice, and to open one waits for its writer.
+/// Refuses, before it is opened, what is at `path` and is no file: a directory, a pipe, a
+/// socket and a device, also the pipe that `-` names for other programs. They have no
+/// length and cannot be read twice, and to open a pipe waits for its writer.
 ///
 /// # Errors
 ///
@@ -77,27 +77,37 @@ pub fn no_file(path: &Path) -> io::Result<()> {
 
 /// [`no_file`] of a `path` whose metadata are `at`.
 fn of_a_file(path: &Path, at: io::Result<std::fs::Metadata>) -> io::Result<()> {
-    let refused = |kind, what| Err(io::Error::new(kind, what));
-    let pipe = "it is a pipe, and only a file can be read";
+    let stream = |what| {
+        let why = format!("it is {what}, and only a file can be read");
+        Err(io::Error::new(io::ErrorKind::NotSeekable, why))
+    };
     match at {
-        Ok(at) if at.is_dir() => refused(io::ErrorKind::IsADirectory, "it is a directory"),
-        Ok(at) if is_stream(at.file_type()) => refused(io::ErrorKind::NotSeekable, pipe),
-        Err(_) if path == "-" => refused(io::ErrorKind::NotSeekable, pipe),
-        _ => Ok(()),
+        Ok(at) if at.is_dir() => Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            "it is a directory",
+        )),
+        Ok(at) => stream_of(at.file_type()).map_or(Ok(()), stream),
+        Err(_) if path == "-" => stream("a pipe"),
+        Err(_) => Ok(()),
     }
 }
 
-/// Whether the bytes of a file of the kind `kind` come once, as those of a pipe, a socket
-/// and a terminal do.
+/// What is of the kind `kind` and is no file: a pipe, a socket or a device, such as a
+/// terminal.
 #[cfg(unix)]
-fn is_stream(kind: std::fs::FileType) -> bool {
+fn stream_of(kind: std::fs::FileType) -> Option<&'static str> {
     use std::os::unix::fs::FileTypeExt;
-    kind.is_fifo() || kind.is_socket() || kind.is_char_device()
+    let kinds = [
+        (kind.is_fifo(), "a pipe"),
+        (kind.is_socket(), "a socket"),
+        (kind.is_char_device() || kind.is_block_device(), "a device"),
+    ];
+    kinds.into_iter().find_map(|(is, what)| is.then_some(what))
 }
 
 #[cfg(not(unix))]
-fn is_stream(_: std::fs::FileType) -> bool {
-    false
+fn stream_of(_: std::fs::FileType) -> Option<&'static str> {
+    None
 }
 
 /// The file at `path`, held open, and its committed part, mapped: the range a probe of

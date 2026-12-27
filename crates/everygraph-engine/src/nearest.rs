@@ -26,9 +26,10 @@ pub fn distance(a: &str, b: &str) -> usize {
 }
 
 /// The one of `names` that `asked` was meant to be, the first of the nearest: `None` when
-/// each is further than one edit for each three characters of `asked`, and one at least.
+/// each is further than one edit for each three characters of `asked`, so that a name of one
+/// or two is meant to be none.
 pub fn nearest<'n>(asked: &str, names: impl IntoIterator<Item = &'n str>) -> Option<&'n str> {
-    let most = (asked.chars().count() / 3).max(1);
+    let most = asked.chars().count() / 3;
     let near = names.into_iter().map(|name| (distance(asked, name), name));
     let (edits, name) = near.min_by_key(|&(edits, _)| edits)?;
     (edits <= most).then_some(name)
@@ -61,7 +62,9 @@ mod tests {
         assert_eq!(nearest("pagernk", names), Some("pagerank"));
         assert_eq!(nearest("tpo", names), Some("top"));
         assert_eq!(nearest("frobnicate", names), None);
-        assert_eq!(nearest("x", ["y", "z"]), Some("y"));
+        for short in ["", "x", "to"] {
+            assert_eq!(nearest(short, ["y", "xy", "top"]), None, "{short}");
+        }
         assert_eq!(nearest("top", []), None);
     }
 }

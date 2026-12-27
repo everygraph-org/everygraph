@@ -792,7 +792,8 @@ pub fn tolerance(op: &Call) -> Option<f64> {
 /// The warning of a result of `op` whose `facts` say that it did not converge, else `None`,
 /// also for a tolerance of 0, which asks for a number of iterations and no more. It says
 /// what that means, and the option with which this call converges. On the command line it is
-/// the headline, why and the way; in Python the headline says all of it, on one line (`docs/ux-contract.md` § 6.2).
+/// the headline, why and the way; in Python the headline says all of it, on one line
+/// (`docs/ux-contract.md` § 6.2).
 pub fn not_converged<'a>(
     surface: Surface,
     op: &Call,
@@ -958,8 +959,8 @@ pub fn names_not_utf8(graph: &str, input: &str, first: &[u8], count: u64) -> Mes
     let first = cut(&first.escape_ascii().to_string(), 40);
     let nodes = counted(count, "node has", "nodes have");
     let reason = format!(
-        "{nodes} a name that is not UTF-8, the first {first}. A table holds text in UTF-8, and two such \
-         names could become one"
+        "{nodes} a name that is not UTF-8, the first {first}. A table holds text in UTF-8, \
+         and two such names could become one"
     );
     let convert = format!("convert {input} to UTF-8, then read it again");
     let way = Way::phrase(&convert, "");

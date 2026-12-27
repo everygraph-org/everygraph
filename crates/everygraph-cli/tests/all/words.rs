@@ -86,23 +86,23 @@ const READS_A_GRAPH: [&[&str]; 6] = [
     &["compact", "FILE"],
 ];
 
-/// A directory and a pipe are named as what they are, before anything is read, by every
+/// A directory, a pipe and a device are named as what they are, before anything is read, by every
 /// command that reads a file.
 #[test]
-fn a_directory_and_a_pipe_are_named_as_what_they_are() {
+fn what_is_no_file_is_named_as_what_it_is() {
     let dir = dir("words", "no-file");
     fs::create_dir(dir.join("d")).unwrap();
     let commands = [&READS_A_GRAPH[..], &[&["ingest", "FILE"]]].concat();
     let text = "error: Cannot read d: it is a directory.\n\n  Ways forward:\n    \
                 give the path of a file";
     each_says(&dir, "d", &commands, (1, "IoError"), text);
-    let pipe = |name: &str| {
+    let stream = |name: &str, what: &str| {
         format!(
-            "error: Cannot read {name}: it is a pipe, and only a file can be read.\n\n  \
+            "error: Cannot read {name}: it is {what}, and only a file can be read.\n\n  \
              Ways forward:\n    write it to a file, then give the path of that file"
         )
     };
-    each_says(&dir, "-", &commands, (1, "IoError"), &pipe("-"));
+    each_says(&dir, "-", &commands, (1, "IoError"), &stream("-", "a pipe"));
     // A pipe without a writer: to open it would wait for ever.
     #[cfg(unix)]
     {
@@ -110,7 +110,10 @@ fn a_directory_and_a_pipe_are_named_as_what_they_are() {
         let made = Command::new("mkfifo").arg(dir.join("p")).status();
         assert!(made.unwrap().success());
         let ingest: &[&str] = &["ingest", "FILE"];
-        each_says(&dir, "p", &[ingest], (1, "IoError"), &pipe("p"));
+        each_says(&dir, "p", &[ingest], (1, "IoError"), &stream("p", "a pipe"));
+        let null = "/dev/null";
+        let text = stream(null, "a device");
+        each_says(&dir, null, &commands, (1, "IoError"), &text);
         // A pipe as the standard input of a command that opens a graph.
         let mut child = Command::new(env!("CARGO_BIN_EXE_everygraph"))
             .args(["info", "/dev/stdin"])
@@ -122,7 +125,7 @@ fn a_directory_and_a_pipe_are_named_as_what_they_are() {
         let out = child.wait_with_output().unwrap();
         drop(writer);
         assert!(
-            stderr(&out).starts_with(&pipe("/dev/stdin")),
+            stderr(&out).starts_with(&stream("/dev/stdin", "a pipe")),
             "{}",
             stderr(&out)
         );
