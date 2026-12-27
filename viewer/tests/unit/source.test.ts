@@ -81,7 +81,7 @@ test("a tile that is asked for at once by three is one request, and is then kept
 });
 
 test("tiles that touch are joined up to 1 MiB, and asked for in full", async (t) => {
-  const length = 400_000;
+  const length = 1 << 19;
   // They are no tiles; what counts is what is asked for.
   const bytes = withTiles(mapBytes(MAP), new Uint8Array(4 * length), [0, 0, length, 1], [1, length, length, 1],
     [2, 2 * length, length, 1], [3, 3 * length, length, 1]);
@@ -137,13 +137,16 @@ test("an answer is not read past what was asked for, nor when it is refused", as
   let answer: Response;
   t.mock.method(globalThis, "fetch", () => Promise.resolve(answer));
   const range = (from: number, to: number): object => ({ "Content-Range": `bytes ${from}-${to}/1000000` });
-  for (const [what, fault, status, headers] of [
-    ["more bytes than the range", "incomplete", 206, range(0, 16383)], ["another range", "incomplete", 206, range(1, 2)],
-    ["the whole file", "no-ranges", 200, {}], ["an error", "status", 500, {}], ["no range that can be read", "hidden", 206, {}],
+  // The last number is how many parts of 16 KiB come: one is what the first request asks for.
+  for (const [what, fault, status, headers, most] of [
+    ["more bytes than the range", "incomplete", 206, range(0, 16383), 64], ["a later start", "incomplete", 206, range(1, 16383), 1],
+    ["an earlier end", "incomplete", 206, range(0, 9), 1], ["no size", "incomplete", 206, { "Content-Range": "bytes 0-16383/*" }, 1],
+    ["the whole file", "no-ranges", 200, {}, 64], ["an error", "status", 500, {}, 64],
+    ["no range that can be read", "hidden", 206, {}, 64],
   ] as const) {
     let [parts, isStopped] = [0, false];
     const body = new ReadableStream({
-      pull: (controller) => (parts++ < 64 ? controller.enqueue(new Uint8Array(1 << 14)) : controller.close()),
+      pull: (controller) => (parts++ < most ? controller.enqueue(new Uint8Array(1 << 14)) : controller.close()),
       cancel: () => { isStopped = true; },
     });
     answer = new Response(body, { status, headers: { ...headers } });
