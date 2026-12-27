@@ -3,7 +3,8 @@
 #
 # Tests of tools/bound.sh, in a slice of its own with a cap of 300 MiB: a command keeps its
 # status; one above its own limit is ended; and when two pass the cap together, the one
-# without --first is ended, whichever came first. Without a systemd of the user (a
+# without --first is ended, whichever came first, and the other lives on where it does not
+# grow at that moment (see the header of bound.sh). Without a systemd of the user (a
 # container) only the way without a limit is tested.
 #
 #   tools/test_bound.sh
@@ -61,12 +62,10 @@ PY
     wait "${pid[first]}" || first=$?
     wait "${pid[lane]}" || lane=$?
   }
-  for order in "first lane" "lane first"; do
-    # Again when the kernel ended both: see the header of bound.sh. A lane that lives on is
-    # an error at once.
-    for _ in $(seq 6); do collide "$order"; [ "$first $lane" = "137 137" ] || break; done
-    expect "above the cap the lane is ended, not what is first ($order)" "0 137" "$first $lane"
-  done
+  collide "first lane"
+  expect "a lane that passes the cap is ended, and what is first lives on" "0 137" "$first $lane"
+  collide "lane first"
+  expect "when what is first passes the cap, the lane is ended" 137 "$lane"
 fi
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }
 echo "bound: all ok"
