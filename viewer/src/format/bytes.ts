@@ -117,9 +117,12 @@ export async function inflate(packed: Uint8Array<ArrayBuffer>, what: string): Pr
   return bytes;
 }
 
-/** Reads a stream to its end, or stops it and gives null when it has more than `most` bytes. */
+/**
+ * Reads a stream to its end, or stops it and gives null when it has more than `most` bytes.
+ * `heard` is called for each part that comes.
+ */
 export async function readAtMost(
-  stream: ReadableStream<Uint8Array<ArrayBuffer>>, most: number,
+  stream: ReadableStream<Uint8Array<ArrayBuffer>>, most: number, heard: () => void = () => {},
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   const reader = stream.getReader();
   const parts: Uint8Array[] = [];
@@ -127,6 +130,7 @@ export async function readAtMost(
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    heard();
     length += value.length;
     if (length > most) {
       await reader.cancel();

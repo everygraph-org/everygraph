@@ -23,7 +23,7 @@ import { Turns } from "./turns.ts";
 /** Index entries read at once: their request costs about what one of a single entry does. */
 const INDEX_PIECE = 1024;
 /**
- * Chunks and leaves that are read and decoded at once. The file says in how many of them the
+ * Chunks that are read and decoded at once, and as many leaves. The file says in how many of them the
  * answer to one view is, and a file of 2 MiB may have 1,500, of 1 MiB each when decoded.
  */
 const MOST_AT_ONCE = 8;
@@ -103,7 +103,9 @@ class StaticMap implements Source {
   readonly #root: Place;
   readonly #tiles: Cache<Tile>;
   readonly #cache: Cache<Kept>;
-  readonly #turns = new Turns(MOST_AT_ONCE);
+  readonly #chunkTurns = new Turns(MOST_AT_ONCE);
+  /** Apart, so that no tile waits for a chunk. */
+  readonly #leafTurns = new Turns(MOST_AT_ONCE);
 
   constructor(file: FileBytes, header: Header, root: Place, about: About, cacheBytes: number) {
     this.about = about;
@@ -155,7 +157,7 @@ class StaticMap implements Source {
 
   #chunk(array: ArrayEntry, i: number, signal: AbortSignal | undefined): Promise<Bytes> {
     const what = `array ${array.name}`;
-    return this.#kept(`${what} chunk ${i}`, (stop) => this.#turns.take(async () => {
+    return this.#kept(`${what} chunk ${i}`, (stop) => this.#chunkTurns.take(async () => {
       const spans = await this.#index(array, Math.floor(i / INDEX_PIECE), stop);
       const bytes = await this.#item(array, spans[i % INDEX_PIECE]!, `${what} chunk ${i}`, stop);
       checkChunk(array, i, bytes);
@@ -176,7 +178,7 @@ class StaticMap implements Source {
   #leaf(above: Place, i: number, signal: AbortSignal | undefined): Promise<Place> {
     const span = leafSpan(above, i);
     const what = `leaf directory at ${span.offset}`;
-    return this.#kept(what, (stop) => this.#turns.take(async () =>
+    return this.#kept(what, (stop) => this.#leafTurns.take(async () =>
       readLeaf(await this.#item(this.#header.leaves, span, what, stop), above, i, this.#header), stop), signal);
   }
 

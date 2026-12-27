@@ -158,9 +158,15 @@ a `File`. The live engine (#74) is another source with the same three and its ow
 - Those who ask for one thing at once, a tile, a chunk or a joined range, share one load. Each
   leaves by its own signal, at once; the load stops when the last has gone.
 - The source keeps what it decoded: tiles, and apart from them chunks and leaves.
-- **At most 8 chunks and leaves are read and decoded at once;** the others wait for their turn.
+- **At most 8 chunks are read and decoded at once, and 8 leaves;** the others wait their turn.
   Where a view finds its values is said by the file, and one of 2 MiB may have 1,500 chunks that
-  decode to 1 MiB each. How many tiles are read at once is said by the size of the screen.
+  decode to 1 MiB each. The two have turns apart, so that no tile waits for a chunk. One that
+  nobody needs any more leaves the line, or gives its turn back. How many tiles are read at once
+  is said by the size of the screen.
+- **A request ends when the server has sent nothing at all for a minute,** or for two at the most.
+  The browsers do not end it: Chromium and Firefox still waited after 21 minutes, for an answer
+  that never began and for one that stopped half way. A server that is only slow is heard, and
+  is waited for.
 - A browser decodes all that it was given before the reader can stop it. So the decoder gets
   4 KiB at a time, and only when it asks: they make 4 MiB at most.
 - The metadata has a small JSON reader of its own: `JSON.parse` keeps the last of two equal
@@ -202,11 +208,14 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   wait for it: without it a region opens with its first node, and with it with its first part.
   The way up is read to its end before the next picture. A way of more than 255 steps, or a
   parent that does not come before its child, is damage: the way ends there, and the caption
-  says what it says of a damaged tile. It says so too when the ways of one picture have more than
-  1,048,576 regions beside its own, of which the rest is not read.
+  says what it says of a damaged tile. The page holds at most twice 1,048,576 regions of the
+  tree, whatever the file says and however the view moves. A map of which one picture needs more
+  than 1,048,576 is drawn without its tree from then on, and the caption says the same. One way
+  up is read at a time, that of the last picture: what only the picture before needed is left.
 - **The opening has a limit of 30 s,** up to the top tile. A server that is silent for so long
-  is said to be. After it nothing has a limit: the caption says "loading", and the map can be
-  used.
+  is said to be. After it only silence has one: what is there can be used, and the caption says
+  "loading" until the requests end, and then that a part of the map could not be loaded. The next
+  tiles ask for it again.
 - The caches count what a decoded tile holds, its strings too, and at least 1 KiB for each, and
   drop what was used longest ago; the tiles of the view stay. Together they take 1/64 of
   the memory that the browser reports: three quarters for the source, of which three quarters

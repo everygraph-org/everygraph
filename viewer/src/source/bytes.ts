@@ -58,6 +58,11 @@ export class LocalFile implements FileBytes {
 
 /** A joined request answers nobody before all of it is there, so it has a largest size. */
 const MOST_JOINED = 1 << 20;
+/**
+ * A request ends when the server sent nothing, to it or to another one, for so long, and at
+ * most twice that. Chromium and Firefox wait for ever.
+ */
+const SILENT_MS = 60_000;
 
 interface Ask {
   readonly span: Span;
@@ -71,15 +76,19 @@ export class RemoteFile implements FileBytes {
   /** What the first answer said, which every later one must say too. */
   #opened: { readonly size: number; readonly version: string } | undefined;
   #asked: Ask[] = [];
+  /** How often the server has sent something. */
+  #heard = 0;
 
   constructor(url: string) {
     this.#url = url;
   }
 
   async first(most: number, signal?: AbortSignal): Promise<{ bytes: Bytes; size: number }> {
-    const { size, version, body } = await this.#request({ offset: 0, length: most }, signal);
-    this.#opened = { size, version };
-    return { bytes: await this.#body(body, Math.min(most, size)), size };
+    return this.#watched(async (stop) => {
+      const { size, version, body } = await this.#request({ offset: 0, length: most }, stop);
+      this.#opened = { size, version };
+      return { bytes: await this.#body(body, Math.min(most, size)), size };
+    }, signal);
   }
 
   /** Spans that touch and are asked for together, before any other code runs, are joined. */
@@ -111,13 +120,27 @@ export class RemoteFile implements FileBytes {
     }
   }
 
-  async #readSpan(span: Span, signal: AbortSignal): Promise<Bytes> {
-    const { body } = await this.#request(span, signal);
-    return this.#body(body, span.length);
+  #readSpan(span: Span, signal: AbortSignal): Promise<Bytes> {
+    return this.#watched(async (stop) => this.#body((await this.#request(span, stop)).body, span.length), signal);
+  }
+
+  /** Stops the work when the server is silent. */
+  async #watched<T>(work: (stop: AbortSignal) => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    const silent = new AbortController();
+    let heard = this.#heard;
+    const watch = setInterval(() => {
+      if (heard === this.#heard) silent.abort(new Error(`it was silent for ${SILENT_MS / 1000} seconds`));
+      heard = this.#heard;
+    }, SILENT_MS);
+    try {
+      return await work(signal === undefined ? silent.signal : AbortSignal.any([signal, silent.signal]));
+    } finally {
+      clearInterval(watch);
+    }
   }
 
   /** Asks for a span, which may pass the end of the file, and checks the head of the answer. */
-  async #request({ offset, length }: Span, signal: AbortSignal | undefined): Promise<{
+  async #request({ offset, length }: Span, signal: AbortSignal): Promise<{
     size: number; version: string; body: Body;
   }> {
     let response: Response;
@@ -126,11 +149,12 @@ export class RemoteFile implements FileBytes {
         headers: { Range: `bytes=${offset}-${offset + length - 1}` },
         // With its cache a browser sends the requests for one URL one after the other (Chromium).
         cache: "no-store",
-        ...(signal && { signal }),
+        signal,
       });
     } catch (e) {
       throw new SourceError("unreachable", `no answer from the server (${String(e)})`);
     }
+    this.#heard += 1;
     const { status, headers, body } = response;
     const refuse = async (fault: Fault, message: string): Promise<never> => {
       await body?.cancel();
@@ -158,7 +182,7 @@ export class RemoteFile implements FileBytes {
   async #body(body: Body, length: number): Promise<Bytes> {
     let bytes: Bytes | null;
     try {
-      bytes = body && (await readAtMost(body, length));
+      bytes = body && (await readAtMost(body, length, () => { this.#heard += 1; }));
     } catch (e) {
       throw new SourceError("unreachable", `the answer of the server broke off (${String(e)})`);
     }

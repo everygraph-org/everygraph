@@ -11,7 +11,7 @@ import { gzipSync } from "node:zlib";
 import { CAP, EgmapError } from "../../src/format/bytes.ts";
 import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
-import { withArray, withMetadata, withTiles } from "../made.ts";
+import { directory, withArray, withMetadata, withTiles } from "../made.ts";
 import { answerRange, mapBytes, serve, type Server } from "../server.ts";
 import { mapFile, OUT } from "./expected.ts";
 
@@ -171,17 +171,26 @@ test("a value is found in an array whose index is read in pieces", async (t) => 
   assert.deepEqual(await map.values("regions.name.bytes", count - 1000, count), values.slice(-1000));
 });
 
+/** The bytes as a file of the user, whose parts are read by `slice` when `take` lets them. */
+function fileOf(bytes: Buffer, take: (from: number, to: number) => "read" | "silent"): Blob {
+  const file = new Blob([new Uint8Array(bytes)]);
+  const { slice } = file;
+  file.slice = (from, to) => {
+    const part = slice.call(file, from, to);
+    if (take(from!, to!) === "silent") part.arrayBuffer = () => new Promise(() => {});
+    return part;
+  };
+  return file;
+}
+
 test("of 1,000 chunks that are asked for at once, few are read or decoded at one time", async () => {
   const chunk = gzipSync(new Uint8Array(CAP));
   const bytes = withArray(mapBytes("grouped.egmap"), "regions.name.bytes", CAP, 1000 * CAP, Array(1000).fill(chunk));
   let [begun, ended, most] = [0, 0, 0];
-  const file = new Blob([new Uint8Array(bytes)]);
-  const { slice } = file;
-  file.slice = (from, to) => {
-    if (to! - from! === chunk.length) most = Math.max(most, ++begun - ended);
-    return slice.call(file, from, to);
-  };
-  const map = await openMap(file, CACHE);
+  const map = await openMap(fileOf(bytes, (from, to) => {
+    if (to - from === chunk.length) most = Math.max(most, ++begun - ended);
+    return "read";
+  }), CACHE);
   await Promise.all(Array.from({ length: 1000 }, async (_, i) => {
     assert.deepEqual(await map.values("regions.name.bytes", i * CAP, i * CAP + 1), new Uint8Array(1));
     ended++;
@@ -189,6 +198,90 @@ test("of 1,000 chunks that are asked for at once, few are read or decoded at one
   assert.equal(begun, 1000);
   // The next one starts a little before the answer is there.
   assert.ok(8 <= most && most <= 16, `${most} at one time`);
+});
+
+/** A map whose tiles of zoom 0 to 3 each have a leaf directory of their own, and all the bytes of the top one. */
+function withLeaves(name: string): Buffer {
+  const [tile] = TILES as [Buffer];
+  const leaves = Array.from({ length: 85 }, (_, id) => gzipSync(directory([id, 0, tile.length, 1])));
+  let end = 0;
+  return withTiles(withTiles(mapBytes(name), tile, [0, 0, tile.length, 1]), Buffer.concat(leaves),
+    ...leaves.map(({ length }, id) => [id, (end += length) - length, length, 0] as const));
+}
+
+test("of 85 leaf directories that are asked for at once, few are read or decoded at one time", async () => {
+  const bytes = withLeaves(MAP);
+  const [leaves, tiles] = [40, 56].map((field) => Number(bytes.readBigUInt64LE(field))) as [number, number];
+  let [begun, ended, most] = [0, 0, 0];
+  const map = await openMap(fileOf(bytes, (from) => {
+    if (from >= leaves) most = Math.max(most, ++begun - ended);
+    // A tile is read when its leaf is decoded.
+    else if (from === tiles) ended++;
+    return "read";
+  }), CACHE);
+  const places = [0, 1, 2, 3].flatMap((z) => Array.from({ length: 4 ** z }, (_, i) => [z, i % 2 ** z, i >> z] as const));
+  // Only the top one is what it says.
+  await Promise.allSettled(places.map((place) => map.tile(...place)));
+  assert.deepEqual([begun, ended], [85, 85]);
+  assert.ok(8 <= most && most <= 16, `${most} at one time`);
+});
+
+test("a tile whose leaf directory is not there is read while a hundred chunks wait for no answer", async () => {
+  const [bytes, chunk] = [withLeaves("grouped.egmap"), gzipSync(new Uint8Array(1024))];
+  let silent = 0;
+  const map = await openMap(fileOf(withArray(bytes, "regions.name.bytes", 1024, 100 * 1024, Array(100).fill(chunk)), (from, to) => {
+    if (from < bytes.length || to - from !== chunk.length) return "read";
+    silent++;
+    return "silent";
+  }), CACHE);
+  for (let i = 0; i < 100; i++) void map.values("regions.name.bytes", 1024 * i, 1024 * i + 1);
+  assert.equal((await map.tile(0, 0, 0))!.z, 0);
+  assert.equal(silent, 8);
+});
+
+test("a request ends when the server is silent for a minute, not when it is slow, and gives its turn back", async (t) => {
+  const bytes = withArray(mapBytes("grouped.egmap"), "regions.name.bytes", 1024, 20 * 1024, Array(20).fill(gzipSync(new Uint8Array(1024))));
+  const { map } = await opened(t, bytes);
+  await map.values("regions.name.bytes", 0, 1);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  // In the place of the browser's, whose parts come when they like.
+  type Sent = { from: number; answer: PromiseWithResolvers<Response>; signal: AbortSignal };
+  const sent: Sent[] = [];
+  t.mock.method(globalThis, "fetch", (_: string, { headers, signal }: { headers: { Range: string }; signal: AbortSignal }) => {
+    const answer = Promise.withResolvers<Response>();
+    signal.addEventListener("abort", () => answer.reject(signal.reason));
+    sent.push({ from: Number(/\d+/.exec(headers.Range)![0]), answer, signal });
+    return answer.promise;
+  });
+  const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  // Every second chunk, so that none is joined with another.
+  const ask = (i: number): Promise<string> => map.values("regions.name.bytes", 1024 * (2 * i + 1), 1024 * (2 * i + 1) + 1)
+    .then(() => "read", (e: { fault: string; message: string }) => `${e.fault}: ${e.message}`);
+  const read = Array.from({ length: 8 }, (_, i) => ask(i));
+  await settle();
+  assert.equal(sent.length, 8);
+  // One of them comes a byte a minute: the server is not silent, so that all wait.
+  const { from, answer } = sent[0]!;
+  const length = gzipSync(new Uint8Array(1024)).length;
+  let part!: ReadableStreamDefaultController<Uint8Array>;
+  answer.resolve(new Response(new ReadableStream({ start: (controller) => { part = controller; } }), {
+    status: 206, headers: { "Content-Range": `bytes ${from}-${from + length - 1}/${bytes.length}`, ETag: '"1"' },
+  }));
+  await settle();
+  for (let at = 0; at < length; at++) {
+    t.mock.timers.tick(60_000);
+    part.enqueue(new Uint8Array(bytes.subarray(from + at, from + at + 1)));
+    await settle();
+  }
+  assert.deepEqual(sent.map(({ signal }) => signal.aborted), Array(8).fill(false));
+  part.close();
+  assert.equal(await read[0], "read");
+  t.mock.timers.tick(60_000);
+  t.mock.timers.tick(60_000);
+  for (const said of await Promise.all(read.slice(1))) assert.match(said, /^unreachable: .*silent for 60 seconds/);
+  for (let i = 0; i < 8; i++) void ask(i + (i < 1 ? 8 : 0));
+  await settle();
+  assert.equal(sent.length, 16);
 });
 
 test("an answer is not read past what was asked for, nor when it is refused", async (t) => {

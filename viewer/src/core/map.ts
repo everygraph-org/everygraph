@@ -354,6 +354,7 @@ class DrawnMap implements MapHandle {
       const { tiles } = this.#loader.held;
       this.#scene = sceneOf(tiles, this.source.about, this.#parents.of, this.#links?.of(tiles) ?? [],
         this.isSoftware ? SOFTWARE_NODES : Infinity);
+      this.#parents.read();
     }
     return this.#scene;
   }
