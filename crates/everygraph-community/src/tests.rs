@@ -20,7 +20,7 @@ use crate::{EdgeWeights, Options, leiden, leiden_weighted, weighted_table};
 /// The quotient graph of a partition of a graph with `weights` (`membership` as
 /// [`table`](crate::table) takes it). Node `c` of the quotient is the `c`-th community
 /// in the order of its smallest node.
-fn quotient_of<S: Source>(
+pub(crate) fn quotient_of<S: Source>(
     source: &S,
     weights: EdgeWeights<'_>,
     memory: &Memory,
@@ -66,7 +66,7 @@ impl Quotient {
 }
 
 /// The undirected lists of `p`, a kept loop once in its node's list.
-fn lists(p: &Projection) -> (Vec<u64>, Vec<u32>) {
+pub(crate) fn lists(p: &Projection) -> (Vec<u64>, Vec<u32>) {
     let sym = &p.undirected;
     let (mut offsets, mut targets) = (vec![0], Vec::new());
     for u in 0..sym.n() {
@@ -83,7 +83,7 @@ fn lists(p: &Projection) -> (Vec<u64>, Vec<u32>) {
 
 /// A weight for each entry, log-uniform over 2^-20 to 2^20, a function of its pair: the
 /// weights a float sum over members and over a quotient would round apart.
-fn wide(offsets: &[u64], targets: &[u32]) -> Vec<f64> {
+pub(crate) fn wide(offsets: &[u64], targets: &[u32]) -> Vec<f64> {
     let ix = |x: u64| usize::try_from(x).unwrap();
     (0..csr_nodes(offsets))
         .flat_map(|u| {

@@ -58,6 +58,8 @@ mod leiden;
 mod level;
 pub mod map;
 mod quality;
+#[cfg(test)]
+mod recorded;
 mod table;
 #[cfg(test)]
 mod tests;
