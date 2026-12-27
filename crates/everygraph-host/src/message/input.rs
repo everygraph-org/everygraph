@@ -737,31 +737,44 @@ pub fn not_converged<'a>(
         ),
         None => "The values are not the final ones.".to_owned(),
     };
-    let ways: Vec<Way> = settling(op, tol).into_iter().collect();
+    let mut why = vec![why];
+    let mut ways = Vec::new();
+    match settling(op, tol) {
+        Some(Settling::With(way)) => ways.push(way),
+        Some(Settling::Never) => {
+            why.push("The tolerance is below what 64-bit numbers can reach here.".to_owned());
+        }
+        None => {}
+    }
     let what = format!("{}: {ran}.", op.name());
     let message = match surface {
-        Surface::Command => Message::new("ConvergenceWarning", what)
-            .why(vec![why])
-            .ways(ways),
+        Surface::Command => Message::new("ConvergenceWarning", what).why(why).ways(ways),
         Surface::Python => {
             let ways =
                 (ways.iter()).map(|way| format!(" Ways forward: {} ({}).", way.python, way.note));
-            let text = format!("{what} {why}{}", ways.collect::<String>());
+            let text = format!("{what} {}{}", why.join(" "), ways.collect::<String>());
             Message::new("ConvergenceWarning", text)
         }
     };
     Some(message)
 }
 
+/// How a call that did not settle does.
+enum Settling {
+    /// With these options.
+    With(Way),
+    /// With none: its tolerance is within the rounding of 64 bits.
+    Never,
+}
+
 /// The options with which `op`, which did not settle within `tol`, does: as many iterations
 /// as are enough by the parameter that its iteration contracts by ([`Param::contraction`]);
 /// that parameter's default where no number is; and the default of a parameter that has its
 /// lighter value, as a state of 32 bits, whose rounding can move the values for ever. `None`
-/// for an operation that contracts by none, and for a tolerance within the rounding of 64
-/// bits: nothing is sure then.
+/// for an operation that contracts by none: nothing is known of it.
 ///
 /// [`Param::contraction`]: everygraph_kernels::operation::Param::contraction
-fn settling(op: &Call, tol: Option<f64>) -> Option<Way> {
+fn settling(op: &Call, tol: Option<f64>) -> Option<Settling> {
     let tol = tol?;
     let params = op.entry().params;
     let param = params.iter().find(|p| p.contraction)?;
@@ -784,8 +797,11 @@ fn settling(op: &Call, tol: Option<f64>) -> Option<Way> {
     let (n, note) = match enough(by) {
         Some(n) => (n, "enough for this tolerance"),
         None => {
+            let Some(n) = enough(default) else {
+                return Some(Settling::Never);
+            };
             options.push((param.name, default.to_string()));
-            (enough(default)?, "the default: the values always settle")
+            (n, "the default: the values always settle")
         }
     };
     for p in params {
@@ -808,7 +824,8 @@ fn settling(op: &Call, tol: Option<f64>) -> Option<Way> {
             (format!("--{} {value}", name.replace('_', "-")), python)
         })
         .unzip();
-    (!options.is_empty()).then(|| Way::new(&command.join(" "), &python.join(", "), note))
+    let way = Way::new(&command.join(" "), &python.join(", "), note);
+    (!options.is_empty()).then_some(Settling::With(way))
 }
 
 /// An identifier that is not a node of `graph`; with `of`, the number of the

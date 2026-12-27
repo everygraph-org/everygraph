@@ -365,8 +365,8 @@ fn every_operation_that_declares_converged_says_when_it_did_not() {
 
 /// The way forward of a run that did not converge is one with which this call does: the
 /// iterations that are enough for its damping and its tolerance, or the default damping where
-/// no number that the option takes is enough; both in the state of 64 bits. A tolerance
-/// within the rounding of that state has no way.
+/// no number that the option takes is enough; both in the state of 64 bits. For a
+/// tolerance within the rounding of that state there is none, and the warning says so.
 #[test]
 fn the_way_to_converge_follows_the_call() {
     for (damping, max_iter, tol, precision, ways) in [
@@ -403,6 +403,11 @@ fn the_way_to_converge_follows_the_call() {
         assert_eq!(warning.headline, "pagerank: not converged.");
         let said: Vec<&str> = warning.ways.iter().map(|w| w.command.as_str()).collect();
         assert_eq!(said, ways, "{damping} {max_iter} {tol} {precision}");
+        let never = "The tolerance is below what 64-bit numbers can reach here.";
+        let says = warning.why.iter().any(|line| line == never);
+        assert_eq!(says, ways.is_empty(), "{:?}", warning.why);
+        let python = not_converged(Surface::Python, &call, facts).unwrap().headline;
+        assert_eq!(python.ends_with(never), ways.is_empty(), "{python}");
     }
     // A tolerance of 0 asks for a number of iterations: they ran, and nothing is wrong.
     let call = everygraph_engine::call("pagerank", [("tol", Value::Real(0.0))]).unwrap();

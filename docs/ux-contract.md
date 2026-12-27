@@ -3445,7 +3445,8 @@ for ever, so it is the default damping. Below 1 it is `--max-iter N`, `enough fo
 tolerance`: the change after an iteration is at most the damping times the change before
 it, and `N` is the least number that is enough by that, rounded up to two digits. A run
 in the 32-bit state, whose rounding can move the values for ever, gets `--precision
-full` too. A tolerance within the rounding of 64 bits has no way: nothing is sure. A
+full` too. For a tolerance within the rounding of 64 bits there is none, and the warning
+says `The tolerance is below what 64-bit numbers can reach here.` A
 tolerance of 0 asks for a number of iterations and no more: every line says `100
 iterations, as asked`, nothing warns, and the document keeps `"converged": false`.
 
