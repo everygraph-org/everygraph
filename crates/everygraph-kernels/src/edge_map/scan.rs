@@ -3,7 +3,7 @@
 //! The scan drivers.
 
 use std::num::NonZeroUsize;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
 
@@ -214,6 +214,7 @@ impl<'s, 'g, S: Source> EdgeMap<'s, 'g, S> {
                 failed.map_or(Ok(()), Err)
             });
             give(&scratch, w);
+            self.passed(&task);
             result
         })
         .map(|sum| {
@@ -280,7 +281,7 @@ impl<'s, 'g, S: Source> EdgeMap<'s, 'g, S> {
         let backward = self.scans.fetch_add(1, Ordering::Relaxed) % 2 == 1 && self.alternate;
         self.run(out, backward, |starts, mut out, sums| {
             let task = span(starts);
-            self.with_slot(|Slot { reader, side }| {
+            let result = self.with_slot(|Slot { reader, side }| {
                 self.source.begin_task(reader, task.clone());
                 let (mut work, mut failed) = (Traversed::ZERO, None);
                 for (b, sum) in ranges(starts).zip(sums) {
@@ -339,7 +340,17 @@ impl<'s, 'g, S: Source> EdgeMap<'s, 'g, S> {
                 }
                 self.count(work);
                 failed.map_or(Ok(()), Err)
-            })
+            });
+            self.passed(&task);
+            result
         })
+    }
+
+    /// Tells the call's watch that a scan has passed the nodes of `task`: all their
+    /// entries, also those of the lists that its filter left out, so that a scan counts as
+    /// one pass, as in [`scans`](Self::scans).
+    fn passed(&self, task: &Range<u32>) {
+        let at = |v| self.source.entry_offset(v);
+        par::advance(at(task.end) - at(task.start));
     }
 }

@@ -454,6 +454,8 @@ impl<S: Source> Read<'_, '_, '_, '_, S> {
                 },
             )?;
         }
+        // A pass over both lists of a directed graph is one pass, as the entry counts it.
+        par::advance(source.entry_offset(nodes.end) - source.entry_offset(nodes.start));
         failed.map_or(Ok(()), Err)
     }
 }

@@ -94,6 +94,7 @@ mod real_graphs;
 mod registry;
 mod representations;
 mod sessions;
+mod stops;
 
 /// Every `step`-th graph of the oracle's CI corpus, generated, with the graph of 2^21
 /// sparse identifiers only where `large`: in a debug build it takes minutes, and it is the

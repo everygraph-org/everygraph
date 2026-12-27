@@ -38,6 +38,18 @@
 //! caller's (the planner's) choice, made once outside the kernel; tests use
 //! [`with_threads`] to run the same kernel at several thread counts in one process.
 //!
+//! # Stopping a call, and how far it is
+//!
+//! [`with_threads_until`] gives a call a [`Watch`], which another thread holds too: it
+//! asks the call to stop, and reads how many entries the call has read. Every function
+//! here that takes chunks looks at it before each chunk, and work that is not cut into
+//! chunks says what it read, with [`advance`], at least every 10^6 entries. A thread that
+//! finds the stop asked for unwinds, with a value that only [`with_threads_until`]
+//! catches, as salsa cancels a query: so no kernel has code for it, and what a call holds
+//! is given back as after a panic. A call without a watch is never stopped. A destructor
+//! starts no work in chunks: in a call that unwinds, to unwind again there would end the
+//! process.
+//!
 //! # Parallel writes without `unsafe`
 //!
 //! The core forbids `unsafe`, and the crates above it should not need it to write an
@@ -68,10 +80,14 @@
 //! the thread count. That order must never reach a result (DESIGN D14), so such code
 //! has to sort afterwards anyway. [`scatter`] writes the same order on every run.
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::memory::{Memory, MemoryError, MemoryKind};
 use crate::{MAX_ALLOCATION_BYTES, widen};
@@ -91,19 +107,123 @@ where
     R: Send,
     F: FnOnce() -> R + Send,
 {
+    on_pool(threads, None, f)
+}
+
+/// Runs `f` on a pool of `threads` threads made for the call, or on the calling thread
+/// without the `parallel` feature, each thread with `watch` when there is one.
+fn on_pool<R, F>(threads: NonZeroUsize, watch: Option<&Arc<Watch>>, f: F) -> Result<R, ThreadsError>
+where
+    R: Send,
+    F: FnOnce() -> R + Send,
+{
     #[cfg(feature = "parallel")]
     {
+        let watch = watch.cloned();
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads.get())
+            .start_handler(move |_| WATCH.set(watch.clone()))
             .build()
             .map_err(|e| ThreadsError(e.to_string()))?;
         Ok(pool.install(f))
     }
     #[cfg(not(feature = "parallel"))]
     {
+        /// Gives the thread the watch it had, also when the call unwinds.
+        struct Before(Option<Arc<Watch>>);
+        impl Drop for Before {
+            fn drop(&mut self) {
+                WATCH.set(self.0.take());
+            }
+        }
         let _ = threads;
+        let _before = Before(WATCH.replace(watch.cloned()));
         Ok(f())
     }
+}
+
+/// What two threads share of a call that one of them runs ([`with_threads_until`]):
+/// the other asks it to stop, and reads how far it is.
+#[derive(Debug, Default)]
+pub struct Watch {
+    stop: AtomicBool,
+    read: AtomicU64,
+}
+
+impl Watch {
+    /// Asks the call to stop at its next chunk. It cannot be taken back.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the call was asked to stop.
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// The entries of lists that the call has read so far ([`advance`]).
+    #[must_use]
+    pub fn read(&self) -> u64 {
+        self.read.load(Ordering::Relaxed)
+    }
+}
+
+thread_local! {
+    /// The watch of the call whose work this thread does.
+    static WATCH: RefCell<Option<Arc<Watch>>> = const { RefCell::new(None) };
+}
+
+/// What a thread of a stopped call unwinds with.
+struct Unwound;
+
+/// A call that was asked to stop, and did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stopped;
+
+/// [`with_threads`], until `watch` asks the call to stop: `f` then ends at its next chunk
+/// on each thread, and what it made is dropped. A panic of `f` goes on.
+///
+/// Where a panic ends the process instead of unwinding, so does a stop.
+///
+/// # Errors
+///
+/// [`ThreadsError`] as [`with_threads`]; within, [`Stopped`] if the stop was asked for
+/// before `f` returned.
+pub fn with_threads_until<R, F>(
+    threads: NonZeroUsize,
+    watch: &Arc<Watch>,
+    f: F,
+) -> Result<Result<R, Stopped>, ThreadsError>
+where
+    R: Send,
+    F: FnOnce() -> R + Send,
+{
+    // What `f` shares with its caller is what a panic of `f` would leave it.
+    match catch_unwind(AssertUnwindSafe(|| on_pool(threads, Some(watch), f))) {
+        Ok(Ok(_)) if watch.stopped() => Ok(Err(Stopped)),
+        Ok(done) => Ok(Ok(done?)),
+        Err(unwound) if unwound.is::<Unwound>() => Ok(Err(Stopped)),
+        Err(panic) => resume_unwind(panic),
+    }
+}
+
+/// Leaves the call if it was asked to stop.
+fn check() {
+    if WATCH.with_borrow(|w| w.as_ref().is_some_and(|w| w.stopped())) {
+        resume_unwind(Box::new(Unwound));
+    }
+}
+
+/// The call has read `entries` more entries of its lists: counted in its [`Watch`], if it
+/// has one, which it then obeys as it does before a chunk.
+pub fn advance(entries: u64) {
+    WATCH.with_borrow(|w| {
+        if let Some(watch) = w {
+            watch.read.fetch_add(entries, Ordering::Relaxed);
+        }
+    });
+    check();
 }
 
 /// Runs `f` on the call's pool: the current one inside [`with_threads`], else a pool of
@@ -168,7 +288,10 @@ where
     F: Fn(Range<usize>) + Send + Sync,
 {
     let chunks = chunk_count(len, grain);
-    let call = |chunk| f(chunk_range(chunk, len, grain));
+    let call = |chunk| {
+        check();
+        f(chunk_range(chunk, len, grain));
+    };
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
@@ -194,7 +317,10 @@ where
     F: Fn(Range<usize>) -> T + Send + Sync,
 {
     let chunks = chunk_count(len, grain);
-    let call = |chunk| f(chunk_range(chunk, len, grain));
+    let call = |chunk| {
+        check();
+        f(chunk_range(chunk, len, grain))
+    };
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
@@ -203,35 +329,6 @@ where
     #[cfg(not(feature = "parallel"))]
     {
         (0..chunks).map(call).collect()
-    }
-}
-
-/// The vector `[f(0), f(1), …, f(len - 1)]`, its elements computed in parallel in chunks
-/// of `grain`, each chunk writing its own part of the vector.
-///
-/// For per-node state that `SegVec` cannot hold (atomics): a sequential fill of a large
-/// vector is a single-threaded pass over memory that a parallel kernel then waits for.
-/// The vector is allocated here, outside any [`MemoryAccountant`](crate::MemoryAccountant):
-/// the caller reserves `len * size_of::<T>()` bytes first and keeps the reservation next
-/// to it (CONTRIBUTING.md, "The allocation rule").
-pub fn collect<T, F>(len: usize, grain: NonZeroUsize, f: F) -> Vec<T>
-where
-    T: Send,
-    F: Fn(usize) -> T + Send + Sync,
-{
-    #[cfg(feature = "parallel")]
-    {
-        use rayon::prelude::*;
-        (0..len)
-            .into_par_iter()
-            .with_min_len(grain.get())
-            .map(f)
-            .collect()
-    }
-    #[cfg(not(feature = "parallel"))]
-    {
-        let _ = grain;
-        (0..len).map(f).collect()
     }
 }
 
@@ -246,7 +343,10 @@ where
     T: Send,
     F: Fn(usize, &mut [T]) + Send + Sync,
 {
-    let call = |(chunk, slice): (usize, &mut [T])| f(chunk * grain.get(), slice);
+    let call = |(chunk, slice): (usize, &mut [T])| {
+        check();
+        f(chunk * grain.get(), slice);
+    };
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
@@ -395,6 +495,7 @@ pub(crate) fn ranges_mut<D, O, F>(
         .checked_mul(grain)
         .filter(|&boundary| boundary < end);
     let Some(boundary) = boundary else {
+        check();
         let mut rest = data;
         let mut at = start;
         for k in 0..ranges {
