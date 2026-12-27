@@ -303,7 +303,7 @@ pub(crate) fn text(asked: &Asked, limits: Limits, e: TextError) -> Failure {
 /// ledger refused is a refusal at a checkpoint: the build has started (P-22). `in_memory`
 /// says that its scratch is held there (P-18).
 pub(crate) fn build(asked: &Asked, limits: Limits, in_memory: bool, e: BuildError) -> Failure {
-    if let Some(message) = message::invalid_input(&e, asked) {
+    if let Some(message) = message::invalid_input(&e, asked, limits.0) {
         return Failure::of(message, INVALID);
     }
     match e {

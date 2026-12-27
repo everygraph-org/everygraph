@@ -133,7 +133,7 @@ fn messages() -> Vec<message::Message> {
     }
     let asked = asked();
     out.extend(refused_inputs().iter().map(|e| {
-        message::invalid_input(e, &asked).unwrap_or_else(|| panic!("{e} is of the input"))
+        message::invalid_input(e, &asked, u64::MAX).unwrap_or_else(|| panic!("{e} is of the input"))
     }));
     out
 }
@@ -499,7 +499,7 @@ fn a_refused_input_has_a_way_forward_that_can_be_typed() {
     let call = "eg.read(\"my data/calls.csv\", weight=\"minutes\", time=3, ";
     let end = ", threads=2, memory=\"8GB\", temp_dir=\"tmp\", overwrite=True)";
     for e in refused_inputs() {
-        let message = message::invalid_input(&e, &asked).unwrap();
+        let message = message::invalid_input(&e, &asked, u64::MAX).unwrap();
         assert!(!message.ways.is_empty(), "{e}");
         let texts = (message.why.iter()).chain([&message.headline]);
         for text in texts.chain(message.ways.iter().map(|way| &way.command)) {
@@ -520,7 +520,7 @@ fn a_refused_input_has_a_way_forward_that_can_be_typed() {
             "rows", 2, 1,
         ))),
     ] {
-        assert!(message::invalid_input(&not_of_the_input, &asked).is_none());
+        assert!(message::invalid_input(&not_of_the_input, &asked, u64::MAX).is_none());
     }
 }
 
@@ -663,12 +663,12 @@ fn a_suggested_command_is_read_by_a_shell_as_it_was_meant() {
         // The commands that convert a file do convert it.
         std::fs::write(file, "1 2\r").unwrap();
         let mac = TextError::Format(Format::CarriageReturns, Compression::None);
-        let message = message::invalid_input(&BuildError::Text(mac), &read).unwrap();
+        let message = message::invalid_input(&BuildError::Text(mac), &read, u64::MAX).unwrap();
         words(&one(&message.ways));
         assert_eq!(std::fs::read("NEW").unwrap(), b"1 2\n", "{message:?}");
         std::fs::write(file, b"\xff\xfe1\0 \x002\0").unwrap();
         let utf16 = TextError::Format(Format::Utf16, Compression::None);
-        let message = message::invalid_input(&BuildError::Text(utf16), &read).unwrap();
+        let message = message::invalid_input(&BuildError::Text(utf16), &read, u64::MAX).unwrap();
         words(&one(&message.ways));
         assert_eq!(std::fs::read("NEW").unwrap(), b"1 2", "{message:?}");
     }

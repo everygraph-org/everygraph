@@ -196,11 +196,14 @@ pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
     )
 }
 
-/// How the text that is `asked` for is read, by its first lines; `None` when they refuse it.
-/// What that holds is given back before it returns.
-pub(crate) fn settled(asked: &Asked) -> Option<Layout> {
-    let memory = Memory::from(Arc::new(Budget::new(opening(0))));
-    let prepared = prepare(asked, &memory).ok()?;
+/// How the text that is `asked` for, which a call of `budget` bytes opened before, is read, by
+/// its first lines; `None` when they refuse it. What that holds is given back before it
+/// returns.
+pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Layout> {
+    let memory = Memory::from(Arc::new(Budget::new(opening(budget))));
+    let mut again = asked.clone();
+    again.text.opened_before = true;
+    let prepared = prepare(&again, &memory).ok()?;
     Some(prepared.reader.layout().clone())
 }
 

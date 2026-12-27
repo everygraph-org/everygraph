@@ -1115,6 +1115,28 @@ fn until_it_completes(dir: &Path, args: &[&str]) -> (Vec<(serde_json::Value, Str
     }
 }
 
+/// The ways of a refused read are those of the same rows with a small window: each is tried
+/// in the budget of the read, and not in a smaller one that does not hold the window.
+#[test]
+fn a_refused_zstd_with_a_large_window_has_its_ways() {
+    let dir = dir("ingest", "refused-window");
+    let text = format!("{}x,y\n", "1,2\n".repeat(30_000));
+    let said = [7, 16, 17].map(|window: u8| {
+        let mut frame = zstd(text.as_bytes(), 40 << 20);
+        frame[5] = window << 3;
+        std::fs::write(dir.join("e.csv.zst"), frame).unwrap();
+        let out = run(&dir, &["ingest", "e.csv.zst"]);
+        assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+        let said = stderr(&out);
+        said[said.find("error: ").unwrap()..].to_owned()
+    });
+    for way in ["--skip-invalid", "--ids string"] {
+        assert!(said[0].contains(way), "{}", said[0]);
+    }
+    assert_eq!(said[0], said[1]);
+    assert_eq!(said[0], said[2]);
+}
+
 /// The plan of a compressed input counts what decompresses its first frames. One whose
 /// later frame has the largest window that zstd takes by default, 128 MiB, is refused where
 /// that frame starts, and completes at the budget named there, whatever its threads (P-22):

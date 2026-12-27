@@ -98,11 +98,11 @@ fn again(what: &str) -> Way {
     )
 }
 
-/// Why the build that was `asked` for refuses its input, `e`, on both surfaces; `None` for an
-/// error that is not of the input: the budget, the disk, the scratch.
+/// Why the build that was `asked` for in `budget` bytes refuses its input, `e`, on both
+/// surfaces; `None` for an error that is not of the input: the budget, the disk, the scratch.
 #[must_use]
-pub fn invalid_input(e: &BuildError, asked: &Asked) -> Option<Message> {
-    let read = Read::of(asked, e);
+pub fn invalid_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> {
+    let read = Read::of(asked, budget, e);
     Some(match e {
         BuildError::Text(TextError::Budget(_) | TextError::Read(_)) => return None,
         BuildError::Text(e) => read.text(e),
@@ -116,6 +116,8 @@ pub fn invalid_input(e: &BuildError, asked: &Asked) -> Option<Message> {
 /// A read that its input refuses: what the messages name of it.
 struct Read<'a> {
     asked: &'a Asked,
+    /// The budget of the call, in which each way forward is tried.
+    budget: u64,
     /// The file, as text shows it.
     file: String,
     /// How it was read; `None` where the refusal came before that was settled.
@@ -123,15 +125,17 @@ struct Read<'a> {
 }
 
 impl<'a> Read<'a> {
-    fn of(asked: &'a Asked, e: &BuildError) -> Self {
+    fn of(asked: &'a Asked, budget: u64, e: &BuildError) -> Self {
         let layout = match e {
             BuildError::Text(
                 TextError::NotATable { layout, .. } | TextError::FractionOfTime { layout, .. },
             ) => Some(Layout::clone(layout)),
-            _ => settled(asked),
+            BuildError::Text(TextError::Format(..)) => None,
+            _ => settled(asked, budget),
         };
         Self {
             asked,
+            budget,
             file: printable(&asked.path.display().to_string()),
             layout,
         }
@@ -143,7 +147,7 @@ impl<'a> Read<'a> {
     fn changed_to(&self, change: impl FnOnce(&mut Asked)) -> Option<String> {
         let mut asked = self.asked.clone();
         change(&mut asked);
-        let then = settled(&asked)?;
+        let then = settled(&asked, self.budget)?;
         let table = |l: &Layout| (l.source, l.target, l.header.is_some());
         let same = (self.layout.as_ref()).is_none_or(|layout| table(layout) == table(&then));
         same.then(|| asked.again())
@@ -852,8 +856,8 @@ pub fn parquet(surface: Surface, file: &str) -> Message {
 pub fn names_not_utf8(graph: &str, input: &str) -> Message {
     let reason = "some of its names are not UTF-8, and a table holds text in UTF-8: two names \
                   could become one";
-    let convert = format!("iconv -f LATIN1 -t UTF-8 {} > NEW", text::shell_word(input));
-    let way = Way::phrase(&convert, "for a text in Latin-1; then read NEW");
+    let convert = format!("convert {input} to UTF-8, then read it again");
+    let way = Way::phrase(&convert, "");
     super::unsupported(Surface::Command, "export", graph, reason, vec![way])
 }
 

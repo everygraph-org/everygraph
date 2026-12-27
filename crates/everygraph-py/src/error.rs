@@ -208,7 +208,7 @@ pub(crate) fn write(asked: &Asked, budget_bytes: u64, in_memory: bool, e: WriteE
 /// A reservation that the ledger refused is a refusal at a checkpoint: the build has
 /// started (`docs/ux-contract.md` P-22).
 fn build(asked: &Asked, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fail {
-    if let Some(message) = message::invalid_input(&e, asked) {
+    if let Some(message) = message::invalid_input(&e, asked, budget_bytes) {
         return document(&message);
     }
     match e {

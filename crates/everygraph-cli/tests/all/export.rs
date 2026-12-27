@@ -184,9 +184,10 @@ fn an_export_of_names_that_are_not_utf_8_is_refused() {
             "{said}"
         );
         assert!(
-            said.contains("iconv -f LATIN1 -t UTF-8 ") && said.ends_with("Nothing was changed.\n"),
+            said.contains("convert ") && said.contains(" to UTF-8, then read it"),
             "{said}"
         );
+        assert!(said.ends_with("Nothing was changed.\n"), "{said}");
         assert!(!dir.join(name).exists());
     }
 }
