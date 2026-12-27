@@ -2457,7 +2457,8 @@ request holds the command and its output.
 - **`PASS_TASKS` of a node set** (`kernels/src/edge_map/node.rs`). 2^14 nodes a task
   gave SSSP on web-google at 16 threads 0.76 of the time of 2^18 (PR #662; § F2-25).
 - **`SLOTS` of a community table** (`community/src/table.rs`): 2^16, of which half hold
-  keys. Flat from there up, slower below (ADR 0015, third amendment).
+  keys. Twice and four times as many count as faster on none of 19 graphs, but on
+  ldbc-graph500-22 with the pieces of before (ADR 0015, third amendment).
 - **`WHOLE`, `PIECE` and `TASK` of the quotient graph** (`community/src/table.rs`,
   `shared.rs`, `aggregate.rs`): 2^18, 2^13 and 2^14 entries, by counts (#1080). The entries
   of the busiest thread against the mean, in the pass that builds a quotient graph, when each

@@ -350,19 +350,27 @@ com-orkut and rmat-20-a570 at 1 and 16 threads) or on a quiet host (the rest).
   of the third on rmat-20-a570, and 3.3 and 17.4 % of the second and third on com-friendster.
 
 - *The entries of the busiest thread against the mean,* in the pass that builds each of the
-  first three quotient graphs, before → after (medians of 7 runs):
+  first three quotient graphs, before → after (medians of 7 runs). The rows of 32 threads are
+  from tasks of 2^16 entries and pieces of 2^15, which gave 1.22, 1.40 and 1.43 on web-google
+  and 1.14, 1.27 and 1.25 on com-orkut at 16.
 
   | Graph, threads | First | Second | Third |
   |---|---|---|---|
-  | web-google, 16 | 5.52 → 1.22 | 3.42 → 1.40 | 5.87 → 1.43 |
+  | web-google, 16 | 5.52 → 1.17 | 3.42 → 1.13 | 5.87 → 1.42 |
+  | com-orkut, 16 | 7.49 → 1.12 | 5.23 → 1.12 | 3.68 → 1.17 |
   | web-google, 32 | 7.24 → 1.36 | 6.84 → 1.86 | 11.73 → 2.86 |
-  | com-orkut, 16 | 7.49 → 1.14 | 5.23 → 1.27 | 3.68 → 1.25 |
   | com-orkut, 32 | 7.55 → 1.19 | 8.34 → 1.63 | 5.92 → 1.40 |
 
-  com-friendster has 1.07, 1.09 and 1.22 after, at 16 threads (one run). What is left is the
-  size of the tasks: a small quotient graph has few, and the third of web-google gives the
-  same ratio in every run. How the tasks are handed out does not matter here: in rayon's groups,
-  as in this table, or one at a time, as now, the ratios are the same within 0.07.
+  The sizes of the tasks and pieces alone would give at most 1.08 at 16 threads on these six,
+  if each went to the thread that is free first (FINDINGS § K). The rest is most likely
+  threads that begin late, which was not measured: it is largest where the pass is shortest,
+  and the third of web-google has 0.7 M entries, 43,000 for a thread. com-friendster had 1.07, 1.09
+  and 1.22 with the sizes of before, at 16 threads (one run).
+- *The time with these sizes* against tasks of 2^16 entries and pieces of 2^15 (16 threads on
+  8 cores of their own, paired rounds): 0.91 on ldbc-graph500-22 and 0.94 on rmat-20-a570 in
+  11 rounds, 0.94 and 0.97 in 21 new ones, where the second does not pass the rule of the last
+  point below; within 2.5 % on com-orkut, com-youtube, web-google, com-livejournal,
+  ego-facebook, roadnet-ca and sx-stackoverflow.
 - *Time and work* against the tables of before (A) and against a table for each worker that
   starts small and grows with the keys it finds (B). The times are medians of paired ratios:
   11 pairs at 16 threads (com-orkut 7, com-friendster 2), 5 at one (com-orkut 3). They are from
@@ -392,7 +400,7 @@ com-orkut and rmat-20-a570 at 1 and 16 threads) or on a quiet host (the rest).
 - *One pass or two* (counts, 14 graphs at 16 threads in a budget of 14 GB): one pass builds the
   first quotient graph of each. Two passes build only the second of rmat-20-a570, rmat-20-a450
   and ldbc-graph500-22, which has 0.77, 0.98 and 0.70 of the entries of the first; no other has
-  more than 0.54. There the count on rmat-20-a570 has encoded 85 % of the rows when it meets
+  more than 0.54. There the count on rmat-20-a570 has encoded about 85 % of the rows when it meets
   the first task without room, about 1.8 of the 38.6 G instructions of the run. To keep the
   tasks that fit and build only the others again would spare them, with a third way to write
   a row; it was not built.
@@ -400,25 +408,18 @@ com-orkut and rmat-20-a570 at 1 and 16 threads) or on a quiet host (the rest).
   threads, the ledger's peak is 27.7 GB, against 32.5 to 33.9 of A and 25.3 of B. In the
   budget above it is 17.2 GB.
 
-- *`T` is flat from 2^15 keys up,* and slower below on the graphs whose rows are wide (16
-  threads, median of 5 to 7 paired ratios against 2^15 keys; "none" was not run):
-
-  | Graph | 2^12 | 2^13 | 2^14 | 2^16 | 2^17 |
-  |---|---|---|---|---|---|
-  | ego-facebook | 1.00 | 0.97 | 0.99 | 0.97 | 1.00 |
-  | com-youtube | 1.48 | 1.19 | 1.09 | 0.93 | 0.98 |
-  | web-google | 1.09 | 0.82 | 0.81 | 0.88 | 0.96 |
-  | com-livejournal | 1.32 | 1.13 | 1.11 | 1.48 | 1.26 |
-  | com-orkut | 1.21 | 1.28 | 1.14 | 1.15 | 1.01 |
-  | rmat-20-a570 | 1.62 | 1.27 | 1.13 | 0.91 | 0.93 |
-  | rmat-20-a450 | none | 1.08 | 1.13 | 1.02 | 0.97 |
-  | rmat-20-a700 | none | 2.16 | 1.31 | 1.09 | 1.00 |
-  | ldbc-graph500-22 | none | 1.94 | 1.43 | 1.04 | 0.85 |
-  | path-1m | none | 1.12 | 0.86 | 0.94 | 0.91 |
-
-  These are from a loaded host, where a single ratio moves by 0.2 and more: the ratio of the
-  shortest times of com-livejournal at 2^16 keys is 0.87, where the median of the pairs is
-  1.48.
+- *`T` is flat from 2^15 keys up* (16 threads on 8 cores of their own, paired rounds with a
+  copy of the first arm). An arm counts when its median is off by more than 3 % and a sign
+  test of its pairs has p ≤ 0.02, in 11 rounds and again in 21 new ones. Tables of 2^16 and
+  2^17 keys against 2^15 on 19 graphs of the validation matrix: on 18 the medians are between
+  0.95 and 1.05, and none counts; on ldbc-graph500-22 they are 0.94 and 0.93 in the new
+  rounds, and count. That was with tasks of 2^16 entries and pieces of 2^15, where one thread
+  held 1.8 times the mean of its second quotient graph. With the sizes above, 2^16 keys count
+  on none of five graphs with wide rows: ldbc-graph500-22 0.96 (9 of 11 rounds, p 0.07),
+  rmat-20-a570 1.00, com-orkut 0.99, com-livejournal 1.00, sx-stackoverflow 0.97 (9 of 11,
+  p 0.07; its copy 0.98). So the smaller table stays: 1.3 MB a thread, not 2.6. Smaller ones
+  were run on a loaded host only: 2^14 and 2^13 keys took 1.43 and 1.94 of the time on
+  ldbc-graph500-22, and 1.31 and 2.16 on rmat-20-a700.
 
 **Rejected.** *A table that grows with the keys it finds, with no second phase* (B above): it
 is less code, but it is slower than A on every graph, a worker still holds the largest row it
