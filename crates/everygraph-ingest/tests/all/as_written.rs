@@ -565,7 +565,7 @@ fn a_time_is_read_as_it_is_written_or_in_the_unit_given() {
         (
             &["9223372036854775807", "9223372036854775808"],
             None,
-            read(Times::Numbers, &[i64::MAX], &[ProblemKind::OutsideI64]),
+            read(Times::Numbers, &[i64::MAX], &[ProblemKind::TimeOutsideI64]),
         ),
         (
             &["1", "9223372036854775807"],
