@@ -144,7 +144,7 @@ fn results(g: &Lists, threads: usize) -> Results {
                 numbered.largest,
                 u64::from(counted.first().copied().unwrap_or(0))
             );
-            let core = kcore(&plan, &memory).unwrap();
+            let core = kcore(&plan, false, &memory).unwrap();
             let degree = degrees(&plan, &memory, Loop::Twice).unwrap();
             Results {
                 labels: plain(labels),

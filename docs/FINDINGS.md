@@ -2381,13 +2381,75 @@ request holds the command and its output.
 - **Triangles by rank, not by id** (`kernels/src/triangles.rs`). Ranks take 19% fewer
   instructions and 15% fewer cycles on orkut at 16 threads (`perf stat`, the pull
   request of #51).
-- **`SKEW` of the triangle intersection** (`kernels/src/triangles.rs`): 32, not
-  measured.
+- **`BLOCKS` and `SKEW` of the triangle intersection** (`kernels/src/triangles.rs`).
+  Branches guessed wrong, 8 threads, raw arrays, the merge node by node → blocks of 4 nodes
+  where both lists hold 16: com-orkut 5,002 → 1,458 M, rmat-20-a570 1,518 → 410 M,
+  com-livejournal 492 → 306 M. Short lists pay for the blocks: from 8 nodes, com-orkut has
+  1,266 M and web-google, whose misses do not fall, takes 5 % more instructions; from 16,
+  1 % (`perf stat`, PR #1088). com-livejournal and com-orkut take 13 % and 6 % more
+  instructions on 1 thread and miss 35 % and 65 % fewer branches. Time of the whole count over
+  the kernel before the blocks, 1 thread, on half of a loaded host: com-orkut 0.76 (0.69 to
+  0.95; that kernel against its own copy spreads from 0.81 to 1.18), com-livejournal 0.85,
+  roadnet-ca 0.92, dblp-author-paper and usa-road-d-usa 0.98, web-google 1.05 (its own copy
+  1.04). A `SKEW` of 16 against 32 takes 6 % fewer instructions on
+  rmat-20-a570 and misses 2 % more; elsewhere the two differ by 2 % at most. Time on 16
+  threads, quiet host, blocks from 16 nodes over the merge (medians of 4 turns): com-orkut
+  0.74, rmat-20-a570 0.69, com-livejournal 0.89, five others 0.97 to 1.01; from 4 and 8
+  nodes level. On 1 thread (2 turns) web-google and dblp-author-paper pay 2 %. A `SKEW` of 8,
+  16 and 32 is level on the eight graphs, 64 loses 4 % on rmat-20-a570; on twitter-sym 8,
+  32 and 64 take 55.4, 55.9 and 56.4 s (medians of 4 counts; 16 was not run there).
 - **One exact sum per worker in `PageRank`** (`kernels/src/pagerank.rs`). One per
   reduction block cost 4% of the time on orkut (interleaved A/B, PR #339).
 - **`LONG` of k-core** (`kernels/src/kcore.rs`). On twitter-sym a limit of 1,024 entries
   gave 11,741 subrounds against 2,185 without one, and a slower peel than 16 parts
   (counters and an interleaved A/B, PR #291).
+- **`FUSE` and `BATCH` of SSSP** (`kernels/src/sssp.rs`), raw arrays. Joined without a
+  bound, the rounds of dblp-author-paper relax 395 M entries for 216 M, since one round
+  holds most of the graph. Bounds of 1,024 / 4,096 / 16,384 nodes a worker, 16 threads, quiet
+  host, time over the kernel that joins only rounds of up to 1,024 nodes (medians of 5
+  turns): usa-road-d-usa 0.57 / 0.50 / 0.51, roadnet-ca 0.71 / 0.68 / 0.68, web-google 0.83
+  for each, com-livejournal 0.90 / 0.92 / 0.93, com-orkut 0.98 / 0.99 / 0.99,
+  dblp-author-paper 1.04 / 1.10 / 1.09. So 1,024: it has the least harm. Rounds at 1 thread,
+  before and with 1,024: roadnet-ca 715 → 687, usa-road-d-usa 7,944 → 7,049, web-google
+  170 → 163, com-livejournal 247 → 240. A worker that relaxes a node at once and not in
+  groups of 64 takes 6 % more instructions on roadnet-ca. Two rules by the exact size of the
+  round were tried with 4,096: rounds of more than 65,536 nodes, or of more than n / 64, are
+  not joined. Both lose to 1,024 alone on dblp-author-paper (1.13 and 1.12), com-livejournal,
+  web-google and com-orkut, and gain on usa-road-d-usa only (0.53) (PR #1088).
+- **The loop of SSSP** (`kernels/src/sssp.rs`), dblp-author-paper, 1 thread, instructions of
+  a search over four sources. A call for each node lowered, and a set's `insert`, whose
+  result nobody reads, take 7,759 M; inlined, and with `add`, 7,506 M; the kernel before
+  7,511 M. The entries depend on the source: over 16 sources drawn at random, 2,502 M before
+  and 2,480 M now, from 8 % fewer to 7 % more for one source (counts). Time over the kernel
+  before, 1 thread, on half of a loaded host (medians of 3 turns): 0.97 over the 16 sources,
+  which were drawn after a loss was seen on three others, and 1.14 over those; one source
+  gains 13 % and another loses 18 %, since the order of a search sets how many entries it
+  reads again. usa-road-d-usa and web-google 0.95. 16 threads (9 turns): usa-road-d-usa 0.68,
+  web-google 0.91, dblp-author-paper 1.00 and 1.02 (PR #1088).
+- **`SMALL` of SSSP** (`kernels/src/sssp.rs`), with `FUSE` at 1,024. Rounds at 1 thread when
+  no round relaxes its nodes at once → rounds of up to 1,024 nodes do: roadnet-ca 1,225 →
+  687, with 1 % more entries, web-google 229 → 163, with the same. Up to 4,096 nodes gives
+  689 and 163 rounds, and 1 % more entries again on roadnet-ca (counts, PR #1088).
+- **`QUEUES` of SSSP** (`kernels/src/sssp.rs`): 64, not measured; twice the threads of the
+  reference host. They cost 4 bytes a node at the most, and 1 MiB.
+- **No pass for the marks of `Buckets`** (`kernels/src/edge_map/buckets.rs`). A node put in
+  its bucket as its key changes gives SSSP 2 to 10 % fewer instructions than marks that the
+  next `pop` applies: roadnet-ca, web-google, rmat-20-a570 (PR #1088).
+- **No pass for the loops in k-core** (`kernels/src/kcore.rs`). Without the pass over the
+  lists, on the compressed file: 9 % fewer instructions on roadnet-ca, 10 % on web-google,
+  15 % on rmat-20-a570. A peel that takes any graph as one without loops, and goes back when
+  it meets one, was tried: with one loop in the last round of roadnet-ca it took 78 % more.
+  Hence the record of the file chooses. Time over the kernel with the pass, quiet host, raw
+  arrays, eight graphs: 0.86 to 0.92 on 16 threads (5 turns), 0.86 to 0.98 on 1 (3 turns)
+  (PR #1088).
+- **`REST` of the strong components** (`kernels/src/scc.rs`). Instructions, 1 thread, raw
+  arrays, rounds alone → the rest by one thread: web-Google with its directions 2,291 →
+  1,219 M, roadnet-ca with 30 % one-way streets 3,674 → 1,758 M, sx-stackoverflow 4,014 →
+  2,196 M; Tarjan alone 250, 311 and 1,452 M. The whole graph, a half and a quarter are
+  equal; at an eighth web-Google takes a round more, 1,651 M. Time on 16 threads, quiet host,
+  over the rounds alone (medians of 6 turns): 0.70, 0.64 and 0.76 at a quarter, the same at
+  a half within 2 %, and web-Google 12 % slower at an eighth than at a quarter. A quarter is
+  taken since the most that its copy may hold is half as much (PR #1088).
 - **`RUN_ENTRIES` of a frontier run** (`kernels/src/edge_map/mod.rs`): `frontier` on
   orkut, 300 nodes per call (PR #291).
 - **`TASK_WORDS` of a node set** (`kernels/src/edge_map/node.rs`): 32. One round of BFS

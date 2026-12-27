@@ -10,7 +10,9 @@ It prints `dev` and `main`, the merge lock, the open pull requests with their re
 state, the held crates and locks (tools/start.sh --list), the first ready issues of each
 milestone, what is wrong in the plan itself, the long-run queue with the age of each job it
 runs by the cadence (docs/checks.md, "When each check runs") and of the sweep, what is red
-now, and the open defects (CLAUDE.md § 4), each with its age. Red now: the reporter
+now, the open defects (CLAUDE.md § 4), each with its age, and the memory of this host
+(Linux): the hard limits of what runs, added up against EVERYGRAPH_MEMORY, and each process
+of ours above 2 GiB that has no limit. Red now: the reporter
 issues and the cadence jobs whose last result on dev failed (open until an `ok` run), each
 with its owner, the holder of a crate that its text names (the reporter issue's body, the
 failing lines of the job's log), or UNOWNED. The open defects: the red items and the open
@@ -47,6 +49,7 @@ REPORTER = re.compile(r"^[^:]+: .+ (failed|did not reach its tests)$")
 FAILURE = re.compile(r"^\s*(?:FAIL|TIMEOUT|SIG[A-Z]+) \[|^MISSED |^\s*thread '.*' panicked at ")
 DAY = 86400
 LATER = "later"
+GIB = 1 << 30
 
 
 def gh_json(*argv: str):
@@ -178,6 +181,59 @@ def longrun_dir() -> pathlib.Path | None:
     if os.environ.get("EVERYGRAPH_DATA"):
         return pathlib.Path(os.environ["EVERYGRAPH_DATA"]).parent / "scratch" / "longrun"
     return None
+
+
+def host_memory() -> int | None:
+    """EVERYGRAPH_MEMORY in bytes, from the environment or from .env.local of the main checkout."""
+    text = os.environ.get("EVERYGRAPH_MEMORY", "")
+    if not text:
+        common = run("git", "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        local = pathlib.Path(common).parent / ".env.local"
+        found = re.search(r"^EVERYGRAPH_MEMORY=(\S+)", local.read_text(), re.M) if local.exists() else None
+        text = found[1] if found else ""
+    size = re.fullmatch(r"(\d+)G", text)
+    return int(size[1]) * GIB if size else None
+
+
+def memory(total: int | None, ours: list[pathlib.Path], proc: pathlib.Path = pathlib.Path("/proc"),
+           cgroups: pathlib.Path = pathlib.Path("/sys/fs/cgroup")) -> list[str]:
+    """The limits (`MemoryMax`) of the groups that hold a process of ours, added up, and the
+    processes of ours above 2 GiB in no group with a limit. Ours: the program or its directory
+    is under one of the paths OURS. The shared cache's server stays in the scope of the command
+    that started it, so it holds no limit open; a session of an agent is no run."""
+    limits: dict[pathlib.Path, int] = {}
+    free = []
+    for p in proc.iterdir() if proc.is_dir() else ():
+        if not p.name.isdigit():
+            continue
+        try:
+            exe, cwd = os.readlink(p / "exe"), os.readlink(p / "cwd")
+            group = (p / "cgroup").read_text().strip().split("::", 1)[1].lstrip("/")
+            rss = re.search(r"^VmRSS:\s+(\d+) kB", (p / "status").read_text(), re.M)
+            command = (p / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+        except (OSError, IndexError):  # another user's, or gone
+            continue
+        if pathlib.Path(exe).name in ("sccache", "claude") or not any(
+                pathlib.Path(x).is_relative_to(o) for x in (exe, cwd) for o in ours):
+            continue
+        held = {}
+        for g in [pathlib.Path(group), *pathlib.Path(group).parents]:
+            try:
+                held[g] = int((cgroups / g / "memory.max").read_text())
+            except (OSError, ValueError):  # the root has none; "max"
+                continue
+        if held:
+            outer = list(held)[-1]
+            limits[outer] = held[outer]
+        elif rss and int(rss[1]) * 1024 > 2 * GIB:
+            free.append((int(rss[1]) * 1024, p.name, command))
+    if not proc.is_dir() or not cgroups.is_dir():
+        raise Failed("no /proc or no cgroups on this system")
+    each = sorted((x for x in limits.values() if x >= GIB), reverse=True)  # a test's own are small
+    above = f" of {total / GIB:.0f}G" + (" - ABOVE THE HOST" if sum(each) > total else "") if total else ""
+    return ([f"  limits: {' + '.join(f'{x / GIB:.0f}G' for x in each) or '0G'} = {sum(each) / GIB:.0f}G{above}"]
+            + [f"  NO LIMIT: pid {pid}, {size / GIB:.1f}G: {command[:100]}"
+               for size, pid, command in sorted(free, reverse=True)])
 
 
 def job_key(job: str) -> str:
@@ -483,6 +539,11 @@ def screen(get: dict, now: dt.datetime) -> list[str]:
         nodes = get["correctness"]()["data"]["repository"]["issues"]["nodes"]
         return defects(red(), correctness_boxes(nodes, owner, now))
 
+    def the_memory():
+        ours = [ROOT, *(pathlib.Path(os.environ[x]) for x in ("EVERYGRAPH_SCRATCH", "EVERYGRAPH_MERGE_WT")
+                        if os.environ.get(x))]
+        return memory(host_memory(), ours)
+
     return [line for title, make in (
         ("dev and main", branches),
         ("merge lock", merge_lock),
@@ -494,6 +555,7 @@ def screen(get: dict, now: dt.datetime) -> list[str]:
         ("sweep", the_sweep),
         ("red now", the_red),
         ("open defects", open_defects),
+        ("memory of this host", the_memory),
     ) for line in part(title, make)]
 
 

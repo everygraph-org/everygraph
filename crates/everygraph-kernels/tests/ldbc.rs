@@ -32,6 +32,7 @@ use everygraph_kernels::pagerank::{PageRank, PullLists, pagerank, strength};
 use everygraph_kernels::sssp::{Sssp, sssp};
 use everygraph_kernels::traversal::{Bfs, UNREACHED, bfs};
 use everygraph_kernels::triangles::{directed_clustering, triangles};
+use everygraph_kernels::weights::Weights;
 use everygraph_oracle::ldbc::read::{Lists, merge_directions};
 use everygraph_oracle::ldbc::run::{Row, row};
 use everygraph_oracle::ldbc::{Algorithm, Dataset, LdbcGraph, UNREACHABLE, Values};
@@ -108,6 +109,7 @@ fn run_on<S: Source>(
             }
             Algorithm::Sssp => {
                 let w = weights.ok_or("skipped: no weights")?;
+                let w = Weights::check(w).map_err(e)?;
                 let d = sssp(&po, w, source()?, &Sssp::default(), &memory).map_err(e)?;
                 let n = po.nodes();
                 Ok(Values::Reals(
