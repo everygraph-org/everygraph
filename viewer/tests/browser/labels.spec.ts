@@ -2,6 +2,7 @@
 // The labels between the whole zooms, and how one goes while another comes.
 
 import { expect } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import { scaleOf, toScreen } from "../../src/view/view.ts";
 import { drawn, moved } from "./map.ts";
 import { test } from "./page.ts";
@@ -93,4 +94,30 @@ test("a name that moves goes in one place while it comes in the other, and nothi
   await viewer.clock.runFor(1000);
   expect(await viewer.evaluate(() => (window as unknown as { pictures: number[] }).pictures.length)).toBe(4);
   expect(drawnTimes).toBeGreaterThan(0);
+});
+
+test("a label is no wider than the writer of the map counted, and has figures in their own font", async ({ viewer, server }) => {
+  // The table by which the writer gave each label its room (docs/spec/egmap.md § 3.4).
+  const table = readFileSync(new URL("../../../crates/everygraph-map/src/builder/text/table.rs", import.meta.url), "utf8");
+  const inter = new Map<string, number>();
+  for (const [, first, list] of table.matchAll(/\(0x([0-9A-F]+), &\[([^\]]*)\]\)/g)) {
+    for (const [i, width] of list!.match(/\d+/g)!.entries()) inter.set(String.fromCodePoint(parseInt(first!, 16) + i), Number(width));
+  }
+  const kinds = new Set<string>();
+  for (const [name, zoom] of [["lone", 1], ["lone", 4], ["grouped", 2], ["grouped", 5], ["grid", 2]] as const) {
+    const { x, y } = [...(await said(name)).nodes.values()][0]!;
+    await drawn(viewer, server, name);
+    await moved(viewer, { x, y, zoom });
+    const labels = await viewer.evaluate(() => window.map.shown.labels.map(({ label, lines, width }) =>
+      ({ kind: label.kind, width, texts: [...label.lines.slice(0, lines).map(({ text }) => text), ...(label.count === null ? [] : [label.count])] })));
+    for (const { kind, width, texts } of labels) {
+      const isFigure = (text: string): boolean => /\d/.test(text) && !text.includes(" ");
+      const wide = Math.max(...texts.map((text) => (isFigure(text) ? 600 * text.length : [...text].reduce((sum, c) => sum + inter.get(c)!, 0)) * 12 / 1000));
+      const isName = texts.some((text) => !isFigure(text));
+      expect(width, texts.join()).toBeLessThan(wide + 0.1);
+      if (!isName) expect(width, texts.join()).toBeCloseTo(wide, 1);
+      kinds.add(`${kind} ${isName}`);
+    }
+  }
+  expect([...kinds].sort()).toEqual(["node false", "node true", "region false", "region true"]);
 });

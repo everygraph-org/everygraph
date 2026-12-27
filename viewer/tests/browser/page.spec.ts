@@ -13,7 +13,6 @@ import { withMadeTiles } from "../made.ts";
 import { answerRange, mapBytes } from "../server.ts";
 import { atRest, captionIs, colours, drawn, moved, text } from "./map.ts";
 import { test } from "./page.ts";
-import { said } from "./said.ts";
 
 const DIST = new URL("../../dist/", import.meta.url);
 
@@ -421,7 +420,7 @@ test("a map with nothing between its top and zoom 10 asks for the top alone, unt
   await drawn(viewer, server, "leaves");
   // The head, the tables, one tile, and the leaves that say that there is no other.
   expect(server.asked.length).toBeLessThan(8);
-  const { x, y } = (await said("leaves")).nodes.get(0)!;
+  const [x, y] = await viewer.evaluate(async () => [...(await window.map.source.values("positions", 0, 2))].map(Number) as [number, number]);
   await moved(viewer, { x, y, zoom: 9.4 });
   expect(await viewer.evaluate(() => window.map.shown.nodes.length)).toBe(0);
   await moved(viewer, { x, y, zoom: 10 });

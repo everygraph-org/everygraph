@@ -90,8 +90,8 @@ export class Labels {
     on.clearRect(0, 0, size.width, size.height);
     Object.assign(on, {
       textAlign: "center", textBaseline: "alphabetic", lineJoin: "round",
-      // The widths that the writer counted: no advance rounded to a pixel, no kerning (§ 3.4).
-      textRendering: "geometricPrecision", fontKerning: "none",
+      // Else an advance is rounded to a pixel, and a line is wider than its writer counted (§ 3.4).
+      textRendering: "geometricPrecision",
     });
 
     const zoom = zoomIn(camera);
