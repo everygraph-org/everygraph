@@ -124,9 +124,8 @@ export class RemoteFile implements FileBytes {
     try {
       response = await fetch(this.#url, {
         headers: { Range: `bytes=${offset}-${offset + length - 1}` },
-        // The browser may hold the head of an older file, which no other part would fit. So the
-        // first request asks the server whether it is still that one.
-        cache: this.#opened === undefined ? "no-cache" : "default",
+        // With its cache a browser sends the requests for one URL one after the other (Chromium).
+        cache: "no-store",
         ...(signal && { signal }),
       });
     } catch (e) {

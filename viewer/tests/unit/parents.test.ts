@@ -37,26 +37,16 @@ function started({ regions = 1 << 20, parent = (id: number): number => id >> 1 }
 
 test("the parents that a scene does not find are read together, those of near ids as one, and then told", async () => {
   const { parents, asked, answer, changes } = started();
-  await answer();
-  const [before, ids] = [changes(), [900, 40, 41, 50, 3000]];
+  const ids = [900, 40, 41, 50, 3000];
   for (const id of ids) assert.equal(parents.of(id), undefined);
   assert.equal(parents.isSettled, false);
   await settle();
   assert.deepEqual(asked.map(({ from, to }) => [from, to]), [[40, 51], [900, 901], [3000, 3001]]);
   await answer();
-  assert.deepEqual([changes() - before, parents.isSettled], [1, true]);
+  assert.deepEqual([changes(), parents.isSettled], [1, true]);
   for (const id of ids) assert.equal(parents.of(id), id >> 1);
   await settle();
   assert.deepEqual(asked, [], "what is known is not asked for again");
-});
-
-test("the first ones are asked for before any scene, if the map has a region", async () => {
-  const { asked } = started({ regions: 2 });
-  await settle();
-  assert.deepEqual(asked.map(({ from, to }) => [from, to]), [[1, 2]]);
-  const empty = started({ regions: 1 });
-  await settle();
-  assert.deepEqual([empty.asked, empty.parents.isSettled], [[], true]);
 });
 
 test("a parent that is not before its child is none, so every way up ends", async () => {
@@ -68,13 +58,11 @@ test("a parent that is not before its child is none, so every way up ends", asyn
 
 test("one that cannot be read is told, and asked for again only when it is said so", async () => {
   const { parents, asked, answer, changes } = started();
-  await answer();
-  const before = changes();
   parents.of(100);
   await settle();
   asked.splice(0)[0]!.answer.reject(new Error("no"));
   await settle();
-  assert.deepEqual([changes() - before, parents.isSettled, String(parents.failure)], [1, true, "Error: no"]);
+  assert.deepEqual([changes(), parents.isSettled, String(parents.failure)], [1, true, "Error: no"]);
   assert.equal(parents.of(100), undefined);
   await settle();
   assert.deepEqual(asked, [], "else the next scene would ask, fail and be made again without an end");
@@ -101,6 +89,7 @@ test("those that no scene used while 65,536 others came are forgotten", async ()
 
 test("after its end nothing is read, and nothing told", async () => {
   const { parents, asked, answer, changes } = started();
+  parents.of(100);
   await settle();
   const [{ signal }] = asked as [typeof asked[number]];
   parents.stop();

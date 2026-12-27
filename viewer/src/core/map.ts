@@ -7,7 +7,7 @@ import { Renderer, type Colours, type Frame, type Rgb } from "../draw/renderer.t
 import type { Tile } from "../format/tile.ts";
 import type { Line, LineLayer, LineRule } from "../links/line.ts";
 import { Loader } from "../load/loader.ts";
-import { Parents } from "../load/parents.ts";
+import { Parents, readAhead } from "../load/parents.ts";
 import { sceneOf, type Discs, type Scene } from "../scene/scene.ts";
 import type { Source } from "../source/source.ts";
 import {
@@ -87,6 +87,7 @@ export async function showMap(place: HTMLElement, source: Source, options: MapOp
     canvas.className = name;
     return canvas;
   }) as [HTMLCanvasElement, HTMLCanvasElement];
+  readAhead(source, options.signal);
   const top = await source.tile(0, 0, 0, options.signal);
   if (top === null) throw new Error("the map has no tile of zoom 0");
   const renderer = Renderer.on(canvases[0]);

@@ -108,6 +108,24 @@ test("a file that was replaced since the last visit opens, whatever the browser 
   expect(now).not.toBe(old);
 });
 
+test("parts that do not touch are asked for at once", async ({ viewer, server }) => {
+  await viewer.evaluate(async (url) => {
+    Object.assign(window, { map: await window.viewer.openMap(url, 1 << 20) });
+  }, `${server.url}/maps/${MAP}`);
+  const held: Parameters<Server["answer"]>[] = [];
+  server.answer = (...args) => void held.push(args);
+  const read = viewer.evaluate(async () => {
+    const { map } = window as unknown as { map: Awaited<ReturnType<typeof window.viewer.openMap>> };
+    const parts = await Promise.all([map.tile(0, 0, 0), map.values("adjacency.targets", 0, 1)]);
+    return parts.length;
+  });
+  // Neither is answered before the server has both.
+  await expect.poll(() => held.length).toBe(2);
+  server.answer = answerRange;
+  for (const args of held) answerRange(...args);
+  expect(await read).toBe(2);
+});
+
 test("another origin must let the page read Content-Range, and is read when it does", async ({ viewer, server }) => {
   const url = `${server.elsewhere}/maps/${MAP}`;
   expect(await viewer.evaluate(opening, url)).toBe("unreachable");

@@ -145,8 +145,12 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   `bigint`, or a binary64 when the measure's type is `float64`.
 - Every answer by HTTP must be a 206 of the range asked, with the length, the `ETag` and the
   `Last-Modified` of the first; a page of any origin may read the last one. A server without
-  ranges and a file that changed are errors with names. The first request asks the server
-  whether what the browser kept is still the file; the others need not.
+  ranges and a file that changed are errors with names.
+- **No request goes through the cache of the browser.** With it, Chromium sends the requests for
+  one URL one after the other. Measured on maps of three real graphs, by HTTP/1.1 with 200 ms
+  for each answer: without it the first view is whole after 1.3 s and not 1.9 to 2.3 s, and a
+  step to zoom 6 after 0.5 s and not 1.6 to 2.5 s. The price is that a second visit costs as much
+  as the first, 1.3 s and not 0.7 s, where the server lets the browser keep the file.
 - Ranges that touch and are asked for together are one request, of at most 1 MiB, since it
   answers nobody before all of it is there. So a file opens with two: its first 16 KiB, then its
   second-level tables with its metadata, which the writer puts last. The index of an array is
@@ -190,7 +194,8 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   one copy for all the places under it. An entity that this one and a deeper tile beside it both
   have is drawn once.
 - **Which region is in which** is the array `regions.parent`, read for the regions that the
-  tiles name and kept apart from them: a tile gives a depth and no parent. A picture does not
+  tiles name and kept apart from them: a tile gives a depth and no parent. The first of them are
+  asked for beside the top tile, which saves one answer of the server or none. A picture does not
   wait for it: without it a region opens with its first node, and with it with its first part.
 - **The opening has a limit of 30 s,** up to the top tile. A server that is silent for so long
   is said to be. After it nothing has a limit: the caption says "loading", and the map can be
@@ -308,7 +313,7 @@ lists.
 | Part | Test | The truth it is held to |
 |---|---|---|
 | `format`, `source` | in Node, on every fixture: the dump, value by value; a map, a tile or an array that breaks a rule is refused; tiles, directories, metadata and heads changed at random are refused or read alike | `tools/egmap.py`, written from the specification alone |
-| ranges | in Node: each question cancelled at each request it makes; what is too long; what is sent past the range; a file that changes. In both browsers: a server that answers only ranges, and a `File`; one that ignores them; what the browser keeps; how much the decoder is given | the log of the server |
+| ranges | in Node: each question cancelled at each request it makes; what is too long; what is sent past the range; a file that changes. In both browsers: a server that answers only ranges, and a `File`; one that ignores them; what the browser keeps; parts asked for at once; how much the decoder is given | the log of the server |
 | `load` | in Node, with a source that answers when told: joining, cancelling, dropping, the count of what is kept. In a browser: a flight; a server that delays each tile, or is silent; what is left after `stop` | the tiles of the last view, computed in the test; the nearest tile that was sent |
 | `view`, `scene` | in Node: at each zoom of a dive the lists equal the tiles; a pan changes no list; the fade is 0, then 1; how often a parent is asked for in a deep tree | the dump of `tools/egmap.py` |
 | `links` | shared cases in JSON under `viewer/tests/shared/`, read also by the Rust of #1062; the properties of #73 | a recount by an independent script |

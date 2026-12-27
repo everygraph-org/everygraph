@@ -10,6 +10,12 @@ const NEAR = 16;
 /** So many are known before the ones that no scene asked for since are forgotten. */
 const KEPT = 1 << 16;
 
+/** Has the source read the first parents, those of the regions of the top tile, beside that tile. */
+export function readAhead(source: Source, signal?: AbortSignal): void {
+  // Who needs them asks for them again, and says why they are not there.
+  if (source.about.regions > 1) source.values(ARRAY, 1, 2, signal).catch(() => {});
+}
+
 /** The parents of the regions that were asked for, read when they are. */
 export class Parents {
   readonly #source: Source;
@@ -29,8 +35,6 @@ export class Parents {
   constructor(source: Source, changed: () => void) {
     this.#source = source;
     this.#changed = changed;
-    // They are read beside the first tiles, whose regions are the first of the array.
-    if (source.about.regions > 1) this.of(1);
   }
 
   /** The parent of a region, 0 for none; undefined until it was read, and it is asked for. */

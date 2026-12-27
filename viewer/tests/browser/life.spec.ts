@@ -133,14 +133,15 @@ test("a map that loads says so; a server that is silent for 30 seconds is said t
   // Nothing at all; and the head and the tables, but no tile.
   for (const isOpen of [false, true]) {
     await watched(viewer);
+    const silent: Server["asked"][number][] = [];
     server.answer = (request, response, map) => {
       const from = Number(/\d+/.exec(request.headers.range!)![0]);
       if (isOpen && (from === 0 || within({ from, to: from + 1 }).length === 0)) answerRange(request, response, map);
+      else silent.push(server.asked.at(-1)!);
     };
-    const before = server.asked.length;
     await begun(viewer, `${server.url}/maps/full.egmap`);
     await expect(viewer.getByRole("status")).toHaveText(words.OPENING.text);
-    await expect.poll(() => server.asked.length - before).toBe(isOpen ? 3 : 1);
+    await expect.poll(() => silent.length).toBe(1);
     await viewer.clock.runFor(29_900);
     await expect(viewer.getByRole("status")).toHaveCount(1);
     await viewer.clock.runFor(200);
@@ -148,7 +149,7 @@ test("a map that loads says so; a server that is silent for 30 seconds is said t
     await expect(viewer.getByRole("alert")).toHaveText(title + text);
     expect(await ended(viewer)).toEqual({ map: false });
     expect(await workers(viewer)).toEqual([true]);
-    expect(await server.asked.at(-1)!.done, "the browser went away").toBe(false);
+    expect(await silent[0]!.done, "the browser went away").toBe(false);
   }
 });
 
@@ -198,6 +199,19 @@ function withParents(server: Server, answer: (request: IncomingMessage, response
     (from >= offset && from < offset + length ? answer : answerRange)(request, response, map);
   };
 }
+
+test("the tree of regions is asked for beside the top tile", async ({ viewer, server }) => {
+  const { offset, length } = tilesOfFile("full").array("regions.parent");
+  const held: number[] = [];
+  // The map opens with two requests, and nothing after them is answered.
+  server.answer = (request, response, map) => {
+    if (server.asked.length <= 2) answerRange(request, response, map);
+    else held.push(Number(/\d+/.exec(request.headers.range!)![0]));
+  };
+  await begun(viewer, `${server.url}/maps/full.egmap`);
+  const isTree = (from: number): boolean => from >= offset && from < offset + length;
+  await expect.poll(() => held.map(isTree).sort()).toEqual([false, true]);
+});
 
 test("a map that is stopped before it knows its tree draws no more", async ({ viewer, server }) => {
   await watched(viewer);
