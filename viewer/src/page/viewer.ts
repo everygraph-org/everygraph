@@ -4,4 +4,4 @@
 export { EgmapError, VersionError } from "../format/bytes.ts";
 export { SourceError, type Fault } from "../source/bytes.ts";
 export type { About, Source } from "../source/source.ts";
-export { openMap } from "../source/static.ts";
+export { openMap, type OpenMap } from "../load/open.ts";

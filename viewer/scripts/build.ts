@@ -7,20 +7,21 @@ import { gzipSync } from "node:zlib";
 import { build } from "esbuild";
 import { builtFaults, packageFaults } from "./faults.ts";
 
+const options = { bundle: true, minify: true, target: "es2024", metafile: true } as const;
+const worker = await build({ ...options, entryPoints: ["src/load/worker.ts"], format: "iife", write: false });
 const { metafile } = await build({
+  ...options,
   entryPoints: ["src/page/viewer.ts"],
   outfile: "dist/viewer.js",
-  bundle: true,
   format: "esm",
-  minify: true,
-  target: "es2024",
-  metafile: true,
+  define: { WORKER_SCRIPT: JSON.stringify(worker.outputFiles[0]!.text) },
   banner: { js: "// SPDX-License-Identifier: Apache-2.0 OR MIT" },
 });
 const faults = packageFaults(JSON.parse(await readFile("package.json", "utf8")) as object);
 for (const [file, { imports, inputs }] of Object.entries(metafile.outputs)) {
   const text = await readFile(file, "utf8");
-  faults.push(...builtFaults(file, text, imports.map(({ path }) => path), Object.keys(inputs)));
+  const all = [...Object.keys(inputs), ...Object.keys(worker.metafile.inputs)];
+  faults.push(...builtFaults(file, text, imports.map(({ path }) => path), all));
   console.log(`size: ${file} ${text.length} bytes, ${gzipSync(text).length} with gzip`);
 }
 for (const fault of faults) console.error(`FAILED: ${fault}`);
