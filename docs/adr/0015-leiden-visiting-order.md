@@ -353,16 +353,14 @@ com-orkut and rmat-20-a570 at 1 and 16 threads) or on a quiet host (the rest).
   of the third on rmat-20-a570, and 3.3 and 17.4 % of the second and third on com-friendster.
 
 - *The entries of the busiest thread against the mean,* in the pass that builds each of the
-  first three quotient graphs, before → after (medians of 7 runs). The rows of 32 threads are
-  from tasks of 2^16 entries and pieces of 2^15, which gave 1.22, 1.40 and 1.43 on web-google
-  and 1.14, 1.27 and 1.25 on com-orkut at 16.
+  first three quotient graphs, before → after (medians of 7 runs):
 
   | Graph, threads | First | Second | Third |
   |---|---|---|---|
   | web-google, 16 | 5.52 → 1.17 | 3.42 → 1.13 | 5.87 → 1.42 |
   | com-orkut, 16 | 7.49 → 1.12 | 5.23 → 1.12 | 3.68 → 1.17 |
-  | web-google, 32 | 7.24 → 1.36 | 6.84 → 1.86 | 11.73 → 2.86 |
-  | com-orkut, 32 | 7.55 → 1.19 | 8.34 → 1.63 | 5.92 → 1.40 |
+  | web-google, 32 | 7.24 → 1.30 | 6.84 → 1.52 | 11.73 → 1.43 |
+  | com-orkut, 32 | 7.55 → 1.14 | 8.34 → 1.24 | 5.92 → 1.27 |
 
   The sizes of the tasks and pieces alone would give at most 1.08 at 16 threads on these six,
   if each went to the thread that is free first (FINDINGS § K). The rest is most likely
