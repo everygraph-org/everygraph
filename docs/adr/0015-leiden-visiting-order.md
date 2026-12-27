@@ -314,7 +314,8 @@ load).
   cit-patents count 4 bytes a node for weights, which the run gives back when every pair
   weighs 1.
 - *com-livejournal in 1 GB:* admitted at its checkpoint, and it comes to its end under a hard
-  limit of 1 GB without swap, on one thread, in a peak of @@LJ1G@@ MB for the process.
+  limit of 1 GB without swap, on one thread: a peak of 603 MB in the ledger, 739 MB for the
+  process.
 - *The share of the entries read by the rows that find more than `T` keys,* for each quotient
   graph:
 
@@ -341,15 +342,45 @@ load).
 
   What is left: rayon hands out about one piece a thread, and the smallest graphs have fewer
   tasks than threads.
-- *Time,* interleaved with the tables of before (A) and with a table for each worker that
-  starts small and grows with the keys it finds (B); the median of the paired ratios:
+- *Time and work* against the tables of before (A) and against a table for each worker that
+  starts small and grows with the keys it finds (B). The times are the median of 15 paired
+  ratios (com-orkut 7) of one interleaved run on a loaded host; the instructions of one
+  thread repeat within 0.1 %:
 
-@@AB@@
+  | Graph | 16 threads, time: new / A | B / A | 1 thread, instructions: new / A | B / A |
+  |---|---|---|---|---|
+  | ego-facebook | 0.97 | 1.21 | 0.94 | 1.29 |
+  | com-youtube | 1.05 | 1.14 | 1.01 | 1.23 |
+  | web-google | 0.97 | 1.16 | 0.97 | 1.16 |
+  | roadnet-ca | 0.99 | 1.02 | 0.97 | 1.08 |
+  | cit-patents | 0.77 | 1.04 | 1.02 | 1.22 |
+  | com-livejournal | 0.88 | 1.08 | 1.04 | 1.30 |
+  | com-orkut | 0.60 | 1.20 | 1.06 | 1.46 |
+  | rmat-20-a570 | 0.85 | 1.37 | 1.19 | 1.75 |
 
-- *`T` is flat from 2^15 keys up* and slower below 2^14 (16 threads, median of paired ratios
-  against 2^15):
+  com-youtube gave 0.99 in another run of 25 pairs. On one thread the user cycles, which the
+  load moves, are between 0.87 and 1.10 of A's on the other graphs, and 1.16 on rmat-20-a570:
+  a row set aside is summed twice, in the worker's table and in the shared array, and one
+  thread gains nothing from it.
 
-@@T@@
+- *`T` is flat from 2^15 keys up,* and slower below on the graphs whose rows are wide (16
+  threads, median of 5 to 7 paired ratios against 2^15 keys; "none" was not run):
+
+  | Graph | 2^12 | 2^13 | 2^14 | 2^16 | 2^17 |
+  |---|---|---|---|---|---|
+  | ego-facebook | 1.00 | 0.97 | 0.99 | 0.97 | 1.00 |
+  | com-youtube | 1.48 | 1.19 | 1.09 | 0.93 | 0.98 |
+  | web-google | 1.09 | 0.82 | 0.81 | 0.88 | 0.96 |
+  | com-livejournal | 1.32 | 1.13 | 1.11 | 1.48 | 1.26 |
+  | com-orkut | 1.21 | 1.28 | 1.14 | 1.15 | 1.01 |
+  | rmat-20-a570 | 1.62 | 1.27 | 1.13 | 0.91 | 0.93 |
+  | rmat-20-a450 | none | 1.08 | 1.13 | 1.02 | 0.97 |
+  | rmat-20-a700 | none | 2.16 | 1.31 | 1.09 | 1.00 |
+  | ldbc-graph500-22 | none | 1.94 | 1.43 | 1.04 | 0.85 |
+  | path-1m | none | 1.12 | 0.86 | 0.94 | 0.91 |
+
+  A single ratio of a loaded host moves by 0.2 and more: the ratio of the shortest times of
+  com-livejournal at 2^16 keys is 0.87, where the median of the pairs is 1.48.
 
 **Rejected.** *A table that grows with the keys it finds, with no second phase* (B above): it
 is less code, but a worker still holds the largest row it meets, so the peak grows with the
