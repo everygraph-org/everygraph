@@ -217,9 +217,9 @@ function readStrings(c: Columns): string[] {
   const ends = c.u32();
   const bytes = c.rest();
   const length = ends.at(-1) ?? 0;
-  need(ends.every((end, i) => i === 0 || ends[i - 1]! <= end), "strings: ends decrease");
   need(bytes.length === pad8(length), "strings: the block is not the length its strings give");
   need(isZero(bytes.subarray(length)), "strings: padding not zero");
+  // An end below the one before gives an empty string, which is after no other.
   const strings = Array.from(ends, (end, i) => bytes.subarray(ends[i - 1] ?? 0, end));
   need(strings.every((s, i) => i === 0 || isBefore(strings[i - 1]!, s)),
     "strings: not increasing strictly in byte order");

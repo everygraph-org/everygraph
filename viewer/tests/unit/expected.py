@@ -208,6 +208,30 @@ def edge_tiles():
             yield encoded(tile | {"z": z, "x": 1, "y": 1, "cover": 0, "strings": [], "regions": [[1, *bits, 1, 0, 0, z]]})
 
 
+def swept_tiles():
+    """A small tile with each field of each row, alone, at each edge of its rules (§ 4.3), and
+    with a header of a zoom or a place that is not there."""
+    f = f32_bits
+    tile = {"z": 2, "x": 1, "y": 1, "cover": 1, "omitted": [0, 0, 0],
+            "regions": [[3, f(0.375), f(0.375), f(0.125), 9, 0, 1, 1], [6, f(0.25), f(0.5), f(0.0625), 5, 1, 4, 2]],
+            "nodes": [[4, 3, f(0.375), f(0.25), f(0.03125), 0, 2, 0, 1], [7, 6, f(0.5), f(0.5), f(0.015625), 1, 0, 4, 2]],
+            "labels": [[0, 1, 1, 3, 0], [2, 0, 2, 17, 1], [4, 1, 2, 4, 0]], "strings": ["a", "b"]}
+    egmap.decode_tile(encoded(tile))
+    yield tile
+    for key, values in (("cover", (0, 2, 3, 6, 7)), ("x", (0, 3, 4)), ("y", (0, 3, 4))):
+        yield from (tile | {key: v} for v in values)
+    for z in (0, 16, 17, 18, 255):
+        yield tile | {"z": z, "x": 0, "y": 0, "cover": 0, "regions": [], "nodes": [], "labels": [], "strings": []}
+    floats = [f(v) for v in (0.0, -0.0, 0.25, 0.5, 1.0, -1e-9, float("nan"), float("inf"))] + [f(1.0) + 1, f(-1.0), 1]
+    for of, places in (("regions", (1, 2, 3)), ("nodes", (2, 3, 4)), ("labels", ())):
+        for i, row in enumerate(tile[of]):
+            for column in range(len(row)):
+                for v in floats if column in places else [*range(9), 16, 17, 18, 255]:
+                    t = copy.deepcopy(tile)
+                    t[of][i][column] = v
+                    yield t
+
+
 def directory_changed(rng, data):
     """A directory with one number at an edge, or not in the fewest bytes that hold it."""
     numbers, at = [], 0
@@ -442,7 +466,7 @@ for path in sorted(MAPS.glob("*.egmap")):
         say(map=path.name, dump=egmap.dump(path))
 for name in ("full.egmap", "later.egmap", "summary.egmap", "two-levels.egmap"):
     damage(name)
-for payload in [p for tile in edge_tiles() for p in (tile, *reframed(tile))]:
+for payload in [*(p for tile in edge_tiles() for p in (tile, *reframed(tile))), *map(encoded, swept_tiles())]:
     say(part="payload", map="full.egmap", bytes=b64(payload), **{"is": tried(lambda: egmap.decode_tile(payload))})
 rng = random.Random(0)
 places = [(z, rng.randrange(1 << z), rng.randrange(1 << z)) for z in range(17) for _ in range(20)]
