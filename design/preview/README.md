@@ -27,7 +27,8 @@ A later row of `DECISIONS.md` wins over this page where the two differ.
 | [13. Two types of node in one table](node-types.md) | the line that says how the nodes were read, the option `--node-types`, how a node of a type is named and shown — decided 2026-12-25 (the ★ forms) |
 | [14. What a new user met](first-use.md) | identifiers that start with a zero, two formats that are refused, what is said before a run (an output, a result that is not kept, a file read many times), seven lines with wrong words — decided 2026-12-25 (the ★ forms) |
 | [15. The data of a new user](own-data.md) | a column by its position, rows that are not valid, times that are numbers, comments, files that are no table of edges, data in memory in Python, a file of another version — decided 2026-12-26 (the ★ forms) |
-| [16. A small graph with its links](style/small-graphs.html) | when all the links of a graph are drawn, their strength, direction, amounts and loops, the size of a node, graphs of 0, 1 and 2 nodes — approved 2026-12-26 (the A forms); L1 to L4 replaced the same day by ADR 0040, to be drawn in `style/links.html` before the code of #73 |
+| [16. Loops, the size of a node, the smallest graphs](style/small-graphs.html) | a node linked to itself, the largest node, rings that say nothing, graphs of 0, 1 and 2 nodes — approved 2026-12-26 (the A forms) |
+| [17. The links of a map](style/links.html) | the decided rule and look (ADR 0040) on real maps: a large map at rest and under the pointer, the hardest view, open regions, a direction, a hub, small and dense graphs, light, print, more contrast — before the code of #73 |
 
 ---
 
