@@ -323,8 +323,8 @@ s miri sanitizers miri-io-allocation cargo "+$nightly" miri test -p everygraph-i
 s miri sanitizers miri-io-pages-lib cargo "+$nightly" miri test -p everygraph-io --lib --locked -- pages:: heap::
 s miri sanitizers miri-io-pages cargo "+$nightly" miri test -p everygraph-io --test pages --locked
 s miri sanitizers miri-io-page-blocks cargo "+$nightly" miri test -p everygraph-io --test page_blocks --locked
-s miri sanitizers miri-codec-scalar env NEXTEST_PROFILE=$miri_profile cargo "+$nightly" miri nextest run -p everygraph-format --locked --lib --test adjacency --test adjacency_index -E 'binary(adjacency) | binary(adjacency_index) | test(/^adjacency::/)'
-s miri sanitizers miri-codec-ssse3 env NEXTEST_PROFILE=$miri_profile RUSTFLAGS="-C target-feature=+ssse3" cargo "+$nightly" miri nextest run -p everygraph-format --locked --test adjacency
+s miri sanitizers miri-codec-scalar env NEXTEST_PROFILE=$miri_profile cargo "+$nightly" miri nextest run -p everygraph-format --locked --lib --test adjacency --test adjacency_index --test lines -E 'binary(adjacency) | binary(adjacency_index) | binary(lines) | test(/^adjacency::/)'
+s miri sanitizers miri-codec-ssse3 env NEXTEST_PROFILE=$miri_profile RUSTFLAGS="-C target-feature=+ssse3" cargo "+$nightly" miri nextest run -p everygraph-format --locked --lib --test adjacency --test lines -E 'binary(adjacency) | binary(lines) | test(/^adjacency::lines::/)'
 s miri sanitizers miri-ingest-heap env NEXTEST_PROFILE=$miri_profile MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-disable-isolation -Zmiri-ignore-leaks" cargo "+$nightly" miri nextest run -p everygraph-ingest --test heap_peak --locked
 s miri sanitizers miri-fill env NEXTEST_PROFILE=$miri_profile MIRIFLAGS="$tree_borrows" cargo "+$nightly" miri nextest run -p everygraph-core --test node_array --locked
 s miri sanitizers miri-edge-map env NEXTEST_PROFILE=$miri_profile MIRIFLAGS="$tree_borrows" cargo "+$nightly" miri nextest run -p everygraph-kernels --lib --locked -E 'test(/^edge_map::/)'

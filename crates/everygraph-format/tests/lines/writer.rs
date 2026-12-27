@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The writer gives the same bytes however the lists come to it: from memory, one by one, in
+//! parts cut anywhere, or as the union of two adjacencies.
+
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use everygraph_core::{Budget, Memory, par};
+use everygraph_format::adjacency::lines::{
+    Adjacency, Encoded, ListWriter, Output, encode, index_bytes_bound, list_bytes,
+    list_bytes_bound, merge, union_degrees,
+};
+use everygraph_format::adjacency::{EncodeError, encode as old_encode};
+use everygraph_oracle::to_usize;
+use proptest::prelude::*;
+
+use super::support::{MIRI, config, csr};
+use super::{Lists, arb_lists, encoded, node, rising};
+
+/// The lists that make each kind of line: with items wide and narrow, of long lists alone, of
+/// short ones alone, empty, and mixed.
+fn every_line() -> Lists {
+    let wide = if MIRI { 40 } else { 30_000 };
+    let mut lists: Lists = (0..400_u32)
+        .map(|v| match v / 48 {
+            0 => rising(v % 19, v, 1 + v * v),
+            1 => vec![],
+            2 => rising(v % 16, v / 2, 300),
+            3 => rising(16 + v % 5, v, 3),
+            _ => rising(v * 7 % 23, v % 11, v),
+        })
+        .collect();
+    lists[200] = rising(wide, 0, 1);
+    lists[203] = rising(wide, 5, 300);
+    lists[205] = rising(2 * wide, 5, 1);
+    lists
+}
+
+/// The bytes and the index of `lists`, written in parts that start at `cuts`.
+fn in_parts(lists: &Lists, cuts: &[usize]) -> Encoded {
+    let memory = Memory::unlimited();
+    let mut data = Vec::new();
+    let mut all = ListWriter::new(&memory, 0);
+    let cuts: Vec<_> = cuts
+        .iter()
+        .map(|&c| c.min(lists.len()))
+        .chain([lists.len()])
+        .collect();
+    let mut start = 0;
+    for end in cuts {
+        let mut part = ListWriter::new(&memory, node(start));
+        let mut bytes = Vec::new();
+        for list in &lists[start..end] {
+            part.push(list.iter().copied(), &mut bytes).unwrap();
+        }
+        assert_eq!(part.data_bytes(), bytes.len() as u64);
+        assert_eq!(part.lists(), node(end - start));
+        let put = |b: &[u8]| {
+            data.put(b);
+            Ok::<_, EncodeError>(())
+        };
+        all.append(part, &bytes, put).unwrap();
+        start = end;
+    }
+    let entries = lists.iter().map(|l| l.len() as u64).sum::<u64>();
+    assert_eq!((all.entries(), all.lists()), (entries, node(lists.len())));
+    let index = all.finish(false, &mut data).unwrap();
+    Encoded { index, data }
+}
+
+fn same_in_parts(lists: &Lists, cuts: &[usize]) {
+    let whole = encoded(lists);
+    let parts = in_parts(lists, cuts);
+    assert!(parts == whole, "cut at {cuts:?}");
+}
+
+/// A cut at every node of two lines, two cuts in one line, empty parts, and a part a node.
+#[test]
+fn parts_cut_anywhere_give_the_same_bytes() {
+    let lists = every_line();
+    let step = if MIRI { 31 } else { 1 };
+    for cut in (0..=lists.len()).step_by(step) {
+        same_in_parts(&lists, &[cut]);
+        same_in_parts(&lists, &[cut, cut, cut + 1, cut + 20, cut + 60]);
+    }
+    let each: Vec<_> = (0..lists.len()).collect();
+    same_in_parts(&lists, &each);
+    same_in_parts(&Lists::new(), &[0, 0]);
+}
+
+/// The lists as version 1 stores them, for a second opinion on what `encode` was given: the
+/// records of the long lists are the same bytes in both.
+#[test]
+fn the_records_are_those_of_stream_vbyte() {
+    let lists: Lists = every_line().into_iter().filter(|l| l.len() > 15).collect();
+    let (offsets, targets) = csr(&lists);
+    assert!(encoded(&lists).data == old_encode(&offsets, &targets).unwrap().data);
+}
+
+/// The bytes do not depend on how many threads write them.
+#[test]
+fn any_number_of_threads_gives_the_same_bytes() {
+    let mut lists = every_line();
+    for v in 0..if MIRI { 0 } else { 20_000 } {
+        lists.push(rising(v % 21, v, 1 + v % 700));
+    }
+    let of = |threads| {
+        let threads = NonZeroUsize::new(threads).unwrap();
+        par::with_threads(threads, || encoded(&lists)).unwrap()
+    };
+    let one = of(1);
+    assert!(one == of(4) && one == in_parts(&lists, &[7000, 7001]));
+}
+
+/// Each list takes the bytes that `list_bytes` says, and no more than the bound.
+#[test]
+fn the_bytes_of_each_list_are_told_before_it_is_written() {
+    let lists = every_line();
+    let mut sum = 0;
+    for (v, list) in lists.iter().enumerate() {
+        let bytes = list_bytes(node(v), list).unwrap();
+        assert!(bytes <= list_bytes_bound(list.len() as u64), "node {v}");
+        sum += bytes;
+    }
+    assert_eq!(encoded(&lists).data.len() as u64, sum);
+    assert_eq!(
+        (list_bytes(3, &[4, 4]), list_bytes(3, &[])),
+        (None, Some(0))
+    );
+    let falls: Vec<_> = rising(20, 0, 1).into_iter().rev().collect();
+    assert_eq!(list_bytes(3, &falls), None);
+    // The lists that take the most: 4 bytes an entry, and 17 of them five control bytes.
+    let most = |d: u32| {
+        (0..d)
+            .map(|j| (1 << 31) + j * (1 << 25))
+            .collect::<Vec<_>>()
+    };
+    for d in [1, 15, 16, 17] {
+        let bytes = list_bytes(0, &most(d)).unwrap();
+        assert_eq!(
+            bytes,
+            u64::from(d) * 4 + if d < 16 { 0 } else { u64::from(d.div_ceil(4)) }
+        );
+        assert!(bytes <= list_bytes_bound(d.into()));
+    }
+    assert_eq!(list_bytes_bound(17), 73);
+    assert_eq!(list_bytes_bound(u64::MAX), u64::MAX);
+}
+
+#[test]
+fn lists_that_do_not_increase_are_refused() {
+    let memory = Memory::unlimited();
+    for list in [
+        vec![4, 4],
+        vec![5, 4],
+        [rising(16, 0, 1), vec![15]].concat(),
+    ] {
+        let mut writer = ListWriter::new(&memory, 0);
+        let mut data = Vec::new();
+        writer.push([1], &mut data).unwrap();
+        let refused = writer.push(list.iter().copied(), &mut data);
+        assert_eq!(refused, Err(EncodeError::NotIncreasing { node: 1 }));
+        let offsets = [0, 0, list.len() as u64];
+        assert_eq!(
+            encode(&offsets, &list),
+            Err(EncodeError::NotIncreasing { node: 1 })
+        );
+    }
+    // Offsets from 0 to the targets' length that decrease on the way.
+    assert!(matches!(
+        encode(&[0, 2, 1, 2], &[1, 2]),
+        Err(EncodeError::Offsets(_))
+    ));
+    // The last node that a graph can have, and one more.
+    let mut writer = ListWriter::new(&memory, u32::MAX - 1);
+    writer.push([1], &mut Vec::new()).unwrap();
+    let refused = writer.push([1], &mut Vec::new());
+    assert!(matches!(refused, Err(EncodeError::Offsets(_))));
+}
+
+/// The lines are held in the budget: a writer that has no room for them is refused, one that has
+/// `index_bytes_bound` for what it writes and for the index is not, and the index keeps its own.
+#[test]
+fn a_writer_keeps_within_its_budget() {
+    let lists = every_line();
+    let entries = lists.iter().map(|l| l.len() as u64).sum();
+    let bound = index_bytes_bound(lists.len() as u64, entries);
+    let write = |limit| {
+        let budget = Arc::new(Budget::new(limit));
+        let mut writer = ListWriter::new(&Memory::new(budget.clone()), 0);
+        writer.reserve(node(lists.len()))?;
+        let mut data = Vec::new();
+        for list in &lists {
+            writer.push(list.iter().copied(), &mut data)?;
+        }
+        writer.finish(false, &mut data).map(|index| (index, budget))
+    };
+    assert!(matches!(write(100), Err(EncodeError::Budget(_))));
+    assert!(matches!(write(700), Err(EncodeError::Budget(_))));
+    let (index, budget) = write(2 * bound).unwrap();
+    assert_eq!(index, encoded(&lists).index);
+    assert_eq!(budget.used(), index.heap_bytes());
+    drop(index);
+    assert_eq!(budget.used(), 0);
+}
+
+/// The merge of the first lists of `a` and `b`, as many as the shorter has, against the encoder
+/// of their unions; and the degrees of the union.
+fn merge_is_the_encoded_union(mut a: Lists, mut b: Lists) {
+    let n = a.len().min(b.len());
+    a.truncate(n);
+    b.truncate(n);
+    let union = |(a, b): (&Vec<u32>, &Vec<u32>)| {
+        let mut union = [&a[..], b].concat();
+        union.sort_unstable();
+        union.dedup();
+        union
+    };
+    let unions: Lists = a.iter().zip(&b).map(union).collect();
+    let (ea, eb) = (encoded(&a), encoded(&b));
+    let (aa, ab) = (
+        Adjacency::new(&ea.index, &ea.data).unwrap(),
+        Adjacency::new(&eb.index, &eb.data).unwrap(),
+    );
+    let budget = Arc::new(Budget::new(1 << 40));
+    let (merged, held) = merge(&aa, &ab, &Memory::new(budget.clone())).unwrap();
+    assert!(merged == encoded(&unions));
+    // What it keeps, and no more, stays reserved.
+    assert_eq!(held.bytes(), merged.data.len() as u64);
+    assert_eq!(budget.used(), held.bytes() + merged.index.heap_bytes());
+    let short = Memory::new(Arc::new(Budget::new(budget.used() - 1)));
+    assert!(matches!(
+        merge(&aa, &ab, &short),
+        Err(EncodeError::Budget(_))
+    ));
+    // The degrees of the union, a node's own entry counted twice.
+    let mut degrees = vec![0; n];
+    union_degrees(&aa, &ab, &Memory::unlimited(), &mut degrees).unwrap();
+    for (v, list) in unions.iter().enumerate() {
+        assert_eq!(
+            degrees[v],
+            node(list.len() + usize::from(list.contains(&node(v))))
+        );
+    }
+}
+
+/// More nodes than one task of `merge` holds.
+#[test]
+#[cfg_attr(miri, ignore = "12,000 nodes")]
+fn a_merge_over_many_tasks_is_the_encoded_union() {
+    let lists = |seed: u32| -> Lists {
+        let list = |v: u32| {
+            let of = |k| (v * 7 + k * seed) % 9_000;
+            let list = (0..(v ^ seed) % 23)
+                .map(of)
+                .collect::<std::collections::BTreeSet<_>>();
+            list.into_iter().collect()
+        };
+        (0..(3 << 12) + 5).map(list).collect()
+    };
+    merge_is_the_encoded_union(lists(3), lists(11));
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn arbitrary_parts_give_the_same_bytes(
+        lists in arb_lists(),
+        cuts in proptest::collection::vec(any::<prop::sample::Index>(), 0..5),
+    ) {
+        let mut cuts: Vec<_> = cuts.iter().map(|c| c.index(lists.len() + 1)).collect();
+        cuts.sort_unstable();
+        same_in_parts(&lists, &cuts);
+    }
+
+    #[test]
+    fn a_merge_is_the_encoded_union((a, b) in (arb_lists(), arb_lists())) {
+        merge_is_the_encoded_union(a, b);
+    }
+}
+
+/// Lists of two adjacencies that do not have the same nodes have no union.
+#[test]
+fn a_merge_of_other_nodes_is_refused() {
+    let (a, b) = (encoded(&[vec![1]]), encoded(&[vec![1], vec![0]]));
+    let (a, b) = (
+        Adjacency::new(&a.index, &a.data).unwrap(),
+        Adjacency::new(&b.index, &b.data).unwrap(),
+    );
+    let refused = merge(&a, &b, &Memory::unlimited());
+    assert!(matches!(refused, Err(EncodeError::Offsets(_))));
+    assert_eq!(to_usize(a.index().data_bytes()), 1);
+}

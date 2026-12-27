@@ -58,8 +58,10 @@ mod ef;
 mod encode;
 mod events;
 mod index;
+pub mod lines;
 mod merge;
 mod reader;
+#[macro_use]
 mod simd;
 mod stats;
 mod stream;
@@ -68,7 +70,7 @@ mod svb;
 use std::error::Error;
 use std::fmt;
 
-use everygraph_core::InsufficientBudget;
+use everygraph_core::{InsufficientBudget, MemoryError};
 
 pub use decode::{Batch, SLACK};
 pub use encode::{BLOCK_ENTRIES, BLOCK_NODES, Encoded, encode};
@@ -114,6 +116,15 @@ pub enum FormatError {
         /// Length given.
         actual: u64,
     },
+    /// The lines of these nodes break a rule: the first that does, in node order.
+    Nodes {
+        /// The first node.
+        first: u32,
+        /// One past the last.
+        end: u32,
+        /// What is wrong.
+        what: &'static str,
+    },
     /// Structurally invalid.
     Invalid(&'static str),
 }
@@ -123,6 +134,10 @@ impl fmt::Display for FormatError {
         match self {
             Self::Truncated => write!(f, "adjacency index shorter than its header"),
             Self::BadMagic => write!(f, "not an adjacency index (bad magic)"),
+            Self::UnsupportedVersion(1) => f.write_str(
+                "the adjacency has version 1 of the format, which is no longer read: \
+                 build the graph file again",
+            ),
             Self::UnsupportedVersion(v) => {
                 write!(f, "adjacency format version {v} is not supported")
             }
@@ -140,6 +155,9 @@ impl fmt::Display for FormatError {
                     f,
                     "adjacency part is {actual} bytes, its header implies {expected}"
                 )
+            }
+            Self::Nodes { first, end, what } => {
+                write!(f, "invalid adjacency index: nodes {first}..{end}: {what}")
             }
             Self::Invalid(what) => write!(f, "invalid adjacency index: {what}"),
         }
@@ -185,6 +203,16 @@ impl fmt::Display for EncodeError {
 }
 
 impl Error for EncodeError {}
+
+impl From<MemoryError> for EncodeError {
+    fn from(e: MemoryError) -> Self {
+        match e {
+            MemoryError::Budget(refused) => Self::Budget(refused),
+            MemoryError::AllocationFailed { bytes, .. } => Self::OutOfMemory { bytes },
+            _ => Self::OutOfMemory { bytes: u64::MAX },
+        }
+    }
+}
 
 /// Records that do not decode to what the index says: the data part is corrupt, or
 /// does not belong to this index.

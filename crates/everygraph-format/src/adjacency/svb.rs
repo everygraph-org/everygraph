@@ -15,6 +15,8 @@
 
 use std::alloc::Allocator;
 
+use super::lines::Output;
+
 /// Bytes the shortest code of `w` takes (1 to 4).
 #[inline]
 pub(crate) fn word_len(w: u32) -> usize {
@@ -109,6 +111,42 @@ pub(crate) fn append_record<A: Allocator>(
         let code = u8::try_from(len - 1).expect("1 to 4 bytes");
         out[start + j / 4] |= code << (2 * (j % 4));
         out.extend_from_slice(&w.to_le_bytes()[..len]);
+    }
+    Ok(())
+}
+
+/// Appends the record of `list`, the list of node `v`, to `out`, or tells the index of the first
+/// entry that is not above the one before it.
+pub(crate) fn append(
+    v: u32,
+    list: impl ExactSizeIterator<Item = u32>,
+    out: &mut impl Output,
+) -> Result<(), usize> {
+    let mut control = out.len();
+    out.zeros(list.len().div_ceil(4));
+    let mut before = None;
+    let (mut code, mut data, mut len) = (0, [0; 16], 0);
+    for (j, x) in list.enumerate() {
+        let word = match before {
+            None => first_word(v, x),
+            Some(b) if x > b => x - b - 1,
+            Some(_) => return Err(j),
+        };
+        before = Some(x);
+        let bytes = word_len(word);
+        // At most three words of the group are before this one.
+        data[len..len + 4].copy_from_slice(&word.to_le_bytes());
+        len += bytes;
+        code |= u8::try_from(bytes - 1).expect("1 to 4 bytes") << (2 * (j % 4));
+        if j % 4 == 3 {
+            out.set(control, code);
+            out.put(&data[..len]);
+            (control, code, len) = (control + 1, 0, 0);
+        }
+    }
+    if len > 0 {
+        out.set(control, code);
+        out.put(&data[..len]);
     }
     Ok(())
 }

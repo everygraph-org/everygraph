@@ -445,7 +445,7 @@ longest list has that many control bytes, and no list of 16 entries or more has 
 entry than one of 17 entries, 5).
 These make one stored form for the counts' shape; whether the counts are those of the
 lists only a pass over the lists tells: `everygraph verify --deep` counts every field
-again and compares (the in-lists in one pass in node order, 8 bytes a node), and reports
+again and compares (the in-lists in one pass in node order, 9 bytes a node), and reports
 a record bound to other sections. The counts are
 estimates to a reader that has not checked them so: none sizes a buffer that a decoder
 writes into.
