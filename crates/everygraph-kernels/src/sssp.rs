@@ -24,14 +24,15 @@
 //! reports up to 3.4× on road graphs): a worker that lowers a node into bucket `k` keeps it
 //! in a queue of its own and relaxes it in the same round. A node relaxed so may have a
 //! distance that a node still to come in the round lowers, and is then relaxed again. Two
-//! rules bound this. A worker takes at most [`FUSE`] nodes out of turn in a round: many
+//! rules bound this. A worker takes at most `FUSE` nodes out of turn in a round: many
 //! beside a small round, few beside one of most of the graph. And in a round of more than
 //! `SMALL` nodes it relaxes its queue only when `BATCH` nodes wait there; what still
 //! waits at the end is of the next round. A node that was lowered again since it was queued
 //! is skipped: whoever lowered it has it to relax. A node of more than [`PART_ENTRIES`]
 //! entries always waits for the next round: there the driver cuts its list into parts that
 //! run in parallel, where the queue would read it whole into one worker's buffer, which no
-//! budget bounds.
+//! budget bounds. A worker that finds no queue left relaxes without one: it changes the
+//! number of rounds, never the distances.
 //!
 //! # Choosing Δ
 //!
@@ -42,8 +43,9 @@
 
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError};
 
-use everygraph_core::{Memory, MemoryKind, NodeArray, Reservation, usize_of};
+use everygraph_core::{Memory, NodeArray, SegVec, usize_of};
 
 use crate::edge_map::{
     Buckets, EdgeMap, Error, Frontier, Node, NodeSet, PART_ENTRIES, PerNode, Row, Source,
@@ -57,10 +59,37 @@ use crate::weights::Weights;
 /// and on a graph with a few wide buckets twice the entries are relaxed (FINDINGS § K).
 /// The queue is first in, first out: a stack would make the order depth-first, whose
 /// repeated relaxations grow exponentially in the worst case.
-pub const FUSE: usize = 4096;
+const FUSE: usize = 4096;
+
+/// The queues of a search, made before it for all its workers: were each made by the worker
+/// that first needs it, the schedule would decide whether a small budget holds them. Workers
+/// beyond this number relax without one.
+const QUEUES: usize = 64;
+
+/// The nodes that each queue has room for on a graph of `n` nodes: [`FUSE`], or fewer on a
+/// small graph, so that the queues hold at most 4 bytes a node of the graph.
+fn queue_room(n: u32) -> usize {
+    FUSE.min(usize_of(n) / (QUEUES * size_of::<(Node<'_>, u64)>() / 4))
+}
+
+/// The queues of a search on `n` nodes, each reserved full.
+fn queues<'g>(n: u32, memory: &Memory) -> Result<Vec<Queued<'g>>, Error> {
+    let queue = |_| -> Result<Queued<'g>, Error> {
+        let mut queue = SegVec::new(memory, "sssp queues");
+        queue.try_reserve(queue_room(n))?;
+        Ok(queue)
+    };
+    (0..QUEUES).map(queue).collect()
+}
+
+/// The bytes that the queues of a search on `n` nodes hold.
+#[must_use]
+pub fn queues_bytes(n: u32) -> u64 {
+    (QUEUES * queue_room(n) * size_of::<(Node<'_>, u64)>()) as u64
+}
 
 /// Nodes of a round up to which a worker relaxes a node as soon as it has queued it: so few
-/// nodes hardly lower each other's.
+/// nodes hardly lower each other's (FINDINGS § K).
 const SMALL: u64 = 1024;
 
 /// Nodes in a worker's queue from which it relaxes them in a round of more than [`SMALL`]
@@ -147,11 +176,10 @@ pub fn delta<S: Source>(plan: &EdgeMap<'_, '_, S>, costs: &[f64]) -> f64 {
 /// # Errors
 ///
 /// From the plan's source, or the state does not fit in the budget: 8 bytes per node,
-/// the frontier's two node sets and the [`Buckets`]' 33, all made before the search. A
-/// worker's queue takes 16 bytes a node, for [`FUSE`] nodes or the next power of two above
-/// the graph's. A node set keeps the list of its tasks once a pass cuts it, and any of the 35
-/// may (`edge_map::set_tasks_bytes::<()>(n, 35)`, which also counts the values of a
-/// round's tasks); a round's list of long lists is reserved as it runs
+/// the frontier's two node sets, the [`Buckets`]' 33 and the queues ([`queues_bytes`]), all
+/// made before the search. A node set keeps the list of its tasks once a pass cuts it, and
+/// any of the 35 may (`edge_map::set_tasks_bytes::<()>(n, 35)`, which also counts the values
+/// of a round's tasks); a round's list of long lists is reserved as it runs
 /// (`Counts::long_lists`);
 /// [`Error::Invalid`] if `costs` are not one per entry; [`Error::Argument`] if `source` is
 /// not a node.
@@ -189,8 +217,7 @@ pub fn sssp<'g, S: Source>(
         let k = bucket(dist[v].load(Relaxed), per_width);
         done.is_none_or(|d| k > d).then_some(k)
     };
-    // A small graph has no more nodes to join than its own.
-    let room = FUSE.min(usize_of(n).next_power_of_two());
+    let mut queues = queues(n, memory)?;
     while let Some(k) = buckets.pop(|v| key(v, done), &mut frontier)? {
         frontier.rounds(|now, next| {
             rounds += 1;
@@ -204,15 +231,16 @@ pub fn sssp<'g, S: Source>(
                 k,
                 buckets: &buckets,
             };
+            let free = Mutex::new(queues.iter_mut());
             // `fetch_min` commutes, so a hub's list may be cut into parts.
             out.push_set(
                 now,
                 most,
-                || Queue::new(next, room),
+                || {
+                    let mut free = free.lock().unwrap_or_else(PoisonError::into_inner);
+                    Queue::new(free.next(), next)
+                },
                 |(): &mut (), row, w| {
-                    if let Err(e) = w.scratch.reserve(memory) {
-                        return ControlFlow::Break(e);
-                    }
                     step.relax(row, w.scratch);
                     if w.scratch.waiting() < batch {
                         return ControlFlow::Continue(());
@@ -255,61 +283,59 @@ fn bucket(bits: u64, per_width: f64) -> u32 {
     k
 }
 
-/// A worker's queue of bucket fusion, for one round: it takes `room` nodes in all. Those
-/// that still wait when it is dropped, at the end of the round, go to the next one.
+/// The nodes of a queue, with the bits of the distance that each was lowered to.
+type Queued<'g> = SegVec<(Node<'g>, u64)>;
+
+/// A worker's queue of bucket fusion, for one round, in which it takes no more nodes than
+/// it has room for. Those that still wait when it is dropped, at the end of the round, go to
+/// the next one.
 struct Queue<'a, 'g> {
-    /// All it took, with the bits of the distance that each was lowered to. It grows by
-    /// doubling, up to `room`, a power of two.
-    nodes: Vec<(Node<'g>, u64)>,
+    /// All it took, empty before and after the round; `None` for a worker without a queue.
+    nodes: Option<&'a mut Queued<'g>>,
     /// How many of them were relaxed or skipped.
     done: usize,
-    room: usize,
+    /// The nodes of the next round.
     next: &'a NodeSet<'g>,
-    held: Option<Reservation>,
 }
 
 impl<'a, 'g> Queue<'a, 'g> {
-    fn new(next: &'a NodeSet<'g>, room: usize) -> Self {
+    fn new(nodes: Option<&'a mut Queued<'g>>, next: &'a NodeSet<'g>) -> Self {
         Self {
-            nodes: Vec::new(),
+            nodes,
             done: 0,
-            room,
             next,
-            held: None,
         }
     }
 
-    /// Reserves what it holds full, once: before the first node that it takes.
-    ///
-    /// # Errors
-    ///
-    /// It does not fit in the budget.
-    fn reserve(&mut self, memory: &Memory) -> Result<(), Error> {
-        if self.held.is_none() {
-            let bytes = self.room * size_of::<(Node<'_>, u64)>();
-            let kind = MemoryKind::Anonymous;
-            self.held = Some(memory.reserve("sssp queue", kind, bytes as u64)?);
+    /// Adds `v`, lowered to the distance of these `bits`; it goes to the next round if there
+    /// is no room.
+    fn push(&mut self, v: Node<'g>, bits: u64) {
+        let nodes = self.nodes.as_mut().filter(|q| q.len() < q.capacity());
+        if !nodes.is_some_and(|q| q.try_push((v, bits)).is_ok()) {
+            self.next.insert(v);
         }
-        Ok(())
     }
 
     /// The nodes that wait.
     fn waiting(&self) -> usize {
-        self.nodes.len() - self.done
+        self.nodes.as_ref().map_or(0, |q| q.len()) - self.done
     }
 
     /// The first node that waits, which waits no more.
     fn pop(&mut self) -> Option<(Node<'g>, u64)> {
-        let first = self.nodes.get(self.done).copied();
-        self.done += usize::from(first.is_some());
-        first
+        let first = *self.nodes.as_ref()?.get(self.done)?;
+        self.done += 1;
+        Some(first)
     }
 }
 
 impl Drop for Queue<'_, '_> {
     fn drop(&mut self) {
-        for &(v, _) in &self.nodes[self.done..] {
+        while let Some((v, _)) = self.pop() {
             self.next.insert(v);
+        }
+        if let Some(nodes) = &mut self.nodes {
+            nodes.clear();
         }
     }
 }
@@ -351,8 +377,8 @@ impl<'g, S: Source> Step<'_, '_, 'g, S> {
             }
             let k = bucket(new, self.per_width);
             if k == self.k {
-                if queue.nodes.len() < queue.room && self.plan.degree(v) as usize <= PART_ENTRIES {
-                    queue.nodes.push((v, new));
+                if self.plan.degree(v) as usize <= PART_ENTRIES {
+                    queue.push(v, new);
                 } else {
                     queue.next.insert(v);
                 }
@@ -375,37 +401,42 @@ mod tests {
     use super::*;
     use crate::edge_map::{Raw, Settings};
 
-    /// A queue is in the ledger from its first node on, or refused. What still waits in it
-    /// at the end goes to the next round.
+    /// The queues are in the ledger, or refused, before a search begins, and take at most 4
+    /// bytes a node. A queue takes the nodes that it has room for, and gives them out in their
+    /// order; the others, and those that wait at the end, go to the next round.
     #[test]
-    fn a_queue_is_reserved_and_leaves_its_nodes_to_the_next_round() {
-        let csr = Raw::new(&[0, 0, 0], &[]).unwrap();
+    fn the_queues_are_reserved_and_leave_nodes_to_the_next_round() {
+        for (n, bytes) in [(255, 0), (1000, 3 << 10), (1 << 20, 4 << 20), (1 << 30, 4 << 20)] {
+            assert_eq!(queues_bytes(n), bytes, "{n} nodes");
+        }
+        let csr = Raw::new(&[0, 0, 0, 0, 0], &[]).unwrap();
         EdgeMap::with(&csr, &Memory::unlimited(), Settings::default(), |plan| {
-            let next = plan.node_set(&Memory::unlimited()).unwrap();
-            let bytes = 16 * FUSE as u64;
+            let bytes = queues_bytes(512);
             let short = Memory::from(Arc::new(Budget::new(bytes - 1)));
-            let e = Queue::new(&next, FUSE).reserve(&short).unwrap_err();
+            let e = queues(512, &short).unwrap_err();
             assert!(matches!(e, Error::Memory(_)), "{e}");
-            let budget = Arc::new(Budget::new(bytes));
-            let memory = Memory::from(Arc::clone(&budget));
-            let mut queue = Queue::new(&next, FUSE);
-            for _ in 0..2 {
-                queue.reserve(&memory).unwrap();
-                assert_eq!(budget.used(), bytes);
+            let budget = Arc::new(Budget::unlimited());
+            let mut made = queues(512, &Memory::from(Arc::clone(&budget))).unwrap();
+            assert_eq!((made.len(), made[0].capacity()), (QUEUES, 2));
+            assert!(budget.used() >= bytes);
+            let next = plan.node_set(&Memory::unlimited()).unwrap();
+            let [a, b, c, d] = [0, 1, 2, 3].map(|v| plan.node(v).unwrap());
+            let mut queue = Queue::new(made.first_mut(), &next);
+            for v in [a, b, c] {
+                queue.push(v, 7);
             }
-            let [node, other] = [0, 1].map(|v| plan.node(v).unwrap());
-            queue.nodes.extend([(node, 0), (other, 0)]);
-            assert_eq!(queue.pop(), Some((node, 0)));
-            assert_eq!(queue.waiting(), 1);
+            assert_eq!((queue.pop(), queue.waiting()), (Some((a, 7)), 1));
             drop(queue);
-            assert!(!next.contains(node) && next.contains(other));
-            assert_eq!(budget.used(), 0);
+            assert_eq!(made[0].len(), 0);
+            Queue::new(None, &next).push(d, 7);
+            assert_eq!([a, b, c, d].map(|v| next.contains(v)), [false, true, true, true]);
+            assert_eq!(budget.used(), budget.peak());
         });
     }
 
-    /// 3,000 chains of 40 nodes from one node, in one bucket, take a round per step without
-    /// the queues, each of more than [`SMALL`] nodes. With them, a round takes [`FUSE`] nodes
-    /// of the chains besides its own.
+    /// 3,000 chains of 200 nodes from one node, in one bucket, take a round per step without
+    /// the queues, each of more than [`SMALL`] nodes. With them, a round takes nodes of the
+    /// chains besides its own, as many as a queue has room for at the least.
     #[test]
     #[cfg_attr(
         miri,
@@ -413,7 +444,7 @@ mod tests {
     )]
     fn rounds_of_many_nodes_are_joined() {
         const CHAINS: u32 = 3000;
-        const LENGTH: u32 = 40;
+        const LENGTH: u32 = 200;
         let n = 1 + CHAINS * LENGTH;
         // Node 0, then the first node of each chain, then the second of each, and so on.
         let mut targets: Vec<u32> = (1..=CHAINS).collect();
@@ -435,7 +466,7 @@ mod tests {
                     let wrong =
                         (1..n).filter(|v| d.get(*v) != Some(f64::from((v - 1) / CHAINS + 1)));
                     assert_eq!(wrong.count(), 0);
-                    assert!(d.rounds < 25, "{} rounds, {threads} threads", d.rounds);
+                    assert!(d.rounds < 130, "{} rounds, {threads} threads", d.rounds);
                 });
             })
             .unwrap();
@@ -479,9 +510,11 @@ mod tests {
                 list: &list,
                 first_entry: 0,
             };
-            let mut queue = Queue::new(&next, FUSE);
+            let mut made = queues(1 << 20, &memory).unwrap();
+            let mut queue = Queue::new(made.first_mut(), &next);
             step.relax(row, &mut queue);
-            assert_eq!(queue.nodes, [(plan.node(1).unwrap(), 0.0_f64.to_bits())]);
+            assert_eq!(queue.waiting(), 1);
+            assert_eq!(queue.pop(), Some((plan.node(1).unwrap(), 0)));
             assert!(next.contains(plan.node(2).unwrap()));
         });
     }

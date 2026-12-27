@@ -251,7 +251,8 @@ mod tests {
     }
 
     /// The check reads each value once; three searches, and the operation that weighs by a
-    /// column of a known extent, read none to check it.
+    /// column of a known extent, read none to check it. A search that looked at the costs by
+    /// itself would refuse the NaN between two nodes that it does not reach.
     #[test]
     fn a_run_does_not_read_a_checked_column_to_check_it() {
         // The path 0 - 1 - 2.
@@ -284,5 +285,14 @@ mod tests {
             });
         })
         .unwrap();
+        // The path, and the pair 3 - 4.
+        let (offsets, targets) = ([0, 1, 3, 4, 5, 6], [1, 0, 2, 1, 4, 3]);
+        let csr = Raw::new(&offsets, &targets).unwrap();
+        let column = [2.0, 2.0, 0.5, 0.5, f64::NAN, f64::NAN];
+        let costs = Weights::known(&column, Extent::of(&column[..4]).unwrap());
+        EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
+            let d = sssp(&plan, costs, 0, &Sssp { delta: Some(1.0) }, &memory).unwrap();
+            assert_eq!([2, 3].map(|v| d.get(v)), [Some(2.5), None]);
+        });
     }
 }

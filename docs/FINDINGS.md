@@ -2399,6 +2399,13 @@ request holds the command and its output.
   roadnet-ca 715 → 431 (238 on 16 threads), usa-road-d-usa 7,944 → 4,629, web-google
   170 → 157 (152), com-livejournal 247 → 235. A worker that relaxes a node at once and not
   in groups of 64 takes 6 % more instructions on roadnet-ca (counts, PR #1088).
+- **`SMALL` of SSSP** (`kernels/src/sssp.rs`), measured before the bound `FUSE`. Rounds at 1
+  thread when no round relaxes its nodes at once → rounds of up to 1,024 nodes do:
+  roadnet-ca 937 → 185, web-google 220 → 152, with 1 % more entries on roadnet-ca. Up to
+  4,096, 8,192 and 16,384 nodes, on roadnet-ca: 158 rounds and 5 % more entries than at
+  1,024 (counts, PR #1088).
+- **`QUEUES` of SSSP** (`kernels/src/sssp.rs`): 64, not measured; twice the threads of the
+  reference host. They cost 4 bytes a node at the most, and 4 MiB.
 - **No pass for the marks of `Buckets`** (`kernels/src/edge_map/buckets.rs`). A node put in
   its bucket as its key changes gives SSSP 2 to 10 % fewer instructions than marks that the
   next `pop` applies: roadnet-ca, web-google, rmat-20-a570 (PR #1088).

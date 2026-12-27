@@ -339,8 +339,8 @@ fn orient<'s, 'g, S: Source>(
 /// Each node's rank, and the node of each rank: by degree, then id. The degree is that of
 /// `out`, plus that of `inn` when given, at most `n`.
 ///
-/// A counting sort puts the nodes in order of the degrees below [`DEGREES`]. The others,
-/// of which there are few beside the entries, are then sorted.
+/// A counting sort, in parallel, puts the nodes in order of the degrees below [`DEGREES`].
+/// The others are then sorted on the calling thread: there are few beside the entries.
 fn ranks<'s, 'g, S: Source>(
     out: &EdgeMap<'s, 'g, S>,
     inn: Option<&EdgeMap<'s, 'g, S>>,

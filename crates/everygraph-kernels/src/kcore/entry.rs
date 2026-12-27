@@ -35,7 +35,11 @@ pub(crate) static ENTRY: Entry = Entry::new(
     &Cores,
 )
 .sheet(Capabilities::STABLE)
-.needs(|_, _| Ok(Needs::OUT.with(Representation::Projection, Usage::Needs)));
+.needs(|_, _| {
+    Ok(Needs::OUT
+        .with(Representation::Projection, Usage::Needs)
+        .loopless())
+});
 
 /// Degrees and core numbers (8), and the node sets of the buckets, of the frontier (two)
 /// and of the hubs to count again: all made before the peel, whatever the graph's shape.
@@ -68,10 +72,11 @@ fn work(_: &Args, c: &Counts) -> Work {
         "peel cores",
         holders,
         2,
-        // The degrees, unless the graph says that it has no loops; then the lists of each
-        // subround's nodes, and of those its local queues take one at a time.
+        // The degrees, unless the graph says that it has no loops, and once more if the peel
+        // starts again without its samples; then the lists of each subround's nodes, and of
+        // those its local queues take one at a time.
         vec![
-            Pass::scan("degrees", Times::Between(0, 1)),
+            Pass::scan("degrees", Times::Between(0, 2)),
             Pass::mixed("peeling", Times::Open("a peel round at a time")),
         ],
     )

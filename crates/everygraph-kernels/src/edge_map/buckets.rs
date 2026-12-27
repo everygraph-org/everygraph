@@ -205,8 +205,8 @@ impl<'g> Buckets<'g> {
 
     /// The nodes of the smallest key become the nodes of `into`'s round; returns that
     /// key, or `None` if no node is held. They are no longer held: bucket 0 and the
-    /// round's set, emptied, swap. As [`peek`](Self::peek) otherwise, which it does not
-    /// repeat.
+    /// round's set, emptied, swap. It finds the key as [`peek`](Self::peek) does, and with
+    /// the same rules for `key`; right after a `peek` it reads no bucket again.
     ///
     /// # Errors
     ///

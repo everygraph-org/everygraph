@@ -275,9 +275,9 @@ impl<S: ByteSource + Sync> File<S> {
     }
 
     /// The run of `call`, and the entries it read.
-    pub(crate) fn counted(&self, call: &Call) -> (Table, u64) {
+    pub(crate) fn counted(&self, call: &Call) -> Result<(Table, u64), RunError> {
         let plan = self.plan(call, 1 << 40, Force::default());
-        self.followed(&plan, &Memory::unlimited()).unwrap()
+        self.followed(&plan, &Memory::unlimited())
     }
 
     fn run(&self, call: &Call) -> Table {

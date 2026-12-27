@@ -372,6 +372,8 @@ pub fn scc<'g, S: Source>(
     let mut sources = out.node_list(memory)?;
     let mut frontier = Frontier::new(out, memory)?;
     let mut seen = [out.node_set(memory)?, out.node_set(memory)?];
+    // The nodes and entries left when the copy of the rest last did not fit.
+    let mut refused = u64::MAX;
     for b in 0..=64 {
         let (taken, left) = out.vertices((), |count: &mut (u64, u64), (), _, v, degree| {
             if !state.done.contains(v) {
@@ -385,9 +387,9 @@ pub fn scc<'g, S: Source>(
         if left == 0 {
             break;
         }
-        if left <= (u64::from(n) + out.source().entries()) / REST {
+        if left <= (u64::from(n) + out.source().entries()) / REST && left < refused {
             match rest(out, &state, &mut seen[0], &mut sources, memory) {
-                Err(Error::Memory(_)) => seen[0].clear(),
+                Err(Error::Memory(_)) => refused = left,
                 found => {
                     found?;
                     break;
@@ -412,8 +414,9 @@ pub fn scc<'g, S: Source>(
 }
 
 /// The components of the nodes not done, by Tarjan's algorithm on a copy of their lists
-/// that keeps the entries inside one part. It changes the state only once all it needs is
-/// made, so an error leaves it as it was. `set` is empty, and `nodes` is written over.
+/// that keeps the entries inside one part. All that it holds is reserved before it reads a
+/// list, and it changes the state after its last read, so an error leaves the state as it
+/// was. `set` is empty before and after, and `nodes` is written over.
 fn rest<'g, S: Source>(
     out: &EdgeMap<'_, 'g, S>,
     state: &State<'g>,
@@ -427,7 +430,7 @@ fn rest<'g, S: Source>(
             set.insert(v);
         }
     })?;
-    set.drain_into(nodes)?;
+    set.drain_into(nodes).inspect_err(|_| set.clear())?;
     let nodes = nodes.as_slice()?;
     let k = nodes.len();
     // The place of each node in the rest, by which the copy names it.
@@ -435,12 +438,6 @@ fn rest<'g, S: Source>(
         AtomicU32::new(NONE)
     })?;
     let place = out.per_node(one_segment(&places)?)?;
-    par::for_each_range(k, GRAIN, |r| {
-        for (i, &v) in (0..).skip(r.start).zip(&nodes[r]) {
-            place[v].store(i, Relaxed);
-            set.insert(v);
-        }
-    });
     // Node `i` has room for its whole list from `starts[i]`, and copies up to `ends[i]`.
     let mut starts = NodeArray::try_from_fn(memory, PAIRS, k, |_| 0_u64)?;
     let starts = one_segment_mut(&mut starts)?;
@@ -452,10 +449,25 @@ fn rest<'g, S: Source>(
     let starts = &*starts;
     let mut ends = NodeArray::try_from_fn(memory, PAIRS, k, |_| AtomicU64::new(0))?;
     let copy = NodeArray::try_from_fn(memory, PAIRS, ix(entries), |_| AtomicU32::new(0))?;
+    // The least index each node reaches, 0 before its visit and `NONE` once its component
+    // is found; the nodes visited of components not found; and the nodes on the path from
+    // the root, with their index. Their lists are read from the end.
+    let mut low = NodeArray::try_from_fn(memory, PAIRS, k, |_| 0_u32)?;
+    let mut open = NodeArray::try_from_fn(memory, PAIRS, k, |_| 0_u32)?;
+    let mut path = NodeArray::try_from_fn(memory, PAIRS, k, |_| (0_u32, 0_u32))?;
+    let low = one_segment_mut(&mut low)?;
+    let open = one_segment_mut(&mut open)?;
+    let path = one_segment_mut(&mut path)?;
+    par::for_each_range(k, GRAIN, |r| {
+        for (i, &v) in (0..).skip(r.start).zip(&nodes[r]) {
+            place[v].store(i, Relaxed);
+            set.insert(v);
+        }
+    });
     {
         let (ends, copy) = (one_segment(&ends)?, one_segment(&copy)?);
         let part = |v: Node<'g>| state.part[v.index()].load(Relaxed);
-        out.frontier_set(set, k as u64, |(): &mut (), row, _| {
+        let read = out.frontier_set(set, k as u64, |(): &mut (), row, _| {
             let i = usize_of(place[row.node].load(Relaxed));
             let mut at = starts[i];
             for &u in row.list {
@@ -466,18 +478,10 @@ fn rest<'g, S: Source>(
                 }
             }
             ends[i].store(at, Relaxed);
-        })?;
+        });
+        read.inspect_err(|_| set.clear())?;
     }
     let (copy, ends) = (one_segment(&copy)?, one_segment_mut(&mut ends)?);
-    // The least index each node reaches, 0 before its visit and `NONE` once its component
-    // is found; the nodes visited of components not found; and the nodes on the path from
-    // the root, with their index. Their lists are read from the end.
-    let mut low = NodeArray::try_from_fn(memory, PAIRS, k, |_| 0_u32)?;
-    let mut open = NodeArray::try_from_fn(memory, PAIRS, k, |_| 0_u32)?;
-    let mut path = NodeArray::try_from_fn(memory, PAIRS, k, |_| (0_u32, 0_u32))?;
-    let low = one_segment_mut(&mut low)?;
-    let open = one_segment_mut(&mut open)?;
-    let path = one_segment_mut(&mut path)?;
     let (mut visited, mut opened, mut deep) = (0, 0, 0);
     for root in (0..).take(k) {
         let mut visit = (low[usize_of(root)] == 0).then_some(root);
@@ -738,9 +742,67 @@ fn reach<'g, S: Source>(
 mod tests {
     use std::sync::Arc;
 
+    use everygraph_core::Budget;
     use everygraph_core::par::{Stopped, Watch};
 
     use super::*;
+    use crate::edge_map::{Raw, Settings};
+
+    /// A rest that does not fit is refused before a list is read, whichever of its arrays
+    /// is the first without room, and leaves the set empty and the state as it was; one that
+    /// fits reads each list once.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "safe code; Miri checks the unsafe code, which the framework tests reach"
+    )]
+    fn a_rest_that_does_not_fit_reads_no_list() {
+        // Cycles of 3 nodes, each with an arc to the next.
+        let n = 300_u32;
+        let mut targets = Vec::new();
+        let mut offsets = vec![0_u64];
+        for v in 0..n {
+            targets.push(if v % 3 == 2 { v - 2 } else { v + 1 });
+            targets.extend((v % 3 == 0 && v + 3 < n).then_some(v + 3));
+            offsets.push(targets.len() as u64);
+        }
+        let csr = Raw::new(&offsets, &targets).unwrap();
+        let large = Memory::unlimited();
+        let run = |bytes: u64| {
+            EdgeMap::with(&csr, &large, Settings::default(), |out| {
+                let mut state = State {
+                    part: NodeArray::try_from_fn(&large, "parts", 300, |_| AtomicU64::new(0))
+                        .unwrap(),
+                    done: out.node_set(&large).unwrap(),
+                    parent: out.node_cells(&large).unwrap(),
+                };
+                let mut set = out.node_set(&large).unwrap();
+                let memory = Memory::from(Arc::new(Budget::new(bytes)));
+                let mut nodes = out.node_list(&memory).unwrap();
+                let found = rest(&out, &state, &mut set, &mut nodes, &memory);
+                assert_eq!(set.sum(|_| 1), 0, "{bytes} B leave the set with nodes");
+                let (read, done) = (out.work().entries, state.done.sum(|_| 1));
+                match found {
+                    Ok(()) => {
+                        state.parent.flatten();
+                        let labels = state.parent.into_ids();
+                        assert!((0..n).all(|v| labels[ix(v.into())].load(Relaxed) == v / 3 * 3));
+                        assert_eq!((read, done), (targets.len() as u64, u64::from(n)));
+                        true
+                    }
+                    Err(e) => {
+                        assert!(matches!(e, Error::Memory(_)), "{e}");
+                        assert_eq!((read, done), (0, 0), "{bytes} B");
+                        false
+                    }
+                }
+            })
+        };
+        // 40 bytes a node and 4 an entry; the reservations may be longer.
+        let all = 40 * u64::from(n) + 4 * targets.len() as u64;
+        let fits: Vec<bool> = (0..2 * all).step_by(64).map(run).collect();
+        assert!(fits.is_sorted() && !fits[0] && fits[fits.len() - 1]);
+    }
 
     /// What a node's pairs make a body do is not bounded by its entries: a search of them
     /// ends soon after a stop, whichever way it goes through them.

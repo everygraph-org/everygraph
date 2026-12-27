@@ -3,10 +3,13 @@
 //! What the record of a graph file says of its loops chooses how k-core starts, and never
 //! what it gives.
 
-use everygraph_core::{ByteSource, Memory, MemorySource};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+use everygraph_core::{ByteSource, Memory, MemorySource, ReadError};
 use everygraph_engine::call;
+use everygraph_engine::run::RunError;
 use everygraph_format::adjacency::{AdjacencyStats, ListCounts};
-use everygraph_format::container::{Kind, Writer};
+use everygraph_format::container::{ContainerError, Kind, Writer};
 use everygraph_oracle::graph::{Graph, SelfLoops};
 
 use crate::weights::{File, column, file, graph, open};
@@ -39,7 +42,7 @@ fn saying(file: &File, loops: Option<u64>) -> File {
 
 /// The core numbers of `file` and the entries that the run read.
 fn kcore(file: &File) -> (Vec<u64>, u64) {
-    let (table, read) = file.counted(&call("kcore", []).unwrap());
+    let (table, read) = file.counted(&call("kcore", []).unwrap()).unwrap();
     (column(&table, "core"), read)
 }
 
@@ -86,4 +89,46 @@ fn the_record_of_the_loops_changes_no_core_number() {
             assert_eq!(got.0, want, "directed {directed}, {record:?} loops said");
         }
     }
+}
+
+/// A file whose section at this offset cannot be read; 0, the header's, for none.
+struct Broken(MemorySource<Vec<u8>>, AtomicU64);
+
+impl ByteSource for Broken {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        if offset > 0 && offset == self.1.load(Relaxed) {
+            return Err(ReadError::Backend("a bad sector".into()));
+        }
+        self.0.read_at(offset, buf)
+    }
+
+    fn as_slice(&self) -> Option<&[u8]> {
+        self.0.as_slice()
+    }
+}
+
+/// Only k-core reads the record of the loops: where the record cannot be read, the other
+/// operations run.
+#[test]
+fn only_a_kernel_that_asks_reads_the_record() {
+    let good = file(&graph("loops", false, &rows(false)), false);
+    let bytes = good.graph.container().source().as_slice().unwrap();
+    let copy = MemorySource::new(bytes.iter().copied().collect());
+    let file = open(Broken(copy, AtomicU64::new(0)));
+    let container = file.graph.container();
+    let record = container.get(STATS).unwrap().offset;
+    container.source().1.store(record, Relaxed);
+    let run = |name| file.counted(&call(name, []).unwrap()).map(drop);
+    for name in ["components", "pagerank", "triangles"] {
+        run(name).unwrap();
+    }
+    let refused = run("kcore").unwrap_err();
+    assert!(
+        matches!(refused, RunError::Stored(ContainerError::Read(_))),
+        "{refused}"
+    );
 }

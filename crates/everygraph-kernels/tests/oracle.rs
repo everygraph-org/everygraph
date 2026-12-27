@@ -51,7 +51,7 @@ use everygraph_kernels::operation::{
 };
 use everygraph_kernels::pagerank::{self, Eigenvector, PullLists};
 use everygraph_kernels::result::{Column, Fact, Output as RunOutput, is_valid};
-use everygraph_kernels::sssp::{FUSE, Sssp, sssp};
+use everygraph_kernels::sssp::{Sssp, queues_bytes, sssp};
 use everygraph_kernels::traversal::UNREACHED;
 use everygraph_kernels::weights::Weights;
 use everygraph_oracle::corpus::{Tier, entries};
@@ -453,8 +453,8 @@ fn unregistered<S: Source>(
         Kernel::Sssp { source } => {
             let costs = Weights::check(&stored.0.lists.cost).map_err(e)?;
             // What SSSP reserves stays within what it declares (`sssp::sssp`): 8
-            // bytes a node, the frontier's two node sets, the buckets, a fusion queue
-            // per worker, the tasks of the 35 node sets, and a round's long lists.
+            // bytes a node, the frontier's two node sets, the buckets, the fusion queues,
+            // the tasks of the 35 node sets, and a round's long lists.
             let budget = Arc::new(Budget::unlimited());
             let held = Memory::from(Arc::clone(&budget));
             let d = sssp(po, costs, *source, &Sssp::default(), &held).map_err(e)?;
@@ -467,12 +467,10 @@ fn unregistered<S: Source>(
                 weighted: false,
                 workers: config.threads as u64,
             };
-            let room = FUSE.min((p.n as usize).next_power_of_two());
-            let queues = counts.workers * 16 * room as u64;
             let sets = Buckets::NODE_SETS + 2;
             let declared = 8 * u64::from(p.n)
                 + sets * counts.node_set()
-                + queues
+                + queues_bytes(p.n)
                 + set_tasks_bytes::<()>(p.n, sets)
                 + counts.long_lists();
             if budget.peak() > declared {

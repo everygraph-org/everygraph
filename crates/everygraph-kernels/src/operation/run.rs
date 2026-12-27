@@ -33,8 +33,11 @@ pub struct KernelInput<'p, 's, 'g, S: Source> {
     /// The extents of the `weights` that are known: [`checked`](Self::checked) reads those
     /// of the others.
     pub extents: [Option<Extent>; 2],
-    /// Whether the graph is known to have no loop: no node is in its own list. A kernel is
-    /// faster for it, and right without it.
+    /// Whether the graph is known to have no loop: no node is in its own list. Said only to
+    /// a kernel whose entry asks ([`Needs::loopless`]), which is faster for it and right
+    /// without it.
+    ///
+    /// [`Needs::loopless`]: super::Needs::loopless
     pub loopless: bool,
     /// Where the kernel reads the value of each entry of `out` and of `inn`.
     pub values: [Option<&'p dyn EntryValues>; 2],
