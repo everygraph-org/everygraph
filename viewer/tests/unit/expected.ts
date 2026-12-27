@@ -57,9 +57,9 @@ export function saidTile({ z, x, y, cover, regions, nodes, lines, strings }: Til
   return {
     z, x, y, cover,
     regions: rows(regions.id, bits(regions.x), bits(regions.y), bits(regions.r), regions.nodes, regions.kind,
-      regions.colour, regions.depth, regions.zmin, regions.zNodes, regions.zTop),
+      regions.colour, regions.depth, regions.zmin, regions.zNodes, regions.zTop, regions.zOff),
     nodes: rows(nodes.id, nodes.region, bits(nodes.x), bits(nodes.y), bits(nodes.r), nodes.name, nodes.degree,
-      nodes.colour, nodes.zmin, nodes.zOn),
+      nodes.colour, nodes.zmin, nodes.zOn, nodes.zBelow),
     lines: rows(lines.region, lines.text, lines.zOn),
     strings: [...strings],
   };
