@@ -69,7 +69,7 @@ pub(super) fn position(asked: &str) -> Option<usize> {
 }
 
 /// The names, in any case, of a source and a target column that say a direction.
-const DIRECTIONS: [(&str, &str); 2] = [("from", "to"), ("source", "target")];
+const DIRECTIONS: [(&str, &str); 3] = [("from", "to"), ("source", "target"), ("src", "dst")];
 
 /// Where the source and the target columns are, `asked` being those asked for: at a pair of
 /// [`DIRECTIONS`] among `names`, the one that holds a column asked for before another, else
@@ -280,11 +280,11 @@ pub struct TextOptions {
     /// blanks, are comments. Without it they are rows, as they are everywhere else.
     pub comments: bool,
     /// The source column: its name in the header, or its position from 1. Default: of the
-    /// columns without another role, the one named `from` or `source` if they have the pair
-    /// `from`/`to` or `source`/`target`, else the first; or the other of the two when this
-    /// one is the target that was asked for.
+    /// columns without another role, the one named `from`, `source` or `src` if they have the
+    /// pair `from`/`to`, `source`/`target` or `src`/`dst`, else the first; or the other of
+    /// the two when this one is the target that was asked for.
     pub source: Option<String>,
-    /// The target column. Default: `to` or `target` as for the source, else the second.
+    /// The target column. Default: `to`, `target` or `dst` as for the source, else the second.
     pub target: Option<String>,
     /// A weight column, read as a 64-bit float.
     pub weight: Option<String>,
@@ -412,8 +412,9 @@ impl Layout {
     }
 
     /// Whether the source and target columns are named like a direction (`from`/`to`,
-    /// `source`/`target`, in any case).
-    pub(crate) fn names_direction(&self) -> bool {
+    /// `source`/`target`, `src`/`dst`, in any case).
+    #[must_use]
+    pub fn names_direction(&self) -> bool {
         let name = |at: usize| self.header.as_ref()?.get(at);
         let same = |at, word: &str| name(at).is_some_and(|n| n.eq_ignore_ascii_case(word));
         DIRECTIONS
