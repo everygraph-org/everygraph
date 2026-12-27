@@ -22,6 +22,7 @@ use serde_json::json;
 use crate::args::{Common, Progress};
 use crate::failure::{self, Failure};
 use crate::graph;
+use crate::output;
 use crate::progress::{self, Lines, Phase};
 use crate::render::{counted, size};
 use crate::table::Partial;
@@ -113,6 +114,7 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
         real(out).is_none() || real(out) != real(path)
     });
     if let Some(out) = out {
+        failure::over_input(path, out)?;
         failure::can_create(out, common.overwrite)?;
     }
     let busy = |e: io::Error| {
@@ -183,7 +185,7 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
             "kept": [],
             "elapsed_seconds": seconds,
         });
-        println!("{doc}");
+        output::document(&doc).map_err(|failure| failure.written(&destination))?;
     }
     Ok(0)
 }

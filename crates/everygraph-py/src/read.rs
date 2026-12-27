@@ -15,7 +15,7 @@ use everygraph_core::{Budget, ByteSource, FileBytes, Memory, par};
 use everygraph_engine::planner::{self, Origin, Request};
 use everygraph_format::container::Provenance;
 use everygraph_host::build::{self, Asked, AskedRun, NotAdmitted, PrepareError, Prepared};
-use everygraph_host::message::PythonCall;
+use everygraph_host::message::{self, PythonCall};
 use everygraph_host::render::{self, Surface};
 use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Report, Sample, SelfLoops};
 use everygraph_ingest::native::{
@@ -164,7 +164,13 @@ fn open_input(ask: &Ask, limit: u64, memory: &Memory) -> Result<Opened, Fail> {
         None => Target::File(native::default_output(path)),
     };
     let output = match &target {
-        Target::File(out) => native::canonical(out).display().to_string(),
+        Target::File(out) => {
+            let call = message::Call(ask.again.clone());
+            if let Some(message) = message::over_input(path, out, &call) {
+                return Err(error::document(&message));
+            }
+            native::canonical(out).display().to_string()
+        }
         Target::Memory => "memory".into(),
     };
     let job = build::job_id(&input.spec(output.clone()));

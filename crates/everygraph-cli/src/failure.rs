@@ -22,6 +22,7 @@ use everygraph_io::FileSource;
 use serde_json::Value;
 
 use crate::machine::Limits;
+use crate::output;
 use crate::render::WIDTH;
 
 /// Exit status 1: failed for a reason not listed below (§ 6.4).
@@ -98,6 +99,14 @@ impl Failure {
             .key("changed", now)
     }
 
+    /// The failure to print what a command did, whose output `out` is whole: the last line
+    /// says so, instead of `Nothing was written.`
+    pub(crate) fn written(self, out: &Path) -> Self {
+        let file = out.file_name().unwrap_or_default().to_string_lossy();
+        self.left(format!("{file} is written."))
+            .key("changed", true)
+    }
+
     /// The lines that say why.
     pub(crate) fn why(mut self, why: Vec<String>) -> Self {
         self.0.message.why = why;
@@ -157,7 +166,8 @@ impl Failure {
         }
         self.print_text();
         if json {
-            let _ = writeln!(io::stdout(), "{}", self.document());
+            // The text has said it: a document that cannot be printed is not a second error.
+            let _ = output::document(&self.document());
         }
         self.0.status
     }
@@ -257,6 +267,15 @@ pub(crate) fn output_exists(output: &Path, ours: bool) -> Failure {
         message::output_exists(&path, ours, &Call::default()),
         FAILED,
     )
+}
+
+/// Checks, before the work, that the output `out` is not the file `input`, which the
+/// command reads: no option replaces it (`docs/ux-contract.md` § 6.1).
+pub(crate) fn over_input(input: &Path, out: &Path) -> Result<(), Failure> {
+    match message::over_input(input, out, &Call::default()) {
+        Some(message) => Err(Failure::of(message, FAILED).on_existing_file()),
+        None => Ok(()),
+    }
 }
 
 /// Whether `path` is a graph file.
