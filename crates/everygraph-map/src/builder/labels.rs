@@ -596,9 +596,10 @@ impl Choice<'_> {
         let (regions, shown) = (content.regions, content.shown);
         let names = std::mem::replace(&mut self.of_nodes.reach, [DISC + ROUNDING; 3]);
         self.of_nodes.scale = 1.0;
-        // From the last zoom up: a node whose last quarter over another is found is done, and few
-        // are near each other in the deep zooms.
-        for z in (0..=shown.deepest + CLOSER).rev() {
+        // From the deepest zoom up: a node whose last quarter over another is found is done. What is
+        // near at a zoom has all that is near deeper, and few are near each other past the last.
+        let mut next = self.closest + 1;
+        for z in (0..=shown.deepest).rev() {
             let first = 4 * z;
             self.of_nodes.clear(self.names.len());
             let drawn = |range| {
@@ -611,16 +612,23 @@ impl Choice<'_> {
                     self.of_nodes.add(p, (pixels(x, first), pixels(y, first)));
                 }
             });
-            // From which quarter of this zoom on `name` leaves `part` of each of `others` free.
+            // From which quarter, of `first..next`, on `name` leaves `part` of each of `others` free.
             let from = |name: Place, part, others: &dyn Fn(usize, usize) -> bool| {
-                let (mut from, next) = (first, self.closest.min(first + 3) + 1);
+                let ([x, y, _], wide) = (name.node, name.half + AROUND + DISC + ROUNDING);
+                let high = 2.0 * DISC + LINE + ROUNDING;
+                let (mut from, mut unit) = (first, pixels(1.0, first));
                 self.of_nodes.any(name.reach(first), |other| {
-                    let home = regions.home(other);
-                    if others(other, home) {
-                        let node = self.node(other, home);
-                        let mut quarters = (from..next).rev();
-                        let last = quarters.find(|&q| hides(name.at(q), node, q, part));
-                        from = last.map_or(from, |q| q + 1);
+                    let [dx, dy] = content.places.centres[other].map(f64::from);
+                    // One that is too far away is so deeper too.
+                    if ((dx - x) * unit).abs() < wide && ((dy - y) * unit).abs() < high {
+                        let home = regions.home(other);
+                        if others(other, home) {
+                            let node = self.node(other, home);
+                            let mut quarters = (from..next).rev();
+                            if let Some(q) = quarters.find(|&q| hides(name.at(q), node, q, part)) {
+                                (from, unit) = (q + 1, pixels(1.0, q + 1));
+                            }
+                        }
                     }
                     from == next
                 });
@@ -645,6 +653,7 @@ impl Choice<'_> {
                     }
                 }
             });
+            next = first;
         }
         self.of_nodes.reach = names;
     }

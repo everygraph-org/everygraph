@@ -4,14 +4,15 @@
 //! widths and the boxes of the tests. It stops at the first rule that a view breaks.
 //!
 //! ```text
-//! map_views names --map FILE.egmap
+//! map_views labels --map FILE.egmap
 //! map_views groups --map FILE.egmap
 //! map_views dive --map FILE.egmap [--nodes N]
 //! ```
 //!
-//! `names` holds the name of every node at every quarter of a zoom against the discs of all nodes
-//! that are drawn there, one by one. For each quarter it prints a JSON line: the nodes drawn, their
-//! names, those of them on a box, and the nodes without a name that lie under these.
+//! `labels` holds every label of the map, at every quarter of a zoom and just before the next one,
+//! against every other label and against the discs of all nodes that are drawn there, one by one.
+//! For each quarter it prints a JSON line: the labels of regions, the nodes drawn, their names,
+//! those of them on a box, and the nodes that lie under these, whole or with their edge.
 //!
 //! `groups` prints what the groups of two nodes or more show, those regions that hold nodes and
 //! have a main member: at each zoom how many are drawn with their nodes, how many of them have the
@@ -55,23 +56,21 @@ use view::{CLOSER, View, is_named, is_on_box};
 
 type Map = MapReader<FileSource>;
 
-fn names(map: &Map) {
+fn labels(map: &Map) {
     let mut all = View::default();
-    let each = |mut t: Tile| {
-        t.lines.clear();
-        t.regions.clear();
+    let each = |t: Tile| {
         all.add(&t);
         Ok::<(), EgmapError>(())
     };
     map.for_each_tile(each).expect("the tiles");
     for q in 0..=4 * (map.max_zoom() + CLOSER) {
-        let covered = all.check_names(q, &|d| pixels(d, q), "a name");
+        let found = [0.0, 1.0 - f64::EPSILON].map(|after| all.check(q, after, "the map"));
+        let [of_regions, names, under] = found[0];
         let nodes = || all.nodes.values().map(|(v, _)| v);
         let drawn = nodes().filter(|v| 4 * v.zmin <= q).count();
-        let named = nodes().filter(|v| is_named(v, q)).count();
         let on_box = nodes().filter(|v| is_on_box(v, q)).count();
         println!(
-            "{{\"zoom\": {}, \"drawn\": {drawn}, \"names\": {named}, \"on_a_box\": {on_box}, \"under_them\": {covered}}}",
+            "{{\"zoom\": {}, \"labels_of_regions\": {of_regions}, \"drawn\": {drawn}, \"names\": {names}, \"on_a_box\": {on_box}, \"under_them\": {under}}}",
             f64::from(q) / 4.0,
         );
     }
@@ -267,12 +266,12 @@ fn main() {
     let path = option("--map").expect("--map FILE.egmap");
     let map = MapReader::open(FileSource::open(path).expect("the file")).expect("a map");
     match args.first().map(String::as_str) {
-        Some("names") => names(&map),
+        Some("labels") => labels(&map),
         Some("groups") => groups(&map),
         Some("dive") => dive(
             &map,
             option("--nodes").map_or(100, |n| n.parse().expect("a number")),
         ),
-        _ => panic!("names, groups or dive"),
+        _ => panic!("labels, groups or dive"),
     }
 }

@@ -61,7 +61,7 @@ impl View {
     /// Asserts that a name below its node covers no other node, and that one on a box covers of its
     /// own region none with a name, and no more than half the radius of one of another. Gives how
     /// many nodes lie under those.
-    pub fn check_names(&self, q: u8, px: &dyn Fn(f64) -> f64, map: &str) -> usize {
+    fn check_names(&self, q: u8, px: &dyn Fn(f64) -> f64, map: &str) -> usize {
         let drawn = self.nodes.values().filter(|(v, _)| 4 * v.zmin <= q);
         let mut drawn: Vec<(f64, Node)> = drawn.map(|(v, _)| (px(v.x.into()), *v)).collect();
         drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
