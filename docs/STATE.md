@@ -39,18 +39,26 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## In flight
 
-- **Nothing else is merged before 3 January** (about 01:00, when the week's credits start again),
-  so that the measurements below have a quiet host.
-- **#1049, draft #1078, is the one open lane:** part 2 (every reader takes the lists from the
-  lines) is written and reviewed: the form, the results and the reads of damaged bytes held. The
-  rows of the quiet host are in #1049: no kernel and no random read loses. One must-fix is open:
-  `gather` and `materialize` of a sparse compressed graph hold memory that the budget does not
-  count. After it: three tests, `dev` merged once, the check of the fixes by the same reviewer
-  (only the must-fix and the tests). Then, without holding the merge, the limit from which the
-  read-ahead works (`are_far`): on lists near each other it costs up to 10 %. Its author builds
-  nothing until the trials have ended, and is then resumed. It changes the format: after its merge
-  every graph file of `data/` is built again (`scratch/window/lines-data.py` does it for 14 graphs
-  in five minutes, with the options of the old files).
+- **Full pace** (the owner, 27 December, evening): the credits are the owner's concern and hold
+  nothing back. So that a sudden stop loses nothing, each lane commits and pushes to its draft
+  often. Two aims decide what goes first: the owner's trial of the engine (#450), then the first
+  whole map (#73, #1047, #302, #722).
+- **Until `scratch/window/rows/free.log` ends with ` done`** (about midnight of 27 December) nobody
+  compiles; agents read and write.
+- **The lanes of now:** #1078, below; #73 (`wt-73-…`: first the box of the software renderer, as a
+  pull request of its own); the sweep (`wt-sweep`), with the repair of `tools/record.py` and the
+  platforms run on the branch when a pull request leaves draft.
+- **#1049, draft #1078, is the critical path:** it holds the crates that the next lanes need. Part
+  2 (every reader takes the lists from the lines) is written and reviewed: the form, the results
+  and the reads of damaged bytes held. The rows of the quiet host are in #1049: no kernel and no
+  random read loses. One must-fix is open: `gather` and `materialize` of a sparse compressed graph
+  hold memory that the budget does not count. After it: three tests, `dev` merged once, the check
+  of the fixes by the same reviewer (only the must-fix and the tests). Then, without holding the
+  merge, the limit from which the read-ahead works (`are_far`): on lists near each other it costs
+  up to 10 %. Its author builds nothing until the trials have ended, and is then resumed. It
+  changes the format: after its merge every graph file of `data/` is built again
+  (`scratch/window/lines-data.py` does it for 14 graphs in five minutes, with the options of the
+  old files).
 - **Done today:** #71 (the map is drawn, #1086), the memory of communities (#1080; #316
   closes with the repair of #1117), #833 with most of #837 (the words of a new user, the faithful export,
   #1098). What stays open of #837 and #1024 is one pull request after #1078, on the command line,
@@ -68,7 +76,7 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   | `lane-1049/ahead.txt`, `reads.txt`, `kernels.txt` | done: the comment of 27 December in #1049 |
   | `window/rows/sssp.txt` | the box of #670: SSSP before and after #1088, 16 sources |
   | `window/rows/triangles.txt` | the box of #838: triangles on one thread before and after #1088 |
-  | `longrun/results.txt` | then the queue: `sizes`, `matrix validation` (it covers #1080 and #1088), `matrix calibration` and `matrix timing` on six graphs (does the planner choose worse than the best mode? #476), the same two on the branch of #1078 with the graphs of `window/data-lines/` (the two formats at each budget and thread count), `tier release`, the seeded oracle, the mutants of the map in four parts, `mutants diff last` |
+  | `longrun/results.txt` | then the queue: `sizes`, `tier release`, the seeded oracle, the mutants of the map, `matrix validation` (better after #1078), `mutants diff last`; last the times, which hold no merge: `matrix calibration` and `matrix timing` on six graphs, on the branch `measure-lists-v1` (`dev` before #1078) with the graphs of `window/data-v1/` (hard links to the old files), and on the branch of #1078 with those of `window/data-lines/` (does the planner choose worse than the best mode? #476; the two formats at each budget and thread count) |
 
   A first look at `matrix timing`, on a loaded host: with little memory the planner sometimes
   takes for `wcc` a mode up to 1.6 times slower than the best; the rows of the free days say it.
@@ -80,8 +88,8 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **Red: macOS on `dev`** (#1117): the product is right, a test asks for too much where a page has
   16 KiB. The repair is a commit of the local branch `1117-the-smallest-budget-on-every-page`
   (`scratch/wt-1117`), which holds the last figures of #316 too. When the trials of the free days
-  have ended: push it, run the platforms on it, merge it; `main` moves after that. It is the one
-  exception to "nothing else is merged".
+  have ended: push it, run the platforms on it, merge it; `main` moves after that. It has the
+  repair of two tests that fail on Windows too (#1118).
 - **All that runs is under one memory cap** (#1101): `tools/bound.sh LIMIT COMMAND…`, a slice with
   4/5 of the host's memory. On Linux 7.0 the kernel often ends two processes for one (the header
   of the script): look there before this host changes its kernel. The server of the shared compile cache is a service in it, on the
@@ -175,16 +183,14 @@ less (#439).
 
 ## Next
 
-1. **When the credits start again:** read the rows of the free days, finish #1078, build `data/`
-   again. Then the sweep (due since 27 December, with one fix for it: `tools/record.py` does not
-   match a box that ends with a full stop and `(the review of PR #N)`), #73, #1047, and the rest of
-   #837 and #1024 with #1079.
-2. **After them, the rest of the list of #450,** with the speed themes in the same lanes
-   (`docs/ROADMAP.md`, "The speed themes"): #1050 before #33. Then #1021 with
-   #1024, #33 with #1022 and #1023, #874, #1025, #852; then #450.
-3. **The first visible map** beside it: #73 (the links at every zoom), which compiles no
-   Rust and waits for no lane, #1047 after #316, then #302 (after it #1059, one stored form of every result) and
-   #722.
+1. **Now:** the repair of #1117 and #1118 with #316; #1078, then `data/` built again.
+2. **When #1078 is merged, three lanes together:** the engine and the command line (#1021 with
+   #1024 and the two boxes of #837, then #874); the ingest (#1050, then #33 with #1022 and #1023,
+   then #1025); the communities and the map (#302, then #1047, then #722). In the viewer, after
+   #73: #1032, and #72 after #70.
+3. **Small, when a place is free:** #852, the quick start of the README (#450), the limit of
+   `are_far` (#1049), #1079. The speed themes go on in the same lanes (`docs/ROADMAP.md`, "The
+   speed themes"), and #450 closes the list.
 4. **The engine first** (the owner, 2026-12-26): right and inside the memory, then fast from
    common pieces, beside it the algorithms that people look for; then the official
    measurements; then the paper, the announcement and the rich viewer. The viewer is
