@@ -288,7 +288,7 @@ jobs:
       - name: Cache gcc-multilib
         if: matrix.multilib
         id: multilib
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/multilib
           key: multilib-${{ steps.image.outputs.version }}
@@ -308,6 +308,13 @@ jobs:
             sudo chown -R "$USER" ~/multilib
           fi
           sudo dpkg -i ~/multilib/*.deb
+      # At once, not at the end of the job: a red test must not lose the packages.
+      - name: Cache gcc-multilib for the next runs
+        if: matrix.multilib && steps.multilib.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/multilib
+          key: multilib-${{ steps.image.outputs.version }}
       # Before rust-cache, whose `cargo metadata` already calls the wrapper.
       - name: Install sccache
         if: matrix.sccache
