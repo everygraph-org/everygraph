@@ -60,7 +60,7 @@ fn in_parts(lists: &Lists, cuts: &[usize], mut order: impl FnMut(usize) -> usize
     let mut start = 0;
     let mut parts: Vec<_> = ends
         .map(|end| {
-            let mut part = ListWriter::new(&memory, node(start));
+            let mut part = ListWriter::new(&memory, node(start)).unwrap();
             let mut bytes = Vec::new();
             for list in &lists[start..end] {
                 part.push(list.iter().copied(), &mut bytes).unwrap();
@@ -74,8 +74,8 @@ fn in_parts(lists: &Lists, cuts: &[usize], mut order: impl FnMut(usize) -> usize
     while parts.len() > 1 {
         let i = order(parts.len() - 1);
         let next = parts.remove(i + 1);
-        let part = std::mem::replace(&mut parts[i], (ListWriter::new(&memory, 0), Vec::new()));
-        parts[i] = joined(part, next);
+        let part = parts.remove(i);
+        parts.insert(i, joined(part, next));
     }
     let (all, mut data) = parts.remove(0);
     let entries = lists.iter().map(|l| l.len() as u64).sum::<u64>();
@@ -192,7 +192,7 @@ fn lists_that_do_not_increase_are_refused() {
         vec![5, 4],
         [rising(16, 0, 1), vec![15]].concat(),
     ] {
-        let mut writer = ListWriter::new(&memory, 0);
+        let mut writer = ListWriter::new(&memory, 0).unwrap();
         let mut data = Vec::new();
         writer.push([1], &mut data).unwrap();
         let refused = writer.push(list.iter().copied(), &mut data);
@@ -209,7 +209,7 @@ fn lists_that_do_not_increase_are_refused() {
         Err(EncodeError::Offsets(_))
     ));
     // The last node that a graph can have, and one more.
-    let mut writer = ListWriter::new(&memory, u32::MAX - 1);
+    let mut writer = ListWriter::new(&memory, u32::MAX - 1).unwrap();
     writer.push([1], &mut Vec::new()).unwrap();
     let refused = writer.push([1], &mut Vec::new());
     assert!(matches!(refused, Err(EncodeError::Offsets(_))));
@@ -235,7 +235,7 @@ impl Output for Far {
 /// A place in the data has 48 bits.
 #[test]
 fn lists_past_what_a_line_can_say_are_refused() {
-    let mut writer = ListWriter::new(&Memory::unlimited(), 0);
+    let mut writer = ListWriter::new(&Memory::unlimited(), 0).unwrap();
     let mut far = Far(0);
     for v in 0..95 {
         let list = rising(if v % 48 == 0 { 16 } else { 0 }, v, 1);
@@ -248,30 +248,55 @@ fn lists_past_what_a_line_can_say_are_refused() {
     );
 }
 
-/// The lines are held in the budget: a writer that has no room for them is refused, one that has
-/// `index_bytes_bound` for what it writes and for the index is not, and the index keeps its own.
+/// What a writer keeps is held in the budget. One that reserved room for its lists holds
+/// `bytes_for` them and no byte more, whether it writes them or takes them from a part, up to the
+/// index; one byte less and it is refused. The index then keeps its own.
 #[test]
 fn a_writer_keeps_within_its_budget() {
-    let lists = every_line();
-    let entries = lists.iter().map(|l| l.len() as u64).sum();
-    let bound = index_bytes_bound(lists.len() as u64, entries);
-    let write = |limit| {
-        let budget = Arc::new(Budget::new(limit));
-        let mut writer = ListWriter::new(&Memory::new(budget.clone()), 0);
-        writer.reserve(node(lists.len()))?;
-        let mut data = Vec::new();
-        for list in &lists {
-            writer.push(list.iter().copied(), &mut data)?;
+    // Many long lists in wide lines, in lines that are not, and short ones.
+    let wide = (0..100).map(|v| rising(400, v, 3)).collect();
+    let long = (0..100).map(|v| rising(16, v, 1)).collect();
+    for lists in [every_line(), wide, long, Lists::new(), vec![vec![]; 100]] {
+        let entries = lists.iter().map(|l| l.len() as u64).sum();
+        let room = ListWriter::bytes_for(node(lists.len()), entries);
+        let whole = encoded(&lists);
+        let write = |cut: usize, limit| {
+            let budget = Arc::new(Budget::new(limit));
+            let memory = Memory::new(budget.clone());
+            let mut writer = ListWriter::new(&memory, 0)?;
+            writer.reserve(node(lists.len()), entries)?;
+            assert_eq!(budget.used(), room);
+            let mut data = Vec::new();
+            for list in &lists[..cut] {
+                writer.push(list.iter().copied(), &mut data)?;
+            }
+            // The part has a budget of its own.
+            let mut part = ListWriter::new(&Memory::unlimited(), node(cut))?;
+            let mut bytes = Vec::new();
+            for list in &lists[cut..] {
+                part.push(list.iter().copied(), &mut bytes)?;
+            }
+            writer.append(part, &bytes, |b| {
+                data.put(b);
+                Ok::<_, EncodeError>(())
+            })?;
+            assert_eq!(budget.peak(), room);
+            let index = writer.finish(false, &mut data)?;
+            assert_eq!(budget.peak(), room + index.heap_bytes());
+            Ok::<_, EncodeError>((index, budget))
+        };
+        let limit = room + index_bytes_bound(lists.len() as u64, entries);
+        for cut in [0, 1, 47, 50, 96, lists.len()] {
+            let (index, budget) = write(cut.min(lists.len()), limit).unwrap();
+            assert_eq!(index, whole.index);
+            assert_eq!(budget.used(), index.heap_bytes());
+            drop(index);
+            assert_eq!(budget.used(), 0);
         }
-        writer.finish(false, &mut data).map(|index| (index, budget))
-    };
-    assert!(matches!(write(100), Err(EncodeError::Budget(_))));
-    assert!(matches!(write(700), Err(EncodeError::Budget(_))));
-    let (index, budget) = write(2 * bound).unwrap();
-    assert_eq!(index, encoded(&lists).index);
-    assert_eq!(budget.used(), index.heap_bytes());
-    drop(index);
-    assert_eq!(budget.used(), 0);
+        for less in [0, 1000, room - 1] {
+            assert!(matches!(write(0, less), Err(EncodeError::Budget(_))));
+        }
+    }
 }
 
 /// The merge of the first lists of `a` and `b`, as many as the shorter has, against the encoder

@@ -99,8 +99,8 @@ pub(super) fn encode_lists(
     let counted = par::map_ranges(nodes, GRAIN, |range| {
         write_part(range, memory, lists, &mut Count::default())
     });
-    let mut all = ListWriter::new(memory, 0);
-    all.reserve(u32::try_from(nodes).expect("the nodes of an index"))?;
+    let mut all = ListWriter::new(memory, 0)?;
+    all.reserve(u32::try_from(nodes).expect("the nodes of an index"), 0)?;
     let mut starts = Vec::with_capacity(counted.len() + 1);
     for part in counted {
         starts.push(all.data_bytes());
@@ -144,8 +144,8 @@ fn write_part(
     out: &mut impl Output,
 ) -> Result<ListWriter, EncodeError> {
     let node = |v| u32::try_from(v).expect("a node");
-    let mut writer = ListWriter::new(memory, node(range.start));
-    writer.reserve(node(range.len()))?;
+    let mut writer = ListWriter::new(memory, node(range.start))?;
+    writer.reserve(node(range.len()), 0)?;
     lists(range, &mut |list| {
         par::worked(widen(list.len()));
         writer.push(list.iter().copied(), out).map(drop)

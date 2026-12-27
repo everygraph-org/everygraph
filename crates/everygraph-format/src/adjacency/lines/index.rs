@@ -13,13 +13,14 @@ use everygraph_core::{
 };
 
 use super::short::{Before, LINE, LINE_NODES, LONG, SHORT, before, entries, is_node_byte};
+use super::writer::list_bytes_bound;
 use crate::adjacency::FormatError;
 use crate::container::Entry;
 
 const MAGIC: [u8; 8] = *b"EGADJIDX";
 const VERSION: u32 = 2;
 /// Bytes of the header, and of a line.
-const BYTES: usize = 64;
+pub(super) const BYTES: usize = 64;
 /// Flag bit 1: the adjacency has a `.events` section (`docs/spec/eg-adjacency.md` § 3.1).
 /// Bit 0 is reserved for segments and refused, as every other bit.
 const FLAG_EVENTS: u32 = 1 << 1;
@@ -329,7 +330,7 @@ struct Header {
 impl Header {
     /// Lines of the index, the last one too.
     fn lines(self) -> usize {
-        usize_of(self.nodes).div_ceil(LINE) + 1
+        line_count(self.nodes)
     }
 
     /// Where the table starts.
@@ -853,9 +854,28 @@ fn buffer(len: u64, memory: &Memory) -> Result<(AlignedBuf, Reservation), Memory
 #[must_use]
 pub fn index_bytes_bound(nodes: u64, entries: u64) -> u64 {
     let lines = nodes.div_ceil(widen(LINE)) + 2;
+    heap_bytes(lines * widen(BYTES) + 4 * units_bound(nodes, entries))
+}
+
+/// The most bytes of the two [`data_ranges`](AdjacencyIndex::data_ranges) of consecutive nodes
+/// whose lists have `entries` entries in all: of their lists, and of the short lists before them
+/// in the line where they start, which can lie between their records and the next.
+#[must_use]
+pub fn window_bytes_bound(entries: u64) -> u64 {
+    list_bytes_bound(entries).saturating_add(widen((LINE - 1) * SHORT * size_of::<u32>()))
+}
+
+/// The lines of an index of `nodes` nodes, the last one too.
+pub(super) fn line_count(nodes: u32) -> usize {
+    usize_of(nodes).div_ceil(LINE) + 1
+}
+
+/// The most units of 4 bytes that the table of `nodes` lists of `entries` entries in all has
+/// ([`index_bytes_bound`]).
+pub(super) fn units_bound(nodes: u64, entries: u64) -> u64 {
     let longs = nodes.min(entries / (widen(SHORT) + 1));
     let in_wide = longs.min((entries / 15_262).saturating_mul(widen(LINE)));
-    heap_bytes(lines * widen(BYTES) + 4 * longs + 12 * in_wide)
+    longs + 3 * in_wide
 }
 
 #[cfg(test)]

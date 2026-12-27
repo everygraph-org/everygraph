@@ -5,9 +5,11 @@
 
 use std::alloc::Allocator;
 
-use everygraph_core::{Memory, MemoryError, SegVec, index as to_usize, usize_of, widen};
+use everygraph_core::{
+    Memory, MemoryError, MemoryKind, Reservation, SegVec, index as to_usize, usize_of, widen,
+};
 
-use super::index::{AdjacencyIndex, Item, Start, line, moved};
+use super::index::{AdjacencyIndex, BYTES, Item, Start, line, line_count, moved, units_bound};
 use super::short::{LINE, LINE_NODES, LONG, SHORT, append, width_of};
 use crate::adjacency::{EncodeError, svb};
 
@@ -99,30 +101,42 @@ impl Output for Place<'_> {
 }
 
 /// The line that a writer is in: what it cannot write before the line ends.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Open {
     codes: [u8; LINE],
-    /// The bytes of its short lists, at most 48 times 60.
+    /// The bytes of its short lists.
     shorts: Vec<u8>,
-    /// Of each long list, at most 48, the entries up to and including it, and where its record
-    /// starts.
+    /// Of each long list, the entries up to and including it, and where its record starts.
     longs: Vec<(u64, u64)>,
     /// The entries of its lists.
     entries: u64,
 }
 
-impl Default for Open {
-    fn default() -> Self {
+/// The most bytes of the short lists of a line.
+const SHORTS: usize = LINE * SHORT * size_of::<u32>();
+
+/// What the two lines that a writer may keep hold: the one that it is in, and its `head`.
+const OPEN_BYTES: u64 = 2 * widen(SHORTS + LINE * size_of::<(u64, u64)>());
+
+impl Open {
+    /// An empty line, with room for any lists.
+    fn new() -> Self {
         Self {
             codes: [0; LINE],
-            shorts: Vec::new(),
-            longs: Vec::new(),
+            shorts: Vec::with_capacity(SHORTS),
+            longs: Vec::with_capacity(LINE),
             entries: 0,
         }
     }
-}
 
-impl Open {
+    /// Empties it, for the next line.
+    fn clear(&mut self) {
+        self.codes = [0; LINE];
+        self.shorts.clear();
+        self.longs.clear();
+        self.entries = 0;
+    }
+
     fn long_entries(&self) -> u64 {
         self.longs.last().map_or(0, |&(entries, _)| entries)
     }
@@ -146,8 +160,8 @@ impl Open {
 
 /// Writes an adjacency list by list, in node order. The bytes of the data go to an [`Output`] of
 /// the caller; the writer keeps the lines and the table (1.4 bytes a node, and 4 bytes for each
-/// long list or 16 in a wide line, reserved as they grow) and the line that it is in, at most
-/// about 4 KiB: the record of a long list goes out at once.
+/// long list or 16 in a wide line) and the line that it is in: the record of a long list goes out
+/// at once. All that it keeps is reserved, as it grows or before ([`reserve`](Self::reserve)).
 ///
 /// A build in parallel gives each part of the nodes a writer of its own, which may start and end
 /// anywhere, and [`append`](Self::append)s each part to the one before it. The bytes are the same
@@ -158,7 +172,7 @@ impl Open {
 /// use everygraph_format::adjacency::lines::{Adjacency, ListWriter};
 ///
 /// let mut data = Vec::new();
-/// let mut writer = ListWriter::new(&Memory::unlimited(), 0);
+/// let mut writer = ListWriter::new(&Memory::unlimited(), 0)?;
 /// for list in [vec![1, 2], vec![0], vec![0]] {
 ///     writer.push(list, &mut data)?;
 /// }
@@ -182,13 +196,19 @@ pub struct ListWriter {
     lines: SegVec<[u8; 64]>,
     table: SegVec<[u8; 4]>,
     open: Open,
+    /// Holds `open` and `head`.
+    _held: Reservation,
 }
 
 impl ListWriter {
     /// A writer whose first list is the one of node `first`: 0, or the first node of a part.
-    #[must_use]
-    pub fn new(memory: &Memory, first: u32) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// The budget has no room for the line that it is in.
+    pub fn new(memory: &Memory, first: u32) -> Result<Self, MemoryError> {
+        let held = memory.reserve(PURPOSE, MemoryKind::Anonymous, OPEN_BYTES)?;
+        Ok(Self {
             memory: memory.clone(),
             first,
             next: first,
@@ -197,17 +217,28 @@ impl ListWriter {
             head: None,
             lines: SegVec::new(memory, PURPOSE),
             table: SegVec::new(memory, PURPOSE),
-            open: Open::default(),
-        }
+            open: Open::new(),
+            _held: held,
+        })
     }
 
-    /// Makes room for the lines of `nodes` more lists, without spare capacity.
+    /// Makes room for the lines and the table of `nodes` more lists of at most `entries` entries
+    /// in all, without spare capacity, so that writing or appending them does not reserve.
     ///
     /// # Errors
     ///
     /// The budget or the allocator has no room for them.
-    pub fn reserve(&mut self, nodes: u32) -> Result<(), MemoryError> {
-        self.lines.try_reserve(usize_of(nodes).div_ceil(LINE) + 1)
+    pub fn reserve(&mut self, nodes: u32, entries: u64) -> Result<(), MemoryError> {
+        self.lines.try_reserve(line_count(nodes))?;
+        self.table
+            .try_reserve(to_usize(units_bound(nodes.into(), entries)))
+    }
+
+    /// What a new writer holds after [`reserve`](Self::reserve) with these arguments.
+    #[must_use]
+    pub fn bytes_for(nodes: u32, entries: u64) -> u64 {
+        let lines = widen(line_count(nodes) * BYTES);
+        lines + 4 * units_bound(nodes.into(), entries) + OPEN_BYTES
     }
 
     /// Writes the list of the next node, strictly increasing, and returns its length.
@@ -248,19 +279,21 @@ impl ListWriter {
         self.open.entries += u64::from(degree);
         self.entries += u64::from(degree);
         if self.next.is_multiple_of(LINE_NODES) {
-            out.put(&self.close(v)?);
+            self.close(v, out)?;
         }
         Ok(degree)
     }
 
-    /// Ends the line of node `v`, whose records were given: its short lists, which come next in
-    /// the data. A line that starts before the writer does is kept as its `head`, and gives none.
-    fn close(&mut self, v: u32) -> Result<Vec<u8>, EncodeError> {
-        let open = std::mem::take(&mut self.open);
+    /// Ends the line of node `v`, whose records were given: gives its short lists, which come
+    /// next in the data. A line that starts before the writer does is kept as its `head`, and
+    /// gives none.
+    fn close(&mut self, v: u32, out: &mut impl Output) -> Result<(), EncodeError> {
         if !self.first.is_multiple_of(LINE_NODES) && self.first / LINE_NODES == v / LINE_NODES {
-            self.head = Some((open, self.data_bytes));
-            return Ok(Vec::new());
+            let head = std::mem::replace(&mut self.open, Open::new());
+            self.head = Some((head, self.data_bytes));
+            return Ok(());
         }
+        let open = &mut self.open;
         let start = Start {
             place: self.data_bytes,
             entries: self.entries - open.entries,
@@ -278,8 +311,10 @@ impl ListWriter {
             let (units, count) = item(long).units(wide);
             self.table.try_extend_from_slice(&units[..count])?;
         }
+        out.put(&open.shorts);
         self.data_bytes += widen(open.shorts.len());
-        Ok(open.shorts)
+        open.clear();
+        Ok(())
     }
 
     /// Adds the lists of `part`, the writer of the nodes after these, and gives its bytes of the
@@ -319,7 +354,9 @@ impl ListWriter {
             self.open.join(&head, self.data_bytes);
             self.data_bytes += bytes;
             self.entries += head.entries;
-            (seam, head_bytes) = (Some((bytes, self.close(part.first)?)), bytes);
+            let mut shorts = Vec::new();
+            self.close(part.first, &mut shorts)?;
+            (seam, head_bytes) = (Some((bytes, shorts)), bytes);
         }
         // What the starts of the part, which count from its first byte, list and item, grow by.
         let (bytes, unit) = (self.data_bytes - head_bytes, widen(self.table.len()));
@@ -346,7 +383,7 @@ impl ListWriter {
     /// after it.
     pub(super) fn end(&mut self, out: &mut impl Output) -> Result<(), EncodeError> {
         if !self.next.is_multiple_of(LINE_NODES) {
-            out.put(&self.close(self.next - 1)?);
+            self.close(self.next - 1, out)?;
         }
         Ok(())
     }

@@ -13,7 +13,9 @@ mod writer;
 
 pub use batch::{Batch, SLACK};
 pub use encode::{Encoded, encode};
-pub use index::{AdjacencyIndex, BATCH_ENTRIES, BATCH_NODES, IndexError, index_bytes_bound};
+pub use index::{
+    AdjacencyIndex, BATCH_ENTRIES, BATCH_NODES, IndexError, index_bytes_bound, window_bytes_bound,
+};
 pub use merge::{merge, union_degrees};
 pub use reader::Adjacency;
 pub use stats::{
