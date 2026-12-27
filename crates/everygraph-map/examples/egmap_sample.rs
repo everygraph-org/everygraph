@@ -81,7 +81,8 @@ fn tile_json(t: &Tile) -> Value {
                 v.degree,
                 v.colour,
                 v.zmin,
-                v.z_on.unwrap_or(u8::MAX)
+                v.z_on.unwrap_or(u8::MAX),
+                v.main
             ])
         })
         .collect();

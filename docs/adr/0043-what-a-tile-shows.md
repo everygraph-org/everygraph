@@ -83,10 +83,24 @@ They were chosen on their merit for a reader of the map, by the rule of ADR 0039
    - *Not taken:* to end that of a region that holds every node where the region opens. Its nodes
      can be too small to be drawn there: a region of 10,000 nodes would leave an empty map from
      the first view to zoom 9.5.
-9. **Names go on for 4 zooms past the last tiles,** the closest view. No new disc comes there and
-   the room grows sixteen times, so a node that has no place for its name at the deepest zoom can
-   get one. Its record says from which quarter. The number is in the specification, once.
-10. **Grey is a colour of the file.** What an aggregate, an "other" or the nodes without a group
+9. **A name covers no other node, but for that of the main node of a group.** The main node is
+   the first of the main members of the region that holds it. Its name stands on the middle of its
+   disc, on a filled box, as a label on a hatched area does, and covers only nodes without a
+   name. It is the first name of its group: the one that the label of the group had until it
+   ended. The other names stand below their discs. So a name is always at the node that it means.
+   - *Not taken:* the same ban for all. The main node of a group is the node with the most links,
+     and it is often in the middle, with others all around it. At zoom 9 of com-livejournal
+     80 % of the groups of 8 nodes or more showed its name without a ban, and none with it: the
+     names were then those of the nodes at the edge.
+   - *Not taken:* no ban. A name then lies over two or three nodes, and nobody can say whose it
+     is.
+   - **One bit of the record of a node** says that it is a main node. A reader needs it to place
+     the name, and a tile alone cannot give it: the array `regions.main` can, but that is one
+     more request for each group in the view.
+10. **Names go on for 4 zooms past the last tiles,** the closest view. No new disc comes there and
+    the room grows sixteen times, so a node that has no place for its name at the deepest zoom can
+    get one. Its record says from which quarter. The number is in the specification, once.
+11. **Grey is a colour of the file.** What an aggregate, an "other" or the nodes without a group
     hold is grey at any depth. A deep tile has only the deepest region that covers it, so a
     reader inside an aggregate cannot find it out, and its nodes would change colour as one zooms
     in.

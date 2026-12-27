@@ -273,7 +273,8 @@ def decode_tile(payload):
             need(not tag & 0x80000000, f"tile: unknown required block {num}")
     get = lambda n, spec, what: columns(blocks[n][1], blocks[n][0], spec, what) if n in blocks else []
     regions = get(1, REGION_COLS, "regions")
-    nodes = get(2, NODE_COLS, "nodes")
+    # The last column has two things: the quarter of the name, and whether it is the main node.
+    nodes = [[*v, NEVER if on % 128 == 127 else on % 128, on >= 128] for *v, on in get(2, NODE_COLS, "nodes")]
     lines = get(3, LINE_COLS, "lines")
     strings, raw = [], []
     if 4 in blocks:
@@ -311,7 +312,7 @@ def decode_tile(payload):
             need(placed(*at, z, x, y), f"{what} is not a disc placed in the tile")
     need(not cover or cover in {r[0] for r in regions}, "tile: cover is no region of the tile")
     prev = -1
-    for nid, region, *geo, name, _degree, colour, zmin, z_on in nodes:
+    for nid, region, *geo, name, _degree, colour, zmin, z_on, _main in nodes:
         what = f"node {nid}"
         need(nid > prev, "nodes: ids do not increase strictly")
         prev = nid
@@ -1514,13 +1515,15 @@ def check_tiles(m, tiles, vals, own, depth):
             for i, line in enumerate(its):
                 one(texts, (rid, i), line, f"a line of region {rid}")
         for v in t["nodes"]:
-            nid, region, *shape, name, _, colour, zmin, z_on = v
+            nid, region, *shape, name, _, colour, zmin, z_on, main = v
             at = disc(shape, f"node {nid}")
             need(vals["order.inverse"][nid] in own[region] and coloured(region, colour)
                  and (not nested or inside(at, discs[region])),
                  f"node {nid} disagrees with its region (map position, colour or disc)")
             need(not nested or zmin == max(size(at[2], zoom["node_px"]), opened[region]),
                  f"node {nid} is not drawn from the zoom of § 3.1")
+            need(main == (vals["order.inverse"][nid] == vals["regions.main"][3 * region]),
+                 f"a tile and regions.main disagree on whether node {nid} is the main one")
             need(z_on <= closest or z_on == NEVER, f"node {nid}: its label changes past the closest view")
             one(nodes, nid, v[:5] + [t["strings"][name]] + v[6:], f"node {nid}")
         need(nested or not c, f"{tile} has a covering region, and the layout is not of nested discs")
@@ -1553,7 +1556,7 @@ def check_tiles(m, tiles, vals, own, depth):
         need(z == PAST or i in regions, f"region {i} is drawn, and is in no tile")
     # The first zoom at which a node of each region, at any depth, is drawn.
     zooms = [NEVER] * len(par)
-    for _, region, *_, zmin, _ in nodes.values():
+    for _, region, *_, zmin, _, _ in nodes.values():
         zooms[region] = min(zooms[region], zmin)
     for i in range(len(par) - 1, 0, -1):
         zooms[par[i]] = min(zooms[par[i]], zooms[i])

@@ -146,11 +146,26 @@ pub fn boxed(
     fits.then_some([x - w / 2.0, x + w / 2.0, y0, y0 + h])
 }
 
-/// The box of the name `text` of a node, where `px` gives the pixels of a length.
-pub fn below(disc: Disc, px: &dyn Fn(f64) -> f64, text: &str) -> Rect {
+/// The box of the name `text` of a node, the main one of its region or another, where `px`
+/// gives the pixels of a length.
+pub fn name(disc: Disc, px: &dyn Fn(f64) -> f64, text: &str, main: bool) -> Rect {
     let w = width(text);
-    let (x, y) = (px(disc.0.into()), px(f64::from(disc.1) + f64::from(disc.2)));
+    let x = px(disc.0.into());
+    let y = if main {
+        px(disc.1.into()) - 7.0
+    } else {
+        px(f64::from(disc.1) + f64::from(disc.2))
+    };
     [x - w / 2.0, x + w / 2.0, y, y + 14.0]
+}
+
+/// Whether `rect` covers a part of the disc of a node, where `px` gives the pixels of a length.
+pub fn covers(rect: Rect, disc: Disc, px: &dyn Fn(f64) -> f64) -> bool {
+    let (x, y) = (px(disc.0.into()), px(disc.1.into()));
+    // The nearest point of the box.
+    let (dx, dy) = (x - x.clamp(rect[0], rect[1]), y - y.clamp(rect[2], rect[3]));
+    let r = px(disc.2.into()).min(14.0);
+    dx * dx + dy * dy < r * r
 }
 
 pub fn overlap(a: Rect, b: Rect) -> bool {
@@ -158,14 +173,35 @@ pub fn overlap(a: Rect, b: Rect) -> bool {
 }
 
 impl Labels {
-    /// Regions are the entities `0..regions`, the nodes those after them.
-    pub fn place(tree: &Tree, shown: &Shown, degree: &[u64], texts: &Texts) -> Self {
+    /// Regions are the entities `0..regions`, the nodes those after them. `main`: the main node
+    /// of each region.
+    pub fn place(
+        tree: &Tree,
+        shown: &Shown,
+        degree: &[u64],
+        texts: &Texts,
+        main: &[Option<usize>],
+    ) -> Self {
         let count = tree.regions.len();
         let members: Vec<u64> = (0..count).map(|g| tree.members(g).len() as u64).collect();
         let mut order: Vec<usize> = (1..count).collect();
         order.sort_by_key(|&g| (tree.depth(g), Reverse(members[g]), g));
         let mut nodes: Vec<usize> = (0..tree.nodes.len()).collect();
-        nodes.sort_by_key(|&v| (tree.depth(tree.nodes[v].home), Reverse(degree[v]), v));
+        let is_main = |v: usize| main[tree.nodes[v].home] == Some(v);
+        nodes.sort_by_key(|&v| {
+            let depth = tree.depth(tree.nodes[v].home);
+            (!is_main(v), depth, Reverse(degree[v]), v)
+        });
+        nodes.retain(|&v| shown.nodes[v] <= 16);
+        // Whether a name of a node that is no main one would cover another at `q` or later.
+        let hides = |v: usize, q: u8| {
+            let mut others = nodes.iter().filter(|&&o| o != v);
+            others.any(|&o| {
+                let px = |d: f64| pixels(d, q.max(4 * shown.nodes[o]));
+                let name = name(tree.nodes[v].disc, &px, &texts.nodes[v], false);
+                covers(name, tree.nodes[o].disc, &px)
+            })
+        };
         let mut all = Self {
             regions: (0..count)
                 .map(|g| Label {
@@ -183,7 +219,7 @@ impl Labels {
                 let lines: Vec<&str> = texts.lines[g][..lines].iter().map(|l| &l[..]).collect();
                 boxed(tree.regions[g].disc, &px, &lines, members[g], top)
             };
-            let below = |v: usize| below(tree.nodes[v].disc, &px, &texts.nodes[v]);
+            let name = |v: usize| name(tree.nodes[v].disc, &px, &texts.nodes[v], is_main(v));
             // 1. What is on stays.
             let mut boxes: Vec<(usize, Rect)> = Vec::new();
             for &g in &order {
@@ -195,7 +231,7 @@ impl Labels {
             }
             for (v, on) in all.nodes.iter().enumerate() {
                 if on.is_some() {
-                    boxes.push((count + v, below(v)));
+                    boxes.push((count + v, name(v)));
                 }
             }
             let free = |boxes: &[(usize, Rect)], e: usize, r: Rect| {
@@ -247,11 +283,19 @@ impl Labels {
                 }
             }
             for &v in &nodes {
-                let r = below(v);
-                if 4 * shown.nodes[v].min(20) <= q
-                    && shown.nodes[v] <= 16
-                    && all.nodes[v].is_none()
+                let (r, own) = (name(v), main[tree.nodes[v].home]);
+                // The name of a main node covers no node that has one, whichever came first.
+                let clash = |o: usize| {
+                    let of =
+                        |v: usize, o: usize| is_main(v) && covers(name(v), tree.nodes[o].disc, &px);
+                    of(v, o) || of(o, v)
+                };
+                let named = |o: usize| all.nodes[o].is_some();
+                if 4 * shown.nodes[v] <= q
+                    && !named(v)
                     && free(&boxes, count + v, r)
+                    && (is_main(v) || own.is_none_or(named) && !hides(v, q))
+                    && !nodes.iter().any(|&o| named(o) && clash(o))
                 {
                     all.nodes[v] = Some(q);
                     boxes.push((count + v, r));

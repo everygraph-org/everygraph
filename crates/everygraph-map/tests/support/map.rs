@@ -417,6 +417,7 @@ pub fn corners(side: u32, z: u8) -> Map {
                 colour: 1,
                 zmin: z,
                 z_on: None,
+                main: false,
             });
             map.tiles.push(t);
         }

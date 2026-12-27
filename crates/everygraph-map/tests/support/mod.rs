@@ -2,9 +2,9 @@
 
 //! Test maps built from the rules of `docs/spec/egmap.md` alone, as a builder must write
 //! them: a random tile that passes § 4.3 (here), what is drawn of a tree of regions and its
-//! labels ([`tree`], [`labels`]), whole maps with their arrays ([`map`]), the same files laid
-//! out byte by byte with what the writer refuses to write ([`raw`]), and the fixtures that
-//! every reader opens or refuses ([`fixtures`], [`framing`]).
+//! labels ([`tree`], [`labels`]), what a view of it shows ([`view`]), whole maps with their
+//! arrays ([`map`]), the same files laid out byte by byte with what the writer refuses to write
+//! ([`raw`]), and the fixtures that every reader opens or refuses ([`fixtures`], [`framing`]).
 
 #![allow(dead_code)]
 
@@ -14,9 +14,28 @@ pub mod labels;
 pub mod map;
 pub mod raw;
 pub mod tree;
+pub mod view;
 
-use everygraph_map::egmap::{Line, Node, Region, RegionKind, TILE_PX, Tile, ZoomRule};
+use everygraph_core::MemorySource;
+use everygraph_map::egmap::{
+    EgmapError, Line, MapReader, Node, Region, RegionKind, TILE_PX, Tile, ZoomRule,
+};
 use everygraph_oracle::rng::SplitMix64;
+
+/// A file in memory.
+pub type Mem = MemorySource<Vec<u8>>;
+
+pub fn open(file: Vec<u8>) -> Result<MapReader<Mem>, EgmapError> {
+    MapReader::open(Mem::new(file))
+}
+
+/// The bytes of the array `name`.
+pub fn read_array(reader: &MapReader<Mem>, name: &str) -> Vec<u8> {
+    let s = reader.section(name).unwrap();
+    (0..s.chunks())
+        .flat_map(|i| reader.chunk(s, i).unwrap())
+        .collect()
+}
 
 /// The centre and the radius of a disc.
 pub type Disc = (f32, f32, f32);
@@ -166,6 +185,7 @@ pub fn random_tile(rng: &mut SplitMix64, z: u8, regions: usize, nodes: usize) ->
             colour: rng.below(6) as u8,
             zmin,
             z_on: later(rng, zmin),
+            main: rng.below(4) == 0,
         });
     }
     for (row, g) in tile.regions.iter().enumerate() {

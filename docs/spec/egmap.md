@@ -457,10 +457,10 @@ A node record holds its node id (the graph's, never renumbered: § 5.5; in a map
 view, the place of the node among those of the view: `nodes.graph`, § 5.3), the deepest
 region that holds it, its disc, its original identifier as text (`name`), its degree in
 the undirected projection with a kept loop counted twice (`degree`,
-`graph-semantics.md`), the colour of its region, its `zmin`, and the zoom from which its name
-is on the map (§ 3.4). A name has at most 128 bytes: a longer one is cut after its last
-whole character within 125 bytes, and `…` follows. Its tree path is its region and that
-region's ancestors, from `regions.parent` (§ 5.3).
+`graph-semantics.md`), the colour of its region, its `zmin`, the quarter from which its name
+is on the map, and whether it is the main node of its region (§ 3.4). A name has at most 128
+bytes: a longer one is cut after its last whole character within 125 bytes, and `…` follows.
+Its tree path is its region and that region's ancestors, from `regions.parent` (§ 5.3).
 
 **The children of the root hold every node:** the nodes that a grouping gives no group are a
 region of kind ungrouped (§ 3.2), and a tree of one region is the root and a child with the
@@ -492,6 +492,9 @@ important nodes of a region show from far as the names of the region, not as poi
   and its last 4, since such names often begin alike. A line of a region is stored in its
   short form; of a node the tile has the name (§ 3.3), and the viewer writes that in its
   short form.
+
+The **main node** of a region is the first of its main members, where the region holds that node
+outside its children. A region without a main member has none.
 
 **Labels change at the quarters of a zoom.** A label that came at a whole zoom would fade
 over the zoom before it, so a view at rest between two would show it half there, and twice
@@ -532,6 +535,8 @@ that of any other region, whose label `label_off_px` alone ends.
 widest of them, and stands:
 
 - for a node, **below** its disc: centred, its top on the disc's lowest point;
+- for the main node of a region, on the **middle** of its disc: centred both ways. The box is
+  filled, since nodes can be under it;
 - for a region, at the **centre** of its disc: centred both ways;
 - or from the quarter `z_top` on, when its contents show, at the **top** of its disc: centred,
   its top 6 pixels below the disc's highest point.
@@ -540,6 +545,19 @@ So a box hangs on a point of the map that does not move with the zoom, and keeps
 pixels. The distance in pixels between two such points grows with the zoom: two boxes that do
 not overlap at a quarter, and do not change, do not overlap between it and the next, nor
 deeper.
+
+**What a name covers.** On the screen the disc of a node has a radius of `min(r, 14)` pixels. A
+box covers a disc when `dx·dx + dy·dy` is less than the square of that radius, where `dx` is the
+distance in `x` from the centre to the box, 0 inside it, and `dy` the same in `y`. A box that does
+not cover a disc at one quarter does not cover it at a later one.
+
+- **The name of a node covers the disc of no other node,** neither where it comes nor deeper,
+  where more nodes are drawn. For the main node of a region this holds only for the nodes that
+  have their name, whichever of the two came first.
+- **No node of a region has its name before the main node of the region.** While the region was
+  closed, its label had that name in the first line, unless a user named the region: the name
+  goes on at the node. A main node is often in the middle of the others. If its name could cover
+  none of them, the most important node of the region would be the one without a name.
 
 **The width of a line** is the sum of the advance widths of its characters at 12 pixels in
 Inter 600, or in JetBrains Mono when the text has a digit and no space and is wider so,
@@ -552,17 +570,17 @@ browser gives the same with `textRendering = "geometricPrecision"`.
 **Which labels.** A region's box **fits** at the centre when it is inside the disc
 (`(w/2)² + (h/2)² ≤ r²`, in pixels), and at the top when `w ≤ 5/4 · r`. A node's always does.
 The builder visits the quarters from 0 to that of the closest view. The order of the entities
-is: regions before nodes; the smaller depth first; more nodes, or the higher degree, first; the
-lower id first. At each quarter, no box overlaps another:
+is: regions, then main nodes, then the other nodes; of each, the smaller depth first; more nodes,
+or the higher degree, first; the lower id first. At each quarter, no box overlaps another:
 
 1. A label that is on stays on, with its lines and in its place, unless it ends here.
 2. In the order, each region that has a label: from quarter `4 · open` of the region on (§
    3.1), when its radius is 60 pixels or more, and its box fits at the top and overlaps none
    there, it goes to the top, for good. Then it gets its next main member, and the next, while
    the larger box fits and overlaps none.
-3. In the order, each entity that may have a label and has none: with as many of its lines as
-   fit and overlap none, one at least, at the top where rule 2 allows it and else at the
-   centre.
+3. In the order, each entity that may have a label and has none. A region gets as many of its
+   lines as fit and overlap none, one at least, at the top where rule 2 allows it and else at the
+   centre. A node gets its name when that overlaps no box and keeps the two rules above.
 
 A line of a region is in the tiles, and those of the deepest zoom hold no line that comes on
 after quarter `4 · zoom + 1` (§ 3.5). So past that quarter a region gets no line. Its label can
@@ -684,7 +702,8 @@ The whole-file check (§ 2.4) refuses a map where:
 - the `z_nodes` of a region is not the least `zmin` of the nodes of the tiles that lie in it, at
   any depth, or 255 where there is none;
 - a tile's node has another place or degree than the arrays give (§ 5.3), or is not among
-  those that its region holds outside its children (§ 5.5);
+  those that its region holds outside its children (§ 5.5); or a tile says that it is the main
+  node of its region (§ 3.4) and `regions.main` does not, or the reverse;
 - the layout is `nested-discs`, and one of these holds: a region's disc is not inside its
   parent's, or a node's not inside its region's; a tile draws a region that is never drawn (§
   3.1), or an entity whose `zmin` is not what § 3.1 gives; a region that is drawn, with a
@@ -697,8 +716,8 @@ The whole-file check (§ 2.4) refuses a map where:
   it; its covering region is not the deepest region of the two tiles that covers it; or its
   lines of a region of that one are not those of that one that have not ended, and after them
   those that begin in it;
-- a `z_on` or a `z_top` is after the quarter of the closest view (§ 3.1), and not 255; or the
-  `z_on` of a line is not before the end of its region;
+- a `z_on` or a `z_top` is a quarter after that of the closest view (§ 3.1); or the `z_on` of a
+  line is not before the end of its region;
 - an entity, or a line of its label, begins at a zoom above 0 at which the entity has a radius of
   1,024 pixels or more. At the thresholds of § 3.1 none has half of that, and the check then
   looks for each thing in at most 81 tiles;
@@ -776,9 +795,11 @@ follow each other from the top down. § 3.5 says which lines a tile holds.
 
 `zmin` and `z_nodes` are whole zooms, and `z_on` and `z_top` quarters of one, from 0 to 80 (§
 3.4). `z_nodes` is the zoom from which the first of the nodes that a region holds, at any depth,
-is drawn; `z_top` the quarter from which its label stands at the top of its disc; a node's
-`z_on` the quarter from which its name is on the map. Each of the three is 255 when that never
-is. They are the same in every tile of the entity, also in one of a lower zoom.
+is drawn, and `z_top` the quarter from which its label stands at the top of its disc: 255 when
+that never is. The `z_on` of a node says two things. Its low seven bits are the quarter from
+which its name is on the map, 127 when that never is. Its high bit is set when the node is the
+main node of its region. All these are the same in every tile of the entity, also in one of a
+lower zoom.
 
 Columns are aligned to 8 bytes within the body, and the header and block headers are
 multiples of 8, so a JavaScript reader can view each column of the inflated payload as a
@@ -798,7 +819,8 @@ A reader refuses a tile that breaks any of these; a writer refuses to write one.
    root's; `colour` ≤ 5; `depth ≥ 1`; `zmin ≤ z`; `nodes ≥ 1`; `z_nodes` at most 16, or 255;
    `z_top` from `4 · zmin` to 80, or 255.
 4. Nodes: ids increasing strictly; `region ≥ 1`; `colour` ≤ 5; `zmin ≤ z`; `name` a
-   string of the tile, of at most 128 bytes; `z_on` from `4 · zmin` to 80, or 255.
+   string of the tile, of at most 128 bytes; the low seven bits of `z_on` from `4 · zmin` to 80,
+   or 127.
 5. Lines: `region` a row of the tile's regions, not decreasing, at most three times the same;
    `text` a string of the tile, of at most 24 characters; `z_on` from `4 · zmin` of the region
    to `4z + 1`, not decreasing within a region. A region of kind subcommunity or of one node,
@@ -1258,14 +1280,17 @@ A **view** is at a zoom `z`, whole or not, from 0 to the closest view (§ 3.1). 
    from `k − ½` to `k`;
 3. the labels of quarter `q = ⌊4z⌋` (§ 3.4): the lines of a region with `z_on ≤ q`, and its count
    under them, while `q` is before its end, at the top of its disc from `z_top` on and at the
-   centre before; the name of a node from its `z_on` on.
+   centre before; the name of a node from its `z_on` on, that of a main node above the discs, on
+   a filled box.
 
 So these hold in every view of a map that a writer made by § 3, and the builder's tests read
 the maps back and check them at each quarter and between two:
 
 - an entity drawn at one zoom is drawn at every deeper one (§ 3.1), and a line that is on stays
   on until the end of its region;
-- no two labels overlap, and none stands in two places.
+- no two labels overlap, and none stands in two places;
+- the name of a node covers the disc of no other node, or for a main node of none that has its
+  name; and a region of which one node has its name has that of its main node.
 
 ## 7. Summary maps
 

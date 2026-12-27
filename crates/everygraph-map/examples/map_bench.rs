@@ -36,7 +36,7 @@
 //! `measures` stores what the map counts: the pairs, the events and the columns of `--sums`.
 //! `map` builds the map file of the stored tree, layout and measures, with the numbers of the
 //! nodes as their names, filled up to `--names` characters, and prints one JSON line: as
-//! `layout`, and the bytes read of the lists. `about` prints what is in a map file: the bytes
+//! `layout`, and the seconds of each stage and the bytes that it read of the lists. `about` prints what is in a map file: the bytes
 //! of its arrays and its tiles, what the labels leave out, and which regions the rule of 9/10
 //! (ADR 0043) does not draw. `check` runs the whole-file check.
 
@@ -538,7 +538,7 @@ fn counted(a: &Args, name: &str, mut all: Vec<Counted>) -> Vec<Counted> {
 struct Watched<'a, S> {
     source: &'a S,
     lists: Range<u64>,
-    read: AtomicU64,
+    read: Arc<AtomicU64>,
 }
 
 impl<S: ByteSource> ByteSource for Watched<'_, S> {
@@ -570,7 +570,7 @@ impl Run for Built {
         let data = file.get("adjacency.out.data").expect("the lists");
         let lists = data.offset..data.offset + data.len;
         drop(file);
-        let read = AtomicU64::new(0);
+        let read = Arc::default();
         built(
             a,
             &Watched {
@@ -582,11 +582,12 @@ impl Run for Built {
     }
 }
 
-/// The ledger of a build, with when each of its stages after the first began: at the first
-/// buffer that the stage alone has.
+/// The ledger of a build, with when each of its stages after the first began, at the first
+/// buffer that the stage alone has, and what was read of the lists until then.
 struct Staged {
     ledger: Budget,
-    began: Mutex<[Option<Instant>; 4]>,
+    read: Arc<AtomicU64>,
+    began: Mutex<[Option<(Instant, u64)>; 4]>,
 }
 
 impl MemoryAccountant for Staged {
@@ -604,7 +605,7 @@ impl MemoryAccountant for Staged {
         ];
         if let Some(stage) = first.iter().position(|of| of.contains(&purpose)) {
             let mut began = self.began.lock().expect("no panic");
-            began[stage].get_or_insert_with(Instant::now);
+            began[stage].get_or_insert_with(|| self.now());
         }
         self.ledger.try_reserve(purpose, kind, bytes)
     }
@@ -623,12 +624,20 @@ impl MemoryAccountant for Staged {
 }
 
 impl Staged {
-    /// The seconds of each stage of a build that ran from `start` to `end`.
-    fn seconds(&self, start: Instant, end: Instant) -> Vec<f64> {
+    fn now(&self) -> (Instant, u64) {
+        (Instant::now(), self.read.load(Ordering::Relaxed))
+    }
+
+    /// The seconds of each stage of a build that ran from `start` to `end`, and the bytes that
+    /// it read of the lists.
+    fn stages(&self, start: (Instant, u64), end: (Instant, u64)) -> (Vec<f64>, Vec<u64>) {
         let began = *self.began.lock().expect("no panic");
         let at = std::iter::once(start).chain(began.into_iter().flatten());
-        let at: Vec<Instant> = at.chain([end]).collect();
-        at.windows(2).map(|w| (w[1] - w[0]).as_secs_f64()).collect()
+        let at: Vec<(Instant, u64)> = at.chain([end]).collect();
+        let stages = at.windows(2);
+        stages
+            .map(|w| ((w[1].0 - w[0].0).as_secs_f64(), w[1].1 - w[0].1))
+            .unzip()
     }
 }
 
@@ -637,6 +646,7 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
     let budget = number(a, "budget", number(a, "budget-mib", u64::MAX >> 20) << 20);
     let staged = Arc::new(Staged {
         ledger: Budget::new(budget).with_pages(everygraph_io::PAGES),
+        read: Arc::clone(&source.read),
         began: Mutex::default(),
     });
     let memory = Memory::from(Arc::clone(&staged));
@@ -690,29 +700,28 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
     let mut scratch = a
         .get("scratch")
         .map(|path| FileSink::create(path).expect("the scratch"));
-    let start = Instant::now();
+    let start = staged.now();
     let workers = NonZeroUsize::new(threads).expect("--threads > 0");
     let left = par::with_threads(workers, || {
         builder::build(&request, &memory, &plan, &mut out, scratch.as_mut())
     });
-    let end = Instant::now();
+    let end = staged.now();
     let left = match left.expect("a pool") {
         Ok(left) => left,
         Err(e) => return println!("{{\"failed\": \"{e}\"}}"),
     };
     let (ledger, storage) = (staged.ledger.peak() - held, storage_read() - before);
     let process = everygraph_io::process_peak().map_or(0, |p| p.bytes);
+    let (seconds, read) = staged.stages(start, end);
     println!(
-        "{{\"threads\": {threads}, \"seconds\": {}, \"stage_seconds\": {:.2?}, \"index\": {held}, \"ledger_peak\": {ledger}, \
+        "{{\"threads\": {threads}, \"seconds\": {}, \"stage_seconds\": {seconds:.2?}, \"index\": {held}, \"ledger_peak\": {ledger}, \
          \"process_peak\": {process}, \"group_peak\": {}, \"scratch\": {}, \"left_out\": {}, \"lists_bytes\": {}, \
-         \"lists_read\": {}, \"storage_read\": {storage}, \"hash\": \"{:016x}\"}}",
-        (end - start).as_secs_f64(),
-        staged.seconds(start, end),
+         \"stage_lists_read\": {read:?}, \"storage_read\": {storage}, \"hash\": \"{:016x}\"}}",
+        (end.0 - start.0).as_secs_f64(),
         group_peak(),
         scratch.map_or(0, |s| s.len()),
         left.len(),
         index.data_bytes(),
-        source.read.load(Ordering::Relaxed),
         hash_of(&std::fs::read(&a["out"]).expect("the map")),
     );
 }

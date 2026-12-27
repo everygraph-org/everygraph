@@ -1,81 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the views of a map show (§ 6), read back from the tiles of its file: at each quarter of
-//! a zoom and between two, no label overlaps another and none stands in two places.
+//! a zoom and between two, no label overlaps another, none stands in two places, and no name
+//! covers a node that it should not.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use everygraph_core::Memory;
-use everygraph_map::egmap::{LayoutKind, Node, Region, Tile};
+use everygraph_map::egmap::{LayoutKind, Node, Tile};
 use everygraph_oracle::tier::tier;
 
-use crate::builder::{Graph, Mapped, graphs, random, tiles};
+use crate::builder::graphs;
+use crate::mapped::{Graph, Mapped, random, tiles};
 use crate::open;
-use crate::support::fixtures::fixtures;
-use crate::support::labels::{Rect, below, boxed, end, overlap, pixels, short};
+use crate::support::fixtures::{fixtures, meeting, middle};
+use crate::support::labels::{self, covers, overlap, pixels};
+use crate::support::map::Map;
 use crate::support::tree::drawn_from;
+use crate::support::view::{CLOSER, View};
 
 type At = (u8, u32, u32);
-
-/// What a view of a whole map draws: each entity once.
-#[derive(Default)]
-struct View {
-    /// The regions, with the lines of the deepest of the tiles that they came from.
-    regions: BTreeMap<u32, (Region, Vec<(String, u8)>)>,
-    /// The nodes, with their names.
-    nodes: BTreeMap<u32, (Node, String)>,
-}
-
-impl View {
-    /// Adds what `t` holds. An entity is the same in every tile, and of two tiles one has the
-    /// lines of the other, and maybe more.
-    fn add(&mut self, t: &Tile) {
-        for (i, g) in t.regions.iter().enumerate() {
-            let mut lines: Vec<(String, u8)> = (t.lines.iter())
-                .filter(|l| l.region as usize == i)
-                .map(|l| (t.strings[l.text as usize].clone(), l.z_on))
-                .collect();
-            let (before, had) = self.regions.entry(g.id).or_insert((*g, Vec::new()));
-            assert_eq!(before, g, "two records of a region");
-            if had.len() < lines.len() {
-                std::mem::swap(had, &mut lines);
-            }
-            assert!(had.starts_with(&lines), "{}: {had:?} {lines:?}", g.id);
-        }
-        for v in &t.nodes {
-            let name = &t.strings[v.name as usize];
-            let found = self.nodes.entry(v.id).or_insert((*v, name.clone()));
-            let same = Node {
-                name: found.0.name,
-                ..*v
-            };
-            assert_eq!((found.0, &found.1), (same, name), "two records of a node");
-        }
-    }
-
-    /// The boxes of the labels of quarter `q`, where a view is `after` of a quarter past it.
-    fn boxes(&self, q: u8, after: f64, nodes: u64) -> Vec<(Rect, String)> {
-        let px = |d: f64| pixels(d, q) * (after / 4.0).exp2();
-        let mut out = Vec::new();
-        for (g, lines) in self.regions.values().filter(|(g, _)| q < end(g, nodes)) {
-            let on = lines.iter().filter(|l| l.1 <= q);
-            let on: Vec<&str> = on.map(|(text, _)| &text[..]).collect();
-            if !on.is_empty() {
-                let top = g.z_top.is_some_and(|z| z <= q);
-                let rect = boxed((g.x, g.y, g.r), &px, &on, g.nodes, top);
-                let rect = rect.unwrap_or_else(|| panic!("{on:?} leaves its disc at {q}"));
-                out.push((rect, format!("region {}", g.id)));
-            }
-        }
-        for (v, name) in self.nodes.values() {
-            if v.z_on.is_some_and(|z| z <= q) {
-                let rect = below((v.x, v.y, v.r), &px, &short(name));
-                out.push((rect, format!("node {}", v.id)));
-            }
-        }
-        out
-    }
-}
 
 /// The views of a map at each zoom of its tiles. A tile that the file does not have is drawn
 /// from the nearest above it, and below the last tiles that one stands for all.
@@ -107,8 +51,8 @@ fn views(tiles: Vec<Tile>, nested: bool, nodes: u64) -> Vec<View> {
 }
 
 /// Asserts the rules of § 6 in every view of the map, and gives how many labels of regions and
-/// of nodes were in one view, at the most.
-fn check(name: &str, file: Vec<u8>) -> [usize; 2] {
+/// of nodes were in one view, and how many nodes lay under names, at the most.
+fn check(name: &str, file: Vec<u8>) -> [usize; 3] {
     let reader = open(file).unwrap();
     let source = &reader.metadata().source;
     let (nested, nodes) = (source.layout == LayoutKind::NestedDiscs, source.nodes);
@@ -122,41 +66,39 @@ fn check(name: &str, file: Vec<u8>) -> [usize; 2] {
             && pair[0].nodes.keys().all(|v| pair[1].nodes.contains_key(v));
         assert!(stay, "{name}: an entity of zoom {z} is not at the next");
     }
-    let mut most = [0; 2];
-    for q in 0..=(4 * (deepest + 4)) as u8 {
+    let last = views[deepest].nodes.values().map(|(v, _)| v);
+    let from = |v: &Node| v.z_on.unwrap_or(u8::MAX);
+    let main: BTreeMap<u32, u8> = (last.clone().filter(|v| v.main))
+        .map(|v| (v.region, from(v)))
+        .collect();
+    for v in last {
+        let before = main.get(&v.region).is_some_and(|&main| from(v) < main);
+        assert!(
+            !before,
+            "{name}: node {} has its name before the main one",
+            v.id
+        );
+    }
+    let mut most = [0; 3];
+    for q in 0..=4 * (deepest as u8 + CLOSER) {
         // A view draws the tiles of the nearest zoom: those of the next from half a zoom on.
         let view = &views[usize::from((q + 2) / 4).min(deepest)];
         // The last is as near to the next quarter as a view can be.
         for after in [0.0, 0.5, 1.0 - f64::EPSILON] {
-            let mut boxes = view.boxes(q, after, nodes);
-            let of_regions = boxes.iter().filter(|b| b.1.starts_with('r')).count();
-            most[0] = most[0].max(of_regions);
-            most[1] = most[1].max(boxes.len() - of_regions);
-            boxes.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
-            for (i, (a, one)) in boxes.iter().enumerate() {
-                // The rounding of a place in a map of 2^28 pixels is far below this.
-                let a = [a[0], a[1] - 1e-6, a[2], a[3] - 1e-6];
-                let right = boxes[i + 1..].iter().take_while(|(b, _)| b[0] < a[1]);
-                for (b, other) in right {
-                    let b = [b[0], b[1], b[2] + 1e-6, b[3]];
-                    let meet = overlap(a, b);
-                    assert!(
-                        !meet,
-                        "{name}: {one} and {other} at quarter {q} and {after}"
-                    );
-                }
-            }
+            let found = view.check(q, after, nodes, name);
+            most = [0, 1, 2].map(|i| most[i].max(found[i]));
         }
     }
     most
 }
 
-/// The labels of a builder that rounds a quarter to its zoom, or that places the name of a node
-/// without a look at the regions, meet in one of these.
+/// The labels of a builder that rounds a quarter to its zoom, that places the name of a node
+/// without a look at the regions or at the nodes drawn later, or that lets a node have its name
+/// before the main one of its region, break a rule in one of these.
 #[test]
-fn no_label_of_a_view_overlaps_another() {
-    let mut most = [0; 2];
-    let mut add = |found: [usize; 2]| most = [0, 1].map(|i| most[i].max(found[i]));
+fn no_label_of_a_view_covers_what_it_should_not() {
+    let mut most = [0; 3];
+    let mut add = |found: [usize; 3]| most = [0, 1, 2].map(|i| most[i].max(found[i]));
     for (name, file) in fixtures() {
         add(check(name, file));
     }
@@ -169,5 +111,45 @@ fn no_label_of_a_view_overlaps_another() {
     let rows = random(n, 3 * n, 69);
     let m = Mapped::new(Graph::new(n, false, &rows), None, &Default::default());
     add(check("generated", m.map(&[1], &Memory::unlimited()).0));
-    assert!(most[0] > 50 && most[1] > 1_000, "{most:?}");
+    assert!(most[0] > 50 && most[1] > 1_000 && most[2] > 50, "{most:?}");
+}
+
+/// What the two maps of names are there for. In one the name of the main node, in the middle of its
+/// group, comes with the discs and covers most of them. In the other two such names overlap: that
+/// of the lower degree comes as soon as the two are apart, and before every other of its group.
+#[test]
+fn the_first_name_of_a_group_is_that_of_its_main_node() {
+    let nodes = |map: Map| {
+        let mut nodes: BTreeMap<u32, Node> = BTreeMap::new();
+        nodes.extend(map.tiles.iter().flat_map(|t| &t.nodes).map(|v| (v.id, *v)));
+        nodes.into_values().collect::<Vec<Node>>()
+    };
+    let from = |v: &Node| v.z_on.unwrap();
+    let name = |v: &Node, q, text| labels::name((v.x, v.y, v.r), &|d| pixels(d, q), text, v.main);
+    let all = nodes(middle());
+    let (main, others) = all.split_first().unwrap();
+    let first = from(main);
+    assert!(main.main && first == 4 * main.zmin);
+    let rect = name(main, first, "in the middle");
+    let under = |v: &&Node| covers(rect, (v.x, v.y, v.r), &|d| pixels(d, first));
+    let under: Vec<u8> = others.iter().filter(under).map(from).collect();
+    assert!(
+        under.len() == 12 && under.iter().all(|&q| q > first),
+        "{under:?}"
+    );
+
+    let all = nodes(meeting());
+    let (left, right) = (from(&all[0]), from(&all[1]));
+    let meet = |q| {
+        let [one, two] = [(0, "first of the left"), (1, "first of the right")]
+            .map(|(v, text)| name(&all[v], q, text));
+        overlap(one, two)
+    };
+    assert!(all[0].main && all[1].main && left < right);
+    assert!((left..right).all(meet) && !meet(right));
+    let least = |g| {
+        let others = all.iter().filter(|v| v.region == g && !v.main);
+        others.map(from).min().unwrap()
+    };
+    assert!(least(1) < right && right <= least(2));
 }

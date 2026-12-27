@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What an open holds beside the file, and the whole-file check beside its ledger, as the
-//! counting allocator sees it, on files made to fill each part of the bounds of § 9
-//! (`src/egmap/bound.rs`) at once.
+//! What an open holds beside the file, the whole-file check beside its ledger, and a build
+//! beside its own, as the counting allocator sees it: the first two on files made to fill each
+//! part of the bounds of § 9 (`src/egmap/bound.rs`) at once.
 //!
 //! Not run under Miri: the counting allocator's `unsafe` is checked in
 //! `everygraph-memtest`.
@@ -22,19 +22,30 @@
     reason = "the maps of the tests, of which this binary uses a part"
 )]
 
-// The no-OOM suite's counting allocator, shared, as in `everygraph-core`'s
+// The no-OOM suite's counting allocator and ledger, shared, as in `everygraph-core`'s
 // `tests/heap.rs`: a global allocator needs `unsafe`.
 #[path = "../../everygraph-memtest/src/counting.rs"]
 mod counting;
+// The generators of graphs of the community tests.
+#[path = "../../everygraph-community/tests/support/mod.rs"]
+mod graphs;
+#[path = "../../everygraph-memtest/src/ledger.rs"]
+mod ledger;
+#[path = "support/mapped.rs"]
+mod mapped;
 #[path = "support/mod.rs"]
 mod support;
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Memory, MemorySource};
+use everygraph_community::map::MapOptions;
+use everygraph_core::{Budget, Memory, MemorySource, Pages};
+use everygraph_map::builder::{Plan, build};
 use everygraph_map::egmap::{MAX_DECODED_BYTES, MapReader, Node, RegionKind, Tile, tile_of_id};
 use serde_json::{Value, json};
 
+use mapped::{Graph, Mapped, least, random};
 use support::framing::{holding_its_length, laid_out};
 use support::map::{bare, set_discs};
 use support::raw::{Array, Entry, Raw, directory, gzip};
@@ -344,14 +355,52 @@ fn middle(z: u32, own: u32) -> Tile {
             colour: 1,
             zmin: t.z,
             z_on: None,
+            main: false,
         })
         .collect();
     t
 }
 
+/// What a build may hold beside its ledger: small vectors of its control flow. An array of one
+/// byte a node, or a buffer of a thread, is more.
+const UNRESERVED: u64 = 16 << 10;
+
+/// The map and the scratch space are vectors with their room made before.
+fn a_build_holds_no_more_than_its_ledger() {
+    let n = 20_000;
+    let rows = random(n, 10 * n, 11);
+    for (directed, which) in [(false, &[1][..]), (true, &[4, 1, 2])] {
+        let m = Mapped::new(Graph::new(n, directed, &rows), None, &MapOptions::default());
+        let bytes = m.map(which, &Memory::unlimited()).0.len();
+        m.asked(which, |request| {
+            for (threads, tight) in [(1, true), (4, true), (4, false)] {
+                let budget = tight.then(|| least(request, threads));
+                let ledger = Arc::new(ledger::Ledger::new(budget, Pages::HEAP, None));
+                let memory = Memory::from(Arc::clone(&ledger));
+                let plan = Plan::new(request, &memory, threads).unwrap();
+                let room = |bytes: u64| MemorySource::new(Vec::with_capacity(bytes as usize));
+                let (mut sink, mut scratch) = (room(bytes as u64), room(plan.scratch));
+                counting::scope_of_pool(NonZeroUsize::new(threads).unwrap(), || {
+                    counting::start();
+                    build(request, &memory, &plan, &mut sink, Some(&mut scratch)).unwrap();
+                    for (phase, bytes) in counting::untracked_by_phase() {
+                        assert!(
+                            bytes <= UNRESERVED,
+                            "directed {directed}, {threads} threads, tight {tight}: {bytes} \
+                             bytes beyond the ledger in {phase:?}"
+                        );
+                    }
+                });
+                assert!(ledger.budget().peak() <= plan.peak());
+            }
+        });
+    }
+}
+
 /// One test: the counter sees every thread.
 #[test]
-fn a_map_from_anywhere_holds_no_more_than_the_bounds() {
+fn a_map_and_a_build_hold_no_more_than_their_bounds() {
     an_open_holds_no_more_than_its_bound();
     the_whole_file_check_holds_no_more_than_its_bound();
+    a_build_holds_no_more_than_its_ledger();
 }

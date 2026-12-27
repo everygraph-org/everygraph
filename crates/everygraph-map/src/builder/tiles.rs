@@ -477,6 +477,7 @@ impl Tiles<'_> {
                 colour: tree.colour(region as usize),
                 zmin: shown.nodes[region as usize],
                 z_on: self.labels.node(p),
+                main: content.main_node(region as usize) == Some(p),
             });
         }
         let begins = tile.regions.iter().any(|g| g.zmin == z)

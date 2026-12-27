@@ -342,7 +342,14 @@ impl Tree {
             lines: lines.collect(),
             nodes: self.nodes.iter().map(|v| short(&cut(&v.name))).collect(),
         };
-        let labels = Labels::place(self, &shown, degree, &texts);
+        let own = |g: usize| {
+            main[g]
+                .first()
+                .copied()
+                .filter(|&v| self.nodes[v].home == g)
+        };
+        let own: Vec<Option<usize>> = (0..self.regions.len()).map(own).collect();
+        let labels = Labels::place(self, &shown, degree, &texts, &own);
         let region = |g: usize| Region {
             z_top: labels.regions[g].top,
             ..self.record(g, &shown)
@@ -381,6 +388,7 @@ impl Tree {
                         colour: self.colour(dot.home),
                         zmin: shown.nodes[v],
                         z_on: labels.nodes[v],
+                        main: own[dot.home] == Some(v),
                     });
                 }
             }

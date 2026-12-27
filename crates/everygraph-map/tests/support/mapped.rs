@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A graph file with its map tree, its layout and its measures, all stored, as the builder of a
+//! map reads them: for the tests of the builder, and for those of what it holds.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use everygraph_community::map::measure::{self, Counted};
+use everygraph_community::map::{self, MapOptions, StoredMap};
+use everygraph_community::{Options, leiden};
+use everygraph_core::{Budget, ByteSource, InsufficientBudget, Memory, MemoryError, MemorySource};
+use everygraph_format::adjacency::{AdjacencyIndex, IndexBuilder, append_record, encode_events};
+use everygraph_format::columns::{self, ColumnSpec, ColumnType, write_column};
+use everygraph_format::container::{Container, Kind, Provenance, ResultKey, Writer};
+use everygraph_format::identity;
+use everygraph_kernels::edge_map::Settings;
+use everygraph_map::builder::{BuildError, LeftOut, Plan, Request, build};
+use everygraph_map::egmap::{EgmapError, MapReader, MeasureKind, RegionKind, Tile};
+use everygraph_map::layout::{self, StoredLayout};
+use everygraph_oracle::rng::SplitMix64;
+
+use crate::graphs::{Plain, about};
+use crate::support::map::{Data, Map, Pair, Shape, map_of, measures};
+use crate::support::tree::{Dot, Group, Tree, name};
+use crate::support::{Disc, Mem, open, read_array};
+
+/// A graph: its nodes, and its pairs, each once and in increasing order.
+pub struct Graph {
+    pub n: u32,
+    directed: bool,
+    pub pairs: Vec<Pair>,
+}
+
+impl Graph {
+    /// That of `rows`, which may repeat a pair.
+    pub fn new(n: u32, directed: bool, rows: &[(u32, u32, i64)]) -> Self {
+        let mut pairs: BTreeMap<(usize, usize), Pair> = BTreeMap::new();
+        for &(u, v, amount) in rows {
+            let (u, v) = if directed {
+                (u, v)
+            } else {
+                (u.min(v), u.max(v))
+            };
+            let (u, v) = (u as usize, v as usize);
+            let new = Pair {
+                u,
+                v,
+                events: 0,
+                amount: 0,
+            };
+            let pair = pairs.entry((u, v)).or_insert(new);
+            pair.events += 1;
+            pair.amount += amount;
+        }
+        Self {
+            n,
+            directed,
+            pairs: pairs.into_values().collect(),
+        }
+    }
+
+    /// The pairs of the undirected projection.
+    fn projection(&self) -> Plain {
+        let pairs: Vec<_> = self
+            .pairs
+            .iter()
+            .map(|p| (p.u as u32, p.v as u32))
+            .collect();
+        Plain::from_pairs(self.n, &pairs)
+    }
+
+    /// The graph's file, with a column for each measure of [`measures`] that adds one up.
+    fn file(&self) -> Writer<Mem> {
+        let mut lists: BTreeMap<(usize, usize), Pair> = BTreeMap::new();
+        for p in &self.pairs {
+            lists.insert((p.u, p.v), *p);
+            if !self.directed {
+                lists.insert((p.v, p.u), *p);
+            }
+        }
+        let mut index = IndexBuilder::new(&Memory::unlimited(), self.n).unwrap();
+        let mut data = Vec::new();
+        for u in 0..self.n {
+            let before = data.len();
+            let row = lists.range((u as usize, 0)..(u as usize + 1, 0));
+            let row: Vec<u32> = row.map(|(&(_, v), _)| v as u32).collect();
+            let degree = append_record(u, row, &mut data).unwrap();
+            index.push(degree, (data.len() - before) as u64).unwrap();
+        }
+        let events: u64 = lists.values().map(|p| p.events as u64).sum();
+        let repeated = events > lists.len() as u64;
+        let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
+        let mut section = |name: &str, kind, bytes: &[u8]| {
+            let name = format!("adjacency.out.{name}");
+            w.add_section(&name, kind, bytes, None).unwrap();
+        };
+        let index = index.finish(repeated).unwrap().to_vec();
+        section("index", Kind::ADJACENCY_INDEX, &index);
+        section("data", Kind::ADJACENCY_DATA, &data);
+        if repeated {
+            let of = lists.values().map(|p| p.events as u64);
+            let e = encode_events(lists.len() as u64, events, of).unwrap();
+            section("events", Kind::ADJACENCY_EVENTS, &e);
+        }
+        for (kind, amount, data) in measures() {
+            let (name, ty) = match (&kind, data(Vec::new())) {
+                (MeasureKind::Sum { column, .. }, data) => {
+                    let ty = match data {
+                        Data::I256(_) => ColumnType::Decimal256 {
+                            precision: 76,
+                            scale: 18,
+                        },
+                        Data::I128(_) => ColumnType::Decimal128 {
+                            precision: 38,
+                            scale: -2,
+                        },
+                        _ => ColumnType::Float64,
+                    };
+                    (column.clone(), ty)
+                }
+                _ => continue,
+            };
+            let values = data(lists.values().map(amount).collect());
+            let spec = ColumnSpec::new(&name, ty, lists.len() as u64);
+            let values = match &values {
+                Data::I256(v) => columns::Values::Bytes(v.as_flattened()),
+                Data::I128(v) => (&v[..]).into(),
+                Data::F64(v) => (&v[..]).into(),
+                other => panic!("{other:?}"),
+            };
+            write_column(&mut w, "adjacency.out.pair", &spec, values, None).unwrap();
+        }
+        let stored: i64 = self.pairs.iter().map(|p| p.events).sum();
+        let record = Provenance {
+            engine: "everygraph test".into(),
+            operation: "ingest".into(),
+            parameters: [
+                ("directed", self.directed.to_string()),
+                ("self_loops", "keep".into()),
+                ("duplicates", "events".into()),
+                ("counts.edges", stored.to_string()),
+            ]
+            .map(|(k, v)| (k.to_owned(), v))
+            .into(),
+            ..Provenance::default()
+        };
+        let memory = Memory::unlimited();
+        identity::seal(&mut w, "provenance/ingest", record, self.directed, &memory).unwrap();
+        w.commit().unwrap();
+        w
+    }
+}
+
+/// The file of a graph with its map tree, the layout and every measure of [`measures`].
+pub struct Mapped {
+    pub graph: Graph,
+    pub bytes: Vec<u8>,
+    tree: ResultKey,
+    pub counted: Vec<Counted>,
+}
+
+impl Mapped {
+    pub fn new(graph: Graph, partition: Option<Vec<u32>>, o: &MapOptions) -> Self {
+        Self::laid(graph, partition, o, false)
+    }
+
+    /// That of a graph whose one community is one leaf, at any size, in a spiral.
+    pub fn one_leaf(graph: Graph) -> Self {
+        let all = Some(vec![0; graph.n as usize]);
+        let leaf = MapOptions {
+            leaf: graph.n,
+            ..MapOptions::default()
+        };
+        Self::laid(graph, all, &leaf, true)
+    }
+
+    /// With the layout of the crate, which holds the pairs of a leaf as a square; or `spiral`,
+    /// for one leaf.
+    fn laid(graph: Graph, partition: Option<Vec<u32>>, o: &MapOptions, spiral: bool) -> Self {
+        let (memory, settings) = (Memory::unlimited(), Settings::default());
+        let lists = graph.projection();
+        let partition = partition.unwrap_or_else(|| {
+            let found = leiden(&lists.csr(), &memory, settings, &Options::default()).unwrap();
+            found.membership.iter().copied().collect()
+        });
+        let made = map::build(&lists.csr(), &memory, settings, &partition, o).unwrap();
+        let mut w = graph.file();
+        let id = w.graph_identity().unwrap();
+        let tree = map::key(id, o).unwrap();
+        map::store(
+            &mut w,
+            &tree,
+            &about(),
+            &lists.csr(),
+            &memory,
+            settings,
+            &made,
+        )
+        .unwrap();
+        w.commit().unwrap();
+        let bytes = w.sink().as_slice().unwrap().to_vec();
+        let held = MemorySource::new(&bytes[..]);
+        let file = Container::open(&held).unwrap();
+        let stored = StoredMap::find(&file, &tree).unwrap().unwrap();
+        let key = layout::key(id, &tree).unwrap();
+        if spiral {
+            let regions = stored.regions();
+            assert_eq!(regions, 2);
+            let head: [u64; 2] = [regions.into(), graph.n.into()];
+            w.add_result(&key, &about(), &head).unwrap();
+            let discs = [0.0, 0.0, 1.0, 0.0, 0.0, 0.8_f32];
+            w.add_result_part(&key, "discs", discs).unwrap();
+            // A turn of the golden angle for each node, whose nearest is a step away.
+            let step = 0.95 / f64::from(graph.n).sqrt();
+            let radius = [0.0, 0.4 * step as f32];
+            w.add_result_part(&key, "radius", radius).unwrap();
+            let place = |v: u32| {
+                let (sin, cos) = (f64::from(v) * 2.399_963_229_728_653).sin_cos();
+                let far = step * f64::from(v).sqrt();
+                [(far * cos) as f32, (far * sin) as f32]
+            };
+            w.add_result_part(&key, "places", (0..graph.n).flat_map(place))
+                .unwrap();
+        } else {
+            let plan = layout::Plan::new(&stored, &memory, 1, 0, 1 << 12).unwrap();
+            let laid = layout::build(&stored, &lists.csr(), &memory, settings, &plan).unwrap();
+            layout::store(&mut w, &key, &about(), &stored, &laid).unwrap();
+        }
+        let counted: Vec<Counted> = measures()
+            .into_iter()
+            .map(|(kind, ..)| match kind {
+                MeasureKind::Pairs => Counted::Pairs,
+                MeasureKind::Sum { column, .. } => Counted::Sum(column),
+                _ => Counted::Events,
+            })
+            .collect();
+        for of in &counted {
+            let key = measure::key(id, &tree, of).unwrap();
+            let made = measure::measure(&file, &stored, of, &memory, settings).unwrap();
+            measure::store(&mut w, &key, &about(), &made).unwrap();
+        }
+        w.commit().unwrap();
+        Self {
+            graph,
+            bytes: w.into_sink().into_inner(),
+            tree,
+            counted,
+        }
+    }
+
+    /// Calls `f` with the request for its map with the measures `which`, by their places in
+    /// [`measures`].
+    pub fn asked<R>(
+        &self,
+        which: &[usize],
+        f: impl FnOnce(&Request<'_, &MemorySource<&[u8]>>) -> R,
+    ) -> R {
+        self.asked_of(&MemorySource::new(&self.bytes[..]), which, f)
+    }
+
+    /// As [`asked`](Self::asked), with the graph file `source`.
+    pub fn asked_of<S: ByteSource, R>(
+        &self,
+        source: &S,
+        which: &[usize],
+        f: impl FnOnce(&Request<'_, &S>) -> R,
+    ) -> R {
+        let counted: Vec<Counted> = which.iter().map(|&k| self.counted[k].clone()).collect();
+        let file = Container::open(source).unwrap();
+        let index = file.section("adjacency.out.index").unwrap();
+        let mut bytes = vec![0; index.len() as usize];
+        index.read_at(0, &mut bytes).unwrap();
+        let lists = AdjacencyIndex::parse(&bytes).unwrap();
+        f(&Request {
+            file: &file,
+            lists: &lists,
+            tree: &self.tree,
+            counted: &counted,
+            names: &|v, out| {
+                out.push_str(&name(v as usize));
+                Ok(())
+            },
+            name: "a graph",
+            description: "its map",
+            attribution: "a test",
+            engine: "everygraph test",
+            seed: 7,
+            stop: &|| false,
+        })
+    }
+
+    /// Its map with the measures `which`, with all in memory.
+    pub fn map(&self, which: &[usize], memory: &Memory) -> (Vec<u8>, Vec<LeftOut>) {
+        self.asked(which, |request| {
+            let plan = Plan::new(request, memory, 1).unwrap();
+            let mut sink = Mem::new(Vec::new());
+            let left = build(request, memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
+            (sink.into_inner(), left)
+        })
+    }
+
+    /// The map that the specification gives for the discs that `file` has, with the measures
+    /// `which`; the discs are checked against the layout.
+    pub fn expected(&self, file: &[u8], which: &'static [usize]) -> Map {
+        let held = MemorySource::new(&self.bytes[..]);
+        let graph = Container::open(&held).unwrap();
+        let memory = Memory::unlimited();
+        let stored = StoredMap::find(&graph, &self.tree).unwrap().unwrap();
+        let key = layout::key(self.tree.graph(), &self.tree).unwrap();
+        let laid = StoredLayout::find(&graph, &key).unwrap().unwrap();
+        let (parents, kinds) = (
+            stored.parents(&memory).unwrap(),
+            stored.kinds(&memory).unwrap(),
+        );
+        let (own, radius) = (laid.discs(&memory).unwrap(), laid.radius(&memory).unwrap());
+        let homes = stored.membership(&memory).unwrap();
+        let places = laid.places(&memory).unwrap();
+        let reader = open(file.to_vec()).unwrap();
+        let floats = |name: &str| -> Vec<f32> {
+            let bytes = read_array(&reader, name);
+            bytes
+                .as_chunks()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect()
+        };
+        let discs = floats("regions.disc");
+        // The place that a disc of the layout has in the map, exactly.
+        let mut exact: Vec<[f64; 3]> = vec![[0.5; 3]];
+        let within = |outer: [f64; 3], [x, y, r]: [f64; 3]| {
+            [
+                outer[0] + outer[2] * x,
+                outer[1] + outer[2] * y,
+                outer[2] * r,
+            ]
+        };
+        let near = |found: Disc, exact: [f64; 3]| {
+            let found = [found.0, found.1, found.2].map(f64::from);
+            let off = found.iter().zip(exact).map(|(a, b)| (a - b).abs());
+            assert!(off.fold(0.0, f64::max) < 4e-7, "{found:?} {exact:?}");
+        };
+        let mut regions = Vec::new();
+        for g in 0..stored.regions() as usize {
+            let disc = (discs[3 * g], discs[3 * g + 1], discs[3 * g + 2]);
+            let parent = parents[g] as usize;
+            if g > 0 {
+                exact.push(within(exact[parent], own[g].map(f64::from)));
+                near(disc, exact[g]);
+            }
+            let kind = match kinds[g] {
+                map::Kind::Root => RegionKind::Root,
+                map::Kind::Super => RegionKind::Super,
+                map::Kind::Community => RegionKind::Community,
+                map::Kind::Subcommunity => RegionKind::Subcommunity,
+                map::Kind::Aggregate => RegionKind::Aggregate,
+            };
+            regions.push(Group {
+                merged: 0,
+                ..Group::new(parent, kind, disc)
+            });
+        }
+        for g in (1..regions.len()).rev() {
+            let of = if regions[g].merged > 0 {
+                regions[g].merged
+            } else {
+                1
+            };
+            let parent = regions[g].parent;
+            if regions[parent].kind == RegionKind::Aggregate {
+                regions[parent].merged += of;
+            }
+        }
+        let radii: BTreeMap<u32, f32> = tiles(&reader)
+            .iter()
+            .flat_map(|t| &t.nodes)
+            .map(|v| (v.id, v.r))
+            .collect();
+        let mut nodes = Vec::new();
+        let positions = if homes.is_empty() {
+            Vec::new()
+        } else {
+            floats("positions")
+        };
+        let inverse = if homes.is_empty() {
+            Vec::new()
+        } else {
+            read_array(&reader, "order.inverse")
+        };
+        let inverse: Vec<u32> = inverse
+            .as_chunks()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b))
+            .collect();
+        for v in 0..homes.len() {
+            let home = homes[v] as usize;
+            let at = 2 * inverse[v] as usize;
+            let r = radius[home];
+            let r = radii
+                .get(&(v as u32))
+                .copied()
+                .unwrap_or(r * regions[home].disc.2);
+            let disc = (positions[at], positions[at + 1], r);
+            let [x, y] = places[v].map(f64::from);
+            near(disc, within(exact[home], [x, y, radius[home].into()]));
+            nodes.push(Dot {
+                home,
+                disc,
+                name: name(v),
+            });
+        }
+        let tree = Tree { regions, nodes };
+        map_of(
+            &tree,
+            &self.graph.pairs,
+            Shape {
+                directed: self.graph.directed,
+                measures: which,
+                ..Shape::default()
+            },
+        )
+    }
+}
+
+/// The rows of a random graph of `n` nodes with hubs, loops and repeated pairs.
+pub fn random(n: u32, rows: u32, seed: u64) -> Vec<(u32, u32, i64)> {
+    let mut rng = SplitMix64::new(seed);
+    let row = |_| {
+        let below = 1 + rng.below(n.into());
+        let (u, v) = (rng.below(below) as u32, rng.below(n.into()) as u32);
+        (u, v, rng.below(1 << 40) as i64 - (1 << 38))
+    };
+    (0..rows).map(row).collect()
+}
+
+/// Its tiles, in the order of the file.
+pub fn tiles(reader: &MapReader<Mem>) -> Vec<Tile> {
+    let mut out = Vec::new();
+    let each = |tile: Tile| -> Result<(), EgmapError> {
+        out.push(tile);
+        Ok(())
+    };
+    reader.for_each_tile(each).unwrap();
+    out
+}
+
+/// The least budget of the map that `request` asks for.
+pub fn least<S: ByteSource + Sync>(request: &Request<'_, S>, workers: usize) -> u64 {
+    match Plan::new(request, &Memory::from(Arc::new(Budget::new(0))), workers) {
+        Err(BuildError::Memory(MemoryError::Budget(InsufficientBudget {
+            purpose: "map",
+            needed,
+            ..
+        }))) => needed,
+        other => panic!("a refusal that names the least: {other:?}"),
+    }
+}

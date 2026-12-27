@@ -149,6 +149,9 @@ pub struct Node {
     pub zmin: u8,
     /// The quarter from which its name is on the map (§ 3.4); `None` when it never is.
     pub z_on: Option<u8>,
+    /// Whether it is the main node of its region (§ 3.4): its name then stands on the middle of
+    /// its disc, on a filled box, and else below it.
+    pub main: bool,
 }
 
 impl Node {
@@ -233,6 +236,10 @@ fn from(z: Option<u8>) -> u64 {
     z.unwrap_or(NEVER).into()
 }
 
+/// The quarter of a node whose name never is on the map, in the low seven bits of its column. The
+/// bit above them says that the node is the main one of its region.
+const UNNAMED: u64 = 127;
+
 fn some(value: u64) -> Option<u8> {
     Some(narrow(value)).filter(|&z| z != NEVER)
 }
@@ -302,6 +309,7 @@ impl Record for Node {
             colour: 0,
             zmin: 0,
             z_on: None,
+            main: false,
         }
     }
     fn get(&self, column: usize) -> u64 {
@@ -315,7 +323,7 @@ impl Record for Node {
             6 => self.degree,
             7 => self.colour.into(),
             8 => self.zmin.into(),
-            _ => from(self.z_on),
+            _ => u64::from(self.main) << 7 | from(self.z_on) & UNNAMED,
         }
     }
     fn set(&mut self, column: usize, v: u64) {
@@ -329,7 +337,10 @@ impl Record for Node {
             6 => self.degree = v,
             7 => self.colour = narrow(v),
             8 => self.zmin = narrow(v),
-            _ => self.z_on = some(v),
+            _ => {
+                self.main = v > UNNAMED;
+                self.z_on = Some(narrow(v & UNNAMED)).filter(|&q| u64::from(q) < UNNAMED);
+            }
         }
     }
 }

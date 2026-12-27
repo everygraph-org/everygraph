@@ -393,6 +393,7 @@ fn a_tile_full_of_the_smallest_nodes_is_written_and_read() {
                 colour: 4,
                 zmin: 3,
                 z_on: None,
+                main: false,
             });
         }
     }
@@ -447,6 +448,7 @@ fn no_tile_that_keeps_the_rules_passes_the_cap() {
             colour: 0,
             zmin: 0,
             z_on: None,
+            main: false,
         });
     });
     let line = |t: &mut Tile, i: usize| {

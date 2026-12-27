@@ -381,12 +381,22 @@ fn below(x: f64) -> f32 {
     if f64::from(r) < x { r } else { r.next_down() }
 }
 
-/// `r`, or the first value below it with `holds`; `None` when none above 0 has it.
-fn shrunk(mut r: f32, holds: impl Fn(f32) -> bool) -> Option<f32> {
-    while r > 0.0 && !holds(r) {
-        r = r.next_down();
+/// The largest value up to `r` with `holds`, which each value below it has too; `None` when none
+/// above 0 has it. In a layout that keeps its rules it is `r` or some steps below; in a file that
+/// breaks them it can be any.
+fn shrunk(r: f32, holds: impl Fn(f32) -> bool) -> Option<f32> {
+    // The values above 0 have the order of their bits.
+    let mut high = r.max(0.0).to_bits();
+    let mut low = if holds(r) { high } else { 0 };
+    while low < high {
+        let middle = high - (high - low) / 2;
+        if holds(f32::from_bits(middle)) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
     }
-    (r > 0.0).then_some(r)
+    (low > 0).then_some(f32::from_bits(low))
 }
 
 /// The nodes in map order (§ 5.5), and the map position of each node.
@@ -457,4 +467,23 @@ pub(super) fn places<S: ByteSource>(
         chunk[0] = shrunk(r, all).unwrap_or(0.0);
     });
     Ok(Places { centres, radius })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A step at a time from 1 down to the least of these is a thousand million steps: a file
+    /// whose layout breaks its rules would hold the builder for hours.
+    #[test]
+    fn a_radius_shrinks_to_the_largest_that_has_room() {
+        for most in [1.0, 0.75, 0.1, 1e-6, f32::MIN_POSITIVE, f32::from_bits(1)] {
+            assert_eq!(shrunk(1.0, |r| r <= most), Some(most));
+            assert_eq!(shrunk(most, |r| r <= 1.0), Some(most));
+        }
+        for r in [1.0, 0.0, -1.0, f32::NAN] {
+            assert_eq!(shrunk(r, |_| false), None);
+        }
+        assert_eq!(shrunk(-1.0, |_| true), None);
+    }
 }

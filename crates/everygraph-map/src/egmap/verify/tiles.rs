@@ -15,6 +15,7 @@ use everygraph_core::{ByteSource, NodeArray, usize_of, widen};
 use super::super::geometry::{
     Disc, LAST_QUARTER, NEVER, covers, inside, near, pixels, placed, size,
 };
+use super::super::members::MOST;
 use super::super::metadata::{LayoutKind, ZoomRule};
 use super::super::pmtiles::Entry;
 use super::super::read::MapReader;
@@ -130,6 +131,11 @@ impl<S: ByteSource> MapReader<S> {
     /// Reads every tile. Sets the bit of each map position whose node a tile has, and gives
     /// the sum of the digests of these nodes, as [`check_nodes`](Self::check_nodes) takes it.
     pub(super) fn check_tiles(&self, dense: &mut Dense) -> Result<u64, EgmapError> {
+        if let Some(mut main) = self.optional("regions.main") {
+            for g in 0..dense.room.len() {
+                dense.room[g][0] = main.get(widen(MOST * g))?;
+            }
+        }
         let metadata = self.metadata();
         let rules = Rules {
             zoom: metadata.zoom,
@@ -166,6 +172,12 @@ impl<S: ByteSource> MapReader<S> {
                 if rules.nested && v.zmin != size(v.r, rules.zoom.node_px).max(g.open) {
                     return Err(malformed(format!(
                         "node {} is not drawn from the zoom of § 3.1",
+                        v.id
+                    )));
+                }
+                if v.main != (dense.room[usize_of(v.region)][0] == p) {
+                    return Err(malformed(format!(
+                        "a tile and regions.main disagree on whether node {} is the main one",
                         v.id
                     )));
                 }

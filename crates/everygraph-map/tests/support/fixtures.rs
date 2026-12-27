@@ -259,6 +259,50 @@ pub fn folded() -> Map {
     map_of(&Tree::of(&regions, &nodes), &once(&pairs), Shape::default())
 }
 
+/// A community with its main node in the middle of 18 others: where its name comes, it covers 12
+/// of them.
+pub fn middle() -> Map {
+    let regions = [(0, KIND[0], ROOT), (0, KIND[1], (0.5, 0.5, 0.3))];
+    let mut nodes = vec![(1, (0.5, 0.5, 0.012), "in the middle".to_owned())];
+    for (row, count) in [(-2_i8, 3_u8), (-1, 4), (0, 5), (1, 4), (2, 3)] {
+        for i in 0..count {
+            let x = f32::from(i) - f32::from(count - 1) / 2.0;
+            if (row, x) != (0, 0.0) {
+                let disc = (0.5 + 0.03 * x, 0.5 + 0.026 * f32::from(row), 0.012);
+                nodes.push((1, disc, format!("around {}", nodes.len())));
+            }
+        }
+    }
+    let nodes: Vec<_> = nodes.iter().map(|(h, d, n)| (*h, *d, &n[..])).collect();
+    let pairs: Vec<(usize, usize)> = (1..nodes.len()).map(|v| (0, v)).collect();
+    map_of(&Tree::of(&regions, &nodes), &once(&pairs), Shape::default())
+}
+
+/// Two communities, each with its main node at the edge where the other is: the two names overlap
+/// when that of the left one, which has the higher degree, comes, and the nodes of the right
+/// community wait with theirs.
+pub fn meeting() -> Map {
+    let regions = [
+        (0, KIND[0], ROOT),
+        (0, KIND[1], (0.27, 0.5, 0.22)),
+        (0, KIND[1], (0.73, 0.5, 0.22)),
+    ];
+    let mut nodes = vec![
+        (1, (0.44, 0.5, 0.02), "first of the left".to_owned()),
+        (2, (0.56, 0.5, 0.02), "first of the right".to_owned()),
+    ];
+    let mut pairs = vec![(0, 1)];
+    for i in 0..13_u8 {
+        let (column, row) = (f32::from(i / 4 % 4), f32::from(i / 2 % 2));
+        let (x, y) = (0.15 + 0.08 * column, 0.42 + 0.16 * row);
+        let (home, x) = if i % 2 == 0 { (1, x) } else { (2, 1.0 - x) };
+        pairs.push((home - 1, nodes.len()));
+        nodes.push((home, (x, y, 0.02), format!("node {i}")));
+    }
+    let nodes: Vec<_> = nodes.iter().map(|(h, d, n)| (*h, *d, &n[..])).collect();
+    map_of(&Tree::of(&regions, &nodes), &once(&pairs), Shape::default())
+}
+
 /// Discs that touch at the corner of a tile that one of them covers: in a community, a part
 /// and a node, which is not in that tile; and two communities, the second with a radius of
 /// one bit too many, as a rounding may leave it, which is in it.
@@ -393,6 +437,8 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         ("siblings", siblings().write(1)),
         ("equals", equals().write(8)),
         ("folded", folded().write(64)),
+        ("middle", middle().write(64)),
+        ("meeting", meeting().write(64)),
         ("touching", touching().write(64)),
         ("uneven", uneven().write(64)),
         ("crowd", crowd(65_536).write(1 << 14)),
@@ -1733,7 +1779,8 @@ fn edges(raw: Take<'_>, small: &Raw, directed: &Raw) {
     raw("main-member-of-an-aggregate", "regions.main of region", {
         let merged = (0..regions).find(|&i| id("regions.merged", i) > 0).unwrap();
         let first = count("regions.first", merged) as u32;
-        poke(small, "regions.main", 3 * merged, &first.to_le_bytes())
+        // Not in the first place, which the tiles say too.
+        poke(small, "regions.main", 3 * merged + 1, &first.to_le_bytes())
     });
     // The least and the largest amounts.
     let ends = "between_regions or between_nodes is not";
@@ -1935,6 +1982,8 @@ fn drawn(raw: Take<'_>, small: &Raw) {
     node("node-of-two-names", "different records", 1, &|v| {
         v.z_on = v.z_on.map_or(Some(4 * v.zmin), |_| None);
     });
+    let main = "disagree on whether node";
+    node("another-main-node", main, 99, &|v| v.main = !v.main);
     node("name-too-late", "the closest view", 99, &|v| {
         v.z_on = Some(80);
     });
