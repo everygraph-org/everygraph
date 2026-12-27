@@ -298,10 +298,9 @@ Inflate and parse the root directory (§ 2.3); check that each tile entry lies i
 tile data, that the leaf entries lie inside the leaf directories, the first at their
 start and none before the end of the one before it, and that the first entry is of tile 0,
 the one of zoom 0, which every map has (§ 3.5). Check the section table and the types and
-lengths of its arrays (a
-chunk index is read with its chunks, not on open). Check that no two regions overlap (§
-2.1). Fetch the metadata and check it (§ 2.2). A second-level table (§ 5.4) is read and
-checked in the same way, at the latest before the first of its arrays: its arrays overlap
+lengths of its arrays (a chunk index is read with its chunks, not on open). Check that no two
+regions overlap (§ 2.1). Fetch the metadata and check it (§ 2.2). A second-level table (§ 5.4) is
+read and checked in the same way, at the latest before the first of its arrays: its arrays overlap
 no other region either.
 
 **A tile.** Find the last root entry whose id is at most the tile's id. A tile entry with
@@ -315,9 +314,10 @@ shows nothing that the nearest tile above it does not: § 3.5 says how a reader 
 
 **The whole file** (`MapReader::verify`, and `tools/egmap.py dump`), after the open: every
 directory and every tile, checking that tiles and leaves fill their regions (§ 2.3), and that
-the number of tiles and the deepest zoom of a tile are the header's; every chunk of every array (§ 5.2) and the rules of § 5.3 to § 5.6; and the rules of §
-3 that tie tiles to the arrays and to each other (§ 3.6). It says of how many regions the rows
-of § 5.3 hold all that crosses their edge, and of how many only a part.
+the number of tiles and the deepest zoom of a tile are the header's; every chunk of every array
+(§ 5.2) and the rules of § 5.3 to § 5.6; and the rules of § 3 that tie tiles to the arrays and to
+each other (§ 3.6). It says of how many regions the rows of § 5.3 hold all that crosses their
+edge, and of how many only a part.
 
 **What the whole-file check does not see.** A map that passes is whole and agrees with
 itself in all that these sections say. It need not be true, and these may still be wrong:
@@ -326,9 +326,8 @@ itself in all that these sections say. It need not be true, and these may still 
   source, view, origins, `levels`), the names of the regions, the texts and the order of a
   `legend`, and amounts and values that agree with one another and are not the graph's.
 - What only the builder's tests check: the choice of the labels and their texts (§ 3.4).
-- Discs that overlap where § 3.5 says that they do not: of two siblings, of two nodes of one
-  region, or of a node and a child of its region. A tile that two siblings cover then names one of
-  them, and draws what the other holds too.
+- Discs that overlap where § 3.5 says that they do not, and that are not both drawn: the check
+  looks for them in the tiles (§ 3.6).
 - Arrays that nothing ties to another: the amounts of links and those of regions; the place
   of a node that no tile draws; the kind and the disc of a region that no tile draws, beyond
   the rules of § 5.3; `regions.merged`, but that it is above 0 for an aggregate or other and 0
@@ -403,8 +402,8 @@ file records them; a viewer does not compute a `zmin`, and the whole-file check 
 
 The deepest zoom of a map is the largest `zmin` in it, so that the smallest node has 2 to 4
 pixels there. It is 16 at most: an entity whose `zmin` would be above 16 is in no tile. The
-metadata's `undrawn_nodes` counts the nodes that no tile holds. It is 0 but for a tree so
-deep that a node has less than 2 pixels in a map 2^24 pixels wide.
+metadata's `undrawn_nodes` counts the nodes that no tile holds. It is 0 but for a map in which a
+node has less than 2 pixels at 2^24 pixels of width, as in a very deep tree.
 
 **The closest view** of a map is **4** zooms past its deepest zoom. There are no tiles for
 those zooms, and nothing new is drawn there but names: the discs move apart, and more names
@@ -490,9 +489,10 @@ important nodes of a region show from far as the names of the region, not as poi
 - **The short form.** On the map a name has at most 24 characters (Unicode scalar values). A
   longer one that has a space (U+0020) is its first 23 characters, without the spaces that
   end them, and `…`. One without a space, such as an address, is its first 6 characters, `…`
-  and its last 4, since such names often begin alike. A line of a region is stored in its
-  short form; of a node the tile has the name (§ 3.3), and the viewer writes that in its
-  short form.
+  and its last 4, since such names often begin alike. Of a node the tile has the name (§ 3.3),
+  and the viewer writes that in its short form. A line of a region is stored in its short form,
+  that of a main member from the name as a tile has it, cut where it is long. So the text does not
+  change where the name of the node takes over from the label.
 
 The **main node** of a region is the first of its main members, where the region is of two nodes
 or more and holds that node outside its children. A region without a main member has none.
@@ -683,9 +683,15 @@ and does not tell from a position which region a node is in: `region` (§ 4.2) s
 **Containment.** A disc `(cx, cy, r)` is **inside** a disc `(px, py, pr)` when
 `r ≤ pr` and `(cx − px)² + (cy − py)² ≤ (pr − r)²`, computed in the same way. The
 builder makes each region's disc inside its parent's, and each node's disc inside its
-region's, in the stored values. In these too, the discs of two siblings do not overlap (disc
-packing, ADR 0017): the distance of their centres is at least the sum of their radii. So it
-is for two nodes of one region, and for a node and a child of its region.
+region's, in the stored values. In these too, the discs of two siblings do not **overlap** (disc
+packing, ADR 0017): `(x − x')² + (y − y')² ≥ (r + r')²`, computed in the same way. So it is for
+two nodes of one region, and for a node and a child of its region.
+
+**No room.** A centre moves by up to `√2 · 2^-25` when it is rounded to binary32, which is 0.7
+pixels at zoom 16, and the builder makes the radius as much smaller. A region or a node of which
+nothing is left then has no disc of its own, and no zoom draws it. In `regions.disc` such a region
+has the centre of its parent's disc and the radius `2^-149`, the least above 0 in binary32. So have
+the regions in it, and no zoom draws the nodes that it holds. Its disc may lie in that of a sibling.
 
 **The covering region.** Each tile names the deepest drawn region (`zmin ≤ z`) whose disc
 covers it, or 0 when none does, and holds it, with the lines of its label. It is the "where
@@ -736,9 +742,13 @@ The whole-file check (§ 2.4) refuses a map where:
 - the `z_off` of a region is not the least of the three quarters of § 3.4, or 255 where that is
   past 80;
 - the layout is `nested-discs`, and one of these holds: a region's disc is not inside its
-  parent's, or a node's not inside its region's; a tile draws a region that is never drawn (§
-  3.1), or an entity whose `zmin` is not what § 3.1 gives; a region that is drawn, with a
-  `zmin` of at most 16, is in no tile;
+  parent's, or a node's not inside its region's; a tile draws a region that is never drawn
+  (§ 3.1), or an entity whose `zmin` is not what § 3.1 gives; a region that is drawn, with a
+  `zmin` of at most 16, is in no tile; the discs of two entities of a tile overlap (§ 3.5), and
+  neither entity is in the other; or an entity of a tile is not in the covering region of that,
+  whose disc its own then overlaps;
+- the layout is `nested-discs`, and `region_px` or `node_px` is less than 1. So few discs have
+  room beside each other in a tile, and the check compares each with few others;
 - the layout is of another kind, and a tile's covering region is not 0;
 - **a tile is missing, or too many**: a tile that would hold an entity or a line that begins at
   its zoom is not in the file or does not hold it, or nothing begins in a tile of a zoom above 0;
@@ -757,7 +767,9 @@ The whole-file check (§ 2.4) refuses a map where:
 
 So a map that passes holds each drawn thing in every tile where it belongs, and shows nothing
 too early, too late or too small. What it cannot tell is whether other labels should have been
-chosen, nor whether discs overlap (§ 2.4).
+chosen (§ 2.4). At the thresholds of § 3.1 it finds every overlap of two drawn discs: where the
+later of the two begins, it covers no tile. So a tile holds it, and the other is in that tile too
+or covers it.
 
 ### 3.7 Edges
 
@@ -956,7 +968,8 @@ The rules:
 - a disc has its centre in `[0, 1]²` and a radius above 0 and at most 1. The root's is
   `(0.5, 0.5, 0.5)`, the largest in the map's square: nothing draws it, and it gives the root an area
   as every other region has one. In a layout of `nested-discs` each disc is inside its
-  parent's (§ 3.5), and in every layout a tile that draws a region has the same disc.
+  parent's (§ 3.5, which also says the disc of a region that has no room for one), and in every
+  layout a tile that draws a region has the same disc.
 
 **Main members** name a region that has no name of its own (ADR 0043): its most connected
 nodes, as far as chance does not explain their degree. A region of kind aggregate, other or

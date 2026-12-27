@@ -22,7 +22,7 @@ use everygraph_oracle::rng::SplitMix64;
 
 use crate::graphs::{Plain, about};
 use crate::support::map::{Data, Map, Pair, Shape, map_of, measures};
-use crate::support::tree::{Dot, Group, Tree, name};
+use crate::support::tree::{self, Dot, Group, Tree};
 use crate::support::{Disc, Mem, open, read_array};
 
 /// A graph: its nodes, and its pairs, each once and in increasing order.
@@ -152,6 +152,62 @@ impl Graph {
     }
 }
 
+/// A layout, as a file has it.
+pub struct Laid {
+    /// The disc of each region in its parent's.
+    pub discs: Vec<[f32; 3]>,
+    /// The radius of the nodes of each leaf in its disc, 0 for the other regions.
+    pub radius: Vec<f32>,
+    /// The place of each node in its leaf's.
+    pub places: Vec<[f32; 2]>,
+}
+
+impl Laid {
+    /// What each region holds in a spiral, of one radius, which takes no room: the parent of each
+    /// region, and the leaf that holds each node.
+    fn spirals(parents: &[u32], homes: &[u32]) -> Self {
+        let all = || parents[1..].iter().chain(homes);
+        let mut holds = vec![0_u32; parents.len()];
+        all().for_each(|&g| holds[g as usize] += 1);
+        let step = |g: usize| 0.8 / f64::from(holds[g].max(1)).sqrt();
+        let mut next = vec![0_u32; parents.len()];
+        let places = all().map(|&g| {
+            let i = &mut next[g as usize];
+            // A turn of the golden angle for each, whose nearest is a step away.
+            let (sin, cos) = (f64::from(*i) * 2.399_963_229_728_653).sin_cos();
+            let far = step(g as usize) * f64::from(*i).sqrt();
+            *i += 1;
+            [(far * cos) as f32, (far * sin) as f32]
+        });
+        let mut places: Vec<[f32; 2]> = places.collect();
+        let radius = |g: usize| 0.4 * step(g) as f32;
+        let of_nodes = places.split_off(parents.len() - 1);
+        let regions = parents[1..].iter().zip(places);
+        let regions = regions.map(|(&p, [x, y])| [x, y, radius(p as usize)]);
+        let mut leaves = vec![0.0; parents.len()];
+        homes
+            .iter()
+            .for_each(|&g| leaves[g as usize] = radius(g as usize));
+        Self {
+            discs: [[0.0, 0.0, 1.0]].into_iter().chain(regions).collect(),
+            radius: leaves,
+            places: of_nodes,
+        }
+    }
+
+    fn store(self, w: &mut Writer<Mem>, key: &ResultKey) {
+        let head = [self.discs.len() as u64, self.places.len() as u64];
+        w.add_result(key, &about(), &head).unwrap();
+        for (part, values) in [
+            ("discs", self.discs.concat()),
+            ("radius", self.radius),
+            ("places", self.places.concat()),
+        ] {
+            w.add_result_part(key, part, values).unwrap();
+        }
+    }
+}
+
 /// The file of a graph with its map tree, the layout and every measure of [`measures`].
 pub struct Mapped {
     pub graph: Graph,
@@ -165,19 +221,13 @@ impl Mapped {
         Self::laid(graph, partition, o, false)
     }
 
-    /// That of a graph whose one community is one leaf, at any size, in a spiral.
-    pub fn one_leaf(graph: Graph) -> Self {
-        let all = Some(vec![0; graph.n as usize]);
-        let leaf = MapOptions {
-            leaf: graph.n,
-            ..MapOptions::default()
-        };
-        Self::laid(graph, all, &leaf, true)
+    /// The same with what each region holds in a spiral. The layout of the crate has room for the
+    /// pairs of what one region holds as a square.
+    pub fn in_spirals(graph: Graph, partition: Option<Vec<u32>>, o: &MapOptions) -> Self {
+        Self::laid(graph, partition, o, true)
     }
 
-    /// With the layout of the crate, which holds the pairs of a leaf as a square; or `spiral`,
-    /// for one leaf.
-    fn laid(graph: Graph, partition: Option<Vec<u32>>, o: &MapOptions, spiral: bool) -> Self {
+    fn laid(graph: Graph, partition: Option<Vec<u32>>, o: &MapOptions, spirals: bool) -> Self {
         let (memory, settings) = (Memory::unlimited(), Settings::default());
         let lists = graph.projection();
         let partition = partition.unwrap_or_else(|| {
@@ -204,24 +254,10 @@ impl Mapped {
         let file = Container::open(&held).unwrap();
         let stored = StoredMap::find(&file, &tree).unwrap().unwrap();
         let key = layout::key(id, &tree).unwrap();
-        if spiral {
-            let regions = stored.regions();
-            assert_eq!(regions, 2);
-            let head: [u64; 2] = [regions.into(), graph.n.into()];
-            w.add_result(&key, &about(), &head).unwrap();
-            let discs = [0.0, 0.0, 1.0, 0.0, 0.0, 0.8_f32];
-            w.add_result_part(&key, "discs", discs).unwrap();
-            // A turn of the golden angle for each node, whose nearest is a step away.
-            let step = 0.95 / f64::from(graph.n).sqrt();
-            let radius = [0.0, 0.4 * step as f32];
-            w.add_result_part(&key, "radius", radius).unwrap();
-            let place = |v: u32| {
-                let (sin, cos) = (f64::from(v) * 2.399_963_229_728_653).sin_cos();
-                let far = step * f64::from(v).sqrt();
-                [(far * cos) as f32, (far * sin) as f32]
-            };
-            w.add_result_part(&key, "places", (0..graph.n).flat_map(place))
-                .unwrap();
+        if spirals {
+            let [parents, homes] = [stored.parents(&memory), stored.membership(&memory)]
+                .map(|ids| ids.unwrap().iter().copied().collect::<Vec<u32>>());
+            Laid::spirals(&parents, &homes).store(&mut w, &key);
         } else {
             let plan = layout::Plan::new(&stored, &memory, 1, 0, 1 << 12).unwrap();
             let laid = layout::build(&stored, &lists.csr(), &memory, settings, &plan).unwrap();
@@ -247,6 +283,28 @@ impl Mapped {
             tree,
             counted,
         }
+    }
+
+    /// The same with the layout that `change` makes of its own, from the parent of each region.
+    pub fn relaid(mut self, change: impl FnOnce(&mut Laid, &[u32])) -> Self {
+        let held = MemorySource::new(&self.bytes[..]);
+        let file = Container::open(&held).unwrap();
+        let (tree, memory) = (&self.tree, Memory::unlimited());
+        let parents = StoredMap::find(&file, tree).unwrap().unwrap();
+        let parents = parents.parents(&memory).unwrap();
+        let key = layout::key(tree.graph(), tree).unwrap();
+        let stored = StoredLayout::find(&file, &key).unwrap().unwrap();
+        let mut laid = Laid {
+            discs: stored.discs(&memory).unwrap().iter().copied().collect(),
+            radius: stored.radius(&memory).unwrap().iter().copied().collect(),
+            places: stored.places(&memory).unwrap().iter().copied().collect(),
+        };
+        change(&mut laid, &parents.iter().copied().collect::<Vec<_>>());
+        let mut w = Writer::update(MemorySource::new(self.bytes.clone())).unwrap();
+        laid.store(&mut w, &key);
+        w.commit().unwrap();
+        self.bytes = w.into_sink().into_inner();
+        self
     }
 
     /// Calls `f` with the request for its map with the measures `which`, by their places in
@@ -341,13 +399,30 @@ impl Mapped {
             let off = found.iter().zip(exact).map(|(a, b)| (a - b).abs());
             assert!(off.fold(0.0, f64::max) < 4e-7, "{found:?} {exact:?}");
         };
-        let mut regions = Vec::new();
+        // A bit more than the rounding of a centre moves it by. The radius loses no more, but for
+        // what it is rounded by; 0 is left where that is all (§ 3.5).
+        let moved = 1.415 / f64::from(1 << 25);
+        let loses = |found: f32, around: f32, own: f32| {
+            let exact = f64::from(around) * f64::from(own);
+            let (lost, most) = (exact - f64::from(found), moved + exact / f64::from(1 << 22));
+            assert!(0.0 <= lost && lost <= most, "{found} of {exact}");
+        };
+        let no_room = f32::from_bits(1);
+        let mut regions: Vec<Group> = Vec::new();
         for g in 0..stored.regions() as usize {
             let disc = (discs[3 * g], discs[3 * g + 1], discs[3 * g + 2]);
             let parent = parents[g] as usize;
             if g > 0 {
-                exact.push(within(exact[parent], own[g].map(f64::from)));
-                near(disc, exact[g]);
+                let around: Disc = regions[parent].disc;
+                if disc.2 == no_room {
+                    loses(0.0, around.2, own[g][2]);
+                    assert_eq!((disc.0, disc.1), (around.0, around.1), "region {g}");
+                    exact.push([disc.0, disc.1, disc.2].map(f64::from));
+                } else {
+                    loses(disc.2, around.2, own[g][2]);
+                    exact.push(within(exact[parent], own[g].map(f64::from)));
+                    near(disc, exact[g]);
+                }
             }
             let kind = match kinds[g] {
                 map::Kind::Root => RegionKind::Root,
@@ -397,11 +472,10 @@ impl Mapped {
         for v in 0..homes.len() {
             let home = homes[v] as usize;
             let at = 2 * inverse[v] as usize;
-            let r = radius[home];
-            let r = radii
-                .get(&(v as u32))
-                .copied()
-                .unwrap_or(r * regions[home].disc.2);
+            let around = regions[home].disc.2;
+            let r = radii.get(&(v as u32)).copied();
+            let r = r.unwrap_or((around * radius[home] - moved as f32).max(0.0));
+            loses(r, around, radius[home]);
             let disc = (positions[at], positions[at + 1], r);
             let [x, y] = places[v].map(f64::from);
             near(disc, within(exact[home], [x, y, radius[home].into()]));
@@ -421,6 +495,15 @@ impl Mapped {
                 ..Shape::default()
             },
         )
+    }
+}
+
+/// The name of node `v`: as in the other maps of the tests, but the longest are without a space,
+/// so that a short form shows whether a tile has all of it.
+pub fn name(v: usize) -> String {
+    match v % 14 {
+        2 => format!("{v}{}", "ß名".repeat(60)),
+        _ => tree::name(v),
     }
 }
 

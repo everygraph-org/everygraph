@@ -4,12 +4,12 @@
 //! which tiles, with which labels.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use everygraph_map::egmap::{Line, Node, Region, RegionKind, Tile, tile_id};
 use everygraph_oracle::rng::SplitMix64;
 
-use super::labels::{Labels, Texts, cut, key, short};
+use super::labels::{Label, Labels, Texts, cut, key, short};
 use super::{Disc, RULE, between, covers, meets, size, sort_strings};
 
 /// A region of the tree.
@@ -314,19 +314,16 @@ impl Tree {
         nodes.filter(|&z| z <= 16).min()
     }
 
-    /// The tiles (§ 3.5): every entity in every tile its disc meets and does not cover, with
-    /// the deepest region that covers the tile, whether the file has the tile or not
-    /// ([`is_new`]). `names` are those that a user gave the regions, and `main` the main
+    /// What is drawn of it. `names` are those that a user gave the regions, and `main` the main
     /// members of each.
-    pub fn tiles(
+    pub fn drawn(
         &self,
         degree: &[u64],
         names: Option<&[String]>,
         main: &[Vec<usize>],
         nested: bool,
-    ) -> Vec<Tile> {
+    ) -> Drawn {
         let shown = self.shown();
-        let deepest = shown.deepest();
         let lines = (0..self.regions.len()).map(|g| {
             let given = names.map(|n| n[g].as_str()).filter(|n| !n.is_empty());
             let given: Vec<&str> = match given {
@@ -335,7 +332,7 @@ impl Tree {
             };
             match given[..] {
                 [] => vec![self.key(g)],
-                _ => given.into_iter().map(short).collect(),
+                _ => given.into_iter().map(|name| short(&cut(name))).collect(),
             }
         });
         let texts = Texts {
@@ -350,74 +347,37 @@ impl Tree {
         };
         let own: Vec<Option<usize>> = (0..self.regions.len()).map(own).collect();
         let labels = Labels::place(self, &shown, degree, &texts, &own);
-        let region = |g: usize| Region {
-            z_top: labels.regions[g].top,
-            z_off: labels.regions[g].off,
-            ..self.record(g, &shown)
+        let region = |(g, label): (usize, Label)| {
+            let record = Region {
+                z_top: label.top,
+                z_off: label.off,
+                ..self.record(g, &shown)
+            };
+            (record, label)
         };
-        // The regions that cover a tile, each deeper than the one before.
-        let mut covered: BTreeMap<(u8, u32, u32), usize> = BTreeMap::new();
-        let mut tiles: BTreeMap<(u8, u32, u32), Tile> = BTreeMap::new();
-        let at = |z, x, y| ((z, x, y), Tile::new(z, x, y));
-        for g in 1..self.regions.len() {
-            for (z, x, y) in touched(self.regions[g].disc, shown.regions[g], deepest) {
-                if covers(self.regions[g].disc, z, x, y) {
-                    if nested {
-                        covered.insert((z, x, y), g);
-                    }
-                } else {
-                    let (place, new) = at(z, x, y);
-                    let t = tiles.entry(place).or_insert(new);
-                    t.regions.push(region(g));
-                }
-            }
+        let node = |(v, dot): (usize, &Dot)| {
+            let node = Node {
+                id: v as u32,
+                region: dot.home as u32,
+                x: dot.disc.0,
+                y: dot.disc.1,
+                r: dot.disc.2,
+                name: 0,
+                degree: degree[v],
+                colour: self.colour(dot.home),
+                zmin: shown.nodes[v],
+                z_on: labels.nodes[v][0],
+                z_below: labels.nodes[v][1],
+            };
+            (node, cut(&dot.name))
+        };
+        Drawn {
+            nodes: self.nodes.iter().enumerate().map(node).collect(),
+            regions: (labels.regions.into_iter().enumerate().skip(1))
+                .map(region)
+                .collect(),
+            nested,
         }
-        for (v, dot) in self.nodes.iter().enumerate() {
-            for (z, x, y) in touched(dot.disc, shown.nodes[v], deepest) {
-                if !covers(dot.disc, z, x, y) {
-                    let (place, new) = at(z, x, y);
-                    let t = tiles.entry(place).or_insert(new);
-                    t.strings.push(cut(&dot.name));
-                    t.nodes.push(Node {
-                        id: v as u32,
-                        region: dot.home as u32,
-                        x: dot.disc.0,
-                        y: dot.disc.1,
-                        r: dot.disc.2,
-                        name: t.strings.len() as u32 - 1,
-                        degree: degree[v],
-                        colour: self.colour(dot.home),
-                        zmin: shown.nodes[v],
-                        z_on: labels.nodes[v][0],
-                        z_below: labels.nodes[v][1],
-                    });
-                }
-            }
-        }
-        tiles.entry((0, 0, 0)).or_insert(Tile::new(0, 0, 0));
-        for (&(z, x, y), &g) in &covered {
-            let (place, new) = at(z, x, y);
-            let t = tiles.entry(place).or_insert(new);
-            t.cover = g as u32;
-            t.regions.push(region(g));
-            t.regions.sort_by_key(|g| g.id);
-        }
-        let mut tiles: Vec<Tile> = tiles.into_values().collect();
-        for t in &mut tiles {
-            for (row, g) in t.regions.iter().enumerate() {
-                for (text, z_on) in labels.regions[g.id as usize].held(t.z) {
-                    t.strings.push(text.clone());
-                    t.lines.push(Line {
-                        region: row as u32,
-                        text: t.strings.len() as u32 - 1,
-                        z_on: *z_on,
-                    });
-                }
-            }
-            sort_strings(t);
-        }
-        tiles.sort_by_key(|t| tile_id(t.z, t.x, t.y));
-        tiles
     }
 
     /// The key of region `g` (§ 3.4).
@@ -462,6 +422,71 @@ impl Tree {
     }
 }
 
+/// What a map draws (§ 3): the record of each region and of each node, by its id, with what is
+/// written on it.
+#[derive(Clone, Default)]
+pub struct Drawn {
+    regions: Vec<(Region, Label)>,
+    nodes: Vec<(Node, String)>,
+    /// Whether the layout is of nested discs.
+    nested: bool,
+}
+
+impl Drawn {
+    /// What the tile `(z, x, y)` holds, whether the file has it or not (§ 3.5): each entity whose
+    /// disc meets it and does not cover it, and the deepest region that covers it.
+    pub fn tile(&self, (z, x, y): (u8, u32, u32)) -> Tile {
+        let mut t = Tile::new(z, x, y);
+        let covers = |disc| covers(disc, z, x, y);
+        let here = |disc| meets(disc, z, x, y) && !covers(disc);
+        let regions = || self.regions.iter().filter(|(g, _)| g.zmin <= z);
+        let covering = regions().filter(|(g, _)| self.nested && covers((g.x, g.y, g.r)));
+        // The ids go down the tree.
+        t.cover = covering.map(|(g, _)| g.id).max().unwrap_or(0);
+        for (g, label) in regions() {
+            if g.id != t.cover && !here((g.x, g.y, g.r)) {
+                continue;
+            }
+            for (text, z_on) in label.held(z) {
+                t.strings.push(text.clone());
+                t.lines.push(Line {
+                    region: t.regions.len() as u32,
+                    text: t.strings.len() as u32 - 1,
+                    z_on: *z_on,
+                });
+            }
+            t.regions.push(*g);
+        }
+        for (v, name) in &self.nodes {
+            if v.zmin <= z && here((v.x, v.y, v.r)) {
+                t.strings.push(name.clone());
+                let name = t.strings.len() as u32 - 1;
+                t.nodes.push(Node { name, ..*v });
+            }
+        }
+        sort_strings(&mut t);
+        t
+    }
+
+    /// The tiles of the file: that of zoom 0, and each in which something begins.
+    pub fn tiles(&self) -> Vec<Tile> {
+        let mut places = BTreeSet::from([(0, 0, 0)]);
+        for (g, label) in &self.regions {
+            let lines = label.lines.iter().map(|(_, z_on)| (z_on + 2) / 4);
+            for z in lines.chain([g.zmin]) {
+                places.extend(touched((g.x, g.y, g.r), z));
+            }
+        }
+        for (v, _) in &self.nodes {
+            places.extend(touched((v.x, v.y, v.r), v.zmin));
+        }
+        let tiles = places.into_iter().map(|at| self.tile(at));
+        let mut tiles: Vec<Tile> = tiles.filter(is_new).collect();
+        tiles.sort_by_key(|t| tile_id(t.z, t.x, t.y));
+        tiles
+    }
+}
+
 /// Whether a map has `t`, a tile with all that it holds: at zoom 0, or where something begins.
 pub fn is_new(t: &Tile) -> bool {
     let zmin = t.regions.iter().map(|g| g.zmin);
@@ -496,23 +521,17 @@ pub fn drawn_from(above: &Tile, (z, x, y): (u8, u32, u32), nested: bool) -> Tile
     t
 }
 
-/// The tiles that a disc meets, from zoom `from` to `deepest`.
-fn touched(disc: Disc, from: u8, deepest: u8) -> Vec<(u8, u32, u32)> {
-    let mut out = Vec::new();
-    for z in from..=deepest {
-        let n = 1_u32 << z;
-        // A tile more on each side than the box of the disc.
-        let range = |c: f32| {
-            let at = |v: f32| ((v * n as f32).floor() as i64).clamp(0, i64::from(n) - 1) as u32;
-            at(c - disc.2).saturating_sub(1)..=(at(c + disc.2) + 1).min(n - 1)
-        };
-        for x in range(disc.0) {
-            for y in range(disc.1) {
-                if meets(disc, z, x, y) {
-                    out.push((z, x, y));
-                }
-            }
-        }
+/// The tiles of zoom `z` that a disc meets; none at a zoom that no map has.
+fn touched(disc: Disc, z: u8) -> Vec<(u8, u32, u32)> {
+    if z > 16 {
+        return Vec::new();
     }
-    out
+    let n = 1_u32 << z;
+    // A tile more on each side than the box of the disc.
+    let range = |c: f32| {
+        let at = |v: f32| ((v * n as f32).floor() as i64).clamp(0, i64::from(n) - 1) as u32;
+        at(c - disc.2).saturating_sub(1)..=(at(c + disc.2) + 1).min(n - 1)
+    };
+    let places = range(disc.0).flat_map(|x| range(disc.1).map(move |y| (z, x, y)));
+    places.filter(|&(z, x, y)| meets(disc, z, x, y)).collect()
 }

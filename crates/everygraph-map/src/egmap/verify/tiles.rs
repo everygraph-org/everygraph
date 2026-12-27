@@ -13,7 +13,7 @@ use std::hash::Hasher;
 use everygraph_core::{ByteSource, NodeArray, usize_of, widen};
 
 use super::super::geometry::{
-    Disc, LAST_QUARTER, NEVER, covers, inside, near, pixels, placed, size,
+    Disc, LAST_QUARTER, NEVER, apart, covers, inside, near, pixels, placed, size,
 };
 use super::super::members::MOST;
 use super::super::metadata::{LayoutKind, ZoomRule};
@@ -143,6 +143,10 @@ impl<S: ByteSource> MapReader<S> {
             nested: metadata.source.layout == LayoutKind::NestedDiscs,
             closest: 4 * (self.max_zoom() + CLOSER),
         };
+        // It bounds the work of `Rules::apart`: few such discs have room in the columns of one.
+        if rules.nested && rules.zoom.region_px.min(rules.zoom.node_px) < 1.0 {
+            return Err(malformed("the map draws discs of less than a pixel"));
+        }
         let mut count = 0;
         let tiles = &mut dense.tiles;
         self.for_each_entry(|e| {
@@ -208,6 +212,7 @@ impl<S: ByteSource> MapReader<S> {
             }
             let own = Above::new(&t);
             rules.follows(&t, &own, above.last(), &dense.regions)?;
+            rules.apart(&t, &dense.regions)?;
             above.push(own);
             let marks = beginnings(&t).map(|(what, id)| mark(what, id, at));
             let (count, sum) = marks.fold((0_u64, 0_u64), |(n, s), m| (n + 1, s.wrapping_add(m)));
@@ -432,6 +437,45 @@ impl Rules {
             let new = its.get(kept..).map(|new| new.iter());
             if new.is_none_or(|mut new| new.any(|l| Line::begins(l.z_on) != t.z)) {
                 return bad(format!("has not the lines of region {g} that are on"));
+            }
+        }
+        Ok(())
+    }
+
+    /// That two entities of `t` do not overlap, unless one is in the other, and that each is in its
+    /// covering region (§ 3.6).
+    fn apart(&self, t: &Tile, regions: &NodeArray<Region>) -> Result<(), EgmapError> {
+        if !self.nested {
+            return Ok(());
+        }
+        let bad = |what| {
+            let (z, x, y) = (t.z, t.x, t.y);
+            Err(malformed(format!("tile {z}/{x}/{y} {what}")))
+        };
+        let within = |g: u32, outer: u32| {
+            let deep = |g: u32| regions[usize_of(g)].depth;
+            let mut g = g;
+            while deep(g) > deep(outer) {
+                g = regions[usize_of(g)].parent;
+            }
+            g == outer
+        };
+        // Each disc with its region, and whether it is that of a node.
+        let of_regions = t.regions.iter().map(|g| (g.disc(), g.id, false));
+        let of_nodes = t.nodes.iter().map(|v| (v.disc(), v.region, true));
+        let mut discs: Vec<(Disc, u32, bool)> = of_regions.chain(of_nodes).collect();
+        if !discs.iter().all(|&(_, g, _)| within(g, t.cover)) {
+            return bad("holds what is not in its covering region");
+        }
+        let ends = |(x, _, r): Disc| (f64::from(x) - f64::from(r), f64::from(x) + f64::from(r));
+        discs.sort_unstable_by(|a, b| ends(a.0).0.total_cmp(&ends(b.0).0));
+        for (i, &(a, g, node)) in discs.iter().enumerate() {
+            let near = discs[i + 1..].iter();
+            for &(b, h, other) in near.take_while(|b| ends(b.0).0 <= ends(a).1) {
+                let held = !node && within(h, g) || !other && within(g, h);
+                if !held && !apart(a, b) {
+                    return bad("has two discs that overlap");
+                }
             }
         }
         Ok(())

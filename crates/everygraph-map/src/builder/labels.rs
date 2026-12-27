@@ -161,6 +161,7 @@ impl Content<'_> {
         }
         let mut name = String::new();
         (self.name)(self.order[main[line] as usize], &mut name)?;
+        cut(&mut name);
         Ok(Some(short(&name)))
     }
 

@@ -24,8 +24,10 @@ const NODES: NonZeroUsize = NonZeroUsize::new(1 << 14).expect("not zero");
 /// The positions of one entry of `near`.
 const NEAR: usize = 64;
 /// The most that a centre moves when its two coordinates, of at most 1, are rounded to
-/// binary32: `√2 · 2^-25`, rounded up.
+/// binary32: `√2 · 2^-25`, rounded up. At zoom 16 it is 0.7 pixels.
 const MOVED: f64 = 1.415 / (1 << 25) as f64;
+/// The radius of a region without room for a disc: the least above 0, which no zoom draws.
+const NO_ROOM: f32 = f32::from_bits(1);
 
 fn too_deep() -> BuildError {
     invalid(format!("a map tree more than {DEEPEST} regions deep"))
@@ -63,7 +65,7 @@ fn tiles_of(px: f64) -> u64 {
 /// - The region and a node have less than twice the pixels of their threshold where they begin,
 ///   or lie in a region that opens there, which has less than twice [`ZoomRule::open_px`].
 /// - So the leaf is at most as many times larger than twice [`ZoomRule::node_px`] as it is larger
-///   than a node; a node loses less than half a pixel to the rounding of its place.
+///   than a node; a node loses less than a pixel to the rounding of its place, also at zoom 16.
 /// - Its lines begin at three zooms, at most. At the last it has less than √2 times
 ///   [`ZoomRule::label_off_px`]: a tile has the lines from half a zoom before its own on.
 ///
@@ -333,11 +335,10 @@ impl Regions {
     }
 
     /// The disc of each region on the map from that in its parent's: inside its parent's, and
-    /// apart from its siblings', in the stored values. One without room for that at binary32
-    /// has the disc of its parent, which no zoom draws.
-    ///
-    /// The centre is the nearest value to its exact place, and the radius is that much
-    /// smaller.
+    /// apart from its siblings', in the stored values (§ 3.5). The centre is the nearest value to
+    /// its exact place, and the radius is that much smaller. One of which nothing is left has the
+    /// centre of its parent and the radius [`NO_ROOM`], and so has all that it holds: were it as
+    /// large as its parent, its nodes would be drawn, one on the other.
     pub(super) fn place<S: ByteSource>(
         &self,
         layout: &StoredLayout<'_, S>,
@@ -358,8 +359,8 @@ impl Regions {
                 (dx * dx + dy * dy).sqrt()
             };
             let r = below(f64::from(around.2) * r - moved);
-            discs_of[g] =
-                shrunk(r, |r| inside((cx, cy, r), around)).map_or(around, |r| (cx, cy, r));
+            let r = shrunk(r, |r| inside((cx, cy, r), around));
+            discs_of[g] = r.map_or((around.0, around.1, NO_ROOM), |r| (cx, cy, r));
         }
         Ok(discs)
     }
@@ -375,10 +376,10 @@ fn narrow(x: f64) -> f32 {
     x as f32
 }
 
-/// The largest binary32 value below `x`.
+/// A binary32 value below `x`, by half a step of binary32 at least and by two at most: more than
+/// the arithmetic in binary64 loses, by which a reader finds that two discs are apart.
 fn below(x: f64) -> f32 {
-    let r = narrow(x);
-    if f64::from(r) < x { r } else { r.next_down() }
+    narrow(x).next_down()
 }
 
 /// The largest value up to `r` with `holds`, which each value below it has too; `None` when none

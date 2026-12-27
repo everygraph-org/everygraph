@@ -2,6 +2,7 @@
 
 //! The builder of a map file (#69, ADR 0018).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::Command;
@@ -17,17 +18,23 @@ use everygraph_map::builder::{BuildError, LeftOut, Plan, Request, build};
 use everygraph_map::egmap::{
     EgmapError, LayoutKind, Line, Metadata, Origin, Region, RegionKind, Source, Tile,
 };
+use everygraph_oracle::rng::SplitMix64;
 use everygraph_oracle::tier::tier;
 
-use crate::mapped::{Graph, Mapped, least, random, tiles};
+use crate::mapped::{Graph, Mapped, least, name, random, tiles};
 use crate::support::labels::short;
 use crate::support::map::Map;
-use crate::support::tree::name;
+use crate::support::{Disc, size};
 use crate::writer::digest;
 use crate::{Mem, bounded, open, read_array};
 
+fn floats(bytes: &[u8]) -> Vec<f32> {
+    let values = bytes.as_chunks().0.iter();
+    values.map(|&b| f32::from_le_bytes(b)).collect()
+}
+
 /// Asserts that `file` holds what `map` does, array by array and tile by tile; of the measures
-/// what no name of the test has. And the first view of a graph with a node is not empty.
+/// what no name of the test has.
 fn same(name: &str, file: &[u8], map: &Map) {
     let reader = open(file.to_vec()).unwrap();
     let found: Vec<&str> = reader.sections().iter().map(|s| &s.name[..]).collect();
@@ -58,12 +65,6 @@ fn same(name: &str, file: &[u8], map: &Map) {
         "{name}"
     );
     let found = tiles(&reader);
-    let first = &found[0];
-    let drawn = first.regions.len() + first.nodes.len();
-    assert!(
-        drawn > 0 || map.info.nodes == 0,
-        "{name}: an empty first view"
-    );
     for (found, expected) in found.iter().zip(&map.tiles) {
         let at = (found.z, found.x, found.y);
         assert_eq!(at, (expected.z, expected.x, expected.y), "{name}");
@@ -81,6 +82,11 @@ fn same(name: &str, file: &[u8], map: &Map) {
         assert!(found == expected, "{name}: {at:?}");
     }
     assert_eq!(found.len(), map.tiles.len(), "{name}");
+}
+
+/// Whether the first view of a map shows something.
+fn begins(map: &Map) -> bool {
+    !map.tiles[0].regions.is_empty() || !map.tiles[0].nodes.is_empty()
 }
 
 /// Counts maps again from their graph files with a program written from the specifications
@@ -192,6 +198,7 @@ fn a_map_is_what_the_specification_gives() {
                 };
                 let expected = m.expected(&file, all);
                 same(&name, &file, &expected);
+                assert!(begins(&expected) || m.graph.n == 0, "{name}");
                 let kinds = open(file.clone()).unwrap();
                 let [kinds, parents] =
                     ["kind", "parent"].map(|a| read_array(&kinds, &format!("regions.{a}")));
@@ -262,7 +269,7 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0xD0B3_8CDD_1366_EF0C, 0xDFF7_DE89_F7A0_B3ED];
+    let expected = [0xC71A_D1DE_A195_4CE7, 0x1E67_FBE6_3611_598A];
     assert_eq!([false, true].map(of), expected);
 }
 
@@ -278,6 +285,7 @@ fn a_random_map_is_what_the_specification_gives() {
         let (file, _) = m.map(&[3, 1, 2], &Memory::unlimited());
         let expected = m.expected(&file, &[3, 1, 2]);
         same(&format!("seed {seed}"), &file, &expected);
+        assert!(begins(&expected), "seed {seed}");
         let found = open(file).unwrap().verify(&bounded());
         found.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
         for t in &expected.tiles {
@@ -289,6 +297,158 @@ fn a_random_map_is_what_the_specification_gives() {
     }
     let seen = [aggregates, covered, lines];
     assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+}
+
+/// In the stored values the discs of two siblings do not overlap, nor those of two nodes of one
+/// region (§ 3.5), also where a layout leaves the children of a region so little room that the
+/// rounding of a centre takes a part of their radii, or all. A radius that loses less than its
+/// centre may move fails here.
+#[test]
+fn no_two_discs_overlap_in_a_map_of_any_depth() {
+    // The nodes drawn from the deepest zoom of a file on, those that no zoom draws, and the
+    // regions without room.
+    let (mut deep, mut undrawn, mut without) = (0, 0, 0);
+    let has_room = |disc: &Disc| disc.2 > f32::from_bits(1);
+    let apart = |a: Disc, b: Disc| {
+        let [dx, dy] = [(a.0, b.0), (a.1, b.1)].map(|(a, b)| f64::from(a) - f64::from(b));
+        let both = f64::from(a.2) + f64::from(b.2);
+        dx * dx + dy * dy >= both * both
+    };
+    for seed in 0..tier().pick(30, 200, 2000) {
+        let mut rng = SplitMix64::new(seed);
+        let n = 10 + rng.below(90) as u32;
+        let m = Mapped::new(
+            Graph::new(n, false, &random(n, 2 * n, seed)),
+            None,
+            &small(),
+        );
+        // A layout keeps its rules (`docs/spec/eg-layout.md` § 3) when the radii of all children of
+        // a region are smaller by one factor.
+        let m = m.relaid(|laid, parents| {
+            // The nodes of a leaf have the pixels to be drawn at zoom 16, or some less.
+            let less = |g| 1_u32 << (if g == 0 { 14 + seed % 8 } else { rng.below(4) });
+            let less: Vec<u32> = (0..parents.len()).map(less).collect();
+            for (disc, &parent) in laid.discs.iter_mut().zip(parents).skip(1) {
+                disc[2] /= less[parent as usize] as f32;
+            }
+        });
+        let (file, _) = m.map(&[1, 2], &Memory::unlimited());
+        let mut expected = m.expected(&file, &[1, 2]);
+        same(&format!("seed {seed}"), &file, &expected);
+        let map = open(file).unwrap();
+        let found = map.verify(&bounded());
+        found.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+
+        // Each disc with the region around it, and whether it is that of a node.
+        let parents = expected.u32s("regions.parent").iter();
+        let discs = floats(&read_array(&map, "regions.disc"));
+        let discs = discs.as_chunks().0.iter().map(|&[x, y, r]| (x, y, r));
+        let regions = parents
+            .zip(discs)
+            .skip(1)
+            .map(|(&p, disc)| (p, false, disc));
+        let mut all: Vec<(u32, bool, Disc)> = regions.collect();
+        without += all.iter().filter(|(.., disc)| !has_room(disc)).count();
+        all.retain(|(.., disc)| has_room(disc));
+        let nodes = expected.tiles.iter().flat_map(|t| &t.nodes);
+        let nodes = nodes.map(|v| (v.id, (v.region, true, (v.x, v.y, v.r))));
+        let nodes: BTreeMap<u32, (u32, bool, Disc)> = nodes.collect();
+        deep += nodes
+            .values()
+            .filter(|(.., disc)| size(disc.2, 2.0) == 16)
+            .count();
+        undrawn += map.metadata().undrawn_nodes;
+        all.extend(nodes.into_values());
+        for (i, &(g, node, a)) in all.iter().enumerate() {
+            let others = all[i + 1..].iter();
+            for &(.., b) in others.filter(|b| (b.0, b.1) == (g, node)) {
+                assert!(apart(a, b), "seed {seed}: {a:?} and {b:?} of region {g}");
+            }
+        }
+    }
+    let seen = [deep as u64, undrawn, without as u64];
+    assert!(seen.iter().all(|&n| n > 20), "{seen:?}");
+}
+
+/// Two regions of a radius below what binary32 has between two places: neither has room, and no
+/// zoom draws them or their nodes. The disc of their parent would have both nodes in one place.
+#[test]
+fn a_region_without_room_draws_nothing() {
+    let halves = MapOptions { leaf: 1, ..small() };
+    let m = Mapped::new(
+        Graph::new(2, false, &[(0, 1, 1)]),
+        Some(vec![0; 2]),
+        &halves,
+    );
+    let m = m.relaid(|laid, parents| {
+        assert_eq!(parents, [0, 0, 1, 1]);
+        laid.discs[1] = [0.4, 0.4, 2e-6];
+        laid.discs[2] = [0.5, 0.0, 0.001];
+        laid.discs[3] = [-0.5, 0.0, 0.001];
+    });
+    let (file, _) = m.map(&[1], &Memory::unlimited());
+    let expected = m.expected(&file, &[1]);
+    same("two halves", &file, &expected);
+    let map = open(file).unwrap();
+    map.verify(&bounded()).unwrap();
+    assert_eq!(map.metadata().undrawn_nodes, 2);
+    let drawn: Vec<u32> = tiles(&map)
+        .iter()
+        .flat_map(|t| &t.regions)
+        .map(|g| g.id)
+        .collect();
+    assert!(
+        !drawn.is_empty() && drawn.iter().all(|&g| g == 1),
+        "{drawn:?}"
+    );
+    let discs = floats(&read_array(&map, "regions.disc"));
+    let least = f32::from_bits(1);
+    assert_eq!(
+        discs[6..],
+        [discs[3], discs[4], least, discs[3], discs[4], least]
+    );
+}
+
+/// A parent of 65,535 children has their pairs in the matrix. One of a child more has none there
+/// (§ 5.3), nor in the amounts of a measure, and the regions below it have theirs.
+#[test]
+fn a_parent_of_too_many_children_has_no_matrix() {
+    for children in [65_535, 65_536] {
+        // A community that is cut, and nodes alone: a pair joins each to the one before it, with
+        // the largest amount of all, or to the community.
+        let of = 40;
+        let n = of + children - 1;
+        let path = (1..of).map(|v| (v - 1, v, 1 << 10));
+        let alone = (of..n).map(|v| {
+            if v > of && v % 5 < 2 {
+                (v - 1, v, 1 << 20)
+            } else {
+                (v % of, v, 1 << 15)
+            }
+        });
+        let rows: Vec<_> = path.chain(alone).collect();
+        let partition = (0..n).map(|v: u32| v.saturating_sub(of - 1)).collect();
+        let wide = MapOptions {
+            fan_out: 2..=1 << 20,
+            super_level: SuperLevel::Never,
+            ..small()
+        };
+        let m = Mapped::in_spirals(Graph::new(n, true, &rows), Some(partition), &wide);
+        let (file, _) = m.map(&[4, 1], &Memory::unlimited());
+        let map = open(file.clone()).unwrap();
+        let found = map.verify(&bounded()).unwrap();
+        let (all, children) = (map.info().regions - 1, u64::from(children));
+        assert!(all > children + 1, "{children}");
+        let part = if children > 65_535 { children } else { 0 };
+        let rows = (found.whole_rows, found.part_rows);
+        assert_eq!(rows, (all - part, part), "{children}");
+        // The other program needs half a minute for each.
+        if tier().pick(false, false, true)
+            && let Some(found) = recounted("many-children", &[(file, &m.bytes)])
+        {
+            found.unwrap();
+        }
+    }
 }
 
 #[test]
@@ -423,7 +583,15 @@ fn a_build_stays_within_its_plan_and_its_budget() {
 fn a_leaf_of_any_size_is_built_within_the_plan() {
     let n = tier().pick(20_001, 100_001, 1_000_001);
     let star: Vec<_> = (1..n).map(|v| (0, v, 1)).collect();
-    let m = Mapped::one_leaf(Graph::new(n, false, &star));
+    let leaf = MapOptions {
+        leaf: n,
+        ..MapOptions::default()
+    };
+    let m = Mapped::in_spirals(
+        Graph::new(n, false, &star),
+        Some(vec![0; n as usize]),
+        &leaf,
+    );
     let file = m.asked(&[1], |request| {
         let ledger = Arc::new(Budget::new(least(request, 4)));
         let memory = Memory::from(ledger.clone());
@@ -647,8 +815,12 @@ impl MemoryAccountant for Stages {
 }
 
 /// Each stage holds what the plan says, in each of its parts; and the plan counts no array of a
-/// region or a node that is not there. The first tree has more regions than nodes, the second
-/// few.
+/// region or a node that is not there. The first tree has more regions than nodes, the second few.
+///
+/// Of one part of a stage the plan is not exact, so that a byte a region too few does not fail: of
+/// the matrix, which is more than the table of the tree only under a parent of thousands of
+/// children. What the plan has for the stored sibling graph is there up to two bytes a region more
+/// than its index takes.
 #[test]
 fn each_stage_holds_what_the_plan_says() {
     let n = 4_100;
@@ -673,12 +845,10 @@ fn each_stage_holds_what_the_plan_says() {
             let steps = (0..9).map(|k| plan.tiles.min(((1_u64 << 34) / 3) >> (7 * k)));
             let directory = 3 * plan.tiles + steps.sum::<u64>() + (3 << 19);
             assert!(map.tile_count() <= plan.tiles, "{} tiles", plan.tiles);
-            // An array of 4 bytes a region, or a node, too many is above this.
-            let spare = if leaf == 1 {
-                4 * regions
-            } else {
-                2 * u64::from(n)
-            };
+            // The plan takes each region for a leaf, of which there is a list of 4 bytes each.
+            let parents = read_array(&map, "regions.parent");
+            let parents: BTreeSet<&[u8; 4]> = parents.as_chunks().0.iter().collect();
+            let no_leaves = 4 * parents.len() as u64;
             let peaks = ledger.0.lock().unwrap().2;
             for (stage, held) in plan.stages.iter().zip(peaks) {
                 let what = format!("{regions} regions, directed {directed}: {held:?}, {stage:?}");
@@ -686,7 +856,10 @@ fn each_stage_holds_what_the_plan_says() {
                 let state = stage.state - of_tiles;
                 let planned = [state, stage.workers, stage.part, of_tiles];
                 assert!(held.iter().zip(planned).all(|(&h, p)| h <= p), "{what}");
-                assert!(planned[0] - held[0] < spare, "{what}");
+                // A byte a region, or an eighth of one a node, too many or too few fails in one of
+                // the two trees.
+                let spare = held[0] + no_leaves..held[0] + no_leaves + u64::from(n / 8);
+                assert!(spare.contains(&planned[0]), "{what}: {spare:?}");
             }
         }
     }

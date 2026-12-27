@@ -303,25 +303,34 @@ pub fn meeting() -> Map {
     map_of(&Tree::of(&regions, &nodes), &once(&pairs), Shape::default())
 }
 
-/// Discs that touch at the corner of a tile that one of them covers: in a community, a part
-/// and a node, which is not in that tile; and two communities, the second with a radius of
-/// one bit too many, as a rounding may leave it, which is in it.
+/// Discs that touch, and do not overlap: at the corner of a tile that one of them covers and the
+/// other is not in, two communities, and a part and a node of one; and two nodes of that part.
 pub fn touching() -> Map {
+    touch(None)
+}
+
+/// The same, with one step more of radius in the second community, the node beside the part or a
+/// node in the part, the first to the third.
+fn touch(over: Option<usize>) -> Map {
     // A disc of radius `5 k` that ends at (x, y), above it on the left or below on the right.
     let above = |x: f32, y: f32, k: f32| (x - 3.0 * k, y - 4.0 * k, 5.0 * k);
     let below = |x: f32, y: f32, k: f32| (x + 3.0 * k, y + 4.0 * k, 5.0 * k);
-    let (x, y, r) = below(0.5, 0.5, 1.0 / 64.0);
+    let below = |x, y, k, i| {
+        let (x, y, r) = below(x, y, k);
+        (x, y, if over == Some(i) { r.next_up() } else { r })
+    };
+    let (corner, inner, small) = ((0.5, 0.5), (15.0 / 32.0, 14.0 / 32.0), 1.0 / 16_384.0);
     let regions = [
         (0, KIND[0], ROOT),
-        (0, KIND[1], above(0.5, 0.5, 1.0 / 64.0)),
-        (0, KIND[1], (x, y, r.next_up())),
-        (1, KIND[2], above(15.0 / 32.0, 14.0 / 32.0, 1.0 / 128.0)),
+        (0, KIND[1], above(corner.0, corner.1, 1.0 / 64.0)),
+        (0, KIND[1], below(corner.0, corner.1, 1.0 / 64.0, 0)),
+        (1, KIND[2], above(inner.0, inner.1, 1.0 / 128.0)),
     ];
     let nodes = [
-        (3, (0.44, 0.4, 0.0003), "a"),
-        (3, (0.45, 0.41, 0.0003), "b"),
-        (1, below(15.0 / 32.0, 14.0 / 32.0, 1.0 / 512.0), "touches"),
-        (2, (x, y, 0.0003), "c"),
+        (3, above(0.4375, 0.40625, small), "a"),
+        (3, below(0.4375, 0.40625, small, 2), "b"),
+        (1, below(inner.0, inner.1, 1.0 / 512.0, 1), "touches"),
+        (2, (0.55, 0.56, 0.0003), "c"),
     ];
     map_of(&Tree::of(&regions, &nodes), &[], Shape::default())
 }
@@ -2035,6 +2044,10 @@ fn drawn(raw: Take<'_>, small: &Raw) {
     raw("undrawn-node-that-is-drawn", "undrawn_nodes is not", {
         small.clone().json(|m| m["undrawn_nodes"] = 1.into())
     });
+    for key in ["region_px", "node_px"] {
+        let raw_of = small.clone().json(|m| m["zoom"][key] = json!(0.99));
+        raw(&format!("{key}-below-1"), "less than a pixel", raw_of);
+    }
     // A region that fills the one around it, drawn all the same.
     let mut filled = folded();
     let t = &mut filled.tiles[0];
@@ -2074,6 +2087,32 @@ fn drawn(raw: Take<'_>, small: &Raw) {
     let after = t.lines.iter_mut().filter(|l| l.region as usize >= row);
     after.for_each(|l| l.region += 1);
     raw("cover-around-the-deepest", deeper, Raw::of(&map, 64));
+    // By one step of a radius, in the first tile that has both; and all of one in the other, which
+    // covers each tile that has it.
+    let names = ["two-communities", "a-node-and-a-part", "two-nodes"];
+    for (i, name) in names.into_iter().enumerate() {
+        let map = Raw::of(&touch(Some(i)), 64);
+        raw(
+            &format!("{name}-that-overlap"),
+            "two discs that overlap",
+            map,
+        );
+    }
+    let (large, tiny) = ((0.4, 0.4, 0.3), (0.45, 0.4, 0.002));
+    let root = (0, KIND[0], ROOT);
+    let apart = [root, (0, KIND[1], large), (0, KIND[1], tiny)];
+    let part = [root, (0, KIND[1], ROOT), (1, KIND[2], large)];
+    let node = (0.25, 0.4, 0.002);
+    let nodes = [(1, node, "first"), (2, tiny, "second")];
+    let beside = [(1, tiny, "first"), (2, node, "second")];
+    for (name, regions, nodes) in [
+        ("community-in-another", apart, nodes),
+        ("node-in-a-part-beside-it", part, beside),
+    ] {
+        let map = map_of(&Tree::of(&regions, &nodes), &[], Shape::default());
+        let what = "what is not in its covering region";
+        raw(name, what, Raw::of(&map, 64));
+    }
     labels_of_a_map(raw);
 }
 
@@ -2131,8 +2170,10 @@ fn tiles_of_a_map(raw: Take<'_>, map: &Map, region: u32, node: u32) {
     raw("tile-that-is-missing", begins, Raw::of(&missing, 64));
     // One that the file does not have, with all that it would hold.
     let mut more = map.clone();
-    let absent = map.every_tile.iter().find(|t| !is_new(t)).unwrap();
-    more.tiles.push(absent.clone());
+    let has = |t: &&Tile| t.z > 0 && t.x % 2 == 0;
+    let beside = |t: &Tile| map.drawn.tile((t.z, t.x + 1, t.y));
+    let mut absent = map.tiles.iter().filter(has).map(beside);
+    more.tiles.push(absent.find(|t| !is_new(t)).unwrap());
     more.tiles.sort_by_key(|t| tile_id(t.z, t.x, t.y));
     raw(
         "tile-with-nothing-new",

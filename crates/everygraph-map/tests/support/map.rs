@@ -17,7 +17,7 @@ use everygraph_map::egmap::{
 use everygraph_oracle::rng::SplitMix64;
 
 use super::labels::{ends, key};
-use super::tree::{ROOT, Tree, is_new};
+use super::tree::{Drawn, ROOT, Tree, is_new};
 use super::{Disc, RULE, sort_strings};
 
 /// The values of one array.
@@ -119,8 +119,8 @@ pub struct Map {
     pub metadata: Metadata,
     pub tiles: Vec<Tile>,
     pub arrays: BTreeMap<String, Data>,
-    /// In a map of a tree, what each tile holds, that is in the file or not.
-    pub every_tile: Vec<Tile>,
+    /// Of the map of a tree, all that the tiles are made of.
+    pub drawn: Drawn,
 }
 
 impl Map {
@@ -252,7 +252,7 @@ pub fn bare(rows: &[(u32, RegionKind, u64)]) -> Map {
         metadata: metadata(nodes, 0),
         tiles: vec![Tile::new(0, 0, 0)],
         arrays: BTreeMap::new(),
-        every_tile: Vec::new(),
+        drawn: Drawn::default(),
     };
     let merged = |k| u32::from(matches!(k, RegionKind::Aggregate | RegionKind::Other)) * 3;
     let u32s = |f: &dyn Fn(&(u32, RegionKind, u64)) -> u32| rows.iter().map(f).collect::<Vec<_>>();
@@ -637,9 +637,8 @@ pub fn map_of(tree: &Tree, pairs: &[Pair], shape: Shape) -> Map {
             digest: Some([0x33; 32]),
         };
     }
-    map.every_tile = tree.tiles(&degrees, given.as_deref(), &main, shape.nested);
-    let new = map.every_tile.iter().filter(|t| is_new(t));
-    map.tiles = new.cloned().collect();
+    map.drawn = tree.drawn(&degrees, given.as_deref(), &main, shape.nested);
+    map.tiles = map.drawn.tiles();
     let mut drawn: Vec<u32> = Vec::new();
     drawn.extend(map.tiles.iter().flat_map(|t| &t.nodes).map(|v| v.id));
     drawn.sort_unstable();
@@ -1254,6 +1253,6 @@ pub fn summary(mut map: Map, k: u32) -> Map {
     for g in map.tiles.iter_mut().flat_map(|t| &mut t.regions) {
         g.z_top = g.z_top.filter(|&q| q <= 4 * (deepest + 4));
     }
-    map.every_tile.clear();
+    map.drawn = Drawn::default();
     map
 }

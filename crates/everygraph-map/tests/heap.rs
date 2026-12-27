@@ -42,7 +42,9 @@ use std::sync::Arc;
 use everygraph_community::map::MapOptions;
 use everygraph_core::{Budget, Memory, MemorySource, Pages};
 use everygraph_map::builder::{Plan, build};
-use everygraph_map::egmap::{MAX_DECODED_BYTES, MapReader, Node, RegionKind, Tile, tile_of_id};
+use everygraph_map::egmap::{
+    LayoutKind, MAX_DECODED_BYTES, MapReader, Node, RegionKind, Tile, tile_of_id,
+};
 use serde_json::{Value, json};
 
 use mapped::{Graph, Mapped, least, random};
@@ -312,7 +314,8 @@ fn the_whole_file_check_holds_no_more_than_its_bound() {
         assert!(beside <= BOUND, "{rows} strings: {beside} bytes");
     }
     // A full tile of each zoom, below that of the zoom above: the check keeps the entities of
-    // all of them.
+    // all of them. Where the discs are nested it compares them in each tile, and no two of a
+    // tile overlap: so many are refused in the first.
     let (zooms, own) = (17, 29_000);
     let nodes = u64::from(zooms * own);
     let rows = [
@@ -322,18 +325,28 @@ fn the_whole_file_check_holds_no_more_than_its_bound() {
     let mut map = bare(&rows);
     set_discs(&mut map, &[ROOT, (0.5, 0.5, 0.49)]);
     map.tiles = (0..zooms).map(|z| middle(z, own)).collect();
-    let raw = Raw::of(&map, 1 << 10);
-    let reader = MapReader::open(MemorySource::new(raw.build())).unwrap();
-    let budget = Arc::new(Budget::new(256 << 20));
-    let memory = Memory::from(Arc::clone(&budget));
-    let (result, peak) = counting::peak_of(|| reader.verify(&memory));
-    let error = result.unwrap_err().to_string();
-    assert!(
-        error.contains("region 1 is drawn, and is in no tile"),
-        "{error}"
-    );
-    let beside = peak - budget.peak();
-    assert!((8 << 20..=BOUND).contains(&beside), "{beside} bytes");
+    for (layout, held, refused) in [
+        (LayoutKind::Coordinates, 8 << 20, "undrawn_nodes is not"),
+        (
+            LayoutKind::NestedDiscs,
+            1 << 20,
+            "has two discs that overlap",
+        ),
+    ] {
+        map.metadata.source.layout = layout;
+        let raw = Raw::of(&map, 1 << 10);
+        let reader = MapReader::open(MemorySource::new(raw.build())).unwrap();
+        let budget = Arc::new(Budget::new(256 << 20));
+        let memory = Memory::from(Arc::clone(&budget));
+        let (result, peak) = counting::peak_of(|| reader.verify(&memory));
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains(refused), "{error}");
+        let beside = peak - budget.peak();
+        assert!(
+            (held..=BOUND).contains(&beside),
+            "{refused}: {beside} bytes"
+        );
+    }
 }
 
 /// The tile of zoom `z` below and right of the middle of the map, with the `z`th `own` nodes,

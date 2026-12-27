@@ -8,7 +8,7 @@ use everygraph_community::map::measure::Counted;
 use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryError, index, widen};
 use everygraph_format::adjacency::{AdjacencyStats, MAX_SECTION_BYTES};
 use everygraph_format::container::ContainerError;
-use everygraph_kernels::edge_map::{Compressed, Settings};
+use everygraph_kernels::edge_map::{Compressed, Settings, blocks};
 
 use super::amounts::{Amounts, Known, repeats};
 use super::frame::Shape;
@@ -18,19 +18,21 @@ use super::regions::{SIBLING_BATCH, StoredMeasure};
 use super::runs::{LEAST_BUFFER, PIECE, Records};
 use super::{BuildError, LeftOut, NOT_STORED, Request, Stored, labels, tiles};
 use crate::egmap::write::{Spooled, array_bytes, directory_bytes};
-use crate::egmap::{Element, Wide};
+use crate::egmap::{Element, RegionKind, Wide};
 
 /// Bytes a region that every stage holds: its parent, its first child, its nodes, the first of
-/// them, its place among the leaves and the regions that it stands for (4 each), its kind and
-/// its depth (1 each).
-const REGION: u64 = 26;
+/// them, its place among the leaves and the regions that it stands for (4 each), its kind (2) and
+/// its depth (1).
+const REGION: u64 = 27;
+const _: () = assert!(size_of::<RegionKind>() == 2);
 /// More bytes a region in the stage of the map order: the next free position of each leaf.
 const REGION_ORDER: u64 = 4;
 /// In that of the links: the end of its outer row.
 const REGION_LINKS: u64 = 8;
-/// In that of the measures: the end of its part of the matrix (8) and its partner (4); then the
-/// table of the tree (20).
-const REGION_MEASURES: u64 = 20;
+/// In that of the measures: the end of its part of the matrix (8) and its partner (4). Then, in
+/// the room of these and of the sibling graph, the table of the tree.
+const REGION_MEASURES: u64 = 12;
+const REGION_TABLE: u64 = 20;
 /// In that of the labels: its disc (12), the radius of its nodes (4), its zooms (3), its main
 /// members (12), its place in the order and that of its main node (8), the widths of its lines
 /// (10), its label (6), and the next region in its cell of the table of the boxes and of that of
@@ -43,9 +45,8 @@ const REGION_TILES: u64 = 37;
 const NODE: u64 = 1;
 /// More eighths of a byte a node in the stage of the map order: the order and its inverse (8).
 const NODE_ORDER: u64 = 64;
-/// In that of the links: these, its degree (4), whether it has a loop (1/8), and where the
-/// blocks of a pass start (1 at most).
-const NODE_LINKS: u64 = 64 + 32 + 1 + 8;
+/// In that of the links: these, its degree (4) and whether it has a loop (1/8).
+const NODE_LINKS: u64 = 64 + 32 + 1;
 /// In that of the measures: the order and the degree.
 const NODE_MEASURES: u64 = 32 + 32 + 1;
 /// In that of the labels: these, its centre (8), the width of its name (2), its place in the
@@ -167,18 +168,21 @@ impl Plan {
                 "measures",
                 REGION_MEASURES,
                 NODE_MEASURES,
-                siblings + widen(size_of::<[Wide; 2]>()) * u64::from(shape.widest()),
+                (siblings + widen(size_of::<[Wide; 2]>()) * u64::from(shape.widest()))
+                    .max((REGION_TABLE - REGION_MEASURES) * regions),
                 reader + 2 * widen(8 * VALUES),
             ),
             sizes.stage(
                 "labels",
                 REGION_LABELS,
                 NODE_LABELS,
+                // The table is gone before the first of the others comes.
                 table(
                     sizes.nodes,
                     labels::BLOCK,
                     labels::CLASSES * shape.levels.len(),
-                ) + labels::room(index(sizes.nodes), index(regions)),
+                )
+                .max(labels::room(index(sizes.nodes), index(regions))),
                 0,
             ),
             sizes.stage(
@@ -325,7 +329,8 @@ impl Sizes {
             "links",
             REGION_LINKS,
             NODE_LINKS,
-            amounts.events_bytes(request.file) + rows,
+            // Where the blocks of a pass start, and the end.
+            amounts.events_bytes(request.file) + rows + 4 * (u64::from(blocks(lists.nodes())) + 1),
             self.workers * (reader + widen(8 * room)),
         );
         let fixed = stage.bytes();
