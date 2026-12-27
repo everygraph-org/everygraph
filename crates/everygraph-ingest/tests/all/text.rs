@@ -13,7 +13,7 @@ use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use support::gzip;
 
 /// One row, every column as comparable values.
-type Row = (
+pub(crate) type Row = (
     String,
     String,
     Option<u64>,
@@ -56,10 +56,10 @@ fn skip_all(mut options: TextOptions) -> TextOptions {
     options
 }
 
-type Read = Result<(Layout, Vec<Row>, Summary), String>;
+pub(crate) type Read = Result<(Layout, Vec<Row>, Summary), String>;
 
 /// The error is kept as its message, so that results can be compared.
-fn read_with(bytes: &[u8], options: &TextOptions, tuning: TextTuning) -> Read {
+pub(crate) fn read_with(bytes: &[u8], options: &TextOptions, tuning: TextTuning) -> Read {
     let reader =
         open_tuned(MemorySource::new(bytes), options, tuning).map_err(|e| e.to_string())?;
     let out = reader.read(|b| b).map_err(|e| e.to_string())?;
@@ -99,7 +99,7 @@ fn read_blocks(bytes: &[u8], options: &TextOptions, tuning: TextTuning) -> Read 
     Ok((reader.layout().clone(), rows, summary))
 }
 
-fn read(bytes: &[u8], options: &TextOptions) -> (Layout, Vec<Row>, Summary) {
+pub(crate) fn read(bytes: &[u8], options: &TextOptions) -> (Layout, Vec<Row>, Summary) {
     read_with(bytes, &skip_all(options.clone()), TEXT_TUNING).unwrap()
 }
 
@@ -137,7 +137,7 @@ fn raw_frame(content: &[u8], declared: u64) -> Vec<u8> {
 /// zstd frames of `bytes` cut every `every` bytes, with a skippable frame among them;
 /// frames alternate between declared sizes (decoded in parallel) and undeclared ones
 /// (streamed).
-fn zstd_frames(bytes: &[u8], every: usize) -> Vec<u8> {
+pub(crate) fn zstd_frames(bytes: &[u8], every: usize) -> Vec<u8> {
     let mut out = Vec::new();
     for (i, part) in bytes.chunks(every.max(1)).enumerate() {
         if i == 1 {
@@ -158,7 +158,7 @@ fn zstd_frames(bytes: &[u8], every: usize) -> Vec<u8> {
 }
 
 /// Tunings small enough that every boundary falls inside lines, fields and line ends.
-fn tunings() -> Vec<TextTuning> {
+pub(crate) fn tunings() -> Vec<TextTuning> {
     let mut all = Vec::new();
     for (chunk, step) in [
         (1, 1),
@@ -185,7 +185,7 @@ fn tunings() -> Vec<TextTuning> {
 
 /// Every source of the same text, at every tuning, gives the same layout, rows and
 /// problems.
-fn assert_same_everywhere(text: &[u8], options: &TextOptions) {
+pub(crate) fn assert_same_everywhere(text: &[u8], options: &TextOptions) {
     let options = skip_all(options.clone());
     let whole = text.len() + 1;
     let one_chunk = TextTuning {
@@ -258,12 +258,12 @@ fn an_edge_list_reads_its_rows_whatever_its_line_ends_and_spacing() {
 fn a_csv_with_a_header_reads_quotes_weights_times_types_and_extra_columns() {
     let text = "\u{feff}from,to,value,ts,kind,note\n\
         0xAB,\"c,d\",1.5,2024-03-02T11:04:35Z,transfer,\"say \"\"hi\"\"\"\n \
-        e , f ,-2e3,1700000000,  ,\n"
+        e , f ,-2e3,2023-11-14 22:13:20,  ,\n"
         .as_bytes();
     let options = TextOptions {
         weight: Some("value".into()),
-        time: Some(ColumnSelector::Name("TS".into())),
-        kind: Some(4.into()),
+        time: Some("TS".into()),
+        kind: Some("5".into()),
         extra: vec!["note".into()],
         ..TextOptions::default()
     };
@@ -354,12 +354,26 @@ fn a_first_line_is_a_header_when_it_names_the_columns() {
 }
 
 #[test]
-fn empty_and_header_only_inputs_have_no_rows() {
-    for text in [&b""[..], b"\n\n", b"# only a comment\n", b"\xEF\xBB\xBF"] {
-        let (_, rows, summary) = read(text, &TextOptions::default());
-        assert!(rows.is_empty(), "{text:?}");
-        assert_eq!(summary.invalid_rows, 0);
-        assert_same_everywhere(text, &TextOptions::default());
+fn a_header_alone_has_no_rows_and_a_text_without_one_is_refused() {
+    for text in [
+        &b""[..],
+        b"\n\n",
+        b"# only a comment\n",
+        b"\xEF\xBB\xBF",
+        b" \t\r\n ",
+    ] {
+        for header in [Header::Auto, Header::Present, Header::Absent] {
+            let options = TextOptions {
+                header,
+                ..TextOptions::default()
+            };
+            assert_eq!(
+                read_with(text, &options, TEXT_TUNING).unwrap_err(),
+                "it is empty: there is no header and no row to read",
+                "{text:?}"
+            );
+            assert_same_everywhere(text, &options);
+        }
     }
     let (layout, rows, summary) = read(b"from,to\r\n", &TextOptions::default());
     assert_eq!(layout.header.unwrap().len(), 2);
@@ -389,7 +403,7 @@ fn integer_ids_reject_overflow_instead_of_wrapping() {
     );
     assert_eq!(
         summary.problems[2].to_string(),
-        "column 1 is negative, in a column read as unsigned integers from its first lines"
+        "column 1 is negative, in a column of unsigned integers"
     );
     assert_eq!(
         summary.problems[0].to_string(),
@@ -518,8 +532,8 @@ proptest::proptest! {
             .map(|(i, [s, t])| format!("{quote}{s}{quote},{quote}{t}{quote},{i}\n"))
             .collect();
         let options = TextOptions {
-            time: Some(2.into()),
-            time_unit: TimeUnit::Microseconds,
+            time: Some("3".into()),
+            time_unit: Some(TimeUnit::Microseconds),
             ..TextOptions::default()
         };
         let (layout, read_rows, summary) = read(text.as_bytes(), &options);
@@ -635,10 +649,12 @@ fn two_kinds_of_node_are_read_when_a_prefix_tells_them_apart() {
             "1 f1\nx f2\n",
             "x f1\n1 f2\n",
             "f1 x\nf2 1\n",
-            "",
         ] {
             let opened = open(rows, ids);
-            assert!(matches!(opened, Err(TextError::TwoKinds)), "{rows}");
+            assert!(
+                matches!(opened, Err(TextError::Format(Format::TwoKinds, _))),
+                "{rows}"
+            );
         }
         for (rows, last, column) in [
             ("1 f1\n", "1 1", "column 2"),
@@ -676,7 +692,7 @@ fn two_kinds_of_node_are_read_when_a_prefix_tells_them_apart() {
     let empty = [3, 124].map(|line| (line, ProblemKind::Empty));
     assert_eq!(problems.collect::<Vec<_>>(), empty);
     // A row that holds the words is a row.
-    let rows = read(b"1 % bip\n1 1\n", &TextOptions::default()).1;
+    let rows = read(b"1 % bip\n1 1 1\n", &TextOptions::default()).1;
     assert_eq!(rows.len(), 2);
 }
 
@@ -723,7 +739,7 @@ fn a_first_line_of_another_format_is_refused_and_a_comment_is_not() {
             let encoded = [gzip(&text), zstd_frames(&text, 11), text];
             let named = TextOptions {
                 header: Header::Absent,
-                comments: vec![b'#', b'%'],
+                comments: true,
                 ids: IdType::String,
                 ..TextOptions::default()
             };
@@ -735,8 +751,8 @@ fn a_first_line_of_another_format_is_refused_and_a_comment_is_not() {
                         &Memory::unlimited(),
                     );
                     let found = match opened {
-                        Err(TextError::MatrixMarket) => Some("market"),
-                        Err(TextError::TwoKinds) => Some("kinds"),
+                        Err(TextError::Format(Format::MatrixMarket, _)) => Some("market"),
+                        Err(TextError::Format(Format::TwoKinds, _)) => Some("kinds"),
                         opened => {
                             let rows = opened.unwrap().read(|b| b.len()).unwrap().summary.rows;
                             assert_eq!(rows, 4, "{first:?}");
@@ -808,7 +824,7 @@ fn refuse_reads_everything_then_refuses() {
 #[test]
 fn problems_are_capped_but_all_counted() {
     let text: Vec<u8> = (0..150)
-        .flat_map(|i| if i % 3 == 0 { &b"x\n"[..] } else { b"1 2\n" })
+        .flat_map(|i| if i % 3 == 1 { &b"x\n"[..] } else { b"1 2\n" })
         .copied()
         .collect();
     let options = TextOptions {
@@ -825,11 +841,11 @@ fn problems_are_capped_but_all_counted() {
     assert_eq!(summary.invalid_rows, 50);
     assert_eq!(
         summary.problems.iter().map(|p| p.line).collect::<Vec<_>>(),
-        [1, 4, 7]
+        [2, 5, 8]
     );
     assert_eq!(
         summary.problems[0].to_string(),
-        "1 field where 2 are needed"
+        "1 field where the first row has 2"
     );
     let blocks = reader.blocks().unwrap().expect("plain text");
     let mut buffers = reader.block_buffers(Pages::HEAP);
@@ -868,16 +884,18 @@ fn columns_that_do_not_exist() {
     // Under `Header::Auto` a name asked for does not make a first line of numbers a
     // header: it is data, unless it holds every name asked. A first line with text can
     // be a header, and is taken as one: a name it lacks is refused with the names it has.
-    // A line whose fields are exactly the names asked (`2020,2021`) is a header.
+    // A line whose fields are exactly the names asked (`2020,2021`) is a header. The only
+    // line of a text is one when it holds a name asked for.
     for (text, name, header) in [
         (&b"1 2 5\n2 3 6\n"[..], "w", false),
-        (b"1 2 5\n2 3 6\n", "2", false),
         (b"1\t2\t-0.5e3\n", "w", false),
         (b"0x1f 0x2A 3\n", "w", false),
         (b"u v w\n1 2 3\n", "w", true),
         (b"id1,id2,w2\n1,2,0.5\n", "w", true),
         (b"a,b,W\nx,y,z\n", "w", true),
         (b"user_id,friend_id\nalice,bob\n", "user", true),
+        (b"a,b,w", "w", true),
+        (b"a,b,c\n", "w", false),
     ] {
         let found = open(text, named(name));
         let shown = String::from_utf8_lossy(text);
@@ -901,14 +919,93 @@ fn columns_that_do_not_exist() {
         ..TextOptions::default()
     };
     assert!(open(b"2020,2021\n1,2\n", years).is_ok());
-    let beyond = TextOptions {
-        weight: Some(2.into()),
-        ..TextOptions::default()
+}
+
+/// A number names the column that the header calls so, else the one at that position, from
+/// 1; and asking for a position does not make the first row a header.
+#[test]
+fn a_column_is_found_by_its_name_and_else_by_its_position() {
+    let found = |text: &str, [source, target, weight]: [&str; 3]| {
+        let options = TextOptions {
+            source: Some(source.into()),
+            target: Some(target.into()),
+            weight: Some(weight.into()),
+            ..TextOptions::default()
+        };
+        let reader = open_tuned(MemorySource::new(text.as_bytes()), &options, TEXT_TUNING);
+        let reader = reader.map_err(|e| e.to_string())?;
+        let layout = reader.layout();
+        let columns = [layout.source, layout.target, layout.weight.unwrap()];
+        Ok((
+            layout.header.is_some(),
+            columns.map(|c| layout.column_name(c)),
+        ))
     };
-    let error = open(b"from,to\n", beyond).unwrap_err();
+    let names = |names: [&str; 3]| names.map(str::to_owned);
+    for (text, asked, said) in [
+        (
+            "1 2 3\n4 5 6\n",
+            ["1", "2", "3"],
+            Ok((false, names(["column 1", "column 2", "column 3"]))),
+        ),
+        (
+            "3 2 1\n4 5 6\n",
+            ["2", "3", "1"],
+            Ok((false, names(["column 2", "column 3", "column 1"]))),
+        ),
+        (
+            "a,b,1\nc,d,2\n",
+            ["1", "2", "3"],
+            Ok((false, names(["column 1", "column 2", "column 3"]))),
+        ),
+        (
+            "from,to,3,w\n1,2,4,5\n",
+            ["1", "2", "3"],
+            Ok((true, names(["from", "to", "3"]))),
+        ),
+        (
+            "from,to,x,3\n1,2,4,5\n",
+            ["1", "TO", "3"],
+            Ok((true, names(["from", "to", "3"]))),
+        ),
+        (
+            "from,to,x,3\n1,2,4,5\n",
+            ["from", "2", "4"],
+            Ok((true, names(["from", "to", "3"]))),
+        ),
+        (
+            "2020,2021,5\n1,2,3\n",
+            ["2020", "2021", "5"],
+            Ok((true, names(["2020", "2021", "5"]))),
+        ),
+        (
+            "1 2 3\n",
+            ["1", "2", "7"],
+            Err("it has 3 columns, so there is no column 7".to_owned()),
+        ),
+        (
+            "from,to\n1,2\n",
+            ["1", "2", "3"],
+            Err("it has 2 columns, so there is no column 3".to_owned()),
+        ),
+        (
+            "from,to\n1,2\n",
+            ["1", "2", "0"],
+            Err("it has no column named 0".to_owned()),
+        ),
+        (
+            "1,2\n",
+            ["1", "2", "+1"],
+            Err("it has no header, so there is no column named +1".to_owned()),
+        ),
+    ] {
+        assert_eq!(found(text, asked), said, "{text} {asked:?}");
+    }
+    // The target is the second column when it is not asked for, and there must be one.
+    let alone = read_with(b"1\n2\n", &TextOptions::default(), TEXT_TUNING);
     assert_eq!(
-        error.to_string(),
-        "column 3 was asked for and the header has 2"
+        alone.unwrap_err(),
+        "it has 1 column, so there is no column 2"
     );
 }
 
@@ -952,7 +1049,7 @@ fn a_block_of_strings_is_read_in_the_pieces_counted() {
         ..TextOptions::default()
     };
     let mut most = 0;
-    for len in 3..=80 {
+    for len in 4..=80 {
         let line = format!("{} b\n", "a".repeat(len - 3));
         let text = line.repeat(3 * 4096 / len);
         let reader = open_tuned(MemorySource::new(text.as_bytes()), &options, tuning).unwrap();
@@ -996,8 +1093,12 @@ fn every_source_and_tuning_agree_on_generated_inputs() {
         "\n",
         "\n",
         "#",
+        "%",
         "-",
         ".5",
+        "1,2,3\n",
+        "4\t\"5\"\t6\n",
+        "7 \"8\" 9\n",
         "2024-01-02",
         "18446744073709551616",
         "-9223372036854775809",
@@ -1014,19 +1115,19 @@ fn every_source_and_tuning_agree_on_generated_inputs() {
     let csv = TextOptions {
         delimiter: Delimiter::Byte(b','),
         header: Header::Absent,
-        weight: Some(2.into()),
+        weight: Some("3".into()),
         ..TextOptions::default()
     };
     let ws = TextOptions {
         delimiter: Delimiter::Whitespace,
         ids: IdType::Integer,
-        time: Some(2.into()),
+        time: Some("3".into()),
         ..TextOptions::default()
     };
     let strings = TextOptions {
         delimiter: Delimiter::Byte(b'\t'),
         ids: IdType::String,
-        extra: vec![2.into()],
+        extra: vec!["3".into()],
         ..TextOptions::default()
     };
     let signed = TextOptions {
@@ -1040,6 +1141,13 @@ fn every_source_and_tuning_agree_on_generated_inputs() {
         let text: String = (0..len)
             .map(|_| TOKENS[usize::try_from(next() % widen(TOKENS.len())).unwrap()])
             .collect();
+        // Half of them start with a whole row, so that the others are of three fields.
+        let first = ["1,2,3\n", "1 2 3\n", "1\t2\t3\n", "1,-2,3\n"][case % 4];
+        let text = if case % 8 < 4 {
+            text
+        } else {
+            format!("{first}{text}")
+        };
         let options = [&csv, &ws, &strings, &signed][case % 4];
         assert_same_everywhere(text.as_bytes(), options);
     }
@@ -1306,12 +1414,14 @@ fn a_zstd_block_that_declares_more_than_128_kib_is_damaged() {
         let largest = (1 << bits) - 1;
         for n in sizes.into_iter().chain([largest]).filter(|&n| n <= largest) {
             let (bytes, size) = literals_frame(kind, format, n, 0, declared);
+            // A row after the line ends: a text without one is refused.
+            let bytes = [bytes, raw_frame(b"1 2", 3)].concat();
             let result = read_with(&bytes, &options, TEXT_TUNING);
             let case = format!("kind {kind}, format {format}, {n} bytes, declared {declared}");
             if n > MAX_BLOCK || size > MAX_BLOCK {
                 assert!(refused(&result), "{case}: {result:?}");
             } else if kind <= 1 {
-                assert_eq!(result.map(|r| r.2.lines).as_ref(), Ok(&n), "{case}");
+                assert_eq!(result.map(|r| r.2.lines), Ok(n + 1), "{case}");
             } else {
                 assert!(result.is_err() && !refused(&result), "{case}: {result:?}");
             }
@@ -1358,11 +1468,12 @@ fn a_zstd_block_that_declares_more_than_128_kib_is_damaged() {
         let header = u32::try_from(n).unwrap() << 3 | 1 << 1 | 1;
         bytes.extend_from_slice(&header.to_le_bytes()[..3]);
         bytes.push(b'\n');
+        bytes.extend(raw_frame(b"1 2", 3));
         let result = read_with(&bytes, &options, TEXT_TUNING);
         if n > MAX_BLOCK {
             assert!(refused(&result), "{n}: {result:?}");
         } else {
-            assert_eq!(result.map(|r| r.2.lines), Ok(n));
+            assert_eq!(result.map(|r| r.2.lines), Ok(n + 1));
         }
     }
 }

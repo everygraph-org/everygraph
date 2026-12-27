@@ -15,17 +15,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use everygraph_core::{Budget, Memory, MemoryReport, par, untracked};
-use everygraph_engine::planner::{self, Refusal};
+use everygraph_engine::planner::{self, Origin, Refusal};
 use everygraph_engine::run::run_json;
 use everygraph_format::container::Provenance;
-use everygraph_host::build::{self, Admitted, PrepareError, Prepared, shown};
+use everygraph_host::build::{self, Admitted, Asked, AskedRun, PrepareError, Prepared, shown};
 use everygraph_host::message::{self, PythonCall};
-use everygraph_host::render::{Event, MadeReport, Surface, render};
+use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
+use everygraph_host::text::python_string;
 use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops};
 use everygraph_ingest::native::{
     self, Call, Held, Job, JobError, Leftover, ReadBack, Spec, StaleScratch, WriteError,
 };
-use everygraph_ingest::text::{ColumnSelector, IdType, TextOptions, TextReader};
+use everygraph_ingest::text::{IdType, OnInvalid, TextOptions, TextReader, TimeUnit};
 use everygraph_kernels::result::RunFacts;
 use serde_json::{Map, Value, json};
 
@@ -45,10 +46,10 @@ use crate::stop::{self, Reason};
 pub(crate) struct Args {
     #[arg(value_name = "FILE")]
     pub(crate) input: PathBuf,
-    #[arg(long, value_name = "NAME")]
-    pub(crate) source: Option<String>,
-    #[arg(long, value_name = "NAME")]
-    pub(crate) target: Option<String>,
+    #[arg(long, value_name = "COLUMN")]
+    source: Option<String>,
+    #[arg(long, value_name = "COLUMN")]
+    target: Option<String>,
     #[arg(long)]
     directed: bool,
     #[arg(long, conflicts_with = "directed")]
@@ -59,28 +60,72 @@ pub(crate) struct Args {
     #[arg(long, default_value = "events", value_parser = PossibleValuesParser::new(["events", "collapse", "sum"])
         .map(|s| match s.as_str() { "collapse" => Duplicates::Collapse, "sum" => Duplicates::Sum, _ => Duplicates::Events }))]
     pub(crate) duplicates: Duplicates,
-    #[arg(long, default_value = "auto", value_parser = PossibleValuesParser::new(["auto", "string"])
-        .map(|s| if s == "string" { IdType::String } else { IdType::Auto }))]
-    pub(crate) ids: IdType,
+    #[arg(long, default_value = "auto", value_parser = PossibleValuesParser::new(["auto", "uint64", "int64", "string"])
+        .map(|s| IdType::named(&s).expect("each value names a type")))]
+    ids: IdType,
     #[arg(long, value_name = "DIR")]
     pub(crate) temp_dir: Option<PathBuf>,
     #[arg(long)]
     pub(crate) dry_run: bool,
-    #[arg(long, value_name = "NAME")]
-    pub(crate) weight: Option<String>,
-    #[arg(long, value_name = "NAME")]
-    pub(crate) time: Option<String>,
+    #[arg(long, value_name = "COLUMN")]
+    weight: Option<String>,
+    #[arg(long, value_name = "COLUMN")]
+    time: Option<String>,
+    #[arg(long, value_parser = PossibleValuesParser::new(["s", "ms", "us", "ns"])
+        .map(|s| TimeUnit::named(&s).expect("each value names a unit")))]
+    time_unit: Option<TimeUnit>,
+    #[arg(long)]
+    no_comments: bool,
+    #[arg(long)]
+    skip_invalid: bool,
     #[command(flatten)]
     pub(crate) common: Common,
 }
 
 impl Args {
-    /// `--directed`, `--undirected`, or neither.
-    pub(crate) fn directed(&self) -> Option<bool> {
-        match (self.directed, self.undirected) {
-            (true, _) => Some(true),
-            (_, true) => Some(false),
-            _ => None,
+    /// Refuses a unit without the column that it is of.
+    pub(crate) fn unit_of_a_time(&self) -> Result<(), Failure> {
+        if self.time_unit.is_some() && self.time.is_none() {
+            let what = "--time-unit is the unit of a time column: name it with --time.";
+            return Err(failure::usage(what.to_owned(), "ingest"));
+        }
+        Ok(())
+    }
+
+    /// The read that they ask for.
+    pub(crate) fn asked(&self) -> Asked {
+        Asked {
+            path: self.input.clone(),
+            out: self.common.out.clone(),
+            text: TextOptions {
+                source: self.source.clone(),
+                target: self.target.clone(),
+                weight: self.weight.clone(),
+                time: self.time.clone(),
+                time_unit: self.time_unit,
+                ids: self.ids,
+                comments: !self.no_comments,
+                on_invalid: match self.skip_invalid {
+                    true => OnInvalid::Skip,
+                    false => OnInvalid::Refuse,
+                },
+                ..TextOptions::default()
+            },
+            directed: match (self.directed, self.undirected) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            },
+            self_loops: self.self_loops,
+            duplicates: self.duplicates,
+            run: AskedRun {
+                threads: self.common.threads,
+                memory: (self.common.memory.as_ref())
+                    .filter(|given| given.origin == Origin::Argument)
+                    .map(|given| python_string(&given.text)),
+                temp_dir: self.temp_dir.clone(),
+                overwrite: self.common.overwrite,
+            },
         }
     }
 }
@@ -98,16 +143,22 @@ Usage
   everygraph ingest FILE [OPTIONS]
 
 Options
-  --source NAME         the source column (default: from, source, or the first)
-  --target NAME         the target column (default: to, target, or the second)
-  --weight NAME         a weight column, stored with the edges
-  --time NAME           a time column, stored with the edges
+  --source COLUMN       the source column (default: from, source, or the first)
+  --target COLUMN       the target column (default: to, target, or the second)
+  --weight COLUMN       a weight column, stored with the edges
+  --time COLUMN         a time column, stored with the edges
+  --time-unit s|ms|us|ns    the unit of its numbers since 1970 (default: none,
+                        whole numbers stay as they are written)
   --directed            the edges have a direction
-  --undirected          they do not (default unless the columns say from/to)
+  --undirected          they do not (default unless a comment at the head says
+                        directed, or the columns are named from/to)
   --self-loops drop|keep    edges from a node to itself (default: drop)
   --duplicates events|collapse|sum
                         repeated edges (default: events)
-  --ids auto|string     how identifiers are read (default: auto)
+  --ids auto|uint64|int64|string
+                        how identifiers are read (default: auto)
+  --no-comments         read the lines at the head that start with # or % as rows
+  --skip-invalid        leave out the rows that are not valid, and count them
   --out FILE            where the graph goes (default: NAME.eg beside FILE)
   --memory SIZE         the memory budget, for example 8GB
   --threads N           the most threads to use
@@ -118,36 +169,22 @@ Options
   --progress plain      progress as one line per finished phase, never redrawn
   -h, --help            this text
 
+COLUMN is a name in the header, or a position from 1.
 Short forms: -o for --out, -m for --memory, -t for --threads.
 ";
 
 fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let started = Instant::now();
     let started_at = everygraph_io::now_ns();
-    let options = TextOptions {
-        source: args.source.as_deref().map(ColumnSelector::from),
-        target: args.target.as_deref().map(ColumnSelector::from),
-        weight: args.weight.as_deref().map(ColumnSelector::from),
-        time: args.time.as_deref().map(ColumnSelector::from),
-        ids: args.ids,
-        ..TextOptions::default()
-    };
+    let read = args.asked();
     // The input is opened and sampled in a budget of its own, until the build is admitted.
     let asked = request(args, machine)?;
     let limits = (asked.1, machine.memory.map(|m| m.total()));
     let opening = Budget::new(build::opening(asked.1)).with_pages(everygraph_io::PAGES);
     let opening = Memory::from(Arc::new(opening));
-    let mut prepared = build::prepare(
-        &args.input,
-        &options,
-        args.directed(),
-        args.self_loops,
-        args.duplicates,
-        &opening,
-    )
-    .map_err(|e| match e {
+    let mut prepared = build::prepare(&read, &opening).map_err(|e| match e {
         PrepareError::Open(e) => failure::io("read", &args.input, &e),
-        PrepareError::Text(e) => failure::text(&args.input, limits, e),
+        PrepareError::Text(e) => failure::text(&read, limits, e),
         PrepareError::Parquet => Failure::of(
             message::parquet(Surface::Command, &args.input.display().to_string()),
             failure::USAGE,
@@ -307,40 +344,8 @@ fn up_to_date(
 /// The call that makes this job, on each surface: what the stop block and the
 /// `old-scratch` warning quote (§ 5.4).
 pub(crate) fn call(args: &Args) -> Call {
-    let text = |s: &str| serde_json::to_string(s).unwrap_or_default();
-    let mut python = vec![text(&args.input.display().to_string())];
-    for (key, value) in [
-        ("source", &args.source),
-        ("target", &args.target),
-        ("weight", &args.weight),
-        ("time", &args.time),
-    ] {
-        if let Some(value) = value {
-            python.push(format!("{key}={}", text(value)));
-        }
-    }
-    if let Some(directed) = args.directed() {
-        python.push(format!(
-            "directed={}",
-            if directed { "True" } else { "False" }
-        ));
-    }
-    if args.self_loops == SelfLoops::Keep {
-        python.push("self_loops=\"keep\"".into());
-    }
-    match args.duplicates {
-        Duplicates::Collapse => python.push("duplicates=\"collapse\"".into()),
-        Duplicates::Sum => python.push("duplicates=\"sum\"".into()),
-        Duplicates::Events => {}
-    }
-    if args.ids == IdType::String {
-        python.push("ids=\"string\"".into());
-    }
-    if let Some(out) = &args.common.out {
-        python.push(format!("out={}", text(&out.display().to_string())));
-    }
     Call {
-        python: format!("eg.read({})", python.join(", ")),
+        python: args.asked().python(),
         command: stop::typed(),
     }
 }
@@ -348,7 +353,7 @@ pub(crate) fn call(args: &Args) -> Call {
 /// The failure of `refusal`, of the build of `args` before any work of it, with its scratch
 /// in `root`.
 pub(crate) fn refused(args: &Args, refusal: &Refusal, root: &Path) -> Failure {
-    let python = call(args).python;
+    let python = args.asked().again();
     let document = build::refused(refusal, PythonCall::Read(&python), root);
     failure::refusal(refusal, &document, &args.input)
 }
@@ -509,7 +514,7 @@ impl Run<'_> {
     /// Ends the job after `refusal`, of its build once it has its plain text, which was
     /// `guessed` before.
     fn refused(&self, prepared: &Prepared, refusal: Refusal, guessed: Option<u64>) -> Failure {
-        let (input, python) = (&self.args.input, call(self.args).python);
+        let (input, python) = (&self.args.input, self.args.asked().again());
         let asked = PythonCall::Read(&python);
         let (refusal, document) = prepared.refused(self.job, refusal, asked, input, guessed);
         self.failed(failure::refusal(&refusal, &document, input), true)
@@ -536,7 +541,7 @@ impl Run<'_> {
             }
             WriteError::Build(e) => {
                 let limits = (self.plan.budget(), self.plan.machine_memory());
-                failure::build(&self.args.input, limits, self.job.in_memory(), e)
+                failure::build(&self.args.asked(), limits, self.job.in_memory(), e)
             }
             WriteError::Io { path, error } => failure::io("write", &path, &error),
         };
@@ -608,7 +613,8 @@ impl Run<'_> {
             native::Written::Memory(b) => b.len() as u64,
         };
         let elapsed = self.started.elapsed().as_secs_f64();
-        result_block(output, bytes, &report, elapsed, self.style);
+        let changed = changes(&report, prepared.reader.layout(), &args.input);
+        result_block(output, bytes, &report, changed, elapsed, self.style);
         let last = checkpoint.last();
         let (on, asked) = (last.threads(), last.threads_asked());
         if args.common.json {
@@ -674,12 +680,14 @@ impl Stop<'_> {
 }
 
 /// The result block of a graph made (G-11 to G-13), on standard error.
-fn result_block(output: &Path, bytes: u64, report: &Report, seconds: f64, style: Style) {
-    let dropped = [
-        (report.dropped_self_loops, "self-loop", "self-loops"),
-        (report.dropped_duplicates, "duplicate", "duplicates"),
-        (report.rejected, "rejected row", "rejected rows"),
-    ];
+fn result_block(
+    output: &Path,
+    bytes: u64,
+    report: &Report,
+    (dropped, notes): (Vec<String>, Vec<String>),
+    seconds: f64,
+    style: Style,
+) {
     let made = MadeReport {
         name: output
             .file_name()
@@ -690,11 +698,8 @@ fn result_block(output: &Path, bytes: u64, report: &Report, seconds: f64, style:
             counted(report.edges, "edge", "edges"),
         ],
         seconds,
-        dropped: dropped
-            .iter()
-            .filter(|(n, ..)| *n > 0)
-            .map(|&(n, one, many)| counted(n, one, many))
-            .collect(),
+        dropped,
+        notes,
         merged: report.merged,
         file: Some(output.display().to_string()),
     };

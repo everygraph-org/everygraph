@@ -21,23 +21,26 @@ transfers.csv:6  from is empty
 transfers.csv:7  a quote is not closed
 transfers.csv:8  text follows a closing quote
 transfers.csv:9  value is empty
+transfers.csv:10  time is a number, in a column of dates
 transfers.csv:11  7 fields where the header has 5
 
 @ snap-crlf.txt ids=integer
-snap-crlf.txt:5  1 field where 2 are needed
+snap-crlf.txt:5  1 field where the first row has 2
 snap-crlf.txt:6  column 1 is larger than 18446744073709551615
 snap-crlf.txt:7  column 2 is not an integer
-snap-crlf.txt:10  column 1 is negative, in a column read as unsigned integers from its first lines
+snap-crlf.txt:9  1 field where the first row has 2
+snap-crlf.txt:10  column 1 is negative, in a column of unsigned integers
 
 @ hex.tsv ids=hex
 hex.tsv:2  column 1 is not a hexadecimal integer
 hex.tsv:3  column 1 is larger than 18446744073709551615
 hex.tsv:4  column 1 is not a hexadecimal integer
 
-@ times.csv time=2 weight=3 unit=ms
+@ times.csv time=3 weight=4 unit=ms
 times.csv:3  column 3 is not a time
 times.csv:4  column 3 is too far from 1970
-times.csv:7  1 field where 4 are needed
+times.csv:6  5 fields where the first row has 4
+times.csv:7  1 field where the first row has 4
 times.csv:8  column 4 is empty
 
 @ semicolon-bom.csv weight=weight
@@ -45,8 +48,17 @@ semicolon-bom.csv:3  target is empty
 semicolon-bom.csv:4  2 fields where the header has 3
 semicolon-bom.csv:5  weight is not a number
 
-@ titles.tsv kind=2 extra=3
-titles.tsv:3  1 field where 4 are needed
+@ titles.tsv kind=3 extra=4
+titles.tsv:3  1 field where the first row has 4
 
-@ empty.txt
 @ header-only.csv
+
+# The same rows as pandas 3.1.2 writes them (`DataFrame.to_csv`) with each separator, and
+# with every field between quotes: tests/all/as_written.rs compares them.
+@ pandas.csv
+
+@ pandas.tsv
+
+@ pandas-all.tsv
+
+@ pandas.txt

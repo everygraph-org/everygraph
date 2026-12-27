@@ -5,11 +5,10 @@
 //! surface and the `plain` rendering, and the sizes the package reads and writes.
 
 use everygraph_host::explain;
-use everygraph_host::message::{self as catalogue, Call, LastLine, Problem, Shortfall, Way};
+use everygraph_host::message::{self as catalogue, Call, LastLine, Shortfall, Way};
 use everygraph_host::progress::Reached;
 use everygraph_host::render::{Event, MadeReport, Surface, render};
 use everygraph_host::text::{self, Style, WIDTH};
-use everygraph_ingest::text::LeadingZeros;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use serde_json::Value;
@@ -137,23 +136,26 @@ pub(crate) fn warning_text(message: &str, why: &str, continuing: &str) -> String
     text.trim_end_matches('\n').to_owned()
 }
 
-/// What a read made (G-11): its name, its facts, its time, what was dropped and merged,
-/// and the graph file it can be opened from again.
+/// What a read made (G-11): its name, its facts, its time, what was dropped and what was
+/// changed (`everygraph_host::render::changes`), what was merged, and the graph file it can
+/// be opened from again.
 #[pyfunction]
-#[pyo3(signature = (name, facts, seconds, dropped, merged, file))]
+#[pyo3(signature = (name, facts, seconds, changes, merged, file))]
 pub(crate) fn made_text(
     name: String,
     facts: Vec<String>,
     seconds: f64,
-    dropped: Vec<String>,
+    changes: (Vec<String>, Vec<String>),
     merged: u64,
     file: Option<String>,
 ) -> String {
+    let (dropped, notes) = changes;
     let made = MadeReport {
         name,
         facts,
         seconds,
         dropped,
+        notes,
         merged,
         file,
     };
@@ -205,6 +207,10 @@ pub(crate) fn message(
     machine: Option<u64>,
 ) -> PyResult<String> {
     let f = json(fields)?;
+    // An input that is refused has its document from where its error was met.
+    if let ("InvalidInput", Some(document)) = (class, f["document"].as_str()) {
+        return Ok(document.to_owned());
+    }
     let text = |key: &str| f[key].as_str().unwrap_or_default().to_owned();
     let bytes = |key: &str| f[key].as_u64().unwrap_or(0);
     let call = Call(call.to_owned());
@@ -261,52 +267,6 @@ pub(crate) fn message(
         ("OutputExists", _) => {
             catalogue::output_exists(&text("path"), text("holds") == "other graph", &call)
         }
-        ("InvalidInput", Some("rows")) => {
-            let problems: Vec<Problem> = f["problems"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|p| Problem {
-                    line: p["line"].as_u64().unwrap_or(0),
-                    problem: p["problem"].as_str().unwrap_or_default().to_owned(),
-                    column: p["column"].as_str().map(str::to_owned),
-                    excerpt: p["excerpt"].as_str().unwrap_or_default().to_owned(),
-                })
-                .collect();
-            let (invalid, lines) = (bytes("invalid_rows"), bytes("rows_checked"));
-            let zeros = LeadingZeros {
-                rows: bytes("zero_rows"),
-                identifiers: bytes("zero_identifiers"),
-            };
-            catalogue::invalid_rows(&text("file"), &problems, invalid, lines, zeros, &call)
-        }
-        ("InvalidInput", Some("matrix market")) => {
-            catalogue::matrix_market(&text("file"), &text("reason"))
-        }
-        ("InvalidInput", Some("two kinds")) => catalogue::two_kinds(&text("file"), &text("reason")),
-        ("InvalidInput", Some("changed")) => catalogue::changed(&text("file")),
-        ("InvalidInput", Some("keys")) => {
-            let examples: Vec<String> = f["examples"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|k| k.as_str().map(str::to_owned))
-                .collect();
-            catalogue::invalid_keys(&text("file"), &examples, bytes("invalid_rows"), &call)
-        }
-        ("InvalidInput", Some("clash")) => {
-            catalogue::column_clash(&text("file"), &text("column"), &call)
-        }
-        ("InvalidInput", Some("short header")) => {
-            catalogue::short_header(&text("file"), &text("reason"), &text("column"))
-        }
-        ("InvalidInput", _) if f["column"].is_string() => catalogue::unknown_column(
-            &text("file"),
-            &text("reason"),
-            &text("column"),
-            f["header"].as_str(),
-        ),
-        ("InvalidInput", _) => catalogue::unreadable(&text("file"), &text("reason")),
         ("Unsupported", Some("parquet")) => catalogue::parquet(Surface::Python, &text("file")),
         ("Unsupported", _) => catalogue::unsupported(
             Surface::Python,

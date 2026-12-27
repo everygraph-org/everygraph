@@ -200,18 +200,24 @@ fn what_is_not_a_graph_file_says_so_and_a_directory_cannot_be_read() {
     // `--` ends the options: a file may start with `-`.
     let o = everygraph(&["verify", "--", csv.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(5));
+    // A headline is wrapped by the length of the path.
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        stdout(&o).starts_with(&format!(
-            "error: {} is not an Everygraph graph file.\n",
+        words(&stdout(&o)).starts_with(&words(&format!(
+            "error: {} is not an Everygraph graph file.",
             csv.display()
-        )),
+        ))),
         "{}",
         stdout(&o)
     );
-    assert!(!stdout(&o).contains("restore a copy"));
+    assert!(!words(&stdout(&o)).contains("restore a copy"));
     let o = everygraph(&["verify", dir.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(stderr(&o).contains("it is a directory."), "{}", stderr(&o));
+    assert!(
+        words(&stderr(&o)).contains("it is a directory."),
+        "{}",
+        stderr(&o)
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

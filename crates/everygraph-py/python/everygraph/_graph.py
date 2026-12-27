@@ -149,14 +149,17 @@ def _choice(name: str, value: str, options: tuple[str, ...]) -> str:
 def read(
     data: str | os.PathLike[str],
     *,
-    source: str | None = None,
-    target: str | None = None,
-    weight: str | None = None,
-    time: str | None = None,
+    source: str | int | None = None,
+    target: str | int | None = None,
+    weight: str | int | None = None,
+    time: str | int | None = None,
+    time_unit: Literal["s", "ms", "us", "ns"] | None = None,
     directed: bool | None = None,
     self_loops: Literal["drop", "keep"] = "drop",
     duplicates: Literal["events", "collapse", "sum"] = "events",
-    ids: Literal["auto", "string"] = "auto",
+    ids: Literal["auto", "uint64", "int64", "string"] = "auto",
+    comments: bool = True,
+    skip_invalid: bool = False,
     out: str | os.PathLike[str] | None = None,
     overwrite: bool = False,
     memory: Size | None = None,
@@ -165,9 +168,15 @@ def read(
     progress: ProgressArg = True,
 ) -> Graph:
     """Reads a text edge list (CSV, TSV or whitespace; plain, `.gz` or `.zst`) and
-    returns its graph. Columns are found by name (`from`/`to`, `source`/`target`) or
-    taken in order; the graph is directed when the names say so, unless `directed` is
-    given. With `out`, or for an input of 100 MB or more (a compressed one counts as 4
+    returns its graph. The ends of an edge are the columns named `from`/`to` or
+    `source`/`target`, else the first two; a column is asked for by its name in the header
+    or by its position from 1 (`time=3`). The graph is directed when a comment at the head
+    of the file (`# Directed graph`) or those names say so, unless `directed` is given.
+
+    The numbers of a `time` column stay as they are written, unless `time_unit` says what
+    they count since 1970. The lines at the head that start with `#` or `%` are comments,
+    unless `comments=False`. A row that is not valid refuses the file; with
+    `skip_invalid=True` it is left out and counted. With `out`, or for an input of 100 MB or more (a compressed one counts as 4
     times its size), the graph is written to a `.eg` file (beside the input by default)
     that `eg.open` reopens; a smaller one stays in memory. Reading the same input again
     with the same options opens that file::
@@ -175,6 +184,7 @@ def read(
         >>> import everygraph as eg
         >>> g = eg.read("friends.csv")
         >>> g.num_nodes, g.num_edges
+        >>> g = eg.read("calls.csv", weight="minutes", time="when", time_unit="ms")
 
     `memory`, `threads` and `temp_dir` become the defaults of the graph's calls.
     """
@@ -185,44 +195,59 @@ def read(
     for name, value, options in (
         ("self_loops", self_loops, ("drop", "keep")),
         ("duplicates", duplicates, ("events", "collapse", "sum")),
-        ("ids", ids, ("auto", "string")),
+        ("ids", ids, ("auto", "uint64", "int64", "string")),
+        ("time_unit", time_unit, ("s", "ms", "us", "ns", None)),
     ):
         _choice(name, value, options)
+    if time_unit is not None and time is None:
+        raise ValueError(f'time_unit={json.dumps(time_unit)} is the unit of a time column: name it with time=.')
     temp, temp_from = temp_dir, "argument"
     if temp is None:
         temp, temp_from = os.environ.get("EVERYGRAPH_TEMP_DIR"), "environment"
-    # A column is asked for by name, as on the command line: a position is read as its
-    # name there, and refused the same way when no column has that name.
-    def named(column: Any) -> Any:
-        return str(column) if isinstance(column, int) and not isinstance(column, bool) else column
+    for name, flag in (("comments", comments), ("skip_invalid", skip_invalid)):
+        if not isinstance(flag, bool):
+            raise TypeError(f"{name} takes True or False, not {flag!r}")
+
+    # A position is written as on the command line: a name of the header that is that number
+    # comes first there too.
+    def column(name: str, value: str | int | None) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise TypeError(f"{name} takes the name of a column or its position from 1, not {value!r}")
+        return str(value)
 
     asked = {
         "out": None if out is None else str(out),
-        "source": named(source),
-        "target": named(target),
-        "weight": named(weight),
-        "time": named(time),
+        "source": column("source", source),
+        "target": column("target", target),
+        "weight": column("weight", weight),
+        "time": column("time", time),
+        "time_unit": time_unit,
         "directed": directed,
         "self_loops": self_loops,
         "duplicates": duplicates,
         "ids": ids,
+        "comments": comments,
+        "skip_invalid": skip_invalid,
+        "threads": None if threads is None else pool,
+        "memory": None if memory is None else json.dumps(memory),
+        "temp_dir": None if temp_dir is None else str(temp_dir),
+        "overwrite": overwrite,
     }
     machine = _machine()
     # A read that fails before its input is understood has no job, and sends no event;
-    # the ways forward of a later error write the call with the arguments that say where
-    # the graph goes and what it holds, and the threads the caller gave.
+    # the ways forward of a later error write the call with all that its caller gave.
     call = f"eg.read({json.dumps(str(data))})"
     events: Progress | None = None
     try:
-        job, call = _native.inspect(str(path), **asked, memory=budget)
-        if threads is not None:
-            call = f"{call[:-1]}, threads={pool})"
+        job, call = _native.inspect(str(path), asked, memory=budget)
         events = Progress("ingest", _READ_PHASES, job, progress)
         began = _clock()
         with _stopping(events, "run the same call again", "nothing: no graph was made"):
             native, info = _native.read(
                 str(path),
-                **asked,
+                asked,
                 memory=budget,
                 memory_from=origin,
                 threads=pool,
@@ -257,10 +282,8 @@ def read(
         # A read that its graph file serves built nothing: no rows, no scratch.
         events.result(output, counts, took, info["peak_memory_bytes"], estimate=info["estimate"])
     else:
-        counts |= {"rows": info["rows"], "merged": info["merged"]}
-        dropped = {"self_loops": info["dropped_self_loops"], "duplicates": info["dropped_duplicates"]}
-        events.result(output, counts, took, info["peak_memory_bytes"], dropped, info["spilled_bytes"],
-                      info["estimate"])
+        events.result(output, info["counts"], took, info["peak_memory_bytes"], info["dropped"],
+                      info["spilled_bytes"], info["estimate"])
     if progress is True:
         say(graph._read_summary(path, took) + "\n")
     return graph
@@ -619,14 +642,8 @@ class Graph(Operations):
             return f"{self.file.name} is up to date with {path.name}: opened, not rebuilt.\n  reopen later: eg.open({json.dumps(file)})"
         where = _native.size(self._native.bytes) if self.file else "in memory"
         facts = [where, _native.counted(self.num_nodes, "node", "nodes"), _native.counted(self.num_edges, "edge", "edges")]
-        dropped = [
-            _native.counted(self._info[key], one, many)
-            for key, one, many in (("dropped_self_loops", "self-loop", "self-loops"),
-                                   ("dropped_duplicates", "duplicate", "duplicates"))
-            if self._info.get(key)
-        ]
         name = self.file.name if self.file else path.name
-        return _native.made_text(name, facts, took, dropped, self._info.get("merged", 0), file).rstrip("\n")
+        return _native.made_text(name, facts, took, self._info["changes"], self._info["merged"], file).rstrip("\n")
 
     def __repr__(self) -> str:
         kind = "directed" if self.directed else "undirected"

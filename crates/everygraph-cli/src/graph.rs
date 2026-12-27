@@ -9,6 +9,7 @@ use std::path::Path;
 
 use everygraph_core::{Memory, ReadError};
 use everygraph_format::container::{Container, ContainerError, Section};
+use everygraph_host::text::command;
 use everygraph_host::{FileError, GraphFile, MapError};
 use everygraph_ingest::graph::{Graph, OpenError};
 use everygraph_ingest::ids::{Dictionary, DictionaryError};
@@ -114,12 +115,12 @@ pub(crate) fn container_error(path: &Path, e: &ContainerError) -> Failure {
         )
         .ways(vec![if path.extension().is_some_and(|e| e == "eg") {
             (
-                format!("everygraph verify {}", path.display()),
+                command("verify", &path.display().to_string(), &[]),
                 "what the file holds".into(),
             )
         } else {
             (
-                format!("everygraph ingest {}", path.display()),
+                command("ingest", &path.display().to_string(), &[]),
                 format!(
                     "if it is a file of edges: builds {}",
                     native::default_output(path).display()
@@ -133,7 +134,7 @@ pub(crate) fn container_error(path: &Path, e: &ContainerError) -> Failure {
             failure::DAMAGED,
         )
         .ways(vec![(
-            format!("everygraph verify {}", path.display()),
+            command("verify", &path.display().to_string(), &[]),
             "what the file holds".into(),
         )])
         .on_existing_file(),

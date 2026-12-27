@@ -23,7 +23,7 @@ use everygraph_ingest::hooks::{
     BUILD_TUNING, BuildTuning, add_tuned, build_tuned, open_with_chunk, transpose_block_runs,
 };
 use everygraph_ingest::ids::{IdColumnType, KeyKind, MemoryScratch};
-use everygraph_ingest::text::{Delimiter, Header, IdType, TextError, TextOptions, TextReader};
+use everygraph_ingest::text::{Delimiter, IdType, Remarks, TextError, TextOptions, TextReader};
 use everygraph_oracle::corpus::{Tier, specs};
 use everygraph_oracle::generators::generate;
 use everygraph_oracle::graph::{self as oracle_graph, Graph};
@@ -63,7 +63,6 @@ impl Run<'_> {
     fn text_options(&self) -> TextOptions {
         TextOptions {
             delimiter: Delimiter::Byte(b'\t'),
-            header: Header::Absent,
             ids: self.ids,
             ..TextOptions::default()
         }
@@ -222,6 +221,16 @@ fn compare_with_oracle(g: &Graph, run: &Run<'_>) {
     let mut oracle = projection.report();
     *oracle.get_mut("counts.nodes").unwrap() -= absent;
     *oracle.get_mut("counts.isolates").unwrap() -= absent;
+    // What only a text has: there is nothing to say of these.
+    for key in [
+        "comments",
+        "leading_zeros",
+        "not_utf8",
+        "rounded_weights",
+        "truncated_times",
+    ] {
+        oracle.insert(format!("counts.{key}"), 0);
+    }
     let ours: BTreeMap<String, u64> = report
         .counts()
         .iter()
@@ -408,7 +417,7 @@ fn a_negative_identifier_gives_int64_nodes() {
     let stored = read_back(&bytes);
     assert_eq!(stored.column, IdColumnType::Int { bits: 64 });
     assert_eq!(stored.keys, ["-1", "5", "6"]);
-    assert_eq!(stored.parameters["ids"], "integer");
+    assert_eq!(stored.parameters["ids"], "int64");
 }
 
 /// A column of integers that is read as text keeps every identifier as it is written, also
@@ -443,7 +452,7 @@ fn a_column_of_integers_read_as_text_keeps_every_identifier() {
 fn the_tallies_of_the_first_pass_are_reserved_as_planned() {
     let text: String = (0..5_000_u64)
         .map(|i| {
-            if i % 50 == 0 {
+            if i % 50 == 49 {
                 "x\n".to_owned()
             } else {
                 format!("{i}\t{}\n", i / 7)
@@ -1163,18 +1172,222 @@ fn invalid_input_is_refused() {
     assert_eq!(sink.len(), 0);
 }
 
-/// An empty input is a graph with no nodes.
+/// A text with a header and no row is a graph with no nodes.
 #[test]
-fn an_empty_input_is_an_empty_graph() {
-    let (bytes, report) = Run::new(GraphOptions::default()).bytes(b"").unwrap();
+fn a_header_without_rows_is_an_empty_graph() {
+    let (bytes, report) = Run::new(GraphOptions::default())
+        .bytes(b"from\tto\n")
+        .unwrap();
     assert_eq!((report.nodes, report.edges, report.rows), (0, 0, 0));
     let stored = read_back(&bytes);
     assert!(stored.keys.is_empty());
 }
 
-/// Direction from the column names, else undirected.
+/// The threads that a checkpoint leaves a build are those of every step after it: those of
+/// the identifiers for the lists, and those of the lists for the in-adjacency.
 #[test]
-fn direction_is_inferred_from_the_column_names() {
+fn a_build_goes_on_with_the_threads_its_checkpoints_leave() {
+    use everygraph_core::InsufficientBudget;
+    let threads = |n| NonZeroUsize::new(n).unwrap();
+    struct Fewer;
+    impl Progress for Fewer {
+        fn identifiers(&self, read: &Identifiers) -> Result<NonZeroUsize, InsufficientBudget> {
+            assert_eq!(read.threads().get(), 4);
+            Ok(NonZeroUsize::new(3).unwrap())
+        }
+
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+            assert_eq!(cut.resources().threads.get(), 3);
+            let threads = NonZeroUsize::new(2).unwrap();
+            let left = Resources {
+                threads,
+                ..cut.resources()
+            };
+            Ok((left, MappedRows::GiveBack))
+        }
+    }
+    let text: String = (0..500)
+        .map(|i| format!("{}\t{}\n", i % 97, i % 89))
+        .collect();
+    let options = TextOptions::default();
+    let reader = open_with_chunk(MemorySource::new(text.as_bytes()), &options, 256).unwrap();
+    let directed = GraphOptions {
+        directed: true,
+        ..GraphOptions::default()
+    };
+    let options = BuildOptions::new(directed, threads(4));
+    let memory = Memory::unlimited();
+    let read = keys(&reader, &options, &memory, &MemoryScratch, &Fewer).unwrap();
+    assert_eq!(read.threads(), threads(3));
+    drop(read);
+    let sink = MemorySource::new(Vec::new());
+    let built = build(&reader, &options, &memory, &MemoryScratch, sink, &Fewer).unwrap();
+    assert_eq!(built.threads(), threads(2));
+}
+
+/// A row that is left out for one identifier, which does not fit the kind of the others,
+/// makes no node of its other one, wherever it is in the input, and what is said of the
+/// identifiers, weights and times of the rows says nothing of it.
+#[test]
+fn a_row_left_out_makes_no_node() {
+    let address = |i: u32| format!("0x{i:040x}");
+    let rows = |bad: bool| -> String {
+        (0..500)
+            .map(|i| {
+                // What is not stored as it is written: of the rows kept, a weight and a time.
+                let lost = "9007199254740993,1.0000001";
+                let kept = if i == 5 { lost } else { "1,1" };
+                let row = format!("{},{},{kept}\n", address(i), address(i / 2));
+                match i {
+                    _ if !bad => row,
+                    // Known to other rows, and not; as the source, and the target.
+                    7 => format!("{row}0xbad,{},{lost}\n", address(3)),
+                    300 => format!("{row}{},bob,{lost}\n", address(9_000)),
+                    400 => {
+                        let other = address(9_001);
+                        format!("{row}0xbad,{other},{lost}\n0xbad,bob,{lost}\n")
+                    }
+                    _ => row,
+                }
+            })
+            .collect()
+    };
+    let options = TextOptions {
+        weight: Some("3".into()),
+        time: Some("4".into()),
+        time_unit: Some(everygraph_ingest::text::TimeUnit::Seconds),
+        on_invalid: everygraph_ingest::text::OnInvalid::Skip,
+        ..TextOptions::default()
+    };
+    let build = |text: String, resident_items| {
+        // One that is not UTF-8.
+        let text: Vec<u8> = text.replace("bob", "b\u{e9}").into_bytes();
+        let text: Vec<u8> = text.into_iter().filter(|&b| b != 0xC3).collect();
+        let source = MemorySource::new(text);
+        let reader = open_with_chunk(source, &options, 4_096).unwrap();
+        let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::new(4).unwrap());
+        let sink = MemorySource::new(Vec::new());
+        let tuning = BuildTuning {
+            resident_items,
+            ..BUILD_TUNING
+        };
+        let memory = Memory::from(Arc::new(Budget::new(1 << 28)));
+        let built = build_tuned(
+            &reader,
+            &options,
+            &memory,
+            &MemoryScratch,
+            sink,
+            &Silent,
+            &tuning,
+        );
+        let (sink, report) = built.unwrap().commit(Provenance::default()).unwrap();
+        let bytes = sink.into_inner();
+        let source = MemorySource::new(&bytes[..]);
+        let deep = verify(&source, Depth::Deep, &Memory::unlimited()).unwrap();
+        assert!(deep.is_intact(), "{:?}", deep.problems);
+        (read_back(&bytes), report)
+    };
+    for resident_items in [BUILD_TUNING.resident_items, 40] {
+        let (want, clean) = build(rows(false), resident_items);
+        let (stored, report) = build(rows(true), resident_items);
+        assert_eq!(stored.keys, want.keys);
+        assert_eq!(stored.lists, want.lists);
+        assert_eq!((clean.rows, clean.rejected), (500, 0));
+        assert_eq!((report.rows, report.rejected), (504, 4));
+        let remarks = Remarks {
+            rounded_weights: 1,
+            truncated_times: 1,
+            ..Remarks::default()
+        };
+        assert_eq!((clean.remarks, report.remarks), (remarks, remarks));
+        assert_eq!(
+            (report.nodes, report.isolates),
+            (clean.nodes, clean.isolates)
+        );
+    }
+}
+
+/// The parameters of two builds of one text differ when the rows, the identifiers or the
+/// times that they read do, and are those of a graph that an older program built (whose
+/// `ids` of every column of integers was `integer`) for none.
+#[test]
+fn the_parameters_name_each_rule_that_makes_another_graph() {
+    use everygraph_ingest::text::{Header, IdType::*, OnInvalid, TimeUnit::*};
+    let base = TextOptions {
+        time: Some("3".into()),
+        on_invalid: OnInvalid::Skip,
+        ..TextOptions::default()
+    };
+    let of = |ids, time_unit, comments, on_invalid| TextOptions {
+        ids,
+        time_unit,
+        comments,
+        on_invalid,
+        ..base.clone()
+    };
+    let options = [
+        of(Auto, None, true, OnInvalid::Skip),
+        of(Integer, None, true, OnInvalid::Skip),
+        of(Signed, None, true, OnInvalid::Skip),
+        of(Hex, None, true, OnInvalid::Skip),
+        of(Auto, Some(Seconds), true, OnInvalid::Skip),
+        of(Auto, Some(Milliseconds), true, OnInvalid::Skip),
+        of(Auto, Some(Microseconds), true, OnInvalid::Skip),
+        of(Auto, Some(Nanoseconds), true, OnInvalid::Skip),
+        of(Auto, None, false, OnInvalid::Skip),
+        of(Auto, None, true, OnInvalid::Refuse),
+    ];
+    let of_text = |text: &[u8], options: &TextOptions| {
+        let source = MemorySource::new(text);
+        let reader = TextReader::open_within(source, options, &Memory::unlimited()).unwrap();
+        parameters(&GraphOptions::default(), reader.layout())
+    };
+    let all: Vec<_> = (options.iter())
+        .map(|options| of_text(b"#1,2,3\n001,2,7\n1,2,8\n", options))
+        .collect();
+    for (i, one) in all.iter().enumerate() {
+        assert!(all[..i].iter().all(|other| other != one), "{one:?}");
+        assert_ne!(one["ids"], "integer");
+    }
+    // A type that was asked for reads zeros that a type found in the first lines refuses.
+    let (found, asked) = (&of(Auto, None, true, OnInvalid::Skip), &options[1]);
+    assert_ne!(of_text(b"1,2,3\n", found), of_text(b"1,2,3\n", asked));
+    // Without a comment to pass over, comments or none is the same graph.
+    assert_eq!(of_text(b"1,2,3\n", found), of_text(b"1,2,3\n", &options[8]));
+    // Of two columns with one name, each is another graph in each role; however a column is
+    // asked for, it is the same one.
+    let column = |role: usize, asked: &str| {
+        let mut options = TextOptions::default();
+        let TextOptions {
+            source,
+            target,
+            weight,
+            time,
+            ..
+        } = &mut options;
+        *[source, target, weight, time][role] = Some(asked.to_owned());
+        of_text(b"a,b,c,c\nx,y,1,2\n", &options)
+    };
+    for role in 0..4 {
+        assert_ne!(column(role, "3"), column(role, "4"), "{role}");
+        assert_eq!(column(role, "3"), column(role, "c"), "{role}");
+    }
+    // Names of a header are not the positions of a text without one.
+    let words = |header| {
+        let options = TextOptions {
+            header,
+            ..TextOptions::default()
+        };
+        of_text(b"column 1,column 2\nx,y\n", &options)
+    };
+    assert_ne!(words(Header::Present), words(Header::Absent));
+}
+
+/// Direction from the caller, else from a comment, else from the column names, else
+/// undirected.
+#[test]
+fn direction_is_inferred_from_a_comment_and_the_column_names() {
     let layout = |header: &str| {
         let text = format!("{header}\n1,2\n");
         TextReader::open_within(
@@ -1201,6 +1414,17 @@ fn direction_is_inferred_from_the_column_names() {
     assert_eq!(
         infer_direction(&layout("from,to"), Some(false)),
         (false, DirectedFrom::Caller)
+    );
+    let undirected = layout("# Undirected graph\nfrom,to");
+    let said = DirectedFrom::Comment("# Undirected graph");
+    assert_eq!(infer_direction(&undirected, None), (false, said));
+    assert_eq!(
+        infer_direction(&undirected, Some(true)),
+        (true, DirectedFrom::Caller)
+    );
+    assert_eq!(
+        infer_direction(&layout("% asym\na,b"), None),
+        (true, DirectedFrom::Comment("% asym"))
     );
 }
 
@@ -1798,7 +2022,7 @@ fn the_cut_counts_what_the_ledger_held_before_it() {
     // Text keys over many blocks, every fiftieth row invalid.
     let text: String = (0..20_000_u64)
         .map(|i| {
-            if i % 50 == 0 {
+            if i % 50 == 49 {
                 "x\n".to_owned()
             } else {
                 format!("k{}\tk{}\n", i * 7_919 % 15_013, i / 3)
