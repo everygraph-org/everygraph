@@ -74,8 +74,9 @@ they need, nine packages and 67 MB, all MIT or Apache-2.0.
 - **Firefox is told to give WebGL without asking** (`webgl.force-enabled`). As it starts, a helper
   process, `gfxtest`, tells it the renderer. When that fails or takes more than 4 s, Firefox
   refuses WebGL 2 for as long as it runs (`widget/gtk/GfxInfo.cpp`, `GFX_TEST_TIMEOUT`; the
-  console says "AllowWebgl2:false"). This happened on the hosted runner. The preference leaves
-  that answer out, and the renderer is the same.
+  console says "AllowWebgl2:false"). This happened on the hosted runner; which of the two it
+  was, its log does not say. With the preference that answer does not decide on
+  WebGL 2, and the renderer is the same: with a helper that fails, and one that takes 5 s.
 - **Every test runs on a software renderer**, so the decided limits for one (half resolution
   while moving, 600 nodes, no frame when nothing changes) are what a test sees by default. A
   test of the other path sets the renderer's class in the page; it does not need a GPU.
