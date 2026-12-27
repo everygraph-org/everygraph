@@ -103,3 +103,43 @@ def test_a_run_of_a_given_number_of_iterations_does_not_warn(table: pathlib.Path
             assert "converged" not in repr(ranks)
     said = capfd.readouterr().err
     assert "7 iterations, as asked" in said and "converged" not in said
+
+def test_a_file_that_is_no_whole_graph_is_said_as_what_it_is(table: pathlib.Path) -> None:
+    """A graph file that was cut, a text under the name of a graph, and a directory are
+    refused by what they are, with the way that fits."""
+    here = table.parent
+    eg.read(table, out=here / "s.eg", progress=False)
+    whole = (here / "s.eg").read_bytes()
+    (here / "cut.eg").write_bytes(whole[:len(whole) // 2])
+    with pytest.raises(eg.CorruptFile):
+        eg.open(here / "cut.eg")
+    with pytest.raises(eg.EverygraphError) as refused:
+        eg.open(table)
+    assert refused.value.message == f"{table} is not a graph file."
+    assert any("eg.read(" in way.python for way in refused.value.ways_forward)
+    for call in (eg.open, eg.read):
+        with pytest.raises((eg.EverygraphError, OSError), match="directory"):
+            call(here)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipe on this system")
+def test_a_pipe_is_refused_and_never_waited_for(tmp_path: pathlib.Path) -> None:
+    os.mkfifo(tmp_path / "p.csv")
+    with pytest.raises((eg.EverygraphError, OSError), match="it is a pipe"):
+        eg.read(tmp_path / "p.csv", progress=False)
+
+
+def test_a_call_that_takes_one_node_says_what_it_was_given(table: pathlib.Path) -> None:
+    g = eg.read(table, progress=False)
+    for value, kind in (([1, 2], "a list"), (None, "None"), (1.5, "a float")):
+        with pytest.raises(TypeError) as refused:
+            g.bfs(value, progress=False)
+        assert str(refused.value) == f"bfs() takes one node, not {kind}."
+
+
+def test_a_name_that_is_almost_right_is_answered_with_the_one_that_was_meant(table: pathlib.Path) -> None:
+    g = eg.read(table, progress=False)
+    with pytest.raises(ValueError, match="not 'pagernk': did you mean 'pagerank'\\?$"):
+        g.explain("pagernk")
+    with pytest.raises(ValueError, match="not 'frobnicate'$"):
+        g.explain("frobnicate")
