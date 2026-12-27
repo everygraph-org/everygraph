@@ -3,7 +3,10 @@
 
 import { defineConfig } from "@playwright/test";
 
-const MESA = {
+const FIREFOX = {
+  // Else a test sees the fonts of its host, and passes on one and not on another. Chromium does
+  // not work without a font of the system.
+  FONTCONFIG_FILE: new URL("tests/fonts.conf", import.meta.url).pathname,
   LIBGL_ALWAYS_SOFTWARE: "1",
   __GLX_VENDOR_LIBRARY_NAME: "mesa",
   __EGL_VENDOR_LIBRARY_FILENAMES: "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
@@ -34,7 +37,7 @@ export default defineConfig({
       // it is told not to ask (widget/gtk/GfxInfo.cpp, dom/canvas/WebGLContext.cpp).
       use: {
         browserName: "firefox",
-        launchOptions: { env: { ...process.env, ...MESA } as Record<string, string>, firefoxUserPrefs: { "webgl.force-enabled": true } },
+        launchOptions: { env: { ...process.env, ...FIREFOX } as Record<string, string>, firefoxUserPrefs: { "webgl.force-enabled": true } },
       },
     },
   ],

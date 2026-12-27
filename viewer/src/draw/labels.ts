@@ -38,6 +38,8 @@ export interface LabelPlace extends Box {
 /** What is under the pointer, as far as the labels lie over it. */
 export interface Under extends Entity, Disc {}
 
+/** The size of the text, for which the writer counted. */
+const EM_PX = 12;
 const LINE_PX = 14;
 /** From the highest point of a region to its label. */
 const TOP_PX = 6;
@@ -50,13 +52,26 @@ const RING_PX = 3;
 const isFigure = (text: string): boolean => /[0-9]/.test(text) && !text.includes(" ");
 
 const widths = new Map<string, number>();
+/**
+ * How wide a line is drawn: as wide as its text, and no wider than its writer counted. A character
+ * that the font does not have counts 1 em there (§ 3.4), and the system draws it at any width: an
+ * emoji has 1.25 em. Such a one is as wide without the font as with it.
+ */
 function widthOf(on: CanvasRenderingContext2D, font: string, text: string): number {
   const key = `${font}\n${text}`;
   const known = widths.get(key);
   if (known !== undefined) return known;
   if (widths.size > 20_000) widths.clear();
-  on.font = font;
-  const { width } = on.measureText(text);
+  const measured = (font: string, texts: readonly string[]): number[] => {
+    on.font = font;
+    return texts.map((text) => on.measureText(text).width);
+  };
+  let [width] = measured(font, [text]) as [number];
+  if (!/^[ -~]*$/.test(text)) {
+    const without = measured(font.replace(/("[^"]*"|[^ ,"]+), */, ""), [...text]);
+    const room = measured(font, [...text]).map((w, i) => w === without[i] ? Math.min(w, EM_PX) : w);
+    width = Math.min(width, room.reduce((sum, w) => sum + w, 0));
+  }
   widths.set(key, width);
   return width;
 }
@@ -126,7 +141,8 @@ export class Labels {
       const tall = rows.length * LINE_PX;
       const top = !isAtEdge ? y - tall / 2 : isNode ? y + Math.min(r, NODE_PX) : y - r + TOP_PX;
       if (top > size.height || top + tall < 0) continue;
-      const wide = Math.max(...rows.map(({ font, text }) => widthOf(on, font, text)));
+      const wides = rows.map(({ font, text }) => widthOf(on, font, text));
+      const wide = Math.max(...wides);
       if (x + wide / 2 < 0 || x - wide / 2 > size.width) continue;
       const place = { left: x - wide / 2, top, width: wide, height: tall };
       // The places of the file have room from zoom 0 on, and a small element has its whole map before it.
@@ -146,9 +162,9 @@ export class Labels {
       for (const [i, { text, font, colour }] of rows.entries()) {
         const at = top + (i + 1) * LINE_PX - 3;
         on.font = font;
-        on.strokeText(text, x, at);
+        on.strokeText(text, x, at, wides[i]);
         on.fillStyle = colour;
-        on.fillText(text, x, at);
+        on.fillText(text, x, at, wides[i]);
       }
       if (isOnBox && under?.kind === "node" && under.id !== label.id) {
         // The node under the pointer is seen above the box, with its ring: there the box has a hole.

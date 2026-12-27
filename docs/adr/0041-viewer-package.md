@@ -255,6 +255,10 @@ square, whatever a file says (`egmap.md` § 9): the page has one thread for it a
   one node and one of every node, at the zoom of its first node, which the tile says. So the
   outline goes while the node comes, and a graph that is not empty never has an empty canvas. A
   pointer over a subdivision brings back the outline alone.
+- **A line is never wider than its writer counted.** A character that the shipped fonts do not have
+  comes from the system, at any width: an emoji takes 1.25 em, and Firefox's box for one that no
+  font has 13 px, where the file counts 1 em. Such a line is drawn narrower (the last argument of
+  `fillText`), else it lies on its neighbours.
 - **Before zoom 0 labels may be left out.** An element narrower than about 320 px has the whole
   map there, and the places of the file have room from zoom 0 on. Of two labels that would lie on
   each other, the later one in the order of the file's writer is not drawn.
@@ -343,7 +347,7 @@ lists.
 | `load` | in Node, with a source that answers when told: joining, cancelling, dropping, the count of what is kept. In a browser: a flight; a server that delays each tile, or is silent; what is left after `stop` | the tiles of the last view, computed in the test; the nearest tile that was sent |
 | `view`, `scene` | in Node: at each zoom of a dive the lists equal the tiles; a pan changes no list; the fade is 0, then 1; how often a parent is asked for in a deep tree | the dump of `tools/egmap.py` |
 | `links` | shared cases in JSON under `viewer/tests/shared/`, read also by the Rust of #1062; the properties of #73 | a recount by an independent script |
-| `draw` | in both browsers: the ink at a crossing, under one disc and under two; the colour of each region and node, the tints and the widths of the outlines; the entity at each sampled pixel | arithmetic on the fixed list; the dump and `design/system/tokens.css` |
+| `draw` | in both browsers: the ink at a crossing, under one disc and under two; the colour of each region and node, the tints and the widths of the outlines; no label outside the room that the file has for it; the entity at each sampled pixel. Firefox sees no font but the shipped ones there | arithmetic on the fixed list; the dump and `design/system/tokens.css` |
 | `core`, `tools` | in both browsers: the caption, the notices, no frame while nothing changes, the smallest maps | the approved words and the dump |
 | the borders, the built files | the checks of § 4, each with a seeded fault | — |
 
