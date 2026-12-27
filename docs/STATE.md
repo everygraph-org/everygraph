@@ -42,34 +42,33 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **The first lanes run**, each in the worktree that `tools/start.sh --list` names. At most 6
   agents that compile, 4 while a job of the queue holds 24 GB or more; no lane is added while
   less than 12 GB of memory are available, or while `some avg300` of `/proc/pressure/cpu` stays
-  above 25 %. The order of the merges: #1080, #1098, part 2 of #1049; #1081, then #1086.
+  above 25 %. The order of the merges: #1080, #1098, part 2 of #1049; #1086 when it is ready.
   - #1088 is merged and #1038 closed: SSSP, k-core, triangles in blocks, strong components.
     One `matrix validation --ops` after #1080 covers both (`docs/checks.md`).
   - #316, #1080: the tables of communities and the tasks handed out one at a time, a general rule
-    in `par.rs`. The fixes of the 4 must-fix are in, and the reviewer reads them. `gate.yml` on the
-    branch says that the components are 7 to 10 % faster than `dev`, which answers #1096 (the
-    nightly run after the merge closes it). The size of a table (2^16 or 2^17 slots) is decided by
-    `lane316/s5b.txt`, by the rule written in its script; then only the ADR and the merge are left.
+    in `par.rs`. The first 4 must-fix are met. Their check found one more: `Build::count` can
+    lose the error of a task, and the quotient graph is then wrong with nothing said (a read that
+    fails once, or more than 16 threads in a tight budget). The author repairs it; then the same
+    reviewer reads it. The size of a table stays 2^16 slots (ADR 0015).
   - #1049, draft #1078: the codec and the builders of the short lists are approved. The author
     writes part 2 (the edge map, the planner, the read-ahead); before it the files that they build
     do not open. It merges `dev` again after #1080 and after #1098.
-  - #69, #1081: the builder and the format 0.2, in the fix round: 1 must-fix (a region too small
-    gets the disc of its parent). The 21 GB of a fuzz were the reviewer's own test, not the
-    builder, which never passed its plan in 96 builds.
-  - #71, draft #1086: the drawing (`71-drawing-02`) is approved at 3cefab942; the reviewer checks
-    the fixes up to f9b0f250d. It enters #1086 when #1081 is in.
+  - #71, draft #1086: the drawing. The last must-fix (the network that comes back) is repaired by
+    one mechanism, tries after 1, 4 and 16 s (9446d2718), and the reviewer checks it. The author
+    brings the branch up to `dev`, which has the builder and the format 0.2 (#69, closed by #1081).
   - #833 with #837 and #1024, draft #1098: an export read again is the same graph, then the
     words. It takes no new point: what stays open goes to a pull request after part 2 of #1049,
     on the command line, the host and Python only. The independent reviewer had 2 must-fix (graph
-    files older than #1075) and checks the fixes up to f83337bef. The last assertions wait for
-    #1080; then it leaves draft.
+    files older than #1075), and approved their fixes. The last assertions wait for #1080; then it
+    leaves draft, and the coordinator reads what is not in the review.
 - **The quiet window of 27 December is done** (`scratch/window/`): the tables of communities,
   the lists in lines (faster than version 1 everywhere) and the kernels of #1088 are decided.
   Friendster's communities end at 1 thread (985 s) and at 16 (113 s) with the same result.
 - **Red: the nightly comparison of speed on 0142c07d6** (#1096): a counter in a loop on one
   thread, repaired in #1080.
 - **All that runs is under one memory cap** (#1101): `tools/bound.sh LIMIT COMMAND…`, a slice with
-  4/5 of the host's memory. The server of the shared compile cache is a service in it, on the
+  4/5 of the host's memory. On Linux 7.0 the kernel often ends two processes for one (the header
+  of the script): look there before this host changes its kernel. The server of the shared compile cache is a service in it, on the
   lanes' half of the cores. Until 14:40 of 27 December it ran on the queue's half: times taken
   there beside lanes that compiled, before that hour, prove nothing close to 1 (the repeats for
   #1088 are boxes of #670 and #838).
@@ -101,18 +100,16 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   "A release and a freeze"): no release freezes a format or a name. The freeze is #273 and
   #465, when the owner says so, and nothing waits for it; #459 holds the last choices of
   `.egmap` alone. Until then a file of another version is refused with "build it again"
-  (#1023, #69), and no reader of an earlier form stays in the code.
+  (#1023), and no reader of an earlier form stays in the code.
 - **The edges of the map are decided** (the owner, 2026-12-26; #1065, #1066): links have
   levels of detail as nodes have (ADR 0040), and a default or an option is chosen by the
-  rule of ADR 0039. #69 is whole again: its first pull request is the arrays of the edges in
-  `docs/spec/egmap.md` § 5.3 with both readers. #71 has a layer of links for each depth. New:
+  rule of ADR 0039. #71 has a layer of links for each depth. New:
   #1061 (a link as an object), #1062 (a figure without a browser), #1063 (pictures and
   viewers compared) and #1064 (the site), the last two `later`. #312 is a trial inside F4 that
   its close does not wait for.
 - **The content of a tile is decided** (ADR 0043, #1071): from far a region has the names of
   its main members, a tile leaves nothing out, the viewer computes the zoom of a link. The
-  first pull request of #69 writes it in `docs/spec/egmap.md` § 3 to § 5 with the arrays of the
-  edges. The patent note has only facts, and #122 stops nothing.
+  builder follows it (`docs/spec/egmap.md`). The patent note has only facts, and #122 stops nothing.
 - **The preview of the links is approved** (`design/preview/style/links.html`, #1070): of equal
   links the shorter comes first. #73's code starts after #71's; `scratch/links-preview/` has
   the exporter of the page's data.
@@ -124,8 +121,8 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **The long-run queue** (`scratch/longrun/results.txt`): the matrix (validation) on
   1942e1eac ended well (#525). The mutants of the day are test gaps, not defects, each a box
   that the lane of the crate does with its first theme: 185 of `mutants diff 6c5e415cc` in
-  #621, #933, #934, #936 and #941, and 68 of `mutants crate everygraph-map` on 6dfa835ac in #944. `sizes`
-  is green.
+  #621, #933, #934, #936 and #941, and 68 of `mutants crate everygraph-map` on 6dfa835ac in #944. The
+  crate runs again in four parts on the code of #1081. `sizes` is green.
 - **What dies with a session and is made again by the next:** the scheduled tick (every
   hour while code lanes run) and the waits on the queue (one
   that ends when `scratch/longrun/results.txt` has a new line).
@@ -168,7 +165,7 @@ less (#439).
    (`docs/ROADMAP.md`, "The speed themes"): #1050 before #33. Then #1021 with
    #1024, #33 with #1022 and #1023, #874, #1025, #852; then #450.
 3. **The first visible map** beside it: #71 (the map is drawn), which compiles no
-   Rust and waits for no lane, #1047 after #69 and #316, then #302 (after it #1059, one stored form of every result) and
+   Rust and waits for no lane, #1047 after #316, then #302 (after it #1059, one stored form of every result) and
    #722, with the links at every zoom (#73).
 4. **The engine first** (the owner, 2026-12-26): right and inside the memory, then fast from
    common pieces, beside it the algorithms that people look for; then the official
