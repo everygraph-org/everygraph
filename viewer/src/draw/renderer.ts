@@ -2,8 +2,8 @@
 // Draws the lists of a scene with WebGL 2, and says what is at a point. Nothing is only here:
 // a renderer can be thrown away and made again from the scene.
 
-import { DASHED, type Discs, type Lines, type Scene } from "../scene/scene.ts";
-import { scaleOf, zoomIn, type Camera, type Entity, type Pointed, type Size } from "../view/view.ts";
+import type { Discs, Lines, Rings, Scene } from "../scene/scene.ts";
+import { scaleOf, zoomIn, type Camera, type Size } from "../view/view.ts";
 import {
   LINE_FRAGMENT, LINE_POINTS, LINE_VERTEX, MARK_FRAGMENT, MARK_POINTS, MARK_VERTEX, NODE_FRAGMENT, NODE_VERTEX, REGION_FRAGMENT, REGION_VERTEX, RING_FRAGMENT,
   RING_VERTEX, SCREEN_FRAGMENT, SCREEN_VERTEX,
@@ -27,7 +27,7 @@ export interface Frame {
   /** Pixels of the screen in one of CSS. */
   readonly ratio: number;
   readonly colours: Colours;
-  readonly pointer: Pointed | null;
+  readonly rings: Rings;
   /** The lines that are lit with it, above every disc; null for none. */
   readonly lit: Lines | null;
   /** The discs of regions and the lines at half the size, and the first nodes alone. */
@@ -69,6 +69,7 @@ export class Renderer {
   readonly #channels = new Map<string, Channel>();
   #scene: Scene | undefined;
   #lit: Lines | undefined;
+  #rings: Rings | undefined;
   readonly #buffers: { readonly target: WebGLFramebuffer; readonly ground: WebGLTexture; readonly ink: WebGLTexture };
   #bufferSize = "";
   readonly #pickTarget: WebGLFramebuffer;
@@ -109,7 +110,7 @@ export class Renderer {
 
   draw(scene: Scene, frame: Frame): void {
     const gl = this.#gl;
-    const { size, colours, isCoarse, pointer, lit } = frame;
+    const { size, colours, isCoarse, rings, lit } = frame;
     // The buffers of a view larger than a texture have less than its pixels, and the page stretches them.
     const most = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
     const ratio = Math.min(frame.ratio, most / Math.max(size.width, size.height));
@@ -150,7 +151,7 @@ export class Renderer {
     gl.enable(gl.BLEND);
     const { count } = scene.nodes;
     this.#discs("nodes", this.#seen.node, frame, ratio, 0, isCoarse ? Math.min(count, COARSE_NODES) : count);
-    if (pointer !== null && pointer.kind !== "line") this.#ringAround(scene, pointer, frame, ratio);
+    this.#ringsOf(rings, frame, ratio);
   }
 
   /** Gives the context back: a browser has a small number of them, and ends the oldest for one more. */
@@ -217,17 +218,20 @@ export class Renderer {
     for (const at of [3, 4]) gl.disableVertexAttribArray(at);
   }
 
-  #ringAround({ regions, nodes }: Scene, { kind, id }: Entity, frame: Frame, ratio: number): void {
+  #ringsOf(rings: Rings, frame: Frame, ratio: number): void {
+    if (rings.count === 0) return;
     const gl = this.#gl;
-    const discs = kind === "node" ? nodes : regions;
-    const at = discs.id.indexOf(id);
-    if (at < 0) return;
+    if (rings !== this.#rings) {
+      this.#rings = rings;
+      this.#send("rings place", rings.place, 3);
+      this.#send("rings form", rings.form, 3);
+    }
     this.#use(this.#ring, frame, ratio);
-    gl.uniform3fv(this.#ring.at("u_disc"), discs.place.subarray(3 * at, 3 * at + 3));
-    gl.uniform1i(this.#ring.at("u_isNode"), Number(kind === "node"));
-    gl.uniform1i(this.#ring.at("u_isDashed"), discs.look[4 * at + 1]! & DASHED);
     gl.uniform3fv(this.#ring.at("u_ink"), frame.colours.ink);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    this.#channel(0, "rings place", 0);
+    this.#channel(1, "rings form", 0);
+    gl.disableVertexAttribArray(2);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, rings.count);
   }
 
   /** Makes a program the current one, with the view and the colours, of which it takes what it has. */

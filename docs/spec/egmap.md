@@ -533,7 +533,9 @@ that say nothing"). Such an outline is that
 It ends at zoom `z_nodes`, the least `zmin` of the nodes that the region holds, at any depth, and
 the label at quarter `4 · z_nodes`. Before that zoom the region is all that shows of them. So
 where no node is ever drawn (`z_nodes` is 255), as in a summary map, no outline ends. Nor does
-that of any other region, whose label `label_off_px` alone ends.
+that of any other region, whose label `label_off_px` alone ends. The outline of a subcommunity
+says one thing more where lines are drawn: where its bands end. So it stays, without the label, as
+long as a band is there of which both ends are in the view (§ 3.8).
 
 **What a label takes.** Each line, and the count, is 14 pixels high, and the text of a label is as
 wide as the widest of them. Around the text the viewer draws at most **2 pixels** on each side: the
@@ -882,8 +884,18 @@ two nodes are drawn; the 105 and the room do not count for it. Two kinds of band
 
 So each link of the graph has **one mark** at every scale: a line of its own, a band, or none, and
 then it is inside a closed region or left out. In a view, the marks are the lines with both ends
-in it: a disc, or for a node its point, that meets the view. Nothing else depends on the view. So
-a pan changes no line, and going closer takes none away but a band, for its links.
+in it: a disc, or for a node its point, that meets the view; a region of one node counts here as
+that node. Nothing else depends on the view. So a pan changes no line, and going closer takes none
+away but a band, for its links.
+
+**Each end of a line is on something that is drawn**: a node, or the outline of a region. A
+subcommunity keeps its outline for that (§ 3.4). A region of one node has none from the zoom of
+its node on, and the line goes on to the node.
+
+**The links of one node** (under a pointer, or selected) are its row of the adjacency, in full,
+when that has at most **262,144** entries. A node past this bound has no line of its own: its
+region has none either, no band over it gives way, and what the program says is its degree, which
+the tile has.
 
 A pair of two nodes in a region that is no leaf is its own link: it has a line from its first scale
 on, and no scale until which it is there.
@@ -892,7 +904,8 @@ on, and no scale until which it is there.
 pixels from its edge toward the other, from the `open` of the leaf on.
 
 **The form of a line** is that of a curve with one control point, from the centre of `a` to the
-centre of `b`, of which one sees what is outside the discs of the two. With `(dx, dy)` the way
+centre of `b`, of which one sees what is outside the discs of the two: that of a node, or of a
+region of one node, has at most 14 pixels. With `(dx, dy)` the way
 from `(ax, ay)` to `(bx, by)`, the control point `(cx, cy)` is `(ax + bx) / 2 − 2 · s · dy` and
 `(ay + by) / 2 + 2 · s · dx`. So the curve goes as far as `s` times the way from the straight line,
 to the right of it on the screen where `s` is above 0.

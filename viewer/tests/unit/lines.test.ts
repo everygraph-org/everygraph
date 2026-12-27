@@ -7,10 +7,12 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { NEVER, type Tile } from "../../src/format/tile.ts";
 import { everyLine } from "../../src/links/layer.ts";
-import type { Line, LineLayer, Lit } from "../../src/links/line.ts";
+import type { Drawn, Line, LineLayer, Lit } from "../../src/links/line.ts";
 import { tilesOf } from "../../src/load/loader.ts";
+import { ringsFor, sceneOf, type Discs } from "../../src/scene/scene.ts";
 import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
+import { fade, scaleOf, toScreen, type Camera } from "../../src/view/view.ts";
 import { mapFile, OUT } from "./expected.ts";
 import { graphSource, graphTile, type Graph } from "./graph.ts";
 
@@ -33,23 +35,23 @@ async function tilesAt(source: Source, x: number, y: number, zoom: number): Prom
 
 /** Every line of these tiles, once nothing more comes. */
 const linesAt = async (source: Source, tiles: readonly Tile[], zoom: number): Promise<readonly Line[]> =>
-  (await litAt(source, tiles, zoom, null)).lines;
+  (await litAt(source, tiles, zoom, null)).drawn.lines;
 
 /** The same, with what is lit with this under the pointer. */
 async function litAt(
   source: Source, tiles: readonly Tile[], zoom: number, what: Parameters<LineLayer["lit"]>[0],
-): Promise<{ lines: readonly Line[]; lit: Lit | null }> {
+): Promise<{ drawn: Drawn; lit: Lit | null }> {
   let told = Promise.withResolvers<void>();
   const layer = everyLine(source, () => told.resolve());
-  let [lines, lit] = [layer.of(tiles, zoom), layer.lit(what)];
+  let [drawn, lit] = [layer.of(tiles, zoom), layer.lit(what)];
   while (!layer.isSettled) {
     await told.promise;
     told = Promise.withResolvers();
-    [lines, lit] = [layer.of(tiles, zoom), layer.lit(what)];
+    [drawn, lit] = [layer.of(tiles, zoom), layer.lit(what)];
   }
   assert.equal(layer.failure, undefined);
   layer.stop();
-  return { lines, lit };
+  return { drawn, lit };
 }
 
 const nameOf = ({ ends: [a, b] }: Line): string => `${a.kind} ${a.id} - ${b.kind} ${b.id}`;
@@ -96,6 +98,76 @@ test("going closer takes no line away but a band, and that for its links", async
     }
   }
   assert.ok(seen > 0);
+});
+
+/** Checks at each eighth of a zoom around that of a view that no more is there of a line than of what is at each of its ends. */
+async function assertEnds(what: string, source: Source, tiles: readonly Tile[], { x, y, zoom }: Camera): Promise<number> {
+  const parents = await source.values("regions.parent", 0, source.about.regions);
+  const { drawn } = await litAt(source, tiles, zoom, null);
+  const scene = sceneOf(tiles, source.about, (id) => Number(parents[id]), drawn);
+  const placeOf = ({ id }: Discs): Map<number, number> => new Map(Array.from(id, (one, i) => [one, i]));
+  const [regions, nodes] = [placeOf(scene.regions), placeOf(scene.nodes)];
+  // The node of a region of one node, which is there in its place.
+  const homes = new Map(tiles.flatMap(({ nodes: { id, region } }) => Array.from(id, (one, i) => [region[i]!, one] as const)));
+  const nodeAt = (id: number | undefined, at: number): number => (nodes.has(id!) ? fade(at, scene.nodes.zooms[4 * nodes.get(id!)!]!) : 0);
+  let seen = 0;
+  for (let at = zoom - 0.5; at < zoom + 0.5; at += 0.125) {
+    // A line with an end outside the view is not drawn.
+    const isIn = ({ isNode, r, ...end }: Line["ends"][number]): boolean => {
+      const [px, py] = toScreen({ x, y, zoom: at }, SIZE, end.x, end.y);
+      return Math.hypot(Math.max(-px, px - SIZE.width, 0), Math.max(-py, py - SIZE.height, 0)) <= (isNode ? 0 : r * scaleOf(at));
+    };
+    const there = (line: Line): number => (line.ends.every(isIn) ? fade(at, line.first) * (1 - fade(at, line.last)) : 0);
+    const discAt = (id: number): number => {
+      const [zmin, , gone] = scene.regions.zooms.subarray(4 * regions.get(id)!);
+      return fade(at, zmin!) * (1 - fade(at, gone!));
+    };
+    const check = (line: Line, ringOf: (id: number) => number): void => {
+      if (there(line) === 0) return;
+      for (const { kind, id, isNode } of line.ends) {
+        // Of what comes while the outline goes, the two together.
+        const end = kind === "node" ? nodeAt(id, at) : discAt(id) + (isNode ? nodeAt(homes.get(id), at) : ringOf(id));
+        assert.ok(end >= there(line) - 1e-6, `${what}, zoom ${at}: ${nameOf(line)} ends at ${kind} ${id}, of which there is ${end}`);
+      }
+      seen++;
+    };
+    for (const line of drawn.lines) check(line, () => 0);
+    const pointers = [...scene.regions.id.slice(0, 6)].map((id) => ({ kind: "region", id }) as const);
+    for (const pointer of at === zoom ? pointers : []) {
+      const { lit } = await litAt(source, tiles, zoom, pointer);
+      const { place, form } = ringsFor(scene, pointer, lit?.lines ?? []);
+      const rings = new Map(Array.from({ length: form.length / 3 }, (_, i) => [`${place.subarray(3 * i, 3 * i + 3)}`, fade(at, form[3 * i + 2]!)]));
+      for (const line of lit?.lines ?? []) {
+        check(line, (id) => rings.get(`${scene.regions.place.subarray(3 * regions.get(id)!, 3 * regions.get(id)! + 3)}`) ?? 0);
+      }
+    }
+  }
+  return seen;
+}
+
+test("each line ends at something that is drawn, at every zoom, also with a region under the pointer", async () => {
+  let seen = 0;
+  for await (const [name, source] of maps()) {
+    for (let zoom = 0; zoom <= source.about.maxZoom; zoom++) {
+      const [x, y] = zoom % 2 === 0 ? [0.5, 0.5] : [0.4, 0.35];
+      seen += await assertEnds(name, source, await tilesAt(source, x, y, zoom), { x, y, zoom });
+    }
+  }
+  assert.ok(seen > 1000, `${seen} lines`);
+  // Subdivisions that show their nodes from zoom 0, joined by bands that stay for long or for ever; the last one has one node.
+  const size = 9000;
+  const graph: Graph = {
+    nodes: 2 * size + 1, maxZoom: 2, place: (node) => (node === 2 * size ? [0.5, 0.8] : [node < size ? 0.25 : 0.75, 0.4]),
+    regions: [
+      { parent: 0, x: 0.25, y: 0.4, r: 0.2, from: 0, to: size, kind: 1 }, { parent: 0, x: 0.75, y: 0.4, r: 0.2, from: size, to: 2 * size, kind: 1 },
+      { parent: 0, x: 0.5, y: 0.8, r: 0.05, from: 2 * size, to: 2 * size + 1, kind: 1 },
+    ],
+    links: [[0, size], [1, 2 * size], [size, 2 * size]],
+  };
+  const made = graphSource(graph).source;
+  for (let zoom = 0; zoom <= 2; zoom++) {
+    assert.ok(await assertEnds("made", made, [graphTile(graph, [0, 1, size, 2 * size])], { x: 0.5, y: 0.5, zoom }) > 0);
+  }
 });
 
 test("a region has its lines while 262,144 entries say them all, and none with one more", async () => {

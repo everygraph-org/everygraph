@@ -4,12 +4,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NEVER, type Tile } from "../../src/format/tile.ts";
-import { ABOVE, type Line } from "../../src/links/line.ts";
+import { ABOVE, type Drawn, type Line } from "../../src/links/line.ts";
 import { DASH, DASHED, HATCHED, OUTLINE, sceneOf, short, type Discs, type ParentOf, type Scene } from "../../src/scene/scene.ts";
 import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
 import { written } from "../../src/words.ts";
 import { expected, mapFile } from "./expected.ts";
+
+const NO_LINES: Drawn = { lines: [], bandsEnd: new Map() };
 
 type Row = [id: bigint, ...bigint[]];
 interface SaidTile {
@@ -37,7 +39,7 @@ const parentsOf = async (map: Source): Promise<ParentOf> => {
   const parents = await map.values("regions.parent", 0, map.about.regions);
   return (id) => Number(parents[id]);
 };
-const drawnFrom = async (map: Source, tiles: readonly Tile[]): Promise<Scene> => sceneOf(tiles, map.about, await parentsOf(map), []);
+const drawnFrom = async (map: Source, tiles: readonly Tile[]): Promise<Scene> => sceneOf(tiles, map.about, await parentsOf(map), NO_LINES);
 const sceneAt = async (map: Source, z: number): Promise<Scene> => drawnFrom(map, await tilesAt(map, z));
 
 const bits = (values: Float32Array<ArrayBuffer>): number[] => [...new Uint32Array(values.buffer, values.byteOffset, values.length)];
@@ -211,7 +213,7 @@ test("a region opens with the first of what is in it, a region or a node, whethe
   const tile = tileOf([
     { id: 1, zNodes: 7 }, { id: 3, depth: 3, zmin: 5, zNodes: 7 }, { id: 4, depth: 3, zmin: 4, zNodes: 9 }, { id: 5, zNodes: 6 }, { id: 6 },
   ]);
-  const opens = (parentOf: ParentOf) => [...looks(sceneOf([tile], FIGURES, parentOf, []).regions)].map(([id, { open }]) => [id, open]);
+  const opens = (parentOf: ParentOf) => [...looks(sceneOf([tile], FIGURES, parentOf, NO_LINES).regions)].map(([id, { open }]) => [id, open]);
   assert.deepEqual(opens((id) => parents[id]), [[1, 4], [3, 7], [4, 9], [5, 6], [6, NEVER]]);
   // Before the parents are there, what the tile says of the nodes.
   assert.deepEqual(opens(() => undefined), [[1, 7], [3, 7], [4, 9], [5, 6], [6, NEVER]]);
@@ -220,7 +222,7 @@ test("a region opens with the first of what is in it, a region or a node, whethe
 test("a node in a region that is not held has the depth of the nearest one around it, and is a node of that", () => {
   const parents = [0, 0, 1, 2, 0];
   const tile = tileOf([{ id: 1 }, { id: 2, depth: 2 }, { id: 4 }], [{ id: 10, region: 3 }, { id: 11, region: 1 }, { id: 12, region: 4 }]);
-  const scene = sceneOf([tile], FIGURES, (id) => parents[id], []);
+  const scene = sceneOf([tile], FIGURES, (id) => parents[id], NO_LINES);
   assert.deepEqual([...looks(scene.nodes)].map(([id, { depth }]) => [id, depth]), [[10, 2], [11, 1], [12, 1]]);
   assert.equal(looks(scene.regions).get(2)!.outline, OUTLINE.leaf);
 });
@@ -231,7 +233,7 @@ test("an outline is wide at the top, thinner below, and thin where nodes are or 
     { id: 1 }, { id: 2, depth: 2 }, { id: 3, depth: 2 }, { id: 4, depth: 2, kind: 2 }, { id: 5, depth: 2, kind: 3 }, { id: 6, depth: 2, kind: 7 },
     { id: 7, kind: 6 },
   ], [{ id: 10, region: 3 }]);
-  const at = looks(sceneOf([tile], FIGURES, (id) => parents[id], []).regions);
+  const at = looks(sceneOf([tile], FIGURES, (id) => parents[id], NO_LINES).regions);
   const { top, below, leaf, thin } = OUTLINE;
   assert.deepEqual([...at].map(([id, { outline, how }]) => [id, outline, how]), [
     [1, top, 0], [2, below, 0], [3, leaf, 0], [4, thin, HATCHED], [5, thin, HATCHED], [6, thin, HATCHED], [7, top, 0],
@@ -242,7 +244,7 @@ test("a hatched area with an edge at any depth in it opens, and one without stay
   const parents = [0, 0, 1, 0, 3];
   const tile = (degree: number): Tile => tileOf([{ id: 1, kind: 2, zNodes: 0 }, { id: 2, depth: 2 }],
     [{ id: 10, region: 1, degree: 0 }, { id: 11, region: 2, degree }]);
-  const open = (degree: number) => looks(sceneOf([tile(degree)], FIGURES, (id) => parents[id], []).regions).get(1)!.open;
+  const open = (degree: number) => looks(sceneOf([tile(degree)], FIGURES, (id) => parents[id], NO_LINES).regions).get(1)!.open;
   assert.deepEqual([open(1), open(0)], [0, NEVER]);
 });
 
@@ -258,7 +260,7 @@ test("a scene asks for the parent of a region a fixed number of times, however m
     const { regions } = sceneOf([tile], FIGURES, (id) => {
       asked++;
       return parentOf(id);
-    }, []);
+    }, NO_LINES);
     assert.equal(regions.count, many);
     assert.ok(asked <= 2 * many, `${what}: ${asked} times`);
   }
@@ -268,11 +270,11 @@ test("the lines of a depth come after its discs and before those of the next one
   const map = await opened("full");
   const tiles = await tilesAt(map, 2);
   const line = (depth: number): Line => ({
-    ends: [{ kind: "region", id: 1, x: 0.1, y: 0.1, r: 0.1 }, { kind: "node", id: 2, x: 0.6, y: 0.6, r: 0.1 }],
+    ends: [{ kind: "region", id: 1, x: 0.1, y: 0.1, r: 0.1, isNode: false }, { kind: "node", id: 2, x: 0.6, y: 0.6, r: 0.1, isNode: true }],
     bow: 0.1, width: 2, ink: 0.5, depth, first: 0, last: NEVER, marks: ["dot", "head"], isDash: depth === 1, amount: 1n,
   });
   const lines = [line(0), line(1), line(1), line(ABOVE)];
-  const { regions, layers, lines: listed } = sceneOf(tiles, map.about, await parentsOf(map), lines);
+  const { regions, layers, lines: listed } = sceneOf(tiles, map.about, await parentsOf(map), { lines, bandsEnd: new Map() });
   const depth = (disc: number): number => regions.look[4 * disc + 2]!;
   const drawn = layers.flatMap(({ discs, lines }) => [
     ...Array.from({ length: discs[1] - discs[0] }, (_, i) => `disc ${discs[0] + i}`),

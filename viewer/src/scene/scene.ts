@@ -4,8 +4,8 @@
 // and the GPU does the rest.
 
 import { NEVER, type Tile } from "../format/tile.ts";
-import { ABOVE, type End, type Line, type Mark } from "../links/line.ts";
-import type { Disc, Entity } from "../view/view.ts";
+import { ABOVE, type Drawn, type End, type Line, type Mark } from "../links/line.ts";
+import type { Disc, Entity, Pointed } from "../view/view.ts";
 import { written } from "../words.ts";
 
 /** The figures of a map that its drawing needs. */
@@ -33,7 +33,7 @@ export interface Discs {
   /** `x`, `y`, `r`. */
   readonly place: Float32Array<ArrayBuffer>;
   /** The first zoom, the one from which its contents are there, the one from which it is not. */
-  readonly zooms: Uint8Array<ArrayBuffer>;
+  readonly zooms: Float32Array<ArrayBuffer>;
   /** Colour, look, depth, outline. */
   readonly look: Uint8Array<ArrayBuffer>;
 }
@@ -45,8 +45,17 @@ export interface Lines {
   /** Bow, width, ink. */
   readonly form: Float32Array<ArrayBuffer>;
   readonly zooms: Float32Array<ArrayBuffer>;
-  /** Whether each end is a node, whose disc has a largest size on the screen; the mark of each, with `DASH` on the first. */
+  /** Whether each end is drawn as a node, whose disc has a largest size on the screen; the mark of each, with `DASH` on the first. */
   readonly look: Uint8Array<ArrayBuffer>;
+}
+
+/** Rings over the discs: around what is under the pointer, and where a line lit with it ends at a region without an outline. */
+export interface Rings {
+  readonly count: number;
+  /** `x`, `y`, `r`. */
+  readonly place: Float32Array<ArrayBuffer>;
+  /** Whether it is drawn as a node, whether it is dashed, and from which zoom it is there. */
+  readonly form: Float32Array<ArrayBuffer>;
 }
 
 export interface LabelLine {
@@ -109,7 +118,7 @@ interface Contents {
   hasEdges: boolean;
 }
 
-export function sceneOf(tiles: readonly Tile[], map: MapFigures, parentOf: ParentOf, lines: readonly Line[]): Scene {
+export function sceneOf(tiles: readonly Tile[], map: MapFigures, parentOf: ParentOf, { lines, bandsEnd }: Drawn): Scene {
   // An entity has one record in every tile that holds it.
   const byZoom = tiles.toSorted((a, b) => a.z - b.z);
   const regions = joinRegions(byZoom);
@@ -130,15 +139,15 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, parentOf: Paren
     const open = isHatched && holdsNodes && !hasEdges ? NEVER : from;
     discs.id[i] = id;
     discs.place.set([x, y, r], 3 * i);
-    discs.zooms.set([zmin, open, endOf(region, map)], 4 * i);
+    discs.zooms.set([zmin, open, endOf(region, map, bandsEnd.get(id) ?? 0)], 4 * i);
     discs.look.set([
       tile.regions.colour[row]!,
       (kind === SUBCOMMUNITY ? DASHED : 0) | (isHatched ? HATCHED : 0), depth, outline,
     ], 4 * i);
-    const lines = said.get(id);
-    if (lines === undefined) continue;
+    const name = said.get(id);
+    if (name === undefined) continue;
     labels.push({
-      kind: "region", id, x, y, r, lines, count: written(region.nodes), atEdge: tile.regions.zTop[row]!,
+      kind: "region", id, x, y, r, lines: name, count: written(region.nodes), atEdge: tile.regions.zTop[row]!,
       off: tile.regions.zOff[row]!, hatched: isHatched ? open : 0,
     });
   }
@@ -170,11 +179,13 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, parentOf: Paren
 
 /**
  * The zoom from which a region has no outline, or `NEVER` (docs/spec/egmap.md § 3.4).
- * It is never before the first node, which then says what is there.
+ * It is never before the first node, which then says what is there; nor before `bandsEnd`,
+ * where a line would end at nothing. One node is there itself.
  */
-function endOf({ tile, row, nodes, kind }: Region, map: MapFigures): number {
-  const isSpare = kind === SUBCOMMUNITY || nodes === 1n || nodes === BigInt(map.nodes);
-  return isSpare ? tile.regions.zNodes[row]! : NEVER;
+function endOf({ tile, row, nodes, kind }: Region, map: MapFigures, bandsEnd: number): number {
+  const from = tile.regions.zNodes[row]!;
+  if (nodes === 1n || nodes === BigInt(map.nodes)) return from;
+  return kind === SUBCOMMUNITY ? Math.max(from, bandsEnd) : NEVER;
 }
 
 /** A name of at most 24 characters (docs/spec/egmap.md § 3.4). */
@@ -186,7 +197,7 @@ export function short(name: string): string {
 }
 
 const emptyDiscs = (count: number): Discs => ({
-  count, id: new Uint32Array(count), place: new Float32Array(3 * count), zooms: new Uint8Array(4 * count),
+  count, id: new Uint32Array(count), place: new Float32Array(3 * count), zooms: new Float32Array(4 * count),
   look: new Uint8Array(4 * count),
 });
 
@@ -275,8 +286,27 @@ export function linesFor(list: readonly Line[]): Lines {
     form: new Float32Array(list.flatMap(({ bow, width, ink }) => [bow, width, ink])),
     zooms: new Float32Array(list.flatMap(({ first, last }) => [first, last])),
     look: new Uint8Array(list.flatMap(({ ends, marks: [a, b], isDash }) =>
-      [...ends.map(({ kind }) => Number(kind === "node")), MARKS[a] + (isDash ? DASH : 0), MARKS[b]])),
+      [...ends.map(({ isNode }) => Number(isNode)), MARKS[a] + (isDash ? DASH : 0), MARKS[b]])),
   };
+}
+
+export function ringsFor({ regions, nodes }: Scene, pointer: Pointed | null, lit: readonly Line[]): Rings {
+  const [place, form]: [number[], number[]] = [[], []];
+  const ring = ({ place: places, look }: Discs, i: number, from: number): void => {
+    place.push(...places.subarray(3 * i, 3 * i + 3));
+    form.push(Number(places === nodes.place), look[4 * i + 1]! & DASHED, from);
+  };
+  if (pointer !== null && pointer.kind !== "line") {
+    const discs = pointer.kind === "node" ? nodes : regions;
+    const at = discs.id.indexOf(pointer.id);
+    if (at >= 0) ring(discs, at, 0);
+  }
+  const ends = new Set(lit.flatMap((line) => line.ends.filter(({ isNode }) => !isNode).map(({ id }) => id)));
+  for (const [i, id] of regions.id.entries()) {
+    const gone = regions.zooms[4 * i + 2]!;
+    if (gone < NEVER && ends.has(id) && !(pointer?.kind === "region" && pointer.id === id)) ring(regions, i, gone);
+  }
+  return { count: form.length / 3, place: new Float32Array(place), form: new Float32Array(form) };
 }
 
 /** Discs of a depth, then the lines above them; depths without a line go together. */

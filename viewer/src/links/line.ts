@@ -13,6 +13,8 @@ export interface End {
   readonly x: number;
   readonly y: number;
   readonly r: number;
+  /** A node, or a region of one node, of which that node is what one sees: at most `NODE_PX` large. */
+  readonly isNode: boolean;
 }
 
 /** What a line has at an end: the head is that of an arrow, where more goes in than out. */
@@ -54,10 +56,18 @@ export interface Lit {
   readonly amounts: readonly { readonly at: { readonly x: number; readonly y: number; readonly r: number }; readonly isNode: boolean; readonly text: string }[];
 }
 
+/** What the lines of a view are, as far as it is known now. */
+export interface Drawn {
+  /** Those of one depth together, from the weak to the strong. */
+  readonly lines: readonly Line[];
+  /** Of each region with a band here, the zoom at which its last one is gone: up to it there is something to see where they end. */
+  readonly bandsEnd: ReadonlyMap<number, number>;
+}
+
 /** The lines of one map. A tile has none, so what they come from is read from the map's arrays, and is there later. */
 export interface LineLayer {
-  /** Those of these tiles of a view at this whole zoom, as far as they are known now: those of one depth together, from the weak to the strong. */
-  of(tiles: readonly Tile[], zoom: number): readonly Line[];
+  /** Those of these tiles of a view at this whole zoom. */
+  of(tiles: readonly Tile[], zoom: number): Drawn;
   /** Of the tiles of the last `of`: what is lit with a region, a node or the line between two; null while it is not known. */
   lit(what: Name | readonly [Name, Name] | null): Lit | null;
   /** Whether nothing more comes for the tiles that it was asked for last. */

@@ -51,7 +51,7 @@ layout(location = 1) out vec4 o_ink;
 
 export const REGION_VERTEX = `${HEAD}${VIEW}${COLOUR}
 layout(location = 0) in vec3 a_place;
-layout(location = 1) in uvec4 a_zooms;
+layout(location = 1) in vec4 a_zooms;
 layout(location = 2) in uvec4 a_look;
 uniform int u_first;
 flat out vec3 v_disc;
@@ -72,13 +72,13 @@ void main() {
   v_look = a_look.y;
   v_index = u_first + gl_InstanceID;
 
-  float open = fade(float(a_zooms.y));
-  float gone = fade(float(a_zooms.z));
+  float open = fade(a_zooms.y);
+  float gone = fade(a_zooms.z);
 #ifdef PICK
   // A subdivision whose outline is gone shows it under the pointer.
   if ((a_look.y & 1u) != 0u) gone = 0.0;
 #endif
-  v_colour = vec4(colourOf(a_look), fade(float(a_zooms.x)) * (1.0 - gone));
+  v_colour = vec4(colourOf(a_look), fade(a_zooms.x) * (1.0 - gone));
   // A disc that covers the view has no tint, and is on the way there when little is outside it.
   float rest = clamp(4.0 * (length(abs(c) + u_half) - r) / length(u_half), 0.0, 1.0);
   float width = a_look.w == 0u ? 2.0 : a_look.w == 1u ? 1.5 : a_look.w == 2u ? mix(1.5, 1.0, open) : 1.0;
@@ -147,7 +147,7 @@ layout(location = 0) in vec3 a_from;
 layout(location = 1) in vec3 a_to;
 layout(location = 2) in vec3 a_form;    // bow, width, ink
 layout(location = 3) in vec2 a_zooms;
-layout(location = 4) in uvec4 a_ends;   // whether each is a node; the mark of each, and with the first one, DASH
+layout(location = 4) in uvec4 a_ends;   // whether each is drawn as a node; the mark of each, and with the first one, DASH
 uniform float u_dim;                    // the part of its ink that a line keeps
 
 vec2 p0, p1, p2;
@@ -289,7 +289,7 @@ void main() {
 
 export const NODE_VERTEX = `${HEAD}${VIEW}${COLOUR}
 layout(location = 0) in vec3 a_place;
-layout(location = 1) in uvec4 a_zooms;
+layout(location = 1) in vec4 a_zooms;
 layout(location = 2) in uvec4 a_look;
 uniform int u_first;
 flat out vec4 v_colour;
@@ -307,7 +307,7 @@ void main() {
 #endif
   v_at = (vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0) * reach;
   put(toView(a_place.xy) + v_at);
-  v_colour = vec4(colourOf(a_look), fade(float(a_zooms.x)));
+  v_colour = vec4(colourOf(a_look), fade(a_zooms.x));
   v_canvas = u_canvas;
   v_index = u_first + gl_InstanceID;
 }`;
@@ -339,15 +339,17 @@ void main() {
 #endif
 }`;
 
-/** One ring around what is under the pointer: the disc in pixels, and whether it is dashed. */
+/** A ring over the discs. */
 export const RING_VERTEX = `${HEAD}${VIEW}
-uniform vec3 u_disc;
-uniform bool u_isNode;
+layout(location = 0) in vec3 a_disc;
+layout(location = 1) in vec3 a_form;    // whether it is drawn as a node, whether it is dashed, the first zoom
 flat out vec3 v_disc;
+flat out vec2 v_form;                   // whether it is dashed, how much of it is there
 out vec2 v_at;
 void main() {
-  float r = u_disc.z * u_scale;
-  v_disc = vec3(toView(u_disc.xy), u_isNode ? min(r, ${NODE_PX}.0) + 2.0 : r);
+  float r = a_disc.z * u_scale;
+  v_form = vec2(a_form.y, fade(a_form.z));
+  v_disc = vec3(toView(a_disc.xy), a_form.x > 0.0 ? min(r, ${NODE_PX}.0) + 2.0 : r);
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
   v_at = clamp(v_disc.xy + corner * (v_disc.z + 2.0), -u_half - 1.0, u_half + 1.0);
   put(v_at);
@@ -355,13 +357,13 @@ void main() {
 
 export const RING_FRAGMENT = `${HEAD}${COVER}${DASHES}${OUTSIDE}
 uniform vec3 u_ink;
-uniform bool u_isDashed;
 flat in vec3 v_disc;
+flat in vec2 v_form;
 in vec2 v_at;
 layout(location = 0) out vec4 o_colour;
 void main() {
-  float ring = cover(0.5 - abs(outside(v_at, v_disc))) * (u_isDashed ? dashes(v_at - v_disc.xy, v_disc.z, 1.0) : 1.0);
-  o_colour = vec4(u_ink, 1) * 0.55 * ring;
+  float ring = cover(0.5 - abs(outside(v_at, v_disc))) * (v_form.x > 0.0 ? dashes(v_at - v_disc.xy, v_disc.z, 1.0) : 1.0);
+  o_colour = vec4(u_ink, 1) * 0.55 * ring * v_form.y;
 }`;
 
 /** The two buffers on the screen: the colour of the ink over the ground, by the ink. */

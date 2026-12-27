@@ -15,7 +15,7 @@ import { said } from "./said.ts";
 const SIZE = { width: 900, height: 700 };
 const [CANVAS, INK] = [[0x13, 0x12, 0x10], [0xec, 0xe8, 0xdd]];
 
-const end = (kind: End["kind"], x: number, y: number, r = 0.001, id = 0): End => ({ kind, id, x, y, r });
+const end = (kind: End["kind"], x: number, y: number, r = 0.001, id = 0): End => ({ kind, id, x, y, r, isNode: kind === "node" });
 const line = (a: End, b: End, more: Partial<Line> = {}): Line =>
   ({ ends: [a, b], bow: 0, width: 6, ink: 0.8, depth: 0, first: 0, last: 255, marks: ["none", "none"], isDash: false, amount: 1n, ...more });
 

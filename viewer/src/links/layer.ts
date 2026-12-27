@@ -10,7 +10,7 @@ import { writtenAmount } from "../words.ts";
 import { Amounts, plus, turned, type Joint, type Ways } from "./amounts.ts";
 import { allOpen, contentsOf, linksOf, outerOf, type Contents, type Joined, type Rows } from "./contents.ts";
 import { Known } from "./known.ts";
-import { ABOVE, type End, type Line, type LineLayer, type LineRule, type Lit, type Mark, type Name } from "./line.ts";
+import { ABOVE, type Drawn, type End, type Line, type LineLayer, type LineRule, type Lit, type Mark, type Name } from "./line.ts";
 import { bowOf, LEAST_BOW, LINK_BOW, rank, type Amount } from "./rule.ts";
 import { Tree, type Inside } from "./tree.ts";
 
@@ -91,7 +91,7 @@ function headsOf([there, back]: Ways): readonly [Mark, Mark] {
 export const everyLine: LineRule = (source, changed) => {
   const amounts = Amounts.of(source);
   return amounts === null
-    ? { of: () => [], isSettled: true, isMissing: false, failure: undefined, lit: () => null, retry() {}, stop() {} }
+    ? { of: () => ({ lines: [], bandsEnd: new Map() }), isSettled: true, isMissing: false, failure: undefined, lit: () => null, retry() {}, stop() {} }
     : new Layer(source, amounts, changed);
 };
 
@@ -132,13 +132,13 @@ class Layer implements LineLayer {
     this.#links = links ?? { least: 0, most: 0 };
   }
 
-  of(tiles: readonly Tile[], zoom: number): readonly Line[] {
+  of(tiles: readonly Tile[], zoom: number): Drawn {
     // A line starts to come half a zoom before it is whole.
     const limit = scaleAt(zoom === this.#maxZoom ? zoom + CLOSER : zoom + 1);
     const here = presentIn(tiles);
     const insides = this.#open(here, limit);
     const lines: Line[] = [];
-    const [nodes, untilOf] = [new Map<number, Placed>(), new Map<string, number>()];
+    const [nodes, untilOf, bandsEnd] = [new Map<number, Placed>(), new Map<string, number>(), new Map<number, number>()];
     const groups: Group[] = [];
     for (const inside of insides.values()) {
       const { regions, holders, region: { id }, open } = inside;
@@ -165,6 +165,9 @@ class Layer implements LineLayer {
           until = Math.max(first, linksRoom, this.#allOpenIn(inside, pair));
           if (until <= limit) untilOf.set(`${keys[pair.a]} ${keys[pair.b]}`, until);
         }
+        if (first < until) {
+          for (const { end: { kind, id } } of [a, b]) if (kind === "region") bandsEnd.set(id, Math.max(bandsEnd.get(id) ?? 0, zoomAt(until)));
+        }
         if (first <= limit && first < until) lines.push(this.#line(a, b, pair, { first, until, bow, ink, depth }));
         if (room < Infinity) continue;
         // One end has all its lines. The other one, if it has this link alone, has a dash, from its own side.
@@ -177,7 +180,7 @@ class Layer implements LineLayer {
     for (const known of [this.#insides, this.#groups, this.#allOpen]) known.sweep();
     lines.sort((a, b) => a.depth - b.depth || a.ink - b.ink || a.width - b.width);
     this.#view = { here, insides, nodes, lines, scale: scaleAt(zoom) };
-    return lines;
+    return { lines, bandsEnd };
   }
 
   lit(what: Name | readonly [Name, Name] | null): Lit | null {
@@ -431,7 +434,7 @@ function presentIn(tiles: readonly Tile[]): Here {
   for (const { regions: there, nodes: dots } of tiles) {
     for (const [i, id] of there.id.entries()) {
       regions.set(id, {
-        end: { kind: "region", id, x: there.x[i]!, y: there.y[i]!, r: there.r[i]! },
+        end: { kind: "region", id, x: there.x[i]!, y: there.y[i]!, r: there.r[i]!, isNode: there.nodes[i] === 1n },
         from: scaleAt(there.zmin[i]!), depth: there.depth[i]!, count: Number(there.nodes[i]),
       });
     }
@@ -439,7 +442,7 @@ function presentIn(tiles: readonly Tile[]): Here {
       if (nodes.has(id)) continue;
       const home = dots.region[i]!;
       nodes.set(id, {
-        end: { kind: "node", id, x: dots.x[i]!, y: dots.y[i]!, r: dots.r[i]! }, from: scaleAt(dots.zmin[i]!), depth: ABOVE, home, degree: dots.degree[i]!,
+        end: { kind: "node", id, x: dots.x[i]!, y: dots.y[i]!, r: dots.r[i]!, isNode: true }, from: scaleAt(dots.zmin[i]!), depth: ABOVE, home, degree: dots.degree[i]!,
       });
       nodesIn.set(home, (nodesIn.get(home) ?? 0) + 1);
     }

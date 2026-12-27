@@ -6,11 +6,11 @@ import { forgetWidths, Labels, type LabelPlace, type LabelStyle, type Under } fr
 import { Renderer, type Colours, type Frame, type Rgb } from "../draw/renderer.ts";
 import { CLOSER } from "../format/directory.ts";
 import type { Tile } from "../format/tile.ts";
-import type { Line, LineLayer, LineRule, Lit } from "../links/line.ts";
+import type { Drawn, Line, LineLayer, LineRule, Lit } from "../links/line.ts";
 import { Loader } from "../load/loader.ts";
 import { Parents, readAhead } from "../load/parents.ts";
 import { Tries } from "../load/tries.ts";
-import { linesFor, sceneOf, type Discs, type Lines, type Scene } from "../scene/scene.ts";
+import { linesFor, ringsFor, sceneOf, type Discs, type Lines, type Rings, type Scene } from "../scene/scene.ts";
 import type { Source } from "../source/source.ts";
 import {
   fade, fit, flight, isSameThing, kept, NODE_PX, scaleOf, toScreen, type Camera, type Entity, type Flight, type Limits, type Size,
@@ -99,13 +99,15 @@ export async function showMap(place: HTMLElement, source: Source, options: MapOp
   }
 }
 
+const NO_LINES: Drawn = { lines: [], bandsEnd: new Map() };
+
 const isSame = (a: Camera, b: Camera): boolean => a.x === b.x && a.y === b.y && a.zoom === b.zoom;
 
 const discAt = ({ place }: Discs, i: number) => ({ x: place[3 * i]!, y: place[3 * i + 1]!, r: place[3 * i + 2]! });
 
 /** The discs that zoom 0 shows, which the top tile has; of a map without any, its square. */
 function homeDiscs(source: Source, top: Tile) {
-  const { regions, nodes } = sceneOf([top], source.about, () => undefined, []);
+  const { regions, nodes } = sceneOf([top], source.about, () => undefined, NO_LINES);
   const isThere = ({ zooms }: Discs, i: number): boolean => zooms[4 * i] === 0 && zooms[4 * i + 2]! > 0;
   const discs = [regions, nodes].flatMap((list) =>
     Array.from({ length: list.count }, (_, i) => i).filter((i) => isThere(list, i)).map((i) => discAt(list, i)));
@@ -135,6 +137,8 @@ class DrawnMap implements MapHandle {
   #scene: Scene | null = null;
   /** What is lit with the pointer on this scene; undefined until it is asked for. */
   #lit: (Lit & { readonly list: Lines | null }) | null | undefined;
+  /** The rings over this scene; null until they are asked for. */
+  #rings: Rings | null = null;
   #placed: readonly LabelPlace[] = [];
   #shown: Shown | null = null;
   #flight: { readonly way: Flight; readonly from: number; readonly ms: number } | null = null;
@@ -247,8 +251,8 @@ class DrawnMap implements MapHandle {
       this.#ask();
     }
     if (pointer !== undefined && !isSameThing(pointer, before.pointer)) {
-      this.#lit = undefined;
       this.#state = { ...this.#state, pointer };
+      this.#forgetPointed();
     }
     if (this.#state !== before) this.#draw();
   }
@@ -380,11 +384,17 @@ class DrawnMap implements MapHandle {
   #theScene(): Scene {
     if (this.#scene === null) {
       const { tiles, zoom } = this.#loader.held;
-      this.#scene = sceneOf(tiles, this.source.about, this.#parents.of, this.#links?.of(tiles, zoom) ?? []);
+      this.#scene = sceneOf(tiles, this.source.about, this.#parents.of, this.#links?.of(tiles, zoom) ?? NO_LINES);
       this.#parents.read();
-      this.#lit = undefined;
+      this.#forgetPointed();
     }
     return this.#scene;
+  }
+
+  /** What is drawn for the pointer is to be made again. */
+  #forgetPointed(): void {
+    this.#lit = undefined;
+    this.#rings = null;
   }
 
   /** What is lit with the pointer, from the scene that is there. */
@@ -408,9 +418,11 @@ class DrawnMap implements MapHandle {
   }
 
   #theFrame(isCoarse: boolean): Frame {
+    const lit = this.#theLit()?.list ?? null;
     return {
       camera: this.#state.camera, size: this.#size, ratio: window.devicePixelRatio,
-      colours: this.#colours, pointer: this.#state.pointer, lit: this.#theLit()?.list ?? null, isCoarse,
+      colours: this.#colours, isCoarse, lit,
+      rings: this.#rings ??= ringsFor(this.#theScene(), this.#state.pointer, lit?.list ?? []),
     };
   }
 

@@ -256,7 +256,10 @@ square, whatever a file says (`egmap.md` § 9): the page has one thread for it a
 - **The name of a region ends with its outline,** if not before: for a subdivision, a region of
   one node and one of every node, at the zoom of its first node, which the tile says. So the
   outline goes while the node comes, and a graph that is not empty never has an empty canvas. A
-  pointer over a subdivision brings back the outline alone.
+  pointer over a subdivision brings back the outline alone. That of a subdivision with bands stays
+  until the last of them has given way: the rule of the lines says when, with its lines. Where a
+  line lit by the pointer ends at a region without an outline, that region has a ring, as the one
+  under the pointer.
 - **A line is never wider than its writer counted.** The viewer counts the room of each line by the
   writer's rule (`docs/spec/egmap.md` § 3.4), and draws the line narrower where the browser gives it
   more (the last argument of `fillText`), else it lies on its neighbours. A character that the
@@ -285,7 +288,7 @@ square, whatever a file says (`egmap.md` § 9): the page has one thread for it a
 | 2. | `ink` | the links between nodes of two leaves |
 | 3. | screen | `ground`, with the colour of the ink over it by the value of `ink` |
 | 4. the pointer pass | `ink`, cleared; then screen | the links of what is under the pointer or selected, above the discs; step 3 then takes 30 % of its ink |
-| 5. | screen | nodes, the ring of what is under the pointer; loops (#73), rings of a selection (#72) |
+| 5. | screen | nodes, the rings of what is under the pointer and at the ends of its lines; loops (#73), rings of a selection (#72) |
 | 6. | a 2D canvas above | labels; markers on the border, amounts at the pointer (#73) |
 
 Step 4, the marks at the ends of a line and the dashes of a weak split come with the rule of
@@ -363,7 +366,7 @@ lists.
 The layer of links is tested in #71 with a fixed list of lines, in the place of the rule, and
 with one that comes from an array of the map: the core takes the rule as an argument, and has none
 until #73. The rule gets the source and a function to call. It answers with the lines that it
-knows, says whether more come or why not, and calls when it knows others. A tile has no link
+knows and the zoom at which each region has its last band, says whether more come or why not, and calls when it knows others. A tile has no link
 (`egmap.md` § 3.7), so all it needs is in the arrays, which come later.
 
 ## Evidence
