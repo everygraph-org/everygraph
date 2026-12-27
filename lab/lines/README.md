@@ -9,10 +9,10 @@ exploratory.
 |---|---|
 | `rows.tsv` | One row a turn: graph, kernel, threads, form, turn, milliseconds, instructions and cycles (millions), hash of the result. `query` is a random read of lists; its hash changes with the threads, because each thread has its own reads |
 | `tables.py` | `python3 tables.py rows.tsv`: the tables of the ADR |
-| `sizes.txt` | Index and data of one adjacency, version 1 and lines, on each graph of the matrix; the memory of the index in bits a node |
+| `sizes.txt` | Index and data of one adjacency, version 1 and lines, on each graph of the matrix; the memory of the index in bits a node. The rows of twitter-2010, of its symmetric form and of wdc-host-2012 are in the specification in #1049 |
 | `damage.txt` | The part of the changed bits of the data that give a wrong list with no error |
 | `lines_ref.py` | The format in plain Python. `python3 lines_ref.py example` and `edges` need nothing else |
-| `trial.patch` | The Rust of the trial, on `crates/` at e82b23dbc. `examples/fair.rs` of `everygraph-kernels` is the program |
+| `trial.patch` | The Rust of the trial, on `crates/` at e82b23dbc. `examples/fair.rs` of `everygraph-kernels` is the program: `fair run NAME OUT-LISTS IN-LISTS THREADS KERNELS FORMS SECONDS TURNS ROWS` writes the rows |
 
 `trial.patch` is a trial: its buffers are outside the ledger, it reads 64 bytes past the data,
 and its errors name no node. The code of #1049 is written new. This directory goes when #1049

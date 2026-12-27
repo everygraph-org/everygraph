@@ -95,8 +95,8 @@ https://github.com/everygraph-org/everygraph/issues/1049#issuecomment-8107172738
   on com-orkut: PageRank at 16 threads (+4 %, turns that overlap; −2 % at 32 threads) and a
   random read at 1 thread (+9 %, one turn). There a list takes three misses in a row: line,
   table, record. Two short runs at 6 threads on a busy host, the day before, had com-orkut 9 to
-  14 % slower on PageRank and 21 to 27 % on a random read. The quiet window does not show it,
-  and com-orkut is the graph to measure again. The −73 % on roadNet-CA is against a B that had
+  14 % slower on PageRank and 21 to 27 % on a random read. The quiet window had no run at 6
+  threads, and com-orkut is the graph to measure again. The −73 % on roadNet-CA is against a B that had
   two speeds in this run; against the better one it is about −61 %.
 - **The price in bytes,** of the index and the data of one adjacency, not of a whole file. On
   the graphs above 3 MB: −12.6 % (a path) to +14.3 % (the in-lists of Wikipedia's clicks);
