@@ -18,9 +18,15 @@ import { LocalFile, RemoteFile, type FileBytes } from "./bytes.ts";
 import { Cache } from "./cache.ts";
 import { Shared } from "./shared.ts";
 import type { About, Source } from "./source.ts";
+import { Turns } from "./turns.ts";
 
 /** Index entries read at once: their request costs about what one of a single entry does. */
 const INDEX_PIECE = 1024;
+/**
+ * Chunks and leaves that are read and decoded at once. The file says in how many of them the
+ * answer to one view is, and a file of 2 MiB may have 1,500, of 1 MiB each when decoded.
+ */
+const MOST_AT_ONCE = 8;
 
 /** What is kept beside the tiles: a leaf directory, where some chunks are, or a decoded chunk. */
 type Kept = Place | readonly Span[] | Bytes;
@@ -97,6 +103,7 @@ class StaticMap implements Source {
   readonly #root: Place;
   readonly #tiles: Cache<Tile>;
   readonly #cache: Cache<Kept>;
+  readonly #turns = new Turns(MOST_AT_ONCE);
 
   constructor(file: FileBytes, header: Header, root: Place, about: About, cacheBytes: number) {
     this.about = about;
@@ -148,12 +155,12 @@ class StaticMap implements Source {
 
   #chunk(array: ArrayEntry, i: number, signal: AbortSignal | undefined): Promise<Bytes> {
     const what = `array ${array.name}`;
-    return this.#kept(`${what} chunk ${i}`, async (stop) => {
+    return this.#kept(`${what} chunk ${i}`, (stop) => this.#turns.take(async () => {
       const spans = await this.#index(array, Math.floor(i / INDEX_PIECE), stop);
       const bytes = await this.#item(array, spans[i % INDEX_PIECE]!, `${what} chunk ${i}`, stop);
       checkChunk(array, i, bytes);
       return bytes;
-    }, signal);
+    }, stop), signal);
   }
 
   /** Where the chunks of one piece of the index are. */
@@ -169,8 +176,8 @@ class StaticMap implements Source {
   #leaf(above: Place, i: number, signal: AbortSignal | undefined): Promise<Place> {
     const span = leafSpan(above, i);
     const what = `leaf directory at ${span.offset}`;
-    return this.#kept(what, async (stop) =>
-      readLeaf(await this.#item(this.#header.leaves, span, what, stop), above, i, this.#header), signal);
+    return this.#kept(what, (stop) => this.#turns.take(async () =>
+      readLeaf(await this.#item(this.#header.leaves, span, what, stop), above, i, this.#header), stop), signal);
   }
 
   /** Reads and decodes an item at `at` from the start of `part`. */

@@ -171,6 +171,26 @@ test("a value is found in an array whose index is read in pieces", async (t) => 
   assert.deepEqual(await map.values("regions.name.bytes", count - 1000, count), values.slice(-1000));
 });
 
+test("of 1,000 chunks that are asked for at once, few are read or decoded at one time", async () => {
+  const chunk = gzipSync(new Uint8Array(CAP));
+  const bytes = withArray(mapBytes("grouped.egmap"), "regions.name.bytes", CAP, 1000 * CAP, Array(1000).fill(chunk));
+  let [begun, ended, most] = [0, 0, 0];
+  const file = new Blob([new Uint8Array(bytes)]);
+  const { slice } = file;
+  file.slice = (from, to) => {
+    if (to! - from! === chunk.length) most = Math.max(most, ++begun - ended);
+    return slice.call(file, from, to);
+  };
+  const map = await openMap(file, CACHE);
+  await Promise.all(Array.from({ length: 1000 }, async (_, i) => {
+    assert.deepEqual(await map.values("regions.name.bytes", i * CAP, i * CAP + 1), new Uint8Array(1));
+    ended++;
+  }));
+  assert.equal(begun, 1000);
+  // The next one starts a little before the answer is there.
+  assert.ok(8 <= most && most <= 16, `${most} at one time`);
+});
+
 test("an answer is not read past what was asked for, nor when it is refused", async (t) => {
   // In the place of the browser's, whose stream does not say that it was left.
   let answer: Response;

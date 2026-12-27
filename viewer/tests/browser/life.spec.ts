@@ -175,7 +175,9 @@ test("a map that is stopped gives back its worker, its graphics context and its 
   const before = server.asked.length;
   await viewer.evaluate(() => window.map.set({ camera: { x: 0.8, y: 0.56, zoom: 4 } }, "move"));
   await expect.poll(() => server.asked.length).toBeGreaterThan(before);
-  const isLost = await viewer.evaluate(() => {
+  const isLost = await viewer.evaluate(async () => {
+    // After the picture of the move: while one is on its way, no other is asked for.
+    for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
     const gl = document.querySelector("div")!.shadowRoot!.querySelector<HTMLCanvasElement>("canvas.ground")!.getContext("webgl2")!;
     const { life } = window as unknown as { life: Life };
     window.showing.stop();

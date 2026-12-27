@@ -158,6 +158,9 @@ a `File`. The live engine (#74) is another source with the same three and its ow
 - Those who ask for one thing at once, a tile, a chunk or a joined range, share one load. Each
   leaves by its own signal, at once; the load stops when the last has gone.
 - The source keeps what it decoded: tiles, and apart from them chunks and leaves.
+- **At most 8 chunks and leaves are read and decoded at once;** the others wait for their turn.
+  Where a view finds its values is said by the file, and one of 2 MiB may have 1,500 chunks that
+  decode to 1 MiB each. How many tiles are read at once is said by the size of the screen.
 - A browser decodes all that it was given before the reader can stop it. So the decoder gets
   4 KiB at a time, and only when it asks: they make 4 MiB at most.
 - The metadata has a small JSON reader of its own: `JSON.parse` keeps the last of two equal
@@ -197,6 +200,10 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   tiles name and kept apart from them: a tile gives a depth and no parent. The first of them are
   asked for beside the top tile, which saves one answer of the server or none. A picture does not
   wait for it: without it a region opens with its first node, and with it with its first part.
+  The way up is read to its end before the next picture. A way of more than 255 steps, or a
+  parent that does not come before its child, is damage: the way ends there, and the caption
+  says what it says of a damaged tile. It says so too when the ways of one picture have more than
+  1,048,576 regions beside its own, of which the rest is not read.
 - **The opening has a limit of 30 s,** up to the top tile. A server that is silent for so long
   is said to be. After it nothing has a limit: the caption says "loading", and the map can be
   used.
@@ -233,8 +240,8 @@ square, whatever a file says (`egmap.md` § 9): the page has one thread for it a
   map there, and the places of the file have room from zoom 0 on. Of two labels that would lie on
   each other, the later one in the order of the file's writer is not drawn.
 - **The name of a node** stands below its disc. Up to a quarter that the tile says it may be over
-  the disc instead, on a box in the colour of the canvas, where it may hide nodes without a name. The pointer still reaches
-  them, and the one under it is seen above the box.
+  the disc instead, on a box in the colour of the canvas, where it may hide nodes without a
+  name. The pointer still reaches them, and the one under it is seen above the box.
 - **The filter** (#72) is one value for each instance and a range with soft ends, as a uniform.
 - The 600 nodes of a software renderer are the first by `zmin`, degree, then id; the scene
   returns how many it left out.

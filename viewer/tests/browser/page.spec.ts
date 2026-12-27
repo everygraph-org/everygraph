@@ -351,6 +351,16 @@ test("the view goes with the wheel, a drag, two fingers and a double click", asy
   const after = await state();
   expect(after.camera.zoom).toBeCloseTo(before.camera.zoom + 1, 2);
   close(await under(480, 340), middle, 5e-3);
+
+  // A finger that the system takes away is not down any more: the next one moves the map alone.
+  await fingers("touchStart", [400, 300]);
+  await fingers("touchCancel");
+  await fingers("touchStart", [500, 300]);
+  const held = await under(500, 300);
+  await fingers("touchMove", [560, 330]);
+  await fingers("touchEnd");
+  expect((await state()).camera.zoom).toBe(after.camera.zoom);
+  close(await under(560, 330), held, 5e-3);
 });
 
 test("what is under the pointer gets a ring, and a point of a label is its entity", async ({ viewer, server }) => {
