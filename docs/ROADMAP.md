@@ -188,16 +188,15 @@ of the engine is the ingest, so #1050 and #439 do not slip to the end.
 
 | Lane | Effort | Crates and locks | Speed themes, in order |
 |---|---|---|---|
-| Reading | xhigh for #1049, then high | `everygraph-kernels` (`edge-map`), `everygraph-format` (`eg-format`) | 1. #1049 (short lists). Its measurement and its ADR come first and touch no code of the product; its code waits for #719, and takes the writer of the ingest by path if the bytes change. 2. #438 (scans) with #670 (rounds) |
+| Reading | xhigh for #1049, then high | `everygraph-kernels` (`edge-map`), `everygraph-format` (`eg-format`) | 1. #1049 (short lists, ADR 0042); its code waits for #719 and for #1038, and takes the writer of the ingest by path. 2. #438 (scans) with #670 (rounds) |
 | Kernels, file by file | high | `everygraph-kernels` by path | 1. #1038 (SSSP and k-core) with #838 (components, strong components, triangles), after #719 and before the code of #1049. 2. #1054 (threads and places), after #1049 [`planner`]. 3. #1051 (identifiers walked), when the ingest's lane is in review [`ingest-dict`, and by path `everygraph-cli` and `everygraph-py`] |
 | Ingest | high | as above | 1. #1050 (the input as columns), between #632 and #33. 2. #439 (no step on one thread, and Friendster), after #1049. 3. #1026 (Parquet's speed) |
 | Community | xhigh | as above | 1. #316, which holds the quotient in one pass and the tasks one at a time. 2. After #302: #1052 (the cost of the map tree) [`crates/everygraph-core/src/memory/` by path] |
 | Map | high | `everygraph-map` | 1. #1047 (small graphs), after #69. 2. #1053 (the layout's lanes) |
 
-- **#1049 is an open choice** between new bytes for the short lists and a better reader of
-  today's. Its ADR closes it, by one measurement of both. It is P0 because every operation
-  reads through it. What follows from it: no cursor and no decoded copy for scans with
-  the first, no change of the format with the second.
+- **#1049 is chosen:** new bytes for the index and the short lists (ADR 0042), by one
+  measurement against a better reader of version 1. It is P0 because every operation
+  reads through it. No cursor and no decoded copy for scans are built.
 - **Each theme brings** the count that protects its gain, the same results on the
   determinism grid, and the class of its piece at the end ("How work is accepted").
 
