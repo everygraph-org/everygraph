@@ -2407,6 +2407,11 @@ request holds the command and its output.
   15 % on rmat-20-a570. A peel that takes any graph as one without loops, and goes back when
   it meets one, was tried: with one loop in the last round of roadnet-ca it took 78 % more.
   Hence the record of the file chooses (PR #1088).
+- **`REST` of the strong components** (`kernels/src/scc.rs`). Instructions, 1 thread, raw
+  arrays, rounds alone → the rest by one thread: web-Google with its directions 2,291 →
+  1,219 M, roadnet-ca with 30 % one-way streets 3,674 → 1,758 M, sx-stackoverflow 4,014 →
+  2,196 M; Tarjan alone 250, 311 and 1,452 M. The whole graph, a half and a quarter are
+  equal; at an eighth web-Google takes a round more, 1,651 M (PR #1088).
 - **`RUN_ENTRIES` of a frontier run** (`kernels/src/edge_map/mod.rs`): `frontier` on
   orkut, 300 nodes per call (PR #291).
 - **`TASK_WORDS` of a node set** (`kernels/src/edge_map/node.rs`): 32. One round of BFS
