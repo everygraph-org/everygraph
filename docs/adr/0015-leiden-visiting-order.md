@@ -264,7 +264,10 @@ declares.
 3. *One pass, or two.* The rows are counted before the arrays are made. The count keeps them,
    encoded, while the budget has room for them and for the arrays that they go to, and the
    arrays are decoded from them. At the first task whose rows have no room, it drops them
-   and only counts from there on, and the rows are built again. The quotient graph is the
+   and only counts from there on, and the rows are built again. Whatever else is refused
+   beside the kept rows (a table beyond the first 16, the buffer of a reader, an array) gives
+   them up too, and the step that was refused is made again without them. So the rows refuse
+   no budget that holds two passes, on any number of threads. The quotient graph is the
    same array. For the first quotient graph the room is the bound of the plan, so it is
    built in one pass where the budget holds that bound. For the later ones it is what the
    checkpoint counted: two graphs as large as the first, of which one is being read.
@@ -430,7 +433,10 @@ com-orkut and rmat-20-a570 at 1 and 16 threads) or on a quiet host (the rest).
 is less code, but it is slower than A on every graph, a worker still holds the largest row it
 meets, and that row is one task. *One large table that a worker waits for:* it builds the wide
 rows one after another, and they are 27 % of the first quotient graph's entries on com-orkut
-and 64 % of the second's on com-friendster.
+and 64 % of the second's on com-friendster. *The room of every table reserved before the first
+row is kept:* it does not keep the promise of decision 3, because the buffer of a reader grows
+with the longest list it meets, also on one thread. A count made again costs one more reading
+of the lists, and only in a budget where something was refused.
 
 **Consequences.**
 

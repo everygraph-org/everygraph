@@ -267,10 +267,10 @@ impl Tables {
         if let Some(table) = made.free.pop() {
             return Ok(table);
         }
-        made.count += 1;
-        let bytes = made.count * self.slots * SLOT_BYTES;
+        let bytes = (made.count + 1) * self.slots * SLOT_BYTES;
         let more = bytes.saturating_sub(made.room.bytes());
         made.room.try_grow(more)?;
+        made.count += 1;
         drop(made);
         Ok(SumTable::new(index(self.slots)))
     }
@@ -430,14 +430,16 @@ mod tests {
 
     /// The tables of any number of threads hold what [`bytes_for`] says and what they
     /// reserved, also after rows of more keys than they have room for; and a table more than
-    /// the budget holds is refused before it is made.
+    /// the budget holds is refused before it is made, and made once the budget has its room.
+    /// Kills a refusal that counts the table.
     #[test]
     fn the_tables_of_a_run_take_what_the_plan_counts() {
         for (nodes, entries) in [(9, 40), (5000, 90_000), (1 << 20, 1 << 23)] {
             for threads in [1, 16, 19] {
                 let most = bytes_for(nodes, entries, threads);
-                let budget = Arc::new(Budget::new(most));
-                let memory = Memory::from(Arc::clone(&budget));
+                let one = slots(nodes) * SLOT_BYTES;
+                let memory = Memory::from(Arc::new(Budget::new(most + one)));
+                let other = memory.reserve("other", MemoryKind::Anonymous, one).unwrap();
                 let tables = Tables::new(&memory, u32::try_from(nodes).unwrap(), entries).unwrap();
                 let reserved = || most - memory.available();
                 assert_eq!(reserved(), bytes_for(nodes, entries, 1));
@@ -452,9 +454,13 @@ mod tests {
                 }
                 assert_eq!(reserved(), most, "{nodes} nodes, {threads} threads");
                 assert_eq!(held, most, "{nodes} nodes, {threads} threads");
-                assert!(tables.lend().table().is_err());
+                let mut more = tables.lend();
+                assert!(more.table().is_err());
                 // A table given back is lent again.
                 drop(lent.pop());
+                assert!(more.table().is_ok());
+                assert!(tables.lend().table().is_err());
+                drop(other);
                 assert!(tables.lend().table().is_ok());
             }
         }

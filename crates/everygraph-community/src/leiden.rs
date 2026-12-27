@@ -228,8 +228,8 @@ pub struct LevelStats {
     pub communities: u32,
     /// Heavy nodes visited one at a time after each sweep (fast mode).
     pub heavy: u32,
-    /// How often the rows of the next level's graph were built: once where the budget held
-    /// them twice, else twice; 0 on the last level.
+    /// 1 where the budget held the rows of the next level's graph twice, so that they were
+    /// kept from their count; 2 where they were built again after it; 0 on the last level.
     pub passes: u32,
 }
 

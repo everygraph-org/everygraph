@@ -194,8 +194,7 @@ pub(crate) struct Quotient {
     /// The weight of each entry, in the units of `A` (twice the weight inside a
     /// community on the diagonal).
     weights: EntryWeights,
-    /// How often its rows were built: once where the count kept them ([`Kept`]), else
-    /// twice.
+    /// 1 where the count kept its rows ([`Kept`]), 2 where they were built again after it.
     pub(crate) passes: u32,
 }
 
@@ -331,13 +330,18 @@ struct Kept {
     /// The keys and the sums of each row set aside.
     aside: Vec<(NodeArray<u32>, NodeArray<u64>)>,
     /// The room of the arrays that they go to, until every row is counted.
-    arrays: Vec<Reservation>,
+    arrays: Mutex<Reservation>,
 }
 
-/// What `make` makes: without the rows `kept`, where the budget refuses it beside them.
-fn or_without<T>(kept: &mut Option<Kept>, make: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
-    match make() {
-        Err(Error::Memory(_)) if kept.take().is_some() => make(),
+/// What `make` makes beside the rows `kept`; where the budget refuses it there, what it
+/// makes without them. So the rows never take the room of a table, of a reader's buffer or
+/// of an array that a build without them has.
+fn or_without<T>(
+    kept: &mut Option<Kept>,
+    mut make: impl FnMut(&mut Option<Kept>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    match make(kept) {
+        Err(Error::Memory(_)) if kept.take().is_some() => make(kept),
         made => made,
     }
 }
@@ -470,76 +474,73 @@ impl<'a, 's, 'g, S: Source> Build<'a, 's, 'g, S> {
         let mut degree = array(self.memory, "quotient degrees", count, |_| 0_u32)?;
         let degrees = AtomicU32::from_mut_slice(degree.whole_mut());
         let narrow = self.narrow();
-        // The room of the arrays of so many rows and entries, if the budget has it.
-        let room = |rows, entries| {
-            let bytes = arrays_for(rows, entries, narrow);
-            let kind = MemoryKind::Anonymous;
-            self.memory.reserve("quotient room", kind, bytes).ok()
+        // Takes the room of the arrays of so many rows and entries.
+        let room = |kept: &Kept, rows, entries| {
+            let mut arrays = kept.arrays.lock().unwrap_or_else(PoisonError::into_inner);
+            arrays.try_grow(arrays_for(rows, entries, narrow))
         };
-        let ends = if keep { room(widen(count), 0) } else { None };
-        let full = AtomicBool::new(ends.is_none());
+        let none = Reservation::empty(self.memory, "quotient room", MemoryKind::Anonymous);
+        let mut kept = keep.then(|| Kept {
+            tasks: Vec::new(),
+            aside: Vec::new(),
+            arrays: Mutex::new(none),
+        });
+        kept = kept.filter(|kept| room(kept, widen(count), 0).is_ok());
         let long = |c: usize| self.entries(c) > WHOLE;
-        let tasks = par::map_ranges(self.tasks.len() - 1, NonZeroUsize::MIN, |t| {
-            let cs = self.tasks[t.start]..self.tasks[t.end];
-            for c in cs.clone().filter(|&c| long(c)) {
-                self.tables.set_aside(id(c));
-            }
-            let (mut bytes, mut keys) = (SegVec::new(self.memory, ROWS), 0);
-            self.rows(cs, long, |c, table| {
-                degrees[c].store(id(table.len()), Relaxed);
-                if !full.load(Relaxed) {
+        let aside = or_without(&mut kept, |kept| {
+            let full = AtomicBool::new(false);
+            let tasks = par::map_ranges(self.tasks.len() - 1, NonZeroUsize::MIN, |t| {
+                let cs = self.tasks[t.start]..self.tasks[t.end];
+                for c in cs.clone().filter(|&c| long(c)) {
+                    self.tables.set_aside(id(c));
+                }
+                let kept = || kept.as_ref().filter(|_| !full.load(Relaxed));
+                let (mut bytes, mut keys) = (SegVec::new(self.memory, ROWS), 0);
+                self.rows(cs, long, |c, table| {
+                    degrees[c].store(id(table.len()), Relaxed);
                     keys += widen(table.len());
-                    if encode(table, &mut bytes).is_err() {
+                    if kept().is_some() && encode(table, &mut bytes).is_err() {
                         full.store(true, Relaxed);
                     }
-                }
-                Ok(())
-            })?;
-            let held = if full.load(Relaxed) {
-                None
-            } else {
-                room(0, keys)
-            };
-            if held.is_none() {
-                full.store(true, Relaxed);
-            }
-            Ok(held.map(|held| (bytes, held)))
-        });
-        let tasks: Option<Vec<_>> = tasks.into_iter().collect::<Result<_, Error>>()?;
-        let mut kept = tasks.zip(ends).map(|(tasks, ends)| {
-            let (tasks, mut arrays): (_, Vec<_>) = tasks.into_iter().unzip();
-            arrays.push(ends);
-            let aside = Vec::new();
-            Kept {
-                tasks,
-                aside,
-                arrays,
-            }
-        });
-        let aside = self.tables.aside();
+                    Ok(())
+                })?;
+                let held = kept().is_some_and(|kept| room(kept, 0, keys).is_ok());
+                full.fetch_or(!held, Relaxed);
+                Ok(held.then_some(bytes))
+            });
+            // Before any error is returned: a second count sets its own rows aside.
+            let aside = self.tables.aside();
+            // The errors first: a task without room must not hide that of a later one.
+            let tasks = tasks.into_iter().collect::<Result<Vec<_>, Error>>()?;
+            let tasks: Option<_> = tasks.into_iter().collect();
+            *kept = (kept.take().zip(tasks)).map(|(kept, tasks)| Kept { tasks, ..kept });
+            Ok(aside)
+        })?;
         // No arrays where no row needs them.
         let keys = if aside.is_empty() { 0 } else { count };
-        let shared = or_without(&mut kept, || Shared::new(self.memory, keys, true))?;
-        for &c in aside.iter() {
-            let row = or_without(&mut kept, || self.wide(&shared, c))?;
-            let keys = row.sum()?;
-            degree[c as usize] = id(keys);
-            let fits = kept.as_mut().and_then(|kept| {
-                kept.arrays.push(room(0, widen(keys))?);
-                let targets = array(self.memory, ROWS, keys, |_| 0).ok()?;
-                let sums = array(self.memory, ROWS, keys, |_| 0).ok()?;
-                Some((kept, targets, sums))
-            });
-            if let Some((kept, mut targets, mut sums)) = fits {
+        let shared = or_without(&mut kept, |kept| {
+            let shared = Shared::new(self.memory, keys, true)?;
+            for &c in aside.iter() {
+                let row = self.wide(&shared, c)?;
+                let keys = row.sum()?;
+                degree[c as usize] = id(keys);
+                let Some(kept) = kept else {
+                    row.forget()?;
+                    continue;
+                };
+                room(kept, 0, widen(keys)).map_err(MemoryError::from)?;
+                let mut targets = array(self.memory, ROWS, keys, |_| 0)?;
+                let mut sums = array(self.memory, ROWS, keys, |_| 0)?;
                 row.write(targets.whole_mut(), sums.whole_mut(), |x| x)?;
                 kept.aside.push((targets, sums));
-            } else {
-                kept = None;
-                row.forget()?;
             }
-        }
+            Ok(shared)
+        })?;
         if let Some(kept) = &mut kept {
-            kept.arrays.clear();
+            let arrays = kept.arrays.get_mut();
+            arrays
+                .unwrap_or_else(PoisonError::into_inner)
+                .shrink(u64::MAX);
         }
         Ok(Rows {
             degree,
@@ -703,7 +704,7 @@ pub(crate) fn quotient_with<S: Source>(
     counted(widen(count), entries)?;
     let len = ix(entries);
     // What `counted` says leaves out the rows kept, and may lower the room.
-    let mut q = or_without(&mut rows.kept, || {
+    let mut q = or_without(&mut rows.kept, |_| {
         const WEIGHTS: &str = "quotient weights";
         Ok(Quotient {
             offsets: offsets(memory, "quotient offsets", count, |c| degree[c].into())?,

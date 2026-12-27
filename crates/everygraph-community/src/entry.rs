@@ -223,8 +223,9 @@ fn narrow(c: &Counts) -> bool {
 ///
 /// Each iteration reads the lists of level 0 in local moving (one sweep at least,
 /// [`MAX_SWEEPS`] at most), in refinement, and to build the quotient graph (once or
-/// twice), or for the last level's split and table. A list too wide for a table is read
-/// twice in a sweep and in refinement, and five times more to build the quotient graph.
+/// twice, and once more where a count that keeps rows is refused beside them), or for the
+/// last level's split and table. A list too wide for a table is read twice in a sweep and
+/// in refinement, and six times more to build the quotient graph.
 fn work(args: &Args, c: &Counts) -> Work {
     let (deterministic, cpm) = (args.get(REPEATABLE), cpm(args));
     let iterations = u64::from(args.get(ITERATIONS));
@@ -267,7 +268,7 @@ fn work(args: &Args, c: &Counts) -> Work {
             Pass::scan("strengths", Times::exactly(1)),
             Pass::mixed(
                 "move nodes, refine and merge",
-                Times::Between(3 * per, (sweeps + 3 + again * (sweeps + 6)) * per),
+                Times::Between(3 * per, (sweeps + 4 + again * (sweeps + 7)) * per),
             ),
         ],
     )
@@ -458,6 +459,38 @@ mod tests {
                 assert_eq!((run(most), run(most - 1)), (1, 2));
             }
         }
+    }
+
+    /// The pieces of a row of as many as its entries can have, a short list beside each of
+    /// one entry more than a piece, fit in their term. Kills a term that was not made
+    /// larger when the pieces were made smaller.
+    #[test]
+    fn the_pieces_of_a_row_fit_in_their_term() {
+        let (piece, pairs) = (1 << 13, 200);
+        let long = |v: u32| v < 2 * pairs && v % 2 == 1;
+        let list = |v: u32| if long(v) { 0..piece + 1 } else { 0..1 };
+        let targets: Vec<u32> = (0..=piece).flat_map(list).collect();
+        let mut offsets: Vec<u64> = (0..1).collect();
+        offsets.extend((0..=piece).scan(0, |at, v| {
+            *at += widen(list(v).len());
+            Some(*at)
+        }));
+        let csr = Raw::new(&offsets, &targets).unwrap();
+        let map: Vec<u32> = (0..=piece).map(|_| 0).collect();
+        let budget = Arc::new(Budget::unlimited());
+        let memory = Memory::from(Arc::clone(&budget));
+        EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
+            let d = aggregate::DenseRef {
+                map: &map,
+                count: 1,
+            };
+            aggregate::quotient(&plan, &memory, Weights::Unit, d).map(|_| ())
+        })
+        .unwrap();
+        let purposes = budget.report().purposes;
+        let held = purposes.iter().find(|p| p.purpose == "wide row pieces");
+        let (held, room) = (held.unwrap().peak, pieces(widen(targets.len())));
+        assert!(widen(3 * 24) * u64::from(pairs) <= held && held <= room);
     }
 
     /// Each small term of the level state holds the buffer that it is for: a run that

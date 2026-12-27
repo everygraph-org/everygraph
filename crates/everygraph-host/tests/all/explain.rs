@@ -973,7 +973,7 @@ Plan for communities() on com-orkut.eg
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state  memory  4.2 GB
-  2  find communities     memory  6.9 MB  at most 50 passes
+  2  find communities     memory  6.9 MB  at most 52 passes
 
   stages
     opening                                                     123 MB
