@@ -14,7 +14,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Reservation, widen};
+use everygraph_core::{InsufficientBudget, Memory, MemoryKind, NodeId, Reservation, widen};
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, Batch, FormatError, SLACK};
 use everygraph_host::message;
 use everygraph_host::render::MadeReport;
@@ -103,7 +103,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let limits = (budget, machine.total());
     let graph = graph::open(path, &memory, limits)?;
     let nodes = Nodes::new(graph::dictionary(&graph, path, &memory, limits)?);
-    names_are_text(&graph, path)?;
+    names_are_text(&graph, &nodes, path)?;
     let left_out = graph.edge_columns();
     if topology {
         let _ = writeln!(
@@ -194,6 +194,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
 /// them: a table holds text in UTF-8, and two such names could be written as one.
 fn names_are_text<S: everygraph_core::ByteSource + Sync>(
     graph: &Graph<S>,
+    nodes: &Nodes<'_, everygraph_format::container::Section<'_, S>>,
     path: &Path,
 ) -> Result<(), Failure> {
     let record = (graph.container().read_provenance(PROVENANCE))
@@ -201,8 +202,24 @@ fn names_are_text<S: everygraph_core::ByteSource + Sync>(
     if (record.parameters.get("counts.not_utf8")).is_none_or(|n| n == "0") {
         return Ok(());
     }
+    let (mut name, mut first, mut count) = (Vec::new(), None, 0);
+    for id in 0..graph.nodes() {
+        (nodes
+            .dictionary()
+            .normalized_key(NodeId::new(id), &mut name))
+        .map_err(|e| failure::corrupt(path, &e))?;
+        if std::str::from_utf8(&name).is_err() {
+            first.get_or_insert_with(|| name.clone());
+            count += 1;
+        }
+    }
     let input = record.inputs.first().map_or("FILE", |input| &input.name);
-    let message = message::names_not_utf8(&path.display().to_string(), input);
+    let message = message::names_not_utf8(
+        &path.display().to_string(),
+        input,
+        &first.unwrap_or_default(),
+        count,
+    );
     Err(Failure::of(message, failure::USAGE).on_existing_file())
 }
 

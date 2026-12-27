@@ -171,7 +171,7 @@ fn an_export_read_again_is_the_same_graph() {
 #[test]
 fn an_export_of_names_that_are_not_utf_8_is_refused() {
     let dir = dir("export", "not-utf-8");
-    fs::write(dir.join("in.csv"), b"a,b\n\xe9a,\xe8a\n").unwrap();
+    fs::write(dir.join("in.csv"), b"a,b\n\xe9a,\xe8a\n\xe9a,b\n").unwrap();
     ok(&dir, &["ingest", "in.csv", "--out", "g.eg"]);
     for name in ["e.csv", "e.json", "e.arrow", "e.parquet"] {
         let out = run(&dir, &["export", "g.eg", "--out", name]);
@@ -179,7 +179,9 @@ fn an_export_of_names_that_are_not_utf_8_is_refused() {
         let said = stderr(&out);
         assert!(
             said.starts_with(
-                "error: export cannot be done on g.eg.\n\n  Some of its names are not UTF-8"
+                "error: export cannot be done on g.eg.\n\n  2 nodes have a name that is not \
+                 UTF-8, the first \\xe9a. A table holds text in\n  UTF-8, and two such names \
+                 could become one.\n"
             ),
             "{said}"
         );
