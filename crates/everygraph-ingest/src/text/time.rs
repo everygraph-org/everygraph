@@ -37,13 +37,13 @@ pub(super) fn parse(b: &[u8], times: Times) -> Result<i64, ProblemKind> {
             if number.fraction.is_some() {
                 return Err(ProblemKind::FractionOfTime);
             }
-            let magnitude = decimal(number.whole).map_err(|_| ProblemKind::OutsideI64)?;
+            let magnitude = decimal(number.whole).map_err(|_| ProblemKind::TimeOutsideI64)?;
             let value = if number.negative {
                 0_i64.checked_sub_unsigned(magnitude)
             } else {
                 i64::try_from(magnitude).ok()
             };
-            value.ok_or(ProblemKind::OutsideI64)
+            value.ok_or(ProblemKind::TimeOutsideI64)
         }
         (Some(number), Times::Since1970(unit)) => since_1970(number, unit),
         (Some(_), Times::Dates) => Err(ProblemKind::NumberAmongDates),
@@ -267,11 +267,15 @@ mod tests {
             ("19000000", Numbers, Ok(19_000_000)),
             ("-5", Numbers, Ok(-5)),
             ("-9223372036854775808", Numbers, Ok(i64::MIN)),
-            ("9223372036854775808", Numbers, Err(ProblemKind::OutsideI64)),
+            (
+                "9223372036854775808",
+                Numbers,
+                Err(ProblemKind::TimeOutsideI64),
+            ),
             (
                 "99999999999999999999",
                 Numbers,
-                Err(ProblemKind::OutsideI64),
+                Err(ProblemKind::TimeOutsideI64),
             ),
             ("1.0", Numbers, Err(ProblemKind::FractionOfTime)),
             ("2024-03-02", Numbers, Err(ProblemKind::DateAmongNumbers)),

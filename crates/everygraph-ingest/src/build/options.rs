@@ -9,7 +9,7 @@ use super::PARAMETERS;
 #[cfg(doc)]
 use super::{keys, lists};
 use crate::ids;
-use crate::text::{IdType, Layout as TextLayout, OnInvalid, TimeUnit, Times};
+use crate::text::{Layout as TextLayout, OnInvalid, Times};
 
 /// What happens to a row from a node to itself (`docs/spec/graph-semantics.md` § 2.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,26 +119,18 @@ pub fn parameters(graph: &GraphOptions, layout: &TextLayout) -> BTreeMap<String,
         Duplicates::Collapse => "collapse",
         Duplicates::Sum => "sum",
     };
-    let ids = match layout.ids {
-        IdType::String => "string",
-        IdType::Hex => "hex",
-        IdType::Signed => "int64",
-        IdType::Integer | IdType::Auto => "uint64",
-    };
     let times = layout.times.map(|times| match times {
         Times::Numbers => "as written",
         Times::Dates => "dates",
-        Times::Since1970(TimeUnit::Seconds) => "s",
-        Times::Since1970(TimeUnit::Milliseconds) => "ms",
-        Times::Since1970(TimeUnit::Microseconds) => "us",
-        Times::Since1970(TimeUnit::Nanoseconds) => "ns",
+        Times::Since1970(unit) => unit.name(),
     });
     let name = |at: Option<usize>| at.map(|at| layout.column_name(at));
     let values = [
         Some(graph.directed.to_string()),
         Some(self_loops.into()),
         Some(duplicates.into()),
-        Some(ids.into()),
+        // The reader has settled which: never `auto`.
+        Some(layout.ids.name().into()),
         name(Some(layout.source)),
         name(Some(layout.target)),
         name(layout.weight),

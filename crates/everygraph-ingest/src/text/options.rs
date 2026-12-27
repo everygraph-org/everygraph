@@ -132,6 +132,26 @@ pub enum IdType {
 }
 
 impl IdType {
+    /// The types that a caller can ask for, by the names that both surfaces give them.
+    const NAMED: [(&'static str, Self); 4] = [
+        ("auto", Self::Auto),
+        ("uint64", Self::Integer),
+        ("int64", Self::Signed),
+        ("string", Self::String),
+    ];
+
+    /// The type that a caller asks for as `name`.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        (Self::NAMED.into_iter().find(|&(n, _)| n == name)).map(|(_, ids)| ids)
+    }
+
+    /// Its name, as a caller asks for it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        (Self::NAMED.into_iter().find(|&(_, ids)| ids == self)).map_or("hex", |(name, _)| name)
+    }
+
     /// The type of a column of these identifiers, for their dictionary.
     pub(crate) const fn column(self) -> IdColumnType {
         match self {
@@ -156,6 +176,30 @@ pub enum TimeUnit {
 }
 
 impl TimeUnit {
+    const NAMED: [(&'static str, Self); 4] = [
+        ("s", Self::Seconds),
+        ("ms", Self::Milliseconds),
+        ("us", Self::Microseconds),
+        ("ns", Self::Nanoseconds),
+    ];
+
+    /// The unit that a caller asks for as `name`: `s`, `ms`, `us` or `ns`.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        (Self::NAMED.into_iter().find(|&(n, _)| n == name)).map(|(_, unit)| unit)
+    }
+
+    /// Its name, as a caller asks for it.
+    ///
+    /// # Panics
+    ///
+    /// Never: each unit has a name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        let named = Self::NAMED.into_iter().find(|&(_, unit)| unit == self);
+        named.expect("a name for each unit").0
+    }
+
     /// What makes a number of this unit the time that is kept, microseconds or, of
     /// nanoseconds, themselves: a factor, and the decimal places that count.
     pub(crate) const fn scale(self) -> (i64, usize) {

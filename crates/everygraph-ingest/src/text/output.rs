@@ -95,6 +95,8 @@ pub enum ProblemKind {
     DateAmongNumbers,
     /// The field is a number, in a column whose first times are dates.
     NumberAmongDates,
+    /// The time is a whole number that does not fit in an `i64`, and no unit was given.
+    TimeOutsideI64,
     /// The time is too far from 1970 to be held in its unit.
     TimeOutOfRange,
     /// A quoted field does not end on its line.
@@ -158,7 +160,7 @@ impl fmt::Display for Problem {
             ),
             ProblemKind::NotHex => write!(f, "{column} is not a hexadecimal integer"),
             ProblemKind::TooLarge => write!(f, "{column} is larger than {}", u64::MAX),
-            ProblemKind::OutsideI64 => {
+            ProblemKind::OutsideI64 | ProblemKind::TimeOutsideI64 => {
                 write!(f, "{column} is not between {} and {}", i64::MIN, i64::MAX)
             }
             ProblemKind::NotANumber => write!(f, "{column} is not a number"),
