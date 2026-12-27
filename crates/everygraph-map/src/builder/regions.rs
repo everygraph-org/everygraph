@@ -237,23 +237,52 @@ impl<'f, S: ByteSource> StoredMeasure<'f, S> {
             .ok_or_else(|| invalid(format!("no measure of the {counted} is stored")))
     }
 
-    /// The amounts of its part `name`, `count` of `words` words.
+    /// Its part `name`, of `count` amounts of `words` words.
+    fn stored(
+        &self,
+        name: &str,
+        (count, words): (u64, usize),
+    ) -> Result<StoredResult<'f, S>, BuildError> {
+        let part = self.file.result_part(&self.root, name)?;
+        let part = part.filter(|p| p.value_type() == u64::TYPE);
+        let part = part.filter(|p| Some(p.len()) == count.checked_mul(widen(words)));
+        part.ok_or_else(|| invalid("a stored measure of another map tree or column"))
+    }
+
+    /// The amounts of its part `name`, `count` of `words` words, to read forwards.
     fn part(
         &self,
         name: &str,
         (count, words): (u64, usize),
         memory: &Memory,
     ) -> Result<Column<'f, S>, BuildError> {
-        let part = self.file.result_part(&self.root, name)?;
-        let part = part.filter(|p| p.value_type() == u64::TYPE);
-        let part = part.filter(|p| Some(p.len()) == count.checked_mul(widen(words)));
         Ok(Column {
-            part: part.ok_or_else(|| invalid("a stored measure of another map tree or column"))?,
+            part: self.stored(name, (count, words))?,
             words,
             read: 0,
             piece: SegVec::new(memory, "map measures"),
             used: 0,
         })
+    }
+
+    /// Calls `f` with what joins each region to the others, by id, of a measure whose amounts
+    /// have one word.
+    pub(super) fn outside(&self, f: &mut dyn FnMut(u64)) -> Result<(), BuildError> {
+        const PIECE: usize = 1024;
+        let parts = self.parts[0][1..].iter();
+        let parts = parts.map(|name| self.stored(name, (self.regions, 1)));
+        let parts = parts.collect::<Result<Vec<_>, _>>()?;
+        for from in (0..self.regions).step_by(PIECE) {
+            let len = usize::try_from(self.regions - from).map_or(PIECE, |l| l.min(PIECE));
+            let (mut sums, mut room) = ([0_u64; PIECE], [0; PIECE]);
+            for part in &parts {
+                part.read(from, &mut room[..len])?;
+                let sums = sums.iter_mut().zip(&room);
+                sums.for_each(|(sum, x)| *sum = sum.saturating_add(*x));
+            }
+            sums[..len].iter().for_each(|&sum| f(sum));
+        }
+        Ok(())
     }
 
     /// The parts of the pairs, in the order of `matrix.pairs`: of a directed graph those from

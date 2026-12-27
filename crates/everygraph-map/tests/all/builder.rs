@@ -3,19 +3,26 @@
 //! The builder of a map file (#69, ADR 0018).
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 use everygraph_community::map::measure::{self, Counted};
-use everygraph_community::map::{self, MapOptions, StoredMap};
+use everygraph_community::map::{self, MapOptions, StoredMap, SuperLevel};
 use everygraph_community::{Options, leiden};
-use everygraph_core::{ByteSource, Memory, MemorySource};
+use everygraph_core::{
+    Budget, ByteSource, InsufficientBudget, Memory, MemoryAccountant, MemoryError, MemoryKind,
+    MemorySource, par,
+};
 use everygraph_format::adjacency::{AdjacencyIndex, IndexBuilder, append_record, encode_events};
 use everygraph_format::columns::{self, ColumnSpec, ColumnType, write_column};
 use everygraph_format::container::{Container, Kind, Provenance, ResultKey, Writer};
 use everygraph_format::identity;
+use everygraph_io::faults::{FaultPlan, Faults, Faulty};
 use everygraph_kernels::edge_map::Settings;
-use everygraph_map::builder::{LeftOut, Plan, Request, build};
+use everygraph_map::builder::{BuildError, LeftOut, Plan, Request, build};
 use everygraph_map::egmap::{
     EgmapError, Line, MapReader, MeasureKind, Metadata, Region, RegionKind, Tile,
 };
@@ -217,16 +224,30 @@ impl Mapped {
         }
     }
 
-    /// Its map with the measures `which`, by their places in [`measures`].
-    fn map(&self, which: &[usize], memory: &Memory) -> (Vec<u8>, Vec<LeftOut>) {
+    /// Calls `f` with the request for its map with the measures `which`, by their places in
+    /// [`measures`].
+    fn asked<R>(
+        &self,
+        which: &[usize],
+        f: impl FnOnce(&Request<'_, &MemorySource<&[u8]>>) -> R,
+    ) -> R {
+        self.asked_of(&MemorySource::new(&self.bytes[..]), which, f)
+    }
+
+    /// As [`asked`](Self::asked), with the graph file `source`.
+    fn asked_of<S: ByteSource, R>(
+        &self,
+        source: &S,
+        which: &[usize],
+        f: impl FnOnce(&Request<'_, &S>) -> R,
+    ) -> R {
         let counted: Vec<Counted> = which.iter().map(|&k| self.counted[k].clone()).collect();
-        let held = MemorySource::new(&self.bytes[..]);
-        let file = Container::open(&held).unwrap();
+        let file = Container::open(source).unwrap();
         let index = file.section("adjacency.out.index").unwrap();
         let mut bytes = vec![0; index.len() as usize];
         index.read_at(0, &mut bytes).unwrap();
         let lists = AdjacencyIndex::parse(&bytes).unwrap();
-        let request = Request {
+        f(&Request {
             file: &file,
             lists: &lists,
             tree: &self.tree,
@@ -240,11 +261,18 @@ impl Mapped {
             attribution: "a test",
             engine: "everygraph test",
             seed: 7,
-        };
-        let plan = Plan::new(&request, memory, 1).unwrap();
-        let mut sink = Mem::new(Vec::new());
-        let left = build(&request, memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
-        (sink.into_inner(), left)
+            stop: &|| false,
+        })
+    }
+
+    /// Its map with the measures `which`, with all in memory.
+    fn map(&self, which: &[usize], memory: &Memory) -> (Vec<u8>, Vec<LeftOut>) {
+        self.asked(which, |request| {
+            let plan = Plan::new(request, memory, 1).unwrap();
+            let mut sink = Mem::new(Vec::new());
+            let left = build(request, memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
+            (sink.into_inner(), left)
+        })
     }
 
     /// The map that the specification gives for the discs that `file` has, with the measures
@@ -507,6 +535,17 @@ fn graphs(directed: bool) -> Vec<(String, Mapped)> {
             ),
         ),
     ];
+    // Twelve parts of the graph, of two communities each: more super regions than a parent has
+    // children, so an aggregate holds some of them.
+    let part = |c: u32| (0..10).map(move |v| (10 * c + v, 10 * c + (v + 1) % 10, 1));
+    let rows: Vec<_> = (0..12).flat_map(part).collect();
+    let many = MapOptions {
+        fan_out: 2..=4,
+        super_level: SuperLevel::Always,
+        ..small.clone()
+    };
+    let partition = (0..120).map(|v| v / 5).collect();
+    out.push(("parts".into(), of(120, &rows, Some(partition), &many)));
     for (seed, n, rows) in [(1, 40, 90), (2, 120, 200), (3, 200, 500)] {
         let rows = random(n, rows, seed);
         out.push((format!("random {n}"), of(n, &rows, None, &small)));
@@ -516,6 +555,9 @@ fn graphs(directed: bool) -> Vec<(String, Mapped)> {
 
 #[test]
 fn a_map_is_what_the_specification_gives() {
+    const SUPER: u8 = RegionKind::Super.code();
+    const AGGREGATE: u8 = RegionKind::Aggregate.code();
+    let mut folded = 0;
     for directed in [false, true] {
         for (name, m) in graphs(directed) {
             let all: [&'static [usize]; 4] = [&[1], &[1, 2], &[0, 1, 2, 3, 4], &[4, 1, 2]];
@@ -533,10 +575,17 @@ fn a_map_is_what_the_specification_gives() {
                 };
                 let expected = m.expected(&file, all);
                 same(&name, &file, &expected);
+                let kinds = open(file.clone()).unwrap();
+                let [kinds, parents] =
+                    ["kind", "parent"].map(|a| read_array(&kinds, &format!("regions.{a}")));
+                folded += (parents.chunks(4).zip(&kinds))
+                    .filter(|&(p, &k)| [k, kinds[p[0] as usize]] == [SUPER, AGGREGATE])
+                    .count();
                 found.unwrap_or_else(|e| panic!("{name}: {e}"));
             }
         }
     }
+    assert!(folded > 0, "no aggregate of super regions");
 }
 
 /// The same on random graphs, whose maps have what the small ones have not: aggregates, tiles
@@ -611,5 +660,331 @@ fn a_count_that_is_off_by_one_is_found() {
         let said = recounted("off-by-one", &[(bad, &m.bytes)]).unwrap();
         let said = said.unwrap_err();
         assert!(said.contains("measures.m1.links"), "{said}");
+    }
+}
+
+/// Neither the ranges that the rows and the tiles are cut into, nor the scratch space, nor the
+/// threads show in the file.
+#[test]
+fn ranges_scratch_and_threads_change_no_byte() {
+    for directed in [false, true] {
+        for (name, m) in graphs(directed) {
+            for which in [&[1][..], &[4, 1, 2, 3]] {
+                let (whole, left) = m.map(which, &Memory::unlimited());
+                // A range for each row, a few, and one.
+                for (bytes, threads) in [(1, 1), (1, 4), (3000, 1), (3000, 16), (1 << 30, 4)] {
+                    let mut scratch = Mem::new(Vec::new());
+                    let built = m.asked(which, |request| {
+                        let memory = Memory::unlimited();
+                        let mut plan = Plan::new(request, &memory, threads).unwrap();
+                        assert_eq!((plan.scratch, plan.ranges), (0, 1), "{name}");
+                        plan.scratch = u64::MAX;
+                        for stage in &mut plan.stages {
+                            stage.part = stage.part.min(bytes);
+                        }
+                        let mut sink = Mem::new(Vec::new());
+                        let threads = NonZeroUsize::new(threads).unwrap();
+                        let made = par::with_threads(threads, || {
+                            build(request, &memory, &plan, &mut sink, Some(&mut scratch)).unwrap()
+                        });
+                        (sink.into_inner(), made.unwrap())
+                    });
+                    let what = format!("{name}, directed {directed}, {bytes} bytes, {threads}");
+                    assert!(built.0 == whole && built.1 == left, "{what}");
+                    let rows = m.graph.pairs.iter().any(|p| p.u != p.v);
+                    assert_eq!(!scratch.is_empty(), rows, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// The least budget of the map that `request` asks for.
+fn least<S: ByteSource + Sync>(request: &Request<'_, S>, workers: usize) -> u64 {
+    match Plan::new(request, &Memory::from(Arc::new(Budget::new(0))), workers) {
+        Err(BuildError::Memory(MemoryError::Budget(InsufficientBudget {
+            purpose: "map",
+            needed,
+            ..
+        }))) => needed,
+        other => panic!("a refusal that names the least: {other:?}"),
+    }
+}
+
+/// A graph whose links do not fit the least memory: the plan cuts them, and one byte less than
+/// the least is refused before anything is held or written.
+#[test]
+fn a_build_stays_within_its_plan_and_its_budget() {
+    let n = tier().pick(4_000, 8_000, 40_000);
+    let rows = random(n, 80 * n, 11);
+    let partition: Vec<_> = (0..n).map(|v| v % 40).collect();
+    for (directed, which) in [(false, &[1][..]), (true, &[4, 1, 2])] {
+        let graph = Graph::new(n, directed, &rows);
+        let m = Mapped::new(graph, Some(partition.clone()), &MapOptions::default());
+        let (whole, _) = m.map(which, &Memory::unlimited());
+        for workers in [1, 4] {
+            m.asked(which, |request| {
+                let least = least(request, workers);
+                let tight = Memory::from(Arc::new(Budget::new(least - 1)));
+                Plan::new(request, &tight, workers).unwrap_err();
+                for budget in [least, least + 300_000, u64::MAX] {
+                    let ledger = Arc::new(Budget::new(budget));
+                    let memory = Memory::from(ledger.clone());
+                    let plan = Plan::new(request, &memory, workers).unwrap();
+                    let what = format!("directed {directed}, {workers} threads: {plan:?}");
+                    assert_eq!(ledger.peak(), 0, "{what}");
+                    assert!(plan.peak() <= budget, "{what}");
+                    let (mut sink, mut scratch) = (Mem::new(vec![]), Mem::new(vec![]));
+                    let threads = NonZeroUsize::new(workers).unwrap();
+                    let made = par::with_threads(threads, || {
+                        build(request, &memory, &plan, &mut sink, Some(&mut scratch))
+                    });
+                    made.unwrap().unwrap_or_else(|e| panic!("{e}: {what}"));
+                    assert!(ledger.peak() <= plan.peak(), "{}: {what}", ledger.peak());
+                    assert_eq!(ledger.used(), 0, "{what}");
+                    let tight = budget < u64::MAX;
+                    assert_eq!([plan.ranges > 1, scratch.len() > 0], [tight; 2], "{what}");
+                    assert!(scratch.len() <= plan.scratch, "{}: {what}", scratch.len());
+                    assert!(sink.into_inner() == whole, "{what}");
+                }
+            });
+        }
+    }
+}
+
+/// A build through a scratch space, whose operations and those of the map `faults` counts: what
+/// it gives, and what is in the map file then.
+fn faulty<S: ByteSource + Sync>(
+    request: &Request<'_, S>,
+    faults: &Arc<Faults>,
+) -> (Result<Vec<LeftOut>, BuildError>, Vec<u8>) {
+    let memory = Memory::unlimited();
+    let mut plan = Plan::new(request, &memory, 1).unwrap();
+    plan.scratch = u64::MAX;
+    plan.stages[1].part = 5000;
+    let [mut sink, mut scratch] =
+        [0; 2].map(|_| Faulty::sharing(Mem::new(Vec::new()), Arc::clone(faults)));
+    let made = build(request, &memory, &plan, &mut sink, Some(&mut scratch));
+    (made, sink.into_inner().into_inner())
+}
+
+/// A stop at any point, and a write or a read that fails in the map, the scratch space or the
+/// graph, is an error, and what it leaves is no map; then a build gives the whole one.
+#[test]
+fn a_stop_or_a_failure_at_any_point_leaves_no_map() {
+    let m = Mapped::new(Graph::new(60, true, &random(60, 150, 5)), None, &small());
+    let which = &[4, 1][..];
+    let (whole, _) = m.map(which, &Memory::unlimited());
+
+    let asks = AtomicU64::new(0);
+    let never = AtomicU64::new(u64::MAX);
+    let stopped = |at: &AtomicU64| {
+        m.asked(which, |request| {
+            let stop = || asks.fetch_add(1, Relaxed) >= at.load(Relaxed);
+            let request = Request {
+                stop: &stop,
+                ..*request
+            };
+            faulty(&request, &Faults::new(FaultPlan::NONE))
+        })
+    };
+    assert!(stopped(&never).1 == whole);
+    let all = asks.load(Relaxed);
+    assert!(all > 100, "{all} times");
+    for at in 0..all {
+        asks.store(0, Relaxed);
+        let (made, left) = stopped(&AtomicU64::new(at));
+        assert!(matches!(made, Err(BuildError::Stopped)), "{at}: {made:?}");
+        assert_eq!(asks.load(Relaxed), at + 1, "it goes on after a stop");
+        assert!(open(left).is_err(), "a map after a stop at {at}");
+    }
+
+    let clean = Faults::new(FaultPlan::NONE);
+    assert!(m.asked(which, |request| faulty(request, &clean)).1 == whole);
+    assert!(clean.ops() > 50, "{} operations", clean.ops());
+    for k in 0..clean.ops() {
+        let faults = Faults::new(FaultPlan::at(k));
+        let (made, left) = m.asked(which, |request| faulty(request, &faults));
+        let failed = matches!(
+            made,
+            Err(BuildError::Map(EgmapError::Write(_) | EgmapError::Read(_)))
+        );
+        assert!(failed, "operation {k}, {:?}: {made:?}", faults.failed());
+        // The last operation makes the head durable, after all that it points to.
+        let last = k + 1 == clean.ops();
+        assert!(last || open(left).is_err(), "a map after a failure at {k}");
+    }
+}
+
+/// A graph file whose bytes are not in memory gives the same map, and a read of it that fails
+/// is an error.
+#[test]
+fn a_graph_that_is_read_gives_the_same_map() {
+    // Each pair once: how often a pair repeats is read from memory.
+    let mut rows = random(300, 900, 5);
+    rows.sort_unstable_by_key(|&(u, v, _)| (u.min(v), u.max(v)));
+    rows.dedup_by_key(|&mut (u, v, _)| (u.min(v), u.max(v)));
+    let m = Mapped::new(Graph::new(300, false, &rows), None, &small());
+    let whole = m.map(&[1], &Memory::unlimited()).0;
+    let built = |faults: &Arc<Faults>, from: u64| {
+        let source = MemorySource::new(&m.bytes[..]);
+        let source = Faulty::sharing(source, Arc::clone(faults));
+        let memory = Memory::unlimited();
+        m.asked_of(&source, &[1], |request| {
+            // The test reads the index itself.
+            assert_eq!(faults.ops(), from);
+            let plan = Plan::new(request, &memory, 1)?;
+            let mut sink = Mem::new(Vec::new());
+            build(request, &memory, &plan, &mut sink, None::<&mut Mem>)?;
+            Ok::<_, BuildError>(sink.into_inner())
+        })
+    };
+    let clean = Faults::new(FaultPlan::NONE);
+    let source = MemorySource::new(&m.bytes[..]);
+    m.asked_of(&Faulty::sharing(source, Arc::clone(&clean)), &[1], |_| ());
+    let from = clean.ops();
+    let clean = Faults::new(FaultPlan::NONE);
+    assert!(built(&clean, from).unwrap() == whole);
+    assert!(clean.ops() > from + 20, "{} reads", clean.ops() - from);
+    for k in from..clean.ops() {
+        let made = built(&Faults::new(FaultPlan::at(k)), from);
+        assert!(
+            matches!(made, Err(BuildError::Graph(_))),
+            "read {k}: {made:?}"
+        );
+    }
+}
+
+/// A sum past its type is found by the build where the stored measure has none: both directions
+/// between two nodes, between two siblings, and between a region and one of its outer row. The
+/// map is then the one without that measure, which the build names.
+#[test]
+fn a_measure_with_a_sum_past_its_type_is_left_out_and_named() {
+    // Its fee is 6 · 10^37, and no sum of the type has 10^38.
+    const HALF: i64 = 1_800_000_000_000_000_000;
+    let nodes = [(0, 1, HALF), (1, 0, HALF), (2, 3, -HALF), (3, 2, -HALF)];
+    let siblings = [(0, 2, HALF), (3, 1, HALF), (0, 4, -HALF), (5, 1, -HALF)];
+    // Nodes 0 to 19 in two parts of one community, 20 in another.
+    let mut outer = vec![
+        (0, 20, HALF),
+        (20, 1, HALF),
+        (10, 20, -HALF),
+        (20, 11, -HALF),
+    ];
+    for part in [0, 10] {
+        let pairs = (part..part + 10).flat_map(|u| (u + 1..part + 10).map(move |v| (u, v, 0)));
+        outer.extend(pairs);
+    }
+    let two = |n: u32| (0..n).map(|v| v / 2).collect::<Vec<_>>();
+    let cases = [
+        ("nodes", 4, &nodes[..], (0..4).collect()),
+        ("siblings", 6, &siblings[..], two(6)),
+        ("outer", 21, &outer[..], (0..21).map(|v| v / 20).collect()),
+    ];
+    for (name, n, rows, partition) in cases {
+        let o = MapOptions {
+            leaf: 10,
+            ..small()
+        };
+        let m = Mapped::new(Graph::new(n, true, rows), Some(partition), &o);
+        let (with, left) = m.map(&[3, 4], &Memory::unlimited());
+        let named = [LeftOut {
+            counted: m.counted[3].clone(),
+            why: "a sum of it is past its type",
+        }];
+        assert_eq!(left, named, "{name}");
+        let (without, left) = m.map(&[4], &Memory::unlimited());
+        assert!(left.is_empty() && with == without, "{name}");
+    }
+}
+
+/// An unlimited ledger that keeps the peaks of each stage of a build, by what the plan counts
+/// each purpose in: the state, the threads, and what the budget cuts. A stage starts with an
+/// array of its own.
+#[derive(Default)]
+struct Stages(Mutex<(usize, [u64; 3], [[u64; 3]; 5])>);
+
+fn counted_in(purpose: &str) -> usize {
+    match purpose {
+        "map threads"
+        | "map chunks"
+        | "map compression"
+        | "map chunk index"
+        | "map measures"
+        | "map outer tables"
+        | "edge-map decode batch" => 1,
+        "map links" | "map amounts" | "map rows" | "map runs" | "map tile pairs"
+        | "map directory" => 2,
+        _ => 0,
+    }
+}
+
+impl MemoryAccountant for Stages {
+    fn try_reserve(
+        &self,
+        purpose: &'static str,
+        _: MemoryKind,
+        bytes: u64,
+    ) -> Result<(), InsufficientBudget> {
+        let (stage, held, peaks) = &mut *self.0.lock().unwrap();
+        *stage = match purpose {
+            "map events" | "map degrees" => 1,
+            "map matrix" => 2,
+            "map discs" => 3,
+            "map tile pairs" => 4,
+            _ => *stage,
+        };
+        held[counted_in(purpose)] += bytes;
+        for (peak, held) in peaks[*stage].iter_mut().zip(held) {
+            *peak = (*peak).max(*held);
+        }
+        Ok(())
+    }
+
+    fn release(&self, purpose: &'static str, _: MemoryKind, bytes: u64) {
+        self.0.lock().unwrap().1[counted_in(purpose)] -= bytes;
+    }
+
+    fn available(&self) -> u64 {
+        u64::MAX
+    }
+}
+
+/// Each stage holds what the plan says, in each of its parts; and the plan counts no array of a
+/// region or a node that is not there. The first tree has more regions than nodes, the second
+/// few.
+#[test]
+fn each_stage_holds_what_the_plan_says() {
+    // The table of the boxes has a power of two of cells: with these nodes, as many as it may.
+    let n = 4 * 1024 + 4;
+    for (leaf, partition) in [(1, None), (n, Some((0..n).map(|v| v / 400).collect()))] {
+        for directed in [false, true] {
+            let rows = random(n, 3 * n, 11);
+            let o = MapOptions { leaf, ..small() };
+            let m = Mapped::new(Graph::new(n, directed, &rows), partition.clone(), &o);
+            let which = if directed { &[4, 2, 1][..] } else { &[1, 2] };
+            let ledger = Arc::new(Stages::default());
+            let (plan, map) = m.asked(which, |request| {
+                let memory = Memory::new(ledger.clone());
+                let plan = Plan::new(request, &memory, 1).unwrap();
+                let mut sink = Mem::new(Vec::new());
+                build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
+                (plan, sink.into_inner())
+            });
+            let regions = open(map).unwrap().info().regions;
+            // An array of 4 bytes a region, or a node, too many is above this.
+            let spare = if leaf == 1 {
+                4 * regions
+            } else {
+                2 * u64::from(n)
+            };
+            let peaks = ledger.0.lock().unwrap().2;
+            for (stage, held) in plan.stages.iter().zip(peaks) {
+                let what = format!("{regions} regions, directed {directed}: {held:?}, {stage:?}");
+                let planned = [stage.state, stage.workers, stage.part];
+                assert!(held.iter().zip(planned).all(|(&h, p)| h <= p), "{what}");
+                assert!(planned[0] - held[0] < spare, "{what}");
+            }
+        }
     }
 }

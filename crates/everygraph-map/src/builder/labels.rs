@@ -18,9 +18,10 @@ use everygraph_core::{Memory, NodeArray, index, par};
 
 use super::frame::{Places, Regions, id};
 use super::links::Degrees;
+use super::runs::locked;
 use super::shown::{RULE, Shown};
 use super::text::{PARTS, count, cut, short, width};
-use super::{BuildError, Name};
+use super::{BuildError, Name, Stop, go_on};
 use crate::array::{array, whole, whole_mut};
 use crate::egmap::RegionKind;
 use crate::egmap::TILE_PX;
@@ -35,6 +36,9 @@ const TOP: f64 = 60.0;
 /// Nodes that a wave looks at, and those of a task.
 const WAVE: usize = 1 << 17;
 const TASK: NonZeroUsize = NonZeroUsize::new(1 << 10).expect("not zero");
+/// Nodes of a block whose order is found together, and the classes of the degrees of one depth.
+pub(super) const BLOCK: usize = 1 << 16;
+pub(super) const CLASSES: usize = u64::BITS as usize + 1;
 /// No entity follows in a cell.
 const END: u32 = u32::MAX;
 
@@ -74,6 +78,7 @@ pub(super) struct Content<'a> {
     /// The map positions of the main members of each region.
     pub(super) main: &'a NodeArray<[u32; MOST]>,
     pub(super) name: &'a Name<'a>,
+    pub(super) stop: &'a Stop<'a>,
 }
 
 impl Content<'_> {
@@ -350,10 +355,6 @@ impl Choice<'_> {
     }
 }
 
-/// The bytes a node that this stage holds: its width twice, its zoom, its place in the order
-/// twice, and its cell.
-pub(super) const PER_NODE: u64 = 4 + 1 + 8 + 4 + 2;
-
 /// The labels of the map of `content`.
 pub(super) fn labels(content: &Content<'_>, memory: &Memory) -> Result<Labels, BuildError> {
     let (regions, shown) = (content.regions, content.shown);
@@ -405,12 +406,14 @@ pub(super) fn labels(content: &Content<'_>, memory: &Memory) -> Result<Labels, B
         scale: 0.0,
     };
     for z in 0..=shown.deepest {
+        go_on(content.stop)?;
         choice.z = z;
         choice.scale = f64::from(TILE_PX) * f64::from(1_u32 << z);
         choice.stay();
         order.iter().for_each(|&g| choice.grow(g as usize));
         order.iter().for_each(|&g| choice.start(g as usize));
         for wave in whole(&nodes).chunks(WAVE) {
+            go_on(content.stop)?;
             let drawn = |p: usize| (NEVER + 1..=NEVER + 1 + z).contains(&choice.labels.nodes[p]);
             let free = par::map_ranges(wave.len(), TASK, |r| {
                 let some = wave[r].iter().copied().filter(|&p| {
@@ -441,17 +444,21 @@ fn name_widths(content: &Content<'_>, memory: &Memory) -> Result<NodeArray<u16>,
     let failed = std::sync::Mutex::new(None);
     par::for_each_chunk_mut(whole_mut(&mut by_id), TASK, |first, chunk| {
         let mut name = String::new();
-        for (w, v) in chunk.iter_mut().zip(first..) {
-            name.clear();
-            if let Err(e) = (content.name)(id(v), &mut name) {
-                super::runs::locked(&failed).get_or_insert(e);
-                return;
+        let mut widths = || {
+            go_on(content.stop)?;
+            for (w, v) in chunk.iter_mut().zip(first..) {
+                name.clear();
+                (content.name)(id(v), &mut name)?;
+                cut(&mut name);
+                *w = width(&short(&name));
             }
-            cut(&mut name);
-            *w = width(&short(&name));
+            Ok(())
+        };
+        if let Err(e) = widths() {
+            locked(&failed).get_or_insert(e);
         }
     });
-    if let Some(e) = super::runs::locked(&failed).take() {
+    if let Some(e) = locked(&failed).take() {
         return Err(e);
     }
     Ok(array(memory, "map names", n, |p| {
@@ -479,13 +486,11 @@ fn line_widths(content: &Content<'_>, memory: &Memory) -> Result<NodeArray<Width
 /// The map positions of the nodes in the order of the labels: the smaller depth of the leaf, the
 /// higher degree, the lower id.
 fn node_order(content: &Content<'_>, memory: &Memory) -> Result<NodeArray<u32>, BuildError> {
-    const BLOCK: usize = 1 << 16;
     let (regions, n) = (content.regions, content.order.len());
     let mut order = array(memory, "map labels", n, |_| 0_u32)?;
     // Buckets by the depth and the bits of the degree, the most first; then each is sorted.
-    let classes = u64::BITS as usize + 1;
     let deepest = regions.depth.iter().copied().max().map_or(0, usize::from);
-    let buckets = NonZeroUsize::new((deepest + 1) * classes).unwrap_or(NonZeroUsize::MIN);
+    let buckets = NonZeroUsize::new((deepest + 1) * CLASSES).unwrap_or(NonZeroUsize::MIN);
     let blocks = n.div_ceil(BLOCK);
     let offsets = par::scatter(
         memory,
@@ -496,7 +501,7 @@ fn node_order(content: &Content<'_>, memory: &Memory) -> Result<NodeArray<u32>, 
             for (p, leaf) in regions.homes(block * BLOCK..n.min((block + 1) * BLOCK)) {
                 let depth = usize::from(regions.depth[leaf]);
                 let class = content.degrees.degree(p).leading_zeros() as usize;
-                sink.push(depth * classes + class, id(p));
+                sink.push(depth * CLASSES + class, id(p));
             }
             Ok::<_, BuildError>(())
         },

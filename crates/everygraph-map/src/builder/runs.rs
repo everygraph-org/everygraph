@@ -10,10 +10,12 @@ use everygraph_core::{ByteSink, Memory, MemoryError, SegVec, widen};
 use super::{BuildError, invalid};
 use crate::egmap::EgmapError;
 
-/// The bytes that a run gathers before it writes them.
+/// The bytes that a thread gathers of a run before it writes them, and the least where there
+/// are many runs.
 pub(super) const BUFFER: usize = 1 << 16;
+pub(super) const LEAST_BUFFER: usize = 1 << 12;
 /// The bytes of a run that are read at once.
-const PIECE: usize = 4 << 20;
+pub(super) const PIECE: usize = 1 << 20;
 
 /// The scratch space: its sink, and how much of it is given away.
 #[derive(Debug)]
@@ -130,6 +132,8 @@ pub(super) fn locked<T: ?Sized>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T>
 pub(super) struct Records {
     memory: Memory,
     record: usize,
+    /// The bytes that are gathered.
+    gathered: usize,
     /// The last of them.
     buffer: SegVec<u8>,
     before: Before,
@@ -150,10 +154,12 @@ impl Records {
         record: usize,
         most: u64,
     ) -> Result<Self, BuildError> {
+        let gathered = Self::gathered(record, most);
         Ok(Self {
             memory: memory.clone(),
             record,
-            buffer: buffer(memory, Self::gathered(record))?,
+            gathered,
+            buffer: buffer(memory, gathered)?,
             before: match scratch {
                 None => Before::Held(Vec::new()),
                 Some(scratch) => Before::Spilled(Run::new(scratch, most * widen(record))),
@@ -161,14 +167,20 @@ impl Records {
         })
     }
 
-    /// The bytes that are gathered of records of `record` bytes.
-    const fn gathered(record: usize) -> usize {
-        BUFFER / record * record
+    /// The bytes that are gathered of at most `most` records of `record` bytes.
+    fn gathered(record: usize, most: u64) -> usize {
+        let all = usize::try_from(most).unwrap_or(usize::MAX);
+        (BUFFER / record).min(all) * record
     }
 
-    /// The most bytes that `most` records of `record` bytes take in memory.
-    pub(super) const fn bytes(record: usize, most: u64) -> u64 {
-        most * record as u64 + 2 * Self::gathered(record) as u64
+    /// The most bytes that at most `most` records of `record` bytes hold beside a scratch
+    /// space, and in memory.
+    pub(super) fn bytes(record: usize, most: u64) -> [u64; 2] {
+        let gathered = widen(Self::gathered(record, most));
+        [
+            gathered,
+            most.saturating_mul(widen(record)).saturating_add(gathered),
+        ]
     }
 
     /// Appends one record; `scratch` is that of [`new`](Self::new).
@@ -177,14 +189,14 @@ impl Records {
         scratch: Option<&mut Scratch<K>>,
         record: &[u8],
     ) -> Result<(), BuildError> {
-        if self.buffer.len() == Self::gathered(self.record) {
+        if self.buffer.len() == self.gathered {
             match (&mut self.before, scratch) {
                 (Before::Spilled(run), Some(scratch)) => {
                     run.append(&Mutex::new(scratch), held(&self.buffer))?;
                     self.buffer.clear();
                 }
                 (Before::Held(pieces), _) => {
-                    let next = buffer(&self.memory, Self::gathered(self.record))?;
+                    let next = buffer(&self.memory, self.gathered)?;
                     pieces.push(std::mem::replace(&mut self.buffer, next));
                 }
                 (Before::Spilled(_), None) => return Err(invalid("no scratch space")),

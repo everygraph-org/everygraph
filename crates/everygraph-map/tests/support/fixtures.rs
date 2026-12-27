@@ -1321,7 +1321,7 @@ fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
         ),
         (
             "super-in-a-community",
-            "a super region under",
+            "a super region in",
             &[(0, Root, 9), (0, Community, 9), (1, Super, 5)],
         ),
         (

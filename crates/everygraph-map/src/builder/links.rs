@@ -4,8 +4,8 @@
 //!
 //! A link is seen from each of its ends as a **record** of the row of that end: the map
 //! position of the neighbour, whether the pair enters the node, and the amounts of the pair.
-//! The rows are cut into ranges of whole rows whose records fit the memory. With one range the
-//! pass puts every record in its row. With more it appends each to the run of its range in the
+//! When they all fit the memory, the pass puts every record in its row. Else the rows are cut into
+//! ranges of whole rows that fit, the pass appends each record to the run of its range in the
 //! scratch space, and the runs are read back one after another. Then the records of a row are
 //! sorted by neighbour, which are different, so neither the threads nor the ranges show in the
 //! file.
@@ -16,21 +16,25 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use everygraph_core::{ByteSink, Memory, NodeArray, SegVec, index, le, par, widen};
-use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, all};
+use everygraph_format::adjacency::AdjacencyIndex;
+use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Node, all};
 
-use super::amounts::{Amounts, Kind};
-use super::runs::{BUFFER, Run, Scratch, buffer, held, locked};
-use super::{BuildError, invalid};
+use super::amounts::{Amounts, Events, Kind};
+use super::frame::id;
+use super::runs::{BUFFER, LEAST_BUFFER, Run, Scratch, buffer, held, locked};
+use super::{BuildError, Stop, go_on, invalid};
 use crate::array::{array, whole, whole_mut};
 use crate::egmap::write::Spooled;
 use crate::egmap::{Element, Ends, MapWriter, Values, Wide};
 
 /// Rows that a task sorts.
 const ROWS: NonZeroUsize = NonZeroUsize::new(64).expect("not zero");
+/// Nodes of which a task reads the degrees.
+const NODES: NonZeroUsize = NonZeroUsize::new(1 << 14).expect("not zero");
 /// Records of a run that a task puts in their rows.
 const RECORDS: NonZeroUsize = NonZeroUsize::new(1 << 14).expect("not zero");
 /// The bytes of an array that are made at once, by [`TASKS`] tasks.
-pub(super) const BATCH: usize = 4 << 20;
+pub(super) const BATCH: usize = 2 << 20;
 const TASKS: usize = 16;
 /// The values of an array that are made at once on one thread.
 pub(super) const VALUES: usize = 1 << 16;
@@ -85,11 +89,30 @@ fn pair_of(cell: u64) -> (bool, usize) {
     (low >> 31 == 1, (low & (u32::MAX >> 1)) as usize)
 }
 
+/// The bytes of a row beside its records: where it starts, and how many it has.
+pub(super) const ROW: u64 = 12;
+
+/// The bytes of a record of `amounts` in a row, and in a run.
+pub(super) fn record_bytes(amounts: &Amounts<'_>, directed: bool) -> (u64, usize) {
+    let pair = 8 * amounts.pair_words();
+    let cell = if narrow(amounts, directed) { 4 } else { 8 };
+    (cell + widen(pair), 8 + usize::from(directed) + pair)
+}
+
+/// Whether a row holds only the neighbours: a [`Cell`] of 4 bytes.
+pub(super) fn narrow(amounts: &Amounts<'_>, directed: bool) -> bool {
+    !directed && amounts.pair_words() == 0
+}
+
 /// The graph as the stage of the links reads it.
 pub(super) struct Lists<'a> {
+    pub(super) index: &'a AdjacencyIndex,
     pub(super) source: &'a Compressed<'a>,
     pub(super) directed: bool,
     pub(super) amounts: &'a Amounts<'a>,
+    pub(super) events: &'a Events<'a>,
+    pub(super) workers: usize,
+    pub(super) stop: &'a Stop<'a>,
     /// The map position of each node.
     pub(super) inverse: &'a [u32],
 }
@@ -227,7 +250,7 @@ impl<'a, C: Cell> Rows<'a, C> {
     }
 
     /// Sorts every row, and gives each node the number of its neighbours.
-    fn sort(&mut self, links: &[AtomicU32]) {
+    fn sort(&mut self, links: &NodeArray<AtomicU32>) {
         let (used, first) = (&self.used, self.range.start);
         let row = |i: usize, row: &mut [C]| {
             let row = &mut row[..used[i].load(Relaxed) as usize];
@@ -398,15 +421,36 @@ pub(super) fn both_ends(one: Option<Ends>, other: Option<Ends>) -> Option<Ends> 
 
 /// An array with a value for each link.
 #[derive(Clone, Copy)]
-enum Column<'k> {
+pub(super) enum Column<'k> {
     Targets,
     Dir,
     /// The amounts of a measure, of the pairs that enter the node of the row or of the others.
     Amounts(&'k Kind, bool),
 }
 
+/// The arrays of the links of a graph with `amounts`, the main measure first, by name.
+pub(super) fn columns<'a>(amounts: &'a Amounts<'_>, directed: bool) -> Vec<(String, Column<'a>)> {
+    let main = &amounts.kinds[0];
+    let mut all = vec![("adjacency.targets".to_owned(), Column::Targets)];
+    if directed {
+        all.push(("adjacency.dir".into(), Column::Dir));
+    }
+    if !main.pair.is_empty() {
+        let ways: &[_] = if directed {
+            &[("links.out", false), ("links.in", true)]
+        } else {
+            &[("links", false)]
+        };
+        let of = |&(name, enters): &(&str, bool)| {
+            (format!("measures.m1.{name}"), Column::Amounts(main, enters))
+        };
+        all.extend(ways.iter().map(of));
+    }
+    all
+}
+
 impl Column<'_> {
-    fn element(self) -> Element {
+    pub(super) fn element(self) -> Element {
         match self {
             Column::Targets => Element::U32,
             Column::Dir => Element::U8,
@@ -424,55 +468,70 @@ pub(super) fn chunk(element: Element) -> u32 {
     }
 }
 
-impl<'a> Lists<'a> {
+impl Lists<'_> {
     /// The most records of the row of each node, by map position: its list, and for a directed
     /// graph the lists that name it, which take a pass of their own.
     pub(super) fn lengths(&self, memory: &Memory) -> Result<Degrees, BuildError> {
         let n = self.inverse.len();
         let links = array(memory, "map degrees", n, |_| AtomicU32::new(0))?;
         let loops = array(memory, "map loops", n.div_ceil(64), |_| AtomicU64::new(0))?;
+        par::for_each_range(n, NODES, |nodes| {
+            let degrees = self.index.degrees(id(nodes.start)..id(nodes.end));
+            for (degree, &p) in degrees.zip(&self.inverse[nodes]) {
+                links[p as usize].store(degree, Relaxed);
+            }
+        });
         if self.directed {
-            self.pass(memory, |plan| {
-                plan.scan((), all, |(): &mut (), (), _, row, _| {
-                    let own = &links[self.inverse[row.node.index()] as usize];
-                    let len = u32::try_from(row.list.len()).unwrap_or(u32::MAX);
-                    let mut fits = own.fetch_add(len, Relaxed).checked_add(len).is_some();
-                    for v in row.list {
-                        let to = &links[self.inverse[v.index()] as usize];
-                        fits &= to.fetch_add(1, Relaxed) < u32::MAX;
+            self.pass(
+                memory,
+                || (),
+                |(), _, _, list| {
+                    let more = |v: &Node<'_>| {
+                        links[self.inverse[v.index()] as usize].fetch_add(1, Relaxed)
+                    };
+                    if list.iter().map(more).any(|before| before == u32::MAX) {
+                        return Err(invalid("a node with 2^32 links or more"));
                     }
-                    if fits {
-                        ControlFlow::Continue(())
-                    } else {
-                        ControlFlow::Break(Error::Invalid("a node with 2^32 links or more"))
-                    }
-                })
-            })?;
-        } else {
-            self.pass(memory, |plan| {
-                plan.vertices((), |(): &mut (), (), _, node, degree| {
-                    links[self.inverse[node.index()] as usize].store(degree, Relaxed);
-                })
-            })?;
+                    Ok(())
+                },
+            )?;
         }
         Ok(Degrees { links, loops })
     }
 
-    fn pass(
+    /// A pass over the lists: calls `body(state, node, first, list)` with each, where `first` is
+    /// its first entry and `state` the thread's, made by `init`, and gives the states back.
+    fn pass<W: Send>(
         &self,
         memory: &Memory,
-        run: impl for<'g> FnOnce(EdgeMap<'a, 'g, Compressed<'a>>) -> Result<(), Error>,
-    ) -> Result<(), BuildError> {
-        Ok(EdgeMap::with(
-            self.source,
-            memory,
-            self.source.settings(),
-            run,
-        )?)
+        init: impl Fn() -> W + Sync,
+        body: impl Fn(&mut W, usize, u64, &[Node<'_>]) -> Result<(), BuildError> + Sync,
+    ) -> Result<Vec<W>, BuildError> {
+        let failed = Mutex::new(None);
+        let settings = self.source.settings();
+        let passed = EdgeMap::with(self.source, memory, settings, |plan| {
+            let (_, states) =
+                plan.scan_keep((), all, &init, |(): &mut (), (), _, row, worker| {
+                    let done = go_on(self.stop).and_then(|()| {
+                        body(worker.scratch, row.node.index(), row.first_entry, row.list)
+                    });
+                    match done {
+                        Ok(()) => ControlFlow::Continue(()),
+                        Err(e) => {
+                            locked(&failed).get_or_insert(e);
+                            ControlFlow::Break(Error::Invalid("the links of a map"))
+                        }
+                    }
+                })?;
+            Ok::<_, Error>(states)
+        });
+        match locked(&failed).take() {
+            Some(e) => Err(e),
+            None => Ok(passed?),
+        }
     }
 
-    /// The pass over the lists: calls `put(state, p, to, enters, pair)` for each record, where
-    /// `state` is the thread's, made by `init`, and gives the states back.
+    /// The pass over the lists that calls `put(state, p, to, enters, pair)` for each record.
     fn records<W: Send>(
         &self,
         memory: &Memory,
@@ -480,107 +539,70 @@ impl<'a> Lists<'a> {
         init: impl Fn() -> W + Sync,
         put: impl Fn(&mut W, u32, u32, bool, &[u64]) -> Result<(), BuildError> + Sync,
     ) -> Result<Vec<W>, BuildError> {
-        let failed = Mutex::new(None);
-        let states = Mutex::new(Vec::new());
-        let passed = self.pass(memory, |plan| {
-            let (_, kept) = plan.scan_keep((), all, &init, |(): &mut (), (), _, row, worker| {
-                let u = row.node.index();
-                let p = self.inverse[u];
-                let done = self
-                    .amounts
-                    .each(row.first_entry, row.list.len(), |i, pair| {
-                        let v = row.list[i].index();
-                        if u == v {
-                            let p = p as usize;
-                            degrees.loops[p / 64].fetch_or(1 << (p % 64), Relaxed);
-                            return Ok(());
-                        }
-                        let q = self.inverse[v];
-                        put(worker.scratch, p, q, false, pair)?;
-                        if self.directed {
-                            put(worker.scratch, q, p, true, pair)?;
-                        }
-                        Ok(())
-                    });
-                match done {
-                    Ok(()) => ControlFlow::Continue(()),
-                    Err(e) => {
-                        locked(&failed).get_or_insert(e);
-                        ControlFlow::Break(Error::Invalid("the links of a map"))
+        self.pass(memory, init, |state, u, first, list| {
+            let p = self.inverse[u];
+            self.amounts
+                .each(self.events, first, list.len(), |i, pair| {
+                    let v = list[i].index();
+                    if u == v {
+                        let p = p as usize;
+                        degrees.loops[p / 64].fetch_or(1 << (p % 64), Relaxed);
+                        return Ok(());
                     }
-                }
-            })?;
-            *locked(&states) = kept;
-            Ok(())
-        });
-        if let Some(e) = locked(&failed).take() {
-            return Err(e);
-        }
-        passed?;
-        Ok(states.into_inner().unwrap_or_default())
+                    let q = self.inverse[v];
+                    put(state, p, q, false, pair)?;
+                    if self.directed {
+                        put(state, q, p, true, pair)?;
+                    }
+                    Ok(())
+                })
+        })
     }
 
-    /// The bytes of a record in a run.
-    pub(super) fn record(&self) -> usize {
-        8 + usize::from(self.directed) + 8 * self.amounts.pair_words()
-    }
-
-    /// Writes the arrays of the links, and calls `each` with the rows of each of `ranges`, in
-    /// their order. `degrees` has the most records of each row, and then its neighbours.
-    /// Several ranges need a `scratch`. Gives the least and the largest amount of each measure
-    /// between two nodes, `None` for one past its type.
+    /// Writes the arrays of the links, and calls `each` with the rows of each range, in their
+    /// order: all rows at once, or with a `scratch` ranges of at most `most` bytes. `degrees`
+    /// has the most records of each row, and then its neighbours. Gives the least and the
+    /// largest amount of each measure between two nodes, `None` for one past its type.
     pub(super) fn write<C: Cell, K: ByteSink, S: ByteSink + Send>(
         &self,
         memory: &Memory,
-        ranges: &[Range<usize>],
+        most: u64,
         degrees: &Degrees,
         writer: &mut MapWriter<K>,
         scratch: Option<&mut Scratch<S>>,
         mut each: impl FnMut(&Rows<'_, C>, Option<&mut Scratch<S>>) -> Result<(), BuildError>,
     ) -> Result<Vec<Option<Ends>>, BuildError> {
-        let main = &self.amounts.kinds[0];
-        let mut columns = vec![("adjacency.targets".to_owned(), Column::Targets)];
-        if self.directed {
-            columns.push(("adjacency.dir".into(), Column::Dir));
-        }
-        if !main.pair.is_empty() {
-            let ways: &[_] = match self.directed {
-                true => &[("links.out", false), ("links.in", true)],
-                false => &[("links", false)],
-            };
-            let of = |&(name, enters): &(&str, bool)| {
-                (format!("measures.m1.{name}"), Column::Amounts(main, enters))
-            };
-            columns.extend(ways.iter().map(of));
-        }
+        let columns = columns(self.amounts, self.directed);
         let kinds = self.amounts.kinds.iter();
         let mut ends: Vec<_> = kinds.map(|_| Some(Ends::default())).collect();
-        let mut measure = |rows: &Rows<'_, C>| {
+        let mut settle = |rows: &mut Rows<'_, C>| {
+            rows.sort(&degrees.links);
             for (ends, kind) in ends.iter_mut().zip(&self.amounts.kinds) {
                 *ends = both_ends(*ends, rows.ends(kind));
             }
+            go_on(self.stop)
         };
         let links = whole(&degrees.links);
-        if let [range] = ranges {
-            let mut rows = Rows::<C>::new(memory, self.amounts, range.clone(), links)?;
+        let Some(scratch) = scratch else {
+            let mut rows = Rows::<C>::new(memory, self.amounts, 0..links.len(), links)?;
             self.records(
                 memory,
                 degrees,
                 || (),
                 |(), p, to, enters, pair| rows.put(p as usize, to, enters, pair),
             )?;
-            rows.sort(links);
-            measure(&rows);
-            each(&rows, scratch)?;
+            settle(&mut rows)?;
+            each(&rows, None)?;
             for (name, column) in columns {
                 writer.begin_array(&name, column.element(), chunk(column.element()))?;
                 rows.write(column, |values| Ok(writer.write_values(values)?))?;
                 writer.end_array()?;
+                go_on(self.stop)?;
             }
             return Ok(ends);
-        }
-        let scratch = scratch.ok_or_else(|| invalid("no scratch space"))?;
-        let runs = self.runs(memory, ranges, degrees, scratch)?;
+        };
+        let ranges = cut(links, record_bytes(self.amounts, self.directed).0, most);
+        let runs = self.runs(memory, &ranges, most, degrees, scratch)?;
         // The first array goes to the file, and the others wait in the scratch space.
         let (name, first) = &columns[0];
         writer.begin_array(name, first.element(), chunk(first.element()))?;
@@ -594,8 +616,7 @@ impl<'a> Lists<'a> {
         for (range, run) in ranges.iter().zip(runs) {
             let mut rows = Rows::<C>::new(memory, self.amounts, range.clone(), links)?;
             self.load(&run, scratch, memory, &rows)?;
-            rows.sort(links);
-            measure(&rows);
+            settle(&mut rows)?;
             each(&rows, Some(scratch))?;
             rows.write(*first, |values| Ok(writer.write_values(values)?))?;
             for ((_, column), array) in columns[1..].iter().zip(&mut waiting) {
@@ -609,15 +630,17 @@ impl<'a> Lists<'a> {
         Ok(ends)
     }
 
-    /// The pass over the lists into a run for each of `ranges`.
+    /// The pass over the lists into a run for each of `ranges`, which holds at most `most`
+    /// bytes beside its readers.
     fn runs<S: ByteSink + Send>(
         &self,
         memory: &Memory,
         ranges: &[Range<usize>],
+        most: u64,
         degrees: &Degrees,
         scratch: &mut Scratch<S>,
     ) -> Result<Vec<Run>, BuildError> {
-        let record = self.record();
+        let record = record_bytes(self.amounts, self.directed).1;
         let runs: Vec<Run> = ranges
             .iter()
             .map(|range| {
@@ -626,6 +649,8 @@ impl<'a> Lists<'a> {
                 Run::new(scratch, most * widen(record))
             })
             .collect();
+        let gathered = most / widen(ranges.len() * self.workers);
+        let gathered = index(gathered.clamp(widen(LEAST_BUFFER), widen(BUFFER)));
         let shared = Mutex::new(scratch);
         let states = self.records(
             memory,
@@ -633,11 +658,11 @@ impl<'a> Lists<'a> {
             Vec::<SegVec<u8>>::new,
             |buffers, p, to, enters, pair| {
                 while buffers.len() < ranges.len() {
-                    buffers.push(buffer(memory, BUFFER)?);
+                    buffers.push(buffer(memory, gathered)?);
                 }
                 let at = ranges.partition_point(|r| r.end <= p as usize);
                 let buffer = &mut buffers[at];
-                if buffer.len() + record > BUFFER {
+                if buffer.len() + record > gathered {
                     runs[at].append(&shared, held(buffer))?;
                     buffer.clear();
                 }
@@ -666,9 +691,10 @@ impl<'a> Lists<'a> {
         memory: &Memory,
         rows: &Rows<'_, C>,
     ) -> Result<(), BuildError> {
-        let record = self.record();
+        let record = record_bytes(self.amounts, self.directed).1;
         let head = record - 8 * self.amounts.pair_words();
         run.read(scratch, memory, record, |bytes| {
+            go_on(self.stop)?;
             let done = par::map_ranges(bytes.len() / record, RECORDS, |r| {
                 let mut pair = [0; 32];
                 let pair = &mut pair[..self.amounts.pair_words()];
@@ -687,17 +713,17 @@ impl<'a> Lists<'a> {
     }
 }
 
-/// Cuts the rows, of which `most` has the most records of each, into ranges of at most
-/// `records` records; a longer row has a range of its own.
-pub(super) fn cut(most: &[AtomicU32], records: u64) -> Vec<Range<usize>> {
-    let (mut ranges, mut from, mut sum) = (Vec::new(), 0, 0);
+/// Cuts the rows, of which `most` has the most records of each, `record` bytes each, into
+/// ranges of at most `bytes` bytes; a longer row has a range of its own.
+fn cut(most: &[AtomicU32], record: u64, bytes: u64) -> Vec<Range<usize>> {
+    let (mut ranges, mut from, mut sum) = (Vec::new(), 0, 8);
     for (p, most) in most.iter().enumerate() {
-        let most = u64::from(most.load(Relaxed));
-        if sum + most > records && p > from {
+        let row = u64::from(most.load(Relaxed)) * record + ROW;
+        if sum + row > bytes && p > from {
             ranges.push(from..p);
-            (from, sum) = (p, 0);
+            (from, sum) = (p, 8);
         }
-        sum += most;
+        sum += row;
     }
     ranges.push(from..most.len());
     ranges

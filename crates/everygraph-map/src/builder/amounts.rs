@@ -13,7 +13,9 @@ use std::ops::Range;
 
 use everygraph_community::hierarchy::HierarchyError;
 use everygraph_community::map::measure::Counted;
-use everygraph_core::{ByteSource, ExactSum, index, le, par, widen};
+use everygraph_core::{
+    ByteSource, ExactSum, Held, Memory, MemoryError, MemoryKind, index, le, par, widen,
+};
 use everygraph_format::adjacency::{AdjacencyEvents, AdjacencyIndex};
 use everygraph_format::columns::{ColumnLayout, ColumnType, SectionNames};
 use everygraph_format::container::Container;
@@ -24,6 +26,8 @@ use crate::egmap::{Amount, Element, MeasureKind, Values, Wide};
 /// The per-pair columns of the out-adjacency, and that of the multiplicities when the build
 /// added up the repeated pairs.
 const PAIR: &str = "adjacency.out.pair";
+/// How many events each pair has, where the build kept them all.
+const EVENTS: &str = "adjacency.out.events";
 const EDGES: &str = "edges";
 /// The scopes of the edge columns, the one whose digest names a column first (§ 5.3).
 const SOURCES: [&str; 3] = ["adjacency.out.event", PAIR, "edges"];
@@ -55,29 +59,90 @@ enum From {
     Column(usize, u32),
 }
 
+/// What a measure counts, and what a pass over its column finds: a plan has it, so that a
+/// build does not read the column for it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Known {
+    pub(super) counted: Counted,
+    /// The exponent of the unit of its floats, 0 for integers and decimals.
+    unit: u32,
+    /// The bits of the largest amount.
+    bits: u32,
+}
+
+impl Known {
+    pub(super) fn of<S: ByteSource>(
+        file: &Container<S>,
+        lists: &AdjacencyIndex,
+        counted: &Counted,
+    ) -> Result<Self, BuildError> {
+        let (unit, bits) = match column_of(counted, &duplicates(file)?) {
+            Some(name) => {
+                let column = Column::open(file, lists, name)?;
+                match column.form {
+                    Form::Float => column.exponents()?,
+                    _ => (
+                        0,
+                        8 * u32::try_from(column.layout.ty().width()).unwrap_or(0),
+                    ),
+                }
+            }
+            None if *counted == Counted::Events && file.get(EVENTS).is_some() => (0, u64::BITS),
+            None => (0, 1),
+        };
+        Ok(Self {
+            counted: counted.clone(),
+            unit,
+            bits,
+        })
+    }
+}
+
+/// What the graph file says that its build did with the repeated pairs.
+fn duplicates<S: ByteSource>(file: &Container<S>) -> Result<String, BuildError> {
+    let record = file.provenance("adjacency.out.index")?.unwrap_or_default();
+    Ok((record.parameters.get("duplicates").cloned()).unwrap_or_default())
+}
+
+/// The per-pair column that `counted` adds up, if it adds one up.
+fn column_of<'c>(counted: &'c Counted, duplicates: &str) -> Option<&'c str> {
+    match counted {
+        Counted::Sum(name) => Some(name),
+        Counted::Events if duplicates == "sum" => Some(EDGES),
+        _ => None,
+    }
+}
+
+/// Whether some pairs of `file` have more than one event, or may have.
+pub(super) fn repeats<S: ByteSource>(file: &Container<S>) -> Result<bool, BuildError> {
+    Ok(duplicates(file)? == "sum" || file.get(EVENTS).is_some())
+}
+
 /// The measures of a map, the main one first.
 #[derive(Debug)]
 pub(super) struct Amounts<'f> {
     pub(super) kinds: Vec<Kind>,
-    events: Option<AdjacencyEvents<'f>>,
     columns: Vec<Column<'f>>,
 }
 
+/// How many events each pair has, where a measure counts them.
+#[derive(Debug)]
+pub(super) struct Events<'f>(Option<Held<AdjacencyEvents<'f>>>);
+
 impl<'f> Amounts<'f> {
-    /// Those of `counted` over the pairs of the lists `lists` of `file`.
+    /// Those of `known` over the pairs of the lists `lists` of `file`.
     pub(super) fn open<S: ByteSource>(
         file: &'f Container<S>,
         lists: &AdjacencyIndex,
-        counted: &[Counted],
+        known: &[Known],
     ) -> Result<Self, BuildError> {
         let mut all = Self {
             kinds: Vec::new(),
-            events: None,
             columns: Vec::new(),
         };
         let (mut pair, mut sum) = (0, 0);
-        for c in counted {
-            let (from, of, bits) = all.source(file, lists, c)?;
+        for k in known {
+            let (from, of) = all.source(file, lists, k)?;
             let words = if of == MeasureKind::Pairs {
                 0
             } else {
@@ -85,9 +150,9 @@ impl<'f> Amounts<'f> {
             };
             // The bits of the largest amount, of the number of amounts, and a sign.
             let count = u64::BITS - lists.entries().leading_zeros();
-            let width = (bits + count + 1).div_ceil(u64::BITS) as usize;
+            let width = (k.bits + count + 1).div_ceil(u64::BITS) as usize;
             all.kinds.push(Kind {
-                counted: c.clone(),
+                counted: k.counted.clone(),
                 of,
                 pair: pair..pair + words,
                 sum: sum..sum + width,
@@ -101,66 +166,74 @@ impl<'f> Amounts<'f> {
         Ok(all)
     }
 
-    /// Where the amounts of `counted` come from, what they are, and the bits of the largest.
+    /// Where the amounts of `known` come from, and what they are.
     fn source<S: ByteSource>(
         &mut self,
         file: &'f Container<S>,
         lists: &AdjacencyIndex,
-        counted: &Counted,
-    ) -> Result<(From, MeasureKind, u32), BuildError> {
-        let record = file
-            .provenance("adjacency.out.index")
-            .map_err(HierarchyError::from)?;
-        let record = record.unwrap_or_default();
-        let duplicates = record.parameters.get("duplicates").map(String::as_str);
-        let mut column = |name: &str| -> Result<_, BuildError> {
-            let column = Column::open(file, name)?;
-            if column.layout.rows() != lists.entries() {
-                return Err(invalid("a column of another length than the pairs"));
+        known: &Known,
+    ) -> Result<(From, MeasureKind), BuildError> {
+        let duplicates = duplicates(file)?;
+        let Some(name) = column_of(&known.counted, &duplicates) else {
+            if known.counted == Counted::Pairs {
+                return Ok((From::One, MeasureKind::Pairs));
             }
-            let (ty, at) = (column.layout.ty(), self.columns.len());
-            let (lowest, bits) = match column.form {
-                Form::Float => column.exponents()?,
-                _ => (0, 8 * u32::try_from(ty.width()).unwrap_or(0)),
-            };
-            self.columns.push(column);
-            Ok((From::Column(at, lowest), ty, bits))
+            let from = file.get(EVENTS).map_or(From::One, |_| From::Events);
+            return Ok((from, MeasureKind::Events));
         };
-        match counted {
-            Counted::Pairs => Ok((From::One, MeasureKind::Pairs, 1)),
-            Counted::Events if duplicates == Some("sum") => {
-                let (from, _, bits) = column(EDGES)?;
-                Ok((from, MeasureKind::Events, bits))
-            }
-            Counted::Events => {
-                let Some(bytes) = in_memory(file, "adjacency.out.events")? else {
-                    return Ok((From::One, MeasureKind::Events, 1));
-                };
-                self.events =
-                    Some(AdjacencyEvents::parse(bytes, lists).map_err(HierarchyError::from)?);
-                Ok((From::Events, MeasureKind::Events, u64::BITS))
-            }
-            Counted::Sum(name) => {
-                let (from, ty, bits) = column(name)?;
-                // Where repeated pairs are dropped, the column holds the value of the row that
-                // is kept, and not a sum.
-                let amount = amount(ty, duplicates != Some("collapse"))
-                    .ok_or_else(|| invalid(format!("the column {name} holds no numbers")))?;
-                let mut sections = SOURCES
-                    .map(|scope| SectionNames::new(scope, name).column)
-                    .into_iter();
-                let digest = match sections.find(|section| file.get(section).is_some()) {
-                    Some(section) => file.column_digest(&section).map_err(HierarchyError::from)?,
-                    None => None,
-                };
-                let of = MeasureKind::Sum {
-                    column: name.clone(),
-                    digest: digest.map(|d| *d.as_bytes()),
-                    amount,
-                };
-                Ok((from, of, bits))
-            }
+        let column = Column::open(file, lists, name)?;
+        let (from, ty) = (
+            From::Column(self.columns.len(), known.unit),
+            column.layout.ty(),
+        );
+        self.columns.push(column);
+        if known.counted == Counted::Events {
+            return Ok((from, MeasureKind::Events));
         }
+        // Where repeated pairs are dropped, the column holds the value of the row that is
+        // kept, and not a sum.
+        let amount = amount(ty, duplicates != "collapse")
+            .ok_or_else(|| invalid(format!("the column {name} holds no numbers")))?;
+        let mut sections = SOURCES
+            .map(|scope| SectionNames::new(scope, name).column)
+            .into_iter();
+        let digest = match sections.find(|section| file.get(section).is_some()) {
+            Some(section) => file.column_digest(&section).map_err(HierarchyError::from)?,
+            None => None,
+        };
+        let of = MeasureKind::Sum {
+            column: name.to_owned(),
+            digest: digest.map(|d| *d.as_bytes()),
+            amount,
+        };
+        Ok((from, of))
+    }
+
+    /// The events of the pairs, if a measure counts them.
+    pub(super) fn events<S: ByteSource>(
+        &self,
+        file: &'f Container<S>,
+        lists: &AdjacencyIndex,
+        memory: &Memory,
+    ) -> Result<Events<'f>, BuildError> {
+        if !self.kinds.iter().any(|k| k.from == From::Events) {
+            return Ok(Events(None));
+        }
+        let bytes = in_memory(file, EVENTS)?;
+        let bytes = bytes.ok_or_else(|| invalid("no events of the pairs"))?;
+        let room = memory.reserve("map events", MemoryKind::Anonymous, self.events_bytes(file));
+        let room = room.map_err(MemoryError::from)?;
+        let events = AdjacencyEvents::parse(bytes, lists).map_err(HierarchyError::from)?;
+        Ok(Events(Some(Held::new(events, room))))
+    }
+
+    /// The most bytes that the events of the pairs of `file` take: their section again, and as
+    /// much for finding one.
+    pub(super) fn events_bytes<S: ByteSource>(&self, file: &Container<S>) -> u64 {
+        let counted = self.kinds.iter().any(|k| k.from == From::Events);
+        file.get(EVENTS)
+            .filter(|_| counted)
+            .map_or(0, |e| 2 * e.len)
     }
 
     /// The words of a pair in all measures, and those of its sums in one direction.
@@ -176,12 +249,13 @@ impl<'f> Amounts<'f> {
     /// from `first` on.
     pub(super) fn each(
         &self,
+        events: &Events<'_>,
         first: u64,
         len: usize,
         mut body: impl FnMut(usize, &[u64]) -> Result<(), BuildError>,
     ) -> Result<(), BuildError> {
         let words = self.pair_words();
-        let mut events = match &self.events {
+        let mut events = match &events.0 {
             Some(e) => Some(e.multiplicities_from(first).map_err(HierarchyError::from)?),
             None => None,
         };
@@ -192,7 +266,8 @@ impl<'f> Amounts<'f> {
                 match k.from {
                     From::One => out.fill(1),
                     From::Events => {
-                        out[0] = events.as_mut().and_then(Iterator::next).unwrap_or(0);
+                        let next = events.as_mut().and_then(Iterator::next);
+                        out[0] = next.ok_or_else(|| invalid("a pair without its events"))?;
                     }
                     From::Column(at, _) => self.columns[at].read(first + widen(i), out),
                 }
@@ -393,7 +468,11 @@ struct Column<'f> {
 }
 
 impl<'f> Column<'f> {
-    fn open<S: ByteSource>(file: &'f Container<S>, name: &str) -> Result<Self, BuildError> {
+    fn open<S: ByteSource>(
+        file: &'f Container<S>,
+        lists: &AdjacencyIndex,
+        name: &str,
+    ) -> Result<Self, BuildError> {
         let names = SectionNames::new(PAIR, name);
         let bytes = |section: &str| {
             in_memory(file, section)?
@@ -404,6 +483,9 @@ impl<'f> Column<'f> {
         let bytes = bytes(&names.column)?;
         let form = Form::of(layout.ty())
             .ok_or_else(|| invalid(format!("the column {name} holds no numbers")))?;
+        if layout.rows() != lists.entries() {
+            return Err(invalid("a column of another length than the pairs"));
+        }
         if layout.column_len() != widen(bytes.len()) {
             return Err(invalid(format!(
                 "the column {name} is of another length than its layout says"

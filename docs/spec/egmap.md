@@ -440,9 +440,10 @@ count, the one the map tree numbers first), and a parent's id is below its child
 So the parent ids, read in id order, never decrease, and a region's **rank** among its
 siblings — the key `#3` of the approved design — is its id minus the first id with the
 same parent, plus 1. The tree is at most 255 regions deep below the root. A super
-region's parent is the root or a super region. The **depth** of a region is 1 for a child of
-the root, and one more than its parent's for every other. A tile has it, since a viewer draws
-by depth: discs, links, the next depth (ADR 0041).
+region's parent is the root, a super region, or an aggregate, which holds the smaller of
+many super regions. The **depth** of a region is 1 for a child of the root, and one more
+than its parent's for every other. A tile has it, since a viewer draws by depth: discs,
+links, the next depth (ADR 0041).
 
 The **colour** of a region is the index (0–4) of its top region's colour in the
 five-colour assignment, computed once at build time: a child of the root has its own,
@@ -804,8 +805,8 @@ The rules:
 - `parent[0] = 0` and `kind[0]` is root; for every other id, `parent < id`, the parents
   never decrease along the ids, the kind is not root, and a region has at most the node
   count of the sibling before it;
-- the tree is at most 255 deep below the root; a super region's parent is the root or a
-  super region; kind other only in a summary map; the kinds are those that § 3.2 allows
+- the tree is at most 255 deep below the root; a super region's parent is the root, a super
+  region or an aggregate; kind other only in a summary map; the kinds are those that § 3.2 allows
   together;
 - `nodes ≥ 1` below the root, `merged ≥ 1` exactly for aggregate and other, and
   `partner` 0 or a sibling (another region with the same parent); the root's `partner`

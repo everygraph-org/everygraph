@@ -11,7 +11,10 @@
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use everygraph_core::{ByteSink, Memory, NodeArray, ScratchPool, le, par, usize_of, widen};
+use everygraph_core::{
+    ByteSink, Memory, MemoryError, MemoryKind, NodeArray, Reservation, ScratchPool, index, le, par,
+    widen,
+};
 
 use super::BuildError;
 use super::amounts::{Amounts, Kind};
@@ -22,7 +25,10 @@ use crate::array::{array, whole, whole_mut};
 use crate::egmap::{Element, Ends, MapWriter, Values, Wide};
 
 /// The records of the rows of a task: whole leaves, at least one.
-const TASK: usize = 1 << 14;
+const TASK: usize = 1 << 12;
+/// The entries that an open row takes more than twice those of the last time before it is
+/// settled again.
+const MORE: usize = 1 << 10;
 
 /// Entries of a row: the region of each, and the sums between it and that of the row.
 #[derive(Debug, Default)]
@@ -78,6 +84,8 @@ pub(super) struct Outer<'a> {
     offsets: NodeArray<u64>,
     /// The least and the largest amount of each measure; `None` for one past its type.
     ends: Vec<Option<Ends>>,
+    /// What the open rows and those that wait for them take.
+    _rows: Reservation,
 }
 
 impl<'a> Outer<'a> {
@@ -86,17 +94,19 @@ impl<'a> Outer<'a> {
         4 + 8 * ways * amounts.kinds.iter().map(Kind::words).sum::<usize>()
     }
 
-    /// The bytes that the rows of the open regions take, in a tree of the depth `depth` with at
-    /// most `around` siblings around a region; and those of a thread.
-    pub(super) fn bytes(amounts: &Amounts<'_>, ways: usize, depth: u64, around: u64) -> (u64, u64) {
+    /// The most bytes that the rows of the open regions of the tree `shape` take, with those of
+    /// a batch of leaves; and the words of a [`Table`].
+    pub(super) fn bytes(amounts: &Amounts<'_>, ways: usize, shape: &Shape) -> (u64, usize) {
         let entry = widen(4 + 8 * ways * amounts.sum_words());
         // A row is settled when it has twice the entries of the last time, and is then there
         // twice, beside the order of its entries. Vectors double.
-        let open = 2 * (2 * around + widen(TASK)) * entry;
-        let settling = 3 * (2 * around + widen(TASK)) * (entry + 16);
-        // What the tasks of a batch give.
-        let given = 2 * widen(BATCH) + 2 * around * entry;
-        ((depth + 1) * open + settling + given, 2 * around * entry)
+        let most = 2 * shape.around() + widen(MORE);
+        let open = widen(shape.levels.len()) * 2 * most * entry;
+        let settling = 3 * most * (entry + 16);
+        // The leaves of the last task are more than the batch: one of any size among them.
+        let batch = 2 * (widen(BATCH) + (shape.around() + widen(TASK)) * entry);
+        let table = index(shape.around()) * (ways * amounts.sum_words() + 1);
+        (open + settling + batch, table)
     }
 
     /// Of the regions of the tree `shape`, on at most `workers` threads: its records wait in
@@ -111,25 +121,25 @@ impl<'a> Outer<'a> {
     ) -> Result<Self, BuildError> {
         let ways = 1 + usize::from(directed);
         let record = Self::record(amounts, ways);
-        let depths = (0..shape.levels.len()).map(|depth| {
-            let most = shape.outer(depth);
-            Records::new(memory, scratch.as_deref_mut(), record, most)
-        });
+        let (rows, table) = Self::bytes(amounts, ways, shape);
+        let rows = memory.reserve("map outer rows", MemoryKind::Anonymous, rows);
+        let depths = (shape.levels.iter())
+            .map(|level| Records::new(memory, scratch.as_deref_mut(), record, level.outer));
         let depths = depths.collect::<Result<_, _>>()?;
-        let len = usize_of(shape.around()) * (ways * amounts.sum_words() + 1);
         Ok(Self {
             regions,
             amounts,
             ways,
             open: Vec::new(),
             depths,
-            room: ScratchPool::try_new(memory, "map outer rows", workers, len, 0)?,
+            room: ScratchPool::try_new(memory, "map outer tables", workers, table, 0)?,
             offsets: array(memory, "map outer rows", regions.count() + 1, |_| 0)?,
             ends: amounts
                 .kinds
                 .iter()
                 .map(|_| Some(Ends::default()))
                 .collect(),
+            _rows: rows.map_err(MemoryError::from)?,
         })
     }
 
@@ -251,7 +261,7 @@ impl<'a> Outer<'a> {
         let Some((_, own)) = self.open.last_mut() else {
             return;
         };
-        if own.ids.len() + entries.len() > 2 * own.sorted + TASK {
+        if own.ids.len() + entries.len() > 2 * own.sorted + MORE {
             own.settle(amounts, width);
         }
         own.ids.extend_from_slice(&row.ids[entries.clone()]);

@@ -8,7 +8,7 @@
 use std::num::NonZeroUsize;
 
 use everygraph_core::{
-    ByteSink, ByteSource, Memory, SegVec, WriteError, index, par, usize_of, widen,
+    ByteSink, ByteSource, Memory, SegVec, WriteError, index, leb128, par, usize_of, widen,
 };
 
 use super::pmtiles::{Entry, HEADER_BYTES, Header, Span, encode_directory, tile_id};
@@ -69,14 +69,16 @@ impl MapInfo {
 }
 
 /// The bytes of whole chunks that wait to be compressed together.
-const WAITING: usize = 4 << 20;
+const WAITING: usize = 2 << 20;
 
-/// The most bytes that a writer reserves for an array of `count` values of `width` bytes in
-/// chunks of `chunk` values, beside the index of its chunks: the chunks that wait, and as
-/// many bytes compressed.
-pub(crate) fn array_bytes(width: usize, chunk: u32) -> u64 {
-    let (bytes, chunk) = (waiting(width, chunk), usize_of(chunk) * width);
-    widen(bytes) + gzip::bound(widen(bytes), widen(bytes / chunk))
+/// The most bytes that a writer reserves for an open array of `count` values of `width` bytes
+/// in chunks of `chunk` values: the chunks that wait, as many bytes compressed, and the index
+/// of the chunks while it doubles.
+pub(crate) fn array_bytes(count: u64, width: usize, chunk: u32) -> u64 {
+    let bytes = waiting(width, chunk);
+    let waiting = widen(bytes / (usize_of(chunk) * width));
+    let index = 24 * (count.div_ceil(chunk.into()) + 64);
+    widen(bytes) + gzip::bound(widen(bytes), waiting) + index
 }
 
 /// The bytes of the whole chunks that wait: one chunk at least.
@@ -235,6 +237,68 @@ fn put<'a, K: ByteSink>(
     }
 }
 
+/// The tiles so far, in the order of their ids and of their bytes, which follow one another:
+/// for each its id less that of the one before, and its length, in 7 bits a byte.
+#[derive(Debug)]
+struct Directory {
+    bytes: SegVec<u8>,
+    count: u64,
+    /// The id of the last tile.
+    last: u64,
+}
+
+impl Directory {
+    /// Grows by a segment of 1 MiB at a time, once it has one.
+    fn new(memory: &Memory) -> Self {
+        Self {
+            bytes: SegVec::with_segment_bits(memory, "map directory", 20),
+            count: 0,
+            last: 0,
+        }
+    }
+
+    fn push(&mut self, id: u64, len: u64) -> Result<(), EgmapError> {
+        if self.count > 0 && id <= self.last {
+            return Err(invalid("tiles must come in increasing tile id"));
+        }
+        for value in [id - self.last, len] {
+            let mut room = [0; leb128::MAX_BYTES];
+            self.bytes
+                .try_extend_from_slice(leb128::encode(value, &mut room))?;
+        }
+        (self.count, self.last) = (self.count + 1, id);
+        Ok(())
+    }
+
+    fn entries(&self) -> impl Iterator<Item = Entry> + '_ {
+        let mut bytes = self.bytes.iter();
+        let mut next = move || {
+            let (mut value, mut shift) = (0, 0);
+            loop {
+                let byte = *bytes.next()?;
+                value |= u64::from(byte & 0x7F) << shift;
+                shift += 7;
+                if byte < 0x80 {
+                    return Some(value);
+                }
+            }
+        };
+        let (mut id, mut offset) = (0, 0);
+        std::iter::from_fn(move || {
+            id += next()?;
+            let len = next()?;
+            let entry = Entry {
+                id,
+                offset,
+                len,
+                run: 1,
+            };
+            offset += len;
+            Some(entry)
+        })
+    }
+}
+
 /// Writes a map file into a sink (§ 2.3): the tiles in increasing tile id, as one run, and
 /// the arrays, one at a time, before and after it; then [`finish`](Self::finish). After a
 /// call that fails, every later one is refused: what is in the sink then is no map.
@@ -244,7 +308,7 @@ pub struct MapWriter<K: ByteSink> {
     memory: Memory,
     info: MapInfo,
     at: u64,
-    entries: SegVec<Entry>,
+    directory: Directory,
     zooms: Option<(u8, u8)>,
     /// The run of the tiles so far.
     tiles: Span,
@@ -277,7 +341,7 @@ impl<K: ByteSink> MapWriter<K> {
             memory: memory.clone(),
             info,
             at: HEAD_BYTES,
-            entries: SegVec::new(memory, "map directory"),
+            directory: Directory::new(memory),
             zooms: None,
             tiles: Span {
                 offset: HEAD_BYTES,
@@ -287,6 +351,11 @@ impl<K: ByteSink> MapWriter<K> {
             open: None,
             failed: false,
         })
+    }
+
+    /// The bytes that the directory of the tiles holds.
+    pub(crate) fn directory_bytes(&self) -> u64 {
+        widen(self.directory.bytes.capacity())
     }
 
     fn attempt<T>(
@@ -344,26 +413,12 @@ impl<K: ByteSink> MapWriter<K> {
         if self.open.is_some() {
             return Err(invalid("an array is still open"));
         }
-        if self.entries.is_empty() {
+        if self.directory.count == 0 {
             self.tiles.offset = self.at;
         } else if self.at != self.tiles.offset + self.tiles.len {
             return Err(invalid("an array came between two tiles"));
         }
-        let id = tile_id(z, x, y);
-        let last = self
-            .entries
-            .len()
-            .checked_sub(1)
-            .and_then(|i| self.entries.get(i));
-        if last.is_some_and(|e| e.id >= id) {
-            return Err(invalid("tiles must come in increasing tile id"));
-        }
-        self.entries.try_push(Entry {
-            id,
-            offset: self.tiles.len,
-            len: widen(packed.len()),
-            run: 1,
-        })?;
+        self.directory.push(tile_id(z, x, y), widen(packed.len()))?;
         put(&mut self.sink, &mut self.at)(packed)?;
         self.tiles.len += widen(packed.len());
         let (lo, hi) = self.zooms.unwrap_or((z, z));
@@ -591,7 +646,7 @@ impl<K: ByteSink> MapWriter<K> {
             metadata: metadata_span,
             leaves,
             tiles: self.tiles,
-            tile_count: widen(self.entries.len()),
+            tile_count: self.directory.count,
             min_zoom,
             max_zoom,
         };
@@ -609,12 +664,10 @@ impl<K: ByteSink> MapWriter<K> {
     /// Writes the leaf directories at the current offset, if any are needed, and gives
     /// the compressed root directory, which must fit in `room` bytes.
     fn directories(&mut self, room: usize) -> Result<SegVec<u8>, EgmapError> {
-        let count = self.entries.len();
-        let chunk = |range: std::ops::Range<usize>| -> Vec<Entry> {
-            range.filter_map(|i| self.entries.get(i).copied()).collect()
-        };
-        if count <= MAX_LEAF_ENTRIES {
-            let root = gzip::compress(&self.memory, &encode_directory(&chunk(0..count)))?;
+        let count = self.directory.count;
+        if count <= widen(MAX_LEAF_ENTRIES) {
+            let all: Vec<Entry> = self.directory.entries().collect();
+            let root = gzip::compress(&self.memory, &encode_directory(&all))?;
             if root.len() <= room {
                 return Ok(root);
             }
@@ -624,8 +677,9 @@ impl<K: ByteSink> MapWriter<K> {
         while per_leaf <= MAX_LEAF_ENTRIES {
             let mut at = start;
             let mut roots = Vec::new();
-            for first in (0..count).step_by(per_leaf) {
-                let entries = chunk(first..count.min(first + per_leaf));
+            let mut all = self.directory.entries().peekable();
+            while all.peek().is_some() {
+                let entries: Vec<Entry> = all.by_ref().take(per_leaf).collect();
                 let leaf = gzip::compress(&self.memory, &encode_directory(&entries))?;
                 roots.push(Entry {
                     id: entries[0].id,

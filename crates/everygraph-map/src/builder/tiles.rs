@@ -15,25 +15,34 @@ use std::ops::Range;
 
 use everygraph_core::{ByteSink, Memory, MemoryError, NodeArray, index, par, widen};
 
-use super::BuildError;
 use super::frame::id;
 use super::labels::{Content, Labels};
 use super::shown::RULE;
 use super::text::cut;
+use super::{BuildError, go_on};
 use crate::array::{array, whole, whole_mut};
 use crate::egmap::geometry::{Disc, NEVER, covers, placed, size};
 use crate::egmap::members::MOST;
-use crate::egmap::{Line, MapWriter, Node, Region, Tile, tile_id};
+use crate::egmap::{Line, MAX_DECODED_BYTES, MapWriter, Node, Region, Tile, tile_id};
 
-/// The bytes of a pair.
-pub(super) const PAIR: u64 = 8;
+/// The bytes of a pair, with those that the directory of the tiles grows by when the pair has a
+/// tile of its own.
+const PAIR: u64 = 8 + 8;
+/// The pairs that a range may always have.
+const LEAST: u64 = 1 << 12;
 /// The buckets that a range of tiles is counted and sorted in.
-const BUCKETS: usize = 1 << 10;
+pub(super) const BUCKETS: usize = 1 << 10;
 /// Entities of a block, whose pairs a task finds.
-const BLOCK: usize = 1 << 14;
+pub(super) const BLOCK: usize = 1 << 14;
+/// The parts that the pairs of a range are counted in.
+const COUNTS: usize = 64;
 /// The most tiles and pairs of a window: tiles that wait for one another.
 const TILES: usize = 1 << 12;
-const PAIRS: usize = 1 << 16;
+const PAIRS: usize = 1 << 14;
+/// The most bytes that a window of tiles takes: 384 a pair, which a region with three lines of
+/// 24 characters has, or a node with a name of 128 bytes; the head of each tile; and the last
+/// tile, which may be of any size.
+pub(super) const WINDOW: u64 = widen(384 * PAIRS + 128 * TILES + MAX_DECODED_BYTES);
 
 /// The lists of pairs of a zoom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,8 +118,15 @@ pub(super) struct Tiles<'a> {
     pub(super) content: &'a Content<'a>,
     pub(super) labels: &'a Labels,
     pub(super) memory: &'a Memory,
-    /// The most pairs in memory.
-    pub(super) most: u64,
+    /// The bytes for the pairs and the directory of the tiles.
+    pub(super) room: u64,
+}
+
+/// The least and the most bytes for the pairs and the directory of the tiles of `entities`
+/// regions and nodes. The least cuts the tiles of a zoom of the graphs of the tests into 8 ranges
+/// or fewer, and the most into one.
+pub(super) fn room(entities: u64) -> [u64; 2] {
+    [8, 32].map(|bytes| entities.saturating_mul(bytes).saturating_add(3 << 20))
 }
 
 /// A tile of a range, and where its pairs are in the lists.
@@ -176,6 +192,12 @@ impl Tiles<'_> {
         }
     }
 
+    /// The most pairs that a range may have now.
+    fn most<K: ByteSink>(&self, writer: &MapWriter<K>) -> u64 {
+        let left = self.room.saturating_sub(writer.directory_bytes());
+        (left / PAIR).max(LEAST)
+    }
+
     fn entities(&self, list: List) -> usize {
         match list {
             List::Nodes => self.content.order.len(),
@@ -196,19 +218,21 @@ impl Tiles<'_> {
         let mut counts = [0_u64; BUCKETS];
         for list in [List::Regions, List::Covers, List::Nodes] {
             let blocks = self.entities(list).div_ceil(BLOCK);
-            let found = par::map_ranges(blocks, NonZeroUsize::MIN, |r| {
-                let mut counts = [0_u32; BUCKETS];
-                self.pairs(z, &range, list, r.start, &mut |place, _| {
-                    counts[index((u64::from(place) - range.start) / part)] += 1;
-                });
+            let grain = NonZeroUsize::new(blocks.div_ceil(COUNTS)).unwrap_or(NonZeroUsize::MIN);
+            let found = par::map_ranges(blocks, grain, |blocks| {
+                let mut counts = [0_u64; BUCKETS];
+                for block in blocks {
+                    self.pairs(z, &range, list, block, &mut |place, _| {
+                        counts[index((u64::from(place) - range.start) / part)] += 1;
+                    });
+                }
                 counts
             });
-            for (all, n) in found.iter().flat_map(|c| (0..).zip(c)) {
-                let all: usize = all;
-                counts[all] += u64::from(*n);
+            for (all, n) in found.iter().flat_map(|c| (0_usize..).zip(c)) {
+                counts[all] += n;
             }
         }
-        if counts.iter().sum::<u64>() <= self.most || part == 1 && range.end - range.start == 1 {
+        if counts.iter().sum::<u64>() <= self.most(writer) || range.end - range.start == 1 {
             return self.tiles(z, &range, writer);
         }
         let (mut from, mut sum) = (range.start, 0);
@@ -217,12 +241,13 @@ impl Tiles<'_> {
             if at >= range.end {
                 break;
             }
-            if sum + n > self.most {
+            let most = self.most(writer);
+            if sum + n > most {
                 if at > from {
                     self.tiles(z, &(from..at), writer)?;
                 }
                 (from, sum) = (at, 0);
-                if n > self.most {
+                if n > most {
                     self.range(z, at..end, writer)?;
                     from = end;
                     continue;
@@ -248,12 +273,12 @@ impl Tiles<'_> {
         let all: usize = par::map_ranges(blocks, NonZeroUsize::MIN, count)
             .into_iter()
             .sum();
-        let mut pairs = array(self.memory, "map tiles", all, |_| 0_u64)?;
+        let mut pairs = array(self.memory, "map tile pairs", all, |_| 0_u64)?;
         let part = (range.end - range.start).div_ceil(widen(BUCKETS)).max(1);
         let buckets = NonZeroUsize::new(BUCKETS).unwrap_or(NonZeroUsize::MIN);
         let offsets = par::scatter(
             self.memory,
-            "map tiles",
+            "map tile table",
             blocks,
             buckets,
             |block, sink| {
@@ -313,6 +338,7 @@ impl Tiles<'_> {
                 });
             }
             if next.is_none() || window.len() == TILES || held >= PAIRS {
+                go_on(self.content.stop)?;
                 writer.add_tiles(window.len(), |i| self.tile(z, &window[i], regions, nodes))?;
                 window.clear();
                 held = 0;

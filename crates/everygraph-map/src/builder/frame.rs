@@ -42,57 +42,87 @@ pub(super) fn id(i: usize) -> u32 {
 /// How wide a map tree is, level by level: what the size of the outer rows follows from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Shape {
-    /// The regions of each depth, and the most children of one of them.
-    pub(super) levels: Vec<(u64, u32)>,
-    /// The entries of the graph's lists, each pair from both its ends.
-    entries: u64,
+    pub(super) levels: Vec<Width>,
+}
+
+/// The regions of one depth.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Width {
+    regions: u64,
+    /// The most children of one of them.
+    widest: u32,
+    /// The most entries of their outer rows ([`Shape::bound`]).
+    pub(super) outer: u64,
 }
 
 impl Shape {
-    /// That of `tree`, of a graph whose links are `entries`, each from both its ends.
-    pub(super) fn of<S: ByteSource>(
-        tree: &StoredMap<'_, S>,
-        entries: u64,
-    ) -> Result<Self, BuildError> {
-        // The regions are numbered level by level: those left of this one, and its children.
+    /// That of `tree`.
+    pub(super) fn of<S: ByteSource>(tree: &StoredMap<'_, S>) -> Result<Self, BuildError> {
+        // The regions are numbered level by level.
         let mut levels = Vec::new();
-        let (mut all, mut left, mut below, mut widest) = (1, 1_u64, 0_u64, 0);
+        let (mut level, mut left, mut below) = (Width::default(), 1_u64, 0_u64);
+        level.regions = 1;
         let mut deep = false;
         tree.each_region(|_, _, children| {
-            (below, widest) = (below + u64::from(children), widest.max(children));
+            below += u64::from(children);
+            level.widest = level.widest.max(children);
             left = left.saturating_sub(1);
             if left == 0 {
                 deep |= levels.len() > DEEPEST;
                 if !deep {
-                    levels.push((all, widest));
+                    levels.push(level);
                 }
-                (all, left, below, widest) = (below, below, 0, 0);
+                level = Width {
+                    regions: below,
+                    ..Width::default()
+                };
+                (left, below) = (below, 0);
             }
         })?;
         if deep {
             return Err(too_deep());
         }
-        Ok(Self { levels, entries })
+        Ok(Self { levels })
+    }
+
+    /// Bounds the outer rows, by the pairs that join each region to the others, which `pairs`
+    /// gives in the order of the ids: a row has the siblings of the regions around its own, and
+    /// no more than those pairs.
+    pub(super) fn bound(
+        &mut self,
+        pairs: impl FnOnce(&mut dyn FnMut(u64)) -> Result<(), BuildError>,
+    ) -> Result<(), BuildError> {
+        let mut depth = 0;
+        let mut left = self.levels.first().map_or(0, |l| l.regions);
+        let mut around = 0;
+        pairs(&mut |pairs| {
+            while left == 0 && depth + 1 < self.levels.len() {
+                depth += 1;
+                left = self.levels[depth].regions;
+                around = self.within(depth - 1);
+            }
+            if let Some(level) = self.levels.get_mut(depth) {
+                level.outer += pairs.min(around);
+            }
+            left = left.saturating_sub(1);
+        })
     }
 
     /// The most siblings of a region of `depth` and of the regions around it, itself and they
     /// included.
     fn within(&self, depth: usize) -> u64 {
         let above = self.levels.iter().take(depth);
-        above.map(|&(_, widest)| u64::from(widest)).sum()
+        above.map(|l| u64::from(l.widest)).sum()
     }
 
     /// The most siblings of a leaf and of the regions around it.
-    pub(super) fn around(&self) -> u32 {
-        u32::try_from(self.within(self.levels.len())).unwrap_or(u32::MAX)
+    pub(super) fn around(&self) -> u64 {
+        self.within(self.levels.len())
     }
 
-    /// The most entries of the outer rows of the regions of `depth`: the siblings of the
-    /// regions around each, and no more than the links that leave them.
-    pub(super) fn outer(&self, depth: usize) -> u64 {
-        let around = self.within(depth.saturating_sub(1));
-        let regions = self.levels.get(depth).map_or(0, |l| l.0);
-        regions.saturating_mul(around).min(self.entries)
+    /// The most children of a region.
+    pub(super) fn widest(&self) -> u32 {
+        self.levels.iter().map(|l| l.widest).max().unwrap_or(0)
     }
 }
 

@@ -994,7 +994,7 @@ def check_regions(m, vals):
             need(kind[i] != ROOT, f"{order}: it is a root")
             depth[i] = depth[p] + 1
             need(depth[i] <= 255, f"{what}: deeper than 255")
-            need(kind[i] != SUPER or kind[p] in (SUPER, ROOT), f"{what} is a super region under one that is not")
+            need(kind[i] != SUPER or kind[p] in (SUPER, ROOT, AGGREGATE), f"{what} is a super region in one of a level below")
             need(not children[p] or nn[i - 1] >= nn[i], f"{order}: a sibling before it is smaller")
             children[p].append(i)
             x, y, r = discs[i]

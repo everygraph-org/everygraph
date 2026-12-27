@@ -88,8 +88,13 @@ impl<S: ByteSource> MapReader<S> {
                     ))
                 })?;
             let above = RegionKind::from(p.kind);
-            if k == RegionKind::Super && !matches!(above, RegionKind::Root | RegionKind::Super) {
-                return bad("is a super region under one that is not");
+            // An aggregate holds the smaller super regions of one parent.
+            let around = matches!(
+                above,
+                RegionKind::Root | RegionKind::Super | RegionKind::Aggregate
+            );
+            if k == RegionKind::Super && !around {
+                return bad("is a super region in one of a level below");
             }
             if !is_disc(r.disc) || (nested && !inside(r.disc, p.disc)) {
                 return bad("has no disc in that of its parent");
