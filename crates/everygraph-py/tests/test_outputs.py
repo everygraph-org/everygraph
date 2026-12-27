@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import os
 import pathlib
+import subprocess
+import sys
 import warnings
 
 import pytest
@@ -124,9 +126,21 @@ def test_a_file_that_is_no_whole_graph_is_said_as_what_it_is(table: pathlib.Path
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipe on this system")
 def test_a_pipe_is_refused_and_never_waited_for(tmp_path: pathlib.Path) -> None:
-    os.mkfifo(tmp_path / "p.csv")
-    with pytest.raises((eg.EverygraphError, OSError), match="it is a pipe"):
-        eg.read(tmp_path / "p.csv", progress=False)
+    """Neither as an input nor as an output in the way. The calls run in another process:
+    one that waits does not end, and is killed."""
+    os.mkfifo(tmp_path / "p")
+    (tmp_path / "in.csv").write_text(EDGES)
+    calls = """
+import everygraph as eg
+for call in (lambda: eg.open("p"), lambda: eg.read("p", progress=False),
+             lambda: eg.read("in.csv", out="p", progress=False)):
+    try:
+        call()
+    except (eg.EverygraphError, OSError) as refused:
+        print(type(refused).__name__, "it is a pipe" in str(refused))
+"""
+    ran = subprocess.run([sys.executable, "-c", calls], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert ran.stdout.split("\n") == ["OSError True", "OSError True", "OutputExists False", ""], ran.stderr
 
 
 def test_a_call_that_takes_one_node_says_what_it_was_given(table: pathlib.Path) -> None:

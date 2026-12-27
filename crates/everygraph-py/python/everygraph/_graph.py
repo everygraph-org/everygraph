@@ -178,18 +178,19 @@ def read(
     progress: ProgressArg = True,
 ) -> Graph:
     """Reads a text edge list (CSV, TSV or whitespace; plain, `.gz` or `.zst`) and
-    returns its graph. The ends of an edge are the columns named `from`/`to` or
-    `source`/`target`, else the first two that have a name; a column is asked for by its
-    name in the header or by its position from 1 (`time=3`). The graph is directed when a comment at the head
-    of the file (`# Directed graph`) or those names say so, unless `directed` is given.
+    returns its graph. The ends of an edge are the columns named `from`/`to`,
+    `source`/`target` or `src`/`dst`, else the first two that have a name; a column is
+    asked for by its name in the header or by its position from 1 (`time=3`). The graph is
+    directed when a comment at the head of the file (`# Directed graph`) or those names say
+    so, unless `directed` is given.
 
     The numbers of a `time` column stay as they are written, unless `time_unit` says what
     they count since 1970. The lines at the head that start with `#` or `%` are comments,
     unless `comments=False`. A row that is not valid refuses the file; with
-    `skip_invalid=True` it is left out and counted. With `out`, or for an input of 100 MB or more (a compressed one counts as 4
-    times its size), the graph is written to a `.eg` file (beside the input by default)
-    that `eg.open` reopens; a smaller one stays in memory. Reading the same input again
-    with the same options opens that file::
+    `skip_invalid=True` it is left out and counted. With `out`, or for an input of 100 MB
+    or more (a compressed one counts as 4 times its size), the graph is written to a `.eg`
+    file (beside the input by default) that `eg.open` reopens; a smaller one stays in
+    memory. Reading the same input again with the same options opens that file::
 
         >>> import everygraph as eg
         >>> g = eg.read("friends.csv")

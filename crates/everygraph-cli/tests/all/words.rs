@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::support::{dir, document, run, run_with, schema, stderr, stdout};
+use crate::support::{dir, document, run, run_to_its_end, run_with, schema, stderr, stdout};
 
 /// `info` says how many pairs the edges are between, where it is another number: the
 /// degrees count the pairs. A line that does not fit goes on under its value.
@@ -61,7 +61,7 @@ fn each_says(
         let args: Vec<&str> = (command.iter())
             .map(|word| if *word == "FILE" { file } else { word })
             .collect();
-        let out = run(dir, &args);
+        let out = run_to_its_end(dir, &args);
         assert_eq!(out.status.code(), Some(status), "{args:?}");
         let said = stdout(&out) + &stderr(&out);
         let left = match args[0] {
@@ -69,7 +69,7 @@ fn each_says(
             _ => "\n\nNothing was changed.\n",
         };
         assert_eq!(said, format!("{text}{left}"), "{args:?}");
-        let out = document(&run(dir, &[&args[..], &["--json"]].concat()));
+        let out = document(&run_to_its_end(dir, &[&args[..], &["--json"]].concat()));
         match out.get("intact") {
             Some(intact) => assert_eq!(*intact, false, "{out}"),
             None => assert_eq!(out["error"], error, "{out}"),
@@ -109,8 +109,18 @@ fn what_is_no_file_is_named_as_what_it_is() {
         use std::process::{Command, Stdio};
         let made = Command::new("mkfifo").arg(dir.join("p")).status();
         assert!(made.unwrap().success());
-        let ingest: &[&str] = &["ingest", "FILE"];
-        each_says(&dir, "p", &[ingest], (1, "IoError"), &stream("p", "a pipe"));
+        each_says(&dir, "p", &commands, (1, "IoError"), &stream("p", "a pipe"));
+        // Nor is it waited for as an output that is in the way.
+        fs::write(dir.join("in.txt"), "a b\n").unwrap();
+        let read = run(&dir, &["ingest", "in.txt", "--out", "g.eg"]);
+        assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+        for write in [["ingest", "in.txt"], ["compact", "g.eg"]] {
+            let out = run_to_its_end(&dir, &[&write[..], &["--out", "p"]].concat());
+            assert_eq!(out.status.code(), Some(1), "{write:?}");
+            let said = stderr(&out);
+            assert!(said.starts_with("error: p "), "{said}");
+            assert!(said.ends_with("Nothing was written.\n"), "{said}");
+        }
         let null = "/dev/null";
         let text = stream(null, "a device");
         each_says(&dir, null, &commands, (1, "IoError"), &text);

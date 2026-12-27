@@ -284,11 +284,10 @@ pub(crate) fn over_input(input: &Path, out: &Path) -> Result<(), Failure> {
     }
 }
 
-/// Whether `path` is a graph file.
+/// Whether `path` is a graph file. Only a file is opened: to open a pipe waits for its
+/// writer.
 pub(crate) fn is_graph(path: &Path) -> bool {
-    FileSource::open(path)
-        .ok()
-        .is_some_and(|s| Container::open(s).is_ok())
+    path.is_file() && FileSource::open(path).is_ok_and(|s| Container::open(s).is_ok())
 }
 
 /// A failure of the text reader on the input that was `asked` for, which reads within

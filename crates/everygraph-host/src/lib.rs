@@ -72,16 +72,11 @@ pub enum MapError {
 ///
 /// [`io::ErrorKind::IsADirectory`] and [`io::ErrorKind::NotSeekable`].
 pub fn no_file(path: &Path) -> io::Result<()> {
-    of_a_file(path, std::fs::metadata(path))
-}
-
-/// [`no_file`] of a `path` whose metadata are `at`.
-fn of_a_file(path: &Path, at: io::Result<std::fs::Metadata>) -> io::Result<()> {
     let stream = |what| {
         let why = format!("it is {what}, and only a file can be read");
         Err(io::Error::new(io::ErrorKind::NotSeekable, why))
     };
-    match at {
+    match std::fs::metadata(path) {
         Ok(at) if at.is_dir() => Err(io::Error::new(
             io::ErrorKind::IsADirectory,
             "it is a directory",
@@ -119,11 +114,9 @@ fn stream_of(_: std::fs::FileType) -> Option<&'static str> {
 /// [`MapError::Container`] for one that is not a committed container, and for one that ends
 /// before its committed part does: [`ReadError::OutOfBounds`].
 pub fn map(path: &Path) -> Result<(File, MmapSource), MapError> {
-    let file = match File::open(path) {
-        Ok(file) => of_a_file(path, file.metadata()).map(|()| file),
-        Err(e) => no_file(path).and(Err(e)),
-    }
-    .map_err(MapError::Io)?;
+    let file = no_file(path)
+        .and_then(|()| File::open(path))
+        .map_err(MapError::Io)?;
     let probe = file
         .try_clone()
         .and_then(FileSource::from_file)
