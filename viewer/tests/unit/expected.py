@@ -202,7 +202,7 @@ def edge_tiles():
         yield encoded(tile | {"labels": [[0, 0, 16, z_off, 0]]})
     for z in (1, 3):
         w = 1 / (1 << z)
-        for disc in ((0.25 * w, 1.5 * w, 0.5 * w), (w + 0.75 * w, w, 1.25 * w), (w + 0.75 * w, w, 1.2 * w),
+        for disc in ((0.5 * w, 1.5 * w, 0.5 * w), (1.5 * w, 0.75 * w, 0.25 * w), (0.5 * w, 1.5 * w, 0.49 * w), (w + 0.75 * w, w, 1.25 * w), (w + 0.75 * w, w, 1.2 * w),
                      (0.5 * w, 0.5 * w, 0.7 * w), (0.0, 0.0, 1.0)):
             bits = [f32_bits(v) for v in disc]
             yield encoded(tile | {"z": z, "x": 1, "y": 1, "cover": 0, "strings": [], "regions": [[1, *bits, 1, 0, 0, z]]})
@@ -236,6 +236,8 @@ def swept_tiles():
     empty = tile | {"x": 0, "y": 0, "cover": 0, "regions": [], "nodes": [], "labels": [], "strings": []}
     for z in (0, 16, 17, 18, 255):
         yield empty | {"z": z}
+    for key in ("x", "y"):
+        yield from (empty | {key: v} for v in (3, 4))
     for r in (f(1.0), f(1.0) + 1):
         yield empty | {"z": 0, "regions": [[1, 0, 0, r, 1, 0, 0, 0]]}
 

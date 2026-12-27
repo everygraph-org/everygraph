@@ -51,14 +51,10 @@ export class Cache<V> {
   #start(key: string, load: (signal: AbortSignal) => Promise<V>): Job<V> {
     const stop = new AbortController();
     const run = async (): Promise<V> => {
-      try {
-        const value = await load(stop.signal);
-        stop.signal.throwIfAborted();
-        this.#keep(key, value);
-        return value;
-      } finally {
-        if (this.#running.get(key) === job) this.#running.delete(key);
-      }
+      const value = await load(stop.signal);
+      stop.signal.throwIfAborted();
+      this.#keep(key, value);
+      return value;
     };
     const job: Job<V> = { result: run(), stop, waiting: 0 };
     this.#running.set(key, job);
