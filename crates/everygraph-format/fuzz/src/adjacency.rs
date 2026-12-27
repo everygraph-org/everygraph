@@ -1,31 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The adjacency reader on untrusted bytes: it must never panic or read out of bounds,
-//! and every decoder must return exactly what the scalar decoder returns.
+//! The adjacency reader on untrusted bytes: it never panics or reads out of bounds, every
+//! decoder returns what the scalar one returns, and every way to read a list gives that list.
 //!
 //! The first byte picks the mode:
 //! - even: the rest is raw input, a little-endian `u16` length of the index part, the
 //!   index part, and the data part;
-//! - odd: the rest describes a small CSR (lists cut from the bytes), which is encoded,
-//!   decoded back (it must round-trip), and then damaged — truncated, or with bytes overwritten — as the input's tail says.
-//!   This reaches records that decode deep before they go wrong, which raw input rarely
-//!   does.
+//! - odd: the first half of the rest describes a small graph (`lists`), which is encoded,
+//!   decoded back (it must round-trip), and then damaged, with the bytes overwritten that the
+//!   second half names. This reaches lists that go wrong at their end, and an index that
+//!   disagrees with itself in one place, which raw input rarely does.
 
 use everygraph_core::{Memory, MemoryKind, NodeId, Reservation};
-use everygraph_format::adjacency::{
-    Adjacency, AdjacencyIndex, Batch, DecodeError, Decoder, ListError, encode,
-};
+use everygraph_format::adjacency::lines::{Adjacency, AdjacencyIndex, Batch, encode};
+use everygraph_format::adjacency::{DecodeError, Decoder, ListError};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
 
 pub const TARGET: Target = Target {
     name: "adjacency",
     run,
-    // Work: values decoded, plus one per call. Stream VByte stores each value in at
-    // least one data byte, so a pass decodes at most one value per input byte; there are
-    // about six passes per decoder and up to four decoders. Heap: the lists of each pass
-    // (a `Vec` per call) and the offsets of `decode_all`.
+    // Work: the entries and lists that `outcomes` reads, seven times, with up to three
+    // decoders. The most is what `lists` makes of 9 bytes and as many of damage: 31 entries
+    // and 8 lists, 89 for each byte. Heap: the lists of the passes that keep them.
     work: Linear {
-        per_byte: 64,
+        per_byte: 96,
         fixed: 1 << 16,
     },
     heap: Linear {
@@ -37,66 +35,90 @@ pub const TARGET: Target = Target {
 
 type Decoded = Result<Vec<u32>, DecodeError>;
 
-/// The error of a list read with no budget: its record's.
-fn decode(e: ListError) -> DecodeError {
-    match e {
-        ListError::Decode(e) => e,
-        e => panic!("{e}"),
+/// The entries of a long list that a read of its first entries takes: not a multiple of four.
+const PREFIX: usize = 5;
+
+/// Each list alone, its first `prefix` entries.
+fn alone(adjacency: Adjacency<'_>, prefix: usize) -> Vec<Decoded> {
+    let mut buf = Vec::new();
+    let mut held = Reservation::empty(&Memory::unlimited(), "list", MemoryKind::Anonymous);
+    let mut list = |v| match adjacency.neighbors_prefix(NodeId::new(v), prefix, &mut buf, &mut held)
+    {
+        Ok(list) => Ok(list.to_vec()),
+        Err(ListError::Decode(e)) => Err(e),
+        Err(e) => panic!("no budget refuses a list: {e}"),
+    };
+    adjacency.nodes().map(&mut list).collect()
+}
+
+/// A batch holds the first `prefix` entries of `want`, or its error is that of the first list
+/// that has one.
+fn same<'a>(
+    got: Option<DecodeError>,
+    batch: &Batch,
+    prefix: usize,
+    want: impl Iterator<Item = &'a Decoded> + Clone,
+) {
+    let error = want.clone().find_map(|list| list.as_ref().err().copied());
+    assert_eq!(got, error);
+    if error.is_none() {
+        assert_eq!(batch.len(), want.clone().count());
+        for ((v, list), want) in batch.iter().zip(want) {
+            let first = &list[..list.len().min(prefix)];
+            assert_eq!(Ok(first), want.as_deref(), "{v:?}");
+        }
     }
 }
 
-fn outcomes(adj: Adjacency<'_>, seen: &mut Outcome) -> Vec<Decoded> {
-    let index = adj.index();
-    let mut out = Vec::new();
-    let mut buf = Vec::new();
-    let mut held = Reservation::empty(&Memory::unlimited(), "list", MemoryKind::Anonymous);
-    for v in 0..index.nodes().min(4096) {
-        let id = NodeId::new(v);
-        out.push(
-            adj.neighbors(id, &mut buf, &mut held)
-                .map(<[u32]>::to_vec)
-                .map_err(decode),
-        );
-        out.push(
-            adj.neighbors_prefix(id, 5, &mut buf, &mut held)
-                .map(<[u32]>::to_vec)
-                .map_err(decode),
-        );
-    }
+/// What a decoder makes of these bytes: each list alone, and its entries from the fourth on
+/// after a value that is not theirs. The other ways to read agree with the lists alone.
+fn outcomes(adjacency: Adjacency<'_>, data: &[u8], seen: &mut Outcome) -> Vec<Decoded> {
+    let (index, nodes) = (adjacency.index(), adjacency.index().nodes());
+    let mut out = alone(adjacency, usize::MAX);
+    let (lists, heads) = (out.clone(), alone(adjacency, PREFIX));
     let mut batch = Batch::default();
-    for v in 0..index.nodes().min(4096) {
-        let d = index.degree(NodeId::new(v)) as usize;
-        if d > 4 {
-            let got = adj.decode_part(NodeId::new(v), (4, v), d, &mut batch);
+    for (v, list) in (0..nodes).zip(&lists) {
+        let got = adjacency.decode_list(NodeId::new(v), &mut batch);
+        same(got.err(), &batch, usize::MAX, std::iter::once(list));
+        let degree = index.degree(NodeId::new(v)) as usize;
+        if degree > 4 {
+            let got = adjacency.decode_part(NodeId::new(v), (4, v), degree, &mut batch);
             out.push(got.map(|()| batch.list(0).to_vec()));
         }
     }
-    for b in 0..index.blocks().min(64) {
-        let nodes = index.block_nodes(b);
-        for prefix in [usize::MAX, 6] {
-            let mut at = nodes.start;
-            while at < nodes.end {
-                match adj.decode_prefixes(at..nodes.end, prefix, |v| v % 3 != 1, 7, &mut batch) {
-                    Ok(next) => {
-                        out.push(Ok(batch.targets().to_vec()));
-                        at = next;
-                    }
-                    Err(e) => {
-                        out.push(Err(e));
-                        break;
-                    }
-                }
-            }
+    let mut at = 0;
+    while at < nodes {
+        let end = index.batch_end(at..nodes, 100);
+        let own = at as usize..end as usize;
+        let got = adjacency.decode_nodes(at..nodes, 100, &mut batch);
+        assert!(got.is_err() || got == Ok(end));
+        same(got.err(), &batch, usize::MAX, lists[own.clone()].iter());
+        // The same from the bytes of these lists alone.
+        let bytes = index.data_ranges(at..end);
+        let bytes = bytes.map(|r| &data[r.start as usize..r.end as usize]);
+        let window = Adjacency::window(index, at..end, bytes)
+            .expect("the bytes of the lists")
+            .with_decoder(adjacency.decoder());
+        let got = window.decode_nodes(at..end, usize::MAX, &mut batch);
+        same(got.err(), &batch, usize::MAX, lists[own.clone()].iter());
+        let picked = own.filter(|v| v % 3 != 1);
+        let mut some = picked.clone().map(|v| v as u32).peekable();
+        if some.peek().is_some() {
+            let got = window.decode_picked(&mut some, PREFIX, usize::MAX, &mut batch);
+            same(got.err(), &batch, PREFIX, picked.map(|v| &heads[v]));
         }
+        at = end;
     }
-    if index.entries() <= 1 << 20 {
-        let mut offsets = vec![0; index.nodes() as usize + 1];
-        let mut targets = vec![0; index.entries() as usize];
-        out.push(adj.decode_all(&mut offsets, &mut targets).map(|()| targets));
+    let mut offsets = vec![0; nodes as usize + 1];
+    let mut targets = vec![0; index.entries() as usize];
+    let all = adjacency.decode_all(&mut offsets, &mut targets);
+    let error = lists.iter().find_map(|list| list.as_ref().err());
+    assert_eq!(all.as_ref().err(), error);
+    if all.is_ok() {
+        assert!(targets.iter().eq(lists.iter().flatten().flatten()));
     }
-    for o in &out {
-        seen.work(1 + o.as_ref().map_or(0, Vec::len));
-    }
+    let entries: usize = out.iter().flatten().map(|list| 1 + list.len()).sum();
+    seen.work(7 * (out.len() + entries));
     out
 }
 
@@ -104,129 +126,65 @@ fn check(index: &[u8], data: &[u8], seen: &mut Outcome) {
     let Ok(index) = AdjacencyIndex::parse(index) else {
         return;
     };
-    // Bound the work per input: the header may claim many nodes in a short index only
-    // if the index really is that long.
-    if index.nodes() > 1 << 16 {
-        return;
-    }
-    let Ok(adj) = Adjacency::new(&index, data) else {
+    let Ok(adjacency) = Adjacency::new(&index, data) else {
         return;
     };
-    let reference = outcomes(adj.with_decoder(Decoder::SCALAR), seen);
+    let reference = outcomes(adjacency.with_decoder(Decoder::SCALAR), data, seen);
     seen.see(&reference);
     for decoder in Decoder::available() {
-        assert_eq!(
-            outcomes(adj.with_decoder(decoder), seen),
-            reference,
-            "{}",
-            decoder.name()
-        );
-    }
-    apis_agree(adj, data);
-}
-
-/// A block, or the whole graph, decodes only if each of its lists decodes on its own,
-/// and then to the same lists; a window over a block's records decodes as the block.
-fn apis_agree(adj: Adjacency<'_>, data: &[u8]) {
-    let index = adj.index();
-    let mut buf = Vec::new();
-    let mut held = Reservation::empty(&Memory::unlimited(), "list", MemoryKind::Anonymous);
-    let lists: Vec<Decoded> = (0..index.nodes())
-        .map(|v| {
-            adj.neighbors(NodeId::new(v), &mut buf, &mut held)
-                .map(<[u32]>::to_vec)
-                .map_err(decode)
-        })
-        .collect();
-    let mut batch = Batch::default();
-    for b in 0..index.blocks() {
-        let nodes = index.block_nodes(b);
-        let own = &lists[nodes.start as usize..nodes.end as usize];
-        let got = adj.decode_nodes(nodes.clone(), usize::MAX, &mut batch);
-        assert_eq!(got.is_ok(), own.iter().all(Result::is_ok), "block {b}");
-        for ((_, l), want) in batch.iter().zip(own) {
-            assert_eq!(Ok(l.to_vec()), *want, "block {b}");
-        }
-        let bytes = index.data_range(nodes.clone());
-        let records = &data[bytes.start as usize..bytes.end as usize];
-        let window = Adjacency::window(index, nodes.clone(), records)
-            .expect("the records of a block")
-            .with_decoder(adj.decoder());
-        let mut part = Batch::default();
-        let alone = window.decode_nodes(nodes, usize::MAX, &mut part);
-        assert_eq!(alone.is_ok(), got.is_ok(), "window of block {b}");
-        if alone.is_ok() {
-            assert_eq!(part.targets(), batch.targets(), "window of block {b}");
-        }
-    }
-    if index.entries() <= 1 << 20 {
-        let mut offsets = vec![0; index.nodes() as usize + 1];
-        let mut targets = vec![0; index.entries() as usize];
-        let all = adj.decode_all(&mut offsets, &mut targets);
-        assert_eq!(all.is_ok(), lists.iter().all(Result::is_ok));
-        if all.is_ok() {
-            let want: Vec<u32> = lists.into_iter().flat_map(Result::unwrap).collect();
-            assert_eq!(targets, want);
-        }
+        let got = outcomes(adjacency.with_decoder(decoder), data, seen);
+        assert_eq!(got, reference, "{}", decoder.name());
     }
 }
 
 /// What `encode` wrote decodes to the lists it was given.
 fn round_trip(index: &[u8], data: &[u8], offsets: &[u64], targets: &[u32]) {
     let index = AdjacencyIndex::parse(index).expect("an encoded index parses");
-    let adj = Adjacency::new(&index, data).expect("encoded data opens");
+    let adjacency = Adjacency::new(&index, data).expect("encoded data opens");
     let mut got_offsets = vec![0; offsets.len()];
     let mut got = vec![0; targets.len()];
-    adj.decode_all(&mut got_offsets, &mut got)
-        .expect("encoded lists decode");
-    assert_eq!(
-        (got_offsets.as_slice(), got.as_slice()),
-        (offsets, targets),
+    let read = adjacency.decode_all(&mut got_offsets, &mut got);
+    assert!(
+        read.is_ok() && got_offsets == offsets && got == targets,
         "a round trip changed the lists"
     );
 }
 
+/// The lists that `bytes` describes, 9 bytes each: the entries of the list and the empty lists
+/// after it, its first entry, and seven steps, taken again and again.
+fn lists(bytes: &[u8]) -> (Vec<u64>, Vec<u32>) {
+    let (mut offsets, mut targets) = (vec![0], Vec::new());
+    for [size, first, steps @ ..] in bytes.as_chunks::<9>().0 {
+        let far = |b: u8| u32::from(b) << (b % 29);
+        let mut next = Some(far(*first));
+        for step in steps.iter().cycle().take(usize::from(size % 32)) {
+            let Some(x) = next else { break };
+            targets.push(x);
+            next = x.checked_add(far(*step)).and_then(|x| x.checked_add(1));
+        }
+        offsets.extend(vec![targets.len() as u64; 1 + usize::from(size / 32)]);
+    }
+    (offsets, targets)
+}
+
 fn structured(bytes: &[u8], seen: &mut Outcome) {
-    let (lists, damage) = bytes.split_at(bytes.len() / 2);
-    let mut offsets = vec![0u64];
-    let mut targets: Vec<u32> = Vec::new();
-    for chunk in lists.chunks(9) {
-        let mut x = u32::from(chunk[0]) << (chunk[0] % 25);
-        let mut list = Vec::new();
-        for &b in &chunk[1..] {
-            x = x.wrapping_add(1 + (u32::from(b) << (b % 29)));
-            if list.last().is_some_and(|&l| x <= l) {
-                break;
-            }
-            list.push(x);
-        }
-        targets.extend(&list);
-        offsets.push(targets.len() as u64);
-    }
-    let Ok(mut e) = encode(&offsets, &targets) else {
-        return;
-    };
-    round_trip(&e.index, &e.data, &offsets, &targets);
-    let mut d = damage.as_chunks::<3>().0.iter();
-    if let Some(first) = d.next()
-        && first[0] & 1 == 1
-        && !e.data.is_empty()
-    {
-        let cut = usize::from(u16::from_le_bytes([first[1], first[2]])) % e.data.len();
-        e.data.truncate(cut);
-    }
-    for hit in d {
-        let part = if hit[0] & 1 == 0 {
-            &mut e.data
+    let (described, damage) = bytes.split_at(bytes.len() / 2);
+    let (offsets, targets) = lists(described);
+    let mut e = encode(&offsets, &targets).expect("lists that increase");
+    let mut index = e.index.as_bytes().to_vec();
+    round_trip(&index, &e.data, &offsets, &targets);
+    for [part, at, byte] in damage.as_chunks::<3>().0 {
+        let index_or_data = if part & 1 == 1 {
+            &mut index
         } else {
-            &mut e.index
+            &mut e.data
         };
-        if !part.is_empty() {
-            let i = usize::from(hit[0] >> 1) * 257 % part.len();
-            part[i] = hit[1] ^ hit[2];
+        if !index_or_data.is_empty() {
+            let at = usize::from(u16::from_le_bytes([*at, part >> 1])) % index_or_data.len();
+            index_or_data[at] = *byte;
         }
     }
-    check(&e.index, &e.data, seen);
+    check(&index, &e.data, seen);
 }
 
 fn run(bytes: &[u8], seen: &mut Outcome) {
@@ -235,9 +193,9 @@ fn run(bytes: &[u8], seen: &mut Outcome) {
     };
     if mode & 1 == 1 {
         structured(rest, seen);
-    } else if rest.len() >= 2 {
-        let len = usize::from(u16::from_le_bytes([rest[0], rest[1]])).min(rest.len() - 2);
-        let (index, data) = rest[2..].split_at(len);
+    } else if let Some((len, rest)) = rest.split_first_chunk() {
+        let len = usize::from(u16::from_le_bytes(*len)).min(rest.len());
+        let (index, data) = rest.split_at(len);
         check(index, data, seen);
     }
 }
