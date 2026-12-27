@@ -927,6 +927,11 @@ fn a_file_of_another_format_is_refused_by_its_name() {
             format!("{}p sp 3 2\na 1 2 5\n", "c a b d\n".repeat(20_000)).into_bytes(),
             Format::Dimacs,
         ),
+        // Comments of two words, as the rows of a table with the column `c` are.
+        (
+            format!("{}p sp 3 2\na 1 2 5\n", "c a\n".repeat(20_000)).into_bytes(),
+            Format::Dimacs,
+        ),
         (
             format!("c {}\np sp 3 2\n", "a ".repeat(3_000_000)).into_bytes(),
             Format::Dimacs,
