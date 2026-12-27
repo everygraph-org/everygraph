@@ -53,6 +53,7 @@ use everygraph_kernels::pagerank::{self, Eigenvector, PullLists};
 use everygraph_kernels::result::{Column, Fact, Output as RunOutput, is_valid};
 use everygraph_kernels::sssp::{FUSE, Sssp, sssp};
 use everygraph_kernels::traversal::UNREACHED;
+use everygraph_kernels::weights::Weights;
 use everygraph_oracle::corpus::{Tier, entries};
 use everygraph_oracle::plugin::{
     Case, Config, KernelUnderTest, Options, Prepared, Regime, Storage, run,
@@ -440,14 +441,17 @@ fn unregistered<S: Source>(
         Kernel::Eigenvector { weighted } => {
             let g = PullLists {
                 lists: pi,
-                weights: weighted.then_some(&stored.1.lists.weight[..]),
+                weights: match weighted {
+                    true => Some(Weights::check(&stored.1.lists.weight).map_err(e)?),
+                    false => None,
+                },
                 directed: p.directed,
             };
             let r = pagerank::eigenvector(&g, &EIGENVECTOR, &memory).map_err(e)?;
             Ok(Output::Reals(r.values.iter().map(|&x| Some(x)).collect()))
         }
         Kernel::Sssp { source } => {
-            let costs = &stored.0.lists.cost;
+            let costs = Weights::check(&stored.0.lists.cost).map_err(e)?;
             // What SSSP reserves stays within what it declares (`sssp::sssp`): 8
             // bytes a node, the frontier's two node sets, the buckets, a fusion queue
             // per worker, the tasks of the 36 node sets, and a round's long lists.

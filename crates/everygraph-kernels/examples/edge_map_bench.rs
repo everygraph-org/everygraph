@@ -65,6 +65,7 @@ use everygraph_kernels::proof;
 use everygraph_kernels::scc::scc;
 use everygraph_kernels::sssp::{Sssp, delta, sssp};
 use everygraph_kernels::traversal::{Bfs, UNREACHED, bfs, multi_bfs};
+use everygraph_kernels::weights::Weights;
 
 type Args = HashMap<String, String>;
 
@@ -159,6 +160,7 @@ fn time_plan<S: Source>(
         },
         _ => Vec::new(),
     };
+    let checked = Weights::check(&costs).expect("costs");
     let mut secs = Vec::new();
     let mut last = (0, String::new());
     for _ in 0..reps {
@@ -258,7 +260,7 @@ fn time_plan<S: Source>(
                     delta: Some(delta(plan, &costs) * scale),
                 };
                 let before = plan.work().entries;
-                let d = sssp(plan, &costs, hub, &p, memory).expect("sssp");
+                let d = sssp(plan, checked, hub, &p, memory).expect("sssp");
                 secs.push(t.elapsed().as_secs_f64());
                 let relaxed = plan.work().entries - before;
                 let reached = (0..n).filter(|&v| d.get(v).is_some()).count();

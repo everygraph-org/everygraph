@@ -43,7 +43,7 @@ use crate::edge_map::{
     Buckets, EdgeMap, Error, Frontier, Node, NodeSet, PART_ENTRIES, PerNode, Row, Source,
     one_segment,
 };
-use crate::weights;
+use crate::weights::Weights;
 
 /// Nodes a worker may hold in its local queue for bucket fusion (`GraphIt`'s 1,000).
 /// First in, first out: a stack would make the order depth-first, whose repeated
@@ -121,7 +121,8 @@ pub fn delta<S: Source>(plan: &EdgeMap<'_, '_, S>, costs: &[f64]) -> f64 {
 }
 
 /// Distances from `source` along the lists of `out`, with one cost per entry of its
-/// source (module documentation).
+/// source (module documentation). It reads the costs of the entries it relaxes, and those
+/// that [`delta`] samples.
 ///
 /// # Errors
 ///
@@ -132,16 +133,16 @@ pub fn delta<S: Source>(plan: &EdgeMap<'_, '_, S>, costs: &[f64]) -> f64 {
 /// may (`edge_map::set_tasks_bytes::<()>(n, 36)`, which also counts the values of a
 /// round's tasks); a round's list of long lists is reserved as it runs
 /// (`Counts::long_lists`);
-/// [`Error::Weight`] for a negative, NaN or infinite cost; [`Error::Argument`] if
-/// `source` is not a node.
+/// [`Error::Invalid`] if `costs` are not one per entry; [`Error::Argument`] if `source` is
+/// not a node.
 pub fn sssp<'g, S: Source>(
     out: &EdgeMap<'_, 'g, S>,
-    costs: &[f64],
+    costs: Weights<'_>,
     source: u32,
     p: &Sssp,
     memory: &Memory,
 ) -> Result<Distances, Error> {
-    weights::check(costs, out.source().entries())?;
+    let costs = costs.of_entries(out.source().entries())?;
     let source = out
         .node(source)
         .ok_or(Error::Argument("sssp source: not a node"))?;
