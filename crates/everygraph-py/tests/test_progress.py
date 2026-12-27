@@ -184,6 +184,18 @@ def test_a_stop_before_the_plan_sends_its_event_alone(tmp_path):
     assert g.pagerank(progress=False).num_rows == g.num_nodes
 
 
+def test_a_phase_of_several_passes_has_no_time_left(validate):
+    events = []
+    p = Progress("triangles", ["orienting", "transposing", "triangles"], "0" * 16, events.append)
+    for i, (phase, passes) in enumerate([("orienting", 1), ("transposing", 2), ("triangles", None)]):
+        p("begin", phase, passes, 100.0 * i, 0)
+        p("read", phase, (0.5, 50), 100.0 * i + 20, 0)
+    left = {e["name"]: e["eta_seconds"] for e in events if e["state"] == "running" and e["done"]}
+    assert left == {"orienting": 20, "transposing": None, "triangles": None}
+    for event in events:
+        validate(event, "urn:everygraph:schema:event:1")
+
+
 class Redirector:
     """What a log takes standard error with: no `isatty`."""
 
