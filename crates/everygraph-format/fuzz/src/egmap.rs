@@ -109,6 +109,11 @@ fn maps() -> &'static [Vec<u8>; 6] {
     })
 }
 
+/// Builds the maps, which takes seconds in a fuzz build.
+pub fn init() {
+    maps();
+}
+
 fn gzip(data: &[u8]) -> Vec<u8> {
     let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     e.write_all(data).expect("into a Vec");

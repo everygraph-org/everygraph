@@ -141,13 +141,18 @@ fn measure(target: &Target, input: &[u8]) -> Run {
 }
 
 /// The fuzz binary of a target: installs [`Counting`] and runs [`check`] on each input.
+/// `init` runs once before the first input: what a target builds for all its inputs is not
+/// in the time of one, which libFuzzer limits.
 #[macro_export]
 macro_rules! fuzz_main {
     ($target:expr) => {
+        $crate::fuzz_main!($target, init: ());
+    };
+    ($target:expr, init: $init:expr) => {
         #[global_allocator]
         static HEAP: $crate::Counting = $crate::Counting;
 
-        libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
+        libfuzzer_sys::fuzz_target!(init: $init, |bytes: &[u8]| {
             $crate::check(&$target, bytes);
         });
     };
