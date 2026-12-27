@@ -260,7 +260,9 @@ pub enum PrepareError {
 /// [`PrepareError::Parquet`] for a Parquet file; [`PrepareError::Text`] for one whose
 /// first lines cannot be read.
 pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError> {
-    let (source, identity) = native::open_input(&asked.path).map_err(PrepareError::Open)?;
+    let (source, identity) = crate::no_file(&asked.path)
+        .and_then(|()| native::open_input(&asked.path))
+        .map_err(PrepareError::Open)?;
     if parquet::is_parquet(&asked.path, &source) {
         return Err(PrepareError::Parquet);
     }

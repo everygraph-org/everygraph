@@ -172,8 +172,9 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
     if let Some(out) = &common.out {
         table::format_of(out)?;
         failure::over_input(&args.graph, out)?;
-        if !args.dry_run {
-            failure::can_create(out, common.overwrite)?;
+        match args.verb {
+            Verb::Run => failure::can_write(out, common.overwrite)?,
+            Verb::Explain => failure::can_create(out)?,
         }
     }
     // The process's ledger: the budget asked for, or the default now, or none where the

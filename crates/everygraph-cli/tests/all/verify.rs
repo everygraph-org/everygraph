@@ -204,7 +204,7 @@ fn what_is_not_a_graph_file_says_so_and_a_directory_cannot_be_read() {
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         words(&stdout(&o)).starts_with(&words(&format!(
-            "error: {} is not an Everygraph graph file.",
+            "error: {} is not a graph file.",
             csv.display()
         ))),
         "{}",

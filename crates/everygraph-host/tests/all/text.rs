@@ -406,7 +406,9 @@ fn the_way_to_converge_follows_the_call() {
         let never = "The tolerance is below what 64-bit numbers can reach here.";
         let says = warning.why.iter().any(|line| line == never);
         assert_eq!(says, ways.is_empty(), "{:?}", warning.why);
-        let python = not_converged(Surface::Python, &call, facts).unwrap().headline;
+        let python = not_converged(Surface::Python, &call, facts)
+            .unwrap()
+            .headline;
         assert_eq!(python.ends_with(never), ways.is_empty(), "{python}");
     }
     // A tolerance of 0 asks for a number of iterations: they ran, and nothing is wrong.

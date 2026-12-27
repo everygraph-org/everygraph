@@ -206,6 +206,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
             held => return Err(failure::output_exists(&output, held == Held::OtherGraph)),
         }
     }
+    failure::can_create(&output)?;
     let root = build::scratch_root(args.temp_dir.as_deref(), &output);
     let ran_on = RanOn::now(&args.input, Some(&root), machine.pages.page);
     let plan = IngestPlan::new(args, &prepared, machine, asked, &opening, (&output, &root))?;
@@ -222,7 +223,6 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         );
         return Err(plan.refusal(args, &root));
     }
-    failure::can_create(&output, true)?;
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "Promise 2").
     let ledger =

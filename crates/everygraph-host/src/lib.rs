@@ -64,26 +64,72 @@ pub enum MapError {
     Container(ContainerError),
 }
 
+/// Refuses, before it is opened, what is at `path` and is no file: a directory, and a pipe,
+/// also the one that `-` names for other programs. A pipe has no length and cannot be read
+/// twice, and to open one waits for its writer.
+///
+/// # Errors
+///
+/// [`io::ErrorKind::IsADirectory`] and [`io::ErrorKind::NotSeekable`].
+pub fn no_file(path: &Path) -> io::Result<()> {
+    of_a_file(path, std::fs::metadata(path))
+}
+
+/// [`no_file`] of a `path` whose metadata are `at`.
+fn of_a_file(path: &Path, at: io::Result<std::fs::Metadata>) -> io::Result<()> {
+    let refused = |kind, what| Err(io::Error::new(kind, what));
+    let pipe = "it is a pipe, and only a file can be read";
+    match at {
+        Ok(at) if at.is_dir() => refused(io::ErrorKind::IsADirectory, "it is a directory"),
+        Ok(at) if is_stream(at.file_type()) => refused(io::ErrorKind::NotSeekable, pipe),
+        Err(_) if path == "-" => refused(io::ErrorKind::NotSeekable, pipe),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the bytes of a file of the kind `kind` come once, as those of a pipe, a socket
+/// and a terminal do.
+#[cfg(unix)]
+fn is_stream(kind: std::fs::FileType) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    kind.is_fifo() || kind.is_socket() || kind.is_char_device()
+}
+
+#[cfg(not(unix))]
+fn is_stream(_: std::fs::FileType) -> bool {
+    false
+}
+
 /// The file at `path`, held open, and its committed part, mapped: the range a probe of
 /// its header and table of contents gives.
 ///
 /// # Errors
 ///
-/// [`MapError::Io`] for a file that cannot be read (a directory included);
-/// [`MapError::Container`] for one that is not a committed container.
+/// [`MapError::Io`] for a file that cannot be read (a directory and a pipe included);
+/// [`MapError::Container`] for one that is not a committed container, and for one that ends
+/// before its committed part does: [`ReadError::OutOfBounds`].
 pub fn map(path: &Path) -> Result<(File, MmapSource), MapError> {
-    if path.is_dir() {
-        let e = io::Error::new(io::ErrorKind::IsADirectory, "it is a directory");
-        return Err(MapError::Io(e));
+    let file = match File::open(path) {
+        Ok(file) => of_a_file(path, file.metadata()).map(|()| file),
+        Err(e) => no_file(path).and(Err(e)),
     }
-    let file = File::open(path).map_err(MapError::Io)?;
+    .map_err(MapError::Io)?;
     let probe = file
         .try_clone()
         .and_then(FileSource::from_file)
         .map_err(MapError::Io)?;
+    let source_len = probe.len();
     let range = Container::open(probe)
         .map_err(MapError::Container)?
         .stable_range();
+    if range.end > source_len {
+        let cut = ReadError::OutOfBounds {
+            offset: range.start,
+            len: range.end - range.start,
+            source_len,
+        };
+        return Err(MapError::Container(ContainerError::Read(cut)));
+    }
     let map = MmapSource::from_file_range(&file, range).map_err(MapError::Io)?;
     Ok((file, map))
 }

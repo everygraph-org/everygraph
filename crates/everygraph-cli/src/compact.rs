@@ -116,8 +116,12 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
     });
     if let Some(out) = out {
         failure::over_input(path, out)?;
-        failure::can_create(out, common.overwrite)?;
+        failure::can_create(out)?;
+        if out.exists() && !common.overwrite {
+            return Err(failure::output_exists(out, failure::is_graph(out)));
+        }
     }
+    everygraph_host::no_file(path).map_err(|e| failure::io("read", path, &e).on_existing_file())?;
     let busy = |e: io::Error| {
         if e.kind() == io::ErrorKind::ResourceBusy {
             Failure::new(

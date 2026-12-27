@@ -97,7 +97,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let out = common.out.as_deref().unwrap_or(path);
     let format = table::format_of(out)?;
     failure::over_input(path, out)?;
-    failure::can_create(out, common.overwrite)?;
+    failure::can_write(out, common.overwrite)?;
     let machine = Machine::probe();
     let (budget, memory) = machine.accountant(common, machine.threads(common), path)?;
     let limits = (budget, machine.total());

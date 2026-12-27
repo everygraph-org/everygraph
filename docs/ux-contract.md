@@ -2883,8 +2883,8 @@ Nothing was changed.
   planner (#45) yet, which gives the exact value for the operations it plans; `available_bytes` only ever free disk (for
   `InsufficientDisk`) or free machine memory; `machine_memory_bytes` the machine's
   memory in all; `holds`, for `OutputExists`, what the file in the way holds (`other
-  graph`, `not ours`, or `the input`, the file that the call reads, which no option
-  replaces); `column`, for an `InvalidInput` about a column rather than
+  graph`, `not ours`; `the input`, the file that the call reads, which no option
+  replaces; or `a file`, in the way of a result, whose contents are not looked at); `column`, for an `InvalidInput` about a column rather than
   rows, or an `Unsupported` for a column that the graph does not hold, the column's name.
   Every way forward has the same three keys in every document:
   `command` (what the command line shows under `Ways forward:` — an option alone, a
@@ -2951,7 +2951,7 @@ Nothing was changed.
       }
     },
     "path": {"type": "string"},
-    "holds": {"enum": ["other graph", "not ours", "the input"]},
+    "holds": {"enum": ["other graph", "not ours", "the input", "a file"]},
     "section": {"type": ["string", "null"]},
     "column": {"type": "string"},
     "node": {"type": "string"},
@@ -3262,9 +3262,9 @@ in `docs/api-sketch.md` § 2.7):
 | `InvalidExpression` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |
-| `OutputExists` | `FILE exists and holds another graph.` or `FILE exists and was not written by Everygraph.`; for an output that is the file that the call reads, by any path or link, `Cannot write FILE: it is the same file as the input, INPUT.`, or `Cannot write FILE: it is first written as FILE.partial, the same file as the input, INPUT.` |
-| `CorruptFile` | `FILE is damaged.` |
-| `IoError` (command line only; in Python the operating system's own `OSError` subclass — `FileNotFoundError`, `PermissionError`, … — with its own text) | `Cannot read FILE: REASON.` or `Cannot write FILE: REASON.`, the reason as the operating system gives it |
+| `OutputExists` | `FILE exists and holds another graph.` or `FILE exists and was not written by Everygraph.`; for a result, `FILE exists.`; for an output that is the file that the call reads, by any path or link, `Cannot write FILE: it is the same file as the input, INPUT.`, or `Cannot write FILE: it is first written as FILE.partial, the same file as the input, INPUT.` |
+| `CorruptFile` | `FILE is damaged: REASON.`; for one that was cut, `FILE is damaged: it ends at 1.0 MB, and its contents need 37.0 MB.`; for one that is none, `FILE is not a graph file.` |
+| `IoError` (command line only; in Python the operating system's own `OSError` subclass — `FileNotFoundError`, `PermissionError`, … — with its own text) | `Cannot read FILE: REASON.` or `Cannot write FILE: REASON.`, the reason as the operating system gives it, or `it is a directory`, or `it is a pipe, and only a file can be read` |
 | `UsageError` (command line only; in Python the same case is a `TypeError` or `ValueError` with the same text) | the one thing that is wrong: `Unknown option --memroy.`, `The memory budget is more than this machine has.` (P-16), `EVERYGRAPH_MEMORY=X is not a size, such as 8GB.`, `run bfs takes the GRAPH first, then the NODE.` (when the graph named is not a file and the node is; its way forward is the command with the two swapped) |
 | `EverygraphError` (no more specific class) | one sentence of what, for example `Another run of this job is in progress.` |
 

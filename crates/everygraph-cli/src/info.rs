@@ -29,7 +29,9 @@ use crate::failure::Failure;
 use crate::graph;
 use crate::machine::Machine;
 use crate::output;
-use crate::render::{Style, WIDTH, age, count, counted, date, duration, printable, size, timestamp};
+use crate::render::{
+    Style, WIDTH, age, count, counted, date, duration, printable, size, timestamp,
+};
 
 const HELP: &str = "\
 What a graph file holds and what was computed so far.

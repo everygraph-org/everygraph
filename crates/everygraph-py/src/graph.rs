@@ -27,6 +27,7 @@ use everygraph_engine::planner;
 use everygraph_engine::run::{Call, Session};
 use everygraph_host::budget::{self, NO_LIMIT};
 use everygraph_host::explain::explain;
+use everygraph_host::message;
 use everygraph_host::render::Surface;
 use everygraph_host::{FileError, GraphFile, MapError};
 use everygraph_ingest::graph::Graph as Opened;
@@ -313,7 +314,10 @@ pub(crate) fn open(py: Python<'_>, path: PathBuf, memory: Option<u64>) -> PyResu
 pub(crate) fn open_path(path: &Path, budget: Arc<Budget>, limit: u64) -> Result<Shared, Fail> {
     let (file, map) = everygraph_host::map(path).map_err(|e| match e {
         MapError::Io(e) => Fail::Os(e, path.display().to_string()),
-        MapError::Container(e) => error::open(path, e.into(), limit),
+        MapError::Container(e) => match message::not_a_graph(&path.display().to_string(), &e) {
+            Some(message) => error::document(&message),
+            None => error::open(path, e.into(), limit),
+        },
     })?;
     Shared::open(
         Bytes::File(map),

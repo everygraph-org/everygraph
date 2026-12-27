@@ -4,8 +4,12 @@
 //! invalid rows and identifiers, columns, and a job that is busy.
 
 use std::fmt::Display;
+use std::io;
 use std::path::Path;
 
+use everygraph_core::ReadError;
+use everygraph_core::math::ln;
+use everygraph_format::container::ContainerError;
 use everygraph_ingest::build::{BuildError, Duplicates};
 use everygraph_ingest::ids::{InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::text::{
@@ -16,10 +20,13 @@ use everygraph_kernels::operation::{Call, Literal, Value as Arg};
 use everygraph_kernels::result::{Fact, FactSpec};
 use serde_json::{Value, json};
 
+use super::engine::apart;
 use super::{Message, Way};
 use crate::build::{Asked, column_option, settled, unit_option};
 use crate::render::Surface;
-use crate::text::{self, WIDTH, command, converted, count, counted, cut, phrases, printable};
+use crate::text::{
+    self, WIDTH, command, converted, count, counted, cut, phrases, printable, python_string,
+};
 
 /// A file in the way of an output (M-5): a graph file (`ours`), or another file.
 #[must_use]
@@ -48,6 +55,28 @@ pub fn output_exists(path: &str, ours: bool, call: &super::Call) -> Message {
             ),
             Way::new("--overwrite", &call.with("overwrite=True"), replace),
         ])
+}
+
+/// A file at `path`, in the way of a result.
+#[must_use]
+pub fn result_exists(path: &str) -> Message {
+    Message::new("OutputExists", format!("{path} exists."))
+        .key("path", path)
+        .key("holds", "a file")
+        .ways(vec![
+            Way::new("--out FILE", "", "write the result under another name"),
+            Way::new("--overwrite", "", "replace it"),
+        ])
+}
+
+/// What to do about a path that cannot be read, for `e`.
+#[must_use]
+pub fn unreadable(e: &io::Error) -> &'static str {
+    match e.kind() {
+        io::ErrorKind::IsADirectory => "give the path of a file",
+        io::ErrorKind::NotSeekable => "write it to a file, then give the path of that file",
+        _ => "check the path, and that the file can be read",
+    }
 }
 
 /// The output `out` that is the file `input`, which the call reads, by any path or link,
@@ -87,6 +116,37 @@ pub fn corrupt(path: &str, what: &str, section: Option<&str>) -> Message {
         .key("path", path)
         .key("section", section)
         .ways(vec![Way::new(&verify, &verify, "what is damaged")])
+}
+
+/// A file at `path` that was opened as a graph and is none, or is the start of one, as `e`
+/// says (U7 of `design/preview/first-use.md`); `None` for any other error.
+#[must_use]
+pub fn not_a_graph(path: &str, e: &ContainerError) -> Option<Message> {
+    let read_again = Way::phrase("read the input again", "");
+    let (what, way) = match e {
+        ContainerError::Read(ReadError::OutOfBounds {
+            offset,
+            len,
+            source_len,
+        }) => {
+            let (ends, needs) = apart(*source_len, offset.saturating_add(*len));
+            let what = format!("is damaged: it ends at {ends}, and its contents need {needs}");
+            (what, read_again)
+        }
+        ContainerError::NotAContainer | ContainerError::NotCommitted => {
+            let named_one = Path::new(path).extension().is_some_and(|e| e == "eg");
+            let edges = Way::new(
+                &command("ingest", path, &[]),
+                &format!("eg.read({})", python_string(path)),
+                "read it as a file of edges",
+            );
+            let way = if named_one { read_again } else { edges };
+            ("is not a graph file".to_owned(), way)
+        }
+        _ => return None,
+    };
+    let message = Message::new("CorruptFile", format!("{} {what}.", printable(path)));
+    Some(message.key("path", path).ways(vec![way]))
 }
 
 /// The two forms of "run the same command again", after `what`.
@@ -787,11 +847,16 @@ fn settling(op: &Call, tol: Option<f64>) -> Option<Settling> {
     };
     // The least k with 2 by^(k - 1) below the tolerance, rounded up to two digits.
     let enough = |by: f64| {
-        let least = 2.0 + ((tol / 2.0).ln() / by.ln()).max(0.0).floor();
-        let digits = 10_f64.powf((least.log10().floor() - 1.0).max(0.0));
-        let n = (least / digits).ceil() * digits;
-        let sure = by < 1.0 && 4.0 * f64::EPSILON / (1.0 - by) < tol;
-        (sure && n <= f64::from(u32::MAX)).then_some(n)
+        if by >= 1.0 || 4.0 * f64::EPSILON / (1.0 - by) >= tol {
+            return None;
+        }
+        let least = 2.0 + (ln(tol / 2.0) / ln(by)).max(0.0).floor();
+        let mut unit = 1.0;
+        while least / unit >= 100.0 {
+            unit *= 10.0;
+        }
+        let n = (least / unit).ceil() * unit;
+        (n <= f64::from(u32::MAX)).then_some(n)
     };
     let mut options = Vec::new();
     let (n, note) = match enough(by) {
@@ -819,7 +884,7 @@ fn settling(op: &Call, tol: Option<f64>) -> Option<Settling> {
         .map(|(name, value)| {
             let python = match value.parse::<f64>() {
                 Ok(_) => format!("{name}={value}"),
-                Err(_) => format!("{name}={}", text::python_string(value)),
+                Err(_) => format!("{name}={}", python_string(value)),
             };
             (format!("--{} {value}", name.replace('_', "-")), python)
         })
