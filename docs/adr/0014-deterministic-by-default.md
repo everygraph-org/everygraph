@@ -126,8 +126,9 @@ asynchronous prototype, not against production `fast` mode. The price of the def
   gives the in-memory bits (`everygraph-engine/tests/planner/bits.rs`); Leiden's results do
   not depend on the budget on small graphs (`everygraph-community/tests/all/weights.rs`
   `weighted_results_do_not_depend_on_threads_chunks_sources_or_budgets`); PageRank and WCC give one hash in every regime
-  on five machines (runner probe). Not tested: Leiden across threads under a tight budget
-  (#316), and out-of-core Leiden in the product (#60).
+  on five machines (runner probe). Leiden and the map tree give at 8 and 16 threads the bits
+  of one thread, in the peak of one thread (`everygraph-community/tests/all/memory.rs`). Not
+  tested: out-of-core Leiden in the product (#60).
 - **Weights**: bit-identity needs exact totals. Leiden scales real weights once to
   integers, each `round(w·2^s)` with `s` from the exact total
   (`everygraph-community/src/weights.rs`, #58), so every sum is exact in any order.

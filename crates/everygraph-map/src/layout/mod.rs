@@ -31,41 +31,10 @@ pub use plan::{Plan, Stage};
 pub use store::{OPERATION, StoredLayout, VERSION, key, store};
 
 use everygraph_community::hierarchy::HierarchyError;
-use everygraph_core::{Memory, MemoryError, NodeArray};
 
 /// A disc in the unit disc of its parent: its centre and its radius.
 pub type Disc = [f32; 3];
 
 fn invalid(what: &str) -> HierarchyError {
     HierarchyError::Invalid(format!("layout: {what}"))
-}
-
-/// `[f(0), …, f(len - 1)]` in one segment, made in parallel after its size is reserved. A
-/// target whose segments are smaller refuses it.
-fn array<T: Send>(
-    memory: &Memory,
-    purpose: &'static str,
-    len: usize,
-    f: impl Fn(usize) -> T + Send + Sync,
-) -> Result<NodeArray<T>, MemoryError> {
-    let out = NodeArray::try_from_fn(memory, purpose, len, f)?;
-    match out.as_slice() {
-        Some(_) => Ok(out),
-        None => Err(MemoryError::AllocationFailed {
-            purpose,
-            bytes: out.reserved_bytes(),
-        }),
-    }
-}
-
-/// The values of an array made by [`array`].
-fn whole<T>(array: &NodeArray<T>) -> &[T] {
-    array
-        .as_slice()
-        .expect("one segment, as `array` makes them")
-}
-
-/// The values of an array made by [`array`], to change.
-fn whole_mut<T>(array: &mut NodeArray<T>) -> &mut [T] {
-    (array.as_mut_slice()).expect("one segment, as `array` makes them")
 }

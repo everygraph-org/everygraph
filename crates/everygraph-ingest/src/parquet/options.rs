@@ -10,15 +10,17 @@ use crate::text::Batch;
 use crate::text::{IdType, OnInvalid, TimeUnit, Times};
 
 /// Options of [`ParquetReader::open`]. The default reads the source and target columns
-/// the text reader would pick by name, else the first two, and refuses invalid rows.
+/// the text reader would pick by name, else the first two that have one, and refuses invalid
+/// rows.
 #[derive(Clone, Debug)]
 pub struct ParquetOptions {
     /// The source column: its name, or its position from 1. Default: of the columns without
-    /// another role, the one named `from` or `source` if they have the pair `from`/`to` or
-    /// `source`/`target`, else the first; or the other of the two when this one is the
-    /// target that was asked for.
+    /// another role, the one named `from`, `source` or `src` if they have the pair
+    /// `from`/`to`, `source`/`target` or `src`/`dst`, else the first that has a name; or the
+    /// other of the two when this one is the target that was asked for.
     pub source: Option<String>,
-    /// The target column. Default: `to` or `target` as for the source, else the second.
+    /// The target column. Default: `to`, `target` or `dst` as for the source, else the
+    /// second that has a name.
     pub target: Option<String>,
     /// A weight column, read as a 64-bit float.
     pub weight: Option<String>,

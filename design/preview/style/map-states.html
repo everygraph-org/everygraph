@@ -57,7 +57,7 @@ tr.cur td { background: var(--accent-soft); }
 <body>
 <main>
 <h1>Viewer states not drawn yet</h1>
-<p class="muted">Approved by the owner on 2026-12-09: the A forms. Three additions to the approved viewer (<a href="viewer.html">viewer.html</a>), each with the choice it asks. The star marks the recommended form. The data are invented. The command-line and Python choices of the map are in <a href="../map.md">map.md</a>.</p>
+<p class="muted">Approved by the owner on 2026-12-09: the A forms. Decided on 2026-12-27: V4, and in V3 the page without a map and the map that could not be loaded. Additions to the approved viewer (<a href="viewer.html">viewer.html</a>), each with the choice it asks. The star marks the recommended form. The data are invented. The command-line and Python choices of the map are in <a href="../map.md">map.md</a>.</p>
 
 <h2>V1. The focus context, for a magnified screen</h2>
 <p>A person who magnifies the screen sees a small part of it: the legend, the panel and the breadcrumb are out of view (r10 A3). The viewer should say what is under the keyboard focus or the pointer next to it. Issue: #72.</p>
@@ -137,8 +137,16 @@ tr.cur td { background: var(--accent-soft); }
   <figcaption><b class="star">A · opened by a double click.</b> The one case a recipient with nothing installed meets (<code>map.md</code> M5c).</figcaption>
 </figure>
 <figure>
-  <div class="state"><div class="t">This file is not a complete map</div><p>It ends before its index: the copy or the upload was probably cut short. Copy <span class="num">shared.egmap</span> again; it should be <span class="num">212 MB</span>.</p></div>
-  <figcaption><b class="star">A · a damaged or truncated file.</b> The size comes from the file's header when it can be read.</figcaption>
+  <div class="state"><div class="t">This file is not a complete map</div><p><span class="num">shared.egmap</span> ends before the map does: the copy or the upload was probably cut short. Copy it again.</p></div>
+  <figcaption><b class="star">A · a file that ends too early.</b></figcaption>
+</figure>
+<figure>
+  <div class="state"><div class="t">This file is not a map</div><p><span class="num">table.csv</span> is not a map file of Everygraph. The name of such a file ends in .egmap.</p><span class="btn pri">Choose the map file</span></div>
+  <figcaption><b class="star">A · another file.</b> The button is there after a file that the reader of the page chose, whatever is wrong with it.</figcaption>
+</figure>
+<figure>
+  <div class="state"><div class="t">This map is damaged</div><p><span class="num">shared.egmap</span> is a map file, and a part of it cannot be right (<span class="num">metadata: not the JSON of a map</span>). Copy it again, or build the map again.</p></div>
+  <figcaption><b class="star">A · a file that breaks a rule of the format.</b> The reason is the reader's own.</figcaption>
 </figure>
 <figure>
   <div class="state"><div class="t">This map needs another viewer</div><p>Another version of Everygraph wrote it: the map has format <span class="num">0.3</span>, and this page reads <span class="num">0.5</span>. Open it with the <span class="num">viewer.html</span> that came with it, or build the map again.</p></div>
@@ -147,6 +155,26 @@ tr.cur td { background: var(--accent-soft); }
 <figure>
   <div class="state"><div class="t">The server sent the whole file</div><p>This map is read in small pieces, and this server does not allow that (range requests). The hosting page lists servers that do.</p><span class="btn">How to host a map</span></div>
   <figcaption><b class="star">A · a host without range requests.</b> The viewer stops the download instead of fetching gigabytes.</figcaption>
+</figure>
+<figure>
+  <div class="state"><div class="t">No map is open</div><p>This page draws a map file of Everygraph.</p><span class="btn pri">Choose the map file</span></div>
+  <figcaption><b class="star">A · the page without a map in its address.</b></figcaption>
+</figure>
+<figure>
+  <div class="state"><div class="t">The map could not be loaded</div><p>The server did not give it: <span class="num">the server answered with status 404</span>.</p></div>
+  <figcaption><b class="star">A · a server that cannot be reached, or has no such file.</b> The reason is the reader's own.</figcaption>
+</figure>
+<figure>
+  <div class="state"><div class="t">The map could not be loaded</div><p>The server did not send it within <span class="num">30</span> seconds. Load the page again, or try later.</p></div>
+  <figcaption><b class="star">A · a server that is silent.</b> Until then, from 0.4 seconds on: "Loading the map…".</figcaption>
+</figure>
+<figure>
+  <div class="state"><div class="t">This link does not lead to a map</div><p>A browser cannot open “<span class="num">http://[</span>”. Check the link.</p></div>
+  <figcaption><b class="star">A · an address that is none.</b></figcaption>
+</figure>
+<figure>
+  <div class="state"><div class="t">Something in this page failed</div><p>What failed: <span class="num">the worker of the map stopped</span>. The file may be fine. Load the page again.</p></div>
+  <figcaption><b class="star">A · a fault of the page itself.</b></figcaption>
 </figure>
 <figure>
   <div class="canvas">
@@ -163,6 +191,30 @@ tr.cur td { background: var(--accent-soft); }
     <div class="strip">nothing to show</div>
   </div>
   <figcaption><b>B · a banner over an empty map.</b> The same words for every state above. <span class="muted">Keeps the frame of the viewer; an empty canvas with a caption strip reads as a map of nothing.</span></figcaption>
+</figure>
+</div>
+
+<h2>V4. What the viewer says of its own drawing</h2>
+<p>Two places: a line above the map for what holds for the whole visit, and the caption for what holds for the view.</p>
+<div class="pair">
+<figure>
+  <div class="canvas">
+    <div class="strip" style="bottom:auto;top:0;border-top:0;border-bottom:1px solid var(--line)">Drawing without graphics acceleration: a large map shows fewer links and nodes to stay responsive.</div>
+    <div class="disc" style="left:120px;top:36px;width:180px;height:180px"></div>
+    <div class="lab" style="left:196px;top:44px">#1</div>
+    <div class="strip">Distance is not a measurement · 91 nodes · 263 edges</div>
+  </div>
+  <figcaption><b>On a software renderer.</b> The line has its own room, so it covers no name.</figcaption>
+</figure>
+<figure>
+  <div>
+    <p class="say">Distance is not a measurement · 47 nodes · 130 edges · loading</p>
+    <p class="say">Distance is not a measurement · 47 nodes · 130 edges · a part of the map could not be loaded</p>
+    <p class="say">Distance is not a measurement · 700 nodes · 1,204 edges · 100 nodes here not drawn</p>
+    <p class="say">Distance is not a measurement · 9 nodes · 0 edges · 9 nodes too small to draw</p>
+    <p class="say">Distance is not a measurement · 47 nodes · 130 edges · groups of fewer than 5 nodes are merged</p>
+  </div>
+  <figcaption><b>The caption.</b> What is left out of the view, or not there yet, after what the map has.</figcaption>
 </figure>
 </div>
 <p class="muted">A slow network needs no new state: a tile that has not arrived is drawn from its nearest loaded ancestor (decided), and the caption says "loading" until the view is complete.</p>

@@ -329,6 +329,181 @@ fn views_hand_out_the_lists_they_define() {
     }
 }
 
+/// A frontier in any order, each node as often as it is in it, also with an empty list:
+/// the drivers hand out the lists of `o`/`t` in that order, from every source built in
+/// memory, from views of them, and from views of views. Kills a source that looks its
+/// nodes up in increasing order, that leaves out an empty list, or that takes a node given
+/// twice once.
+#[test]
+fn a_frontier_in_any_order_is_read_in_that_order() {
+    fn check<S: Source>(source: &S, (o, t): &(Vec<u64>, Vec<u32>), name: &str) {
+        let n = source.nodes();
+        assert_eq!(ix(n.into()), o.len() - 1, "{name}");
+        // Downwards in steps of 11, twice, with each third node again at once.
+        let ids = (0..2 * n).flat_map(|i| {
+            let v = (n - 1) - i * 11 % n;
+            std::iter::repeat_n(v, if i % 3 == 0 { 2 } else { 1 })
+        });
+        let ids: Vec<u32> = ids.collect();
+        let list = |v: u32| {
+            (
+                o[ix(v.into())],
+                Vec::from(&t[ix(o[ix(v.into())])..ix(o[ix(v.into()) + 1])]),
+            )
+        };
+        let expected: Vec<_> = ids.iter().map(|&v| (v, list(v))).collect();
+        assert!(expected.iter().any(|(_, (_, l))| l.is_empty()), "{name}");
+        let settings = Settings {
+            batch_entries: 5,
+            ..Settings::default()
+        };
+        EdgeMap::with(source, &Memory::unlimited(), settings, |plan| {
+            let frontier: Vec<Node<'_>> = ids.iter().filter_map(|&v| plan.node(v)).collect();
+            let seen = std::sync::Mutex::new(Vec::new());
+            plan.frontier_serial_with(
+                &frontier,
+                || (),
+                |(): &mut (), row, _| {
+                    let list = row.list.iter().map(|u| u.get()).collect::<Vec<_>>();
+                    let row = (row.node.get(), (row.first_entry, list));
+                    seen.lock().unwrap().push(row);
+                },
+            )
+            .unwrap();
+            assert_eq!(seen.into_inner().unwrap(), expected, "{name}");
+            let sum = |acc: &mut u64, row: Row<'_, '_>, _: &mut Worker<'_, '_, S, ()>| {
+                *acc += row.list.len() as u64;
+            };
+            let entries: u64 = plan.frontier(&frontier, sum).unwrap();
+            let expected: usize = expected.iter().map(|e| e.1.1.len()).sum();
+            assert_eq!(entries, expected as u64, "{name}");
+        });
+    }
+    /// The same through a view of `source`, and through a view of that one.
+    fn check_views<S: Source>(source: &S, lists: &(Vec<u64>, Vec<u32>), name: &str) {
+        check(source, lists, name);
+        let memory = Memory::unlimited();
+        let some = |v: u32| v % 7 != 3;
+        let odd = |e: u64| e % 3 != 1;
+        let entries: [Option<&dyn Fn(u64) -> bool>; 2] = [None, Some(&odd)];
+        for (k, entry) in entries.into_iter().enumerate() {
+            let settings = Settings::default();
+            let (once, nodes, bits) = filtered(&lists.0, &lists.1, some, entry);
+            let view = View::new(source, &memory, settings, Some(nodes), bits).unwrap();
+            check(&view, &once, &format!("{name}, view {k}"));
+            let (twice, nodes, bits) = filtered(&once.0, &once.1, some, entry);
+            let above = View::new(&view, &memory, settings, Some(nodes), bits).unwrap();
+            check(&above, &twice, &format!("{name}, view {k} of it"));
+        }
+    }
+    let (offsets, targets) = lists(70, None);
+    let encoded = encode(&offsets, &targets).unwrap();
+    let index = encoded.index;
+    let data = unmapped(&encoded.data);
+    let (raw, heap) = (
+        Raw::new(&offsets, &targets).unwrap(),
+        Compressed::new(Adjacency::new(&index, &encoded.data).unwrap()),
+    );
+    let streamed = Compressed::streamed(&index, &data, 0).unwrap();
+    let all = (offsets.clone(), targets.clone());
+    check_views(&raw, &all, "raw");
+    check_views(&heap, &all, "encoded");
+    check_views(&streamed, &all, "streamed");
+}
+
+/// The lists of `of`, but for [`lists`](Source::lists): it hands back what `lies` makes of
+/// the nodes that it is given.
+struct Lying<'a> {
+    of: Raw<'a>,
+    lies: fn(&[u32]) -> Vec<u32>,
+}
+
+impl source::sealed::Sealed for Lying<'_> {}
+
+// SAFETY: every list is one of `of`, and so are the nodes and their number. `lists` breaks
+// the contract on purpose, and only `a_parent_that_hands_back_other_nodes_is_refused` calls
+// it, which reads no state by what it hands out.
+unsafe impl Source for Lying<'_> {
+    type Reader = ();
+
+    fn nodes(&self) -> u32 {
+        self.of.nodes()
+    }
+
+    fn entry_offset(&self, v: u32) -> u64 {
+        self.of.entry_offset(v)
+    }
+
+    fn reader(&self, _: &Memory, _: usize, _: usize) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn list_bytes(&self, _: u64, _: u64, _: usize) -> u64 {
+        0
+    }
+
+    fn scan(
+        &self,
+        (): &mut (),
+        nodes: Range<u32>,
+        filter: impl Fn(u32) -> bool,
+        f: impl FnMut(u32, u64, &[u32]),
+    ) -> Result<(), Error> {
+        self.of.scan(&mut (), nodes, filter, f)
+    }
+
+    fn lists(
+        &self,
+        (): &mut (),
+        nodes: &[u32],
+        f: impl FnMut(u32, u64, &[u32]),
+    ) -> Result<(), Error> {
+        self.of.lists(&mut (), &(self.lies)(nodes), f)
+    }
+
+    fn list<'r>(&'r self, (): &'r mut (), v: u32) -> Result<(u64, &'r [u32]), Error> {
+        Ok(self.of.get(v))
+    }
+}
+
+/// A view ends its read where its parent leaves out a node, hands one back twice, in
+/// another order, also one with as many kept entries, or that was not asked for, also one
+/// that is not in the view; and it hands out no list from there on.
+#[test]
+fn a_parent_that_hands_back_other_nodes_is_refused() {
+    let (offsets, targets) = lists(70, None);
+    // Without nodes 3, 10, 17 and so on of the parent. The view's ids of four of the others.
+    let ((kept, _), bits, _) = filtered(&offsets, &targets, |v| v % 7 != 3, None);
+    let asked: Vec<u32> = [24, 12, 11, 12].iter().map(|p| p - (p + 3) / 7).collect();
+    // Two nodes that only their ids tell apart: each has as many kept entries.
+    let mut nodes = (0..).zip(kept.windows(2)).map(|(v, w)| (w[1] - w[0], v));
+    let (degree, one) = nodes.find(|of| of.0 > 0).unwrap();
+    let alike = [one, nodes.find(|of| of.0 == degree).unwrap().1];
+    type Lie = fn(&[u32]) -> Vec<u32>;
+    let lies: [(&[u32], Lie, usize); 7] = [
+        (&asked, |p| p.into(), 4),
+        (&asked, |p| p[..3].into(), 3),
+        (&asked, |p| [p[0], p[2], p[3]].into(), 1),
+        (&asked, |p| [p[0], p[1], p[1], p[2], p[3]].into(), 2),
+        (&asked, |p| [p[1], p[0], p[2], p[3]].into(), 0),
+        // 10 is not kept, and has as many kept nodes before it as 11.
+        (&asked, |p| [p[0], p[1], 10, p[3]].into(), 2),
+        (&alike, |p| [p[1], p[0]].into(), 0),
+    ];
+    for (k, (asked, lies, handed)) in lies.into_iter().enumerate() {
+        let of = Raw::new(&offsets, &targets).unwrap();
+        let memory = Memory::unlimited();
+        let bits = NodeArray::try_from_fn(&memory, "test", bits.len(), |i| bits[i]).unwrap();
+        let parent = Lying { of, lies };
+        let view = View::new(&parent, &memory, Settings::default(), Some(bits), None).unwrap();
+        let mut reader = view.reader(&memory, 16, 4).unwrap();
+        let mut seen = Vec::new();
+        let result = view.lists(&mut reader, asked, |v, _, _| seen.push(v));
+        assert_eq!(seen, asked[..handed], "lie {k}");
+        assert_eq!(result.is_err(), k > 0, "lie {k}: {result:?}");
+    }
+}
+
 /// The drivers' results on `view` as a mask, which must be those of the view
 /// materialized and of the mask again after a release.
 fn drive_view<S: Source>(mut view: View<'_, S>, o: &[u64], t: &[u32]) -> [u64; 5] {

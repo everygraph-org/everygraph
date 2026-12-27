@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // The section table, the second-level tables, and the chunks of an array (§ 5.1, § 5.2, § 5.4).
 
-import { CAP, formatAt, hasMagic, isZero, need, needFormat, u64, viewOf, type Span } from "./bytes.ts";
+import { CAP, formatAt, hasMagic, isZero, need, needFormat, needInFile, u64, viewOf, type Span } from "./bytes.ts";
 
 /** The element types by their code; code 0 is none. */
 const ELEMENTS = [
@@ -63,11 +63,17 @@ export function needTableFormat(first: Uint8Array, start: number): void {
   }
 }
 
+/** Asks that the first bytes of a file have a section table at `start`, as far as they go. */
+export function needTableMagic(first: Uint8Array, start: number): void {
+  need(first.length < start + MAGIC.length || hasMagic(first, start, MAGIC), "not a map: bad section table magic", "no-map");
+}
+
 /** Reads the section table, of this format, at `start` of the first bytes of a file of `size` bytes. */
 export function readSectionTable(first: Uint8Array, start: number, size: number): SectionTable {
-  const cut = "the section table does not end within the first 16 KiB";
-  need(start + TABLE_BYTES <= first.length, cut);
-  need(hasMagic(first, start, MAGIC), "not a map: bad section table magic");
+  const needTo = (end: number): void => need(end <= first.length,
+    "the section table does not end within the first 16 KiB", first.length < size ? "broken" : "cut");
+  needTableMagic(first, start);
+  needTo(start + TABLE_BYTES);
   const view = viewOf(first.subarray(start));
   const nodes = u64(view, 16);
   const regions = u64(view, 24);
@@ -75,7 +81,7 @@ export function readSectionTable(first: Uint8Array, start: number, size: number)
   need(regions >= 1, "the section table counts no region");
   need(nodes < 2 ** 32 && regions < 2 ** 32, "section table: more nodes or regions than 32 bits number");
   const end = start + TABLE_BYTES + ENTRY_BYTES * view.getUint32(12, true);
-  need(end <= first.length, cut);
+  needTo(end);
   return {
     nodes, regions, edges: view.getBigUint64(32, true), summary: view.getUint32(40, true), end,
     ...readEntries(first.subarray(start + TABLE_BYTES, end), null, size),
@@ -102,7 +108,7 @@ export function readEntries(bytes: Uint8Array, family: string | null, size: numb
     const chunk = view.getUint32(at + 36, true);
     const count = u64(view, at + 40);
     const span = { offset: u64(view, at + 48), length: u64(view, at + 56) };
-    need(span.offset + span.length <= size, `${what} lies outside the file`);
+    needInFile(span, size, what);
 
     const inTable = `${what}: the arrays of a family are in its second-level table`;
     const [prefix] = name.split(".", 1) as [string];

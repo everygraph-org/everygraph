@@ -407,23 +407,8 @@ pub(crate) fn others(call: &Call, graph: &GraphFacts) -> Vec<String> {
         .filter(|c| !c.counts && !(weighs && c.refused.is_some()))
         .map(|c| c.name.clone())
         .collect();
-    names.sort_by_cached_key(|name| edits(asked, name));
+    names.sort_by_cached_key(|name| crate::nearest::distance(asked, name));
     names
-}
-
-/// The fewest characters to add, drop or replace that turn `a` into `b`.
-fn edits(a: &str, b: &str) -> usize {
-    // Of what is read of `a`, to each start of `b`.
-    let mut row: Vec<usize> = (0..=b.chars().count()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut before = std::mem::replace(&mut row[0], i + 1);
-        for (j, y) in b.chars().enumerate() {
-            let replaced = before + usize::from(x != y);
-            before = row[j + 1];
-            row[j + 1] = replaced.min(before + 1).min(row[j] + 1);
-        }
-    }
-    row.last().copied().unwrap_or(0)
 }
 
 /// The section of the column of `file` that a result of `call` depends on, a graph that is

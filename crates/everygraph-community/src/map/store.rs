@@ -14,11 +14,10 @@ use everygraph_format::container::{
 use everygraph_kernels::edge_map::{EdgeMap, Error, Settings, Source};
 
 use super::{Children, Kind, MapOptions, MapTree, SuperLevel};
-use crate::aggregate::{DenseRef, Members, Quotient, ix, quotient};
+use crate::aggregate::{DenseRef, Quotient, quotient};
 use crate::array::{GRAIN, Whole, array};
 use crate::hierarchy::{HierarchyError, leiden_key};
 use crate::level::{Strengths, Weights};
-use crate::table::Tables;
 
 /// The operation of the result (`results/map/<key>`).
 pub const OPERATION: &str = "map";
@@ -198,8 +197,7 @@ fn stage<S: Source>(
     parts: DenseRef<'_>,
 ) -> Result<(Quotient, Strengths), Error> {
     EdgeMap::with(source, memory, settings, |plan| {
-        let members = Members::new(memory, parts)?;
-        quotient(&plan, memory, w, parts, &members, &Tables::new(memory))
+        quotient(&plan, memory, w, parts)
     })
 }
 
@@ -239,11 +237,7 @@ fn counts<S: Source>(
                     continue;
                 }
                 volume[x] = k.of[u];
-                let row = ix(q.offsets[u])..ix(q.offsets[u + 1]);
-                for (&b, &w) in q.targets.whole()[row.clone()]
-                    .iter()
-                    .zip(&q.weights.whole()[row])
-                {
+                for (b, w) in q.row(u) {
                     let y = of[b as usize];
                     if b as usize == u {
                         internal[x] = w / 2;
@@ -269,13 +263,7 @@ fn counts<S: Source>(
                 map: next_map.whole(),
                 count: count(&next_of),
             };
-            let next = stage(
-                &csr,
-                memory,
-                settings,
-                Weights::Entries(q.weights.whole()),
-                parts,
-            )?;
+            let next = stage(&csr, memory, settings, q.weights(), parts)?;
             (q, k) = next;
             (map, of) = (next_map, next_of);
         }

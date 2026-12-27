@@ -10,17 +10,15 @@ use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, Source};
 use everygraph_oracle::corpus::{Tier, entries};
 use everygraph_oracle::projection::Projection;
 
-use crate::aggregate::{Members, Quotient, dense, quotient};
+use crate::aggregate::{Quotient, dense, quotient};
 use crate::array::{Whole, array};
-use crate::level::Weights;
 use crate::quality::{CommunityTable, tally};
-use crate::table::Tables;
 use crate::{EdgeWeights, Options, leiden, leiden_weighted, weighted_table};
 
 /// The quotient graph of a partition of a graph with `weights` (`membership` as
 /// [`table`](crate::table) takes it). Node `c` of the quotient is the `c`-th community
 /// in the order of its smallest node.
-fn quotient_of<S: Source>(
+pub(crate) fn quotient_of<S: Source>(
     source: &S,
     weights: EdgeWeights<'_>,
     memory: &Memory,
@@ -31,9 +29,7 @@ fn quotient_of<S: Source>(
     let w = crate::weights::scaled(source, weights)?.w;
     EdgeMap::with(source, memory, settings, |plan| {
         let d = dense(&plan, memory, |v| membership[v.index()])?;
-        let members = Members::new(memory, d.parts())?;
-        let q = quotient(&plan, memory, w, d.parts(), &members, &Tables::new(memory))?;
-        Ok(q.0)
+        Ok(quotient(&plan, memory, w, d.parts())?.0)
     })
 }
 
@@ -52,21 +48,13 @@ impl Quotient {
             u32::try_from(v).expect("a node id")
         })?;
         EdgeMap::with(&csr, memory, settings, |plan| {
-            tally(
-                &plan,
-                memory,
-                Weights::Entries(self.weights.whole()),
-                None,
-                None,
-                single.whole(),
-                n,
-            )
+            tally(&plan, memory, self.weights(), None, None, single.whole(), n)
         })
     }
 }
 
 /// The undirected lists of `p`, a kept loop once in its node's list.
-fn lists(p: &Projection) -> (Vec<u64>, Vec<u32>) {
+pub(crate) fn lists(p: &Projection) -> (Vec<u64>, Vec<u32>) {
     let sym = &p.undirected;
     let (mut offsets, mut targets) = (vec![0], Vec::new());
     for u in 0..sym.n() {
@@ -83,7 +71,7 @@ fn lists(p: &Projection) -> (Vec<u64>, Vec<u32>) {
 
 /// A weight for each entry, log-uniform over 2^-20 to 2^20, a function of its pair: the
 /// weights a float sum over members and over a quotient would round apart.
-fn wide(offsets: &[u64], targets: &[u32]) -> Vec<f64> {
+pub(crate) fn wide(offsets: &[u64], targets: &[u32]) -> Vec<f64> {
     let ix = |x: u64| usize::try_from(x).unwrap();
     (0..csr_nodes(offsets))
         .flat_map(|u| {

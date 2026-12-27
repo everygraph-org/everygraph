@@ -1080,10 +1080,11 @@ fn decided(
                 "on {on} threads at {budget}: all need {all_need:?}"
             ))
         })?;
-        // At most 0.1 % above the smallest.
-        let below = run(all - all / 1_000)?;
+        // At most 0.1 % above the smallest: nearer to it all the threads may run.
+        let under = (all - all / 1_000).max(budget);
+        let below = run(under)?;
         prop_assert!(below.1 < cores, "{} threads below {}", below.1, all);
-        let (between, t, _) = run(budget + (all - budget) * between / 1_000)?;
+        let (between, t, _) = run((budget + (all - budget) * between / 1_000).min(under))?;
         prop_assert!(
             between == bytes && (on..=below.1).contains(&t),
             "{} threads",

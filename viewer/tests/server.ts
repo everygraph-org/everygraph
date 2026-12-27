@@ -46,8 +46,9 @@ export async function serve(): Promise<Server> {
   const http = createServer((request, response) => {
     const path = new URL(request.url!, "http://x").pathname;
     if (path === "/") response.setHeader("Content-Type", "text/html").end("<!doctype html><title>viewer</title>");
-    else if (path === "/viewer.js") {
-      response.setHeader("Content-Type", "text/javascript").end(readFileSync(new URL("dist/viewer.js", ROOT)));
+    else if (/^\/(?:viewer\.(?:js|html)|fonts\/\w+(?:-\w+)?\.woff2)$/.test(path)) {
+      const type = { js: "text/javascript", html: "text/html", woff2: "font/woff2" }[path.split(".").at(-1)!]!;
+      response.setHeader("Content-Type", type).end(readFileSync(new URL(`dist${path}`, ROOT)));
     } else if (path.startsWith("/maps/")) {
       const map = mapBytes(path.slice("/maps/".length));
       const [from, to] = rangeOf(request);

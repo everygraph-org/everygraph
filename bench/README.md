@@ -511,7 +511,8 @@ each graph, operation, thread cap and machine shape of the subset:
    scopes (`--limited`) it plans each budget as a cell's process limited to that budget
    plans it: the limit sets what the page cache can keep beside the run, and so the
    regime. It checks that the smallest budget fits and one byte less does not, for the
-   chosen plan and for each regime forced; that a plan that fits still fits at a larger
+   chosen plan and for each regime forced (an operation that is decided at a checkpoint,
+   `communities`, names there the most that it can need, and can run in less); that a plan that fits still fits at a larger
    budget; that no estimated peak is above its budget; that the estimated bytes read do
    not grow with the budget; and that the estimates of two views of the graph (half its
    entries; half its nodes and a quarter of its entries) need no larger smallest budget
@@ -524,7 +525,8 @@ each graph, operation, thread cap and machine shape of the subset:
    names and one byte below it is not. A thread count that falls as the budget grows is
    a finding.
 2. A `thresholds` subset (`validation`) runs one process per cell, each once: one byte
-   below each smallest budget (a refusal that must name it), at each threshold (a run),
+   below each smallest budget (a refusal that must name it; not where the operation has
+   a checkpoint), at each threshold (a run),
    each other thread count once at the largest threshold of the first, and a
    default-budget cell (step 4). On Linux a cell of the planner's choice at a threshold
    then runs under its tight limit ("The tight-limit run" below). Nothing is timed. A cell above the run's `--limit` is

@@ -50,6 +50,7 @@ use everygraph_kernels::result::{Domain, FactSpec};
 use serde_json::{Value as Json, json};
 
 pub mod hints;
+pub mod nearest;
 pub mod planner;
 pub mod represent;
 pub mod run;

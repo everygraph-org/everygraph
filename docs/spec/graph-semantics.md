@@ -68,7 +68,7 @@ names the column and its digest.
 Given by the caller. When `directed=None`, a comment at the head of a text file says it
 (§ 2.3): `# Directed graph` or `# Undirected graph` (SNAP), or `% asym` or `% sym` on the
 first line (KONECT). Else the graph is directed if the source and target columns are named
-like a direction — `from`/`to` or `source`/`target`, compared without regard to case — and
+like a direction — `from`/`to`, `source`/`target` or `src`/`dst`, compared without regard to case — and
 undirected otherwise. The summary says which and why
 (`directed (from the comment # Directed graph)`, `directed (from the column names)`,
 `undirected (the column names give no direction)`).
@@ -104,8 +104,10 @@ identifier the user gave disappears without being counted.* Graph order (the ord
 `g.nodes()`, `docs/api-sketch.md` § 2.2) is #34's.
 
 **The source and the target column** are the ones asked for, by name or by position from 1.
-When neither is, they are the columns named `from` and `to`, or `source` and `target`, in any
-case; else the first two. A column asked for in another role (the weight, the time, the edge
+When neither is, they are the columns named `from` and `to`, `source` and `target`, or `src` and
+`dst`, in any case; else the first two that have a name. A column without one, as the index that
+`to_csv()` of pandas writes first, is an end only when it is asked for by its position; in a
+table without a header every column counts. A column asked for in another role (the weight, the time, the edge
 type, one to keep) is left out of these: with `user,time,item`, `--time time` reads `user` and
 `item`. When only one of the two is asked for, the other is its counterpart in the pair of
 names that holds it, else in the pair that there is, whichever of the two was asked for: with

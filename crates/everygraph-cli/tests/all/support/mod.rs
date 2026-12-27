@@ -9,6 +9,7 @@ pub mod schema;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 /// Runs the command in `dir` with standard input closed (S-4), and no budget from the
 /// environment.
@@ -18,16 +19,39 @@ pub fn run(dir: &Path, args: &[&str]) -> Output {
 
 /// The same, with the variables `env` set.
 pub fn run_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_everygraph"))
+    command(dir, args, env).output().unwrap()
+}
+
+/// [`run`] of a call that says little and could wait for ever: one that has not ended after
+/// a minute is killed, and fails the test.
+pub fn run_to_its_end(dir: &Path, args: &[&str]) -> Output {
+    let mut child = (command(dir, args, &[]).stdout(Stdio::piped()))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let limit = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > limit {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("{args:?} still waits");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    child.wait_with_output().unwrap()
+}
+
+fn command(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_everygraph"));
+    command
         .current_dir(dir)
         .args(args)
         .stdin(Stdio::null())
         .env_remove("NO_COLOR")
         .env_remove("EVERYGRAPH_MEMORY")
         .env("LANG", "C.UTF-8")
-        .envs(env.iter().copied())
-        .output()
-        .unwrap()
+        .envs(env.iter().copied());
+    command
 }
 
 /// A fresh directory for one test.

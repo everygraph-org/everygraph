@@ -182,26 +182,32 @@ macro_rules! each {
     };
 }
 
-/// The little-endian bytes of a value.
+/// Puts the little-endian bytes of a value in `out`, which is as long.
 trait Bytes: Copy {
-    fn put(self, out: &mut Vec<u8>);
+    fn put(self, out: &mut [u8]);
 }
 
 macro_rules! bytes {
-    ($($t:ty),*) => {$(
+    ($($t:ty: $element:ident),*) => {$(
         impl Bytes for $t {
-            fn put(self, out: &mut Vec<u8>) {
-                out.extend_from_slice(&self.to_le_bytes());
+            fn put(self, out: &mut [u8]) {
+                out.copy_from_slice(&self.to_le_bytes());
+            }
+        }
+
+        impl<'a> From<&'a [$t]> for Values<'a> {
+            fn from(values: &'a [$t]) -> Self {
+                Self::$element(values)
             }
         }
     )*};
 }
 
-bytes!(u8, u16, u32, u64, f32, i32, i64, f64, i128);
+bytes!(u8: U8, u16: U16, u32: U32, u64: U64, f32: F32, i32: I32, i64: I64, f64: F64, i128: I128);
 
 impl Bytes for [u8; 32] {
-    fn put(self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self);
+    fn put(self, out: &mut [u8]) {
+        out.copy_from_slice(&self);
     }
 }
 
@@ -228,15 +234,13 @@ impl Values<'_> {
         each!(self, v => v.len())
     }
 
-    /// Appends the little-endian bytes of values `range` to `out`.
-    pub(super) fn append(&self, range: Range<usize>, out: &mut Vec<u8>) -> Result<(), EgmapError> {
-        let start = out.len();
-        each!(self, v => v[range].iter().for_each(|x| x.put(out)));
-        self.element()
-            .refuses(&out[start..])
-            .map_or(Ok(()), |what| {
-                Err(invalid(format!("an array holds {what}")))
-            })
+    /// Puts the little-endian bytes of values `range` in `out`, which is as long.
+    pub(super) fn put(&self, range: Range<usize>, out: &mut [u8]) -> Result<(), EgmapError> {
+        let cells = out.chunks_exact_mut(self.element().width());
+        each!(self, v => v[range].iter().zip(cells).for_each(|(x, cell)| x.put(cell)));
+        self.element().refuses(out).map_or(Ok(()), |what| {
+            Err(invalid(format!("an array holds {what}")))
+        })
     }
 }
 
@@ -480,4 +484,17 @@ pub(super) fn index_bytes(offsets: &[u64]) -> Vec<u8> {
         out.extend_from_slice(&o.to_le_bytes());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A table that ends with its version says it, and one that ends before is no table.
+    #[test]
+    fn the_version_is_read_as_soon_as_it_is_there() {
+        let table = [&MAGIC[..], &u16::MAX.to_le_bytes(), &[0; 2]].concat();
+        assert!(check_table_version(&table, 0).is_err());
+        assert!(check_table_version(&table[..11], 0).is_ok());
+    }
 }

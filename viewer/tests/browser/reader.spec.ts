@@ -108,6 +108,24 @@ test("a file that was replaced since the last visit opens, whatever the browser 
   expect(now).not.toBe(old);
 });
 
+test("parts that do not touch are asked for at once", async ({ viewer, server }) => {
+  await viewer.evaluate(async (url) => {
+    Object.assign(window, { map: await window.viewer.openMap(url, 1 << 20) });
+  }, `${server.url}/maps/${MAP}`);
+  const held: Parameters<Server["answer"]>[] = [];
+  server.answer = (...args) => void held.push(args);
+  const read = viewer.evaluate(async () => {
+    const { map } = window as unknown as { map: Awaited<ReturnType<typeof window.viewer.openMap>> };
+    const parts = await Promise.all([map.tile(0, 0, 0), map.values("adjacency.targets", 0, 1)]);
+    return parts.length;
+  });
+  // Neither is answered before the server has both.
+  await expect.poll(() => held.length).toBe(2);
+  server.answer = answerRange;
+  for (const args of held) answerRange(...args);
+  expect(await read).toBe(2);
+});
+
 test("another origin must let the page read Content-Range, and is read when it does", async ({ viewer, server }) => {
   const url = `${server.elsewhere}/maps/${MAP}`;
   expect(await viewer.evaluate(opening, url)).toBe("unreachable");
@@ -177,32 +195,42 @@ test("a decoder is given little more than the cap needs, whatever the item holds
   // 100 MiB of zeros in 100 KB: the cap is reached after 1 KB of it.
   const bomb = withMetadata(mapBytes(MAP), gzipSync(Buffer.alloc(100 << 20)));
   server.answer = (request, response) => answerRange(request, response, bomb);
-  const { said, given } = await viewer.evaluate(async (url) => {
-    let given = 0;
-    const Decoder = DecompressionStream;
-    window.DecompressionStream = class {
-      readonly readable: DecompressionStream["readable"];
-      readonly writable: DecompressionStream["writable"];
-      constructor(format: CompressionFormat) {
-        const { readable, writable } = new Decoder(format);
-        const writer = writable.getWriter();
-        this.readable = readable;
-        this.writable = new WritableStream({
-          write: (part) => {
-            // Those of the root directory and of the tables count too: they are small.
-            given += part.byteLength;
-            return writer.write(part);
-          },
-          close: () => writer.close(),
-          abort: (reason) => writer.abort(reason),
-        });
-      }
+  const said = await viewer.evaluate(async (url) => {
+    // In the worker of the map: its decoders count what they are given, and its answer says it.
+    const counting = (): void => {
+      let given = 0;
+      const Decoder = DecompressionStream;
+      self.DecompressionStream = class {
+        readonly readable: DecompressionStream["readable"];
+        readonly writable: DecompressionStream["writable"];
+        constructor(format: CompressionFormat) {
+          const { readable, writable } = new Decoder(format);
+          const writer = writable.getWriter();
+          this.readable = readable;
+          this.writable = new WritableStream({
+            write: (part) => {
+              // Those of the root directory and of the tables count too: they are small.
+              given += part.byteLength;
+              return writer.write(part);
+            },
+            close: () => writer.close(),
+            abort: (reason) => writer.abort(reason),
+          });
+        }
+      };
+      const post = self.postMessage.bind(self);
+      self.postMessage = (said: { failure?: { message: string } }): void => {
+        if (said.failure !== undefined) said.failure.message += `; given ${given}`;
+        post(said);
+      };
     };
-    const said = await window.viewer.openMap(url, 1 << 20).then(() => "opened", (e: Error) => e.message);
-    return { said, given };
+    const toUrl = URL.createObjectURL;
+    URL.createObjectURL = (script) => toUrl(new Blob([`(${counting})();`, script as Blob], { type: "text/javascript" }));
+    return window.viewer.openMap(url, 1 << 20).then(() => "opened", (e: Error) => e.message);
   }, `${server.url}/maps/${MAP}`);
-  expect(said).toContain("decodes to more than");
-  expect(given).toBeLessThan(32 << 10);
+  const [, given] = /decodes to more than .*; given (\d+)$/.exec(said) ?? [];
+  expect(Number(given), said).toBeGreaterThan(0);
+  expect(Number(given)).toBeLessThan(32 << 10);
 });
 
 // Here and not in Node, which decodes two members as one, against the Compression Standard.

@@ -384,7 +384,6 @@ fn a_result_is_kept_in_the_graph_file_and_served_from_it() {
     assert!(!text.contains("columns"), "{text}");
     assert!(text.contains("  computed so far\n    pagerank"), "{text}");
     assert!(text.contains(" iterations"), "{text}");
-    assert!(text.contains("next: everygraph compact g.eg"), "{text}");
 }
 
 #[test]
@@ -396,11 +395,6 @@ fn compact_reclaims_what_replaced_commits_left_and_keeps_every_result() {
     let info = |file: &str| document(&run(&dir, &["info", file, "--json"]));
     let before = info("g.eg");
     assert!(before["reclaimable_bytes"].as_u64().unwrap() > 0);
-    // The next step can be pasted, whatever the name.
-    std::fs::copy(dir.join("g.eg"), dir.join("my g.eg")).unwrap();
-    let next = "next: everygraph compact 'my g.eg'\n";
-    let said = stdout(&run(&dir, &["info", "my g.eg"]));
-    assert!(said.ends_with(next), "{said}");
     let original = std::fs::read(dir.join("g.eg")).unwrap();
 
     // With --out, the file is not changed.
@@ -547,7 +541,7 @@ fn read_arrow(path: &Path) -> BTreeMap<String, Vec<Value>> {
 }
 
 #[test]
-fn export_writes_each_pair_once_and_says_what_it_leaves_out() {
+fn a_topology_export_writes_each_pair_once() {
     let dir = graph("commands", "export");
     let out = run(
         &dir,
@@ -590,15 +584,13 @@ fn export_writes_each_pair_once_and_says_what_it_leaves_out() {
     // Without --topology-only there is no notice; the export needs --out.
     let out = run(&dir, &["export", "g.eg", "--out", "e.parquet"]);
     assert!(!stderr(&out).contains("anonymized"));
-    assert!(!stderr(&out).contains("Not exported"), "{}", stderr(&out));
     assert_eq!(run(&dir, &["export", "g.eg"]).status.code(), Some(2));
 
-    // A graph with edge columns: the export says which it leaves out, unless
-    // --topology-only asked for the edges alone.
+    // `info` names the edge columns with their roles, as `design/preview/cli.md` § 4 draws
+    // them.
     std::fs::write(dir.join("w.csv"), "src,dst,w,ts\na,b,1.5,10\nb,c,2,11\n").unwrap();
     let out = run(&dir, &["ingest", "w.csv", "--weight", "w", "--time", "ts"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    // `info` names them with their roles, as `design/preview/cli.md` § 4 draws them.
     let text = stdout(&run(&dir, &["info", "w.eg"]));
     assert!(
         text.contains("\n  columns   w (weight), ts (time)\n"),
@@ -610,28 +602,6 @@ fn export_writes_each_pair_once_and_says_what_it_leaves_out() {
         (&info["graph"]["weight"], &info["graph"]["time"]),
         (&"w".into(), &"ts".into())
     );
-    let out = run(&dir, &["export", "w.eg", "--out", "w-out.csv"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains(
-            "Not exported: the edge columns ts, w. The output holds source and target only."
-        ),
-        "{}",
-        stderr(&out)
-    );
-    let out = run(
-        &dir,
-        &["export", "w.eg", "--out", "w-alone.csv", "--topology-only"],
-    );
-    assert!(!stderr(&out).contains("Not exported"), "{}", stderr(&out));
-    // The edge count of each pair, stored under `--duplicates sum`, is no column of the
-    // input: it is not named.
-    std::fs::write(dir.join("s.txt"), "a b\na b\nb c\n").unwrap();
-    let out = run(&dir, &["ingest", "s.txt", "--duplicates", "sum"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let out = run(&dir, &["export", "s.eg", "--out", "s-out.csv"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(!stderr(&out).contains("Not exported"), "{}", stderr(&out));
 }
 
 #[test]
@@ -837,7 +807,7 @@ fn a_process_above_its_budget_says_what_the_rest_is() {
 }
 
 /// A file that is not a graph is named with the way that fits it, on every command that
-/// opens a graph: a file of edges is offered `ingest`, a `.eg` file `verify`. A container
+/// opens a graph: a file of edges is offered `ingest`, a `.eg` file its input. A container
 /// that holds no graph, and a graph whose index is damaged, are damaged files whose way
 /// is `verify`. A budget that holds the process but not the open graph is refused as
 /// memory.
@@ -864,14 +834,14 @@ fn a_file_that_is_not_a_graph_is_named_with_the_way_that_fits() {
         (
             "my edges.txt",
             5,
-            "my edges.txt is not an Everygraph graph file.",
+            "my edges.txt is not a graph file.",
             "everygraph ingest 'my edges.txt'",
         ),
         (
             "my notes.eg",
             5,
-            "my notes.eg is not an Everygraph graph file.",
-            "everygraph verify 'my notes.eg'",
+            "my notes.eg is not a graph file.",
+            "read the input again",
         ),
         ("my empty.eg", 5, "", "everygraph verify 'my empty.eg'"),
         ("my cut.eg", 5, "", "everygraph verify 'my cut.eg'"),
@@ -1306,9 +1276,10 @@ fn run_bytes(plan: &Value) -> u64 {
 
 /// Every call of the registry, as the JSON usage lists it, on an undirected and a
 /// directed graph: below the smallest budget its plan names it is refused before any
-/// work, and at that budget it runs, its run within what the plan gives it
-/// beside the open graph. A call the graph cannot take is `Unsupported`; a plan without
-/// a bound names no smallest budget.
+/// work, or its plan says that it is decided at its checkpoint, where a graph this small
+/// passes; and at that budget it runs, its run within what the plan gives it beside the
+/// open graph. A call the graph cannot take is `Unsupported`; a plan without a bound
+/// names no smallest budget.
 #[test]
 fn every_call_runs_at_the_smallest_budget_its_plan_names() {
     let dir = graph("commands", "smallest");
@@ -1318,7 +1289,7 @@ fn every_call_runs_at_the_smallest_budget_its_plan_names() {
     let usage = document(&run(&dir, &["--json-usage"]));
     // Enough for the process and the opening of a tiny graph, not for a run.
     let start = format!("{}", everygraph_core::PROCESS_RESERVE + 100_000);
-    let (mut ran, mut unsupported, mut unbounded) = (0, 0, 0);
+    let (mut ran, mut unsupported, mut unbounded, mut counted) = (0, 0, 0, 0);
     for op in usage["operations"].as_array().unwrap() {
         let name = op["name"].as_str().unwrap();
         let flags = op["flags"].as_array().unwrap().iter();
@@ -1353,20 +1324,29 @@ fn every_call_runs_at_the_smallest_budget_its_plan_names() {
                     unbounded += 1;
                     continue;
                 };
-                let out = at(&format!("{}", smallest - 1), &[]);
-                assert_eq!(out.status.code(), Some(4), "{args:?}: {}", stderr(&out));
+                let below = format!("{}", smallest - 1);
+                let plan = document(&at(&below, &["--dry-run", "--json"]));
+                let counts = plan.get("checkpoint").is_some();
+                counted += u32::from(counts);
+                let status = |fits| Some(if fits { 0 } else { 4 });
+                let out = at(&below, &[]);
+                assert_eq!(
+                    out.status.code(),
+                    status(counts),
+                    "{args:?}: {}",
+                    stderr(&out)
+                );
                 // A dry run of a plan that does not fit says how to run it only once it
                 // fits: the refusal follows it instead.
-                let below = format!("{}", smallest - 1);
                 let mut explain = args.clone();
                 explain[0] = "explain";
-                for (budget, fits) in [(below.as_str(), false), (&format!("{smallest}"), true)] {
+                for (budget, fits) in [(below.as_str(), counts), (&format!("{smallest}"), true)] {
                     let explained = run(&dir, &[&explain[..], &["--memory", budget]].concat());
                     for out in [at(budget, &["--dry-run"]), explained] {
                         let text = stdout(&out);
                         assert!(text.contains("Dry run: nothing was written.\n"), "{text}");
                         assert_eq!(text.contains("to run it:"), fits, "{args:?}: {text}");
-                        assert_eq!(out.status.code(), Some(if fits { 0 } else { 4 }));
+                        assert_eq!(out.status.code(), status(fits));
                     }
                 }
                 let smallest = format!("{smallest}");
@@ -1385,8 +1365,8 @@ fn every_call_runs_at_the_smallest_budget_its_plan_names() {
         }
     }
     assert!(
-        ran >= 2 * 7 && unsupported >= 2,
-        "{ran} ran, {unsupported} unsupported, {unbounded} without a bound"
+        ran >= 2 * 7 && unsupported >= 2 && counted >= 2,
+        "{ran} ran, {unsupported} unsupported, {unbounded} without a bound, {counted} counted"
     );
 }
 
@@ -2658,9 +2638,35 @@ fn fifo(path: &Path) {
     assert!(made.unwrap().success());
 }
 
-/// C-7 and § 5.4 at each stage of `run` and `explain` that waits on a file, held there
-/// by a named pipe: opening the graph (also for a dry run and `explain`), and writing
-/// `--out` once the result is kept; and the rows printed into a pipe nobody reads,
+/// Takes a lease on the file `name` of `dir`: the kernel holds whoever opens it until the
+/// child ends, or its limit for a lease (45 seconds, if it was not changed) is over. `None`
+/// where there is no `python3`.
+#[cfg(target_os = "linux")]
+fn lease(dir: &Path, name: &str) -> Option<std::process::Child> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let take = "import fcntl, signal, sys\n\
+                signal.signal(signal.SIGIO, signal.SIG_IGN)\n\
+                held = open(sys.argv[1], 'r+b')\n\
+                fcntl.fcntl(held, fcntl.F_SETLEASE, fcntl.F_WRLCK)\n\
+                print('held', flush=True)\n\
+                sys.stdin.read()";
+    let mut child = Command::new("python3")
+        .current_dir(dir)
+        .args(["-c", take, name])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let mut said = [0; 4];
+    let held = child.stdout.as_mut().unwrap().read_exact(&mut said);
+    assert!(held.is_ok(), "no lease on {name}");
+    Some(child)
+}
+
+/// C-7 and § 5.4 at each stage of `run` and `explain` that waits on a file: opening the
+/// graph (also for a dry run and `explain`), held there by a lease; writing `--out` once the
+/// result is kept, held there by a named pipe; and the rows printed into a pipe nobody reads,
 /// which a stop cuts short with no block. Each stop exits with 130.
 #[cfg(unix)]
 #[test]
@@ -2668,26 +2674,29 @@ fn a_run_stops_at_each_stage_with_its_block() {
     use std::io::Read;
     let dir = dir("commands", "stages");
 
-    // Opening the graph, which waits for a writer of the pipe: nothing is changed. Linux
-    // says where a process waits.
+    // Opening the graph: nothing is changed. Linux says where a process waits.
     #[cfg(target_os = "linux")]
     for args in [
         &["run", "pagerank", "f.eg", "--json"][..],
         &["run", "pagerank", "f.eg", "--dry-run", "--json"],
         &["explain", "pagerank", "f.eg", "--json"],
     ] {
-        if !dir.join("f.eg").exists() {
-            fifo(&dir.join("f.eg"));
-        }
+        std::fs::write(dir.join("f.eg"), "").unwrap();
+        let Some(mut lease) = lease(&dir, "f.eg") else {
+            eprintln!("no python3 here: the opening of the graph was not held");
+            break;
+        };
         let child = spawn(&dir, args);
         let wchan = format!("/proc/{}/wchan", child.id());
         let opening = (0..10_000_000).find(|_| {
             std::thread::yield_now();
-            std::fs::read_to_string(&wchan).is_ok_and(|w| w == "wait_for_partner")
+            std::fs::read_to_string(&wchan).is_ok_and(|w| w == "__break_lease")
         });
         assert!(opening.is_some(), "{args:?} never waited to open the graph");
         interrupt(&child);
         let out = child.wait_with_output().unwrap();
+        lease.kill().unwrap();
+        lease.wait().unwrap();
         let text = stderr(&out);
         assert_eq!(out.status.code(), Some(130), "{args:?}: {text}");
         assert!(

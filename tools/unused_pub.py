@@ -46,9 +46,10 @@ KEPT = {
     "with_columns": "#840", "has_edge": "#840", "common_neighbors": "#840",
     "edges_between": "#840", "with_events": "#840", "build_directed": "#840",
     "pair_values": "#840", "multiplicity": "#840", "event_sums": "#840",
-    # The map file: its builder, the viewer's figures, and the refusal of another graph.
-    "MapWriter": "#69", "add_tile": "#69", "begin_array": "#69", "end_array": "#69",
+    # The map file: the viewer's figures, and the refusal of another graph.
     "main_measure": "#72", "is_of": "#74",
+    # The tests and the benchmark of the map read every tile with it.
+    "for_each_tile": "the tests of the map",
     # The probe of a graph file goes on to the map of its range.
     "with_source": "#874",
 }

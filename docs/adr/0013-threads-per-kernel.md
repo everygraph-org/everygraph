@@ -57,8 +57,8 @@ Evidence is two graphs for communities, one for the other kernels, one machine.
 - Triangles and async community detection gained from SMT on orkut, here. That is one
   CPU and two graphs (coherence G6), so it is a lead for the matrix, not a default.
   Deterministic community detection lost from SMT on both graphs.
-- The planner does not choose threads from a time model (ADR 0031). Leiden's peak grows
-  with the thread count (C19); its thread budget is #316's.
+- The planner does not choose threads from a time model (ADR 0031). Leiden's tables no
+  longer make its peak grow with the threads up to 16 (C19; ADR 0015, "Third amendment").
 - Benchmarks state the thread count used for every number (docs/WORKER.md § 1).
 
 ## What would change our mind
@@ -72,4 +72,4 @@ Evidence is two graphs for communities, one for the other kernels, one machine.
 ## Closed by
 
 #22 (memory-bandwidth ceiling, idle Friendster scaling); #259 (thread scaling of production
-Leiden); #316 (Leiden's thread budget).
+Leiden).

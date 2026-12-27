@@ -17,11 +17,11 @@ use std::num::NonZeroU32;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
 
-use everygraph_core::{Memory, NodeArray};
+use everygraph_core::{Memory, NodeArray, par};
 use everygraph_kernels::edge_map::{EdgeMap, Error, NodeCells, Settings, Source};
 
-use crate::aggregate::{Dense, Members, Quotient, dense, quotient};
-use crate::array::{Whole, array};
+use crate::aggregate::{Counted, Dense, Quotient, dense, quotient_with};
+use crate::array::{GRAIN, Whole, array};
 use crate::level::{
     Ctx, LevelGraph, Moving, Ranks, Schedule, Strengths, Weights, local_move, refine, split,
     strengths,
@@ -61,11 +61,6 @@ impl Coarsening {
         levels: 60,
         keep: (99, 100),
     };
-
-    /// The most levels of an iteration.
-    pub(crate) const fn levels(self) -> u32 {
-        self.levels
-    }
 }
 
 /// Whether the result must not depend on the schedule.
@@ -233,6 +228,9 @@ pub struct LevelStats {
     pub communities: u32,
     /// Heavy nodes visited one at a time after each sweep (fast mode).
     pub heavy: u32,
+    /// 1 where the budget held the rows of the next level's graph twice, so that they were
+    /// kept from their count; 2 where they were built again after it; 0 on the last level.
+    pub passes: u32,
 }
 
 /// The result of [`leiden`]. Only this crate makes one, so its arrays are one segment
@@ -290,6 +288,34 @@ fn score(table: &CommunityTable, options: &Options) -> (f64, f64) {
     }
 }
 
+/// Where a run takes its memory, and what it says of it.
+pub(crate) struct Ledger<'a> {
+    /// What it works in.
+    pub(crate) memory: &'a Memory,
+    /// What its result and its drivers' buffers are taken from.
+    pub(crate) outer: &'a Memory,
+    /// Whether it may hold rows of its first quotient graph before it calls `counted`.
+    pub(crate) keep: bool,
+    /// Called once, with the nodes and the entries of the first quotient graph before a
+    /// byte of it is reserved; or with zeros, when the first iteration makes none.
+    pub(crate) counted: Counted<'a>,
+    /// Whether the result holds the levels.
+    pub(crate) levels: bool,
+}
+
+impl<'a> Ledger<'a> {
+    /// Everything from `memory`, the levels kept.
+    pub(crate) fn of(memory: &'a Memory) -> Self {
+        Self {
+            memory,
+            outer: memory,
+            keep: true,
+            counted: &|_, _| Ok(()),
+            levels: true,
+        }
+    }
+}
+
 /// The labels of `cells`, as a column.
 fn labels<'g, S: Source>(
     plan: &EdgeMap<'_, 'g, S>,
@@ -305,15 +331,20 @@ fn labels<'g, S: Source>(
 
 /// One level: local moving, refinement, and either the aggregation into the next level
 /// or the end of the iteration.
+///
+/// `first` is the ledger of the run on its first level, which counts what the run holds.
 fn level<S: Source>(
     plan: &EdgeMap<'_, '_, S>,
     memory: &Memory,
-    w: Weights<'_>,
-    k: &Strengths,
+    tables: &Tables,
+    (w, k): (Weights<'_>, &Strengths),
     bound: Option<&[u32]>,
     ctx: &Ctx<'_>,
+    first: Option<&Ledger<'_>>,
 ) -> Result<Level, Error> {
     let n = plan.nodes();
+    let (keep, counted): (_, Counted<'_>) =
+        first.map_or((true, &|_, _| Ok(())), |run| (run.keep, run.counted));
     let mut stats = LevelStats {
         iteration: ctx.iteration,
         level: ctx.level,
@@ -321,13 +352,12 @@ fn level<S: Source>(
         entries: plan.source().entries(),
         ..LevelStats::default()
     };
-    let tables = Tables::new(memory);
     let ranks = Ranks::new(k.of.whole());
     let g = LevelGraph::new(plan, w, k);
     let schedule = Schedule::moving(g, &ranks, memory, ctx)?;
     let mut st = Moving::new(plan, memory, k, &ranks, bound, ctx)?;
     let tol = TOLERANCE[(ctx.iteration + ctx.level).min(11) as usize];
-    let moved = local_move(g, &st, &schedule, &tables, ctx, tol)?;
+    let moved = local_move(g, memory, &st, &schedule, tables, ctx, tol)?;
     (stats.sweeps, stats.moves) = (moved.sweeps, moved.moves);
     (stats.parallel_rounds, stats.serial_rounds) = (moved.parallel_rounds, moved.serial_rounds);
     stats.heavy = moved.heavy;
@@ -335,6 +365,7 @@ fn level<S: Source>(
         let parts = split(plan, memory, w, &st.comm)?;
         st.relabel(plan, k, parts)?;
     }
+    st.end(memory)?;
     let schedule = match schedule {
         Schedule::Rounds { .. } => {
             drop(schedule);
@@ -342,8 +373,12 @@ fn level<S: Source>(
         }
         order @ Schedule::Order { .. } => order,
     };
-    let refined = refine(g, memory, &ranks, &st, &schedule, &tables, ctx)?;
-    let d = dense(plan, memory, |v| refined.rcomm.load(v, Relaxed).get())?;
+    // Of the refinement only its communities outlive it, and so of local moving.
+    let rcomm = refine(g, memory, &st, &schedule, tables, ctx)?;
+    drop(schedule);
+    let comm = st.into_communities();
+    let d = dense(plan, memory, |v| rcomm.load(v, Relaxed).get())?;
+    drop(rcomm);
     stats.communities = d.count;
     let alone = k.alone;
     let first_of_later = ctx.iteration > 0 && ctx.level == 0;
@@ -352,10 +387,12 @@ fn level<S: Source>(
         || ctx.level + 1 >= levels
         || u64::from(stats.communities - alone) * of > u64::from(n - alone) * kept;
     if last {
-        drop((d, refined));
-        let parts = split(plan, memory, w, &st.comm)?;
-        drop(st);
+        counted(0, 0)?;
+        drop(d);
+        let parts = split(plan, memory, w, &comm)?;
+        drop(comm);
         let d = dense(plan, memory, |v| parts.load(v, Relaxed).get())?;
+        drop(parts);
         stats.communities = d.count;
         let table = tally(
             plan,
@@ -374,11 +411,10 @@ fn level<S: Source>(
             stats,
         });
     }
-    drop(refined);
-    let members = Members::new(memory, d.parts())?;
-    let (q, kq) = quotient(plan, memory, w, d.parts(), &members, &tables)?;
+    let (q, kq) = quotient_with(plan, memory, w, d.parts(), tables, keep, counted)?;
+    stats.passes = q.passes;
     let kq = k.above(plan, memory, d.map.whole(), d.count, kq)?;
-    let bound = next_bound(plan, memory, &st, &d, &members)?;
+    let bound = next_bound(plan, memory, &comm, &d)?;
     Ok(Level {
         map: Some(d.map),
         next: Some((q, kq, bound)),
@@ -387,24 +423,26 @@ fn level<S: Source>(
     })
 }
 
-/// The starting community of each node of the next level: the community of local
+/// The starting community of each node of the next level: the community `comm` of local
 /// moving its members were in, named by the smallest next-level node inside it.
 fn next_bound<'g, S: Source>(
     plan: &EdgeMap<'_, 'g, S>,
     memory: &Memory,
-    st: &Moving<'g>,
+    comm: &NodeCells<'g>,
     d: &Dense,
-    members: &Members,
 ) -> Result<NodeArray<u32>, Error> {
     let n = plan.nodes() as usize;
     let least = array(memory, "least refined", n, |_| AtomicU32::new(u32::MAX))?;
     plan.vertices((), |(): &mut (), (), _, v, _| {
-        least[st.comm.load(v, Relaxed).index()].fetch_min(d.map[v.index()], Relaxed);
+        least[comm.load(v, Relaxed).index()].fetch_min(d.map[v.index()], Relaxed);
     })?;
-    let bound = array(memory, "starting communities", d.count as usize, |c| {
-        let first = members.of(u32::try_from(c).expect("a community"))[0];
-        let v = plan.node(first).expect("a member is a node");
-        least[st.comm.load(v, Relaxed).index()].load(Relaxed)
+    // The members of a refined community share one community: each writes the same.
+    let count = d.count as usize;
+    let mut bound = array(memory, "starting communities", count, |_| 0_u32)?;
+    let cells = AtomicU32::from_mut_slice(bound.whole_mut());
+    plan.vertices((), |(): &mut (), (), _, v, _| {
+        let first = least[comm.load(v, Relaxed).index()].load(Relaxed);
+        cells[d.map[v.index()] as usize].store(first, Relaxed);
     })?;
     Ok(bound)
 }
@@ -414,23 +452,24 @@ fn next_bound<'g, S: Source>(
 fn polish<S: Source>(
     plan: &EdgeMap<'_, '_, S>,
     memory: &Memory,
+    tables: &Tables,
     w: Weights<'_>,
     k: &Strengths,
     start: &[u32],
     ctx: &Ctx<'_>,
 ) -> Result<(NodeArray<u32>, LevelStats), Error> {
     let n = plan.nodes();
-    let tables = Tables::new(memory);
     let ranks = Ranks::new(k.of.whole());
     let g = LevelGraph::new(plan, w, k);
     let schedule = Schedule::moving(g, &ranks, memory, ctx)?;
     let st = Moving::new(plan, memory, k, &ranks, Some(start), ctx)?;
     let tol = TOLERANCE[(ctx.iteration + ctx.level).min(11) as usize];
-    let moved = local_move(g, &st, &schedule, &tables, ctx, tol)?;
+    let moved = local_move(g, memory, &st, &schedule, tables, ctx, tol)?;
+    let comm = st.into_communities();
     let parts = if ctx.level == 0 {
-        split(plan, memory, w, &st.comm)?
+        split(plan, memory, w, &comm)?
     } else {
-        st.comm
+        comm
     };
     let out = labels(plan, memory, &parts)?;
     let stats = LevelStats {
@@ -531,21 +570,22 @@ pub fn leiden_weighted<S: Source>(
     settings: Settings,
     options: &Options,
 ) -> Result<Communities, Error> {
+    let ledger = Ledger::of(memory);
     leiden_with(
         source,
         weights,
-        memory,
+        &ledger,
         settings,
         options,
         Coarsening::USUAL,
     )
 }
 
-/// [`leiden_weighted`] with the rule that ends an iteration.
+/// [`leiden_weighted`] in the memory of `ledger`, with the rule that ends an iteration.
 pub(crate) fn leiden_with<S: Source>(
     source: &S,
     weights: EdgeWeights<'_>,
-    memory: &Memory,
+    ledger: &Ledger<'_>,
     settings: Settings,
     options: &Options,
     coarsening: Coarsening,
@@ -556,27 +596,31 @@ pub(crate) fn leiden_with<S: Source>(
         rounded_to_zero,
     } = scaled(source, weights)?;
     check(options, w0)?;
-    let n = source.nodes();
-    let k0 = EdgeMap::with(source, memory, settings, |plan| {
+    let (memory, outer) = (ledger.memory, ledger.outer);
+    let (n, entries) = (source.nodes(), source.entries());
+    let k0 = EdgeMap::with(source, outer, settings, |plan| {
         strengths(&plan, memory, w0, options)
     })?;
+    let mut membership = array(outer, "membership", n as usize, |v| {
+        u32::try_from(v).expect("a node id")
+    })?;
     let total = k0.total;
+    let mut result = Communities {
+        membership: array(outer, "membership", 0, |_| 0)?,
+        count: n,
+        modularity: 0.0,
+        quality: 0.0,
+        weight_scale,
+        rounded_to_zero,
+        levels: Vec::new(),
+        mode: options.mode,
+        iterations: 0,
+        stats: Vec::new(),
+    };
     if total == 0 {
-        let single = array(memory, "membership", n as usize, |v| {
-            u32::try_from(v).expect("a node id")
-        })?;
-        return Ok(Communities {
-            membership: single,
-            count: n,
-            modularity: 0.0,
-            quality: 0.0,
-            weight_scale,
-            rounded_to_zero,
-            levels: Vec::new(),
-            mode: options.mode,
-            iterations: 0,
-            stats: Vec::new(),
-        });
+        (ledger.counted)(0, 0)?;
+        result.membership = membership;
+        return Ok(result);
     }
     let unit = weight_scale.map_or(1.0, power_of_two);
     let coefficient = match options.objective {
@@ -584,14 +628,16 @@ pub(crate) fn leiden_with<S: Source>(
         Objective::Cpm => unit,
     };
     let arms = options.arms();
-    let mut stats = Vec::new();
-    let mut previous: Option<(NodeArray<u32>, u32, (f64, f64))> = None;
-    let mut levels = Vec::new();
-    let mut iterations = 0;
+    let tables = Tables::new(memory, n, entries)?;
     for iteration in 0..options.iterations.get() {
-        iterations += 1;
-        levels.clear();
-        let mut graphs: Vec<(Quotient, Strengths)> = Vec::new();
+        result.iterations += 1;
+        result.levels.clear();
+        // A later iteration starts from the communities of the one before.
+        let before = (iteration > 0)
+            .then(|| array(memory, "communities before", n as usize, |v| membership[v]))
+            .transpose()?;
+        let bound = before.as_ref().map(Whole::whole);
+        let mut above: Vec<(Quotient, Strengths)> = Vec::new();
         let mut ctx = Ctx {
             options,
             total,
@@ -602,33 +648,41 @@ pub(crate) fn leiden_with<S: Source>(
             stage: 0,
             coarsening,
         };
-        let bound = previous.as_ref().map(|p| p.0.whole());
-        let mut out = EdgeMap::with(source, memory, settings, |plan| {
-            level(&plan, memory, w0, &k0, bound, &ctx)
+        let first = (iteration == 0).then_some(ledger);
+        let mut out = EdgeMap::with(source, outer, settings, |plan| {
+            level(&plan, memory, &tables, (w0, &k0), bound, &ctx, first)
         })?;
         loop {
-            stats.push(out.stats);
-            levels.extend(out.map.take());
+            result.stats.push(out.stats);
+            if let Some(map) = out.map.take() {
+                par::for_each_chunk_mut(membership.whole_mut(), GRAIN, |first, chunk| {
+                    for (v, c) in (first..).zip(chunk) {
+                        *c = map[if ctx.level == 0 { v } else { *c as usize }];
+                    }
+                });
+                if ledger.levels {
+                    result.levels.push(map);
+                }
+            }
             let Some((q, kq, bound)) = out.next.take() else {
                 break;
             };
             ctx.level += 1;
             let csr = q.csr()?;
-            let w = Weights::Entries(q.weights.whole());
-            out = EdgeMap::with(&csr, memory, settings, |plan| {
-                level(&plan, memory, w, &kq, Some(bound.whole()), &ctx)
+            let of = (q.weights(), &kq);
+            out = EdgeMap::with(&csr, outer, settings, |plan| {
+                level(&plan, memory, &tables, of, Some(bound.whole()), &ctx, None)
             })?;
             if arms.prolong {
-                graphs.push((q, kq));
+                above.push((q, kq));
             }
         }
-        let mut membership = compose(memory, &levels)?;
-        let mut result = out.score;
-        let mut communities = out.stats.communities;
+        result.count = out.stats.communities;
+        (result.modularity, result.quality) = out.score;
         if arms.prolong {
             ctx.stage = 1;
-            let top = graphs.len();
-            let mut above = match (levels.get(top), graphs.last()) {
+            let top = above.len();
+            let mut labels = match (result.levels.get(top), above.last()) {
                 (Some(map), _) => array(memory, "membership", map.len(), |v| map[v])?,
                 (None, Some((q, _))) => array(memory, "membership", q.offsets.len() - 1, |v| {
                     u32::try_from(v).expect("a node id")
@@ -637,65 +691,40 @@ pub(crate) fn leiden_with<S: Source>(
             };
             for at in (1..=top).rev() {
                 ctx.level = u32::try_from(at).expect("a level");
-                let (q, kq) = &graphs[at - 1];
+                let (q, kq) = &above[at - 1];
                 let csr = q.csr()?;
-                let w = Weights::Entries(q.weights.whole());
-                let (labels, s) = EdgeMap::with(&csr, memory, settings, |plan| {
-                    polish(&plan, memory, w, kq, above.whole(), &ctx)
+                let w = q.weights();
+                let (found, s) = EdgeMap::with(&csr, outer, settings, |plan| {
+                    polish(&plan, memory, &tables, w, kq, labels.whole(), &ctx)
                 })?;
-                stats.push(s);
-                above = project(memory, levels[at - 1].whole(), labels.whole())?;
+                result.stats.push(s);
+                labels = project(memory, result.levels[at - 1].whole(), found.whole())?;
             }
             ctx.level = 0;
-            let (labels, s) = EdgeMap::with(source, memory, settings, |plan| {
-                polish(&plan, memory, w0, &k0, above.whole(), &ctx)
+            let (found, s) = EdgeMap::with(source, outer, settings, |plan| {
+                polish(&plan, memory, &tables, w0, &k0, labels.whole(), &ctx)
             })?;
-            stats.push(s);
-            let (m, c, r) = EdgeMap::with(source, memory, settings, |plan| {
-                let d = dense(&plan, memory, |v| labels[v.index()])?;
-                let table = tally(
-                    &plan,
-                    memory,
-                    w0,
-                    Some(&k0),
-                    weight_scale,
-                    d.map.whole(),
-                    d.count,
-                )?;
-                Ok::<_, Error>((d.map, d.count, score(&table, options)))
-            })?;
-            (membership, communities, result) = (m, c, r);
+            result.stats.push(s);
+            (result.count, (result.modularity, result.quality)) =
+                EdgeMap::with(source, outer, settings, |plan| {
+                    let d = dense(&plan, memory, |v| found[v.index()])?;
+                    let table = tally(
+                        &plan,
+                        memory,
+                        w0,
+                        Some(&k0),
+                        weight_scale,
+                        d.map.whole(),
+                        d.count,
+                    )?;
+                    membership.whole_mut().copy_from_slice(d.map.whole());
+                    Ok::<_, Error>((d.count, score(&table, options)))
+                })?;
         }
-        let stable = arms.converge
-            && previous
-                .as_ref()
-                .is_some_and(|p| p.0.whole() == membership.whole());
-        previous = Some((membership, communities, result));
-        if stable {
+        if arms.converge && bound == Some(membership.whole()) {
             break;
         }
     }
-    let (membership, count, (modularity, quality)) = previous.expect("at least one iteration");
-    Ok(Communities {
-        membership,
-        count,
-        modularity,
-        quality,
-        weight_scale,
-        rounded_to_zero,
-        levels,
-        mode: options.mode,
-        iterations,
-        stats,
-    })
-}
-
-/// The composition of `levels`: the place of each node of the first in the last.
-fn compose(memory: &Memory, levels: &[NodeArray<u32>]) -> Result<NodeArray<u32>, Error> {
-    let n = levels.first().map_or(0, NodeArray::len);
-    Ok(array(memory, "membership", n, |v| {
-        levels
-            .iter()
-            .fold(u32::try_from(v).expect("a node id"), |x, l| l[x as usize])
-    })?)
+    result.membership = membership;
+    Ok(result)
 }

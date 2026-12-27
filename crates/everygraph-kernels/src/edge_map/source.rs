@@ -209,9 +209,10 @@ pub unsafe trait Source: sealed::Sealed + Sync {
         })
     }
 
-    /// Calls `f(v, first_entry, list)` for each node `v` of `nodes`, which is increasing.
-    /// A source that decodes or reads the lists of consecutive nodes together overrides
-    /// the default, which takes them one by one.
+    /// Calls `f(v, first_entry, list)` for each node `v` of `nodes`, in the order given and
+    /// once for each time it is given, also when its list is empty. A source that decodes or
+    /// reads the lists of consecutive nodes together overrides the default, which takes them
+    /// one by one, so increasing nodes are the fastest.
     ///
     /// # Errors
     ///

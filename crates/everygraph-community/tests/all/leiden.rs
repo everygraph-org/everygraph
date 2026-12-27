@@ -40,7 +40,7 @@ use everygraph_community::{Arms, Refinement, SplitAt};
 use everygraph_community::{Communities, Mode, Options, leiden, modularity};
 use everygraph_core::{Budget, Memory, NodeArray, par};
 use everygraph_format::adjacency::{Adjacency, encode};
-use everygraph_kernels::edge_map::{Compressed, Error, Raw, Settings};
+use everygraph_kernels::edge_map::{Compressed, Error, Raw, Settings, Source, View};
 use everygraph_oracle::corpus::{Tier, entries};
 use everygraph_oracle::projection::Projection;
 use everygraph_oracle::reference;
@@ -753,4 +753,37 @@ fn a_star_at_a_high_resolution_keeps_what_is_exact() {
     };
     let g = generate(&spec);
     communities_of_the_registry(&g, 1.834_103_684_436_34, 2, 600).unwrap();
+}
+
+/// A view that leaves out nodes gives the same bits as a mask over its parent's lists and
+/// as a copy of its own: in both modes, on one thread, where the fast mode has one result.
+/// The fast mode visits the nodes in a drawn order, so it asks a mask for lists in any
+/// order.
+#[test]
+fn a_view_without_some_nodes_is_grouped_as_its_copy() {
+    let (n, pairs) = support::sparse_planted(64, 200, 8, 3, 7);
+    let lists = support::Plain::from_pairs(n, &pairs);
+    let csr = lists.csr();
+    let (memory, settings) = (Memory::unlimited(), Settings::default());
+    for mode in [Mode::Deterministic, Mode::Fast] {
+        let options = Options {
+            mode,
+            ..Options::default()
+        };
+        // Six of 64 nodes are left out, others in each word.
+        let word = |i: usize| 0xF7B5_FFFF_7BFF_FFFF_u64.rotate_left(i as u32);
+        let bits = NodeArray::try_from_fn(&memory, "test", (n as usize).div_ceil(64), word);
+        let mut view = View::new(&csr, &memory, settings, Some(bits.unwrap()), None).unwrap();
+        assert!(view.parent_id(0) == 0 && Source::nodes(&view) < n - 500);
+        let run = |view: &View<'_, Raw<'_>>| {
+            let run = || leiden(view, &memory, settings, &options).unwrap();
+            let c = par::with_threads(NonZeroUsize::MIN, run).unwrap();
+            let membership: Vec<u32> = c.membership.iter().copied().collect();
+            (membership, c.count, c.modularity.to_bits())
+        };
+        let mask = run(&view);
+        assert!(mask.1 > 1, "{mode:?}");
+        view.materialize(&memory).unwrap();
+        assert!(run(&view) == mask, "{mode:?}");
+    }
 }

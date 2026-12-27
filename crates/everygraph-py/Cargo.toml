@@ -42,5 +42,8 @@ arrow-select = { version = "58", default-features = false }
 bytes = "1.9"
 serde_json = "1"
 
+[dev-dependencies]
+everygraph-fixtures = { path = "../everygraph-fixtures" }
+
 [lints]
 workspace = true

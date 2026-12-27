@@ -324,7 +324,8 @@ fn told_work_ends_soon_after_a_stop() {
     let watch = Arc::new(Watch::default());
     let passed = AtomicU64::new(0);
     let out = with_threads_until(one, &watch, || {
-        for i in watched(0..u64::MAX) {
+        // As short as a loop can be that sees the stop.
+        for i in watched(0..look) {
             assert_eq!(i, passed.fetch_add(1, Ordering::Relaxed));
             if i == 5 {
                 watch.stop();
@@ -332,7 +333,7 @@ fn told_work_ends_soon_after_a_stop() {
         }
     });
     assert_eq!(out, Ok(Err(Stopped)));
-    assert!(passed.into_inner() <= look + 1);
+    assert!(passed.into_inner() < look);
 
     let watch = Arc::new(Watch::until(25));
     let read = || (0..10).for_each(|_| advance(10));
@@ -401,6 +402,52 @@ fn results_do_not_depend_on_the_thread_count() {
             });
             assert!(doubled.iter().zip(&values).all(|(d, v)| *d == 2.0 * v));
         });
+    }
+}
+
+/// Chunks are handed out one at a time: while one of two threads works on a long chunk,
+/// the other runs every other chunk, wherever the long one is. In groups of chunks, those
+/// behind the long one in its group would wait for it.
+#[cfg(feature = "parallel")]
+#[test]
+fn no_chunk_waits_for_a_long_one() {
+    const CHUNKS: usize = 64;
+    let (done, more) = (Mutex::new(0), std::sync::Condvar::new());
+    // The long chunk goes on until the others are done, or for ten seconds.
+    let work = |chunk: usize, long: usize| {
+        let mut done = done.lock().unwrap();
+        if chunk != long {
+            *done += 1;
+            more.notify_one();
+            return;
+        }
+        let most = std::time::Duration::from_secs(10);
+        let (done, _) = more
+            .wait_timeout_while(done, most, |done| *done < CHUNKS - 1)
+            .unwrap();
+        // Lets go of the lock before a failure, so that the message is this one.
+        let ran = *done;
+        drop(done);
+        assert_eq!(ran, CHUNKS - 1, "chunks run beside chunk {long}");
+    };
+    let one = grain(1);
+    let offsets: Vec<usize> = (0..=CHUNKS).collect();
+    for long in [0, 1, CHUNKS / 2, CHUNKS - 1] {
+        let hand_outs: [&(dyn Fn() + Sync); 4] = [
+            &|| for_each_range(CHUNKS, one, |r| work(r.start, long)),
+            &|| {
+                map_ranges(CHUNKS, one, |r| work(r.start, long));
+            },
+            &|| for_each_chunk_mut(&mut [0_u8; CHUNKS], one, |at, _| work(at, long)),
+            &|| {
+                let data = &mut [0_u8; CHUNKS][..];
+                for_each_range_mut(data, &offsets, one, |at, _| work(at, long));
+            },
+        ];
+        for hand_out in hand_outs {
+            *done.lock().unwrap() = 0;
+            with_threads(grain(2), hand_out).unwrap();
+        }
     }
 }
 

@@ -308,6 +308,50 @@ fn source_and_target_default_to_named_columns() {
     assert_eq!(rows, [int(3, 2)]);
 }
 
+/// A column whose name is empty or blank, as the index that pandas and R write first, is no
+/// end unless it is asked for by its position; a table that has fewer than two others is
+/// refused. Its name in messages is its position.
+#[test]
+fn a_column_without_a_name_is_an_end_only_when_asked_for() {
+    let left = "it has 2 columns, and fewer than two are left for the source and the target";
+    for (header, source, target, found) in [
+        (",a,b", None, None, Ok([1, 2])),
+        ("\"\",a,b", None, None, Ok([1, 2])),
+        (" ,a,b", None, None, Ok([1, 2])),
+        ("a,,b", None, None, Ok([0, 2])),
+        (",,a,b", None, None, Ok([2, 3])),
+        (",from,to", None, None, Ok([1, 2])),
+        (",a,b", Some("1"), None, Ok([0, 1])),
+        (",a,b", None, Some("1"), Ok([1, 0])),
+        (",a,b", Some("1"), Some("3"), Ok([0, 2])),
+        (",a,b", Some("b"), None, Ok([2, 1])),
+        (",a", Some("1"), None, Ok([0, 1])),
+        (",a", None, None, Err(left)),
+        ("a,", None, None, Err(left)),
+    ] {
+        let row = vec!["1"; header.split(',').count()].join(",");
+        let text = format!("{header}\n{row}\n");
+        let options = TextOptions {
+            source: source.map(str::to_owned),
+            target: target.map(str::to_owned),
+            header: Header::Present,
+            ..TextOptions::default()
+        };
+        let read = open_tuned(MemorySource::new(text.as_bytes()), &options, TEXT_TUNING);
+        let ends = (read.as_ref())
+            .map(|r| [r.layout().source, r.layout().target])
+            .map_err(ToString::to_string);
+        assert_eq!(
+            ends,
+            found.map_err(str::to_owned),
+            "{header} {source:?} {target:?}"
+        );
+        if let (Ok(read), true) = (&read, header.starts_with(',')) {
+            assert_eq!(read.layout().column_name(0), "column 1");
+        }
+    }
+}
+
 /// The first line is a header when it holds a known name, or no digit where every
 /// other line has one, or when the options say so; then a column can be named.
 #[test]
@@ -548,6 +592,84 @@ proptest::proptest! {
         proptest::prop_assert_eq!(read_rows.len() + invalid, rows.len());
         proptest::prop_assert!(layout.ids != IdType::String || invalid == 0);
     }
+}
+
+/// A name that the reader may take for something else: blanks at its ends, quotes,
+/// delimiters, the marks of a comment, a number, a word for a missing value.
+fn odd_name() -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::strategy::Strategy as _;
+    let characters = proptest::sample::select(
+        " \t\r\",;|#%'\\=aZ019.-+_\u{feff}\u{e9}\u{a0}"
+            .chars()
+            .collect::<Vec<_>>(),
+    );
+    let made = proptest::collection::vec(characters, 1..6).prop_map(String::from_iter);
+    let known = proptest::sample::select(vec![
+        "007",
+        "1e3",
+        "-0",
+        "0x1F",
+        "NA",
+        "null",
+        "nan",
+        "source",
+        "target",
+        "c",
+        "p",
+        "#",
+        "%%MatrixMarket",
+        "\"\"",
+        "550E8400-E29B-41D4-A716-446655440000",
+    ]);
+    proptest::prop_oneof![3 => made, 1 => known.prop_map(str::to_owned)]
+}
+
+/// The table of edges that an export writes as CSV, with the ends `rows`, by way of a file
+/// that the test `test` alone writes.
+fn written(test: &str, rows: &[[String; 2]]) -> Vec<u8> {
+    use everygraph_io::table::{Format, TableWriter, Type, Values};
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{test}-{}.csv", std::process::id()));
+    let file = std::fs::File::create(&path).unwrap();
+    let columns = [("source", Type::Text(false)), ("target", Type::Text(false))];
+    let memory = Memory::unlimited();
+    let mut table = TableWriter::create(file, Format::Csv, &columns, &memory).unwrap();
+    let ends = [0, 1].map(|at| -> Vec<_> { rows.iter().map(|r| Some(r[at].clone())).collect() });
+    table
+        .write(&[Values::Text(&ends[0]), Values::Text(&ends[1])])
+        .unwrap();
+    table.finish().unwrap();
+    let text = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    text
+}
+
+proptest::proptest! {
+    #![proptest_config(everygraph_oracle::strategies::config(256))]
+
+    /// The table of edges that an export writes as CSV gives back every name as it is, in
+    /// either column and in any row: the reader and the writer have one rule.
+    #[test]
+    fn a_written_table_of_edges_gives_back_its_names(
+        rows in proptest::collection::vec([odd_name(), odd_name()], 1..20)
+    ) {
+        let options = TextOptions { ids: IdType::String, ..TextOptions::default() };
+        let (_, read_rows, summary) = read(&written("names", &rows), &options);
+        proptest::prop_assert_eq!(summary.invalid_rows, 0);
+        let got: Vec<_> = read_rows.into_iter().map(|r| [r.0, r.1]).collect();
+        proptest::prop_assert_eq!(got, rows);
+    }
+}
+
+/// Two names that differ only in a zero at the start stay two when nothing says how the
+/// written table is read.
+#[test]
+fn a_written_table_with_a_zero_first_is_read_as_text() {
+    let rows = [["007", "7"], ["7", "8"]].map(|ends| ends.map(str::to_owned));
+    let (layout, got, _) = read(&written("zero-first", &rows), &TextOptions::default());
+    assert_eq!(layout.ids, IdType::String);
+    let got: Vec<_> = got.into_iter().map(|r| [r.0, r.1]).collect();
+    assert_eq!(got, rows);
 }
 
 /// The first lines that hold an identifier with a zero first make both columns text, and

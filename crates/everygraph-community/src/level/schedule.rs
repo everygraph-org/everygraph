@@ -6,13 +6,14 @@ use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 
 use everygraph_core::rng::{Purpose, draw};
-use everygraph_core::{Held, Memory, MemoryKind, NodeArray, index, par};
+use everygraph_core::{Held, Memory, MemoryKind, NodeArray, index, par, widen};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Node, Reduce, Row, Source, Worker};
 
 use super::{
     BLOCKS_PER_ROUND, Ctx, LevelGraph, MAX_BLOCK_SHIFT, ORDER_BLOCK, ROUND_GRAIN, Ranks, SERIAL,
 };
 use crate::array::{GRAIN, Whole, array};
+use crate::shared::{On, Shared, Wide, visit};
 use crate::table::{Lent, Tables};
 
 /// Which nodes a sweep visits, in which order.
@@ -158,37 +159,42 @@ pub(super) fn block_shift(entries: u64, rounds: u32) -> u32 {
         .map_or(0, |b| b.min(MAX_BLOCK_SHIFT))
 }
 
-/// The nodes of `ids` that pass `keep`, in order, filtered in parallel.
+/// The nodes of `ids` that pass `keep`, in order, filtered in parallel: a part for each
+/// [`ROUND_GRAIN`] of `ids`.
+pub(super) fn parts<'g, S: Source>(
+    plan: &EdgeMap<'_, 'g, S>,
+    memory: &Memory,
+    ids: &[u32],
+    keep: impl Fn(Node<'g>) -> bool + Send + Sync,
+) -> Result<Held<Vec<Vec<Node<'g>>>>, Error> {
+    // A part's room doubles from 4 nodes up to the power of two at or above the nodes it
+    // keeps, so up to its ids: a part has `ROUND_GRAIN` of them, a power of two, and the
+    // last part may have fewer than 4. A part's old room beside its new one while it grows
+    // is its worker's, at most half a part.
+    const { assert!(ROUND_GRAIN.is_power_of_two()) };
+    let nodes = (widen(ids.len()) + 3) * widen(size_of::<Node<'g>>());
+    let count = widen(ids.len().div_ceil(ROUND_GRAIN.get()));
+    let bytes = nodes + count * widen(size_of::<Vec<Node<'g>>>());
+    let held = memory.reserve("frontier", MemoryKind::Anonymous, bytes)?;
+    let parts = par::map_ranges(ids.len(), ROUND_GRAIN, |r| {
+        let nodes = ids[r].iter().filter_map(|&v| plan.node(v));
+        nodes.filter(|&v| keep(v)).collect()
+    });
+    Ok(Held::new(parts, held))
+}
+
+/// [`parts`] as one.
 pub(super) fn take<'g, S: Source>(
     plan: &EdgeMap<'_, 'g, S>,
-    tables: &Tables,
+    memory: &Memory,
     ids: &[u32],
     keep: impl Fn(Node<'g>) -> bool + Send + Sync,
 ) -> Result<Held<Vec<Node<'g>>>, Error> {
-    // A part's room doubles from 4 nodes up to the power of two at or above the nodes it
-    // keeps, so up to its ids: a part has `ROUND_GRAIN` of them, a power of two, and the
-    // last part may have fewer than 4. The parts are then joined into one copy beside
-    // them, which alone stays held. A part's old room beside its new one while it grows
-    // is its worker's, at most half a part.
-    const { assert!(ROUND_GRAIN.is_power_of_two()) };
-    let (ids_len, node) = (ids.len() as u64, size_of::<Node<'g>>() as u64);
-    let parts = ids_len.div_ceil(ROUND_GRAIN.get() as u64);
-    let mut held = tables.memory().reserve(
-        "frontier",
-        MemoryKind::Anonymous,
-        (2 * ids_len + 3) * node + parts * size_of::<Vec<Node<'g>>>() as u64,
-    )?;
-    let parts = par::map_ranges(ids.len(), ROUND_GRAIN, |r| {
-        ids[r]
-            .iter()
-            .filter_map(|&v| plan.node(v))
-            .filter(|&v| keep(v))
-            .collect::<Vec<_>>()
-    });
-    let frontier = parts.concat();
-    drop(parts);
-    held.shrink(held.bytes() - (frontier.len() * size_of::<Node<'g>>()) as u64);
-    Ok(Held::new(frontier, held))
+    let parts = parts(plan, memory, ids, keep)?;
+    let nodes: usize = parts.iter().map(Vec::len).sum();
+    let bytes = widen(nodes) * widen(size_of::<Node<'g>>());
+    let held = memory.reserve("frontier", MemoryKind::Anonymous, bytes)?;
+    Ok(Held::new(parts.concat(), held))
 }
 
 /// Runs `body` on the rows of `frontier` and adds up its values. Fewer than [`SERIAL`]
@@ -214,5 +220,51 @@ pub(super) fn each<'g>(frontier: &[Node<'g>], f: impl Fn(Node<'g>) + Send + Sync
         par::for_each_range(frontier.len(), ROUND_GRAIN, |r| {
             frontier[r].iter().copied().for_each(&f);
         });
+    }
+}
+
+/// The rows of a level that were too wide for the tables, each built by every thread
+/// together.
+pub(super) struct Together<'a> {
+    pub(super) tables: &'a Tables,
+    memory: &'a Memory,
+    /// Made at the first such row.
+    shared: Option<Shared>,
+}
+
+impl<'a> Together<'a> {
+    pub(super) fn new(tables: &'a Tables, memory: &'a Memory) -> Self {
+        Self {
+            tables,
+            memory,
+            shared: None,
+        }
+    }
+
+    /// `f(row, sums)` for each row set aside, one after another in id order: its list, and
+    /// its sums by the keys that `key` gives for its node, on the state that `f` left.
+    pub(super) fn each<'g, S: Source, K: Fn(Node<'g>) -> Option<u32> + Sync>(
+        &mut self,
+        g: LevelGraph<'_, '_, 'g, S>,
+        key: impl Fn(Node<'g>) -> K + Sync,
+        mut f: impl FnMut(Row<'_, 'g>, &Wide<'_, '_, 'g, S, K>) -> Result<(), Error> + Send,
+    ) -> Result<(), Error> {
+        let LevelGraph { plan, w, k, .. } = g;
+        for &u in self.tables.aside().iter() {
+            let tables = self.tables;
+            let shared = Shared::once(&mut self.shared, self.memory, k.len())?;
+            visit(plan, &[g.node(u)], |row, _| {
+                let on = On {
+                    plan,
+                    w,
+                    tables,
+                    shared,
+                };
+                let sums = on.list(row, key(row.node));
+                sums.sum()?;
+                f(row, &sums)
+            })?;
+        }
+        Ok(())
     }
 }

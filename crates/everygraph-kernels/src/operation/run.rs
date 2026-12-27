@@ -64,6 +64,8 @@ pub trait EntryValues: Sync + fmt::Debug {
 /// where a kernel has counted what its holders will hold, and holds only its exact
 /// holders. A kernel whose entry declares one ([`Entry::checkpoint`]) calls
 /// [`reached`](Self::reached) there, once, before it reserves a holder that is not exact.
+/// Where the budget holds the entry's upper bound, the kernel may also hold there, inside
+/// that bound, what its counting pass made for the pass after it.
 ///
 /// [`Entry::checkpoint`]: super::Entry::checkpoint
 pub trait Checkpoint: Sync + fmt::Debug {
@@ -72,7 +74,7 @@ pub trait Checkpoint: Sync + fmt::Debug {
     /// # Errors
     ///
     /// [`InsufficientBudget`] when the run does not fit its budget with these holders:
-    /// the kernel returns it, having reserved nothing more.
+    /// the kernel gives back what it holds and returns it, having reserved nothing more.
     fn reached(&self, counted: Counted<'_>) -> Result<(), InsufficientBudget>;
 }
 

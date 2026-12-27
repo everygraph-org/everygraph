@@ -271,7 +271,7 @@ NATIVE = {"NativeError", "Graph", "Table", "open", "operations", "process_budget
           "plan_text", "long", "phase_line", "running", "redrawn", "stop_text", "error_text", "warning_text", "made_text", "counted", "size",
           "weighted_by",
           "duration", "parse_size", "message", "unkept",
-          "budget_above_machine"}
+          "budget_above_machine", "budget_on_machine", "nearest"}
 NATIVE_GRAPH = {"num_nodes", "num_edges", "directed", "file", "pages", "bytes", "nodes", "lookup", "run"}
 GRAPH = {"num_nodes", "num_edges", "directed", "file", "nodes", "top", "explain"}
 

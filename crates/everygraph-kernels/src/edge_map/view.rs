@@ -565,8 +565,8 @@ impl<S: Source> super::source::sealed::Sealed for View<'_, S> {}
 // guarantee). A mask hands out only a prefix of the reader's `list` buffer, which
 // `filter` checks to be below `n` after writing it, in the same call. `scan` and `lists`
 // call `f` only with nodes they were given: the parent's ids when every parent node is
-// kept (then `n` is the parent's), or, for a run of kept nodes, the rank of a parent id
-// of that run, which is checked to lie in the run.
+// kept (then `n` is the parent's); else, in `scan`, the rank of a parent id of a run of
+// kept nodes, which is checked to lie in the run, and in `lists` an element of `nodes`.
 unsafe impl<S: Source> Source for View<'_, S> {
     type Reader = ViewReader<S::Reader>;
 
@@ -697,26 +697,33 @@ unsafe impl<S: Source> Source for View<'_, S> {
                     }
                 }
             })?,
-            Some(s) => {
+            Some(_) => {
                 asked.try_resize(nodes.len(), 0)?;
                 let parents = one_segment_mut(asked)?;
                 for (p, &v) in parents.iter_mut().zip(nodes) {
                     *p = self.parent_id(v);
                 }
+                // A source hands back each node that it was given, in that order: once for
+                // each time it was given, also when its list is empty. A parent that does
+                // not ends the read, and no list goes out under the id of another node.
+                let parents = &*parents;
+                let mut given = parents.iter().zip(nodes);
                 self.parent.lists(inner, parents, |p, first, l| {
-                    let w = s.ranks().rank(p);
+                    if failed.is_some() {
+                        return;
+                    }
+                    let Some((_, &w)) = given.next().filter(|g| *g.0 == p) else {
+                        failed = Some(FORM);
+                        return;
+                    };
                     match self.filter(w, first, l, list) {
-                        Ok(kept) if nodes.binary_search(&w).is_ok() => {
-                            f(w, self.at()[ix(w.into())], kept);
-                        }
-                        Ok(_) => {
-                            failed.get_or_insert(FORM);
-                        }
-                        Err(e) => {
-                            failed.get_or_insert(e);
-                        }
+                        Ok(kept) => f(w, self.at()[ix(w.into())], kept),
+                        Err(e) => failed = Some(e),
                     }
                 })?;
+                if given.next().is_some() {
+                    failed.get_or_insert(FORM);
+                }
             }
         }
         failed.map_or(Ok(()), Err)

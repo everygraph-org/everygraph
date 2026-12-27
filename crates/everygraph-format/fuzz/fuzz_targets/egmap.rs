@@ -6,4 +6,7 @@
     reason = "the harness the macro expands to reads its inputs from files"
 )]
 
-everygraph_fuzz_harness::fuzz_main!(everygraph_format_fuzz::egmap::TARGET);
+everygraph_fuzz_harness::fuzz_main!(
+    everygraph_format_fuzz::egmap::TARGET,
+    init: everygraph_format_fuzz::egmap::init()
+);

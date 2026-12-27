@@ -16,6 +16,10 @@
 //!   first chunk first. Folding that vector on the calling thread gives the same answer
 //!   everywhere, including for floating-point sums (DESIGN D14).
 //!
+//! With threads, the chunks are handed out one at a time (OpenMP calls it `dynamic, 1`): no
+//! chunk waits behind a long one while a thread has nothing to do. Rayon by itself stops
+//! cutting at about one group of chunks a thread, and the chunks of a group run in line.
+//!
 //! # Choosing the grain
 //!
 //! **A grain is a function of the data, never of the machine.** Derive it from the
@@ -199,6 +203,9 @@ thread_local! {
 /// Work between two looks at the watch, as [`worked`] counts it: a power of two far below
 /// the 10^6 items of C-4, so that an item may be several steps.
 const LOOK: u64 = 1 << 16;
+/// The items that [`watched`] counts by itself before it tells the thread: a loop over all
+/// the nodes does little for each, and the thread's counter would cost more than that.
+const TOLD: u64 = 1 << 10;
 
 /// What a thread of a stopped call unwinds with.
 struct Unwound;
@@ -267,9 +274,17 @@ pub fn worked(more: u64) {
     }
 }
 
-/// `items`, each counted as one [`worked`]: for a loop over all the nodes on one thread.
+/// `items`, counted as [`worked`] in groups of 2^10: for a loop over all the nodes on one
+/// thread, which sees a stop within 2^16 items and pays an addition for each. What is left
+/// of a group when the loop ends is not counted.
 pub fn watched<I: IntoIterator>(items: I) -> impl Iterator<Item = I::Item> {
-    items.into_iter().inspect(|_| worked(1))
+    let mut passed = 0_u64;
+    items.into_iter().inspect(move |_| {
+        passed += 1;
+        if passed.is_multiple_of(TOLD) {
+            worked(TOLD);
+        }
+    })
 }
 
 /// Runs `f` on the call's pool: the current one inside [`with_threads`], else a pool of
@@ -341,7 +356,8 @@ where
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        (0..chunks).into_par_iter().for_each(call);
+        let chunks = (0..chunks).into_par_iter().with_max_len(1);
+        chunks.for_each(call);
     }
     #[cfg(not(feature = "parallel"))]
     {
@@ -370,7 +386,8 @@ where
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        (0..chunks).into_par_iter().map(call).collect()
+        let chunks = (0..chunks).into_par_iter().with_max_len(1);
+        chunks.map(call).collect()
     }
     #[cfg(not(feature = "parallel"))]
     {
@@ -396,7 +413,8 @@ where
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        data.par_chunks_mut(grain.get()).enumerate().for_each(call);
+        let chunks = data.par_chunks_mut(grain.get()).enumerate();
+        chunks.with_max_len(1).for_each(call);
     }
     #[cfg(not(feature = "parallel"))]
     {

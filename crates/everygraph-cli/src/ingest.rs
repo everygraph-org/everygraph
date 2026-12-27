@@ -37,7 +37,7 @@ use crate::failure::{self, Failure};
 use crate::machine::{self, Machine, RanOn};
 use crate::output;
 use crate::plan::{IngestPlan, request};
-use crate::progress::Lines;
+use crate::progress::{self, Lines};
 use crate::render::{Style, WIDTH, age, counted, size, wrap};
 use crate::stop::{self, Reason};
 
@@ -144,8 +144,10 @@ Usage
   everygraph ingest FILE [OPTIONS]
 
 Options
-  --source COLUMN       the source column (default: from, source, or the first)
-  --target COLUMN       the target column (default: to, target, or the second)
+  --source COLUMN       the source column (default: from, source or src, else the
+                        first)
+  --target COLUMN       the target column (default: to, target or dst, else the
+                        second)
   --weight COLUMN       a weight column, stored with the edges
   --time COLUMN         a time column, stored with the edges
   --time-unit s|ms|us|ns    the unit of its numbers since 1970 (default: none,
@@ -206,6 +208,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
             held => return Err(failure::output_exists(&output, held == Held::OtherGraph)),
         }
     }
+    failure::can_create(&output)?;
     let root = build::scratch_root(args.temp_dir.as_deref(), &output);
     let ran_on = RanOn::now(&args.input, Some(&root), machine.pages.page);
     let plan = IngestPlan::new(args, &prepared, machine, asked, &opening, (&output, &root))?;
@@ -222,7 +225,6 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         );
         return Err(plan.refusal(args, &root));
     }
-    failure::can_create(&output, true)?;
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "Promise 2").
     let ledger =
@@ -691,9 +693,7 @@ fn result_block(
     style: Style,
 ) {
     let made = MadeReport {
-        name: output
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+        name: progress::file_name(output),
         facts: vec![
             size(bytes),
             counted(report.nodes, "node", "nodes"),
@@ -704,6 +704,7 @@ fn result_block(
         notes,
         merged: report.merged,
         file: Some(output.display().to_string()),
+        ..MadeReport::default()
     };
     let text = render(&[Event::Made(&made)], Surface::Command, style, WIDTH);
     let _ = write!(io::stderr(), "\n{text}");

@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use everygraph_ingest::build::{DirectedFrom, Duplicates, GraphOptions, Report, SelfLoops};
-use everygraph_ingest::text::{Comments, IdType, Layout, TimeUnit, Times};
+use everygraph_ingest::text::{Comments, IdType, Layout, TextOptions, TimeUnit, Times};
 use serde_json::Value;
 
 use crate::message::{LastLine, Way};
@@ -55,19 +55,22 @@ pub struct Input {
     pub times: Option<Times>,
     /// The columns that are not read.
     pub ignored: Vec<String>,
+    /// That the source and the target may be other columns, by their names in the header:
+    /// nothing says that those taken are the ones.
+    pub to_choose: bool,
     /// The lines at its head that were passed over as comments.
     pub comments: Comments,
 }
 
 impl Input {
-    /// What a read of the file `name`, of `bytes`, understood: its layout, its `rows`
-    /// and whether they are exact, and the graph it makes, with where its direction came
-    /// from.
+    /// What a read of the file `name`, of `bytes`, understood as `asked`: its layout, its
+    /// `rows` and whether they are exact, and the graph it makes, with where its direction
+    /// came from.
     #[must_use]
     pub fn of(
         name: String,
         bytes: u64,
-        layout: &Layout,
+        (asked, layout): (&TextOptions, &Layout),
         rows: (u64, bool),
         graph: &GraphOptions,
         from: DirectedFrom,
@@ -114,10 +117,18 @@ impl Input {
             ("time", layout.time),
         ];
         let used: Vec<usize> = roles.iter().filter_map(|&(_, at)| at).collect();
-        let ignored = (0..layout.columns)
+        let ignored: Vec<String> = (0..layout.columns)
             .filter(|i| !used.contains(i))
-            .map(|i| column(layout, i))
+            .map(|i| match layout.is_nameless(i) {
+                true => format!("{} (it has no name)", column(layout, i)),
+                false => column(layout, i),
+            })
             .collect();
+        let free = |i| !used.contains(&i) && !layout.is_nameless(i);
+        let to_choose = layout.header.is_some()
+            && (asked.source.is_none() && asked.target.is_none())
+            && !layout.names_direction()
+            && (0..layout.columns).any(free);
         Self {
             name,
             bytes,
@@ -140,6 +151,7 @@ impl Input {
                 .collect(),
             times: layout.times,
             ignored,
+            to_choose,
             comments: layout.comments.clone(),
         }
     }
@@ -261,6 +273,8 @@ pub struct MadeReport {
     pub seconds: f64,
     /// What was dropped, each with its count.
     pub dropped: Vec<String>,
+    /// What of a graph is not in the file made from it.
+    pub left_out: Vec<String>,
     /// What the read changed or cannot show (D7 of `design/preview/own-data.md`), a line
     /// each.
     pub notes: Vec<String>,
@@ -268,6 +282,11 @@ pub struct MadeReport {
     pub merged: u64,
     /// The graph file made, which the next line names.
     pub file: Option<String>,
+    /// The name of the graph's file that keeps the result too, said at the end of the line.
+    pub kept_in: Option<String>,
+    /// The command that reads what was made as the graph that it was made from, when one
+    /// without options does not: the next line.
+    pub read_again: Option<String>,
 }
 
 /// What a build left out of its graph, each with its count: `rejected` rows, `self_loops`
@@ -282,6 +301,21 @@ pub fn dropped(rejected: u64, self_loops: u64, duplicates: u64) -> Vec<String> {
     (kinds.into_iter().filter(|&(n, ..)| n > 0))
         .map(|(n, one, many)| counted(n, one, many))
         .collect()
+}
+
+/// What of a graph an export of its edges does not hold: the names of its `columns`, how
+/// many of its `nodes` have no edge, and how many of its `rows` repeat a pair.
+#[must_use]
+pub fn left_out(columns: &[&str], nodes: u64, rows: u64) -> Vec<String> {
+    let names: Vec<String> = columns.iter().map(|name| printable(name)).collect();
+    let named = match names.len() {
+        0 => None,
+        1 => Some(format!("column {}", names[0])),
+        _ => Some(format!("columns {}", names.join(", "))),
+    };
+    let nodes = (nodes > 0).then(|| format!("{} without an edge", counted(nodes, "node", "nodes")));
+    let rows = (rows > 0).then(|| counted(rows, "repeated row", "repeated rows"));
+    named.into_iter().chain(nodes).chain(rows).collect()
 }
 
 /// What the build of `report` left out of the graph, each with its count, and what it read
@@ -400,6 +434,7 @@ pub fn render(events: &[Event<'_>], surface: Surface, style: Style, width: usize
 fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, width: usize) {
     let dot = style.dot();
     let rows = match input.rows {
+        (0, _) => "no valid row".to_owned(),
         (n, true) => counted(n, "row", "rows"),
         (n, false) => format!("~{} rows", rough_count(n)),
     };
@@ -438,7 +473,8 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
         Surface::Command => command,
         Surface::Python => python,
     };
-    let times = match input.times {
+    // Without a valid row, no value has said how the times are read.
+    let times = match input.times.filter(|_| input.rows.0 > 0) {
         Some(Times::Since1970(TimeUnit::Seconds)) => " (seconds)",
         Some(Times::Since1970(TimeUnit::Milliseconds)) => " (milliseconds)",
         Some(Times::Since1970(TimeUnit::Microseconds)) => " (microseconds)",
@@ -468,6 +504,13 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
             }
             _ => lines.push(column),
         }
+    }
+    if input.to_choose {
+        let ends = option(
+            "to choose: --source NAME --target NAME",
+            "to choose: source=\"NAME\", target=\"NAME\"",
+        );
+        lines.push(ends.to_owned());
     }
     let under = format!("\n{}", " ".repeat(12));
     let _ = writeln!(out, "  {}   {}", style.dim("columns"), lines.join(&under));
@@ -827,9 +870,16 @@ fn made_text(out: &mut String, made: &MadeReport, surface: Surface, style: Style
     for fact in made.facts.iter().chain([&duration(made.seconds)]) {
         let _ = write!(out, "{dot}{fact}");
     }
+    if let Some(file) = &made.kept_in {
+        let _ = write!(out, "{dot}also kept in {file}");
+    }
     out.push('\n');
     if !made.dropped.is_empty() {
         let _ = writeln!(out, "  dropped: {}", made.dropped.join(dot));
+    }
+    if !made.left_out.is_empty() {
+        let line = format!("left out: {}", made.left_out.join(dot));
+        let _ = writeln!(out, "{}", wrap_clauses("  ", 4, &line, width));
     }
     if made.merged > 0 {
         let merged = counted(made.merged, "duplicate", "duplicates");
@@ -850,5 +900,8 @@ fn made_text(out: &mut String, made: &MadeReport, surface: Surface, style: Style
                 serde_json::to_string(file).unwrap_or_default()
             ),
         };
+    }
+    if let Some(command) = &made.read_again {
+        let _ = writeln!(out, "  next: {}", style.bold(command));
     }
 }

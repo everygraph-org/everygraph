@@ -70,8 +70,9 @@ fn host(table: &Table, memory: &Memory) -> Result<(), RunError> {
 
 /// Runs `op` on `s` with `force` in `session`, admitted into `root`, with the `k`-th
 /// reservation of its run refused: those of the engine, then the host's. Returns the
-/// bits of a run that completed, which made fewer than `k` reservations or has an
-/// elastic holder, which works in the room it gets. A run that failed gave the memory
+/// bits of a run that completed, which made fewer than `k` reservations or works in the
+/// room it gets: it has an elastic holder, or a checkpoint, after which it makes again
+/// what it had no room to keep of its count. A run that failed gave the memory
 /// error, and left the ledger and the session as they were when it was admitted.
 fn run_failing(
     s: &Stored,
@@ -108,14 +109,14 @@ fn run_failing(
     drop((memory, grant));
     match out {
         Ok(bits) => {
-            // An elastic holder works in less: a refusal of its room is not a failure.
             let elastic = plan
                 .stages()
                 .iter()
                 .flat_map(|s| &s.holders)
                 .any(|h| h.elastic);
+            let counts = op.entry().checkpoint.is_some();
             assert!(
-                !failing.hook.failed() || elastic,
+                !failing.hook.failed() || elastic || counts,
                 "{what}: reservation {k} was refused"
             );
             assert_eq!(root.used(), baseline + session.ledger_bytes(), "{what}");

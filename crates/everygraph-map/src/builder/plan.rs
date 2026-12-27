@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The plan of a build: what the map counts, the bytes of the stages, the scratch space and the
+//! passes over the graph, counted from what is stored before anything is held.
+
+use everygraph_community::hierarchy::HierarchyError;
+use everygraph_community::map::measure::Counted;
+use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryError, index, widen};
+use everygraph_format::adjacency::{AdjacencyStats, MAX_SECTION_BYTES};
+use everygraph_format::container::ContainerError;
+use everygraph_kernels::edge_map::{Compressed, Settings, blocks};
+
+use super::amounts::{Amounts, Known, repeats};
+use super::frame::Shape;
+use super::links::{BATCH, ROW, VALUES, chunk, columns, record_bytes};
+use super::outer::Outer;
+use super::regions::{SIBLING_BATCH, StoredMeasure};
+use super::runs::{LEAST_BUFFER, PIECE, Records};
+use super::{BuildError, LeftOut, NOT_STORED, Request, Stored, labels, tiles};
+use crate::egmap::write::{Spooled, array_bytes, directory_bytes};
+use crate::egmap::{Element, RegionKind, Wide};
+
+/// Bytes a region that every stage holds: its parent, its first child, its nodes, the first of
+/// them, its place among the leaves and the regions that it stands for (4 each), its kind (2) and
+/// its depth (1).
+const REGION: u64 = 27;
+const _: () = assert!(size_of::<RegionKind>() == 2);
+/// More bytes a region in the stage of the map order: the next free position of each leaf.
+const REGION_ORDER: u64 = 4;
+/// In that of the links: the end of its outer row.
+const REGION_LINKS: u64 = 8;
+/// In that of the measures: the end of its part of the matrix (8) and its partner (4). Then, in
+/// the room of these and of the sibling graph, the table of the tree.
+const REGION_MEASURES: u64 = 12;
+const REGION_TABLE: u64 = 20;
+/// In that of the labels: its disc (12), the radius of its nodes (4), its zooms (3), its main
+/// members (12), its place in the order and that of its main node (8), the widths of its lines
+/// (10), its label (6), and the next region in its cell of the table of the boxes and of that of
+/// the main nodes (8).
+const REGION_LABELS: u64 = 63;
+/// In that of the tiles: its disc, the radius, the zooms, the main members and its label.
+const REGION_TILES: u64 = 37;
+
+/// Bytes a node, in eighths, that every stage holds: the leaf of every 64th.
+const NODE: u64 = 1;
+/// More eighths of a byte a node in the stage of the map order: the order and its inverse (8).
+const NODE_ORDER: u64 = 64;
+/// In that of the links: these, its degree (4) and whether it has a loop (1/8).
+const NODE_LINKS: u64 = 64 + 32 + 1;
+/// In that of the measures: the order and the degree.
+const NODE_MEASURES: u64 = 32 + 32 + 1;
+/// In that of the labels: these, its centre (8), the width of its name (2), its place in the
+/// order (4), its label (1), and the next node in its cell of the table of the boxes (4). Before
+/// them, its place in the disc of its leaf (8) has the room of the last four.
+const NODE_LABELS: u64 = NODE_MEASURES + 64 + 16 + 32 + 8 + 32;
+/// In that of the tiles: the order, the degree, its centre and its label.
+const NODE_TILES: u64 = NODE_MEASURES + 64 + 8;
+
+/// What a thread holds beside the arrays: a compressor, and the values or the tile that it makes.
+pub(super) const THREAD: u64 = 1 << 20;
+/// What waits beside the arrays to be written: a batch of values, in vectors that double, and
+/// again in the type of its array.
+pub(super) const WAITING: u64 = widen(3 * BATCH);
+/// The window that the lists of the graph and the sibling graph are read in: what a drive reads
+/// at once at its full speed on a few threads.
+pub(super) const WINDOW: usize = 256 << 10;
+/// The least that a range of rows gets is this share of the links: a smaller one would save
+/// little beside the arrays of the nodes, and read back more runs.
+const LEAST_SHARE: u64 = 16;
+/// The arrays that a stage holds at once, at most, and those of a thread, each of which a page
+/// backend rounds.
+const ARRAYS: u64 = 48;
+const THREAD_ARRAYS: u64 = 4;
+/// The bytes of a cell of the table that sorts by buckets: a count and a slice; and of a block:
+/// its further slices (`par::scatter`).
+const CELL: u64 = widen(size_of::<usize>() + size_of::<&mut [u32]>());
+const BLOCK: u64 = widen(4 * size_of::<&mut [u32]>());
+
+/// A stage of a build and the bytes it holds at most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stage {
+    /// What it makes.
+    pub name: &'static str,
+    /// The bytes that grow with the regions, the nodes, the sibling graph and the tiles.
+    pub state: u64,
+    /// The bytes of the threads and of what waits to be written.
+    pub workers: u64,
+    /// The bytes for what the budget cuts into parts: the links of a range of rows, the tiles of
+    /// a zoom with what they hold. 0 for a stage without them.
+    pub part: u64,
+}
+
+impl Stage {
+    /// The bytes that it holds at most.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.state
+            .saturating_add(self.workers)
+            .saturating_add(self.part)
+    }
+}
+
+/// The memory, the scratch space and the passes of a build. [`build`](super::build) stays
+/// within it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// The stages, in order.
+    pub stages: [Stage; 5],
+    /// The bytes of scratch space, 0 when the links fit the memory.
+    pub scratch: u64,
+    /// The ranges of rows that the links are read back in, at most; 1 when they fit the memory.
+    pub ranges: u32,
+    /// The passes over the graph's lists: one, and one before it for a directed graph. A measure
+    /// whose sums are past its type takes as many again, without it.
+    pub passes: u32,
+    /// The tiles of the map, at most.
+    pub tiles: u64,
+    /// What the map counts, the main measure first.
+    pub(super) known: Vec<Known>,
+    pub(super) left_out: Vec<LeftOut>,
+    /// The pairs of the graph, and its stored edges.
+    pub(super) edges: [u64; 2],
+    pub(super) shape: Shape,
+    pub(super) workers: usize,
+}
+
+/// The places of the stages of the links and of the tiles.
+pub(super) const LINKS: usize = 1;
+pub(super) const TILES: usize = 4;
+
+impl Plan {
+    /// The plan of the map of `request` within the bytes that `memory` has left, on `workers`
+    /// threads. The least that a refusal names depends on nothing else.
+    ///
+    /// # Errors
+    ///
+    /// A budget error whose `needed` is the least that the build runs in, before anything is
+    /// held; the errors of the graph file.
+    pub fn new<S: ByteSource + Sync>(
+        request: &Request<'_, S>,
+        memory: &Memory,
+        workers: usize,
+    ) -> Result<Self, BuildError> {
+        let (known, left_out, edges) = known(request)?;
+        let stored = Stored::open(request)?;
+        let mut shape = Shape::of(&stored.tree, &stored.layout)?;
+        let pairs = StoredMeasure::open(request, &Counted::Pairs)?;
+        shape.bound(|f| pairs.outside(f))?;
+        let sizes = Sizes {
+            nodes: stored.tree.nodes().into(),
+            regions: u64::from(stored.tree.regions()) + 1,
+            workers: widen(workers),
+            values: request.lists.entries().saturating_mul(2),
+            rounding: memory
+                .pages()
+                .rounding()
+                .most(ARRAYS + THREAD_ARRAYS * widen(workers)),
+        };
+        let (siblings, reader) =
+            (stored.tree).sibling_bytes(shape.widest(), WINDOW, SIBLING_BATCH)?;
+        let links = sizes.links(request, &known, &shape, stored.directed)?;
+        let regions = sizes.regions;
+        let [least_tiles, most_tiles] = tiles::room(regions + sizes.nodes);
+        let mut stages = [
+            sizes.stage("order", REGION_ORDER, NODE_ORDER, 0, 0),
+            links.stage,
+            sizes.stage(
+                "measures",
+                REGION_MEASURES,
+                NODE_MEASURES,
+                (siblings + widen(size_of::<[Wide; 2]>()) * u64::from(shape.widest()))
+                    .max((REGION_TABLE - REGION_MEASURES) * regions),
+                reader + 2 * widen(8 * VALUES),
+            ),
+            sizes.stage(
+                "labels",
+                REGION_LABELS,
+                NODE_LABELS,
+                // The table is gone before the first of the others comes.
+                table(
+                    sizes.nodes,
+                    labels::BLOCK,
+                    labels::CLASSES * shape.levels.len(),
+                )
+                .max(labels::room(index(sizes.nodes), index(regions))),
+                0,
+            ),
+            sizes.stage(
+                "tiles",
+                REGION_TILES,
+                NODE_TILES,
+                table(sizes.nodes.max(regions), tiles::BLOCK, tiles::BUCKETS)
+                    + directory_bytes(shape.tiles),
+                tiles::WINDOW + sizes.workers * widen(crate::egmap::MAX_DECODED_BYTES),
+            ),
+        ];
+        let least = stages.iter().map(Stage::bytes);
+        let least = least.max().unwrap_or(0);
+        let least = least
+            .max(stages[TILES].bytes().saturating_add(least_tiles))
+            .max(links.held.min(links.spilled + links.least));
+        let available = memory.available();
+        if available < least {
+            let refused = InsufficientBudget::new("map", least, available);
+            return Err(MemoryError::from(refused).into());
+        }
+        stages[TILES].part = (available - stages[TILES].bytes()).min(most_tiles);
+        let (mut scratch, mut ranges) = (0, 1);
+        let stage = &mut stages[LINKS];
+        if links.held <= available {
+            stage.part = links.held - stage.bytes();
+        } else {
+            stage.workers += links.spilled - stage.bytes();
+            stage.part = (available - stage.bytes()).min(links.all);
+            scratch = links.scratch;
+            // Two ranges that follow one another are more than one part.
+            ranges = u32::try_from(2 * links.all / stage.part.max(1) + 1).unwrap_or(u32::MAX);
+        }
+        Ok(Self {
+            stages,
+            scratch,
+            ranges,
+            passes: 1 + u32::from(stored.directed),
+            tiles: shape.tiles,
+            known,
+            left_out,
+            edges,
+            shape,
+            workers,
+        })
+    }
+
+    /// The bytes that the build holds at most.
+    #[must_use]
+    pub fn peak(&self) -> u64 {
+        self.stages.iter().map(Stage::bytes).max().unwrap_or(0)
+    }
+}
+
+/// The bytes of the table of a sort of `items` items by `buckets` buckets, in blocks of `block`.
+fn table(items: u64, block: usize, buckets: usize) -> u64 {
+    items.div_ceil(widen(block)) * (widen(buckets) * CELL + BLOCK)
+}
+
+/// What the bytes of the stages follow from.
+struct Sizes {
+    nodes: u64,
+    /// The regions, and one: some arrays have an end.
+    regions: u64,
+    workers: u64,
+    /// The entries of the graph's lists, each pair from both its ends.
+    values: u64,
+    /// What a page backend adds to the arrays of a stage.
+    rounding: u64,
+}
+
+/// The stage of the links.
+struct Links {
+    stage: Stage,
+    /// Its bytes with all links in memory, and with a scratch space but for the links of a range.
+    held: u64,
+    spilled: u64,
+    /// The bytes of all links in their rows, and the least for those of a range.
+    all: u64,
+    least: u64,
+    /// The bytes of the scratch space.
+    scratch: u64,
+}
+
+impl Sizes {
+    /// The stage `name`, with `region` bytes a region and `node` eighths of a byte a node beside
+    /// what every stage has, `state` more bytes and `workers` more of the threads.
+    fn stage(&self, name: &'static str, region: u64, node: u64, state: u64, workers: u64) -> Stage {
+        // An array of blocks of 64 nodes, and one that ends with a part of one.
+        let nodes = (self.nodes * (NODE + node)).div_ceil(8) + 16;
+        let longest = self.values + 3 * (self.nodes + self.regions);
+        let array = array_bytes(longest, 4, chunk(Element::U32));
+        Stage {
+            name,
+            state: (REGION + region) * self.regions + nodes + state + self.rounding,
+            workers: self.workers * THREAD + WAITING + array + workers,
+            part: 0,
+        }
+    }
+
+    /// The stage of the links of the graph of `request`.
+    fn links<S: ByteSource>(
+        &self,
+        request: &Request<'_, S>,
+        known: &[Known],
+        shape: &Shape,
+        directed: bool,
+    ) -> Result<Links, BuildError> {
+        let lists = request.lists;
+        let amounts = Amounts::open(request.file, lists, known)?;
+        let ways = 1 + usize::from(directed);
+        let longest = lists.degrees(0..lists.nodes()).max().unwrap_or(0);
+        let entries = lists.entries().saturating_mul(widen(ways));
+        let (record, spilled) = record_bytes(&amounts, directed);
+        let all = entries * record + ROW * self.nodes + 8;
+        let row = u64::from(longest) + longest_in(request, directed)?;
+        let row = row.min(entries) * record + ROW + 8;
+
+        // The arrays of the links: one after another, or all at once.
+        let arrays = columns(&amounts, directed).into_iter();
+        let arrays: Vec<_> = arrays
+            .map(|(_, c)| (c.element().width(), chunk(c.element())))
+            .collect();
+        let bytes = arrays
+            .iter()
+            .map(|&(width, chunk)| array_bytes(entries, width, chunk));
+        let (one, together) = (bytes.clone().max().unwrap_or(0), bytes.sum::<u64>());
+        // The outer rows.
+        let outer = Outer::record(&amounts, ways);
+        let levels = shape.levels.iter().map(|l| Records::bytes(outer, l.outer));
+        let sum = |a: [u64; 2], b: [u64; 2]| [0, 1].map(|i| a[i].saturating_add(b[i]));
+        let [gathered, held] = levels.fold([0; 2], sum);
+        let (rows, room) = Outer::bytes(&amounts, ways, shape);
+
+        let reader = Compressed::reader_bytes(
+            lists.nodes(),
+            lists.entries(),
+            lists.data_bytes(),
+            longest,
+            WINDOW,
+            Settings::default().batch_entries,
+        );
+        let stage = self.stage(
+            "links",
+            REGION_LINKS,
+            NODE_LINKS,
+            // Where the blocks of a pass start, and the end.
+            amounts.events_bytes(request.file) + rows + 4 * (u64::from(blocks(lists.nodes())) + 1),
+            self.workers * (reader + widen(8 * room)),
+        );
+        let fixed = stage.bytes();
+        let least = row.max(all.div_ceil(LEAST_SHARE));
+        // The buffers of the runs, of which there are at most two times the share, and one.
+        let buffers = self.workers * (2 * LEAST_SHARE + 1) * widen(LEAST_BUFFER);
+        let spools = arrays[1..].iter();
+        let spools = spools.map(|&(width, chunk)| Spooled::scratch(entries, width, chunk));
+        let outers = shape.levels.iter().map(|l| l.outer).sum::<u64>();
+        Ok(Links {
+            stage,
+            held: fixed.saturating_add(all).saturating_add(held + one),
+            spilled: fixed + gathered + together + widen(PIECE),
+            all,
+            least: least.max(buffers).min(all),
+            scratch: entries * widen(spilled) + spools.sum::<u64>() + outers * widen(outer),
+        })
+    }
+}
+
+/// How many lists name the node that the most name, as the statistics of the lists say; without
+/// them the nodes, and 0 for an undirected graph.
+fn longest_in<S: ByteSource>(request: &Request<'_, S>, directed: bool) -> Result<u64, BuildError> {
+    let (file, lists) = (request.file, request.lists);
+    let entry = |name| file.get(&format!("adjacency.out.{name}"));
+    let known = match entry("stats") {
+        _ if !directed => return Ok(0),
+        Some(stats) if stats.len <= widen(MAX_SECTION_BYTES) => {
+            let mut bytes = [0; MAX_SECTION_BYTES];
+            let bytes = &mut bytes[..index(stats.len)];
+            let read = file.source().read_at(stats.offset, bytes);
+            read.map_err(ContainerError::from)?;
+            let hash = |name| entry(name).map_or([0; 32], |e| e.hash);
+            let binding = AdjacencyStats::binding(&hash("index"), &hash("data"));
+            AdjacencyStats::parse(bytes, lists, &binding).map_err(HierarchyError::from)?
+        }
+        _ => None,
+    };
+    let known = known.and_then(|stats| stats.in_lists());
+    Ok(known.map_or(lists.nodes(), |lists| lists.max_degree).into())
+}
+
+type Counts = (Vec<Known>, Vec<LeftOut>, [u64; 2]);
+
+/// What the map of `request` counts and what it leaves out, and the pairs and the stored edges
+/// of its graph.
+fn known<S: ByteSource>(request: &Request<'_, S>) -> Result<Counts, BuildError> {
+    let needed = |of| StoredMeasure::open(request, &of)?.total();
+    let pairs = needed(Counted::Pairs)?;
+    let edges = if repeats(request.file)? {
+        needed(Counted::Events)?
+    } else {
+        pairs
+    };
+    let (mut counted, mut left_out) = (Vec::new(), Vec::new());
+    let events = (edges > pairs).then_some(Counted::Events);
+    let asked = request.counted.iter();
+    for of in asked.chain(&[Counted::Pairs]).chain(&events) {
+        if counted.contains(of) {
+            continue;
+        }
+        if StoredMeasure::find(request, of)?.is_some() {
+            counted.push(of.clone());
+        } else {
+            left_out.push(LeftOut {
+                counted: of.clone(),
+                why: NOT_STORED,
+            });
+        }
+    }
+    let known = counted.iter();
+    let known = known.map(|of| Known::of(request.file, request.lists, of));
+    Ok((known.collect::<Result<_, _>>()?, left_out, [pairs, edges]))
+}

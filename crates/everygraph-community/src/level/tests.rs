@@ -8,7 +8,7 @@
 use everygraph_core::rng::{Purpose, draw};
 use everygraph_kernels::edge_map::{Raw, Settings};
 
-use super::moving::{Gain, Move, commit, heavy, pair};
+use super::moving::{Gain, Move, commit, heavy};
 use super::*;
 use crate::table::Tables;
 
@@ -156,11 +156,11 @@ fn refinement_against_a_reference(n: u32, seed: u64, resolution: f64) -> (usize,
         let st = Moving::new(&plan, &memory, &k, &ranks, Some(&one), &ctx).unwrap();
         let schedule = Schedule::refining(&ranks, &memory, &ctx).unwrap();
         let g = LevelGraph::new(&plan, Weights::Unit, &k);
-        let tables = Tables::new(&memory);
-        let r = refine(g, &memory, &ranks, &st, &schedule, &tables, &ctx).unwrap();
+        let tables = Tables::new(&memory, plan.nodes(), csr.entries()).unwrap();
+        let rcomm = refine(g, &memory, &st, &schedule, &tables, &ctx).unwrap();
         let got: Vec<u32> = (0..plan.nodes())
             .filter_map(|v| plan.node(v))
-            .map(|v| r.rcomm.load(v, Relaxed).get())
+            .map(|v| rcomm.load(v, Relaxed).get())
             .collect();
 
         let Schedule::Rounds { ids, starts } = &schedule else {
@@ -264,8 +264,8 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, tol: f64
         let st = Moving::new(&plan, &memory, &k, &ranks, None, &ctx).unwrap();
         let g = LevelGraph::new(&plan, Weights::Unit, &k);
         let schedule = Schedule::moving(g, &ranks, &memory, &ctx).unwrap();
-        let tables = Tables::new(&memory);
-        let moved = local_move(g, &st, &schedule, &tables, &ctx, tol).unwrap();
+        let tables = Tables::new(&memory, plan.nodes(), csr.entries()).unwrap();
+        let moved = local_move(g, &memory, &st, &schedule, &tables, &ctx, tol).unwrap();
         let got: Vec<u32> = (0..plan.nodes())
             .filter_map(|v| plan.node(v))
             .map(|v| st.comm.load(v, Relaxed).get())
@@ -437,14 +437,12 @@ fn commit_case(bound: &[u32], moves: &[(u32, u32, u32, u64)]) -> (Vec<u32>, Vec<
         }
         let mut list: Vec<Move> = moves
             .iter()
-            .map(|&(c, d, node, gain)| Move {
-                pair: pair(c, d),
-                node,
-                gain: Gain(gain),
+            .map(|&(from, to, node, gain)| {
+                assert_eq!(bound[node as usize], from);
+                Move::new(node, from, to, Gain(gain))
             })
             .collect();
-        list.sort_unstable_by_key(|m| (m.pair, m.node));
-        let (gain, made) = commit(LevelGraph::new(&plan, Weights::Unit, &k), &st, &list);
+        let (gain, made) = commit(LevelGraph::new(&plan, Weights::Unit, &k), &st, &mut list);
         let comm = (0..plan.nodes())
             .filter_map(|v| plan.node(v))
             .map(|v| st.comm.load(v, Relaxed).get())
@@ -631,8 +629,8 @@ fn local_moving_skips_a_candidate_with_no_weight() {
         let st = Moving::new(&plan, &memory, &k, &ranks, Some(&bound), &ctx).unwrap();
         let g = LevelGraph::new(&plan, w, &k);
         let schedule = Schedule::moving(g, &ranks, &memory, &ctx).unwrap();
-        let tables = Tables::new(&memory);
-        local_move(g, &st, &schedule, &tables, &ctx, 0.0).unwrap();
+        let tables = Tables::new(&memory, plan.nodes(), csr.entries()).unwrap();
+        local_move(g, &memory, &st, &schedule, &tables, &ctx, 0.0).unwrap();
         let zero = plan.node(0).unwrap();
         assert_ne!(st.comm.load(zero, Relaxed).get(), 6);
     });

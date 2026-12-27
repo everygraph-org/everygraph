@@ -15,7 +15,7 @@ use std::sync::Once;
 use everygraph_core::{FileBytes, Memory, SystemMemory, reserve};
 use everygraph_host::build::{Asked, AskedRun, prepare};
 use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
-use everygraph_host::render::{Event, Input, MadeReport, Surface, render};
+use everygraph_host::render::{Event, Input, MadeReport, Surface, left_out, render};
 #[cfg(unix)]
 use everygraph_host::text::command;
 use everygraph_host::text::{Style, parse_size, typed};
@@ -133,7 +133,7 @@ fn messages() -> Vec<message::Message> {
     }
     let asked = asked();
     out.extend(refused_inputs().iter().map(|e| {
-        message::invalid_input(e, &asked).unwrap_or_else(|| panic!("{e} is of the input"))
+        message::invalid_input(e, &asked, u64::MAX).unwrap_or_else(|| panic!("{e} is of the input"))
     }));
     out
 }
@@ -349,6 +349,7 @@ fn input() -> Input {
         columns: vec![("from".to_owned(), "source"), ("to".to_owned(), "target")],
         times: Some(Times::Numbers),
         ignored: vec!["gas".to_owned(), "nonce".to_owned()],
+        to_choose: false,
         comments: Comments {
             lines: 4,
             first: Some(
@@ -384,6 +385,7 @@ fn every_rendering_keeps_its_rules() {
         facts: vec!["9.3 GB".to_owned()],
         seconds: 3_700.0,
         dropped: vec!["4,201 self-loops".to_owned()],
+        left_out: left_out(&["amount", "a\u{1b}[2J long name", "when"], 3, 8),
         notes: vec![
             "names: 12 are not UTF-8, the first at line 48; to convert: iconv -f LATIN1 -t UTF-8 \
              transfers.csv > NEW"
@@ -391,6 +393,8 @@ fn every_rendering_keeps_its_rules() {
         ],
         merged: 3,
         file: Some("transfers.eg".to_owned()),
+        kept_in: Some("payments.eg".to_owned()),
+        read_again: Some("everygraph ingest transfers.csv --undirected".to_owned()),
     };
     let documents: Vec<_> = messages().iter().map(message::Message::document).collect();
     let ways = [Way::phrase("restore a copy of the file to get it back", "")];
@@ -497,7 +501,7 @@ fn a_refused_input_has_a_way_forward_that_can_be_typed() {
     let call = "eg.read(\"my data/calls.csv\", weight=\"minutes\", time=3, ";
     let end = ", threads=2, memory=\"8GB\", temp_dir=\"tmp\", overwrite=True)";
     for e in refused_inputs() {
-        let message = message::invalid_input(&e, &asked).unwrap();
+        let message = message::invalid_input(&e, &asked, u64::MAX).unwrap();
         assert!(!message.ways.is_empty(), "{e}");
         let texts = (message.why.iter()).chain([&message.headline]);
         for text in texts.chain(message.ways.iter().map(|way| &way.command)) {
@@ -518,7 +522,7 @@ fn a_refused_input_has_a_way_forward_that_can_be_typed() {
             "rows", 2, 1,
         ))),
     ] {
-        assert!(message::invalid_input(&not_of_the_input, &asked).is_none());
+        assert!(message::invalid_input(&not_of_the_input, &asked, u64::MAX).is_none());
     }
 }
 
@@ -661,12 +665,12 @@ fn a_suggested_command_is_read_by_a_shell_as_it_was_meant() {
         // The commands that convert a file do convert it.
         std::fs::write(file, "1 2\r").unwrap();
         let mac = TextError::Format(Format::CarriageReturns, Compression::None);
-        let message = message::invalid_input(&BuildError::Text(mac), &read).unwrap();
+        let message = message::invalid_input(&BuildError::Text(mac), &read, u64::MAX).unwrap();
         words(&one(&message.ways));
         assert_eq!(std::fs::read("NEW").unwrap(), b"1 2\n", "{message:?}");
         std::fs::write(file, b"\xff\xfe1\0 \x002\0").unwrap();
         let utf16 = TextError::Format(Format::Utf16, Compression::None);
-        let message = message::invalid_input(&BuildError::Text(utf16), &read).unwrap();
+        let message = message::invalid_input(&BuildError::Text(utf16), &read, u64::MAX).unwrap();
         words(&one(&message.ways));
         assert_eq!(std::fs::read("NEW").unwrap(), b"1 2", "{message:?}");
     }
@@ -1019,14 +1023,14 @@ fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
             None,
             "Everygraph needs 18.9 MB for the process's reserve on 1 thread. The default \
              budget is 0 B: the 17 MB free now is less than the process's reserve.",
-            &[("a machine with at least 100 MB of memory", "", None)],
+            &[("a machine with at least 20 MB of memory", "", None)],
         ),
         (
             1,
             45,
             Some(17_000_000),
             "Everygraph needs 18.9 MB for the process itself.",
-            &[("--memory 19MB", at_least, Some(one))],
+            &[("--memory 20MB", at_least, Some(one))],
         ),
         (
             16,
@@ -1035,8 +1039,8 @@ fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
             "Everygraph needs 50.3 MB for the process's reserve on 16 threads. The budget \
              is 12.6 MB.",
             &[
-                ("--memory 19MB --threads 1", at_least, Some(one)),
-                ("--memory 51MB", at_least, Some(all)),
+                ("--memory 20MB --threads 1", at_least, Some(one)),
+                ("--memory 52MB", at_least, Some(all)),
             ],
         ),
         (
@@ -1045,7 +1049,7 @@ fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
             None,
             "Everygraph needs 50.3 MB for the process's reserve on 16 threads. The default \
              budget is 0 B: the 31 MB free now is less than the process's reserve.",
-            &[("--memory 19MB --threads 1", at_least, Some(one))],
+            &[("--memory 20MB --threads 1", at_least, Some(one))],
         ),
         (
             16,
@@ -1059,7 +1063,7 @@ fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
                     "the least it needs on 1 thread is 18.9 MB",
                     Some(one),
                 ),
-                ("--memory 100MB", at_least, Some(all)),
+                ("--memory 52MB", at_least, Some(all)),
             ],
         ),
         (
@@ -1068,7 +1072,7 @@ fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
             None,
             "Everygraph needs 50.3 MB for the process's reserve on 16 threads. The default \
              budget is 0 B: the 18 MB free now is less than the process's reserve.",
-            &[("a machine with at least 100 MB of memory", "", None)],
+            &[("a machine with at least 20 MB of memory", "", None)],
         ),
     ];
     for (threads, limit, given, why, ways) in cases {
@@ -1082,6 +1086,39 @@ fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
             .collect();
         assert_eq!(said, ways, "{case}");
         assert!(message.keys["smallest_budget_bytes"].is_null(), "{case}");
+    }
+}
+
+/// P-16: the budget and the memory of the machine never read alike, nor with the smaller
+/// first, however near the two are.
+#[test]
+fn the_two_figures_of_a_budget_above_the_machine_differ() {
+    for (asked, has, words) in [
+        (
+            80_000_000_000,
+            61_000_000_000,
+            "80.0 GB; this machine has 61 GB",
+        ),
+        (
+            61_040_000_000,
+            61_000_000_000,
+            "61.04 GB; this machine has 61.00 GB",
+        ),
+        (
+            60_900_000_000,
+            60_600_000_000,
+            "60.9 GB; this machine has 60.6 GB",
+        ),
+        (
+            400_003_072,
+            399_998_976,
+            "400.003 MB; this machine has 399.999 MB",
+        ),
+    ] {
+        let refused = message::budget_above_machine("--memory X", asked, has, has, has);
+        let text = plain(&refused, Surface::Command, 80);
+        let words = format!("--memory X asks for {words} of memory in");
+        assert!(text.contains(&words), "{text}");
     }
 }
 

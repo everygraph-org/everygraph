@@ -156,6 +156,8 @@ pub struct Param {
     /// Whether it is the `weight` of a pair, which takes the name of a column of the edges
     /// too, as [`Value::Text`] ([`Param::weight`]).
     pub column: bool,
+    /// Whether it bounds how an iteration settles ([`Param::contracts`]).
+    pub contraction: bool,
 }
 
 impl Param {
@@ -174,6 +176,7 @@ impl Param {
             lighter: None,
             range: None,
             column: false,
+            contraction: false,
         }
     }
 
@@ -292,6 +295,19 @@ impl Param {
     #[must_use]
     pub const fn property(name: &'static str, doc: &'static str) -> Self {
         Self::new(name, Type::Property, Some(Literal::Unset), doc)
+    }
+
+    /// The same, a real from 0 to 1 by which the operation's iteration contracts: with a value
+    /// `d` below 1, on every graph and with every other parameter, the sum of the absolute
+    /// changes of its values is at most 2 after the first iteration, and at most `d` times
+    /// that of the iteration before after each other. So an iteration `k` with
+    /// `2 d^(k - 1)` below the tolerance is enough; with 1 there may be none.
+    #[must_use]
+    pub const fn contracts(self) -> Self {
+        Self {
+            contraction: true,
+            ..self
+        }
     }
 
     /// The same, taking only the values of `range`.

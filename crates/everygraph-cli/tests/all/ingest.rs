@@ -523,6 +523,11 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
             "\n{integers}{one_set}{summary}  columns   column 1 -> source | column 2 -> target | \
              column 4 -> time (seconds)\n            ignored: column 3\n\n"
         )),
+        // The index that pandas writes: each of its numbers would be a node.
+        (",a,b\n0,5,6\n1,6,7\n", "", 0, format!(
+            "\n{integers}  nodes     one set: a 1 and b 1 are the same node\n{summary}  \
+             columns   a -> source | b -> target | ignored: column 1 (it has no name)\n\n"
+        )),
         ("a,b,when\n1,2,1764547200123\n2,3,5\n", "--time 3", 0, format!(
             "\n{integers}  nodes     one set: a 1 and b 1 are the same node\n{summary}  \
              columns   a -> source | b -> target\n            when -> time \
@@ -582,7 +587,8 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
         // The column to leave out is the one that is wrong, and rows are left out only of a table
         // that has others.
         ("from,to,value,at\n1,2,x,1\n2,3,y,2\n", "--weight value --time at", 3,
-            "  Ways forward:\n    correct those 2 lines, then run the same command again\n    or \
+            "  Ways forward:\n    correct those 2 lines, then run the same command again\n\x20                           a number is \
+             read as 1.5\n    or \
              leave out --weight value: those rows are then valid edges\n\nNothing was written.\n"
                 .to_owned()),
         ("from,to,value,at\n1,2,3,x\n2,3,4,2\n", "--weight value --time at", 3,
@@ -1108,6 +1114,28 @@ fn until_it_completes(dir: &Path, args: &[&str]) -> (Vec<(serde_json::Value, Str
         refused.push((document, stderr(&out)));
         memory = least;
     }
+}
+
+/// The ways of a refused read are those of the same rows with a small window: each is tried
+/// in the budget of the read, and not in a smaller one that does not hold the window.
+#[test]
+fn a_refused_zstd_with_a_large_window_has_its_ways() {
+    let dir = dir("ingest", "refused-window");
+    let text = format!("{}x,y\n", "1,2\n".repeat(30_000));
+    let said = [7, 16, 17].map(|window: u8| {
+        let mut frame = zstd(text.as_bytes(), 40 << 20);
+        frame[5] = window << 3;
+        std::fs::write(dir.join("e.csv.zst"), frame).unwrap();
+        let out = run(&dir, &["ingest", "e.csv.zst"]);
+        assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+        let said = stderr(&out);
+        said[said.find("error: ").unwrap()..].to_owned()
+    });
+    for way in ["--skip-invalid", "--ids string"] {
+        assert!(said[0].contains(way), "{}", said[0]);
+    }
+    assert_eq!(said[0], said[1]);
+    assert_eq!(said[0], said[2]);
 }
 
 /// The plan of a compressed input counts what decompresses its first frames. One whose

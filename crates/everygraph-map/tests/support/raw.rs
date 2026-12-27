@@ -44,7 +44,7 @@ pub fn gzip(bytes: &[u8]) -> Vec<u8> {
     gzip_at(6, bytes)
 }
 
-fn gzip_at(level: u32, bytes: &[u8]) -> Vec<u8> {
+pub fn gzip_at(level: u32, bytes: &[u8]) -> Vec<u8> {
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(level));
     gz.write_all(bytes).unwrap();
     gz.finish().unwrap()
@@ -203,8 +203,8 @@ impl Raw {
         let root = directory(&root);
         let section = entries_of(None, &listed);
         let mut table = b"EGMAPTBL".to_vec();
-        // Version 0.1.
-        table.extend([0, 0, 1, 0]);
+        // Version 0.2.
+        table.extend([0, 0, 2, 0]);
         table.extend((section.len() as u32).to_le_bytes());
         for v in [self.info.nodes, self.info.regions, self.info.edges] {
             table.extend(v.to_le_bytes());

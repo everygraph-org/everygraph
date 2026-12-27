@@ -287,7 +287,9 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
         .iter()
         .any(|l| params(l).iter().any(|p| spelling(p) == Spelling::Node));
     let mut text = match verb {
-        Verb::Run => "Run a whole-graph algorithm.\n".to_owned(),
+        Verb::Run => "Run a whole-graph algorithm.\n\
+                      The result is kept in GRAPH, and the same call reads it from there.\n"
+            .to_owned(),
         Verb::Explain => {
             "Show how a whole-graph algorithm would run, and run nothing.\n".to_owned()
         }

@@ -9,9 +9,10 @@ use std::sync::Arc;
 use everygraph_core::{Budget, Memory};
 use everygraph_io::faults::{FaultPlan, Faulty};
 use everygraph_map::egmap::{
-    EgmapError, Element, MapInfo, MapReader, MapWriter, RegionKind, Values,
+    EgmapError, Element, MapInfo, MapReader, MapWriter, RegionKind, Tile, Values,
 };
 
+use crate::mapped::tiles;
 use crate::support::fixtures::{directed, full, grouped, small};
 use crate::support::map::{Map, add_layers, choose, pyramid, summary};
 use crate::support::raw::region;
@@ -28,15 +29,22 @@ fn writer(info: MapInfo) -> MapWriter<Mem> {
     MapWriter::create(Mem::new(Vec::new()), &Memory::unlimited(), info).unwrap()
 }
 
+/// Adds tiles that are there already.
+fn add(w: &mut MapWriter<Mem>, tiles: &[Tile]) -> Result<(), EgmapError> {
+    w.add_tiles(tiles.len(), |i| Ok(Some(tiles[i].clone())))
+}
+
 #[test]
 fn the_writer_refuses_what_breaks_its_order() {
     type Call<'a> = &'a dyn Fn(&mut MapWriter<Mem>) -> Result<(), EgmapError>;
     let map = pyramid(5);
-    // After one tile, and after the array `positions`: the call is refused, and so is
-    // every one after it.
+    // After an array and one tile, and after the array `positions`: the call is refused, and
+    // so is every one after it.
     let refuses = |array: Option<bool>, what: &str, call: Call<'_>| {
         let mut w = writer(map.info);
-        w.add_tile(&map.tiles[1]).unwrap();
+        w.begin_array("first", Element::U8, 1024).unwrap();
+        w.end_array().unwrap();
+        add(&mut w, &map.tiles[..1]).unwrap();
         if let Some(ended) = array {
             w.begin_array("positions", Element::F32, 1024).unwrap();
             w.write_values(Values::F32(&[0.0])).unwrap();
@@ -46,7 +54,8 @@ fn the_writer_refuses_what_breaks_its_order() {
         }
         invalid(call(&mut w), what);
         for again in [
-            w.add_tile(&map.tiles[2]),
+            add(&mut w, &map.tiles[2..3]),
+            add(&mut w, &[]),
             w.begin_array("free", Element::U8, 1024),
             w.write_values(Values::F32(&[0.0])),
             w.end_array(),
@@ -58,12 +67,17 @@ fn the_writer_refuses_what_breaks_its_order() {
     let none = None;
     let (open, ended) = (Some(false), Some(true));
     let tiles = &map.tiles;
-    let tile = |i: usize| move |w: &mut MapWriter<Mem>| w.add_tile(&tiles[i]);
+    let tile = |i: usize| move |w: &mut MapWriter<Mem>| add(w, &tiles[i..=i]);
     let begin = |name: &'static str, element, chunk| {
         move |w: &mut MapWriter<Mem>| w.begin_array(name, element, chunk)
     };
     refuses(none, "increasing tile id", &tile(0));
-    refuses(ended, "before the arrays", &tile(2));
+    refuses(none, "increasing tile id", &|w| {
+        add(w, &[tiles[3].clone(), tiles[2].clone()])
+    });
+    invalid(add(&mut writer(map.info), &tiles[1..2]), "the first tile");
+    refuses(ended, "between two tiles", &tile(2));
+    refuses(open, "still open", &tile(2));
     refuses(none, "no array is open", &|w| {
         w.write_values(Values::F32(&[0.0]))
     });
@@ -138,46 +152,52 @@ fn the_writer_does_not_finish_inside_an_array() {
     let mut w = writer(map.info);
     w.begin_array("positions", Element::F32, 256).unwrap();
     invalid(w.finish(&map.metadata), "still open");
+    let w = writer(map.info);
+    invalid(w.finish(&map.metadata), "without the tile of zoom 0");
 }
 
-/// What the maps of a format hold, but for the bytes of gzip and what follows from their
-/// sizes. When a digest changes and the maps of the tests did not, the format did: raise its
-/// number (§ 8), then write the new digests beside it.
+/// What a map file holds, but for the bytes of gzip and what follows from their sizes.
+pub fn digest(file: Vec<u8>) -> u64 {
+    let mut hash = 0xCBF2_9CE4_8422_2325_u64;
+    let mut take = |bytes: &[u8]| {
+        for &b in bytes {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3);
+        }
+    };
+    // The header after its offsets and counts, and the head of the section table.
+    take(&file[96..127]);
+    take(&file[region(&file, 0).end..][..48]);
+    let mut json = Vec::new();
+    let metadata = &file[region(&file, 1)];
+    flate2::read::GzDecoder::new(metadata)
+        .read_to_end(&mut json)
+        .unwrap();
+    take(&json);
+    let reader = open(file).unwrap();
+    for s in reader.sections() {
+        take(format!("{} {} {} {}", s.name, s.element as u8, s.chunk, s.count).as_bytes());
+        take(&read_array(&reader, &s.name));
+    }
+    let tiles = tiles(&reader);
+    tiles.iter().for_each(|t| take(&t.encode().unwrap()));
+    hash
+}
+
+/// When a digest changes and the maps of the tests did not, the format did: raise its number
+/// (§ 8), then write the new digests beside it.
 #[test]
 fn a_map_of_the_same_format_holds_the_same() {
-    let digest = |map: &Map| {
-        let mut hash = 0xCBF2_9CE4_8422_2325_u64;
-        let mut take = |bytes: &[u8]| {
-            for &b in bytes {
-                hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3);
-            }
-        };
-        let file = map.write(64);
-        // The header after its offsets and counts, and the head of the section table.
-        take(&file[96..127]);
-        take(&file[region(&file, 0).end..][..48]);
-        let mut json = Vec::new();
-        let metadata = &file[region(&file, 1)];
-        flate2::read::GzDecoder::new(metadata)
-            .read_to_end(&mut json)
-            .unwrap();
-        take(&json);
-        let reader = open(file).unwrap();
-        for s in reader.sections() {
-            take(format!("{} {} {} {}", s.name, s.element as u8, s.chunk, s.count).as_bytes());
-            take(&read_array(&reader, &s.name));
-        }
-        map.tiles.iter().for_each(|t| take(&t.encode().unwrap()));
-        hash
-    };
     let maps = [full(), directed(), summary(grouped(), 5)];
     let format = maps[0].metadata.to_json()["version"].clone();
     let expected = [
-        0x8341_C22F_E8F1_9D7F,
-        0x6487_0857_D792_101C,
-        0x1812_1FDC_6E27_1B43,
+        0x0D9E_48D9_92EB_8C63,
+        0x8074_C12B_D9DB_60AC,
+        0x5FB6_7AC4_8FAA_808E,
     ];
-    assert_eq!((format, maps.map(|m| digest(&m))), ("0.1".into(), expected));
+    assert_eq!(
+        (format, maps.map(|m| digest(m.write(64)))),
+        ("0.2".into(), expected)
+    );
 }
 
 /// The largest metadata and the largest second-level table.
@@ -234,7 +254,7 @@ fn the_writer_refuses_a_map_that_a_reader_would() {
     for (what, edit) in cases {
         let mut map = small();
         // A summary holds no node in a tile either.
-        map.tiles.clear();
+        map.tiles = vec![Tile::new(0, 0, 0)];
         edit(&mut map);
         invalid(map.write_into(Mem::new(Vec::new()), 16), what);
     }
@@ -251,16 +271,22 @@ fn the_writer_refuses_a_map_that_a_reader_would() {
             ..map.info
         },
     ] {
-        invalid(writer(info).add_tile(t), "does not have");
+        invalid(
+            add(&mut writer(info), std::slice::from_ref(t)),
+            "does not have",
+        );
     }
     let summary = MapInfo {
         summary: 5,
         ..map.info
     };
-    invalid(writer(summary).add_tile(t), "holds no nodes");
+    invalid(
+        add(&mut writer(summary), std::slice::from_ref(t)),
+        "holds no nodes",
+    );
     let mut other = t.clone();
     other.regions[0].kind = RegionKind::Other;
-    invalid(writer(map.info).add_tile(&other), "kind other");
+    invalid(add(&mut writer(map.info), &[other]), "kind other");
 }
 
 /// The bytes that a failed write leaves behind are no map: the header is written last.

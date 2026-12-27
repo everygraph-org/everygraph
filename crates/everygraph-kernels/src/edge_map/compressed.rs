@@ -547,7 +547,9 @@ impl Stream<'_> {
             let end = nodes[e - 1] + 1;
             while i < e {
                 let at = nodes[i];
-                let stop = self.index.batch_end(d.fitting(at..end), widen(d.max_entries));
+                let stop = self
+                    .index
+                    .batch_end(d.fitting(at..end), widen(d.max_entries));
                 let task_end = w.task_end;
                 let records = self.records(w, at..stop, |need| {
                     if ahead {

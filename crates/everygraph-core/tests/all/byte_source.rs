@@ -269,9 +269,6 @@ fn errors_describe_themselves_and_keep_their_cause() {
     assert!(out_of_bounds.source().is_none());
 
     let backend = ReadError::Backend("connection reset".into());
-    assert_eq!(
-        backend.to_string(),
-        "the byte source failed: connection reset"
-    );
+    assert_eq!(backend.to_string(), "connection reset");
     assert_eq!(backend.source().unwrap().to_string(), "connection reset");
 }

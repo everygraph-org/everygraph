@@ -27,13 +27,14 @@ use everygraph_engine::planner;
 use everygraph_engine::run::{Call, Session};
 use everygraph_host::budget::{self, NO_LIMIT};
 use everygraph_host::explain::explain;
+use everygraph_host::message;
 use everygraph_host::render::Surface;
 use everygraph_host::{FileError, GraphFile, MapError};
 use everygraph_ingest::graph::Graph as Opened;
 use everygraph_ingest::ids::{IdColumnType, Key, OwnedKey};
 use everygraph_kernels::operation::{Representation, Value};
 use everygraph_kernels::result::Fact;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -283,13 +284,24 @@ impl Shared {
                 } else if let Ok(v) = key.extract::<&str>() {
                     dictionary.lookup(Key::Bytes(v.as_bytes()))
                 } else {
-                    dictionary.lookup(Key::Bytes(key.extract::<&[u8]>()?))
+                    let bytes = key.extract::<&[u8]>().map_err(|_| no_node(key))?;
+                    dictionary.lookup(Key::Bytes(bytes))
                 };
                 found
                     .map(|id| id.map(NodeId::get))
                     .map_err(|e| error::dictionary(e, self.budget.limit()).into_err(key.py()))
             })
             .collect()
+    }
+}
+
+/// The error of a `value` that is no identifier of a node.
+fn no_node(value: &Bound<'_, PyAny>) -> PyErr {
+    match value.get_type().name() {
+        Ok(kind) => PyTypeError::new_err(format!(
+            "a node is an integer, a text or bytes, not of the type {kind}"
+        )),
+        Err(e) => e,
     }
 }
 
@@ -313,7 +325,10 @@ pub(crate) fn open(py: Python<'_>, path: PathBuf, memory: Option<u64>) -> PyResu
 pub(crate) fn open_path(path: &Path, budget: Arc<Budget>, limit: u64) -> Result<Shared, Fail> {
     let (file, map) = everygraph_host::map(path).map_err(|e| match e {
         MapError::Io(e) => Fail::Os(e, path.display().to_string()),
-        MapError::Container(e) => error::open(path, e.into(), limit),
+        MapError::Container(e) => match message::not_a_graph(&path.display().to_string(), &e) {
+            Some(message) => error::document(&message),
+            None => error::open(path, e.into(), limit),
+        },
     })?;
     Shared::open(
         Bytes::File(map),

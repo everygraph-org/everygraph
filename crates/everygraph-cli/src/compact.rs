@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use everygraph_core::{ByteSink, ByteSource, ReadError, WriteError};
 use everygraph_format::container::{ContainerError, compact};
+use everygraph_host::render::MadeReport;
 use everygraph_io::FileSink;
 use serde_json::json;
 
@@ -115,8 +116,12 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
     });
     if let Some(out) = out {
         failure::over_input(path, out)?;
-        failure::can_create(out, common.overwrite)?;
+        failure::can_create(out)?;
+        if out.exists() && !common.overwrite {
+            return Err(failure::output_exists(out, failure::is_graph(out)));
+        }
     }
+    everygraph_host::no_file(path).map_err(|e| failure::io("read", path, &e).on_existing_file())?;
     let busy = |e: io::Error| {
         if e.kind() == io::ErrorKind::ResourceBusy {
             Failure::new(
@@ -167,8 +172,12 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
     lines.done("copying", &counted(sections, "section", "sections"));
 
     let seconds = started.elapsed().as_secs_f64();
-    let facts = [size(bytes), format!("{} reclaimed", size(reclaimed))];
-    progress::made(&destination, &facts, seconds);
+    let made = MadeReport {
+        facts: vec![size(bytes), format!("{} reclaimed", size(reclaimed))],
+        seconds,
+        ..MadeReport::default()
+    };
+    progress::made(&destination, made);
     if common.json {
         let job = native::job_id(&[
             "compact",

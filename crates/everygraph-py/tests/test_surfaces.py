@@ -387,9 +387,11 @@ def test_a_table_is_refused_in_the_same_words_on_both_surfaces(tmp_path, monkeyp
 LONG = "k" * 70_000
 REFUSED = {
     "a time between the ends": ("user,time,item\n1,5,3\n2,x,4\n", {"time": "time"}, (1, 3), ["--skip-invalid"]),
-    "a weight between the ends": ("src,score,dst\n1,5,3\n2,x,4\n", {"weight": "score"}, (1, 3), ["--skip-invalid"]),
+    "a weight between the ends": ("one,score,two\n1,5,3\n2,x,4\n", {"weight": "score"}, (1, 3), ["--skip-invalid"]),
     "a fraction between the ends": ("user,time,item\n1,5.5,3\n2,6,4\n", {"time": "time"}, (1, 3), ["--time-unit s"]),
     "a header by its asked name": ("x,y,score\na,b,1\nc,d,z\n", {"weight": "score"}, (1, 2), ["--skip-invalid"]),
+    "a weight between known ends": ("src,score,dst\n1,5,3\n2,x,4\n", {"weight": "score"}, (1, 3),
+                                    ["leave out --weight score", "--skip-invalid"]),
     "a weight after the ends": ("a,b,w\n1,2,5\n2,3,x\n", {"weight": "w"}, (1, 2),
                                 ["leave out --weight w", "--skip-invalid"]),
     "a unit": ("a,b,t\n1,2,5\n2,3,x\n", {"time": "t", "time_unit": "ms"}, (1, 2),

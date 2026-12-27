@@ -52,7 +52,7 @@ use everygraph_oracle::generators::{Decorations, Family, GraphSpec, generate};
 use everygraph_oracle::graph::Semantics;
 use everygraph_oracle::projection::Projection;
 use everygraph_oracle::tier::tier;
-use support::{Plain as Lists, about, checked, nested, ring};
+use support::{Plain as Lists, SplitMix64, about, checked, nested, ring};
 
 /// The tree with its children and the nodes of every region.
 struct View<'a> {
@@ -1014,8 +1014,6 @@ fn stored_siblings(m: &StoredMap<'_, MemorySource<&[u8]>>) -> BTreeMap<(u32, u32
 /// counts.
 #[test]
 fn the_siblings_and_the_counts_read_from_any_source() {
-    const WINDOW: usize = 4096;
-    const BATCH: usize = 64;
     let small = MapOptions {
         fan_out: 2..=8,
         leaf: 16,
@@ -1031,8 +1029,8 @@ fn the_siblings_and_the_counts_read_from_any_source() {
         let counted = Counted::new(MemorySource::new(&bytes[..]));
         let read = Container::open(&counted).unwrap();
         let outer = StoredMap::find(&read, &key).unwrap().unwrap();
-        assert_eq!(read_siblings(&inner, WINDOW, BATCH), expected, "{name}");
-        assert_eq!(read_siblings(&outer, WINDOW, BATCH), expected, "{name}");
+        assert_eq!(read_siblings(&inner, 8, 64), expected, "{name}");
+        assert_eq!(read_siblings(&outer, 8, 64), expected, "{name}");
 
         let mut regions = Vec::new();
         outer
@@ -1050,15 +1048,42 @@ fn the_siblings_and_the_counts_read_from_any_source() {
     }
 }
 
+/// Regions with more siblings each than there are regions in a call: a batch as large as
+/// the sibling graph holds no more than the tree counts, though its lists hold many times
+/// more entries than the regions and the children of one together.
+#[test]
+fn a_batch_of_long_sibling_lists_is_in_the_bytes_counted() {
+    let mut rng = SplitMix64::new(941);
+    let pairs: Vec<(u32, u32)> = (0..100_000)
+        .map(|_| (rng.below(1600) as u32, rng.below(1600) as u32))
+        .filter(|(a, b)| a != b)
+        .collect();
+    let lists = Lists::from_pairs(1600, &pairs);
+    let wide = MapOptions {
+        fan_out: 2..=256,
+        leaf: 16,
+        ..MapOptions::default()
+    };
+    let blocks: Vec<u32> = (0..1600).map(|v| v / 8).collect();
+    let (_, t) = tree(&lists, Some(&blocks), &wide);
+    let (bytes, key) = stored(&lists, &t, &wide);
+    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+    let m = StoredMap::find(&file, &key).unwrap().unwrap();
+    let expected = stored_siblings(&m);
+    assert!(expected.len() > 50 * (m.regions() as usize + 200));
+    assert_eq!(read_siblings(&m, 200, 1 << 16), expected);
+}
+
 /// The entries of the sibling graph with their weights, through
-/// [`StoredMap::read_siblings`] and one reader, in a budget of what the map says that
-/// they take.
+/// [`StoredMap::read_siblings`] and one reader of batches of `batch` entries, in a budget
+/// of what the map says that they take when no region has more than `widest` children.
 fn read_siblings<S: ByteSource + Sync>(
     m: &StoredMap<'_, S>,
-    window: usize,
+    widest: u32,
     batch: usize,
 ) -> BTreeMap<(u32, u32), u64> {
-    let (held, reader) = m.sibling_bytes(8, window, batch).unwrap();
+    let window = 4096;
+    let (held, reader) = m.sibling_bytes(widest, window, batch).unwrap();
     let budget = Arc::new(Budget::new(held + reader));
     let memory = Memory::from(Arc::clone(&budget));
     let mut out = BTreeMap::new();
@@ -1121,8 +1146,8 @@ fn the_same_input_gives_the_same_bytes_at_any_thread_count_and_budget() {
             let unlimited = Arc::new(Budget::unlimited());
             let one = bytes(1, &unlimited);
             assert!(checked(&one).is_intact());
-            // What one thread needs, and half of it for the tables of the other workers.
-            let tight = Arc::new(Budget::new(unlimited.peak() * 3 / 2));
+            // What one thread needs.
+            let tight = Arc::new(Budget::new(unlimited.peak()));
             let all = [(16, &tight), (4, &unlimited), (16, &unlimited), (1, &tight)];
             let runs = tier().pick(2, all.len(), all.len());
             for (threads, budget) in all.into_iter().take(runs) {

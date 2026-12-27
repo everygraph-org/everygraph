@@ -158,6 +158,7 @@ pub(crate) fn made_text(
         notes,
         merged,
         file,
+        ..MadeReport::default()
     };
     python(&[Event::Made(&made)])
 }
@@ -291,6 +292,19 @@ pub(crate) fn message(
 #[pyfunction]
 pub(crate) fn unkept(file: &str, why: &str) -> (String, &'static str) {
     catalogue::unkept(Surface::Python, file, why)
+}
+
+/// The one of `names` that `asked` was meant to be, if one is near.
+#[pyfunction]
+pub(crate) fn nearest(asked: &str, names: Vec<String>) -> Option<String> {
+    let near = everygraph_engine::nearest::nearest(asked, names.iter().map(String::as_str));
+    near.map(str::to_owned)
+}
+
+/// The budget that one of `bytes` is on a machine of `total`, or `None` above it (P-16).
+#[pyfunction]
+pub(crate) fn budget_on_machine(bytes: u64, total: u64) -> Option<u64> {
+    everygraph_host::budget::on_machine(bytes, total)
 }
 
 /// The error document of a budget of `bytes`, given as `given`, above the machine's

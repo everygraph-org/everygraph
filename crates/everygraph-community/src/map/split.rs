@@ -83,6 +83,7 @@ pub(super) fn split<S: Source>(
                 map: leaf,
                 count: tree.len(),
             },
+            |v| v,
         )?;
         let local = places(memory, &members, leaf)?;
         let region = |i: usize| Region {

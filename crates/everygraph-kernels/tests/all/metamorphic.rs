@@ -273,3 +273,37 @@ fn relations_hold_on_a_graph_that_samples() {
     assert!(g.targets.len() >= 3 * n as usize);
     check(&g, 7);
 }
+
+/// Components of more nodes than one task takes: numbered by decreasing size and then by
+/// their smallest node, on one thread and on many. Kills sizes that are added up from the
+/// smallest, in one block or across them.
+#[test]
+fn components_larger_than_a_task_are_numbered_by_size() {
+    let sizes = [
+        1, 20_000, 2, 16_385, 50_000, 3, 20_000, 16_384, 1, 16_386, 2, 33_000,
+    ];
+    let mut labels = Vec::new();
+    for size in sizes {
+        labels.extend(std::iter::repeat_n(labels.len() as u32, size));
+    }
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    order.sort_by_key(|&c| (std::cmp::Reverse(sizes[c]), c));
+    let expected: Vec<u32> = (0..sizes.len())
+        .flat_map(|c| {
+            let number = order.iter().position(|&o| o == c).unwrap();
+            std::iter::repeat_n(number as u32, sizes[c])
+        })
+        .collect();
+    let memory = Memory::unlimited();
+    let of = |v: usize| AtomicU32::new(labels[v]);
+    let labels = NodeArray::try_from_fn(&memory, "labels", labels.len(), of).unwrap();
+    for threads in [1, 16] {
+        let run = || number(&labels, &memory).unwrap();
+        let found = par::with_threads(NonZeroUsize::new(threads).unwrap(), run).unwrap();
+        assert!(
+            found.component.iter().eq(&expected),
+            "{threads} threads: another numbering"
+        );
+        assert_eq!((found.components, found.largest), (12, 50_000));
+    }
+}

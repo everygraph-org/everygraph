@@ -71,21 +71,27 @@ const ELEMENTS: [(&str, usize); 11] = [
     (r#""a","#, STRING + 1),
 ];
 
-const fn larger(a: usize, b: usize) -> usize {
-    if a > b { a } else { b }
+const fn largest<const N: usize>(of: [usize; N]) -> usize {
+    let mut most = 0;
+    let mut i = 0;
+    while i < N {
+        most = if of[i] > most { of[i] } else { most };
+        i += 1;
+    }
+    most
 }
 
 /// The most that the metadata holds: 1 MiB of the element that holds the most for a byte
 /// of its text. `At::list` holds a list to it before it reads the values.
 pub(super) const METADATA: usize = {
-    let mut most = 0;
+    let mut held = [0; ELEMENTS.len()];
     let mut i = 0;
-    while i < ELEMENTS.len() {
-        let (text, held) = ELEMENTS[i];
-        most = larger(most, (MAX_DECODED_BYTES * held).div_ceil(text.len()));
+    while i < held.len() {
+        let (text, of) = ELEMENTS[i];
+        held[i] = (MAX_DECODED_BYTES * of).div_ceil(text.len());
         i += 1;
     }
-    most
+    largest(held)
 };
 
 /// The keys of one object, which the check of the text compares: at least `"a":0,` each.
@@ -101,7 +107,7 @@ const ARRAYS: usize = FIRST + 4 * TABLE;
 
 const SKIPPED: usize = size_of::<(String, Span)>();
 /// An array, known or skipped, in its list, and its name.
-const ARRAY: usize = NAME + larger(SKIPPED, size_of::<Section>());
+const ARRAY: usize = NAME + largest([SKIPPED, size_of::<Section>()]);
 
 /// What stays when the second-level tables are read.
 const KEPT: usize = ROOT + METADATA + ARRAYS * ARRAY;
@@ -132,13 +138,10 @@ const PEAKS: [usize; 9] = [
     KEPT + 2 * TABLE * (in_tree::<String>() + NAME),
 ];
 
-const _: () = {
-    let mut i = 0;
-    while i < PEAKS.len() {
-        assert!(PEAKS[i] <= BOUND, "an open can hold more than § 9 allows");
-        i += 1;
-    }
-};
+const _: () = assert!(
+    largest(PEAKS) <= BOUND,
+    "an open can hold more than § 9 allows"
+);
 
 #[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
@@ -203,5 +206,6 @@ mod tests {
             ]
         );
         assert_eq!((PEAKS[5], PEAKS[3]), (29_488_131, 29_526_310));
+        assert_eq!(largest(PEAKS), PEAKS[3]);
     }
 }

@@ -68,14 +68,6 @@ PROBE_DIRS = [ROOT / "tools" / "canary" / "portability", ROOT / "tools" / "canar
 CORE = "everygraph-core"
 SCRATCH = ROOT / "target" / "portability-canary"
 COPY = SCRATCH / "workspace"
-# What the scratch workspace needs: the manifest, the lock file, the lint lists of the
-# crates without their own, the crates, the portability script, and the oracle's
-# tolerances (compiled into everygraph-oracle, a dev-dependency of several crates).
-# Build output under any `target` directory is not copied.
-COPIED = [
-    "Cargo.toml", "Cargo.lock", "clippy.toml", "crates", "tools/check_core_portability.py",
-    "oracle/tolerances.json",
-]
 
 CHECKS = {
     "clippy": [
@@ -118,7 +110,7 @@ def read_probe(path):
 
 
 def fresh_copy():
-    """Makes COPY an unmodified copy of the workspace sources (keeping COPY/target)."""
+    """Makes COPY an unmodified copy of the repository's files (keeping COPY/target)."""
     COPY.mkdir(parents=True, exist_ok=True)
     for entry in COPY.iterdir():
         if entry.name == "target":
@@ -127,14 +119,15 @@ def fresh_copy():
             shutil.rmtree(entry)
         else:
             entry.unlink()
-    ignore = shutil.ignore_patterns("target")
-    for name in COPIED:
-        source, destination = ROOT / name, COPY / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_dir():
-            shutil.copytree(source, destination, ignore=ignore)
-        else:
-            shutil.copy2(source, destination)
+    # Every file, with the new ones: a test of a crate can read a file outside `crates/`.
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    for name in filter(None, listed.stdout.split("\0")):
+        if (ROOT / name).is_file():
+            (COPY / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, COPY / name)
 
 
 def apply_probe(path, dependency, crate):

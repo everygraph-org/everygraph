@@ -4,8 +4,12 @@
 //! invalid rows and identifiers, columns, and a job that is busy.
 
 use std::fmt::Display;
+use std::io;
 use std::path::Path;
 
+use everygraph_core::ReadError;
+use everygraph_core::math::ln;
+use everygraph_format::container::ContainerError;
 use everygraph_ingest::build::{BuildError, Duplicates};
 use everygraph_ingest::ids::{InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::text::{
@@ -16,10 +20,13 @@ use everygraph_kernels::operation::{Call, Literal, Value as Arg};
 use everygraph_kernels::result::{Fact, FactSpec};
 use serde_json::{Value, json};
 
+use super::engine::apart;
 use super::{Message, Way};
 use crate::build::{Asked, column_option, settled, unit_option};
 use crate::render::Surface;
-use crate::text::{self, WIDTH, command, converted, count, counted, cut, phrases, printable};
+use crate::text::{
+    self, WIDTH, command, converted, count, counted, cut, phrases, printable, python_string,
+};
 
 /// A file in the way of an output (M-5): a graph file (`ours`), or another file.
 #[must_use]
@@ -48,6 +55,28 @@ pub fn output_exists(path: &str, ours: bool, call: &super::Call) -> Message {
             ),
             Way::new("--overwrite", &call.with("overwrite=True"), replace),
         ])
+}
+
+/// A file at `path`, in the way of a result.
+#[must_use]
+pub fn result_exists(path: &str) -> Message {
+    Message::new("OutputExists", format!("{path} exists."))
+        .key("path", path)
+        .key("holds", "a file")
+        .ways(vec![
+            Way::new("--out FILE", "", "write the result under another name"),
+            Way::new("--overwrite", "", "replace it"),
+        ])
+}
+
+/// What to do about a path that cannot be read, for `e`.
+#[must_use]
+pub fn unreadable(e: &io::Error) -> &'static str {
+    match e.kind() {
+        io::ErrorKind::IsADirectory => "give the path of a file",
+        io::ErrorKind::NotSeekable => "write it to a file, then give the path of that file",
+        _ => "check the path, and that the file can be read",
+    }
 }
 
 /// The output `out` that is the file `input`, which the call reads, by any path or link,
@@ -89,6 +118,37 @@ pub fn corrupt(path: &str, what: &str, section: Option<&str>) -> Message {
         .ways(vec![Way::new(&verify, &verify, "what is damaged")])
 }
 
+/// A file at `path` that was opened as a graph and is none, or is the start of one, as `e`
+/// says (U7 of `design/preview/first-use.md`); `None` for any other error.
+#[must_use]
+pub fn not_a_graph(path: &str, e: &ContainerError) -> Option<Message> {
+    let read_again = Way::phrase("read the input again", "");
+    let (what, way) = match e {
+        ContainerError::Read(ReadError::OutOfBounds {
+            offset,
+            len,
+            source_len,
+        }) => {
+            let (ends, needs) = apart(*source_len, offset.saturating_add(*len));
+            let what = format!("is damaged: it ends at {ends}, and its contents need {needs}");
+            (what, read_again)
+        }
+        ContainerError::NotAContainer | ContainerError::NotCommitted => {
+            let named_one = Path::new(path).extension().is_some_and(|e| e == "eg");
+            let edges = Way::new(
+                &command("ingest", path, &[]),
+                &format!("eg.read({})", python_string(path)),
+                "read it as a file of edges",
+            );
+            let way = if named_one { read_again } else { edges };
+            ("is not a graph file".to_owned(), way)
+        }
+        _ => return None,
+    };
+    let message = Message::new("CorruptFile", format!("{} {what}.", printable(path)));
+    Some(message.key("path", path).ways(vec![way]))
+}
+
 /// The two forms of "run the same command again", after `what`.
 fn again(what: &str) -> Way {
     Way::new(
@@ -98,11 +158,11 @@ fn again(what: &str) -> Way {
     )
 }
 
-/// Why the build that was `asked` for refuses its input, `e`, on both surfaces; `None` for an
-/// error that is not of the input: the budget, the disk, the scratch.
+/// Why the build that was `asked` for in `budget` bytes refuses its input, `e`, on both
+/// surfaces; `None` for an error that is not of the input: the budget, the disk, the scratch.
 #[must_use]
-pub fn invalid_input(e: &BuildError, asked: &Asked) -> Option<Message> {
-    let read = Read::of(asked, e);
+pub fn invalid_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> {
+    let read = Read::of(asked, budget, e);
     Some(match e {
         BuildError::Text(TextError::Budget(_) | TextError::Read(_)) => return None,
         BuildError::Text(e) => read.text(e),
@@ -116,6 +176,8 @@ pub fn invalid_input(e: &BuildError, asked: &Asked) -> Option<Message> {
 /// A read that its input refuses: what the messages name of it.
 struct Read<'a> {
     asked: &'a Asked,
+    /// The budget of the call, in which each way forward is tried.
+    budget: u64,
     /// The file, as text shows it.
     file: String,
     /// How it was read; `None` where the refusal came before that was settled.
@@ -123,15 +185,17 @@ struct Read<'a> {
 }
 
 impl<'a> Read<'a> {
-    fn of(asked: &'a Asked, e: &BuildError) -> Self {
+    fn of(asked: &'a Asked, budget: u64, e: &BuildError) -> Self {
         let layout = match e {
             BuildError::Text(
                 TextError::NotATable { layout, .. } | TextError::FractionOfTime { layout, .. },
             ) => Some(Layout::clone(layout)),
-            _ => settled(asked),
+            BuildError::Text(TextError::Format(..)) => None,
+            _ => settled(asked, budget),
         };
         Self {
             asked,
+            budget,
             file: printable(&asked.path.display().to_string()),
             layout,
         }
@@ -143,7 +207,7 @@ impl<'a> Read<'a> {
     fn changed_to(&self, change: impl FnOnce(&mut Asked)) -> Option<String> {
         let mut asked = self.asked.clone();
         change(&mut asked);
-        let then = settled(&asked)?;
+        let then = settled(&asked, self.budget)?;
         let table = |l: &Layout| (l.source, l.target, l.header.is_some());
         let same = (self.layout.as_ref()).is_none_or(|layout| table(layout) == table(&then));
         same.then(|| asked.again())
@@ -413,7 +477,10 @@ impl<'a> Read<'a> {
                 format!("correct those {} lines", count(n)),
             ),
         };
-        let mut ways = vec![again(&fix)];
+        let mut ways = vec![Way {
+            note: self.forms(summary),
+            ..again(&fix)
+        }];
         if neighbours(summary) {
             ways.push(Way::phrase(&format!("or, {NEIGHBOURS}"), ""));
         } else {
@@ -428,6 +495,22 @@ impl<'a> Read<'a> {
             }
         }
         self.rows(self.cannot(what).why(why).ways(ways), summary)
+    }
+
+    /// How a number and a time are written that this call reads, for the rows `summary` that
+    /// have another form; empty for others.
+    fn forms(&self, summary: &Summary) -> String {
+        let has = |kind| summary.problems.iter().any(|p| p.kind == kind);
+        let number = has(ProblemKind::NotANumber).then_some("a number is read as 1.5");
+        let time = has(ProblemKind::NotATime).then_some(match self.asked.text.time_unit {
+            Some(_) => "a time is read as a number, 1764547200",
+            None => "a time is read as 2026-12-27",
+        });
+        number
+            .into_iter()
+            .chain(time)
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 
     /// The ways to read the rows `summary` otherwise, by what is wrong in those shown.
@@ -708,9 +791,9 @@ pub fn tolerance(op: &Call) -> Option<f64> {
 
 /// The warning of a result of `op` whose `facts` say that it did not converge, else `None`,
 /// also for a tolerance of 0, which asks for a number of iterations and no more. It says
-/// what that means, and the options that go further, each with a value for this call. On
-/// the command line it is the headline, why and the ways; in Python the headline says all
-/// of it, on one line (`docs/ux-contract.md` § 6.2).
+/// what that means, and the option with which this call converges. On the command line it is
+/// the headline, why and the way; in Python the headline says all of it, on one line
+/// (`docs/ux-contract.md` § 6.2).
 pub fn not_converged<'a>(
     surface: Surface,
     op: &Call,
@@ -723,67 +806,111 @@ pub fn not_converged<'a>(
     let facts: Vec<_> = facts.into_iter().collect();
     text::unsettled(facts.iter().copied(), tol)?;
     let ran = phrases(facts, tol).into_iter().next()?;
-    // What the call has, and the default.
-    let given = |name: &str| {
-        let param = op.entry().params.iter().find(|p| p.name == name)?;
-        Some((op.args().value(name)?, param.default?))
-    };
-    let tol = match given("tol") {
-        Some((&Arg::Real(tol), Literal::Real(default))) => Some((tol, default)),
-        _ => None,
-    };
-    let max_iter = match given("max_iter") {
-        Some((&Arg::Count(n), Literal::Count(default))) => Some((n, default)),
-        _ => None,
-    };
     let tol_name = match surface {
         Surface::Command => "--tol",
         Surface::Python => "tol",
     };
     let why = match tol {
-        Some((tol, _)) => format!(
+        Some(tol) => format!(
             "The last iteration still changed the values by {tol_name} ({tol}) or more: they \
              are not the final ones."
         ),
         None => "The values are not the final ones.".to_owned(),
     };
-    // Ten times what the call has, and no less than the default.
+    let mut why = vec![why];
     let mut ways = Vec::new();
-    if let Some((n, default)) = max_iter.filter(|&(n, _)| n < u32::MAX) {
-        let more = n.saturating_mul(10).max(default);
-        ways.push(Way::new(
-            &format!("--max-iter {more}"),
-            &format!("max_iter={more}"),
-            "more iterations, where the values still settle",
-        ));
-    }
-    if let Some((tol, default)) = tol {
-        let larger = two_digits((10.0 * tol).max(default));
-        ways.push(Way::new(
-            &format!("--tol {larger}"),
-            &format!("tol={larger}"),
-            "stops earlier, with a less exact result",
-        ));
+    match settling(op, tol) {
+        Some(Settling::With(way)) => ways.push(way),
+        Some(Settling::Never) => {
+            why.push("The tolerance is below what 64-bit numbers can reach here.".to_owned());
+        }
+        None => {}
     }
     let what = format!("{}: {ran}.", op.name());
     let message = match surface {
-        Surface::Command => Message::new("ConvergenceWarning", what)
-            .why(vec![why])
-            .ways(ways),
+        Surface::Command => Message::new("ConvergenceWarning", what).why(why).ways(ways),
         Surface::Python => {
-            let ways: Vec<String> = (ways.iter())
-                .map(|way| format!("{} ({})", way.python, way.note))
-                .collect();
-            let text = format!("{what} {why} Ways forward: {}.", ways.join(", or "));
+            let ways =
+                (ways.iter()).map(|way| format!(" Ways forward: {} ({}).", way.python, way.note));
+            let text = format!("{what} {}{}", why.join(" "), ways.collect::<String>());
             Message::new("ConvergenceWarning", text)
         }
     };
     Some(message)
 }
 
-/// `x` rounded to two significant digits.
-fn two_digits(x: f64) -> f64 {
-    format!("{x:.1e}").parse().unwrap_or(x)
+/// How a call that did not settle does.
+enum Settling {
+    /// With these options.
+    With(Way),
+    /// With none: its tolerance is within the rounding of 64 bits.
+    Never,
+}
+
+/// The options with which `op`, which did not settle within `tol`, does: as many iterations
+/// as are enough by the parameter that its iteration contracts by ([`Param::contraction`]);
+/// that parameter's default where no number is; and the default of a parameter that has its
+/// lighter value, as a state of 32 bits, whose rounding can move the values for ever. `None`
+/// for an operation that contracts by none: nothing is known of it.
+///
+/// [`Param::contraction`]: everygraph_kernels::operation::Param::contraction
+fn settling(op: &Call, tol: Option<f64>) -> Option<Settling> {
+    let tol = tol?;
+    let params = op.entry().params;
+    let param = params.iter().find(|p| p.contraction)?;
+    let (&Arg::Real(by), Some(Literal::Real(default)), &Arg::Count(had)) = (
+        op.args().value(param.name)?,
+        param.default,
+        op.args().value("max_iter")?,
+    ) else {
+        return None;
+    };
+    // The least k with 2 by^(k - 1) below the tolerance, rounded up to two digits.
+    let enough = |by: f64| {
+        if by >= 1.0 || 4.0 * f64::EPSILON / (1.0 - by) >= tol {
+            return None;
+        }
+        let least = 2.0 + (ln(tol / 2.0) / ln(by)).max(0.0).floor();
+        let mut unit = 1.0;
+        while least / unit >= 100.0 {
+            unit *= 10.0;
+        }
+        let n = (least / unit).ceil() * unit;
+        (n <= f64::from(u32::MAX)).then_some(n)
+    };
+    let mut options = Vec::new();
+    let (n, note) = match enough(by) {
+        Some(n) => (n, "enough for this tolerance"),
+        None => {
+            let Some(n) = enough(default) else {
+                return Some(Settling::Never);
+            };
+            options.push((param.name, default.to_string()));
+            (n, "the default: the values always settle")
+        }
+    };
+    for p in params {
+        let lighter = p.lighter.map(|(lighter, _)| Arg::from(lighter));
+        if lighter.is_some() && lighter.as_ref() == op.args().value(p.name) {
+            let value = p.text(&Arg::from(p.default?))?;
+            options.push((p.name, value));
+        }
+    }
+    if n > f64::from(had) {
+        options.push(("max_iter", n.to_string()));
+    }
+    let (command, python): (Vec<_>, Vec<_>) = options
+        .iter()
+        .map(|(name, value)| {
+            let python = match value.parse::<f64>() {
+                Ok(_) => format!("{name}={value}"),
+                Err(_) => format!("{name}={}", python_string(value)),
+            };
+            (format!("--{} {value}", name.replace('_', "-")), python)
+        })
+        .unzip();
+    let way = Way::new(&command.join(" "), &python.join(", "), note);
+    (!options.is_empty()).then_some(Settling::With(way))
 }
 
 /// An identifier that is not a node of `graph`; with `of`, the number of the
@@ -823,6 +950,35 @@ pub fn parquet(surface: Surface, file: &str) -> Message {
         "",
     )];
     super::unsupported(surface, operation, file, reason, ways)
+}
+
+/// An export of `graph`, read from `input`, with `count` names that are not UTF-8, the `first`
+/// of them among them: no format of a table holds them.
+#[must_use]
+pub fn names_not_utf8(graph: &str, input: &str, first: &[u8], count: u64) -> Message {
+    let first = cut(&first.escape_ascii().to_string(), 40);
+    let nodes = counted(count, "node has", "nodes have");
+    let reason = format!(
+        "{nodes} a name that is not UTF-8, the first {first}. A table holds text in UTF-8, \
+         and two such names could become one"
+    );
+    let convert = format!("convert {input} to UTF-8, then read it again");
+    let way = Way::phrase(&convert, "");
+    super::unsupported(Surface::Command, "export", graph, &reason, vec![way])
+}
+
+/// A CSV export of `graph`, with `count` names that hold a NUL byte, the `first` of them among
+/// them: an ingest takes the file for no text.
+#[must_use]
+pub fn names_with_nul(graph: &str, first: &[u8], count: u64) -> Message {
+    let first = cut(&first.escape_ascii().to_string(), 40);
+    let nodes = counted(count, "node has", "nodes have");
+    let reason = format!(
+        "{nodes} a name with a NUL byte, the first {first}. A file with such a byte is not \
+         read as text"
+    );
+    let way = Way::new("--out FILE.parquet", "", "a format that holds such a name");
+    super::unsupported(Surface::Command, "export", graph, &reason, vec![way])
 }
 
 /// Another run of the same job holds its scratch directory.

@@ -846,7 +846,8 @@ impl ByteSource for Advised<'_> {
     }
 }
 
-/// What [`Hooked`] does at each reservation of its run, which holds `run`.
+/// What [`Hooked`] does at each reservation of its run, which holds `run`, and once the
+/// run gives back what its plan claims no more.
 trait Hook: Send + Sync {
     /// Refuses the reservation, or lets it go to `run`.
     fn before(
@@ -863,9 +864,12 @@ trait Hook: Send + Sync {
     fn after(&self, run: &Budget) {
         let _ = run;
     }
+
+    /// The claim of the run is that of what it counted at its checkpoint.
+    fn counted(&self) {}
 }
 
-/// An accountant that gives every call to `run`, once `hook` has seen each reservation.
+/// An accountant that gives every call to `run`, and tells `hook`.
 struct Hooked<H> {
     run: Arc<Budget>,
     hook: H,
@@ -912,6 +916,7 @@ impl<H: Hook> MemoryAccountant for Hooked<H> {
 
     fn trim_claim(&self, claim: Claim) {
         self.run.trim_claim(claim);
+        self.hook.counted();
     }
 }
 
@@ -1099,16 +1104,18 @@ fn check_call(name: &str, s: &Stored, full: &Stored, op: &Call) -> usize {
             }
         }
     }
-    // The smallest budget runs; a byte less is refused before any reservation, naming it.
+    // The smallest budget runs; a byte less than what admits the call is refused before any
+    // reservation, naming it.
     let smallest = smallest_budget(s, op);
     let (plan, _, _) = planned(s, op, smallest, Force::default(), &mut Session::new());
     assert!(plan.fits(), "{name} {}", op.name());
+    let below = plan.counting_bytes() - 1;
     if plan.bounded() {
         let what = format!("{name} {}", op.name());
         let named = named_budget_runs(&what, s, op, Force::default(), &reference);
         assert_eq!(named, smallest, "{what}");
     }
-    let (plan, got, peak) = planned(s, op, smallest - 1, Force::default(), &mut Session::new());
+    let (plan, got, peak) = planned(s, op, below, Force::default(), &mut Session::new());
     let r = plan.refusal().expect("refused");
     let named = plan.bounded().then_some(smallest);
     assert_eq!(r.shortfall.as_ref().unwrap().smallest_budget_bytes, named);
@@ -1143,7 +1150,9 @@ fn smallest_budget(s: &Stored, op: &Call) -> u64 {
 }
 
 /// The refusal of `op` on `s` with `force` names a smallest budget, and so does the
-/// refusal a byte below it. At that budget the run completes with the bits `reference`,
+/// refusal a byte below what admits the call: that budget, or for a call with a checkpoint
+/// what it holds until then. At the smallest budget the run completes with the bits
+/// `reference`,
 /// and each of its stages holds no more than the plan counts for it in the ledger. All of
 /// it on [`WHOLE_PAGES`] too, where the plan names a budget of its own: what the pages add
 /// can hide an array that a plan does not count, or be what it does not count. Returns the
@@ -1171,9 +1180,9 @@ fn named_budget_runs_on(
         shortfall.and_then(|s| s.smallest_budget_bytes)
     };
     let smallest = named(1).unwrap_or_else(|| panic!("{what}: a refusal that names no budget"));
-    assert_eq!(named(smallest - 1), Some(smallest), "{what}");
     let mut session = Session::new();
     let (plan, got, accountant) = planned_budget_of(pages, s, op, smallest, force, &mut session);
+    assert_eq!(named(plan.counting_bytes() - 1), Some(smallest), "{what}");
     assert!(plan.fits(), "{what} at {smallest}");
     let got = got.unwrap_or_else(|e| panic!("{what} at its smallest budget {smallest}: {e}"));
     assert!(

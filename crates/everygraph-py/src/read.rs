@@ -464,7 +464,7 @@ fn make(
         let summary = render::Input::of(
             name,
             opened.input.identity.bytes,
-            opened.input.reader.layout(),
+            (&ask.read.text, opened.input.reader.layout()),
             (sample.rows, exact),
             &opened.input.graph,
             opened.input.from,
@@ -574,11 +574,22 @@ fn make(
     };
     drop(job);
     let graph = match written {
-        Written::File(path, _) => graph::open_path(&path, Arc::clone(&run.budget), limit),
+        Written::File(path, _) => open_written(&path, Arc::clone(&run.budget), limit),
         Written::Memory(bytes) => graph::in_memory(bytes, Arc::clone(&run.budget), limit),
     }
     .map_err(Fail::begun)?;
     Ok((graph, Some(made)))
+}
+
+/// Opens the graph file `out`, which the call has just written. Other calls may have taken
+/// the memory that its build gave back: a refusal then says that the file is there.
+pub(crate) fn open_written(out: &Path, budget: Arc<Budget>, limit: u64) -> Result<Shared, Fail> {
+    graph::open_path(out, budget, limit).map_err(|failed| {
+        let file = out.file_name().unwrap_or_default().to_string_lossy();
+        let line = format!("{file} is written: open it with a larger budget.");
+        let refused = matches!(&failed, Fail::Engine(f) if f.class == "InsufficientBudget");
+        failed.kept(refused.then_some(line))
+    })
 }
 
 /// A build once its options are known.

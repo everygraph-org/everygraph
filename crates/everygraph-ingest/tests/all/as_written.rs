@@ -927,6 +927,11 @@ fn a_file_of_another_format_is_refused_by_its_name() {
             format!("{}p sp 3 2\na 1 2 5\n", "c a b d\n".repeat(20_000)).into_bytes(),
             Format::Dimacs,
         ),
+        // Comments of two words, as the rows of a table with the column `c` are.
+        (
+            format!("{}p sp 3 2\na 1 2 5\n", "c a\n".repeat(20_000)).into_bytes(),
+            Format::Dimacs,
+        ),
         (
             format!("c {}\np sp 3 2\n", "a ".repeat(3_000_000)).into_bytes(),
             Format::Dimacs,
@@ -1103,4 +1108,46 @@ fn remarks_are_of_the_whole_text() {
             );
         }
     }
+}
+
+/// A source that counts the bytes read from it.
+struct Counting<'a>(MemorySource<Vec<u8>>, &'a std::sync::atomic::AtomicU64);
+
+impl everygraph_core::ByteSource for Counting<'_> {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), everygraph_core::ReadError> {
+        self.1
+            .fetch_add(widen(buf.len()), std::sync::atomic::Ordering::Relaxed);
+        self.0.read_at(offset, buf)
+    }
+}
+
+/// The lines of a table whose first column is `c` look like the comments of a DIMACS file, so
+/// its first opening reads them to their end. One that was opened before is read as the same
+/// table from its first lines.
+#[test]
+fn a_text_that_was_opened_before_is_not_searched_again() {
+    let table = "c a\n".repeat(1 << 20).into_bytes();
+    let len = widen(table.len());
+    let open = |again: bool| {
+        let read = std::sync::atomic::AtomicU64::new(0);
+        let source = Counting(MemorySource::new(table.clone()), &read);
+        let (options, memory) = (&TextOptions::default(), &Memory::unlimited());
+        let reader = match again {
+            true => TextReader::open_again(source, options, memory),
+            false => TextReader::open_within(source, options, memory),
+        }
+        .unwrap();
+        let layout = reader.layout().clone();
+        drop(reader);
+        (layout, read.into_inner())
+    };
+    let (first, read) = open(false);
+    assert!(read >= len, "{read} of {len}");
+    let (again, read) = open(true);
+    assert_eq!(first, again);
+    assert!(read < len / 8, "{read} of {len}");
 }
