@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 """An independent reader of the .eg container, written from docs/spec/eg-container.md
-and, for the statistics of an adjacency, docs/spec/eg-adjacency.md § 3.3 alone, to show
+and, for an adjacency and its statistics, docs/spec/eg-adjacency.md alone, to show
 that the specification is enough. Standard library only: BLAKE3 is not in
 hashlib, so a plain implementation of it follows the reader (the `blake3` package is used
 instead when installed).
@@ -269,6 +269,96 @@ def stats(f, entry, index, data):  # eg-adjacency.md § 3.3 and § 5: the counts
         need(entries + control[0] <= in_data <= 4 * entries + control[1], ".stats in-lists' data bytes")
     return dict(counts, range_nodes=1 << s, lists=lists, bucket_entries=in_bucket, range_entries=range_entries,
                 in_max_degree=in_max, in_data_bytes=in_data)
+
+
+def record_of_long(v, d, record):  # eg-adjacency.md § 1.2: the entries of a list of 16 or more
+    out, at, x = [], -(-d // 4), v
+    for j in range(d):
+        size = (record[j // 4] >> 2 * (j % 4) & 3) + 1
+        w = int.from_bytes(record[at:at + size], "little")
+        at += size
+        x += (w >> 1 ^ -(w & 1)) if j == 0 else w + 1
+        out.append(x % (1 << 32))
+    need(at == len(record), f"node {v}: a record that does not end where the index says")
+    return out
+
+
+def width(v, list_):  # eg-adjacency.md § 1.1: the bytes of each entry of a short list
+    ends = (list_[0] - v, list_[-1] - v)
+    return next((w for w in (1, 2, 3) if all(-(1 << 8 * w - 1) <= x < 1 << 8 * w - 1 for x in ends)), 4)
+
+
+def adjacency(index, data):  # eg-adjacency.md § 1, § 3 and § 5: the lists, and whether there are events
+    need(len(index) >= 64 and index[:8] == b"EGADJIDX", "index magic")
+    version, flags, n, entries, data_bytes, units = struct.unpack_from("<II4Q", index, 8)
+    need(version == 2, f"index version {version}")
+    need(flags & ~2 == 0 and n < 1 << 32 and index[48:64] == bytes(16), "index header")
+    count = -(-n // 48)
+    table = 64 * (count + 2)
+    need(len(index) == table + 4 * units and len(data) == data_bytes, "the length of the index or the data")
+    out, at, before, first = [], 0, 0, 0  # the lists; the bytes, entries and units of the lines before
+    for line in range(count + 1):
+        low, high = struct.unpack_from("<QQ", index, 64 * (line + 1))
+        codes = index[64 * (line + 1) + 16:64 * (line + 2)]
+        place, wide = low & (1 << 48) - 1, high >> 47 & 1
+        need(high & (1 << 47) - 1 == before and low >> 48 | high >> 48 << 16 == first, f"line {line}: its start")
+        if line == count:
+            need((place, before, first) == (at, entries, units) == (data_bytes, entries, units), "the last line")
+            need(not wide and codes == bytes(48), "the last line")
+            break
+        need(codes[min(48, n - 48 * line):].count(0) == max(0, 48 * (line + 1) - n), "a node byte past the last node")
+        size, long, longs = 16 if wide else 4, 0, codes.count(0x80)
+        need(4 * first + size * longs <= 4 * units, f"line {line}: its items")
+        items = [struct.unpack_from("<QQ" if wide else "<HH", index, table + 4 * first + size * j) for j in range(longs)]
+        need(wide == bool(items and max(items[-1][0], items[0][1]) >= 1 << 16), f"line {line}: the size of its items")
+        need(place - (items[0][1] if items else 0) == at, f"line {line}: its place")
+        long_entries, items, at = 0, items + [(0, 0)], place
+        for v, code in zip(range(48 * line, n), codes):
+            if code == 0x80:
+                (total, back), (_, end) = items[long:long + 2]
+                d, long, long_entries = total - long_entries, long + 1, total
+                need(16 <= d < 1 << 32 and d + -(-d // 4) <= back - end <= 4 * d + -(-d // 4), f"node {v}: a long list")
+                out.append(record_of_long(v, d, data[place - back:place - end]))
+            else:
+                need(code == 0 or 4 <= code < 64, f"node {v}: a node byte")
+                d, w = code >> 2, (code & 3) + 1
+                raw, at = data[at:at + d * w], at + d * w
+                need(len(raw) == d * w, f"node {v}: past the data")
+                list_ = [(v + int.from_bytes(raw[j:j + w], "little", signed=True)) % (1 << 32) for j in range(0, d * w, w)]
+                need(all(a < b for a, b in zip(list_, list_[1:])), f"node {v}: a list that does not increase")
+                need(d == 0 or width(v, list_) == w, f"node {v}: a width that is not the fewest bytes")
+                out.append(list_)
+            before += d
+        first += longs * size // 4
+    return out, bool(flags)
+
+
+def counted(record, nodes, entries, sections):  # eg-adjacency.md § 3.3 and § 5: a record of version 3; None to ignore it
+    need(len(record) >= 16 and record[:8] == b"EGADJSTA", ".stats magic")
+    shift = next(s for s in range(33) if -(-nodes >> s) <= 1024)
+    ranges = -(-nodes >> shift)
+    if struct.unpack_from("<II", record, 8) != (3, 0) or len(record) > 656 + 8 * ranges:
+        return None  # a version, flags or length this reader does not know
+    need(len(record) == 656 + 8 * ranges, ".stats length")
+    if record[16:48] != sections:
+        return None  # counted from other sections
+    names = ("nodes", "entries", "max_degree", "loops", "gap_bits", "hubs", "hub_groups", "in_max_degree", "in_data_bytes")
+    c = dict(zip(names, struct.unpack_from("<9Q", record, 48)))
+    lists, in_bucket, in_range = (list(struct.unpack_from(f"<{k}Q", record, at)) for k, at in ((33, 128), (33, 392), (ranges, 656)))
+    need((c["nodes"], c["entries"]) == (nodes, entries), ".stats nodes and entries")
+    need(struct.unpack_from("<II", record, 120) == (shift, 0), ".stats range size")
+    need(sum(lists) == nodes and sum(in_bucket) == entries == sum(in_range), ".stats sums")
+    need(all(n * (1 << k >> 1) <= e <= n * ((1 << k) - 1) for k, (n, e) in enumerate(zip(lists, in_bucket))), ".stats buckets")
+    top, longest = max([k for k in range(33) if lists[k]], default=0), c["max_degree"]
+    need(longest < 1 << 32 and longest.bit_length() == top, ".stats longest list")
+    need(top == 0 or longest + (lists[top] - 1) * (1 << top - 1) <= in_bucket[top] <= lists[top] * longest, ".stats last bucket")
+    need(c["loops"] <= entries <= c["gap_bits"] + c["loops"] and c["gap_bits"] <= 32 * entries, ".stats loops and gap bits")
+    need(c["hubs"] <= nodes and -(-c["hubs"] // 16) <= c["hub_groups"] <= min(c["hubs"], -(-nodes // 16)), ".stats hubs")
+    longest = c["in_max_degree"]
+    need((longest == 0) == (entries == 0) and longest <= min(nodes, entries) and longest * nodes >= entries, ".stats longest in-list")
+    least, most = (-(-longest // 4), 5 * entries // 17) if longest > 15 else (0, 0)
+    need(entries + least <= c["in_data_bytes"] <= 4 * entries + most, ".stats in-lists' data bytes")
+    return dict(c, range_nodes=1 << shift, lists=lists, bucket_entries=in_bucket, range_entries=in_range)
 
 
 def adjacency_stats(f, found):  # the counts of each `<adjacency>.stats`; None unless its sections are whole and it is one to use

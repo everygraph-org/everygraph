@@ -129,7 +129,7 @@ jobs:
             |crates/everygraph-io/(Cargo\.toml|src/(heap|pages|claim|mmap)\.rs|src/(heap|sys)/|tests/(allocation_failure|pages|page_blocks)\.rs)
             |crates/everygraph-memtest/(Cargo\.toml|src/(counting|ledger|probe)\.rs|tests/(counting|readers)\.rs)
             |crates/everygraph-community/
-            |crates/everygraph-format/(Cargo\.toml|src/adjacency/|tests/adjacency)
+            |crates/everygraph-format/(Cargo\.toml|src/adjacency/|tests/(adjacency|lines))
             |crates/everygraph-ingest/(Cargo\.toml|tests/heap_peak)
             |crates/everygraph-kernels/(Cargo\.toml|src/|tests/framework\.rs)
             |tools/check_tsan\.py|tools/canary/tsan/)
