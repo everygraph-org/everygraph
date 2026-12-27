@@ -255,8 +255,9 @@ stored tree (#302). After it, one feature at a time, the ones that make the most
 first: the panel of a node, the search, the links of the selection, a selection laid out
 by its own links (#312), a link as an object (#1061), the figure from a script (#1062),
 the colours, `g.map()`, the shared page. Each works on any graph and appears from what the graph has.
-#69, #71 and #302 can start now. #73 waits for its preview, `links.html`, and its
-approval; the places of a small graph are in `design/preview/style/small-graphs.html`.
+#69, #71 and #302 can start now. #73 waits for the approval of its
+preview, `design/preview/style/links.html`; loops, the size of a node and the smallest
+graphs are in `design/preview/style/small-graphs.html`.
 
 - **What F4 shares with F2.** Nothing but the Entry points lane's crates. The Map and
   Viewer lanes read the engine's crates and change none: the layout and the tile builder

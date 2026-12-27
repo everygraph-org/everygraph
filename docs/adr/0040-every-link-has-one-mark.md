@@ -23,7 +23,8 @@ band between two sibling regions, or it is inside a closed region.**
    to its links when the regions under both of its ends are open and the links fit.
 2. **Order in a region.** The maximum spanning forest by coupling (the amount over the
    amount expected with the same degrees), then the heaviest; in a leaf the forest is by
-   amount. Coupling is compared exactly, so that every program gives one order.
+   amount. Of two equal links the shorter comes first, then the one of the lower ids, in the
+   forest and after it. Coupling is compared exactly, so that every program gives one order.
 3. **Limit in a region.** In that order, while the total length of the lines is at most the
    region's area on the screen divided by 24 px, or by 12 px between nodes. In a leaf one
    node has at most 105 lines: 12 px apart on a circle of 200 px. No limit counts the whole
@@ -66,6 +67,24 @@ siblings that are both on the screen; "all" draws every pair on the screen.
   of 64 regions with no band against 23, and all 10 of the tightest pairs against none. It
   costs share: 64 % against 72 %.
 - The limit at one node takes a hub of 118,000 leaves from 32 % of ink to 1 %.
+- **Equal amounts** are the rule in a graph without weights, where each link of a leaf is 1.
+  The first order had the link of the most connected node first, and an almost complete graph
+  of 60 nodes, each with 46 to 58 links, then showed six false centres. Medians of 60 leaves
+  of each graph (34 on com-youtube) in which not all the links fit; "gap" is half the sum of
+  the differences between each node's share of the links drawn and its share of the links that
+  exist, 0 when the picture is faithful:
+
+| Graph | Gap, connected first → shorter first | Links drawn % | Nodes with no line % |
+|---|---|---|---|
+| com-orkut | 0.45 → 0.16 | 17 → 31 | 30 → 0 |
+| web-google | 0.37 → 0.14 | 25 → 42 | 7 → 0 |
+| com-livejournal | 0.28 → 0.12 | 52 → 65 | 0 → 0 |
+| com-youtube | 0.17 → 0.07 | 75 → 86 | 0 → 0 |
+| Wikipedia clicks | 0.16 → 0.08 | 74 → 85 | 0 → 0 |
+
+  A fixed order by a hash of the ids was worse than the shorter line on all five. The price:
+  at rest, the long links inside a region show last; the caption counts them, and the pointer
+  and a selection show them.
 
 **The bytes,** counted again by a second program over the whole of each file (gzip in chunks
 of 64 KiB, level 6), rows and targets by node id → by map position:
