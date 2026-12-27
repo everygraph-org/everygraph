@@ -6,7 +6,7 @@
 
 use everygraph_core::MemorySource;
 use everygraph_format::container::{Container, Kind, compact};
-use everygraph_map::egmap::{LayoutKind, MeasureKind, Origin, Step};
+use everygraph_map::egmap::{MeasureKind, Step};
 use serde_json::json;
 
 use crate::support::fixtures::{directed, fixtures, full, grouped, refused as refused_maps, small};
@@ -230,16 +230,11 @@ fn names_to_come_are_left_out_and_said() {
     assert!(reader.partners().is_none());
     assert_eq!(m.main_measure().unwrap().kind, MeasureKind::Pairs);
     // What it shows of them.
-    let LayoutKind::Later(layout) = &m.source.layout else {
-        panic!("{:?}", m.source.layout);
-    };
-    let layout: serde_json::Value = serde_json::from_str(&layout.json).unwrap();
-    assert_eq!(layout, json!({"curvature": -1, "kind": "hyperbolic"}));
-    let Origin::Later(from) = &m.source.hierarchy else {
-        panic!("{:?}", m.source.hierarchy);
-    };
-    let from: serde_json::Value = serde_json::from_str(&from.json).unwrap();
-    assert_eq!(from, json!({"digest": 7, "from": "federation"}));
+    let source = &m.to_json()["source"];
+    let layout = json!({"curvature": -1, "kind": "hyperbolic"});
+    assert_eq!(source["layout"], layout);
+    let from = json!({"digest": 7, "from": "federation"});
+    assert_eq!(source["hierarchy"], from);
     // A map whose main measure is known uses them.
     assert!(open(fixture("full")).unwrap().partners().is_some());
 }

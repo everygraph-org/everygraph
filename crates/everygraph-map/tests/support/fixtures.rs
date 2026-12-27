@@ -162,7 +162,7 @@ pub fn grid() -> Map {
 
 /// A star of 40 nodes in one community, which has the name of its hub, with an only child
 /// that fills it, and an aggregate that holds another one: the child and the inner aggregate
-/// are not drawn, and what they hold is.
+/// are not drawn, and what they hold is, but for one node that is too small for every zoom.
 pub fn folded() -> Map {
     let regions = [
         (0, KIND[0], ROOT),
@@ -187,6 +187,7 @@ pub fn folded() -> Map {
             nodes.push((home, disc, format!("0x{home}{i}{}", "a".repeat(38))));
         }
     }
+    nodes.push((3, (0.3, 0.76, TINY.2), "lost".into()));
     let nodes: Vec<_> = nodes.iter().map(|(h, d, n)| (*h, *d, &n[..])).collect();
     let mut pairs: Vec<(usize, usize)> = (1..40).map(|v| (0, v)).collect();
     pairs.extend([(40, 41), (41, 42), (43, 44), (0, 45), (1, 43)]);

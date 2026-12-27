@@ -12,7 +12,9 @@ const HEADER: usize = 24;
 const BLOCK_HEADER: usize = 16;
 /// A reader that does not know a block with this bit refuses the tile.
 const REQUIRED: u32 = 0x8000_0000;
-const STRINGS: u32 = REQUIRED | 4;
+const STRINGS: u32 = REQUIRED + BLOCKS;
+/// The blocks of this version have the numbers 1 to this one.
+const BLOCKS: u32 = 4;
 /// The number of region colours of the approved style (`design/DECISIONS.md`).
 pub(super) const COLOURS: u8 = 5;
 /// The most bytes of the name of a node in a tile (§ 3.3).
@@ -213,7 +215,7 @@ fn some_zoom(value: u64) -> Option<u8> {
 }
 
 impl Record for Region {
-    const TAG: u32 = REQUIRED | 1;
+    const TAG: u32 = REQUIRED + 1;
     const WIDTHS: &'static [usize] = &[4, 4, 4, 4, 8, 1, 1, 1, 1, 1];
     fn empty() -> Self {
         Self {
@@ -260,7 +262,7 @@ impl Record for Region {
 }
 
 impl Record for Node {
-    const TAG: u32 = REQUIRED | 2;
+    const TAG: u32 = REQUIRED + 2;
     const WIDTHS: &'static [usize] = &[4, 4, 4, 4, 4, 4, 8, 1, 1, 1];
     fn empty() -> Self {
         Self {
@@ -307,7 +309,7 @@ impl Record for Node {
 }
 
 impl Record for Line {
-    const TAG: u32 = REQUIRED | 3;
+    const TAG: u32 = REQUIRED + 3;
     const WIDTHS: &'static [usize] = &[4, 4, 1];
     fn empty() -> Self {
         Self {
@@ -552,12 +554,13 @@ impl Tile {
             let rows = usize_of(le::u32_at(bytes, at + 4));
             let len = le::u64_at(bytes, at + 8);
             at += BLOCK_HEADER;
-            if tag & !REQUIRED <= last {
+            let number = tag & !REQUIRED;
+            if number <= last {
                 return Err(malformed(
                     "tile block numbers do not start at 1 and increase",
                 ));
             }
-            last = tag & !REQUIRED;
+            last = number;
             let body = usize::try_from(len)
                 .ok()
                 .filter(|&l| l <= bytes.len() - at && l % 8 == 0)
@@ -572,11 +575,11 @@ impl Tile {
                 Node::TAG => tile.nodes = decode_block(body, rows)?,
                 Line::TAG => tile.lines = decode_block(body, rows)?,
                 STRINGS => tile.strings = decode_strings(body, rows)?,
-                t if t & !REQUIRED <= STRINGS & !REQUIRED => {
-                    return Err(malformed(format!("block {t:#010x} lacks its required bit")));
+                _ if number <= BLOCKS => {
+                    return Err(malformed(format!("block {number} lacks its required bit")));
                 }
-                t if t & REQUIRED != 0 => {
-                    return Err(malformed(format!("an unknown required block {t:#010x}")));
+                _ if tag != number => {
+                    return Err(malformed(format!("an unknown required block {number}")));
                 }
                 _ => {}
             }

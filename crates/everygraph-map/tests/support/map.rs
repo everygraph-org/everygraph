@@ -327,10 +327,7 @@ pub fn empty_tiles(count: u64) -> Map {
 /// A map of one node in a chain of `depth` regions, each the only child of the one above and
 /// with 63/64 of its radius: most of them fill the one drawn around them.
 pub fn chain(depth: usize) -> Map {
-    let disc = |i: usize| {
-        let r = (0..i).fold(0.5_f32, |r, _| r * (63.0 / 64.0));
-        (0.5, 0.5, r)
-    };
+    let disc = |i: usize| (0.5, 0.5, (0..i).fold(0.5_f32, |r, _| r * (63.0 / 64.0)));
     let kind = |i| {
         if i == 0 {
             RegionKind::Root

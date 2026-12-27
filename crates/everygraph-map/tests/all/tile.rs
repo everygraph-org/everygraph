@@ -15,7 +15,7 @@ use everygraph_oracle::rng::SplitMix64;
 use proptest::prelude::*;
 
 use crate::refused;
-use crate::support::{RULE, random_tile, size, sort_strings};
+use crate::support::{RULE, meets, random_tile, size, sort_strings};
 
 proptest! {
     #![proptest_config(everygraph_oracle::strategies::config(200))]
@@ -256,10 +256,7 @@ fn block_numbers_start_at_1_and_unknown_ones_are_skipped_only_when_optional() {
         b
     };
     assert_eq!(Tile::decode(&with(0x0000_0010)).unwrap(), tile);
-    assert!(matches!(
-        Tile::decode(&with(0x8000_0010)),
-        Err(EgmapError::Malformed(_))
-    ));
+    refused(Tile::decode(&with(0x8000_0010)), "unknown required block");
     // Rows of no byte: the block header ends the payload.
     let mut none = with(0x10);
     none.truncate(bytes.len() + 16);
@@ -268,7 +265,7 @@ fn block_numbers_start_at_1_and_unknown_ones_are_skipped_only_when_optional() {
     // A block number 0, alone after the header.
     let mut zero = bytes[..24].to_vec();
     zero.extend_from_slice(&with(0)[bytes.len()..]);
-    refused(Tile::decode(&zero), "block");
+    refused(Tile::decode(&zero), "do not start at 1");
     // Every other version, an earlier one too, whatever follows it.
     for (at, version) in [(4, 1), (6, 0), (6, 2)] {
         let mut other = bytes[..8].to_vec();
@@ -280,7 +277,7 @@ fn block_numbers_start_at_1_and_unknown_ones_are_skipped_only_when_optional() {
     }
     let mut bare = bytes;
     bare[24 + 3] &= 0x7F;
-    refused(Tile::decode(&bare), "block");
+    refused(Tile::decode(&bare), "lacks its required bit");
 }
 
 #[test]
@@ -330,6 +327,41 @@ fn a_name_and_a_line_are_as_long_as_a_tile_allows() {
     for r in past {
         assert!(matches!(r, Err(EgmapError::Invalid(_))), "{r:?}");
     }
+}
+
+/// Nodes of 2 pixels as close as discs lie, the names of all as long as they may be: a real
+/// tile that is within 2 % of the most that § 3.5 counts.
+#[test]
+fn a_tile_full_of_the_smallest_nodes_is_written_and_read() {
+    let mut tile = Tile::new(3, 3, 4);
+    let pixel = 1.0 / f64::from(256 << 3);
+    // Rows of discs, each shifted by a radius against the one before.
+    for i in 0..5_776 {
+        let (column, row) = (i % 76, i / 76);
+        let x = -4.0 + 4.0 * f64::from(column) + 2.0 * f64::from(row % 2);
+        let y = -2.0 + 2.0 * 3.0_f64.sqrt() * f64::from(row);
+        let at = |tile: u32, v: f64| ((f64::from(tile) * 256.0 + v) * pixel) as f32;
+        let (x, y, r) = (at(3, x), at(4, y), (2.0 * pixel) as f32);
+        if meets((x, y, r), 3, 3, 4) {
+            tile.strings.push(format!("{i:0>128}"));
+            tile.nodes.push(Node {
+                id: i,
+                region: 1,
+                x,
+                y,
+                r,
+                name: tile.nodes.len() as u32,
+                degree: u64::MAX,
+                colour: 4,
+                zmin: 3,
+                z_on: None,
+            });
+        }
+    }
+    assert!(tile.nodes.len() > 4_908, "{}", tile.nodes.len());
+    let bytes = tile.encode().unwrap();
+    assert!(bytes.len() > 819_636, "{}", bytes.len());
+    assert_eq!(Tile::decode(&bytes).unwrap(), tile);
 }
 
 /// The table of § 3.5: the most that a tile holds, from the thresholds of § 3.1 and the

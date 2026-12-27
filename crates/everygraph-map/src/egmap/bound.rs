@@ -143,3 +143,69 @@ const _: () = {
         i += 1;
     }
 };
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::*;
+
+    /// Every figure by hand from the sizes of the types: the table of § 9 has the four parts
+    /// of the sixth peak, and the fourth peak beside it.
+    #[test]
+    fn the_parts_are_those_that_the_specification_adds_up() {
+        let types = [
+            size_of::<Step>(),
+            size_of::<Measure>(),
+            size_of::<Extent>(),
+            size_of::<(String, Layer)>(),
+            size_of::<KnownLayer>(),
+            size_of::<Entry>(),
+            size_of::<Section>(),
+            SKIPPED,
+        ];
+        assert_eq!(types, [56, 104, 72, 48, 168, 32, 56, 40]);
+        // 11 entries and 14 words of 8 bytes, over 5.
+        let trees = [
+            in_tree::<String>(),
+            in_tree::<&str>(),
+            in_tree::<(String, Layer)>(),
+        ];
+        assert_eq!(trees, [76, 58, 128]);
+        let held = ELEMENTS.map(|(text, held)| (text.len(), held));
+        assert_eq!(
+            held,
+            [
+                (7, 67),
+                (13, 56),
+                (23, 83),
+                (57, 152),
+                (42, 40),
+                (33, 240),
+                (99, 316),
+                (131, 460),
+                (16, 129),
+                (53, 315),
+                (4, 25)
+            ]
+        );
+        let (root, steps) = (16_384 + 262_144 * 32, 10_036_371);
+        assert_eq!((ROOT, METADATA, KEYS), (root, steps, 13_456_726));
+        let (all, last) = (255 + 65_536, 16_384);
+        let kept = root + steps + all * (56 + 32);
+        let text = 1 << 20;
+        assert_eq!(
+            PEAKS,
+            [
+                root + 5 * text,
+                root + text + 13_456_726,
+                root + 6 * text + steps,
+                root + text + 2 * steps,
+                kept - last * (56 + 32) + 5 * text,
+                kept + all * 56 + last * (56 + 40),
+                kept + all * 16,
+                kept + all * 58,
+                kept + 2 * last * (76 + 32),
+            ]
+        );
+        assert_eq!((PEAKS[5], PEAKS[3]), (29_488_131, 29_526_310));
+    }
+}

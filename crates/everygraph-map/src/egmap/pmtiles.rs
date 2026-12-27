@@ -70,9 +70,10 @@ pub fn tile_of_id(id: u64) -> Option<(u8, u32, u32)> {
     Some((z, u32::try_from(x).ok()?, u32::try_from(y).ok()?))
 }
 
-/// The number of tiles of zooms `0 .. z`: `(4^z − 1) / 3`.
+/// The number of tiles of zooms `0 .. z`: `(4^z − 1) / 3`, and `4^z` is one more than a
+/// multiple of 3.
 const fn tiles_above(z: u8) -> u64 {
-    ((1_u64 << (2 * z)) - 1) / 3
+    (1_u64 << (2 * z)) / 3
 }
 
 /// A run of bytes in the file.

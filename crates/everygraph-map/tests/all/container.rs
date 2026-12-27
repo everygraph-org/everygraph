@@ -314,8 +314,13 @@ fn an_array_of_an_unknown_element_type_is_skipped_unless_its_name_is_known() {
     refused(open(overlap), "overlap");
 }
 
+/// Regions that are each the only child of the one above and almost all of it: one in seven
+/// is drawn, so no tile holds them all.
 #[test]
-fn a_tree_deeper_than_255_is_refused() {
-    verify(chain(255).write(100)).unwrap();
+fn a_chain_of_255_regions_is_read_and_a_longer_one_refused() {
+    let map = chain(255);
+    verify(map.write(100)).unwrap();
+    let held = map.tiles.iter().map(|t| t.regions.len());
+    assert_eq!(held.max(), Some(32));
     refused(verify(chain(256).write(100)), "255 deep");
 }

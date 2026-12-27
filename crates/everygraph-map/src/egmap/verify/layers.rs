@@ -277,7 +277,7 @@ impl<S: ByteSource> MapReader<S> {
         {
             let whole = r.is_split();
             // Counts of at most the nodes of each: no sum of them wraps.
-            let holds = |all: u64, part: u64| part == all || (part < all && !whole);
+            let holds = |all: u64, part: u64| if whole { part == all } else { part <= all };
             let mut count = 0;
             let mut total = Wide::default();
             let mut ends: Option<(Value, Value)> = None;

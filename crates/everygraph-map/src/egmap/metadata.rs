@@ -968,7 +968,7 @@ impl<'a> At<'a> {
             && out.iter_mut().zip(pairs).all(|(byte, pair)| {
                 let (hi, lo) = (digit(pair[0]), digit(pair[1]));
                 hi.zip(lo).is_some_and(|(hi, lo)| {
-                    *byte = hi << 4 | lo;
+                    *byte = hi * 16 + lo;
                     true
                 })
             });
