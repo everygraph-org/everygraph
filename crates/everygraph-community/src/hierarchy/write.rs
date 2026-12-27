@@ -211,7 +211,7 @@ fn chain<'c>(n: u32, maps: &[&'c [u32]]) -> Result<Vec<DenseRef<'c>>, HierarchyE
             ));
         }
         let mut next = 0_u32;
-        for &x in map {
+        for &x in par::watched(map) {
             if x > next {
                 return Err(HierarchyError::Invalid(
                     "communities: a level is not numbered by smallest node".into(),
@@ -248,7 +248,7 @@ fn numbered<'c>(memory: &Memory, maps: &[DenseRef<'c>]) -> Result<Vec<Level<'c>>
             .whole_mut()
             .sort_unstable_by_key(|&c| (Reverse(size[c as usize]), c));
         let mut new_of = array(memory, "community numbers", count, |_| 0_u32)?;
-        for (r, &c) in old_of.iter().enumerate() {
+        for (r, &c) in par::watched(old_of.iter().enumerate()) {
             new_of[c as usize] = u32::try_from(r).expect("a community");
         }
         levels.push(Level {
