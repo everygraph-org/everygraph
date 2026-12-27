@@ -66,8 +66,10 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
   result. To keep one, work on a copy (`cp --no-preserve=mode`). Scratch goes under
   `$EVERYGRAPH_SCRATCH`, never `/tmp` (it is memory), and goes when the task ends. Leave
   nothing else outside the repository's ignored directories.
-- **What loads a graph, and every gate, runs under a hard memory limit:**
-  `$EVERYGRAPH_MEMORY_LIMIT`, or 16G for a gate, unless the brief says another, by
+- **What loads or makes a graph or a map, a fuzz or a property test of your own, and every
+  gate run under a hard memory limit,** also for a minute: without one, the kernel may end
+  the session of every agent. The limit is `$EVERYGRAPH_MEMORY_LIMIT`, or 16G for a gate,
+  unless the brief says another, by
   `systemd-run --user --scope -p MemoryMax=… -p MemorySwapMax=0 -p OOMPolicy=continue`
   (without the last, one process killed for memory stops the whole scope).
 - Compile through the shared cache (`sccache` as `RUSTC_WRAPPER`) with
