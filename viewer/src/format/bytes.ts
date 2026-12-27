@@ -8,7 +8,7 @@ export class EgmapError extends Error {
 }
 
 /** The one format that this reader reads. */
-export const FORMAT = "0.1";
+export const FORMAT = "0.2";
 
 /** The map is of another format than `FORMAT`, which does not make it a damaged one (§ 8). */
 export class VersionError extends EgmapError {

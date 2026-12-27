@@ -119,14 +119,14 @@ test("leaves fill their part of the file in order, at most two levels deep", () 
   assert.throws(() => readLeaf(directory([10, 60, 1, 0]), full, 1, header), /third level/);
 
   // The last leaf may hold the last id of 64 bits.
-  const last = readRoot(directory([5, 0, 100, 0]), header);
+  const last = readRoot(directory([0, 0, 100, 0]), header);
   const id = 2n ** 64n - 1n;
-  assert.equal(readLeaf(directory([5, 0, 1, 1], [id, 0, 1, 1]), last, 0, header).directory.ids[1], id);
+  assert.equal(readLeaf(directory([0, 0, 1, 1], [id, 0, 1, 1]), last, 0, header).directory.ids[1], id);
 
   for (const [what, ...entries] of [
     ["not at the start", [0, 1, 99, 0]], ["shared bytes", [0, 0, 10, 0], [1, 9, 91, 0]],
     ["past the leaves", [0, 0, 101, 0]], ["no leaf", [0, 0, 50, 1]], ["a run", [0, 0, 100, 0], [1, 0, 1, 2]],
-    ["a tile past the tile data", [0, 0, 100, 0], [1, 1, 50, 1]],
+    ["a tile past the tile data", [0, 0, 100, 0], [1, 1, 50, 1]], ["no tile of zoom 0", [1, 0, 100, 0]],
   ] as const) assert.throws(() => readRoot(directory(...entries), header), EgmapError, what);
 });
 
@@ -140,12 +140,13 @@ test("a map that is cut in its head is not whole, wherever the cut is", async ()
 });
 
 test("a header is read up to its last bounds", () => {
-  const read = (change: { root?: number; size?: number; zooms?: [number, number] }): Header => {
+  const read = (change: { root?: number; size?: number; zooms?: [number, number]; tiles?: bigint }): Header => {
     const bytes = new Uint8Array(127);
     const view = viewOf(bytes);
     bytes.set(new TextEncoder().encode("PMTiles"));
-    const { root = 1, size = 20000, zooms = [0, 0] } = change;
+    const { root = 1, size = 20000, zooms = [0, 0], tiles = 1n } = change;
     [127, root, 0, 1].forEach((v, i) => view.setBigUint64(8 + 8 * i, BigInt(v), true));
+    for (const at of [72, 80, 88]) view.setBigUint64(at, tiles, true);
     bytes.set([3], 7);
     bytes.set([1, 2, 2, 0, ...zooms], 96);
     return readHeader(bytes, size);
@@ -154,8 +155,9 @@ test("a header is read up to its last bounds", () => {
   assert.throws(() => read({ root: 16384 - 126 }), EgmapError);
   assert.equal(read({ root: 500, size: 627 }).root.length, 500);
   assert.throws(() => read({ root: 500, size: 626 }), EgmapError);
-  assert.equal(read({ zooms: [16, 16] }).maxZoom, 16);
-  for (const zooms of [[16, 17], [2, 1]] as [number, number][]) assert.throws(() => read({ zooms }), EgmapError);
+  assert.equal(read({ zooms: [0, 16] }).maxZoom, 16);
+  assert.throws(() => read({ tiles: 0n }), /no tile/);
+  for (const zooms of [[0, 17], [1, 2]] as [number, number][]) assert.throws(() => read({ zooms }), EgmapError);
 });
 
 test("the JSON is what JSON.parse takes, with every integer of 64 bits exact", () => {
@@ -289,5 +291,5 @@ test("a map has the arrays that its nodes, its direction and its lists ask for, 
 
 test("a tile of another version is refused as one, with the version", async () => {
   const map = await openMap(await mapFile("refused-whole-tile-of-another-version.egmap"), 0);
-  await assert.rejects(map.tile(0, 0, 0), (e) => e instanceof VersionError && e.name === "VersionError" && e.found === "0.2");
+  await assert.rejects(map.tile(0, 0, 0), (e) => e instanceof VersionError && e.name === "VersionError" && e.found === "0.3");
 });

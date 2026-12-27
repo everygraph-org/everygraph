@@ -27,7 +27,6 @@ export interface Header {
   readonly leaves: Span;
   readonly tiles: Span;
   readonly tileCount: number;
-  readonly minZoom: number;
   readonly maxZoom: number;
 }
 
@@ -41,7 +40,7 @@ export function readHeader(first: Uint8Array, size: number): Header {
   const byte = (at: number): number => view.getUint8(at);
   const header: Header = {
     root: span(8), metadata: span(24), leaves: span(40), tiles: span(56),
-    tileCount: u64(view, 72), minZoom: byte(100), maxZoom: byte(101),
+    tileCount: u64(view, 72), maxZoom: byte(101),
   };
   const { root } = header;
   need(root.offset === HEADER_BYTES, `header: the root directory must start at ${HEADER_BYTES}`);
@@ -51,11 +50,12 @@ export function readHeader(first: Uint8Array, size: number): Header {
   need(header.metadata.length >= 1, "header: no metadata");
   const counts = [72, 80, 88].map((at) => view.getBigUint64(at, true));
   need(counts.every((n) => n === counts[0]), "header: the counts of tiles, entries and contents differ");
+  need(counts[0]! >= 1n, "header: no tile");
   need(byte(96) === 1, "header: the tiles are not in order (clustered)");
   need(byte(97) === 2 && byte(98) === 2, "header: compression is not gzip");
   need(byte(99) === 0, "header: tile type is not 0");
-  need(header.minZoom <= header.maxZoom && header.maxZoom <= MAX_ZOOM,
-    `header: zooms ${header.minZoom} to ${header.maxZoom}: at most 0 to ${MAX_ZOOM}`);
+  need(byte(100) === 0 && header.maxZoom <= MAX_ZOOM,
+    `header: zooms ${byte(100)} to ${header.maxZoom}, not from 0 to at most ${MAX_ZOOM}`);
   for (const [what, { offset, length }] of [
     ["metadata", header.metadata], ["leaf directories", header.leaves], ["tile data", header.tiles],
   ] as const) need(offset + length <= size, `${what} lies outside the file`);
@@ -120,7 +120,9 @@ export type Found = { readonly tile: Span } | { readonly leaf: number } | null;
 export function readRoot(bytes: Uint8Array, header: Header): Place {
   const what = "root directory";
   const directory = readDirectory(bytes, what);
-  const { runs, offsets, lengths } = directory;
+  const { ids, runs, offsets, lengths } = directory;
+  // Of a leaf entry it is the first id of the leaf.
+  need(ids[0] === 0n, `${what}: a map without the tile of zoom 0`);
   let end = 0;
   for (let i = 0; i < runs.length; i++) {
     need(runs[i]! <= 1, `${what}: an entry repeats a tile`);

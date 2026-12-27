@@ -68,9 +68,9 @@ async function assertItems(map: Source, { names, tiles, arrays }: Items, at: str
 
 /** The whole dump of a map that breaks no rule. */
 async function assertDump(map: Source, dump: { [key: string]: Said }, at: string): Promise<void> {
-  const { nodes, regions, edges, summary, minZoom, maxZoom, tileCount, metadata, arrays, unknown } = map.about;
+  const { nodes, regions, edges, summary, maxZoom, tileCount, metadata, arrays, unknown } = map.about;
   assertSame({ nodes, regions, edges, summary }, dump["info"], `${at} info`);
-  assertSame([minZoom, maxZoom], dump["zooms"], `${at} zooms`);
+  assertSame([0, maxZoom], dump["zooms"], `${at} zooms`);
   assertSame(tileCount, dump["tile_count"], `${at} tile_count`);
   // The kinds of region are in an array, which opening a map does not read.
   const said = (dump["unknown"] as string[]).filter((what) => !what.startsWith("region kind "));
