@@ -213,6 +213,12 @@ def inside(c, p):
     return c[2] <= p[2] and a * a + b * b <= d * d
 
 
+def apart(a, b):
+    # § 3.5: two discs that do not overlap. They may touch.
+    dx, dy, both = a[0] - b[0], a[1] - b[1], a[2] + b[2]
+    return dx * dx + dy * dy >= both * both
+
+
 def size(r, pixels):
     """The least zoom at which the radius `r` is `pixels` or more (§ 3.1), or `PAST`."""
     return next((z for z in range(PAST) if r * 256 * 2 ** z >= pixels), PAST)
@@ -1480,11 +1486,33 @@ def absent(m, tiles):
     return out
 
 
+def check_apart(t, tile, par, depth):
+    """Two entities of a tile do not overlap, unless one is in the other, and each is in the covering
+    region (§ 3.6)."""
+    def within(g, outer):
+        while depth[g] > depth[outer]:
+            g = par[g]
+        return g == outer
+
+    # Each disc with its region, and whether it is that of a node.
+    discs = [(disc(g[1:4], ""), g[0], False) for g in t["regions"]]
+    discs += [(disc(v[2:5], ""), v[1], True) for v in t["nodes"]]
+    need(all(within(g, t["cover"]) for _, g, _ in discs), f"{tile} holds what is not in its covering region")
+    discs.sort(key=lambda d: d[0][0] - d[0][2])
+    for i, (a, g, node) in enumerate(discs):
+        for b, h, other in discs[i + 1:]:
+            if b[0] - b[2] > a[0] + a[2]:
+                break
+            held = not node and within(h, g) or not other and within(g, h)
+            need(held or apart(a, b), f"{tile} has two discs that overlap")
+
+
 def check_tiles(m, tiles, vals, own, depth):
     """What ties the tiles to the arrays and to each other (§ 3.6), but for the places and the
     degrees of the nodes."""
     par, kind, nn, discs = vals["regions.parent"], vals["regions.kind"], vals["regions.nodes"], discs_of(vals)
     nested, zoom = m.metadata.layout == "nested-discs", m.metadata.said["zoom"]
+    need(not nested or min(zoom["region_px"], zoom["node_px"]) >= 1, "the map draws discs of less than a pixel")
     first, opened = drawing(m, vals)
     top, grey = [0], [False]
     for i, p in enumerate(par[1:], 1):
@@ -1558,6 +1586,8 @@ def check_tiles(m, tiles, vals, own, depth):
         need(z == 0 or any(g[8] == z for g in t["regions"]) or z in drawn.values()
              or any(begins(z_on) == z for its in lines.values() for _, z_on in its),
              f"nothing begins in {tile}: it is not in a map")
+        if nested:
+            check_apart(t, tile, par, depth)
 
     for i, z in enumerate(first if nested else ()):
         need(z == PAST or i in regions, f"region {i} is drawn, and is in no tile")

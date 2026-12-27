@@ -25,6 +25,12 @@
 //! one source keeps no pairs: the nodes it reaches each way are a node set. So a run
 //! needs no room for pairs, and more room makes fewer, larger rounds.
 //!
+//! **The rest.** Once the largest component is found, few nodes are left on most graphs,
+//! and each round still looks at all. When the nodes left and their entries are a quarter
+//! of the graph or less, they are copied and one thread finds their components by
+//! Tarjan's algorithm (1972), as Multistep does (Slota, Rajamanickam and Madduri, IPDPS
+//! 2014). A copy that does not fit in the budget is not made, and the rounds go on.
+//!
 //! **Labels.** A part is a sum of hashes over the sets, so it does not depend on the
 //! order of inserts; parts that collide cost work only, never a wrong answer. A node
 //! joins its source in a union-find whose roots are the smallest node of their tree, so
@@ -39,8 +45,8 @@ use everygraph_core::rng::{Purpose, below, draw, mix64};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, par, usize_of};
 
 use crate::edge_map::{
-    EdgeMap, Error, Frontier, Node, NodeCells, NodeSet, Reduce, Row, Source, ix, one_segment,
-    one_segment_mut,
+    EdgeMap, Error, Frontier, Node, NodeCells, NodeList, NodeSet, Reduce, Row, Source, ix,
+    one_segment, one_segment_mut,
 };
 use crate::traversal::{self, Bfs, UNREACHED};
 
@@ -52,6 +58,10 @@ const GRAIN: NonZeroUsize = NonZeroUsize::new(1 << 14).expect("non-zero");
 
 /// The seed of the order of sources. Labels do not depend on it.
 const SEED: u64 = 0;
+
+/// The rest is finished by one thread when it is at most the graph over this (module
+/// documentation). A half is as fast, but its copy may be twice as large (FINDINGS § K).
+const REST: u64 = 4;
 
 /// Fewest slots of a set of pairs.
 const MIN_SLOTS: usize = 1 << 10;
@@ -363,9 +373,9 @@ pub fn scc<'g, S: Source>(
     let mut frontier = Frontier::new(out, memory)?;
     let mut seen = [out.node_set(memory)?, out.node_set(memory)?];
     for b in 0..=64 {
-        let (taken, left) = out.vertices((), |count: &mut (u64, u64), (), _, v, _| {
+        let (taken, left) = out.vertices((), |count: &mut (u64, u64), (), _, v, degree| {
             if !state.done.contains(v) {
-                count.1 += 1;
+                count.1 += 1 + u64::from(degree);
                 if batch_of[v] == b {
                     batch.insert(v);
                     count.0 += 1;
@@ -377,6 +387,16 @@ pub fn scc<'g, S: Source>(
         }
         if taken == 0 {
             continue;
+        }
+        if left <= (u64::from(n) + out.source().entries()) / REST {
+            match rest(out, &state, &mut seen[0], &mut sources, memory) {
+                // This round makes the rest smaller, before the next try.
+                Err(Error::Memory(_)) => {}
+                found => {
+                    found?;
+                    break;
+                }
+            }
         }
         batch.drain_into(&mut sources)?;
         let lists = Lists { out, inn };
@@ -390,6 +410,119 @@ pub fn scc<'g, S: Source>(
     }
     state.parent.flatten();
     Ok(state.parent.into_ids())
+}
+
+/// The components of the nodes not done, by Tarjan's algorithm on a copy of their lists
+/// that keeps the entries inside one part. All that it holds is reserved before it reads a
+/// list, and it changes the state after its last read, so an error leaves the state as it
+/// was. `set` is empty before and after, and `nodes` is written over.
+fn rest<'g, S: Source>(
+    out: &EdgeMap<'_, 'g, S>,
+    state: &State<'g>,
+    set: &mut NodeSet<'g>,
+    nodes: &mut NodeList<'g>,
+    memory: &Memory,
+) -> Result<(), Error> {
+    const NONE: u32 = u32::MAX;
+    out.vertices((), |(): &mut (), (), _, v, _| {
+        if !state.done.contains(v) {
+            set.insert(v);
+        }
+    })?;
+    set.drain_into(nodes)?;
+    let nodes = nodes.as_slice()?;
+    let k = nodes.len();
+    // The place of each node in the rest, by which the copy names it.
+    let places = NodeArray::try_from_fn(memory, PAIRS, usize_of(out.nodes()), |_| {
+        AtomicU32::new(NONE)
+    })?;
+    let place = out.per_node(one_segment(&places)?)?;
+    // Node `i` has room for its whole list from `starts[i]`, and copies up to `ends[i]`.
+    let mut starts = NodeArray::try_from_fn(memory, PAIRS, k, |_| 0_u64)?;
+    let starts = one_segment_mut(&mut starts)?;
+    let mut entries = 0;
+    for (start, &v) in par::watched(starts.iter_mut().zip(nodes)) {
+        *start = entries;
+        entries += u64::from(out.degree(v));
+    }
+    let starts = &*starts;
+    let mut ends = NodeArray::try_from_fn(memory, PAIRS, k, |_| AtomicU64::new(0))?;
+    let copy = NodeArray::try_from_fn(memory, PAIRS, ix(entries), |_| AtomicU32::new(0))?;
+    // The least index each node reaches, 0 before its visit and `NONE` once its component
+    // is found; the nodes visited of components not found; and the nodes on the path from
+    // the root, with their index. Their lists are read from the end.
+    let mut low = NodeArray::try_from_fn(memory, PAIRS, k, |_| 0_u32)?;
+    let mut open = NodeArray::try_from_fn(memory, PAIRS, k, |_| 0_u32)?;
+    let mut path = NodeArray::try_from_fn(memory, PAIRS, k, |_| (0_u32, 0_u32))?;
+    let low = one_segment_mut(&mut low)?;
+    let open = one_segment_mut(&mut open)?;
+    let path = one_segment_mut(&mut path)?;
+    par::for_each_range(k, GRAIN, |r| {
+        for (i, &v) in (0..).skip(r.start).zip(&nodes[r]) {
+            place[v].store(i, Relaxed);
+            set.insert(v);
+        }
+    });
+    {
+        let (ends, copy) = (one_segment(&ends)?, one_segment(&copy)?);
+        let part = |v: Node<'g>| state.part[v.index()].load(Relaxed);
+        let read = out.frontier_set(set, k as u64, |(): &mut (), row, _| {
+            let i = usize_of(place[row.node].load(Relaxed));
+            let mut at = starts[i];
+            for &u in row.list {
+                let to = place[u].load(Relaxed);
+                if to != NONE && part(u) == part(row.node) {
+                    copy[ix(at)].store(to, Relaxed);
+                    at += 1;
+                }
+            }
+            ends[i].store(at, Relaxed);
+        });
+        read.inspect_err(|_| set.clear())?;
+    }
+    let (copy, ends) = (one_segment(&copy)?, one_segment_mut(&mut ends)?);
+    let (mut visited, mut opened, mut deep) = (0, 0, 0);
+    for root in (0..).take(k) {
+        let mut visit = (low[usize_of(root)] == 0).then_some(root);
+        loop {
+            if let Some(v) = visit.take() {
+                visited += 1;
+                low[usize_of(v)] = visited;
+                (open[opened], path[deep]) = (v, (v, visited));
+                (opened, deep) = (opened + 1, deep + 1);
+                par::worked(1 + *ends[usize_of(v)].get_mut() - starts[usize_of(v)]);
+            }
+            let Some(&(v, index)) = path[..deep].last() else {
+                break;
+            };
+            let v = usize_of(v);
+            let end = ends[v].get_mut();
+            if *end > starts[v] {
+                *end -= 1;
+                let u = copy[ix(*end)].load(Relaxed);
+                if low[usize_of(u)] == 0 {
+                    visit = Some(u);
+                } else {
+                    low[v] = low[v].min(low[usize_of(u)]);
+                }
+                continue;
+            }
+            deep -= 1;
+            if let Some(&(before, _)) = path[..deep].last() {
+                let before = usize_of(before);
+                low[before] = low[before].min(low[v]);
+            }
+            if low[v] == index {
+                while low[v] != NONE {
+                    opened -= 1;
+                    let u = usize_of(open[opened]);
+                    low[u] = NONE;
+                    state.join(nodes[u], nodes[v]);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The out-lists and the in-lists of the graph.
@@ -608,9 +741,98 @@ fn reach<'g, S: Source>(
 mod tests {
     use std::sync::Arc;
 
+    use everygraph_core::Budget;
     use everygraph_core::par::{Stopped, Watch};
 
     use super::*;
+    use crate::edge_map::{Raw, Settings};
+
+    /// A rest that does not fit is refused before a list is read, whichever of its arrays
+    /// is the first without room, and leaves the set empty and the state as it was; one that
+    /// fits reads each list once.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "safe code; Miri checks the unsafe code, which the framework tests reach"
+    )]
+    fn a_rest_that_does_not_fit_reads_no_list() {
+        // Cycles of 3 nodes, each with an arc to the next.
+        let n = 300_u32;
+        let mut targets = Vec::new();
+        let mut offsets = vec![0_u64];
+        for v in 0..n {
+            targets.push(if v % 3 == 2 { v - 2 } else { v + 1 });
+            targets.extend((v % 3 == 0 && v + 3 < n).then_some(v + 3));
+            offsets.push(targets.len() as u64);
+        }
+        let csr = Raw::new(&offsets, &targets).unwrap();
+        let large = Memory::unlimited();
+        let run = |bytes: u64| {
+            EdgeMap::with(&csr, &large, Settings::default(), |out| {
+                let mut state = State {
+                    part: NodeArray::try_from_fn(&large, "parts", 300, |_| AtomicU64::new(0))
+                        .unwrap(),
+                    done: out.node_set(&large).unwrap(),
+                    parent: out.node_cells(&large).unwrap(),
+                };
+                let mut set = out.node_set(&large).unwrap();
+                let memory = Memory::from(Arc::new(Budget::new(bytes)));
+                let mut nodes = out.node_list(&large).unwrap();
+                let found = rest(&out, &state, &mut set, &mut nodes, &memory);
+                assert_eq!(set.sum(|_| 1), 0, "{bytes} B leave the set with nodes");
+                let (read, done) = (out.work().entries, state.done.sum(|_| 1));
+                match found {
+                    Ok(()) => {
+                        state.parent.flatten();
+                        let labels = state.parent.into_ids();
+                        assert!((0..n).all(|v| labels[ix(v.into())].load(Relaxed) == v / 3 * 3));
+                        assert_eq!((read, done), (targets.len() as u64, u64::from(n)));
+                        true
+                    }
+                    Err(e) => {
+                        assert!(matches!(e, Error::Memory(_)), "{e}");
+                        assert_eq!((read, done), (0, 0), "{bytes} B");
+                        false
+                    }
+                }
+            })
+        };
+        // 40 bytes a node and 4 an entry; the reservations may be longer.
+        let all = 40 * u64::from(n) + 4 * targets.len() as u64;
+        let fits: Vec<bool> = (0..2 * all).step_by(64).map(run).collect();
+        assert!(fits.is_sorted() && !fits[0] && fits[fits.len() - 1]);
+    }
+
+    /// The tasks of a large set may not fit once the copy does: no list is read, and the set
+    /// is empty for the rounds that go on.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "safe code; Miri checks the unsafe code, which the framework tests reach"
+    )]
+    fn a_rest_whose_tasks_do_not_fit_leaves_the_set_empty() {
+        // More than 1,024 marked words, which a pass cuts into tasks.
+        let n = 64 * 2048;
+        let offsets: Vec<u64> = (0..=n).map(|_| 0).collect();
+        let csr = Raw::new(&offsets, &[]).unwrap();
+        let large = Memory::unlimited();
+        EdgeMap::with(&csr, &large, Settings::default(), |out| {
+            let measured = Arc::new(Budget::unlimited());
+            drop(out.node_set(&Memory::from(Arc::clone(&measured))).unwrap());
+            let own = Memory::from(Arc::new(Budget::new(measured.peak())));
+            let mut set = out.node_set(&own).unwrap();
+            let state = State {
+                part: NodeArray::try_from_fn(&large, "parts", ix(n), |_| AtomicU64::new(0))
+                    .unwrap(),
+                done: out.node_set(&large).unwrap(),
+                parent: out.node_cells(&large).unwrap(),
+            };
+            let mut nodes = out.node_list(&large).unwrap();
+            let e = rest(&out, &state, &mut set, &mut nodes, &large).unwrap_err();
+            assert!(matches!(e, Error::Memory(_)), "{e}");
+            assert_eq!(set.sum(|_| 1), 0);
+        });
+    }
 
     /// What a node's pairs make a body do is not bounded by its entries: a search of them
     /// ends soon after a stop, whichever way it goes through them.

@@ -29,6 +29,9 @@ use crate::build::{
 };
 use crate::ids::{Dictionary, DictionaryError};
 
+/// The sections of the out-adjacency, in the order of [`Lists::names`].
+const OUT: [&str; 4] = [OUT_INDEX, OUT_DATA, OUT_EVENTS, OUT_STATS];
+
 /// Why a graph file cannot be opened.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -128,10 +131,8 @@ impl Lists {
         })
     }
 
-    /// The statistics of this adjacency, under `memory`. A record this reader cannot
-    /// use (another kind, version or length, or counted from other sections) is
-    /// ignored: the section is optional, and its degree counts come from the index
-    /// (`docs/spec/eg-adjacency.md` § 3.3).
+    /// The statistics of this adjacency, under `memory`: its [`record`], or the degree
+    /// counts from the index.
     fn stats<S: ByteSource>(
         &self,
         file: &Container<S>,
@@ -139,27 +140,7 @@ impl Lists {
     ) -> Result<Stats, OpenError> {
         let mut held = Reservation::empty(memory, "adjacency statistics", MemoryKind::Anonymous);
         let index = &self.index;
-        let read = match file.get(self.names[3]) {
-            Some(entry)
-                if entry.kind == Kind::ADJACENCY_STATS && entry.len <= widen(MAX_SECTION_BYTES) =>
-            {
-                // Read on the stack: the heap a record read takes is the entries per
-                // range the profile keeps.
-                let mut buf = [0; MAX_SECTION_BYTES];
-                let bytes = &mut buf[..usize::try_from(entry.len).unwrap_or(0)];
-                file.source()
-                    .read_at(entry.offset, bytes)
-                    .map_err(OpenError::Read)?;
-                held.try_grow(widen(DegreeProfile::heap_bytes_for(index.nodes())))
-                    .map_err(OpenError::Budget)?;
-                let hash = |name| file.get(name).map_or([0; 32], |e| e.hash);
-                let binding = AdjacencyStats::binding(&hash(self.names[0]), &hash(self.names[1]));
-                AdjacencyStats::parse(bytes, index, &binding)
-                    .map_err(|e| corrupt(self.names[3], e))?
-            }
-            _ => None,
-        };
-        let (profile, lists, in_lists) = match read {
+        let (profile, lists, in_lists) = match record(file, index, self.names, &mut held)? {
             Some(read) => {
                 let (degrees, lists, in_lists) = read.into_parts();
                 (degrees, Some(lists), in_lists)
@@ -179,6 +160,48 @@ impl Lists {
             held,
         })
     }
+}
+
+/// The `.stats` record of the out-adjacency of `file`, whose index is `index`, with what it
+/// holds on the heap in `held`; `None` for a file without one that this reader can use
+/// (another kind, version or length, or counted from other sections): the section is
+/// optional (`docs/spec/eg-adjacency.md` § 3.3).
+///
+/// # Errors
+///
+/// As [`Graph::stats`].
+pub fn out_record<S: ByteSource>(
+    file: &Container<S>,
+    index: &AdjacencyIndex,
+    held: &mut Reservation,
+) -> Result<Option<AdjacencyStats>, OpenError> {
+    record(file, index, OUT, held)
+}
+
+/// [`out_record`] of the adjacency whose sections `names` gives.
+fn record<S: ByteSource>(
+    file: &Container<S>,
+    index: &AdjacencyIndex,
+    [index_name, data, _, stats]: [&'static str; 4],
+    held: &mut Reservation,
+) -> Result<Option<AdjacencyStats>, OpenError> {
+    let Some(entry) = file.get(stats).filter(|entry| {
+        entry.kind == Kind::ADJACENCY_STATS && entry.len <= widen(MAX_SECTION_BYTES)
+    }) else {
+        return Ok(None);
+    };
+    // Read on the stack: the heap a record read takes is the entries per range the profile
+    // keeps.
+    let mut buf = [0; MAX_SECTION_BYTES];
+    let bytes = &mut buf[..usize::try_from(entry.len).unwrap_or(0)];
+    file.source()
+        .read_at(entry.offset, bytes)
+        .map_err(OpenError::Read)?;
+    held.try_grow(widen(DegreeProfile::heap_bytes_for(index.nodes())))
+        .map_err(OpenError::Budget)?;
+    let hash = |name| file.get(name).map_or([0; 32], |e| e.hash);
+    let binding = AdjacencyStats::binding(&hash(index_name), &hash(data));
+    AdjacencyStats::parse(bytes, index, &binding).map_err(|e| corrupt(stats, e))
 }
 
 /// The statistics of one adjacency of a graph file ([`Graph::stats`]).
@@ -255,7 +278,7 @@ impl<S: ByteSource + Sync> Graph<S> {
             .parse()
             .map_err(|_| corrupt(PROVENANCE, "counts.edges is not a count"))?;
         let (out, inn) = par::in_call(|| {
-            let out = Lists::open(&file, [OUT_INDEX, OUT_DATA, OUT_EVENTS, OUT_STATS], memory)?;
+            let out = Lists::open(&file, OUT, memory)?;
             let inn = match file.get(IN_INDEX) {
                 Some(_) => Some(Lists::open(
                     &file,

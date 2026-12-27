@@ -12,11 +12,15 @@
 //! the contract, dates, budgets as typed and the wrapping of text are tables of the
 //! contract's own cases.
 
+use everygraph_engine::Listed;
+use everygraph_host::message::not_converged;
+use everygraph_host::render::Surface;
 use everygraph_host::text::{
-    age, count, counted, date, duration, figure, parse_size, phase_detail, phrase, printable,
-    rough_count, rough_size, size, timestamp, typed, wrap,
+    PHASE_DETAIL, age, count, counted, date, duration, figure, parse_size, phase_detail, phrase,
+    printable, rough_count, rough_size, size, timestamp, typed, wrap,
 };
-use everygraph_kernels::result::{Fact, FactType};
+use everygraph_kernels::operation::Value;
+use everygraph_kernels::result::{Fact, FactSpec, FactType};
 
 const UNITS: [&str; 5] = ["B", "kB", "MB", "GB", "TB"];
 
@@ -266,7 +270,7 @@ fn the_phase_line_of_every_operation_fits_80_columns() {
                     FactType::Bool => Fact::Bool(true),
                 })
                 .collect();
-            let detail = phase_detail(listed.facts.iter().zip(facts), " · ");
+            let detail = phase_detail(listed.facts.iter().zip(facts), None, " · ");
             let line = format!(
                 "  {:<13}{}  {detail:<32}  {:>11}",
                 listed.entry.name,
@@ -281,6 +285,109 @@ fn the_phase_line_of_every_operation_fits_80_columns() {
                 listed.entry.name
             );
         }
+    }
+}
+
+/// Every operation that declares `converged` says that a run did not converge, in the line
+/// of its phase, at any number of iterations, and in a warning that has an option to go
+/// further and says the same on both surfaces; a run that converged, or whose operation
+/// does not say, has neither (`docs/ux-contract.md` § 4.1, § 6.2).
+#[test]
+fn every_operation_that_declares_converged_says_when_it_did_not() {
+    let listing = everygraph_engine::listing();
+    let declares = |l: &Listed| l.facts.iter().any(|f| f.name == "converged");
+    // A flag selects an entry of its own, which would need a call of its own here.
+    let flags = listing.iter().flat_map(|l| &l.flags);
+    assert_eq!(flags.filter(|(_, l)| declares(l)).count(), 0);
+    let mut checked = 0;
+    for listed in &listing {
+        let call = everygraph_engine::call(listed.entry.name, []);
+        let run = |converged, n| {
+            listed.facts.iter().map(move |f| {
+                let value = match f.ty {
+                    FactType::Bool => Fact::Bool(converged),
+                    FactType::Count => Fact::Count(n),
+                    FactType::Real => Fact::Real(0.5),
+                };
+                (f, value)
+            })
+        };
+        for n in [0, 1, 100, u64::from(u32::MAX), u64::MAX] {
+            let tol = Some(1e-6);
+            let detail = phase_detail(run(false, n), tol, " · ");
+            assert_eq!(
+                detail.contains("not converged"),
+                declares(listed),
+                "{detail}"
+            );
+            assert!(detail.chars().count() <= PHASE_DETAIL, "{detail}");
+            assert!(!phase_detail(run(true, n), tol, " · ").contains("converged"));
+            // A tolerance of 0 asks for a number of iterations.
+            let detail = phase_detail(run(false, n), Some(0.0), " · ");
+            assert!(!detail.contains("converged"), "{detail}");
+            assert!(detail.chars().count() <= PHASE_DETAIL, "{detail}");
+            // The words go where the count needs the room.
+            assert_eq!(detail.contains("as asked"), n <= 100 && declares(listed));
+        }
+        for surface in [Surface::Command, Surface::Python] {
+            // One that has no default call has nodes to give, and no `converged`.
+            let Ok(call) = &call else {
+                assert!(!declares(listed), "{}", listed.entry.name);
+                continue;
+            };
+            assert!(not_converged(surface, call, run(true, 100)).is_none());
+            let warning = not_converged(surface, call, run(false, 100));
+            assert_eq!(warning.is_some(), declares(listed), "{}", listed.entry.name);
+            let Some(warning) = warning else { continue };
+            let what = format!("{}: 100 iterations, not converged.", listed.entry.name);
+            assert!(warning.headline.starts_with(&what), "{}", warning.headline);
+            match surface {
+                Surface::Command => {
+                    assert!(!warning.ways.is_empty() && !warning.why.is_empty());
+                    for way in &warning.ways {
+                        assert!(way.command.starts_with("--"), "{}", way.command);
+                    }
+                }
+                Surface::Python => {
+                    assert!(warning.headline.contains("Ways forward: max_iter="));
+                    assert!(!warning.headline.contains("--"), "{}", warning.headline);
+                }
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked >= 2, "no operation declares `converged`");
+}
+
+/// The ways forward of a run that did not converge are values of its own call: more than it
+/// had, no less than the default, and none that would change nothing.
+#[test]
+fn the_ways_to_go_further_follow_the_call() {
+    for (max_iter, tol, ways) in [
+        (100, 1e-6, &["--max-iter 1000", "--tol 0.00001"][..]),
+        (3, 1e-6, &["--max-iter 100", "--tol 0.00001"]),
+        (200, 3e-9, &["--max-iter 2000", "--tol 0.000001"]),
+        (u32::MAX, 0.5, &["--tol 5"]),
+    ] {
+        let given = [
+            ("max_iter", Value::Count(max_iter)),
+            ("tol", Value::Real(tol)),
+        ];
+        let call = everygraph_engine::call("pagerank", given).unwrap();
+        let facts = [(
+            &FactSpec::new("converged", FactType::Bool, ""),
+            Fact::Bool(false),
+        )];
+        let warning = not_converged(Surface::Command, &call, facts).unwrap();
+        assert_eq!(warning.headline, "pagerank: not converged.");
+        let said: Vec<&str> = warning.ways.iter().map(|w| w.command.as_str()).collect();
+        assert_eq!(said, ways, "{max_iter} {tol}");
+    }
+    // A tolerance of 0 asks for a number of iterations: they ran, and nothing is wrong.
+    let call = everygraph_engine::call("pagerank", [("tol", Value::Real(0.0))]).unwrap();
+    let spec = FactSpec::new("converged", FactType::Bool, "");
+    for surface in [Surface::Command, Surface::Python] {
+        assert!(not_converged(surface, &call, [(&spec, Fact::Bool(false))]).is_none());
     }
 }
 
@@ -317,7 +424,7 @@ fn communities_say_their_modularity_and_what_fits_their_phase_line() {
         (5, 0.4, "5 communities · modularity 0.400"),
     ] {
         assert_eq!(
-            phase_detail(facts(communities, modularity, 3), " · "),
+            phase_detail(facts(communities, modularity, 3), None, " · "),
             detail
         );
     }

@@ -618,6 +618,7 @@ class Graph(Operations):
         unkept = info.pop("unkept", None)
         cached = info.pop("cached", False)
         detail = info.pop("detail")
+        unconverged = info.pop("unconverged")
         estimate = info.pop("estimate")
         info["run"] = json.loads(info["run"])
         if unkept is not None:
@@ -632,6 +633,8 @@ class Graph(Operations):
                       estimate=estimate)
         if progress is True and (events.long or cached):
             say(_native.phase_line(operation, detail, None if cached else took))
+        if unconverged is not None:
+            warnings.warn(unconverged, _errors.ConvergenceWarning, stacklevel=4)
         last = None if kept or cached or not self.file else \
             f"not kept in {self.file.name}: the next call computes it again"
         return Table(table, meta, order, last=last)

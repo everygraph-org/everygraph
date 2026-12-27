@@ -49,7 +49,8 @@ use everygraph_format::identity;
 use everygraph_format::verify::{Depth, Problem, verify};
 use everygraph_io::faults::{FaultPlan, Faulty};
 use everygraph_kernels::edge_map::{Error, Settings, block_nodes};
-use everygraph_oracle::corpus::{PYTHON_MAX_NODES, Tier, entries};
+use everygraph_oracle::corpus::{PYTHON_MAX_NODES, Tier, specs};
+use everygraph_oracle::generators::generate;
 use everygraph_oracle::graph::{Duplicates, Graph, SelfLoops, Semantics};
 use everygraph_oracle::projection::Projection;
 use everygraph_oracle::tier::tier;
@@ -547,8 +548,8 @@ fn deep() -> MapOptions {
 fn a_recount_of_the_rows_agrees_on_every_oracle_graph() {
     let tier = tier().pick(Tier::Ci, Tier::Nightly, Tier::Nightly);
     let mut cases = Vec::new();
-    for (i, e) in entries(tier).iter().enumerate() {
-        let g = &e.graph;
+    for (i, g) in specs(tier).iter().map(generate).enumerate() {
+        let g = &g;
         // A graph without nodes has no map tree.
         if g.n == 0 || g.n > PYTHON_MAX_NODES {
             continue;

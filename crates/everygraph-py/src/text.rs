@@ -207,8 +207,9 @@ pub(crate) fn message(
     machine: Option<u64>,
 ) -> PyResult<String> {
     let f = json(fields)?;
-    // An input that is refused has its document from where its error was met.
-    if let ("InvalidInput", Some(document)) = (class, f["document"].as_str()) {
+    // An error that brings its document has it from where it was met; a plan's refusal is
+    // worded here.
+    if let (false, Some(document)) = (class == "Refusal", f["document"].as_str()) {
         return Ok(document.to_owned());
     }
     let text = |key: &str| f[key].as_str().unwrap_or_default().to_owned();

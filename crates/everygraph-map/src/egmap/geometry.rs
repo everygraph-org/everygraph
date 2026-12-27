@@ -122,6 +122,16 @@ pub(crate) fn inside(disc: Disc, outer: Disc) -> bool {
     r <= pr && dx * dx + dy * dy <= (pr - r) * (pr - r)
 }
 
+/// Whether two discs do not overlap; they may touch (§ 3.5).
+pub(super) fn apart(a: Disc, b: Disc) -> bool {
+    let (dx, dy) = (
+        f64::from(a.0) - f64::from(b.0),
+        f64::from(a.1) - f64::from(b.1),
+    );
+    let both = f64::from(a.2) + f64::from(b.2);
+    dx * dx + dy * dy >= both * both
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

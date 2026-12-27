@@ -31,6 +31,7 @@ use everygraph_kernels::pagerank::{
 };
 use everygraph_kernels::sssp::{self, Sssp, sssp};
 use everygraph_kernels::traversal::{BATCH, Bfs, UNREACHED, bfs, multi_bfs};
+use everygraph_kernels::weights::Weights;
 use everygraph_oracle::rng::SplitMix64;
 
 /// Lists in node order with one weight per entry.
@@ -218,21 +219,25 @@ impl Read {
     }
 }
 
+/// A column without a bad value.
+fn checked(values: &[f64]) -> Weights<'_> {
+    Weights::check(values).unwrap()
+}
+
 /// `PageRank` of a graph's lists, to convergence, as `f64`s.
 fn ranks(g: &G, weighted: bool, personalize: Option<&[u32]>) -> Vec<f64> {
     let memory = Memory::unlimited();
-    let w = |l: &Lists| weighted.then_some(&l.weight[..]).map(<[f64]>::to_vec);
-    let (w_out, w_in) = (w(&g.out), w(&g.inn));
+    let [w_out, w_in] = [&g.out, &g.inn].map(|l| weighted.then(|| checked(&l.weight)));
     EdgeMap::with_pair(
         &g.out.csr(),
         &g.inn.csr(),
         &memory,
         Settings::default(),
         |po, pi| {
-            let s = strength(&po, w_out.as_deref(), g.directed, &memory).unwrap();
+            let s = strength(&po, w_out, g.directed, &memory).unwrap();
             let graph = PullLists {
                 lists: &pi,
-                weights: w_in.as_deref(),
+                weights: w_in,
                 directed: g.directed,
             };
             let p = PageRank {
@@ -355,7 +360,7 @@ fn eigen(g: &G, read: Read) -> Vec<f64> {
         EdgeMap::with(inn, &memory, read.settings(), |pi| {
             let graph = PullLists {
                 lists: &pi,
-                weights: Some(&g.inn.weight),
+                weights: Some(checked(&g.inn.weight)),
                 directed: g.directed,
             };
             let p = Eigenvector {
@@ -386,7 +391,14 @@ fn traversals(g: &G, source: u32, read: Read) -> Traversals {
         EdgeMap::with_pair(out, inn, &memory, read.settings(), |po, pi| {
             par::with_threads(read.threads(), || {
                 let hops = bfs(&po, Some(&pi), source, &Bfs::default(), &memory).unwrap();
-                let d = sssp(&po, &g.out.weight, source, &Sssp::default(), &memory).unwrap();
+                let d = sssp(
+                    &po,
+                    checked(&g.out.weight),
+                    source,
+                    &Sssp::default(),
+                    &memory,
+                )
+                .unwrap();
                 Traversals {
                     depth: values(hops.distance),
                     sssp: (0..g.n)
@@ -442,7 +454,7 @@ fn sssp_equals_dijkstra_for_every_bucket_width() {
             assert!(rule > 0.0 && rule.is_finite());
             for width in [None, Some(1e-12), Some(rule / 8.0), Some(1e12)] {
                 let p = Sssp { delta: width };
-                let d = sssp(&plan, &g.out.weight, 0, &p, &memory).unwrap();
+                let d = sssp(&plan, checked(&g.out.weight), 0, &p, &memory).unwrap();
                 let got: Vec<f64> = (0..g.n)
                     .map(|v| d.get(v).unwrap_or(f64::INFINITY))
                     .collect();
@@ -632,35 +644,22 @@ fn bad_weights_and_arguments_are_refused() {
             directed: true,
         };
         let s = vec![1.0; 50];
-        let rank = |weights: Option<&[f64]>, s: &[f64], p: &PageRank<'_>| {
-            let g = PullLists {
-                lists: &plan,
-                weights,
-                directed: true,
-            };
-            pagerank::pagerank::<_, f64>(&g, s, p, &memory).map(drop)
+        let rank = |s: &[f64], p: &PageRank<'_>| {
+            pagerank::pagerank::<_, f64>(&unweighted, s, p, &memory).map(drop)
         };
         let mut cases: Vec<Refusal> = Vec::new();
         for bad in [-1.0, f64::NAN, f64::INFINITY] {
             let mut w = g.out.weight.clone();
             w[17] = bad;
-            let strength = strength(&plan, Some(&w), true, &memory).map(drop);
-            let pr = rank(Some(&w), &s, &PageRank::default());
-            let sssp = sssp(&plan, &w, 0, &Sssp::default(), &memory).map(drop);
-            cases.push((format!("strength, weight {bad}"), strength, weight));
-            cases.push((format!("pagerank, weight {bad}"), pr, weight));
-            cases.push((format!("sssp, weight {bad}"), sssp, weight));
+            let refused = Weights::check(&w).map(drop);
+            cases.push((format!("weight {bad}"), refused, weight));
         }
         for seeds in [&[][..], &[50]] {
             let p = PageRank {
                 personalize: Some(seeds),
                 ..PageRank::default()
             };
-            cases.push((
-                format!("pagerank, seeds {seeds:?}"),
-                rank(None, &s, &p),
-                argument,
-            ));
+            cases.push((format!("pagerank, seeds {seeds:?}"), rank(&s, &p), argument));
         }
         for tol in [f64::NAN, -1e-9] {
             let p = PageRank {
@@ -669,13 +668,20 @@ fn bad_weights_and_arguments_are_refused() {
             };
             let e = Eigenvector { tol, max_iter: 10 };
             let eigen = eigenvector(&unweighted, &e, &memory).map(drop);
-            cases.push((format!("pagerank, tol {tol}"), rank(None, &s, &p), argument));
+            cases.push((format!("pagerank, tol {tol}"), rank(&s, &p), argument));
             cases.push((format!("eigenvector, tol {tol}"), eigen, argument));
         }
-        let fewer = rank(None, &s[..49], &PageRank::default());
+        let fewer = rank(&s[..49], &PageRank::default());
         let bfs = bfs(&plan, None, 50, &Bfs::default(), &memory).map(drop);
         let multi = multi_bfs(&plan, &[0, 50], None, &memory).map(drop);
-        let short = sssp(&plan, &g.out.weight[1..], 0, &Sssp::default(), &memory).map(drop);
+        let short = sssp(
+            &plan,
+            checked(&g.out.weight[1..]),
+            0,
+            &Sssp::default(),
+            &memory,
+        )
+        .map(drop);
         cases.push(("pagerank, 49 strengths".into(), fewer, invalid));
         cases.push(("bfs from node 50".into(), bfs, argument));
         cases.push(("multi-source bfs from node 50".into(), multi, argument));
@@ -706,10 +712,10 @@ fn cycle<F: Real>(w: f64, u: f64) -> Result<Vec<f64>, Error> {
     let memory = Memory::unlimited();
     let (out, inn) = (g.out.csr(), g.inn.csr());
     EdgeMap::with_pair(&out, &inn, &memory, Settings::default(), |po, pi| {
-        let s = strength(&po, Some(&g.out.weight), true, &memory)?;
+        let s = strength(&po, Some(checked(&g.out.weight)), true, &memory)?;
         let graph = PullLists {
             lists: &pi,
-            weights: Some(&g.inn.weight),
+            weights: Some(checked(&g.inn.weight)),
             directed: true,
         };
         let p = PageRank {
@@ -760,10 +766,10 @@ fn fixed_iterations_keep_the_last_iterate() {
             &memory,
             Settings::default(),
             |po, pi| {
-                let s = strength(&po, Some(&g.out.weight), true, &memory).unwrap();
+                let s = strength(&po, Some(checked(&g.out.weight)), true, &memory).unwrap();
                 let graph = PullLists {
                     lists: &pi,
-                    weights: Some(&g.inn.weight),
+                    weights: Some(checked(&g.inn.weight)),
                     directed: true,
                 };
                 let p = PageRank {

@@ -4,6 +4,7 @@
 //! (CONTRIBUTING.md, "Tests").
 
 mod hints;
+mod loops;
 mod run;
 #[path = "../schema/mod.rs"]
 mod schema;

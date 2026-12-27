@@ -78,15 +78,11 @@ fn a_tile_that_the_file_does_not_have_is_drawn_from_the_one_above_it() {
     ];
     for (map, nested) in maps {
         let deepest = map.tiles.last().unwrap().z;
-        let of = |tiles: &[Tile]| -> BTreeMap<(u8, u32, u32), Tile> {
-            let at = |t: &Tile| ((t.z, t.x, t.y), t.clone());
-            tiles.iter().map(at).collect()
-        };
-        let (file, every) = (of(&map.tiles), of(&map.every_tile));
+        let at = |t: &Tile| ((t.z, t.x, t.y), t.clone());
+        let file: BTreeMap<(u8, u32, u32), Tile> = map.tiles.iter().map(at).collect();
         for z in 0..=deepest {
             for (x, y) in (0..1 << z).flat_map(|x| (0..1 << z).map(move |y| (x, y))) {
-                let own = every.get(&(z, x, y)).cloned();
-                let own = own.unwrap_or_else(|| Tile::new(z, x, y));
+                let own = map.drawn.tile((z, x, y));
                 if let Some(t) = file.get(&(z, x, y)) {
                     assert_eq!(t, &own);
                     continue;

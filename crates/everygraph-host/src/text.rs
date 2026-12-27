@@ -454,15 +454,62 @@ pub fn phrase(spec: &FactSpec, fact: Fact) -> Option<String> {
     Some(if n == 1 { one } else { many }.replace("{}", &text))
 }
 
-/// The detail of a phase line: the facts that [`phrase`] says, in the order the entry
-/// declares them, joined by `dot`; a fact that does not fit in [`PHASE_DETAIL`] columns
-/// is left out, and the next ones are said where they fit (`docs/ux-contract.md` § 4.1).
+/// What is said of a run whose values had not settled when it stopped.
+const NOT_CONVERGED: &str = "not converged";
+/// What is said of a run that its caller gave a number of iterations and no tolerance.
+const AS_ASKED: &str = "as asked";
+
+/// How the run of `facts`, within the tolerance `tol`, ended before its values settled:
+/// `None` for one that converged, or that does not say. With a tolerance of 0 the call asks
+/// for all its iterations, and that they ran is no fault of the result.
+pub(crate) fn unsettled<'a>(
+    facts: impl IntoIterator<Item = (&'a FactSpec, Fact)>,
+    tol: Option<f64>,
+) -> Option<&'static str> {
+    (facts.into_iter())
+        .any(|(spec, fact)| spec.name == "converged" && fact == Fact::Bool(false))
+        .then_some(match tol {
+            Some(0.0) => AS_ASKED,
+            _ => NOT_CONVERGED,
+        })
+}
+
+/// The facts that [`phrase`] says, in the order the entry declares them. A run within the
+/// tolerance `tol` that did not converge says so with the first of them, `100 iterations,
+/// not converged`, or alone; with a tolerance of 0 it is `100 iterations, as asked`
+/// (`docs/ux-contract.md` § 4.1).
+pub fn phrases<'a>(
+    facts: impl IntoIterator<Item = (&'a FactSpec, Fact)>,
+    tol: Option<f64>,
+) -> Vec<String> {
+    let facts: Vec<_> = facts.into_iter().collect();
+    let mut out: Vec<String> = facts.iter().filter_map(|&(f, v)| phrase(f, v)).collect();
+    match (unsettled(facts, tol), out.first_mut()) {
+        (Some(how), Some(first)) => *first = format!("{first}, {how}"),
+        (Some(NOT_CONVERGED), None) => out.push(NOT_CONVERGED.to_owned()),
+        _ => {}
+    }
+    out
+}
+
+/// The detail of a phase line: the [`phrases`] of `facts` within the tolerance `tol`,
+/// joined by `dot`; one that does not fit in [`PHASE_DETAIL`] columns is left out, and the
+/// next ones are said where they fit (`docs/ux-contract.md` § 4.1). That a run did not
+/// converge is never left out.
 pub fn phase_detail<'a>(
     facts: impl IntoIterator<Item = (&'a FactSpec, Fact)>,
+    tol: Option<f64>,
     dot: &str,
 ) -> String {
     let mut out = String::new();
-    for text in facts.into_iter().filter_map(|(f, v)| phrase(f, v)) {
+    for mut text in phrases(facts, tol) {
+        if text.chars().count() > PHASE_DETAIL {
+            if text.ends_with(NOT_CONVERGED) {
+                NOT_CONVERGED.clone_into(&mut text);
+            } else if let Some(count) = text.strip_suffix(&format!(", {AS_ASKED}")) {
+                text = count.to_owned();
+            }
+        }
         let dot = if out.is_empty() { "" } else { dot };
         if out.chars().count() + dot.chars().count() + text.chars().count() > PHASE_DETAIL {
             continue;

@@ -161,6 +161,7 @@ impl Content<'_> {
         }
         let mut name = String::new();
         (self.name)(self.order[main[line] as usize], &mut name)?;
+        cut(&mut name);
         Ok(Some(short(&name)))
     }
 
@@ -282,9 +283,10 @@ impl Cells {
         })
     }
 
-    /// The cells of a table for `entities` entities, of which few have a label.
+    /// The slots of a table for `entities` entities: with fewer, a search of an empty cell reads
+    /// more of them that are somewhere else.
     fn len(entities: usize) -> usize {
-        (entities / 4).max(64).next_power_of_two()
+        entities.max(64)
     }
 
     /// Takes all out, for `entities` more.
@@ -308,7 +310,7 @@ impl Cells {
         let mixed = (x.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64.cast_signed()) ^ y)
             .wrapping_mul(0xD6E8_FEB8_6659_FD93_u64.cast_signed())
             .cast_unsigned();
-        index(mixed >> 32) & (self.slots - 1)
+        index(((mixed >> 32) * widen(self.slots)) >> 32)
     }
 
     /// Adds `entity`, whose point is `(x, y)`. Threads may add at once.
@@ -591,14 +593,16 @@ impl Choice<'_> {
 
     /// Sets for each node from which quarter on its name covers no disc that it may not: below its
     /// own disc that of any other node, on a box more than the edge of one of another region.
-    fn ban(&mut self) {
+    fn ban(&mut self) -> Result<(), BuildError> {
         let content = self.content;
         let (regions, shown) = (content.regions, content.shown);
         let names = std::mem::replace(&mut self.of_nodes.reach, [DISC + ROUNDING; 3]);
         self.of_nodes.scale = 1.0;
-        // From the last zoom up: a node whose last quarter over another is found is done, and few
-        // are near each other in the deep zooms.
-        for z in (0..=shown.deepest + CLOSER).rev() {
+        // From the deepest zoom up: a node whose last quarter over another is found is done. What is
+        // near at a zoom has all that is near deeper, and few are near each other past the last.
+        let mut next = self.closest + 1;
+        for z in (0..=shown.deepest).rev() {
+            go_on(content.stop)?;
             let first = 4 * z;
             self.of_nodes.clear(self.names.len());
             let drawn = |range| {
@@ -611,16 +615,23 @@ impl Choice<'_> {
                     self.of_nodes.add(p, (pixels(x, first), pixels(y, first)));
                 }
             });
-            // From which quarter of this zoom on `name` leaves `part` of each of `others` free.
+            // From which quarter, of `first..next`, on `name` leaves `part` of each of `others` free.
             let from = |name: Place, part, others: &dyn Fn(usize, usize) -> bool| {
-                let (mut from, next) = (first, self.closest.min(first + 3) + 1);
+                let ([x, y, _], wide) = (name.node, name.half + AROUND + DISC + ROUNDING);
+                let high = 2.0 * DISC + LINE + ROUNDING;
+                let (mut from, mut unit) = (first, pixels(1.0, first));
                 self.of_nodes.any(name.reach(first), |other| {
-                    let home = regions.home(other);
-                    if others(other, home) {
-                        let node = self.node(other, home);
-                        let mut quarters = (from..next).rev();
-                        let last = quarters.find(|&q| hides(name.at(q), node, q, part));
-                        from = last.map_or(from, |q| q + 1);
+                    let [dx, dy] = content.places.centres[other].map(f64::from);
+                    // One that is too far away is so deeper too.
+                    if ((dx - x) * unit).abs() < wide && ((dy - y) * unit).abs() < high {
+                        let home = regions.home(other);
+                        if others(other, home) {
+                            let node = self.node(other, home);
+                            let mut quarters = (from..next).rev();
+                            if let Some(q) = quarters.find(|&q| hides(name.at(q), node, q, part)) {
+                                (from, unit) = (q + 1, pixels(1.0, q + 1));
+                            }
+                        }
                     }
                     from == next
                 });
@@ -645,8 +656,10 @@ impl Choice<'_> {
                     }
                 }
             });
+            next = first;
         }
         self.of_nodes.reach = names;
+        Ok(())
     }
 
     /// The boxes of the labels that stay on at this quarter.
@@ -934,7 +947,7 @@ pub(super) fn labels(content: &Content<'_>, memory: &Memory) -> Result<Labels, B
         boxes: array(memory, "map labels", most, |_| [0.0; 4])?,
         cells: Cells::new(memory, most, below)?,
     };
-    choice.ban();
+    choice.ban()?;
     for q in 0..=choice.closest {
         go_on(content.stop)?;
         choice.q = q;

@@ -67,6 +67,8 @@ fn an_output_that_cannot_be_created_is_refused_before_the_work() {
     let missing = std::io::Error::from_raw_os_error(if cfg!(windows) { 3 } else { 2 });
     let missing = missing.to_string();
     let missing = missing.split(" (os error").next().unwrap();
+    // Windows ends its reason with a full stop.
+    let missing = missing.trim_end_matches('.');
     #[cfg_attr(not(unix), expect(unused_mut))]
     let mut cases = vec![
         (vec!["run", "pagerank", "g.eg"], "none/rows.csv", missing),
@@ -134,6 +136,9 @@ fn an_output_that_cannot_be_created_is_refused_before_the_work() {
             "error: Cannot write {out}: {why}.\n\n  Ways forward:\n    check that the directory \
              exists, can be written and has room\n\nNothing was written.\n"
         );
+        // The reason is the system's, and a long one goes on in the next line.
+        let (first, rest) = said.split_once("\n\n").unwrap();
+        let said = format!("{}\n\n{rest}", first.replace("\n  ", " "));
         assert_eq!(said, expected, "{args:?}");
         assert_eq!(files(&dir), before, "{args:?}");
     }

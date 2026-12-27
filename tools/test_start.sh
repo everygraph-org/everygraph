@@ -26,7 +26,7 @@ cd "$tmp/repo"
 git config user.name test; git config user.email test@example.org
 mkdir -p tools docs/tools crates/a crates/b crates/c
 cp "$src/tools/start.sh" "$src/tools/locks.txt" "$src/tools/merge.sh" "$src/tools/promote.sh" \
-  "$src/tools/record.py" "$src/tools/issues.py" tools/
+  "$src/tools/record.py" "$src/tools/issues.py" "$src/tools/bound.sh" "$src/tools/host_lock.sh" tools/
 touch docs/tools/check_adrs.py docs/tools/check_drift.py docs/tools/check_api_sketch.py
 for c in a b c; do echo "$c" >"crates/$c/lib.rs"; done
 git add -A; git commit -q -m base; git push -q origin dev

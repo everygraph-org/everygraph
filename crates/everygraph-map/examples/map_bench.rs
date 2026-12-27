@@ -36,9 +36,10 @@
 //! `measures` stores what the map counts: the pairs, the events and the columns of `--sums`.
 //! `map` builds the map file of the stored tree, layout and measures, with the numbers of the
 //! nodes as their names, filled up to `--names` characters, and prints one JSON line: as
-//! `layout`, and the seconds of each stage and the bytes that it read of the lists. `about` prints what is in a map file: the bytes
-//! of its arrays and its tiles, what the labels leave out, and which regions the rule of 9/10
-//! (ADR 0043) does not draw. `check` runs the whole-file check.
+//! `layout`, and the seconds of each stage and the bytes that it read of the lists. `about`
+//! prints what is in a map file: the bytes of its arrays and its tiles, what the labels leave
+//! out, and which regions the rule of 9/10 (ADR 0043) does not draw. `check` runs the
+//! whole-file check.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -656,6 +657,8 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
     let _held = memory.reserve("graph index", MemoryKind::Anonymous, held);
     let key = map::key(file.graph_identity().expect("an identity"), &options(a)).expect("a key");
     let filled: usize = number(a, "names", 1);
+    // No path: a map says nothing of the machine that made it.
+    let name = Path::new(&a["eg"]).file_stem().expect("a file");
     let request = builder::Request {
         file: &file,
         lists: &index,
@@ -665,7 +668,7 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
             std::fmt::Write::write_fmt(out, format_args!("{v:0filled$}")).expect("a text");
             Ok(())
         },
-        name: &a["eg"],
+        name: name.to_str().expect("a name in UTF-8"),
         description: "",
         attribution: "",
         engine: "map_bench",

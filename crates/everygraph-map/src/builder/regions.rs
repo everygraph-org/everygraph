@@ -349,7 +349,8 @@ impl<S: ByteSource> Column<'_, S> {
 pub(super) struct Matrix {
     /// The pairs of siblings of the map tree, in its order.
     pairs: u64,
-    /// Those of parents with too many children, which the matrix has not.
+    /// Those of parents with too many children, which the matrix has not: a range for each such
+    /// parent at most, since the pairs of its children follow one another.
     without: Vec<Range<u64>>,
 }
 
@@ -411,6 +412,8 @@ pub(super) fn matrix<S: ByteSource + Sync, K: ByteSink>(
         }
         if ranked {
             offsets[parent as usize + 1] += all.pairs - first;
+        } else if let Some(last) = all.without.last_mut().filter(|last| last.end == first) {
+            last.end = all.pairs;
         } else if all.pairs > first {
             all.without.push(first..all.pairs);
         }

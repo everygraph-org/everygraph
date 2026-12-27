@@ -8,6 +8,7 @@
 """
 
 from ._errors import (
+    ConvergenceWarning,
     CorruptFile,
     EverygraphError,
     InsufficientBudget,
@@ -26,6 +27,7 @@ from ._native import __version__
 from ._table import Table
 
 __all__ = [
+    "ConvergenceWarning",
     "CorruptFile",
     "EverygraphError",
     "Graph",

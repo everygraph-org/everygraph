@@ -35,6 +35,7 @@ use clap::builder::{PossibleValuesParser, TypedValueParser};
 use crate::args::Common;
 use crate::failure::{self, Failure};
 use crate::machine::{self, Machine, RanOn};
+use crate::output;
 use crate::plan::{IngestPlan, request};
 use crate::progress::Lines;
 use crate::render::{Style, WIDTH, age, counted, size, wrap};
@@ -195,6 +196,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         .out
         .clone()
         .unwrap_or_else(|| native::default_output(&args.input));
+    failure::over_input(&args.input, &output)?;
     // A graph built from this input, unchanged, with these parameters is opened; anything
     // else in the way is refused unless `--overwrite` (`docs/api-sketch.md` § 2.7).
     if !args.common.overwrite {
@@ -209,7 +211,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let plan = IngestPlan::new(args, &prepared, machine, asked, &opening, (&output, &root))?;
     let reader = &prepared.reader;
     if args.dry_run {
-        return Ok(dry_run(args, reader, &plan, &output, &root));
+        return dry_run(args, reader, &plan, &output, &root);
     }
     let err = crate::render::stderr();
     if !plan.fits() {
@@ -336,7 +338,7 @@ fn up_to_date(
             "kept": kept,
             "elapsed_seconds": started.elapsed().as_secs_f64(),
         });
-        let _ = writeln!(io::stdout(), "{document}");
+        output::document(&document).map_err(Failure::on_existing_file)?;
     }
     Ok(0)
 }
@@ -433,10 +435,10 @@ fn dry_run(
     plan: &IngestPlan,
     output: &Path,
     root: &Path,
-) -> u8 {
+) -> Result<u8, Failure> {
     let refusal = (!plan.fits()).then(|| plan.refusal(args, root));
     if args.common.json {
-        let _ = writeln!(io::stdout(), "{}", plan.document(args, reader));
+        output::document(&plan.document(args, reader))?;
     } else {
         let style = crate::render::stdout();
         let mut text = plan.text(args, reader, style, true);
@@ -448,12 +450,12 @@ fn dry_run(
             output.display(),
             crate::plan::dry_run_end(refusal.is_none(), "the same command without --dry-run"),
         ));
-        let _ = io::stdout().write_all(text.as_bytes());
+        output::print(&text)?;
         if let Some(refusal) = &refusal {
             refusal.print_text();
         }
     }
-    refusal.map_or(0, |refusal| refusal.status())
+    Ok(refusal.map_or(0, |refusal| refusal.status()))
 }
 
 /// Runs `f` on a pool of `threads` threads: the binary decides how many exist.
@@ -622,7 +624,7 @@ impl Run<'_> {
             let mut document = file_document(job.id(), output, bytes, &report, &kept, elapsed);
             document["written"] = native::written(&job.wrote(), report.edges);
             document["run"] = self.facts(on, &budget);
-            let _ = writeln!(io::stdout(), "{document}");
+            output::document(&document).map_err(|failure| failure.written(output))?;
         } else if on < asked {
             let note = message::threads_note(on, asked, last.all_need());
             let _ = writeln!(io::stderr(), "  {}", self.style.dim(&note));

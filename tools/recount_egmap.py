@@ -414,11 +414,12 @@ def recount(path, graph):
         extent(of, "between_nodes", [sum(of_link(link[way]) for _, way in parts) for link in cells], real)
         if i == 0:
             exact = lambda a, b: sum(Fraction(between(a, b, way)) for _, way in parts)
-            partner = [0] * regions
-            for r in range(1, regions):
-                joined = [g for g in tree.children[tree.parent[r]] if (r, g) in rows]
-                partner[r] = min(joined, key=lambda g: (-exact(r, g), g), default=0)
-            same("regions.partner", partner)
+            beside = [[] for _ in range(regions)]
+            for r, g in rows:
+                if tree.parent[r] == tree.parent[g]:
+                    beside[r].append(g)
+            same("regions.partner", (min(of, key=lambda g: (-exact(r, g), g), default=0)
+                                     for r, of in enumerate(beside)))
 
     places(graph, name_of_layout(graph, source), tree, vals)
     need(not vals, f"arrays that nothing gives: {sorted(vals)}")
