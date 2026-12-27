@@ -83,7 +83,7 @@ impl Graph {
         let mut data = Vec::new();
         for u in 0..self.n {
             let row = lists.range((u as usize, 0)..(u as usize + 1, 0));
-            let row = row.map(|(&(_, v), _)| v as u32);
+            let row: Vec<_> = row.map(|(&(_, v), _)| v as u32).collect();
             index.push(row, &mut data).unwrap();
         }
         let events: u64 = lists.values().map(|p| p.events as u64).sum();
