@@ -4,7 +4,7 @@
 
 use everygraph_core::{le, pad8, usize_of, widen};
 
-use super::geometry::{Disc, LAST_QUARTER, covers, is_disc, placed, quarter, size};
+use super::geometry::{Disc, LAST_QUARTER, covers, is_disc, placed, quarter};
 use super::{
     EgmapError, MAX_DECODED_BYTES, MAX_ZOOM, VERSION, ZoomRule, check_version, invalid, malformed,
 };
@@ -172,18 +172,10 @@ impl Region {
     /// The first quarter at which its label is off, in a map of `nodes` nodes (§ 3.4): where it
     /// is large, or where its outline ends.
     pub(crate) fn end(&self, zoom: &ZoomRule, nodes: u64) -> u8 {
-        let mut end = quarter(self.r, zoom.label_off_px);
-        let Some(first) = self.z_nodes else {
-            return end;
-        };
-        if self.kind == RegionKind::Subcommunity || self.nodes == 1 {
-            end = end.min(4 * first);
-        }
-        let open = self.zmin.max(size(self.r, zoom.open_px));
-        if self.nodes == nodes && open <= MAX_ZOOM {
-            end = end.min(4 * open);
-        }
-        end
+        let large = quarter(self.r, zoom.label_off_px);
+        let ends = self.kind == RegionKind::Subcommunity || [1, nodes].contains(&self.nodes);
+        let shows = self.z_nodes.filter(|_| ends);
+        shows.map_or(large, |zoom| large.min(4 * zoom))
     }
 }
 

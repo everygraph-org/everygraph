@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 use everygraph_map::egmap::{Region, RegionKind};
 
 use super::tree::{Shown, Tree};
-use super::{Disc, RULE, size};
+use super::{Disc, RULE};
 
 /// The advance widths of the viewer's fonts, as the builder has them.
 #[path = "../../src/builder/text/table.rs"]
@@ -61,13 +61,9 @@ pub fn pixels(d: f64, q: u8) -> f64 {
 /// The first quarter at which the label of `g` is off, in a map of `nodes` nodes.
 pub fn end(g: &Region, nodes: u64) -> u8 {
     let large = (0..=80).find(|&q| pixels(g.r.into(), q) >= RULE.label_off_px);
-    let first = g.kind == RegionKind::Subcommunity || g.nodes == 1;
-    let first = g.z_nodes.filter(|_| first);
-    let open = g.zmin.max(size(g.r, RULE.open_px));
-    let open = (g.nodes == nodes && open <= 16).then_some(open);
-    let open = open.filter(|_| g.z_nodes.is_some());
-    let ends = [large, first.map(|z| 4 * z), open.map(|z| 4 * z)];
-    ends.into_iter().flatten().min().unwrap_or(81)
+    let empty = g.kind == RegionKind::Subcommunity || g.nodes == 1 || g.nodes == nodes;
+    let nodes = g.z_nodes.filter(|_| empty).map(|z| 4 * z);
+    large.into_iter().chain(nodes).min().unwrap_or(81)
 }
 
 /// The label of a region: its lines, each with its first quarter.

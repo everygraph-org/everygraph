@@ -517,20 +517,16 @@ product with `s` is rounded once, and the power of two is exact. With `quarter(r
 **A region's label lasts as long as its outline,** so both end at the same zoom, and a reader
 takes that zoom from here for the two. An outline that says nothing ends when what is in it
 shows (`design/DECISIONS.md`, "When a region has an outline" and "The size of a node, and rings
-that say nothing"):
+that say nothing"). Such an outline is that
 
-- of a region of kind **subcommunity**, which is there to keep a large region readable, and of a
-  region of **one node**: at zoom `z_nodes`, the least `zmin` of the nodes that it holds, at any
-  depth;
-- of a region that holds **every node of the map** (its `nodes` are those of the section table):
-  at zoom `open` (§ 3.1), when it opens, which a reader has from the record and the metadata:
-  `max(zmin, size(r, open_px))`. When that is above 16 the region never opens, and its outline
-  does not end;
-- of every other region, it does not end, and `label_off_px` alone ends the label.
+- of a region of kind **subcommunity**, which is there to keep a large region readable;
+- of a region of **one node**;
+- of a region that holds **every node of the map** (its `nodes` are those of the section table).
 
-A region of which two of these are true ends at the first. **Where no node is ever drawn**
-(`z_nodes` is 255), as in a summary map, no outline ends: the screen would be empty. The end of
-the label is 4 times the zoom of the outline's.
+It ends at zoom `z_nodes`, the least `zmin` of the nodes that the region holds, at any depth, and
+the label at quarter `4 · z_nodes`. Before that zoom the region is all that shows of them. So
+where no node is ever drawn (`z_nodes` is 255), as in a summary map, no outline ends. Nor does
+that of any other region, whose label `label_off_px` alone ends.
 
 **The box of a label.** Each line, and the count, is 14 pixels high. The box is as wide as the
 widest of them, and stands:
