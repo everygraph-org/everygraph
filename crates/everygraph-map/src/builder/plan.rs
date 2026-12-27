@@ -73,8 +73,8 @@ const ARRAYS: u64 = 48;
 const THREAD_ARRAYS: u64 = 4;
 /// The bytes of a cell of the table that sorts by buckets: a count and a slice; and of a block:
 /// its further slices (`par::scatter`).
-const CELL: u64 = 24;
-const BLOCK: u64 = 64;
+const CELL: u64 = widen(size_of::<usize>() + size_of::<&mut [u32]>());
+const BLOCK: u64 = widen(4 * size_of::<&mut [u32]>());
 
 /// A stage of a build and the bytes it holds at most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
