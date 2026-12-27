@@ -61,7 +61,7 @@ they need, nine packages and 67 MB, all MIT or Apache-2.0.
 | Run | Browser | Renderer | Where |
 |---|---|---|---|
 | `chromium` | Chrome Headless Shell 161.0.8219.4 | SwiftShader: `--use-angle=swiftshader --enable-unsafe-swiftshader` | gate and hosted |
-| `firefox` | Firefox 162.0.1, headless, with a display from Xvfb | Mesa llvmpipe, chosen by name (`__GLX_VENDOR_LIBRARY_NAME=mesa`, `__EGL_VENDOR_LIBRARY_FILENAMES`, `LIBGL_ALWAYS_SOFTWARE=1`) | gate and hosted |
+| `firefox` | Firefox 162.0.1, headless, with a display from Xvfb | Mesa llvmpipe, chosen by name (`__GLX_VENDOR_LIBRARY_NAME=mesa`, `__EGL_VENDOR_LIBRARY_FILENAMES`, `LIBGL_ALWAYS_SOFTWARE=1`); `webgl.force-enabled` | gate and hosted |
 | no WebGL 2 | both | `--disable-3d-apis`; `webgl.disabled` | with each |
 
 - They are the builds that Playwright 1.66.1 pins: 292 MB and 322 MB unpacked. The flags are
@@ -71,6 +71,11 @@ they need, nine packages and 67 MB, all MIT or Apache-2.0.
   `PATH`, which the hosted runner has, else the one in `xvfb/` beside the browsers, where
   Debian's package is unpacked without root. Only when it finds none is the step skipped with
   its reason, as the 32-bit tests are; the hosted job fails on a skipped step.
+- **Firefox is told to give WebGL without asking** (`webgl.force-enabled`). As it starts, a helper
+  process, `gfxtest`, tells it the renderer. When that fails or takes more than 4 s, Firefox
+  refuses WebGL 2 for as long as it runs (`widget/gtk/GfxInfo.cpp`, `GFX_TEST_TIMEOUT`; the
+  console says "AllowWebgl2:false"). This happened on the hosted runner. The preference leaves
+  that answer out, and the renderer is the same.
 - **Every test runs on a software renderer**, so the decided limits for one (half resolution
   while moving, 600 nodes, no frame when nothing changes) are what a test sees by default. A
   test of the other path sets the renderer's class in the page; it does not need a GPU.

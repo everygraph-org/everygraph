@@ -27,8 +27,13 @@ export default defineConfig({
     },
     {
       name: "firefox",
-      // It has WebGL only with a display, which viewer/check.sh starts.
-      use: { browserName: "firefox", launchOptions: { env: { ...process.env, ...MESA } as Record<string, string> } },
+      // It has WebGL only with a display, which viewer/check.sh starts. As it starts, a helper
+      // tells it the renderer; when that takes more than 4 s, it refuses WebGL 2 for good, unless
+      // it is told not to ask (widget/gtk/GfxInfo.cpp, dom/canvas/WebGLContext.cpp).
+      use: {
+        browserName: "firefox",
+        launchOptions: { env: { ...process.env, ...MESA } as Record<string, string>, firefoxUserPrefs: { "webgl.force-enabled": true } },
+      },
     },
   ],
 });
