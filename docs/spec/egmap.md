@@ -774,12 +774,156 @@ or covers it.
 ### 3.7 Edges
 
 A tile holds no edges, at any zoom. A viewer draws the links between regions and between
-nodes from the arrays of § 5.3, by a rule of its own (ADR 0040), and no zoom of a line is
-stored. The figures the caption shows are the file's measures (§ 5.3), inside, out of and
-between regions, and the links of a selected node are its whole adjacency list.
+nodes from the arrays of § 5.3, by the rule of § 3.8, and no zoom of a line is stored. The
+figures the caption shows are the file's measures (§ 5.3), inside, out of and between regions,
+and the links of a selected node are its whole adjacency list.
 
 A click on a name of a region's label leads to that member: `regions.main` has its place in
 the map (§ 5.3).
+
+### 3.8 The lines of a view
+
+Which links a view shows, and as what, follows from the arrays and the zoom alone (ADR 0040): two
+programs that draw one map draw the same lines. This section has the rule step by step, with its
+arithmetic. The file holds no result of it.
+
+**Arithmetic.** Discs are the binary32 values of `regions.disc`, and a node is the point that
+`positions` gives. All else is in binary64, each operation one IEEE 754 operation rounded to
+nearest, in the order written here, a sum from its first term to its last. There are the four
+operations and square roots only. The **scale** `k` of a view at zoom `z` is `256 · 2^z`, the
+pixels of one unit of the map. The rule gives each line the scale from which it is there, never a
+zoom, so that no logarithm decides anything. `π` is 3.141592653589793.
+
+**The measure that counts.** The order, the coupling and the width go by one measure: the main
+one, or `pairs` when a `least` of the main one is below 0, or when its kind or type is one that
+the reader does not know. The **amount** of a pair of things is that of this measure between them,
+both directions added, for a `float64` rounded once more. Of a link in `pairs` it is 1, and 2
+where `adjacency.dir` is 3.
+
+**The members of a region** are what is drawn in it: each region that is drawn at some zoom (§
+3.1), and each node, of which it is the nearest drawn region that holds it. For the root it is the
+regions that no drawn region holds. They are its children, and in the place of a child that is
+never drawn what that holds. A region of which every member is a node is a **leaf**. The members
+are numbered: the regions by id, then the nodes by map position.
+
+**The pairs of a region** are its members, two by two, that a pair of the graph joins, each
+written `(a, b)` with `a` before `b`. Their amounts are
+
+- between two children of one region, in the matrix of that;
+- between two other regions, in the outer row of the one that lies deeper in the tree;
+- of a node, in its row of the adjacency: with another node, or added up over the nodes of the
+  region that is the other member.
+
+What joins two members in two children of one region that are both never drawn has no row in the
+file. It is no pair, and counts as left out. A region has **no pairs at all** where a matrix that
+they need is empty, since a region has more than 65,535 children, and where more than **262,144**
+entries of `matrix.pairs`, of the outer rows and of the adjacency would have to be read for them.
+What is in such a region can have lines.
+
+**A region is open** from the scale `open` on, when its members are large enough to carry lines.
+With `m` its members and `r` its radius, that is
+
+`own = (c · √(2 · m)) / r`, with `c = 6` for a leaf and 14 for any other region,
+
+and `open` is the larger of `own` and the `open` of the nearest drawn region around it. Members
+that fill half of the area have then a mean radius of `c` pixels. A region that is not open is
+closed. The root is open from its own scale on, as any other.
+
+**The length of a pair.** `d² = dx · dx + dy · dy`, where `dx` and `dy` are the differences of the
+two centres. The length `l` is `√d²`, less the radius of `a` where that is a region, less that of
+`b` where that is one, and at least 0. The radius of a node is not in the arrays, and on the
+screen it is at most 14 pixels.
+
+**The order of a region.**
+
+1. The *coupling* of a pair is its amount over the amount that the same volumes would have at
+   random. The volume of a region is `2 · internal + external`, or `2 · internal + out + in`; that
+   of a node among regions is the sum of the amounts of its links. A volume that is less than the
+   amount of the pair is taken as that amount. The coupling of an amount of 0 is 0; else that of
+   `(a, b)` with amount `w` is above that of `(a', b')` with `w'` when
+   `w · v'_a · v'_b > w' · v_a · v_b`. The products are exact, those of binary64 values too: no
+   quotient is made.
+2. Take the pairs by coupling, the largest first; in a leaf by amount. Of equals the one with the
+   smaller `d²` comes first, then the one with the lower `a`, then the lower `b`. Each pair that
+   joins two members which the pairs before it have not joined, directly or by others, is in the
+   **forest**.
+3. The order is: the pairs of the forest, then the others; in each of the two the larger amount
+   first, and of equals as in step 2.
+4. In a leaf, go through the pairs in this order: a pair of which one member has **105** lines
+   already is *over*, and any other is a line of both. A pair that is over has no line at any
+   zoom.
+
+**From which scale a line is there.** For the pairs in this order, but for those that are over,
+let `L_i` be the sum of the lengths of the first `i`. The line of pair `i` has room from
+
+`room_i = (g · L_i) / (π · (r · r))`, with `g = 12` for a leaf and 24 for any other region:
+
+from there on the lines up to it are together at most as long as the area of the region divided by
+`g` pixels. It is there **from** the largest of `room_i`, the `open` of the region, and the scales
+at which its two members are drawn. For a region that is `256 · 2^zmin` (§ 3.1); a node says its
+`zmin` in its tile. A program can raise `g`, the 24 and the 12 together, by one factor for the
+whole map.
+
+**From a band to its links.** The line of a pair of a region that is no leaf is a **band**. It
+gives way to the links that it stands for, all at once, where these have room at 12 pixels. With
+`n_i` the amount of band `i` in `pairs`, `L` the last `L_i`, that of all pairs of the region, and
+
+`F_i = L + Σ_{j ≤ i} (n_j · √d²_j − l_j)`,
+
+band `i` is there **until** the largest of its own first scale, `(12 · F_i) / (π · (r · r))`, and
+the `open` of its members and of every drawn region in them. So each link is counted as long as
+the way between the two centres. A band of which the two members hold more than **16,384** nodes
+together never gives way: where all in them is open, the two are at least 2,100 pixels wide side
+by side. From that scale on each of its links is a line, as soon as its two nodes are drawn; the
+105 and the room do not count for it.
+
+So each link of the graph has **one mark** at every scale: a line of its own, a band, or none, and
+then it is inside a closed region or left out. In a view, the marks are the lines with both ends
+in it: a disc, or for a node its point, that meets the view. Nothing else depends on the view. So
+a pan changes no line, and going closer takes none away but a band, for its links.
+
+**A dash.** Of a pair that is over, a member with no other link in the graph shows a dash of 6
+pixels from its edge toward the other, from the `open` of the leaf on.
+
+**The form of a line** is that of a curve with one control point, from the centre of `a` to the
+centre of `b`, of which one sees what is outside the discs of the two. With `(dx, dy)` the way
+from `(ax, ay)` to `(bx, by)`, the control point `(cx, cy)` is `(ax + bx) / 2 − 2 · s · dy` and
+`(ay + by) / 2 + 2 · s · dx`. So the curve goes as far as `s` times the way from the straight line,
+to the right of it on the screen where `s` is above 0.
+
+- A link between two nodes has `s = 0.12`.
+- A band has that of 0.12, −0.12, 0.04, −0.04, 0.20 and −0.20 with the least
+  `125 · h + 1400 · |s|`, the first of equals. That is the part of the band over discs that it only
+  crosses, plus 0.35 times the bow, in whole numbers: `1400 · |s|` is 168, 56 or 280. `h` says how
+  many of 32 points of the curve are in the disc of another region among the members, with the
+  square of the distance to its centre below `r · r`. The points are those at `t = (2j + 1) / 64`
+  for `j` from 0 to 31: `(1 − t) · (1 − t) · ax + 2 · t · (1 − t) · cx + t · t · bx`, and the same
+  in `y`.
+
+**Width and ink** decide nothing of the above, so a program can compute them as it likes. With `w`
+the amount, and `least` and `most` the smallest and the largest amount of the measure that counts,
+of `between_regions` and `between_nodes` together:
+
+- the width is `1.5 + top · ((w − least) / (most − least))^¼` pixels, where `top` is 0.8 for each
+  power of ten from `least` to `most`, at most 4.5, and 4.5 where `least` is 0; and 1.5 where the
+  two are equal;
+- the strength is `(√w − √w₀) / (√w₁ − √w₀)`, with `w₀` and `w₁` the smallest and the largest
+  amount of the pairs of the region, or for a link whose band gave way of the links of that band.
+  The ink is 25 % at a strength of 0 and 90 % at 1, and 55 % where all are equal.
+
+**The three amounts.** A view says how much of the measure it shows, in the main measure. Take the
+open regions that meet the view, and of each the members that meet it. Then
+
+- **inside closed regions** is the `internal` of each such member that is a closed region, added
+  up;
+- **drawn** is the amount of each pair of such members, of one region, that has a line there;
+  where a band gave way, of each of its links between two nodes that meet the view;
+- **left out** is that of the other such pairs, and links; and of a region without pairs all that
+  joins its members, its own `internal` less theirs, wherever they are.
+
+A link belongs to one of the three, or an end of it is outside the view. When the whole map is in
+the view they add up to the `internal` of the root, less the loops of the nodes that no closed
+region holds.
 
 ## 4. The tile payload
 
@@ -1192,7 +1336,7 @@ to 12.8 MB on the six graphs of ADR 0040, and the matrices 11.2 MB on lj (1.3% o
 (`9f0476a5d069:lab/m1-06-edge-rendering/results/overview_lj.json`).
 
 **No zoom of a line is stored.** From which zoom a link or a band shows is the viewer's to
-compute, from the amounts and the discs (ADR 0043).
+compute, from the amounts and the discs, by § 3.8 (ADR 0043).
 
 Search arrays (`search.*`) are #70's; attribute summaries (`attributes.*`) are optional
 and come with #79.
@@ -1325,7 +1469,8 @@ A **view** is at a zoom `z`, whole or not, from 0 to the closest view (§ 3.1). 
 3. the labels of quarter `q = ⌊4z⌋` (§ 3.4): the lines of a region with `z_on ≤ q`, and its count
    under them, while `q` is before its `z_off`, at the top of its disc from `z_top` on and at the
    centre before; the name of a node from its `z_on` on, below its disc from `z_below` on, and
-   before that above the discs, on a filled box.
+   before that above the discs, on a filled box;
+4. the lines of § 3.8 that are there at its zoom and have both ends in it.
 
 So these hold in every view of a map that a writer made by § 3, and the builder's tests read
 the maps back and check them at each quarter and between two:
