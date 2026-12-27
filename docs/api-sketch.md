@@ -964,9 +964,9 @@ holds:
   call raises `OutputExists`, whose ways forward are `out=` / `--out` with another name,
   and `overwrite=True` / `--overwrite`. The parameters are the same when each one the
   build records is: a graph built with a weight column is not the cache of a call
-  without one. The input is unchanged when its path, size, modification time and the
-  digest of its first and last MiB are: a file given a new time (`touch`), even with
-  the same bytes, is another input.
+  without one, nor is one built from another of two columns with one name. The input is
+  unchanged when its path, size, modification time and the digest of its first and last
+  MiB are: a file given a new time (`touch`), even with the same bytes, is another input.
 - Any other write (`--out`, `t.write`, `g.save`, `m.export`, `everygraph export`)
   replaces a file that Everygraph wrote and can recognize — a `.eg` of the same graph, a
   `.egmap`, a Parquet or Arrow file carrying the `everygraph` metadata key (§ 3.4) — and

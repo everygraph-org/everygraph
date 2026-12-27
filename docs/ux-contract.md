@@ -1969,9 +1969,9 @@ When the last phase finishes, the result block follows after one empty line:
   | Line | Key |
   |---|---|
   | `ids: 12 start with a zero and were read as the integers without it` (`--ids uint64` or `int64`) | `counts.leading_zeros` |
-  | `weights: 1,204 of value are above 2^53 and were rounded to the nearest number` | `counts.rounded_weights` |
+  | `weights: 1,204 of value are above 2^53 in size and were rounded to the nearest number` | `counts.rounded_weights` |
   | `times: 12 of when have a digit beyond a microsecond, which was not kept` (a nanosecond with `--time-unit ns`) | `counts.truncated_times` |
-  | `names: 12 are not UTF-8, the first at line 48; to convert: iconv -f LATIN1 -t UTF-8 FILE > NEW` (for a compressed file `gunzip -c FILE.gz \| iconv -f LATIN1 -t UTF-8 > NEW`, `zstd -d -c FILE.zst \| …`) | `counts.not_utf8` |
+  | `names: 12 are not UTF-8, the first at line 48; to convert: iconv -f LATIN1 -t UTF-8 FILE > NEW` (for a compressed file `gunzip -c < FILE \| iconv -f LATIN1 -t UTF-8 > NEW`, `zstd -d -c < FILE \| …`: its first bytes say so, not its name) | `counts.not_utf8` |
 
 - **G-13** At most two hints follow, each a label and something that can be run, the
   runnable part in bold: `next:` on the command line; in Python the hint is a call
@@ -2836,7 +2836,10 @@ Three patterns, and no others.
   starting at column 29; a different command is shown in full; a way that is not a
   command is a short phrase. A consequence too long for its line breaks between
   clauses, after a `,` or a `;`, when each clause fits, else between words, and goes on
-  under itself (E18 of `design/preview/explain.md`).
+  under itself (E18 of `design/preview/explain.md`). A command, here and in every other
+  text, can be pasted: a name is one word of the shell, quoted where it needs it, a path
+  that starts with `-` is `./-…`, a value that does is `--weight=-w`, and a name with a
+  control character is `$'…'`, which bash, zsh and ksh read.
 - **M-3** In Python the same error is an exception. The class name stands where the
   headline stands, the ways forward are calls, and `str()` of the exception is the whole
   text, so a log or a traceback carries everything:
@@ -3294,7 +3297,11 @@ Nothing was written.
   is a node and its neighbours: write one edge in each row`. The other ways follow what is
   wrong: `--ids int64` for negative integers, `--ids string` for what is no integer or
   does not fit, `--time-unit s` for a time with a fraction, the column left out for a
-  weight or a time that is none.
+  weight or a time that is none, a time with its unit. Each is the read that was asked for
+  with one change, and in Python the whole call, `memory=` and `overwrite=` included. It is
+  offered only where that read, tried on the first lines, has the same source, target and
+  header, and says that a line is then a valid edge only where nothing else in it is wrong.
+  An identifier longer than 65,536 bytes is said to be that, and `--ids string` is no way.
 - **M-7** A way forward that changes the meaning of the data is offered only with its
   consequence stated (`line 1204877310 is then a valid edge`).
 
