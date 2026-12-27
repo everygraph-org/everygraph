@@ -209,8 +209,9 @@ fn sized_structures(index_bytes: &[u8], data: &[u8]) {
                 batch.reserve(entries, lists);
                 batch
             });
-            near("a batch sized", held, Batch::bytes_for(entries, lists));
-            assert_eq!(batch.heap_bytes(), Batch::bytes_for(entries, lists));
+            near("a batch sized", held, batch.heap_bytes());
+            let said = Batch::bytes_for(widen(entries), lists);
+            assert_eq!(widen(batch.heap_bytes()), said);
             assert_eq!(batch.capacity(), (entries, lists));
             let (next, grew) = peak_of(|| {
                 adjacency

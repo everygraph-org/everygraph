@@ -112,7 +112,7 @@ pub fn encoder_bytes(nodes: u32, entries: u64, data_bytes: u64, threads: usize) 
     let table = |units: u64| 4 * (3 * units + parts * 4);
     let units = units_bound(nodes.into(), entries);
     // Each part keeps room for its lines and one more.
-    let counted = parts * ListWriter::bytes_for(0, 0) + widen(line_count(nodes) * BYTES);
+    let counted = parts * ListWriter::bytes_for(0, 0) + widen(line_count(nodes)) * widen(BYTES);
     let all = ListWriter::bytes_for(nodes, entries);
     let index = index_bytes_bound(nodes.into(), entries);
     let writing = widen(threads).min(parts) * ListWriter::bytes_for(PART.min(nodes), 0)

@@ -362,7 +362,7 @@ fn a_line_is_wide_only_when_it_must_be() {
 
 /// The lists of nodes past 4 GiB of data: node 0 has the longest list there is, whose record no
 /// test holds. The offsets of the others fit a 32-bit `usize` only from the window's start, and
-/// they decode there.
+/// they decode there, with room for a batch and not for the entries of the graph.
 #[test]
 fn a_window_past_4_gib_decodes_on_every_target() {
     let (d, record) = (u64::from(u32::MAX), (1 << 30) + u64::from(u32::MAX));
@@ -401,6 +401,8 @@ fn a_window_past_4_gib_decodes_on_every_target() {
     for decoder in everygraph_format::adjacency::Decoder::available() {
         let window = whole.with_decoder(decoder);
         let mut batch = Batch::default();
+        let room = window.room_for(1, usize::MAX, 8192);
+        assert_eq!(room, Batch::entries_for(8192));
         assert_eq!(window.decode_nodes(1..50, 8192, &mut batch), Ok(50));
         let last = rising(16, 49, 1);
         let of = |list: List<'_>| (list.targets.to_vec(), list.entry);

@@ -582,7 +582,8 @@ impl<'a> Adjacency<'a> {
             LONG => usize_of(self.index.degree(NodeId::new(first))).min(prefix),
             _ => SHORT,
         };
-        let all = to_usize(self.index.entries());
+        // A window can be of a graph with more entries than the target addresses.
+        let all = usize::try_from(self.index.entries()).unwrap_or(usize::MAX);
         Batch::entries_for(list.max(max_entries).min(all))
     }
 

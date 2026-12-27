@@ -319,7 +319,7 @@ impl<'a> Compressed<'a> {
         let lists = ix(block_nodes(nodes).into()).max(FRONTIER_GRAIN);
         // A batch holds no more entries than the graph, one at a time (`DecodeReader::make_room`).
         let most = widen(batch).max(longest.into()).min(entries);
-        targets_bytes(most) + widen(Batch::bytes_for(0, lists) + lists * size_of::<u32>())
+        targets_bytes(most) + Batch::bytes_for(0, lists) + widen(lists * size_of::<u32>())
     }
 }
 
@@ -378,21 +378,24 @@ impl Buffer {
     /// buffer is freed before the new one is reserved, and keeps nothing: a reader never
     /// holds two buffers, so it holds at most `usual` or the longest record. The kept
     /// bytes are read again, at most one window at each growth.
-    fn shift(&mut self, len: usize, keep: Range<usize>) -> Result<usize, Error> {
+    fn shift(&mut self, len: u64, keep: Range<usize>) -> Result<usize, Error> {
         self.bytes = 0..0;
-        if len <= self.buf.len() {
+        let had = widen(self.buf.len());
+        if len <= had {
             let kept = keep.len();
             self.buf.as_mut_slice().copy_within(keep, 0);
             return Ok(kept);
         }
-        let want = len.max(self.usual.min(2 * self.buf.len()));
+        let want = len.max(widen(self.usual).min(2 * had));
         self.buf = AlignedBuf::default();
         self.held.shrink(self.held.bytes());
         // `AlignedBuf` holds its length and less than `ALIGN` bytes of padding.
-        let heap = want as u64 + ALIGN;
+        let heap = want + ALIGN;
         self.held.try_grow(heap)?;
         let pages = self.held.memory().pages().allocator();
-        let Ok(buf) = AlignedBuf::try_zeroed_in(want, pages) else {
+        // A record can be longer than the target addresses.
+        let buf = usize::try_from(want).map(|want| AlignedBuf::try_zeroed_in(want, pages));
+        let Ok(Ok(buf)) = buf else {
             self.held.shrink(heap);
             return Err(Error::Memory(MemoryError::AllocationFailed {
                 purpose: "edge-map stream window",
@@ -483,7 +486,7 @@ impl Stream<'_> {
             .checked_next_multiple_of(ALIGN)
             .unwrap_or(u64::MAX)
             .min(self.data.len());
-        let len = ix(end - start);
+        let len = end - start;
         let held = b.bytes.clone();
         // What the buffer holds ends at a multiple of 4 KiB, or where the data part does.
         let keep = if held.contains(&start) {
@@ -492,7 +495,7 @@ impl Stream<'_> {
             0..0
         };
         let kept = b.shift(len, keep)?;
-        let read = &mut b.buf.as_mut_slice()[kept..len];
+        let read = &mut b.buf.as_mut_slice()[kept..ix(len)];
         self.data.read_at(start + kept as u64, read)?;
         self.read.fetch_add(read.len() as u64, Relaxed);
         b.bytes = start..end;
@@ -608,7 +611,7 @@ struct DecodeReader {
 impl DecodeReader {
     /// A reader of batches of about `max_entries` entries and at most `lists` lists.
     fn new(memory: &Memory, max_entries: usize, lists: usize) -> Result<Self, Error> {
-        let bytes = widen(Batch::bytes_for(0, lists));
+        let bytes = Batch::bytes_for(0, lists);
         let held = memory.reserve("edge-map decode batch", MemoryKind::Anonymous, bytes)?;
         let mut batch = Batch::default();
         batch.reserve(0, lists);
@@ -744,7 +747,7 @@ impl DecodeReader {
     #[cold]
     fn grow(&mut self, entries: usize) -> Result<(), Error> {
         self.free_entries();
-        self.held.try_grow(widen(Batch::bytes_for(entries, 0)))?;
+        self.held.try_grow(Batch::bytes_for(widen(entries), 0))?;
         self.batch.reserve(entries, self.batch.capacity().1);
         Ok(())
     }
@@ -766,8 +769,7 @@ impl DecodeReader {
 /// What a batch holds for `entries` entries, or for the short list that has them.
 fn targets_bytes(entries: u64) -> u64 {
     let entries = usize::try_from(entries).unwrap_or(usize::MAX);
-    let room = Adjacency::part_entries(0, entries);
-    widen(room).saturating_mul(widen(size_of::<u32>()))
+    Batch::bytes_for(widen(Adjacency::part_entries(0, entries)), 0)
 }
 
 /// Passes [`AccessHint::WillNeed`] to `source` for the byte ranges of `nodes`, merged

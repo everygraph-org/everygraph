@@ -31,8 +31,8 @@ use everygraph_core::{
 };
 use everygraph_format::adjacency::{
     Adjacency, AdjacencyEvents, AdjacencyIndex, BATCH_ENTRIES, BATCH_NODES, Batch, FormatError,
-    InLists, InListsCounter, List, events_section_bytes, index_bytes_bound, list_bytes_bound,
-    window_bytes_bound,
+    InLists, InListsCounter, List, SLACK, events_section_bytes, index_bytes_bound,
+    list_bytes_bound, window_bytes_bound,
 };
 use everygraph_format::columns::ColumnLayout;
 use everygraph_format::container::{Container, ContainerError, Entry, Writer};
@@ -100,7 +100,7 @@ fn part(index: &AdjacencyIndex, nodes: Range<u32>) -> Range<u32> {
 /// when the data section is not in memory, and each of `columns` columns through a piece.
 fn block_bytes(entries: u64, lists: u64, read: u64, columns: u64, rounding: Rounding) -> u64 {
     let decoded = Batch::held_for(
-        Batch::entries_for(to_usize(entries)),
+        entries + widen(SLACK),
         to_usize(lists.min(DECODE_LISTS.into())),
         rounding,
     );

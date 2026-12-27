@@ -16,12 +16,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use everygraph_core::{
-    Budget, ByteSource, Memory, MemorySource, NodeArray, ReadError, ReadMode, ReadModes, par,
+    Budget, ByteSource, Memory, MemoryError, MemorySource, NodeArray, ReadError, ReadMode,
+    ReadModes, par,
 };
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, Encoded, encode};
 use everygraph_io::FileRange;
 use everygraph_kernels::components::{WccOptions, wcc};
-use everygraph_kernels::edge_map::{Compressed, EdgeMap, FRONTIER_GRAIN, Node, Settings, Source};
+use everygraph_kernels::edge_map::{
+    Compressed, EdgeMap, Error, FRONTIER_GRAIN, Node, Settings, Source,
+};
 use everygraph_kernels::operation::{
     Call, Counts, Fact, KernelInput, Output, Pass, Representation, Times, Usage,
 };
@@ -411,6 +414,52 @@ fn a_reader_never_holds_more_than_reader_bytes() {
         budget.peak() <= bound,
         "{} B reserved, {bound} B bound",
         budget.peak()
+    );
+}
+
+/// The longest record there is, 5 GiB, is more than a 32-bit target addresses, and no test holds
+/// it: the budget refuses the buffer of a reader that is asked for it, on every target.
+#[test]
+fn a_record_past_4_gib_is_refused_by_the_budget() {
+    /// A data part that nothing reads.
+    struct Unread(u64);
+
+    impl ByteSource for Unread {
+        fn len(&self) -> u64 {
+            self.0
+        }
+
+        fn read_at(&self, _: u64, _: &mut [u8]) -> Result<(), ReadError> {
+            unreachable!("the budget has no room for the record")
+        }
+    }
+
+    let (degree, record) = (u64::from(u32::MAX), (5 << 30) - 1);
+    // The index of one node (`docs/spec/eg-adjacency.md` § 3): the header, the line of the node,
+    // whose one long list is in four units of the table, the last line, and the table.
+    let version = 2;
+    let index: Vec<u8> = [
+        [u64::from_le_bytes(*b"EGADJIDX"), version, 1, degree],
+        [record, 4, 0, 0],
+        [record, 1 << 47, 0x80, 0],
+        [0; 4],
+        [record | 4 << 48, degree, 0, 0],
+        [0; 4],
+    ]
+    .as_flattened()
+    .iter()
+    .chain(&[degree, record])
+    .flat_map(|word| word.to_le_bytes())
+    .collect();
+    let index = AdjacencyIndex::parse(&index).unwrap();
+    let data = Unread(record);
+    let stream = Compressed::streamed(&index, &data, 0).unwrap();
+    let memory = Memory::from(Arc::new(Budget::new(1 << 20)));
+    let mut reader = stream.reader(&memory, 64, 1).unwrap();
+    let refused = stream.list(&mut reader, 0).unwrap_err();
+    assert!(
+        matches!(&refused, Error::Memory(MemoryError::Budget(e)) if e.needed > record),
+        "{refused}"
     );
 }
 

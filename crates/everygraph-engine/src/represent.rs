@@ -327,7 +327,7 @@ fn in_lists_work(g: &GraphFacts, threads: usize) -> Work {
     let (n, inn) = (u64::from(g.nodes), in_lists(g));
     let arrays = 8 * (n + 1) + 4 * g.entries;
     let (entries, lists) = batch_of(g.nodes, g.entries, g.max_degree);
-    let batch = entries.saturating_mul(4) + widen(Batch::bytes_for(0, lists));
+    let batch = Batch::bytes_for(entries, lists);
     let encoding = encoder_bytes(g.nodes, g.entries, inn.data_bytes, threads);
     Work {
         held: encoded_bytes(g.nodes, g.entries, inn.data_bytes),
@@ -498,9 +498,9 @@ fn transpose(out: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
     // A batch with room for the longest: a decode into it does not allocate.
     let longest = par::watched(lists.degrees(0..n)).max().unwrap_or(0);
     let (most, at_once) = batch_of(n, lists.entries(), longest);
-    let most = usize::try_from(most).map_err(|_| Error::Invalid("a list above memory"))?;
-    let bytes = widen(Batch::bytes_for(most, at_once));
+    let bytes = Batch::bytes_for(most, at_once);
     let held = memory.reserve("in-lists batch", MemoryKind::Anonymous, bytes)?;
+    let most = usize::try_from(most).map_err(|_| Error::Invalid("a list above memory"))?;
     let mut batch = Batch::default();
     batch.reserve(most, at_once);
     // Each out-list is read twice: once to count the in-degrees, once to place every

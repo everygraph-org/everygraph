@@ -859,7 +859,8 @@ fn push_set_holds_a_reader_slot_per_worker() {
         .unwrap();
         let lists = FRONTIER_GRAIN.max(ix(block_nodes(n).into()));
         let longest = ix(degree.into()) + 3;
-        let reader = Batch::bytes_for(8192 + 3, lists) + Batch::bytes_for(longest, lists);
+        let batch = |entries| ix(Batch::bytes_for(entries, lists));
+        let reader = batch(8192 + 3) + batch(longest as u64);
         let copies = longest.max(WAVE) * size_of::<Node<'_>>();
         // At most a run per node of the frontier, and a part per 1,024 entries of a hub.
         let runs = frontier.len();

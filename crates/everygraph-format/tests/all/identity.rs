@@ -327,6 +327,10 @@ fn the_bound_adds_the_longest_lists_of_the_tasks_that_run() {
     );
     assert_eq!(bound(&[5, 1 << 20, 7]), bound(&[1 << 20, 7, 5]));
     assert!(bound(&[1 << 20, 1 << 20]) - bound(&[]) == 2 * one);
+    // The longest list there is takes more bytes than a 32-bit `usize` counts.
+    let (n, most) = (u64::from(u32::MAX), 1 << 40);
+    let bound_of = |longest: &[u64]| pass_bytes(n, most, most, None, longest, Rounding::NONE);
+    assert!(bound_of(&[n]) - bound_of(&[]) > 8 * n);
     // 2^20 nodes and 2^26 entries make 1,042 groups, 131 tasks of 8: a 132nd list adds
     // nothing.
     let lists = vec![1 << 20; 200];

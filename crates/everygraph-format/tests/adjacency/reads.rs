@@ -452,7 +452,8 @@ fn a_batch_frees_what_it_is_shrunk_from() {
     assert_eq!(adjacency.decode_nodes(0..3, 5, &mut batch), Ok(2));
     batch.reserve(1000, 100);
     let (entries, held) = (batch.capacity(), batch.heap_bytes());
-    assert_eq!((entries, held), ((1000, 100), Batch::bytes_for(1000, 100)));
+    assert_eq!(entries, (1000, 100));
+    assert_eq!(held as u64, Batch::bytes_for(1000, 100));
     batch.shrink_to(5, 2);
     assert!(batch.is_empty() && batch.heap_bytes() < held);
     let (entries, held) = batch.capacity();

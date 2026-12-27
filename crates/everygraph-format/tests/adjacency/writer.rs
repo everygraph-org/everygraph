@@ -6,10 +6,11 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Memory, par};
+use everygraph_core::{Budget, Memory, Rounding, par};
 use everygraph_format::adjacency::{
-    Adjacency, DegreeProfile, EncodeError, Encoded, ListWriter, Output, encode, index_bytes_bound,
-    list_bytes, list_bytes_bound, merge, merge_bytes_bound, union_degrees, union_growth,
+    Adjacency, Batch, DegreeProfile, EncodeError, Encoded, ListWriter, Output, encode,
+    encoder_bytes, index_bytes_bound, list_bytes, list_bytes_bound, merge, merge_bytes_bound,
+    union_degrees, union_growth,
 };
 use everygraph_oracle::{ix, to_usize};
 use proptest::prelude::*;
@@ -320,6 +321,21 @@ fn a_writer_keeps_within_its_budget() {
             assert!(matches!(write(0, less), Err(EncodeError::Budget(_))));
         }
     }
+}
+
+/// The most nodes and the longest list take more bytes than a 32-bit `usize` counts. A plan asks
+/// for them on every target, so their bounds are the same there.
+#[test]
+fn the_bounds_of_the_largest_graphs_are_whole_on_every_target() {
+    let lines = 64 * u64::from(u32::MAX.div_ceil(48));
+    let writer = |nodes| ListWriter::bytes_for(nodes, 0);
+    assert_eq!(writer(u32::MAX) - writer(0), lines);
+    // The writers of the parts, and the one that joins them.
+    assert!(encoder_bytes(u32::MAX, 0, 0, 1) > 2 * lines);
+    let longest = u32::MAX.into();
+    let batch = Batch::bytes_for(longest, 1);
+    assert_eq!(batch - Batch::bytes_for(0, 1), 4 * longest);
+    assert_eq!(Batch::held_for(longest, 1, Rounding::NONE), batch);
 }
 
 /// The merge of the first lists of `a` and `b`, as many as the shorter has, against the encoder

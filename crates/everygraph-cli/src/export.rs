@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use everygraph_core::{InsufficientBudget, Memory, MemoryKind, NodeId, Reservation, widen};
-use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, Batch, FormatError, SLACK};
+use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, Batch, FormatError};
 use everygraph_format::container::{Provenance, Section};
 use everygraph_host::message;
 use everygraph_host::render::{MadeReport, left_out};
@@ -412,11 +412,9 @@ fn file_buffer() -> u64 {
 }
 
 /// Bytes of the buffer of a batch that decodes `lists` lists, the largest of `largest`
-/// entries, as [`Batch::bytes_for`] counts them, in `u64`: a list of 2^30 entries passes
-/// a 32-bit `usize`.
+/// entries.
 fn lists_bytes(lists: usize, largest: usize) -> u64 {
-    let entries = widen(lists.max(largest)) + widen(SLACK);
-    widen(Batch::bytes_for(0, lists)) + entries * widen(size_of::<u32>())
+    Batch::bytes_for(widen(Batch::entries_for(lists.max(largest))), lists)
 }
 
 /// The pairs of a batch, written to a table in `format`: [`BATCH_ENTRIES`], halved while

@@ -249,7 +249,7 @@ fn room(
     if entries > had.0 || lists > had.1 {
         let (entries, lists) = (entries.max(had.0), lists.max(had.1));
         let pages = held.memory().pages();
-        let bytes = Batch::held_for(entries, lists, pages.rounding());
+        let bytes = Batch::held_for(entries as u64, lists, pages.rounding());
         if bytes > MAX_READ {
             return Err(Stop::TooLarge(bytes));
         }

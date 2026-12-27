@@ -26,11 +26,13 @@ use std::num::NonZeroUsize;
 pub(crate) use everygraph_core::hex;
 use everygraph_core::{
     ByteSink, ByteSource, InsufficientBudget, MAX_SEGMENT_BYTES, Memory, MemoryKind, ReadError,
-    Reservation, Rounding, index as to_usize, usize_of, widen,
+    Reservation, Rounding, usize_of, widen,
 };
 
 use crate::adjacency::{AdjacencyEvents, FormatError, events_section_bytes};
-use crate::adjacency::{AdjacencyIndex, Batch, IndexError, index_bytes_bound, window_bytes_bound};
+use crate::adjacency::{
+    AdjacencyIndex, Batch, IndexError, SLACK, index_bytes_bound, window_bytes_bound,
+};
 use crate::columns::{ColumnError, ColumnLayout, ColumnReader, MAX_LAYOUT_BYTES};
 use crate::container::layout::small;
 use crate::container::{
@@ -371,7 +373,7 @@ pub fn pass_bytes(
     let per_task = |list: u64| {
         let list = list.min(nodes);
         let group = (u64::from(GROUP) + list).min(entries);
-        let decoded = Batch::entries_for(to_usize(list.max(widen(DECODED)).min(entries)));
+        let decoded = list.max(widen(DECODED)).min(entries) + widen(SLACK);
         let lists = usize_of(u32::try_from(nodes).unwrap_or(LISTS).min(LISTS));
         rounding
             .block(window_bytes_bound(group).min(data_bytes))

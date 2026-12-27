@@ -232,8 +232,9 @@ impl ListWriter {
     /// The budget or the allocator has no room for them.
     pub fn reserve(&mut self, nodes: u32, entries: u64) -> Result<(), MemoryError> {
         self.lines.try_reserve(line_count(nodes))?;
-        self.table
-            .try_reserve(to_usize(units_bound(nodes.into(), entries)))
+        // More units than the target addresses are refused as more than its memory.
+        let units = usize::try_from(units_bound(nodes.into(), entries)).unwrap_or(usize::MAX);
+        self.table.try_reserve(units)
     }
 
     /// Makes room for the lines and the table of all `parts`, which come after its lists in order.
@@ -247,7 +248,7 @@ impl ListWriter {
     /// What a new writer holds after [`reserve`](Self::reserve) with these arguments.
     #[must_use]
     pub fn bytes_for(nodes: u32, entries: u64) -> u64 {
-        let lines = widen(line_count(nodes) * BYTES);
+        let lines = widen(line_count(nodes)) * widen(BYTES);
         lines + 4 * units_bound(nodes.into(), entries) + OPEN_BYTES
     }
 
