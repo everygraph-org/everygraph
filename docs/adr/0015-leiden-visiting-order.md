@@ -254,11 +254,11 @@ declares.
    keys is set aside; so is a row of more than 2^18 entries (`WHOLE`), untried, because one
    worker would hold it while the others wait. When the others are done, the rows set aside
    are built one after another by every thread, over one array of sums with a cell for each
-   community (8 bytes), which is made at the first such row. A row is cut into pieces of 2^15
+   community (8 bytes), which is made at the first such row. A row is cut into pieces of 2^13
    entries (`PIECE`), a long list into several, and a worker sums a piece in its own table
    before it adds it to the array. Local moving, refinement and the quotient graph share this
    code; the rows are taken in id order, so the deterministic mode has one result.
-2. *The quotient graph's tasks are cut by the work of the members:* 2^16 entries and members
+2. *The quotient graph's tasks are cut by the work of the members:* 2^14 entries and members
    a task (`TASK`), at most 2^12 tasks. A row lists its targets in the order its members'
    lists first name them, as before: the array keeps the first place that named each key.
 3. *One pass, or two.* The rows are counted before the arrays are made. The count keeps them,
@@ -427,7 +427,8 @@ and 64 % of the second's on com-friendster.
 - A refusal at the checkpoint comes after local moving and refinement of the first level. The
   second quotient graph is planned as large as the first; its own count is #1021's.
 - `T`, `WHOLE`, `PIECE` and `TASK` are counts that hold on every machine: the first is
-  measured, the others are choices (FINDINGS § K).
+  measured, the others are chosen by the share of the busiest thread, which is counted
+  (FINDINGS § K).
 
 **What would change our mind.** A graph where the rows set aside, built one after another,
 take more of the time than the rows of the tables; or one whose rows set aside are so many

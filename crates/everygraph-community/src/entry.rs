@@ -148,9 +148,9 @@ fn lists(nodes: u64) -> u64 {
 }
 
 /// The pieces of a row too wide for a table, on a level of `entries` entries: 24 bytes a
-/// piece, and at most three pieces per 2^15 entries, while their list doubles.
+/// piece, and at most three pieces per 2^13 entries, while their list doubles.
 fn pieces(entries: u64) -> u64 {
-    entries / 128 + 1024
+    entries / 32 + 1024
 }
 
 /// The most that the ends of the arrays of a level take.

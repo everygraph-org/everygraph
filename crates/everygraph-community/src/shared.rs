@@ -28,7 +28,7 @@ use crate::level::Weights;
 use crate::table::{SumTable, Tables};
 
 /// Entries per piece of a row (FINDINGS § K).
-const PIECE: NonZeroUsize = NonZeroUsize::new(1 << 15).expect("non-zero");
+const PIECE: NonZeroUsize = NonZeroUsize::new(1 << 13).expect("non-zero");
 
 /// No place named the key.
 const NOWHERE: u64 = u64::MAX;

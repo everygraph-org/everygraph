@@ -246,7 +246,7 @@ fn narrow_weights_are_for_totals_below_2_to_the_32() {
 #[test]
 fn the_tables_counted_are_enough_for_the_tasks() {
     let mut alone = 0;
-    for n in [256_u32, 257, 1022, 1023, 1024, 1025] {
+    for n in [128_u32, 129, 1022, 1023, 1024, 1025] {
         let nodes = u64::from(n);
         let edges = [TASK - nodes, TASK].into_iter().flat_map(|e| e - 1..=e + 1);
         for entries in edges.filter(|e| e.div_ceil(nodes) <= nodes) {

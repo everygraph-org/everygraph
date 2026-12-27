@@ -33,10 +33,10 @@ fn clique() -> Pairs {
     (n, pairs)
 }
 
-/// Ten cliques of 81 nodes and 71 triangles: fewer than 1,024 nodes and 2^16 entries, but
+/// Five cliques of 54 nodes and 251 triangles: fewer than 1,024 nodes and 2^14 entries, but
 /// more than that with the nodes, so the quotient graph is built in two tasks.
 fn two_tasks() -> Pairs {
-    let sizes = [81; 10].into_iter().chain([3; 71]);
+    let sizes = [54; 5].into_iter().chain([3; 251]);
     let blocks = sizes.scan(0, |at, size| {
         *at += size;
         Some(*at - size..*at)

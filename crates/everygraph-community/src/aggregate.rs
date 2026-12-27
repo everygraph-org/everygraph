@@ -42,7 +42,7 @@ use crate::table::{Aside, SumTable, Tables, WHOLE};
 
 /// Entries per task of a quotient graph's build, with one a member (FINDINGS § K); a graph
 /// has at most [`TASKS`] tasks.
-const TASK: u64 = 1 << 16;
+const TASK: u64 = 1 << 14;
 const TASKS: u64 = 1 << 12;
 /// Nodes per block when members are moved to their buckets.
 const BLOCK: usize = 1 << 16;
