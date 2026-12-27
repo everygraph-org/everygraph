@@ -201,7 +201,7 @@ impl Census {
             if s.zooms != 0 {
                 report.labels += 1;
                 report.label_popping += u64::from(gaps(s.zooms));
-                let want = (s.from..s.to.min(zmax + 1)).fold(0, |bits, z| bits | 1 << z);
+                let want: u32 = (s.from..s.to.min(zmax + 1)).map(|z| 1 << z).sum();
                 report.label_cut += u64::from(s.zooms != want);
                 report.inconsistent += u64::from(s.differs);
             }

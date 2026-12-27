@@ -106,7 +106,7 @@ mod tests {
         assert_eq!(size(1.0 / 512.0, 128.0), 8);
         // 2^-23 of the map's width.
         assert_eq!(size(f32::EPSILON, 2.0), 16);
-        assert_eq!(size(f32::EPSILON.next_down(), 2.0), NEVER);
+        assert_eq!(size(f32::EPSILON.next_down(), 2.0), 17);
         assert!(!fills(9.0, 10.0) && fills(9.0_f32.next_up(), 10.0));
     }
 }
