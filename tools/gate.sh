@@ -59,9 +59,10 @@
 # the doctests, the fuzz comparisons), because a build with other features writes the
 # same paths, and the Miri runs, which use every core. The oracle, and the readers with the
 # Python package, build in a target directory of their own for the same reason, so that
-# they do not wait for nextest (the viewer takes the fixtures of the readers' one); the oracle's two parts, as CI splits them, have a lane
-# each. The fuzz replay builds in one of its own too:
-# it shares no build with the other steps, and so does not wait for their cargo locks.
+# they do not wait for nextest; the viewer takes its fixtures from that of the readers. The
+# oracle's two parts, as CI splits them, have a lane each. The fuzz replay builds in one of
+# its own too: it shares no build with the other steps, and so does not wait for their cargo
+# locks.
 # Every cargo of the gate takes its jobs from one jobserver of $CARGO_BUILD_JOBS tokens
 # (default and most: one per core it may use), so steps at once compile on no more cores
 # than one step alone.
