@@ -255,10 +255,10 @@ fn orient<'s, 'g, S: Source>(
         let k = one_segment_mut(&mut neighbours)?;
         let rows = (&mut at[1..], k);
         read.by_nodes(rows, ends, |first, (at, k), v, row| {
-            let (mut forward, mut all) = (0_u64, 0_u32);
+            let (own, mut forward, mut all) = (rank(v), 0_u64, 0_u32);
             for u in row {
                 all += 1;
-                forward += u64::from(rank(v) < rank(u));
+                forward += u64::from(own < rank(u));
             }
             let i = ix((v - first).into());
             (at[i], k[i]) = (forward, all);
@@ -300,10 +300,11 @@ fn orient<'s, 'g, S: Source>(
         let list = ix(at[ix(v.into())] - base)..ix(at[ix(v.into()) + 1] - base);
         let (out, inn) = (row.a, row.b);
         let (list, arcs) = rows.list(list);
-        let mut higher = row.filter(|&u| rank(v) < rank(u));
+        let own = rank(v);
+        let mut higher = row.map(rank).filter(|&u| own < u);
         let mut written = 0;
         for (slot, u) in list.iter_mut().zip(&mut higher) {
-            *slot = rank(u);
+            *slot = u;
             written += 1;
         }
         debug_assert!(
