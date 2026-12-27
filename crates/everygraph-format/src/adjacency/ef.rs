@@ -5,7 +5,9 @@
 //! runs under Miri. Select samples (the position of every 64th one) are rebuilt in
 //! memory, never stored.
 
-use everygraph_core::{index, usize_of, widen};
+use everygraph_core::{index, par, usize_of, widen};
+
+use super::encode::zeroed;
 
 /// Ones between two select samples.
 const SAMPLE: usize = 64;
@@ -104,16 +106,11 @@ impl EliasFano {
         let len64 = widen(len);
         let l = low_bits(len64, universe);
         let (low_words, high_words) = stored_words(len64, universe)?;
-        let zeros = |words: usize| {
-            let mut v = Vec::new();
-            v.try_reserve_exact(words.checked_add(1)?).ok()?;
-            v.resize(words + 1, 0u64);
-            Some(v)
-        };
+        let zeros = |words: usize| zeroed(words.checked_add(1)?).ok();
         let (mut low, mut high) = (zeros(low_words)?, zeros(high_words)?);
         let mask = low_mask(l);
         let mut bit = 0usize;
-        for (i, x) in values.into_iter().take(len).enumerate() {
+        for (i, x) in par::watched(values.into_iter().take(len)).enumerate() {
             if l > 0 {
                 let (word, shift) = (bit / 64, bit % 64);
                 let v = x & mask;

@@ -574,7 +574,7 @@ fn transpose(out: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
             offsets.copy_within(0..nodes, 1);
             offsets[0] = 0;
         } else {
-            for v in 0..nodes {
+            for v in par::watched(0..nodes) {
                 offsets[v + 1] += offsets[v];
             }
         }
@@ -627,7 +627,6 @@ fn transpose(out: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
 /// [`Error::Memory`] when it does not fit; the errors of a damaged adjacency.
 fn project(out: &Adjacency<'_>, inn: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
     let (merged, held) = merge(out, inn, memory).map_err(encode_error)?;
-    par::advance(2 * (out.index().entries() + inn.index().entries()));
     parsed(&merged.index, merged.data, held)
 }
 

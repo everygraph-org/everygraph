@@ -653,7 +653,9 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
             let both = self.lists(Representation::Projection, session)?;
             return Ok(both.index().entries());
         }
-        Ok(self.file.index.entries())
+        // The projection's degrees are counted from both lists.
+        let directions = 1 + u64::from(self.plan.builds(Representation::Degrees));
+        Ok(directions * self.file.index.entries())
     }
 
     /// The entries that one pass of a build of a form of the lists reads: those of the
@@ -880,7 +882,6 @@ fn compute<S: ByteSource + Sync>(
         let out = adjacency(lists.index, lists.data)?;
         let inn = edges.lists(Representation::InLists, session)?;
         let degrees = represent::projection_degrees(&out, &inn, memory)?;
-        par::advance(pass);
         let shape = Shape {
             directed: true,
             in_lists: true,
