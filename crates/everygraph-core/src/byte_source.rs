@@ -155,7 +155,7 @@ impl fmt::Display for ReadError {
                 f,
                 "read of {len} bytes at offset {offset} is outside a source of {source_len} bytes"
             ),
-            Self::Backend(cause) => write!(f, "the byte source failed: {cause}"),
+            Self::Backend(cause) => cause.fmt(f),
         }
     }
 }
