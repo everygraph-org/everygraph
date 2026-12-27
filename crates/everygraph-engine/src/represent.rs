@@ -29,6 +29,7 @@
 
 use std::fmt;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use everygraph_core::{
     AccessHint, MAX_SEGMENT_BYTES, Memory, MemoryError, MemoryKind, NodeArray, NodeId, Reservation,
@@ -584,15 +585,21 @@ fn transpose(out: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
     // The exact data part, as the plan counts it from the statistics: one pass over the
     // sorted in-lists.
     let at = |t: usize| usize::try_from(offsets_slice[t]).unwrap_or(usize::MAX);
-    let data_bytes = par::map_ranges(nodes, RECORDS, |range| {
+    let (total, increasing) = (AtomicU64::new(0), AtomicBool::new(true));
+    par::for_each_range(nodes, RECORDS, |range| {
         let bytes = |t: usize| {
             let node = u32::try_from(t).ok()?;
             record_bytes(node, &targets_slice[at(t)..at(t + 1)])
         };
-        range.map(bytes).sum::<Option<u64>>()
+        match range.map(bytes).sum::<Option<u64>>() {
+            Some(bytes) => _ = total.fetch_add(bytes, Ordering::Relaxed),
+            None => increasing.store(false, Ordering::Relaxed),
+        }
     });
-    let data_bytes = (data_bytes.into_iter().sum::<Option<u64>>())
-        .ok_or(Error::Invalid("an in-list that is not increasing"))?;
+    if !increasing.into_inner() {
+        return Err(Error::Invalid("an in-list that is not increasing"));
+    }
+    let data_bytes = total.into_inner();
     let index_bound =
         index_bytes_bound(u64::from(n), index.entries(), data_bytes).unwrap_or(u64::MAX);
     // `encode` writes the records' lengths, the data part and the index outside the
