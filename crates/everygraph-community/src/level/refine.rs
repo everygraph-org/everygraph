@@ -32,6 +32,45 @@ struct Refining<'g> {
 }
 
 impl<'g> Refining<'g> {
+    /// Every node alone, with the cuts when a pick is a `drawn` one.
+    fn new<S: Source>(
+        g: LevelGraph<'_, '_, 'g, S>,
+        memory: &Memory,
+        st: &Moving<'g>,
+        det: bool,
+        drawn: bool,
+    ) -> Result<Self, Error> {
+        let n = g.plan.nodes() as usize;
+        let per = |on: bool| if on { n } else { 0 };
+        let skews = per(g.skew.is_some());
+        let r = Self {
+            rcomm: g.plan.node_cells(memory)?,
+            rsigma: array(memory, "refined masses", n, |v| AtomicU64::new(g.mass[v]))?,
+            rdelta: array(memory, "refined skews", skews, |v| {
+                AtomicI64::new(g.skew.map_or(0, |s| s[v]))
+            })?,
+            proposal: array(memory, "proposals", per(det), |_| AtomicU64::new(u64::MAX))?,
+            cut: array(memory, "refined cuts", per(drawn), |_| AtomicI64::new(0))?,
+            cut_change: array(memory, "cut changes", per(drawn && det), |_| {
+                AtomicI64::new(0)
+            })?,
+        };
+        if drawn {
+            let cut = r.cut.whole();
+            g.plan.scan((), all, |(): &mut (), (), _, row, _| {
+                let (u, b) = (row.node, st.comm.load(row.node, Relaxed));
+                let mut e = 0;
+                g.w.each(&row, |v, x| {
+                    if v != u && st.comm.load(v, Relaxed) == b {
+                        e += x;
+                    }
+                });
+                cut[u.index()].store(i64::try_from(e).expect("below 2^62"), Relaxed);
+            })?;
+        }
+        Ok(r)
+    }
+
     /// Whether `u` is still the refined community that it started as.
     fn alone<S: Source>(&self, g: LevelGraph<'_, '_, 'g, S>, u: Node<'g>) -> bool {
         self.rcomm.load(u, Relaxed) == u
@@ -67,45 +106,17 @@ pub(crate) fn refine<'g, S: Source>(
     ctx: &Ctx<'_>,
 ) -> Result<NodeCells<'g>, Error> {
     let (plan, w, k, mass) = (g.plan, g.w, g.k, g.mass);
-    let n = plan.nodes() as usize;
     let det = ctx.det();
     let theta = match ctx.options.arms().refinement {
         Refinement::Greedy => None,
         Refinement::Randomized { theta } => Some(theta),
     };
-    let per = |on: bool| if on { n } else { 0 };
-    let skew = |v: usize| g.skew.map_or(0, |s| s[v]);
-    let r = Refining {
-        rcomm: plan.node_cells(memory)?,
-        rsigma: array(memory, "refined masses", n, |v| AtomicU64::new(mass[v]))?,
-        rdelta: array(memory, "refined skews", per(g.skew.is_some()), |v| {
-            AtomicI64::new(skew(v))
-        })?,
-        proposal: array(memory, "proposals", per(det), |_| AtomicU64::new(u64::MAX))?,
-        cut: array(memory, "refined cuts", per(theta.is_some()), |_| {
-            AtomicI64::new(0)
-        })?,
-        cut_change: array(memory, "cut changes", per(theta.is_some() && det), |_| {
-            AtomicI64::new(0)
-        })?,
-    };
+    let r = Refining::new(g, memory, st, det, theta.is_some())?;
     let (rsigma, rdelta, proposal) = (r.rsigma.whole(), r.rdelta.whole(), r.proposal.whole());
     let (cut, cut_change) = (r.cut.whole(), r.cut_change.whole());
-    if theta.is_some() {
-        plan.scan((), all, |(): &mut (), (), _, row, _| {
-            let (u, b) = (row.node, st.comm.load(row.node, Relaxed));
-            let mut e = 0;
-            w.each(&row, |v, x| {
-                if v != u && st.comm.load(v, Relaxed) == b {
-                    e += x;
-                }
-            });
-            cut[u.index()].store(i64::try_from(e).expect("below 2^62"), Relaxed);
-        })?;
-    }
     let move_skew = |u: Node<'g>, d: Node<'g>| {
-        if g.skew.is_some() {
-            let su = skew(u.index());
+        if let Some(skew) = g.skew {
+            let su = skew[u.index()];
             rdelta[d.index()].fetch_add(su, Relaxed);
             rdelta[u.index()].fetch_sub(su, Relaxed);
         }
@@ -150,9 +161,9 @@ pub(crate) fn refine<'g, S: Source>(
             |u| r.key(st, u),
             |row, sums| {
                 let u = row.node;
-                let picked = pick(g, u, st, &r, sums, ctx, theta)?;
-                // In the fast mode another node may have joined it since it was set aside.
-                if let Some(picked) = picked.filter(|_| r.alone(g, u)) {
+                // In the fast mode another node may have joined it since it was set aside:
+                // then `join` takes nothing.
+                if let Some(picked) = pick(g, u, st, &r, sums, ctx, theta)? {
                     join(u, picked);
                 }
                 Ok(())
@@ -308,4 +319,118 @@ fn pick<'g, S: Source>(
             - 2 * i64::try_from(kud).expect("below 2^62");
         (g.node(d), change)
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    // Few candidates and few draws: a count is an exact float.
+    #![allow(clippy::cast_precision_loss)]
+
+    use everygraph_core::widen;
+    use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings};
+
+    use super::*;
+    use crate::leiden::{Coarsening, Options};
+    use crate::level::{Ranks, Weights, strengths};
+    use crate::shared::lists;
+
+    /// How often each candidate is drawn against `exp(gain / θ)`, by Pearson's test: the
+    /// seeds are fixed, so it gives one answer. Kills a draw of the wrong sign, one draw for
+    /// every candidate, and a draw that does not look at the gain.
+    #[test]
+    fn a_random_pick_is_weighted_by_the_exponential_of_its_gain() {
+        const RUNS: u64 = 100_000;
+        // Node 0 is joined to each of 1 to 5, which are a cycle, so that all are well
+        // connected.
+        const PULL: [u64; 5] = [9, 7, 6, 6, 2];
+        let list = |v: u32| match v {
+            0 => (1..6).zip(PULL).collect(),
+            _ => vec![
+                (0, PULL[v as usize - 1]),
+                ((v + 3) % 5 + 1, 4),
+                (v % 5 + 1, 4),
+            ],
+        };
+        let mut offsets: Vec<u64> = (0..1).collect();
+        let (mut targets, mut weights) = (Vec::new(), Vec::new());
+        for v in 0..6 {
+            let mut list: Vec<(u32, u64)> = list(v);
+            list.sort_unstable();
+            targets.extend(list.iter().map(|e| e.0));
+            weights.extend(list.iter().map(|e| e.1));
+            offsets.push(widen(targets.len()));
+        }
+        let (csr, w) = (
+            Raw::new(&offsets, &targets).unwrap(),
+            Weights::Entries(&weights),
+        );
+        let memory = Memory::unlimited();
+        let seen = |theta: f64| {
+            EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
+                let k = strengths(&plan, &memory, w, &Options::default())?;
+                let g = LevelGraph::new(&plan, w, &k);
+                let tables = Tables::new(&memory, 6, csr.entries())?;
+                let (mut lent, ranks) = (tables.lend(), Ranks::new(k.of.whole()));
+                let mut seen = [0_u64; 6];
+                for seed in 0..RUNS {
+                    let options = Options {
+                        seed,
+                        resolution: 0.4,
+                        ..Options::default()
+                    };
+                    let ctx = Ctx {
+                        options: &options,
+                        total: k.total,
+                        coefficient: 1.0 / real(k.total),
+                        // A unit of a half.
+                        weight_scale: Some(1),
+                        level: 0,
+                        iteration: 0,
+                        stage: 0,
+                        coarsening: Coarsening::USUAL,
+                    };
+                    let st = Moving::new(&plan, &memory, &k, &ranks, Some(&[0; 6]), &ctx)?;
+                    let r = Refining::new(g, &memory, &st, true, true)?;
+                    let (u, table) = (node(&plan, 0), lent.table()?);
+                    lists(&plan, &[u], |row| {
+                        assert!(table.fill(w, &row, r.key(&st, u)));
+                    })?;
+                    let picked = pick(g, u, &st, &r, table, &ctx, Some(theta))?;
+                    seen[picked.map_or(0, |(d, _)| d.index())] += 1;
+                }
+                Ok::<_, Error>(seen)
+            })
+            .unwrap()
+        };
+        // The strengths: 30 for node 0, and 8 for the cycle beside each pull.
+        let total: u64 = 30 + PULL.iter().map(|w| w + 8).sum::<u64>();
+        let gain = |w: u64| 0.5 * (real(w) - 0.4 / real(total) * 30.0 * real(w + 8));
+        for theta in [0.25, 1.0, 5.0] {
+            let stays = [1.0].into_iter();
+            let weight: Vec<f64> = stays
+                .chain(PULL.map(|w| {
+                    if gain(w) < 0.0 {
+                        0.0
+                    } else {
+                        math::exp(gain(w) / theta)
+                    }
+                }))
+                .collect();
+            let all: f64 = weight.iter().sum();
+            let (seen, mut distance) = (seen(theta), 0.0);
+            for (&x, count) in weight.iter().zip(seen) {
+                let expected = x / all * RUNS as f64;
+                assert!(expected > 0.0 || count == 0, "{theta}: {seen:?}");
+                if expected > 5.0 {
+                    let off = real(count) - expected;
+                    distance += off * off / expected;
+                }
+            }
+            // One in a thousand above it, for the 5 degrees of 6 counts.
+            assert!(
+                distance < 20.5,
+                "{theta}: {distance}, {seen:?} for {weight:?}"
+            );
+        }
+    }
 }

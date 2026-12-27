@@ -2,16 +2,15 @@
 
 //! The quotient graph against its definition, and the cut of its build into tasks.
 
-use std::fmt;
-use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use everygraph_core::{Budget, InsufficientBudget, MemoryAccountant, MemoryKind, Pages};
+use everygraph_core::Budget;
 use everygraph_kernels::edge_map::Settings;
 use everygraph_oracle::rng::SplitMix64;
 
 use super::*;
 use crate::recorded::{cliques, hubs};
+use crate::table;
 
 /// The offsets, the targets and the weights of a graph.
 type Lists = (Vec<u64>, Vec<u32>, Vec<u64>);
@@ -46,54 +45,6 @@ fn by_definition((offsets, targets, weights): &Lists, map: &[u32], count: usize)
     q
 }
 
-/// A budget that says whether the encoded rows of the quotient graph are held when the
-/// last of its arrays is reserved: then the arrays are decoded from them, and one pass
-/// over the lists builds the graph.
-struct Watched {
-    budget: Budget,
-    rows: AtomicU64,
-    one_pass: Mutex<Option<bool>>,
-}
-
-impl fmt::Debug for Watched {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.budget.fmt(f)
-    }
-}
-
-impl MemoryAccountant for Watched {
-    fn try_reserve(
-        &self,
-        purpose: &'static str,
-        kind: MemoryKind,
-        bytes: u64,
-    ) -> Result<(), InsufficientBudget> {
-        self.budget.try_reserve(purpose, kind, bytes)?;
-        if purpose == "quotient rows" {
-            self.rows.fetch_add(bytes, Relaxed);
-        }
-        if purpose == "quotient weights" {
-            *self.one_pass.lock().unwrap() = Some(self.rows.load(Relaxed) > 0);
-        }
-        Ok(())
-    }
-
-    fn release(&self, purpose: &'static str, kind: MemoryKind, bytes: u64) {
-        if purpose == "quotient rows" {
-            self.rows.fetch_sub(bytes, Relaxed);
-        }
-        self.budget.release(purpose, kind, bytes);
-    }
-
-    fn available(&self) -> u64 {
-        self.budget.available()
-    }
-
-    fn pages(&self) -> Pages {
-        self.budget.pages()
-    }
-}
-
 /// The quotient graph of `map` on `threads` threads under a budget of `limit` bytes,
 /// whether one pass built it, and the peak of what it reserved.
 fn build(
@@ -103,27 +54,23 @@ fn build(
     threads: usize,
     limit: u64,
 ) -> Result<(Lists, bool, u64), Error> {
-    let watched = Arc::new(Watched {
-        budget: Budget::new(limit),
-        rows: AtomicU64::new(0),
-        one_pass: Mutex::new(None),
-    });
-    let memory = Memory::from(Arc::clone(&watched));
+    let budget = Arc::new(Budget::new(limit));
+    let memory = Memory::from(Arc::clone(&budget));
     let csr = Raw::new(offsets, targets)?;
     let run = || {
         EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
             let (q, k) = quotient(&plan, &memory, w, d)?;
+            let one_pass = q.passes == 1;
             let rows = (0..d.count as usize).flat_map(|c| q.row(c));
             let (targets, weights) = rows.unzip();
             let q: Lists = (q.offsets.iter().copied().collect(), targets, weights);
             let row = |c: usize| q.2[ix(q.0[c])..ix(q.0[c + 1])].iter().sum::<u64>();
             assert!(k.of.iter().enumerate().all(|(c, &k)| k == row(c)));
-            Ok::<_, Error>(q)
+            Ok::<_, Error>((q, one_pass))
         })
     };
-    let q = par::with_threads(NonZeroUsize::new(threads).unwrap(), run).unwrap()?;
-    let one_pass = watched.one_pass.lock().unwrap().unwrap();
-    Ok((q, one_pass, watched.budget.peak()))
+    let (q, one_pass) = par::with_threads(NonZeroUsize::new(threads).unwrap(), run).unwrap()?;
+    Ok((q, one_pass, budget.peak()))
 }
 
 /// The partition of `n` nodes that `of` gives, its communities numbered by their smallest
@@ -219,6 +166,36 @@ fn the_quotient_graph_is_its_definition_in_one_pass_and_in_two() {
     }
 }
 
+/// Where the rows do not fit beside the arrays, the count finds it before it has encoded
+/// them all: it holds the room of the arrays while it counts. Kills a count that keeps
+/// every row first and drops them when the arrays do not fit.
+#[test]
+fn a_count_without_room_stops_keeping_its_rows() {
+    let sizes: Vec<u32> = (0..2000).map(|b| 3 + b % 23).collect();
+    let (offsets, targets) = cliques(&sizes, 2, 9);
+    let (map, count) = numbered(|v| v / 5, id(offsets.len() - 1));
+    let d = DenseRef { map: &map, count };
+    let run = |limit| {
+        let budget = Arc::new(Budget::new(limit));
+        let memory = Memory::from(Arc::clone(&budget));
+        let csr = Raw::new(&offsets, &targets).unwrap();
+        let q = EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
+            quotient(&plan, &memory, Weights::Unit, d)
+        });
+        let rows = budget.report().purposes;
+        let rows = rows.iter().find(|p| p.purpose == "quotient rows");
+        (
+            q.unwrap().0.passes,
+            rows.map_or(0, |p| p.peak),
+            budget.peak(),
+        )
+    };
+    let (once, all, peak) = run(u64::MAX);
+    let (twice, held, _) = run(peak - all / 2);
+    assert_eq!((once, twice), (1, 2));
+    assert!(0 < held && held < all / 10 * 9, "{held} of {all}");
+}
+
 /// Every thread builds together the rows of more keys than a worker's table holds and
 /// those of more than [`WHOLE`] entries, and no other.
 #[test]
@@ -254,6 +231,53 @@ fn narrow_weights_are_for_totals_below_2_to_the_32() {
     assert!(Weights::Unit.narrow(5, most - 5) && !Weights::Unit.narrow(5, most - 4));
     assert!(Weights::Narrow(&[]).narrow(u32::MAX, u64::MAX));
     assert!(!Weights::Entries(&[]).narrow(1, 1));
+}
+
+/// A run counts a table for each task that can hold one at the same time, on graphs on and
+/// beside both edges of the rule that one table is enough: 1,024 nodes, and the work of
+/// one task. Kills a count that leaves out the members, and an edge moved by one.
+#[test]
+fn the_tables_counted_are_enough_for_the_tasks() {
+    let mut alone = 0;
+    for n in [256_u32, 257, 1022, 1023, 1024, 1025] {
+        let nodes = u64::from(n);
+        let edges = [TASK - nodes, TASK].into_iter().flat_map(|e| e - 1..=e + 1);
+        for entries in edges.filter(|e| e.div_ceil(nodes) <= nodes) {
+            // Lists of nearly one length, each of the first nodes.
+            let length = |v| entries / nodes + u64::from(v < entries % nodes);
+            let targets: Vec<u32> = (0..nodes).flat_map(|v| 0..id(ix(length(v)))).collect();
+            let mut offsets: Vec<u64> = (0..1).collect();
+            offsets.extend((0..nodes).scan(0, |at, v| {
+                *at += length(v);
+                Some(*at)
+            }));
+            let csr = Raw::new(&offsets, &targets).unwrap();
+            let memory = Memory::unlimited();
+            // Each node a community, and one community of all.
+            for of in [|v| v, |_| 0] {
+                let (map, count) = numbered(of, n);
+                let d = DenseRef { map: &map, count };
+                let tasks = EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
+                    let tables = Tables::new(&memory, n, csr.entries())?;
+                    let build = Build::new(&plan, &memory, Weights::Unit, d, &tables)?;
+                    Ok::<_, Error>(widen(build.tasks.len() - 1))
+                });
+                let tasks = tasks.unwrap();
+                for threads in [1, 2, 16] {
+                    let counted = table::count(nodes, entries, threads);
+                    let what = format!("{n} nodes, {entries} entries, {threads} threads");
+                    assert!(
+                        tasks.min(threads) <= counted,
+                        "{what}: {tasks} and {counted}"
+                    );
+                    // The passes over the lists cut a frontier of 1,024 nodes too.
+                    assert_eq!(counted == 1, n < 1024 && nodes + entries <= TASK, "{what}");
+                    alone += u32::from(counted == 1);
+                }
+            }
+        }
+    }
+    assert!(alone > 0);
 }
 
 /// Tasks of items whose work spans six orders of magnitude: they cover the items in order,

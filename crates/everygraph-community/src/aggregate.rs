@@ -25,12 +25,14 @@
 
 use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Mutex, PoisonError};
 
 pub(crate) use everygraph_core::index as ix;
-use everygraph_core::{Memory, MemoryError, NodeArray, SegVec, leb128, par, widen};
+use everygraph_core::{
+    Memory, MemoryError, MemoryKind, NodeArray, Reservation, SegVec, leb128, par, widen,
+};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Node, Raw, Source};
 
 use crate::array::{GRAIN, Whole, array, offsets};
@@ -40,7 +42,7 @@ use crate::table::{Aside, SumTable, Tables, WHOLE};
 
 /// Entries per task of a quotient graph's build, with one a member (FINDINGS § K); a graph
 /// has at most [`TASKS`] tasks.
-pub(crate) const TASK: u64 = 1 << 16;
+const TASK: u64 = 1 << 16;
 const TASKS: u64 = 1 << 12;
 /// Nodes per block when members are moved to their buckets.
 const BLOCK: usize = 1 << 16;
@@ -192,6 +194,9 @@ pub(crate) struct Quotient {
     /// The weight of each entry, in the units of `A` (twice the weight inside a
     /// community on the diagonal).
     weights: EntryWeights,
+    /// How often its rows were built: once where the count kept them ([`Kept`]), else
+    /// twice.
+    pub(crate) passes: u32,
 }
 
 /// The weights of the entries of a quotient graph: in 4 bytes each where those of the
@@ -325,6 +330,16 @@ struct Kept {
     tasks: Vec<SegVec<u8>>,
     /// The keys and the sums of each row set aside.
     aside: Vec<(NodeArray<u32>, NodeArray<u64>)>,
+    /// The room of the arrays that they go to, until every row is counted.
+    arrays: Vec<Reservation>,
+}
+
+/// What `make` makes: without the rows `kept`, where the budget refuses it beside them.
+fn or_without<T>(kept: &mut Option<Kept>, make: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
+    match make() {
+        Err(Error::Memory(_)) if kept.take().is_some() => make(),
+        made => made,
+    }
 }
 
 /// Adds the keys and the sums of `row` to `bytes`.
@@ -369,7 +384,7 @@ impl<'a, 's, 'g, S: Source> Build<'a, 's, 'g, S> {
             let of = members.of_all(c..c + 1).iter();
             of.map(|&v| u64::from(plan.degree(v))).sum()
         })?;
-        let tasks = cut(count, |c| entries[c] + members.starts[c]);
+        let tasks = cut(count, |c| work(members.starts[c], entries[c]));
         Ok(Self {
             plan,
             memory,
@@ -440,54 +455,97 @@ impl<'a, 's, 'g, S: Source> Build<'a, 's, 'g, S> {
         })
     }
 
-    /// The number of keys of each row, and the rows themselves to `keep` them.
+    /// Whether the weights of the quotient graph take 4 bytes each.
+    fn narrow(&self) -> bool {
+        self.w
+            .narrow(self.plan.nodes(), self.plan.source().entries())
+    }
+
+    /// The number of keys of each row, and, to `keep` them, the rows themselves: up to the
+    /// first that has no room beside the others and the arrays that all of them go to.
+    /// From there on none is kept.
     fn count(&self, keep: bool) -> Result<Rows<'a>, Error> {
         const ROWS: &str = "quotient rows";
         let count = self.d.count as usize;
         let mut degree = array(self.memory, "quotient degrees", count, |_| 0_u32)?;
         let degrees = AtomicU32::from_mut_slice(degree.whole_mut());
+        let narrow = self.narrow();
+        // The room of the arrays of so many rows and entries, if the budget has it.
+        let room = |rows, entries| {
+            let bytes = bytes_for(rows, entries, narrow, false);
+            let kind = MemoryKind::Anonymous;
+            self.memory.reserve("quotient room", kind, bytes).ok()
+        };
+        let ends = if keep { room(widen(count), 0) } else { None };
+        let full = AtomicBool::new(ends.is_none());
         let long = |c: usize| self.entries(c) > WHOLE;
         let tasks = par::map_ranges(self.tasks.len() - 1, NonZeroUsize::MIN, |t| {
             let cs = self.tasks[t.start]..self.tasks[t.end];
             for c in cs.clone().filter(|&c| long(c)) {
                 self.tables.set_aside(id(c));
             }
-            let mut bytes = SegVec::new(self.memory, ROWS);
+            let (mut bytes, mut keys) = (SegVec::new(self.memory, ROWS), 0);
             self.rows(cs, long, |c, table| {
                 degrees[c].store(id(table.len()), Relaxed);
-                if keep {
-                    encode(table, &mut bytes)?;
+                if !full.load(Relaxed) {
+                    keys += widen(table.len());
+                    if encode(table, &mut bytes).is_err() {
+                        full.store(true, Relaxed);
+                    }
                 }
                 Ok(())
             })?;
-            Ok(bytes)
+            let held = if full.load(Relaxed) {
+                None
+            } else {
+                room(0, keys)
+            };
+            if held.is_none() {
+                full.store(true, Relaxed);
+            }
+            Ok(held.map(|held| (bytes, held)))
         });
-        let mut kept = Kept {
-            tasks: tasks.into_iter().collect::<Result<_, Error>>()?,
-            aside: Vec::new(),
-        };
+        let tasks: Option<Vec<_>> = tasks.into_iter().collect::<Result<_, Error>>()?;
+        let mut kept = tasks.zip(ends).map(|(tasks, ends)| {
+            let (tasks, mut arrays): (_, Vec<_>) = tasks.into_iter().unzip();
+            arrays.push(ends);
+            let aside = Vec::new();
+            Kept {
+                tasks,
+                aside,
+                arrays,
+            }
+        });
         let aside = self.tables.aside();
         // No arrays where no row needs them.
         let keys = if aside.is_empty() { 0 } else { count };
-        let shared = Shared::new(self.memory, keys, true)?;
+        let shared = or_without(&mut kept, || Shared::new(self.memory, keys, true))?;
         for &c in aside.iter() {
-            let row = self.wide(&shared, c)?;
+            let row = or_without(&mut kept, || self.wide(&shared, c))?;
             let keys = row.sum()?;
             degree[c as usize] = id(keys);
-            if keep {
-                let mut targets = array(self.memory, ROWS, keys, |_| 0)?;
-                let mut weights = array(self.memory, ROWS, keys, |_| 0)?;
-                row.write(targets.whole_mut(), weights.whole_mut(), |x| x)?;
-                kept.aside.push((targets, weights));
+            let fits = kept.as_mut().and_then(|kept| {
+                kept.arrays.push(room(0, widen(keys))?);
+                let targets = array(self.memory, ROWS, keys, |_| 0).ok()?;
+                let sums = array(self.memory, ROWS, keys, |_| 0).ok()?;
+                Some((kept, targets, sums))
+            });
+            if let Some((kept, mut targets, mut sums)) = fits {
+                row.write(targets.whole_mut(), sums.whole_mut(), |x| x)?;
+                kept.aside.push((targets, sums));
             } else {
+                kept = None;
                 row.forget()?;
             }
+        }
+        if let Some(kept) = &mut kept {
+            kept.arrays.clear();
         }
         Ok(Rows {
             degree,
             aside,
             shared,
-            kept: keep.then_some(kept),
+            kept,
         })
     }
 
@@ -554,14 +612,25 @@ impl<'a, 's, 'g, S: Source> Build<'a, 's, 'g, S> {
     }
 }
 
+/// The work of the build of a quotient graph on `members` nodes whose lists have `entries`
+/// entries.
+pub(crate) fn work(members: u64, entries: u64) -> u64 {
+    members + entries
+}
+
+/// The most tasks of a build of this [`work`], and the work of each.
+pub(crate) fn tasks(work: u64) -> (u64, u64) {
+    let task = TASK.max(work.div_ceil(TASKS));
+    (work.div_ceil(task), task)
+}
+
 /// The first of the `count` items of each task, and `count`: a task ends before the item
 /// that takes `before`, the work before each item, past a multiple of the work of a task.
 fn cut(count: usize, before: impl Fn(usize) -> u64) -> Vec<usize> {
-    let work = before(count);
-    let task = TASK.max(work.div_ceil(TASKS));
+    let (tasks, task) = tasks(before(count));
     let mut starts = Vec::new();
     starts.push(0);
-    for k in 1..work.div_ceil(task) {
+    for k in 1..tasks {
         let (mut low, mut high) = (*starts.last().expect("never empty"), count);
         while low < high {
             let mid = low.midpoint(high);
@@ -619,43 +688,31 @@ pub(crate) fn quotient_with<S: Source>(
 ) -> Result<(Quotient, Strengths), Error> {
     let count = d.count as usize;
     let build = Build::new(plan, memory, w, d, tables)?;
-    let mut rows = match build.count(keep) {
-        // The rows it kept took the room of what it needs.
-        Err(Error::Memory(_)) if keep => {
-            drop(tables.aside());
-            build.count(false)
-        }
-        rows => rows,
-    }?;
+    let mut rows = build.count(keep)?;
     let degree = rows.degree.whole();
     let sums = par::map_ranges(count, GRAIN, |r| {
         degree[r].iter().map(|&d| u64::from(d)).sum::<u64>()
     });
     let entries: u64 = sums.iter().sum();
     counted(widen(count), entries)?;
-    // What `counted` says leaves out the rows kept: they stay where the arrays fit beside
-    // them.
     let len = ix(entries);
-    let narrow = w.narrow(plan.nodes(), plan.source().entries());
-    let arrays = || -> Result<_, Error> {
+    // What `counted` says leaves out the rows kept, and may lower the room.
+    let mut q = or_without(&mut rows.kept, || {
         const WEIGHTS: &str = "quotient weights";
         Ok(Quotient {
             offsets: offsets(memory, "quotient offsets", count, |c| degree[c].into())?,
             targets: array(memory, "quotient targets", len, |_| 0)?,
-            weights: if narrow {
+            weights: if build.narrow() {
                 EntryWeights::Narrow(array(memory, WEIGHTS, len, |_| 0)?)
             } else {
                 EntryWeights::Wide(array(memory, WEIGHTS, len, |_| 0)?)
             },
+            passes: 2,
         })
-    };
-    let mut q = match arrays() {
-        Err(Error::Memory(_)) if rows.kept.is_some() => {
-            rows.kept = None;
-            arrays()
-        }
-        arrays => arrays,
-    }?;
+    })?;
+    if rows.kept.is_some() {
+        q.passes = 1;
+    }
     let (offsets, targets) = (q.offsets.whole(), q.targets.whole_mut());
     match &mut q.weights {
         EntryWeights::Narrow(w) => build.write(rows, offsets, targets, w.whole_mut()),

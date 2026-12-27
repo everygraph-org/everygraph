@@ -127,6 +127,8 @@ fn cpm(args: &Args) -> bool {
 const STRENGTHS: &str = "strengths";
 const LEVEL_STATE: &str = "level state";
 const TABLES: &str = "community tables";
+/// The result, which the run reserves when it has it.
+const COMMUNITIES: &str = "communities";
 /// The holder that the run counts at its checkpoint.
 const QUOTIENTS: &str = "quotient graphs";
 const PAIR_WEIGHTS: &str = "pair weights";
@@ -138,6 +140,21 @@ fn buckets(nodes: u64) -> u64 {
     let buckets = nodes.div_ceil(256).clamp(4, 1024);
     nodes.div_ceil(1 << 16) * (24 * buckets + 48)
 }
+
+/// The lists of a frontier as it is cut and where they start, on a level of `nodes` nodes:
+/// 32 bytes for each 1,024 of them.
+fn lists(nodes: u64) -> u64 {
+    32 * nodes.div_ceil(1024)
+}
+
+/// The pieces of a row too wide for a table, on a level of `entries` entries: 24 bytes a
+/// piece, and at most three pieces per 2^15 entries, while their list doubles.
+fn pieces(entries: u64) -> u64 {
+    entries / 128 + 1024
+}
+
+/// The most that the ends of the arrays of a level take.
+const ENDS: u64 = 128;
 
 /// What a level of `c` nodes and entries holds at its peak, besides its strengths, the
 /// tables and the quotient graphs: at most the most of its steps, by the bytes a node of
@@ -156,12 +173,10 @@ fn buckets(nodes: u64) -> u64 {
 /// - the last level: its communities and their table (`quality::tally`, 40).
 ///
 /// Where a row can be too wide for a table, also the shared sums (8), and in the quotient
-/// graph's build their places (8), with 24 bytes a piece of the row, and at most three
-/// pieces per 2^15 entries, while the list of the pieces doubles.
+/// graph's build their places (8), with the [`pieces`] of the row.
 ///
-/// Besides, a list of a frontier and where it starts for each 1,024 nodes (32), the heavy
-/// nodes of the fast mode, and at most 128 bytes of ends. With `before`, the communities of
-/// the iteration before (4).
+/// Besides, the [`buckets`], the [`lists`] of a frontier, the heavy nodes of the fast mode,
+/// and the [`ENDS`]. With `before`, the communities of the iteration before (4).
 fn level_state(deterministic: bool, before: bool, c: &Counts) -> Bytes {
     let (nodes, wide) = (
         u64::from(c.nodes),
@@ -174,15 +189,14 @@ fn level_state(deterministic: bool, before: bool, c: &Counts) -> Bytes {
         .max(refining + shared)
         .max(merging)
         .max(40);
-    let pieces = if wide { c.entries / 128 + 1024 } else { 0 };
+    let pieces = if wide { pieces(c.entries) } else { 0 };
     let heavy = if deterministic {
         0
     } else {
         4 * nodes.min(1000)
     };
-    let lists = 32 * nodes.div_ceil(1024);
     Bytes::nodes(per_node + if before { 4 } else { 0 })
-        .and(buckets(nodes) + lists + heavy + pieces + 128)
+        .and(buckets(nodes) + lists(nodes) + heavy + pieces + ENDS)
 }
 
 /// Whether the quotient graphs of a run take their weights in 4 bytes an entry.
@@ -220,7 +234,7 @@ fn work(args: &Args, c: &Counts) -> Work {
     let one = |nodes, entries| aggregate::bytes_for(nodes, entries, narrow, cpm);
     let mut holders = vec![
         Holder::exact(STRENGTHS, Bytes::nodes(strengths), &[STRENGTHS]),
-        Holder::exact("communities", Bytes::nodes(4), &["membership"]),
+        Holder::exact(COMMUNITIES, Bytes::nodes(4), &["membership"]),
         Holder::exact(
             LEVEL_STATE,
             level_state(deterministic, iterations > 1, c),
@@ -268,39 +282,7 @@ impl Kernel for Communities {
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
     ) -> Result<Output, Error> {
-        let options = Options {
-            mode: if args.get(REPEATABLE) {
-                Mode::Deterministic
-            } else {
-                Mode::Fast
-            },
-            // The range of `iterations` starts at 1.
-            iterations: NonZeroU32::new(args.get(ITERATIONS)).unwrap_or(NonZeroU32::MIN),
-            objective: if cpm(args) {
-                Objective::Cpm
-            } else {
-                Objective::Modularity
-            },
-            resolution: args.get(RESOLUTION),
-            seed: args.get(SEED).cast_unsigned(),
-            ..Options::default()
-        };
-        let weights = match lanes.weights[0] {
-            Some(w) => EdgeWeights::Pairs(one_segment(w)?),
-            None => EdgeWeights::Unit,
-        };
-        let source = lanes.out.source();
-        let counts = Counts {
-            nodes: source.nodes(),
-            entries: source.entries(),
-            // Not in the formula.
-            max_degree: 0,
-            directed: lanes.directed,
-            in_lists: false,
-            weighted: lanes.weights[0].is_some(),
-            workers: par::sum_over_threads(|| Some(1)).unwrap_or(1),
-        };
-        let found = leiden_in(args, lanes, memory, &counts, &options, weights)?;
+        let found = leiden_in(args, lanes, memory)?;
         let sweeps = found
             .stats
             .iter()
@@ -326,18 +308,47 @@ impl Kernel for Communities {
     }
 }
 
-/// Leiden in the memory that [`work`] says for `counts`: what it certainly holds, reserved
-/// first; and the quotient graphs, at most as the plan bounds them, and once the first is
-/// counted, as its checkpoint says.
+/// Leiden in the memory that [`work`] says: what it certainly holds, reserved first; and
+/// the quotient graphs, at most as the plan bounds them, and once the first is counted, as
+/// its checkpoint says.
 fn leiden_in<S: Source>(
     args: &Args,
     lanes: &KernelInput<'_, '_, '_, S>,
     memory: &Memory,
-    counts: &Counts,
-    options: &Options,
-    weights: EdgeWeights<'_>,
 ) -> Result<Found, Error> {
-    let work = work(args, counts);
+    let options = Options {
+        mode: if args.get(REPEATABLE) {
+            Mode::Deterministic
+        } else {
+            Mode::Fast
+        },
+        // The range of `iterations` starts at 1.
+        iterations: NonZeroU32::new(args.get(ITERATIONS)).unwrap_or(NonZeroU32::MIN),
+        objective: if cpm(args) {
+            Objective::Cpm
+        } else {
+            Objective::Modularity
+        },
+        resolution: args.get(RESOLUTION),
+        seed: args.get(SEED).cast_unsigned(),
+        ..Options::default()
+    };
+    let weights = match lanes.weights[0] {
+        Some(w) => EdgeWeights::Pairs(one_segment(w)?),
+        None => EdgeWeights::Unit,
+    };
+    let source = lanes.out.source();
+    let counts = Counts {
+        nodes: source.nodes(),
+        entries: source.entries(),
+        // Not in the formula.
+        max_degree: 0,
+        directed: lanes.directed,
+        in_lists: false,
+        weighted: lanes.weights[0].is_some(),
+        workers: par::sum_over_threads(|| Some(1)).unwrap_or(1),
+    };
+    let work = work(args, &counts);
     let of = |name| {
         let mut holders = work.holders();
         holders
@@ -346,48 +357,49 @@ fn leiden_in<S: Source>(
     };
     let held: Vec<Reservation> = [STRENGTHS, LEVEL_STATE, TABLES]
         .into_iter()
-        .map(|name| memory.reserve(name, MemoryKind::Anonymous, of(name).least(counts)))
+        .map(|name| memory.reserve(name, MemoryKind::Anonymous, of(name).least(&counts)))
         .collect::<Result<_, _>>()?;
     let quotients = of(QUOTIENTS);
-    let most = quotients.most(counts).expect("an upper bound");
+    let most = quotients.most(&counts).expect("an upper bound");
     // A page backend rounds the arrays, which the plan counts beside the holders.
     let pages = memory.pages().rounding();
     let rounded = |counts: &Counts| {
         let arrays = work.holders().map(|h| h.blocks(counts, pages.from)).sum();
         pages.most(arrays)
     };
-    let room = Arc::new(Room::new(memory, held, QUOTIENTS, most + rounded(counts)));
+    let room = Arc::new(Room::new(memory, held, QUOTIENTS, most + rounded(&counts)));
     let again = args.get(ITERATIONS) > 1;
     let state = |c: &Counts| level_state(args.get(REPEATABLE), again, c).of(c);
     let counted = |nodes: u64, entries: u64| {
         let first = Counts {
             nodes: u32::try_from(nodes).expect("no more than the graph's"),
             entries,
-            ..*counts
+            ..counts
         };
         // While the first is built, the level holds its state; from then on two graphs are
         // held beside the state of a level that is no larger than the first.
         let one = if nodes == 0 {
             0
         } else {
-            aggregate::bytes_for(nodes, entries, narrow(counts), cpm(args))
+            aggregate::bytes_for(nodes, entries, narrow(&counts), cpm(args))
         };
         let bytes = if again {
             most
         } else {
-            one.max((state(&first) + 2 * one).saturating_sub(state(counts)))
+            one.max((state(&first) + 2 * one).saturating_sub(state(&counts)))
         };
         lanes.checkpoint.reached(Counted {
             holders: &[(QUOTIENTS, bytes)],
             lists: ListCounts { nodes, entries },
         })?;
-        room.limit(bytes + rounded(counts));
+        room.limit(bytes + rounded(&counts));
         Ok(())
     };
+    let result = of(COMMUNITIES).least(&counts);
     let ledger = Ledger {
         memory: &Memory::from(Arc::clone(&room)),
         outer: memory,
-        keep: memory.available() >= most,
+        keep: memory.available() >= most + result,
         counted: &counted,
         levels: false,
     };
@@ -396,7 +408,85 @@ fn leiden_in<S: Source>(
         weights,
         &ledger,
         lanes.settings,
-        options,
+        &options,
         Coarsening::USUAL,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use everygraph_core::{Budget, widen};
+    use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings};
+    use everygraph_kernels::operation::Call;
+
+    use super::*;
+    use crate::leiden;
+    use crate::recorded::{cliques, hubs};
+
+    /// A run of the entry builds the rows of a quotient graph once where its budget holds
+    /// them twice, and twice where it does not. Before its checkpoint that is the whole
+    /// bound of its plan, to the byte; from there on what it counted. Kills an entry that
+    /// never lets the first quotient graph keep its rows, and one that always does.
+    #[test]
+    fn one_pass_builds_a_quotient_graph_whose_rows_fit_twice() {
+        let sizes: Vec<u32> = (0..600).map(|b| 3 + b % 23).collect();
+        for (offsets, targets) in [cliques(&sizes, 2, 9), cliques(&[700, 90, 80], 2, 5)] {
+            let csr = Raw::new(&offsets, &targets).unwrap();
+            let free = Memory::unlimited();
+            let of = |c: &Call| c.weight().is_none() && !cpm(c.args());
+            for call in ENTRY.variants(0).into_iter().filter(of) {
+                let run = |limit| {
+                    let budget = Arc::new(Budget::new(limit));
+                    let memory = Memory::from(budget);
+                    let found = EdgeMap::with(&csr, &free, Settings::default(), |plan| {
+                        leiden_in(call.args(), &KernelInput::out(&plan, false), &memory)
+                    });
+                    let found = found.unwrap();
+                    found.stats[0].passes
+                };
+                let counts = Counts {
+                    nodes: csr.nodes(),
+                    entries: csr.entries(),
+                    max_degree: 0,
+                    directed: false,
+                    in_lists: false,
+                    weighted: false,
+                    workers: 1,
+                };
+                let work = call.work(&counts);
+                let most = work.holders().map(|h| h.most(&counts).unwrap()).sum();
+                assert_eq!((run(most), run(most - 1)), (1, 2));
+            }
+        }
+    }
+
+    /// Each small term of the level state holds the buffer that it is for: a run that
+    /// takes more of one takes it from the room of the others, so the memory of whole runs
+    /// does not show a term that is missing.
+    #[test]
+    fn the_small_terms_of_the_level_state_hold_their_buffers() {
+        for (offsets, targets) in [hubs(3, 36_000), cliques(&[700, 90, 80], 2, 5)] {
+            let csr = Raw::new(&offsets, &targets).unwrap();
+            let nodes = u64::from(csr.nodes());
+            let run = |mode| {
+                let budget = Arc::new(Budget::unlimited());
+                let memory = Memory::from(Arc::clone(&budget));
+                let options = Options {
+                    mode,
+                    ..Options::default()
+                };
+                leiden(&csr, &memory, Settings::default(), &options).unwrap();
+                let purposes = budget.report().purposes;
+                move |purpose| {
+                    let mut of = purposes.iter().filter(|p| p.purpose == purpose);
+                    of.next().expect("a buffer of the run").peak
+                }
+            };
+            let held = run(Mode::Deterministic);
+            assert!(held("sub-rounds") <= buckets(nodes));
+            assert!(held("wide row pieces") <= pieces(widen(targets.len())));
+            // The fast mode takes every node at once: in its lists, and then in one.
+            assert!(run(Mode::Fast)("frontier") <= 8 * nodes + lists(nodes) + ENDS);
+        }
+    }
 }

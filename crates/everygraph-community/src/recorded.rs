@@ -8,7 +8,8 @@
 //!
 //! A change of the memory, the tasks or the passes of a run changes no hash. A change that
 //! is meant to change a result records the new hashes, and ADR 0015 says so: the lines that
-//! the test prints in a release build, which runs every graph.
+//! the test prints in a release build, which runs every graph: `determinism.yml` does,
+//! nightly.
 
 use std::collections::BTreeMap;
 use std::iter::once_with;
@@ -128,7 +129,7 @@ fn hash((offsets, targets): &Csr, weights: EdgeWeights<'_>, options: &Options) -
 }
 
 #[test]
-fn the_deterministic_results_are_the_recorded_ones() {
+fn the_results_have_the_same_bits_as_the_recorded_ones() {
     let cpm = Options {
         objective: Objective::Cpm,
         resolution: 0.05,

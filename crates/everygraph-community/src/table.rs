@@ -18,7 +18,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use everygraph_core::{Memory, MemoryKind, NodeArray, Reservation, index, widen};
 use everygraph_kernels::edge_map::{Error, Node, Row};
 
-use crate::aggregate::TASK;
+use crate::aggregate;
 use crate::array::{Whole, array};
 use crate::level::{SERIAL, Weights};
 
@@ -30,7 +30,7 @@ const SLOTS: u64 = 1 << 16;
 pub(crate) const WHOLE: u64 = 1 << 18;
 /// Bytes per slot: a key and its sum; and, for each of the half that holds keys, its
 /// position and the place where its key was first added.
-const SLOT_BYTES: u64 = 16 + 4;
+const SLOT_BYTES: u64 = widen(size_of::<(u32, u64)>() + size_of::<u32>());
 /// The tables whose room a run reserves when it starts, whatever its threads: so a budget
 /// that fits one thread fits as many as this. Each thread beyond them adds a table.
 const TABLES: u64 = 16;
@@ -48,12 +48,17 @@ pub(crate) fn wide(nodes: u64, entries: u64) -> u64 {
     entries / (if room < nodes { room } else { WHOLE } + 1)
 }
 
-/// What the tables of a run take on `threads` threads, on a graph of `nodes` nodes and
-/// `entries` entries: one table when every step of every level is one task.
+/// The tables whose room a run on `threads` threads counts, on a graph of `nodes` nodes and
+/// `entries` entries: one where every step of every level is one task.
+pub(crate) fn count(nodes: u64, entries: u64, threads: u64) -> u64 {
+    let one = nodes < widen(SERIAL) && aggregate::tasks(aggregate::work(nodes, entries)).0 < 2;
+    if one { 1 } else { threads.max(TABLES) }
+}
+
+/// What the tables of a run take ([`count`]), with its list of the rows set aside.
 pub(crate) fn bytes_for(nodes: u64, entries: u64, threads: u64) -> u64 {
-    let one = nodes < widen(SERIAL) && entries <= TASK;
-    let tables = if one { 1 } else { threads.max(TABLES) };
-    tables * slots(nodes) * SLOT_BYTES + widen(size_of::<u32>()) * wide(nodes, entries)
+    count(nodes, entries, threads) * slots(nodes) * SLOT_BYTES
+        + widen(size_of::<u32>()) * wide(nodes, entries)
 }
 
 /// Sums of `u64` weights by `u32` key.
@@ -436,8 +441,7 @@ mod tests {
                 let tables = Tables::new(&memory, u32::try_from(nodes).unwrap(), entries).unwrap();
                 let reserved = || most - memory.available();
                 assert_eq!(reserved(), bytes_for(nodes, entries, 1));
-                let one = most == bytes_for(nodes, entries, 1) && nodes < 1024;
-                let count = if one { 1 } else { threads.max(TABLES) };
+                let count = count(nodes, entries, threads);
                 let mut lent: Vec<_> = (0..count).map(|_| tables.lend()).collect();
                 let mut held = widen(size_of::<u32>()) * wide(nodes, entries);
                 for lent in &mut lent {

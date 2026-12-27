@@ -33,6 +33,21 @@ fn clique() -> Pairs {
     (n, pairs)
 }
 
+/// Ten cliques of 81 nodes and 71 triangles: fewer than 1,024 nodes and 2^16 entries, but
+/// more than that with the nodes, so the quotient graph is built in two tasks.
+fn two_tasks() -> Pairs {
+    let sizes = [81; 10].into_iter().chain([3; 71]);
+    let blocks = sizes.scan(0, |at, size| {
+        *at += size;
+        Some(*at - size..*at)
+    });
+    let pairs = blocks.flat_map(|b| {
+        b.clone()
+            .flat_map(move |u| (u + 1..b.end).map(move |v| (u, v)))
+    });
+    (1023, pairs.collect())
+}
+
 fn on<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
     par::with_threads(NonZeroUsize::new(threads).unwrap(), f).unwrap()
 }
@@ -50,7 +65,13 @@ fn bits(c: &Communities) -> (Vec<u32>, Vec<Vec<u32>>, u64) {
 #[test]
 fn more_threads_need_no_more_memory_than_one() {
     let planted = sparse_planted(256, 256, 8, 2, 7);
-    for (name, (n, pairs)) in [("hubs", hubs()), ("clique", clique()), ("planted", planted)] {
+    let graphs = [
+        ("hubs", hubs()),
+        ("clique", clique()),
+        ("planted", planted),
+        ("two tasks", two_tasks()),
+    ];
+    for (name, (n, pairs)) in graphs {
         let lists = Plain::from_pairs(n, &pairs);
         let csr = lists.csr();
         for mode in [Mode::Deterministic, Mode::Fast] {
@@ -189,7 +210,7 @@ fn a_run_holds_what_its_entry_declares() {
                 assert_eq!(said.len(), 1, "{what}: one checkpoint");
                 (budget, said[0])
             };
-            let (budget, (quotients, _)) = run(u64::MAX);
+            let (budget, (quotients, before)) = run(u64::MAX);
             let counts = Counts {
                 nodes: n,
                 entries: entries as u64,
@@ -205,7 +226,10 @@ fn a_run_holds_what_its_entry_declares() {
                 if h.name == QUOTIENTS {
                     most = h.most(&counts).unwrap();
                     let held = peak_of(&budget, QUOTIENTS);
-                    assert!(held <= quotients && quotients <= most, "{what}");
+                    // Where nothing binds, the rows of the first are kept while they are
+                    // counted, in the bound of the plan.
+                    assert!(held <= quotients.max(before), "{what}: {held}");
+                    assert!(before <= most && quotients <= most, "{what}: {before}");
                 } else {
                     let held: u64 = h.purposes.iter().map(|p| peak_of(&budget, p)).sum();
                     assert_eq!(held, h.least(&counts), "{what}: {}", h.name);

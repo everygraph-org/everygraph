@@ -228,6 +228,9 @@ pub struct LevelStats {
     pub communities: u32,
     /// Heavy nodes visited one at a time after each sweep (fast mode).
     pub heavy: u32,
+    /// How often the rows of the next level's graph were built: once where the budget held
+    /// them twice, else twice; 0 on the last level.
+    pub passes: u32,
 }
 
 /// The result of [`leiden`]. Only this crate makes one, so its arrays are one segment
@@ -409,6 +412,7 @@ fn level<S: Source>(
         });
     }
     let (q, kq) = quotient_with(plan, memory, w, d.parts(), tables, keep, counted)?;
+    stats.passes = q.passes;
     let kq = k.above(plan, memory, d.map.whole(), d.count, kq)?;
     let bound = next_bound(plan, memory, &comm, &d)?;
     Ok(Level {
