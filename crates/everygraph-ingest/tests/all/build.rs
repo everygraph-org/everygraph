@@ -1177,6 +1177,112 @@ fn a_header_without_rows_is_an_empty_graph() {
     assert!(stored.keys.is_empty());
 }
 
+/// The threads that a checkpoint leaves a build are those of every step after it: those of
+/// the identifiers for the lists, and those of the lists for the in-adjacency.
+#[test]
+fn a_build_goes_on_with_the_threads_its_checkpoints_leave() {
+    use everygraph_core::InsufficientBudget;
+    let threads = |n| NonZeroUsize::new(n).unwrap();
+    struct Fewer;
+    impl Progress for Fewer {
+        fn identifiers(&self, read: &Identifiers) -> Result<NonZeroUsize, InsufficientBudget> {
+            assert_eq!(read.threads().get(), 4);
+            Ok(NonZeroUsize::new(3).unwrap())
+        }
+
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+            assert_eq!(cut.resources().threads.get(), 3);
+            let threads = NonZeroUsize::new(2).unwrap();
+            let left = Resources {
+                threads,
+                ..cut.resources()
+            };
+            Ok((left, MappedRows::GiveBack))
+        }
+    }
+    let text: String = (0..500)
+        .map(|i| format!("{}\t{}\n", i % 97, i % 89))
+        .collect();
+    let options = TextOptions::default();
+    let reader = open_with_chunk(MemorySource::new(text.as_bytes()), &options, 256).unwrap();
+    let directed = GraphOptions {
+        directed: true,
+        ..GraphOptions::default()
+    };
+    let options = BuildOptions::new(directed, threads(4));
+    let memory = Memory::unlimited();
+    let read = keys(&reader, &options, &memory, &MemoryScratch, &Fewer).unwrap();
+    assert_eq!(read.threads(), threads(3));
+    drop(read);
+    let sink = MemorySource::new(Vec::new());
+    let built = build(&reader, &options, &memory, &MemoryScratch, sink, &Fewer).unwrap();
+    assert_eq!(built.threads(), threads(2));
+}
+
+/// A row that is left out for one identifier, which does not fit the kind of the others,
+/// makes no node of its other one, wherever it is in the input.
+#[test]
+fn a_row_left_out_makes_no_node() {
+    let address = |i: u32| format!("0x{i:040x}");
+    let rows = |bad: bool| -> String {
+        (0..500)
+            .map(|i| {
+                let row = format!("{},{}\n", address(i), address(i / 2));
+                match i {
+                    _ if !bad => row,
+                    // Known to other rows, and not; as the source, and the target.
+                    7 => format!("{row}0xbad,{}\n", address(3)),
+                    300 => format!("{row}{},bob\n", address(9_000)),
+                    400 => format!("{row}0xbad,{}\n0xbad,bob\n", address(9_001)),
+                    _ => row,
+                }
+            })
+            .collect()
+    };
+    let options = TextOptions {
+        on_invalid: everygraph_ingest::text::OnInvalid::Skip,
+        ..TextOptions::default()
+    };
+    let build = |text: String, resident_items| {
+        let source = MemorySource::new(text.into_bytes());
+        let reader = open_with_chunk(source, &options, 4_096).unwrap();
+        let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::new(4).unwrap());
+        let sink = MemorySource::new(Vec::new());
+        let tuning = BuildTuning {
+            resident_items,
+            ..BUILD_TUNING
+        };
+        let memory = Memory::from(Arc::new(Budget::new(1 << 28)));
+        let built = build_tuned(
+            &reader,
+            &options,
+            &memory,
+            &MemoryScratch,
+            sink,
+            &Silent,
+            &tuning,
+        );
+        let (sink, report) = built.unwrap().commit(Provenance::default()).unwrap();
+        let bytes = sink.into_inner();
+        let source = MemorySource::new(&bytes[..]);
+        let deep = verify(&source, Depth::Deep, &Memory::unlimited()).unwrap();
+        assert!(deep.is_intact(), "{:?}", deep.problems);
+        (read_back(&bytes), report)
+    };
+    for resident_items in [BUILD_TUNING.resident_items, 40] {
+        let (want, clean) = build(rows(false), resident_items);
+        let (stored, report) = build(rows(true), resident_items);
+        assert_eq!(stored.keys, want.keys);
+        assert_eq!(stored.lists, want.lists);
+        assert_eq!((clean.rows, clean.rejected), (500, 0));
+        assert_eq!((report.rows, report.rejected), (504, 4));
+        assert_eq!(
+            (report.nodes, report.isolates),
+            (clean.nodes, clean.isolates)
+        );
+    }
+}
+
 /// The parameters of two builds of one text differ when the rows, the identifiers or the
 /// times that they read do, and are those of a graph that an older program built (whose
 /// `ids` of every column of integers was `integer`) for none.

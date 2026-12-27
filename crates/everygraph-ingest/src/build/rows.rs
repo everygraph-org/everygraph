@@ -17,7 +17,9 @@ use super::columns::FromRow;
 use super::layout::{self, Lengths};
 use super::needs::{Identifiers, Known, MappedRows, TALLIES, tallies_bytes};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
-use crate::ids::{Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeySource};
+use crate::ids::{
+    Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeyKind, KeySource,
+};
 use crate::text::{
     Batch, BlockBuffers, HEADER, IdType, Ids, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY, Summary,
     Tallies, TextError, TextReader,
@@ -40,6 +42,8 @@ pub(super) struct TextKeys<'r, S> {
     loops: AtomicU64,
     /// The threads the build goes on with.
     threads: AtomicUsize,
+    /// The kind that both identifiers of a row must fit, once some were found not to.
+    kind: OnceLock<KeyKind>,
     progress: &'r dyn Progress,
 }
 
@@ -66,8 +70,15 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
             rows: AtomicU64::new(0),
             loops: AtomicU64::new(0),
             threads: AtomicUsize::new(threads.get()),
+            kind: OnceLock::new(),
             progress,
         })
+    }
+
+    /// Gives no more the rows with an identifier that does not fit `kind`: such a row is not
+    /// read, and its other identifier is no node for it.
+    pub(super) fn only(&self, kind: KeyKind) {
+        let _ = self.kind.set(kind);
     }
 
     /// What the tallies of `blocks` blocks of `reader` hold while `threads` threads read.
@@ -176,13 +187,17 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
         let mut digest = Digest::default();
         let mut at = widen(chunk) << 32;
         let mut loops = 0;
+        let (column, kind) = (self.column(), self.kind.get());
+        let fits = |key: Key<'_>| kind.is_none_or(|kind| kind.accepts(column, key));
         while let Some(batch) = pieces.next() {
             digest.add(batch);
             for row in 0..batch.len() {
                 let (source, target) = (key(&batch.source, row), key(&batch.target, row));
                 loops += u64::from(source == target);
-                f(at, source)?;
-                f(at | 1, target)?;
+                if fits(source) && fits(target) {
+                    f(at, source)?;
+                    f(at | 1, target)?;
+                }
                 at += 2;
             }
         }

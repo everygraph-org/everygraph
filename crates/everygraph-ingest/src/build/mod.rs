@@ -391,14 +391,21 @@ where
     }
     let most = keys_at_most(reader.text_len());
     ids_options.max_keys = Some(ids_options.max_keys.map_or(most, |keys| keys.min(most)));
-    let built = build_dictionary(&keys, &ids_options, memory.accountant(), scratch)?;
+    let mut built = build_dictionary(&keys, &ids_options, memory.accountant(), scratch)?;
+    if built.invalid.count > 0 && reader.on_invalid() == OnInvalid::Skip {
+        let kind = built.dictionary.kind();
+        keys.only(kind);
+        ids_options.kind = Some(kind);
+        drop(built);
+        built = build_dictionary(&keys, &ids_options, memory.accountant(), scratch)?;
+    }
     if blocks == 0 {
         progress.end(BuildPhase::Reading, 0);
         progress.begin(BuildPhase::Identifiers, None);
     }
     let (threads, loops) = (keys.threads(), keys.loops());
     let summary = keys.summarize()?;
-    if built.invalid.count > 0 && reader.on_invalid() == OnInvalid::Refuse {
+    if built.invalid.count > 0 {
         return Err(BuildError::InvalidKeys(built.invalid));
     }
     finish(
