@@ -277,8 +277,9 @@ declares.
    over the sums in any order. It held a list of the candidates before. The distribution is
    the same and the draws are others, so the results of this arm change once.
 
-**Evidence** (exploratory: a loaded host, 2026-12-27; memory and counts do not depend on the
-load).
+**Evidence** (exploratory: a loaded host, 2026-12-27). The memory, the hashes, the wide rows
+and the instructions do not depend on the load. The times do, and so does the share of the
+busiest thread: a thread that has no core takes fewer tasks.
 
 - *The hashes are the same* as before the change at 1, 4 and 16 threads on ego-facebook,
   com-youtube, web-google, cit-patents, roadnet-ca, com-livejournal, com-orkut and
