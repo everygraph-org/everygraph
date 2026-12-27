@@ -24,11 +24,11 @@ pub(crate) fn print(text: &str) -> Result<(), Failure> {
     })
 }
 
-/// Prints `document` on a line, as [`print`] does.
+/// Prints `document` on a line, as [`print()`] does.
 ///
 /// # Errors
 ///
-/// Those of [`print`].
+/// Those of [`print()`].
 pub(crate) fn document(document: &Value) -> Result<(), Failure> {
     print(&format!("{document}\n"))
 }

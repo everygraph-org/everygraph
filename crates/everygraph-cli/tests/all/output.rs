@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::Value;
 
-use crate::support::{dir, document, run, schema, stderr, stdout};
+use crate::support::{dir, document, run, stderr, stdout};
 
 const EDGES: &str = "a b\nb c\nc a\nc i\nd e\ne f\nh a\n";
 
@@ -122,7 +122,8 @@ fn no_command_writes_over_the_file_that_it_reads() {
             assert_eq!(rest, way, "{args:?}");
             args.push("--json");
             let refused = document(&run(&dir, &args));
-            schema::check("error", &refused).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            crate::support::schema::check("error", &refused)
+                .unwrap_or_else(|e| panic!("{args:?}: {e}"));
             assert_eq!(refused["error"], "OutputExists", "{refused}");
             assert_eq!(refused["holds"], "the input", "{refused}");
             assert!(files() == before, "{args:?}");
