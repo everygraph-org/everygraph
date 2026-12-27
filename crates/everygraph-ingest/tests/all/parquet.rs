@@ -21,7 +21,7 @@ use everygraph_ingest::parquet::{
     ParquetError, ParquetOptions, ParquetReader, ProblemKind, Summary,
 };
 use everygraph_ingest::text::{
-    Batch, ColumnSelector, Header, IdType, Ids, OnInvalid, TextOptions, TextReader, TimeUnit,
+    Batch, Header, IdType, Ids, OnInvalid, TextError, TextOptions, TextReader, TimeUnit, Times,
 };
 use everygraph_io::faults::{FaultPlan, Faulty};
 use parquet::basic::Compression;
@@ -67,9 +67,10 @@ fn rows_of(batch: &Batch) -> Vec<Row> {
 
 fn options_for(table: &Table) -> ParquetOptions {
     ParquetOptions {
-        weight: table.weight.as_ref().map(|_| ColumnSelector::from("w")),
-        time: table.time.as_ref().map(|_| ColumnSelector::from("t")),
-        kind: table.kind.as_ref().map(|_| ColumnSelector::from("k")),
+        weight: table.weight.as_ref().map(|_| "w".to_owned()),
+        time: table.time.as_ref().map(|_| "t".to_owned()),
+        kind: table.kind.as_ref().map(|_| "k".to_owned()),
+        time_unit: matches!(table.time, Some((TimeType::Seconds, _))).then_some(TimeUnit::Seconds),
         on_invalid: OnInvalid::Skip,
         ..ParquetOptions::default()
     }
@@ -120,7 +121,7 @@ fn expected(table: &Table) -> (Vec<Row>, u64) {
             t[i].and_then(|v| match ty {
                 TimeType::Millis => v.checked_mul(1000),
                 TimeType::Micros => Some(v),
-                TimeType::Nanos => Some(v / 1000),
+                TimeType::Nanos => Some(v),
                 TimeType::Date => v.checked_mul(DAY),
                 TimeType::Seconds => v.checked_mul(1_000_000),
             })
@@ -183,7 +184,7 @@ fn csv(table: &Table) -> Vec<u8> {
                 let m = match ty {
                     TimeType::Millis => v.checked_mul(1000),
                     TimeType::Micros => Some(v),
-                    TimeType::Nanos => Some(v / 1000),
+                    TimeType::Nanos => Some(v),
                     TimeType::Date => v.checked_mul(DAY),
                     TimeType::Seconds => v.checked_mul(1_000_000),
                 };
@@ -205,38 +206,40 @@ fn csv(table: &Table) -> Vec<u8> {
     out
 }
 
-fn text_rows(table: &Table) -> (Vec<Row>, Summary) {
+/// The rows of `table` as the text reader gives them; `None` when too few of the first are
+/// valid for a table of edges.
+fn text_rows(table: &Table) -> Option<(Vec<Row>, Summary)> {
     let options = TextOptions {
         delimiter: everygraph_ingest::text::Delimiter::Byte(b','),
         header: Header::Present,
-        weight: table.weight.as_ref().map(|_| ColumnSelector::from("w")),
-        time: table.time.as_ref().map(|_| ColumnSelector::from("t")),
-        kind: table.kind.as_ref().map(|_| ColumnSelector::from("k")),
+        weight: table.weight.as_ref().map(|_| "w".to_owned()),
+        time: table.time.as_ref().map(|_| "t".to_owned()),
+        kind: table.kind.as_ref().map(|_| "k".to_owned()),
         ids: match table.ids {
             TableIds::Strings(..) => IdType::String,
             TableIds::Int64(..) => IdType::Signed,
             TableIds::UInt32(..) => IdType::Integer,
         },
-        time_unit: TimeUnit::Microseconds,
+        time_unit: Some(TimeUnit::Microseconds),
         on_invalid: OnInvalid::Skip,
         ..TextOptions::default()
     };
-    let reader = TextReader::open_within(
-        MemorySource::new(csv(table)),
-        &options,
-        &Memory::unlimited(),
-    )
-    .unwrap();
+    let source = MemorySource::new(csv(table));
+    let reader = match TextReader::open_within(source, &options, &Memory::unlimited()) {
+        Err(TextError::NotATable(_)) => return None,
+        opened => opened.unwrap(),
+    };
     let out = reader.read(|b| rows_of(&b)).unwrap();
     let s = out.summary;
-    (
+    Some((
         out.batches.concat(),
         Summary {
             rows: s.rows,
             invalid_rows: s.invalid_rows,
+            rounded_weights: s.remarks.rounded_weights,
             problems: Vec::new(),
         },
-    )
+    ))
 }
 
 /// `values`, and nulls if `nulls` (never otherwise, also while shrinking).
@@ -353,9 +356,10 @@ proptest! {
         prop_assert_eq!(&rows, &want);
         prop_assert_eq!(summary.rows, widen(want.len()));
         prop_assert_eq!(summary.invalid_rows, invalid);
-        let (text, text_summary) = text_rows(&table);
-        prop_assert_eq!(rows, text);
-        prop_assert_eq!(summary.invalid_rows, text_summary.invalid_rows);
+        if let Some((text, text_summary)) = text_rows(&table) {
+            prop_assert_eq!(rows, text);
+            prop_assert_eq!(summary.invalid_rows, text_summary.invalid_rows);
+        }
     }
 
     /// A read refused by a budget that holds the buffers of every row group names a
@@ -417,11 +421,11 @@ fn fixture_rows(strings: bool) -> (Vec<Row>, u64) {
 fn files_of_production_writers_read_as_written() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/parquet");
     let options = ParquetOptions {
-        source: Some(ColumnSelector::from("src")),
-        target: Some(ColumnSelector::from("dst")),
-        weight: Some(ColumnSelector::from("w")),
-        time: Some(ColumnSelector::from("t")),
-        kind: Some(ColumnSelector::from("name")),
+        source: Some("src".to_owned()),
+        target: Some("dst".to_owned()),
+        weight: Some("w".to_owned()),
+        time: Some("t".to_owned()),
+        kind: Some("name".to_owned()),
         on_invalid: OnInvalid::Skip,
         ..ParquetOptions::default()
     };
@@ -453,8 +457,8 @@ fn files_of_production_writers_read_as_written() {
 
 fn open(bytes: Vec<u8>) -> Result<ParquetReader<MemorySource<Vec<u8>>>, ParquetError> {
     let options = ParquetOptions {
-        source: Some(ColumnSelector::Index(0)),
-        target: Some(ColumnSelector::Index(0)),
+        source: Some("1".into()),
+        target: Some("1".into()),
         ..ParquetOptions::default()
     };
     ParquetReader::open(MemorySource::new(bytes), &options, &Memory::unlimited())
@@ -698,8 +702,8 @@ fn a_file_rewritten_while_it_is_read_is_refused() {
     let source = support::Changing::new(before, after);
     let swapped = Arc::clone(&source.switched);
     let options = ParquetOptions {
-        source: Some(ColumnSelector::Index(0)),
-        target: Some(ColumnSelector::Index(0)),
+        source: Some("1".into()),
+        target: Some("1".into()),
         ..ParquetOptions::default()
     };
     let reader = ParquetReader::open(source, &options, &Memory::unlimited()).unwrap();
@@ -917,7 +921,7 @@ const COLUMNS: &str = "message t {
 #[test]
 fn a_column_that_cannot_take_its_role_is_refused_with_a_sentence_that_names_it() {
     let bytes = empty(COLUMNS);
-    let name = |n: &str| Some(ColumnSelector::from(n));
+    let name = |n: &str| Some(n.to_owned());
     let ids = |s: &str, t: &str| ParquetOptions {
         source: name(s),
         target: name(t),
@@ -927,10 +931,10 @@ fn a_column_that_cannot_take_its_role_is_refused_with_a_sentence_that_names_it()
         (ids("nope", "dst"), "it has no column named nope"),
         (
             ParquetOptions {
-                weight: Some(ColumnSelector::Index(99)),
+                weight: Some("100".into()),
                 ..ParquetOptions::default()
             },
-            "column 100 was asked for and the table has 11",
+            "it has 11 columns, so there is no column 100",
         ),
         (
             ids("l", "dst"),
@@ -982,7 +986,7 @@ fn a_column_that_cannot_take_its_role_is_refused_with_a_sentence_that_names_it()
         ),
         (
             ParquetOptions {
-                extra: vec![ColumnSelector::from("ts")],
+                extra: vec!["ts".to_owned()],
                 ..ParquetOptions::default()
             },
             "the column ts of type INT64 (timestamp) as an extra column is not supported",
@@ -1007,7 +1011,7 @@ fn each_role_takes_the_columns_named_for_it() {
     let paired = empty(
         "message t { required binary name (STRING); required int64 To; required int64 FROM; }",
     );
-    let name = |n: &str| Some(ColumnSelector::from(n));
+    let name = |n: &str| Some(n.to_owned());
     for (bytes, options, roles, ids) in [
         (
             &bytes,
@@ -1025,11 +1029,11 @@ fn each_role_takes_the_columns_named_for_it() {
             &bytes,
             ParquetOptions {
                 source: name("U"),
-                target: Some(ColumnSelector::Index(5)),
+                target: Some("6".into()),
                 weight: name("u"),
                 time: name("d"),
                 kind: name("s"),
-                extra: vec![ColumnSelector::from("j")],
+                extra: vec!["j".to_owned()],
                 ..ParquetOptions::default()
             },
             (5, 5, Some(5), Some(7), Some(3), vec![6]),
@@ -1051,7 +1055,7 @@ fn each_role_takes_the_columns_named_for_it() {
             &bytes,
             ParquetOptions {
                 time: name("w"),
-                time_unit: TimeUnit::Milliseconds,
+                time_unit: Some(TimeUnit::Milliseconds),
                 ..ParquetOptions::default()
             },
             (0, 1, None, Some(2), None, vec![]),
@@ -1155,6 +1159,7 @@ fn each_number_type_reads_as_a_weight_or_a_time_in_microseconds() {
         required int32 wu (INTEGER(32,false)); required double tf; required int96 t96;
         required int64 tms (TIMESTAMP(MILLIS,true)); required int64 tns (TIMESTAMP(NANOS,true));
         required int32 tu (INTEGER(32,false));
+        required int64 wb; required int64 tb (INTEGER(64,false));
     }";
     let bytes = columns(
         schema,
@@ -1168,22 +1173,26 @@ fn each_number_type_reads_as_a_weight_or_a_time_in_microseconds() {
             Values::Int64(vec![1, -2]),
             Values::Int64(vec![1999, -1999]),
             Values::Int32(vec![u32::MAX.cast_signed(), 0]),
+            Values::Int64(vec![(1 << 53) + 1, -(1 << 53)]),
+            Values::Int64(vec![-1, 5]),
         ],
     );
-    let read = |weight: &str, time: &str, unit| {
+    let open = |weight: &str, time: &str, unit| {
         let options = ParquetOptions {
-            weight: Some(ColumnSelector::from(weight)),
-            time: Some(ColumnSelector::from(time)),
+            weight: Some(weight.to_owned()),
+            time: Some(time.to_owned()),
             time_unit: unit,
             on_invalid: OnInvalid::Skip,
             ..ParquetOptions::default()
         };
-        let reader = ParquetReader::open(
+        ParquetReader::open(
             MemorySource::new(bytes.clone()),
             &options,
             &Memory::unlimited(),
         )
-        .unwrap();
+    };
+    let read = |weight: &str, time: &str, unit| {
+        let reader = open(weight, time, unit).unwrap();
         let out = reader
             .read(&Memory::unlimited(), |b| {
                 (b.weight.clone().unwrap(), b.time.clone().unwrap())
@@ -1191,71 +1200,87 @@ fn each_number_type_reads_as_a_weight_or_a_time_in_microseconds() {
             .unwrap();
         let (weights, times): (Vec<_>, Vec<_>) = out.batches.into_iter().unzip();
         let problems: Vec<ProblemKind> = out.summary.problems.iter().map(|p| p.kind).collect();
-        (weights.concat(), times.concat(), problems)
+        let times = (times.concat(), reader.layout().times.unwrap());
+        let rounded = out.summary.rounded_weights;
+        (weights.concat(), times, problems, rounded)
     };
+    use TimeUnit::{Microseconds, Milliseconds, Nanoseconds, Seconds};
     let far = vec![ProblemKind::TimeOutOfRange];
-    for (weight, time, unit, weights, times, problems) in [
+    let both = [-3.0, 7.0];
+    for (time, unit, times, read_as, problems) in [
+        ("tms", None, vec![1000, -2000], Times::Dates, vec![]),
         (
-            "wi",
-            "tms",
-            TimeUnit::Seconds,
-            vec![-3.0, 7.0],
-            vec![1000, -2000],
-            vec![],
-        ),
-        (
-            "wu",
             "tns",
-            TimeUnit::Seconds,
-            vec![4_294_967_295.0, 1.0],
-            vec![1, -1],
+            None,
+            vec![1999, -1999],
+            Times::Since1970(Nanoseconds),
             vec![],
         ),
+        ("t96", None, vec![DAY + 1, -DAY], Times::Dates, vec![]),
         (
-            "wi",
-            "t96",
-            TimeUnit::Seconds,
-            vec![-3.0, 7.0],
-            vec![DAY + 1, -DAY],
-            vec![],
-        ),
-        (
-            "wi",
             "tf",
-            TimeUnit::Seconds,
-            vec![-3.0],
+            Some(Seconds),
             vec![-1_500_000],
+            Times::Since1970(Seconds),
             far.clone(),
         ),
         (
-            "wi",
             "tf",
-            TimeUnit::Milliseconds,
-            vec![-3.0],
+            Some(Milliseconds),
             vec![-1500],
+            Times::Since1970(Milliseconds),
             far.clone(),
         ),
         (
-            "wi",
             "tf",
-            TimeUnit::Microseconds,
-            vec![-3.0],
+            Some(Microseconds),
             vec![-1],
+            Times::Since1970(Microseconds),
             far,
         ),
         (
-            "wi",
             "tu",
-            TimeUnit::Milliseconds,
-            vec![-3.0, 7.0],
+            Some(Milliseconds),
             vec![4_294_967_295_000, 0],
+            Times::Since1970(Milliseconds),
+            vec![],
+        ),
+        ("tu", None, vec![4_294_967_295, 0], Times::Numbers, vec![]),
+        (
+            "wb",
+            None,
+            vec![(1 << 53) + 1, -(1 << 53)],
+            Times::Numbers,
             vec![],
         ),
     ] {
+        let weights = both[..times.len()].to_vec();
         assert_eq!(
-            read(weight, time, unit),
-            (weights, times, problems),
-            "{weight} {time} {unit:?}"
+            read("wi", time, unit),
+            (weights, (times, read_as), problems, 0),
+            "{time} {unit:?}"
         );
+    }
+    // A number that an `i64` does not hold, and an integer that a float does not hold.
+    let (weights, times, problems, rounded) = read("wb", "tb", None);
+    assert_eq!(
+        (weights, times.0),
+        (vec![-9_007_199_254_740_992.0], vec![5])
+    );
+    assert_eq!((problems, rounded), (vec![ProblemKind::OutsideI64], 0));
+    let (weights, _, _, rounded) = read("wb", "tu", None);
+    let nearest = 9_007_199_254_740_992.0;
+    assert_eq!((weights, rounded), (vec![nearest, -nearest], 1));
+    assert_eq!(read("wu", "tu", None).0, [4_294_967_295.0, 1.0]);
+    // A type of times has its unit, and a number with a fraction needs one.
+    for (time, unit, said) in [
+        (
+            "tms",
+            Some(Milliseconds),
+            "tms has dates, which take no unit",
+        ),
+        ("tf", None, "tf has numbers with a fraction, and no unit"),
+    ] {
+        assert_eq!(open("wi", time, unit).unwrap_err().to_string(), said);
     }
 }

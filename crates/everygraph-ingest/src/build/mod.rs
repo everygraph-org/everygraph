@@ -65,7 +65,7 @@ use everygraph_format::container::{Kind, Provenance, Writer};
 use everygraph_format::identity;
 
 use crate::ids::{self, Buf, Dictionary, IdOrder, KeyKind, Scratch, build_dictionary};
-use crate::text::{OnInvalid, TextReader};
+use crate::text::{OnInvalid, Remarks, TextReader};
 
 pub(crate) use check::read_section;
 pub use check::{Checked, check};
@@ -257,6 +257,8 @@ pub struct KeyCounts {
     pub invalid_rows: u64,
     /// Rows from an identifier to itself.
     pub loops: u64,
+    /// What there is to say of the valid rows.
+    pub remarks: Remarks,
 }
 
 impl<'a, D: ByteSource> Keys<'a, D> {
@@ -411,6 +413,7 @@ where
             rows: summary.rows,
             invalid_rows: summary.invalid_rows,
             loops,
+            remarks: summary.remarks,
         },
         threads,
     })
@@ -584,6 +587,7 @@ where
         regime,
         buckets,
         spilled_bytes,
+        remarks: keys.counts.remarks,
     };
     let mut parameters = parameters(&graph, reader.layout());
     let mut put = |key: &str, value: String| parameters.insert(key.to_owned(), value);
@@ -784,8 +788,8 @@ where
     ))
 }
 
-/// The keys of [`parameters`]: those of every build, then the weight and time columns.
-pub(crate) const PARAMETERS: [&str; 8] = [
+/// The keys of [`parameters`].
+pub(crate) const PARAMETERS: [&str; 12] = [
     "directed",
     "self_loops",
     "duplicates",
@@ -794,6 +798,10 @@ pub(crate) const PARAMETERS: [&str; 8] = [
     "target",
     "weight",
     "time",
+    "time_unit",
+    "comments",
+    "skip_invalid",
+    "leading_zeros_dropped",
 ];
 
 /// What [`copy_dictionary`] reserves: a piece of a section.

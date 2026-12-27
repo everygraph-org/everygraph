@@ -16,6 +16,7 @@ use super::{
     Call, Done, JobError, KeptFile, Leftover, Manifest, PLAIN, Restart, Spec, Store, VERSIONS,
 };
 use crate::build::{BuildPhase, Progress, Regime, Report};
+use crate::text::Remarks;
 
 /// The name of this computer, as the manifest's `owner` records it.
 fn host() -> String {
@@ -359,9 +360,29 @@ pub(super) fn report_json(r: &Report) -> Map<String, Value> {
         "nodes": r.nodes, "isolates": r.isolates, "entries": r.entries, "events": r.events,
         "events_bytes": r.events_bytes, "multiplicity_max": r.multiplicity_max,
         "in_adjacency": r.in_adjacency, "regime": regime, "buckets": r.buckets,
-        "spilled_bytes": r.spilled_bytes,
+        "spilled_bytes": r.spilled_bytes, "remarks": remarks_json(&r.remarks),
     });
     v.as_object().cloned().unwrap_or_default()
+}
+
+pub(super) fn remarks_json(r: &Remarks) -> Value {
+    json!({
+        "comments": r.comments, "leading_zeros": r.leading_zeros, "not_utf8": r.not_utf8,
+        "not_utf8_line": r.not_utf8_line, "rounded_weights": r.rounded_weights,
+    })
+}
+
+/// The remarks of a phase's `detail`.
+pub(super) fn remarks_of(detail: &Map<String, Value>) -> Remarks {
+    let count = |key: &str| detail.get("remarks").and_then(|r| r[key].as_u64());
+    let n = |key: &str| count(key).unwrap_or(0);
+    Remarks {
+        comments: n("comments"),
+        leading_zeros: n("leading_zeros"),
+        not_utf8: n("not_utf8"),
+        not_utf8_line: count("not_utf8_line"),
+        rounded_weights: n("rounded_weights"),
+    }
 }
 
 pub(super) fn report_of(d: &Map<String, Value>) -> Report {
@@ -390,5 +411,6 @@ pub(super) fn report_of(d: &Map<String, Value>) -> Report {
         },
         buckets: usize::try_from(n("buckets")).unwrap_or(usize::MAX),
         spilled_bytes: n("spilled_bytes"),
+        remarks: remarks_of(d),
     }
 }

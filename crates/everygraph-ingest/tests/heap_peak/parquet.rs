@@ -14,7 +14,6 @@ fn parquet_sizes_a_file_declares_are_not_allocated() {
     let _alone = alone();
     use everygraph_core::{Memory, MemorySource};
     use everygraph_ingest::parquet::{ParquetError, ParquetOptions, ParquetReader};
-    use everygraph_ingest::text::ColumnSelector;
     use support::parquet::Crafted;
 
     if cfg!(miri) {
@@ -40,8 +39,8 @@ fn parquet_sizes_a_file_declares_are_not_allocated() {
             });
         }
         let options = ParquetOptions {
-            source: Some(ColumnSelector::Index(0)),
-            target: Some(ColumnSelector::Index(0)),
+            source: Some("1".into()),
+            target: Some("1".into()),
             ..ParquetOptions::default()
         };
         for crafted in hostile {
@@ -77,7 +76,7 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
 
     use everygraph_core::{Memory, MemorySource, Pages};
     use everygraph_ingest::parquet::{ParquetOptions, ParquetReader};
-    use everygraph_ingest::text::{Batch, ColumnSelector, OnInvalid};
+    use everygraph_ingest::text::{Batch, OnInvalid};
     use parquet::basic::Compression;
     use support::parquet::{Ids, Table, TimeType, Writing, gzip};
 
@@ -142,9 +141,9 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
                     ..Writing::default()
                 };
                 let options = ParquetOptions {
-                    weight: table.weight.as_ref().map(|_| ColumnSelector::from("w")),
-                    time: table.time.as_ref().map(|_| ColumnSelector::from("t")),
-                    kind: table.kind.as_ref().map(|_| ColumnSelector::from("k")),
+                    weight: table.weight.as_ref().map(|_| "w".to_owned()),
+                    time: table.time.as_ref().map(|_| "t".to_owned()),
+                    kind: table.kind.as_ref().map(|_| "k".to_owned()),
                     on_invalid: OnInvalid::Skip,
                     ..ParquetOptions::default()
                 };
@@ -167,9 +166,9 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
                 ..Writing::default()
             }),
             ParquetOptions {
-                weight: Some(ColumnSelector::from("w")),
-                time: Some(ColumnSelector::from("t")),
-                kind: Some(ColumnSelector::from("k")),
+                weight: Some("w".to_owned()),
+                time: Some("t".to_owned()),
+                kind: Some("k".to_owned()),
                 on_invalid: OnInvalid::Skip,
                 ..ParquetOptions::default()
             },
@@ -212,11 +211,11 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
             "duckdb-strings-v2.parquet",
         ] {
             let options = ParquetOptions {
-                source: Some(ColumnSelector::from("src")),
-                target: Some(ColumnSelector::from("dst")),
-                weight: Some(ColumnSelector::from("w")),
-                time: Some(ColumnSelector::from("t")),
-                kind: Some(ColumnSelector::from("name")),
+                source: Some("src".to_owned()),
+                target: Some("dst".to_owned()),
+                weight: Some("w".to_owned()),
+                time: Some("t".to_owned()),
+                kind: Some("name".to_owned()),
                 on_invalid: OnInvalid::Skip,
                 ..ParquetOptions::default()
             };
@@ -266,7 +265,7 @@ fn a_zstd_page_holds_no_more_than_its_decompressor_reserves() {
     let _alone = alone();
     use everygraph_core::{Memory, MemorySource, Pages};
     use everygraph_ingest::parquet::{ParquetError, ParquetOptions, ParquetReader};
-    use everygraph_ingest::text::{Batch, ColumnSelector};
+    use everygraph_ingest::text::Batch;
     use support::parquet::Crafted;
 
     if cfg!(miri) {
@@ -325,8 +324,8 @@ fn a_zstd_page_holds_no_more_than_its_decompressor_reserves() {
             ..Crafted::of(&[])
         };
         let options = ParquetOptions {
-            source: Some(ColumnSelector::Index(0)),
-            target: Some(ColumnSelector::Index(0)),
+            source: Some("1".into()),
+            target: Some("1".into()),
             ..ParquetOptions::default()
         };
         for (name, file, rows) in [

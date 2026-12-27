@@ -9,7 +9,7 @@ use super::PARAMETERS;
 #[cfg(doc)]
 use super::{keys, lists};
 use crate::ids;
-use crate::text::{IdType, Layout as TextLayout};
+use crate::text::{IdType, Layout as TextLayout, OnInvalid, TimeUnit, Times};
 
 /// What happens to a row from a node to itself (`docs/spec/graph-semantics.md` § 2.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,35 +49,24 @@ pub struct GraphOptions {
 pub enum DirectedFrom {
     /// The caller said.
     Caller,
+    /// A comment at the head of the file says it, in these words (`# Directed graph`).
+    Comment(&'static str),
     /// The source and target columns are named `from`/`to` or `source`/`target`.
     ColumnNames,
     /// Nothing said: undirected.
     Default,
 }
 
-/// The direction of a graph read with `layout`: what the caller asked, else directed
-/// exactly when the source and target columns are named like a direction (`from`/`to`,
-/// `source`/`target`, in any case).
+/// The direction of a graph read with `layout`: what the caller asked; else what a comment
+/// at the head of the file says; else directed exactly when the source and target columns
+/// are named like a direction (`from`/`to`, `source`/`target`, in any case).
 #[must_use]
 pub fn infer_direction(layout: &TextLayout, asked: Option<bool>) -> (bool, DirectedFrom) {
-    if let Some(directed) = asked {
-        return (directed, DirectedFrom::Caller);
-    }
-    let name = |i| {
-        layout
-            .header
-            .as_ref()
-            .and_then(|h| h.get(i))
-            .map(|n: &String| n.to_ascii_lowercase())
-    };
-    match (
-        name(layout.source).as_deref(),
-        name(layout.target).as_deref(),
-    ) {
-        (Some("from"), Some("to")) | (Some("source"), Some("target")) => {
-            (true, DirectedFrom::ColumnNames)
-        }
-        _ => (false, DirectedFrom::Default),
+    match (asked, layout.direction) {
+        (Some(directed), _) => (directed, DirectedFrom::Caller),
+        (None, Some(said)) => (said.directed, DirectedFrom::Comment(said.comment)),
+        (None, None) if layout.names_direction() => (true, DirectedFrom::ColumnNames),
+        (None, None) => (false, DirectedFrom::Default),
     }
 }
 
@@ -111,10 +100,30 @@ impl BuildOptions {
     }
 }
 
+/// The names of the ways to read a time column, in the parameters of a build.
+const TIMES: [(Times, &str); 6] = [
+    (Times::Numbers, "as written"),
+    (Times::Dates, "dates"),
+    (Times::Since1970(TimeUnit::Seconds), "s"),
+    (Times::Since1970(TimeUnit::Milliseconds), "ms"),
+    (Times::Since1970(TimeUnit::Microseconds), "us"),
+    (Times::Since1970(TimeUnit::Nanoseconds), "ns"),
+];
+
+/// How a build whose parameters have `name` read its times.
+pub(super) fn times_named(name: &str) -> Option<Times> {
+    TIMES
+        .into_iter()
+        .find(|(_, n)| *n == name)
+        .map(|(times, _)| times)
+}
+
 /// The parameters that a build of the text read as `layout` with `graph` records in its
 /// provenance, before what the build itself finds (graph order, isolated nodes): the
 /// direction, self-loops, duplicates, the identifier type, the source and target
-/// columns, and the weight and time columns when there are. Two builds with the same
+/// columns, the weight and time columns when there are and how the times are read, and the
+/// rules that change which rows and identifiers there are: comments passed over, invalid
+/// rows skipped, and zeros at the start of an integer dropped. Two builds with the same
 /// parameters from the same input make the same graph, so a file whose provenance holds
 /// these is the cache of that build (`docs/api-sketch.md` § 2.7).
 #[must_use]
@@ -131,8 +140,12 @@ pub fn parameters(graph: &GraphOptions, layout: &TextLayout) -> BTreeMap<String,
     let ids = match layout.ids {
         IdType::String => "string",
         IdType::Hex => "hex",
-        _ => "integer",
+        IdType::Signed => "int64",
+        IdType::Integer | IdType::Auto => "uint64",
     };
+    let times = layout
+        .times
+        .and_then(|read| TIMES.iter().find(|(times, _)| *times == read));
     let name = |at: Option<usize>| at.map(|at| layout.column_name(at));
     let values = [
         Some(graph.directed.to_string()),
@@ -143,6 +156,10 @@ pub fn parameters(graph: &GraphOptions, layout: &TextLayout) -> BTreeMap<String,
         name(Some(layout.target)),
         name(layout.weight),
         name(layout.time),
+        times.map(|(_, name)| (*name).to_owned()),
+        Some((layout.comments.lines > 0).to_string()),
+        Some((layout.on_invalid == OnInvalid::Skip).to_string()),
+        Some(layout.reads_zeros().to_string()),
     ];
     PARAMETERS
         .into_iter()

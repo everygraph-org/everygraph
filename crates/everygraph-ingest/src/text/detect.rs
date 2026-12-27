@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The layout of an input, from its first bytes.
+//! The layout of a text, from its first lines after its head.
 
+use super::format::Format;
+use super::head::{DELIMITERS, Head, count};
+use super::options::{column_at, default_pair, position};
 use super::output::leading_zero;
-use super::parse::{Field, each_field, is_digits, is_skippable, signed, unsigned};
+use super::parse::{Field, each_field, is_digits, is_empty, signed, starts_with_zero, unsigned};
+use super::time::{Written, written};
 use super::{
-    ColumnSelector, Compression, Delimiter, Header, IdType, Layout, ProblemKind, TextError,
-    TextOptions, find, widen,
+    Compression, Delimiter, Header, IdType, Layout, TextError, TextOptions, TimeUnit, Times, find,
+    widen,
 };
+use crate::ids::{Detector, IdColumnType, Key, KeyKind};
 
-/// Lines looked at for the delimiter, the header and the id type.
-const LINES: usize = 100;
+/// Rows looked at for the layout, and to see whether the text is a table of edges.
+const ROWS: usize = 100;
 
 /// Header names that make the first line a header.
 const KNOWN: [&str; 8] = [
@@ -19,192 +24,127 @@ const KNOWN: [&str; 8] = [
 
 pub(super) struct Detected {
     pub(super) layout: Layout,
-    /// Offset of the first line after the header (after a byte-order mark if none).
-    pub(super) data_start: u64,
+    /// Where the first line after the header starts in the sample.
+    pub(super) data: usize,
+    /// The lines before it, with those of the head.
     pub(super) lines_before: u64,
+    /// Where the first [`ROWS`] rows end in the sample.
+    pub(super) rows_end: usize,
 }
 
-/// Whether `sample`, the first bytes of a longer text, holds two whole lines that may
-/// hold rows: a header and a row, or two rows.
-pub(super) fn holds_a_row(sample: &[u8], comments: &[u8]) -> bool {
-    let body = sample.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(sample);
-    let usable = body.iter().rposition(|&b| b == b'\n').map_or(0, |k| k + 1);
-    body[..usable]
+/// A line of the sample: its place there, from 0, and its text.
+type Line<'a> = (usize, &'a [u8]);
+
+/// The bytes of `sample`, the start of a text, that are whole lines: all of them when the
+/// text is `complete`.
+fn whole_lines(sample: &[u8], complete: bool) -> &[u8] {
+    let end = sample
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |k| k + 1);
+    &sample[..if complete { sample.len() } else { end }]
+}
+
+/// Whether `sample`, the start of a longer text after its head, holds two whole lines that
+/// may hold rows: a header and a row, or two rows.
+pub(super) fn holds_a_row(sample: &[u8]) -> bool {
+    whole_lines(sample, false)
         .split(|&b| b == b'\n')
-        .filter(|line| !is_skippable(line, comments))
+        .filter(|line| !is_empty(line.trim_ascii_end(), None))
         .nth(1)
         .is_some()
 }
 
-/// The words of a line, without the blanks and the line end around them.
-fn words(line: &[u8]) -> impl Iterator<Item = &[u8]> {
-    line.split(u8::is_ascii_whitespace)
-        .filter(|word| !word.is_empty())
-}
-
-/// Whether `first`, the first line of a text, is the banner of a Matrix Market file: its
-/// first word is `%%MatrixMarket`, in any case.
-fn matrix_market(first: &[u8]) -> bool {
-    let banner = |word: &[u8]| word.eq_ignore_ascii_case(b"%%MatrixMarket");
-    words(first).next().is_some_and(banner)
-}
-
-/// Whether `first`, the first line of a text, declares two kinds of node as KONECT does:
-/// `% bip`, in any case, then at most a word, the kind of its weights. With more words it
-/// is a comment.
-fn declares_two_kinds(first: &[u8]) -> bool {
-    let Some(rest) = first.trim_ascii_start().strip_prefix(b"%") else {
-        return false;
-    };
-    let mut words = words(rest);
-    let bip = |word: &[u8]| word.eq_ignore_ascii_case(b"bip");
-    words.next().is_some_and(bip) && words.count() <= 1
-}
-
-/// Of the columns `source` and `target` of a file of two kinds of node, the one that has
-/// digits only, when a prefix tells the two apart: every row has only digits there, and
-/// none has only digits in the other. An empty field says nothing of its column.
-fn column_of_digits(
-    rows: &[(usize, &[u8])],
-    delimiter: Option<u8>,
-    source: usize,
-    target: usize,
-) -> Option<usize> {
-    let columns = [source, target];
-    let (mut every, mut some) = ([true; 2], [false; 2]);
-    for (_, line) in rows {
-        let mut at = 0;
-        fields(line, delimiter, |f| {
-            for k in 0..2 {
-                let id = f.value(line);
-                if at == columns[k] && !id.is_empty() {
-                    let digits = is_digits(id);
-                    every[k] &= digits;
-                    some[k] |= digits;
-                }
-            }
-            at += 1;
-        });
-    }
-    (0..2)
-        .find(|&k| every[k] && some[k] && !some[1 - k])
-        .map(|k| columns[k])
-}
-
-/// Settles the layout from `sample`, the first bytes of the decompressed text
-/// (`complete` if it is all of it), unless its first line says that it is no edge list.
+/// Settles the layout from `sample`, the first bytes of the text after its `head`
+/// (`complete` if it is all of it). With `two_kinds` the file declares two kinds of node.
 /// The names of a header are made once `hold` has taken the most bytes they hold.
 pub(super) fn detect(
     sample: &[u8],
     complete: bool,
+    two_kinds: bool,
+    head: Head,
     options: &TextOptions,
     hold: &mut dyn FnMut(u64) -> Result<(), TextError>,
 ) -> Result<Detected, TextError> {
-    let bom = if sample.starts_with(b"\xEF\xBB\xBF") {
-        3
-    } else {
-        0
-    };
-    let body = &sample[bom..];
-    let first = &body[..find(b'\n', body).unwrap_or(body.len())];
-    if matrix_market(first) {
-        return Err(TextError::MatrixMarket);
+    if sample.is_empty() {
+        return Err(TextError::Empty(head.comments(None, None)));
     }
-    let usable = if complete {
-        body.len()
-    } else {
-        body.iter().rposition(|&b| b == b'\n').map_or(0, |k| k + 1)
-    };
-    // (index of the line, its text) for the first lines that may hold a row, and where
-    // the line after the first of them starts.
-    let mut content: Vec<(usize, &[u8])> = Vec::with_capacity(LINES);
-    let mut after_first = 0;
+    // One `\r` may end a last line that lacks its `\n`.
+    if !sample.contains(&b'\n') && sample[..sample.len() - 1].contains(&b'\r') {
+        return Err(TextError::Format(Format::CarriageReturns));
+    }
+    let whole = whole_lines(sample, complete);
+    // The lines that hold a header or a row, and where the one after each starts.
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(ROWS + 1);
+    let mut ends = Vec::with_capacity(ROWS + 1);
     let (mut at, mut index) = (0, 0);
-    while at < usable && content.len() < LINES {
-        let end = find(b'\n', &body[at..usable]).map_or(usable, |k| at + k);
-        let text = &body[at..end];
+    while at < whole.len() && lines.len() <= ROWS {
+        let end = find(b'\n', &whole[at..]).map_or(whole.len(), |k| at + k);
+        let text = &whole[at..end];
         let text = text.strip_suffix(b"\r").unwrap_or(text);
-        if !is_skippable(text, &options.comments) {
-            if content.is_empty() {
-                after_first = (end + 1).min(usable);
-            }
-            content.push((index, text));
+        at = (end + 1).min(whole.len());
+        if !is_empty(text, None) {
+            lines.push((index, text));
+            ends.push(at);
         }
         index += 1;
-        at = end + 1;
     }
 
     let delimiter = match options.delimiter {
-        Delimiter::Auto => guess_delimiter(&content),
-        given => given,
-    };
-    let byte = match delimiter {
+        Delimiter::Auto => guess_delimiter(&lines),
         Delimiter::Byte(d) => Some(d),
-        Delimiter::Auto | Delimiter::Whitespace => None,
+        Delimiter::Whitespace => None,
     };
-    let named = [
-        &options.source,
-        &options.target,
-        &options.weight,
-        &options.time,
-        &options.kind,
-    ]
-    .into_iter()
-    .flatten()
-    .chain(&options.extra)
-    .filter_map(|c| match c {
-        ColumnSelector::Name(name) => Some(name.as_str()),
-        ColumnSelector::Index(_) => None,
-    })
-    .collect::<Vec<_>>();
-    let has_header = !content.is_empty()
+    let only = complete && lines.len() == 1;
+    let has_header = !lines.is_empty()
         && match options.header {
             Header::Present => true,
             Header::Absent => false,
-            Header::Auto => {
-                looks_like_header(&content, byte)
-                    || (!named.is_empty() && names_columns(content[0].1, byte, &named))
-            }
+            Header::Auto => is_header(&lines, delimiter, only, options),
         };
-    let (header, data_start, lines_before, rows) = if has_header {
-        let (index, text) = content[0];
-        let names = names(text, byte, hold)?;
-        (
-            Some(names),
-            bom + after_first,
-            widen(index + 1),
-            &content[1..],
-        )
-    } else {
-        (None, bom, 0, &content[..])
+    let header = has_header
+        .then(|| names(lines[0].1, delimiter, hold))
+        .transpose()?;
+    let end = (ROWS + usize::from(has_header)).min(lines.len());
+    let rows = Rows {
+        lines: &lines[usize::from(has_header)..end],
+        delimiter,
+    };
+    // The first row that is not malformed says how many fields every row has.
+    let columns = match &header {
+        Some(names) => names.len(),
+        None => (rows.lines.iter().find_map(|line| count(line.1, delimiter))).unwrap_or(2),
     };
 
-    let resolve = |column: &ColumnSelector| resolve(column, header.as_deref());
-    let (source, target) = match (&options.source, &options.target) {
-        (None, None) => default_pair(header.as_deref()),
-        (source, target) => (
-            source.clone().unwrap_or(ColumnSelector::Index(0)),
-            target.clone().unwrap_or(ColumnSelector::Index(1)),
-        ),
+    let resolve = |asked: &String| resolve(asked, header.as_deref(), columns);
+    let optional = |asked: &Option<String>| asked.as_ref().map(resolve).transpose();
+    let pair = match (&options.source, &options.target) {
+        (None, None) => default_pair(header.iter().flatten().map(String::as_str)),
+        _ => (0, 1),
     };
-    let (source, target) = (resolve(&source)?, resolve(&target)?);
-    let digits = if declares_two_kinds(first) {
-        let column = column_of_digits(rows, byte, source, target);
-        Some(column.ok_or(TextError::TwoKinds)?)
+    let or_at = |asked: &Option<String>, at: usize| match optional(asked)? {
+        Some(asked) => Ok(asked),
+        None if at < columns => Ok(at),
+        None => Err(TextError::BeyondColumns {
+            position: at + 1,
+            columns,
+        }),
+    };
+    let ids_at = [
+        or_at(&options.source, pair.0)?,
+        or_at(&options.target, pair.1)?,
+    ];
+    let digits = if two_kinds {
+        let column = rows.column_of_digits(ids_at);
+        Some(column.ok_or(TextError::Format(Format::TwoKinds))?)
     } else {
         None
     };
-    let optional = |c: &Option<ColumnSelector>| c.as_ref().map(resolve).transpose();
-    let weight = optional(&options.weight)?;
-    let time = optional(&options.time)?;
+    let (weight, time) = (optional(&options.weight)?, optional(&options.time)?);
     let kind = optional(&options.kind)?;
-    let extra = options
-        .extra
-        .iter()
-        .map(resolve)
-        .collect::<Result<_, _>>()?;
+    let extra = (options.extra.iter().map(resolve)).collect::<Result<_, _>>()?;
     let (ids, ids_note) = match options.ids {
-        IdType::Auto => match guess_ids(rows, byte, source, target) {
+        IdType::Auto => match rows.guess_ids(ids_at) {
             // `-` is a prefix here: `-0` and `0` are two nodes.
             (IdType::Signed, _) if digits.is_some() => {
                 let note = "the file declares two kinds of node";
@@ -214,23 +154,49 @@ pub(super) fn detect(
         },
         given => (given, None),
     };
+    let head_lines = head.lines;
+    let direction = head.direction;
+    let mut layout = Layout {
+        compression: Compression::None,
+        delimiter: delimiter.map_or(Delimiter::Whitespace, Delimiter::Byte),
+        comments: head.comments(delimiter, (!rows.lines.is_empty()).then_some(columns)),
+        direction,
+        header,
+        columns,
+        source: ids_at[0],
+        target: ids_at[1],
+        weight,
+        time,
+        times: None,
+        kind,
+        extra,
+        ids,
+        ids_asked: options.ids != IdType::Auto,
+        ids_note,
+        one_set: false,
+        digits,
+        on_invalid: options.on_invalid,
+    };
+    layout.one_set =
+        !layout.names_direction() && digits.is_none() && rows.may_share_ids(ids_at, ids);
+    if let Some(at) = time {
+        let times = rows.times(at, options.time_unit);
+        layout.times = Some(times.map_err(|fault| match fault {
+            Some((index, value)) => TextError::FractionOfTime {
+                column: layout.column_name(at),
+                line: head_lines + widen(index) + 1,
+                value: String::from_utf8_lossy(value).into_owned(),
+            },
+            None => TextError::UnitOfDates {
+                column: layout.column_name(at),
+            },
+        })?);
+    }
     Ok(Detected {
-        layout: Layout {
-            compression: Compression::None,
-            delimiter: byte.map_or(Delimiter::Whitespace, Delimiter::Byte),
-            header,
-            source,
-            target,
-            weight,
-            time,
-            kind,
-            extra,
-            ids,
-            ids_note,
-            digits,
-        },
-        data_start: widen(data_start),
-        lines_before,
+        layout,
+        data: if has_header { ends[0] } else { 0 },
+        lines_before: head_lines + u64::from(has_header),
+        rows_end: if end == 0 { 0 } else { ends[end - 1] },
     })
 }
 
@@ -240,10 +206,123 @@ fn fields(line: &[u8], delimiter: Option<u8>, visit: impl FnMut(Field)) {
     let _ = each_field(line, delimiter, visit);
 }
 
+/// The first rows of a text.
+#[derive(Clone, Copy)]
+struct Rows<'a> {
+    lines: &'a [Line<'a>],
+    delimiter: Option<u8>,
+}
+
+impl<'a> Rows<'a> {
+    /// Calls `visit` with each field of each row in one of `columns`: which of them, and its
+    /// value.
+    fn each<const N: usize>(self, columns: [usize; N], mut visit: impl FnMut(usize, &'a [u8])) {
+        for &(_, line) in self.lines {
+            let mut at = 0;
+            fields(line, self.delimiter, |f| {
+                for (k, &column) in columns.iter().enumerate() {
+                    if at == column {
+                        visit(k, f.value(line));
+                    }
+                }
+                at += 1;
+            });
+        }
+    }
+
+    /// Of the columns `ids` of a file of two kinds of node, the one that has digits only,
+    /// when a prefix tells the two apart: every row has only digits there, and none has only
+    /// digits in the other. An empty field says nothing of its column.
+    fn column_of_digits(self, ids: [usize; 2]) -> Option<usize> {
+        let (mut every, mut some) = ([true; 2], [false; 2]);
+        self.each(ids, |k, id| {
+            if !id.is_empty() {
+                every[k] &= is_digits(id);
+                some[k] |= is_digits(id);
+            }
+        });
+        (0..2)
+            .find(|&k| every[k] && some[k] && !some[1 - k])
+            .map(|k| ids[k])
+    }
+
+    /// The type of the identifiers of the columns `ids`, and why it is text when each of them
+    /// is a decimal integer.
+    fn guess_ids(self, ids: [usize; 2]) -> (IdType, Option<String>) {
+        let (mut all_unsigned, mut all_signed, mut all_integers) = (true, true, true);
+        let mut zero = None;
+        self.each(ids, |_, id| {
+            let (fits_u64, fits_i64) = (unsigned(id, false).is_ok(), signed(id, false).is_ok());
+            all_unsigned &= fits_u64;
+            all_signed &= fits_i64;
+            if starts_with_zero(id) {
+                zero.get_or_insert_with(|| leading_zero(Some(id)));
+            } else {
+                all_integers &= fits_u64 || fits_i64;
+            }
+        });
+        if all_unsigned {
+            (IdType::Integer, None)
+        } else if all_signed {
+            (IdType::Signed, None)
+        } else {
+            let note = zero.unwrap_or_else(|| {
+                "negative and above 2^63 - 1: no 64-bit integer type holds both".to_owned()
+            });
+            (IdType::String, all_integers.then_some(note))
+        }
+    }
+
+    /// Whether two types of node may have identifiers of the columns `ids` in common, read as
+    /// `read`: integers and names, but no addresses, hashes or UUIDs.
+    fn may_share_ids(self, ids: [usize; 2], read: IdType) -> bool {
+        match read {
+            IdType::Hex => false,
+            IdType::String => {
+                let mut detector = Detector::new(IdColumnType::Utf8);
+                self.each(ids, |_, id| detector.add(Key::Bytes(id)));
+                matches!(detector.kind(), KeyKind::Integers | KeyKind::Bytes)
+            }
+            _ => true,
+        }
+    }
+
+    /// How the column `at` of times is read, by the first of them, when `unit` was given or
+    /// not.
+    ///
+    /// # Errors
+    ///
+    /// The place and the value of the first number with a fraction, which needs a unit;
+    /// `None` for dates, which take none.
+    fn times(self, at: usize, unit: Option<TimeUnit>) -> Result<Times, Option<(usize, &'a [u8])>> {
+        let (mut first, mut fraction) = (None, None);
+        for line in self.lines {
+            let one = Rows {
+                lines: std::slice::from_ref(line),
+                ..self
+            };
+            one.each([at], |_, value| {
+                let form = written(value);
+                first = first.or(form);
+                if form == Some(Written::Fraction) {
+                    fraction.get_or_insert((line.0, value));
+                }
+            });
+        }
+        match (first, unit) {
+            (Some(Written::Date), None) => Ok(Times::Dates),
+            (Some(Written::Date), Some(_)) => Err(None),
+            (_, Some(unit)) => Ok(Times::Since1970(unit)),
+            (_, None) => fraction.map_or(Ok(Times::Numbers), |found| Err(Some(found))),
+        }
+    }
+}
+
 /// The names of the header `line`, once `hold` has taken what they hold at the most: a
 /// `String` each and its text, up to 3 bytes for each byte read (a byte that is not
-/// UTF-8 becomes U+FFFD); and while one is made, its text read as UTF-8 and then with
-/// `""` as `"`, each in a `String` up to twice as long, before it is cut to its length.
+/// UTF-8 becomes U+FFFD); and while one is made, its bytes with `""` as `"`, in a list up
+/// to twice as long, and its text read as UTF-8, in a `String` up to twice as long, before
+/// it is cut to its length.
 fn names(
     line: &[u8],
     delimiter: Option<u8>,
@@ -261,136 +340,88 @@ fn names(
     ))?;
     let mut names = Vec::with_capacity(count);
     fields(line, delimiter, |f| {
-        let mut name = String::from_utf8_lossy(f.value(line)).replace("\"\"", "\"");
+        let text: Vec<u8> = f.unescaped(line).collect();
+        let mut name = String::from_utf8_lossy(&text).into_owned();
         name.shrink_to_fit();
         names.push(name);
     });
     Ok(names)
 }
 
-/// The first of tab, comma, semicolon and `|` found on the first line and the same
-/// number of times (outside quotes) on more than half of the lines, else whitespace.
-/// Not all of them: a malformed row must be reported, not change the delimiter.
-fn guess_delimiter(content: &[(usize, &[u8])]) -> Delimiter {
-    let count = |line: &[u8], d: u8| {
-        let mut quoted = false;
-        line.iter()
-            .filter(|&&b| {
-                quoted ^= b == b'"';
-                b == d && !quoted
-            })
-            .count()
-    };
-    b"\t,;|"
-        .iter()
-        .find(|&&d| {
-            let mut counts = content.iter().map(|(_, line)| count(line, d));
-            counts.next().is_some_and(|first| {
-                first > 0 && 2 * (1 + counts.filter(|&c| c == first).count()) > content.len()
-            })
+/// The first of tab, comma, semicolon and `|` that gives the first line that is not
+/// malformed two fields or more, and more than half of the lines as many; else blanks
+/// (`None`). Not all of them: a malformed row must be reported, not change the delimiter.
+fn guess_delimiter(lines: &[Line<'_>]) -> Option<u8> {
+    DELIMITERS.into_iter().flatten().find(|&d| {
+        let counts = lines.iter().filter_map(|(_, line)| count(line, Some(d)));
+        counts.clone().next().is_some_and(|first| {
+            first > 1 && 2 * counts.filter(|&c| c == first).count() > lines.len()
         })
-        .map_or(Delimiter::Whitespace, |&d| Delimiter::Byte(d))
+    })
 }
 
-fn looks_like_header(content: &[(usize, &[u8])], delimiter: Option<u8>) -> bool {
-    let first = content[0].1;
-    // No known name holds a quote: the field's bytes are compared as they are.
-    let mut known = false;
-    fields(first, delimiter, |field| {
-        known |= KNOWN
-            .iter()
-            .any(|k| field.value(first).eq_ignore_ascii_case(k.as_bytes()));
-    });
-    let digit = |line: &[u8]| line.iter().any(u8::is_ascii_digit);
-    known || (!digit(first) && content.len() > 1 && content[1..].iter().all(|(_, l)| digit(l)))
-}
-
-/// Whether the first line names the columns `named` asks for: its fields are exactly
-/// the names asked, or one of them is not a number. Any other first line of numbers is
-/// data, as in a file with no header; a line of text may be either, and is taken as a
-/// header so that a name it lacks is refused with the names it has.
-fn names_columns(first: &[u8], delimiter: Option<u8>, named: &[&str]) -> bool {
-    let number = |field: &[u8]| {
-        let hex = field
-            .strip_prefix(b"0x")
-            .or_else(|| field.strip_prefix(b"0X"))
-            .is_some_and(|h| !h.is_empty() && h.iter().all(u8::is_ascii_hexdigit));
-        hex || std::str::from_utf8(field).is_ok_and(|t| t.trim().parse::<f64>().is_ok())
+/// Whether the first of `lines` is a header, as [`Header::Auto`] says; `only` when it is the
+/// only line of the text.
+fn is_header(lines: &[Line<'_>], delimiter: Option<u8>, only: bool, options: &TextOptions) -> bool {
+    let first = lines[0].1;
+    let any = |test: &dyn Fn(&[u8]) -> bool| {
+        let mut any = false;
+        fields(first, delimiter, |f| any |= test(f.value(first)));
+        any
     };
-    let mut values = Vec::new();
-    fields(first, delimiter, |f| values.push(f.value(first)));
-    let same = |v: &[u8], name: &str| v.eq_ignore_ascii_case(name.as_bytes());
-    let exactly = named.iter().all(|n| values.iter().any(|v| same(v, n)))
-        && values.iter().all(|v| named.iter().any(|n| same(v, n)));
-    exactly || values.iter().any(|v| !number(v))
+    let same = |value: &[u8], name: &str| value.eq_ignore_ascii_case(name.as_bytes());
+    let holds = |name: &str| any(&|value| same(value, name));
+    if KNOWN.into_iter().any(holds) {
+        return true;
+    }
+    // A position names no column.
+    let columns = count(first, delimiter).unwrap_or(usize::MAX);
+    let asked = [
+        &options.source,
+        &options.target,
+        &options.weight,
+        &options.time,
+        &options.kind,
+    ];
+    let mut named = (asked.into_iter().flatten().chain(&options.extra))
+        .map(String::as_str)
+        .filter(|name| position(name).is_none_or(|p| p > columns));
+    if only {
+        return named.any(holds);
+    }
+    // Its fields are exactly the names asked for, or one of them is not a number. Any other
+    // line of numbers is a row, as in a text without a header; a line of words may be
+    // either, and is taken as a header so that a name it lacks is refused with the names it
+    // has.
+    let exactly =
+        || named.clone().all(holds) && !any(&|value| !named.clone().any(|name| same(value, name)));
+    if named.clone().next().is_some() && (any(&|value| !is_number(value)) || exactly()) {
+        return true;
+    }
+    let digit = |line: &[u8]| line.iter().any(u8::is_ascii_digit);
+    !digit(first) && lines.len() > 1 && lines[1..].iter().all(|(_, line)| digit(line))
 }
 
-fn resolve(column: &ColumnSelector, header: Option<&[String]>) -> Result<usize, TextError> {
-    match (column, header) {
-        (ColumnSelector::Index(index), Some(names)) if *index >= names.len() => {
-            Err(TextError::BeyondHeader {
-                index: *index,
-                header: names.len(),
-            })
-        }
-        (ColumnSelector::Index(index), _) => Ok(*index),
-        (ColumnSelector::Name(name), None) => Err(TextError::NoHeader { name: name.clone() }),
-        (ColumnSelector::Name(name), Some(names)) => names
-            .iter()
-            .position(|n| n == name)
-            .or_else(|| names.iter().position(|n| n.eq_ignore_ascii_case(name)))
-            .ok_or_else(|| TextError::UnknownColumn {
-                name: name.clone(),
-                header: names.to_vec(),
-            }),
-    }
+/// Whether a field is a number, or a hexadecimal one after `0x`.
+fn is_number(field: &[u8]) -> bool {
+    let hex = field
+        .strip_prefix(b"0x")
+        .or_else(|| field.strip_prefix(b"0X"))
+        .is_some_and(|h| !h.is_empty() && h.iter().all(u8::is_ascii_hexdigit));
+    hex || std::str::from_utf8(field).is_ok_and(|t| t.trim().parse::<f64>().is_ok())
 }
 
-/// `from`/`to` or `source`/`target` in the header, else the first two columns.
-fn default_pair(header: Option<&[String]>) -> (ColumnSelector, ColumnSelector) {
-    let position = |name: &str| header?.iter().position(|n| n.eq_ignore_ascii_case(name));
-    let (s, t) = [("from", "to"), ("source", "target")]
-        .into_iter()
-        .find_map(|(s, t)| Some((position(s)?, position(t)?)))
-        .unwrap_or((0, 1));
-    (ColumnSelector::Index(s), ColumnSelector::Index(t))
-}
-
-/// The id type of the sources and targets of `rows`, and why it is text when each of them
-/// is a decimal integer.
-fn guess_ids(
-    rows: &[(usize, &[u8])],
-    delimiter: Option<u8>,
-    source: usize,
-    target: usize,
-) -> (IdType, Option<String>) {
-    let (mut all_unsigned, mut all_signed, mut all_integers) = (true, true, true);
-    let mut zero = None;
-    for (_, line) in rows {
-        let mut at = 0;
-        fields(line, delimiter, |f| {
-            if at == source || at == target {
-                let id = f.value(line);
-                let (fits_u64, signed) = (unsigned(id).is_ok(), signed(id));
-                all_unsigned &= fits_u64;
-                all_signed &= signed.is_ok();
-                if signed == Err(ProblemKind::LeadingZero) {
-                    zero.get_or_insert_with(|| leading_zero(Some(id)));
-                } else {
-                    all_integers &= fits_u64 || signed.is_ok();
-                }
-            }
-            at += 1;
-        });
-    }
-    if all_unsigned {
-        (IdType::Integer, None)
-    } else if all_signed {
-        (IdType::Signed, None)
-    } else {
-        let note = zero.unwrap_or_else(|| {
-            "negative and above 2^63 - 1: no 64-bit integer type holds both".to_owned()
-        });
-        (IdType::String, all_integers.then_some(note))
-    }
+/// The column that `asked` names, in a text of `columns` columns.
+fn resolve(asked: &str, header: Option<&[String]>, columns: usize) -> Result<usize, TextError> {
+    let names = header.unwrap_or_default().iter().map(String::as_str);
+    column_at(asked, names, columns).map_err(|beyond| match (beyond, header) {
+        (Some(position), _) => TextError::BeyondColumns { position, columns },
+        (None, Some(names)) => TextError::UnknownColumn {
+            name: asked.to_owned(),
+            header: names.to_vec(),
+        },
+        (None, None) => TextError::NoHeader {
+            name: asked.to_owned(),
+        },
+    })
 }

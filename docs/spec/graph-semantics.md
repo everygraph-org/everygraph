@@ -46,12 +46,14 @@ enumerations of `docs/ux-contract.md` § 3.6 (`detected.edges`).
 <!-- check: options -->
 | Option | Values | Default | Printed in the plan's `edges` line and in `detected.edges` |
 |---|---|---|---|
-| `directed=` / `--directed`, `--undirected` | `True`, `False`, `None` | `None`: inferred (§ 2.2) | `directed`, `undirected`; `directed_from`: `caller`, `column names`, `default` |
+| `directed=` / `--directed`, `--undirected` | `True`, `False`, `None` | `None`: inferred (§ 2.2) | `directed`, `undirected`; `directed_from`: `caller`, `comment`, `column names`, `default` |
 | `self_loops=` / `--self-loops` | `"drop"`, `"keep"` | `"drop"` (A3) | `self-loops dropped`, `self-loops kept` — values `dropped`, `kept` |
 | `duplicates=` / `--duplicates` | `"events"`, `"collapse"`, `"sum"` | `"events"` (A1) | `duplicates kept as events`, `duplicates collapsed`, `duplicates summed` — values `kept as events`, `collapsed`, `summed` |
 <!-- /check: options -->
 
-`weight=` and `time=` name the weight and time columns (§ 2.6).
+`weight=` and `time=` name the weight and time columns (§ 2.6). A column of a text or a table
+is asked for by its name in the header, or by its position from 1; a name that is a number
+wins. A column without a name is `column 3`.
 
 The options themselves are not in the graph's identity, which keys the stored results
 (`docs/api-sketch.md` § 2.8); what they make of the input is
@@ -63,10 +65,13 @@ names the column and its digest.
 
 ### 2.2 Direction (A4)
 
-Given by the caller. When `directed=None`, the graph is directed if the source and target
-columns are named like a direction — `from`/`to` or `source`/`target`, compared without
-regard to case — and undirected otherwise; the summary says which and why
-(`directed (from the column names)`, `undirected (the column names give no direction)`).
+Given by the caller. When `directed=None`, a comment at the head of a text file says it
+(§ 2.3): `# Directed graph` or `# Undirected graph` (SNAP), or `% asym` or `% sym` on the
+first line (KONECT). Else the graph is directed if the source and target columns are named
+like a direction — `from`/`to` or `source`/`target`, compared without regard to case — and
+undirected otherwise. The summary says which and why
+(`directed (from the comment # Directed graph)`, `directed (from the column names)`,
+`undirected (the column names give no direction)`).
 `eg.from_edges` defaults to `directed=False` and `eg.from_scipy` to "directed unless the
 matrix is symmetric", as `docs/api-sketch.md` § 3.1 says.
 
@@ -74,11 +79,10 @@ matrix is symmetric", as `docs/api-sketch.md` § 3.1 says.
 
 Each row goes through these steps, in this order, and lands in exactly one outcome:
 
-1. **Read.** A row that cannot be read (wrong number of fields, a value not of its
-   column's type) stops the ingest with `InvalidInput` (exit status 3). There is no
-   option to skip invalid rows in 0.1 (`docs/ux-contract.md` § 10, #32), so `rejected`
-   is always 0 in a finished ingest; the field exists so the report keeps its shape when
-   that option arrives.
+1. **Read.** A row that cannot be read (another number of fields than the header or the
+   first row, a value not of its column's type) is **rejected**. The input is read to its
+   end, and then the ingest stops with `InvalidInput` (exit status 3); with
+   `skip_invalid=True` / `--skip-invalid` the rejected rows are left out and counted.
 2. **Self-loops.** A row whose source equals its target is a loop row. With
    `self_loops="drop"` it is dropped and counted; with `"keep"` it goes on to step 3
    like any row. Loops are treated before duplicates: a dropped loop row is never also
@@ -99,6 +103,20 @@ report. *The node set does not change with an option that is about edges, and no
 identifier the user gave disappears without being counted.* Graph order (the order of
 `g.nodes()`, `docs/api-sketch.md` § 2.2) is #34's.
 
+**The lines of a text file.** The head of the file is its empty lines and its comments, the
+lines that start with `#` or `%` after any blanks, up to the header or the first row. After
+it every line that is not empty is a row, also one that starts with `#`. The comments are
+counted (§ 2.8); `comments=False` / `--no-comments` reads them as rows.
+
+**The fields of a line** are separated by the first of tab, comma, semicolon and `|` that
+gives the first line at least two fields and more than half of the first lines as many; else
+by runs of blanks, and then those at the ends of a line are no field. Every row has as many
+fields as the header, or without one as the first row. A field between two quotes is what is
+between them, with `""` for a quote and any separator. In a file separated by commas,
+semicolons or `|`, a quote that starts a field and does not end it makes the row one that
+cannot be read (RFC 4180). In a file separated by tabs or blanks such a field is read as it is
+written, quote included: programs write names that start with a quote there.
+
 **The identifier type of a text file.** A text file has no column types, so ingest
 chooses one from the sources and targets of the first 100 lines (`docs/api-sketch.md`
 § 2.2, `design/DECISIONS.md`, "Negative integers as identifiers in a text file"):
@@ -116,14 +134,30 @@ A value after the first lines that does not fit the chosen type is an invalid ro
 disappear. A Parquet column has a type: its integers have no zeros to lose, and its text
 stays text.
 
-**A text that is not an edge list** and looks like one is refused from its first line,
-before the read, until its format is read: a Matrix Market file (`%%MatrixMarket`, in any
-case; #85), whose line of sizes would be an edge, and a KONECT file of two kinds of node
-(`% bip`, then at most the kind of its weights; #984), whose two kinds both count from 1.
-The second is read when a prefix on the identifiers of one column tells the two kinds
-apart: in the first 100 lines one column has only digits, and no identifier of the other
-has only digits. A later row that breaks this is an invalid row (step 1). Its identifiers
-are text, also where the prefix is `-`: `0` and `-0` are two nodes.
+The caller can give the type instead (`ids=` / `--ids`: `uint64`, `int64`, `string`). Every
+value is checked against it. An integer type that was given reads `00100` as 100, because the
+caller said that the column holds numbers, and the identifiers that lost a zero are counted.
+Text is kept as its bytes, also when they are not UTF-8; such identifiers are counted, because
+tables and JSON cannot show them as they are.
+
+**A file that is not a table of edges** is refused before the read, with `InvalidInput`, also
+with `skip_invalid=True`:
+
+- one of another format, told by its first bytes, after decompression by gzip or zstd: a zip,
+  7z or tar archive, bzip2, xz, an Excel workbook, an SQLite database, an Arrow file, UTF-16,
+  GML, GraphML, GEXF, JSON (a `{` before `"` or `}`, or a `[` before a value: `[deleted]` is a
+  name), Matrix Market (`%%MatrixMarket`, in any case; #85), whose line of sizes would be an
+  edge, and any other with a zero byte in what is looked at;
+- one whose lines end with `\r` alone;
+- one without a header or a row: no byte, or comments alone. A header alone is an empty graph.
+  The only line of a file is a header when it holds a name that a header has (`from`, `to`,
+  `source`, `target`, `src`, `dst`, `weight`, `time`) or one that was asked for;
+- one of whose first 100 rows, when there are at least 10, fewer than 1 in 10 can be read;
+- a KONECT file of two kinds of node (`% bip`, then at most the kind of its weights; #984),
+  whose two kinds both count from 1. It is read when a prefix on the identifiers of one column
+  tells the two kinds apart: in the first 100 lines one column has only digits, and no
+  identifier of the other has only digits. A later row that breaks this is an invalid row
+  (step 1). Its identifiers are text, also where the prefix is `-`: `0` and `-0` are two nodes.
 
 **Ids are never reused** (ADR 0003). A node id, once given, names the same identifier
 for the life of the file: through appends, merges and compaction. A node whose events
@@ -194,8 +228,8 @@ renumbering.
 
 | Role | Accepted Arrow types | Stored as | Notes |
 |---|---|---|---|
-| weight | `float32`, `float64`; `int8`–`int64`, `uint8`–`uint64`; `decimal128(p, s)`, `decimal256(p, s)` | the input type, exactly | Integers and decimals are kept exact — token amounts do not fit in `float32`, nor 18-decimal amounts in `float64` (`docs/api-sketch.md` § 3.4: "a weight that was a decimal or an integer in the input stays exact"). Text in a weight column is `InvalidInput` (3). #37's list of column types includes `decimal256` (§ 9, item 7). |
-| time | Arrow `timestamp` (any unit; a zone is converted to UTC, a naive time is UTC), `date32`/`date64` (stored as the day's first instant), any integer type (compared in its own unit: block number, epoch count) | timestamp in UTC, or the integer type | Text is parsed by the readers (#32, #33) as ISO 8601 or refused with `InvalidInput`. Windows and filters on it: `docs/api-sketch.md` § 2.3 ("Time windows"). |
+| weight | `float32`, `float64`; `int8`–`int64`, `uint8`–`uint64`; `decimal128(p, s)`, `decimal256(p, s)` | the input type, exactly | Integers and decimals are kept exact — token amounts do not fit in `float32`, nor 18-decimal amounts in `float64` (`docs/api-sketch.md` § 3.4: "a weight that was a decimal or an integer in the input stays exact"). Until #839 a text or Parquet weight is stored as `float64`, and the integers that it cannot hold are counted (§ 2.8). Text in a weight column is `InvalidInput` (3). #37's list of column types includes `decimal256` (§ 9, item 7). |
+| time | Arrow `timestamp` (any unit; a zone is converted to UTC, a naive time is UTC), `date32`/`date64` (stored as the day's first instant), any integer type (compared in its own unit: block number, epoch count) | timestamp in UTC, or the integer type | In a text file, whole numbers are an integer type, `int64`, and a date is ISO 8601, stored as `timestamp[us]`; the first time in the first 100 rows says which of the two the column has, and a value of the other is an invalid row. A unit that the caller gives (`time_unit=` / `--time-unit`: `s`, `ms`, `us`, `ns`) makes the numbers of a text or of an integer column times since 1970 in UTC: `ns` is stored as `timestamp[ns]`, the others as `timestamp[us]`, without the digits beyond a microsecond. The unit is never guessed: a number with a fraction and no unit is refused, and so is a unit for a column of dates. Windows and filters on it: `docs/api-sketch.md` § 2.3 ("Time windows"). |
 | edge type | a dictionary-encoded or text column with few distinct values | dictionary-encoded, `uint8` codes up to 256 values, `uint16` up to 65,536, otherwise `uint32` (`docs/spec/eg-columns.md` § 9) | A small categorical column, filterable (`g.filter(edges="kind == 'swap'")`). No kernel treats it specially in 0.1. **Gap:** `eg.read` reads only `source`, `target`, `weight` and `time` and lists the other columns as ignored; reading a further column needs a public option, which needs a preview (§ 9). |
 
 **Nulls.** A null weight is skipped in sums (a pair whose weights are all null weighs 0)
@@ -269,7 +303,7 @@ Stored in the file's provenance (#28, #39) and printed in the result block
 | Count | Meaning | Where it appears |
 |---|---|---|
 | `rows` | rows read | `counts.rows` |
-| `rejected` | rows that could not be read; 0 in 0.1 (§ 2.3) | `dropped.rejected`, left out when 0 |
+| `rejected` | rows that could not be read, left out with `skip_invalid=True` (§ 2.3) | `dropped.rejected`, left out when 0 |
 | `self_loops` dropped | loop rows dropped (`"drop"`) | `dropped.self_loops`; `dropped: 4,201 self-loops` |
 | `duplicates` dropped | repeated rows dropped (`"collapse"`) | `dropped.duplicates` |
 | `merged` | repeated rows merged into an earlier row's edge (`"sum"`) | `counts.merged` |
@@ -279,6 +313,12 @@ Stored in the file's provenance (#28, #39) and printed in the result block
 | `pairs` | pairs of the analytic graph, kept loops included (the `m` of § 3) | `counts.pairs` |
 | `nodes` | nodes (§ 2.3) | `counts.nodes` |
 | `isolates` | nodes with no stored edge (a node whose only edge is a kept loop is not an isolate) | `counts.isolates` |
+| `comments` | lines at the head of a text file passed over as comments (§ 2.3) | `counts.comments` |
+| `leading_zeros` | identifiers read as an integer without the zeros that they start with, because the caller gave an integer type; one for each time it is in a row | `counts.leading_zeros` |
+| `not_utf8` | identifiers that are not UTF-8, one for each time it is in a row | `counts.not_utf8` |
+| `rounded_weights` | weights that are integers a `float64` does not hold, stored as the nearest one | `counts.rounded_weights` |
+
+The last four are of rows that were read, and are not in the sum below.
 
 **The report adds up exactly:**
 

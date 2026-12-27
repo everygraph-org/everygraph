@@ -26,7 +26,7 @@ use everygraph_ingest::hooks::{
     BUILD_TUNING, BuildTuning, add_tuned, build_tuned, open_with_chunk,
 };
 use everygraph_ingest::ids::MemoryScratch;
-use everygraph_ingest::text::{Delimiter, Header, TextOptions};
+use everygraph_ingest::text::{Delimiter, TextOptions};
 use support::build::{FailingSink, SMALL, SPILLING, all_options, read_back};
 
 /// One input row: its ends, its weight and its time in seconds.
@@ -79,8 +79,12 @@ fn exact_sum(weights: impl Iterator<Item = f64>) -> f64 {
     sum
 }
 
+/// The rows as text; a header when there is none.
 fn text(rows: &[Row]) -> Vec<u8> {
     let mut out = String::new();
+    if rows.is_empty() {
+        out += "from\tto\tcolumn 3\tcolumn 4\n";
+    }
     for r in rows {
         out += &format!("{}\t{}\t{:?}\t{}\n", r.u, r.v, r.w, r.t);
     }
@@ -121,9 +125,8 @@ fn build_chunked<K: ByteSink + Send + Sync>(
 ) -> Result<(K, Report), BuildError> {
     let options = TextOptions {
         delimiter: Delimiter::Byte(b'\t'),
-        header: Header::Absent,
-        weight: case.weight.then(|| 2.into()),
-        time: case.time.then(|| 3.into()),
+        weight: case.weight.then(|| "3".to_owned()),
+        time: case.time.then(|| "4".to_owned()),
         ..TextOptions::default()
     };
     let reader = open_with_chunk(MemorySource::new(text), &options, chunk).unwrap();
@@ -263,8 +266,6 @@ fn check_case(name: &str, rows: &[Row], case: &Case<'_>) -> Report {
         };
         &pairs[&key]
     };
-    let us = |r: &Row| r.t * 1_000_000;
-
     // The out-adjacency, and the in-adjacency whose entry (y, x) is the pair (x, y): the
     // same values, each in its adjacency's order.
     let adjacencies = [
@@ -312,7 +313,7 @@ fn check_case(name: &str, rows: &[Row], case: &Case<'_>) -> Report {
                             assert_eq!(at(w, ev + k), stored(r.w), "{name}: event weight");
                         }
                         if let Some((ts, _)) = &times {
-                            assert_eq!(t(at(ts, ev + k)), us(r), "{name}: event time");
+                            assert_eq!(t(at(ts, ev + k)), r.t, "{name}: event time");
                         }
                     }
                     if let Some((s, _)) = &sums {
@@ -334,7 +335,7 @@ fn check_case(name: &str, rows: &[Row], case: &Case<'_>) -> Report {
                         assert_eq!(at(w, *e), stored(rows[0].w), "{name}: kept weight");
                     }
                     if let Some((ts, _)) = &times {
-                        assert_eq!(t(at(ts, *e)), us(&rows[0]), "{name}: kept time");
+                        assert_eq!(t(at(ts, *e)), rows[0].t, "{name}: kept time");
                     }
                 }
                 for (column, float) in [(kept, true), (times, false)] {
@@ -358,7 +359,7 @@ fn check_case(name: &str, rows: &[Row], case: &Case<'_>) -> Report {
                         let sum = exact_sum(rows.iter().map(|r| r.w));
                         assert_eq!(at(s, *e), stored(sum), "{name}: summed weight");
                     }
-                    let times = rows.iter().map(us);
+                    let times = rows.iter().map(|r| r.t);
                     if let (Some((a, _)), Some((b, _))) = (&first, &last) {
                         assert_eq!(t(at(a, *e)), times.clone().min().unwrap(), "{name}: first");
                         assert_eq!(t(at(b, *e)), times.max().unwrap(), "{name}: last");
@@ -731,6 +732,133 @@ enum Added {
     Failed(String),
 }
 
+/// Times are stored as they are written, or in nanoseconds or microseconds since 1970, in
+/// each column made of them, also when the in-adjacency is added later; and what the read
+/// remarks is in the report and in the provenance.
+#[test]
+fn times_are_stored_in_the_unit_that_they_were_read_in() {
+    use everygraph_format::columns::{ColumnType, TimeUnit as Stored};
+    use everygraph_ingest::text::{IdType, Remarks, TimeUnit};
+    let micros = ColumnType::Timestamp(Stored::Microsecond);
+    let threads = NonZeroUsize::MIN;
+    for (times, unit, ty, stored) in [
+        (["20", "7"], None, ColumnType::Int64, [20, 7]),
+        (
+            ["20", "7"],
+            Some(TimeUnit::Seconds),
+            micros,
+            [20_000_000, 7_000_000],
+        ),
+        (
+            ["20", "7"],
+            Some(TimeUnit::Milliseconds),
+            micros,
+            [20_000, 7_000],
+        ),
+        (["20", "7"], Some(TimeUnit::Microseconds), micros, [20, 7]),
+        (
+            ["20", "7"],
+            Some(TimeUnit::Nanoseconds),
+            ColumnType::Timestamp(Stored::Nanosecond),
+            [20, 7],
+        ),
+        (
+            ["1970-01-01T00:00:20Z", "1970-01-01T00:00:07"],
+            None,
+            micros,
+            [20_000_000, 7_000_000],
+        ),
+    ] {
+        let [late, early] = times;
+        let text = format!("# c\nfrom,to,w,t\n1,02,9007199254740993,{late}\n1,2,1,{early}\n");
+        let options = TextOptions {
+            weight: Some("w".into()),
+            time: Some("t".into()),
+            time_unit: unit,
+            ids: IdType::Integer,
+            ..TextOptions::default()
+        };
+        for (duplicates, scope, columns) in [
+            (
+                Duplicates::Events,
+                "event",
+                vec![("t", [stored[1], stored[0]].to_vec())],
+            ),
+            (
+                Duplicates::Sum,
+                "pair",
+                vec![("first", vec![stored[1]]), ("last", vec![stored[0]])],
+            ),
+        ] {
+            let build = |in_adjacency| {
+                let reader = open_with_chunk(MemorySource::new(text.as_bytes()), &options, 16);
+                let graph = GraphOptions {
+                    directed: true,
+                    self_loops: SelfLoops::Drop,
+                    duplicates,
+                };
+                let mut options = BuildOptions::new(graph, threads);
+                options.in_adjacency = in_adjacency;
+                let (memory, sink) = (Memory::unlimited(), MemorySource::new(Vec::new()));
+                build_tuned(
+                    &reader.unwrap(),
+                    &options,
+                    &memory,
+                    &MemoryScratch,
+                    sink,
+                    &Silent,
+                    &BUILD_TUNING,
+                )
+                .and_then(|built| built.commit(Provenance::default()))
+                .unwrap()
+            };
+            let (both, report) = build(true);
+            let (sink, _) = add_in_adjacency(
+                build(false).0,
+                &Memory::unlimited(),
+                &MemoryScratch,
+                threads,
+                &Silent,
+            )
+            .unwrap();
+            for bytes in [both.into_inner(), sink.into_inner()] {
+                let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+                for adjacency in ["adjacency.out", "adjacency.in"] {
+                    for (name, values) in &columns {
+                        let scope = format!("{adjacency}.{scope}");
+                        let layout = SectionNames::new(&scope, name).layout;
+                        let layout = file.section(&layout).unwrap().as_slice().unwrap().to_vec();
+                        assert_eq!(
+                            ColumnLayout::parse(&layout).unwrap().ty(),
+                            ty,
+                            "{times:?} {unit:?}"
+                        );
+                        let found = column(&file, &scope, name).0;
+                        assert_eq!(
+                            found.into_iter().map(t).collect::<Vec<_>>(),
+                            *values,
+                            "{times:?} {unit:?}"
+                        );
+                    }
+                }
+            }
+            let remarks = Remarks {
+                comments: 1,
+                leading_zeros: 1,
+                rounded_weights: 1,
+                ..Remarks::default()
+            };
+            assert_eq!(report.remarks, remarks);
+            let counts: BTreeMap<_, _> = report.counts().into_iter().collect();
+            let of = |key: &str| counts[&*format!("counts.{key}")];
+            assert_eq!(
+                ["comments", "leading_zeros", "rounded_weights", "not_utf8"].map(of),
+                [1, 1, 1, 0]
+            );
+        }
+    }
+}
+
 /// A graph file built from `text` without its in-adjacency (the weight in column 2 and
 /// the time in column 3, as `weight` and `time` say), and the in-adjacency added to it
 /// on `threads` threads within ledgers its own plan derives ([`Planned`]): one byte
@@ -747,9 +875,8 @@ fn added_at_its_planned_least(
 ) -> (u64, Vec<u8>) {
     let options = TextOptions {
         delimiter: Delimiter::Byte(b'\t'),
-        header: Header::Absent,
-        weight: weight.then(|| 2.into()),
-        time: time.then(|| 3.into()),
+        weight: weight.then(|| "3".to_owned()),
+        time: time.then(|| "4".to_owned()),
         ..TextOptions::default()
     };
     let reader = open_with_chunk(MemorySource::new(text), &options, 1 << 22).unwrap();

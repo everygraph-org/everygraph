@@ -5,7 +5,7 @@
 use super::decode::Cell;
 use super::meta::Unit;
 use super::{ProblemKind, Time};
-use crate::text::{Ids, TimeUnit};
+use crate::text::{Ids, is_rounded};
 
 /// An id of a row.
 pub(super) enum Id<'a> {
@@ -32,15 +32,16 @@ pub(super) fn push_id(ids: &mut Ids, id: Id<'_>) {
     }
 }
 
+/// The weight, and whether it is an integer that a float does not hold.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a weight is a 64-bit float, as in a text file"
 )]
-pub(super) fn weight(cell: Option<Cell<'_>>) -> Result<f64, ProblemKind> {
+pub(super) fn weight(cell: Option<Cell<'_>>) -> Result<(f64, bool), ProblemKind> {
     Ok(match cell.ok_or(ProblemKind::Null)? {
-        Cell::Int(v) => v as f64,
-        Cell::Unsigned(v) => v as f64,
-        Cell::Float(v) => v,
+        Cell::Int(v) => (v as f64, is_rounded(v.unsigned_abs().into())),
+        Cell::Unsigned(v) => (v as f64, is_rounded(v.into())),
+        Cell::Float(v) => (v, false),
         Cell::Int96(_) | Cell::Bytes(_) => unreachable!("refused at open"),
     })
 }
@@ -51,14 +52,20 @@ const DAY: i64 = 86_400_000_000;
 /// The Julian day of 1970-01-01, the epoch of `INT96` timestamps' days.
 const JULIAN_EPOCH: i64 = 2_440_588;
 
-/// A time in microseconds since the epoch. Digits beyond a microsecond are dropped,
-/// toward zero, as the text reader drops them.
+/// A time, in the unit that `Times` says. Digits beyond a microsecond are dropped, toward
+/// zero, as the text reader drops them.
 pub(super) fn time(cell: Option<Cell<'_>>, time: Time) -> Result<i64, ProblemKind> {
     let cell = cell.ok_or(ProblemKind::Null)?;
-    let micros = match (time, cell) {
+    if time == Time::Numbers {
+        return match cell {
+            Cell::Int(v) => Ok(v),
+            Cell::Unsigned(v) => i64::try_from(v).map_err(|_| ProblemKind::OutsideI64),
+            Cell::Float(_) | Cell::Int96(_) | Cell::Bytes(_) => unreachable!("refused at open"),
+        };
+    }
+    let value = match (time, cell) {
         (Time::Timestamp(Unit::Millis), Cell::Int(v)) => v.checked_mul(1000),
-        (Time::Timestamp(Unit::Micros), Cell::Int(v)) => Some(v),
-        (Time::Timestamp(Unit::Nanos), Cell::Int(v)) => Some(v / 1000),
+        (Time::Timestamp(Unit::Micros | Unit::Nanos), Cell::Int(v)) => Some(v),
         (Time::Date, Cell::Int(days)) => days.checked_mul(DAY),
         (Time::Int96, Cell::Int96(x)) => {
             let &[low, high, day] = x.data() else {
@@ -71,27 +78,23 @@ pub(super) fn time(cell: Option<Cell<'_>>, time: Time) -> Result<i64, ProblemKin
                 .zip(of_day)
                 .and_then(|(d, t)| d.checked_add(t))
         }
-        (Time::Number(unit), cell) => {
-            let scale = match unit {
-                TimeUnit::Seconds => 1_000_000,
-                TimeUnit::Milliseconds => 1_000,
-                TimeUnit::Microseconds => 1,
-            };
+        (Time::Since1970(unit), cell) => {
+            let (scale, _) = unit.scale();
             match cell {
                 Cell::Int(v) => v.checked_mul(scale),
                 Cell::Unsigned(v) => i64::try_from(v).ok().and_then(|v| v.checked_mul(scale)),
-                Cell::Float(v) => float_micros(v * f64::from(i32::try_from(scale).expect("small"))),
+                Cell::Float(v) => truncated(v * f64::from(i32::try_from(scale).expect("small"))),
                 Cell::Int96(_) | Cell::Bytes(_) => unreachable!("refused at open"),
             }
         }
         _ => unreachable!("refused at open"),
     };
-    micros.ok_or(ProblemKind::TimeOutOfRange)
+    value.ok_or(ProblemKind::TimeOutOfRange)
 }
 
 /// `v` truncated toward zero, if it fits in an `i64`.
 #[expect(clippy::cast_possible_truncation, reason = "checked to fit")]
-fn float_micros(v: f64) -> Option<i64> {
+fn truncated(v: f64) -> Option<i64> {
     // 2^63 as a float; every float below it in magnitude truncates to an `i64`.
     const LIMIT: f64 = 9_223_372_036_854_775_808.0;
     let t = v.trunc();

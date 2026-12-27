@@ -21,7 +21,7 @@ use everygraph_format::container::Writer;
 use super::fill::Chunked;
 use super::{BuildError, Duplicates};
 use crate::ids::{Buf, Scratch};
-use crate::text::{Batch, Layout as TextLayout};
+use crate::text::{self, Batch, Layout as TextLayout, Times};
 
 /// What the lists of the build are made of.
 pub(super) trait Item: Copy + Default + Send + Sync + 'static {
@@ -278,19 +278,12 @@ impl What {
         }
     }
 
-    fn ty(self) -> ColumnType {
+    /// Its column's type, from that of the times.
+    fn ty(self, times: ColumnType) -> ColumnType {
         match self {
             Self::EventWeight | Self::PairSum | Self::Kept => ColumnType::Float64,
             Self::Edges => ColumnType::UInt64,
-            _ => ColumnType::Timestamp(TimeUnit::Microsecond),
-        }
-    }
-
-    /// The layout section of its column, named with `name` bytes.
-    fn layout(self, name: usize) -> ColumnLayout {
-        ColumnLayout {
-            header: 80 + widen(name.next_multiple_of(8)),
-            batch_rows: self.ty().default_batch_rows(),
+            Self::EventTime | Self::KeptTime | Self::First | Self::Last => times,
         }
     }
 }
@@ -300,15 +293,12 @@ impl What {
 pub(super) struct Out {
     what: What,
     pub(super) name: String,
+    ty: ColumnType,
 }
 
 impl Out {
     pub(super) fn per_event(&self) -> bool {
         matches!(self.what, What::EventWeight | What::EventTime)
-    }
-
-    fn ty(&self) -> ColumnType {
-        self.what.ty()
     }
 }
 
@@ -331,6 +321,16 @@ struct ColumnLayout {
     /// The header and the name.
     header: u64,
     batch_rows: u64,
+}
+
+impl ColumnLayout {
+    /// Of a column named with `name` bytes. Every type stored has 8 bytes a row.
+    fn of(name: usize) -> Self {
+        Self {
+            header: 80 + widen(name.next_multiple_of(8)),
+            batch_rows: ColumnType::UInt64.default_batch_rows(),
+        }
+    }
 }
 
 /// The most columns that [`kinds`] gives.
@@ -375,7 +375,7 @@ impl Layouts {
 
     /// Of `columns`, each of at most `rows` rows.
     pub(super) fn of_outputs(columns: &[Out], rows: u64) -> Self {
-        Self::of(columns.iter().map(|c| c.what.layout(c.name.len())), rows)
+        Self::of(columns.iter().map(|c| ColumnLayout::of(c.name.len())), rows)
     }
 
     /// Of the columns of [`outputs`] for a weight and a time column whose names have these
@@ -388,7 +388,7 @@ impl Layouts {
         let kinds = kinds(weight.is_some(), time.is_some(), duplicates);
         let layouts = kinds.into_iter().map(|what| {
             let name = what.name(weight.unwrap_or(0), time.unwrap_or(0), str::len);
-            what.layout(name)
+            ColumnLayout::of(name)
         });
         Self::of(layouts, rows)
     }
@@ -402,27 +402,38 @@ impl Layouts {
 
 /// The columns stored for the weight and time columns of `layout` under `duplicates`,
 /// and the `edges` of `duplicates="sum"` (`docs/spec/eg-columns.md` § 6;
-/// `docs/spec/graph-semantics.md` § 2.4). Text gives `float64` weights and times in
-/// microseconds, never null.
+/// `docs/spec/graph-semantics.md` § 2.4). Text gives `float64` weights, and times of the
+/// type that [`Times`] says, never null.
 pub(super) fn outputs(layout: &TextLayout, duplicates: Duplicates) -> Vec<Out> {
     let name = |c: Option<usize>| c.map(|c| layout.column_name(c));
     let (weight, time) = (name(layout.weight), name(layout.time));
-    outputs_of(weight.as_deref(), time.as_deref(), duplicates)
+    let times = layout.times.unwrap_or(Times::Numbers);
+    outputs_of(weight.as_deref(), time.as_deref(), times, duplicates)
 }
 
-/// The columns of [`outputs`] for a weight and a time column of these names.
+/// The columns of [`outputs`] for a weight and a time column of these names, and how the
+/// times were read.
 pub(super) fn outputs_of(
     weight: Option<&str>,
     time: Option<&str>,
+    times: Times,
     duplicates: Duplicates,
 ) -> Vec<Out> {
     let kinds = kinds(weight.is_some(), time.is_some(), duplicates);
     let (weight, time) = (weight.unwrap_or_default(), time.unwrap_or_default());
+    let times = match times {
+        Times::Numbers => ColumnType::Int64,
+        Times::Since1970(text::TimeUnit::Nanoseconds) => {
+            ColumnType::Timestamp(TimeUnit::Nanosecond)
+        }
+        Times::Since1970(_) | Times::Dates => ColumnType::Timestamp(TimeUnit::Microsecond),
+    };
     kinds
         .into_iter()
         .map(|what| Out {
             what,
             name: what.name(weight, time, |own| own).to_owned(),
+            ty: what.ty(times),
         })
         .collect()
 }
@@ -524,7 +535,7 @@ impl<W: Write> Stored<W> {
             debug_assert_eq!(rows, expected, "{}", column.name);
             let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
             let source = scratch.seal(file)?;
-            let spec = ColumnSpec::new(&column.name, column.ty(), rows);
+            let spec = ColumnSpec::new(&column.name, column.ty, rows);
             let mut out = ColumnWriter::begin(writer, &scope, &spec, None)?;
             let mut reader = Chunked::new(&source, memory)?;
             let mut left = rows;
@@ -539,7 +550,7 @@ impl<W: Write> Stored<W> {
                     let bytes = reader
                         .take(index(n * 8))?
                         .ok_or_else(|| io::Error::other("a column file ends early"))?;
-                    push(&mut out, column.ty(), bytes, &mut buf)?;
+                    push(&mut out, column.ty, bytes, &mut buf)?;
                 }
                 out.end_batch()?;
             }

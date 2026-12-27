@@ -45,6 +45,7 @@ use super::lists::{
     write_lists,
 };
 use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, FINISHING, spilled};
+use super::options::times_named;
 use super::rows::{BlockCounts, Ends, ItemCounts, Items};
 use super::{
     BuildError, BuildPhase, DICTIONARY_COPY, Duplicates, GraphOptions, IN_DATA, IN_EVENTS,
@@ -52,6 +53,7 @@ use super::{
     Resources, SelfLoops, TUNING, Tuning, buffer, read_section, widen,
 };
 use crate::ids::Scratch;
+use crate::text::Times;
 
 /// The section names of the in-adjacency.
 pub(super) const IN: Names = Names {
@@ -1178,7 +1180,10 @@ where
             Some("collapse") => Duplicates::Collapse,
             _ => Duplicates::Events,
         };
-        let columns = outputs_of(get("weight"), get("time"), duplicates);
+        let times = get("time_unit")
+            .and_then(times_named)
+            .unwrap_or(Times::Dates);
+        let columns = outputs_of(get("weight"), get("time"), times, duplicates);
         for e in file.entries() {
             if e.name.starts_with("adjacency.out.") {
                 file.verify(&e.name)?;

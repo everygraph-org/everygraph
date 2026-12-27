@@ -9,6 +9,7 @@
     reason = "test code: files, threads, processes and the environment"
 )]
 
+mod as_written;
 mod build;
 mod build_columns;
 mod corpus;

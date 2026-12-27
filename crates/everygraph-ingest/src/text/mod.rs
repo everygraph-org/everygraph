@@ -2,10 +2,11 @@
 
 //! Text and CSV edge lists: one edge per line, read through a [`ByteSource`].
 //!
-//! [`TextReader::open_within`] looks at the first 64 KiB once and settles the [`Layout`]: the
-//! compression (by magic bytes), the delimiter, whether the first line is a header,
-//! which columns are the source, target, weight, time, type and extra columns, and
-//! whether ids are integers or strings. [`TextReader::read`] then parses the whole
+//! [`TextReader::open_within`] looks at the first 64 KiB after the comments once, and settles
+//! the [`Layout`]: the compression (by magic bytes), the comments, the delimiter, whether the
+//! first line is a header, how many fields a row has, which columns are the source, target,
+//! weight, time, type and extra columns, and how identifiers and times are written. It refuses
+//! what is no table of edges. [`TextReader::read`] then parses the whole
 //! input and hands each [`Batch`] of rows to a function, in parallel through
 //! [`everygraph_core::par`]; it can be called again for a second pass, because a
 //! `ByteSource` is re-readable.
@@ -34,33 +35,53 @@
 //! # Lines
 //!
 //! Lines end with `\n` or `\r\n`; the last one may lack it. A UTF-8 byte-order mark is
-//! skipped. Empty lines and lines whose first non-blank byte is a comment character (`#`
-//! and `%` by default) are skipped. A record cannot span lines: a quoted field with a
-//! line break in it is reported as an unclosed quote. A line longer than 1 MiB is an
-//! invalid row. Line numbers count from 1 and include the header and comments, as
-//! `docs/ux-contract.md` § 6.1 asks.
+//! skipped. The head of a text is the lines before its header or its first row: empty ones,
+//! and comments, which start with `#` or `%` after any blanks ([`TextOptions::comments`]).
+//! They are counted ([`Comments`]), and one may say the direction of the graph
+//! ([`Direction`]). After the head only empty lines are skipped: a line that starts with `#`
+//! is a row.
+//!
+//! A record cannot span lines: a quoted field with a line break in it is reported as an
+//! unclosed quote. A line longer than 1 MiB is an invalid row. Line numbers count from 1 and
+//! include the head and the header, as `docs/ux-contract.md` § 6.1 asks.
+//!
+//! # Other files
+//!
+//! A file that is no table of edges is refused before the read: one of another [`Format`], by
+//! its first bytes; one without a line but comments ([`TextError::Empty`]); and one of whose
+//! first rows fewer than 1 in 10 are valid ([`TextError::NotATable`]).
 //!
 //! Two formats look like an edge list and are not one: a Matrix Market file, whose line of
 //! sizes would be an edge, and KONECT's `% bip` files, whose two kinds of node both count
-//! from 1. Their first line says so, and [`TextReader::open_within`] refuses them. It
-//! reads one of the second when a prefix on the identifiers of one column tells its two
-//! kinds apart: one column has only digits, and no identifier of the other has only
+//! from 1. A file of the second is read when a prefix on the identifiers of one column tells
+//! its two kinds apart: one column has only digits, and no identifier of the other has only
 //! digits. A later row that breaks this is invalid ([`ProblemKind::OtherKind`]).
 //!
 //! # Identifiers
 //!
 //! `00100` and `100` are two identifiers. A column of integers is never given one that
-//! starts with a zero: in the first lines it makes the column text ([`IdType::Auto`]), and
-//! after them its row is invalid ([`ProblemKind::LeadingZero`]).
+//! starts with a zero, unless the caller asked for integers, and then it is counted
+//! ([`Remarks::leading_zeros`]): in the first lines it makes the column text
+//! ([`IdType::Auto`]), and after them its row is invalid ([`ProblemKind::LeadingZero`]).
 //!
 //! # Fields
 //!
-//! With a single-byte delimiter other than tab, fields follow RFC 4180: a field that
-//! starts with `"` is quoted, `""` inside it is one `"`, and the delimiter may appear in
-//! it. Blanks around a field are not part of it. Tab-separated values are not quoted
-//! (IANA `text/tab-separated-values`; Wikipedia's clickstream has titles that start
-//! with `"`). With [`Delimiter::Whitespace`] fields are separated by runs of spaces and
-//! tabs, and there is no quoting either.
+//! Every row has as many fields as the header, or else as the first row: another number makes
+//! it invalid. Fields are separated by one byte, or by runs of spaces and tabs
+//! ([`Delimiter::Whitespace`]), where blanks at the ends of a line are no field. Blanks around
+//! a field are not part of it.
+//!
+//! A field that starts with `"` is quoted, as RFC 4180 has it: `""` inside it is one `"`, and
+//! the delimiter may appear in it. Where tabs or blanks separate the fields, whose files are
+//! often written without quotes, it is quoted only when its closing quote ends it too, and
+//! any other field is read as it is written: Wikipedia's clickstream has titles that start
+//! with `"`.
+//!
+//! # Times
+//!
+//! Whole numbers are kept as they are written, unless the caller gives their unit; dates are
+//! ISO 8601 ([`Times`]). The first rows say which of the two a column has, and a time of the
+//! other form makes its row invalid.
 //!
 //! # Invalid rows
 //!
@@ -73,6 +94,8 @@
 
 mod decompress;
 mod detect;
+mod format;
+mod head;
 mod options;
 mod output;
 mod parse;
@@ -87,25 +110,37 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use everygraph_core::{ByteSource, Memory, MemoryKind, Pages, ReadError, Reservation, par, widen};
-
-pub use options::{
-    ColumnSelector, Compression, Delimiter, Header, IdType, Layout, OnInvalid, TextOptions,
-    TimeUnit,
+use everygraph_core::{
+    ByteSource, Memory, MemoryKind, Pages, ReadError, Reservation, index, par, widen,
 };
-pub use output::{Batch, LeadingZeros, Problem, ProblemKind, Summary, TextError, TextOutput};
-pub(crate) use parse::truncate;
+
+pub use format::Format;
+pub use options::{
+    Comments, Compression, Delimiter, Direction, Header, IdType, Layout, OnInvalid, TextOptions,
+    TimeUnit, Times,
+};
+pub(crate) use options::{column_at, default_pair};
+pub(crate) use output::beyond_columns;
+pub use output::{
+    Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
+};
 pub use parse::{Ids, Strings};
+pub(crate) use parse::{is_rounded, truncate};
 #[cfg(feature = "native")]
 pub use parts::Parts;
 #[cfg(feature = "native")]
 use parts::{Ended, Part};
 
 use crate::ids::Buf;
+use head::Head;
+use parse::Counts;
 use tuning::{TUNING, Tuning};
 
 /// Bytes looked at by [`TextReader::open_within`], unless they hold no row whole.
 const SAMPLE: usize = 64 << 10;
+
+/// Of the first rows, as many at the least say whether the text is a table of edges.
+const LEAST_ROWS: u64 = 10;
 
 /// What [`TextReader::open_within`] reserves for the sample and the names of a header.
 const LAYOUT_SAMPLE: &str = "text layout sample";
@@ -131,11 +166,10 @@ pub struct TextReader<S> {
     source: S,
     layout: Layout,
     plan: parse::CompiledLayout,
-    /// Offset, in the decompressed text, of the first line after the header.
+    /// Offset, in the decompressed text, of the first line after the head and the header.
     data_start: u64,
     /// Lines before it.
     lines_before: u64,
-    on_invalid: OnInvalid,
     max_problems: usize,
     tuning: Tuning,
     /// The budget the reader was opened within.
@@ -208,11 +242,12 @@ impl<S: ByteSource + Sync> TextReader<S> {
     ///
     /// [`TextError::Read`] or [`TextError::Damaged`] if the first bytes cannot be read,
     /// [`TextError::Budget`] when `memory` does not hold the sample or what the source is
-    /// decompressed through, [`TextError::MatrixMarket`] or [`TextError::TwoKinds`] if the
-    /// first line declares a format that is not an edge list, and
+    /// decompressed through; [`TextError::Format`], [`TextError::Empty`] or
+    /// [`TextError::NotATable`] for a file that is no table of edges;
     /// [`TextError::UnknownColumn`], [`TextError::NoHeader`] or
-    /// [`TextError::BeyondHeader`] if a column asked for does not exist. An empty
-    /// source is not an error: it has no rows.
+    /// [`TextError::BeyondColumns`] if a column asked for does not exist; and
+    /// [`TextError::FractionOfTime`] or [`TextError::UnitOfDates`] when the times lack their
+    /// unit, or take none.
     pub fn open_within(
         source: S,
         options: &TextOptions,
@@ -234,9 +269,6 @@ impl<S: ByteSource + Sync> TextReader<S> {
                 .reserve(LAYOUT_SAMPLE, MemoryKind::Anonymous, bytes)
                 .map_err(TextError::Budget)
         };
-        // Past `SAMPLE` until it holds a header and a row whole, up to two of the longest
-        // lines. One byte more is read, to know whether the text goes on.
-        let most = SAMPLE.max(2 * tuning.max_line);
         // Plain text is read as it is, without the reader's buffer of a whole read.
         let mut reader = match compression {
             Compression::None => None,
@@ -247,39 +279,65 @@ impl<S: ByteSource + Sync> TextReader<S> {
             sample.reserve_exact(want + 1);
             sample
         };
+        // One byte more than is wanted is read, to know whether the text goes on.
+        let more = |reader: &mut Option<Box<dyn decompress::Decompressed + '_>>,
+                    sample: &mut Buf<u8>,
+                    start: u64,
+                    want: usize| {
+            match reader {
+                Some(reader) => decompress::fill(reader, sample, want + 1, compression)?,
+                None => {
+                    let at = start + widen(sample.len());
+                    let end = source.len().min(start + widen(want + 1));
+                    extend_from(&source, at, end, sample)?;
+                }
+            }
+            Ok::<bool, TextError>(sample.len() <= want)
+        };
         let mut want = SAMPLE;
         let mut held = reserve(widen(want + 1))?;
         let mut sample = room(want);
-        let complete = loop {
-            match &mut reader {
-                Some(reader) => decompress::fill(reader, &mut sample, want + 1, compression)?,
-                None => {
-                    let at = widen(sample.len());
-                    let end = source.len().min(widen(want + 1));
-                    extend_from(&source, at, end, &mut sample)?;
+        let mut complete = more(&mut reader, &mut sample, 0, want)?;
+        if let Some(format) = format::of(&sample) {
+            return Err(TextError::Format(format));
+        }
+        let text = sample.strip_prefix(format::BOM).unwrap_or(&sample);
+        let two_kinds = options.comments && format::declares_two_kinds(text);
+        // Where the sample starts in the text: after the lines that the head passes over,
+        // however many they are.
+        let mut start = widen(sample.len() - text.len());
+        drop_first(&mut sample, index(start));
+        let mut head = Head::new(options.comments, options.delimiter);
+        // Past `SAMPLE` until it holds a header and a row whole, up to two of the longest
+        // lines.
+        let most = SAMPLE.max(2 * tuning.max_line);
+        loop {
+            let passed = head.pass(&sample[..sample.len().min(want)], complete);
+            drop_first(&mut sample, passed);
+            start += widen(passed);
+            if complete {
+                break;
+            }
+            if passed == 0 {
+                if want == most || detect::holds_a_row(&sample[..want]) {
+                    break;
                 }
+                want = (2 * want).min(most);
+                // The sample read and the room it is copied to, both held until it is.
+                let more = reserve(widen(want + 1))?;
+                let mut larger = room(want);
+                larger.extend_from_slice(&sample);
+                sample = larger;
+                held = more;
             }
-            if sample.len() <= want {
-                break true;
-            }
-            if want == most || detect::holds_a_row(&sample[..want], &options.comments) {
-                break false;
-            }
-            want = (2 * want).min(most);
-            // The sample read and the room it is copied to, both held until it is.
-            let more = reserve(widen(want + 1))?;
-            let mut larger = room(want);
-            larger.extend_from_slice(&sample);
-            sample = larger;
-            held = more;
-        };
+            complete = more(&mut reader, &mut sample, start, want)?;
+        }
         sample.truncate(want);
         let decoder = AtomicU64::new(reader.map_or(0, |reader| reader.held()));
         let mut names = reserve(0)?;
-        let found = detect::detect(&sample, complete, options, &mut |bytes| {
+        let found = detect::detect(&sample, complete, two_kinds, head, options, &mut |bytes| {
             names.try_resize(bytes).map_err(TextError::Budget)
         })?;
-        drop((sample, held));
         let layout = Layout {
             compression,
             ..found.layout
@@ -291,13 +349,26 @@ impl<S: ByteSource + Sync> TextReader<S> {
             names.try_resize(widen(kept)).map_err(TextError::Budget)?;
         }
         let plan = parse::CompiledLayout::new(&layout, options, tuning.max_line);
+        let rows = &sample[found.data..found.rows_end];
+        let checked = reserve(plan.checking_bytes(rows))?;
+        let (valid, counts) = plan.check(rows);
+        let looked_at = valid + counts.invalid;
+        if looked_at >= LEAST_ROWS && 10 * valid < looked_at {
+            let mut first = Collector::<()>::new(found.lines_before, options.max_problems);
+            first.push(PartOutput {
+                value: None,
+                rows: valid,
+                counts,
+            });
+            return Err(TextError::NotATable(Box::new(first.summary)));
+        }
+        drop((sample, held, checked));
         Ok(Self {
             source,
             layout,
             plan,
-            data_start: found.data_start,
+            data_start: start + widen(found.data),
             lines_before: found.lines_before,
-            on_invalid: options.on_invalid,
             max_problems: options.max_problems,
             tuning,
             memory: memory.clone(),
@@ -388,7 +459,14 @@ impl<S: ByteSource + Sync> TextReader<S> {
     /// What is done with rows that cannot be read.
     #[must_use]
     pub const fn on_invalid(&self) -> OnInvalid {
-        self.on_invalid
+        self.layout.on_invalid
+    }
+
+    /// Counts of a whole read, before any part: those of the head and the header.
+    fn collector<T>(&self) -> Collector<T> {
+        let mut out = Collector::new(self.lines_before, self.max_problems);
+        out.summary.remarks.comments = self.layout.comments.lines;
+        out
     }
 
     /// Bytes of text in a block, the last excepted.
@@ -430,7 +508,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         T: Send,
         F: Fn(Batch) -> T + Send + Sync,
     {
-        let mut out = Collector::new(self.lines_before, self.max_problems);
+        let mut out = self.collector();
         match self.layout.compression {
             Compression::None => self.read_plain(&f, &mut out)?,
             compression => {
@@ -440,7 +518,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             }
         }
         let (batches, summary) = out.finish();
-        if summary.invalid_rows > 0 && self.on_invalid == OnInvalid::Refuse {
+        if summary.invalid_rows > 0 && self.on_invalid() == OnInvalid::Refuse {
             return Err(TextError::InvalidRows(Box::new(summary)));
         }
         Ok(TextOutput { batches, summary })
@@ -656,10 +734,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         self.check_block(block)?;
         let (segment, overlong) = self.block_text(block, &mut buffers.text)?;
         let part = &mut buffers.part;
-        part.lines = 0;
-        part.invalid = 0;
-        part.leading_zeros = LeadingZeros::default();
-        part.problems.clear();
+        part.counts = Counts::default();
         Ok(Pieces {
             plan: &self.plan,
             buffers,
@@ -716,11 +791,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
         let rows = widen(part.batch.len());
         let tally = Tally(PartOutput {
             value: None,
-            lines: part.lines,
             rows,
-            invalid: part.invalid,
-            leading_zeros: part.leading_zeros,
-            problems: part.problems,
+            counts: part.counts,
         });
         Ok((part.batch, tally))
     }
@@ -735,12 +807,12 @@ impl<S: ByteSource + Sync> TextReader<S> {
         &self,
         tallies: impl IntoIterator<Item = Tally>,
     ) -> Result<Summary, TextError> {
-        let mut out = Collector::<()>::new(self.lines_before, self.max_problems);
+        let mut out = self.collector::<()>();
         for tally in tallies {
             out.push(tally.0);
         }
         let (_, summary) = out.finish();
-        if summary.invalid_rows > 0 && self.on_invalid == OnInvalid::Refuse {
+        if summary.invalid_rows > 0 && self.on_invalid() == OnInvalid::Refuse {
             return Err(TextError::InvalidRows(Box::new(summary)));
         }
         Ok(summary)
@@ -989,17 +1061,13 @@ impl Pieces<'_, '_> {
     #[must_use]
     pub fn tally(mut self) -> Tally {
         while self.next().is_some() {}
-        let part = &mut self.buffers.part;
-        let mut problems = std::mem::take(&mut part.problems);
+        let mut counts = std::mem::take(&mut self.buffers.part.counts);
         // No room beyond its problems: what `TextReader::tally_bytes` counts.
-        problems.shrink_to_fit();
+        counts.problems.shrink_to_fit();
         Tally(PartOutput {
             value: None,
-            lines: part.lines,
             rows: self.rows,
-            invalid: part.invalid,
-            leading_zeros: part.leading_zeros,
-            problems,
+            counts,
         })
     }
 }
@@ -1020,7 +1088,7 @@ impl Tallies {
     /// Records the tally of block `block`; whether it is the first of that block. A
     /// later one, of the same text, replaces it and its problems are not kept again.
     pub fn record(&mut self, block: usize, mut tally: Tally) -> bool {
-        let mut problems = std::mem::take(&mut tally.0.problems);
+        let mut problems = std::mem::take(&mut tally.0.counts.problems);
         let first = self.blocks[block].replace(tally).is_none();
         let at = self.first.partition_point(|&(b, _)| b < block);
         if first && at < self.most && !problems.is_empty() {
@@ -1044,7 +1112,7 @@ impl Tallies {
             let start = first.partition_point(|&(b, _)| b < block);
             let problems = first.drain(start..).map(|(_, p)| p);
             if let Some(tally) = &mut blocks[block] {
-                tally.0.problems = problems.collect();
+                tally.0.counts.problems = problems.collect();
             }
         }
         blocks.into_iter().flatten()
@@ -1069,12 +1137,8 @@ impl Tally {
 struct PartOutput<T> {
     /// `None` for a part without valid rows: `f` is not called on empty batches.
     value: Option<T>,
-    lines: u64,
     rows: u64,
-    invalid: u64,
-    leading_zeros: LeadingZeros,
-    /// Line numbers from 0, relative to the part.
-    problems: Vec<Problem>,
+    counts: Counts,
 }
 
 impl parse::Partial {
@@ -1082,10 +1146,7 @@ impl parse::Partial {
         PartOutput {
             rows: widen(self.batch.len()),
             value: (!self.batch.is_empty()).then(|| f(self.batch)),
-            lines: self.lines,
-            invalid: self.invalid,
-            leading_zeros: self.leading_zeros,
-            problems: self.problems,
+            counts: self.counts,
         }
     }
 }
@@ -1111,20 +1172,21 @@ impl<T> Collector<T> {
     }
 
     fn push(&mut self, part: PartOutput<T>) {
-        let base = self.summary.lines + 1;
-        let room = self.max_problems - self.summary.problems.len();
-        let more = part.problems.len().min(room);
-        grow_within(&mut self.summary.problems, more, self.max_problems);
-        self.summary
-            .problems
-            .extend(part.problems.into_iter().take(room).map(|mut problem| {
-                problem.line += base;
-                problem
-            }));
-        self.summary.lines += part.lines;
-        self.summary.rows += part.rows;
-        self.summary.invalid_rows += part.invalid;
-        self.summary.leading_zeros += part.leading_zeros;
+        let (summary, counts) = (&mut self.summary, part.counts);
+        let base = summary.lines + 1;
+        let room = self.max_problems - summary.problems.len();
+        let more = counts.problems.len().min(room);
+        grow_within(&mut summary.problems, more, self.max_problems);
+        let problems = counts.problems.into_iter().take(room);
+        summary.problems.extend(problems.map(|mut problem| {
+            problem.line += base;
+            problem
+        }));
+        summary.lines += counts.lines;
+        summary.rows += part.rows;
+        summary.invalid_rows += counts.invalid;
+        summary.leading_zeros += counts.leading_zeros;
+        summary.remarks.add(counts.remarks, base);
         self.batches.extend(part.value);
     }
 
@@ -1170,6 +1232,12 @@ fn extend_from<A: Allocator>(
     let old = buf.len();
     buf.resize(old + n, 0);
     source.read_at(start, &mut buf[old..])
+}
+
+/// Drops the first `n` bytes of `buf`, which keeps its room.
+fn drop_first<A: Allocator>(buf: &mut Vec<u8, A>, n: usize) {
+    buf.copy_within(n.., 0);
+    buf.truncate(buf.len() - n);
 }
 
 fn find(byte: u8, haystack: &[u8]) -> Option<usize> {

@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Files that are not an edge list, told by their first bytes.
+
+use std::fmt;
+
+use super::find;
+
+/// What a file is when it is no edge list, or one of a form that is not read
+/// (`design/preview/own-data.md` D6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Format {
+    /// A zip archive.
+    Zip,
+    /// A 7z archive.
+    SevenZip,
+    /// A tar archive.
+    Tar,
+    /// Compressed with bzip2.
+    Bzip2,
+    /// Compressed with xz.
+    Xz,
+    /// An Excel workbook (`.xlsx`).
+    Excel,
+    /// An `SQLite` database.
+    Sqlite,
+    /// An Arrow (Feather) file.
+    Arrow,
+    /// Text in UTF-16, by its byte-order mark.
+    Utf16,
+    /// GML.
+    Gml,
+    /// `GraphML`.
+    GraphMl,
+    /// GEXF.
+    Gexf,
+    /// JSON, or lines of JSON.
+    Json,
+    /// Matrix Market, whose line of sizes would be read as an edge.
+    MatrixMarket,
+    /// The first line declares two kinds of node (KONECT's `% bip`), which both count from
+    /// 1, and no prefix on the identifiers of one column tells them apart in the first
+    /// lines: they would be read as one.
+    TwoKinds,
+    /// Lines that end with `\r` alone.
+    CarriageReturns,
+    /// Other bytes that are not text.
+    Binary,
+}
+
+impl fmt::Display for Format {
+    /// The part of `Cannot read FILE: …` after the colon, without full stop.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Zip => "it is a zip archive",
+            Self::SevenZip => "it is a 7z archive",
+            Self::Tar => "it is a tar archive",
+            Self::Bzip2 => "it is compressed with bzip2, which is not read",
+            Self::Xz => "it is compressed with xz, which is not read",
+            Self::Excel => "it is an Excel workbook",
+            Self::Sqlite => "it is an SQLite database",
+            Self::Arrow => "it is an Arrow file",
+            Self::Utf16 => "it is text in UTF-16",
+            Self::Gml => "it is a GML file, which is not read yet",
+            Self::GraphMl => "it is a GraphML file, which is not read yet",
+            Self::Gexf => "it is a GEXF file, which is not read yet",
+            Self::Json => "it is a JSON file, which is not read yet",
+            Self::MatrixMarket => "it is a Matrix Market file, which is not read yet",
+            Self::TwoKinds => "its first line, % bip, declares two kinds of node",
+            Self::CarriageReturns => "its lines end with \\r, which is not read",
+            Self::Binary => "it is not a text file",
+        })
+    }
+}
+
+/// The byte-order mark of UTF-8.
+pub(super) const BOM: &[u8] = b"\xEF\xBB\xBF";
+
+/// The format of the file whose first bytes, decompressed, are `start`; `None` for one that
+/// may be an edge list. A file of two kinds of node is one that may be
+/// ([`declares_two_kinds`]).
+pub(super) fn of(start: &[u8]) -> Option<Format> {
+    const FIRST: [(&[u8], Format); 9] = [
+        (b"PK\x05\x06", Format::Zip),
+        (b"7z\xBC\xAF\x27\x1C", Format::SevenZip),
+        (b"\xFD7zXZ\0", Format::Xz),
+        (b"SQLite format 3\0", Format::Sqlite),
+        (b"ARROW1", Format::Arrow),
+        (b"FEA1", Format::Arrow),
+        // UTF-32 starts as UTF-16 does: it is not text that a way for UTF-16 helps.
+        (b"\xFF\xFE\0\0", Format::Binary),
+        (b"\xFF\xFE", Format::Utf16),
+        (b"\xFE\xFF", Format::Utf16),
+    ];
+    if start.starts_with(b"PK\x03\x04") {
+        return Some(archive(start));
+    }
+    if bzip2(start) {
+        return Some(Format::Bzip2);
+    }
+    if start.get(257..262) == Some(b"ustar") {
+        return Some(Format::Tar);
+    }
+    let text = start.strip_prefix(BOM).unwrap_or(start).trim_ascii_start();
+    let starts = |bytes: &[u8]| start.starts_with(bytes) || text.starts_with(bytes);
+    if let Some((_, format)) = FIRST.into_iter().find(|&(bytes, _)| starts(bytes)) {
+        return Some(format);
+    }
+    if start.contains(&0) {
+        return Some(Format::Binary);
+    }
+    if json(text) {
+        return Some(Format::Json);
+    }
+    let holds = |tag: &[u8]| text.windows(tag.len()).any(|w| w == tag);
+    if text.starts_with(b"<") && holds(b"<graphml") {
+        Some(Format::GraphMl)
+    } else if text.starts_with(b"<") && holds(b"<gexf") {
+        Some(Format::Gexf)
+    } else if matrix_market(text) {
+        Some(Format::MatrixMarket)
+    } else {
+        gml(text).then_some(Format::Gml)
+    }
+}
+
+/// Whether `start` starts a stream of bzip2: its magic and block size, then the magic of a
+/// block or of the end.
+fn bzip2(start: &[u8]) -> bool {
+    let magics: [&[u8]; 2] = [b"1AY&SY", b"\x17\x72\x45\x38\x50\x90"];
+    match start.strip_prefix(b"BZh") {
+        Some([b'1'..=b'9', rest @ ..]) => magics.iter().any(|m| rest.starts_with(m)),
+        _ => false,
+    }
+}
+
+/// Whether `text` starts a JSON object or array: a name may start with a bracket too
+/// (`[deleted]`).
+fn json(text: &[u8]) -> bool {
+    let Some((&open, rest)) = text.split_first() else {
+        return false;
+    };
+    match (open, rest.trim_ascii_start().first()) {
+        (b'{', next) => matches!(next, Some(b'"' | b'}')),
+        (b'[', next) => matches!(next, Some(b'{' | b'[' | b'"' | b']' | b'-' | b'0'..=b'9')),
+        _ => false,
+    }
+}
+
+/// What a zip archive holds: a workbook when a file of its first ones is in `xl/`.
+fn archive(start: &[u8]) -> Format {
+    // The header of a file: its magic, 22 bytes, the lengths of its name and of an extra
+    // field, then its name.
+    let mut headers = (start.windows(4).enumerate()).filter(|(_, w)| *w == b"PK\x03\x04");
+    if headers.any(|(at, _)| start[at..].get(30..33) == Some(b"xl/")) {
+        Format::Excel
+    } else {
+        Format::Zip
+    }
+}
+
+/// The first line of `text`.
+fn first_line(text: &[u8]) -> &[u8] {
+    &text[..find(b'\n', text).unwrap_or(text.len())]
+}
+
+/// The words of a line, without the blanks and the line end around them.
+fn words(line: &[u8]) -> impl Iterator<Item = &[u8]> {
+    line.split(u8::is_ascii_whitespace)
+        .filter(|word| !word.is_empty())
+}
+
+/// Whether the first line of `text` is the banner of a Matrix Market file: its first word is
+/// `%%MatrixMarket`, in any case.
+fn matrix_market(text: &[u8]) -> bool {
+    let banner = |word: &[u8]| word.eq_ignore_ascii_case(b"%%MatrixMarket");
+    words(first_line(text)).next().is_some_and(banner)
+}
+
+/// Whether `text` is GML: after comments, and the lines that name its maker and version,
+/// `graph` and a bracket.
+fn gml(text: &[u8]) -> bool {
+    let mut words = text
+        .split(|&b| b == b'\n')
+        .filter(|line| {
+            !words(line).next().is_some_and(|word| {
+                word[0] == b'#' || [&b"Creator"[..], b"Version"].contains(&word)
+            })
+        })
+        .flat_map(words);
+    match words.next() {
+        Some(b"graph") => words.next().is_some_and(|word| word[0] == b'['),
+        word => word.is_some_and(|word| word.starts_with(b"graph[")),
+    }
+}
+
+/// The word that KONECT gives the first line of a file: `% WORD`, then at most a word, the
+/// kind of its weights. With more words it is a comment.
+pub(super) fn konect(text: &[u8]) -> Option<&[u8]> {
+    let mut words = words(first_line(text).trim_ascii_start().strip_prefix(b"%")?);
+    let word = words.next()?;
+    (words.count() <= 1).then_some(word)
+}
+
+/// Whether the first line of `text` declares two kinds of node as KONECT does: `% bip`, in
+/// any case.
+pub(super) fn declares_two_kinds(text: &[u8]) -> bool {
+    konect(text).is_some_and(|word| word.eq_ignore_ascii_case(b"bip"))
+}

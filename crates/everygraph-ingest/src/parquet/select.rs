@@ -2,9 +2,9 @@
 
 //! Which columns of a file are the source, the target, the weight and the time.
 
-use super::meta::{Field, Leaf, Logical, Physical};
+use super::meta::{Field, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetLayout, ParquetOptions, Plan, Role, Time, unsupported};
-use crate::text::{ColumnSelector, IdType};
+use crate::text::{IdType, TimeUnit, Times, column_at, default_pair};
 
 /// The layout and plan of `options` over `fields`, and the fields to read (each a
 /// leaf, once).
@@ -12,42 +12,30 @@ pub(super) fn select(
     fields: &[Field],
     options: &ParquetOptions,
 ) -> Result<((ParquetLayout, Plan), Vec<usize>), ParquetError> {
-    let names = || fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
-    let find = |column: &ColumnSelector| -> Result<usize, ParquetError> {
-        match column {
-            ColumnSelector::Index(i) if *i < fields.len() => Ok(*i),
-            ColumnSelector::Index(i) => Err(ParquetError::BeyondColumns {
-                index: *i,
-                columns: fields.len(),
-            }),
-            ColumnSelector::Name(name) => fields
-                .iter()
-                .position(|f| f.name == *name)
-                .or_else(|| {
-                    fields
-                        .iter()
-                        .position(|f| f.name.eq_ignore_ascii_case(name))
-                })
-                .ok_or_else(|| ParquetError::UnknownColumn {
-                    name: name.clone(),
-                    columns: names(),
-                }),
-        }
+    let names = || fields.iter().map(|f| f.name.as_str());
+    let beyond = |position| ParquetError::BeyondColumns {
+        position,
+        columns: fields.len(),
     };
-    let named = |name: &str| {
-        fields
-            .iter()
-            .position(|f| f.name.eq_ignore_ascii_case(name))
+    let find = |asked: &String| {
+        column_at(asked, names(), fields.len()).map_err(|position| {
+            position.map_or_else(
+                || ParquetError::UnknownColumn {
+                    name: asked.clone(),
+                    columns: names().map(str::to_owned).collect(),
+                },
+                beyond,
+            )
+        })
     };
-    let pair = [("from", "to"), ("source", "target")]
-        .into_iter()
-        .find_map(|(a, b)| named(a).zip(named(b)));
-    let pick = |column: &Option<ColumnSelector>, paired: Option<usize>, index: usize| match column {
-        Some(c) => find(c),
-        None => paired.map_or_else(|| find(&ColumnSelector::Index(index)), Ok),
+    let pair = default_pair(names());
+    let pick = |column: &Option<String>, at: usize| match column {
+        Some(asked) => find(asked),
+        None if at < fields.len() => Ok(at),
+        None => Err(beyond(at + 1)),
     };
-    let source = pick(&options.source, pair.map(|p| p.0), 0)?;
-    let target = pick(&options.target, pair.map(|p| p.1), 1)?;
+    let source = pick(&options.source, pair.0)?;
+    let target = pick(&options.target, pair.1)?;
     let weight = options.weight.as_ref().map(find).transpose()?;
     let time = options.time.as_ref().map(find).transpose()?;
     let kind = options.kind.as_ref().map(find).transpose()?;
@@ -114,14 +102,23 @@ pub(super) fn select(
     let time_role = time
         .map(|f| {
             let l = leaf(f, "a time")?;
-            let number = integer(l) || matches!(l.physical, Physical::Float | Physical::Double);
-            Ok(match (l.physical, l.logical) {
+            let time = match (l.physical, l.logical) {
                 (Physical::Int64, Logical::Timestamp(unit)) => Time::Timestamp(unit),
                 (Physical::Int32, Logical::Date) => Time::Date,
                 (Physical::Int96, Logical::Plain) => Time::Int96,
-                _ if number => Time::Number(options.time_unit),
+                (Physical::Float | Physical::Double, _) => match options.time_unit {
+                    Some(unit) => return Ok(Time::Since1970(unit)),
+                    None => return Err(ParquetError::FractionOfTime(fields[f].name.clone())),
+                },
+                _ if integer(l) => {
+                    return Ok(options.time_unit.map_or(Time::Numbers, Time::Since1970));
+                }
                 _ => return Err(wrong(f, "a time")),
-            })
+            };
+            match options.time_unit {
+                Some(_) => Err(ParquetError::UnitOfDates(fields[f].name.clone())),
+                None => Ok(time),
+            }
         })
         .transpose()?;
     for f in kind.iter().chain(&extra) {
@@ -157,6 +154,13 @@ pub(super) fn select(
         target,
         weight,
         time,
+        times: time_role.map(|time| match time {
+            Time::Numbers => Times::Numbers,
+            Time::Since1970(unit) => Times::Since1970(unit),
+            // Kept as they are.
+            Time::Timestamp(Unit::Nanos) => Times::Since1970(TimeUnit::Nanoseconds),
+            Time::Timestamp(_) | Time::Date | Time::Int96 => Times::Dates,
+        }),
         kind,
         extra,
         ids: match source_role {

@@ -11,6 +11,7 @@ use super::thrift;
 use super::{ParquetOptions, ParquetReader};
 #[cfg(doc)]
 use crate::text::OnInvalid;
+use crate::text::beyond_columns;
 
 /// Why a row is not valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,8 +19,10 @@ use crate::text::OnInvalid;
 pub enum ProblemKind {
     /// The value is null.
     Null,
-    /// The time is too far from 1970 to be held in microseconds.
+    /// The time is too far from 1970 to be held in its unit.
     TimeOutOfRange,
+    /// The number does not fit in an `i64`, in a time column without a unit.
+    OutsideI64,
 }
 
 /// One invalid row.
@@ -40,6 +43,9 @@ impl fmt::Display for Problem {
         match self.kind {
             ProblemKind::Null => write!(f, "{column} is null"),
             ProblemKind::TimeOutOfRange => write!(f, "{column} is too far from 1970"),
+            ProblemKind::OutsideI64 => {
+                write!(f, "{column} is not between {} and {}", i64::MIN, i64::MAX)
+            }
         }
     }
 }
@@ -51,6 +57,9 @@ pub struct Summary {
     pub rows: u64,
     /// Invalid rows.
     pub invalid_rows: u64,
+    /// Weights of the valid rows that are integers a 64-bit float does not hold, given as
+    /// the nearest one.
+    pub rounded_weights: u64,
     /// The first [`ParquetOptions::max_problems`] problems, in row order.
     pub problems: Vec<Problem>,
 }
@@ -61,6 +70,7 @@ pub struct Summary {
 pub struct Tally {
     pub(super) rows: u64,
     pub(super) invalid: u64,
+    pub(super) rounded_weights: u64,
     pub(super) problems: Vec<Problem>,
 }
 
@@ -101,11 +111,15 @@ pub enum ParquetError {
     },
     /// A column was asked for by a position the schema does not have.
     BeyondColumns {
-        /// The position asked for, from 0.
-        index: usize,
+        /// The position asked for, from 1.
+        position: usize,
         /// Columns at the top of the schema.
         columns: usize,
     },
+    /// No unit was given for this time column of floating-point numbers.
+    FractionOfTime(String),
+    /// A unit was given for this column, whose type of times has its own.
+    UnitOfDates(String),
     /// The budget cannot hold a step: refused before it allocates.
     Budget(InsufficientBudget),
     /// Memory that fits the budget could not be allocated.
@@ -122,11 +136,13 @@ impl fmt::Display for ParquetError {
             Self::InvalidInput(reason) => write!(f, "it is not a valid Parquet file ({reason})"),
             Self::Unsupported(what) => write!(f, "{what} is not supported"),
             Self::UnknownColumn { name, .. } => write!(f, "it has no column named {name}"),
-            Self::BeyondColumns { index, columns } => write!(
-                f,
-                "column {} was asked for and the table has {columns}",
-                index + 1
-            ),
+            Self::BeyondColumns { position, columns } => {
+                f.write_str(&beyond_columns(*position, *columns))
+            }
+            Self::FractionOfTime(column) => {
+                write!(f, "{column} has numbers with a fraction, and no unit")
+            }
+            Self::UnitOfDates(column) => write!(f, "{column} has dates, which take no unit"),
             Self::Budget(e) => e.fmt(f),
             Self::Memory(e) => e.fmt(f),
             Self::InvalidRows(summary) => match summary.invalid_rows {

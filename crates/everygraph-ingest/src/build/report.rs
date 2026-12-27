@@ -16,9 +16,9 @@ use super::rows;
 #[cfg(doc)]
 use super::{Progress, check};
 use crate::ids::{DictionaryError, InvalidKeys};
-use crate::text::TextError;
 #[cfg(doc)]
 use crate::text::TextReader;
+use crate::text::{Remarks, TextError};
 
 /// How a build ran (`docs/ux-contract.md` § 3.2, `regime.name`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,13 +73,15 @@ pub struct Report {
     pub buckets: usize,
     /// Bytes written to spill files.
     pub spilled_bytes: u64,
+    /// What there is to say of the rows read.
+    pub remarks: Remarks,
 }
 
 impl Report {
     /// The counts under the keys of `docs/spec/graph-semantics.md` § 2.8, as stored in
     /// the provenance.
     #[must_use]
-    pub fn counts(&self) -> [(&'static str, u64); 11] {
+    pub fn counts(&self) -> [(&'static str, u64); 15] {
         [
             ("counts.rows", self.rows),
             ("dropped.rejected", self.rejected),
@@ -92,6 +94,10 @@ impl Report {
             ("counts.pairs", self.pairs),
             ("counts.nodes", self.nodes),
             ("counts.isolates", self.isolates),
+            ("counts.comments", self.remarks.comments),
+            ("counts.leading_zeros", self.remarks.leading_zeros),
+            ("counts.not_utf8", self.remarks.not_utf8),
+            ("counts.rounded_weights", self.remarks.rounded_weights),
         ]
     }
 }
