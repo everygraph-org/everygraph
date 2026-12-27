@@ -983,6 +983,12 @@ pub(crate) mod tests {
         let text: String = (0..n)
             .map(|i| format!("{} {}\n", id(i), id((i + 1) % n)))
             .collect();
+        ingested(dir, name, &text, directed)
+    }
+
+    /// The graph of the edges of `text`, its loops kept, `directed` or not, ingested on
+    /// one thread from `dir/name.txt` into `dir/name.eg`; returns its path.
+    pub(crate) fn ingested(dir: &Path, name: &str, text: &str, directed: bool) -> PathBuf {
         let path = dir.join(format!("{name}.txt"));
         std::fs::write(&path, text).unwrap();
         let path = path.display().to_string();
@@ -991,8 +997,10 @@ pub(crate) mod tests {
         } else {
             "--undirected"
         };
+        let loops = ["--self-loops", "keep"];
         let line: Vec<OsString> = ["ingest", &path, direction, "--threads", "1"]
             .into_iter()
+            .chain(loops)
             .map(Into::into)
             .collect();
         let Ok(Ok(Command::Ingest(ingest))) = args::parse(&line) else {

@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Reservation, widen};
 use everygraph_format::adjacency::{Adjacency, Batch, SLACK};
+use everygraph_ingest::graph::Graph;
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError, TableWriter};
 use serde_json::json;
@@ -112,12 +113,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     // Every list is read once; an undirected graph writes about half of its entries.
     let style = crate::render::stderr().progress(common.plain());
     let lines = Lines::of_bytes(style, widen(bytes.len()));
-    let entries = graph.index().entries();
-    let total = if graph.directed() {
-        entries
-    } else {
-        entries.div_ceil(2)
-    };
+    let total = rows_of(&graph, &memory);
     lines.start(Phase::told("writing", "rows", Some(total)));
     let mut rows = 0_u64;
     let schema = [
@@ -242,6 +238,18 @@ fn pairs<S: everygraph_core::ByteSource>(
     Ok(rows)
 }
 
+/// The rows that an export of `graph` writes: every entry, or, of an undirected graph, a
+/// row for each pair, whose two entries are one in a loop. Only for its progress: a file
+/// whose loops are not known counts as one without.
+fn rows_of<S: everygraph_core::ByteSource + Sync>(graph: &Graph<S>, memory: &Memory) -> u64 {
+    let entries = graph.index().entries();
+    if graph.directed() {
+        return entries;
+    }
+    let lists = graph.stats(memory).ok().and_then(|s| s.lists);
+    (entries + lists.map_or(0, |l| l.loops)).div_ceil(2)
+}
+
 /// Bytes `rows` pairs hold, as nodes and as their identifiers.
 fn rows_bytes<S: everygraph_core::ByteSource>(
     nodes: &Nodes<'_, S>,
@@ -303,7 +311,7 @@ mod tests {
     use crate::args::{self, Command};
     use crate::progress::tests::{PIPED, done};
     use crate::progress::{Lines, Phase};
-    use crate::table::tests::{RESOLUTION, Scratch, cycle, long};
+    use crate::table::tests::{RESOLUTION, Scratch, cycle, ingested, long};
     use crate::table::{self, Nodes};
 
     /// The export of `graph` to `out` in a budget of `budget` bytes on `threads`: its
@@ -373,13 +381,17 @@ mod tests {
         super::rows_bytes(&nodes, 1).unwrap() + super::lists_bytes(1, largest)
     }
 
-    /// The rows that an export tells its line are the rows that it writes.
+    /// The rows that an export tells its line are the rows that it writes, and as many as
+    /// it said before: a loop is one entry of its list in either kind of graph.
     #[test]
     fn an_export_counts_the_rows_that_it_writes() {
         let dir = Scratch::new("export-rows");
         for directed in [true, false] {
             let name = if directed { "directed" } else { "undirected" };
-            let path = cycle(&dir, name, (40_000, directed), |i| i.to_string());
+            let ring = (0..40_000).map(|i| format!("{i} {}\n", (i + 1) % 40_000));
+            let loops = (0..9_999).map(|i| format!("{i} {i}\n"));
+            let text: String = ring.chain(loops).collect();
+            let path = ingested(&dir, name, &text, directed);
             let memory = Memory::unlimited();
             let limits = (u64::MAX, None);
             let graph = crate::graph::open(&path, &memory, limits).unwrap();
@@ -387,8 +399,9 @@ mod tests {
             let data = graph.data().unwrap();
             let bytes = everygraph_core::ByteSource::as_slice(&data).unwrap();
             let adjacency = Adjacency::new(graph.index(), bytes).unwrap();
+            let total = super::rows_of(&graph, &memory);
             let lines = Lines::new(PIPED, false);
-            lines.start(Phase::told("writing", "rows", Some(40_000)));
+            lines.start(Phase::told("writing", "rows", Some(total)));
             let id = nodes.file_type(false);
             let refused = |e: &_| panic!("{e:?}");
             let mut rows = 0;
@@ -409,8 +422,8 @@ mod tests {
                 },
             )
             .unwrap();
-            assert_eq!(rows, 40_000);
-            assert_eq!(done(&lines), Some(40_000.0));
+            assert_eq!((rows, total), (49_999, 49_999));
+            assert_eq!(done(&lines), Some(49_999.0));
         }
     }
 
