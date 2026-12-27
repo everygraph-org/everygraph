@@ -138,10 +138,14 @@ fn run(
                 ..Settings::default()
             },
             |plan| {
+                let start = Start {
+                    sampler,
+                    loopless: false,
+                };
                 let core = if restart {
-                    Some(decompose(&plan, &memory, sampler).unwrap())
+                    Some(decompose(&plan, &memory, start).unwrap())
                 } else {
-                    peel(&plan, &memory, sampler).unwrap()
+                    peel(&plan, &memory, start).unwrap().break_value()
                 };
                 core.map(|c| c.iter().copied().collect())
             },
@@ -179,6 +183,37 @@ fn sampled_peels_are_exact_or_restart() {
         exact > 0 && restarts > 0,
         "{exact} exact, {restarts} restarts"
     );
+}
+
+/// A graph said to have no loop has each list read once, by the peel, and one more time to
+/// count its degrees when nothing is said. If it has one, at a node of the first or of the
+/// last round, or at a hub in sample mode, its core numbers are the same.
+#[test]
+fn a_graph_without_loops_has_no_pass_for_them() {
+    let read = |(offsets, targets): &(Vec<u64>, Vec<u32>), sampler, loopless| {
+        let csr = Raw::new(offsets, targets).unwrap();
+        let memory = Memory::unlimited();
+        EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
+            let start = Start { sampler, loopless };
+            let core = decompose(&plan, &memory, start).unwrap();
+            let core: Vec<u32> = core.iter().copied().collect();
+            (core, plan.work().entries)
+        })
+    };
+    let graph = hub_by_clique(3, 9);
+    let (want, entries) = (reference(&graph.0, &graph.1), graph.1.len() as u64);
+    assert_eq!(read(&graph, None, true), (want.clone(), entries));
+    assert_eq!(read(&graph, None, false), (want.clone(), 2 * entries));
+    let sampler = |mu| Some(Sampler { mu, min_degree: 20 });
+    for v in 0..want.len() {
+        let (mut offsets, mut targets) = graph.clone();
+        targets.insert(ix(offsets[v]), u32::try_from(v).unwrap());
+        offsets[v + 1..].iter_mut().for_each(|at| *at += 1);
+        for sampler in [None, sampler(1), sampler(2), sampler(4)] {
+            let got = read(&(offsets.clone(), targets.clone()), sampler, true);
+            assert_eq!(got.0, want, "a loop at {v}, {sampler:?}");
+        }
+    }
 }
 
 /// A hub counted between rounds whose degree is below the smallest key is a miss:

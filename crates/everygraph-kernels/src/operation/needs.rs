@@ -111,6 +111,7 @@ pub struct Needs {
     /// By [`Representation::place`].
     uses: [Usage; Representation::ALL.len()],
     own: &'static [&'static Derived],
+    loopless: bool,
 }
 
 impl Needs {
@@ -118,6 +119,7 @@ impl Needs {
     pub const OUT: Self = Self {
         uses: [Usage::Never; Representation::ALL.len()],
         own: &[],
+        loopless: false,
     };
 
     /// The same, using `rep` as `how` says.
@@ -140,6 +142,24 @@ impl Needs {
     #[must_use]
     pub const fn own(self, own: &'static [&'static Derived]) -> Self {
         Self { own, ..self }
+    }
+
+    /// The same, for a kernel that is faster on a graph known to have no loop: the engine
+    /// reads the file's record of them, and says it ([`KernelInput::loopless`]).
+    ///
+    /// [`KernelInput::loopless`]: super::KernelInput::loopless
+    #[must_use]
+    pub const fn loopless(self) -> Self {
+        Self {
+            loopless: true,
+            ..self
+        }
+    }
+
+    /// Whether its kernel asks if the graph has no loop.
+    #[must_use]
+    pub const fn asks_loopless(&self) -> bool {
+        self.loopless
     }
 
     /// The representations that its entry declares and its kernel needs.

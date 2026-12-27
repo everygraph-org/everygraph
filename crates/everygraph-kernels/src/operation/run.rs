@@ -7,7 +7,8 @@ use std::fmt;
 use everygraph_core::{InsufficientBudget, Memory, NodeArray};
 
 use super::{Args, Derived, Lent, Output, Own};
-use crate::edge_map::{Compressed, EdgeMap, Error, Raw, Settings, Source, View};
+use crate::edge_map::{Compressed, EdgeMap, Error, Raw, Settings, Source, View, one_segment};
+use crate::weights::{Extent, Weights};
 
 /// The lists a kernel reads, by plans of one brand: the out-lists, and the in-lists of a
 /// directed graph when the call reads them; with one weight per entry of each, when the
@@ -29,6 +30,15 @@ pub struct KernelInput<'p, 's, 'g, S: Source> {
     /// The weight of each entry of `out` and of `inn`: its events, or its value of the
     /// edge property the call names.
     pub weights: [Option<&'p NodeArray<f64>>; 2],
+    /// The extents of the `weights` that are known: [`checked`](Self::checked) reads those
+    /// of the others.
+    pub extents: [Option<Extent>; 2],
+    /// Whether the graph is known to have no loop: no node is in its own list. Said only to
+    /// a kernel whose entry asks ([`Needs::loopless`]), which is faster for it and right
+    /// without it.
+    ///
+    /// [`Needs::loopless`]: super::Needs::loopless
+    pub loopless: bool,
     /// Where the kernel reads the value of each entry of `out` and of `inn`.
     pub values: [Option<&'p dyn EntryValues>; 2],
     /// The representations that the call's entry declares: [`own`](Self::own).
@@ -107,6 +117,8 @@ impl<'p, 's, 'g, S: Source> KernelInput<'p, 's, 'g, S> {
             inn: None,
             directed,
             weights: [None; 2],
+            extents: [None; 2],
+            loopless: false,
             values: [None; 2],
             own: &[],
             settings: Settings::default(),
@@ -114,10 +126,44 @@ impl<'p, 's, 'g, S: Source> KernelInput<'p, 's, 'g, S> {
         }
     }
 
-    /// The same, with `weights`.
+    /// The same, with `weights`, of which nothing is known.
     #[must_use]
     pub fn weighted(self, weights: [Option<&'p NodeArray<f64>>; 2]) -> Self {
-        Self { weights, ..self }
+        Self {
+            weights,
+            extents: [None; 2],
+            ..self
+        }
+    }
+
+    /// The same, with the `extents` of its weights.
+    #[must_use]
+    pub fn with_extents(self, extents: [Option<Extent>; 2]) -> Self {
+        Self { extents, ..self }
+    }
+
+    /// The weights of the entries of `out`, or with `inn` of the in-lists: read here only
+    /// if nothing is known of them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Weight`] for a weight that is negative, NaN or infinite.
+    pub fn checked(&self, inn: bool) -> Result<Option<Weights<'p>>, Error> {
+        let at = usize::from(inn);
+        let Some(weights) = self.weights[at] else {
+            return Ok(None);
+        };
+        let values = one_segment(weights)?;
+        match self.extents[at] {
+            Some(extent) => Ok(Some(Weights::known(values, extent))),
+            None => Weights::check(values).map(Some),
+        }
+    }
+
+    /// The same, of a graph known to have no loop if `loopless`.
+    #[must_use]
+    pub fn with_loopless(self, loopless: bool) -> Self {
+        Self { loopless, ..self }
     }
 
     /// The same, with `values`.

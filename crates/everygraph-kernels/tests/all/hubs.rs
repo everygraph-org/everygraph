@@ -20,6 +20,7 @@ use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Raw, Settings, Source};
 use everygraph_kernels::kcore::kcore;
 use everygraph_kernels::sssp::{Sssp, sssp};
+use everygraph_kernels::weights::Weights;
 use everygraph_oracle::projection::Adjacency as Analytic;
 use everygraph_oracle::reference;
 use everygraph_oracle::rng::SplitMix64;
@@ -88,9 +89,16 @@ fn run<S: Source + Sync>(
     let memory = Memory::unlimited();
     par::with_threads(NonZeroUsize::new(threads).unwrap(), || {
         EdgeMap::with(source, &memory, Settings::default(), |plan| {
-            let core = kcore(&plan, &memory).unwrap();
+            let core = kcore(&plan, true, &memory).unwrap();
             let core = core.iter().map(|&c| u64::from(c)).collect();
-            let d = sssp(&plan, costs, from, &Sssp::default(), &memory).unwrap();
+            let d = sssp(
+                &plan,
+                Weights::check(costs).unwrap(),
+                from,
+                &Sssp::default(),
+                &memory,
+            )
+            .unwrap();
             let dist = (0..plan.nodes()).map(|v| d.get(v)).collect();
             (core, dist)
         })

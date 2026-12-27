@@ -2,7 +2,7 @@
 
 //! The `pagerank` operation (ADR 0032).
 
-use everygraph_core::{Memory, NodeArray};
+use everygraph_core::Memory;
 
 use super::{PageRank, PullLists, pagerank, strength};
 use crate::edge_map::{Error, Source, one_segment};
@@ -155,16 +155,17 @@ impl Kernel for Ranks {
             max_iter: args.get(MAX_ITER),
             personalize: args.get(PERSONALIZE),
         };
-        let (pull, pull_weights) = match lanes.inn {
-            Some(inn) => (inn, lanes.weights[1]),
-            None => (lanes.out, lanes.weights[0]),
+        let weights = lanes.checked(false)?;
+        let (lists, pulled) = match lanes.inn {
+            Some(inn) => (inn, lanes.checked(true)?),
+            None => (lanes.out, weights),
         };
         let g = PullLists {
-            lists: pull,
-            weights: one(pull_weights)?,
+            lists,
+            weights: pulled,
             directed: lanes.directed,
         };
-        let strength = strength(lanes.out, one(lanes.weights[0])?, lanes.directed, memory)?;
+        let strength = strength(lanes.out, weights, lanes.directed, memory)?;
         let strength = one_segment(&strength)?;
         let (column, iterations, change) = if low(args) {
             let r = pagerank::<_, f32>(&g, strength, &params, memory)?;
@@ -178,9 +179,4 @@ impl Kernel for Ranks {
             ("converged", Fact::Bool(change < params.tol)),
         ]))
     }
-}
-
-/// The values of `weights` in one slice.
-fn one(weights: Option<&NodeArray<f64>>) -> Result<Option<&[f64]>, Error> {
-    weights.map(one_segment).transpose()
 }

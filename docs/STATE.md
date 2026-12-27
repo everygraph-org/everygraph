@@ -43,30 +43,30 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   agents that compile, 4 while a job of the queue holds 24 GB or more; no lane is added while
   less than 12 GB of memory are available, or while `some avg300` of `/proc/pressure/cpu` stays
   above 25 %. The order of the merges: #1088, then #1080; #1081, then #1086.
-  - #1038 with two boxes of #838, draft #1088: SSSP, k-core, triangles in blocks, strong
-    components. Decided by the quiet rows of `lane1038/quiet-long.txt`: a worker takes at most
-    1,024 nodes out of turn, and the pull request is not divided. The author writes the tables;
-    then its reviewer, who has the experiments ready.
+  - #1038 with two boxes of #838, #1088: SSSP, k-core, triangles in blocks, strong components.
+    Decided by the quiet rows of `lane1038/quiet-long.txt`: a worker takes at most 1,024 nodes
+    out of turn. In review. Its gate `changed` was red by three time limits and no result; the
+    three pass alone.
   - #316, #1080: the tables of communities and the tasks handed out one at a time, a general rule
-    in `par.rs`. In review (experiments); then one fix round, whose first item is the red speed
-    comparison below.
-  - #1049, draft #1078: the codec and the builders of the short lists are written. The files that
-    they build do not open before part 2 (the edge map, the planner), which starts when #1088 is
-    in. The review of the builders is read, with experiments to run: no must-fix, two should-fix.
-  - #69, draft #1081: the builder and the format 0.2. The rule of the names is approved on
-    pictures: a name covers no other node, and a box comes no nearer than half a radius to the
-    centre of a disc of another group. It ends the whole check on com-livejournal, its speed and
-    its mutants; then the review.
-  - #71, draft #1086: the drawing (`71-drawing-02`) has its fixes, which the reviewer checks. It
-    enters #1086 when #1081 is in.
-  - #833 with #837 and the first box of #1024, draft #1093: first a command that overwrites the
-    file it reads, an output that cannot be written, a ranking that did not converge; then the
-    words.
+    in `par.rs`. The review has 4 must-fix and no wrong result; the author is in the fix round,
+    whose first item is the red speed comparison below. The coordinator runs the trial of the
+    table sizes (2^16, 2^17, 2^18 slots) on the queue's half when the author has the arms.
+  - #1049, draft #1078: the codec and the builders of the short lists are written, and the
+    reviewer runs the experiments. The files that they build do not open before part 2 (the edge
+    map, the planner), which starts when #1088 is in.
+  - #69, #1081: the builder and the format 0.2. In review. **It does not merge before the cause
+    of 21 GB in a fuzz of its reviewer is known** (the builder above its plan, or the test).
+  - #71, draft #1086: the drawing (`71-drawing-02`) has one must-fix left, a bound on what a
+    hostile file makes the page hold. It enters #1086 when #1081 is in.
+  - #833 with #837 and #1024: the three defects that lose data are in (#1093). Draft #1098: an
+    export read again is the same graph, then the words. Its parts in `everygraph-ingest` and
+    `everygraph-io/src/table.rs` need an independent reviewer.
+  - #1097 (approved): the status screen adds up the memory limits; it merges with #1088.
 - **The quiet window of 27 December is done** (`scratch/window/`): the tables of communities,
   the lists in lines (faster than version 1 everywhere) and the kernels of #1088 are decided.
   Friendster's communities end at 1 thread (985 s) and at 16 (113 s) with the same result.
 - **Red: the nightly comparison of speed on 0142c07d6:** the components are 6 to 9 % slower
-  since #1073, by a counter in a loop on one thread. A bug box of #316, whose lane holds
+  since #1073, by a counter in a loop on one thread (#1096). A bug box of #316, whose lane holds
   `par.rs`. The two red jobs of the morning (32 bits, Windows) are repaired (#1092).
 - **A merge gate goes before the lanes' work** (`tools/merge.sh`, #1082), and a pull request that
   GitHub would refuse is a `conflict` before the gate.
