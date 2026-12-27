@@ -256,6 +256,7 @@ s merge gate merge-test tools/test_merge.sh
 s merge gate start-test tools/test_start.sh
 s merge gate gate-test tools/test_gate.sh
 s merge gate longrun-test tools/test_longrun.sh
+s merge gate mutants-test tools/test_mutants.sh
 s merge docs docs-adrs python3 docs/tools/check_adrs.py
 s merge docs docs-drift python3 docs/tools/check_drift.py
 s merge docs docs-drift-tests python3 docs/tools/test_check_drift.py

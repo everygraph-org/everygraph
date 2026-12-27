@@ -14,8 +14,9 @@
 #                                          rewritten test still kills its file's mutants
 #   tools/mutants.sh report [TITLE]        Markdown summary of the last run, for a PR
 #
-# Each run tests only the mutated crate's own tests, on a copy of the checkout. Exit
-# status of `pr` and `crate`: that of cargo-mutants (2: missed mutants, 3: timeouts).
+# Each run tests only the mutated crate's own tests, on a copy of the checkout, and builds
+# in target/mutants/build, whatever CARGO_TARGET_DIR says. Exit status of `pr` and `crate`:
+# that of cargo-mutants (2: missed mutants, 3: timeouts).
 
 set -euo pipefail
 
@@ -60,7 +61,10 @@ mutants() {
         local share=$(( $(nproc) / jobs )); [ "$share" -ge 1 ] || share=1
         export RUST_TEST_THREADS=$share NEXTEST_TEST_THREADS=$share
     fi
-    (cd "$root" && cargo mutants --output "$work" "$@") 8>&-
+    # A run leaves its last mutant's build behind. In a shared build directory cargo takes
+    # it as fresh, because the true source is older, and later tests run on the mutant.
+    rm -rf "$work/build"
+    (cd "$root" && CARGO_TARGET_DIR="$work/build" cargo mutants --output "$work" "$@") 8>&-
 }
 
 count() {
