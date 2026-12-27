@@ -10,7 +10,7 @@ use std::ops::Range;
 use everygraph_core::rng::mix64;
 use everygraph_core::{
     ByteSource, InsufficientBudget, Memory, MemoryError, MemoryKind, NodeId, ReadError,
-    Reservation, Rounding, par, widen,
+    Reservation, par,
 };
 
 use super::counts::Counts;
@@ -249,7 +249,7 @@ fn room(
     if entries > had.0 || lists > had.1 {
         let (entries, lists) = (entries.max(had.0), lists.max(had.1));
         let pages = held.memory().pages();
-        let bytes = batch_bytes(entries, lists, pages.rounding());
+        let bytes = Batch::held_for(entries, lists, pages.rounding());
         if bytes > MAX_READ {
             return Err(Stop::TooLarge(bytes));
         }
@@ -259,11 +259,6 @@ fn room(
         batch.reserve(entries, lists);
     }
     Ok(())
-}
-
-/// What a batch with room for `entries` entries and `lists` lists holds.
-pub(super) fn batch_bytes(entries: usize, lists: usize, rounding: Rounding) -> u64 {
-    widen(Batch::bytes_for(entries, lists)) + rounding.most(3)
 }
 
 /// The groups of the lists of `index` (module docs), as the node each starts at, then
@@ -381,7 +376,7 @@ pub(crate) fn in_lists<S: ByteSource>(
             // the counter with a target outside it, nor twice with a pair.
             if list.last().is_some_and(|&t| t >= index.nodes()) || !list.is_sorted_by(|a, b| a < b)
             {
-                return Err(Stop::Bad(v, "its list changed while it was checked"));
+                return Err(Stop::Bad(v, "its list is not one that the scan found"));
             }
             list.iter().for_each(|&t| counter.add(v, t));
             Ok(())

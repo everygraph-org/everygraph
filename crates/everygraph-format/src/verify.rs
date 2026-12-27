@@ -812,6 +812,12 @@ fn check_stats<S: ByteSource>(
     let in_lists = match in_lists(index, data, memory) {
         Ok(in_lists) => in_lists,
         Err(Stop::Read(e)) => return Err(e),
+        // The scan has read this list and found it sound.
+        Err(Stop::Bad(node, _)) => {
+            let what = format!("node {node}: its list changed while it was checked");
+            report.problem(Some(&format!("{base}.data")), what);
+            return Ok(());
+        }
         Err(_) => {
             report.unchecked.push(format!(
                 "{name}: the size of the in-lists (not enough memory to count it)"

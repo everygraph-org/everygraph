@@ -72,6 +72,10 @@ const GROUPS_PER_TASK: NonZeroUsize = NonZeroUsize::new(8).expect("8 > 0");
 const DECODED: usize = 1 << 12;
 const LISTS: u32 = 1 << 10;
 
+/// The buffers of a task that can be a block of whole pages: the bytes of a group, and the
+/// entries that it decodes at a time. What it holds of the lists themselves is below 32 KiB.
+pub const TASK_ARRAYS: u64 = 2;
+
 /// A summed graph keeps no event: its pairs are counted in the column `edges`.
 pub(crate) const SUMMED_EVENTS: FormatError =
     FormatError::Invalid("an events section in a graph that sums its duplicates");
@@ -346,9 +350,9 @@ fn read_whole<'f, S: ByteSource>(
 /// `.events` section and its parse, the group starts and leaves, and for each task that
 /// runs the bytes of a group and the lists that it decodes at a time. `longest` bounds the
 /// longest lists, one per thread, in any order; a list is also at most `nodes` long. A
-/// task's four buffers hold whole pages as `rounding` says. A build
-/// checks it before any work, with its other steps. The column digests come after the
-/// lists and are not counted here ([`compute`]).
+/// task's buffers hold whole pages as `rounding` says: a plan made before the pages are known
+/// adds a page for each of [`TASK_ARRAYS`]. A build checks it before any work, with its other
+/// steps. The column digests come after the lists and are not counted here ([`compute`]).
 #[must_use]
 pub fn pass_bytes(
     nodes: u64,
@@ -371,10 +375,9 @@ pub fn pass_bytes(
         let group = (u64::from(GROUP) + list).min(entries);
         let decoded = Batch::entries_for(to_usize(list.max(widen(DECODED)).min(entries)));
         let lists = usize_of(u32::try_from(nodes).unwrap_or(LISTS).min(LISTS));
-        window_bytes_bound(group)
-            .min(data_bytes)
-            .saturating_add(rounding.most(1))
-            .saturating_add(scan::batch_bytes(decoded, lists, rounding))
+        rounding
+            .block(window_bytes_bound(group).min(data_bytes))
+            .saturating_add(Batch::held_for(decoded, lists, rounding))
     };
     let mut longest = longest.to_vec();
     longest.sort_unstable_by(|a, b| b.cmp(a));

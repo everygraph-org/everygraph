@@ -12,10 +12,11 @@
 
 use crate::support;
 
+use std::alloc::Global;
 use std::sync::Arc;
 
-use everygraph_core::{Budget, ByteSource, Memory, MemorySource, Rounding};
-use everygraph_format::adjacency::lines::{AdjacencyIndex, index_bytes_bound};
+use everygraph_core::{Budget, ByteSource, Memory, MemorySource, Pages, Rounding};
+use everygraph_format::adjacency::lines::{AdjacencyIndex, ListWriter, index_bytes_bound};
 use everygraph_format::columns::{
     Bits, CodeWidth, ColumnLayout, ColumnReader, ColumnSpec, ColumnType, ColumnWriter, Dictionary,
     MAX_LAYOUT_BYTES, SectionNames, Values, write_column,
@@ -23,13 +24,19 @@ use everygraph_format::columns::{
 use everygraph_format::container::{
     ColumnDigest, Container, GraphIdentity, Kind, Provenance, Writer, compact,
 };
-use everygraph_format::identity::{Digests, GROUP, compute, pass_bytes, seal};
+use everygraph_format::identity::{Digests, GROUP, TASK_ARRAYS, compute, pass_bytes, seal};
 use everygraph_format::verify::{Depth, verify};
 use everygraph_oracle::rng::SplitMix64;
 use proptest::prelude::*;
 use support::{Unmapped, add_with_events, streamed};
 
 type Mem = MemorySource<Vec<u8>>;
+
+/// The heap, whose large blocks hold whole pages, as the maps of a native build do.
+const WHOLE_PAGES: Pages = Pages::new("whole pages", &Global).with_rounding(|| Rounding {
+    from: 1 << 17,
+    page: 1 << 12,
+});
 
 /// A graph as lists of (neighbour, events), each list strictly increasing.
 type Lists = Vec<Vec<(u32, u64)>>;
@@ -195,6 +202,79 @@ fn the_pass_holds_at_most_its_bound() {
         }
         assert_eq!(budget.used(), 0, "{family}");
     }
+}
+
+/// The data that is read for a group is its own lists and the short lists of the line where it
+/// starts, which can lie between their records and the next: the bound counts them, and no more
+/// than that.
+#[test]
+fn the_bound_counts_the_short_lists_before_a_group() {
+    // Lists of 15 neighbours fill the lines up to a line that ends at entry 2^16 but for its
+    // last node: the second group starts there, a list of 17. Lists of 17 are the rest of that
+    // group. The neighbours are 2^23 nodes away and more, so that each takes 4 bytes; those of
+    // the second group are past the last node, where the pass stops, with its bytes read.
+    let (far, first) = (1_u32 << 23, 91 * 48 + 47_u32);
+    let nodes = far + (1 << 17);
+    let mut writer = ListWriter::new(&Memory::unlimited(), 0).unwrap();
+    let mut data = Vec::new();
+    let mut entries = 0_u64;
+    for v in 0..nodes {
+        let degree = match v {
+            _ if (90 * 48..90 * 48 + 31).contains(&v) => 1,
+            _ if (90 * 48..91 * 48).contains(&v) => 0,
+            _ if v < first => 15,
+            _ if v < first + 4000 => 17,
+            _ => 0,
+        };
+        assert_eq!(entries == u64::from(GROUP), v == first && degree > 0);
+        entries += u64::from(degree);
+        let gap = if degree == 17 { (1 << 24) + 1 } else { 1 };
+        let list = (0..degree).map(|i| v + far + i * gap);
+        writer.push(list, &mut data).unwrap();
+    }
+    let index = writer.finish(false, &mut data).unwrap();
+    let unused = index_bytes_bound(nodes.into(), entries) - index.heap_bytes();
+    let mut w = Writer::create(Mem::default()).unwrap();
+    for (name, kind, bytes) in [
+        (
+            "adjacency.out.index",
+            Kind::ADJACENCY_INDEX,
+            index.as_bytes(),
+        ),
+        ("adjacency.out.data", Kind::ADJACENCY_DATA, &data),
+    ] {
+        w.add_section(name, kind, bytes, None).unwrap();
+    }
+    let bound = |rounding| {
+        let (nodes, data) = (nodes.into(), data.len() as u64);
+        pass_bytes(nodes, entries, data, None, &[17], rounding) - unused
+    };
+    for pages in [Pages::HEAP, WHOLE_PAGES] {
+        let budget = Arc::new(Budget::new(u64::MAX).with_pages(pages));
+        let memory = Memory::from(Arc::clone(&budget));
+        compute(&Unmapped(w.sink()), w.entries(), (true, false), &memory).unwrap_err();
+        let (peak, bound) = (budget.peak(), bound(pages.rounding()));
+        assert!(
+            peak <= bound && bound < peak + 16,
+            "{peak} B against {bound} B"
+        );
+    }
+}
+
+/// A plan made before the pages are known adds a page for each of the [`TASK_ARRAYS`] of a task:
+/// no less than its buffers are rounded up by, whatever the longest list, and not a page more.
+#[test]
+fn the_arrays_of_a_task_are_those_of_whole_pages() {
+    let pages = WHOLE_PAGES.rounding();
+    let bound = |longest, rounding| {
+        let (nodes, entries, data) = (1 << 20, 1 << 26, 1 << 28);
+        pass_bytes(nodes, entries, data, None, &[longest], rounding)
+    };
+    let added = (40_000..40_000 + 2 * pages.page)
+        .map(|longest| bound(longest, pages) - bound(longest, Rounding::NONE))
+        .max();
+    let (least, most) = (pages.most(TASK_ARRAYS - 1), pages.most(TASK_ARRAYS));
+    assert!((least + 1..=most).contains(&added.unwrap()), "{added:?}");
 }
 
 /// Two hubs in one task: both of its buffers grow once more for the second, and the old

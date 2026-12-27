@@ -197,7 +197,7 @@ pub struct ListWriter {
     table: SegVec<[u8; 4]>,
     open: Open,
     /// Holds `open` and `head`.
-    _held: Reservation,
+    held: Reservation,
 }
 
 impl ListWriter {
@@ -218,7 +218,7 @@ impl ListWriter {
             lines: SegVec::new(memory, PURPOSE),
             table: SegVec::new(memory, PURPOSE),
             open: Open::new(),
-            _held: held,
+            held,
         })
     }
 
@@ -404,6 +404,12 @@ impl ListWriter {
     #[must_use]
     pub fn lists(&self) -> u32 {
         self.next - self.first
+    }
+
+    /// Bytes that it holds ([`bytes_for`](Self::bytes_for)).
+    #[must_use]
+    pub const fn reserved_bytes(&self) -> u64 {
+        self.lines.reserved_bytes() + self.table.reserved_bytes() + self.held.bytes()
     }
 
     /// Gives the last bytes of the data, and makes the index, with flag bit 1 set when `events`

@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{Budget, ByteSource, Memory, MemorySource, ReadError, par};
 use everygraph_format::adjacency::encode_events;
@@ -1131,6 +1132,127 @@ fn the_in_lists_of_a_graph_of_many_groups_are_counted_again() {
             format!("its {what} differ from the lists")
         );
     }
+    // The counts of the lists, and those that the section holds beside them.
+    let budget = Arc::new(Budget::new(u64::MAX));
+    let file = MemorySource::new(sound);
+    verify(&file, Depth::Deep, &Memory::from(Arc::clone(&budget))).unwrap();
+    let held = budget.report().purposes;
+    let counts = STATS_HEAP_BYTES + DegreeProfile::heap_bytes_for(n);
+    let checking = held.iter().find(|p| p.purpose == "verify").unwrap();
+    assert_eq!(checking.peak, counts as u64, "{held:?}");
+}
+
+/// A file whose data part reads as `then` from its read `after` on.
+struct Changing<'a> {
+    file: &'a [u8],
+    data: u64,
+    then: &'a [u8],
+    after: u64,
+    reads: AtomicU64,
+}
+
+impl ByteSource for Changing<'_> {
+    fn len(&self) -> u64 {
+        self.file.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        MemorySource::new(self.file).read_at(offset, buf)?;
+        if offset == self.data && buf.len() == self.then.len() {
+            if self.reads.fetch_add(1, Ordering::Relaxed) >= self.after {
+                buf.copy_from_slice(self.then);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `verify --deep` reads the lists again to count the in-lists. A list that is another one
+/// then, though it still decodes, is a problem of the data section that names its node: a
+/// target past the nodes, at the end of the list or in its middle, or a pair twice.
+#[test]
+fn a_list_that_changes_while_it_is_checked_is_a_problem() {
+    // A record of 16 words: 4 control bytes, then each word in 1, 2 or 4 bytes.
+    let record = |words: [u32; 16]| {
+        let (mut control, mut data) = ([0_u8; 4], Vec::new());
+        for (i, word) in words.into_iter().enumerate() {
+            let len = word.to_le_bytes().iter().rposition(|&b| b > 0).unwrap_or(0) + 1;
+            control[i / 4] |= u8::try_from((len - 1) << (2 * (i % 4))).unwrap();
+            data.extend_from_slice(&word.to_le_bytes()[..len]);
+        }
+        [&control[..], &data].concat()
+    };
+    let words = |first: &[u32]| {
+        let mut words = [0; 16];
+        words[..first.len()].copy_from_slice(first);
+        record(words)
+    };
+    // The list of node 0: 0, 300, 600, 900, and the 12 after it.
+    let mut lists = vec![Vec::new(); 1000];
+    lists[0] = [0, 300, 600].into_iter().chain(900..913).collect();
+    let bytes = stats_file(&lists, "true", |_| {});
+    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+    let data = file.get("adjacency.out.data").unwrap().offset;
+    let sound = words(&[0, 299, 299, 299]);
+    let at = usize::try_from(data).unwrap();
+    assert_eq!(bytes[at..at + sound.len()], sound);
+    let run = |then: &[u8], after| {
+        let source = Changing {
+            file: &bytes,
+            data,
+            then,
+            after,
+            reads: AtomicU64::new(0),
+        };
+        let report = verify(&source, Depth::Deep, &Memory::unlimited()).unwrap();
+        (report, source.reads.into_inner())
+    };
+    let (report, reads) = run(&sound, 0);
+    assert!(report.is_intact() && reads > 1, "{reads} reads: {report:?}");
+    for (what, then) in [
+        ("1,000 at its end", words(&[0, 299, 299, 387])),
+        (
+            "1,024 in its middle",
+            words(&[0, 255, 255, 255, 255, 0_u32.wrapping_sub(1001)]),
+        ),
+        ("0 twice", words(&[0, u32::MAX])),
+    ] {
+        assert_eq!(then.len(), sound.len(), "{what}");
+        let (report, _) = run(&then, reads - 1);
+        assert!(report.unchecked.is_empty(), "{what}: {report:?}");
+        let [problem] = &report.problems[..] else {
+            panic!("{what}: {:?}", report.problems)
+        };
+        assert_eq!(
+            (problem.section.as_deref(), &*problem.what),
+            (
+                Some("adjacency.out.data"),
+                "node 0: its list changed while it was checked"
+            ),
+            "{what}"
+        );
+    }
+}
+
+/// A damaged index is found by its hash. What is wrong in its structure is a second problem,
+/// and where the structure is whole, as with one neighbour changed, there is none: the hash
+/// is not told twice.
+#[test]
+fn a_damaged_index_whose_structure_is_whole_is_one_problem() {
+    let sound = graph(&triangle(), UNDIRECTED);
+    let file = Container::open(MemorySource::new(&sound[..])).unwrap();
+    let index = file.get("adjacency.out.index").unwrap();
+    let whole = (index.offset..index.offset + index.len).filter(|&byte| {
+        let mut damaged = sound.clone();
+        damaged[usize::try_from(byte).unwrap()] ^= 1;
+        let found = problems(&damaged);
+        assert_eq!(found[0].what, "its bytes do not match its hash");
+        for problem in &found {
+            assert_eq!(problem.section.as_deref(), Some("adjacency.out.index"));
+        }
+        found.len() == 1
+    });
+    assert!(whole.count() > 0);
 }
 
 /// `verify --deep` counts every field of a `.stats` section again, the in-lists' size

@@ -4,7 +4,7 @@
 
 use std::alloc::Allocator;
 
-use everygraph_core::{NodeId, Pages, index as to_usize, widen};
+use everygraph_core::{NodeId, Pages, Rounding, index as to_usize, widen};
 
 #[cfg(doc)]
 use super::Adjacency;
@@ -79,6 +79,16 @@ impl Batch {
     #[must_use]
     pub const fn bytes_for(entries: usize, lists: usize) -> usize {
         entries * size_of::<u32>() + lists * (size_of::<u64>() + size_of::<Head>())
+    }
+
+    /// [`bytes_for`](Self::bytes_for), where each of its buffers holds whole pages as
+    /// `rounding` says.
+    #[must_use]
+    pub fn held_for(entries: usize, lists: usize, rounding: Rounding) -> u64 {
+        let block = |bytes: usize| rounding.block(widen(bytes));
+        block(entries * size_of::<u32>())
+            + block(lists * size_of::<u64>())
+            + block(lists * size_of::<Head>())
     }
 
     /// Entries and lists the batch has room for without allocating.
