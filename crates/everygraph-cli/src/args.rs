@@ -232,6 +232,9 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Result<Command, u8>, Failure> {
             if let Some(common) = command.common_mut().filter(|c| c.memory.is_none()) {
                 common.memory = environment()?;
             }
+            if let Command::Ingest(asked) = &command {
+                asked.unit_of_a_time()?;
+            }
             Ok(Ok(command))
         }
         Err(e) => match e.kind() {
@@ -371,6 +374,10 @@ mod tests {
             (
                 &["ingest", "a.txt", "--duplicates", "some"],
                 "--duplicates takes events or collapse or sum, not some.",
+            ),
+            (
+                &["ingest", "a.txt", "--time-unit", "ms"],
+                "--time-unit is the unit of a time column: name it with --time.",
             ),
             (
                 &["ingest", "a.txt", "--memory", "8 parsecs"],

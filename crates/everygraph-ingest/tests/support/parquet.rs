@@ -275,6 +275,7 @@ impl Table {
 pub enum Values {
     Int64(Vec<i64>),
     Int32(Vec<i32>),
+    Float(Vec<f32>),
     Double(Vec<f64>),
     /// Each value as the three little-endian words of an `INT96`.
     Int96(Vec<[u32; 3]>),
@@ -295,6 +296,9 @@ pub fn columns(schema: &str, columns: &[Values]) -> Vec<u8> {
                     w.write_batch(v, None, None).unwrap();
                 }
                 (ColumnWriter::Int32ColumnWriter(w), Values::Int32(v)) => {
+                    w.write_batch(v, None, None).unwrap();
+                }
+                (ColumnWriter::FloatColumnWriter(w), Values::Float(v)) => {
                     w.write_batch(v, None, None).unwrap();
                 }
                 (ColumnWriter::DoubleColumnWriter(w), Values::Double(v)) => {
@@ -470,7 +474,7 @@ impl Crafted {
             footer_len: None,
             declared_groups: None,
             groups: 1,
-            columns: 1,
+            columns: 2,
         }
     }
 

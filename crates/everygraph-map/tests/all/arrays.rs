@@ -381,8 +381,10 @@ fn the_check_reserves_its_memory_before_it_reads() {
     };
     let needed = refusal(0);
     // The figures of § 9, for 3,001 regions, 3,000 of them of one parent, and 3,000 nodes, and
-    // chunks of 1,024 values of 8 bytes, before the rounding of each block.
-    let least = 128 * 3_001 + 20 * 3_000 + 3_000 / 8 + 128 * 3_000 + 11 * 8 * 1_024;
+    // chunks of 1,024 values of 8 bytes, before the rounding of each block. A child takes 4
+    // bytes less where a `u64` is aligned to 4.
+    let child = if align_of::<u64>() == 4 { 124 } else { 128 };
+    let least = 128 * 3_001 + 20 * 3_000 + 3_000 / 8 + child * 3_000 + 11 * 8 * 1_024;
     assert!(
         (least..least + 8 * 4096).contains(&needed),
         "{needed} against {least}"

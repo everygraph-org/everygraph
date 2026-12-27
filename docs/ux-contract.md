@@ -283,7 +283,7 @@ In a terminal the space between a number and its unit is an ordinary space.
 | `operation`, `parameters`, `call` | What was asked, with every default resolved; the call and the command that reproduce it. | — |
 | `input` | For an operation that reads a file: path, size, format, compression, rows. | headline |
 | `graph` | For an operation on a graph: path, size, nodes, edges, direction; and `hints`, the counts that only the file's kept results give, each with the result it came from, or `null` when no kept result gives it: the nodes of the largest component and their share, and the levels of a breadth-first search (its hops and one; a search cut by `max_hops` gives none). | headline |
-| `detected` | What was understood from the input: identifier type and distinct count; direction and where it came from (the caller, the column names, the default); how repeated edges and self-loops are treated; each column and its role. | `ids`, `edges`, `columns` |
+| `detected` | What was understood from the input: identifier type and distinct count; direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; whether two columns that may be two types of node are read as one set; each column and its role, the first 100 of those that are not read included; the comments at the head that were passed over. | `ids`, `edges`, `nodes`, `columns`, `comments` |
 | `machine` | Physical cores and hardware threads; memory installed and free, and a container limit if there is one; free disk. | `machine` |
 | `budget` | The memory budget and where it came from (the argument, the environment, the default); threads. | `budget` |
 | `regime` | How the operation will run, as one of four names, and the reason with its arithmetic; the read mode and the resident share. | `plan`; `reads` in `explain` |
@@ -464,7 +464,8 @@ The plan is at most four blocks, in this order, separated by one empty line.
 
 1. **Headline.** The file's name in bold, its size, its rows or its nodes and edges.
 2. **Summary** — only for an operation that reads an input the engine has not seen
-   (`ingest`, `eg.read`), and then always (P-3): `ids`, `edges`, `columns`.
+   (`ingest`, `eg.read`), and then always (P-3): `ids`, `edges`,
+   `columns`, and where they have something to say `nodes` and `comments`.
 3. **Plan block** — when the operation is long, always these four lines: `machine`,
    `budget`, `plan`, `needs`.
 4. **Then** the progress lines (§ 4) for a run, or the two lines `phases` and `result`
@@ -491,9 +492,11 @@ Rules for the lines:
 | Line | Content, in order | Variants |
 |---|---|---|
 | headline | name · size · rows | `~1.83 B rows` when the count is sampled (a text file); for a graph: name · size · nodes · edges |
-| `ids` | kind of identifier (width) · distinct count | kinds: `integers`, `hex addresses (20 bytes)`, `text`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)` for decimal integers that no 64-bit integer type holds together |
-| `edges` | direction · repeated edges · self-loops | repeated edges `duplicates kept as events`, `duplicates collapsed` or `duplicates summed`, for the options `duplicates="events"`, `"collapse"`, `"sum"` (#36); `self-loops dropped` or `self-loops kept`; `directed (from the column names)` or `undirected (the column names give no direction)` when the caller did not say; a second line, aligned with the first value, when one does not fit |
-| `columns` | each used column `name → role` · `ignored:` the rest | `a → source · b → target` first when they were detected rather than given; more than three ignored columns are counted: `ignored: 12 columns` |
+| `ids` | kind of identifier (width) · distinct count | kinds: `integers`, `hex addresses (20 bytes)`, `text`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)` for decimal integers that no 64-bit integer type holds together; `text (00100 starts with a zero: as an integer it would be 100)` |
+| `nodes` | `one set: user 1 and film 1 are the same node` | only when the names of the two columns are no known pair of a direction and the identifiers are integers or text, which two types of node may share; without a header `one set: 1 in column 1 and 1 in column 2 are the same node` |
+| `edges` | direction · repeated edges · self-loops | repeated edges `duplicates kept as events`, `duplicates collapsed` or `duplicates summed`, for the options `duplicates="events"`, `"collapse"`, `"sum"` (#36); `self-loops dropped` or `self-loops kept`; `directed (from the column names)` or `undirected (the column names give no direction)` when the caller did not say; `directed (from the comment # Directed graph)`, `undirected (from the comment % sym)` when a comment at the head of the file says it; a second line, aligned with the first value, when one does not fit |
+| `columns` | each used column `name → role` · `ignored:` the rest | `a → source · b → target` first when they were detected rather than given; more than three ignored columns are counted: `ignored: 12 columns`; without a header the names are `column 3`; a time has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)` (in Python `time_unit="ms"`); as many as fit on a line, the next under the first |
+| `comments` | `4 lines at the head, the first: ` and the start of that line, cut with `…` | only when lines at the head were passed over; a second line, `if they are rows: --no-comments` (in Python `comments=False`), when one of them has as many fields as the first row and no blank after its `#` or `%` |
 | `machine` | physical cores · memory installed (free) · free disk where scratch and output go | `(8.0 GB allowed by the container)` in place of the free figure when a limit is lower; a figure the platform does not report is left out, never shown as 0 |
 | `budget` | size `memory` (where it came from) | `(default)`, `(--memory)`, `(memory=)`, `(EVERYGRAPH_MEMORY)`, `(set when the graph was opened)` for a default given to `eg.read` or `eg.open` (origin `graph`); when the budget is more than is free now (P-17), a second line aligned with the value: `more than the 16 GB free now: the system may swap`; at the default of a system that reports no memory figure (P-11), the second line `the smallest that fits: the system reports no memory figure`; at a default of 0 because less than the process's reserve is free (P-11), the second line `the 30 MB free now is less than the process's reserve` |
 | `plan` | regime `—` reason | § 3.2; a line past 80 columns breaks between clauses, after a `,` or a `;`, and goes on under the value (E16, E17 of `design/preview/explain.md`) |
@@ -1338,17 +1341,42 @@ result document of `docs/api-sketch.md` § 5.3:
     "detected": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["ids", "edges", "columns"],
+      "required": ["ids", "edges", "nodes", "columns", "comments"],
       "properties": {
         "ids": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "distinct"],
+          "required": ["kind", "note", "distinct"],
           "properties": {
             "kind": {"enum": ["integer", "hex", "text"]},
             "width_bytes": {"type": ["integer", "null"]},
             "noun": {"type": "string"},
+            "note": {"type": ["string", "null"]},
             "distinct": {"$ref": "#/$defs/estimate"}
+          }
+        },
+        "nodes": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["types", "columns"],
+          "properties": {
+            "types": {"type": "null"},
+            "columns": {
+              "type": "array",
+              "items": {"type": "string"},
+              "minItems": 2,
+              "maxItems": 2
+            }
+          }
+        },
+        "comments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["lines", "first", "may_be_rows"],
+          "properties": {
+            "lines": {"$ref": "#/$defs/count"},
+            "first": {"type": ["string", "null"]},
+            "may_be_rows": {"type": "boolean"}
           }
         },
         "edges": {
@@ -1357,7 +1385,9 @@ result document of `docs/api-sketch.md` § 5.3:
           "required": ["directed", "directed_from", "duplicates", "self_loops"],
           "properties": {
             "directed": {"type": "boolean"},
-            "directed_from": {"enum": ["caller", "column names", "default"]},
+            "directed_from": {
+              "enum": ["caller", "comment", "column names", "default"]
+            },
             "duplicates": {
               "enum": ["kept as events", "collapsed", "summed"]
             },
@@ -1671,6 +1701,7 @@ and three of the four phases are left out here, not in the real output):
   "detected": {
     "ids": {
       "kind": "hex", "width_bytes": 20, "noun": "addresses",
+      "note": null,
       "distinct": {
         "value": 212400000, "low": 201800000, "high": 223000000,
         "basis": "sampled"
@@ -1680,9 +1711,11 @@ and three of the four phases are left out here, not in the real output):
       "directed": true, "directed_from": "caller",
       "duplicates": "kept as events", "self_loops": "dropped"
     },
+    "nodes": null,
     "columns": [
       {"name": "value", "role": "weight", "type": "decimal"}
-    ]
+    ],
+    "comments": {"lines": 0, "first": null, "may_be_rows": false}
   },
   "machine": {
     "cores": 16, "hardware_threads": 32,
@@ -1903,8 +1936,8 @@ When the last phase finishes, the result block follows after one empty line:
   record, and the result follows on its own channel (§ 2.1).
 - **G-12** `dropped:` follows when rows of the input did not become edges, with the
   exact count of each kind. It is left out when nothing was dropped. The kinds, in
-  this order, joined by ` · `: `N self-loops` (`self_loops="drop"`, key
-  `dropped.self_loops`) and `N duplicates` (`duplicates="collapse"`, the repeated
+  this order, joined by ` · `: `N invalid rows` (`skip_invalid=True`, key
+  `dropped.rejected`), `N self-loops` (`self_loops="drop"`, key `dropped.self_loops`) and `N duplicates` (`duplicates="collapse"`, the repeated
   rows dropped, key `dropped.duplicates`). Under `duplicates="sum"` the repeated rows
   are not dropped but merged into their pair's edge: a line `merged:` follows
   `dropped:` (or takes its place) with `N duplicates, summed into their pairs` (key
@@ -1923,6 +1956,17 @@ When the last phase finishes, the result block follows after one empty line:
   merged: 225,846,708 duplicates, summed into their pairs
   next: everygraph map transfers.eg
 ```
+
+- **G-22** What the read changed or cannot show follows, a line each, only when its count
+  is not 0 (D7 of `design/preview/own-data.md`). Nothing is refused for it.
+
+  | Line | Key |
+  |---|---|
+  | `ids: 12 start with a zero and were read as the integers without it` (`--ids uint64` or `int64`) | `counts.leading_zeros` |
+  | `weights: 1,204 of value are above 2^53 in size and were rounded to the nearest number` | `counts.rounded_weights` |
+  | `times: 12 of when have a digit beyond a microsecond, which was not kept` (a nanosecond with `--time-unit ns`) | `counts.truncated_times` |
+  | `names: 12 are not UTF-8, the first at line 48; to convert: iconv -f LATIN1 -t UTF-8 FILE > NEW` (for a compressed file `gunzip -c < FILE \| iconv -f LATIN1 -t UTF-8 > NEW`, `zstd -d -c < FILE \| …`: its first bytes say so, not its name) | `counts.not_utf8` |
+
 - **G-13** At most two hints follow, each a label and something that can be run, the
   runnable part in bold: `next:` on the command line; in Python the hint is a call
   (`reopen later: eg.open("transfers.eg")`). A hint is never a sentence of advice.
@@ -2085,8 +2129,8 @@ and, by kind:
 | | `ways_forward` | array | ways, as in § 6.1 |
 | | `continuing` | string or null | what happens now |
 | `result` | `output` | object | `path`, `kind`, `bytes` |
-| | `counts` | object | exact counts: `nodes`, `edges`, `rows`, `merged` (G-12), … |
-| | `dropped` | object | exact counts by kind: `self_loops`, `duplicates` (G-12) |
+| | `counts` | object | exact counts: `nodes`, `edges`, `rows`, `merged` (G-12), and those of the lines under the result (G-22): `comments`, `leading_zeros`, `rounded_weights`, `truncated_times`, `not_utf8`, … |
+| | `dropped` | object | exact counts by kind: `rejected`, `self_loops`, `duplicates` (G-12) |
 | | `elapsed_seconds`, `peak_memory_bytes`, `scratch_bytes` | number | the actual figures |
 | | `estimate_error` | object | for each of the three estimates, `relative` (number or null) and `absolute`; the peak's two figures are those of the operation's own budget (P-9), not `peak_memory_bytes` against the plan's estimate |
 | | `measured` | object | the `measured` part of the plan (P-20) |
@@ -2786,7 +2830,10 @@ Three patterns, and no others.
   starting at column 29; a different command is shown in full; a way that is not a
   command is a short phrase. A consequence too long for its line breaks between
   clauses, after a `,` or a `;`, when each clause fits, else between words, and goes on
-  under itself (E18 of `design/preview/explain.md`).
+  under itself (E18 of `design/preview/explain.md`). A command, here and in every other
+  text, can be pasted: a name is one word of the shell, quoted where it needs it, a path
+  that starts with `-` is `./-…`, a value that does is `--weight=-w`, and a name with a
+  control character is `$'…'`, which bash, zsh and ksh read.
 - **M-3** In Python the same error is an exception. The class name stands where the
   headline stands, the ways forward are calls, and `str()` of the exception is the whole
   text, so a log or a traceback carries everything:
@@ -3194,7 +3241,7 @@ in `docs/api-sketch.md` § 2.7):
 |---|---|
 | `InsufficientBudget` | `Not enough memory for this step.` |
 | `InsufficientDisk` | `Not enough disk space for this step.` |
-| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.` (or the one thing that is wrong); for a weight column that cannot be used, `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`) |
+| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit` (D3 and D6 of `design/preview/own-data.md`); for a weight column that cannot be used, `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`) |
 | `InvalidExpression` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |
@@ -3226,6 +3273,7 @@ $ everygraph ingest transfers.csv --source from --target to --weight value
   Ways forward:
     correct those 2 lines, then run the same command again
     or leave out --weight value: line 1204877310 is then a valid edge
+    --skip-invalid          leave them out: the graph has 2 rows fewer
 
 Nothing was written.
 ```
@@ -3235,7 +3283,18 @@ Nothing was written.
   exact. At most 10 problems are shown (*placeholder*), then `and 1,204 more`.
   Where every invalid row has an identifier that starts with a zero, the file is right
   and its column is not of integers: the headline, the lines and the way (`--ids string`)
-  are those of U1 of `design/preview/first-use.md`.
+  are those of U1 of `design/preview/first-use.md`. `--skip-invalid`
+  (`skip_invalid=True`) leaves the invalid rows out and counts them (G-12). It is not a
+  way where fewer than 1 row in 10 is valid, nor in a file without a header whose rows
+  differ in length: what is left would be another graph. That file gets `or, if each line
+  is a node and its neighbours: write one edge in each row`. The other ways follow what is
+  wrong: `--ids int64` for negative integers, `--ids string` for what is no integer or
+  does not fit, `--time-unit s` for a time with a fraction, the column left out for a
+  weight or a time that is none, a time with its unit. Each is the read that was asked for
+  with one change, and in Python the whole call, `memory=` and `overwrite=` included. It is
+  offered only where that read, tried on the first lines, has the same source, target and
+  header, and says that a line is then a valid edge only where nothing else in it is wrong.
+  An identifier longer than 65,536 bytes is said to be that, and `--ids string` is no way.
 - **M-7** A way forward that changes the meaning of the data is offered only with its
   consequence stated (`line 1204877310 is then a valid edge`).
 
@@ -3460,6 +3519,7 @@ on an idle machine (`docs/WORKER.md` § 1).
 | P-19, P-20 | The plan schema has no key in seconds outside `measured`, and a lint over the message catalogue finds no duration in a plan, dry-run or `explain` text before a run. A run with a fake clock and fake read counters fills `measured` with the rates the counters give (`crates/everygraph-engine/tests/measured.rs`), and a forced change at a pass boundary appears in `measured.changes` with its pass. | #423 (measured rates), #424, #464 (python core) |
 | G-1, G-2 | Every phase name in the registry matches `^[a-z]{1,11}$`; every operation's emitted phases equal its plan's. | #45 |
 | G-5 – G-9 | Property tests on recorded streams: percentages never decrease and never reach 100 before the final event; no `eta_seconds` before the thresholds of G-7; none when `total` is null; a final event's detail contains no `~`. | #1028 (a stop's cause and bound) |
+| G-22 | A file with one of each: the lines on each surface and the counts in the file document, the `result` event and `info` (`a_file_is_read_and_refused_in_the_words_of_the_previews`, `what_a_read_left_out_is_kept_with_its_graph`, `test_a_table_is_read_in_the_same_words_on_both_surfaces`). | #632 |
 | G-21 | In every phase of every entry of the registry, a `done` is between its start and its end: the count that a run shows while it calculates is stopped inside each phase and read there. In the recorded streams `done` never goes down, in the unit of the phase, and reaches the total before the final event. A writing or checking phase counts in its own unit: the rows of `--out` and `export` and the bytes of `compact`, as they are written. | #719; the phases of an ingest: #1022 |
 | G-10 | A fake clock drives 1,000 updates in one second; the renderer emits at most 4 redraws, and one when a second passes with no update. | #1028 |
 | G-18, G-19, C-6 | A callback that raises on its third call: the exception propagates, a `stopped` event with reason `exception` precedes it, and the conditions of C-2 and C-3 hold. `signal.getsignal` returns the same handlers before, during and after a long call. `_thread.interrupt_main()` during a call yields the stop block and a plain `KeyboardInterrupt`, after which the graph object still answers a query. Every event's `job` is the first 16 digits of the fingerprint the manifest records, the same in every event of the run and in a second run of the same job. | #719 |
@@ -3675,6 +3735,5 @@ the tile builder, #69) are written in those issues.
 | `terminal.html` still describes seven colour instructions and keeps blue "until that is decided"; `SPEC.md` has decided. It also still shows "a fifth of free RAM", "groups", `--precision low`, `/tmp/everygraph-7c1e`, `rm -r`, and a `map` result line without its time (§ 9, items 2, 14 – 18). | `design/preview/style/terminal.html` | #292 (previews follow contract) |
 | The previews still print predicted times (`estimate  3 min 40 s`, `about 2 min`), `NVMe` on the `machine` line and `half of free RAM` (§ 9, items 2, 29, 30). | `design/preview/` | #292, with a `design/DECISIONS.md` row from #424 |
 | `notebook.html` uses `budget=10_000` for `khop` (now `limit=`), "start over" on interruption, bullets in the exception text, "cut short" for display, "groups" in the step table and `precision="low"` in the error card. | `design/preview/style/notebook.html` | #292, #76 |
-| The text reader of #32 can skip invalid rows and count them (`OnInvalid::Skip`), but no public option exposes it, and the option has no approved name. If it is added (`--skip-invalid` is the obvious one), it becomes a third way forward in the invalid-input error and a `dropped:` kind in the result block. | § 6.1 | a preview, then #81 and #247 |
 | A phase that lasts hours prints nothing in a job log until it ends (the approved piped form has no heartbeat). | § 4.5 | #247 |
 | No command lists or removes scratch left by stopped runs; the stop block's `discard:` line and the `old-scratch` warning (R-10) are the only pointers. `everygraph doctor` could list them. | § 5.3 | #247 |

@@ -396,6 +396,11 @@ fn compact_reclaims_what_replaced_commits_left_and_keeps_every_result() {
     let info = |file: &str| document(&run(&dir, &["info", file, "--json"]));
     let before = info("g.eg");
     assert!(before["reclaimable_bytes"].as_u64().unwrap() > 0);
+    // The next step can be pasted, whatever the name.
+    std::fs::copy(dir.join("g.eg"), dir.join("my g.eg")).unwrap();
+    let next = "next: everygraph compact 'my g.eg'\n";
+    let said = stdout(&run(&dir, &["info", "my g.eg"]));
+    assert!(said.ends_with(next), "{said}");
     let original = std::fs::read(dir.join("g.eg")).unwrap();
 
     // With --out, the file is not changed.
@@ -842,34 +847,34 @@ fn a_file_that_is_not_a_graph_is_named_with_the_way_that_fits() {
     use everygraph_format::container::{Container, Kind, Writer};
 
     let dir = graph("commands", "not-a-graph");
-    std::fs::write(dir.join("edges.txt"), EDGES).unwrap();
-    std::fs::write(dir.join("notes.eg"), "not a graph").unwrap();
+    std::fs::write(dir.join("my edges.txt"), EDGES).unwrap();
+    std::fs::write(dir.join("my notes.eg"), "not a graph").unwrap();
     let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
     w.add_section("notes", Kind::COLUMN, b"x", None).unwrap();
     w.commit().unwrap();
-    std::fs::write(dir.join("empty.eg"), w.into_sink().into_inner()).unwrap();
+    std::fs::write(dir.join("my empty.eg"), w.into_sink().into_inner()).unwrap();
     // The graph with the bytes of its out-index overwritten.
     let mut bytes = std::fs::read(dir.join("g.eg")).unwrap();
     let file = Container::open(MemorySource::new(bytes.clone())).unwrap();
     let index = file.get("adjacency.out.index").unwrap();
     let start = usize::try_from(index.offset).unwrap();
     bytes[start..start + usize::try_from(index.len).unwrap()].fill(0xFF);
-    std::fs::write(dir.join("cut.eg"), bytes).unwrap();
+    std::fs::write(dir.join("my cut.eg"), bytes).unwrap();
     let cases = [
         (
-            "edges.txt",
+            "my edges.txt",
             5,
-            "edges.txt is not an Everygraph graph file.",
-            "everygraph ingest edges.txt",
+            "my edges.txt is not an Everygraph graph file.",
+            "everygraph ingest 'my edges.txt'",
         ),
         (
-            "notes.eg",
+            "my notes.eg",
             5,
-            "notes.eg is not an Everygraph graph file.",
-            "everygraph verify notes.eg",
+            "my notes.eg is not an Everygraph graph file.",
+            "everygraph verify 'my notes.eg'",
         ),
-        ("empty.eg", 5, "", "everygraph verify empty.eg"),
-        ("cut.eg", 5, "", "everygraph verify cut.eg"),
+        ("my empty.eg", 5, "", "everygraph verify 'my empty.eg'"),
+        ("my cut.eg", 5, "", "everygraph verify 'my cut.eg'"),
     ];
     for (file, status, message, way) in cases {
         for command in [
@@ -1912,7 +1917,7 @@ fn a_column_name_in_a_way_forward_does_not_control_the_terminal() {
     assert_eq!(out.status.code(), Some(2));
     let text = stderr(&out);
     for said in [
-        r"--weight 'my \u{1b}[31mcol\u{7}'\''s'",
+        r"--weight $'my \x1b[31mcol\x07\'s'",
         r"it has my \u{1b}[31mcol\u{7}'s.",
     ] {
         assert!(flat(&text).contains(said), "{text}");

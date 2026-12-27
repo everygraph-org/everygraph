@@ -15,8 +15,8 @@ use super::memory::held_elsewhere;
 use super::{Message, Way, class};
 use crate::render::Surface;
 use crate::text::{
-    count, counted, parse_size, printable, python_string, rough_size, shell_word, size, size_up,
-    times, to_f64, typed,
+    count, counted, parse_size, printable, python_string, rough_size, size, size_up, times, to_f64,
+    typed,
 };
 
 /// `reason` as a sentence: its first letter capitalized, and a full stop.
@@ -62,26 +62,18 @@ pub enum PythonCall<'a> {
 }
 
 impl PythonCall<'_> {
-    /// How its Python call starts, before the keyword a way adds: `g.pagerank(`,
-    /// `g.bfs(source, `, `eg.read("edges.csv", `.
-    fn prefix(self) -> String {
-        match self {
-            Self::Call(call) => {
-                let mut text = format!("g.{}(", call.name());
-                for given in python(call, &[]) {
-                    text.push_str(&given);
-                    text.push_str(", ");
-                }
-                text
-            }
-            Self::Read(read) => format!("{}, ", read.trim_end_matches(')')),
-        }
-    }
-
     /// The whole call: `g.pagerank()`, `g.bfs(source)`.
     #[must_use]
     pub fn text(self) -> String {
-        format!("{})", self.prefix().trim_end_matches(", "))
+        match self {
+            Self::Call(call) => format!("g.{}({})", call.name(), python(call, &[]).join(", ")),
+            Self::Read(read) => read.to_owned(),
+        }
+    }
+
+    /// The call with the arguments that a way gives, each `name=value`.
+    fn with(self, arguments: &[String]) -> String {
+        (arguments.iter()).fold(self.text(), |call, kw| super::Call(call).with(kw))
     }
 }
 
@@ -177,7 +169,7 @@ pub fn refused_read(
 pub fn refusal(engine: &Value, asked: PythonCall<'_>) -> Value {
     let (message, why) = words(engine);
     let disk = (engine["cause"]["scratch_in_memory"] == true)
-        .then(|| super::memory::on_disk(&format!("{}temp_dir=\"DIR\")", asked.prefix())));
+        .then(|| super::memory::on_disk(&asked.with(&["temp_dir=\"DIR\"".to_owned()])));
     let of_plan = array(&engine["cause"]["ways"]).iter();
     let ways: Vec<Value> = (disk.into_iter())
         .chain(of_plan.map(|w| way(w, asked)))
@@ -554,7 +546,6 @@ pub fn cannot(c: CannotRun) -> &'static str {
 /// `asked`.
 fn way(w: &Value, asked: PythonCall<'_>) -> Way {
     let change = &w["change"];
-    let prefix = asked.prefix();
     let (command, python) = match change["kind"].as_str().unwrap_or_default() {
         "budget" => {
             let memory = change["memory_bytes"].as_u64().map(typed);
@@ -573,7 +564,7 @@ fn way(w: &Value, asked: PythonCall<'_>) -> Way {
             .into_iter()
             .flatten()
             .collect();
-            (command.join(" "), format!("{prefix}{})", python.join(", ")))
+            (command.join(" "), asked.with(&python))
         }
         "machine" => {
             // The figure rounded up as a budget is, written as a size (`84 GB`).
@@ -614,7 +605,7 @@ fn lighter(change: &Value, asked: PythonCall<'_>) -> (String, String) {
     };
     (
         format!("--{} {cli}", parameter.replace('_', "-")),
-        format!("{}{parameter}={py})", asked.prefix()),
+        asked.with(&[format!("{parameter}={py}")]),
     )
 }
 
@@ -649,7 +640,7 @@ fn instead(set: &Value, asked: PythonCall<'_>) -> (String, String) {
             }
             // It can be a name that the graph file holds.
             Value::String(c) => (
-                format!("--{option} {}", printable(&shell_word(c))),
+                crate::text::option(&option, c),
                 Some(format!("{name}={}", python_string(c))),
             ),
             Value::Null => (format!("leave out --{option}"), None),

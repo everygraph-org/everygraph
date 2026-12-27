@@ -43,26 +43,34 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   `tools/start.sh --list` names. At most 6 agents that compile, 4 while a job of the queue
   holds 24 GB or more; no lane is added while less than 12 GB of memory are available, or
   while `some avg300` of `/proc/pressure/cpu` stays above 25 %.
-  - #632 with #282 and #512, draft #1075: the reader is reviewed and corrected; the options,
-    the plan and the words are being written. A whole number in a `FLOAT` column of times
-    stays itself (the last comment of the pull request).
-  - #316, draft #1080: the tables of communities. The hand-out of tasks one at a time in
-    `par.rs` stays only if its times gain: the rule is written before the times, and they are
-    taken on the half of the cores of the long runs (75 minutes, after the running job).
-  - #69: the format 0.1 is in (#1074), with its readers in Rust, Python and TypeScript. The
-    builder is draft #1081, and it makes the maps of five real graphs. The rule of 9/10 stays:
-    it hides ten regions on five graphs (ADR 0043). Its specification of the format 0.2 is
-    pushed (1c0e23720): tiles that show nothing new are left out, labels change at quarters of
-    a zoom, grey is a colour of the file, the closest view is 4 zooms past the tiles. The code,
-    the checkers and the fixtures follow; it also measures names that do not lie on nodes, and
-    2, 3 or 4 zooms for the closest view, for a choice.
-  - #71: `71-the-map-is-drawn` draws the real maps (first view in 0.3 to 0.6 s). Its author
-    commits the reader of 0.2 on the branch of #1081, as was done for #1074; the drawing is a
-    pull request of its own, after it. No branch is pushed yet.
-  - #1049, draft #1078: the format first, then the edge map when #1038 gives back
-    `buckets.rs`, then the builders by path.
-  - #1038, with the two boxes of #838 that need no short list: SSSP and k-core. It takes
-    `crates/everygraph-engine/src/run/mod.rs` by path, for the count of the loops.
+  - #316, draft #1080: the tables of communities are decided: 5 to 31 % less time in every cell,
+    and on Friendster at 16 threads 86 to 88 s against 138 to 150, with less memory and the same
+    result. The hand-out of tasks one at a time in `par.rs` is decided too: BFS on com-livejournal
+    takes 10 to 15 % less time, and the loss of triangles (4 to 6 %) is of today's kernel: with the
+    kernel of #1088 no cell loses. So it is the general rule, and #1080 merges after #1088.
+    Its lane waits for the owner's answer to a permission question.
+  - #69, draft #1081: the builder and the format 0.2. New since the last push, in the worktree
+    and not compiled yet: the rule of the names (`design/DECISIONS.md` on the branch): a name
+    covers no other node, but for that of the first main node of each group, on a filled box.
+    Open: the place of that name, centred or below, chosen on pictures from lane #71.
+  - #71, draft #1086: the drawing (`71-drawing-02`) is reviewed and in its one fix round: a
+    hostile map that stops the page, a cache without a bound, an empty first view on a slow
+    server. It enters #1086 when #1081 is in.
+  - #1049, draft #1078: part 1, the form and its codec, is approved. Part 3 (the builders)
+    starts after the window, since #1075 is in; part 2 (the edge map) when #1088 is.
+  - #1038 with the two boxes of #838 that need no short list, draft #1088: SSSP, k-core,
+    triangles in blocks, strong components. The review has read it and has its experiments
+    ready; the author writes S1 to S4; the constants wait for the window's rows.
+- **The quiet window runs** since 08:26 of 2026-12-27, at most 4 hours: the whole host only
+  measures, and no lane compiles or tests until `scratch/window/window.log` says `done`. The jobs
+  are `scratch/window/jobs/*.sh`; the results are in `lane316/fr.txt` and `window.txt`,
+  `lane-1049/rows.tsv`, `lane1038/window/`. After it the queue goes on by itself: `sizes`, then
+  the mutants of #1075 (`mutants diff ad7b0c3fd`). Then each lane is told to go on.
+- **Two red jobs on c470d6e7c** (#1090, #1091) are the coordinator's, on the branch
+  `red-1090-1091` (written, compiled after the window): on 32 bits a test held every graph of the
+  nightly corpus at once and passed the address space now and then; on Windows a refusal ended with
+  two full stops, and a test did not know the line's width. The Windows job stopped at its first
+  failure: it now shows them all, and the branch has a CI run before its merge.
 - **A merge gate goes before the lanes' work** (`tools/merge.sh`, #1082), and a pull request that
   GitHub would refuse is a `conflict` before the gate.
 - **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): `run` keeps its result
@@ -114,7 +122,7 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **The long-run queue** (`scratch/longrun/results.txt`): the matrix (validation) on
   1942e1eac ended well (#525). The mutants of the day are test gaps, not defects, each a box
   that the lane of the crate does with its first theme: 185 of `mutants diff 6c5e415cc` in
-  #621, #933, #934, #936 and #941, and 148 of `mutants crate everygraph-map` in #944. `sizes`
+  #621, #933, #934, #936 and #941, and 68 of `mutants crate everygraph-map` on 6dfa835ac in #944. `sizes`
   is green.
 - **What dies with a session and is made again by the next:** the scheduled tick (every
   hour while code lanes run) and the waits on the queue (one
@@ -153,10 +161,9 @@ less (#439).
 ## Next
 
 1. **The first themes** are the lanes above. Next, in the lane of the command line, #833 with
-   #837 and then #1079, when the words of #632 are in review: they share the crates of the
-   surfaces.
+   #837 and then #1079, after the window.
 2. **After them, the rest of the list of #450,** with the speed themes in the same lanes
-   (`docs/ROADMAP.md`, "The speed themes"): #1050 after #632 and before #33. Then #1021 with
+   (`docs/ROADMAP.md`, "The speed themes"): #1050 before #33. Then #1021 with
    #1024, #33 with #1022 and #1023, #874, #1025, #852; then #450.
 3. **The first visible map** beside it: #71 (the map is drawn), which compiles no
    Rust and waits for no lane, #1047 after #69 and #316, then #302 (after it #1059, one stored form of every result) and
