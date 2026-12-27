@@ -50,6 +50,8 @@ const AGGREGATE = 2;
 /** Of the arrays of the regions, and of what was found in them. */
 const KEPT_BYTES = 1 << 24;
 const KEPT_REGIONS = 1 << 17;
+/** Chunks that a search for the children of a region reads at once. */
+const PROBES = 3;
 /** A region of more children has no lines: a file could name four thousand million. */
 const MOST_CHILDREN = 1 << 20;
 
@@ -69,7 +71,7 @@ export class Tree {
   }
 
   inside(id: number): Promise<Inside> {
-    return this.#insides.get(String(id), () => this.#read(id), this.#stop);
+    return this.#insides.get(String(id), () => this.#read(id));
   }
 
   /** The nearest drawn region that is this one or around it, 0 for none. */
@@ -89,13 +91,18 @@ export class Tree {
 
   #chunk(array: string, i: number): Promise<Values> {
     const { chunk, count } = this.#source.about.arrays.get(array)!;
-    return this.#chunks.get(`${array} ${i}`, (stop) =>
-      this.#source.values(array, i * chunk, Math.min((i + 1) * chunk, count), stop), this.#stop);
+    // The signal goes to the loads alone: a view asks thousands of times for what is kept, and
+    // with a listener for each, one more costs a look at all of them.
+    return this.#chunks.get(`${array} ${i}`, () =>
+      this.#source.values(array, i * chunk, Math.min((i + 1) * chunk, count), this.#stop));
   }
 
   async #read(id: number): Promise<Inside> {
-    const [region] = (await this.#regions(id, id + 1)) as [Region];
-    const nearest = id === 0 ? null : await this.#nearest(await this.#parent(id));
+    const [[region], nearest] = (await Promise.all([
+      this.#regions(id, id + 1), id === 0 ? null : this.#parent(id).then((parent) => this.#nearest(parent)),
+      // Where its children are, which is needed next.
+      this.#firstIn(id), this.#firstIn(id + 1),
+    ])) as [[Region], Region | null, number, number];
     const inside = { regions: [] as Child[], nodes: [] as [number, number][], holders: [] as Holder[] };
     // The root is not drawn, so nothing fills it.
     await this.#gather(region, id === 0 ? null : region, inside);
@@ -113,8 +120,7 @@ export class Tree {
   async #gather(
     holder: Region, drawn: Region | null, into: { regions: Child[]; nodes: [number, number][]; holders: Holder[] },
   ): Promise<void> {
-    const from = await this.#firstIn(holder.id);
-    const to = await this.#firstIn(holder.id + 1);
+    const [from, to] = await Promise.all([this.#firstIn(holder.id), this.#firstIn(holder.id + 1)]);
     need(to - from <= MOST_CHILDREN, `array regions.parent: region ${holder.id} has more than ${MOST_CHILDREN} children`);
     const children = await this.#regions(from, to);
     into.holders.push({ id: holder.id, from, to });
@@ -150,18 +156,22 @@ export class Tree {
     // A child comes after its parent.
     let [low, high] = [Math.min(id + 1, regions), regions];
     while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      const start = middle - (middle % chunk);
-      const parents = (await this.#chunk("regions.parent", start / chunk)) as Uint32Array;
-      const [from, to] = [Math.max(low, start), Math.min(high, start + parents.length)];
-      if (parents[to - 1 - start]! < id) low = to;
-      else if (parents[from - start]! >= id) high = from;
-      else {
-        [low, high] = [from, to];
-        while (low < high) {
-          const at = Math.floor((low + high) / 2);
-          if (parents[at - start]! < id) low = at + 1;
-          else high = at;
+      // Several chunks at once: a server takes longer to answer than to send them.
+      const [first, last] = [Math.floor(low / chunk), Math.floor((high - 1) / chunk)];
+      const probes = new Set(Array.from({ length: PROBES }, (_, i) => first + Math.floor(((i + 1) * (last - first + 1)) / (PROBES + 1))));
+      const read = await Promise.all([...probes].map(async (at) => ({ start: at * chunk, parents: (await this.#chunk("regions.parent", at)) as Uint32Array })));
+      for (const { start, parents } of read) {
+        let [from, to] = [Math.max(low, start), Math.min(high, start + parents.length)];
+        if (from >= to) continue;
+        if (parents[to - 1 - start]! < id) low = to;
+        else if (parents[from - start]! >= id) high = from;
+        else {
+          while (from < to) {
+            const at = Math.floor((from + to) / 2);
+            if (parents[at - start]! < id) from = at + 1;
+            else to = at;
+          }
+          return from;
         }
       }
     }

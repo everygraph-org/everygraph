@@ -171,6 +171,13 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   the answer.
 - A browser decodes all that it was given before the reader can stop it. So the decoder gets
   4 KiB at a time, and only when it asks: they make 4 MiB at most.
+- **What the lines need is asked for together.** A server takes longer to answer than to send. So
+  the first chunk and the index of each list are read beside the first tile, a search among the
+  parents reads three chunks at once, and the parts of a region that do not depend on each other
+  are one turn. From a view to its lines there are then four or five steps: parents, regions,
+  offsets, entries. Lines are read for the area of the goal alone, and the lines of the view before
+  stay, as known, until its tiles go. Before a band gives way, the regions under it are looked at by
+  depth, up to the first that is closed at this zoom.
 - The metadata has a small JSON reader of its own: `JSON.parse` keeps the last of two equal
   keys, rounds an integer above 2^53, and may build a tree of more than 100 MiB
   (`egmap.md` § 9). This one checks the text in place, and builds a value only when a rule

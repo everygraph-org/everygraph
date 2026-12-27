@@ -81,8 +81,17 @@ export class Amounts {
       const ways = await this.#source.values("adjacency.dir", from, to, signal) as Uint8Array;
       return [1, 2].map((way) => BigUint64Array.from(ways, (code) => BigInt((code & way) / way)));
     }
-    return Promise.all((this.isDirected ? [".out", ".in"] : [""]).map((way) =>
+    return Promise.all(this.#ways.map((way) =>
       this.#source.values(`measures.${measure.name}.${place}${way}`, from, to, signal)));
+  }
+
+  /** The names of the arrays with the amounts of the matrix. */
+  get ofMatrix(): readonly string[] {
+    return [...new Set([this.#pairs, this.main])].flatMap(({ name }) => this.#ways.map((way) => `measures.${name}.matrix${way}`));
+  }
+
+  get #ways(): readonly string[] {
+    return this.isDirected ? [".out", ".in"] : [""];
   }
 
   /** The names of the arrays with what crosses the edge of a region. */

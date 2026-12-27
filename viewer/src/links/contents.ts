@@ -56,9 +56,14 @@ export async function contentsOf(
   source: Source, tree: Tree, amounts: Amounts, inside: Inside, signal: AbortSignal,
 ): Promise<Contents> {
   const { regions, nodes: runs, holders } = inside;
-  const [places, names] = await Promise.all([
+  // All that depends on nothing else is asked for at once.
+  const [places, names, entries, starts, sizes] = await Promise.all([
     Promise.all(runs.map(([from, to]) => source.values("positions", 2 * from, 2 * to, signal))),
     Promise.all(runs.map(([from, to]) => source.values("order.map", from, to, signal))),
+    entriesOf(source, tree, inside),
+    Promise.all(runs.map(async ([from, to]) =>
+      checkedStarts(source, ADJACENCY, listOf(await source.values(ADJACENCY.starts, from, to + 1, signal))))),
+    volumesOf(tree, amounts, inside),
   ]);
   const ids = names.flatMap((run) => Array.from(run, Number));
   const nodes = runs.flatMap(([from, to]) => Array.from({ length: to - from }, (_, i) => from + i));
@@ -67,14 +72,12 @@ export async function contentsOf(
     members: [...regions.map((region) => ({ ...region, volume: 0 })), ...points.map((point) => ({ ...point, r: null, volume: 0 }))],
     inside, nodes, ids, pairs: null, rows: [], areSingle: [],
   });
-  if ((await entriesOf(source, tree, inside)) > MOST_ENTRIES) return without();
+  if (entries > MOST_ENTRIES) return without();
 
   const far = regions.map((region, i) => ({ ...region, i })).filter(({ parent }) => parent !== inside.region.id);
-  const [blocks, outer, starts] = await Promise.all([
+  const [blocks, outer] = await Promise.all([
     Promise.all(holders.map(({ id }) => spanOf(source, tree, MATRIX, id, id + 1))),
     Promise.all(far.map(({ id }) => spanOf(source, tree, OUTER, id, id + 1))),
-    Promise.all(runs.map(async ([from, to]) =>
-      checkedStarts(source, ADJACENCY, listOf(await source.values(ADJACENCY.starts, from, to + 1, signal))))),
   ]);
 
   const read = async (list: List, place: "matrix" | "outer" | "links", [from, to]: Span) => {
@@ -134,7 +137,6 @@ export async function contentsOf(
       volumes.push(volume ?? 0);
     }
   }
-  const sizes = await volumesOf(tree, amounts, inside);
   return {
     members: [
       ...regions.map((region) => ({ ...region, volume: sizes.get(region.id)! })),
@@ -156,11 +158,44 @@ async function entriesOf(source: Source, tree: Tree, { region, regions, nodes, h
   return spans.reduce((sum, [from, to]) => sum + to - from, 0);
 }
 
-/** The scale from which this region and each drawn one in it are open; never when one of them has no pairs. */
-export async function allOpen(source: Source, tree: Tree, id: number): Promise<number> {
-  const inside = await tree.inside(id);
-  if ((await entriesOf(source, tree, inside)) > MOST_ENTRIES) return Infinity;
-  return Math.max(inside.open, ...(await Promise.all(inside.regions.map((region) => allOpen(source, tree, region.id)))));
+/** From which scale a region and each drawn one in it are open. */
+export interface AllOpen {
+  readonly from: number;
+  /** Not every region was looked at, and it can be later than `from`. */
+  readonly isLeast: boolean;
+}
+
+/**
+ * The scale from which this region and each drawn one in it are open; never when one of them has
+ * no pairs. It is looked for up to `limit` alone: past it, the first one that is closed there says
+ * enough, and what is in the others is not read.
+ */
+export async function allOpen(source: Source, tree: Tree, id: number, limit: number): Promise<AllOpen> {
+  let from = 0;
+  // By depth: no region is open before the one around it.
+  for (let level = [id]; level.length > 0;) {
+    const insides = await Promise.all(level.map((one) => tree.inside(one)));
+    for (const { open } of insides) from = Math.max(from, open);
+    if (from > limit) return { from, isLeast: true };
+    for (const entries of await Promise.all(insides.map((inside) => entriesOf(source, tree, inside)))) {
+      if (entries > MOST_ENTRIES) return { from: Infinity, isLeast: false };
+    }
+    level = insides.flatMap(({ regions }) => regions.map((region) => region.id));
+  }
+  return { from, isLeast: false };
+}
+
+/**
+ * Reads the first value of each list that the lines come from, beside the first tile: so where the
+ * chunks of a list are is known when one of them is needed, and the first ones, of the root, are here.
+ */
+export function readAhead(source: Source, amounts: Amounts, signal: AbortSignal): void {
+  const { arrays } = source.about;
+  const crossed = [`measures.${amounts.counted.name}.internal`, ...amounts.crossing];
+  for (const array of ["regions.parent", "regions.disc", "regions.kind", "regions.first", "regions.nodes", MATRIX.starts, MATRIX.values, ...amounts.ofMatrix, ...crossed]) {
+    // Who needs it asks again, and says why it is not there.
+    if (arrays.get(array)!.count > 0) source.values(array, 0, 1, signal).catch(() => {});
+  }
 }
 
 /** Where the entries of the rows `from` to `to` are, `to` not included. */

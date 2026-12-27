@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { NEVER, type Tile } from "../../src/format/tile.ts";
 import { everyLine } from "../../src/links/layer.ts";
-import type { Drawn, Line, LineLayer, Lit } from "../../src/links/line.ts";
+import type { Area, Drawn, Line, LineLayer, Lit } from "../../src/links/line.ts";
 import { tilesOf } from "../../src/load/loader.ts";
 import { ringsFor, sceneOf, type Discs } from "../../src/scene/scene.ts";
 import type { Source } from "../../src/source/source.ts";
@@ -17,6 +17,7 @@ import { mapFile, OUT } from "./expected.ts";
 import { graphSource, graphTile, type Graph } from "./graph.ts";
 
 const SIZE = { width: 900, height: 700 };
+const ALL: Area = [0, 0, 1, 1];
 /** More would take minutes, and each map has the same few kinds of region. */
 const MOST_NODES = 20_000;
 
@@ -43,11 +44,11 @@ async function litAt(
 ): Promise<{ drawn: Drawn; lit: Lit | null }> {
   let told = Promise.withResolvers<void>();
   const layer = everyLine(source, () => told.resolve());
-  let [drawn, lit] = [layer.of(tiles, zoom), layer.lit(what)];
+  let [drawn, lit] = [layer.of({ tiles, zoom, area: ALL }), layer.lit(what)];
   while (!layer.isSettled) {
     await told.promise;
     told = Promise.withResolvers();
-    [drawn, lit] = [layer.of(tiles, zoom), layer.lit(what)];
+    [drawn, lit] = [layer.of({ tiles, zoom, area: ALL }), layer.lit(what)];
   }
   assert.equal(layer.failure, undefined);
   layer.stop();
@@ -332,4 +333,58 @@ test("a band stays over a region whose links are more than 262,144 entries, so n
     assert.equal(lines.find((line) => nameOf(line) === "region 1 - region 2")!.last < NEVER, isEnding, `${entries} entries`);
     assert.equal(lines.some((line) => nameOf(line) === "node 0 - node 2"), isEnding);
   }
+});
+
+/** Two regions, each of 30 with 4 nodes that a ring joins; one link joins the two. */
+const leaves = Array.from({ length: 60 }, (_, i) => ({
+  parent: 1 + Math.floor(i / 30), x: (i < 30 ? 0.12 : 0.62) + 0.05 * (i % 6), y: 0.35 + 0.05 * (Math.floor(i / 6) % 5), r: 0.02, from: 4 * i, to: 4 * i + 4,
+}));
+const twoOf30: Graph = {
+  nodes: 240, maxZoom: 9, links: [[0, 239], ...Array.from({ length: 240 }, (_, i) => [i, i % 4 === 3 ? i - 3 : i + 1] as const)],
+  regions: [{ parent: 0, x: 0.25, y: 0.5, r: 0.22, from: 0, to: 120 }, { parent: 0, x: 0.75, y: 0.5, r: 0.22, from: 120, to: 240 }, ...leaves],
+  place: (node) => [leaves[Math.floor(node / 4)]!.x, leaves[Math.floor(node / 4)]!.y],
+};
+
+test("a far view reads nothing of what is in closed regions, and a band that gave way does not come back nearer", async () => {
+  const { source, asked } = graphSource(twoOf30);
+  let told = Promise.withResolvers<void>();
+  const layer = everyLine(source, () => told.resolve());
+  const seen: { zoom: number; isBand: boolean; isWhole: boolean }[] = [];
+  for (let zoom = 0; zoom <= 9; zoom++) {
+    for (let isWhole = false; !isWhole;) {
+      const { lines } = layer.of({ tiles: [graphTile(twoOf30)], zoom, area: ALL });
+      isWhole = layer.isSettled;
+      seen.push({ zoom, isWhole, isBand: lines.some((line) => nameOf(line) === "region 1 - region 2" && line.last > zoom) });
+      if (!isWhole) await told.promise;
+      told = Promise.withResolvers();
+    }
+    // The first node of a leaf is asked for when that is looked at.
+    if (zoom === 0) assert.ok(!asked.some(({ array }) => array === "adjacency.offsets"), "a closed region was looked into");
+  }
+  layer.stop();
+  const gone = seen.findIndex(({ isBand, isWhole }) => isWhole && !isBand);
+  assert.ok(gone > 0 && seen[0]!.zoom === 0, "the band goes at some zoom");
+  assert.ok(seen.slice(gone).every(({ isBand }) => !isBand), JSON.stringify(seen.slice(gone)));
+});
+
+test("what is outside the area of the view has the lines that are known, and nothing is read for it", async () => {
+  const { source, asked } = graphSource(twoOf30);
+  let told = Promise.withResolvers<void>();
+  const layer = everyLine(source, () => told.resolve());
+  const lines = async (area: Area): Promise<Set<string>> => {
+    for (;;) {
+      const { lines } = layer.of({ tiles: [graphTile(twoOf30)], zoom: 7, area });
+      if (layer.isSettled) return new Set(lines.map(nameOf));
+      await told.promise;
+      told = Promise.withResolvers();
+    }
+  };
+  // The nodes of the right region are in the second half of the adjacency.
+  const isRight = ({ array, from }: { array: string; from: number }): boolean => array === "positions" && from >= 2 * 120;
+  const left = await lines([0, 0, 0.45, 1]);
+  assert.ok(left.has("node 0 - node 1") && !left.has("node 120 - node 121"));
+  assert.ok(!asked.some(isRight), "a region outside the area was read");
+  const right = await lines([0.55, 0, 1, 1]);
+  assert.ok(right.has("node 120 - node 121") && right.has("node 0 - node 1"), "what was known is still drawn");
+  layer.stop();
 });

@@ -3,7 +3,7 @@
 
 export type { MapHandle, Shown } from "../core/map.ts";
 export { EgmapError, VersionError } from "../format/bytes.ts";
-export type { Drawn, Line, LineLayer, LineRule } from "../links/line.ts";
+export type { Drawn, Line, LineLayer, Tiles, LineRule } from "../links/line.ts";
 export { openMap, type OpenMap } from "../load/open.ts";
 export { SourceError, type Fault } from "../source/bytes.ts";
 export type { About, Source } from "../source/source.ts";

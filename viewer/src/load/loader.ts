@@ -33,8 +33,9 @@ export function tilesOf(camera: Camera, size: Size, { maxZoom }: { maxZoom: numb
 export interface Held {
   /** An entity may be in many of them, with one record. */
   readonly tiles: readonly Tile[];
-  /** The whole zoom of the view that they are for. */
+  /** The whole zoom of the view that they are for, and what of the map its tiles are, from the top left to the bottom right. */
   readonly zoom: number;
+  readonly area: readonly [left: number, top: number, right: number, bottom: number];
   /** Whether every tile of the view is there, or failed. */
   readonly isSettled: boolean;
   /** Why a tile of the view is not there, also while it is asked for again. */
@@ -104,9 +105,15 @@ export class Loader {
     const tiles = new Set(this.#before);
     for (const { place, tile } of asked) tiles.add(tile ?? this.#above(place));
     return {
-      tiles: [...tiles], zoom: this.#zoom, isSettled: asked.every(isDone), isMissing: asked.some(({ failure }) => mayPass(failure)),
+      tiles: [...tiles], zoom: this.#zoom, area: this.#area(), isSettled: asked.every(isDone), isMissing: asked.some(({ failure }) => mayPass(failure)),
       failure: asked.filter(({ tile }) => tile === undefined).map(({ failure, before }) => failure ?? before).find((e) => e !== undefined),
     };
+  }
+
+  #area(): Held["area"] {
+    const places = [...this.#wanted.values()].map(({ place }) => place);
+    const [xs, ys, n] = [places.map(([, x]) => x), places.map(([, , y]) => y), 2 ** this.#zoom];
+    return [Math.min(...xs) / n, Math.min(...ys) / n, (Math.max(...xs) + 1) / n, (Math.max(...ys) + 1) / n];
   }
 
   /** Leaves everything. */

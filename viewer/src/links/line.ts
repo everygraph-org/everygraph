@@ -56,6 +56,16 @@ export interface Lit {
   readonly amounts: readonly { readonly at: { readonly x: number; readonly y: number; readonly r: number }; readonly isNode: boolean; readonly text: string }[];
 }
 
+/** The tiles that there are for a view: also those of the view before, until all of its own came. */
+export interface Tiles {
+  readonly tiles: readonly Tile[];
+  /** The whole zoom of its own tiles, and the square of the map that they are, or a part of it. */
+  readonly zoom: number;
+  readonly area: Area;
+}
+/** From the top left to the bottom right, on the map. */
+export type Area = readonly [left: number, top: number, right: number, bottom: number];
+
 /** What the lines of a view are, as far as it is known now. */
 export interface Drawn {
   /** Those of one depth together, from the weak to the strong. */
@@ -66,8 +76,8 @@ export interface Drawn {
 
 /** The lines of one map. A tile has none, so what they come from is read from the map's arrays, and is there later. */
 export interface LineLayer {
-  /** Those of these tiles of a view at this whole zoom. */
-  of(tiles: readonly Tile[], zoom: number): Drawn;
+  /** Those of these tiles. What is outside the area has the lines that are known, and nothing is read for it. */
+  of(tiles: Tiles): Drawn;
   /** Of the tiles of the last `of`: what is lit with a region, a node or the line between two; null while it is not known. */
   lit(what: Name | readonly [Name, Name] | null): Lit | null;
   /** Whether nothing more comes for the tiles that it was asked for last. */

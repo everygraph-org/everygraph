@@ -383,8 +383,8 @@ class DrawnMap implements MapHandle {
 
   #theScene(): Scene {
     if (this.#scene === null) {
-      const { tiles, zoom } = this.#loader.held;
-      this.#scene = sceneOf(tiles, this.source.about, this.#parents.of, this.#links?.of(tiles, zoom) ?? NO_LINES);
+      const { held } = this.#loader;
+      this.#scene = sceneOf(held.tiles, this.source.about, this.#parents.of, this.#links?.of(held) ?? NO_LINES);
       this.#parents.read();
       this.#forgetPointed();
     }

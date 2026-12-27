@@ -4,6 +4,7 @@ import { mayPass } from "../source/bytes.ts";
 
 interface Entry<V> {
   readonly stop: AbortController;
+  isLoading: boolean;
   value?: V;
   failure?: unknown;
   isUsed: boolean;
@@ -26,12 +27,25 @@ export class Known<V> {
   get(id: number): V | undefined {
     let entry = this.#entries.get(id);
     if (entry === undefined) {
-      entry = { stop: new AbortController(), isUsed: true };
+      entry = { stop: new AbortController(), isLoading: false, isUsed: true };
       this.#entries.set(id, entry);
       void this.#fill(id, entry);
     }
     entry.isUsed = true;
     return entry.value;
+  }
+
+  /** What is here, and nothing is loaded for it. */
+  peek(id: number): V | undefined {
+    const entry = this.#entries.get(id);
+    if (entry?.value !== undefined) entry.isUsed = true;
+    return entry?.value;
+  }
+
+  /** Loads what is here once more, since more of it is needed now; until that came, `get` gives what there is. */
+  renew(id: number): void {
+    const entry = this.#entries.get(id);
+    if (entry !== undefined && !entry.isLoading) void this.#fill(id, entry);
   }
 
   /** Leaves what nobody asked for since the last time. */
@@ -52,7 +66,7 @@ export class Known<V> {
   }
 
   get isSettled(): boolean {
-    return [...this.#entries.values()].every(({ value, failure }) => value !== undefined || failure !== undefined);
+    return [...this.#entries.values()].every(({ isLoading }) => !isLoading);
   }
   get failure(): unknown {
     return [...this.#entries.values()].find(({ failure }) => failure !== undefined)?.failure;
@@ -67,11 +81,13 @@ export class Known<V> {
   }
 
   async #fill(id: number, entry: Entry<V>): Promise<void> {
+    entry.isLoading = true;
     try {
       entry.value = await this.#load(id, entry.stop.signal);
     } catch (e) {
       entry.failure = e;
     }
+    entry.isLoading = false;
     if (!entry.stop.signal.aborted) this.#changed();
   }
 }
