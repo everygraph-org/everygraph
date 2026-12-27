@@ -8,7 +8,7 @@ ADRs from 0026 on record a decision that is not one of D1…D25, such as the wor
 product promise in `docs/DESIGN.md` § 2; their header names what they decide (a promise,
 a decision row or a section) instead of `DN`. ADRs 0030–0033 are the rows D26–D29 of
 `docs/DESIGN.md` § 4; ADR 0034 records the array type of D2; ADRs 0035 to
-0040 are rows D30 to D35.
+0040 are rows D30 to D35; ADR 0043 is row D37.
 
 A decision changes only through a new or amended ADR, with `docs/DESIGN.md` updated in the
 same pull request (`CLAUDE.md` § 5). Implementing
@@ -116,6 +116,7 @@ A measurable condition.
 | [0039](0039-how-a-default-is-chosen.md) | How a default or an option is chosen when graphs disagree | accepted | — |
 | [0040](0040-every-link-has-one-mark.md) | Every link of a map has one mark, at every zoom (amends 0018 and 0025) | accepted, partly validated | #69, #73, #77 |
 | [0042](0042-lines.md) | Lists are found by lines of 48 nodes, and short lists have a form of their own (amends 0004) | accepted, partly validated | #1049 |
+| [0043](0043-what-a-tile-shows.md) | From far, a region has the names of its main members; a tile leaves nothing out (amends 0018) | accepted, partly validated | #69, #77 |
 
 `docs/tools/check_adrs.py` checks that this index, the ADR files and the decision table of
 `docs/DESIGN.md` agree, that each ADR has the required sections and a known status, that

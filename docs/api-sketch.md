@@ -3096,7 +3096,7 @@ Gaps that an issue now settles are not repeated here.
 |---|---|---|
 | A low-memory variant of community detection (`precision="low"`: "needs 3.4 GB; slightly lower quality"). Leiden needs 64-bit weights (#58). | `api.md` § 6, `cli.md` § 2, `notebook.html` cell 7, `terminal.html` | Not offered (`design/DECISIONS.md`, "A low-memory variant of community detection"): `communities()` has no `precision`, and its refusal offers only a larger budget (story 8). `precision="low"` exists on `pagerank` only. |
 | A unit on path weights (`12.400 ETH`). Nothing in the API declares a unit. | `api.md` § 4 | The weight is labelled with its column's name (§ 9, item 4). |
-| Automatic names for regions ("around 0x28c6…1d60 and 2 others", or from a `label` column). | `choices.md` B3 | `Hierarchy.table()` has a `name` column; who fills it is open (#63; the summaries it would use are #279). |
+| Automatic names for regions ("Brasil, Portugal, Japão and 19,708 other nodes", or from a `label` column). | `choices.md` B3 | `Hierarchy.table()` has a `name` column; who fills it is open (#63; the summaries it would use are #279). |
 | The user's own nouns in summaries ("addresses", "transfers"). | `design/preview/README.md` N3, `SPEC.md` "Words" | The noun for nodes comes from the kind of identifier (`hex addresses` → "addresses"); no noun is derived for edges in text. |
 | Node columns. `g.filter(nodes=…)`, colouring a map by a label and B3 assume nodes can have columns; every preview reads edges only. | `api.md` § 5 | `nodes=` works on `in_degree`, `out_degree`, `degree` and on node columns if a format supplies them (GraphML, GEXF). Attaching a node table is #714's. |
 

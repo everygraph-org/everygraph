@@ -26,11 +26,11 @@ prior art against later filings by anyone. Uncharted's code is archived: `apertu
 
 | Patent | Owner | What the independent claims require (summarised) | Present in our design? |
 |---|---|---|---|
-| US 9,299,176 B2 "Visualizing large graphs" (filed 2013-11-19; estimated expiry about 2034) | Microsoft (GraphMaps) | Zoom levels assigned to vertices so that the most important ones fill each region up to a prescribed maximum; zoom levels assigned to "rails" (shared curve segments standing for edges); rendering what intersects the viewport at or below the current zoom | Viewport rendering by zoom level: yes. A per-region quota of nodes ranked by importance: no; a node shows by its size on the screen. The nearest rule is the size guard of a tile, in bytes (`docs/spec/egmap.md` § 3.5): past it the entities of the least degree are left out and counted. Zoom levels for edges: since 2026-12-26 each link has a zoom from which it shows (ADR 0040); the viewer computes it from exact amounts and the room on the screen, and the file does not hold it. Shared curve segments: no, each link or band is one curve of its own. Community hierarchy and aggregates are not part of these claims. |
-| US 11,030,249 B2 and continuation US 11,748,412 B2 (provisional 2018-10-01; estimated expiry about 2039) | Palo Alto Networks | A tree of levels of tiles over data points, with a maximum number of points per tile tied to a client resource; a manifest giving the number of points in each tile, sent to the client; tile requests chosen from the manifest | A tile pyramid with an index in one file: yes in kind (PMTiles). Per-tile caps: yes, as byte and entity budgets. A manifest of per-tile point counts sent to the client, levels chosen from client resources, sampling ratios: not in the design. Not specific to graphs. |
+| US 9,299,176 B2 "Visualizing large graphs" (filed 2013-11-19; read again on Google Patents on 2026-12-26: active, adjusted expiry 2034-02-05, fee of the 8th year paid on 2023-06-19; family: WO 2015/077188 A1, no European patent listed) | Microsoft (GraphMaps) | Claims 1, 4 and 14, each with both: zoom levels assigned to the vertices "deemed to be the most important, in hierarchical order", until at least one region has "a prescribed maximum number of vertices"; and zoom levels assigned to rails. A rail is a curve segment "that represents an edge or a set of edges passing through it" (1), or "either a graph edge or a combination of portions of different graph edges" (4, 14) | Vertices: a node shows by its size on the screen; there is no maximum number of nodes for a region or a tile. A region that is closed has as its label the names of at most three of its most connected members (ADR 0043). Edges: each link or band is one curve of its own, with a zoom from which it shows, computed by the viewer and not in the file (ADR 0040). |
+| US 11,030,249 B2 and continuation US 11,748,412 B2 (provisional 2018-10-01; estimated expiry about 2039) | Palo Alto Networks | A tree of levels of tiles over data points, with a maximum number of points per tile tied to a client resource; a manifest giving the number of points in each tile, sent to the client; tile requests chosen from the manifest | A tile pyramid with an index in one file: yes in kind (PMTiles). Per-tile caps: none; a tile holds what has the least size on the screen, and a payload has at most 1 MiB (ADR 0043). A manifest of per-tile point counts sent to the client, levels chosen from client resources, sampling ratios: not in the design. Not specific to graphs. |
 | US 8,823,709 B2 (provisional 2007-11-01; estimated expiry about 2031) | eBay | Nodes that are search queries on a host site, clusters of search results, image tiles per zoom level | No: data tiles, and nodes are not search queries. |
 
-Maintenance-fee status of all three is unverified. Also noted, less close: US 12,335,118
+The maintenance fees of the other two are unverified. Also noted, less close: US 12,335,118
 (IIIT Hyderabad, spiral layouts), US 10,192,000 (Walmart, query-driven subgraph display).
 No graph-tiling patents were found for Graphistry, Kineviz, Linkurious, Cambridge
 Intelligence, Palantir, Tableau, Google or IBM, but that was a web search, not a database
@@ -50,19 +50,15 @@ Recent and very close in spirit, as both competition and prior art: Nachmanson a
 "Browsing Large Graphs with Tile Pyramids and Sleeve Routing in the Browser"
 (arXiv 2605.17498, May 2026; MSAGLJS, MIT).
 
-## Verdict for the plan
+## Questions for a professional
 
-- **Uncharted: no longer a reason to change the design.** Development proceeds.
-- **Before anything is public**, a patent attorney should be asked: whether 15/146,407 has
-  any living relative or could be revived; the status and European counterparts of
-  US 9,299,176 and US 11,030,249 / 11,748,412; and how "a prescribed maximum number of
-  vertices", "rails", "manifest" and "client resource" would be read against our tile
-  format, and, since links have a zoom from which they show (ADR 0040), how the claim's
-  zoom levels for edges are read when no quota of vertices is assigned. Tracked as a
-  release gate (#122).
-- **Design notes carried into the tile format issue:** choose what a tile shows from the
-  community hierarchy and exact aggregates rather than from a per-region quota of nodes
-  ranked by importance wherever that is equally good; do not introduce shared edge-route
-  segments with zoom levels (no bundles), nor store the zoom of a line; keep the index a plain tile directory rather than a manifest
-  of per-tile point counts negotiated against client resources. These are engineering
-  preferences recorded early, not conclusions about infringement.
+This note gathers facts, and decides no form of the product: what the map shows is chosen on
+its merit (`docs/DESIGN.md` § 4). The owner takes these questions to a patent attorney when they
+choose to (#122):
+
+- Has 15/146,407 any living relative, or can it be revived?
+- What are the status and the European counterparts of US 9,299,176 and of US 11,030,249 and
+  11,748,412?
+- How do "a prescribed maximum number of vertices", "rails", "manifest" and "client resource"
+  read against `docs/spec/egmap.md`? In particular, how does the claim's pair of elements read
+  when each link has a zoom and no vertex has one by importance?
