@@ -1,0 +1,10 @@
+roadnet-ca     today: 84 %  no check: 99 %  last > first: 93 %  order: 71 %
+               two node bytes exchanged: {'found': 2315, 'equal bytes': 663, 'wrong, no error': 22}
+web-google     today: 75 %  no check: 77 %  last > first: 77 %  order: 72 %
+               two node bytes exchanged: {'found': 2626, 'equal bytes': 303, 'wrong, no error': 59}
+rmat-20-a570   today: 68 %  no check: 69 %  last > first: 69 %  order: 68 %
+               two node bytes exchanged: {'found': 2059, 'equal bytes': 334, 'wrong, no error': 66}
+forest-20      today: 74 %  no check: 79 %  last > first: 78 %  order: 75 %
+               two node bytes exchanged: {'found': 2286, 'equal bytes': 686, 'wrong, no error': 28}
+lj             today: 82 %  no check: 84 %  last > first: 83 %  order: 78 %
+               two node bytes exchanged: {'found': 2142, 'equal bytes': 657, 'wrong, no error': 87}

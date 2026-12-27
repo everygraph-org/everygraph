@@ -39,28 +39,25 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## In flight
 
-- **The code starts again in the night of 26 to 27 December** (the owner left the hour to the
-  monitor session): when the measurement of #1049 is over, the first lanes start, each in the
-  worktree that `tools/start.sh --list` names: #719, #316, #632 (with #282 and #512), #69
-  and #71. At most 6 agents that compile, 4 while a job of the queue holds 24 GB or more; no
-  lane is added while less than 12 GB of memory are available, or while `some avg300` of
-  `/proc/pressure/cpu` stays above 25 %.
-- **Before them, the tool of the mutants:** `mutants diff` left a mutated `everygraph-kernels`
-  in the build directory of the queue, and `tier release` on ecc7f9fe8 took it as fresh: 12
-  of 1,667 tests red, all on weights, none of them a defect of the product. The repair gives
-  the mutants a build directory of their own (`scratch/mutants-fix/` until its pull request);
-  then the queue's `target/debug` is removed and `tier release` runs again on the new `dev`.
-  A red test that is not #1014's goes before everything.
+- **The first lanes run** since the night of 27 December, each in the worktree that
+  `tools/start.sh --list` names: #719, #316, #632 (with #282 and #512), #69 and #71 (draft
+  pull request #1069: ADR 0041, which the coordinator has read, then the package, its checks
+  and the reader). At most 6 agents that compile, 4 while a job of the queue holds 24 GB or
+  more; no lane is added while less than 12 GB of memory are available, or while `some
+  avg300` of `/proc/pressure/cpu` stays above 25 %.
+- **`tier release` is green** on b3c67df38 (1,667 tests), after the repair of the mutants'
+  build directory (#1067): the red tests of 26 December were the tool's. The
+  seeded oracle is green too (af90ff49e).
 - **The monitor session** ("Pianificazione F2 e sviluppo F4 Everygraph", on this host)
   answers for the owner (the owner's word, 2026-12-25). Visibility, publications, payments,
   credentials and permissions stay with the owner alone.
 - **The plan of the engine first is in the roadmap** (#1044): the order of the work, the
   classes of a finished piece, and the speed themes with their place in the lanes. The
   studies behind them are comments of #1038, #438, #1052 and #439.
-- **#1049, the form of the short lists, is an open choice:** new bytes (A), or a better
-  reader of today's (B). The monitor session measured both in the night of 26 December and
-  writes the choice with its table; it goes in #1049, and its lane writes the ADR from it. No
-  other theme waits for it but those that name it.
+- **#1049, the form of the short lists, is decided:** the adjacency in lines of 48 nodes (ADR
+  0042, #1068), by the monitor session's measurement, whose rows are in `lab/lines/`. The
+  specification is a comment of #1049. The code comes after #719 and #1038, and the directory
+  goes with it.
 - **The owner's words of 2026-12-26** are in the issues and in the roadmap: the trial of
   the engine is made by the owner and the monitor session, by profiles (#450); the
   publication is #1045, when the owner says so, and nothing waits for it; the
@@ -78,21 +75,15 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   #1061 (a link as an object), #1062 (a figure without a browser), #1063 (pictures and
   viewers compared) and #1064 (the site), the last two `later`. #312 is a trial inside F4 that
   its close does not wait for.
-- **The content of a tile waits for a study** of the monitor session (#69, "One stage
-  waits"); the rest of #69 does not. With its result, one pull request of documents: the
-  study's rows, and the patent leaves the reasons of the design. The owner's word (26
-  December): the best choices for the product, and the patent is for the owner, later. So ADR
-  0040 loses "No quota of nodes by importance…" and each form that it chooses for the
-  patent, `docs/legal/patent-check.md` keeps only facts (those in #122's comment too), and
-  #122 stops nothing.
-- **To do before the code of #73:** the preview `design/preview/style/links.html`, which the
-  monitor session approves. Its views are the first box of #73; `scratch/links-preview/` has
-  a copy of the study's drawing code, an exporter not yet run and the interpreter to use
-  (its README). The page takes the place of L1 to L4 of `small-graphs.html`, which are then
-  removed.
-- **The first map has its last preview** (`design/preview/style/small-graphs.html`,
-  approved; its L1 to L4 are replaced by ADR 0040). It waits also for #1047: the places of a small graph. The study is finished and the
-  choice is in #1047 with its tests (2026-12-26): its lane writes the ADRs first.
+- **The content of a tile is decided** (ADR 0043, #1071): from far a region has the names of
+  its main members, a tile leaves nothing out, the viewer computes the zoom of a link. The
+  first pull request of #69 writes it in `docs/spec/egmap.md` § 3 to § 5 with the arrays of the
+  edges. The patent note has only facts, and #122 stops nothing.
+- **The preview of the links is approved** (`design/preview/style/links.html`, #1070): of equal
+  links the shorter comes first. #73's code starts after #71's; `scratch/links-preview/` has
+  the exporter of the page's data.
+- **The places of a small graph** (#1047) come before the first map: the study is finished and
+  the choice is in the issue with its tests; its lane writes the ADRs first.
 - **The plan was read again,** all open issues (#1040): F2's lanes are in two tables, and
   the issues of the first themes stand by themselves, with the words that they need drawn
   (`design/preview/own-data.md`).
@@ -100,7 +91,7 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   1942e1eac ended well (#525). The mutants of the day are test gaps, not defects, each a box
   that the lane of the crate does with its first theme: 185 of `mutants diff 6c5e415cc` in
   #621, #933, #934, #936 and #941, and 148 of `mutants crate everygraph-map` in #944. `sizes`
-  is green. Next: `tier release`, as above.
+  is green.
 - **What dies with a session and is made again by the next:** the scheduled tick (every
   hour while code lanes run) and the waits on the queue (one
   that ends when `scratch/longrun/results.txt` has a new line).
@@ -150,7 +141,7 @@ less (#439).
 3. **The first visible map** beside it: #71, which compiles no Rust, waits for no lane and
    starts with its ADR, which the coordinator reads before the code,
    #1047 after #69 and #316, then #302 (after it #1059, one stored form of every result) and
-   #722, with the links at every zoom (#73, after its preview).
+   #722, with the links at every zoom (#73).
 4. **The engine first** (the owner, 2026-12-26): right and inside the memory, then fast from
    common pieces, beside it the algorithms that people look for; then the official
    measurements; then the paper, the announcement and the rich viewer. The viewer is
@@ -187,7 +178,7 @@ less (#439).
   `GOVERNANCE.md` says, or does it come after, as the plan has it (#105, #115)?
 - Accounts with 2FA on PyPI, crates.io and npm, and trusted publishers, at the first
   release (the names are reserved as 0.0.0 placeholders).
-- A trademark and a patent professional (#122; one question more since links have a zoom).
+- A trademark and a patent professional (#122), when the owner chooses.
 - The registries' organizations: npm `@everygraph` created and the PyPI Organization
   `everygraph` requested (2026-12-09; PyPI approves by hand). At the first release:
   `everygraph` into each, the crates.io team, trusted publishers (#841).
