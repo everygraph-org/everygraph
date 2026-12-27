@@ -116,13 +116,14 @@ impl<'g> Buckets<'g> {
     /// Adds `v`, whose key is `key`, at least [`base`](Self::base): a smaller one is
     /// refused by the next [`peek`](Self::peek) or [`pop`](Self::pop). May be called from
     /// many workers.
+    #[inline]
     pub fn insert(&self, v: Node<'g>, key: u32) {
         if key < self.base {
             raise(&self.below);
             return;
         }
         let b = bucket(key, self.base);
-        self.open[b].insert(v);
+        self.open[b].add(v);
         raise(&self.filled[b]);
     }
 
@@ -184,7 +185,7 @@ impl<'g> Buckets<'g> {
                     Some(k) if k < base => raise(below),
                     Some(k) if bucket(k, base) == j => {
                         let b = bucket(k, least);
-                        lower[b].insert(v);
+                        lower[b].add(v);
                         raise(&filled[b]);
                     }
                     _ => {}

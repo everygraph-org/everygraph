@@ -295,16 +295,17 @@ impl<'a, 'g> Queue<'a, 'g> {
 
     /// Adds `v`, lowered to the distance of these `bits`, if there is room and `fits` is
     /// true, which is asked last; else `v` goes to the next round.
-    #[inline]
+    ///
+    /// Inlined, as [`Step::relax`] is: a call for each node lowered takes 3 % more
+    /// instructions (FINDINGS § K).
+    #[inline(always)]
     fn push(&mut self, v: Node<'g>, bits: u64, fits: impl FnOnce() -> bool) {
         match self.nodes.get_mut(self.taken) {
             Some(place) if fits() => {
                 *place = (v, bits);
                 self.taken += 1;
             }
-            _ => {
-                self.next.insert(v);
-            }
+            _ => self.next.add(v),
         }
     }
 
@@ -324,7 +325,7 @@ impl<'a, 'g> Queue<'a, 'g> {
 impl Drop for Queue<'_, '_> {
     fn drop(&mut self) {
         while let Some((v, _)) = self.pop() {
-            self.next.insert(v);
+            self.next.add(v);
         }
     }
 }

@@ -2386,7 +2386,8 @@ request holds the command and its output.
   where both lists hold 16: com-orkut 5,002 → 1,458 M, rmat-20-a570 1,518 → 410 M,
   com-livejournal 492 → 306 M. Short lists pay for the blocks: from 8 nodes, com-orkut has
   1,266 M and web-google, whose misses do not fall, takes 5 % more instructions; from 16,
-  1 % (`perf stat`, PR #1088). A `SKEW` of 16 against 32 takes 6 % fewer instructions on
+  1 % (`perf stat`, PR #1088). com-livejournal and com-orkut take 13 % and 6 % more
+  instructions on 1 thread and miss 35 % and 65 % fewer branches. A `SKEW` of 16 against 32 takes 6 % fewer instructions on
   rmat-20-a570 and misses 2 % more; elsewhere the two differ by 2 % at most. Time on 16
   threads, quiet host, blocks from 16 nodes over the merge (medians of 4 turns): com-orkut
   0.74, rmat-20-a570 0.69, com-livejournal 0.89, five others 0.97 to 1.01; from 4 and 8
@@ -2398,19 +2399,31 @@ request holds the command and its output.
 - **`LONG` of k-core** (`kernels/src/kcore.rs`). On twitter-sym a limit of 1,024 entries
   gave 11,741 subrounds against 2,185 without one, and a slower peel than 16 parts
   (counters and an interleaved A/B, PR #291).
-- **`FUSE` and `BATCH` of SSSP** (`kernels/src/sssp.rs`), 1 thread, raw arrays. Joined
-  without a bound, the rounds of dblp-author-paper relax 395 M entries for 216 M, since one
-  round holds most of the graph; with 4,096 nodes a worker, 209 M. Rounds before and after:
-  roadnet-ca 715 → 431 (238 on 16 threads), usa-road-d-usa 7,944 → 4,629, web-google
-  170 → 157 (152), com-livejournal 247 → 235. A worker that relaxes a node at once and not
-  in groups of 64 takes 6 % more instructions on roadnet-ca (counts, PR #1088).
+- **`FUSE` and `BATCH` of SSSP** (`kernels/src/sssp.rs`), raw arrays. Joined without a
+  bound, the rounds of dblp-author-paper relax 395 M entries for 216 M, since one round
+  holds most of the graph. Bounds of 1,024 / 4,096 / 16,384 nodes a worker, 16 threads, quiet
+  host, time over the kernel that joins only rounds of up to 1,024 nodes (medians of 5
+  turns): usa-road-d-usa 0.57 / 0.50 / 0.51, roadnet-ca 0.71 / 0.68 / 0.68, web-google 0.83
+  for each, com-livejournal 0.90 / 0.92 / 0.93, com-orkut 0.98 / 0.99 / 0.99,
+  dblp-author-paper 1.04 / 1.10 / 1.09. So 1,024: it has the least harm. Rounds at 1 thread,
+  before and with 1,024: roadnet-ca 715 → 687, usa-road-d-usa 7,944 → 7,049, web-google
+  170 → 163, com-livejournal 247 → 240. A worker that relaxes a node at once and not in
+  groups of 64 takes 6 % more instructions on roadnet-ca. Two rules by the exact size of the
+  round were tried with 4,096: rounds of more than 65,536 nodes, or of more than n / 64, are
+  not joined. Both lose to 1,024 alone on dblp-author-paper (1.13 and 1.12), com-livejournal,
+  web-google and com-orkut, and gain on usa-road-d-usa only (0.53) (PR #1088).
+- **The loop of SSSP** (`kernels/src/sssp.rs`), dblp-author-paper, 1 thread, instructions of
+  a search over four sources. A call for each node lowered, and a set's `insert`, whose
+  result nobody reads, take 7,759 M; inlined, and with `add`, 7,506 M; the kernel before
+  7,511 M. The entries depend on the source: over 16 sources drawn at random, 2,502 M before
+  and 2,480 M now, from 8 % fewer to 7 % more for one source (counts, PR #1088).
 - **`SMALL` of SSSP** (`kernels/src/sssp.rs`), measured before the bound `FUSE`. Rounds at 1
   thread when no round relaxes its nodes at once → rounds of up to 1,024 nodes do:
   roadnet-ca 937 → 185, web-google 220 → 152, with 1 % more entries on roadnet-ca. Up to
   4,096, 8,192 and 16,384 nodes, on roadnet-ca: 158 rounds and 5 % more entries than at
   1,024 (counts, PR #1088).
 - **`QUEUES` of SSSP** (`kernels/src/sssp.rs`): 64, not measured; twice the threads of the
-  reference host. They cost 4 bytes a node at the most, and 4 MiB.
+  reference host. They cost 4 bytes a node at the most, and 1 MiB.
 - **No pass for the marks of `Buckets`** (`kernels/src/edge_map/buckets.rs`). A node put in
   its bucket as its key changes gives SSSP 2 to 10 % fewer instructions than marks that the
   next `pop` applies: roadnet-ca, web-google, rmat-20-a570 (PR #1088).
