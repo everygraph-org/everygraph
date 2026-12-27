@@ -18,7 +18,7 @@ use everygraph_ingest::build::{
 };
 use everygraph_ingest::ids::Scratch;
 use everygraph_ingest::native::*;
-use everygraph_ingest::text::{ColumnSelector, TextOptions, TextReader};
+use everygraph_ingest::text::{TextOptions, TextReader};
 use everygraph_oracle::scratch::Dir;
 
 use crate::support::names;
@@ -334,7 +334,7 @@ fn only_a_missing_path_holds_nothing() {
     std::fs::write(&input, text).expect("an input");
     let (_, identity) = open_input(&input).expect("its identity");
     let weighted = TextOptions {
-        weight: Some(ColumnSelector::Index(2)),
+        weight: Some("3".into()),
         ..TextOptions::default()
     };
     let layout = |options: &TextOptions| {

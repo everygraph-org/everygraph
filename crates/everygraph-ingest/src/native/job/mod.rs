@@ -47,7 +47,7 @@ use hash::graph_hash;
 use manifest::{report_json, report_of, usable};
 use serde_json::{Map, Value, json};
 pub use stale::{StaleScratch, others};
-pub use store::{Disk, ReadBack, Store};
+pub use store::{Disk, Locked, ReadBack, Store};
 use xxhash_rust::xxh3::Xxh3;
 
 use super::{JobScratch, WriteError, io_error};
@@ -61,8 +61,8 @@ use crate::text::{PlainCopy, ReaderBytes, SCRATCH_IN_MEMORY, TextReader};
 /// Everygraph kept.
 const VERSIONS: [(BuildPhase, u64); 3] = [
     (BuildPhase::Reading, 1),
-    (BuildPhase::Identifiers, 4),
-    (BuildPhase::Building, 1),
+    (BuildPhase::Identifiers, 5),
+    (BuildPhase::Building, 2),
 ];
 
 const MANIFEST: &str = "manifest.json";
@@ -808,6 +808,7 @@ impl<F: Store> Job<F> {
             "rows": counts.rows,
             "invalid_rows": counts.invalid_rows,
             "loops": counts.loops,
+            "remarks": manifest::remarks_json(&counts.remarks),
         });
         let detail = detail.as_object().cloned().unwrap_or_default();
         self.finish_phase(&mut state, BuildPhase::Identifiers, detail, files)?;
@@ -857,6 +858,7 @@ impl<F: Store> Job<F> {
             rows: count("rows"),
             invalid_rows: count("invalid_rows"),
             loops: count("loops"),
+            remarks: manifest::remarks_of(&detail),
         };
         let reader = ReaderBytes {
             header,

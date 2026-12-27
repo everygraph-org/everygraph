@@ -11,8 +11,8 @@ mod job;
 
 use in_memory::InMemory;
 pub use job::{
-    Call, Copied, Disk, Job, JobError, Leftover, PhaseWrite, ReadBack, Restart, ResumePoint, Spec,
-    StaleScratch, Store, others, written,
+    Call, Copied, Disk, Job, JobError, Leftover, Locked, PhaseWrite, ReadBack, Restart,
+    ResumePoint, Spec, StaleScratch, Store, others, written,
 };
 
 use std::collections::BTreeMap;

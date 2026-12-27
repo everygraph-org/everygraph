@@ -11,7 +11,7 @@ use everygraph_ingest::text::{Delimiter, Ids, Strings, TextError, TextOptions, T
 #[test]
 fn a_batch_gives_its_columns_back() {
     let options = TextOptions {
-        kind: Some(2.into()),
+        kind: Some("3".into()),
         ..TextOptions::default()
     };
     let reader = TextReader::open_within(

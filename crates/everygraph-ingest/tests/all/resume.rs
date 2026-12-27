@@ -300,9 +300,14 @@ fn a_stop_at_each_phase_continues_to_the_same_bytes_on_every_oracle_graph() {
 fn a_late_stop_at_any_event_keeps_the_phases_ended_before_it() {
     let held = dir("late");
     let root = held.path();
-    let (text, graph, budget) = (small(), GraphOptions::default(), (64 << 20, 2));
+    let (graph, budget) = (GraphOptions::default(), (64 << 20, 2));
+    // What a read remarks is kept too: here a comment and a name that is not UTF-8.
+    let text = [&b"# c\n"[..], &small(), b"Jos\xE9 a\n"].concat();
     let (reference, _) = run_on(Quick, &text, graph, root, budget, &StopAt::new(None));
-    let (reference, _) = reference.unwrap();
+    let (reference, report) = reference.unwrap();
+    let remarks = report.remarks;
+    assert_eq!((remarks.comments, remarks.not_utf8), (1, 1));
+    assert_eq!(remarks.not_utf8_line, Some(8));
     std::fs::remove_file(root.join("g.eg")).unwrap();
     // Each phase sends a begin and an end: event `k` comes after `k / 2` ends.
     for k in 1..=2 * PHASES.len() {
@@ -327,7 +332,9 @@ fn a_late_stop_at_any_event_keeps_the_phases_ended_before_it() {
         assert_eq!(left, ["g.eg.partial"][..usize::from(partial)], "event {k}");
         let (again, kept) = run_on(Quick, &text, graph, root, budget, &StopAt::new(None));
         assert_eq!(kept, Some(expected), "event {k}");
-        assert!(again.unwrap().0 == reference, "event {k}: other bytes");
+        let (bytes, report) = again.unwrap();
+        assert!(bytes == reference, "event {k}: other bytes");
+        assert_eq!(report.remarks, remarks, "event {k}");
         assert_eq!(names(root), ["g.eg"], "event {k}");
         std::fs::remove_file(root.join("g.eg")).unwrap();
     }
@@ -836,7 +843,7 @@ impl everygraph_core::ByteSink for Filling {
 impl Store for FullDisk {
     type File = Filling;
     type Source = everygraph_ingest::native::ReadBack;
-    type Lock = std::fs::File;
+    type Lock = <Quick as Store>::Lock;
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         Quick.create_dir(path)
@@ -846,7 +853,7 @@ impl Store for FullDisk {
         Quick.owned(path)
     }
 
-    fn lock(&self, path: &Path) -> io::Result<Option<std::fs::File>> {
+    fn lock(&self, path: &Path) -> io::Result<Option<Self::Lock>> {
         Quick.lock(path)
     }
 
@@ -999,7 +1006,7 @@ struct Foreign;
 impl Store for Foreign {
     type File = Unsynced;
     type Source = everygraph_ingest::native::ReadBack;
-    type Lock = std::fs::File;
+    type Lock = <Quick as Store>::Lock;
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         Quick.create_dir(path)
@@ -1009,7 +1016,7 @@ impl Store for Foreign {
         false
     }
 
-    fn lock(&self, path: &Path) -> io::Result<Option<std::fs::File>> {
+    fn lock(&self, path: &Path) -> io::Result<Option<Self::Lock>> {
         Quick.lock(path)
     }
 

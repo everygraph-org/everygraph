@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use everygraph_core::{Memory, MemorySource};
 use everygraph_ingest::text::{
-    Batch, ColumnSelector, Header, IdType, OnInvalid, TextError, TextOptions, TextReader, TimeUnit,
+    Batch, Header, IdType, OnInvalid, TextError, TextOptions, TextReader, TimeUnit,
 };
 use support::gzip;
 
@@ -28,13 +28,6 @@ struct Entry {
     problems: Vec<String>,
 }
 
-fn column(value: &str) -> ColumnSelector {
-    value.parse().map_or_else(
-        |_| ColumnSelector::Name(value.to_owned()),
-        ColumnSelector::Index,
-    )
-}
-
 /// The keys of an `@` line.
 fn options(keys: &[&str]) -> TextOptions {
     let mut options = TextOptions {
@@ -45,12 +38,12 @@ fn options(keys: &[&str]) -> TextOptions {
     for key in keys {
         let (key, value) = key.split_once('=').expect("KEY=VALUE");
         match key {
-            "source" => options.source = Some(column(value)),
-            "target" => options.target = Some(column(value)),
-            "weight" => options.weight = Some(column(value)),
-            "time" => options.time = Some(column(value)),
-            "kind" => options.kind = Some(column(value)),
-            "extra" => options.extra.push(column(value)),
+            "source" => options.source = Some(value.to_owned()),
+            "target" => options.target = Some(value.to_owned()),
+            "weight" => options.weight = Some(value.to_owned()),
+            "time" => options.time = Some(value.to_owned()),
+            "kind" => options.kind = Some(value.to_owned()),
+            "extra" => options.extra.push(value.to_owned()),
             "header" => {
                 options.header = if value == "yes" {
                     Header::Present
@@ -67,9 +60,9 @@ fn options(keys: &[&str]) -> TextOptions {
             }
             "unit" => {
                 options.time_unit = match value {
-                    "ms" => TimeUnit::Milliseconds,
-                    "us" => TimeUnit::Microseconds,
-                    _ => TimeUnit::Seconds,
+                    "ms" => Some(TimeUnit::Milliseconds),
+                    "us" => Some(TimeUnit::Microseconds),
+                    _ => Some(TimeUnit::Seconds),
                 };
             }
             other => panic!("unknown key {other} in the index"),

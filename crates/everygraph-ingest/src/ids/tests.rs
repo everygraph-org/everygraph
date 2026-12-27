@@ -563,6 +563,7 @@ fn a_stray_key_is_an_invalid_row_and_changes_no_other_node() {
     let positions: Vec<u64> = built.invalid.first.iter().map(|k| k.position).collect();
     assert_eq!(positions, vec![5000, 200_001, 200_002]);
     assert_eq!(built.invalid.first[0].key, "0x");
+    assert_eq!(built.invalid.too_long, 0);
     check(
         &built.dictionary,
         IdColumnType::Utf8,
@@ -580,6 +581,21 @@ fn a_stray_key_is_an_invalid_row_and_changes_no_other_node() {
     assert_eq!(as_text.dictionary.kind(), KeyKind::Bytes);
     assert_eq!(as_text.invalid.count, 0);
     assert!(as_text.dictionary.len() > reference.len());
+    // But a key longer than any kind takes, which is told from one that does not fit.
+    let long = |bytes| text("k".repeat(bytes));
+    let most = [text("a"), long(MAX_KEY_BYTES), long(MAX_KEY_BYTES + 1)];
+    let as_text = build_all(
+        IdColumnType::Utf8,
+        &most,
+        BuildOptions::default().with_kind(KeyKind::Bytes),
+        &budget,
+        &MemoryScratch,
+    );
+    assert_eq!(as_text.dictionary.len(), 2);
+    let invalid = &as_text.invalid;
+    assert_eq!((invalid.count, invalid.too_long), (1, 1));
+    assert_eq!(invalid.first[0].position, 2);
+    assert!(invalid.first[0].too_long && !built.invalid.first[0].too_long);
     // A kind that cannot hold the column is refused.
     let source = Keys {
         column: IdColumnType::Utf8,
