@@ -9,9 +9,9 @@ use std::ops::Range;
 use everygraph_core::{InsufficientBudget, ReadError};
 
 use super::parse::EXCERPT;
-use super::{Compression, Ids, Strings};
+use super::{Comments, Compression, Format, Ids, Layout, Strings, digits};
 #[cfg(doc)]
-use super::{IdType, Layout, OnInvalid, TextOptions, TextReader};
+use super::{IdType, OnInvalid, TextOptions, TextReader};
 
 /// Rows parsed from one part of the input, column by column; all columns have the
 /// same length.
@@ -23,7 +23,7 @@ pub struct Batch {
     pub target: Ids,
     /// Weights, if a weight column was chosen.
     pub weight: Option<Vec<f64>>,
-    /// Times in microseconds since 1970-01-01T00:00:00Z, if a time column was chosen.
+    /// Times, if a time column was chosen: in the unit that [`Times`](super::Times) says.
     pub time: Option<Vec<i64>>,
     /// Edge types, if a type column was chosen.
     pub kind: Option<Strings>,
@@ -56,12 +56,13 @@ pub enum ProblemKind {
         /// Fields in the header.
         header: usize,
     },
-    /// Fewer fields than the highest column asked for needs (no header).
-    TooFewFields {
+    /// The number of fields differs from the first row's, in a text without a header: each
+    /// line may be a node and its neighbours.
+    FieldsNotFirst {
         /// Fields on the line.
         found: usize,
-        /// Fields needed.
-        needed: usize,
+        /// Fields in the first row.
+        first: usize,
     },
     /// The field is empty.
     Empty,
@@ -87,7 +88,16 @@ pub enum ProblemKind {
     NotANumber,
     /// The field is neither a number nor an ISO 8601 date or time.
     NotATime,
-    /// The time is too far from 1970 to be held in microseconds.
+    /// The field is a number with a fraction, and no unit was given
+    /// ([`Times::Numbers`](super::Times::Numbers)).
+    FractionOfTime,
+    /// The field is a date, in a column whose first times are numbers.
+    DateAmongNumbers,
+    /// The field is a number, in a column whose first times are dates.
+    NumberAmongDates,
+    /// The time is a whole number that does not fit in an `i64`, and no unit was given.
+    TimeOutsideI64,
+    /// The time is too far from 1970 to be held in its unit.
     TimeOutOfRange,
     /// A quoted field does not end on its line.
     UnclosedQuote,
@@ -113,6 +123,9 @@ pub struct Problem {
     pub span: Option<Range<usize>>,
     /// The first 160 bytes of the line, without its line ending.
     pub excerpt: Vec<u8>,
+    /// Whether the problem is of the weight or of the time, and the line is a row without that
+    /// column.
+    pub row_without: bool,
 }
 
 impl fmt::Display for Problem {
@@ -131,15 +144,14 @@ impl fmt::Display for Problem {
             ProblemKind::FieldsNotHeader { found, header } => {
                 write!(f, "{} where the header has {header}", fields(found))
             }
-            ProblemKind::TooFewFields { found, needed } => {
-                write!(f, "{} where {needed} are needed", fields(found))
+            ProblemKind::FieldsNotFirst { found, first } => {
+                write!(f, "{} where the first row has {first}", fields(found))
             }
             ProblemKind::Empty => write!(f, "{column} is empty"),
             ProblemKind::NotAnInteger => write!(f, "{column} is not an integer"),
-            ProblemKind::Negative => write!(
-                f,
-                "{column} is negative, in a column read as unsigned integers from its first lines"
-            ),
+            ProblemKind::Negative => {
+                write!(f, "{column} is negative, in a column of unsigned integers")
+            }
             ProblemKind::LeadingZero => {
                 let id = self.span.clone().and_then(|span| self.excerpt.get(span));
                 f.write_str(&leading_zero(id))
@@ -151,19 +163,42 @@ impl fmt::Display for Problem {
             ),
             ProblemKind::NotHex => write!(f, "{column} is not a hexadecimal integer"),
             ProblemKind::TooLarge => write!(f, "{column} is larger than {}", u64::MAX),
-            ProblemKind::OutsideI64 => {
+            ProblemKind::OutsideI64 | ProblemKind::TimeOutsideI64 => {
                 write!(f, "{column} is not between {} and {}", i64::MIN, i64::MAX)
             }
             ProblemKind::NotANumber => write!(f, "{column} is not a number"),
             ProblemKind::NotATime => write!(f, "{column} is not a time"),
+            ProblemKind::FractionOfTime => write!(f, "{column} has a fraction, and no unit"),
+            ProblemKind::DateAmongNumbers => {
+                write!(f, "{column} is a date, in a column of numbers")
+            }
+            ProblemKind::NumberAmongDates => {
+                write!(f, "{column} is a number, in a column of dates")
+            }
             ProblemKind::TimeOutOfRange => write!(f, "{column} is too far from 1970"),
             ProblemKind::UnclosedQuote => write!(f, "a quote is not closed"),
             ProblemKind::TextAfterQuote => write!(f, "text follows a closing quote"),
             ProblemKind::LineTooLong { limit } => {
-                write!(f, "the line is longer than {limit} bytes")
+                write!(f, "the line is longer than {} bytes", digits(limit))
             }
         }
     }
+}
+
+/// What is said of a column at `position`, from 1, asked for in a table of `columns`.
+pub(crate) fn beyond_columns(position: usize, columns: usize) -> String {
+    let s = if columns == 1 { "" } else { "s" };
+    format!("it has {columns} column{s}, so there is no column {position}")
+}
+
+/// What is said of a table of `columns` that has fewer than two for its ends.
+pub(crate) fn no_column_left(columns: usize) -> String {
+    format!("it has {columns} columns, and fewer than two are left for the source and the target")
+}
+
+/// What is said of a column asked for as the source and as the target.
+pub(crate) fn same_column(name: &str) -> String {
+    format!("{name} is asked for as the source and as the target")
 }
 
 /// What is said of `id`, an identifier whose digits start with a zero, when it is known
@@ -198,6 +233,39 @@ impl std::ops::AddAssign for LeadingZeros {
     }
 }
 
+/// What a read must say of the rows that it took: what it gave otherwise than it is
+/// written, or cannot show in every form (`design/preview/own-data.md` D7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Remarks {
+    /// Lines at the head of the text passed over as comments.
+    pub comments: u64,
+    /// Identifiers read as the integers without the zeros that they start with, each time
+    /// one is in a row: the caller asked for a type of integers.
+    pub leading_zeros: u64,
+    /// Identifiers that are not UTF-8, each time one is in a row.
+    pub not_utf8: u64,
+    /// The line of the first of those, from 1.
+    pub not_utf8_line: Option<u64>,
+    /// Weights that are integers a 64-bit float does not hold, given as the nearest one.
+    pub rounded_weights: u64,
+    /// Times with a digit beyond a microsecond, or beyond a nanosecond in the unit of
+    /// these, given without it.
+    pub truncated_times: u64,
+}
+
+impl Remarks {
+    /// Adds those of a part, whose first line is line `line`.
+    pub(super) fn add(&mut self, part: Self, line: u64) {
+        self.comments += part.comments;
+        self.leading_zeros += part.leading_zeros;
+        self.not_utf8 += part.not_utf8;
+        let first = part.not_utf8_line.map(|at| at + line);
+        self.not_utf8_line = self.not_utf8_line.or(first);
+        self.rounded_weights += part.rounded_weights;
+        self.truncated_times += part.truncated_times;
+    }
+}
+
 /// Counts of a whole read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
@@ -209,6 +277,8 @@ pub struct Summary {
     pub invalid_rows: u64,
     /// Of the invalid rows, those refused for an identifier that starts with a zero.
     pub leading_zeros: LeadingZeros,
+    /// What there is to say of the valid rows.
+    pub remarks: Remarks,
     /// The first [`TextOptions::max_problems`] problems, in line order.
     pub problems: Vec<Problem>,
 }
@@ -236,12 +306,44 @@ pub enum TextError {
         /// What the decoder said.
         reason: String,
     },
-    /// A Matrix Market file, whose line of sizes would be read as an edge.
-    MatrixMarket,
-    /// The first line declares two kinds of node (KONECT's `% bip`), which both count from
-    /// 1, and no prefix on the identifiers of one column tells them apart in the first
-    /// lines: they would be read as one.
-    TwoKinds,
+    /// The first bytes, decompressed, are those of a file that is no edge list.
+    Format(Format, Compression),
+    /// There is no header and no row: no byte, or nothing after the comments, which may be
+    /// what was meant as rows.
+    Empty(Comments),
+    /// The first line after the head is longer than all that is looked at, so that it says
+    /// neither the columns nor how many there are.
+    FirstLineTooLong {
+        /// The line, from 1.
+        line: u64,
+        /// The bytes that are looked at.
+        limit: usize,
+    },
+    /// Fewer than 1 in 10 of the first rows, of 10 at the least, are valid
+    /// ([`Summary::rows`] and [`Summary::invalid_rows`] are of these alone): it is no table
+    /// of edges, or the columns asked for are not what they were asked as.
+    NotATable {
+        /// What is wrong with them.
+        first: Box<Summary>,
+        /// How they were read.
+        layout: Box<Layout>,
+    },
+    /// No unit was given for a time column that holds a number with a fraction.
+    FractionOfTime {
+        /// The column.
+        column: String,
+        /// The line of the first of them, from 1.
+        line: u64,
+        /// What is there.
+        value: String,
+        /// How the text is read.
+        layout: Box<Layout>,
+    },
+    /// A unit was given for a time column of dates.
+    UnitOfDates {
+        /// The column.
+        column: String,
+    },
     /// A column was asked for by a name the header does not have.
     UnknownColumn {
         /// The name asked for.
@@ -254,13 +356,20 @@ pub enum TextError {
         /// The name asked for.
         name: String,
     },
-    /// A column was asked for by a position the header does not have.
-    BeyondHeader {
-        /// The position asked for, from 0.
-        index: usize,
-        /// Columns in the header.
-        header: usize,
+    /// A column was asked for by a position the text does not have, or there is no second
+    /// column for the target.
+    BeyondColumns {
+        /// The position, from 1.
+        position: usize,
+        /// The columns that there are.
+        columns: usize,
     },
+    /// Fewer than two of so many columns are left for the source and the target: the others
+    /// were asked for in another role.
+    NoColumnLeft(usize),
+    /// One column was asked for as the source and as the target: every row would be a
+    /// self-loop.
+    SameColumn(String),
     /// Rows were invalid and [`OnInvalid::Refuse`] was in force.
     InvalidRows(Box<Summary>),
     /// The budget does not hold the sample the layout is settled from
@@ -278,17 +387,37 @@ impl fmt::Display for TextError {
                 compression,
                 reason,
             } => write!(f, "the {compression} data is damaged ({reason})"),
-            Self::MatrixMarket => f.write_str("it is a Matrix Market file, which is not read yet"),
-            Self::TwoKinds => f.write_str("its first line, % bip, declares two kinds of node"),
+            Self::Format(format, _) => write!(f, "{format}"),
+            Self::Empty(_) => f.write_str("it is empty: there is no header and no row to read"),
+            Self::FirstLineTooLong { line, limit } => {
+                write!(
+                    f,
+                    "line {line}, its first, is longer than {} bytes",
+                    digits(*limit)
+                )
+            }
+            Self::NotATable { first, .. } => write!(
+                f,
+                "it does not look like a table of edges: {} of its first {} lines are not valid \
+                 rows",
+                first.invalid_rows,
+                first.rows + first.invalid_rows
+            ),
+            Self::FractionOfTime { column, .. } => {
+                write!(f, "{column} has numbers with a fraction, and no unit")
+            }
+            Self::UnitOfDates { column } => {
+                write!(f, "{column} has dates, which take no unit")
+            }
             Self::UnknownColumn { name, .. } => write!(f, "it has no column named {name}"),
             Self::NoHeader { name } => {
                 write!(f, "it has no header, so there is no column named {name}")
             }
-            Self::BeyondHeader { index, header } => write!(
-                f,
-                "column {} was asked for and the header has {header}",
-                index + 1
-            ),
+            Self::BeyondColumns { position, columns } => {
+                f.write_str(&beyond_columns(*position, *columns))
+            }
+            Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
+            Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::InvalidRows(summary) => match summary.invalid_rows {
                 1 => f.write_str("1 line is not a valid row"),
                 n => write!(f, "{n} lines are not valid rows"),

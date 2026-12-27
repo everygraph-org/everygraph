@@ -188,9 +188,9 @@ fn a_map_of_the_same_format_holds_the_same() {
     let maps = [full(), directed(), summary(grouped(), 5)];
     let format = maps[0].metadata.to_json()["version"].clone();
     let expected = [
-        0x21EF_E70E_468C_918C,
-        0x8E0E_E08B_6018_61D9,
-        0xE81B_4DF0_1BAC_D9E2,
+        0x0D9E_48D9_92EB_8C63,
+        0x8074_C12B_D9DB_60AC,
+        0x5FB6_7AC4_8FAA_808E,
     ];
     assert_eq!((format, maps.map(|m| digest(&m))), ("0.2".into(), expected));
 }

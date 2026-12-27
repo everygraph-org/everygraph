@@ -107,10 +107,21 @@ pub trait Store: Sync {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Disk;
 
+/// A locked file. Dropped, it is unlocked and not only closed: a child process that was
+/// started meanwhile has a copy of it, which would hold the lock for as long as it lives.
+#[derive(Debug)]
+pub struct Locked(File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl Store for Disk {
     type File = FileSink;
     type Source = ReadBack;
-    type Lock = File;
+    type Lock = Locked;
 
     /// Private to the user on Unix (0700).
     fn create_dir(&self, path: &Path) -> io::Result<()> {
@@ -148,7 +159,7 @@ impl Store for Disk {
     /// The file locked is the one at `path` once the lock is taken: a run that removed
     /// it (`close`) in between leaves a file no other run will find, so the lock is
     /// taken again on the file now there.
-    fn lock(&self, path: &Path) -> io::Result<Option<File>> {
+    fn lock(&self, path: &Path) -> io::Result<Option<Locked>> {
         // A file removed under each try means runs are ending and starting: busy.
         for _ in 0..8 {
             let file = File::options()
@@ -162,7 +173,7 @@ impl Store for Disk {
                 Err(std::fs::TryLockError::Error(e)) => return Err(e),
             }
             if still_named(&file, path)? {
-                return Ok(Some(file));
+                return Ok(Some(Locked(file)));
             }
         }
         Ok(None)
@@ -265,5 +276,24 @@ impl ByteSource for ReadBack {
 
     fn advise(&self, range: Range<u64>, hint: AccessHint) {
         self.source().advise(range, hint);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The copy of a file that a child process has shares its lock.
+    #[test]
+    fn a_lock_dropped_is_free_though_a_child_has_a_copy_of_its_file() {
+        let exe = std::env::current_exe().unwrap();
+        let dir = everygraph_oracle::scratch::Dir::new(exe.parent().unwrap(), "eg-lock");
+        let path = dir.path().join("lock");
+        let lock = Disk.lock(&path).unwrap().unwrap();
+        assert!(Disk.lock(&path).unwrap().is_none());
+        let child = lock.0.try_clone().unwrap();
+        drop(lock);
+        assert!(Disk.lock(&path).unwrap().is_some());
+        drop(child);
     }
 }

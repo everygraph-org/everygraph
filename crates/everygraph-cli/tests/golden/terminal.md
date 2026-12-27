@@ -57,6 +57,7 @@ g.eg · 119 kB · created <date> from g.txt
   nodes     8
   edges     6 · undirected · duplicates kept as events · self-loops dropped
   ids       text
+  dropped   1 self-loop
   file      generation 1 · 23 sections
 
   computed so far

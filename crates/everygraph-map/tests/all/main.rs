@@ -22,29 +22,29 @@ mod container;
 #[path = "../../../everygraph-community/tests/support/mod.rs"]
 mod graphs;
 mod layout;
+#[path = "../support/mapped.rs"]
+mod mapped;
 mod metadata;
 #[path = "../support/mod.rs"]
 mod support;
 mod tile;
+#[path = "../support/view.rs"]
+mod view;
 mod views;
 mod writer;
 
 use std::fmt::Debug;
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Memory, MemorySource};
-use everygraph_map::egmap::{EgmapError, MapReader, Verified};
+use everygraph_core::{Budget, Memory};
+use everygraph_map::egmap::{EgmapError, Verified};
 
-type Mem = MemorySource<Vec<u8>>;
+use support::{Mem, open, read_array};
 
 /// A budget of 256 MiB: every test's `verify` runs under a limit, so the memory it
 /// keeps per declared region is counted (§ 9).
 fn bounded() -> Memory {
     Memory::from(Arc::new(Budget::new(256 << 20)))
-}
-
-fn open(file: Vec<u8>) -> Result<MapReader<Mem>, EgmapError> {
-    MapReader::open(Mem::new(file))
 }
 
 fn verify(file: Vec<u8>) -> Result<Verified, EgmapError> {
@@ -57,11 +57,4 @@ fn refused(result: Result<impl Debug, EgmapError>, what: &str) {
         Err(EgmapError::Malformed(m)) if m.contains(what) => {}
         r => panic!("wanted a refusal for {what:?}: {r:?}"),
     }
-}
-
-fn read_array(reader: &MapReader<Mem>, name: &str) -> Vec<u8> {
-    let s = reader.section(name).unwrap();
-    (0..s.chunks())
-        .flat_map(|i| reader.chunk(s, i).unwrap())
-        .collect()
 }

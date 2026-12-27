@@ -7,16 +7,17 @@
 //! nothing.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
-use everygraph_ingest::build::{DirectedFrom, Duplicates, GraphOptions, SelfLoops};
-use everygraph_ingest::text::{IdType, Layout};
+use everygraph_ingest::build::{DirectedFrom, Duplicates, GraphOptions, Report, SelfLoops};
+use everygraph_ingest::text::{Comments, IdType, Layout, TimeUnit, Times};
 use serde_json::Value;
 
 use crate::message::{LastLine, Way};
 use crate::progress::Reached;
 use crate::text::{
-    Style, count, counted, duration, rough_count, rough_size, size, size_up, way_note, wrap,
-    wrap_clauses,
+    Style, command, converted, count, counted, cut, duration, printable, rough_count, rough_size,
+    size, size_up, way_note, wrap, wrap_clauses,
 };
 
 /// Where the text is shown: what a way forward and a next step are written as.
@@ -40,16 +41,22 @@ pub struct Input {
     pub rows: (u64, bool),
     /// The kind of its identifiers, with what made it so when that is not plain.
     pub ids: String,
+    /// That the two columns are one set of nodes, when they may be two kinds of node.
+    pub nodes: Option<String>,
     /// `directed`, with where the direction came from when the caller did not say.
-    pub direction: &'static str,
+    pub direction: String,
     /// What happens to repeated edges: `kept as events`, `collapsed`, `summed`.
     pub duplicates: &'static str,
     /// What happens to self-loops: `dropped`, `kept`.
     pub self_loops: &'static str,
     /// Each column used, and its role.
     pub columns: Vec<(String, &'static str)>,
-    /// The columns of the header that are not used.
+    /// How its times are read, when it has a column of them.
+    pub times: Option<Times>,
+    /// The columns that are not read.
     pub ignored: Vec<String>,
+    /// The lines at its head that were passed over as comments.
+    pub comments: Comments,
 }
 
 impl Input {
@@ -71,14 +78,34 @@ impl Input {
             _ => "integers",
         };
         let ids = match layout.ids_note() {
-            Some(note) => format!("{kind} ({note})"),
+            Some(note) => format!("{kind} ({})", printable(note)),
             None => kind.to_owned(),
         };
-        let direction = match (graph.directed, from) {
-            (true, DirectedFrom::ColumnNames) => "directed (from the column names)",
-            (false, DirectedFrom::Default) => "undirected (the column names give no direction)",
-            (true, _) => "directed",
-            (false, _) => "undirected",
+        let nodes = layout.one_set.then(|| {
+            // An identifier of each column, as the user would say it.
+            let id = if layout.ids == IdType::String {
+                "\"a\""
+            } else {
+                "1"
+            };
+            let [source, target] = [layout.source, layout.target].map(|at| {
+                match (&layout.header, column(layout, at)) {
+                    (Some(_), name) => format!("{name} {id}"),
+                    (None, name) => format!("{id} in {name}"),
+                }
+            });
+            format!("one set: {source} and {target} are the same node")
+        });
+        let directed = if graph.directed {
+            "directed"
+        } else {
+            "undirected"
+        };
+        let direction = match from {
+            DirectedFrom::ColumnNames => format!("{directed} (from the column names)"),
+            DirectedFrom::Comment(words) => format!("{directed} (from the comment {words})"),
+            DirectedFrom::Default => format!("{directed} (the column names give no direction)"),
+            DirectedFrom::Caller => directed.to_owned(),
         };
         let roles = [
             ("source", Some(layout.source)),
@@ -87,15 +114,16 @@ impl Input {
             ("time", layout.time),
         ];
         let used: Vec<usize> = roles.iter().filter_map(|&(_, at)| at).collect();
-        let ignored = (0..layout.header.as_ref().map_or(0, Vec::len))
+        let ignored = (0..layout.columns)
             .filter(|i| !used.contains(i))
-            .map(|i| layout.column_name(i))
+            .map(|i| column(layout, i))
             .collect();
         Self {
             name,
             bytes,
             rows,
             ids,
+            nodes,
             direction,
             duplicates: match graph.duplicates {
                 Duplicates::Events => "kept as events",
@@ -108,11 +136,18 @@ impl Input {
             },
             columns: roles
                 .iter()
-                .filter_map(|&(role, at)| Some((layout.column_name(at?), role)))
+                .filter_map(|&(role, at)| Some((column(layout, at?), role)))
                 .collect(),
+            times: layout.times,
             ignored,
+            comments: layout.comments.clone(),
         }
     }
+}
+
+/// The name of the column `at`, as a line of text shows it.
+fn column(layout: &Layout, at: usize) -> String {
+    cut(&printable(&layout.column_name(at)), 40)
 }
 
 /// An operation whose counted work reads at least this many bytes is long: it prints
@@ -226,10 +261,83 @@ pub struct MadeReport {
     pub seconds: f64,
     /// What was dropped, each with its count.
     pub dropped: Vec<String>,
+    /// What the read changed or cannot show (D7 of `design/preview/own-data.md`), a line
+    /// each.
+    pub notes: Vec<String>,
     /// Duplicates summed into their pairs.
     pub merged: u64,
     /// The graph file made, which the next line names.
     pub file: Option<String>,
+}
+
+/// What a build left out of its graph, each with its count: `rejected` rows, `self_loops`
+/// and `duplicates`.
+#[must_use]
+pub fn dropped(rejected: u64, self_loops: u64, duplicates: u64) -> Vec<String> {
+    let kinds = [
+        (rejected, "invalid row", "invalid rows"),
+        (self_loops, "self-loop", "self-loops"),
+        (duplicates, "duplicate", "duplicates"),
+    ];
+    (kinds.into_iter().filter(|&(n, ..)| n > 0))
+        .map(|(n, one, many)| counted(n, one, many))
+        .collect()
+}
+
+/// What the build of `report` left out of the graph, each with its count, and what it read
+/// otherwise than the `input`, of `layout`, has it (D7 of `design/preview/own-data.md`).
+#[must_use]
+pub fn changes(report: &Report, layout: &Layout, input: &Path) -> (Vec<String>, Vec<String>) {
+    let dropped = dropped(
+        report.rejected,
+        report.dropped_self_loops,
+        report.dropped_duplicates,
+    );
+    let remarks = &report.remarks;
+    let of = |at: Option<usize>| at.map_or_else(String::new, |at| column(layout, at));
+    let (weight, time) = (of(layout.weight), of(layout.time));
+    let line = remarks.not_utf8_line.unwrap_or(0);
+    let file = input.display().to_string();
+    let convert = converted(&file, layout.compression, "iconv -f LATIN1 -t UTF-8", "");
+    let unit = match layout.times {
+        Some(Times::Since1970(TimeUnit::Nanoseconds)) => "nanosecond",
+        _ => "microsecond",
+    };
+    let notes = [
+        (
+            remarks.leading_zeros,
+            "ids: 1 starts with a zero and was read as the integer without it".to_owned(),
+            "ids: N start with a zero and were read as the integers without it".to_owned(),
+        ),
+        (
+            remarks.rounded_weights,
+            format!(
+                "weights: 1 of {weight} is above 2^53 in size and was rounded to the nearest number"
+            ),
+            format!(
+                "weights: N of {weight} are above 2^53 in size and were rounded to the nearest number"
+            ),
+        ),
+        (
+            remarks.truncated_times,
+            format!("times: 1 of {time} has a digit beyond a {unit}, which was not kept"),
+            format!("times: N of {time} have a digit beyond a {unit}, which was not kept"),
+        ),
+        (
+            remarks.not_utf8,
+            format!("names: 1 is not UTF-8, at line {line}; to convert: {convert}"),
+            format!("names: N are not UTF-8, the first at line {line}; to convert: {convert}"),
+        ),
+    ];
+    let notes = (notes.into_iter())
+        .filter_map(|(n, one, many)| match n {
+            0 => None,
+            1 => Some(one),
+            // The first `N` is the count: it comes before any name of a column.
+            n => Some(many.replacen('N', &count(n), 1)),
+        })
+        .collect();
+    (dropped, notes)
 }
 
 /// The text of `events` on `surface` in `style`, in lines of at most `width` columns
@@ -239,7 +347,7 @@ pub fn render(events: &[Event<'_>], surface: Surface, style: Style, width: usize
     let mut out = String::new();
     for event in events {
         match *event {
-            Event::Input(input) => input_text(&mut out, input, style, width),
+            Event::Input(input) => input_text(&mut out, input, surface, style, width),
             Event::Plan { document, long } => {
                 plan_text(&mut out, document, long, surface, style, width);
             }
@@ -282,26 +390,29 @@ pub fn render(events: &[Event<'_>], surface: Surface, style: Style, width: usize
                 };
                 warning_text(&mut out, &text, surface, style, width);
             }
-            Event::Made(made) => made_text(&mut out, made, surface, style),
+            Event::Made(made) => made_text(&mut out, made, surface, style, width),
         }
     }
     out
 }
 
 /// The headline and the summary of an input (§ 3.4).
-fn input_text(out: &mut String, input: &Input, style: Style, width: usize) {
+fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, width: usize) {
     let dot = style.dot();
     let rows = match input.rows {
-        (n, true) => format!("{} rows", count(n)),
+        (n, true) => counted(n, "row", "rows"),
         (n, false) => format!("~{} rows", rough_count(n)),
     };
     let _ = write!(
         out,
         "{}{dot}{}{dot}{rows}\n\n",
-        style.bold(&input.name),
+        style.bold(&printable(&input.name)),
         size(input.bytes)
     );
     let _ = writeln!(out, "  {}       {}", style.dim("ids"), input.ids);
+    if let Some(nodes) = &input.nodes {
+        let _ = writeln!(out, "  {}     {nodes}", style.dim("nodes"));
+    }
     let (duplicates, loops) = (input.duplicates, input.self_loops);
     let value = format!(
         "{}{dot}duplicates {duplicates}{dot}self-loops {loops}",
@@ -323,12 +434,60 @@ fn input_text(out: &mut String, input: &Input, style: Style, width: usize) {
         .iter()
         .map(|(name, role)| format!("{name} {arrow} {role}"))
         .collect();
+    let option = |command, python| match surface {
+        Surface::Command => command,
+        Surface::Python => python,
+    };
+    let times = match input.times {
+        Some(Times::Since1970(TimeUnit::Seconds)) => " (seconds)",
+        Some(Times::Since1970(TimeUnit::Milliseconds)) => " (milliseconds)",
+        Some(Times::Since1970(TimeUnit::Microseconds)) => " (microseconds)",
+        Some(Times::Since1970(TimeUnit::Nanoseconds)) => " (nanoseconds)",
+        Some(Times::Numbers) => option(
+            " (whole numbers, as written; a unit: --time-unit ms)",
+            " (whole numbers, as written; a unit: time_unit=\"ms\")",
+        ),
+        Some(Times::Dates) | None => "",
+    };
+    // The time is the last of the columns that are read.
+    if let Some(time) = columns.last_mut() {
+        time.push_str(times);
+    }
     match input.ignored.len() {
         0 => {}
         n @ 4.. => columns.push(format!("ignored: {n} columns")),
         _ => columns.push(format!("ignored: {}", input.ignored.join(", "))),
     }
-    let _ = writeln!(out, "  {}   {}", style.dim("columns"), columns.join(dot));
+    // As many as fit on a line, the next under the first.
+    let mut lines: Vec<String> = Vec::new();
+    for column in columns {
+        match lines.last_mut() {
+            Some(line) if 12 + format!("{line}{dot}{column}").chars().count() <= width => {
+                line.push_str(dot);
+                line.push_str(&column);
+            }
+            _ => lines.push(column),
+        }
+    }
+    let under = format!("\n{}", " ".repeat(12));
+    let _ = writeln!(out, "  {}   {}", style.dim("columns"), lines.join(&under));
+    let Some(first) = &input.comments.first else {
+        return;
+    };
+    let (lines, rows) = match input.comments.lines {
+        1 => ("1 line at the head: ".to_owned(), "if it is a row"),
+        n => {
+            let lines = format!("{} lines at the head, the first: ", count(n));
+            (lines, "if they are rows")
+        }
+    };
+    let room = width.saturating_sub(12 + lines.len());
+    let first = style.symbols(&cut(&printable(first), room - 2));
+    let _ = writeln!(out, "  {}  {lines}{first}", style.dim("comments"));
+    if input.comments.may_be_rows {
+        let read = option("--no-comments", "comments=False");
+        let _ = writeln!(out, "            {rows}: {read}");
+    }
 }
 
 /// The headline of an operation on a graph and, when it is long, the plan block
@@ -564,11 +723,15 @@ fn error_text(
     let mut text = String::new();
     match surface {
         Surface::Command => {
-            let _ = writeln!(text, "{} {}", style.error(), style.bold(message));
+            let mark = if style.unicode { "✗ " } else { "error: " };
+            let headline = wrap(mark, 2, message, width);
+            let headline = style.bold(&headline[mark.len()..]);
+            let _ = writeln!(text, "{} {headline}", style.error());
             if let Some(why) = why {
                 text.push('\n');
                 for line in why.lines() {
-                    let _ = writeln!(text, "{}", wrap("  ", 2, line, width));
+                    let line = wrap("  ", 2, line, width);
+                    let _ = writeln!(text, "{}", line.trim_end_matches(' '));
                 }
             }
         }
@@ -658,7 +821,7 @@ fn warning_text(out: &mut String, w: &Warning<'_>, surface: Surface, style: Styl
 }
 
 /// What an operation made (G-11 to G-13).
-fn made_text(out: &mut String, made: &MadeReport, surface: Surface, style: Style) {
+fn made_text(out: &mut String, made: &MadeReport, surface: Surface, style: Style, width: usize) {
     let dot = style.dot();
     let _ = write!(out, "{} {}", style.ok(), style.bold(&made.name));
     for fact in made.facts.iter().chain([&duration(made.seconds)]) {
@@ -672,14 +835,15 @@ fn made_text(out: &mut String, made: &MadeReport, surface: Surface, style: Style
         let merged = counted(made.merged, "duplicate", "duplicates");
         let _ = writeln!(out, "  merged: {merged}, summed into their pairs");
     }
+    for note in &made.notes {
+        let _ = writeln!(out, "{}", wrap_clauses("  ", 4, note, width));
+    }
     if let Some(file) = &made.file {
         let _ = match surface {
             // `map` is the contract's hint; until the command exists, `info` is.
-            Surface::Command => writeln!(
-                out,
-                "  next: {}",
-                style.bold(&format!("everygraph info {file}"))
-            ),
+            Surface::Command => {
+                writeln!(out, "  next: {}", style.bold(&command("info", file, &[])))
+            }
             Surface::Python => writeln!(
                 out,
                 "  reopen later: eg.open({})",

@@ -57,6 +57,11 @@ proptest! {
 fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
     let base = random_tile(&mut SplitMix64::new(7), 6, 8, 10);
     assert!(base.encode().is_ok());
+    // The covering region is 0 where none covers: so of this rule the words count too.
+    let mut root = base.clone();
+    root.regions[0].id = 0;
+    let said = root.encode().unwrap_err().to_string();
+    assert!(said.contains("do not increase from 1"), "{said}");
     type Edit = Box<dyn Fn(&mut Tile)>;
     let breaks: Vec<(&str, Edit)> = vec![
         ("zoom 17", Box::new(|t| t.z = 17)),
@@ -98,19 +103,41 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
             Box::new(|t| t.regions[0].z_nodes = Some(17)),
         ),
         (
-            "a label of a sub-community whose nodes are drawn",
+            "a label off after the last quarter",
+            Box::new(|t| t.regions[0].z_off = Some(81)),
+        ),
+        (
+            "a label that goes to the top where it is off",
+            Box::new(|t| (t.regions[0].z_top, t.regions[0].z_off) = (Some(70), Some(70))),
+        ),
+        (
+            "a name below its node after the last quarter",
+            Box::new(|t| (t.nodes[0].z_on, t.nodes[0].z_below) = (Some(70), Some(81))),
+        ),
+        (
+            "a name below its node before it is on",
+            Box::new(|t| (t.nodes[0].z_on, t.nodes[0].z_below) = (Some(70), Some(69))),
+        ),
+        (
+            "a name below its node that is never on",
+            Box::new(|t| (t.nodes[0].z_on, t.nodes[0].z_below) = (None, Some(70))),
+        ),
+        (
+            "a line that comes where its label is off",
             Box::new(|t| {
                 let row = t.lines[0].region as usize;
-                t.regions[row].kind = RegionKind::Subcommunity;
-                t.regions[row].z_nodes = Some(t.z - 1);
+                t.lines.truncate(1);
+                t.lines[0].z_on = 4 * t.z + 1;
+                (t.regions[row].z_top, t.regions[row].z_off) = (None, Some(4 * t.z + 1));
             }),
         ),
         (
-            "a label of a region of one node that is drawn",
+            "a line in a tile whose views are past its label",
             Box::new(|t| {
                 let row = t.lines[0].region as usize;
-                (t.regions[row].kind, t.regions[row].nodes) = (RegionKind::Community, 1);
-                t.regions[row].z_nodes = Some(t.z - 1);
+                t.lines.truncate(1);
+                (t.regions[row].zmin, t.lines[0].z_on) = (0, 0);
+                (t.regions[row].z_top, t.regions[row].z_off) = (None, Some(4 * t.z - 2));
             }),
         ),
         (
@@ -153,7 +180,6 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
                 ];
             }),
         ),
-        ("region 0", Box::new(|t| t.regions[0].id = 0)),
         (
             "kind root",
             Box::new(|t| t.regions[0].kind = RegionKind::Root),
@@ -389,6 +415,7 @@ fn a_tile_full_of_the_smallest_nodes_is_written_and_read() {
                 colour: 4,
                 zmin: 3,
                 z_on: None,
+                z_below: None,
             });
         }
     }
@@ -429,6 +456,7 @@ fn no_tile_that_keeps_the_rules_passes_the_cap() {
             zmin: 0,
             z_nodes: None,
             z_top: None,
+            z_off: None,
         });
     };
     let node = width(&|t, i| {
@@ -443,6 +471,7 @@ fn no_tile_that_keeps_the_rules_passes_the_cap() {
             colour: 0,
             zmin: 0,
             z_on: None,
+            z_below: None,
         });
     });
     let line = |t: &mut Tile, i: usize| {
@@ -455,7 +484,7 @@ fn no_tile_that_keeps_the_rules_passes_the_cap() {
     };
     let region = width(&region);
     let line = width(&line) - region;
-    assert_eq!((node, region, line), (35, 30, 9));
+    assert_eq!((node, region, line), (36, 31, 9));
     // The end of a string, a name, and a line of 24 characters.
     let (end, name, text) = (4, 128, 24 * 4);
     let nodes = most(RULE.node_px) * (node + end + name);
@@ -468,29 +497,29 @@ fn no_tile_that_keeps_the_rules_passes_the_cap() {
     let deepest = f64::from(256 << MAX_ZOOM);
     let open: usize = radii(RULE.open_px, deepest).map(most).sum();
     let regions = (open + 1) * region;
-    // The lines of a region of at most `r` pixels, and its count, are a box in its disc: of
-    // 14 pixels each, and as wide as the bytes of a line.
+    // The lines of a region of at most `r` pixels, and its count, are in its disc with 2 pixels on
+    // each side: of 14 pixels each, and as wide as the bytes of a line.
     // The label may be there at a quarter of a zoom only, up to half a zoom from that of the
     // tile: at which the region has at least `r / 2^¼` and at most `r · √2` pixels.
     let step = 2.0_f64.powf(0.25);
-    let lines = radii(14.0 / step, RULE.label_off_px * SQRT_2).map(|r| {
+    let lines = radii(16.0 / step, RULE.label_off_px * SQRT_2).map(|r| {
         let r1 = (r * 10.0 / 9.0 * step).min(RULE.label_off_px);
         let bytes = |lines: usize| {
-            let half = 7.0 * (lines + 1) as f64;
-            let wide = 2.0 * (r1 * r1 - half * half).max(0.0).sqrt();
-            (half < r1)
+            let half = 7.0 * (lines + 1) as f64 + 2.0;
+            let wide = 2.0 * ((r1 * r1 - half * half).max(0.0).sqrt() - 2.0);
+            (wide > 0.0)
                 .then_some((lines * (line + end)) as f64 + lines as f64 * wide.min(text as f64))
         };
         most(r) as f64 * (1..=3).filter_map(bytes).fold(0.0, f64::max)
     });
     let lines = lines.sum::<f64>().ceil() as usize;
-    // The header, those of the blocks, and at most 7 bytes after each of 25 columns.
-    let rest = 24 + 4 * 16 + 25 * 7;
+    // The header, those of the blocks, and at most 7 bytes after each of 27 columns.
+    let rest = 24 + 4 * 16 + 27 * 7;
     assert_eq!(
         (nodes, regions, lines, rest),
-        (836_336, 46_560, 164_366, 263)
+        (841_344, 48_112, 143_718, 277)
     );
     let all = nodes + regions + lines + rest;
-    assert_eq!(all, 1_047_525);
+    assert_eq!(all, 1_033_451);
     assert!(all < MAX_DECODED_BYTES);
 }

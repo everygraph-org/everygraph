@@ -32,12 +32,12 @@ const REGION_LINKS: u64 = 8;
 /// table of the tree (20).
 const REGION_MEASURES: u64 = 20;
 /// In that of the labels: its disc (12), the radius of its nodes (4), its zooms (3), its main
-/// members (12), its place in the order (4), the widths of its lines (10), its label (4), and
-/// the cells of the table of boxes, half as many as regions or fewer, and the next region in
-/// the cell of each (6).
-const REGION_LABELS: u64 = 55;
+/// members (12), its place in the order and that of its main node (8), the widths of its lines
+/// (10), its label (6), and the next region in its cell of the table of the boxes and of that of
+/// the main nodes (8).
+const REGION_LABELS: u64 = 63;
 /// In that of the tiles: its disc, the radius, the zooms, the main members and its label.
-const REGION_TILES: u64 = 35;
+const REGION_TILES: u64 = 37;
 
 /// Bytes a node, in eighths, that every stage holds: the leaf of every 64th.
 const NODE: u64 = 1;
@@ -49,9 +49,9 @@ const NODE_LINKS: u64 = 64 + 32 + 1 + 8;
 /// In that of the measures: the order and the degree.
 const NODE_MEASURES: u64 = 32 + 32 + 1;
 /// In that of the labels: these, its centre (8), the width of its name (2), its place in the
-/// order (4), its label (1), and the cells of the boxes (6). Before them, its place in the disc
-/// of its leaf (8) has the room of the last four.
-const NODE_LABELS: u64 = NODE_MEASURES + 64 + 16 + 32 + 8 + 48;
+/// order (4), its label (1), and the next node in its cell of the table of the boxes (4). Before
+/// them, its place in the disc of its leaf (8) has the room of the last four.
+const NODE_LABELS: u64 = NODE_MEASURES + 64 + 16 + 32 + 8 + 32;
 /// In that of the tiles: the order, the degree, its centre and its label.
 const NODE_TILES: u64 = NODE_MEASURES + 64 + 8;
 
@@ -178,7 +178,7 @@ impl Plan {
                     sizes.nodes,
                     labels::BLOCK,
                     labels::CLASSES * shape.levels.len(),
-                ) + labels::wave_bytes(index(sizes.nodes), index(regions)),
+                ) + labels::room(index(sizes.nodes), index(regions)),
                 0,
             ),
             sizes.stage(

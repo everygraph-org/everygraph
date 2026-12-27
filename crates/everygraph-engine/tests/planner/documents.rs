@@ -103,8 +103,95 @@ fn plans_and_refusals_are_valid_against_the_closed_schemas() {
         assert_eq!(doc["detected"]["edges"]["directed"], directed);
         let kind = if text_keys { "text" } else { "integer" };
         assert_eq!(doc["detected"]["ids"]["kind"], kind);
+        // Integers and text of two unnamed columns may be nodes of two types.
+        let columns = serde_json::json!(["column 1", "column 2"]);
+        assert_eq!(doc["detected"]["nodes"]["columns"], columns, "{doc}");
         assert_eq!(doc["fits"], budget == 1 << 30, "{doc}");
     }
+}
+
+/// The plan document of a build says what was understood of its text: why the identifiers
+/// are what they are, where the direction comes from, the type of the times, the columns
+/// that are not read, up to the first 100, and the comments at the head. A column named
+/// `true` is a name.
+#[test]
+fn the_document_of_a_build_says_what_was_understood_of_its_text() {
+    use everygraph_ingest::build::{BuildOptions, GraphOptions, Sample, infer_direction};
+    use everygraph_ingest::hooks::open_with_chunk;
+    use everygraph_ingest::text::{TextOptions, TimeUnit};
+
+    let detected = |text: &str, options: &TextOptions| {
+        let reader = open_with_chunk(MemorySource::new(text.as_bytes()), options, 1 << 16).unwrap();
+        let (directed, from) = infer_direction(reader.layout(), None);
+        let graph = GraphOptions {
+            directed,
+            ..GraphOptions::default()
+        };
+        let input = planner::BuildInput {
+            sample: Sample::new(&reader, 2, 1),
+            options: BuildOptions::new(graph, threads(1)),
+        };
+        let site = planner::BuildSite {
+            python: "eg.read(\"e.txt\")",
+            command: "everygraph ingest e.txt",
+            input: std::path::Path::new("e.txt"),
+            input_bytes: text.len() as u64,
+            layout: reader.layout(),
+            kept: &[],
+            directed_from: from,
+            scratch: std::path::Path::new("."),
+            scratch_from: Origin::Default,
+            scratch_storage: None,
+            output: None,
+            output_storage: None,
+        };
+        let plan = planner::build(&input, &machine(), &request(1 << 30, Force::default())).unwrap();
+        let doc = json(&plan.to_json(&site));
+        check_schema("plan:1", &doc);
+        (doc["detected"].clone(), doc["parameters"].clone())
+    };
+    let column = |name: &str, role: &str| serde_json::json!({"name": name, "role": role});
+    let typed = |name: &str, role: &str, of: &str| serde_json::json!({"name": name, "role": role, "type": of});
+    let asked = |unit| TextOptions {
+        weight: Some("true".to_owned()),
+        time: Some("4".to_owned()),
+        time_unit: unit,
+        ..TextOptions::default()
+    };
+
+    let text = "# Directed graph\n#1,2,3,4,5\nuser,film,true,at,note\n007,1,3,4,x\n1,2,3,4,x\n";
+    for (unit, time) in [
+        (None, "int64"),
+        (Some(TimeUnit::Milliseconds), "timestamp[us]"),
+        (Some(TimeUnit::Nanoseconds), "timestamp[ns]"),
+    ] {
+        let (doc, parameters) = detected(text, &asked(unit));
+        let note = "007 starts with a zero: as an integer it would be 7";
+        assert_eq!(doc["ids"]["note"], note, "{doc}");
+        let nodes = serde_json::json!({"types": null, "columns": ["user", "film"]});
+        assert_eq!(doc["nodes"], nodes);
+        assert_eq!(doc["edges"]["directed_from"], "comment", "{doc}");
+        let columns = serde_json::json!([
+            column("user", "source"),
+            column("film", "target"),
+            typed("true", "weight", "float64"),
+            typed("at", "time", time),
+            column("note", "ignored"),
+        ]);
+        assert_eq!(doc["columns"], columns);
+        let comments = serde_json::json!(
+            {"lines": 2, "first": "# Directed graph", "may_be_rows": true});
+        assert_eq!(doc["comments"], comments);
+        assert_eq!(parameters["weight"], "true", "{parameters}");
+        assert_eq!(parameters["comments"], true, "{parameters}");
+    }
+
+    let row = "1 ".repeat(1_000) + "\n";
+    let (doc, _) = detected(&row, &TextOptions::default());
+    assert_eq!(doc["columns"].as_array().unwrap().len(), 102);
+    assert!(doc["ids"]["note"].is_null() && doc["comments"]["first"].is_null());
+    let (doc, _) = detected("from,to\n1,2\n", &TextOptions::default());
+    assert!(doc["nodes"].is_null() && doc["edges"]["directed_from"] == "column names");
 }
 
 /// The largest stage of the plan document `doc` at its least: its holders' least added up.

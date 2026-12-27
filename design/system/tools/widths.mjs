@@ -5,17 +5,19 @@
 //   node design/system/tools/widths.mjs           write the table
 //   node design/system/tools/widths.mjs --check   fail if it is out of date
 //
-// Names are in Inter at the weight of --weight-semibold and at the optical size of 12 px;
-// numbers, addresses and identifiers in JetBrains Mono, whose characters all have one
-// width. The table has the advance of each character that Inter has, in thousandths of
-// the font size, rounded up. Kerning is left out: a line with it is seldom wider.
+// Names are in Inter at the optical size of 12 px: those of nodes at --weight-regular, those of
+// regions at --weight-semibold. Numbers, addresses and identifiers are in JetBrains Mono, whose
+// characters all have one width. The table has the advance of each character that Inter has, the
+// wider of the two weights, in thousandths of the font size, rounded up. Kerning is left out: a
+// line with it is seldom wider.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { brotliDecompressSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const root = new URL('../', import.meta.url);
 const out = new URL('../../crates/everygraph-map/src/builder/text/table.rs', root);
-const WEIGHT = +/--weight-semibold:\s*(\d+)/.exec(readFileSync(new URL('tokens.css', root), 'utf8'))[1];
+const tokens = readFileSync(new URL('tokens.css', root), 'utf8');
+const WEIGHTS = ['regular', 'semibold'].map((name) => +new RegExp(`--weight-${name}:\\s*(\\d+)`).exec(tokens)[1]);
 const OPTICAL = 12;
 
 // The tables that a WOFF2 file holds (https://www.w3.org/TR/WOFF2/), by their tags.
@@ -152,7 +154,8 @@ function advances(name, wanted) {
   });
 }
 
-const inter = advances('InterVariable.woff2', { wght: WEIGHT, opsz: OPTICAL });
+const [regular, semibold] = WEIGHTS.map((wght) => advances('InterVariable.woff2', { wght, opsz: OPTICAL }));
+const inter = regular.map(([c, w], i) => [c, Math.max(w, semibold[i][1])]);
 const mono = new Set(advances('JetBrainsMono-Regular.woff2', {}).filter(([, w]) => w > 0).map(([, w]) => w));
 if (mono.size !== 1) throw new Error(`JetBrains Mono has the widths ${[...mono]}`);
 
@@ -178,7 +181,7 @@ const text = `// SPDX-License-Identifier: Apache-2.0 OR MIT
 pub const MONO: u32 = ${[...mono][0]};
 
 /// The first character of each run of characters that Inter has, and their widths at the
-/// weight ${WEIGHT}, in thousandths of the font size.
+/// weight ${WEIGHTS.join(' or ')}, the wider one, in thousandths of the font size.
 #[rustfmt::skip]
 pub const INTER: &[(u32, &[u16])] = &[
 ${runs.map((r) => `    (0x${r.first.toString(16).toUpperCase()}, &[\n${lines(r.widths)}\n    ]),`).join('\n')}

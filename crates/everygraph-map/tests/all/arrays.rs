@@ -93,7 +93,7 @@ fn a_tile_that_the_file_does_not_have_is_drawn_from_the_one_above_it() {
                 }
                 let up = (1..=z).find_map(|d| file.get(&(z - d, x >> d, y >> d)));
                 let up = up.unwrap();
-                assert_eq!(drawn_from(up, (z, x, y), nested, map.info.nodes), own);
+                assert_eq!(drawn_from(up, (z, x, y), nested), own);
                 old += u32::from(own.regions.len() + own.nodes.len() > 0);
                 covered += u32::from(own.cover != 0);
                 deeper += u32::from(own.cover != up.cover);
@@ -318,8 +318,10 @@ fn the_check_reserves_its_memory_before_it_reads() {
     };
     let needed = refusal(0);
     // The figures of § 9, for 3,001 regions, 3,000 of them of one parent, 3,000 nodes, one
-    // tile, and chunks of 1,024 values of 8 bytes, before the rounding of each block.
-    let least = 96 * 3_001 + 12 * 3_000 + 3_000 / 8 + 16 + 128 * 3_000 + 11 * 8 * 1_024;
+    // tile, and chunks of 1,024 values of 8 bytes, before the rounding of each block. A child
+    // takes 4 bytes less where a `u64` is aligned to 4.
+    let child = if align_of::<u64>() == 4 { 124 } else { 128 };
+    let least = 96 * 3_001 + 12 * 3_000 + 3_000 / 8 + 16 + child * 3_000 + 11 * 8 * 1_024;
     assert!(
         (least..least + 8 * 4096).contains(&needed),
         "{needed} against {least}"

@@ -16,7 +16,7 @@ use everygraph_map::egmap::{
 };
 use everygraph_oracle::rng::SplitMix64;
 
-use super::labels::{end, key};
+use super::labels::{ends, key};
 use super::tree::{ROOT, Tree, is_new};
 use super::{Disc, RULE, sort_strings};
 
@@ -394,6 +394,11 @@ pub fn corners(side: u32, z: u8) -> Map {
         zmin: 0,
         z_nodes: Some(z),
         z_top: None,
+        z_off: None,
+    };
+    let region = Region {
+        z_off: ends(&region, nodes.into()),
+        ..region
     };
     map.tiles[0].regions.push(region);
     let mut rng = SplitMix64::new(42);
@@ -417,6 +422,7 @@ pub fn corners(side: u32, z: u8) -> Map {
                 colour: 1,
                 zmin: z,
                 z_on: None,
+                z_below: None,
             });
             map.tiles.push(t);
         }
@@ -1153,15 +1159,15 @@ pub fn lines_of(tiles: &[Tile]) -> BTreeMap<u32, Vec<(String, u8)>> {
     lines
 }
 
-/// Puts into each tile those of `lines` that it holds, by its regions as they are now, in a map
-/// of `nodes` nodes.
-pub fn put_lines(tiles: &mut [Tile], lines: &BTreeMap<u32, Vec<(String, u8)>>, nodes: u64) {
+/// Puts into each tile those of `lines` that it holds, by its regions as they are now.
+pub fn put_lines(tiles: &mut [Tile], lines: &BTreeMap<u32, Vec<(String, u8)>>) {
     for t in tiles {
         t.lines.clear();
         for (row, g) in (0..).zip(&t.regions) {
             let on = lines.get(&g.id).into_iter().flatten();
             let on = on.filter(|(_, z_on)| *z_on <= 4 * t.z + 1);
-            for (text, z_on) in on.filter(|_| end(g, nodes) + 2 > 4 * t.z) {
+            let off = g.z_off.is_some_and(|off| off + 2 <= 4 * t.z);
+            for (text, z_on) in on.filter(|_| !off) {
                 t.strings.push(text.clone());
                 t.lines.push(Line {
                     region: row,
@@ -1239,9 +1245,10 @@ pub fn summary(mut map: Map, k: u32) -> Map {
             if g.id as usize == other {
                 (g.kind, g.colour) = (RegionKind::Other, 5);
             }
+            g.z_off = ends(g, map.info.nodes);
         }
     }
-    put_lines(&mut map.tiles, &lines, map.info.nodes);
+    put_lines(&mut map.tiles, &lines);
     map.tiles.retain(is_new);
     let deepest = map.tiles.iter().map(|t| t.z).max().unwrap();
     for g in map.tiles.iter_mut().flat_map(|t| &mut t.regions) {

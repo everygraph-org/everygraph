@@ -15,8 +15,26 @@ pub mod map;
 pub mod raw;
 pub mod tree;
 
-use everygraph_map::egmap::{Line, Node, Region, RegionKind, TILE_PX, Tile, ZoomRule};
+use everygraph_core::MemorySource;
+use everygraph_map::egmap::{
+    EgmapError, Line, MapReader, Node, Region, RegionKind, TILE_PX, Tile, ZoomRule,
+};
 use everygraph_oracle::rng::SplitMix64;
+
+/// A file in memory.
+pub type Mem = MemorySource<Vec<u8>>;
+
+pub fn open(file: Vec<u8>) -> Result<MapReader<Mem>, EgmapError> {
+    MapReader::open(Mem::new(file))
+}
+
+/// The bytes of the array `name`.
+pub fn read_array(reader: &MapReader<Mem>, name: &str) -> Vec<u8> {
+    let s = reader.section(name).unwrap();
+    (0..s.chunks())
+        .flat_map(|i| reader.chunk(s, i).unwrap())
+        .collect()
+}
 
 /// The centre and the radius of a disc.
 pub type Disc = (f32, f32, f32);
@@ -143,7 +161,12 @@ pub fn random_tile(rng: &mut SplitMix64, z: u8, regions: usize, nodes: usize) ->
             zmin,
             z_nodes: Some(z + rng.below(3) as u8).filter(|&z| z <= 16),
             z_top: later(rng, zmin),
+            z_off: None,
         });
+        // After it goes to the top, and after the lines of this tile.
+        let g = tile.regions.last_mut().unwrap();
+        let least = g.z_top.unwrap_or(0).max(4 * z + 1) + 1;
+        g.z_off = Some(least + rng.below(4) as u8).filter(|&q| q <= 80);
     }
     let words = ["", "a", "Ünïcødé", "0x1f", "名前"];
     tile.strings = (0..1 + rng.below(8) as usize)
@@ -155,6 +178,8 @@ pub fn random_tile(rng: &mut SplitMix64, z: u8, regions: usize, nodes: usize) ->
         nid += 1 + rng.below(10) as u32;
         let (x, y) = point(rng);
         let zmin = rng.below(u64::from(z) + 1) as u8;
+        let z_on = later(rng, zmin);
+        let below = z_on.map(|q| q + rng.below(3) as u8);
         tile.nodes.push(Node {
             id: nid,
             region: 1 + rng.below(5000) as u32,
@@ -165,7 +190,8 @@ pub fn random_tile(rng: &mut SplitMix64, z: u8, regions: usize, nodes: usize) ->
             degree: rng.next_u64() >> rng.below(64),
             colour: rng.below(6) as u8,
             zmin,
-            z_on: later(rng, zmin),
+            z_on,
+            z_below: below.filter(|&q| q <= 80 && rng.below(4) > 0),
         });
     }
     for (row, g) in tile.regions.iter().enumerate() {

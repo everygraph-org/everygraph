@@ -111,33 +111,35 @@ of a graph with nodes, and never left out:
   that a viewer shows of one measure at a time); optional arrays (a viewer that finds no
   links cannot tell a map without them from a graph without them).
 
-**2. The builder is a pipeline.** Each stage is a function from one artifact to the next, with
-a test of its own, and the module of the format has no rule of the builder:
+**2. The builder is a pipeline** (`everygraph_map::builder`). Each stage is a function from what
+the ones before it made, and the module of the format has no rule of the builder. The plan names
+five stages:
 
 | Stage | Reads | Gives | Passes over the graph's lists |
 |---|---|---|---|
-| Frame and map order | the map tree, the layout | the region table, `regions.disc`, `order.*`, `regions.first`, `positions` | 0 |
-| Regions | the measures of the tree | the region arrays and the matrix of every measure | 0 |
-| Main members | `order.map`, the degrees that the graph file holds | `regions.main` | 0 |
-| Links | the graph's lists and the weight column, `order.inverse` | `adjacency.*`, `links`, the outer rows, the least and the largest amounts | 1 |
-| Entity records | the region table, the places, the names, the degrees | one record a region and a node | 0 |
-| Content of the tiles | the records | which entity is in which tile, by the rules of the specification's § 3 | 0 |
-| Labels | the content | the labels of each zoom | 0 |
-| Order of the tiles | content and labels | the tiles in the order of the file | 0 |
-| Writer | tiles, then arrays | the file | 0 |
+| `order` | the map tree | the region table, `order.*`, `regions.first` | 0 |
+| `links` | the graph's lists and the weight column, the map order | `adjacency.*`, `links`, the outer rows, the least and the largest amounts | 1, and one before it for a directed graph |
+| `measures` | the tree's sibling graph and its stored measures, the degrees | the arrays of the regions, the matrix of every measure, `regions.main` | 0 |
+| `labels` | the layout, the names, the degrees | the discs, the places, from which zoom each thing is drawn, the labels at each quarter of a zoom | 0 |
+| `tiles` | what the stage before made | the tiles, in the order of the file | 0 |
 
-- **One sort orders every zoom:** the id of a tile within its zoom is a Hilbert index, and
-  that of the tile above it is the same shifted right by two bits. So the entities are
-  sorted once, at the deepest zoom, and each zoom is a stream over them; the zooms follow
-  one another in the file.
-- **What a tile shows** is ADR 0043, and its rules are the specification's § 3. Each of the
-  three stages of the tiles is a function of the records before it and holds no tile.
+- **The work of a zoom follows what begins there,** since only these tiles are in the file (item
+  6). The stage finds the tiles in which something begins, then what each of them holds, by a
+  walk over the discs down the tiles that each meets. It cuts the zoom into ranges of the Hilbert
+  curve whose tiles and pairs of a tile and an entity fit the memory. Less memory means more walks,
+  and nothing goes to the scratch space.
+- *Not taken:* one external sort of the entities at the deepest zoom, with each zoom as a stream
+  over it. It suits a map in which each tile of each zoom is written. Here the discs are in
+  memory, 12 bytes a region and 8 a node, and a sort on disk would write them again for every tile
+  that they meet.
+- **What a tile shows** is ADR 0043, and its rules are the specification's § 3.
 - **The main members** come from one walk over the map positions, on which only the regions
   that are open hold a sum of degrees and three nodes; a region that closes gives them to
   its parent.
-- **The writer** compresses tiles and chunks in parallel and writes them in order, with the
-  bytes of one thread. The file is `NAME.egmap.partial` until it is complete and durable, then
-  it is renamed; a stop or a failed write removes it (`docs/ux-contract.md` § 5.1).
+- **Tiles and chunks are compressed in parallel** and written in order, with the bytes of one
+  thread. The builder writes to a sink that its caller gives: the caller names the file
+  `NAME.egmap.partial`, and renames it when the build is complete (`docs/ux-contract.md` § 5.1).
+  A build that stops or fails has written no head, so what is there is no map.
 
 **3. Lists larger than the memory: a distribution by ranges of map positions,** as the ingest
 makes the in-lists. A record is an entry of the lists seen from one of its ends: two map
@@ -145,44 +147,54 @@ positions, 4 bytes each, with the direction and the amounts of the main measure.
 an undirected graph have each pair from both its ends; a pair of a directed graph gives two
 records, so its in-lists need not be in the graph file.
 
-- The plan knows the length of every row before the pass, from the degrees. It cuts the map
-  positions into ranges, whole rows each, whose records fit the memory that the fixed arrays
-  leave. A row longer than that is the least budget.
+- The stage knows the length of every row before that pass: from the degrees, and for a directed
+  graph from a pass that counts the rows. It cuts the map positions into ranges, whole rows each,
+  whose records fit the memory that the plan leaves for them. A row longer than that is the least
+  budget.
 - **One range:** the pass over the graph's lists puts each record in its place. No scratch.
-- **More than one:** the same single pass appends each record to the run of its range,
-  through one buffer a run. Then each run is read back once, sorted by row and by neighbour,
-  and written to the map, in the order of the ranges. So the arrays are written forwards,
-  the graph is read once, and each record is written once and read once.
+- **More than one:** the same single pass appends each record to the run of its range, through a
+  buffer for each run on each thread. Then each run is read back once, sorted by row and by
+  neighbour, and written to the map, in the order of the ranges. So the arrays are written
+  forwards, and each record is written once and read once.
 - **The outer rows** are counted while the rows of a range are written: positions are in the
   depth-first order of the tree, so at most one region of each level is open, and a region
-  that closes gives its amounts to its parent. They come out by position and the file has
-  them by region id: the same distribution, by ranges of region ids, puts them in order.
+  that closes gives its amounts to its parent. The regions of one depth close in the order of
+  their ids. So the rows of each depth are a run of their own, and the runs follow one another in
+  the file.
 - **The bytes do not depend on the ranges:** a row is sorted by its neighbours, which are
   different, and an amount is an exact sum, or that of one pair.
 - **The plan declares** the ranges, the bytes of scratch and the passes, before anything is
   held, and is refused with the least budget that it runs in, as the layout's is (ADR 0017).
   By arithmetic, com-friendster has 3.6 G entries: 29 GB of scratch at 8 bytes, in 8 ranges
-  when 4 GB are left for one. **None of this is measured**: the prototype of ADR 0040 held
-  every list in memory.
+  when 4 GB are left for one (#1034).
 - *Not taken:* a pass over the graph for each range, as the layout reads its leaves (ADR
   0017). It needs no scratch. The leaves of the layout hold a sixteenth of their pairs at
   the least budget and one pass is the rule, but here the records are all of the graph: on
   com-friendster the 8 ranges would decode 29 G entries. #1034 measures what the scratch
   costs.
 
-**4. Who holds memory.** Every holder is counted in the plan and taken from its ledger:
+**4. Who holds memory.** Every holder is counted in the plan and taken from its ledger. The largest
+stage decides the least budget:
 
 | Holder | Bytes |
 |---|---|
-| `order.inverse` and the node's region, in the stage of the links | 8 a node |
-| `order.map` and the degrees, in the stages of the main members and of the records | 8 a node |
-| the region table and the discs | 40 a region |
-| the amounts of a region, in the stage of the regions | one array at a time, in chunks |
-| one range of records | what is left, at least the longest row |
-| the buffers of the runs | one a range |
-| the open regions of the outer rows | a row for each level of the tree |
-| the runs of the sort of the tiles | a share of the budget; less of it means more runs |
-| what waits between the compressing threads and the writer | bounded by the threads |
+| in every stage: the region table, and the leaf of every 64th node | 26 a region, 1/8 a node |
+| `order`: the map order and its inverse | 8 a node, 4 a region |
+| `links`: the same, the degrees, the ends of the rows | 13 a node, 8 a region |
+| its records: all of them, or a range | what is left, at least the longest row and a sixteenth of all |
+| its open regions, and the outer rows until they are written | a row for each level of the tree; the rows in memory, or in the scratch space |
+| `measures`: the order, the degrees; the rows of one parent of the sibling graph | 8 a node, 20 a region |
+| `labels`: the discs, the places, the widths and the quarters of the labels, the tables that find what is near | at most 29 a node, 67 a region |
+| `tiles`: the order, the degrees, the discs, the places, the labels | 17 a node, 37 a region |
+| its tiles and pairs of a range | 2 to 16 for each region and node |
+| the directory of the tiles | up to 8 a tile that the plan counts |
+| a compressor, a window of the lists, a tile or a batch that is made | 1 MiB and what it makes, for each thread |
+
+The plan is a bound, and one of its numbers is loose: how many entries the outer rows have. It adds
+up what each region can have at most, by its pairs and by the regions around it. On
+com-livejournal that is 30.2 million entries, and 7.3 million are there. So a build with a budget
+between what it needs and what the plan says takes the scratch space when it could do without. No
+count that a stage makes before the pass gives a better bound.
 
 **5. The format has one number** (`docs/spec/egmap.md` § 8; `design/DECISIONS.md`,
 2026-12-26). The major version is 0 until the freeze and the minor version is the number,
@@ -223,7 +235,8 @@ none draws the nearest tile above that is there.
 - *What it costs:* a view can need tiles of more than one zoom, and a reader must draw an entity
   once that it finds in two of them.
 
-**What is built:** the format, its two readers and the fixtures. The builder comes next (#69).
+**What is built:** the format, its two readers, the fixtures and the builder. The command that calls
+it is #722's, and its entry in the registry #1034's.
 
 ## Closed by
 

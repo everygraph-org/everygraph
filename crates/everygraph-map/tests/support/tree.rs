@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use everygraph_map::egmap::{Line, Node, Region, RegionKind, Tile, tile_id};
 use everygraph_oracle::rng::SplitMix64;
 
-use super::labels::{Labels, Texts, cut, end, key, short};
+use super::labels::{Labels, Texts, cut, key, short};
 use super::{Disc, RULE, between, covers, meets, size, sort_strings};
 
 /// A region of the tree.
@@ -342,9 +342,17 @@ impl Tree {
             lines: lines.collect(),
             nodes: self.nodes.iter().map(|v| short(&cut(&v.name))).collect(),
         };
-        let labels = Labels::place(self, &shown, degree, &texts);
+        let own = |g: usize| {
+            main[g]
+                .first()
+                .copied()
+                .filter(|&v| self.nodes[v].home == g && self.members(g).len() > 1)
+        };
+        let own: Vec<Option<usize>> = (0..self.regions.len()).map(own).collect();
+        let labels = Labels::place(self, &shown, degree, &texts, &own);
         let region = |g: usize| Region {
             z_top: labels.regions[g].top,
+            z_off: labels.regions[g].off,
             ..self.record(g, &shown)
         };
         // The regions that cover a tile, each deeper than the one before.
@@ -380,7 +388,8 @@ impl Tree {
                         degree: degree[v],
                         colour: self.colour(dot.home),
                         zmin: shown.nodes[v],
-                        z_on: labels.nodes[v],
+                        z_on: labels.nodes[v][0],
+                        z_below: labels.nodes[v][1],
                     });
                 }
             }
@@ -448,6 +457,7 @@ impl Tree {
             zmin: shown.regions[g],
             z_nodes: self.first_node(g, shown),
             z_top: None,
+            z_off: None,
         }
     }
 }
@@ -461,9 +471,8 @@ pub fn is_new(t: &Tile) -> bool {
 }
 
 /// The tile `(z, x, y)`, which the file does not have, as a reader draws it from `above`, the
-/// nearest tile above it that the file has (§ 3.5), in a map of `nodes` nodes. `nested`: the
-/// layout is of nested discs.
-pub fn drawn_from(above: &Tile, (z, x, y): (u8, u32, u32), nested: bool, nodes: u64) -> Tile {
+/// nearest tile above it that the file has (§ 3.5). `nested`: the layout is of nested discs.
+pub fn drawn_from(above: &Tile, (z, x, y): (u8, u32, u32), nested: bool) -> Tile {
     let mut t = above.clone();
     (t.z, t.x, t.y) = (z, x, y);
     t.cover = 0;
@@ -479,7 +488,7 @@ pub fn drawn_from(above: &Tile, (z, x, y): (u8, u32, u32), nested: bool, nodes: 
         let g = &above.regions[l.region as usize];
         let before = above.regions[..l.region as usize].iter();
         l.region = before.filter(|g| kept(g)).count() as u32;
-        kept(g) && end(g, nodes) + 2 > 4 * z
+        kept(g) && g.z_off.is_none_or(|off| off + 2 > 4 * z)
     });
     t.regions.retain(kept);
     t.nodes.retain(|v| here((v.x, v.y, v.r)));

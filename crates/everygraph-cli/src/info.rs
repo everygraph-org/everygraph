@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use everygraph_core::ByteSource;
 use everygraph_format::container::{FACTS, Form, Kind, ListedResult, Provenance};
 use everygraph_host::explain::shown_parameter;
+use everygraph_host::render::dropped;
+use everygraph_host::text::command;
 use everygraph_ingest::build::PROVENANCE;
 use everygraph_ingest::graph::Graph;
 use everygraph_ingest::ids::KeyKind;
@@ -26,7 +28,7 @@ use crate::facts::fact_json;
 use crate::failure::Failure;
 use crate::graph;
 use crate::machine::Machine;
-use crate::render::{Style, age, count, date, duration, printable, size, timestamp};
+use crate::render::{Style, age, count, counted, date, duration, printable, size, timestamp};
 
 const HELP: &str = "\
 What a graph file holds and what was computed so far.
@@ -275,6 +277,18 @@ impl Info<'_> {
         if !columns.is_empty() {
             let _ = writeln!(t, "  {}{columns}", label("columns"));
         }
+        let recorded = |key: &str| self.parameter(key).parse().unwrap_or(0);
+        let [rejected, loops, duplicates] =
+            ["rejected", "self_loops", "duplicates"].map(|k| recorded(&format!("dropped.{k}")));
+        let dropped = dropped(rejected, loops, duplicates);
+        if !dropped.is_empty() {
+            let _ = writeln!(t, "  {}{}", label("dropped"), dropped.join(dot));
+        }
+        let comments: u64 = recorded("counts.comments");
+        if comments > 0 {
+            let lines = counted(comments, "line", "lines");
+            let _ = writeln!(t, "  {}{lines} at the head", label("comments"));
+        }
         let reclaimable = file.reclaimable_bytes();
         let _ = write!(
             t,
@@ -324,7 +338,7 @@ impl Info<'_> {
             let _ = writeln!(t, "    {label:<width$}{}", facts.join(dot));
         }
         if reclaimable > 0 {
-            let next = format!("everygraph compact {}", self.path.display());
+            let next = command("compact", &self.path.display().to_string(), &[]);
             let _ = write!(t, "\n  next: {}\n", style.bold(&next));
         }
         t
