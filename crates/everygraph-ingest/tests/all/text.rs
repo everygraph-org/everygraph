@@ -7,7 +7,9 @@
 use crate::support;
 
 use everygraph_core::{Memory, MemorySource, Pages, widen};
-use everygraph_ingest::hooks::{TEXT_TUNING, TextTuning, block_buffer_bytes, open_tuned};
+use everygraph_ingest::hooks::{
+    TEXT_TUNING, TextTuning, block_buffer_bytes, open_tuned, without_fast_rows,
+};
 use everygraph_ingest::text::*;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use support::gzip;
@@ -58,10 +60,32 @@ fn skip_all(mut options: TextOptions) -> TextOptions {
 
 pub(crate) type Read = Result<(Layout, Vec<Row>, Summary), String>;
 
-/// The error is kept as its message, so that results can be compared.
+type Reader<'a> = TextReader<MemorySource<&'a [u8]>>;
+
+/// What `bytes` read as. The rows read 8 bytes at a time are, in every test, those that the
+/// general parser alone gives, with the same problems.
 pub(crate) fn read_with(bytes: &[u8], options: &TextOptions, tuning: TextTuning) -> Read {
+    let read = read_by(bytes, options, tuning, |reader| reader);
+    let general = read_by(bytes, options, tuning, without_fast_rows);
+    assert_eq!(
+        read,
+        general,
+        "{options:?} of {:?}",
+        String::from_utf8_lossy(bytes)
+    );
+    read
+}
+
+/// The error is kept as its message, so that results can be compared.
+fn read_by<'a>(
+    bytes: &'a [u8],
+    options: &TextOptions,
+    tuning: TextTuning,
+    parser: impl Fn(Reader<'a>) -> Reader<'a>,
+) -> Read {
     let reader =
         open_tuned(MemorySource::new(bytes), options, tuning).map_err(|e| e.to_string())?;
+    let reader = parser(reader);
     let out = reader.read(|b| b).map_err(|e| e.to_string())?;
     let mut layout = reader.layout().clone();
     layout.compression = Compression::None;
@@ -1189,7 +1213,7 @@ fn a_block_of_strings_is_read_in_the_pieces_counted() {
         }
         assert_eq!(reader.block_pieces(), 107);
     }
-    assert_eq!(most, 77);
+    assert_eq!(most, 76);
     // Without a column of strings a piece ends at its rows alone.
     let integers = TextOptions {
         ids: IdType::Integer,

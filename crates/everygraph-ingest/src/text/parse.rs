@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use everygraph_core::widen;
 
+use super::fast::FastRow;
 use super::{
     Batch, Delimiter, IdType, Layout, LeadingZeros, Problem, ProblemKind, Remarks, TextOptions,
     Times, find, time,
@@ -105,7 +106,7 @@ impl Strings {
     }
 
     /// Whether `bytes` more bytes fit without the buffer growing.
-    fn has_room(&self, bytes: usize) -> bool {
+    pub(super) fn has_room(&self, bytes: usize) -> bool {
         self.bytes.capacity() - self.bytes.len() >= bytes
     }
 
@@ -367,15 +368,19 @@ pub(super) fn signed(b: &[u8], zeros: bool) -> Result<i64, ProblemKind> {
         ProblemKind::TooLarge => ProblemKind::OutsideI64,
         e => e,
     })?;
-    let value = if negative {
+    signed_of(negative, magnitude).ok_or(ProblemKind::OutsideI64)
+}
+
+/// The integer of this sign and magnitude, when an `i64` holds it.
+pub(super) fn signed_of(negative: bool, magnitude: u64) -> Option<i64> {
+    if negative {
         0_i64.checked_sub_unsigned(magnitude)
     } else {
         i64::try_from(magnitude).ok()
-    };
-    value.ok_or(ProblemKind::OutsideI64)
+    }
 }
 
-fn hex(b: &[u8]) -> Result<u64, ProblemKind> {
+pub(super) fn hex(b: &[u8]) -> Result<u64, ProblemKind> {
     if b.is_empty() {
         return Err(ProblemKind::Empty);
     }
@@ -407,7 +412,7 @@ fn hex(b: &[u8]) -> Result<u64, ProblemKind> {
     }
 }
 
-fn float(b: &[u8]) -> Result<f64, ProblemKind> {
+pub(super) fn float(b: &[u8]) -> Result<f64, ProblemKind> {
     if b.is_empty() {
         return Err(ProblemKind::Empty);
     }
@@ -424,7 +429,7 @@ pub(crate) fn is_rounded(magnitude: u128) -> bool {
 }
 
 /// Whether `b`, a weight read as `value`, is an integer that `value` is not.
-fn rounds(b: &[u8], value: f64) -> bool {
+pub(super) fn rounds(b: &[u8], value: f64) -> bool {
     // Below 2^53 a float holds every integer.
     if value.abs() < 9_007_199_254_740_992.0 {
         return false;
@@ -523,6 +528,8 @@ pub(super) struct CompiledLayout {
     max_line: usize,
     /// Keep at most this many problems per part (all are counted).
     max_problems: usize,
+    /// The rows read 8 bytes at a time.
+    fast: Option<FastRow>,
 }
 
 /// A rejected field: what, in which column, where.
@@ -562,7 +569,14 @@ impl CompiledLayout {
             names: used.map(|i| (i, layout.column_name(i))).collect(),
             max_line,
             max_problems: options.max_problems,
+            fast: FastRow::new(layout),
         }
+    }
+
+    /// Leaves every row to the general parser.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn without_fast_rows(&mut self) {
+        self.fast = None;
     }
 
     /// A batch with room for `rows` rows and, in each column of strings, `bytes` bytes.
@@ -683,7 +697,11 @@ impl CompiledLayout {
     pub(super) fn parse_lines(&self, text: &[u8], part: &mut Partial) -> usize {
         let mut at = 0;
         while at < text.len() {
+            at += self.fast_rows(&text[at..], part);
             let rest = &text[at..];
+            if rest.is_empty() {
+                break;
+            }
             let (raw, next) = match find(b'\n', rest) {
                 Some(k) => (&rest[..k], at + k + 1),
                 None => (rest, text.len()),
@@ -727,6 +745,26 @@ impl CompiledLayout {
             part.counts.lines += 1;
             at = next;
         }
+        at
+    }
+
+    /// Parses the lines at the start of `text` into `part` 8 bytes at a time, until the batch
+    /// is full or a line is one for the general parser. Returns the bytes of `text` parsed.
+    fn fast_rows(&self, text: &[u8], part: &mut Partial) -> usize {
+        let Some(fast) = &self.fast else { return 0 };
+        let first = part.batch.len();
+        let (mut at, mut rows) = (0, first);
+        while rows < part.room {
+            let next = fast.row(text, at, &mut part.batch);
+            // The line, without its end.
+            let Some(next) = next.filter(|next| next - at - 1 <= self.max_line) else {
+                truncate(&mut part.batch, rows);
+                break;
+            };
+            at = next;
+            rows += 1;
+        }
+        part.counts.lines += widen(rows - first);
         at
     }
 

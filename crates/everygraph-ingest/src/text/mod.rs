@@ -94,6 +94,7 @@
 
 mod decompress;
 mod detect;
+mod fast;
 mod format;
 mod head;
 mod options;
@@ -545,6 +546,13 @@ impl<S: ByteSource + Sync> TextReader<S> {
             ..TUNING
         };
         Self::open_tuned(source, options, tuning, &Memory::unlimited())
+    }
+
+    /// The same reader, whose rows the general parser alone reads.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn without_fast_rows(mut self) -> Self {
+        self.plan.without_fast_rows();
+        self
     }
 
     /// Parses every row and calls `f` on each batch, possibly in parallel; returns what
@@ -1317,7 +1325,7 @@ fn drop_first<A: Allocator>(buf: &mut Vec<u8, A>, n: usize) {
 }
 
 fn find(byte: u8, haystack: &[u8]) -> Option<usize> {
-    haystack.iter().position(|&b| b == byte)
+    fast::find_any([byte], haystack)
 }
 
 fn rfind(byte: u8, haystack: &[u8]) -> Option<usize> {

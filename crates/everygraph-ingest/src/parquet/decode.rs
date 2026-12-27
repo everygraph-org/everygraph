@@ -14,9 +14,11 @@ use parquet::data_type::{
 use parquet::errors::ParquetError as DecodeError;
 use parquet::schema::types::{ColumnDescriptor, ColumnPath, Type};
 
+use super::cells::{id, push_id};
 use super::meta::{Chunk, Leaf, Logical, Physical};
 use super::pages::{ChunkPlan, PageRows, PageStream, STREAM_SPLIT};
 use super::{ParquetError, invalid};
+use crate::text::Ids;
 
 /// The bytes the buffers of a column of `leaf` hold, read `step` rows at a time, beside
 /// its pages, whose chunk `plan` describes: the values and levels of a step, the header
@@ -44,6 +46,16 @@ pub(super) enum Cell<'a> {
     Double(f64),
     Int96(&'a Int96),
     Bytes(&'a [u8]),
+}
+
+impl<'a> Cell<'a> {
+    /// The bytes of a value of a column of bytes.
+    pub(super) fn bytes(self) -> Option<&'a [u8]> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
 }
 
 /// The bytes a decoded value of `physical` type takes in `parquet`'s buffers.
@@ -206,7 +218,7 @@ impl<S: ByteSource + Send + Sync + 'static> ChunkReader<S> {
         }
         if let Some(levels) = &self.levels {
             let present = levels.iter().filter(|&&l| l == 1).count();
-            if levels.len() != rows || present != self.len() {
+            if levels.len() != rows || present != self.values() {
                 return Err(invalid("a column's levels do not match its values"));
             }
         }
@@ -229,7 +241,49 @@ impl<S: ByteSource + Send + Sync + 'static> ChunkReader<S> {
         }
     }
 
-    fn len(&self) -> usize {
+    /// Calls `f` on each value of the step, in order, until it gives `None`, which is then
+    /// returned.
+    pub(super) fn each(&self, mut f: impl FnMut(Cell<'_>) -> Option<()>) -> Option<()> {
+        // A loop for each type, so that what `f` does of a cell is chosen once.
+        match &self.values {
+            Values::I32(t) if self.unsigned => (t.values.iter())
+                .try_for_each(|v| f(Cell::Unsigned(u64::from(v.cast_unsigned())))),
+            Values::I32(t) => (t.values.iter()).try_for_each(|&v| f(Cell::Int(i64::from(v)))),
+            Values::I64(t) if self.unsigned => {
+                (t.values.iter()).try_for_each(|v| f(Cell::Unsigned(v.cast_unsigned())))
+            }
+            Values::I64(t) => t.values.iter().try_for_each(|&v| f(Cell::Int(v))),
+            Values::I96(t) => t.values.iter().try_for_each(|v| f(Cell::Int96(v))),
+            Values::F32(t) => t.values.iter().try_for_each(|&v| f(Cell::Float(v))),
+            Values::F64(t) => t.values.iter().try_for_each(|&v| f(Cell::Double(v))),
+            Values::Bytes(t) => (t.values.iter()).try_for_each(|v| f(Cell::Bytes(v.data()))),
+            Values::Fixed(t) => (t.values.iter()).try_for_each(|v| f(Cell::Bytes(v.data()))),
+        }
+    }
+
+    /// Appends the values of the step to `ids`; `None` when one is no identifier.
+    pub(super) fn ids(&self, ids: &mut Ids) -> Option<()> {
+        match (&self.values, ids) {
+            (Values::I64(t), Ids::Signed(ids)) => ids.extend_from_slice(&t.values),
+            (Values::I64(t), Ids::Integer(ids)) => {
+                ids.extend(t.values.iter().map(|v| v.cast_unsigned()));
+            }
+            (Values::I32(t), Ids::Signed(ids)) => {
+                ids.extend(t.values.iter().map(|&v| i64::from(v)));
+            }
+            (Values::I32(t), Ids::Integer(ids)) => {
+                ids.extend(t.values.iter().map(|v| u64::from(v.cast_unsigned())));
+            }
+            (_, ids) => self.each(|cell| {
+                push_id(ids, id(Some(cell)).ok()?);
+                Some(())
+            })?,
+        }
+        Some(())
+    }
+
+    /// The values of the step: its rows without a null.
+    pub(super) fn values(&self) -> usize {
         match &self.values {
             Values::I32(t) => t.values.len(),
             Values::I64(t) => t.values.len(),

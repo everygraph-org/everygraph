@@ -582,7 +582,10 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
             }
             truncate(&mut batch, 0);
             self.room_for_strings(&columns, &mut batch, &mut grow)?;
-            self.rows(&columns, (n, row), &mut next, &mut batch, &mut tally);
+            if self.columns(&columns, n, &mut batch, &mut tally).is_none() {
+                truncate(&mut batch, 0);
+                self.rows(&columns, (n, row), &mut next, &mut batch, &mut tally);
+            }
             if !batch.is_empty() {
                 f(&batch);
             }
@@ -662,7 +665,53 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
         Ok(())
     }
 
-    /// Puts the valid rows of the step, `n` rows from row `first` of the file, into
+    /// Puts the `n` rows of the step into the empty `batch`, a column at a time, when all are
+    /// valid. `None` when one is not: a part of the columns may then be in `batch`, and
+    /// nothing is counted.
+    fn columns(
+        &self,
+        columns: &[decode::ChunkReader<S>],
+        n: usize,
+        batch: &mut Batch,
+        tally: &mut Tally,
+    ) -> Option<()> {
+        if columns.iter().any(|column| column.values() < n) {
+            return None;
+        }
+        let p = &self.plan;
+        columns[p.source.0].ids(&mut batch.source)?;
+        columns[p.target.0].ids(&mut batch.target)?;
+        let (mut rounded_weights, mut truncated_times) = (0, 0);
+        if let (Some(slot), Some(weights)) = (p.weight, batch.weight.as_mut()) {
+            columns[slot].each(|cell| {
+                let (w, rounded) = weight(Some(cell)).ok()?;
+                weights.push(w);
+                rounded_weights += u64::from(rounded);
+                Some(())
+            })?;
+        }
+        if let (Some((slot, role)), Some(times)) = (p.time, batch.time.as_mut()) {
+            columns[slot].each(|cell| {
+                let (t, truncated) = time(Some(cell), role).ok()?;
+                times.push(t);
+                truncated_times += u64::from(truncated);
+                Some(())
+            })?;
+        }
+        let kind = p.kind.iter().zip(&mut batch.kind);
+        for (&slot, strings) in kind.chain(p.extra.iter().zip(&mut batch.extra)) {
+            columns[slot].each(|cell| {
+                strings.push_bytes(cell.bytes()?);
+                Some(())
+            })?;
+        }
+        tally.rows += widen(n);
+        tally.rounded_weights += rounded_weights;
+        tally.truncated_times += truncated_times;
+        Some(())
+    }
+
+    /// Puts the valid rows of the step, `n` rows from row `first` of the file, into the empty
     /// `batch`, and counts the others. `next` holds a cursor per slot.
     fn rows(
         &self,

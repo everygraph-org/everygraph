@@ -51,6 +51,13 @@ pub fn open_with_chunk<S: ByteSource + Sync>(
     TextReader::open_with_chunk(source, options, chunk)
 }
 
+/// `reader`, with every row left to the general parser: what the rows read 8 bytes at a time
+/// are compared with.
+#[must_use]
+pub fn without_fast_rows<S: ByteSource + Sync>(reader: TextReader<S>) -> TextReader<S> {
+    reader.without_fast_rows()
+}
+
 /// Bytes `buffers` hold, with the room reserved.
 #[must_use]
 pub fn block_buffer_bytes(buffers: &BlockBuffers) -> u64 {
