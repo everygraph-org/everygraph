@@ -61,15 +61,16 @@ they need, nine packages and 67 MB, all MIT or Apache-2.0.
 | Run | Browser | Renderer | Where |
 |---|---|---|---|
 | `chromium` | Chrome Headless Shell 161.0.8219.4 | SwiftShader: `--use-angle=swiftshader --enable-unsafe-swiftshader` | gate and hosted |
-| `firefox` | Firefox 162.0.1, headless, with a display from Xvfb | Mesa llvmpipe, chosen by name (`__GLX_VENDOR_LIBRARY_NAME=mesa`, `__EGL_VENDOR_LIBRARY_FILENAMES`, `LIBGL_ALWAYS_SOFTWARE=1`) | hosted; gate, when Xvfb is there |
+| `firefox` | Firefox 162.0.1, headless, with a display from Xvfb | Mesa llvmpipe, chosen by name (`__GLX_VENDOR_LIBRARY_NAME=mesa`, `__EGL_VENDOR_LIBRARY_FILENAMES`, `LIBGL_ALWAYS_SOFTWARE=1`) | gate and hosted |
 | no WebGL 2 | both | `--disable-3d-apis`; `webgl.disabled` | with each |
 
 - They are the builds that Playwright 1.66.1 pins: 292 MB and 322 MB unpacked. The flags are
   always given, although this Chromium takes SwiftShader without them: Chromium calls that
   fallback deprecated.
-- **Firefox needs a display** for WebGL, also headless. The host has no Xvfb, and installing
-  the package takes the owner; the hosted runner has it. Without it the step is skipped with
-  its reason, as the 32-bit tests are, and the hosted job fails on a skipped step.
+- **Firefox needs a display** for WebGL, also headless. `viewer/check.sh` takes the Xvfb of the
+  `PATH`, which the hosted runner has, else the one in `xvfb/` beside the browsers, where
+  Debian's package is unpacked without root. Only when it finds none is the step skipped with
+  its reason, as the 32-bit tests are; the hosted job fails on a skipped step.
 - **Every test runs on a software renderer**, so the decided limits for one (half resolution
   while moving, 600 nodes, no frame when nothing changes) are what a test sees by default. A
   test of the other path sets the renderer's class in the page; it does not need a GPU.
@@ -81,7 +82,7 @@ they need, nine packages and 67 MB, all MIT or Apache-2.0.
 ### 4. The checks, and where their results go
 
 - **One script, `viewer/check.sh`,** in this order: install, types, borders between modules
-  (§ 5), unit tests, build, what is built (no import, no loaded address, no word of one
+  (§ 5), fixtures, unit tests, build, what is built (no import, no loaded address, no word of one
   field, the sizes), browser tests in Chromium. `viewer/check.sh firefox` runs the browser
   tests in Firefox.
 - **The gate** has a lane `viewer` with these two steps, in `merge` and `full`. In `merge`
@@ -111,7 +112,7 @@ not have fails.
 | Module | Does | May import |
 |---|---|---|
 | `format` | bytes to values: header, directories, tables, metadata, tiles, chunks; every size checked first (`egmap.md` § 9) | nothing |
-| `source` | the data source: its questions, the static file that answers them, the two ways to read bytes, the cache of chunks | `format` |
+| `source` | the data source: its questions, the static file that answers them, the two ways to read bytes, the cache that joins those who ask for one thing | `format` |
 | `view` | the view state, the camera, the flight from one view to another | nothing |
 | `load` | the tiles that a view needs: ask, join, cancel, decode in workers, keep | `format`, `source`, `view` |
 | `links` | which lines, from which zoom: the pure rule (#73), and the form of a line | `format` |
@@ -125,17 +126,24 @@ Every sentence that the viewer shows is in one file, `words.ts`, which any modul
 
 ### 6. From the file to the screen
 
-**The reader** is `format` under `source`. A source answers three questions: `about()`, the
-checked head and metadata; `tile(z, x, y)`; `values(array, from, to)`. Each takes a signal
-that cancels it. The static file answers them over byte ranges, read by HTTP or from a `File`.
-The live engine (#74) is another source with the same three and its own beside them.
+**The reader** is `format` under `source`. An open source has `about`, the checked head and
+metadata, and answers two questions: `tile(z, x, y)` and `values(array, from, to)`. Each takes
+a signal that cancels it. The static file answers them over byte ranges, read by HTTP or from
+a `File`. The live engine (#74) is another source with the same three and its own beside them.
 
 - A row of a matrix, of the outer rows or of the adjacency is `values` between two offsets,
   so the arrays of the links are read as every other array, a chunk at a time. An amount is a
   `bigint`, or a binary64 marked as rounded.
 - Every answer by HTTP must be a 206 of the range asked, with the length and the `ETag` of the
   first. A server without ranges and a file that changed are errors with names.
-- `JSON.parse` keeps the last of two equal keys, so a scan of the text comes before it.
+- Ranges that touch, asked for in one turn of the event loop, are one request. So a map opens
+  with two: its first 16 KiB, then its second-level tables with its metadata, which the writer
+  puts last. The index of an array is read 1,024 entries at a time and kept, as a chunk is.
+- Those who ask for one thing at once share one request; it stops when the last has gone.
+- The metadata has a small JSON parser of its own: `JSON.parse` keeps the last of two equal
+  keys and rounds an integer above 2^53.
+- The reader is held to the bounds of `egmap.md` § 9, not to the whole-file check. What a value
+  of an array means is not checked: who uses it as an index, a length or a step tests it first.
 
 **The loader.**
 
@@ -143,12 +151,13 @@ The live engine (#74) is another source with the same three and its own beside t
   last. A tile is then 181 to 362 px wide.
 - **Only the goal is fetched.** The state holds the view and, during a flight, the view where
   it ends. The loader asks for the tiles of the goal alone, those at the centre first, and
-  cancels a request when no tile in it is wanted any more. Ranges that touch are one request.
+  cancels a request when no tile in it is wanted any more.
 - **Meanwhile the nearest ancestor in the cache stands in.** The top tile is never dropped,
   so there always is one. The state says `settled` when every tile of the view is there.
-- The caches of tiles and chunks count decoded bytes and drop the oldest first. Their size
-  follows from the tiles that the screen needs and the memory that the browser reports; #77
-  measures it.
+- The caches of tiles and chunks count decoded bytes and drop what was used longest ago. The
+  two take 1/64 of the memory that the browser reports, three quarters of it for tiles, and
+  always hold the tiles of the view. Firefox and Safari report none: then it is as for 4 GB,
+  so 48 MiB and 16 MiB. #77 measures both numbers.
 
 **The scene** is a pure function: state, size of the screen, loaded data, colours → lists of
 typed arrays, one array for each channel (place, colour, filter value). It is made again when
@@ -180,8 +189,8 @@ camera is a uniform. The centre is given in two binary32 parts, so a pan is smoo
   number for each pixel. A line writes its ink in place of what is there, and 0 in its halo of
   1.5 px. A disc multiplies the ink under it by ¼, and its outline by 0. So ink never adds up,
   whatever the tint below, and one blend function serves all. A disc inside another lets ¼ of
-  ¼ through. A disc that covers the view has no tint and lets all through; it gets there by
-  steps of the zoom, not at once.
+  ¼ through. A disc that covers the view has no tint and lets all through; it gets there
+  gradually, with the zoom.
 - **On a software renderer** the two buffers have half the size while the view moves; nodes
   and labels stay sharp.
 - **A line** is one instance: the two ends (centre, radius, region or node), the bow, the
@@ -218,7 +227,7 @@ element to fill and this handle, and nothing else:
 
 - `map.state`, `map.set(change, "step" | "move")` and `map.on(listener)`. A step is a history
   entry for Back; a move replaces the last one.
-- `map.source`: the three questions of § 6.
+- `map.source`: the source of § 6.
 - `map.shown`: what the last scene drew, as data. Counts, what was left out, the amounts of
   the links, and the place of each entity in pixels (for the tag beside the focus and the
   structure for a screen reader, #197).
@@ -233,8 +242,8 @@ lists.
 
 | Part | Test | The truth it is held to |
 |---|---|---|
-| `format`, `source` | in Node, on every fixture: the dump, value by value; the fixtures that the open refuses are refused | `tools/egmap.py`, written from the specification alone |
-| ranges | in a browser: a server that answers only ranges, and a `File`; one that ignores them; a file that changes | the log of the server |
+| `format`, `source` | in Node, on every fixture: the dump, value by value; a map, a tile or an array that breaks a rule is refused; tiles, directories, metadata and heads changed at random are refused or read alike | `tools/egmap.py`, written from the specification alone |
+| ranges | in both browsers: a server that answers only ranges, and a `File`; one that ignores them; a file that changes; a request that is cancelled | the log of the server |
 | `load` | in Node, with a source that answers when told: joining, cancelling, dropping. In a browser: a flight | the tiles of the last view, computed in the test |
 | `view`, `scene` | in Node: at each zoom of a dive the lists equal the tiles; a pan changes no list; the fade is 0, then 1 | the dump of `tools/egmap.py` |
 | `links` | shared cases in JSON under `viewer/tests/shared/`, read also by the Rust of #1062; the properties of #73 | a recount by an independent script |
@@ -281,12 +290,11 @@ make a scene on a full view; frame times; the size of the caches; the size of th
 
 - #73 writes `links` and changes no other module but the state and a tool. What it needs from
   the renderer is in § 6.
-- The scene needs the depth of each region on the screen, and a tile does not have it. The
-  loader reads `regions.parent` on the way up, one more chunk or a few before the first
-  picture. A byte for the depth in the tile's region record would remove that read; the
-  content of a tile is still open in #69.
-- The fixtures need a map of one node, of two, and a grid cut into subdivisions; the crate is
-  #69's.
+- The scene needs the depth of each region on the screen, and a tile does not have it. A byte
+  for it comes with the stage of #69 on the content of a tile. Until then the loader reads
+  `regions.parent` on the way up: one more chunk or a few before the first picture.
+- The fixtures of one node, of two nodes and of a grid cut into subdivisions come with the
+  first box of #69.
 - The nearest whole zoom needs more tiles than the whole zoom below: at most twice as many
   in each direction. The first view of #77 counts them.
 - A browser is a dependency of the gate: 614 MB on the disk, once.

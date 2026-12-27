@@ -15,7 +15,8 @@
 #                             `fast` and the steps that catch a broken build or a wrong
 #                             result: the tests, the doctests, the golden transcripts, the
 #                             Python package and readers, the tests of these tools; the
-#                             canary when the compiler or tools/lints.toml differs.
+#                             canary when the compiler or tools/lints.toml differs, and
+#                             the viewer's checks when what they read differs.
 #                             tools/merge.sh runs it on the merge result, with --oracle
 #                             and --seeded when the batch changes what that half builds.
 #   tools/gate.sh full [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]]
@@ -58,7 +59,7 @@
 # the doctests, the fuzz comparisons), because a build with other features writes the
 # same paths, and the Miri runs, which use every core. The oracle, and the readers with the
 # Python package, build in a target directory of their own for the same reason, so that
-# they do not wait for nextest; the oracle's two parts, as CI splits them, have a lane
+# they do not wait for nextest (the viewer takes the fixtures of the readers' one); the oracle's two parts, as CI splits them, have a lane
 # each. The fuzz replay builds in one of its own too:
 # it shares no build with the other steps, and so does not wait for their cargo locks.
 # Every cargo of the gate takes its jobs from one jobserver of $CARGO_BUILD_JOBS tokens
@@ -119,6 +120,13 @@ seeded_changed() {
 canary_changed() {
   [ "$mode" = full ] || ! git diff --quiet "${EVERYGRAPH_BASE:-origin/dev}..." -- rust-toolchain.toml tools/lints.toml
 }
+
+# In `merge`, the checks of the viewer run only when what they read differs.
+viewer_changed() {
+  [ "$mode" = full ] || ! git diff --quiet "${EVERYGRAPH_BASE:-origin/dev}..." -- \
+    viewer design/system crates/everygraph-map docs/spec/egmap.md tools/egmap.py
+}
+viewer_display() { viewer_changed && { viewer/check.sh xvfb >/dev/null || echo "no Xvfb (viewer/check.sh)"; }; }
 
 pass=0 failed=() skipped=()
 tree=""
@@ -294,6 +302,8 @@ s merge readers container env CARGO_TARGET_DIR="$target/readers" python3 tools/c
 s merge readers columns-python env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_columns_python.py
 s merge readers egmap-readers env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_egmap_readers.py
 s merge readers python-package env CARGO_TARGET_DIR="$target/readers" tools/check_python_package.sh
+s merge viewer viewer if:viewer_changed env CARGO_TARGET_DIR="$target/readers" viewer/check.sh
+s merge viewer viewer-firefox if:viewer_display env CARGO_TARGET_DIR="$target/readers" viewer/check.sh firefox
 s merge canary canary if:canary_changed python3 tools/check_portability_canary.py
 s full i686 i686-core if:i686_libc cargo test -p everygraph-core --target i686-unknown-linux-gnu --locked
 s full i686 i686-core-nodefault if:i686_libc cargo test -p everygraph-core --target i686-unknown-linux-gnu --no-default-features --locked

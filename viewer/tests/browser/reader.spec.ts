@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// The two ways to read the bytes of a map, in a browser, held to the log of the server.
+
+import { expect } from "@playwright/test";
+import type { Fault } from "../../src/page/viewer.ts";
+import { answerRange, mapBytes, rangeOf, test, type Server } from "./server.ts";
+
+const MAP = "directed.egmap";
+
+/** Opens a map in the page; gives the class of the error and what it says, or "opened". */
+const opening = (url: string): Promise<string> =>
+  window.viewer.openMap(url, 1 << 20).then(() => "opened", (e: Error & { fault?: string }) => `${e.fault ?? e.name}`);
+
+test("a map reads the same from a server that answers only ranges and from a file", async ({ viewer, server }) => {
+  const read = async ({ url, bytes }: { url: string; bytes: number[] | null }): Promise<string[]> => {
+    const from = bytes === null ? url : new File([new Uint8Array(bytes)], "x.egmap");
+    const map = await window.viewer.openMap(from, 1 << 20);
+    const out: unknown[] = [map.about.metadata.name];
+    for (let z = 0; z <= map.about.maxZoom; z++) {
+      for (let x = 0; x < 2 ** z; x++) for (let y = 0; y < 2 ** z; y++) out.push(await map.tile(z, x, y));
+    }
+    for (const { name, count } of map.about.arrays.values()) out.push(name, await map.values(name, 0, count));
+    const plain = (_: string, v: unknown): unknown =>
+      typeof v === "bigint" ? `${v}n` : ArrayBuffer.isView(v) ? [...(v as Uint8Array)] : v;
+    return out.map((v) => JSON.stringify(v, plain));
+  };
+  const url = `${server.url}/maps/${MAP}`;
+  const remote = await viewer.evaluate(read, { url, bytes: null });
+  const requests = server.asked.length;
+  const local = await viewer.evaluate(read, { url, bytes: [...mapBytes(MAP)] });
+  expect(local).toEqual(remote);
+  expect(remote.length).toBeGreaterThan(100);
+  expect(requests, "the file is read from the disk alone").toBe(server.asked.length);
+  // Each byte is asked for at most once: what is in the cache is not read again.
+  const spans = server.asked.slice(1).map(({ from, to }) => [from, to] as const).sort(([a], [b]) => a - b);
+  for (const [i, [from]] of spans.entries()) if (i > 0) expect(from).toBeGreaterThanOrEqual(spans[i - 1]![1]);
+});
+
+test("a map opens with two requests: its first 16 KiB, then its tables with its metadata", async ({ viewer, server }) => {
+  expect(await viewer.evaluate(opening, `${server.url}/maps/${MAP}`)).toBe("opened");
+  // The writer puts the metadata last, right after the second-level table of the measures.
+  const { length } = mapBytes(MAP);
+  expect(server.asked).toMatchObject([{ from: 0, to: 16384 }, { to: length }]);
+  expect(server.asked[1]!.from, "the metadata alone would start later")
+    .toBeLessThan(Number(mapBytes(MAP).readBigUInt64LE(24)));
+});
+
+test("chunks that touch are one request, and one that is kept is none", async ({ viewer, server }) => {
+  const counts = await viewer.evaluate(async (url) => {
+    const map = await window.viewer.openMap(url, 1 << 20);
+    const { chunk, count } = map.about.arrays.get("adjacency.targets")!;
+    const all = (await map.values("adjacency.targets", 0, count)) as Uint32Array;
+    const part = (await map.values("adjacency.targets", chunk - 1, chunk + 1)) as Uint32Array;
+    return { chunks: Math.ceil(count / chunk), isPart: part[0] === all[chunk - 1] && part[1] === all[chunk] && part.length === 2 };
+  }, `${server.url}/maps/full.egmap`);
+  expect(counts).toEqual({ chunks: 2, isPart: true });
+  // Two to open the map, the index of the chunks, then both chunks.
+  expect(server.asked).toHaveLength(4);
+});
+
+const answers: [name: string, fault: Fault, answer: Server["answer"]][] = [
+  ["sends the whole file", "no-ranges", (_, response, map) => void response.writeHead(200).end(map)],
+  ["does not have the file", "status", (_, response) => void response.writeHead(404).end()],
+  ["closes the connection", "unreachable", (_, response) => void response.destroy()],
+  ["sends another range", "incomplete", (request, response, map) => {
+    answerRange(request, response, map, { "Content-Range": `bytes 1-16384/${map.length}` });
+  }],
+  ["sends fewer bytes than the range has", "incomplete", (request, response, map) => {
+    const [from, to] = rangeOf(request, map.length);
+    response.writeHead(206, { "Content-Range": `bytes ${from}-${to - 1}/${map.length}` }).end(map.subarray(from, to - 1));
+  }],
+  ["gives the file another ETag after the first answer", "changed", (request, response, map) => {
+    answerRange(request, response, map, rangeOf(request, map.length)[0] === 0 ? {} : { ETag: '"2"' });
+  }],
+  ["gives the file another length after the first answer", "changed", (request, response, map) => {
+    answerRange(request, response, rangeOf(request, map.length)[0] === 0 ? map : Buffer.concat([map, Buffer.alloc(1)]));
+  }],
+];
+for (const [name, fault, answer] of answers) {
+  test(`a server that ${name} is the fault "${fault}"`, async ({ viewer, server }) => {
+    server.answer = answer;
+    expect(await viewer.evaluate(opening, `${server.url}/maps/${MAP}`)).toBe(fault);
+  });
+}
+
+test("more bytes than the range has are not taken", async ({ viewer, server }) => {
+  server.answer = (request, response, map) => {
+    const [from, to] = rangeOf(request, map.length);
+    response.writeHead(206, { "Content-Range": `bytes ${from}-${to - 1}/${map.length}` }).end(map.subarray(from, to + 1));
+  };
+  // Chromium breaks such an answer off itself.
+  expect(await viewer.evaluate(opening, `${server.url}/maps/${MAP}`)).toMatch(/^(?:incomplete|unreachable)$/);
+});
+
+test("another origin must let the page read Content-Range, and is read when it does", async ({ viewer, server }) => {
+  const url = `${server.elsewhere}/maps/${MAP}`;
+  expect(await viewer.evaluate(opening, url)).toBe("unreachable");
+  server.answer = (...args) => answerRange(...args, { "Access-Control-Allow-Origin": "*" });
+  expect(await viewer.evaluate(opening, url)).toBe("hidden");
+  server.answer = (...args) =>
+    answerRange(...args, { "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "Content-Range, ETag" });
+  expect(await viewer.evaluate(opening, url)).toBe("opened");
+});
+
+test("a request that nobody waits for any more is cancelled", async ({ viewer, server }) => {
+  const url = `${server.url}/maps/${MAP}`;
+  await viewer.evaluate(async (url) => {
+    const map = await window.viewer.openMap(url, 1 << 20);
+    Object.assign(window, { map, first: new AbortController(), second: new AbortController() });
+  }, url);
+  const opened = server.asked.length;
+  // No answer from here on, so a request ends only when the browser goes away.
+  server.answer = () => {};
+  const ask = viewer.evaluate(async () => {
+    const { map, first, second } = window as unknown as {
+      map: Awaited<ReturnType<typeof window.viewer.openMap>>; first: AbortController; second: AbortController;
+    };
+    return Promise.all([first, second].map(({ signal }) =>
+      map.values("regions.nodes", 0, 1, signal).then(() => "read", (e: Error) => e.name)));
+  });
+  await expect.poll(() => server.asked.length).toBe(opened + 1);
+  let isDone = false;
+  const { done } = server.asked[opened]!;
+  void done.then(() => { isDone = true; });
+  await viewer.evaluate(() => (window as unknown as { first: AbortController }).first.abort());
+  // A round trip to the server: had the first to leave ended the request, it would be known.
+  await viewer.evaluate(() => fetch("/").then((r) => r.text()));
+  expect(isDone, "one of the two still waits").toBe(false);
+  await viewer.evaluate(() => (window as unknown as { second: AbortController }).second.abort());
+  expect(await done).toBe(false);
+  expect(await ask).toEqual(["AbortError", "AbortError"]);
+});
+
+test("what is not one gzip member of at most 1 MiB is refused", async ({ viewer, server }) => {
+  for (const name of ["two-members", "bytes-after", "cut", "past-the-cap"]) {
+    const url = `${server.url}/maps/refused-gzip-${name}.egmap`;
+    expect(await viewer.evaluate(opening, url), name).toBe("EgmapError");
+  }
+});

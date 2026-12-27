@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// What the viewer asks of a map, whatever holds it: a file here, later the live engine.
+
+import type { ArrayEntry, Values } from "../format/arrays.ts";
+import type { Metadata } from "../format/metadata.ts";
+import type { Tile } from "../format/tile.ts";
+
+/** What is known once a map is open, all of it checked. */
+export interface About {
+  readonly nodes: number;
+  readonly regions: number;
+  readonly edges: bigint;
+  /** 0 for a full map, else the `k` of a summary map. */
+  readonly summary: number;
+  readonly minZoom: number;
+  readonly maxZoom: number;
+  readonly tileCount: number;
+  readonly metadata: Metadata;
+  readonly arrays: ReadonlyMap<string, ArrayEntry>;
+  /** What the map has and this reader does not know, each in a few words. */
+  readonly unknown: readonly string[];
+}
+
+export interface Source {
+  readonly about: About;
+  /** The tile, or null when the map has none there. */
+  tile(z: number, x: number, y: number, signal?: AbortSignal): Promise<Tile | null>;
+  /**
+   * The values `from` to `to`, `to` not included, of an array that `about` lists. Nothing is
+   * said of what they mean: the caller tests one before it is an index, a length or a step
+   * of a loop (docs/spec/egmap.md § 9).
+   */
+  values(array: string, from: number, to: number, signal?: AbortSignal): Promise<Values>;
+}

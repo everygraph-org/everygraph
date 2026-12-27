@@ -7,6 +7,11 @@ target/
 # Python and Node environments and caches
 .venv*/
 node_modules/
+# The viewer: what it builds, what its checks leave, and its browsers when neither
+# $PLAYWRIGHT_BROWSERS_PATH nor $EVERYGRAPH_SCRATCH is set.
+/viewer/dist/
+/viewer/out/
+/viewer/.browsers/
 __pycache__/
 *.pyc
 .pytest_cache/

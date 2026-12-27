@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// The maps that viewer/check.sh writes, what tools/egmap.py says of them (expected.py), and
+// what this reader read in the same form.
+
+import assert from "node:assert/strict";
+import { createReadStream, openAsBlob } from "node:fs";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import type { ArrayEntry, Values } from "../../src/format/arrays.ts";
+import type { Metadata, Unknown } from "../../src/format/metadata.ts";
+import type { Tile } from "../../src/format/tile.ts";
+
+export const OUT = new URL("../../out/", import.meta.url);
+export const mapFile = (name: string): Promise<Blob> => openAsBlob(fileURLToPath(new URL(`maps/${name}`, OUT)));
+
+/** JSON whose integers are bigints: the dump has integers of 64 bits. */
+export type Said = null | boolean | string | bigint | number | Said[] | { [key: string]: Said };
+
+type Place = [z: bigint, x: bigint, y: bigint];
+/** What a map holds, each item asked for alone. */
+export interface Items {
+  names: string[];
+  tiles: [Place, Said][];
+  arrays: { [name: string]: Said };
+}
+export type Expected =
+  | ({ map: string; patch?: [offset: bigint, bytes: string]; size?: bigint; error?: string; dump?: { [key: string]: Said } }
+    & Partial<Items>)
+  | { part: "payload" | "tile" | "directory" | "metadata"; map: string; bytes: string; is: Said }
+  | { ids: [...Place, id: bigint][] };
+
+const integers = (_key: string, value: unknown, { source }: { source?: string }): unknown =>
+  typeof value === "number" && /^-?[0-9]+$/.test(source!) ? BigInt(source!) : value;
+
+export async function* expected(): AsyncGenerator<Expected> {
+  for await (const line of createInterface({ input: createReadStream(new URL("expected.jsonl", OUT)) })) {
+    yield (JSON.parse as (text: string, reviver: typeof integers) => Expected)(line, integers);
+  }
+}
+
+export const errorOf = (said: Said | undefined): string | undefined =>
+  said !== null && typeof said === "object" && "error" in said ? (said.error as string) : undefined;
+
+const bits = (floats: Float32Array<ArrayBuffer>): number[] =>
+  [...new Uint32Array(floats.buffer, floats.byteOffset, floats.length)];
+
+/** Columns as rows. */
+const rows = (...columns: ArrayLike<Said>[]): Said[] =>
+  Array.from(columns[0]!, (_, i) => columns.map((column) => column[i]!));
+
+export function saidTile({ z, x, y, cover, omitted, regions, nodes, labels, strings }: Tile): Said {
+  return {
+    z, x, y, cover, omitted: [omitted.regions, omitted.regionNodes, omitted.nodes],
+    regions: rows(regions.id, bits(regions.x), bits(regions.y), bits(regions.r), regions.nodes, regions.kind,
+      regions.colour, regions.zmin),
+    nodes: rows(nodes.id, nodes.region, bits(nodes.x), bits(nodes.y), bits(nodes.r), nodes.name, nodes.degree,
+      nodes.colour, nodes.zmin),
+    labels: rows(labels.entity, labels.text, labels.zOn, labels.zOff, labels.anchor),
+    strings: [...strings],
+  };
+}
+
+export function saidValues({ element }: ArrayEntry, values: Values): Said {
+  if (values instanceof Float32Array) return bits(values);
+  if (values instanceof Float64Array) return [...new BigUint64Array(values.buffer)];
+  if (!Array.isArray(values)) return [...values];
+  return values.map((v) => (element === "i128" ? `${v}` : BigInt.asUintN(256, v).toString(16).padStart(64, "0")));
+}
+
+/** From 2^53 the reader rounds a number of a directory: it is past every file, and no more. */
+export const pastFiles = (rows: readonly (readonly (number | bigint)[])[]): Said =>
+  rows.map((row) => row.map((v) => Math.min(Number(v), 2 ** 53)));
+
+/** A value of the metadata as JSON, with what is unknown in its place and nothing `undefined`. */
+function plain(value: unknown): Said {
+  if (Array.isArray(value)) return value.map(plain);
+  if (value instanceof Map) return Object.fromEntries([...value].map(([k, v]) => [k, plain(v)]));
+  if (value === null || typeof value !== "object") return value as Said;
+  if ("unknown" in value) return plain((value as Unknown).unknown);
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, plain(v)]));
+}
+
+export function saidMetadata(metadata: Metadata): { [key: string]: Said } {
+  const { name, description, attribution, zoom, source, measures, levels, layers } = metadata;
+  const view = source.view?.map((step) => {
+    if (!("window" in step)) return step;
+    const { from, to } = step.window;
+    return { window: { ...step.window, from: from?.toString() ?? null, to: to?.toString() ?? null } };
+  });
+  return plain({
+    format: "everygraph-egmap", version: "1.0", name, description, attribution, zoom, measures, levels,
+    source: { ...source, view: view ?? null }, layers,
+  }) as { [key: string]: Said };
+}
+
+/** The metadata of a dump without the measures and layers that a reader of 1.0 leaves out. */
+export function knownMetadata(said: { [key: string]: Said }, unknown: readonly string[]): { [key: string]: Said } {
+  const isKnown = (what: string): boolean => !unknown.some((u) => u.startsWith(`${what}: kind `) || u.startsWith(`${what}: type `));
+  return {
+    ...said,
+    measures: (said["measures"] as { name: string }[]).filter(({ name }) => isKnown(`measure ${name}`)),
+    layers: Object.fromEntries(Object.entries(said["layers"] ?? {}).filter(([name]) => isKnown(`layer ${name}`))),
+  };
+}
+
+/** Equal value by value; an integer may be a number here and a bigint there. */
+export function assertSame(is: Said | undefined, said: Said | undefined, at: string): void {
+  if (is !== null && said !== null && typeof is === "object" && typeof said === "object") {
+    assert.equal(Array.isArray(is), Array.isArray(said), at);
+    if (Array.isArray(is)) assert.equal(is.length, (said as Said[]).length, `${at}: its length`);
+    else assert.deepEqual(Object.keys(is).sort(), Object.keys(said).sort(), `${at}: its keys`);
+    for (const [key, value] of Object.entries(is)) assertSame(value, (said as { [key: string]: Said })[key], `${at}.${key}`);
+    return;
+  }
+  const isSame = typeof is === "bigint" || typeof said === "bigint"
+    ? typeof is !== "string" && typeof said !== "string" && typeof is !== "boolean" && is == said
+    : Object.is(is, said);
+  assert.ok(isSame, `${String(is)} is not ${String(said)}: ${at}`);
+}
