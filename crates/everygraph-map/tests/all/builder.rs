@@ -410,7 +410,7 @@ pub fn tiles(reader: &MapReader<Mem>) -> Vec<Tile> {
 }
 
 /// Asserts that `file` holds what `map` does, array by array and tile by tile; of the measures
-/// what no name of the test has.
+/// what no name of the test has. And the first view of a graph with a node is not empty.
 fn same(name: &str, file: &[u8], map: &Map) {
     let reader = open(file.to_vec()).unwrap();
     let found: Vec<&str> = reader.sections().iter().map(|s| &s.name[..]).collect();
@@ -441,6 +441,12 @@ fn same(name: &str, file: &[u8], map: &Map) {
         "{name}"
     );
     let found = tiles(&reader);
+    let first = &found[0];
+    let drawn = first.regions.len() + first.nodes.len();
+    assert!(
+        drawn > 0 || map.info.nodes == 0,
+        "{name}: an empty first view"
+    );
     for (found, expected) in found.iter().zip(&map.tiles) {
         let at = (found.z, found.x, found.y);
         assert_eq!(at, (expected.z, expected.x, expected.y), "{name}");
@@ -525,6 +531,7 @@ pub fn graphs(directed: bool) -> Vec<(String, Mapped)> {
         ("one loop".into(), of(1, &[(0, 0, 5)], None, &small)),
         ("two nodes".into(), of(2, &[(0, 1, -3)], None, &small)),
         ("no edge".into(), of(2, &[], None, &small)),
+        ("nodes alone".into(), of(150, &[], None, &small)),
         (
             "one region".into(),
             of(
