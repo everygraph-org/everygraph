@@ -1399,7 +1399,7 @@ impl Cut<'_> {
         let heap = shape.block_memory - shape.text_bytes;
         let mut needs = [
             vec![
-                index(index_room(self.nodes, most, shape.rounding)),
+                index(index_room(self.nodes, most)),
                 directory,
                 BuildNeed::exact(SPILLS, cut.spill),
                 BuildNeed::exact(ITEMS, cut.items),
@@ -1524,7 +1524,7 @@ impl Cut<'_> {
         );
         let pages = shape.text_bytes + pieces + shape.rounding.most(2);
         let work = CutMemory {
-            reading: room.saturating_sub(index_room(self.nodes, most, shape.rounding)),
+            reading: room.saturating_sub(index_room(self.nodes, most)),
             after: room.saturating_sub(index_bytes(self.nodes.into(), most))
                 + sets * pages
                 + mapped,

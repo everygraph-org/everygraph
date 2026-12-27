@@ -211,16 +211,15 @@ where
     // The cut on `threads` threads in `room`, the ledger's room beside the digests, the
     // dictionary and what the reads hold.
     let cut_in = |items: &Rows<'_, '_, S, D, T>, room: u64, threads: usize| {
-        let rounding = memory.pages().rounding();
         let index = index_bytes(nodes.into(), uncut.most);
         let work = CutMemory {
-            reading: room.saturating_sub(index_room(nodes, uncut.most, rounding)),
+            reading: room.saturating_sub(index_room(nodes, uncut.most)),
             // What the reads hold is given back before the lists are finished.
             after: room.saturating_sub(index).saturating_add(items.held()),
             batches: batch_bytes::<T>(threads, tuning),
             lists: list_buffers(columns.columns()),
             identity: Some(columns.digest()),
-            rounding,
+            rounding: memory.pages().rounding(),
         };
         Sizing::of(counts.lengths(), uncut, work, tuning, threads)
     };

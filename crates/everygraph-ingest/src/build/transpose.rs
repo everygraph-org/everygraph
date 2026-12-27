@@ -958,7 +958,7 @@ impl<'a> Transposition<'a> {
         let most = events.unwrap_or(entries);
         let room = self.room(ledger, sets);
         let work = CutMemory {
-            reading: room.saturating_sub(index_room(self.nodes, most, self.rounding)),
+            reading: room.saturating_sub(index_room(self.nodes, most)),
             // The out-adjacency and its blocks in flight are given back before the lists
             // are finished.
             after: room.saturating_sub(index_bytes(self.nodes.into(), most))
@@ -1052,6 +1052,11 @@ impl<'a> Transposition<'a> {
         BuildNeeds {
             stages: vec![
                 stage(
+                    "reading",
+                    vec![held, BuildNeed::exact(OUT, self.reading)],
+                    0,
+                ),
+                stage(
                     "counting",
                     vec![
                         held,
@@ -1068,7 +1073,7 @@ impl<'a> Transposition<'a> {
                             held,
                             BuildNeed::exact(OUT, read),
                             in_flight(sets),
-                            index(index_room(self.nodes, most, self.rounding)),
+                            index(index_room(self.nodes, most)),
                             directory,
                             BuildNeed::exact(SPILLS, cut.spill),
                             BuildNeed::exact(ITEMS, cut.items),

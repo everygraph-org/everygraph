@@ -78,10 +78,11 @@ pub(super) fn index_bytes(nodes: u64, items: u64) -> u64 {
 
 /// What is kept free for the index while the items are sent to their buckets: no less than
 /// the counts of those items, in whose place it comes, since the bucket directory is made
-/// while they are held.
-pub(super) fn index_room(nodes: u32, items: u64, rounding: Rounding) -> u64 {
+/// while they are held. The pages that the counts are rounded to are those of the arrays that
+/// are made after them ([`arrays`]).
+pub(super) fn index_room(nodes: u32, items: u64) -> u64 {
     let counts = ItemCounts::bytes_for(nodes.into(), Ends::None);
-    index_bytes(nodes.into(), items).max(counts + rounding.most(1))
+    index_bytes(nodes.into(), items).max(counts)
 }
 
 /// The memory of the cut: what is free when it is made, and what it keeps.
@@ -379,9 +380,9 @@ impl Rounds {
 
 /// The arrays that a page backend rounds and that a cut on `threads` threads makes: while
 /// the items are sent to their buckets, the resident items and each thread's batch; while
-/// the lists are written, the index and the reader of a spill file.
+/// the lists are written, the reader of a spill file.
 pub(super) fn arrays(threads: usize) -> [u64; 2] {
-    [2 + widen(threads), 3]
+    [2 + widen(threads), 1]
 }
 
 /// How the items are cut, but for where each bucket starts: what a plan of the build
