@@ -708,9 +708,8 @@ pub fn tolerance(op: &Call) -> Option<f64> {
 
 /// The warning of a result of `op` whose `facts` say that it did not converge, else `None`,
 /// also for a tolerance of 0, which asks for a number of iterations and no more. It says
-/// what that means, and the options that go further, each with a value for this call. On
-/// the command line it is the headline, why and the ways; in Python the headline says all
-/// of it, on one line (`docs/ux-contract.md` § 6.2).
+/// what that means, and the option with which this call converges. On the command line it is
+/// the headline, why and the way; in Python the headline says all of it, on one line (`docs/ux-contract.md` § 6.2).
 pub fn not_converged<'a>(
     surface: Surface,
     op: &Call,
@@ -723,67 +722,89 @@ pub fn not_converged<'a>(
     let facts: Vec<_> = facts.into_iter().collect();
     text::unsettled(facts.iter().copied(), tol)?;
     let ran = phrases(facts, tol).into_iter().next()?;
-    // What the call has, and the default.
-    let given = |name: &str| {
-        let param = op.entry().params.iter().find(|p| p.name == name)?;
-        Some((op.args().value(name)?, param.default?))
-    };
-    let tol = match given("tol") {
-        Some((&Arg::Real(tol), Literal::Real(default))) => Some((tol, default)),
-        _ => None,
-    };
-    let max_iter = match given("max_iter") {
-        Some((&Arg::Count(n), Literal::Count(default))) => Some((n, default)),
-        _ => None,
-    };
     let tol_name = match surface {
         Surface::Command => "--tol",
         Surface::Python => "tol",
     };
     let why = match tol {
-        Some((tol, _)) => format!(
+        Some(tol) => format!(
             "The last iteration still changed the values by {tol_name} ({tol}) or more: they \
              are not the final ones."
         ),
         None => "The values are not the final ones.".to_owned(),
     };
-    // Ten times what the call has, and no less than the default.
-    let mut ways = Vec::new();
-    if let Some((n, default)) = max_iter.filter(|&(n, _)| n < u32::MAX) {
-        let more = n.saturating_mul(10).max(default);
-        ways.push(Way::new(
-            &format!("--max-iter {more}"),
-            &format!("max_iter={more}"),
-            "more iterations, where the values still settle",
-        ));
-    }
-    if let Some((tol, default)) = tol {
-        let larger = two_digits((10.0 * tol).max(default));
-        ways.push(Way::new(
-            &format!("--tol {larger}"),
-            &format!("tol={larger}"),
-            "stops earlier, with a less exact result",
-        ));
-    }
+    let ways: Vec<Way> = settling(op, tol).into_iter().collect();
     let what = format!("{}: {ran}.", op.name());
     let message = match surface {
         Surface::Command => Message::new("ConvergenceWarning", what)
             .why(vec![why])
             .ways(ways),
         Surface::Python => {
-            let ways: Vec<String> = (ways.iter())
-                .map(|way| format!("{} ({})", way.python, way.note))
-                .collect();
-            let text = format!("{what} {why} Ways forward: {}.", ways.join(", or "));
+            let ways =
+                (ways.iter()).map(|way| format!(" Ways forward: {} ({}).", way.python, way.note));
+            let text = format!("{what} {why}{}", ways.collect::<String>());
             Message::new("ConvergenceWarning", text)
         }
     };
     Some(message)
 }
 
-/// `x` rounded to two significant digits.
-fn two_digits(x: f64) -> f64 {
-    format!("{x:.1e}").parse().unwrap_or(x)
+/// The options with which `op`, which did not settle within `tol`, does: as many iterations
+/// as are enough by the parameter that its iteration contracts by ([`Param::contraction`]);
+/// that parameter's default where no number is; and the default of a parameter that has its
+/// lighter value, as a state of 32 bits, whose rounding can move the values for ever. `None`
+/// for an operation that contracts by none, and for a tolerance within the rounding of 64
+/// bits: nothing is sure then.
+///
+/// [`Param::contraction`]: everygraph_kernels::operation::Param::contraction
+fn settling(op: &Call, tol: Option<f64>) -> Option<Way> {
+    let tol = tol?;
+    let params = op.entry().params;
+    let param = params.iter().find(|p| p.contraction)?;
+    let (&Arg::Real(by), Some(Literal::Real(default)), &Arg::Count(had)) = (
+        op.args().value(param.name)?,
+        param.default,
+        op.args().value("max_iter")?,
+    ) else {
+        return None;
+    };
+    // The least k with 2 by^(k - 1) below the tolerance, rounded up to two digits.
+    let enough = |by: f64| {
+        let least = 2.0 + ((tol / 2.0).ln() / by.ln()).max(0.0).floor();
+        let digits = 10_f64.powf((least.log10().floor() - 1.0).max(0.0));
+        let n = (least / digits).ceil() * digits;
+        let sure = by < 1.0 && 4.0 * f64::EPSILON / (1.0 - by) < tol;
+        (sure && n <= f64::from(u32::MAX)).then_some(n)
+    };
+    let mut options = Vec::new();
+    let (n, note) = match enough(by) {
+        Some(n) => (n, "enough for this tolerance"),
+        None => {
+            options.push((param.name, default.to_string()));
+            (enough(default)?, "the default: the values always settle")
+        }
+    };
+    for p in params {
+        let lighter = p.lighter.map(|(lighter, _)| Arg::from(lighter));
+        if lighter.is_some() && lighter.as_ref() == op.args().value(p.name) {
+            let value = p.text(&Arg::from(p.default?))?;
+            options.push((p.name, value));
+        }
+    }
+    if n > f64::from(had) {
+        options.push(("max_iter", n.to_string()));
+    }
+    let (command, python): (Vec<_>, Vec<_>) = options
+        .iter()
+        .map(|(name, value)| {
+            let python = match value.parse::<f64>() {
+                Ok(_) => format!("{name}={value}"),
+                Err(_) => format!("{name}={}", text::python_string(value)),
+            };
+            (format!("--{} {value}", name.replace('_', "-")), python)
+        })
+        .unzip();
+    (!options.is_empty()).then(|| Way::new(&command.join(" "), &python.join(", "), note))
 }
 
 /// An identifier that is not a node of `graph`; with `of`, the number of the

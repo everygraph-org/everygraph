@@ -66,8 +66,8 @@ def test_a_result_that_did_not_converge_warns(table: pathlib.Path) -> None:
         assert caught[0].filename == __file__
         assert str(caught[0].message) == (
             "pagerank: 100 iterations, not converged. The last iteration still changed the values by tol "
-            "(0.000001) or more: they are not the final ones. Ways forward: max_iter=1000 (more iterations, "
-            "where the values still settle), or tol=0.00001 (stops earlier, with a less exact result).")
+            "(0.000001) or more: they are not the final ones. Ways forward: damping=0.85 (the default: the "
+            "values always settle).")
         assert ranks.meta["converged"] is False
         assert "3 rows" in repr(ranks) and "not converged" in repr(ranks)
         assert "not converged" in repr(ranks.top(2))

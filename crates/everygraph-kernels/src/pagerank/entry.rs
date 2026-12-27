@@ -14,7 +14,10 @@ use crate::operation::{
 
 static PARAMS: [Param; 6] = [
     Param::real("damping", 0.85, "the probability of following an edge")
-        .range(Range::Real(0.0, 1.0)),
+        .range(Range::Real(0.0, 1.0))
+        // `x' = (1 - d) t + d P x`, where the columns of `P` sum to 1, those of the nodes
+        // without out-links too, whose rank follows `t`: seeds or every node.
+        .contracts(),
     Param::count("max_iter", 100, "iterations at most"),
     Param::nodes(
         "personalize",

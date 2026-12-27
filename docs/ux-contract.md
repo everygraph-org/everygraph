@@ -3437,13 +3437,17 @@ full result: three.eg · export with --out pagerank.parquet
   are not the final ones.
 
   Ways forward:
-    --max-iter 1000         more iterations, where the values still settle
-    --tol 0.00001           stops earlier, with a less exact result
+    --damping 0.85          the default: the values always settle
 ```
 
-The values of the ways follow the call: ten times what it had, and no less than the
-default. A tolerance of 0 asks for a number of iterations and no more: every line says
-`100 iterations, as asked`, nothing warns, and the document keeps `"converged": false`.
+The way is one with which this call converges. With a damping of 1 the values may swing
+for ever, so it is the default damping. Below 1 it is `--max-iter N`, `enough for this
+tolerance`: the change after an iteration is at most the damping times the change before
+it, and `N` is the least number that is enough by that, rounded up to two digits. A run
+in the 32-bit state, whose rounding can move the values for ever, gets `--precision
+full` too. A tolerance within the rounding of 64 bits has no way: nothing is sure. A
+tolerance of 0 asks for a number of iterations and no more: every line says `100
+iterations, as asked`, nothing warns, and the document keeps `"converged": false`.
 
 - **M-13** A result that did not converge is a success: exit status 0, `"converged":
   false` in the `meta` of the JSON document. In Python it is `warnings.warn(text,
@@ -3455,9 +3459,8 @@ default. A tolerance of 0 asks for a number of iterations and no more: every lin
 >>> ranks = g.pagerank(damping=1)
 <stdin>:1: ConvergenceWarning: pagerank: 100 iterations, not converged.
 The last iteration still changed the values by tol (0.000001) or more: they
-are not the final ones. Ways forward: max_iter=1000 (more iterations, where
-the values still settle), or tol=0.00001 (stops earlier, with a less exact
-result).
+are not the final ones. Ways forward: damping=0.85 (the default: the values
+always settle).
 ```
 
 Stable codes of the warnings of an operation in 0.1 (the `code` of the `warning` event):
