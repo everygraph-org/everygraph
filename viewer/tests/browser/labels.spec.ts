@@ -4,6 +4,7 @@
 import { expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { scaleOf, toScreen } from "../../src/view/view.ts";
+import { MARGIN_PX } from "../../src/draw/labels.ts";
 import { drawn, moved } from "./map.ts";
 import { test } from "./page.ts";
 import { said, type Disc, type Node, type Region } from "./said.ts";
@@ -38,7 +39,7 @@ for (const name of ["full", "directed-pairs", "grid", "folded", "grouped"]) {
         expect(a.lines, `${at}: ${a.kind} ${a.id}`).toBe(lines);
         const tall = 14 * (a.kind === "node" ? 1 : lines + 1);
         expect(a.top, `${at}: ${a.kind} ${a.id}`)
-          .toBeCloseTo(a.kind === "node" ? ((disc as Node).isOnBox ? cy - 7 : cy + Math.min(r, 14)) : labelTop <= last ? cy - r + 6 : cy - tall / 2, 2);
+          .toBeCloseTo(a.kind === "node" ? (last < (disc as Node).below ? cy - 7 : cy + Math.min(r, 14)) : labelTop <= last ? cy - r + 6 : cy - tall / 2, 2);
         expect(a.left + a.width / 2).toBeCloseTo(cx, 2);
         compared++;
       }
@@ -116,28 +117,48 @@ test("a name that moves goes in one place while it comes in the other, and nothi
   expect(drawnTimes).toBeGreaterThan(0);
 });
 
-test("a label is no wider than the writer of the map counted, and has figures in their own font", async ({ viewer, server }) => {
-  // The table by which the writer gave each label its room (docs/spec/egmap.md § 3.4).
-  const table = readFileSync(new URL("../../../crates/everygraph-map/src/builder/text/table.rs", import.meta.url), "utf8");
-  const inter = new Map<string, number>();
-  for (const [, first, list] of table.matchAll(/\(0x([0-9A-F]+), &\[([^\]]*)\]\)/g)) {
-    for (const [i, width] of list!.match(/\d+/g)!.entries()) inter.set(String.fromCodePoint(parseInt(first!, 16) + i), Number(width));
-  }
+/** The width that the writer of a map gives a text (docs/spec/egmap.md § 3.4), by its own table. */
+const TABLE = readFileSync(new URL("../../../crates/everygraph-map/src/builder/text/table.rs", import.meta.url), "utf8");
+const INTER = new Map([...TABLE.matchAll(/\(0x([0-9A-F]+), &\[([^\]]*)\]\)/g)].flatMap(([, first, list]) =>
+  list!.match(/\d+/g)!.map((width, i) => [String.fromCodePoint(parseInt(first!, 16) + i), Number(width)] as const)));
+const isFigure = (text: string): boolean => /\d/.test(text) && !text.includes(" ");
+const widthOf = (text: string): number =>
+  (isFigure(text) ? 600 * text.length : [...text].reduce((sum, c) => sum + INTER.get(c)!, 0)) * 12 / 1000;
+
+test("what is drawn of a label is inside the room that the file reserves for it, and its text is as wide as its writer counted", async ({ viewer, server }) => {
   const kinds = new Set<string>();
-  for (const [name, zoom] of [["lone", 1], ["lone", 4], ["grouped", 2], ["grouped", 5], ["grid", 2]] as const) {
+  for (const [name, zoom] of [["lone", 1], ["lone", 4], ["grouped", 2], ["grouped", 5], ["grid", 2], ["full", 3], ["full", 5]] as const) {
     const { x, y } = [...(await said(name)).nodes.values()][0]!;
     await drawn(viewer, server, name);
     await moved(viewer, { x, y, zoom });
-    const labels = await viewer.evaluate(() => window.map.shown.labels.map(({ label, lines, width }) =>
-      ({ kind: label.kind, width, texts: [...label.lines.slice(0, lines).map(({ text }) => text), ...(label.count === null ? [] : [label.count])] })));
-    for (const { kind, width, texts } of labels) {
-      const isFigure = (text: string): boolean => /\d/.test(text) && !text.includes(" ");
-      const wide = Math.max(...texts.map((text) => (isFigure(text) ? 600 * text.length : [...text].reduce((sum, c) => sum + inter.get(c)!, 0)) * 12 / 1000));
+    const labels = await viewer.evaluate(() => window.map.shown.labels.map(({ label, lines, isOnBox, ...box }) =>
+      ({ kind: label.kind, isOnBox, ...box, texts: [...label.lines.slice(0, lines).map(({ text }) => text), ...(label.count === null ? [] : [label.count])] })));
+    const rooms = labels.map(({ kind, isOnBox, left, top, width, height, texts }) => {
+      const wide = Math.max(...texts.map(widthOf));
       const isName = texts.some((text) => !isFigure(text));
+      // Two letters beside each other may be nearer than their widths say, and figures are not.
       expect(width, texts.join()).toBeLessThan(wide + 0.1);
       if (!isName) expect(width, texts.join()).toBeCloseTo(wide, 1);
-      kinds.add(`${kind} ${isName}`);
-    }
+      kinds.add(`${kind} ${isName} ${isOnBox}`);
+      const middle = left + width / 2;
+      return [middle - wide / 2 - MARGIN_PX, top - MARGIN_PX, middle + wide / 2 + MARGIN_PX, top + height + MARGIN_PX] as const;
+    });
+    // Without the rooms of the labels nothing is left on their canvas.
+    const outside = await viewer.evaluate((rooms) => {
+      const canvas = document.querySelector("div")!.shadowRoot!.querySelector<HTMLCanvasElement>("canvas.labels")!;
+      const copy = Object.assign(document.createElement("canvas"), { width: canvas.width, height: canvas.height });
+      const on = copy.getContext("2d")!;
+      on.drawImage(canvas, 0, 0);
+      const inked = (): number => on.getImageData(0, 0, copy.width, copy.height).data.filter((v, i) => i % 4 === 3 && v > 0).length;
+      const all = inked();
+      for (const [left, top, right, bottom] of rooms) {
+        const [x, y] = [Math.floor(left), Math.floor(top)];
+        on.clearRect(x, y, Math.ceil(right) - x, Math.ceil(bottom) - y);
+      }
+      return { all, left: inked() };
+    }, rooms);
+    expect(outside.all, name).toBeGreaterThan(0);
+    expect(outside.left, `${name} at zoom ${zoom}: pixels outside`).toBe(0);
   }
-  expect([...kinds].sort()).toEqual(["node false", "node true", "region false", "region true"]);
+  for (const kind of ["node false", "node true", "region false", "region true"]) expect([...kinds].join()).toContain(kind);
 });

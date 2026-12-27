@@ -13,8 +13,8 @@ export interface Region extends Disc {
   /** Quarters of a zoom: from which its label is at the top, and from which it has none. */
   labelTop: number; labelEnd: number;
 }
-/** `on` is the quarter of a zoom from which it has its name; that of a first main node stands on a box. */
-export interface Node extends Disc { region: number; on: number; isOnBox: boolean }
+/** The quarters of a zoom from which it has its name, on a box over the disc, and from which this is below it. */
+export interface Node extends Disc { region: number; on: number; below: number }
 export interface Said { regions: Map<number, Region>; nodes: Map<number, Node>; zooms: Set<number> }
 
 const f32 = (bits: bigint): number => new Float32Array(new Uint32Array([Number(bits)]).buffer)[0]!;
@@ -26,19 +26,19 @@ export async function said(name: string): Promise<Said> {
   const [regions, nodes] = [new Map<number, Region>(), new Map<number, Node>()];
   for (const tile of tiles.toSorted((a, b) => Number(a.z - b.z))) {
     for (const [row, all] of tile.regions.entries()) {
-      const [id, , , , count, kind, , depth, zmin, , labelTop] = all.map(Number) as [number, number, number, number, number, number, number, number, number, number, number];
+      const [id, , , , count, kind, , depth, zmin, , labelTop, labelEnd] = all.map(Number) as [number, number, number, number, number, number, number, number, number, number, number, number];
       // The label goes from the deeper tiles, once it has ended.
       const here = tile.lines.filter(([of]) => Number(of) === row).map(([, text, on]) => ({ text: tile.strings[Number(text)]!, on: Number(on) }));
       const old = regions.get(id)?.lines ?? [];
       regions.set(id, {
-        id, x: f32(all[1]!), y: f32(all[2]!), r: f32(all[3]!), zmin, nodes: count, kind, depth, labelTop,
-        lines: here.length > old.length ? here : old, parent: Number(arrays["regions.parent"]![id]!), end: Infinity, labelEnd: 0,
+        id, x: f32(all[1]!), y: f32(all[2]!), r: f32(all[3]!), zmin, nodes: count, kind, depth, labelTop, labelEnd,
+        lines: here.length > old.length ? here : old, parent: Number(arrays["regions.parent"]![id]!), end: Infinity,
       });
     }
     for (const all of tile.nodes) {
       nodes.set(Number(all[0]), {
         id: Number(all[0]), region: Number(all[1]), x: f32(all[2]!), y: f32(all[3]!), r: f32(all[4]!), zmin: Number(all[8]),
-        on: Number(all[9]) % 128 === 127 ? Infinity : Number(all[9]) % 128, isOnBox: Number(all[9]) >= 128,
+        on: Number(all[9]) === 255 ? Infinity : Number(all[9]), below: Number(all[10]),
       });
     }
   }
@@ -48,9 +48,8 @@ export async function said(name: string): Promise<Said> {
     for (let at = region; at > 0; at = Number(arrays["regions.parent"]![at]!)) first.set(at, Math.min(first.get(at) ?? Infinity, zmin));
   }
   for (const region of regions.values()) {
-    const { id, r, kind, nodes } = region;
+    const { id, kind, nodes } = region;
     if (nodes === 1 || nodes === Number(info.nodes) || kind === 1) region.end = first.get(id) ?? Infinity;
-    region.labelEnd = Math.min(4 * region.end, Math.ceil(4 * Math.max(Math.log2(330 / 256 / r), 0)));
   }
   return { regions, nodes, zooms: new Set(tiles.map(({ z }) => Number(z))) };
 }

@@ -43,16 +43,6 @@ export const zoomIn = ({ zoom }: Camera): number => Math.max(zoom, 0);
 /** Labels change at each quarter of a zoom (docs/spec/egmap.md § 3.4): the last one up to a zoom. */
 export const quarterOf = (zoom: number): number => Math.floor(4 * zoom);
 
-/** 2 to the power of 0, ¼, ½ and ¾, with the digits that the writer has. */
-const QUARTERS = [1, 1.189207115002721, 1.4142135623730951, 1.681792830507429];
-
-/** The first quarter of a zoom at which a radius has `px` pixels (docs/spec/egmap.md § 3.4). */
-export function quarterOfSize(r: number, px: number): number {
-  let q = 0;
-  while (q < 255 && r * QUARTERS[q % 4]! * scaleOf(Math.floor(q / 4)) < px) q++;
-  return q;
-}
-
 /** The place on the screen of a point of the map. */
 export function toScreen({ x, y, zoom }: Camera, { width, height }: Size, mx: number, my: number): [number, number] {
   const k = scaleOf(zoom);

@@ -3,16 +3,14 @@
 // it, so a pan or a zoom changes no list; what comes and goes with the zoom has its zooms here,
 // and the GPU does the rest.
 
-import type { Metadata } from "../format/metadata.ts";
-import { NEVER, ON_BOX, QUARTER_BITS, type Tile } from "../format/tile.ts";
+import { NEVER, type Tile } from "../format/tile.ts";
 import { ABOVE, type End, type Line } from "../links/line.ts";
-import { quarterOfSize, type Disc, type Entity } from "../view/view.ts";
+import type { Disc, Entity } from "../view/view.ts";
 import { written } from "../words.ts";
 
 /** The figures of a map that its drawing needs. */
 export interface MapFigures {
   readonly nodes: number;
-  readonly metadata: Pick<Metadata, "zoom">;
 }
 
 /** The parent of a region, which has a lower id, or 0 for none; undefined while it is not known. */
@@ -57,14 +55,15 @@ export interface Label extends Entity, Disc {
   readonly lines: readonly LabelLine[];
   /** The number of nodes of a region, written out. */
   readonly count: string | null;
-  /** From this quarter a region's label is at the top of its disc. */
-  readonly top: number;
+  /**
+   * From this quarter it is at the edge of its disc: that of a region inside, at the top, and
+   * that of a node below. Before, it is at the centre: that of a node on a filled box.
+   */
+  readonly atEdge: number;
   /** From this quarter on it is not there. */
   readonly off: number;
   /** Up to this zoom its disc is hatched. */
   readonly hatched: number;
-  /** A node's name on a filled box at the centre of its disc, not below it. */
-  readonly isOnBox: boolean;
 }
 
 /** One draw call for each kind of thing: the discs of a depth, then the lines above them. */
@@ -124,14 +123,13 @@ export function sceneOf(
   for (const [i, region] of regions.entries()) {
     const { tile, row, id, x, y, r, kind, depth, zmin } = region;
     const { from, holdsNodes, hasEdges } = contents[i]!;
-    const end = endOf(region, map);
     const isHatched = kind === AGGREGATE || kind === OTHER || kind === UNGROUPED;
     const outline = isHatched ? OUTLINE.thin : depth === 1 ? OUTLINE.top : holdsNodes ? OUTLINE.leaf : OUTLINE.below;
     // Nodes without an edge stay on their hatched area; anything else opens.
     const open = isHatched && holdsNodes && !hasEdges ? NEVER : from;
     discs.id[i] = id;
     discs.place.set([x, y, r], 3 * i);
-    discs.zooms.set([zmin, open, end], 4 * i);
+    discs.zooms.set([zmin, open, endOf(region, map)], 4 * i);
     discs.look.set([
       tile.regions.colour[row]!,
       (kind === SUBCOMMUNITY ? DASHED : 0) | (isHatched ? HATCHED : 0), depth, outline,
@@ -139,9 +137,8 @@ export function sceneOf(
     const lines = said.get(id);
     if (lines === undefined) continue;
     labels.push({
-      kind: "region", id, x, y, r, lines, count: written(region.nodes), top: tile.regions.zTop[row]!,
-      off: Math.min(quarterOfSize(r, map.metadata.zoom.label_off_px), 4 * end), hatched: isHatched ? open : 0,
-      isOnBox: false,
+      kind: "region", id, x, y, r, lines, count: written(region.nodes), atEdge: tile.regions.zTop[row]!,
+      off: tile.regions.zOff[row]!, hatched: isHatched ? open : 0,
     });
   }
 
@@ -160,11 +157,10 @@ export function sceneOf(
     dots.place.set([x, y, r], 3 * at);
     dots.zooms.set([zmin, NEVER, NEVER], 4 * at);
     dots.look.set([from.colour[row]!, 0, regions[home]?.depth ?? 1, 0], 4 * at);
-    const quarter = on & QUARTER_BITS;
-    if (at < mostNodes && quarter !== QUARTER_BITS) {
+    if (at < mostNodes && on !== NEVER) {
       labels.push({
-        kind: "node", id, x, y, r, lines: [{ text: short(tile.strings[from.name[row]!]!), on: quarter }], count: null,
-        top: NEVER, off: NEVER, hatched: 0, isOnBox: (on & ON_BOX) !== 0,
+        kind: "node", id, x, y, r, lines: [{ text: short(tile.strings[from.name[row]!]!), on }], count: null,
+        atEdge: from.zBelow[row]!, off: NEVER, hatched: 0,
       });
     }
   }
@@ -173,7 +169,7 @@ export function sceneOf(
 }
 
 /**
- * The zoom from which a region has no outline and no label, or `NEVER` (docs/spec/egmap.md § 3.4).
+ * The zoom from which a region has no outline, or `NEVER` (docs/spec/egmap.md § 3.4).
  * It is never before the first node, which then says what is there.
  */
 function endOf({ tile, row, nodes, kind }: Region, map: MapFigures): number {

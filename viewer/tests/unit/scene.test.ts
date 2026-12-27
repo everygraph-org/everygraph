@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { NEVER, ON_BOX, QUARTER_BITS, type Tile } from "../../src/format/tile.ts";
+import { NEVER, type Tile } from "../../src/format/tile.ts";
 import { ABOVE, type Line } from "../../src/links/line.ts";
 import { DASHED, HATCHED, OUTLINE, sceneOf, short, type Discs, type ParentOf, type Scene } from "../../src/scene/scene.ts";
 import type { Source } from "../../src/source/source.ts";
@@ -64,20 +64,20 @@ test("at each zoom the lists have the regions, the nodes and the labels of its t
       const tiles = await nearest(z, (...place) => byPlace.get(place.join()) ?? null);
       const what: string = `${line.map} at zoom ${z}`;
       const scene = await sceneAt(map, z);
-      const [zmin, zOn] = [8, 9];
+      const [zmin, zOn, zBelow] = [8, 9, 10];
       assert.deepEqual(rowsOf(scene.regions), sorted(tiles.flatMap(({ regions }) =>
         regions.map((row) => [row[0], row[1], row[2], row[3], row[zmin]].join(" ")))), `${what}: regions`);
       assert.deepEqual(rowsOf(scene.nodes), sorted(tiles.flatMap(({ nodes }) =>
         nodes.map((row) => [row[0], row[2], row[3], row[4], row[zmin]].join(" ")))), `${what}: nodes`);
-      const labels = scene.labels.flatMap(({ kind, id, lines, count, top }) =>
-        lines.map(({ text, on }) => [kind, id, text, on, count, top].join(" ")));
+      const labels = scene.labels.flatMap(({ kind, id, lines, count, atEdge, off }) =>
+        lines.map(({ text, on }) => [kind, id, text, on, count, atEdge, off].join(" ")));
       const saidLabels = tiles.flatMap(({ regions, nodes, lines, strings }) => [
         ...lines.map(([row, text, on]) => {
-          const [id, , , , count, , , , , , top] = regions[Number(row)]!;
-          return ["region", id, strings[Number(text)], on, count!.toLocaleString("en-US"), top].join(" ");
+          const [id, , , , count, , , , , , zTop, zOff] = regions[Number(row)]!;
+          return ["region", id, strings[Number(text)], on, count!.toLocaleString("en-US"), zTop, zOff].join(" ");
         }),
-        ...nodes.filter((row) => (row[zOn]! & 127n) < 127n)
-          .map((row) => ["node", row[0], shortOf(strings[Number(row[5])]!), row[zOn]! & 127n, null, NEVER].join(" ")),
+        ...nodes.filter((row) => row[zOn] !== 255n)
+          .map((row) => ["node", row[0], shortOf(strings[Number(row[5])]!), row[zOn], null, row[zBelow], NEVER].join(" ")),
       ]);
       assert.deepEqual(labels.sort(), sorted(saidLabels), `${what}: labels`);
       compared += scene.regions.count + scene.nodes.count + labels.length;
@@ -183,7 +183,7 @@ test("the nodes that are drawn first are the first by zoom, then by degree, then
 /** A tile with these regions and nodes, each with what the test does not say. */
 function tileOf(
   regions: readonly { id: number; kind?: number; depth?: number; zmin?: number; zNodes?: number; nodes?: number }[],
-  nodes: readonly { id: number; region: number; degree?: number; zOn?: number }[] = [],
+  nodes: readonly { id: number; region: number; degree?: number }[] = [],
 ): Tile {
   const u8 = <T>(rows: readonly T[], of: (row: T) => number) => Uint8Array.from(rows, of);
   const u32 = <T>(rows: readonly T[], of: (row: T) => number) => Uint32Array.from(rows, of);
@@ -194,16 +194,17 @@ function tileOf(
       ...place(regions), id: u32(regions, ({ id }) => id), nodes: BigUint64Array.from(regions, ({ nodes = 5 }) => BigInt(nodes)),
       kind: u8(regions, ({ kind = 0 }) => kind), colour: u8(regions, () => 0), depth: u8(regions, ({ depth = 1 }) => depth),
       zmin: u8(regions, ({ zmin = 0 }) => zmin), zNodes: u8(regions, ({ zNodes = NEVER }) => zNodes), zTop: u8(regions, () => NEVER),
+      zOff: u8(regions, () => NEVER),
     },
     nodes: {
       ...place(nodes), id: u32(nodes, ({ id }) => id), region: u32(nodes, ({ region }) => region), name: u32(nodes, () => 0),
       degree: BigUint64Array.from(nodes, ({ degree = 1 }) => BigInt(degree)), colour: u8(nodes, () => 0), zmin: u8(nodes, () => 0),
-      zOn: u8(nodes, ({ zOn = QUARTER_BITS }) => zOn),
+      zOn: u8(nodes, () => NEVER), zBelow: u8(nodes, () => 0),
     },
     lines: { region: new Uint32Array(0), text: new Uint32Array(0), zOn: new Uint8Array(0) },
   };
 }
-const FIGURES = { nodes: 1000, metadata: { zoom: { region_px: 3, open_px: 12, node_px: 2, label_off_px: 330 } } };
+const FIGURES = { nodes: 1000 };
 
 test("a region opens with the first of what is in it, a region or a node, whether these are held or not", () => {
   // 1 holds 2, which is not drawn and holds 3 and 4; 5 has nodes alone, and 6 nothing that is drawn.
@@ -244,12 +245,6 @@ test("a hatched area with an edge at any depth in it opens, and one without stay
     [{ id: 10, region: 1, degree: 0 }, { id: 11, region: 2, degree }]);
   const open = (degree: number) => looks(sceneOf([tile(degree)], FIGURES, (id) => parents[id], [], all).regions).get(1)!.open;
   assert.deepEqual([open(1), open(0)], [0, NEVER]);
-});
-
-test("the name of a first main node is on a box, from its quarter on", () => {
-  const nodes = [{ id: 1, region: 1, zOn: 9 }, { id: 2, region: 1, zOn: ON_BOX | 9 }, { id: 3, region: 1 }, { id: 4, region: 1, zOn: 255 }];
-  const { labels } = sceneOf([tileOf([{ id: 1 }], nodes)], FIGURES, () => 0, [], all);
-  assert.deepEqual(labels.map(({ id, isOnBox, lines }) => [id, isOnBox, lines[0]!.on]), [[1, false, 9], [2, true, 9]]);
 });
 
 test("a scene asks for the parent of a region a fixed number of times, however many there are and whatever is around them", () => {

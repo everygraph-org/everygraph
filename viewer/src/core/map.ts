@@ -245,10 +245,10 @@ class DrawnMap implements MapHandle {
   }
 
   at(x: number, y: number): Entity | Line | null {
-    const label = this.#placed.findLast(({ left, top, width, height }) =>
-      left <= x && x <= left + width && top <= y && y <= top + height)?.label;
-    const said = label && { kind: label.kind, id: label.id };
-    if (said !== undefined && !label!.isOnBox) return said;
+    const over = this.#placed.findLast(({ left, top, width, height }) =>
+      left <= x && x <= left + width && top <= y && y <= top + height);
+    const said = over && { kind: over.label.kind, id: over.label.id };
+    if (said !== undefined && !over!.isOnBox) return said;
     const scene = this.#theScene();
     const found = this.#renderer.pick(scene, this.#theFrame(false), x, y);
     // A box lies over nodes, which the pointer still reaches.

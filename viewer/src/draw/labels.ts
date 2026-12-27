@@ -30,6 +30,8 @@ export interface LabelPlace extends Box {
   readonly label: Label;
   /** How many of its lines are there. */
   readonly lines: number;
+  /** A node's name, over its disc and maybe others. */
+  readonly isOnBox: boolean;
   readonly part: number;
 }
 
@@ -39,8 +41,8 @@ export interface Under extends Entity, Disc {}
 const LINE_PX = 14;
 /** From the highest point of a region to its label. */
 const TOP_PX = 6;
-/** Around the text on a box, across and down. */
-const [BOX_X, BOX_Y] = [4, 1];
+/** Around its text a label has so much for its box, or for the edge of its letters. The writer reserves it (§ 3.4). */
+export const MARGIN_PX = 2;
 /** From the edge of a node to the outer one of the ring around it. */
 const RING_PX = 3;
 
@@ -69,7 +71,7 @@ export const forgetWidths = (): void => widths.clear();
 interface Form {
   readonly label: Label;
   readonly lines: number;
-  readonly isTop: boolean;
+  readonly isAtEdge: boolean;
   /** How much of it is there. */
   part: number;
   isGoing: boolean;
@@ -112,9 +114,9 @@ export class Labels {
     const [k, zoom] = [scaleOf(camera.zoom), zoomIn(camera)];
     this.#change(labels, quarterOf(zoom), now, ms);
     const drawn: LabelPlace[] = [];
-    for (const { label, lines, isTop, part } of this.#forms.values()) {
+    for (const { label, lines, isAtEdge, part } of this.#forms.values()) {
       if (part === 0) continue;
-      const { kind, count, isOnBox } = label;
+      const { kind, count } = label;
       const [x, y] = toScreen(camera, size, label.x, label.y);
       const r = label.r * k;
       const isNode = kind === "node";
@@ -122,16 +124,17 @@ export class Labels {
       const rows = label.lines.slice(0, lines).map(({ text }) => ({ text, font: isFigure(text) ? style.figure : font, colour }));
       if (count !== null) rows.push({ text: count, font: style.figure, colour: style.soft });
       const tall = rows.length * LINE_PX;
-      const top = isTop ? y - r + TOP_PX : isNode && !isOnBox ? y + Math.min(r, NODE_PX) : y - tall / 2;
+      const top = !isAtEdge ? y - tall / 2 : isNode ? y + Math.min(r, NODE_PX) : y - r + TOP_PX;
       if (top > size.height || top + tall < 0) continue;
       const wide = Math.max(...rows.map(({ font, text }) => widthOf(on, font, text)));
       if (x + wide / 2 < 0 || x - wide / 2 > size.width) continue;
       const place = { left: x - wide / 2, top, width: wide, height: tall };
       // The places of the file have room from zoom 0 on, and a small element has its whole map before it.
       if (camera.zoom < 0 && drawn.some((other) => overlap(place, other))) continue;
+      const isOnBox = isNode && !isAtEdge;
       const box = isOnBox ? 1 : label.hatched > 0 ? 1 - fade(zoom, label.hatched) : 0;
       const around = new Path2D();
-      around.roundRect(place.left - BOX_X, top - BOX_Y, wide + 2 * BOX_X, tall + 2 * BOX_Y, 3);
+      around.roundRect(place.left - MARGIN_PX, top - MARGIN_PX, wide + 2 * MARGIN_PX, tall + 2 * MARGIN_PX, 3);
       if (box > 0) {
         on.globalAlpha = box * part;
         on.fillStyle = style.canvas;
@@ -158,7 +161,7 @@ export class Labels {
         on.fill();
         on.restore();
       }
-      drawn.push({ label, lines, ...place, part });
+      drawn.push({ label, lines, isOnBox, ...place, part });
     }
     on.globalAlpha = 1;
     return drawn;
@@ -174,12 +177,12 @@ export class Labels {
       for (const label of labels) {
         const lines = label.off > quarter ? label.lines.filter(({ on }) => on <= quarter).length : 0;
         if (lines === 0) continue;
-        const isTop = label.top <= quarter;
-        const name = `${label.kind} ${label.id} ${lines} ${isTop}`;
+        const isAtEdge = label.atEdge <= quarter;
+        const name = `${label.kind} ${label.id} ${lines} ${isAtEdge}`;
         const part = this.#forms.get(name)?.part ?? 0;
         // In the order of the labels, whatever was there before.
         this.#forms.delete(name);
-        this.#forms.set(name, { label, lines, isTop, part, isGoing: false });
+        this.#forms.set(name, { label, lines, isAtEdge, part, isGoing: false });
       }
     }
     this.isMoving = false;

@@ -151,11 +151,11 @@ test("the name of a hatched region is on a plate without stripes, and that of an
   }
 });
 
-test("the name of a first main node is on a box over its disc; the pointer reaches the nodes under it, and sees them", async ({ viewer, server }) => {
+test("a name on a box is over the disc of its node; the pointer reaches the nodes under it, and sees them", async ({ viewer, server }) => {
   const canvas = token("--map-bg", "dark");
   const k = scaleOf(2);
   // The second node is under the end of the name of the first, 25 pixels from it.
-  const [main, under] = [node(1, 1, 0.5, 0.5, { name: "WWWWWW", zOn: 128 }), node(2, 1, 0.5 + 25 / k, 0.5, { r: 6 / k, colour: 1, name: "b", zOn: 127 })];
+  const [main, under] = [node(1, 1, 0.5, 0.5, { name: "WWWWWW", zOn: 0, zBelow: 12 }), node(2, 1, 0.5 + 25 / k, 0.5, { r: 6 / k, colour: 1, name: "b" })];
   const at = await made(viewer, server, "dark", { x: 0.5, y: 0.5, zoom: 2 }, { regions: [region(1, 0.5, 0.5, 0.3)], nodes: [main, under] });
   const [x, y] = at(main.x, main.y);
   const { left, top, width, height } = await viewer.evaluate(() => window.map.shown.labels[0]!);
@@ -177,4 +177,30 @@ test("the name of a first main node is on a box over its disc; the pointer reach
   // Its own node opens no hole in its name.
   await viewer.evaluate(() => window.map.set({ pointer: { kind: "node", id: 1 } }, "move"));
   expect(away((await seenColours(viewer, [corner]))[0]!, canvas)).toBeLessThan(3);
+});
+
+test("a name goes from the box over its disc while it comes below it, at the quarter that the tile says", async ({ viewer, server }) => {
+  const at = { x: 0.6, y: 0.6, zoom: 2.4 };
+  const map = withMadeTiles(mapBytes("full.egmap"), 0, {
+    regions: [region(1, 0.6, 0.6, 0.3), ...CORNERS], nodes: [node(1, 1, at.x, at.y, { name: "a", zOn: 4, zBelow: 10 })],
+  });
+  server.answer = (request, response) => answerRange(request, response, map);
+  await viewer.clock.install();
+  await drawn(viewer, server, "full", { motion: true });
+  /** The top of each place of the name, from the middle of its disc, and how much of it is there. */
+  const places = (): Promise<[number, number][]> => viewer.evaluate(() => {
+    const { size, shown: { labels } } = window.map;
+    return labels.filter(({ label }) => label.kind === "node").map(({ top, part }) => [top - size.height / 2, part]);
+  });
+  await moved(viewer, at);
+  await viewer.clock.runFor(1000);
+  expect(await places()).toEqual([[expect.closeTo(-7, 1), 1]]);
+  await viewer.clock.pauseAt(Date.now() + 60_000);
+  await viewer.evaluate((at) => window.map.set({ camera: { ...at, zoom: 2.5 } }, "move"), at);
+  await viewer.clock.runFor(100);
+  const [goes, comes] = await places();
+  expect([goes![0], comes![0]]).toEqual([expect.closeTo(-7, 1), expect.closeTo(14, 1)]);
+  expect(goes![1] + comes![1]).toBeCloseTo(1, 5);
+  await viewer.clock.runFor(1000);
+  expect(await places()).toEqual([[expect.closeTo(14, 1), 1]]);
 });

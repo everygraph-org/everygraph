@@ -77,8 +77,8 @@ export interface MadeNode {
   readonly id: number; readonly region: number; readonly x: number; readonly y: number; readonly r: number;
   readonly degree: number;
   readonly colour?: number; readonly zmin?: number;
-  /** Its name, and the byte that says when it is there. */
-  readonly name?: string; readonly zOn?: number;
+  /** Its name, and the quarters from which it is there, and from which it is below the disc: never, and at once. */
+  readonly name?: string; readonly zOn?: number; readonly zBelow?: number;
 }
 
 export interface MadeTile {
@@ -138,19 +138,16 @@ function tilePayload(
   const never = 255;
   block(1, regions.length, u32(regions, ({ id }) => id), ...discs(regions), column(8, regions, ({ nodes }) => nodes),
     u8(regions, ({ kind }) => kind), u8(regions, ({ colour = 0 }) => colour), u8(regions, ({ depth }) => depth),
-    u8(regions, ({ zmin = 0 }) => zmin), u8(regions, ({ id }) => first.get(id) ?? never), u8(regions, () => never));
+    u8(regions, ({ zmin = 0 }) => zmin), u8(regions, ({ id }) => first.get(id) ?? never), u8(regions, () => never), u8(regions, () => never));
   block(2, nodes.length, u32(nodes, ({ id }) => id), u32(nodes, ({ region }) => region), ...discs(nodes),
     u32(nodes, ({ name }) => place(name)), column(8, nodes, ({ degree }) => degree), u8(nodes, ({ colour = 0 }) => colour),
-    u8(nodes, ({ zmin = 0 }) => zmin), u8(nodes, ({ zOn = NO_NAME }) => zOn));
+    u8(nodes, ({ zmin = 0 }) => zmin), u8(nodes, ({ zOn = never }) => zOn), u8(nodes, ({ zBelow = 0 }) => zBelow));
   block(3, lines.length, u32(lines, ({ row }) => row), u32(lines, ({ text }) => place(text)), u8(lines, ({ on }) => on));
   let end = 0;
   const ends = u32(strings, ({ length }) => (end += length));
   block(4, strings.length, ends, column(1, [...Buffer.concat(strings)], (byte) => byte));
   return new Uint8Array(Buffer.concat(parts));
 }
-
-/** In the place of the quarter of a node's name: none (§ 4.2). */
-const NO_NAME = 127;
 
 /** One value for each of `rows`, and zeros up to a multiple of 8 bytes. */
 function column<T>(width: 1 | 4 | 8, rows: readonly T[], of: (row: T) => number, isFloat = false): Buffer {

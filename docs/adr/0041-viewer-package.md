@@ -228,9 +228,9 @@ square, whatever a file says (`egmap.md` § 9): the page has one thread for it a
 - **Before zoom 0 labels may be left out.** An element narrower than about 320 px has the whole
   map there, and the places of the file have room from zoom 0 on. Of two labels that would lie on
   each other, the later one in the order of the file's writer is not drawn.
-- **The name of the first main node of a group** stands on a box in the colour of the canvas,
-  over its disc, where it may hide nodes without a name. The pointer still reaches them, and the
-  one under it is seen above the box.
+- **The name of a node** stands below its disc. Up to a quarter that the tile says it may be over
+  the disc instead, on a box in the colour of the canvas, where it may hide nodes without a name. The pointer still reaches
+  them, and the one under it is seen above the box.
 - **The filter** (#72) is one value for each instance and a range with soft ends, as a uniform.
 - The 600 nodes of a software renderer are the first by `zmin`, degree, then id; the scene
   returns how many it left out.
