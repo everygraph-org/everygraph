@@ -36,6 +36,23 @@ fn affine_cores() -> Option<NonZeroUsize> {
     NonZeroUsize::new(cores.len())
 }
 
+/// Whether the paths `a` and `b` lead to one file, whatever their spelling and through
+/// symbolic and hard links: its device and its number there are the same. Where the
+/// platform has no such number, their canonical paths are. False where either is missing.
+#[must_use]
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    let file = |path| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path)
+            .ok()
+            .map(|m: std::fs::Metadata| (m.dev(), m.ino()))
+    };
+    #[cfg(not(unix))]
+    let file = |path| std::fs::canonicalize(path).ok();
+    file(a).is_some_and(|a| file(b) == Some(a))
+}
+
 /// Whether the files or directories `a` and `b` are on one file system, whatever their
 /// paths, so that they share its free bytes: their device is the same. False where the
 /// platform does not say it, or [`storage`] says nothing, and for two subvolumes of btrfs

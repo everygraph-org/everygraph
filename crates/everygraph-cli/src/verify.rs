@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::args::Common;
 use crate::failure::{self, Failure};
 use crate::machine::Machine;
+use crate::output;
 use crate::render::{Style, WIDTH, count, printable, wrap};
 
 const HELP: &str = "\
@@ -134,13 +135,14 @@ fn run(path: &Path, options: &Args) -> u8 {
             "Nothing was changed.",
         );
     }
-    if options.json {
-        println!("{}", document(&shown, options.deep, &report));
+    let printed = if options.json {
+        output::document(&document(&shown, options.deep, &report))
     } else {
-        print!(
-            "{}",
-            text(&shown, options.deep, &report, crate::render::stdout())
-        );
+        let style = crate::render::stdout();
+        output::print(&text(&shown, options.deep, &report, style))
+    };
+    if let Err(failure) = printed {
+        return failure.on_existing_file().report(options.json);
     }
     let lost = options.strict && report.lost_generation.is_some();
     if report.is_intact() && !lost {
@@ -151,10 +153,7 @@ fn run(path: &Path, options: &Args) -> u8 {
 }
 
 fn check(path: &Path, options: &Args, memory: &Memory) -> Result<Report, Stop> {
-    let io = |e: &dyn std::fmt::Display| {
-        let text = e.to_string();
-        Stop::Io(text.split(" (os error").next().unwrap_or(&text).to_owned())
-    };
+    let io = |e: &dyn std::fmt::Display| Stop::Io(failure::reason(e));
     let source = MmapSource::open(path).map_err(|e| io(&e))?;
     let depth = if options.deep {
         Depth::Deep
@@ -193,7 +192,7 @@ fn check_dictionary(source: &MmapSource, memory: &Memory, report: &mut Report) -
     }
     let damaged = |report: &mut Report, e: DictionaryError| match e {
         DictionaryError::Budget(e) => Err(Stop::Memory(e)),
-        DictionaryError::Read(e @ ReadError::Backend(_)) => Err(Stop::Io(e.to_string())),
+        DictionaryError::Read(e @ ReadError::Backend(_)) => Err(Stop::Io(failure::reason(&e))),
         e => {
             report.problem(Some("ids.header"), e.to_string());
             Ok(())
