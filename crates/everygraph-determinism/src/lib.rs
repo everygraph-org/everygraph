@@ -47,6 +47,7 @@ use everygraph_kernels::operation::{KernelSource as Dispatched, Representation, 
 use everygraph_kernels::pagerank::{self, Eigenvector};
 use everygraph_kernels::result::Fact;
 use everygraph_kernels::sssp::{Sssp, sssp};
+use everygraph_kernels::weights::Weights;
 use everygraph_oracle::corpus::{Tier, entries};
 use everygraph_oracle::projection::Projection;
 use everygraph_oracle::rng::SplitMix64;
@@ -590,6 +591,7 @@ pub fn kernels<S: Dispatched>(
         }
         let lanes = KernelInput::out(&plan, false).with_settings(settings);
         let mut out = registry(&lanes, Some(&w), &memory);
+        let weights = Weights::check(weights).unwrap();
         let g = pagerank::PullLists {
             lists: &plan,
             weights: Some(weights),

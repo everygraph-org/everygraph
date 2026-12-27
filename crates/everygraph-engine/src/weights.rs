@@ -28,6 +28,7 @@ use everygraph_format::columns::{
 use everygraph_format::container::{Container, ContainerError, Section};
 use everygraph_kernels::edge_map::{Error, Source, one_segment_mut};
 use everygraph_kernels::operation::{Call, EntryValues, KernelInput, Needs, Representation};
+use everygraph_kernels::weights::Extent;
 
 use crate::planner::{CannotRun, GraphFacts};
 use crate::represent::{MERGE_GRAIN, list_error};
@@ -218,13 +219,13 @@ impl Stated {
         pairs: &ColumnLayout,
         held: &mut Reservation,
     ) -> Result<Self, RunError> {
-        let sums = Extent::of(file, &SectionNames::new(PAIRS[0], name), pairs, held)?;
+        let sums = Statistics::of(file, &SectionNames::new(PAIRS[0], name), pairs, held)?;
         let ones = sums.ones;
         let events = SectionNames::new(EVENTS, name);
         let values = match file.get(&events.layout) {
             Some(_) => {
                 let layout = layout(file, &events, held)?;
-                Extent::of(file, &events, &layout, held)?
+                Statistics::of(file, &events, &layout, held)?
             }
             None => sums,
         };
@@ -234,7 +235,7 @@ impl Stated {
 }
 
 /// The values of a column, by its statistics.
-struct Extent {
+struct Statistics {
     /// Whether each is 1.
     ones: bool,
     min: f64,
@@ -243,7 +244,7 @@ struct Extent {
     nan: bool,
 }
 
-impl Extent {
+impl Statistics {
     /// Those of the column of these `names` and this `layout`, of numbers.
     fn of<S: ByteSource>(
         file: &Container<S>,
@@ -607,11 +608,7 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
 
     /// The weight of each entry of the out-lists, or with `inn` of the in-lists, whose
     /// index is `lists`; `None` when each is 1.
-    fn of_entries(
-        &self,
-        inn: bool,
-        lists: &AdjacencyIndex,
-    ) -> Result<Option<NodeArray<f64>>, RunError> {
+    fn of_entries(&self, inn: bool, lists: &AdjacencyIndex) -> Result<Option<Held>, RunError> {
         if self.weighs == Weighs::One {
             return Ok(None);
         }
@@ -623,17 +620,18 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
                 let counts = events.multiplicities_from(widen(range.start));
                 counts.expect("checked events").map(count)
             };
-            let weights = NodeArray::try_from_chunks(self.memory, WEIGHTS, entries, counts);
-            return Ok(Some(weights?));
+            let values = NodeArray::try_from_chunks(self.memory, WEIGHTS, entries, counts)?;
+            let extent = None;
+            return Ok(Some(Held { values, extent }));
         }
-        let mut weights = zeros(entries, self.memory)?;
-        let values = one_segment_mut(&mut weights)?;
-        let tasks = values.len().div_ceil(GRAIN.get());
-        let cuts = (0..=tasks).map(|t| (t * GRAIN.get()).min(values.len()));
-        in_pieces(values, &cuts.collect::<Vec<_>>(), |task, out| {
+        let mut values = zeros(entries, self.memory)?;
+        let tasks = entries.div_ceil(GRAIN.get());
+        let cuts = (0..=tasks).map(|t| (t * GRAIN.get()).min(entries));
+        let cuts = cuts.collect::<Vec<_>>();
+        let extent = in_pieces(one_segment_mut(&mut values)?, &cuts, |task, out| {
             side.read(widen(task * GRAIN.get()), out, self.memory)
         })?;
-        Ok(Some(weights))
+        Ok(Some(Held { values, extent }))
     }
 
     /// The weight of each entry of the projection whose index is `both`, merged from the
@@ -652,8 +650,7 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
     ) -> Result<Beside<'_, S>, RunError> {
         let out = (out, self.side(false, out.index().entries())?);
         let inn = (inn, self.side(true, inn.index().entries())?);
-        let mut weights = zeros(index(both.entries()), self.memory)?;
-        let values = one_segment_mut(&mut weights)?;
+        let mut values = zeros(index(both.entries()), self.memory)?;
         // The nodes of a task start at this one, and end where those of the next start.
         let first = |task: usize| {
             let v = widen(task) * MERGE_GRAIN;
@@ -662,7 +659,8 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
         let tasks = u64::from(both.nodes()).div_ceil(MERGE_GRAIN);
         let cuts = (0..=index(tasks)).map(first);
         let cuts = cuts.map(|v| index(both.entry_offset(NodeId::new(v)).get()));
-        in_pieces(values, &cuts.collect::<Vec<_>>(), |task, values| {
+        let cuts = cuts.collect::<Vec<_>>();
+        let extent = in_pieces(one_segment_mut(&mut values)?, &cuts, |task, values| {
             let nodes = [first(task), first(task + 1)];
             let mut a = Direction::of(&out, nodes, self.memory)?;
             let mut b = Direction::of(&inn, nodes, self.memory)?;
@@ -675,17 +673,29 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
                 Some(_) => Err(OTHER_LISTS.into()),
             }
         })?;
-        let ones = par::map_ranges(values.len(), GRAIN, |r| values[r].iter().all(|&w| w == 1.0));
-        let ones = ones.into_iter().all(|ones| ones);
-        Ok(Beside::Held([(!ones).then_some(weights), None]))
+        let ones = extent.is_some_and(|e| e.min >= 1.0 && e.max <= 1.0);
+        let held = Held { values, extent };
+        Ok(Beside::Held([(!ones).then_some(held), None]))
     }
 }
 
+/// A weight per entry of some lists.
+pub(crate) struct Held {
+    values: NodeArray<f64>,
+    /// What they reach, found as they were written; `None` if a kernel has to find it, or a
+    /// value that it refuses.
+    extent: Option<Extent>,
+}
+
 /// What a kernel gets beside its lists.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a run makes one; 32-bit sizes differ less"
+)]
 pub(crate) enum Beside<'a, S> {
     /// A weight per entry of its lists, and of the in-lists beside them; `None` where each
     /// is 1, or where it reads none.
-    Held([Option<NodeArray<f64>>; 2]),
+    Held([Option<Held>; 2]),
     /// The values of the entries of both, which it reads as it goes on.
     Read([Option<Values<'a, S>>; 2]),
 }
@@ -700,7 +710,12 @@ impl<S: ByteSource + Sync> Beside<'_, S> {
         lanes: KernelInput<'p, 's, 'g, L>,
     ) -> KernelInput<'p, 's, 'g, L> {
         match self {
-            Self::Held(weights) => lanes.weighted(weights.each_ref().map(Option::as_ref)),
+            Self::Held(held) => {
+                let held = held.each_ref().map(Option::as_ref);
+                let values = held.map(|h| h.map(|h| &h.values));
+                let extents = held.map(|h| h.and_then(|h| h.extent));
+                lanes.weighted(values).with_extents(extents)
+            }
             Self::Read(values) => {
                 lanes.valued(values.each_ref().map(|v| v.as_ref().map(|v| v as _)))
             }
@@ -869,24 +884,32 @@ fn zeros(entries: usize, memory: &Memory) -> Result<NodeArray<f64>, MemoryError>
     NodeArray::try_from_fn(memory, WEIGHTS, entries, |_| 0.0)
 }
 
-/// Calls `f(i, values[cuts[i]..cuts[i + 1]])` for each `i`, in parallel; the first error in
-/// their order.
+/// Calls `f(i, values[cuts[i]..cuts[i + 1]])` for each `i`, in parallel, to write them; the
+/// first error in their order. Gives the extent of what it wrote, if it has one.
 fn in_pieces(
     values: &mut [f64],
     cuts: &[usize],
     f: impl Fn(usize, &mut [f64]) -> Result<(), RunError> + Sync,
-) -> Result<(), RunError> {
+) -> Result<Option<Extent>, RunError> {
     let failed = Mutex::new(None);
+    let extent = Mutex::new(Some(Extent::EMPTY));
     par::for_each_range_mut(values, cuts, NonZeroUsize::MIN, |i, piece| {
         if let Err(e) = f(i, piece) {
             let mut failed = failed.lock().unwrap_or_else(PoisonError::into_inner);
             if failed.as_ref().is_none_or(|(first, _)| i < *first) {
                 *failed = Some((i, e));
             }
+            return;
         }
+        // Read here, while the piece is in the cache of the worker that wrote it.
+        let piece = Extent::of(piece);
+        let mut extent = extent.lock().unwrap_or_else(PoisonError::into_inner);
+        *extent = extent.and_then(|all| Some(all.join(piece?)));
     });
-    let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
-    failed.map_or(Ok(()), |(_, e)| Err(e))
+    match failed.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        Some((_, e)) => Err(e),
+        None => Ok(extent.into_inner().unwrap_or_else(PoisonError::into_inner)),
+    }
 }
 
 #[cfg(test)]
@@ -921,6 +944,28 @@ mod tests {
 
         fn available(&self) -> u64 {
             self.budget.available()
+        }
+    }
+
+    /// The weights' extent is that of all the pieces, each read once it is written; a bad
+    /// value leaves it to the kernel, which names the value.
+    #[test]
+    fn the_extent_of_the_weights_is_found_as_they_are_written() {
+        let found = |values: &[f64]| {
+            let mut held = zeros(values.len(), &Memory::unlimited()).unwrap();
+            let written = one_segment_mut(&mut held).unwrap();
+            in_pieces(written, &[0, 2, 2, 5], |piece, out| {
+                let first = [0, 2, 2][piece];
+                out.copy_from_slice(&values[first..first + out.len()]);
+                Ok(())
+            })
+            .unwrap()
+        };
+        let extent = found(&[3.0, 0.5, 7.0, 0.0, 2.0]).unwrap();
+        assert_eq!([extent.min, extent.least, extent.max], [0.0, 0.5, 7.0]);
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(found(&[bad, 1.0, 1.0, 1.0, 1.0]), None);
+            assert_eq!(found(&[1.0, 1.0, 1.0, 1.0, bad]), None);
         }
     }
 

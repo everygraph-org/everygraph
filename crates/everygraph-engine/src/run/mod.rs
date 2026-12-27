@@ -38,6 +38,8 @@ use everygraph_core::{
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
 use everygraph_format::columns::ColumnError;
 use everygraph_format::container::{Container, ContainerError, GraphIdentity};
+use everygraph_ingest::build::OUT_INDEX;
+use everygraph_ingest::graph::{OpenError, out_record};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw};
 pub use everygraph_kernels::operation::Unsupported;
 use everygraph_kernels::operation::{
@@ -165,6 +167,29 @@ impl<S: ByteSource> FileAdjacency<'_, S> {
             _ => None,
         };
         held.filter(|_| plan.supply(rep) == Some(Supply::File))
+    }
+
+    /// Whether the file says that no node is in its own list: its statistics count the
+    /// loops of the out-lists, which are those of the in-lists and of the projection too. A
+    /// file without a count that this version reads says it when its edges were read
+    /// without loops; so does one whose count does not fit in `memory` beside the run. It
+    /// chooses how a kernel starts, never what it gives, and is read for no kernel that does
+    /// not ask ([`Needs::loopless`]).
+    fn loopless(&self, memory: &Memory) -> Result<bool, RunError> {
+        let mut held = Reservation::empty(memory, "adjacency statistics", MemoryKind::Anonymous);
+        match out_record(self.file, self.index, &mut held) {
+            Ok(Some(stats)) => return Ok(stats.lists().loops == 0),
+            Err(OpenError::Read(e)) => return Err(ContainerError::Read(e).into()),
+            _ => {}
+        }
+        match self.file.provenance(OUT_INDEX) {
+            Ok(record) => {
+                let rule = record.and_then(|mut r| r.parameters.remove("self_loops"));
+                Ok(rule.as_deref() == Some("drop"))
+            }
+            Err(e @ ContainerError::Read(_)) => Err(e.into()),
+            Err(_) => Ok(false),
+        }
     }
 }
 
@@ -693,6 +718,7 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
         session: &Session,
     ) -> Result<(T, u64), RunError> {
         let (settings, directed) = (self.plan.settings(), self.file.directed);
+        let loopless = needs.asks_loopless() && self.file.loopless(self.memory)?;
         let weights = weights::reads(needs)
             .then(|| Weights::of(self.file, self.plan.weighs(), needs, self.memory))
             .transpose()?;
@@ -703,7 +729,14 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
         let Some(out) = &self.out else {
             let copy = session.get::<Raw<'static>>(Representation::Raw);
             let copy = copy.ok_or(Error::Invalid("no raw copy"))?;
-            return self.alone((kernel, args), copy, directed, &beside(None)?, own);
+            return self.alone(
+                (kernel, args),
+                copy,
+                directed,
+                &beside(None)?,
+                own,
+                loopless,
+            );
         };
         if self.reads(needs, Representation::Projection) {
             let both = self.lists(Representation::Projection, session)?;
@@ -716,10 +749,10 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
                 None => Beside::NONE,
             };
             let both = Compressed::new(both);
-            return self.alone((kernel, args), &both, false, &beside, own);
+            return self.alone((kernel, args), &both, false, &beside, own, loopless);
         }
         if !self.reads(needs, Representation::InLists) {
-            return self.alone((kernel, args), out, directed, &beside(None)?, own);
+            return self.alone((kernel, args), out, directed, &beside(None)?, own, loopless);
         }
         let (index, inn) = match self.file.supplied(self.plan, Representation::InLists) {
             Some((index, data)) => (index, Compressed::mapped(index, data)?),
@@ -733,6 +766,7 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
             let lanes = KernelInput {
                 inn: Some(&i),
                 ..KernelInput::out(&o, directed)
+                    .with_loopless(loopless)
                     .with_settings(settings)
                     .with_checkpoint(self.gate)
                     .with_own(own)
@@ -744,7 +778,8 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
     }
 
     /// Runs `kernel` with `args` on the lists `source` of a graph that is `directed` or
-    /// not, with what it reads `beside` them; also gives the passes it made.
+    /// not, and known to be `loopless` or not, with what it reads `beside` them; also gives
+    /// the passes it made.
     fn alone<T, L: Source>(
         &self,
         (kernel, args): (&dyn KernelRunner<T>, &Args),
@@ -752,10 +787,12 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
         directed: bool,
         beside: &Beside<'_, S>,
         own: &[Own<'_>],
+        loopless: bool,
     ) -> Result<(T, u64), RunError> {
         let settings = self.plan.settings();
         let ran = EdgeMap::with(source, self.memory, settings, |p| {
             let lanes = KernelInput::out(&p, directed)
+                .with_loopless(loopless)
                 .with_settings(settings)
                 .with_checkpoint(self.gate)
                 .with_own(own);

@@ -14,9 +14,12 @@
 //!     --kernel pr32|pr64|eig|wcc|cc|cc-one-pass|kcore|bfs|bfs-parents|msbfs|sssp|scc|tarjan
 //!     --threads T [--reps R]
 //!     [--iters I] [--chunk ENTRIES] [--batch ENTRIES] [--costs uniform|skewed|file]
-//!     [--delta-scale X] [--in same|DIR] [--in-store same|STORE]
+//!     [--loopless 1] [--delta-scale X] [--in same|DIR] [--in-store same|STORE]
 //!     [--window BYTES] [--direct 1] [--resident 1] [--alternate 0|1]
 //! ```
+//!
+//! With `--loopless 1` the core numbers take the graph as one without a loop, as the engine
+//! does for a file that says so.
 //!
 //! `scc` is the strong components on the out-lists of `--graph` and the in-lists
 //! of `--in` (a CSR directory; `same` for a symmetric graph), or of `--in-store` for the
@@ -65,6 +68,7 @@ use everygraph_kernels::proof;
 use everygraph_kernels::scc::scc;
 use everygraph_kernels::sssp::{Sssp, delta, sssp};
 use everygraph_kernels::traversal::{Bfs, UNREACHED, bfs, multi_bfs};
+use everygraph_kernels::weights::Weights;
 
 type Args = HashMap<String, String>;
 
@@ -159,6 +163,7 @@ fn time_plan<S: Source>(
         },
         _ => Vec::new(),
     };
+    let checked = Weights::check(&costs).expect("costs");
     let mut secs = Vec::new();
     let mut last = (0, String::new());
     for _ in 0..reps {
@@ -258,28 +263,33 @@ fn time_plan<S: Source>(
                     delta: Some(delta(plan, &costs) * scale),
                 };
                 let before = plan.work().entries;
-                let d = sssp(plan, &costs, hub, &p, memory).expect("sssp");
+                let d = sssp(plan, checked, hub, &p, memory).expect("sssp");
                 secs.push(t.elapsed().as_secs_f64());
                 let relaxed = plan.work().entries - before;
                 let reached = (0..n).filter(|&v| d.get(v).is_some()).count();
                 let hash = fnv(d.bits.iter().map(|b| b.load(Relaxed)));
                 let summary = format!(
                     "{{\"source\": {hub}, \"reached\": {reached}, \"delta\": {}, \"costs\": \"{}\", \
-                     \"entries_relaxed\": {relaxed}}}",
+                     \"rounds\": {}, \"entries_relaxed\": {relaxed}}}",
                     d.delta,
-                    a.get("costs").map_or("uniform", String::as_str)
+                    a.get("costs").map_or("uniform", String::as_str),
+                    d.rounds,
                 );
                 (hash, summary)
             }
             "kcore" => {
-                let core = kcore(plan, memory).expect("kcore");
+                let before = plan.work().entries;
+                let core = kcore(plan, a.contains_key("loopless"), memory).expect("kcore");
                 secs.push(t.elapsed().as_secs_f64());
+                let entries = plan.work().entries - before;
                 let core: Vec<u32> = core.iter().copied().collect();
                 let max = core.iter().copied().max().unwrap_or(0);
                 let sum: u64 = core.iter().map(|&c| u64::from(c)).sum();
                 (
                     fnv(core.iter().map(|&c| u64::from(c))),
-                    format!("{{\"max_core\": {max}, \"coreness_sum\": {sum}}}"),
+                    format!(
+                        "{{\"max_core\": {max}, \"coreness_sum\": {sum}, \"entries_read\": {entries}}}"
+                    ),
                 )
             }
             other => panic!("unknown --kernel {other}"),

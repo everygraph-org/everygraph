@@ -263,5 +263,55 @@ class Plan(unittest.TestCase):
             "  waits for a lower priority (1): #15 (P0) <- #1 (P1)"])
 
 
+class Memory(unittest.TestCase):
+    """A made-up /proc and tree of groups: `run-a.scope` has 12G, `slice/run-b.scope` 16G in a
+    slice of 8G, `tmux.scope` none."""
+
+    def setUp(self):
+        self.dir = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for group, limit in (("", None), ("run-a.scope", 12 << 30), ("slice", 8 << 30),
+                             ("slice/run-b.scope", 16 << 30), ("small.scope", 1 << 20), ("tmux.scope", "max")):
+            (self.dir / "cg" / group).mkdir(parents=True, exist_ok=True)
+            if limit:
+                (self.dir / "cg" / group / "memory.max").write_text(f"{limit}\n")
+
+    def process(self, pid, group, gib, exe="work/bin/tests", cwd="home"):
+        p = self.dir / "proc" / str(pid)
+        p.mkdir(parents=True)
+        (p / "exe").symlink_to(self.dir / exe)
+        (p / "cwd").symlink_to(self.dir / cwd)
+        (p / "cgroup").write_text(f"0::/{group}\n")
+        (p / "status").write_text(f"Name:\tx\nVmRSS:\t{int(gib * (1 << 20))} kB\n")
+        (p / "cmdline").write_bytes(b"tests\0--exact\0")
+
+    def screen(self, total):
+        return status.memory(total and total << 30, [self.dir / "work"], self.dir / "proc", self.dir / "cg")
+
+    def test_the_limits_of_what_runs_are_added_once_each_and_the_outer_one_counts(self):
+        self.process(1, "run-a.scope", 3)
+        self.process(2, "run-a.scope", 1, exe="usr/rustc", cwd="work/wt")
+        self.process(3, "slice/run-b.scope", 5)
+        self.process(4, "small.scope", 0)
+        self.assertEqual(self.screen(61), ["  limits: 12G + 8G = 20G of 61G"])
+        self.assertEqual(self.screen(19), ["  limits: 12G + 8G = 20G of 19G - ABOVE THE HOST"])
+        self.assertEqual(self.screen(None), ["  limits: 12G + 8G = 20G"])
+
+    def test_a_large_process_of_ours_without_a_limit_is_named_the_largest_first(self):
+        self.process(1, "tmux.scope", 2.5)
+        self.process(2, "tmux.scope", 21)
+        self.process(3, "tmux.scope", 1.9)
+        self.process(4, "tmux.scope", 9, exe="usr/llama")
+        self.process(5, "tmux.scope", 9, exe="home/claude", cwd="work")
+        self.process(6, "run-a.scope", 0.1, exe="home/sccache", cwd="work")
+        self.assertEqual(self.screen(61), [
+            "  limits: 0G = 0G of 61G", "  NO LIMIT: pid 2, 21.0G: tests --exact",
+            "  NO LIMIT: pid 1, 2.5G: tests --exact"])
+
+    def test_a_process_that_ends_while_it_is_read_is_left_out(self):
+        self.process(1, "run-a.scope", 3)
+        (self.dir / "proc" / "2").mkdir()
+        self.assertEqual(self.screen(61), ["  limits: 12G = 12G of 61G"])
+
+
 if __name__ == "__main__":
     unittest.main()
