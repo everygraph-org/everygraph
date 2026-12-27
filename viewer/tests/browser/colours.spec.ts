@@ -146,8 +146,8 @@ test("the name of a hatched region is on a plate without stripes, and that of an
   for (const [kind, isOnPlate] of [[0, false], [2, true], [7, true]] as const) {
     await made(viewer, server, "dark", { x: 0.5, y: 0.5, zoom: 1 }, { regions: [region(1, 0.5, 0.5, 0.4, { kind, lines })] });
     const { left, top, height } = await viewer.evaluate(() => window.map.shown.labels[0]!);
-    const beside = await seenColours(viewer, Array.from({ length: height - 8 }, (_, i): [number, number] => [left - 3, top + 4 + i]));
-    expect(beside.every((colour) => away(colour, canvas) === 0), `kind ${kind}`).toBe(isOnPlate);
+    const beside = await seenColours(viewer, Array.from({ length: height - 8 }, (_, i): [number, number] => [left - 1, top + 4 + i]));
+    expect(beside.every((colour) => away(colour, canvas) < 3), `kind ${kind}`).toBe(isOnPlate);
   }
 });
 

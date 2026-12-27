@@ -49,10 +49,7 @@ export interface Nodes extends Discs {
   readonly zmin: U8;
   /** The quarter of a zoom from which its name is there, or `NEVER`. */
   readonly zOn: U8;
-  /**
-   * The quarter from which its name is below it, or `NEVER`. Before, it is on a filled box over
-   * the node, since below it would cover another one.
-   */
+  /** The quarter from which its name is below it, or `NEVER`. Before, it is on a box over it. */
   readonly zBelow: U8;
 }
 
@@ -273,6 +270,7 @@ function checkRegions({ z, x, y, cover, regions }: Tile): void {
     need(zNodes[i]! <= MAX_ZOOM || zNodes[i] === NEVER, `${what}: z_nodes past the last zoom`);
     need(isQuarter(zTop[i]!, zmin[i]!), `${what}: its label is at the top before it is drawn, or past the closest view`);
     need(isQuarter(zOff[i]!, 0), `${what}: its label ends past the closest view`);
+    need(zTop[i] === NEVER || zTop[i]! < zOff[i]!, `${what}: its label is at the top when it has ended`);
     need(nodes[i]! >= 1n, `${what}: nodes is 0`);
     const { meets, covers } = disc(regions, i, z, x, y, what);
     if (id[i] === cover) need(covers, `${what} is the covering region of a tile that it does not cover`);
@@ -290,7 +288,7 @@ function checkNodes({ z, x, y, nodes, strings }: Tile): void {
     need(colour[i]! <= GREY, `${what}: colour out of range`);
     need(zmin[i]! <= z, `${what}: zmin above the tile's zoom`);
     need(isQuarter(zOn[i]!, zmin[i]!), `${what}: its name is on before it is drawn, or past the closest view`);
-    need(isQuarter(zBelow[i]!, 0), `${what}: its name is below it past the closest view`);
+    need(isQuarter(zBelow[i]!, 0) && zBelow[i]! >= zOn[i]!, `${what}: its name is below it before it is on, or past the closest view`);
     need(name[i]! < strings.length, `${what}: name is not a string of the tile`);
     need(utf8Length(strings[name[i]!]!) <= 128, `${what}: a name of more than 128 bytes`);
     const { meets, covers } = disc(nodes, i, z, x, y, what);
@@ -312,7 +310,8 @@ function checkLines({ z, regions, lines, strings }: Tile): void {
     // The tile serves the views up to half a zoom past its own.
     need(least <= zOn[i]! && zOn[i]! <= 4 * z + 1,
       "lines: a first quarter is not from the region's zmin to the tile's last, or before that of the line above");
-    need(zOn[i]! < regions.zOff[row]!, "lines: a first quarter is not before the end of the label");
+    const off = regions.zOff[row]!;
+    need(zOn[i]! < off && off > 4 * z - 2, "lines: a first quarter is not before the end of the label, or that is before the tile");
   }
 }
 

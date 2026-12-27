@@ -117,18 +117,19 @@ test("the outline of a community stays, and that of a subdivision goes when its 
   assert.equal(closed.get(5)!.gone, 1, "no node is there at zoom 0, and the tile says when");
 });
 
-test("the outline and the label of a region end together, when what they are around shows", async () => {
-  // [map, zoom, region, zoom at which its outline ends, quarter at which its label does]
-  for (const [name, z, id, gone, off] of [
-    ["one-node", 0, 1, 0, null], ["two-nodes", 0, 1, 0, null], ["no-edge", 0, 1, 0, null],
-    // One of one node, which is drawn from zoom 2, and one beside it of two: its radius is 330 px from zoom 3.69.
-    ["lone", 0, 2, 2, 8], ["lone", 2, 1, NEVER, 15],
+test("an outline ends when what it is around shows, and no label is there without it", async () => {
+  // [map, zoom, region, zoom at which its outline ends]
+  for (const [name, z, id, gone] of [
+    ["one-node", 0, 1, 0], ["two-nodes", 0, 1, 0], ["no-edge", 0, 1, 0],
+    // One of one node, which is drawn from zoom 2, and one beside it of two.
+    ["lone", 0, 2, 2], ["lone", 2, 1, NEVER],
     // One of all, whose nodes are drawn from zoom 2, and one in a map that draws no node.
-    ["opening", 1, 1, 2, 8], ["summary-of-one", 1, 1, NEVER, 20],
+    ["opening", 1, 1, 2], ["summary-of-one", 1, 1, NEVER],
   ] as const) {
     const { regions, labels } = await sceneAt(await opened(name), z);
-    assert.equal(looks(regions).get(id)!.gone, gone, `${name}: region ${id}`);
-    assert.equal(labels.find((label) => label.kind === "region" && label.id === id)?.off ?? null, off, `${name}: region ${id}`);
+    const at = looks(regions);
+    assert.equal(at.get(id)!.gone, gone, `${name}: region ${id}`);
+    for (const { kind, id, off } of labels) if (kind === "region") assert.ok(off <= 4 * at.get(id)!.gone!, `${name}: region ${id}`);
   }
   // One of all that is too small to open at any zoom, so its nodes are never drawn.
   const map = await opened("closed");

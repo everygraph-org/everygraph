@@ -77,7 +77,7 @@ export interface MadeNode {
   readonly id: number; readonly region: number; readonly x: number; readonly y: number; readonly r: number;
   readonly degree: number;
   readonly colour?: number; readonly zmin?: number;
-  /** Its name, and the quarters from which it is there, and from which it is below the disc: never, and at once. */
+  /** Its name, and the quarters from which it is there, and from which it is below the disc: never, and as soon as it is there. */
   readonly name?: string; readonly zOn?: number; readonly zBelow?: number;
 }
 
@@ -141,7 +141,7 @@ function tilePayload(
     u8(regions, ({ zmin = 0 }) => zmin), u8(regions, ({ id }) => first.get(id) ?? never), u8(regions, () => never), u8(regions, () => never));
   block(2, nodes.length, u32(nodes, ({ id }) => id), u32(nodes, ({ region }) => region), ...discs(nodes),
     u32(nodes, ({ name }) => place(name)), column(8, nodes, ({ degree }) => degree), u8(nodes, ({ colour = 0 }) => colour),
-    u8(nodes, ({ zmin = 0 }) => zmin), u8(nodes, ({ zOn = never }) => zOn), u8(nodes, ({ zBelow = 0 }) => zBelow));
+    u8(nodes, ({ zmin = 0 }) => zmin), u8(nodes, ({ zOn = never }) => zOn), u8(nodes, ({ zOn = never, zBelow = zOn }) => zBelow));
   block(3, lines.length, u32(lines, ({ row }) => row), u32(lines, ({ text }) => place(text)), u8(lines, ({ on }) => on));
   let end = 0;
   const ends = u32(strings, ({ length }) => (end += length));

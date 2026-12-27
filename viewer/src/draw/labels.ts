@@ -42,7 +42,7 @@ const LINE_PX = 14;
 /** From the highest point of a region to its label. */
 const TOP_PX = 6;
 /** Around its text a label has so much for its box, or for the edge of its letters. The writer reserves it (§ 3.4). */
-export const MARGIN_PX = 2;
+const MARGIN_PX = 2;
 /** From the edge of a node to the outer one of the ring around it. */
 const RING_PX = 3;
 

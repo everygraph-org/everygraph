@@ -141,7 +141,7 @@ def tile_changed(rng, m, payload):
     if rng.random() < 0.25:
         return bytes_changed(rng, payload)
     t = copy.deepcopy(egmap.decode_tile(payload))
-    near = [len(t["regions"]), len(t["strings"]), t["z"], t["z"] + 1, 4 * t["z"] + 1, 4 * t["z"] + 2,
+    near = [len(t["regions"]), len(t["strings"]), t["z"], t["z"] + 1, *range(4 * t["z"] - 2, 4 * t["z"] + 3),
             m.table["regions"], m.table["regions"] - 1, m.table["nodes"], m.table["nodes"] - 1, 3, 5, 6, 16, 17, 80, 81]
     of = rng.choice(["cover", "regions", "nodes", "lines", "strings"])
     if of == "cover" or not t[of]:
@@ -202,13 +202,13 @@ def edge_tiles():
             bits = [f32_bits(v * w) for v in disc]
             for cover in (0, 1):
                 yield encoded(tile | {"z": z, "x": 1, "y": 1, "cover": cover,
-                                      "regions": [[1, *bits, 1, 0, 0, 1, z, z, 4 * z]]})
+                                      "regions": [[1, *bits, 1, 0, 0, 1, z, z, 4 * z, 255]]})
     half = [f32_bits(0.5)] * 3
     for text in ("x" * 24, "x" * 25, "\U0001f600" * 24, "\U0001f600" * 25, "e\u0301" * 12, "e\u0301" * 13):
-        yield encoded(tile | {"z": 0, "x": 0, "y": 0, "regions": [[1, *half, 1, 0, 0, 1, 0, 0, 0]], "lines": [[0, 0, 0]],
+        yield encoded(tile | {"z": 0, "x": 0, "y": 0, "regions": [[1, *half, 1, 0, 0, 1, 0, 0, 0, 255]], "lines": [[0, 0, 0]],
                               "strings": [text]})
     for text in ("x" * 128, "x" * 129, "é" * 64, "é" * 64 + "x", "\U0001f600" * 32, "\U0001f600" * 32 + "x"):
-        yield encoded(tile | {"z": 0, "x": 0, "y": 0, "nodes": [[0, 1, *half, 0, 0, 0, 0, 0]], "strings": [text]})
+        yield encoded(tile | {"z": 0, "x": 0, "y": 0, "nodes": [[0, 1, *half, 0, 0, 0, 0, 0, 0]], "strings": [text]})
 
 
 def tiles_of_other_versions():
@@ -226,12 +226,12 @@ def swept_tiles():
     for corner in (0, 3):
         low = corner / 4
         tile = {"z": 2, "x": corner, "y": corner, "cover": 1,
-                "regions": [[1, f(low + 0.125), f(low + 0.125), f(0.25), 20, 4, 0, 1, 0, 1, 4],
-                            [3, f(low + 0.125), f(low + 0.125), f(0.125), 9, 0, 1, 2, 1, 255, 255],
-                            [6, f(low + 0.0625), f(low + 0.1875), f(0.0625), 5, 1, 5, 3, 2, 2, 8]],
-                "nodes": [[4, 3, f(low + 0.125), f(low), f(0.03125), 0, 2, 0, 1, 8],
-                          [7, 6, f(low + 0.25), f(low + 0.25), f(0.015625), 1, 0, 5, 2, 255]],
-                "lines": [[0, 0, 0], [0, 1, 4], [0, 0, 9], [1, 1, 8], [2, 0, 9]], "strings": ["a", "b"]}
+                "regions": [[1, f(low + 0.125), f(low + 0.125), f(0.25), 20, 4, 0, 1, 0, 1, 4, 10],
+                            [3, f(low + 0.125), f(low + 0.125), f(0.125), 9, 0, 1, 2, 1, 255, 255, 9],
+                            [6, f(low + 0.0625), f(low + 0.1875), f(0.0625), 5, 1, 5, 3, 2, 2, 8, 255]],
+                "nodes": [[4, 3, f(low + 0.125), f(low), f(0.03125), 0, 2, 0, 1, 8, 10],
+                          [7, 6, f(low + 0.25), f(low + 0.25), f(0.015625), 1, 0, 5, 2, 255, 255]],
+                "lines": [[0, 0, 0], [0, 1, 4], [0, 0, 9], [1, 1, 4], [2, 0, 9]], "strings": ["a", "b"]}
         egmap.decode_tile(encoded(tile))
         yield tile
         for key, values in (("cover", (0, 2, 3, 6, 7)), ("x", (3, 4)), ("y", (3, 4))):
@@ -239,7 +239,7 @@ def swept_tiles():
         for of, places in (("regions", (1, 2, 3)), ("nodes", (2, 3, 4)), ("lines", ())):
             for i, row in enumerate(tile[of]):
                 for column in range(len(row)):
-                    for v in floats if column in places else [*range(11), 16, 17, 79, 80, 81, 255]:
+                    for v in floats if column in places else [*range(12), 16, 17, 79, 80, 81, 255]:
                         t = copy.deepcopy(tile)
                         t[of][i][column] = v
                         yield t
