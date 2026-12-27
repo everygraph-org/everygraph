@@ -2387,7 +2387,11 @@ request holds the command and its output.
   com-livejournal 492 → 306 M. Short lists pay for the blocks: from 8 nodes, com-orkut has
   1,266 M and web-google, whose misses do not fall, takes 5 % more instructions; from 16,
   1 % (`perf stat`, PR #1088). com-livejournal and com-orkut take 13 % and 6 % more
-  instructions on 1 thread and miss 35 % and 65 % fewer branches. A `SKEW` of 16 against 32 takes 6 % fewer instructions on
+  instructions on 1 thread and miss 35 % and 65 % fewer branches. Time of the whole count over
+  the kernel before the blocks, 1 thread, on half of a loaded host: com-orkut 0.76 (0.69 to
+  0.95; that kernel against its own copy spreads from 0.81 to 1.18), com-livejournal 0.85,
+  roadnet-ca 0.92, dblp-author-paper and usa-road-d-usa 0.98, web-google 1.05 (its own copy
+  1.04). A `SKEW` of 16 against 32 takes 6 % fewer instructions on
   rmat-20-a570 and misses 2 % more; elsewhere the two differ by 2 % at most. Time on 16
   threads, quiet host, blocks from 16 nodes over the merge (medians of 4 turns): com-orkut
   0.74, rmat-20-a570 0.69, com-livejournal 0.89, five others 0.97 to 1.01; from 4 and 8
@@ -2416,7 +2420,12 @@ request holds the command and its output.
   a search over four sources. A call for each node lowered, and a set's `insert`, whose
   result nobody reads, take 7,759 M; inlined, and with `add`, 7,506 M; the kernel before
   7,511 M. The entries depend on the source: over 16 sources drawn at random, 2,502 M before
-  and 2,480 M now, from 8 % fewer to 7 % more for one source (counts, PR #1088).
+  and 2,480 M now, from 8 % fewer to 7 % more for one source (counts). Time over the kernel
+  before, 1 thread, on half of a loaded host (medians of 3 turns): 0.97 over the 16 sources,
+  which were drawn after a loss was seen on three others, and 1.14 over those; one source
+  gains 13 % and another loses 18 %, since the order of a search sets how many entries it
+  reads again. usa-road-d-usa and web-google 0.95. 16 threads (9 turns): usa-road-d-usa 0.68,
+  web-google 0.91, dblp-author-paper 1.00 and 1.02 (PR #1088).
 - **`SMALL` of SSSP** (`kernels/src/sssp.rs`), measured before the bound `FUSE`. Rounds at 1
   thread when no round relaxes its nodes at once → rounds of up to 1,024 nodes do:
   roadnet-ca 937 → 185, web-google 220 → 152, with 1 % more entries on roadnet-ca. Up to
