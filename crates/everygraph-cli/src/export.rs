@@ -648,7 +648,8 @@ mod tests {
             }
             let (named, again) = of_an_older_build(&graph, &out, &["counts.not_utf8"]);
             assert_eq!(named, comes_back, "{name}");
-            let command = option.map(|o| format!("everygraph ingest {} {o}", out.display()));
+            let command =
+                option.map(|o| super::command("ingest", &out.display().to_string(), &[o]));
             assert!(!comes_back || again == command, "{name}: {again:?}");
         }
     }
