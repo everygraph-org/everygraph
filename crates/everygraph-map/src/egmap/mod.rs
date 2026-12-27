@@ -7,7 +7,8 @@
 //!   for its payload (§ 4).
 //! - [`Metadata`] is what the map says of its data (§ 2.2): the graph, the view, the
 //!   measures, the layers and where each comes from.
-//! - [`MapWriter`] writes a file from tiles in tile-id order, then arrays (§ 5).
+//! - [`MapWriter`] writes a file: the tiles in tile-id order as one run, the arrays before and
+//!   after it (§ 5).
 //! - [`MapReader`] opens a file through a [`ByteSource`](everygraph_core::ByteSource),
 //!   finds tiles and reads chunks; [`MapReader::verify`] reads all of it.
 //! - The links between nodes and the amounts between regions are arrays (§ 5.3); a tile

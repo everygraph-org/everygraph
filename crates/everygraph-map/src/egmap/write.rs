@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The writer of a map file (§ 2.3): tiles in tile-id order, then arrays, then the
-//! directories, the metadata and the first 16 KiB.
+//! The writer of a map file (§ 2.3): the tiles in tile-id order as one run, the arrays
+//! before and after it, then the directories, the metadata and the first 16 KiB. It
+//! compresses tiles and chunks in parallel and writes them in order, so the bytes are those
+//! of one thread.
 
-use everygraph_core::{ByteSink, Memory, SegVec, usize_of, widen};
+use std::num::NonZeroUsize;
+
+use everygraph_core::{
+    ByteSink, ByteSource, Memory, MemoryError, MemoryKind, Reservation, SegVec, WriteError, index,
+    par, usize_of, widen,
+};
 
 use super::pmtiles::{Entry, HEADER_BYTES, Header, Span, encode_directory, tile_id};
 use super::sections::{self, Element, Section, TABLE_ENTRIES, Values};
@@ -62,18 +69,176 @@ impl MapInfo {
     }
 }
 
-/// An array being written.
+/// The bytes of whole chunks that wait to be compressed together.
+const WAITING: usize = 4 << 20;
+
+/// The most bytes that a writer reserves for an array of `count` values of `width` bytes in
+/// chunks of `chunk` values, beside the index of its chunks: the chunks that wait, and as
+/// many bytes compressed.
+pub(crate) fn array_bytes(width: usize, chunk: u32) -> u64 {
+    let (bytes, chunk) = (waiting(width, chunk), usize_of(chunk) * width);
+    widen(bytes) + gzip::bound(widen(bytes), widen(bytes / chunk))
+}
+
+/// The bytes of the whole chunks that wait: one chunk at least.
+fn waiting(width: usize, chunk: u32) -> usize {
+    let bytes = usize_of(chunk) * width;
+    (WAITING / bytes).max(1) * bytes
+}
+
+/// An array being written: its chunks go, compressed, to a place that the caller has.
 #[derive(Debug)]
-struct Open {
+struct Packing {
+    /// Its offset and its length are known at the end.
     section: Section,
+    /// The values that wait.
     buffer: Vec<u8>,
     /// Relative offsets of the chunks written so far, and of the end of the last.
     index: SegVec<u64>,
+    /// The bytes of `buffer` and of its chunks compressed.
+    _held: Reservation,
 }
 
-/// Writes a map file into a sink (§ 2.3). Tiles come first, in increasing tile id;
-/// then arrays, one at a time; then [`finish`](Self::finish). After a call that fails,
-/// every later one is refused: what is in the sink then is no map.
+impl Packing {
+    fn new(memory: &Memory, name: &str, element: Element, chunk: u32) -> Result<Self, EgmapError> {
+        const PURPOSE: &str = "map chunks";
+        let width = element.width();
+        if !sections::CHUNK_BYTES.contains(&usize_of(chunk).saturating_mul(width)) {
+            return Err(invalid("a chunk decodes to 1 KiB to 1 MiB"));
+        }
+        let held = memory
+            .reserve(PURPOSE, MemoryKind::Anonymous, array_bytes(width, chunk))
+            .map_err(MemoryError::from)?;
+        let mut index = SegVec::new(memory, "map chunk index");
+        index.try_push(0)?;
+        Ok(Self {
+            section: Section {
+                name: name.to_owned(),
+                element,
+                chunk,
+                count: 0,
+                offset: 0,
+                len: 0,
+            },
+            buffer: Vec::with_capacity(waiting(width, chunk)),
+            index,
+            _held: held,
+        })
+    }
+
+    /// Adds `values`, and hands the bytes of the chunks that are whole to `put`, in order.
+    fn push(
+        &mut self,
+        values: Values<'_>,
+        mut put: impl FnMut(&[u8]) -> Result<(), WriteError>,
+    ) -> Result<(), EgmapError> {
+        if values.element() != self.section.element {
+            return Err(invalid(format!(
+                "array {} holds another type",
+                self.section.name
+            )));
+        }
+        let width = self.section.element.width();
+        let most = waiting(width, self.section.chunk);
+        let mut done = 0;
+        while done < values.len() {
+            let room = (most - self.buffer.len()) / width;
+            let take = room.min(values.len() - done);
+            values.append(done..done + take, &mut self.buffer)?;
+            done += take;
+            if self.buffer.len() == most {
+                self.flush(&mut put)?;
+            }
+        }
+        self.section.count += widen(values.len());
+        Ok(())
+    }
+
+    /// Compresses what waits and hands it to `put`.
+    fn flush(
+        &mut self,
+        put: &mut impl FnMut(&[u8]) -> Result<(), WriteError>,
+    ) -> Result<(), EgmapError> {
+        let bytes = usize_of(self.section.chunk) * self.section.element.width();
+        let grain = NonZeroUsize::new(bytes).unwrap_or(NonZeroUsize::MIN);
+        let packed = par::map_ranges(self.buffer.len(), grain, |r| {
+            gzip::compress(&self.buffer[r])
+        });
+        let mut end = self.len();
+        for chunk in packed {
+            put(&chunk)?;
+            end += widen(chunk.len());
+            self.index.try_push(end)?;
+        }
+        self.buffer.clear();
+        Ok(())
+    }
+
+    /// The bytes of the chunks so far.
+    fn len(&self) -> u64 {
+        let last = self.index.len().checked_sub(1);
+        last.and_then(|i| self.index.get(i)).copied().unwrap_or(0)
+    }
+}
+
+/// An array whose chunks wait in a scratch space until the map takes them
+/// ([`MapWriter::add_spooled`]): how arrays that are made together are written one after
+/// another.
+#[derive(Debug)]
+pub(crate) struct Spooled {
+    packing: Packing,
+    /// Where its chunks start in the scratch space.
+    base: u64,
+}
+
+impl Spooled {
+    pub(crate) fn new(
+        memory: &Memory,
+        (name, element, chunk): (&str, Element, u32),
+        base: u64,
+    ) -> Result<Self, EgmapError> {
+        let packing = Packing::new(memory, name, element, chunk)?;
+        Ok(Self { packing, base })
+    }
+
+    /// The most bytes of scratch that `count` values of `width` bytes take in chunks of
+    /// `chunk` values.
+    pub(crate) fn scratch(count: u64, width: usize, chunk: u32) -> u64 {
+        gzip::bound(count * widen(width), count.div_ceil(chunk.into()))
+    }
+
+    /// Appends `values`; `scratch` is the same for every call.
+    pub(crate) fn write<K: ByteSink>(
+        &mut self,
+        values: Values<'_>,
+        scratch: &mut K,
+    ) -> Result<(), EgmapError> {
+        let mut at = self.base + self.packing.len();
+        self.packing.push(values, put(scratch, &mut at))
+    }
+
+    /// Writes its last chunk.
+    fn end<K: ByteSink>(&mut self, scratch: &mut K) -> Result<(), EgmapError> {
+        let mut at = self.base + self.packing.len();
+        self.packing.flush(&mut put(scratch, &mut at))
+    }
+}
+
+/// Appends to `sink` at `at`.
+fn put<'a, K: ByteSink>(
+    sink: &'a mut K,
+    at: &'a mut u64,
+) -> impl FnMut(&[u8]) -> Result<(), WriteError> + 'a {
+    |bytes| {
+        sink.write_at(*at, bytes)?;
+        *at += widen(bytes.len());
+        Ok(())
+    }
+}
+
+/// Writes a map file into a sink (§ 2.3): the tiles in increasing tile id, as one run, and
+/// the arrays, one at a time, before and after it; then [`finish`](Self::finish). After a
+/// call that fails, every later one is refused: what is in the sink then is no map.
 #[derive(Debug)]
 pub struct MapWriter<K: ByteSink> {
     sink: K,
@@ -82,9 +247,10 @@ pub struct MapWriter<K: ByteSink> {
     at: u64,
     entries: SegVec<Entry>,
     zooms: Option<(u8, u8)>,
-    tile_bytes: u64,
+    /// The run of the tiles so far.
+    tiles: Span,
     sections: Vec<Section>,
-    open: Option<Open>,
+    open: Option<Packing>,
     failed: bool,
 }
 
@@ -114,7 +280,10 @@ impl<K: ByteSink> MapWriter<K> {
             at: HEAD_BYTES,
             entries: SegVec::new(memory, "map directory"),
             zooms: None,
-            tile_bytes: 0,
+            tiles: Span {
+                offset: HEAD_BYTES,
+                len: 0,
+            },
             sections: Vec::new(),
             open: None,
             failed: false,
@@ -133,27 +302,50 @@ impl<K: ByteSink> MapWriter<K> {
         result
     }
 
-    /// Encodes, compresses and appends `tile`.
+    /// Appends the tiles that `make` gives for `0..count`, in this order. They are made,
+    /// encoded and compressed in parallel and wait for one another: the caller bounds what
+    /// `count` of them take.
     ///
     /// # Errors
     ///
-    /// [`EgmapError::Invalid`] if the tile breaks a rule of § 4.3, does not follow the
-    /// last tile in tile-id order, holds nodes in a summary map, or comes after an
-    /// array; [`EgmapError::Write`] or [`EgmapError::Memory`] from the sink and the
-    /// budget.
-    pub fn add_tile(&mut self, tile: &Tile) -> Result<(), EgmapError> {
-        self.attempt(|w| w.tile(tile))
+    /// The first error of `make`; [`EgmapError::Invalid`] if a tile breaks a rule of § 4.3,
+    /// does not follow the last one in tile-id order, or holds nodes in a summary map, or if
+    /// an array came after the tiles before it; [`EgmapError::Write`] or
+    /// [`EgmapError::Memory`] from the sink and the budget.
+    pub fn add_tiles<E: From<EgmapError> + Send>(
+        &mut self,
+        count: usize,
+        make: impl Fn(usize) -> Result<Tile, E> + Send + Sync,
+    ) -> Result<(), E> {
+        if self.failed {
+            return Err(invalid("an earlier call failed").into());
+        }
+        let info = self.info;
+        let packed = par::map_ranges(count, NonZeroUsize::MIN, |r| -> Result<_, E> {
+            let tile = make(r.start)?;
+            match info.refuses(&tile) {
+                Some(what) => Err(invalid(what).into()),
+                None => Ok(((tile.z, tile.x, tile.y), gzip::compress(&tile.encode()?))),
+            }
+        });
+        let result = packed.into_iter().try_for_each(|tile| {
+            let (place, packed) = tile?;
+            Ok(self.tile(place, &packed)?)
+        });
+        self.failed = result.is_err();
+        result
     }
 
-    fn tile(&mut self, tile: &Tile) -> Result<(), EgmapError> {
-        if !self.sections.is_empty() || self.open.is_some() {
-            return Err(invalid("tiles come before the arrays"));
+    fn tile(&mut self, (z, x, y): (u8, u32, u32), packed: &[u8]) -> Result<(), EgmapError> {
+        if self.open.is_some() {
+            return Err(invalid("an array is still open"));
         }
-        if let Some(what) = self.info.refuses(tile) {
-            return Err(invalid(what));
+        if self.entries.is_empty() {
+            self.tiles.offset = self.at;
+        } else if self.at != self.tiles.offset + self.tiles.len {
+            return Err(invalid("an array came between two tiles"));
         }
-        let packed = gzip::compress(&tile.encode()?);
-        let id = tile_id(tile.z, tile.x, tile.y);
+        let id = tile_id(z, x, y);
         let last = self
             .entries
             .len()
@@ -164,15 +356,14 @@ impl<K: ByteSink> MapWriter<K> {
         }
         self.entries.try_push(Entry {
             id,
-            offset: self.tile_bytes,
+            offset: self.tiles.len,
             len: widen(packed.len()),
             run: 1,
         })?;
-        self.sink.write_at(self.at, &packed)?;
-        self.at += widen(packed.len());
-        self.tile_bytes += widen(packed.len());
-        let (lo, hi) = self.zooms.unwrap_or((tile.z, tile.z));
-        self.zooms = Some((lo.min(tile.z), hi.max(tile.z)));
+        put(&mut self.sink, &mut self.at)(packed)?;
+        self.tiles.len += widen(packed.len());
+        let (lo, hi) = self.zooms.unwrap_or((z, z));
+        self.zooms = Some((lo.min(z), hi.max(z)));
         Ok(())
     }
 
@@ -191,38 +382,30 @@ impl<K: ByteSink> MapWriter<K> {
         chunk: u32,
     ) -> Result<(), EgmapError> {
         self.attempt(|w| {
-            if w.open.is_some() {
-                return Err(invalid("an array is still open"));
-            }
-            if !sections::valid_name(name)
-                || element == Element::Table
-                || sections::FAMILIES.contains(&name)
-                || w.sections.iter().any(|s| s.name == name)
-            {
-                return Err(invalid(format!("{name:?} is not a free section name")));
-            }
+            w.free(name, element)?;
             w.begin(name, element, chunk)
         })
     }
 
-    fn begin(&mut self, name: &str, element: Element, chunk: u32) -> Result<(), EgmapError> {
-        if !sections::CHUNK_BYTES.contains(&usize_of(chunk).saturating_mul(element.width())) {
-            return Err(invalid("a chunk decodes to 1 KiB to 1 MiB"));
+    /// Checks that an array `name` of `element` values can be added now.
+    fn free(&self, name: &str, element: Element) -> Result<(), EgmapError> {
+        if self.open.is_some() {
+            return Err(invalid("an array is still open"));
         }
-        let mut index = SegVec::new(&self.memory, "map chunk index");
-        index.try_push(0)?;
-        self.open = Some(Open {
-            section: Section {
-                name: name.to_owned(),
-                element,
-                chunk,
-                count: 0,
-                offset: self.at,
-                len: 0,
-            },
-            buffer: Vec::new(),
-            index,
-        });
+        if !sections::valid_name(name)
+            || element == Element::Table
+            || sections::FAMILIES.contains(&name)
+            || self.sections.iter().any(|s| s.name == name)
+        {
+            return Err(invalid(format!("{name:?} is not a free section name")));
+        }
+        Ok(())
+    }
+
+    fn begin(&mut self, name: &str, element: Element, chunk: u32) -> Result<(), EgmapError> {
+        let mut open = Packing::new(&self.memory, name, element, chunk)?;
+        open.section.offset = self.at;
+        self.open = Some(open);
         Ok(())
     }
 
@@ -234,43 +417,13 @@ impl<K: ByteSink> MapWriter<K> {
     /// one breaks § 1 (a float that is not finite or is −0.0, too long a decimal);
     /// [`EgmapError::Write`] or [`EgmapError::Memory`] from the sink and the budget.
     pub fn write_values(&mut self, values: Values<'_>) -> Result<(), EgmapError> {
-        self.attempt(|w| w.values(values))
-    }
-
-    fn values(&mut self, values: Values<'_>) -> Result<(), EgmapError> {
-        let open = self
-            .open
-            .as_mut()
-            .ok_or_else(|| invalid("no array is open"))?;
-        if values.element() != open.section.element {
-            return Err(invalid(format!(
-                "array {} holds another type",
-                open.section.name
-            )));
-        }
-        let width = open.section.element.width();
-        let per_chunk = usize_of(open.section.chunk);
-        let mut done = 0;
-        while done < values.len() {
-            let room = per_chunk - open.buffer.len() / width;
-            let take = room.min(values.len() - done);
-            values.append(done..done + take, &mut open.buffer)?;
-            done += take;
-            if open.buffer.len() == per_chunk * width {
-                Self::flush(&mut self.sink, &mut self.at, open)?;
-            }
-        }
-        open.section.count += widen(values.len());
-        Ok(())
-    }
-
-    fn flush(sink: &mut K, at: &mut u64, open: &mut Open) -> Result<(), EgmapError> {
-        let packed = gzip::compress(&open.buffer);
-        sink.write_at(*at, &packed)?;
-        *at += widen(packed.len());
-        open.index.try_push(*at - open.section.offset)?;
-        open.buffer.clear();
-        Ok(())
+        self.attempt(|w| {
+            let open = w
+                .open
+                .as_mut()
+                .ok_or_else(|| invalid("no array is open"))?;
+            open.push(values, put(&mut w.sink, &mut w.at))
+        })
     }
 
     /// Ends the open array: its last chunk, then its chunk index.
@@ -289,15 +442,51 @@ impl<K: ByteSink> MapWriter<K> {
             .open
             .take()
             .ok_or_else(|| invalid("no array is open"))?;
-        if !open.buffer.is_empty() {
-            Self::flush(&mut self.sink, &mut self.at, &mut open)?;
+        open.flush(&mut put(&mut self.sink, &mut self.at))?;
+        self.index(open)
+    }
+
+    /// Writes the chunk index of an array whose chunks end here.
+    fn index(&mut self, packing: Packing) -> Result<Section, EgmapError> {
+        for part in packing.index.segments() {
+            put(&mut self.sink, &mut self.at)(&sections::index_bytes(part))?;
         }
-        for part in open.index.segments() {
-            self.sink.write_at(self.at, &sections::index_bytes(part))?;
-            self.at += widen(part.len()) * 8;
-        }
-        open.section.len = self.at - open.section.offset;
-        Ok(open.section)
+        let mut section = packing.section;
+        section.len = self.at - section.offset;
+        Ok(section)
+    }
+
+    /// Adds `spooled`, whose chunks are in `scratch`: the bytes of an array written here.
+    ///
+    /// # Errors
+    ///
+    /// As [`begin_array`](Self::begin_array) and [`end_array`](Self::end_array);
+    /// [`EgmapError::Read`] from the scratch space.
+    pub(crate) fn add_spooled<S: ByteSink>(
+        &mut self,
+        mut spooled: Spooled,
+        scratch: &mut S,
+    ) -> Result<(), EgmapError> {
+        let section = self.attempt(|w| {
+            w.free(&spooled.packing.section.name, spooled.packing.section.element)?;
+            spooled.end(scratch)?;
+            let Spooled { mut packing, base } = spooled;
+            packing.section.offset = w.at;
+            let end = base + packing.len();
+            // The room of the chunks that waited.
+            let mut buffer = std::mem::take(&mut packing.buffer);
+            let mut from = base;
+            while from < end {
+                let len = (end - from).min(widen(buffer.capacity()));
+                buffer.resize(index(len), 0);
+                scratch.read_at(from, &mut buffer)?;
+                put(&mut w.sink, &mut w.at)(&buffer)?;
+                from += len;
+            }
+            w.index(packing)
+        })?;
+        self.sections.push(section);
+        Ok(())
     }
 
     /// Writes the second-level table of each family that has arrays, and gives the
@@ -391,10 +580,7 @@ impl<K: ByteSink> MapWriter<K> {
             },
             metadata: metadata_span,
             leaves,
-            tiles: Span {
-                offset: HEAD_BYTES,
-                len: self.tile_bytes,
-            },
+            tiles: self.tiles,
             tile_count: widen(self.entries.len()),
             min_zoom,
             max_zoom,

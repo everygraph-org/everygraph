@@ -303,7 +303,7 @@ fn zoom_16_separates_pixels_and_zoom_17_is_refused() {
         MapInfo::default(),
     )
     .unwrap();
-    assert!(w.add_tile(&Tile::new(17, 0, 0)).is_err());
+    assert!(w.add_tiles(1, |_| Ok::<_, EgmapError>(Tile::new(17, 0, 0))).is_err());
 }
 
 /// A name has at most 128 bytes, and a line at most 24 characters (§ 4.3).

@@ -148,13 +148,16 @@ impl Map {
     }
 
     /// Writes the map into `sink`, every array in chunks of `chunk` values, or of 1 KiB
-    /// where that is more ([`chunk_of`]), in an order that is not the names'.
+    /// where that is more ([`chunk_of`]), in an order that is not the names', and its tiles
+    /// after the first of them.
     pub fn write_into<K: ByteSink>(&self, sink: K, chunk: u32) -> Result<K, EgmapError> {
         let mut w = MapWriter::create(sink, &Memory::unlimited(), self.info)?;
-        for t in &self.tiles {
-            w.add_tile(t)?;
-        }
-        for (name, data) in self.arrays.iter().rev() {
+        for (i, (name, data)) in self.arrays.iter().rev().enumerate() {
+            if i == 1 {
+                w.add_tiles(self.tiles.len(), |t| {
+                    Ok::<_, EgmapError>(self.tiles[t].clone())
+                })?;
+            }
             w.begin_array(
                 name,
                 data.element(),

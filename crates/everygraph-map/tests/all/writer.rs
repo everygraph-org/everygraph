@@ -9,7 +9,7 @@ use std::sync::Arc;
 use everygraph_core::{Budget, Memory};
 use everygraph_io::faults::{FaultPlan, Faulty};
 use everygraph_map::egmap::{
-    EgmapError, Element, MapInfo, MapReader, MapWriter, RegionKind, Values,
+    EgmapError, Element, MapInfo, MapReader, MapWriter, RegionKind, Tile, Values,
 };
 
 use crate::support::fixtures::{directed, full, grouped, small};
@@ -28,15 +28,22 @@ fn writer(info: MapInfo) -> MapWriter<Mem> {
     MapWriter::create(Mem::new(Vec::new()), &Memory::unlimited(), info).unwrap()
 }
 
+/// Adds tiles that are there already.
+fn add(w: &mut MapWriter<Mem>, tiles: &[Tile]) -> Result<(), EgmapError> {
+    w.add_tiles(tiles.len(), |i| Ok(tiles[i].clone()))
+}
+
 #[test]
 fn the_writer_refuses_what_breaks_its_order() {
     type Call<'a> = &'a dyn Fn(&mut MapWriter<Mem>) -> Result<(), EgmapError>;
     let map = pyramid(5);
-    // After one tile, and after the array `positions`: the call is refused, and so is
-    // every one after it.
+    // After an array and one tile, and after the array `positions`: the call is refused, and
+    // so is every one after it.
     let refuses = |array: Option<bool>, what: &str, call: Call<'_>| {
         let mut w = writer(map.info);
-        w.add_tile(&map.tiles[1]).unwrap();
+        w.begin_array("first", Element::U8, 1024).unwrap();
+        w.end_array().unwrap();
+        add(&mut w, &map.tiles[1..2]).unwrap();
         if let Some(ended) = array {
             w.begin_array("positions", Element::F32, 1024).unwrap();
             w.write_values(Values::F32(&[0.0])).unwrap();
@@ -46,7 +53,8 @@ fn the_writer_refuses_what_breaks_its_order() {
         }
         invalid(call(&mut w), what);
         for again in [
-            w.add_tile(&map.tiles[2]),
+            add(&mut w, &map.tiles[2..3]),
+            add(&mut w, &[]),
             w.begin_array("free", Element::U8, 1024),
             w.write_values(Values::F32(&[0.0])),
             w.end_array(),
@@ -58,12 +66,16 @@ fn the_writer_refuses_what_breaks_its_order() {
     let none = None;
     let (open, ended) = (Some(false), Some(true));
     let tiles = &map.tiles;
-    let tile = |i: usize| move |w: &mut MapWriter<Mem>| w.add_tile(&tiles[i]);
+    let tile = |i: usize| move |w: &mut MapWriter<Mem>| add(w, &tiles[i..=i]);
     let begin = |name: &'static str, element, chunk| {
         move |w: &mut MapWriter<Mem>| w.begin_array(name, element, chunk)
     };
     refuses(none, "increasing tile id", &tile(0));
-    refuses(ended, "before the arrays", &tile(2));
+    refuses(none, "increasing tile id", &|w| {
+        add(w, &[tiles[3].clone(), tiles[2].clone()])
+    });
+    refuses(ended, "between two tiles", &tile(2));
+    refuses(open, "still open", &tile(2));
     refuses(none, "no array is open", &|w| {
         w.write_values(Values::F32(&[0.0]))
     });
@@ -251,16 +263,16 @@ fn the_writer_refuses_a_map_that_a_reader_would() {
             ..map.info
         },
     ] {
-        invalid(writer(info).add_tile(t), "does not have");
+        invalid(add(&mut writer(info), std::slice::from_ref(t)), "does not have");
     }
     let summary = MapInfo {
         summary: 5,
         ..map.info
     };
-    invalid(writer(summary).add_tile(t), "holds no nodes");
+    invalid(add(&mut writer(summary), std::slice::from_ref(t)), "holds no nodes");
     let mut other = t.clone();
     other.regions[0].kind = RegionKind::Other;
-    invalid(writer(map.info).add_tile(&other), "kind other");
+    invalid(add(&mut writer(map.info), &[other]), "kind other");
 }
 
 /// The bytes that a failed write leaves behind are no map: the header is written last.
