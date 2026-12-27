@@ -2426,11 +2426,10 @@ request holds the command and its output.
   gains 13 % and another loses 18 %, since the order of a search sets how many entries it
   reads again. usa-road-d-usa and web-google 0.95. 16 threads (9 turns): usa-road-d-usa 0.68,
   web-google 0.91, dblp-author-paper 1.00 and 1.02 (PR #1088).
-- **`SMALL` of SSSP** (`kernels/src/sssp.rs`), measured before the bound `FUSE`. Rounds at 1
-  thread when no round relaxes its nodes at once → rounds of up to 1,024 nodes do:
-  roadnet-ca 937 → 185, web-google 220 → 152, with 1 % more entries on roadnet-ca. Up to
-  4,096, 8,192 and 16,384 nodes, on roadnet-ca: 158 rounds and 5 % more entries than at
-  1,024 (counts, PR #1088).
+- **`SMALL` of SSSP** (`kernels/src/sssp.rs`), with `FUSE` at 1,024. Rounds at 1 thread when
+  no round relaxes its nodes at once → rounds of up to 1,024 nodes do: roadnet-ca 1,225 →
+  687, with 1 % more entries, web-google 229 → 163, with the same. Up to 4,096 nodes gives
+  689 and 163 rounds, and 1 % more entries again on roadnet-ca (counts, PR #1088).
 - **`QUEUES` of SSSP** (`kernels/src/sssp.rs`): 64, not measured; twice the threads of the
   reference host. They cost 4 bytes a node at the most, and 1 MiB.
 - **No pass for the marks of `Buckets`** (`kernels/src/edge_map/buckets.rs`). A node put in
