@@ -142,8 +142,7 @@ function readBlocks(payload: U8): Map<number, Block> {
     const rows = view.getUint32(at + 4, true);
     const length = Number(view.getBigUint64(at + 8, true));
     const [number, required] = [tag & 0x7fffffff, tag >>> 31 === 1];
-    need(number >= 1, "block number 0");
-    need(number > last, "block numbers do not increase strictly");
+    need(number > last, "block numbers do not increase strictly from 1");
     need(rows >= 1, "a block of 0 rows");
     need(length % 8 === 0, "block length not a multiple of 8");
     at += BLOCK_HEADER_BYTES;

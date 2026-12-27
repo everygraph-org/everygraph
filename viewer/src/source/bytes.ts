@@ -67,7 +67,8 @@ interface Ask {
 /** A file on a server that answers byte ranges. */
 export class RemoteFile implements FileBytes {
   readonly #url: string;
-  /** What the first answer said, which every later one must say too. */
+  /** What the first answer said, which every later one must say too. No tag when the server
+   * gives none, or does not let the page read it. */
   #opened: { readonly size: number; readonly etag: string | null } | undefined;
   #asked: Ask[] = [];
 
@@ -78,10 +79,10 @@ export class RemoteFile implements FileBytes {
   async first(most: number, signal?: AbortSignal): Promise<{ bytes: Bytes; size: number }> {
     const { size, etag, body } = await this.#request({ offset: 0, length: most }, signal);
     this.#opened = { size, etag };
-    return { bytes: await this.#body(body, Math.min(most, size)), size };
+    return { bytes: await this.#body(body, Math.min(most, size), signal), size };
   }
 
-  /** Spans that touch, asked for in one turn of the event loop, are one request. */
+  /** Spans that touch and are asked for together, before any other code runs, are one request. */
   read(span: Span, signal?: AbortSignal): Promise<Bytes> {
     const answer = Promise.withResolvers<Bytes>();
     this.#asked.push({ span, signal, answer });
@@ -125,7 +126,7 @@ export class RemoteFile implements FileBytes {
 
   async #readSpan(span: Span, signal: AbortSignal): Promise<Bytes> {
     const { body } = await this.#request(span, signal);
-    return this.#body(body, span.length);
+    return this.#body(body, span.length, signal);
   }
 
   /** Asks for a span, which may pass the end of the file, and checks the head of the answer. */
@@ -134,8 +135,13 @@ export class RemoteFile implements FileBytes {
   }> {
     let response: Response;
     try {
-      const headers = { Range: `bytes=${offset}-${offset + length - 1}` };
-      response = await fetch(this.#url, { headers, ...(signal && { signal }) });
+      response = await fetch(this.#url, {
+        headers: { Range: `bytes=${offset}-${offset + length - 1}` },
+        // The browser may hold the head of an older file, which no other part would fit. So the
+        // first request asks the server whether it is still that one.
+        cache: this.#opened === undefined ? "no-cache" : "default",
+        ...(signal && { signal }),
+      });
     } catch (e) {
       signal?.throwIfAborted();
       throw new SourceError("unreachable", `no answer from the server (${String(e)})`);
@@ -162,12 +168,12 @@ export class RemoteFile implements FileBytes {
     return { size, etag, body };
   }
 
-  async #body(body: Body, length: number): Promise<Bytes> {
+  async #body(body: Body, length: number, signal: AbortSignal | undefined): Promise<Bytes> {
     let bytes: Bytes | null;
     try {
       bytes = body && (await readAtMost(body, length));
     } catch (e) {
-      if (e instanceof DOMException && e.name === "AbortError") throw e;
+      signal?.throwIfAborted();
       throw new SourceError("unreachable", `the answer of the server broke off (${String(e)})`);
     }
     if (bytes?.length !== length) throw new SourceError("incomplete", "the server sent another number of bytes than it said");

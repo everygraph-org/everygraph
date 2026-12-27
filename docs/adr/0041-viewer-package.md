@@ -135,8 +135,9 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   so the arrays of the links are read as every other array, a chunk at a time. An amount is a
   `bigint`, or a binary64 marked as rounded.
 - Every answer by HTTP must be a 206 of the range asked, with the length and the `ETag` of the
-  first. A server without ranges and a file that changed are errors with names.
-- Ranges that touch, asked for in one turn of the event loop, are one request. So a map opens
+  first. A server without ranges and a file that changed are errors with names. The first
+  request asks the server whether what the browser kept is still the file; the others need not.
+- Ranges that touch and are asked for together are one request. So a map opens
   with two: its first 16 KiB, then its second-level tables with its metadata, which the writer
   puts last. The index of an array is read 1,024 entries at a time and kept, as a chunk is.
 - Those who ask for one thing at once share one request; it stops when the last has gone.
@@ -283,8 +284,15 @@ Playwright: headed or not, it runs its own builds of the browsers; it advises ag
 them in CI. Chromium: the automatic fallback to SwiftShader is deprecated. GitHub's image
 `ubuntu-24.04` has Xvfb and Node 26.
 
-**Not measured:** the hosted runner, whose Mesa is not in its list of packages; the time to
-make a scene on a full view; frame times; the size of the caches; the size of the code.
+**The hosted runner** (`ubuntu-24.04`, the first run of `viewer.yml`, 2026-12-27) passes both
+steps with nothing installed but the four packages and the two browsers: Firefox has WebGL 2
+there with the runner's Xvfb, and the renderer that it names is llvmpipe. The run took 3
+minutes.
+
+**The reader** as built, with its messages: 31 KB, 13 KB with gzip.
+
+**Not measured:** the time to make a scene on a full view; frame times; the size of the
+caches; the size of the whole code.
 
 ## Consequences
 
@@ -314,11 +322,9 @@ make a scene on a full view; frame times; the size of the caches; the size of th
 
 - #77 measures that making a scene, or the canvas of the labels, is the longest part of a
   frame: then the lists are kept for each tile, or labels become pictures on the GPU.
-- Firefox gives no WebGL 2 on the hosted runner with Xvfb and Mesa: then it runs headed, or
-  in Playwright's own image.
 - `ink` in 8 bits shows steps on a dark canvas: then it takes 16.
 
 ## Closed by
 
-#71 (the hosted run, the sizes), #73 (the layer with the rule), #77 (frame times, caches,
+#71 (the sizes), #73 (the layer with the rule), #77 (frame times, caches,
 GPUs).

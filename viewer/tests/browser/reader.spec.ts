@@ -2,6 +2,7 @@
 // The two ways to read the bytes of a map, in a browser, held to the log of the server.
 
 import { expect } from "@playwright/test";
+import { gunzipSync, gzipSync } from "node:zlib";
 import type { Fault } from "../../src/page/viewer.ts";
 import { answerRange, mapBytes, rangeOf, test, type Server } from "./server.ts";
 
@@ -92,6 +93,19 @@ test("more bytes than the range has are not taken", async ({ viewer, server }) =
   expect(await viewer.evaluate(opening, `${server.url}/maps/${MAP}`)).toMatch(/^(?:incomplete|unreachable)$/);
 });
 
+test("a file that was replaced since the last visit opens, whatever the browser kept", async ({ viewer, server }) => {
+  const nodes = (url: string): Promise<number> => window.viewer.openMap(url, 1 << 20).then(({ about }) => about.nodes);
+  const kept = { "Cache-Control": "max-age=3600" };
+  const url = `${server.url}/maps/${MAP}`;
+  server.answer = (...args) => answerRange(...args, kept);
+  const old = await viewer.evaluate(nodes, url);
+  const other = mapBytes("summary.egmap");
+  server.answer = (request, response) => answerRange(request, response, other, { ...kept, ETag: '"2"' });
+  const now = await viewer.evaluate(nodes, url);
+  expect(now).toBe(Number(other.readBigUInt64LE(127 + Number(other.readBigUInt64LE(16)) + 16)));
+  expect(now).not.toBe(old);
+});
+
 test("another origin must let the page read Content-Range, and is read when it does", async ({ viewer, server }) => {
   const url = `${server.elsewhere}/maps/${MAP}`;
   expect(await viewer.evaluate(opening, url)).toBe("unreachable");
@@ -131,9 +145,24 @@ test("a request that nobody waits for any more is cancelled", async ({ viewer, s
   expect(await ask).toEqual(["AbortError", "AbortError"]);
 });
 
-test("what is not one gzip member of at most 1 MiB is refused", async ({ viewer, server }) => {
-  for (const name of ["two-members", "bytes-after", "cut", "past-the-cap"]) {
-    const url = `${server.url}/maps/refused-gzip-${name}.egmap`;
-    expect(await viewer.evaluate(opening, url), name).toBe("EgmapError");
+// Here and not in Node, which decodes two members as one, against the Compression Standard.
+test("metadata that is not one gzip member of at most 1 MiB is refused", async ({ viewer, server }) => {
+  const map = mapBytes(MAP);
+  const [at, length] = [24, 32].map((field) => Number(map.readBigUInt64LE(field))) as [number, number];
+  const metadata = map.subarray(at, at + length);
+  for (const [what, packed, said] of [
+    ["as it is", metadata, "opened"],
+    ["packed again, with spaces up to the cap", gzipSync(gunzipSync(metadata).toString().padEnd(1 << 20)), "opened"],
+    ["one space more", gzipSync(gunzipSync(metadata).toString().padEnd((1 << 20) + 1)), "EgmapError"],
+    ["a second member", Buffer.concat([metadata, gzipSync("")]), "EgmapError"],
+    ["bytes after it", Buffer.concat([metadata, Buffer.alloc(8)]), "EgmapError"],
+    ["cut", metadata.subarray(0, -9), "EgmapError"],
+  ] as const) {
+    // At the end of the file, where any length has room.
+    const changed = Buffer.concat([map, packed]);
+    changed.writeBigUInt64LE(BigInt(map.length), 24);
+    changed.writeBigUInt64LE(BigInt(packed.length), 32);
+    server.answer = (request, response) => answerRange(request, response, changed, { ETag: `"${what}"` });
+    expect(await viewer.evaluate(opening, `${server.url}/maps/${MAP}`), what).toBe(said);
   }
 });

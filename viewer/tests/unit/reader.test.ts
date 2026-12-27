@@ -144,10 +144,6 @@ test("maps, whole and damaged, are read as tools/egmap.py reads them, or refused
       await assertDump(undamaged.get(line.map)!.map, line.dump, line.map);
       continue;
     }
-    // Node decodes two gzip members as one, against the Compression Standard; a browser does
-    // not, and tests/browser/reader.spec.ts opens this map in one.
-    if (line.map === "refused-gzip-two-members.egmap") continue;
-
     const { patch, size, error } = line;
     const at = `${line.map}${patch ? ` with ${patch[1]} at ${patch[0]}` : ""}${size === undefined ? "" : ` cut to ${size}`}`;
     let file = undamaged.get(line.map)?.file ?? (await mapFile(line.map));

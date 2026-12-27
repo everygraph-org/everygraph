@@ -7,6 +7,8 @@ import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import { readIndex, readSectionTable, readValues, type ArrayEntry, type Element } from "../../src/format/arrays.ts";
 import { CAP, EgmapError, inflate, needPackedFits, u64, viewOf } from "../../src/format/bytes.ts";
+import { find, readHeader, readLeaf, readRoot, type Header } from "../../src/format/directory.ts";
+import { parseJson, type Json } from "../../src/format/json.ts";
 
 const array = (element: Element, chunk: number, count: number, length: number): ArrayEntry =>
   ({ name: "a", element, chunk, count, offset: 1000, length });
@@ -71,6 +73,101 @@ test("a section table is whole, its names are each there once, and its ids fit i
     assert.throws(() => read(good.subarray(0, length)), EgmapError, `${length} bytes`);
   }
   for (const bad of [table(2n ** 32n, "a"), table(1n, "a", "a"), table(1n, "b", "a")]) assert.throws(() => read(bad), EgmapError);
+});
+
+/** A directory of entries (id, offset, length, run), each offset written out (§ 2.3). */
+function directory(...entries: readonly (readonly [id: number, offset: number, length: number, run: number])[]): Uint8Array {
+  const out: number[] = [];
+  const write = (v: number): void => {
+    for (; v >= 128; v = Math.floor(v / 128)) out.push((v % 128) + 128);
+    out.push(v);
+  };
+  write(entries.length);
+  entries.forEach(([id], i) => write(id - (entries[i - 1]?.[0] ?? 0)));
+  for (const [, , , run] of entries) write(run);
+  for (const [, , length] of entries) write(length);
+  for (const [, offset] of entries) write(offset + 1);
+  return new Uint8Array(out);
+}
+
+test("leaves fill their part of the file in order, at most two levels deep", () => {
+  const header = { leaves: { offset: 0, length: 100 }, tiles: { offset: 0, length: 50 } } as Header;
+  // Two leaves of the first level at 0 and 60; the first has two of its own, at 10 and 30.
+  const root = readRoot(directory([0, 0, 10, 0], [20, 60, 40, 0], [30, 0, 50, 1]), header);
+  const above = readLeaf(directory([0, 10, 20, 0], [10, 30, 30, 0]), root, 0, header);
+  const below = readLeaf(directory([10, 0, 50, 1], [19, 0, 1, 1]), above, 1, header);
+  assert.deepEqual([find(root, 19), find(above, 19), find(below, 19), find(below, 15)],
+    [{ leaf: 0 }, { leaf: 1 }, { tile: { offset: 0, length: 1 } }, null]);
+
+  for (const [what, ...entries] of [
+    ["a gap", [0, 10, 20, 0], [10, 31, 29, 0]], ["shared bytes", [0, 10, 21, 0], [10, 30, 30, 0]],
+    ["not filled", [0, 10, 20, 0], [10, 30, 29, 0]], ["past the next leaf", [0, 10, 20, 0], [10, 30, 31, 0]],
+    ["a foreign id", [0, 10, 20, 0], [20, 30, 30, 0]], ["another first id", [1, 10, 20, 0], [10, 30, 30, 0]],
+    ["a run", [0, 10, 50, 2]], ["a tile past the tile data", [0, 10, 50, 0], [1, 1, 50, 1]],
+  ] as const) assert.throws(() => readLeaf(directory(...entries), root, 0, header), EgmapError, what);
+  // The leaf at 30 ends at 60: this one would fill the bytes from there to there.
+  const full = { ...above, leavesEnd: 61 };
+  assert.throws(() => readLeaf(directory([10, 60, 1, 0]), full, 1, header), /third level/);
+
+  for (const [what, ...entries] of [
+    ["not at the start", [0, 1, 99, 0]], ["shared bytes", [0, 0, 10, 0], [1, 9, 91, 0]],
+    ["past the leaves", [0, 0, 101, 0]], ["no leaf", [0, 0, 50, 1]], ["a run", [0, 0, 100, 0], [1, 0, 1, 2]],
+    ["a tile past the tile data", [0, 0, 100, 0], [1, 1, 50, 1]],
+  ] as const) assert.throws(() => readRoot(directory(...entries), header), EgmapError, what);
+});
+
+test("a header is read up to its last bounds", () => {
+  const read = (change: { root?: number; size?: number; zooms?: [number, number] }): Header => {
+    const bytes = new Uint8Array(127);
+    const view = viewOf(bytes);
+    bytes.set(new TextEncoder().encode("PMTiles"));
+    const { root = 1, size = 20000, zooms = [0, 0] } = change;
+    [127, root, 0, 1].forEach((v, i) => view.setBigUint64(8 + 8 * i, BigInt(v), true));
+    bytes.set([3], 7);
+    bytes.set([1, 2, 2, 0, ...zooms], 96);
+    return readHeader(bytes, size);
+  };
+  assert.equal(read({ root: 16384 - 127 }).root.length, 16384 - 127);
+  assert.throws(() => read({ root: 16384 - 126 }), EgmapError);
+  assert.equal(read({ root: 500, size: 627 }).root.length, 500);
+  assert.throws(() => read({ root: 500, size: 626 }), EgmapError);
+  assert.equal(read({ zooms: [16, 16] }).maxZoom, 16);
+  for (const zooms of [[16, 17], [2, 1]] as [number, number][]) assert.throws(() => read({ zooms }), EgmapError);
+});
+
+test("the JSON is what JSON.parse takes, with every integer of 64 bits exact", () => {
+  const plain = (json: Json): unknown => {
+    if (json instanceof Map) return Object.fromEntries([...json].map(([k, v]) => [k, plain(v)]));
+    return Array.isArray(json) ? json.map(plain) : typeof json === "bigint" ? Number(json) : json;
+  };
+  const parsed = (read: () => unknown): unknown => {
+    try {
+      return { json: read() };
+    } catch {
+      return "refused";
+    }
+  };
+  // Words over an alphabet, without a key that is there twice, which only this reader refuses.
+  const marks = ["{", "}", "[", "]", ":", ",", '"', "\\", '"k":', '"é"', "0", "1", "-", ".", "e", "true", "null", " ", "\n", "\0"];
+  let seed = 1;
+  const random = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+  let taken = 0;
+  for (let i = 0; i < 200_000; i++) {
+    const inner = Array.from({ length: random(6) }, () => marks[random(marks.length)]).join("");
+    const text = [inner, `[${inner}]`, `{"a":${inner}}`][random(3)]!;
+    if (text.split('"k":').length > 2) continue;
+    const said = parsed(() => JSON.parse(text));
+    const is = parsed(() => plain(parseJson(new TextEncoder().encode(text))));
+    assert.deepEqual(is, said, JSON.stringify(text));
+    taken += Number(said !== "refused");
+  }
+  assert.ok(taken > 1000, `${taken} were JSON`);
+
+  const read = (text: string): Json => parseJson(new TextEncoder().encode(text));
+  for (const text of ["18446744073709551615", "-9223372036854775808", "0", "9007199254740993"]) assert.equal(read(text), BigInt(text));
+  for (const text of ["18446744073709551616", "-9223372036854775809", "-0", "1.0", "1e3"]) {
+    assert.ok(Object.is(read(text), Number(text)), text);
+  }
 });
 
 test("a decimal has at most the digits of its type, on both sides of zero", () => {

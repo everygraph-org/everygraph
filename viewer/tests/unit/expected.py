@@ -15,9 +15,6 @@ One line of JSON for each; a refusal is `{"error": …}` in the place of the val
 The damage is drawn from fixed seeds. It puts a value at the edge of a rule in one field, so
 that a test that is off by one, or not there, reads what this reader refuses.
 
-It also writes to DIRECTORY four maps whose metadata is not one gzip member of at most the
-cap, `refused-gzip-*.egmap`.
-
 Usage: python3 -I expected.py EGMAP_PY DIRECTORY
 """
 
@@ -167,6 +164,35 @@ def tile_changed(rng, m, payload):
     return encoded(t)
 
 
+def reframed(payload):
+    """A payload with each field of each block header at its edges, cut, and with a block after
+    the last (§ 4.2)."""
+    heads, at = [], 48
+    while at < len(payload):
+        heads.append(at)
+        at += 16 + struct.unpack_from("<Q", payload, at + 8)[0]
+    for at in heads:
+        tag, rows, length = struct.unpack_from("<IIQ", payload, at)
+        for new in [(t, rows, length) for t in (1 << 31, tag - 1, tag + 1, tag ^ 1 << 31, 5, 1 << 31 | 5)] + \
+                   [(tag, n, length) for n in (0, rows - 1, rows + 1)] + \
+                   [(tag, rows, n) for n in (0, length - 8, length - 4, length + 4, length + 8, 1 << 63)]:
+            yield payload[:at] + struct.pack("<IIQ", *new) + payload[at + 16:]
+    for size in [*range(0, 49, 4), *range(heads[-1], heads[-1] + 25, 4), len(payload) - 8]:
+        yield payload[:size]
+    for tag, length, there in ((5, 8, 8), (5, 0, 0), (5, 4, 4), (5, 4, 8), (5, 8, 0), (1 << 31 | 5, 8, 8), (9, 8, 8)):
+        yield payload + struct.pack("<IIQ", tag, 1, length) + bytes(there)
+
+
+def past_the_map(m, payload):
+    """A payload whose ids are at the end of those of the map (§ 2.4), and past it."""
+    for of, column, end in (("regions", 0, "regions"), ("nodes", 0, "nodes"), ("nodes", 1, "regions")):
+        for past in (-1, 0):
+            t = copy.deepcopy(egmap.decode_tile(payload))
+            if t[of]:
+                t[of][-1][column] = m.table[end] + past
+                yield encoded(t)
+
+
 def edge_tiles():
     """Payloads at the edges of § 3.5 and § 4.3 that no fixture has: discs that touch the
     tile, or cover it, with no room, and a label up to the deepest zoom."""
@@ -202,16 +228,13 @@ def varint(v):
 
 
 def entries_changed(rng, data, size):
-    """The entries of a table of arrays with one field at an edge, one entry over the next, or
-    a name changed so that the array is no more the one it was."""
+    """The entries of a table of arrays with one field at an edge, or one entry over the next."""
     data = bytearray(data)
     at = 64 * rng.randrange(len(data) // 64)
-    how = rng.randrange(8)
+    how = rng.randrange(7)
     if how == 0 and at + 128 <= len(data):
         data[at + 64:at + 128] = data[at:at + 64]
     elif how == 1:
-        data[at + (bytes(data[at:at + 32]) + b"\0").index(0) - 1] += 1
-    elif how == 2:
         data[at + rng.randrange(36)] = rng.choice([0, 46, 65, 97, 255])
     else:
         element, chunk, count, offset, length = struct.unpack_from("<B3xIQQQ", data, at + 32)
@@ -222,6 +245,14 @@ def entries_changed(rng, data, size):
             ("Q", 56, length, [8 * chunks, 8 * chunks + 7, 8 * chunks + 8, size - offset, size - offset + 1])])
         struct.pack_into(f"<{code}", data, at + field, edge(rng, old, 8 * struct.calcsize(code), near))
     return bytes(data)
+
+
+def entries_renamed(data):
+    """The entries of a table with one name changed, for each: an array is missing, and one is
+    there that no reader knows."""
+    for at in range(0, len(data), 64):
+        end = at + (data[at:at + 32] + b"\0").index(0) - 1
+        yield data[:end] + bytes([data[end] + 1]) + data[end + 1:]
 
 
 def header_changed(rng, data, size):
@@ -259,24 +290,40 @@ def metadata_changed(rng, raw):
         new = rng.choice(["", *'{}[]:,"\\-.eE0123456789 \n\t\0\ufeff', "true", '\\u0041', '\\ud83d\\ude00', "\\x", "1e999"])
         return (text[:at] + new + text[at + rng.randrange(2):]).encode()
     value = json.loads(raw)
+    of, key = rng.choice(json_places(value))
+    how = rng.randrange(4)
+    if how == 0:
+        del of[key]
+    elif how == 1 and isinstance(of, dict):
+        key = rng.choice(["column", "digest", "legend", "key", "approximate", "__proto__", "time", "scale", "unit"])
+        of[key] = rng.choice(VALUES + VALUES_OF.get(key, []))
+    else:
+        of[key] = rng.choice(VALUES)
+    return json.dumps(value, ensure_ascii=rng.random() < 0.8).encode("utf-8", "surrogatepass")
+
+
+def json_places(value):
+    """Every place of a value inside others, as the container and the key there."""
     places, todo = [], [value]
     while todo:
         v = todo.pop()
         if isinstance(v, (dict, list)):
             places += [(v, k) for k in (v if isinstance(v, dict) else range(len(v)))]
             todo += v.values() if isinstance(v, dict) else v
-    of, key = rng.choice([p for p in places if p[1] in VALUES_OF] if rng.random() < 0.5 else places)
-    how = rng.randrange(5)
-    if how == 0:
-        del of[key]
-    elif how == 1 and isinstance(of, dict):
-        key = rng.choice(["column", "digest", "legend", "key", "approximate", "__proto__", "time", "scale", "unit"])
-        of[key] = rng.choice(VALUES + VALUES_OF.get(key, []))
-    elif how == 2 and isinstance(of, dict) and isinstance(of[key], str) and of.get("to") and "from" in of:
-        of["to"] = of["from"]
-    else:
-        of[key] = rng.choice(VALUES_OF.get(key, VALUES))
-    return json.dumps(value, ensure_ascii=rng.random() < 0.8).encode("utf-8", "surrogatepass")
+    return places
+
+
+def metadata_at_edges(raw):
+    """Metadata with each value of VALUES_OF at each key of its name."""
+    for i, (_, key) in enumerate(json_places(json.loads(raw))):
+        for new in VALUES_OF.get(key, []):
+            value = json.loads(raw)
+            of = json_places(value)[i][0]
+            of[key] = new
+            yield json.dumps(value).encode()
+            if key == "to":
+                of["from"] = new
+                yield json.dumps(value).encode()
 
 
 def fitted(data, length):
@@ -336,12 +383,22 @@ def damage(name):
     path, draft = MAPS / name, MAPS / "damaged.draft"
     data, m = path.read_bytes(), egmap.open_map(path)
     undamaged, first = items(m), data[:egmap.FIRST]
+    def say_patched(offset, new):
+        draft.write_bytes(data[:offset] + new + data[offset + len(new):])
+        say(map=name, patch=[offset, b64(new)], **told(draft, undamaged))
+
     for seed in range(DAMAGED):
         patch = patches(random.Random(seed), m, first)
         if patch:
-            offset, new = patch
-            draft.write_bytes(data[:offset] + new + data[offset + len(new):])
-            say(map=name, patch=[offset, b64(new)], **told(draft, undamaged))
+            say_patched(*patch)
+    table_at = 127 + m.header["root"][1]
+    for new in entries_renamed(first[table_at + 48:m.table_end]):
+        say_patched(table_at + 48, new)
+    for t in m._open_table(first, table_at)[0]:
+        if t.element == egmap.TABLE_OF:
+            for new in entries_renamed(egmap.inflate(m._read(t.offset, t.length - 16, ""), "")):
+                if packed := fitted(new, t.length - 16):
+                    say_patched(t.offset, packed)
     for size in {0, 7, 126, 127, m.table_end - 1, m.table_end, *range(m.table_end - 30, 100, -9), m.size - 1}:
         draft.write_bytes(data[:size])
         say(map=name, size=size, **told(draft, undamaged))
@@ -364,6 +421,11 @@ def damage(name):
         finally:
             del m._read
 
+    for raw in metadata_at_edges(meta):
+        say(part="metadata", map=name, bytes=b64(raw), **{"is": tried(lambda: read_metadata(raw))})
+    fullest = max(payloads, key=lambda p: len(egmap.decode_tile(p)["nodes"]))
+    for payload in [*reframed(fullest), *past_the_map(m, fullest)]:
+        say(part="tile", map=name, bytes=b64(payload), **{"is": tried(lambda: read_tile(payload))})
     for seed in range(DAMAGED):
         rng = random.Random(seed)
         for part, raw, read in (("tile", tile_changed(rng, m, rng.choice(payloads)), read_tile),
@@ -373,17 +435,6 @@ def damage(name):
     m.close()
 
 
-def gzip_maps():
-    data = (MAPS / "directed.egmap").read_bytes()
-    at, length = struct.unpack_from("<QQ", data, 24)
-    meta = data[at:at + length]
-    for name, packed in (("two-members", meta + gzip.compress(b"")), ("bytes-after", meta + bytes(8)), ("cut", meta[:-9]),
-                         ("past-the-cap", gzip.compress(gzip.decompress(meta) + b" " * (1 << 23)))):
-        moved = data[:24] + struct.pack("<QQ", len(data), len(packed)) + data[40:] + packed
-        (MAPS / f"refused-gzip-{name}.egmap").write_bytes(moved)
-
-
-gzip_maps()
 for path in sorted(MAPS.glob("*.egmap")):
     if path.name.startswith("refused-"):
         say(map=path.name, **told(path))
@@ -391,7 +442,7 @@ for path in sorted(MAPS.glob("*.egmap")):
         say(map=path.name, dump=egmap.dump(path))
 for name in ("full.egmap", "later.egmap", "summary.egmap", "two-levels.egmap"):
     damage(name)
-for payload in edge_tiles():
+for payload in [p for tile in edge_tiles() for p in (tile, *reframed(tile))]:
     say(part="payload", map="full.egmap", bytes=b64(payload), **{"is": tried(lambda: egmap.decode_tile(payload))})
 rng = random.Random(0)
 places = [(z, rng.randrange(1 << z), rng.randrange(1 << z)) for z in range(17) for _ in range(20)]
