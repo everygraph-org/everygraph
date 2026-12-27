@@ -5,6 +5,7 @@
 
 mod commands;
 mod disk;
+mod export;
 mod ingest;
 mod output;
 mod support;

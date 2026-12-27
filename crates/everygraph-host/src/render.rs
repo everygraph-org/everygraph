@@ -116,7 +116,10 @@ impl Input {
         let used: Vec<usize> = roles.iter().filter_map(|&(_, at)| at).collect();
         let ignored = (0..layout.columns)
             .filter(|i| !used.contains(i))
-            .map(|i| column(layout, i))
+            .map(|i| match layout.is_nameless(i) {
+                true => format!("{} (it has no name)", column(layout, i)),
+                false => column(layout, i),
+            })
             .collect();
         Self {
             name,

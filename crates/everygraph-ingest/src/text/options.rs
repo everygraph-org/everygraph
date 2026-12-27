@@ -3,6 +3,7 @@
 //! What a text reader is asked for ([`TextOptions`]) and what it settles ([`Layout`]).
 
 use std::fmt;
+use std::iter::repeat;
 
 #[cfg(doc)]
 use super::{Batch, Remarks, TextReader};
@@ -73,8 +74,9 @@ const DIRECTIONS: [(&str, &str); 2] = [("from", "to"), ("source", "target")];
 /// Where the source and the target columns are, `asked` being those asked for: at a pair of
 /// [`DIRECTIONS`] among `names`, the one that holds a column asked for before another, else
 /// the first two. A column that was not asked for is never the one that was: it is then the
-/// other of the pair. Nor is it one that `has_other_role`, so that it may be past the last
-/// column.
+/// other of the pair. Nor is it one that `has_other_role` or has no name among those that
+/// have one, as the index that pandas writes before the columns of a table: so it may be past
+/// the last column.
 pub(crate) fn source_and_target<'n>(
     asked: [Option<usize>; 2],
     has_other_role: impl Fn(usize) -> bool,
@@ -90,8 +92,11 @@ pub(crate) fn source_and_target<'n>(
     let [source, target] = (pairs.clone().find(|pair| pair.iter().any(is_asked)))
         .or_else(|| pairs.next())
         .unwrap_or_else(|| {
-            let mut columns = (0..).filter(free);
-            std::array::from_fn(|_| columns.next().expect("the columns are without end"))
+            let nameless = names.clone().map(has_no_name).chain(repeat(false));
+            let mut columns = (0..)
+                .zip(nameless)
+                .filter(|(at, nameless)| is_asked(at) || !nameless && free(at));
+            std::array::from_fn(|_| columns.next().expect("the columns are without end").0)
         });
     let or = |asked: Option<usize>, own, other, taken| {
         asked.unwrap_or(if taken == Some(own) { other } else { own })
@@ -100,6 +105,11 @@ pub(crate) fn source_and_target<'n>(
         or(asked[0], source, target, asked[1]),
         or(asked[1], target, source, asked[0]),
     ]
+}
+
+/// Whether a header's `name` names nothing.
+fn has_no_name(name: &str) -> bool {
+    name.trim().is_empty()
 }
 
 /// How the source and target fields are read.
@@ -406,6 +416,13 @@ impl Layout {
             .any(|(s, t)| same(self.source, s) && same(self.target, t))
     }
 
+    /// Whether the header leaves the column at `index` without a name.
+    #[must_use]
+    pub fn is_nameless(&self, index: usize) -> bool {
+        let name = self.header.as_ref().and_then(|names| names.get(index));
+        name.is_some_and(|name| has_no_name(name))
+    }
+
     /// The name of a column in messages and in the graph: its header name, else
     /// `column N` (from 1).
     #[must_use]
@@ -417,7 +434,7 @@ impl Layout {
 /// [`Layout::column_name`] of a text with the names `header`.
 pub(super) fn column_name(header: Option<&[String]>, index: usize) -> String {
     match header.and_then(|names| names.get(index)) {
-        Some(name) => name.clone(),
-        None => format!("column {}", index + 1),
+        Some(name) if !has_no_name(name) => name.clone(),
+        _ => format!("column {}", index + 1),
     }
 }

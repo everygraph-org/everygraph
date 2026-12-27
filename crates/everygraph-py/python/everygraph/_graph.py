@@ -169,8 +169,8 @@ def read(
 ) -> Graph:
     """Reads a text edge list (CSV, TSV or whitespace; plain, `.gz` or `.zst`) and
     returns its graph. The ends of an edge are the columns named `from`/`to` or
-    `source`/`target`, else the first two; a column is asked for by its name in the header
-    or by its position from 1 (`time=3`). The graph is directed when a comment at the head
+    `source`/`target`, else the first two that have a name; a column is asked for by its
+    name in the header or by its position from 1 (`time=3`). The graph is directed when a comment at the head
     of the file (`# Directed graph`) or those names say so, unless `directed` is given.
 
     The numbers of a `time` column stay as they are written, unless `time_unit` says what

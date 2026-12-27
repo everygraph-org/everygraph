@@ -308,6 +308,50 @@ fn source_and_target_default_to_named_columns() {
     assert_eq!(rows, [int(3, 2)]);
 }
 
+/// A column whose name is empty or blank, as the index that pandas and R write first, is no
+/// end unless it is asked for by its position; a table that has fewer than two others is
+/// refused. Its name in messages is its position.
+#[test]
+fn a_column_without_a_name_is_an_end_only_when_asked_for() {
+    let left = "it has 2 columns, and fewer than two are left for the source and the target";
+    for (header, source, target, found) in [
+        (",a,b", None, None, Ok([1, 2])),
+        ("\"\",a,b", None, None, Ok([1, 2])),
+        (" ,a,b", None, None, Ok([1, 2])),
+        ("a,,b", None, None, Ok([0, 2])),
+        (",,a,b", None, None, Ok([2, 3])),
+        (",from,to", None, None, Ok([1, 2])),
+        (",a,b", Some("1"), None, Ok([0, 1])),
+        (",a,b", None, Some("1"), Ok([1, 0])),
+        (",a,b", Some("1"), Some("3"), Ok([0, 2])),
+        (",a,b", Some("b"), None, Ok([2, 1])),
+        (",a", Some("1"), None, Ok([0, 1])),
+        (",a", None, None, Err(left)),
+        ("a,", None, None, Err(left)),
+    ] {
+        let row = vec!["1"; header.split(',').count()].join(",");
+        let text = format!("{header}\n{row}\n");
+        let options = TextOptions {
+            source: source.map(str::to_owned),
+            target: target.map(str::to_owned),
+            header: Header::Present,
+            ..TextOptions::default()
+        };
+        let read = open_tuned(MemorySource::new(text.as_bytes()), &options, TEXT_TUNING);
+        let ends = (read.as_ref())
+            .map(|r| [r.layout().source, r.layout().target])
+            .map_err(ToString::to_string);
+        assert_eq!(
+            ends,
+            found.map_err(str::to_owned),
+            "{header} {source:?} {target:?}"
+        );
+        if let (Ok(read), true) = (&read, header.starts_with(',')) {
+            assert_eq!(read.layout().column_name(0), "column 1");
+        }
+    }
+}
+
 /// The first line is a header when it holds a known name, or no digit where every
 /// other line has one, or when the options say so; then a column can be named.
 #[test]

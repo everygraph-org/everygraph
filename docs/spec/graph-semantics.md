@@ -105,7 +105,9 @@ identifier the user gave disappears without being counted.* Graph order (the ord
 
 **The source and the target column** are the ones asked for, by name or by position from 1.
 When neither is, they are the columns named `from` and `to`, or `source` and `target`, in any
-case; else the first two. A column asked for in another role (the weight, the time, the edge
+case; else the first two that have a name. A column without one, as the index that
+`to_csv()` of pandas writes first, is an end only when it is asked for by its position; in a
+table without a header every column counts. A column asked for in another role (the weight, the time, the edge
 type, one to keep) is left out of these: with `user,time,item`, `--time time` reads `user` and
 `item`. When only one of the two is asked for, the other is its counterpart in the pair of
 names that holds it, else in the pair that there is, whichever of the two was asked for: with

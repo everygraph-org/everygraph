@@ -523,6 +523,11 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
             "\n{integers}{one_set}{summary}  columns   column 1 -> source | column 2 -> target | \
              column 4 -> time (seconds)\n            ignored: column 3\n\n"
         )),
+        // The index that pandas writes: each of its numbers would be a node.
+        (",a,b\n0,5,6\n1,6,7\n", "", 0, format!(
+            "\n{integers}  nodes     one set: a 1 and b 1 are the same node\n{summary}  \
+             columns   a -> source | b -> target | ignored: column 1 (it has no name)\n\n"
+        )),
         ("a,b,when\n1,2,1764547200123\n2,3,5\n", "--time 3", 0, format!(
             "\n{integers}  nodes     one set: a 1 and b 1 are the same node\n{summary}  \
              columns   a -> source | b -> target\n            when -> time \
