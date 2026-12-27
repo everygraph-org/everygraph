@@ -44,6 +44,9 @@ if ! command -v systemd-run >/dev/null || ! systemctl --user show-environment >/
   exec "$@"
 fi
 
+# A service of the user's systemd starts above 0, and may not go below that: it keeps what it
+# has, which is still far under the lanes' 500.
+if [ "$adjust" = 0 ] && ! choom -n 0 -- true 2>/dev/null; then adjust=$(cat /proc/self/oom_score_adj); fi
 slice=${EVERYGRAPH_SLICE:-everygraph.slice}
 cap=${EVERYGRAPH_CAP:-$(awk '/^MemTotal:/ { printf "%dK", $2 * 4 / 5 }' /proc/meminfo)}
 systemctl --user set-property --runtime "$slice" MemoryMax="$cap" MemorySwapMax=0

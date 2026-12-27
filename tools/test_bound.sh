@@ -47,6 +47,8 @@ PY
   touch "$tmp/alone.end"
   expect "a command within its limit ends well" 0 "$(status "$bound" 200M python3 -I "$tmp/eat.py" 100 "$tmp/alone")"
   expect "a command above its own limit is ended" 137 "$(status "$bound" 50M python3 -I "$tmp/eat.py" 100 "$tmp/alone")"
+  expect "what is first runs from a service too" 7 \
+    "$(status systemd-run --user --pipe --wait -q --collect -E EVERYGRAPH_SLICE -E EVERYGRAPH_CAP "$bound" --first 1G sh -c 'exit 7')"
   declare -A pid
   settled() { [ -e "$tmp/$1" ] || ! kill -0 "${pid[$1]}" 2>/dev/null; }  # it holds its memory, or it ended
   collide() {  # collide ORDER: the statuses of what is first and of the lane
