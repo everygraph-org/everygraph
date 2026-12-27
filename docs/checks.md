@@ -42,8 +42,9 @@ which job is due.
   changes the planner, memory accounting or a kernel, `matrix validation --shapes host
   --limit 32G --ops OP…` on the operations that it reaches. One queued job covers every
   merge before it starts.
-- **Mutants run only at a milestone's close** (`docs/close.md`, step 8): by day they cost
-  hours and found little that a review's seeded bugs do not.
+- **Mutants** run at a milestone's close (`docs/close.md`, step 8), and else last in the
+  queue, when no other job waits: they cost hours and find little that a review's seeded
+  bugs do not. No pull request waits for them.
 - **`fuzz`** only reproduces a find of `fuzz.yml`.
 
 A missed mutant or a broken guarantee fails its job and becomes a box that day.

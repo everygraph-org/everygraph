@@ -49,6 +49,7 @@ use everygraph_kernels::pagerank::{PageRank, PullLists, pagerank, strength};
 use everygraph_kernels::sssp::{Sssp, delta, sssp};
 use everygraph_kernels::traversal::{Bfs, bfs};
 use everygraph_kernels::triangles::triangles;
+use everygraph_kernels::weights::Weights;
 
 /// Reads little-endian words in blocks, so the peak is the array and one block.
 fn read_words<const W: usize, T>(path: &Path, from: fn([u8; W]) -> T) -> Vec<T> {
@@ -143,7 +144,7 @@ fn whole<S: Source>(plan: &EdgeMap<'_, '_, S>, kernel: &str, memory: &Memory) ->
             };
             Output::u32s(wcc(plan, memory, options).expect("wcc").iter().map(load))
         }
-        "kcore" => Output::u32s(kcore(plan, memory).expect("kcore").iter().copied()),
+        "kcore" => Output::u32s(kcore(plan, true, memory).expect("kcore").iter().copied()),
         "tc" => {
             let t = triangles(plan, memory, Settings::default()).expect("triangles");
             let words = t.triangles.iter().copied().collect();
@@ -213,6 +214,7 @@ fn main() {
                 return (secs, out);
             }
             let width = (kernel == "sssp").then(|| delta(&plan, &costs));
+            let checked = Weights::check(&costs).expect("costs");
             for &s in &sources {
                 let t = Instant::now();
                 let o = if kernel == "bfs" {
@@ -224,7 +226,7 @@ fn main() {
                     secs.push(t.elapsed().as_secs_f64());
                     Output::u32s(hops.distance.iter().copied())
                 } else {
-                    let d = sssp(&plan, &costs, s, &Sssp { delta: width }, &memory).expect("sssp");
+                    let d = sssp(&plan, checked, s, &Sssp { delta: width }, &memory).expect("sssp");
                     secs.push(t.elapsed().as_secs_f64());
                     let words = d.bits.iter().map(|b| b.load(Relaxed)).collect();
                     Output { words, width: 8 }

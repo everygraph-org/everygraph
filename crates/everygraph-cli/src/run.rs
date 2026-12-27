@@ -44,6 +44,7 @@ use crate::failure::{self, Failure};
 use crate::graph;
 use crate::machine::{Limits, RanOn};
 use crate::operations::{self, ParsedCall, Verb, Weight};
+use crate::output::{self, Pipe};
 use crate::progress::{self, Lines, Phase, SharedNow};
 use crate::render::{count, counted, size};
 use crate::stop;
@@ -139,9 +140,10 @@ pub(crate) fn main(args: &Args) -> u8 {
     execute(args, &machine).unwrap_or_else(|failure| failure.report(args.common.json))
 }
 
-/// The detail of the line of a phase that made `output`.
-fn phase_detail(output: &Table) -> String {
-    everygraph_host::text::phase_detail(output.facts(), crate::render::stderr().dot())
+/// The detail of the line of a phase of `op` that made `output`.
+fn phase_detail(op: &Call, output: &Table) -> String {
+    let dot = crate::render::stderr().dot();
+    everygraph_host::text::phase_detail(output.facts(), message::tolerance(op), dot)
 }
 
 /// The call of `args` on `machine`: [`main`], with the machine as an argument. A signal
@@ -169,6 +171,7 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
     let common = &args.common;
     if let Some(out) = &common.out {
         table::format_of(out)?;
+        failure::over_input(&args.graph, out)?;
         if !args.dry_run {
             failure::can_create(out, common.overwrite)?;
         }
@@ -399,7 +402,7 @@ fn carry_out(
     let no_room =
         (common.out.as_deref().zip(out_bytes)).and_then(|(out, needs)| no_room(op, out, needs));
     if args.dry_run {
-        return Ok(dry_run(&plan, args, integers, no_room));
+        return dry_run(&plan, args, integers, no_room);
     }
     // The refusal is that of the refused plan, also when another call took memory since
     // the plan was made.
@@ -446,11 +449,11 @@ fn carry_out(
         .map_err(|e| kernel_failure(e, op, &args.graph, (plan.budget(), limits.1), Some(plan)))?;
     let mut stored_in = None;
     if cached {
-        lines.kept(name, &phase_detail(&output));
+        lines.kept(name, &phase_detail(op, &output));
         stored_in = Some(args.graph.display().to_string());
     } else {
         output.run.measured(&grant.budget().report(), &untracked);
-        lines.done(name, &phase_detail(&output));
+        lines.done(name, &phase_detail(op, &output));
         if plan.stored() {
             // A signal waits until the result is whole in the file, or not in it.
             lock(&at.at).stage = Stage::Keep;
@@ -502,6 +505,12 @@ fn carry_out(
         return Ok(reason.status());
     }
     let stdout = crate::render::stdout();
+    // What is left when the rows cannot be printed.
+    let unprinted = |failure: Failure| match &common.out {
+        Some(out) => failure.written(out),
+        None if kept => failure.kept_in(&args.graph, !cached),
+        None => failure,
+    };
     if common.json {
         let done = Done {
             op,
@@ -514,7 +523,8 @@ fn carry_out(
             ran_on,
         };
         let mut out = io::BufWriter::new(io::stdout().lock());
-        done.write(args, nodes, memory, &mut out, &corrupt)?;
+        done.write(args, nodes, memory, &mut out, &corrupt)
+            .map_err(unprinted)?;
     } else if common.out.is_none() {
         if stdout.terminal {
             let facts = facts_text(&output, stdout);
@@ -524,7 +534,9 @@ fn carry_out(
                 format!("{facts}\n\n")
             };
             let mut out = io::BufWriter::new(io::stdout().lock());
-            shown.aligned(nodes, memory, (stdout, &head), &mut out, &corrupt)?;
+            shown
+                .aligned(nodes, memory, (stdout, &head), &mut out, &corrupt)
+                .map_err(unprinted)?;
             footer(
                 &args.graph,
                 op,
@@ -535,8 +547,13 @@ fn carry_out(
             );
         } else {
             let mut out = io::BufWriter::new(io::stdout().lock());
-            shown.piped(nodes, memory, &mut out, &corrupt)?;
+            shown
+                .piped(nodes, memory, &mut out, &corrupt)
+                .map_err(unprinted)?;
         }
+    }
+    if let Some(short) = message::not_converged(Surface::Command, op, output.facts()) {
+        failure::warning(&short.headline, &short.why.join("\n"), &short.ways, "");
     }
     if !common.json {
         memory_note(file, root);
@@ -880,7 +897,12 @@ fn lookup<S: ByteSource>(nodes: &Nodes<'_, S>, text: &str, graph: &Path) -> Resu
 /// document alone, S-2). A plan that does not fit is followed by its refusal, which is
 /// `no_room` where its output does not fit its disk. A node is shown as typed: a number
 /// where the graph's identifiers are `integers`.
-fn dry_run(plan: &Plan, args: &Args, integers: bool, no_room: Option<Failure>) -> u8 {
+fn dry_run(
+    plan: &Plan,
+    args: &Args,
+    integers: bool,
+    no_room: Option<Failure>,
+) -> Result<u8, Failure> {
     let mut document = everygraph_host::document::plan(plan);
     let typed = (args.asked.nodes.iter()).map(|(name, text)| (*name, typed_node(text, integers)));
     everygraph_host::document::typed(&mut document, typed);
@@ -890,7 +912,7 @@ fn dry_run(plan: &Plan, args: &Args, integers: bool, no_room: Option<Failure>) -
         document["refusal"] = failure.document();
     }));
     if args.common.json {
-        let _ = writeln!(io::stdout(), "{document}");
+        output::document(&document)?;
     } else {
         let hint = match args.verb {
             Verb::Run => "the same command without --dry-run",
@@ -903,12 +925,12 @@ fn dry_run(plan: &Plan, args: &Args, integers: bool, no_room: Option<Failure>) -
             "{shown}\n{}",
             crate::plan::dry_run_end(refusal.is_none(), hint)
         );
-        let _ = io::stdout().write_all(style.symbols(&text).as_bytes());
+        output::print(&style.symbols(&text))?;
         if let Some(failure) = &refusal {
             failure.print_text();
         }
     }
-    refusal.map_or(0, |failure| failure.status())
+    Ok(refusal.map_or(0, |failure| failure.status()))
 }
 
 /// The failure of the refusal of `op` on `graph`, with its error document.
@@ -1157,9 +1179,10 @@ impl Done<'_> {
         };
         let head = format!("{{{},\"rows\":", keys(&before));
         self.shown.json_rows(nodes, memory, (&head, out), corrupt)?;
-        let _ = writeln!(out, ",{}}}", keys(&after));
-        let _ = out.flush();
-        Ok(())
+        Pipe::new(out).send(|out| {
+            writeln!(out, ",{}}}", keys(&after))?;
+            out.flush()
+        })
     }
 }
 

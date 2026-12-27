@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use crate::failure::{self, Failure};
 use crate::machine::Limits;
+use crate::output::Pipe;
 use crate::progress::Lines;
 use crate::render::{Style, WIDTH, count};
 
@@ -556,34 +557,6 @@ impl fmt::Display for Line<'_> {
             write!(f, "   {cell:>w$}")?;
         }
         Ok(())
-    }
-}
-
-/// Standard output as rows are written to it. A reader that closes the pipe asked for
-/// no more rows: the rest is dropped and the end is quiet (`design/DECISIONS.md`, "A
-/// closed pipe").
-struct Pipe<'w, W> {
-    out: &'w mut W,
-    closed: bool,
-}
-
-impl<'w, W: Write> Pipe<'w, W> {
-    fn new(out: &'w mut W) -> Self {
-        Self { out, closed: false }
-    }
-
-    /// Writes with `write`, unless the reader closed the pipe.
-    fn send(&mut self, write: impl FnOnce(&mut W) -> io::Result<()>) -> Result<(), Failure> {
-        if self.closed {
-            return Ok(());
-        }
-        match write(self.out) {
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
-                self.closed = true;
-                Ok(())
-            }
-            other => other.map_err(|e| failure::io("write", Path::new("standard output"), &e)),
-        }
     }
 }
 

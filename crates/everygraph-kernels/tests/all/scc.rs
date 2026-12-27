@@ -254,6 +254,45 @@ fn a_high_diameter_graph_of_many_batches_gives_tarjans_components() {
     relations(&layered(300), 5);
 }
 
+/// A component of nine tenths of the nodes, a chain of small cycles that it leads into and
+/// one that leads into it.
+fn comet(n: u32) -> Digraph {
+    let (core, middle) = (n / 10 * 9, n / 20 * 19);
+    let mut rng = SplitMix64::new(n.into());
+    let mut arcs: Vec<(u32, u32)> = (0..core)
+        .flat_map(|v| [(v, (v + 1) % core), (v, rng.below_u32(core))])
+        .collect();
+    arcs.extend([(0, core), (n - 1, 0)]);
+    let mut v = core;
+    while v < n {
+        let end = if v < middle { middle } else { n };
+        let next = (v + 1 + rng.below_u32(5)).min(end);
+        arcs.extend((v..next).map(|u| (u, if u + 1 == next { v } else { u + 1 })));
+        if next < end {
+            arcs.push((v, next));
+        }
+        v = next;
+    }
+    Digraph { n, arcs }
+}
+
+/// What the largest component leaves is found from one more reading of its out-lists: the
+/// searches of the first round read 4.7 times the entries here, and rounds on the rest, in
+/// place of its copy, would make that 5.4.
+#[test]
+fn a_small_rest_is_read_once() {
+    let g = comet(5000);
+    let found = everywhere(&g);
+    let components = (0..g.n).filter(|&v| found[v as usize] == v).count();
+    assert!(components > 100, "{components} components");
+    relations(&comet(300), 7);
+    let ((oo, ot), (io, it)) = (g.lists(false), g.lists(true));
+    let (out, inn) = (Raw::new(&oo, &ot).unwrap(), Raw::new(&io, &it).unwrap());
+    let (_, ahead, back) = labels(&out, &inn, 1, 1 << 16);
+    let read = ahead.entries + back.entries;
+    assert!(read < 5 * ot.len() as u64, "{read} entries read");
+}
+
 #[test]
 fn in_lists_of_another_graph_and_a_small_budget_are_refused() {
     let g = layered(500);
@@ -357,7 +396,7 @@ fn rounds_cut_to_the_budget_give_tarjans_components() {
             .map(|_| (rng.below_u32(n), rng.below_u32(n)))
             .collect(),
     };
-    for g in [layered(6000), layered(300), random] {
+    for g in [layered(6000), layered(300), comet(1000), random] {
         let want = g.tarjan();
         let (_, full) = within(&g, u64::MAX, 1).unwrap();
         let (mut low, mut high) = (0, full);
@@ -379,7 +418,7 @@ fn rounds_cut_to_the_budget_give_tarjans_components() {
                 assert_eq!(labels, want, "n {} at {budget} on {threads}", g.n);
                 assert!(peak <= budget);
             }
-            budget = budget * 5 / 4 + 1;
+            budget = budget * 17 / 16 + 1;
         }
     }
 }

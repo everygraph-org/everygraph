@@ -65,7 +65,7 @@ use crate::degrees::{Loop, scaled_strengths};
 use crate::edge_map::{
     EdgeMap, Error, NodeSet, PerNode, Row, Source, all, one_segment, one_segment_mut,
 };
-use crate::weights;
+use crate::weights::Weights;
 
 mod entry;
 pub(crate) use entry::ENTRY;
@@ -138,7 +138,7 @@ pub struct PullLists<'p, 's, 'g, S: Source> {
     pub lists: &'p EdgeMap<'s, 'g, S>,
     /// One weight per entry of `lists`' source, in its entry order; `None`: every pair
     /// counts 1.
-    pub weights: Option<&'p [f64]>,
+    pub weights: Option<Weights<'p>>,
     /// Whether the graph is directed. On an undirected graph a kept loop (the entry `v`
     /// in the list of `v`) counts twice.
     pub directed: bool,
@@ -206,21 +206,24 @@ pub struct Ranks<F: Copy> {
 ///
 /// # Errors
 ///
-/// From the plan's source; [`Error::Weight`] for a negative, NaN or infinite weight;
-/// [`Error::Invalid`] for weights that no power of two brings into range;
+/// From the plan's source; [`Error::Invalid`] for weights that are not one per entry;
+/// [`Error::Spread`] for weights that no power of two brings into range;
 /// [`Error::Memory`] if the strengths do not fit in the budget.
 pub fn strength<S: Source>(
     out: &EdgeMap<'_, '_, S>,
-    weights: Option<&[f64]>,
+    weights: Option<Weights<'_>>,
     directed: bool,
     memory: &Memory,
 ) -> Result<NodeArray<f64>, Error> {
-    let scale = match weights {
-        Some(w) => column_scale(w, out.source().entries(), f64::EXPONENTS)?,
-        None => 1.0,
+    let (column, scale) = match weights {
+        Some(w) => (
+            Some(w.of_entries(out.source().entries())?),
+            w.scale(f64::EXPONENTS)?,
+        ),
+        None => (None, 1.0),
     };
     let own = if directed { Loop::Once } else { Loop::Twice };
-    scaled_strengths(out, memory, weights, scale, own)
+    scaled_strengths(out, memory, column, scale, own)
 }
 
 /// `PageRank` by pull power iteration (module documentation): `strength` is
@@ -228,11 +231,11 @@ pub fn strength<S: Source>(
 ///
 /// # Errors
 ///
-/// From the plan's source; [`Error::Weight`] for a bad weight; [`Error::Argument`] for
-/// a damping outside `[0, 1]`, a `tol` that is negative or NaN, an empty seed set or a
-/// seed that is not a node; [`Error::Invalid`] if `strength` has fewer values than the
-/// nodes, or for weights that no power of two brings into range; [`Error::Memory`] if
-/// the state does not fit in the budget.
+/// From the plan's source; [`Error::Argument`] for a damping outside `[0, 1]`, a `tol`
+/// that is negative or NaN, an empty seed set or a seed that is not a node;
+/// [`Error::Invalid`] if `strength` has fewer values than the nodes, or for weights that
+/// are not one per entry; [`Error::Spread`] for weights that no power of two brings into
+/// range; [`Error::Memory`] if the state does not fit in the budget.
 pub fn pagerank<S: Source, F: Real>(
     g: &PullLists<'_, '_, '_, S>,
     strength: &[f64],
@@ -246,19 +249,14 @@ pub fn pagerank<S: Source, F: Real>(
     }
     check_tol(p.tol)?;
     // `strength` holds the weights scaled for f64; this state may need another power.
-    let (scale, adjust) = match g.weights {
+    let (column, adjust) = match g.weights {
         Some(w) => {
-            let range = weights::check(w, plan.source().entries())?;
-            let entries = plan.source().entries();
-            let scale = weights::scale(range, entries, F::EXPONENTS)?;
-            (
-                scale,
-                scale / weights::scale(range, entries, f64::EXPONENTS)?,
-            )
+            let values = w.of_entries(plan.source().entries())?;
+            let scale = w.scale(F::EXPONENTS)?;
+            (Some((values, scale)), scale / w.scale(f64::EXPONENTS)?)
         }
-        None => (1.0, 1.0),
+        None => (None, 1.0),
     };
-    let column = g.weights.map(|w| (w, scale));
     let s = plan.per_node(strength)?;
     let seeds = match p.personalize {
         Some(ids) => Some(seed_set(plan, ids, memory)?),
@@ -348,9 +346,10 @@ pub fn pagerank<S: Source, F: Real>(
 ///
 /// # Errors
 ///
-/// From the plan's source; [`Error::Weight`] for a bad weight; [`Error::Argument`] for a
-/// `tol` that is negative or NaN; [`Error::Invalid`] for weights that no power of two
-/// brings into range; [`Error::Memory`] if the state does not fit in the budget.
+/// From the plan's source; [`Error::Argument`] for a `tol` that is negative or NaN;
+/// [`Error::Invalid`] for weights that are not one per entry; [`Error::Spread`] for weights
+/// that no power of two brings into range; [`Error::Memory`] if the state does not fit in
+/// the budget.
 pub fn eigenvector<S: Source>(
     g: &PullLists<'_, '_, '_, S>,
     p: &Eigenvector,
@@ -360,7 +359,10 @@ pub fn eigenvector<S: Source>(
     let n = usize_of(plan.nodes());
     check_tol(p.tol)?;
     let column = match g.weights {
-        Some(w) => Some((w, column_scale(w, plan.source().entries(), f64::EXPONENTS)?)),
+        Some(w) => Some((
+            w.of_entries(plan.source().entries())?,
+            w.scale(f64::EXPONENTS)?,
+        )),
         None => None,
     };
     let looped = loops(g, memory)?;
@@ -395,11 +397,6 @@ pub fn eigenvector<S: Source>(
         iterations,
         change,
     })
-}
-
-/// The power of two a column's weights are scaled by in a state reaching `exponents`.
-fn column_scale(column: &[f64], entries: u64, exponents: i32) -> Result<f64, Error> {
-    weights::scale(weights::check(column, entries)?, entries, exponents)
 }
 
 fn check_tol(tol: f64) -> Result<(), Error> {

@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
 
+use crate::output;
 use crate::render::{Style, WIDTH};
 
 /// Why the command stopped.
@@ -127,9 +128,8 @@ pub(crate) fn report(
             "operation": operation,
             "stopped": stopped,
         });
-        let mut out = io::stdout().lock();
-        let _ = writeln!(out, "{document}");
-        let _ = out.flush();
+        // The block has said it, and the status is that of the signal.
+        let _ = output::document(&document);
     }
 }
 

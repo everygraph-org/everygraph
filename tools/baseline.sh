@@ -58,10 +58,7 @@ echo "baseline: built $short in $((SECONDS - start)) s"
 
 rm -rf "$work"
 mkdir -p "$work" "$(dirname "$out")"
-scope=()
-command -v systemd-run >/dev/null &&
-  scope=(systemd-run --user --scope -q -p "MemoryMax=${BASELINE_MEMORY:-8G}" -p MemorySwapMax=0 -p OOMPolicy=continue)
-"${scope[@]}" python3 -I - "$repo" "$wt" "$target/release" "$work" "$work/lines.txt" <<'PY'
+"$repo/tools/bound.sh" "${BASELINE_MEMORY:-8G}" python3 -I - "$repo" "$wt" "$target/release" "$work" "$work/lines.txt" <<'PY'
 import concurrent.futures, glob, gzip, hashlib, json, os, shutil, struct, subprocess, sys, tomllib
 
 repo, wt, release, work, out = sys.argv[1:]

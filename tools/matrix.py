@@ -376,8 +376,9 @@ def run_scoped(argv: list[str], limit: int, timeout: float, work: Path, cpu_quot
     # budget, which the planner refuses to exceed (P-16).
     page = os.sysconf("SC_PAGE_SIZE")
     limit = -(-limit // page) * page
-    wrapper = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", f"MemoryMax={limit + HELPER_RESERVE}",
-               "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "-p", "Delegate=yes"]
+    # In the slice that holds every run of the host under one cap (tools/bound.sh).
+    wrapper = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice=everygraph.slice",
+               "-p", f"MemoryMax={limit + HELPER_RESERVE}", "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "-p", "Delegate=yes"]
     if cpu_quota:
         wrapper += ["-p", f"CPUQuota={cpu_quota}"]
     wrapper += ["--", str(BENCH), "measure", "--memory-max-bytes", str(limit), "--report", str(report),

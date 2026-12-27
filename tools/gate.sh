@@ -34,8 +34,7 @@
 # `gate merge --only oracle-seeded`). GitHub alone runs macOS, Windows,
 # Linux aarch64 and the no-OOM nightly sizes. Run a gate under a hard memory limit:
 #
-#   systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 -p OOMPolicy=continue \
-#     tools/gate.sh merge
+#   tools/bound.sh 16G tools/gate.sh merge
 #
 # A green `merge` or `full` run of every step on a work tree with no change against HEAD
 # records its tree with tools/green_tree.sh (flags `merge` or `merge+full`, then `+miri`,
@@ -264,6 +263,7 @@ s fast platforms clippy-windows cargo clippy --workspace --all-targets --target 
 s merge gate merge-test tools/test_merge.sh
 s merge gate start-test tools/test_start.sh
 s merge gate gate-test tools/test_gate.sh
+s merge gate bound-test tools/test_bound.sh
 s merge gate longrun-test tools/test_longrun.sh
 s merge gate mutants-test tools/test_mutants.sh
 s merge docs docs-adrs python3 docs/tools/check_adrs.py
