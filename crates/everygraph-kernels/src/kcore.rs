@@ -23,8 +23,12 @@
 //!
 //! Core numbers are unique, so the result does not depend on the threads, the order in
 //! which updates land, or the draws (DESIGN D14). Lists are those of the undirected
-//! projection: symmetric, one entry per pair. A node's own entry (a kept loop) is not a
-//! neighbour (`docs/spec/graph-semantics.md` § 5.2).
+//! projection: symmetric, one entry per pair.
+//!
+//! A node's own entry (a kept loop) is not a neighbour (`docs/spec/graph-semantics.md`
+//! § 5.2), so a pass over the lists counts the degrees without it. Of lists that are said to
+//! hold none, the index gives the degrees and no pass is made. The peel, which reads each
+//! list, still looks for one: if it sees one, it starts again and counts.
 
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
@@ -100,10 +104,11 @@ impl Sampler {
 
 /// Core numbers of the undirected graph whose lists `plan` reads: `core[v]` is the
 /// largest `k` such that `v` is in the largest induced subgraph whose nodes all have at
-/// least `k` neighbours in it.
+/// least `k` neighbours in it. `loopless` says that no node is in its own list, which
+/// spares a pass over the lists; if it is not so, the peel is lost and made again.
 ///
 /// The state has a size that the node count sets, made before the peel: degrees and core
-/// numbers (4 bytes a node each) and 37 node sets: the [`Buckets`]', the frontier's two
+/// numbers (4 bytes a node each) and 36 node sets: the [`Buckets`]', the frontier's two
 /// and the hubs to count again. A graph with hubs to sample adds 8 bytes a node and four
 /// lists with room for the hubs.
 ///
@@ -112,20 +117,38 @@ impl Sampler {
 /// From the plan's source, or the state does not fit in the budget.
 pub fn kcore<S: Source>(
     plan: &EdgeMap<'_, '_, S>,
+    loopless: bool,
     memory: &Memory,
 ) -> Result<NodeArray<u32>, Error> {
-    decompose(plan, memory, Some(Sampler::for_nodes(plan.nodes())))
+    let start = Start {
+        sampler: Some(Sampler::for_nodes(plan.nodes())),
+        loopless,
+    };
+    decompose(plan, memory, start)
 }
 
-/// [`kcore`] with `sampler`, restarted without it if it missed a round.
+/// How a peel starts.
+#[derive(Clone, Copy, Debug)]
+struct Start {
+    /// Without a sampler every degree is exact.
+    sampler: Option<Sampler>,
+    /// Whether the degrees are the lengths of the lists.
+    loopless: bool,
+}
+
+/// The core numbers by a peel that starts as `start` says, and again when it was wrong:
+/// without the sampler if it missed a round, with counted degrees if a node is in its own
+/// list. So at most three peels.
 fn decompose<S: Source>(
     plan: &EdgeMap<'_, '_, S>,
     memory: &Memory,
-    sampler: Option<Sampler>,
+    mut start: Start,
 ) -> Result<NodeArray<u32>, Error> {
-    match peel(plan, memory, sampler)? {
-        Some(core) => Ok(core),
-        None => peel(plan, memory, None)?.ok_or(Error::Invalid("k-core: an exact peel failed")),
+    loop {
+        match peel(plan, memory, start)? {
+            ControlFlow::Break(core) => return Ok(core),
+            ControlFlow::Continue(again) => start = again,
+        }
     }
 }
 
@@ -144,6 +167,7 @@ struct Samples<'a, 'g> {
 /// The state of one peel.
 struct Peel<'p, 'a, 'g, S: Source> {
     plan: &'p EdgeMap<'p, 'g, S>,
+    start: Start,
     /// Induced degree, or [`SAMPLED`] and the degree at entry.
     degree: PerNode<'a, 'g, AtomicU32>,
     core: PerNode<'a, 'g, AtomicU32>,
@@ -152,9 +176,20 @@ struct Peel<'p, 'a, 'g, S: Source> {
     recount: NodeSet<'g>,
     /// An exact count found that the sampling missed a round.
     missed: AtomicBool,
+    /// A node peeled is in its own list, and its degree counted it.
+    looped: AtomicBool,
 }
 
 impl<'g, S: Source> Peel<'_, '_, 'g, S> {
+    /// How to start again, if the start was wrong.
+    fn again(&self) -> Option<Start> {
+        let (missed, looped) = (self.missed.load(Relaxed), self.looped.load(Relaxed));
+        (missed || looped).then_some(Start {
+            sampler: self.start.sampler.filter(|_| !missed),
+            loopless: self.start.loopless && !looped,
+        })
+    }
+
     /// The key of `v` in the buckets: its degree, while it is neither peeled nor sampled.
     fn key(&self, v: Node<'g>) -> Option<u32> {
         let d = self.degree[v].load(Relaxed);
@@ -236,7 +271,7 @@ impl<'g, S: Source> Peel<'_, '_, 'g, S> {
                 self.degree[v].store(SAMPLED | alive, Relaxed);
             } else {
                 self.degree[v].store(alive, Relaxed);
-                buckets.insert(v);
+                buckets.insert(v, alive);
             }
         })
     }
@@ -256,6 +291,10 @@ impl<'g, S: Source> Peel<'_, '_, 'g, S> {
                 let d = &self.degree[u];
                 let now = d.load(Relaxed);
                 if now <= k {
+                    // The degree of `v`, which is peeled, is not above `k`.
+                    if u == v && self.start.loopless {
+                        self.looped.store(true, Relaxed);
+                    }
                     continue;
                 }
                 if now & SAMPLED != 0 {
@@ -301,12 +340,12 @@ impl<'g, S: Source> Peel<'_, '_, 'g, S> {
     }
 }
 
-/// One peel; `None` if the sampling was found to have missed a round.
+/// One peel: the core numbers, or how to start again.
 fn peel<'g, S: Source>(
     plan: &EdgeMap<'_, 'g, S>,
     memory: &Memory,
-    sampler: Option<Sampler>,
-) -> Result<Option<NodeArray<u32>>, Error> {
+    start: Start,
+) -> Result<ControlFlow<NodeArray<u32>, Start>, Error> {
     let n = ix(plan.nodes().into());
     let atomics = |purpose, value: u32| -> Result<NodeArray<AtomicU32>, Error> {
         Ok(NodeArray::try_from_fn(memory, purpose, n, |_| {
@@ -314,14 +353,17 @@ fn peel<'g, S: Source>(
         })?)
     };
     let mut degree = atomics("k-core degrees", 0)?;
-    plan.scan(
-        one_segment_mut(&mut degree)?,
-        all,
-        |(): &mut (), out, i, row, _| {
+    let out = one_segment_mut(&mut degree)?;
+    if start.loopless {
+        plan.vertices(out, |(): &mut (), out, i, _, degree| {
+            *out[i].get_mut() = degree;
+        })?;
+    } else {
+        plan.scan(out, all, |(): &mut (), out, i, row, _| {
             let own = row.list.iter().filter(|&&u| u == row.node).count();
             *out[i].get_mut() = u32::try_from(row.list.len() - own).expect("a degree below 2^32");
-        },
-    )?;
+        })?;
+    }
     let degrees = one_segment(&degree)?;
     let max = par::map_ranges(n, GRAIN, |r| {
         degrees[r].iter().map(|d| d.load(Relaxed)).max()
@@ -330,7 +372,9 @@ fn peel<'g, S: Source>(
     .flatten()
     .max()
     .unwrap_or(0);
-    let sampler = sampler.filter(|s| max >= s.min_degree && max < SAMPLED);
+    let sampler = start
+        .sampler
+        .filter(|s| max >= s.min_degree && max < SAMPLED);
     let sampling = match sampler {
         Some(_) => Some((
             atomics("k-core sample rates", 0)?,
@@ -349,17 +393,19 @@ fn peel<'g, S: Source>(
     };
     let mut p = Peel {
         plan,
+        start,
         degree: plan.per_node(degrees)?,
         core: plan.per_node(AtomicU32::from_mut_slice(one_segment_mut(&mut core)?))?,
         samples,
         recount: plan.node_set(memory)?,
         missed: AtomicBool::new(false),
+        looped: AtomicBool::new(false),
     };
 
     let mut buckets = Buckets::new(plan, memory)?;
     let hubs = plan.vertices((), |hubs: &mut u64, (), _, v, _| {
+        let d = p.degree[v].load(Relaxed);
         if let Some(s) = p.samples {
-            let d = p.degree[v].load(Relaxed);
             if let Some(rate) = s.sampler.rate(d, 0) {
                 s.rate[v].store(rate, Relaxed);
                 p.degree[v].store(SAMPLED | d, Relaxed);
@@ -368,7 +414,7 @@ fn peel<'g, S: Source>(
                 return;
             }
         }
-        buckets.insert(v);
+        buckets.insert(v, d);
     })?;
     // Only these nodes are ever in sample mode, so each list of them has room for all.
     let room = u32::try_from(hubs).expect("at most the nodes");
@@ -392,8 +438,8 @@ fn peel<'g, S: Source>(
             p.exact(&buckets, nodes, next, floor, k.unwrap_or(UNSET), false)?;
             std::mem::swap(&mut sampled, &mut safe);
             sampled.extend_from_slice(late.as_slice()?)?;
-            if p.missed.load(Relaxed) {
-                return Ok(None);
+            if let Some(again) = p.again() {
+                return Ok(ControlFlow::Continue(again));
             }
         };
         let Some(k) = k else {
@@ -406,14 +452,13 @@ fn peel<'g, S: Source>(
                 p.recount.drain_into(&mut counted)?;
                 p.exact(&buckets, counted.as_slice()?, next, k, k, true)?;
                 // A missed node stays in sample mode, so the round would not end.
-                Ok(if p.missed.load(Relaxed) {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
+                Ok(match p.again() {
+                    Some(_) => ControlFlow::Break(()),
+                    None => ControlFlow::Continue(()),
                 })
             })?;
-            if p.missed.load(Relaxed) {
-                return Ok(None);
+            if let Some(again) = p.again() {
+                return Ok(ControlFlow::Continue(again));
             }
             // Nodes in sample mode whose degree may have fallen to `k` in this round.
             p.at_risk(&sampled, k, &mut late, &mut safe)?;
@@ -421,8 +466,8 @@ fn peel<'g, S: Source>(
                 break;
             }
             p.exact(&buckets, late.as_slice()?, frontier.next(), k, k, true)?;
-            if p.missed.load(Relaxed) {
-                return Ok(None);
+            if let Some(again) = p.again() {
+                return Ok(ControlFlow::Continue(again));
             }
             std::mem::swap(&mut sampled, &mut safe);
             sampled.extend_from_slice(late.as_slice()?)?;
@@ -431,7 +476,7 @@ fn peel<'g, S: Source>(
         floor = k + 1;
     }
     drop(p);
-    Ok(Some(core))
+    Ok(ControlFlow::Break(core))
 }
 
 #[cfg(test)]

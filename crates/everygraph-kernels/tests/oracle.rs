@@ -51,8 +51,9 @@ use everygraph_kernels::operation::{
 };
 use everygraph_kernels::pagerank::{self, Eigenvector, PullLists};
 use everygraph_kernels::result::{Column, Fact, Output as RunOutput, is_valid};
-use everygraph_kernels::sssp::{FUSE, Sssp, sssp};
+use everygraph_kernels::sssp::{Sssp, sssp};
 use everygraph_kernels::traversal::UNREACHED;
+use everygraph_kernels::weights::Weights;
 use everygraph_oracle::corpus::{Tier, entries};
 use everygraph_oracle::plugin::{
     Case, Config, KernelUnderTest, Options, Prepared, Regime, Storage, run,
@@ -440,17 +441,20 @@ fn unregistered<S: Source>(
         Kernel::Eigenvector { weighted } => {
             let g = PullLists {
                 lists: pi,
-                weights: weighted.then_some(&stored.1.lists.weight[..]),
+                weights: match weighted {
+                    true => Some(Weights::check(&stored.1.lists.weight).map_err(e)?),
+                    false => None,
+                },
                 directed: p.directed,
             };
             let r = pagerank::eigenvector(&g, &EIGENVECTOR, &memory).map_err(e)?;
             Ok(Output::Reals(r.values.iter().map(|&x| Some(x)).collect()))
         }
         Kernel::Sssp { source } => {
-            let costs = &stored.0.lists.cost;
+            let costs = Weights::check(&stored.0.lists.cost).map_err(e)?;
             // What SSSP reserves stays within what it declares (`sssp::sssp`): 8
-            // bytes a node, the frontier's two node sets, the buckets, a fusion queue
-            // per worker, the tasks of the 36 node sets, and a round's long lists.
+            // bytes a node, the frontier's two node sets, the buckets, the fusion queues,
+            // the tasks of the 35 node sets, and a round's long lists.
             let budget = Arc::new(Budget::unlimited());
             let held = Memory::from(Arc::clone(&budget));
             let d = sssp(po, costs, *source, &Sssp::default(), &held).map_err(e)?;
@@ -463,11 +467,10 @@ fn unregistered<S: Source>(
                 weighted: false,
                 workers: config.threads as u64,
             };
-            let queues = counts.workers * (FUSE.next_power_of_two() * 4) as u64;
             let sets = Buckets::NODE_SETS + 2;
             let declared = 8 * u64::from(p.n)
                 + sets * counts.node_set()
-                + queues
+                + (4 * u64::from(p.n)).min(1 << 20)
                 + set_tasks_bytes::<()>(p.n, sets)
                 + counts.long_lists();
             if budget.peak() > declared {

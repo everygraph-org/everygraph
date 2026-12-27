@@ -58,7 +58,9 @@ pub(crate) static ENTRY: Entry = Entry::new(
 /// bytes a task (`set_tasks_bytes`, `traversal_tasks`).
 ///
 /// The pairs of a round of many sources take what the budget leaves, and none at the
-/// least: a round they do not fit is cut ([`super`], "Pairs").
+/// least: a round they do not fit is cut ([`super`], "Pairs"). The copy of the rest, which
+/// takes their place, needs less than the pairs may take: 4 bytes a node, and 32 a node and
+/// 4 an entry of the rest.
 fn work(_: &Args, c: &Counts) -> Work {
     let rounds = Bytes::nodes(21).and(6 * c.node_set());
     let most = Bytes {

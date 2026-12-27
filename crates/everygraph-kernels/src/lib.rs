@@ -29,6 +29,7 @@
 //! - [`operation`]: the declaration of an operation (ADR 0032), and [`operations`], the
 //!   entries of this crate's: `pagerank`, `components`, `kcore`, `degrees`, `bfs`,
 //!   `triangles`.
+//! - [`weights`]: a column of weights or costs, checked once for every run that uses it.
 //! - [`result`]: the result of an operation (ADR 0033): typed columns over a domain,
 //!   with the facts of its run.
 //!
@@ -87,7 +88,7 @@ pub mod scc;
 pub mod sssp;
 pub mod traversal;
 pub mod triangles;
-mod weights;
+pub mod weights;
 
 /// The operations of this crate, each declared beside its kernel.
 #[must_use]

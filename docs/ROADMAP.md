@@ -186,8 +186,8 @@ of the engine is the ingest, so #1050 and #439 do not slip to the end.
 
 | Lane | Effort | Crates and locks | Speed themes, in order |
 |---|---|---|---|
-| Reading | xhigh for #1049, then high | `everygraph-kernels` (`edge-map`), `everygraph-format` (`eg-format`) | 1. #1049 (short lists, ADR 0042): the format, its writer and its second reader first, then the edge map, when #1038 has given back `buckets.rs`, then the builders by path. 2. #438 (scans) with #670 (rounds) and the three boxes of #838 that read the form of the lists |
-| Kernels, file by file | high | `everygraph-kernels` by path | 1. #1038 (SSSP and k-core) with the two boxes of #838 that do not read the form of the lists (triangles in blocks, strong components with Tarjan), beside #1049 [`edge-map` for `buckets.rs`]. 2. #1054 (threads and places), after #1049 [`planner`]. 3. #1051 (identifiers walked), when the ingest's lane is in review [`ingest-dict`, and by path `everygraph-cli` and `everygraph-py`] |
+| Reading | xhigh for #1049, then high | `everygraph-kernels` (`edge-map`), `everygraph-format` (`eg-format`) | 1. #1049 (short lists, ADR 0042): the format, its writer and its second reader first, then the edge map, then the builders by path. 2. #438 (scans) with #670 (rounds) and the three boxes of #838 that read the form of the lists |
+| Kernels, file by file | high | `everygraph-kernels` by path | 1. #1054 (threads and places), after #1049 [`planner`]. 2. #1051 (identifiers walked), when the ingest's lane is in review [`ingest-dict`, and by path `everygraph-cli` and `everygraph-py`] |
 | Ingest | high | as above | 1. #1050 (the input as columns), between #632 and #33. 2. #439 (no step on one thread, and Friendster), after #1049. 3. #1026 (Parquet's speed) |
 | Community | xhigh | as above | 1. #316, which holds the quotient in one pass and the tasks one at a time. 2. After #302: #1052 (the cost of the map tree) [`crates/everygraph-core/src/memory/` by path] |
 | Map | high | `everygraph-map` | 1. #1047 (small graphs), after #69. 2. #1053 (the layout's lanes) |

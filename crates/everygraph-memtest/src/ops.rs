@@ -30,6 +30,7 @@ use everygraph_io::{FileRange, FileSink, MmapSource};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Settings};
 use everygraph_kernels::operation::{Entry, Representation, Value};
 use everygraph_kernels::sssp::{Sssp, sssp};
+use everygraph_kernels::weights::Weights;
 
 use crate::graphs::Recipe;
 use crate::ledger::Ledger;
@@ -832,7 +833,8 @@ impl Op {
                 }
                 .map_err(other)?;
                 EdgeMap::with(&lists, memory, Settings::default(), |plan| {
-                    sssp(&plan, &input.costs, 0, &Sssp::default(), memory).map(drop)
+                    let costs = Weights::check(&input.costs)?;
+                    sssp(&plan, costs, 0, &Sssp::default(), memory).map(drop)
                 })
                 .map_err(kernel)
             }
