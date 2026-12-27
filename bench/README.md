@@ -470,8 +470,8 @@ numbers, 4 threads, 4 code layouts of each build × 5 rounds. The `gate` workflo
 in the nightly and weekly runs of `ci.yml`, `dev` against the last commit it passed, on
 one free runner, with the two builds made in
 parallel jobs. The downloads of the graphs come from an Actions cache keyed by
-`datasets/datasets.toml` and the spec; the graph files are made in each run. When a
-download fails, the gate is not run and says why; it does not fail.
+`datasets/datasets.toml` and the spec; the graph files are made in each run, each side's
+by its own build. When a download fails, the gate is not run and says why; it does not fail.
 Only its verdicts are results; its times are not (REPORT § 8.3). With
 `EVERYGRAPH_GATE_BASE=HEAD` both builds are of one source: an A/A run.
 
