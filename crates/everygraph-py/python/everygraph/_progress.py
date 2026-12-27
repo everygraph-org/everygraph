@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 """Progress (`docs/ux-contract.md` § 4): the events of § 4.6, handed to a function given
-as `progress=`, or printed on standard error: the plan block of a long operation, one
-line per finished phase, and the stop block (§ 5.4). An operation sends one `plan` event
+as `progress=`, or printed on standard error: for a long operation (P-3) the plan block,
+the line of the running phase, redrawn in place when that is a terminal (G-10), and one
+line per finished phase; and the stop block (§ 5.4). An operation sends one `plan` event
 first and one `result`, `stopped` or `error` event last (G-16)."""
 
 from __future__ import annotations
@@ -15,12 +16,9 @@ from typing import Any
 
 from . import _native
 
-T_PLAN = 5.0
-"""An operation that has run this long prints its phase lines, measured, when its plan
-did not already show it long (a placeholder)."""
-
 RUNNING_EVERY = 0.25
-"""Running events of a phase come at most four times a second (G-17)."""
+"""Running events of a phase come at most four times a second (G-17), and its line is
+redrawn with them."""
 
 _UNITS = {"reading": "parts", "identifiers": "identifiers", "building": "parts", "checking": "sections"}
 _MADE = {
@@ -61,15 +59,19 @@ class Progress:
         self.started: dict[str, float] = {}
         self.ended: float | None = None
         self.totals: dict[str, int | None] = {}
-        self.done: dict[str, int] = {}
-        self.sent: dict[str, float] = {}
+        self.done: dict[str, float] = {}
+        # What a phase's rate counts: the entries read, where its unit is passes.
+        self.items: dict[str, int] = {}
+        self.sent: dict[str, tuple[float, float]] = {}
         self.finished: list[str] = []
         self.current: str | None = None
         self.plan: dict[str, Any] | None = None
         self.t = 0.0
         self.peak = 0
-        self.lines: list[str] = []
-        self.shown = False
+        # Whether the operation is long: its plan block and its phase lines are printed.
+        self.long = False
+        # Whether the last line of the terminal is that of the running phase.
+        self.drawn = False
         self.continuing = False
         self.kept: list[str] = []
         self.scratch: dict[str, Any] | None = None
@@ -81,9 +83,20 @@ class Progress:
     def _head(self, kind: str) -> dict[str, Any]:
         return {"event": kind, "schema": 1, "job": self.job, "operation": self.operation, "t": max(self.t, 0.0)}
 
-    def _event(self, phase: str, state: str, done: int, detail: str | None) -> dict[str, Any]:
+    def _reached(self, phase: str) -> tuple[Any, ...]:
+        """How far a phase is: its `fraction`, its pass, its `rate`, its `eta_seconds` and
+        its line (§ 4.4)."""
+        done = self.done.get(phase, 0)
+        return _native.running(phase, _UNITS.get(phase, self.unit), done, self.totals.get(phase),
+                               self.items.get(phase, done), self._elapsed(phase))
+
+    def _elapsed(self, phase: str) -> float:
+        return max(self.t - self.started.get(phase, self.t), 0.0)
+
+    def _event(self, phase: str, state: str, done: float, detail: str | None) -> dict[str, Any]:
         total = self.totals.get(phase)
-        fraction = 1.0 if state in ("done", "kept") else (min(done / total, 1.0) if total else None)
+        fraction, within, rate, left = (1.0, None, None, None) if state in ("done", "kept") \
+            else self._reached(phase)[:4]
         return {
             **self._head("phase"),
             "name": phase,
@@ -94,10 +107,10 @@ class Progress:
             "done": done,
             "total": total,
             "fraction": fraction,
-            "pass": None,
-            "rate": None,
-            "eta_seconds": None,
-            "elapsed_seconds": max(self.t - self.started.get(phase, self.t), 0.0),
+            "pass": None if within is None else {"index": int(within[0]), "of": total},
+            "rate": rate,
+            "eta_seconds": left,
+            "elapsed_seconds": self._elapsed(phase),
             "detail": detail,
             "peak_memory_bytes": self.peak,
         }
@@ -106,7 +119,7 @@ class Progress:
         one, many = _MADE.get(phase, ("", ""))
         return _native.counted(made, one, many) if one else ""
 
-    def __call__(self, kind: str, phase: str, value: int | None, t: float, peak: int) -> None:
+    def __call__(self, kind: str, phase: str, value: Any, t: float, peak: int) -> None:
         self.t, self.peak = t, peak
         if kind == "input":
             # A read that continues one that stopped does not print its plan block again.
@@ -117,12 +130,12 @@ class Progress:
             self.plan = json.loads(phase)
             self.phases = [p["name"] for p in self.plan["phases"]] or self.phases
             self._send({**self._head("plan"), "plan": self.plan})
-            if self.printing and _native.long(phase):
+            self.long = _native.long(phase)
+            if self.printing and self.long:
                 if not self.continuing:
                     text = _native.plan_text(phase, True)
                     # A read printed its headline and summary, and the empty line after them.
                     print(text.lstrip("\n"), file=sys.stderr, flush=True)
-                self.shown = True
         elif kind == "unkept":
             self.warning("read-only", phase, None, None)
             # Attributed to the user's line, past the operation's method, `_operation`, `_call`
@@ -135,27 +148,40 @@ class Progress:
                 self._finish(self.current, self.done.get(self.current, 0))
             self.current = phase
             self.started[phase] = self.ended if self.ended is not None else t
-            self.sent[phase] = t
             self.totals[phase], self.done[phase] = value, 0
-            self._send(self._event(phase, "running", 0, None))
-        elif kind == "advance":
-            self.done[phase] = self.done.get(phase, 0) + (value or 0)
-            if t - self.sent.get(phase, 0.0) >= RUNNING_EVERY:
-                self.sent[phase] = t
-                self._send(self._event(phase, "running", self.done[phase], None))
+            self._running(phase)
+        elif kind in ("advance", "read"):
+            if kind == "read":
+                self.done[phase], self.items[phase] = value
+            else:
+                self.done[phase] = self.done.get(phase, 0) + (value or 0)
+            if t - self.sent.get(phase, (0.0, 0.0))[0] >= RUNNING_EVERY:
+                self._running(phase)
         elif kind == "kept":
             self.finished.append(phase)
             self._send(self._event(phase, "kept", 0, None))
             self._line(phase, "", None)
         else:
-            self._finish(phase, value or 0)
+            # A calculation makes the passes it made; a phase of a read says what it made.
+            self._finish(phase, self.done[phase] if phase in self.items else value or 0)
 
-    def _finish(self, phase: str, made: int) -> None:
+    def _running(self, phase: str) -> None:
+        self.sent[phase] = self.t, self.done[phase]
+        self._send(self._event(phase, "running", self.done[phase], None))
+        # On a terminal, its line is drawn over the one before it (G-10).
+        if self.printing and self.long and sys.stderr.isatty():
+            print(self._reached(phase)[4], end="", file=sys.stderr, flush=True)
+            self.drawn = True
+
+    def _finish(self, phase: str, made: float) -> None:
+        # The last count of a calculation is a `running` event (G-17).
+        if phase in self.items and self.done[phase] != self.sent[phase][1]:
+            self._running(phase)
         self.current = None
         self.ended = self.t
         self.finished.append(phase)
         self._send(self._event(phase, "done", made, self._detail(phase, made)))
-        self._line(phase, self._detail(phase, made), max(self.t - self.started.get(phase, self.t), 0.0))
+        self._line(phase, self._detail(phase, made), self._elapsed(phase))
 
     def result(self, output: dict[str, Any], counts: dict[str, int], took: float, peak: int,
                dropped: dict[str, int] | None = None, scratch: int = 0,
@@ -193,6 +219,7 @@ class Progress:
         """The `error` event (G-16), with the error document of § 6.1, after the final
         state of a phase that was running (G-17)."""
         self.failed = True
+        self.clear()
         if self.current is not None:
             self._send(self._event(self.current, "stopped", self.done.get(self.current, 0), None), quiet=True)
             self.current = None
@@ -226,15 +253,17 @@ class Progress:
         if self.failed:
             return
         during = self._during()
+        last = self._event(during, "stopped", self.done.get(during, 0), None)
         if self.current is not None:
-            self._send(self._event(self.current, "stopped", self.done.get(self.current, 0), None), quiet=True)
+            self._send(last, quiet=True)
         discard = ([self.scratch["path"]] if self.scratch else []) + ([self.partial] if self.partial else [])
         stopped = {
             "reason": reason,
             "during": during,
-            "fraction": None,
+            "fraction": last["fraction"],
             "kept": self.kept,
-            "dropped": [during],
+            # The one phase of an operation keeps its result once it is stored.
+            "dropped": [] if during in self.kept else [during],
             "scratch": self.scratch,
             "partial": self.partial,
             "written": [],
@@ -243,6 +272,10 @@ class Progress:
         }
         self._send({**self._head("stopped"), "stopped": stopped}, quiet=True)
         if self.printing:
+            # The line of the running phase stays, as it was (§ 4.3).
+            if self.drawn:
+                print(file=sys.stderr)
+                self.drawn = False
             print(_native.stop_text(json.dumps(stopped), written), end="", file=sys.stderr, flush=True)
 
     def _send(self, event: dict[str, Any], quiet: bool = False) -> None:
@@ -256,20 +289,17 @@ class Progress:
         except Exception:  # noqa: BLE001 - the call is already stopping for another reason
             pass
 
+    def clear(self) -> None:
+        """Clears the line of the running phase, for what is printed in its place."""
+        if self.drawn:
+            print(_native.redrawn(), end="", file=sys.stderr)
+            self.drawn = False
+
     def _line(self, phase: str, detail: str, seconds: float | None) -> None:
         """The line of a phase that ended in `seconds`, or was kept when `None`."""
-        if not (self.printing and self.phase_lines):
-            return
-        self.lines.append(_native.phase_line(phase, detail, seconds).rstrip("\n"))
-        if self.t >= T_PLAN or self.shown:
-            self.flush()
-
-    def flush(self) -> None:
-        """Prints the lines held back, once the operation has been long enough."""
-        if self.lines:
-            print("\n".join(self.lines), file=sys.stderr, flush=True)
-            self.lines.clear()
-        self.shown = True
+        self.clear()
+        if self.printing and self.long and self.phase_lines:
+            print(_native.phase_line(phase, detail, seconds), end="", file=sys.stderr, flush=True)
 
 
 def _shown(path: str) -> str:

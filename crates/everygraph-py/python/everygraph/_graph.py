@@ -17,7 +17,7 @@ from typing import Any, Literal
 from . import _errors, _native
 from ._operations import LISTING, Op, Operations
 from ._plan import Plan
-from ._progress import T_PLAN, Progress
+from ._progress import Progress
 from ._table import Table
 
 Node = str | int | bytes
@@ -263,26 +263,23 @@ def read(
         events.result(output, counts, took, info["peak_memory_bytes"], dropped, info["spilled_bytes"],
                       info["estimate"])
     if progress is True:
-        if took >= T_PLAN:
-            events.flush()
         print(graph._read_summary(path, took), file=sys.stderr)
     return graph
 
 
 @contextlib.contextmanager
-def _stopping(events: Progress, resume: str, written: str) -> Iterator[None]:
+def _stopping(events: Progress, resume: str, written: str, stored: str | None = None) -> Iterator[None]:
     """Sends the stop event, and prints the stop block, before a `KeyboardInterrupt`, or
     an exception of the progress function, leaves the call (G-16, G-18, § 5.4); engine
-    errors pass through."""
+    errors pass through. `written` is what exists of the output, or `stored` once the
+    graph's file has the result."""
     try:
         yield
     except _native.NativeError:
         raise
-    except KeyboardInterrupt:
-        events.stopped("interrupt", resume, written)
-        raise
-    except Exception:
-        events.stopped("exception", resume, written)
+    except (KeyboardInterrupt, Exception) as e:
+        reason = "interrupt" if isinstance(e, KeyboardInterrupt) else "exception"
+        events.stopped(reason, resume, stored if stored and events.kept else written)
         raise
 
 
@@ -569,7 +566,8 @@ class Graph(Operations):
         unchanged = f"nothing: {where} is unchanged" if self.file else "nothing: the graph is unchanged"
         began = _clock()
         try:
-            with _stopping(events, f"g.{operation}(…), the same call again", unchanged):
+            with _stopping(events, f"g.{operation}(…), the same call again", unchanged,
+                           f"{operation} kept in {where}"):
                 table, info = native(settings, events)
         except _native.NativeError as e:
             # One `error` event ends the events, whether or not a plan came first (G-16).
@@ -610,7 +608,7 @@ class Graph(Operations):
             else {"path": None, "kind": "none", "bytes": None}
         events.result(output, {"nodes": self.num_nodes, "rows": table.num_rows}, took, peak,
                       estimate=estimate)
-        if progress is True and (events.shown or took >= T_PLAN or cached):
+        if progress is True and (events.long or cached):
             print(_native.phase_line(operation, detail, None if cached else took), end="", file=sys.stderr)
         last = None if kept or cached or not self.file else \
             f"not kept in {self.file.name}: the next call computes it again"

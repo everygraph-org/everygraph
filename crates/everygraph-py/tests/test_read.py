@@ -671,41 +671,25 @@ def test_ctrl_c_is_a_plain_keyboard_interrupt_and_leaves_no_file(tmp_path, monke
 
 
 def test_two_ctrl_c_end_the_process_at_once(tmp_path):
-    import signal
-    import time
-
-    path = write_edges(tmp_path / "big.csv", [(i, (i * 7919) % 50_000) for i in range(100_000)])
+    """C-5. The first is raised in the progress function, with the second already pending:
+    the call takes that one while it holds the first."""
+    path = write_edges(tmp_path / "e.csv", [(1, 2), (2, 3)])
     script = (
-        "import sys, everygraph as eg\n"
+        "import _thread, functools, signal, everygraph as eg\n"
         f"g = eg.read({str(path)!r}, progress=False)\n"
-        "said = []\n"
-        "def ready(event):\n"
-        "    if event['event'] == 'phase' and not said:\n"
-        "        said.append(print('ready', flush=True))\n"
-        "g.pagerank(tol=0, max_iter=10**7, progress=ready)\n"
-        "print('finished', flush=True)\n"
+        # Two calls with no Python code between them, which would take the pending signal.
+        "pending = functools.partial(_thread.interrupt_main)\n"
+        "ctrl_c = functools.partial(signal.default_int_handler, signal.SIGINT, None)\n"
+        "def twice(event):\n"
+        "    if event['event'] == 'phase':\n"
+        "        list(map(functools.partial.__call__, (pending, ctrl_c)))\n"
+        "try:\n"
+        "    g.pagerank(progress=twice)\n"
+        "finally:\n"
+        "    print('went on', flush=True)\n"
     )
-    child = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
-    try:
-        # Said at the engine's first event: the plan event comes before the call runs,
-        # when a signal is a plain `KeyboardInterrupt` that nothing holds.
-        assert child.stdout.readline().strip() == "ready"
-        # The call holds the first signal it takes and ends the process at the second;
-        # two signals that come before the call looks are one (Python's signal flag), so
-        # they are sent until it ends. The bound only catches a process that never ends.
-        deadline = time.monotonic() + 120
-        while True:
-            child.send_signal(signal.SIGINT)
-            try:
-                status = child.wait(timeout=0.2)
-                break
-            except subprocess.TimeoutExpired:
-                if time.monotonic() > deadline:
-                    raise AssertionError("signals did not end the process") from None
-    finally:
-        child.kill()
-    assert status == 130
-    assert "finished" not in child.stdout.read()
+    ran = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert (ran.returncode, ran.stdout, ran.stderr) == (130, "", "")
 
 
 def test_an_exception_of_the_progress_function_stops_the_call(tmp_path):
@@ -1028,29 +1012,13 @@ def test_a_served_read_that_cannot_open_its_file_offers_the_same_read(tmp_path):
     assert out.stat().st_mtime_ns == stamp
 
 
-def test_a_slow_served_read_prints_its_kept_phases_then_its_notice(tmp_path, capsys, monkeypatch):
-    """A read that its graph file serves and that takes `T_PLAN` or more prints what
-    every operation that long prints, in its order: the summary of its input, the line of
-    each phase (here kept), then its notice. A quick one holds the lines back."""
-    from everygraph import _graph
-
+def test_a_served_read_prints_its_input_and_its_notice_only(tmp_path, capsys):
+    """A read that its graph file serves reads no input: it is short (P-3)."""
     path = write_edges(tmp_path / "e.csv", [(1, 2), (2, 3)])
     eg.read(path, out=tmp_path / "e.eg", progress=False)
     capsys.readouterr()
     eg.read(path, out=tmp_path / "e.eg")
-    quick = capsys.readouterr().err.splitlines()
-    assert not any(line.split()[-1:] == ["kept"] for line in quick), quick
-    assert "e.eg is up to date with e.csv: opened, not rebuilt." in quick
-    # The opening takes 6 s by the clock of the read.
-    ticks = iter((100.0, 106.0))
-    monkeypatch.setattr(_graph, "_clock", lambda: next(ticks))
-    eg.read(path, out=tmp_path / "e.eg")
     lines = capsys.readouterr().err.splitlines()
-    phases = ["reading", "identifiers", "building", "checking"]
-    at = [next(i for i, line in enumerate(lines) if line.startswith("  ids       "))]
-    kept = [line for line in lines if line.split()[-1:] == ["kept"]]
-    assert [line.split()[0] for line in kept] == phases, lines
-    at += [lines.index(line) for line in kept]
-    at.append(lines.index("e.eg is up to date with e.csv: opened, not rebuilt."))
-    assert at == sorted(at), lines
+    assert not any(line.split()[-1:] == ["kept"] for line in lines), lines
+    assert lines[-2] == "e.eg is up to date with e.csv: opened, not rebuilt."
     assert lines[-1].startswith("  reopen later: eg.open(")
