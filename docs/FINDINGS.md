@@ -2399,6 +2399,14 @@ request holds the command and its output.
 - **`WHOLE` and `TASK` of the community tables and of the quotient graph, `PIECE` of a wide
   row** (`community/src/table.rs`, `aggregate.rs`, `shared.rs`): 2^18, 2^16 and 2^15
   entries, not measured.
+- **Chunks handed out one at a time** (`core/src/par.rs`), not in rayon's groups of about one
+  a thread. Paired rounds with an A/A arm, 7 operations at 16 and 32 threads on com-livejournal,
+  com-orkut, rmat-20-a570, web-google and roadnet-ca, and at 16 on com-youtube; a difference
+  counts when it is above 3 %, passes a sign test and does both again in 21 new rounds. BFS on
+  com-livejournal takes 0.85 of the time at 16 threads and 0.90 at 32. Triangles take 1.06 and
+  1.05 on rmat-20-a570 and 1.04 on com-orkut at 16 with the kernel of before #1088; with the
+  kernel of #1088 no cell passes (0.996 to 1.012). The cause of neither was measured. No other
+  cell passes; communities are between 0.98 and 1.00.
 - **Bits or a table for the nodes a query has seen** (`query/src/seen.rs`). Bits up to 8
   times the table's memory made 3-hop queries with a limit of 10,000 on orkut 1.12×
   slower (interleaved A/B, the pull request of #90).

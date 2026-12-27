@@ -277,13 +277,15 @@ declares.
    over the sums in any order. It held a list of the candidates before. The distribution is
    the same and the draws are others, so the results of this arm change once.
 
-**Evidence** (exploratory: a loaded host, 2026-12-27). The memory, the hashes, the wide rows
-and the instructions do not depend on the load. The times do, and so does the share of the
-busiest thread: a thread that has no core takes fewer tasks.
+**Evidence** (exploratory, 2026-12-27). The memory, the hashes, the wide rows and the
+instructions do not depend on the load of the host. The times and the share of the busiest
+thread do; they are from paired runs on 8 cores of their own (com-youtube, com-livejournal,
+com-orkut and rmat-20-a570 at 1 and 16 threads) or on a quiet host (the rest).
 
 - *The hashes are the same* as before the change at 1, 4 and 16 threads on ego-facebook,
   com-youtube, web-google, cit-patents, roadnet-ca, com-livejournal, com-orkut and
-  rmat-20-a570, and on the graphs of the determinism grid (`recorded`, in the crate's tests).
+  rmat-20-a570, at 16 on com-friendster, and on the graphs of the determinism grid
+  (`recorded`, in the crate's tests).
 - *What a run declares and holds*, MB: its plan at the start, its plan once the first
   quotient graph is counted, and the peak of the ledger; before is e82b23dbc.
 
@@ -297,16 +299,25 @@ busiest thread: a thread that has no core takes fewer tasks.
   | cit-patents, 1 | not measured | 1,726 | 984 | 563 |
   | roadnet-ca, 16 | 2,321 → 176 | 401 | 217 | 158 |
   | roadnet-ca, 1 | not measured | 366 | 214 | 157 |
+  | com-friendster, 16 | 157,900 → 33,900 | 66,700 | 30,254 | 17,249 |
+  | com-friendster, 1 | 103,900 → not measured | 66,700 | 30,246 | 17,249 |
+
+  com-friendster ran in a budget of 53.2 GB, the default of a host with 64 GB, under a hard
+  limit of that size without swap, and gave the same communities on 1 and on 16 threads. On
+  one, as the product runs it, it is admitted at its checkpoint and takes 985 s and 27.6 GB for
+  the process. On 16 it takes 113 s and 27.7 GB, with a trial build that keeps its threads: the
+  product falls to one thread in this budget, because the bound at the start is above it
+  (#1021).
 
   By holder, declared → held at 16 threads (at one thread they are the same):
 
-  | Holder | com-livejournal | com-orkut | cit-patents | roadnet-ca |
-  |---|---|---|---|---|
-  | Community tables | 21 → 21 | 21 → 21 | 21 → 21 | 21 → 21 |
-  | Level state | 230 → 230 | 178 → 178 | 217 → 217 | 113 → 113 |
-  | Strengths | 32 → 32 | 25 → 25 | 45 → 30 | 16 → 16 |
-  | Quotient graphs, at the start | 1,302 | 3,897 | 974 | 183 |
-  | Quotient graphs, at the count | 480 → 365 | 911 → 759 | 445 → 173 | 53 → 0 |
+  | Holder | com-livejournal | com-orkut | cit-patents | roadnet-ca | com-friendster |
+  |---|---|---|---|---|---|
+  | Community tables | 21 → 21 | 21 → 21 | 21 → 21 | 21 → 21 | 21 → 21 |
+  | Level state | 230 → 230 | 178 → 178 | 217 → 217 | 113 → 113 | 3,800 → 3,795 |
+  | Strengths | 32 → 32 | 25 → 25 | 45 → 30 | 16 → 16 | 525 → 525 |
+  | Quotient graphs, at the start | 1,302 | 3,897 | 974 | 183 | 60,900 |
+  | Quotient graphs, at the count | 480 → 365 | 911 → 759 | 445 → 173 | 53 → 0 | 24,500 → 12,645 |
 
   The quotient graphs are the one holder that is planned at more than twice what it holds.
   At the start nothing but the graph's own size bounds them. At the count the second is taken
@@ -318,57 +329,64 @@ busiest thread: a thread that has no core takes fewer tasks.
   limit of 1 GB without swap, on one thread: a peak of 603 MB in the ledger, 739 MB for the
   process.
 - *The share of the entries read by the rows that find more than `T` keys,* for each quotient
-  graph:
+  graph, `T` = 2^15 as built (the bounds of #316 were for 2^16, where com-orkut has 24.5 % and
+  none, and com-livejournal 4.4 and 3.6 % and none):
 
   | Graph | First | Second | Third |
   |---|---|---|---|
-  | com-orkut | 26.8 % (18 rows) | 1.7 % (1) | none |
+  | com-friendster | 31.1 % (530 rows) | 64.4 % (157) | 36.9 % (11) |
+  | com-orkut | 26.8 % (18) | 1.7 % (1) | none |
   | com-livejournal | 5.0 % (3) | 6.5 % (5) | 17.4 % (3) |
   | rmat-20-a570 | 0.2 % (1) | 4.1 % (8) | none |
   | cit-patents, roadnet-ca, web-google, com-youtube, ego-facebook | none | none | none |
 
-  com-friendster is not counted yet. The rows of more than 2^18 entries that find fewer keys,
-  set aside untried, have besides up to 1.8, 22.1 and 19.9 % of the entries on com-orkut, 0.4
-  and 8.7 % on com-livejournal, and 27.7 % of the third on rmat-20-a570.
+  The rows of more than 2^18 entries that find fewer keys, set aside untried, have besides up
+  to 1.8, 22.1 and 19.9 % of the entries on com-orkut, 0.4 and 8.7 % on com-livejournal, 27.7 %
+  of the third on rmat-20-a570, and 3.3 and 17.4 % of the second and third on com-friendster.
 
 - *The entries of the busiest thread against the mean,* in the pass that builds each of the
-  first three quotient graphs, before → after (medians of 5 runs):
+  first three quotient graphs, before → after (medians of 7 runs):
 
   | Graph, threads | First | Second | Third |
   |---|---|---|---|
-  | web-google, 16 | 5.52 → 1.35 | 3.42 → 1.39 | 5.87 → 1.43 |
-  | web-google, 32 | 7.24 → 1.56 | 6.84 → 1.87 | 11.73 → 2.86 |
-  | com-orkut, 16 | 7.49 → 1.19 | 5.23 → 1.28 | 3.68 → 1.24 |
-  | com-orkut, 32 | 7.55 → 1.36 | 8.34 → 1.87 | 5.92 → 1.65 |
+  | web-google, 16 | 5.52 → 1.22 | 3.42 → 1.40 | 5.87 → 1.43 |
+  | web-google, 32 | 7.24 → 1.36 | 6.84 → 1.86 | 11.73 → 2.86 |
+  | com-orkut, 16 | 7.49 → 1.14 | 5.23 → 1.27 | 3.68 → 1.25 |
+  | com-orkut, 32 | 7.55 → 1.19 | 8.34 → 1.63 | 5.92 → 1.40 |
 
-  Both sides are from before the tasks were handed out one at a time (`par` of
-  `everygraph-core`): rayon handed out about one group of tasks a thread, which is a part of
-  what is left. The small quotient graphs have fewer tasks than threads.
+  com-friendster has 1.07, 1.09 and 1.22 after, at 16 threads (one run). What is left is the
+  size of the tasks: a small quotient graph has few, and the third of web-google gives the
+  same ratio in every run. How the tasks are handed out does not matter here: in rayon's groups,
+  as in this table, or one at a time, as now, the ratios are the same within 0.07.
 - *Time and work* against the tables of before (A) and against a table for each worker that
-  starts small and grows with the keys it finds (B). The times are the median of 15 paired
-  ratios (com-orkut 7) of one interleaved run on a loaded host; the instructions of one
-  thread repeat within 0.1 %:
+  starts small and grows with the keys it finds (B). The times are medians of paired ratios:
+  11 pairs at 16 threads (com-orkut 7, com-friendster 2), 5 at one (com-orkut 3). They are from
+  before the tasks were handed out one at a time, which takes the time of a whole run to
+  between 0.98 and 1.00 (FINDINGS § K).
 
-  | Graph | 16 threads, time: new / A | B / A | 1 thread, instructions: new / A | B / A |
-  |---|---|---|---|---|
-  | ego-facebook | 0.97 | 1.21 | 0.94 | 1.29 |
-  | com-youtube | 1.05 | 1.14 | 0.99 | 1.23 |
-  | web-google | 0.97 | 1.16 | 0.96 | 1.16 |
-  | roadnet-ca | 0.99 | 1.02 | 0.96 | 1.08 |
-  | cit-patents | 0.77 | 1.04 | 0.99 | 1.22 |
-  | com-livejournal | 0.88 | 1.08 | 1.01 | 1.30 |
-  | com-orkut | 0.60 | 1.20 | 1.04 | 1.46 |
-  | rmat-20-a570 | 0.85 | 1.37 | 1.10 | 1.75 |
+  | Graph | 16 threads: new / A | B / A | 1 thread: new / A | B / A | 1 thread, instructions: new / A | B / A |
+  |---|---|---|---|---|---|---|
+  | ego-facebook | 0.96 | 1.21 | 0.89 | 1.24 | 0.94 | 1.29 |
+  | com-youtube | 0.93 | 1.16 | 0.91 | 1.15 | 0.99 | 1.23 |
+  | web-google | 0.89 | 1.09 | 0.88 | 1.11 | 0.96 | 1.16 |
+  | roadnet-ca | 0.99 | 1.02 | 0.91 | 1.05 | 0.96 | 1.08 |
+  | cit-patents | 0.88 | 1.11 | 0.91 | 1.12 | 0.99 | 1.22 |
+  | com-livejournal | 0.85 | 1.12 | 0.90 | 1.14 | 1.01 | 1.30 |
+  | com-orkut | 0.71 | 1.07 | 0.92 | 1.25 | 1.04 | 1.46 |
+  | rmat-20-a570 | 0.69 | 1.37 | 0.95 | 1.53 | 1.10 | 1.75 |
+  | com-friendster | 0.61 | 1.21 | none | none | none | none |
 
-  com-youtube gave 0.99 in another run of 25 pairs. Two things cost instructions on one
-  thread. A row that the count keeps is written twice, encoded and then into the arrays: on
-  rmat-20-a570, a graph with hardly any communities (modularity 0.08), the first two quotient
-  graphs keep 97 and 75 % of the graph's entries, and this takes 6.7 of 30.2 G instructions.
-  A wide row is summed twice, in the worker's table and in the shared array: 6.8 of 150 G on
-  com-orkut, 0.7 on rmat-20-a570. Whole runs of the command line on the stored graphs take
-  between 0.94 and 1.05 of the instructions of before on nine graphs of the validation
-  matrix: 0.99 on rmat-20-a570, and the most on ldbc-graph500-22 (1.05, modularity 0.07) and
-  rmat-20-a450 (1.03, modularity 0.12).
+  Two things cost instructions on one thread. A row that the count keeps is written twice,
+  encoded and then into the arrays: on rmat-20-a570, a graph with hardly any communities
+  (modularity 0.08), the first two quotient graphs keep 97 and 75 % of the graph's entries,
+  and this takes 6.7 of 30.2 G instructions. A wide row is summed twice, in the worker's
+  table and in the shared array: 6.8 of 150 G on com-orkut, 0.7 on rmat-20-a570. Whole runs of
+  the command line on the stored graphs take between 0.94 and 1.05 of the instructions of
+  before on nine graphs of the validation matrix: 0.99 on rmat-20-a570, and the most on
+  ldbc-graph500-22 (1.05, modularity 0.07) and rmat-20-a450 (1.03, modularity 0.12).
+- *With no budget* the kept rows take memory too: on com-friendster, on raw lists at 16
+  threads, the ledger's peak is 27.7 GB, against 32.5 to 33.9 of A and 25.3 of B. In the
+  budget above it is 17.2 GB.
 
 - *`T` is flat from 2^15 keys up,* and slower below on the graphs whose rows are wide (16
   threads, median of 5 to 7 paired ratios against 2^15 keys; "none" was not run):
@@ -386,14 +404,15 @@ busiest thread: a thread that has no core takes fewer tasks.
   | ldbc-graph500-22 | none | 1.94 | 1.43 | 1.04 | 0.85 |
   | path-1m | none | 1.12 | 0.86 | 0.94 | 0.91 |
 
-  A single ratio of a loaded host moves by 0.2 and more: the ratio of the shortest times of
-  com-livejournal at 2^16 keys is 0.87, where the median of the pairs is 1.48.
+  These are from a loaded host, where a single ratio moves by 0.2 and more: the ratio of the
+  shortest times of com-livejournal at 2^16 keys is 0.87, where the median of the pairs is
+  1.48.
 
 **Rejected.** *A table that grows with the keys it finds, with no second phase* (B above): it
-is less code, but a worker still holds the largest row it meets, so the peak grows with the
-threads and that row is one task. *One large table that a worker waits for:* it builds the
-wide rows one after another, and on com-orkut they are 27 % of the first quotient graph's
-entries.
+is less code, but it is slower than A on every graph, a worker still holds the largest row it
+meets, and that row is one task. *One large table that a worker waits for:* it builds the wide
+rows one after another, and they are 27 % of the first quotient graph's entries on com-orkut
+and 64 % of the second's on com-friendster.
 
 **Consequences.**
 

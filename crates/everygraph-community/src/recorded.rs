@@ -71,19 +71,22 @@ pub(crate) fn cliques(sizes: &[u32], out: u32, seed: u64) -> Csr {
     symmetric(n, pairs)
 }
 
-/// The graphs, by name.
-fn graphs() -> Vec<(String, Csr)> {
-    let corpus = entries(Tier::Ci).into_iter();
+/// The graphs, by name: each is made when its turn comes, and one is held at a time.
+fn graphs() -> impl Iterator<Item = (String, Csr)> {
     let step = if cfg!(debug_assertions) { 7 } else { 1 };
-    let mut all: Vec<_> = corpus
+    let corpus = entries(Tier::Ci)
+        .into_iter()
         .step_by(step)
-        .map(|e| (e.graph.name.clone(), lists(&Projection::new(&e.graph))))
-        .collect();
-    all.push(("hubs".into(), hubs(3, 36_000)));
-    all.push(("cliques".into(), cliques(&[700, 90, 80, 70, 40, 30], 3, 5)));
-    let blocks: Vec<u32> = (0..3000).map(|b| 3 + b % 23).collect();
-    all.push(("blocks".into(), cliques(&blocks, 2, 9)));
-    all
+        .map(|e| (e.graph.name.clone(), lists(&Projection::new(&e.graph))));
+    let made: [(&str, fn() -> Csr); 3] = [
+        ("hubs", || hubs(3, 36_000)),
+        ("cliques", || cliques(&[700, 90, 80, 70, 40, 30], 3, 5)),
+        ("blocks", || {
+            let blocks: Vec<u32> = (0..3000).map(|b| 3 + b % 23).collect();
+            cliques(&blocks, 2, 9)
+        }),
+    ];
+    corpus.chain(made.into_iter().map(|(name, make)| (name.into(), make())))
 }
 
 /// FNV-1a over 64-bit words.
