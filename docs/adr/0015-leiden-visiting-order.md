@@ -262,8 +262,12 @@ declares.
    a task (`TASK`), at most 2^12 tasks. A row lists its targets in the order its members'
    lists first name them, as before: the array keeps the first place that named each key.
 3. *One pass, or two.* The rows are counted before the arrays are made. The count keeps them,
-   encoded, where the budget has room for them, and the arrays are decoded from them; where
-   it has not, the rows are built again. The quotient graph is the same array.
+   encoded, while the budget has room for them and for the arrays that they go to, and the
+   arrays are decoded from them. At the first task whose rows have no room, it drops them
+   and only counts from there on, and the rows are built again. The quotient graph is the
+   same array. For the first quotient graph the room is the bound of the plan, so it is
+   built in one pass where the budget holds that bound. For the later ones it is what the
+   checkpoint counted: two graphs as large as the first, of which one is being read.
 4. *The weights of a quotient graph take 4 bytes* where those of the graph add up to less
    than 2^32: every graph without weights of fewer than about 2^32 entries.
 5. *The entry counts what it holds.* Its strengths, its membership, its level state and its

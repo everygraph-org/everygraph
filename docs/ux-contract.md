@@ -892,7 +892,9 @@ its last line says that nothing happened to the user's files.
   identifiers), a boundary between passes. It is not a point of resumption (§ 5.1).
   Until its checkpoint a run holds every holder at its upper bound, except the holders
   of the operation that are not exact, at their least: it reserves none of them before
-  its checkpoint. From its checkpoint on it holds the plan of what it counted, and the
+  its checkpoint. A run whose budget holds its upper bound may keep, inside that bound,
+  what its counting pass made for the pass after it; a refusal at the checkpoint gives
+  that back too. From its checkpoint on it holds the plan of what it counted, and the
   rest of its budget is free for other calls of the process. An operation without a
   checkpoint holds its upper bound
   from the start, so every refusal of it for memory by its plan comes before any work.

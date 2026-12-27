@@ -398,10 +398,9 @@ A run that streamed shows the bytes it read, the read rate and the compute per b
 
 ## 7. Leiden (experimental)
 
-When this was drawn, Leiden's entry declared every holder as an upper bound from the
-counts, and a run reserved a tenth to a sixth of it on lj and orkut. The same form shows
-that. The entry now counts all but the quotient graphs exactly, so its plan has no note;
-an experimental operation whose holders are all upper bounds still has it:
+An experimental operation whose entry declares each holder as an upper bound with no known
+least says so in a note. The example draws `communities` with such an entry. The entry that
+it has counts every holder but the quotient graphs exactly, so its plan has no note:
 
 ```diff
  >>> g.explain("communities")
