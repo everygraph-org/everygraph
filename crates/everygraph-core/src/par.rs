@@ -16,6 +16,10 @@
 //!   first chunk first. Folding that vector on the calling thread gives the same answer
 //!   everywhere, including for floating-point sums (DESIGN D14).
 //!
+//! With threads, the chunks are handed out one at a time (OpenMP calls it `dynamic, 1`): no
+//! chunk waits behind a long one while a thread has nothing to do. Rayon by itself stops
+//! cutting at about one group of chunks a thread, and the chunks of a group run in line.
+//!
 //! # Choosing the grain
 //!
 //! **A grain is a function of the data, never of the machine.** Derive it from the
@@ -341,7 +345,8 @@ where
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        (0..chunks).into_par_iter().for_each(call);
+        let chunks = (0..chunks).into_par_iter().with_max_len(1);
+        chunks.for_each(call);
     }
     #[cfg(not(feature = "parallel"))]
     {
@@ -370,7 +375,8 @@ where
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        (0..chunks).into_par_iter().map(call).collect()
+        let chunks = (0..chunks).into_par_iter().with_max_len(1);
+        chunks.map(call).collect()
     }
     #[cfg(not(feature = "parallel"))]
     {
@@ -396,7 +402,8 @@ where
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        data.par_chunks_mut(grain.get()).enumerate().for_each(call);
+        let chunks = data.par_chunks_mut(grain.get()).enumerate();
+        chunks.with_max_len(1).for_each(call);
     }
     #[cfg(not(feature = "parallel"))]
     {

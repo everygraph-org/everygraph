@@ -341,8 +341,9 @@ busiest thread: a thread that has no core takes fewer tasks.
   | com-orkut, 16 | 7.49 → 1.19 | 5.23 → 1.28 | 3.68 → 1.24 |
   | com-orkut, 32 | 7.55 → 1.36 | 8.34 → 1.87 | 5.92 → 1.65 |
 
-  What is left: rayon hands out about one piece a thread, and the smallest graphs have fewer
-  tasks than threads.
+  Both sides are from before the tasks were handed out one at a time (`par` of
+  `everygraph-core`): rayon handed out about one group of tasks a thread, which is a part of
+  what is left. The small quotient graphs have fewer tasks than threads.
 - *Time and work* against the tables of before (A) and against a table for each worker that
   starts small and grows with the keys it finds (B). The times are the median of 15 paired
   ratios (com-orkut 7) of one interleaved run on a loaded host; the instructions of one
