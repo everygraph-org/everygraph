@@ -148,8 +148,8 @@ pub fn delta<S: Source>(plan: &EdgeMap<'_, '_, S>, costs: &[f64]) -> f64 {
 ///
 /// From the plan's source, or the state does not fit in the budget: 8 bytes per node,
 /// the frontier's two node sets and the [`Buckets`]' 33, all made before the search. A
-/// worker's fusion queue ([`FUSE`] nodes, with a distance each) is reserved too, and left
-/// out when it does not fit. A node set keeps the list of its tasks once a pass cuts it, and any of the 35
+/// worker's queue takes 16 bytes a node, for [`FUSE`] nodes or the next power of two above
+/// the graph's. A node set keeps the list of its tasks once a pass cuts it, and any of the 35
 /// may (`edge_map::set_tasks_bytes::<()>(n, 35)`, which also counts the values of a
 /// round's tasks); a round's list of long lists is reserved as it runs
 /// (`Counts::long_lists`);
@@ -189,6 +189,8 @@ pub fn sssp<'g, S: Source>(
         let k = bucket(dist[v].load(Relaxed), per_width);
         done.is_none_or(|d| k > d).then_some(k)
     };
+    // A small graph has no more nodes to join than its own.
+    let room = FUSE.min(usize_of(n).next_power_of_two());
     while let Some(k) = buckets.pop(|v| key(v, done), &mut frontier)? {
         frontier.rounds(|now, next| {
             rounds += 1;
@@ -206,8 +208,11 @@ pub fn sssp<'g, S: Source>(
             out.push_set(
                 now,
                 most,
-                || Queue::new(next, memory),
+                || Queue::new(next, room),
                 |(): &mut (), row, w| {
+                    if let Err(e) = w.scratch.reserve(memory) {
+                        return ControlFlow::Break(e);
+                    }
                     step.relax(row, w.scratch);
                     if w.scratch.waiting() < batch {
                         return ControlFlow::Continue(());
@@ -250,36 +255,42 @@ fn bucket(bits: u64, per_width: f64) -> u32 {
     k
 }
 
-/// A worker's queue of bucket fusion, for one round: it takes [`FUSE`] nodes in all. Those
+/// A worker's queue of bucket fusion, for one round: it takes `room` nodes in all. Those
 /// that still wait when it is dropped, at the end of the round, go to the next one.
 struct Queue<'a, 'g> {
-    /// All it took, with the bits of the distance that each was lowered to.
+    /// All it took, with the bits of the distance that each was lowered to. It grows by
+    /// doubling, up to `room`, a power of two.
     nodes: Vec<(Node<'g>, u64)>,
     /// How many of them were relaxed or skipped.
     done: usize,
-    /// Nodes it may take: [`FUSE`], while its reservation is held.
     room: usize,
     next: &'a NodeSet<'g>,
-    _held: Option<Reservation>,
+    held: Option<Reservation>,
 }
 
 impl<'a, 'g> Queue<'a, 'g> {
-    /// What it holds full: it grows by doubling.
-    const BYTES: u64 = (FUSE.next_power_of_two() * size_of::<(Node<'_>, u64)>()) as u64;
-
-    /// An empty queue. A worker whose queue does not fit in the budget relaxes without
-    /// one: fusion changes the order of the relaxations, never the result.
-    fn new(next: &'a NodeSet<'g>, memory: &Memory) -> Self {
-        let held = memory
-            .reserve("sssp fusion queue", MemoryKind::Anonymous, Self::BYTES)
-            .ok();
+    fn new(next: &'a NodeSet<'g>, room: usize) -> Self {
         Self {
             nodes: Vec::new(),
             done: 0,
-            room: if held.is_some() { FUSE } else { 0 },
+            room,
             next,
-            _held: held,
+            held: None,
         }
+    }
+
+    /// Reserves what it holds full, once: before the first node that it takes.
+    ///
+    /// # Errors
+    ///
+    /// It does not fit in the budget.
+    fn reserve(&mut self, memory: &Memory) -> Result<(), Error> {
+        if self.held.is_none() {
+            let bytes = self.room * size_of::<(Node<'_>, u64)>();
+            let kind = MemoryKind::Anonymous;
+            self.held = Some(memory.reserve("sssp queue", kind, bytes as u64)?);
+        }
+        Ok(())
     }
 
     /// The nodes that wait.
@@ -364,20 +375,24 @@ mod tests {
     use super::*;
     use crate::edge_map::{Raw, Settings};
 
-    /// A queue that does not fit takes no node; one that fits is in the ledger. What still
-    /// waits in it goes to the next round.
+    /// A queue is in the ledger from its first node on, or refused. What still waits in it
+    /// at the end goes to the next round.
     #[test]
-    fn a_queue_is_reserved_or_takes_nothing() {
+    fn a_queue_is_reserved_and_leaves_its_nodes_to_the_next_round() {
         let csr = Raw::new(&[0, 0, 0], &[]).unwrap();
         EdgeMap::with(&csr, &Memory::unlimited(), Settings::default(), |plan| {
             let next = plan.node_set(&Memory::unlimited()).unwrap();
-            let none = Memory::from(Arc::new(Budget::new(0)));
-            assert_eq!(Queue::new(&next, &none).room, 0);
-            let budget = Arc::new(Budget::new(u64::MAX));
+            let bytes = 16 * FUSE as u64;
+            let short = Memory::from(Arc::new(Budget::new(bytes - 1)));
+            let e = Queue::new(&next, FUSE).reserve(&short).unwrap_err();
+            assert!(matches!(e, Error::Memory(_)), "{e}");
+            let budget = Arc::new(Budget::new(bytes));
             let memory = Memory::from(Arc::clone(&budget));
-            let mut queue = Queue::new(&next, &memory);
-            assert_eq!(queue.room, FUSE);
-            assert_eq!(budget.used(), Queue::BYTES);
+            let mut queue = Queue::new(&next, FUSE);
+            for _ in 0..2 {
+                queue.reserve(&memory).unwrap();
+                assert_eq!(budget.used(), bytes);
+            }
             let [node, other] = [0, 1].map(|v| plan.node(v).unwrap());
             queue.nodes.extend([(node, 0), (other, 0)]);
             assert_eq!(queue.pop(), Some((node, 0)));
@@ -464,7 +479,7 @@ mod tests {
                 list: &list,
                 first_entry: 0,
             };
-            let mut queue = Queue::new(&next, &memory);
+            let mut queue = Queue::new(&next, FUSE);
             step.relax(row, &mut queue);
             assert_eq!(queue.nodes, [(plan.node(1).unwrap(), 0.0_f64.to_bits())]);
             assert!(next.contains(plan.node(2).unwrap()));

@@ -2388,6 +2388,20 @@ request holds the command and its output.
 - **`LONG` of k-core** (`kernels/src/kcore.rs`). On twitter-sym a limit of 1,024 entries
   gave 11,741 subrounds against 2,185 without one, and a slower peel than 16 parts
   (counters and an interleaved A/B, PR #291).
+- **`FUSE` and `BATCH` of SSSP** (`kernels/src/sssp.rs`), 1 thread, raw arrays. Joined
+  without a bound, the rounds of dblp-author-paper relax 395 M entries for 216 M, since one
+  round holds most of the graph; with 4,096 nodes a worker, 209 M. Rounds before and after:
+  roadnet-ca 715 → 431 (238 on 16 threads), usa-road-d-usa 7,944 → 4,629, web-google
+  170 → 157 (152), com-livejournal 247 → 235. A worker that relaxes a node at once and not
+  in groups of 64 takes 6 % more instructions on roadnet-ca (counts, PR #1088).
+- **No pass for the marks of `Buckets`** (`kernels/src/edge_map/buckets.rs`). A node put in
+  its bucket as its key changes gives SSSP 2 to 10 % fewer instructions than marks that the
+  next `pop` applies: roadnet-ca, web-google, rmat-20-a570 (PR #1088).
+- **No pass for the loops in k-core** (`kernels/src/kcore.rs`). Without the pass over the
+  lists, on the compressed file: 9 % fewer instructions on roadnet-ca, 10 % on web-google,
+  15 % on rmat-20-a570. A peel that takes any graph as one without loops, and goes back when
+  it meets one, was tried: with one loop in the last round of roadnet-ca it took 78 % more.
+  Hence the record of the file chooses (PR #1088).
 - **`RUN_ENTRIES` of a frontier run** (`kernels/src/edge_map/mod.rs`): `frontier` on
   orkut, 300 nodes per call (PR #291).
 - **`TASK_WORDS` of a node set** (`kernels/src/edge_map/node.rs`): 32. One round of BFS

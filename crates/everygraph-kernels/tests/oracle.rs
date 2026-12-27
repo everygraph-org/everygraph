@@ -467,7 +467,8 @@ fn unregistered<S: Source>(
                 weighted: false,
                 workers: config.threads as u64,
             };
-            let queues = counts.workers * (FUSE.next_power_of_two() * 16) as u64;
+            let room = FUSE.min((p.n as usize).next_power_of_two());
+            let queues = counts.workers * 16 * room as u64;
             let sets = Buckets::NODE_SETS + 2;
             let declared = 8 * u64::from(p.n)
                 + sets * counts.node_set()

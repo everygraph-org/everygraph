@@ -278,14 +278,18 @@ fn time_plan<S: Source>(
                 (hash, summary)
             }
             "kcore" => {
+                let before = plan.work().entries;
                 let core = kcore(plan, a.contains_key("loopless"), memory).expect("kcore");
                 secs.push(t.elapsed().as_secs_f64());
+                let entries = plan.work().entries - before;
                 let core: Vec<u32> = core.iter().copied().collect();
                 let max = core.iter().copied().max().unwrap_or(0);
                 let sum: u64 = core.iter().map(|&c| u64::from(c)).sum();
                 (
                     fnv(core.iter().map(|&c| u64::from(c))),
-                    format!("{{\"max_core\": {max}, \"coreness_sum\": {sum}}}"),
+                    format!(
+                        "{{\"max_core\": {max}, \"coreness_sum\": {sum}, \"entries_read\": {entries}}}"
+                    ),
                 )
             }
             other => panic!("unknown --kernel {other}"),
