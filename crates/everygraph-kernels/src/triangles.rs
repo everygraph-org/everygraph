@@ -280,12 +280,7 @@ fn orient<'s, 'g, S: Source>(
     let mut starts = NodeArray::try_from_fn(memory, "triangle chunk ends", ends.len(), |_| 0)?;
     let starts = one_segment_mut(&mut starts)?;
     for i in 1..ends.len() {
-        let chunk = if ends[i] > ends[i - 1] {
-            at[ix(ends[i])]
-        } else {
-            0
-        };
-        starts[i] = starts[i - 1] + chunk;
+        starts[i] = starts[i - 1] + at[ix(ends[i])];
     }
     par::for_each_range_mut(&mut at[1..], ends, NonZeroUsize::MIN, |i, chunk| {
         for x in chunk {

@@ -296,8 +296,7 @@ impl<'a, 'g> Queue<'a, 'g> {
     /// Adds `v`, lowered to the distance of these `bits`, if there is room and `fits` is
     /// true, which is asked last; else `v` goes to the next round.
     ///
-    /// Inlined, as [`Step::relax`] is: a call for each node lowered takes 3 % more
-    /// instructions (FINDINGS § K).
+    /// Inlined, as [`Step::relax`] is: it runs for each node lowered (FINDINGS § K).
     #[inline(always)]
     fn push(&mut self, v: Node<'g>, bits: u64, fits: impl FnOnce() -> bool) {
         match self.nodes.get_mut(self.taken) {
@@ -386,8 +385,9 @@ mod tests {
     use super::*;
     use crate::edge_map::{Raw, Settings};
 
-    /// The queues take at most 4 bytes a node. A queue takes the nodes that it has room for, and gives them out in their
-    /// order; the others, and those that wait at the end, go to the next round.
+    /// The queues take at most 4 bytes a node. A queue takes the nodes that it has room for,
+    /// and gives them out in their order; the others, and those that wait at the end, go to
+    /// the next round.
     #[test]
     fn the_queues_are_reserved_and_leave_nodes_to_the_next_round() {
         let bytes = |n| (QUEUES * queue_room(n) * size_of::<(Node<'_>, u64)>()) as u64;
@@ -418,43 +418,59 @@ mod tests {
         });
     }
 
-    /// 3,000 chains of 200 nodes from one node, in one bucket, take a round per step without
-    /// the queues, each of more than [`SMALL`] nodes. With them, a round takes nodes of the
-    /// chains besides its own, as many as a queue has room for at the least.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "safe code; Miri checks the unsafe code, which the framework tests reach"
-    )]
-    fn rounds_of_many_nodes_are_joined() {
-        const CHAINS: u32 = 3000;
-        const LENGTH: u32 = 200;
-        let n = 1 + CHAINS * LENGTH;
+    /// The most rounds, at 1 and 4 threads, of a search of `chains` chains of `length` nodes
+    /// from one node, in one bucket: without the queues, a round for each step of the chains.
+    fn rounds_of_chains(chains: u32, length: u32) -> u64 {
+        let n = 1 + chains * length;
         // Node 0, then the first node of each chain, then the second of each, and so on.
-        let mut targets: Vec<u32> = (1..=CHAINS).collect();
-        let mut offsets = vec![0, u64::from(CHAINS)];
+        let mut targets: Vec<u32> = (1..=chains).collect();
+        let mut offsets = vec![0, u64::from(chains)];
         for v in 1..n {
-            targets.extend((v + CHAINS < n).then_some(v + CHAINS));
+            targets.extend((v + chains < n).then_some(v + chains));
             offsets.push(targets.len() as u64);
         }
         let csr = Raw::new(&offsets, &targets).unwrap();
         let costs: Vec<f64> = targets.iter().map(|_| 1.0).collect();
         let costs = Weights::check(&costs).unwrap();
         let memory = Memory::unlimited();
-        for threads in [1, 4] {
+        let run = |threads| {
             par::with_threads(NonZeroUsize::new(threads).unwrap(), || {
                 EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
                     let p = Sssp { delta: Some(1e6) };
                     let d = sssp(&plan, costs, 0, &p, &memory).unwrap();
-                    assert_eq!(d.get(n - 1), Some(f64::from(LENGTH)));
                     let wrong =
-                        (1..n).filter(|v| d.get(*v) != Some(f64::from((v - 1) / CHAINS + 1)));
+                        (1..n).filter(|v| d.get(*v) != Some(f64::from((v - 1) / chains + 1)));
                     assert_eq!(wrong.count(), 0);
-                    assert!(d.rounds < 180, "{} rounds, {threads} threads", d.rounds);
-                });
+                    d.rounds
+                })
             })
-            .unwrap();
-        }
+            .unwrap()
+        };
+        run(1).max(run(4))
+    }
+
+    /// Rounds of one node: a path. Each takes besides its own node as many as a queue has
+    /// room for, 19 on 5,000 nodes.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "safe code; Miri checks the unsafe code, which the framework tests reach"
+    )]
+    fn rounds_of_few_nodes_are_joined() {
+        let rounds = rounds_of_chains(1, 4999);
+        assert!(rounds < 500, "{rounds} rounds");
+    }
+
+    /// Rounds of more than [`SMALL`] nodes take nodes besides their own too, as many as a
+    /// queue has room for at the least.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "safe code; Miri checks the unsafe code, which the framework tests reach"
+    )]
+    fn rounds_of_many_nodes_are_joined() {
+        let rounds = rounds_of_chains(3000, 200);
+        assert!(rounds < 180, "{rounds} rounds");
     }
 
     /// Node 0 lowers a node of a short list and a node of a list the driver cuts into
