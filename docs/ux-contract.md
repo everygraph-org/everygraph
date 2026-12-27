@@ -1976,6 +1976,14 @@ When the last phase finishes, the result block follows after one empty line:
   next: everygraph map transfers.eg
 ```
 
+- **G-23** `left out:` follows the `✓` line of an `export` when the graph has something that
+  the file does not hold. `dropped` is what a read left out of its input; `left out` is what
+  is still in the graph. In this order, joined by ` · `: `columns amount, when` (`column
+  amount` for one), the weight and the time declared at the read; `N nodes without an edge`,
+  which a file of edges cannot hold; and `N repeated rows`, those that `duplicates="sum"`
+  merged into their pair or that `--topology-only` writes once. The file document has them
+  always, as `left_out` (§ 4.7).
+
 - **G-22** What the read changed or cannot show follows, a line each, only when its count
   is not 0 (D7 of `design/preview/own-data.md`). Nothing is refused for it.
 
@@ -2450,6 +2458,16 @@ The continued ingest of § 5.4, with `--json`:
     "dropped": {
       "type": "object",
       "additionalProperties": {"$ref": "#/$defs/count"}
+    },
+    "left_out": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["columns", "nodes", "rows"],
+      "properties": {
+        "columns": {"type": "array", "items": {"type": "string"}},
+        "nodes": {"$ref": "#/$defs/count"},
+        "rows": {"$ref": "#/$defs/count"}
+      }
     },
     "kept": {"type": "array", "items": {"type": "string"}},
     "elapsed_seconds": {"type": "number", "minimum": 0},

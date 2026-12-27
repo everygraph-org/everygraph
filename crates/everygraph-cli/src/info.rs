@@ -349,7 +349,8 @@ impl Info<'_> {
             }
             let _ = writeln!(t, "    {label:<width$}{}", facts.join(dot));
         }
-        if reclaimable > 0 {
+        // A copy of the whole file is worth it from a fifth of it.
+        if reclaimable > 0 && reclaimable.saturating_mul(5) >= file.source().len() {
             let next = command("compact", &self.path.display().to_string(), &[]);
             let _ = write!(t, "\n  next: {}\n", style.bold(&next));
         }

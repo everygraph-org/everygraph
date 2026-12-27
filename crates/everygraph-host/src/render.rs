@@ -273,6 +273,8 @@ pub struct MadeReport {
     pub seconds: f64,
     /// What was dropped, each with its count.
     pub dropped: Vec<String>,
+    /// What of a graph is not in the file made from it.
+    pub left_out: Vec<String>,
     /// What the read changed or cannot show (D7 of `design/preview/own-data.md`), a line
     /// each.
     pub notes: Vec<String>,
@@ -299,6 +301,21 @@ pub fn dropped(rejected: u64, self_loops: u64, duplicates: u64) -> Vec<String> {
     (kinds.into_iter().filter(|&(n, ..)| n > 0))
         .map(|(n, one, many)| counted(n, one, many))
         .collect()
+}
+
+/// What of a graph an export of its edges does not hold: the names of its `columns`, how
+/// many of its `nodes` have no edge, and how many of its `rows` repeat a pair.
+#[must_use]
+pub fn left_out(columns: &[&str], nodes: u64, rows: u64) -> Vec<String> {
+    let names: Vec<String> = columns.iter().map(|name| printable(name)).collect();
+    let named = match names.len() {
+        0 => None,
+        1 => Some(format!("column {}", names[0])),
+        _ => Some(format!("columns {}", names.join(", "))),
+    };
+    let nodes = (nodes > 0).then(|| format!("{} without an edge", counted(nodes, "node", "nodes")));
+    let rows = (rows > 0).then(|| counted(rows, "repeated row", "repeated rows"));
+    named.into_iter().chain(nodes).chain(rows).collect()
 }
 
 /// What the build of `report` left out of the graph, each with its count, and what it read
@@ -859,6 +876,10 @@ fn made_text(out: &mut String, made: &MadeReport, surface: Surface, style: Style
     out.push('\n');
     if !made.dropped.is_empty() {
         let _ = writeln!(out, "  dropped: {}", made.dropped.join(dot));
+    }
+    if !made.left_out.is_empty() {
+        let line = format!("left out: {}", made.left_out.join(dot));
+        let _ = writeln!(out, "{}", wrap_clauses("  ", 4, &line, width));
     }
     if made.merged > 0 {
         let merged = counted(made.merged, "duplicate", "duplicates");

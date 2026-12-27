@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use crate::support::{dir, document, run, stderr, stdout};
+use crate::support::{dir, document, run, schema, stderr, stdout};
 
 /// Runs `args`, which succeed, and returns what they printed as a document.
 fn ok(dir: &Path, args: &[&str]) -> serde_json::Value {
@@ -192,4 +192,68 @@ fn an_export_of_names_that_are_not_utf_8_is_refused() {
         assert!(said.ends_with("Nothing was changed.\n"), "{said}");
         assert!(!dir.join(name).exists());
     }
+}
+
+/// An export says what of the graph is not in the file, in the text and in its document: the
+/// declared columns, the nodes whose only row was a loop, and the rows of a pair that is
+/// written once. A node that is only a target is in the file.
+#[test]
+fn an_export_says_what_is_not_in_the_file() {
+    let text = "from,to,amount,when\na,b,1,10\na,b,2,11\na,b,3,12\nb,a,1,13\nc,c,1,14\nd,d,1,15\nb,e,1,16\n";
+    let columns = ["--weight", "amount", "--time", "when"];
+    // The options of the ingest and of the export, and the rows written and left out.
+    let cases: [(&[&str], &[&str], u64, u64); 6] = [
+        (&["--directed"], &[], 5, 0),
+        (&["--directed"], &["--topology-only"], 3, 2),
+        (&["--directed", "--duplicates", "sum"], &[], 3, 2),
+        (
+            &["--directed", "--duplicates", "sum"],
+            &["--topology-only"],
+            3,
+            2,
+        ),
+        (&["--undirected"], &["--topology-only"], 2, 3),
+        (&["--undirected", "--duplicates", "sum"], &[], 2, 3),
+    ];
+    for (i, (ingest, export, written, repeated)) in cases.into_iter().enumerate() {
+        let dir = dir("export", &format!("left-out-{i}"));
+        fs::write(dir.join("in.csv"), text).unwrap();
+        let read = ["ingest", "in.csv", "--out", "g.eg"];
+        ok(&dir, &[&read[..], &columns, ingest].concat());
+        let args = [&["export", "g.eg", "--out", "e.csv", "--overwrite"], export].concat();
+        let made = ok(&dir, &args);
+        schema::check("file", &made).unwrap();
+        assert_eq!(made["counts"]["rows"], written, "{made}");
+        assert_eq!(made["dropped"], serde_json::json!({}));
+        assert_eq!(
+            made["left_out"],
+            serde_json::json!({"columns": ["amount", "when"], "nodes": 2, "rows": repeated}),
+            "{ingest:?} {export:?}"
+        );
+        let rows = if repeated > 0 {
+            format!(" | {repeated} repeated rows")
+        } else {
+            String::new()
+        };
+        let line = format!("  left out: columns amount, when | 2 nodes without an edge{rows}\n");
+        let said = stderr(&run(&dir, &args));
+        assert!(said.contains(&line), "{said}");
+    }
+    // One of each, and nothing.
+    let dir = dir("export", "left-out-one");
+    fs::write(dir.join("one.csv"), "from,to,w\na,b,1\na,b,2\nc,c,3\n").unwrap();
+    ok(&dir, &["ingest", "one.csv", "--weight", "w"]);
+    let one = run(
+        &dir,
+        &["export", "one.eg", "--out", "e.csv", "--topology-only"],
+    );
+    let line = "  left out: column w | 1 node without an edge | 1 repeated row\n";
+    assert!(stderr(&one).contains(line), "{}", stderr(&one));
+    fs::write(dir.join("all.csv"), "from,to\na,b\na,b\nb,c\n").unwrap();
+    ok(&dir, &["ingest", "all.csv"]);
+    let all = ["export", "all.eg", "--out", "a.csv", "--overwrite"];
+    let none = serde_json::json!({"columns": [], "nodes": 0, "rows": 0});
+    assert_eq!(ok(&dir, &all)["left_out"], none);
+    let said = stderr(&run(&dir, &all));
+    assert!(!said.contains("left out"), "{said}");
 }

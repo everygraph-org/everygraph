@@ -86,8 +86,6 @@ g.eg | 131 kB | created <date> from g.txt
     components  <kept> | 3 components | <time> | <date> | <age>
     kcore       <kept> | largest core 2 | <time> | <date> | <age>
     pagerank    <kept> | 76 iterations | <time> | <date> | <age>
-
-  next: everygraph compact g.eg
 $ echo $?
 0
 ```
@@ -96,6 +94,7 @@ $ echo $?
 $ everygraph export g.eg --out edges.csv --topology-only
 The output is not anonymized: structure alone can identify people.
 ok edges.csv | 38 B | 6 edges | <time>
+  left out: 1 node without an edge
   next: everygraph ingest edges.csv --undirected
 $ echo $?
 0
@@ -175,8 +174,6 @@ w.eg | 115 kB | created <date> from w.csv
 
   computed so far
     pagerank (weight pairs)  <kept> | 38 iterations | <time> | <date> | <age>
-
-  next: everygraph compact w.eg
 $ echo $?
 0
 ```
@@ -204,8 +201,6 @@ w.eg | 139 kB | created <date> from w.csv
   computed so far
     pagerank                 <kept> | 47 iterations | <time> | <date> | <age>
     pagerank (weight pairs)  <kept> | 38 iterations | <time> | <date> | <age>
-
-  next: everygraph compact w.eg
 $ echo $?
 0
 ```

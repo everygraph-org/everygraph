@@ -16,8 +16,9 @@ use std::time::Instant;
 
 use everygraph_core::{InsufficientBudget, Memory, MemoryKind, NodeId, Reservation, widen};
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, Batch, FormatError, SLACK};
+use everygraph_format::container::{Provenance, Section};
 use everygraph_host::message;
-use everygraph_host::render::MadeReport;
+use everygraph_host::render::{MadeReport, left_out};
 use everygraph_host::text::command;
 use everygraph_ingest::build::PROVENANCE;
 use everygraph_ingest::graph::{Graph, OpenError};
@@ -103,18 +104,13 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let limits = (budget, machine.total());
     let graph = graph::open(path, &memory, limits)?;
     let nodes = Nodes::new(graph::dictionary(&graph, path, &memory, limits)?);
-    names_are_text(&graph, &nodes, path)?;
-    let left_out = graph.edge_columns();
+    let record = (graph.container().read_provenance(PROVENANCE))
+        .map_err(|e| graph::container_error(path, &e))?;
+    names_are_text(&graph, &nodes, &record, path)?;
     if topology {
         let _ = writeln!(
             io::stderr(),
             "The output is not anonymized: structure alone can identify people."
-        );
-    } else if !left_out.is_empty() {
-        let _ = writeln!(
-            io::stderr(),
-            "Not exported: the edge columns {}. The output holds source and target only.",
-            left_out.join(", ")
         );
     }
     let data = graph.data().map_err(|e| graph::container_error(path, &e))?;
@@ -156,15 +152,21 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     })?;
     lines.done("writing", &counted(rows, "row", "rows"));
 
+    let built = |key: &str| record.parameters.get(key).and_then(|n| n.parse().ok());
+    let columns = graph.edge_columns();
+    let alone: u64 = built("counts.isolates").unwrap_or(0);
+    // The rows that the build summed into their pair, and those of a pair written once.
+    let repeated = graph.edges() + built("counts.merged").unwrap_or(0) - rows;
     let seconds = started.elapsed().as_secs_f64();
     let made = MadeReport {
         facts: vec![size(written), counted(rows, "edge", "edges")],
         seconds,
         read_again: match format {
-            Format::Csv => read_again(&graph, out, &memory),
+            Format::Csv => read_again(&graph, &record, out, &memory),
             // `ingest` reads no file of these yet.
             Format::Parquet | Format::Arrow | Format::Json => None,
         },
+        left_out: left_out(&columns, alone, repeated),
         ..MadeReport::default()
     };
     progress::made(out, made);
@@ -182,6 +184,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
             "made": {"path": out.display().to_string(), "kind": "file", "bytes": written},
             "counts": {"rows": rows},
             "dropped": {},
+            "left_out": {"columns": columns, "nodes": alone, "rows": repeated},
             "kept": [],
             "elapsed_seconds": seconds,
         });
@@ -190,15 +193,14 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     Ok(0)
 }
 
-/// Refuses, before the work, a graph with names that are not UTF-8, as its record counts
+/// Refuses, before the work, a graph with names that are not UTF-8, as its `record` counts
 /// them: a table holds text in UTF-8, and two such names could be written as one.
 fn names_are_text<S: everygraph_core::ByteSource + Sync>(
     graph: &Graph<S>,
-    nodes: &Nodes<'_, everygraph_format::container::Section<'_, S>>,
+    nodes: &Nodes<'_, Section<'_, S>>,
+    record: &Provenance,
     path: &Path,
 ) -> Result<(), Failure> {
-    let record = (graph.container().read_provenance(PROVENANCE))
-        .map_err(|e| graph::container_error(path, &e))?;
     if (record.parameters.get("counts.not_utf8")).is_none_or(|n| n == "0") {
         return Ok(());
     }
@@ -231,10 +233,10 @@ fn names_are_text<S: everygraph_core::ByteSource + Sync>(
 /// option that it might not need is named when it does not answer in `memory`.
 fn read_again<S: everygraph_core::ByteSource + Sync>(
     graph: &Graph<S>,
+    record: &Provenance,
     out: &Path,
     memory: &Memory,
 ) -> Option<String> {
-    let record = graph.container().read_provenance(PROVENANCE).ok()?;
     let built = |key: &str| record.parameters.get(key).map_or("", String::as_str);
     let loops = graph.stats(memory).ok().and_then(|s| s.lists);
     let keeps = built("self_loops") == "keep" && loops.is_none_or(|l| l.loops > 0);

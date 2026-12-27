@@ -338,3 +338,30 @@ fn the_least_budget_that_is_offered_works() {
         assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
     }
 }
+
+/// `info` offers to compact a file from a fifth of it that this frees, not for less: each
+/// result that is replaced leaves its bytes in the file. The command can be pasted, whatever
+/// the name.
+#[test]
+fn compact_is_offered_from_a_fifth_of_the_file() {
+    let dir = graph("compact");
+    fs::rename(dir.join("g.eg"), dir.join("my g.eg")).unwrap();
+    let (mut without, mut with) = (0, 0);
+    for damping in 10..60 {
+        let info = document(&run(&dir, &["info", "my g.eg", "--json"]));
+        let of = |key: &str| info[key].as_u64().unwrap();
+        let (frees, bytes) = (of("reclaimable_bytes"), of("bytes"));
+        let said = stdout(&run(&dir, &["info", "my g.eg"]));
+        let offered = said.ends_with("\n  next: everygraph compact 'my g.eg'\n");
+        assert_eq!(offered, frees * 5 >= bytes, "{frees} of {bytes}: {said}");
+        assert_eq!(said.contains("next:"), offered, "{said}");
+        *(if offered { &mut with } else { &mut without }) += u32::from(frees > 0);
+        if with > 0 {
+            break;
+        }
+        let damping = format!("0.{damping}");
+        let args = ["run", "pagerank", "my g.eg", "--damping", &damping];
+        assert_eq!(run(&dir, &args).status.code(), Some(0));
+    }
+    assert!(without > 0 && with > 0, "{without} without, {with} with");
+}

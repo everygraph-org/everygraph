@@ -15,7 +15,7 @@ use std::sync::Once;
 use everygraph_core::{FileBytes, Memory, SystemMemory, reserve};
 use everygraph_host::build::{Asked, AskedRun, prepare};
 use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
-use everygraph_host::render::{Event, Input, MadeReport, Surface, render};
+use everygraph_host::render::{Event, Input, MadeReport, Surface, left_out, render};
 #[cfg(unix)]
 use everygraph_host::text::command;
 use everygraph_host::text::{Style, parse_size, typed};
@@ -385,6 +385,7 @@ fn every_rendering_keeps_its_rules() {
         facts: vec!["9.3 GB".to_owned()],
         seconds: 3_700.0,
         dropped: vec!["4,201 self-loops".to_owned()],
+        left_out: left_out(&["amount", "a\u{1b}[2J long name", "when"], 3, 8),
         notes: vec![
             "names: 12 are not UTF-8, the first at line 48; to convert: iconv -f LATIN1 -t UTF-8 \
              transfers.csv > NEW"
