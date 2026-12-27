@@ -117,7 +117,7 @@ impl ByteSource for Broken {
 fn only_a_kernel_that_asks_reads_the_record() {
     let good = file(&graph("loops", false, &rows(false)), false);
     let bytes = good.graph.container().source().as_slice().unwrap();
-    let copy = MemorySource::new(bytes.iter().copied().collect());
+    let copy = MemorySource::new(bytes.into());
     let file = open(Broken(copy, AtomicU64::new(0)));
     let container = file.graph.container();
     let record = container.get(STATS).unwrap().offset;

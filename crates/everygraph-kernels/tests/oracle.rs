@@ -51,7 +51,7 @@ use everygraph_kernels::operation::{
 };
 use everygraph_kernels::pagerank::{self, Eigenvector, PullLists};
 use everygraph_kernels::result::{Column, Fact, Output as RunOutput, is_valid};
-use everygraph_kernels::sssp::{Sssp, queues_bytes, sssp};
+use everygraph_kernels::sssp::{Sssp, sssp};
 use everygraph_kernels::traversal::UNREACHED;
 use everygraph_kernels::weights::Weights;
 use everygraph_oracle::corpus::{Tier, entries};
@@ -470,7 +470,7 @@ fn unregistered<S: Source>(
             let sets = Buckets::NODE_SETS + 2;
             let declared = 8 * u64::from(p.n)
                 + sets * counts.node_set()
-                + queues_bytes(p.n)
+                + (4 * u64::from(p.n)).min(1 << 20)
                 + set_tasks_bytes::<()>(p.n, sets)
                 + counts.long_lists();
             if budget.peak() > declared {

@@ -82,12 +82,6 @@ fn queues<'g>(n: u32, memory: &Memory) -> Result<Vec<Queued<'g>>, Error> {
     (0..QUEUES).map(queue).collect()
 }
 
-/// The bytes that the queues of a search on `n` nodes hold.
-#[must_use]
-pub fn queues_bytes(n: u32) -> u64 {
-    (QUEUES * queue_room(n) * size_of::<(Node<'_>, u64)>()) as u64
-}
-
 /// Nodes of a round up to which a worker relaxes a node as soon as it has queued it: so few
 /// nodes hardly lower each other's (FINDINGS § K).
 const SMALL: u64 = 1024;
@@ -176,10 +170,10 @@ pub fn delta<S: Source>(plan: &EdgeMap<'_, '_, S>, costs: &[f64]) -> f64 {
 /// # Errors
 ///
 /// From the plan's source, or the state does not fit in the budget: 8 bytes per node,
-/// the frontier's two node sets, the [`Buckets`]' 33 and the queues ([`queues_bytes`]), all
-/// made before the search. A node set keeps the list of its tasks once a pass cuts it, and
-/// any of the 35 may (`edge_map::set_tasks_bytes::<()>(n, 35)`, which also counts the values
-/// of a round's tasks); a round's list of long lists is reserved as it runs
+/// the frontier's two node sets, the [`Buckets`]' 33 and the queues (4 bytes a node, 1 MiB
+/// at the most), all made before the search. A node set keeps the list of its tasks once a
+/// pass cuts it, and any of the 35 may (`edge_map::set_tasks_bytes::<()>(n, 35)`, which also
+/// counts the values of a round's tasks); a round's list of long lists is reserved as it runs
 /// (`Counts::long_lists`);
 /// [`Error::Invalid`] if `costs` are not one per entry; [`Error::Argument`] if `source` is
 /// not a node.
@@ -406,17 +400,18 @@ mod tests {
     /// order; the others, and those that wait at the end, go to the next round.
     #[test]
     fn the_queues_are_reserved_and_leave_nodes_to_the_next_round() {
-        for (n, bytes) in [
+        let bytes = |n| (QUEUES * queue_room(n) * size_of::<(Node<'_>, u64)>()) as u64;
+        for (n, most) in [
             (255, 0),
             (1000, 3 << 10),
             (1 << 18, 1 << 20),
             (1 << 30, 1 << 20),
         ] {
-            assert_eq!(queues_bytes(n), bytes, "{n} nodes");
+            assert_eq!(bytes(n), most, "{n} nodes");
         }
         let csr = Raw::new(&[0, 0, 0, 0, 0], &[]).unwrap();
         EdgeMap::with(&csr, &Memory::unlimited(), Settings::default(), |plan| {
-            let bytes = queues_bytes(512);
+            let bytes = bytes(512);
             let short = Memory::from(Arc::new(Budget::new(bytes - 1)));
             let e = queues(512, &short).unwrap_err();
             assert!(matches!(e, Error::Memory(_)), "{e}");
