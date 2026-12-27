@@ -217,9 +217,10 @@ jobs:
         include:
           # nextest and the doc tests. sccache serves the workspace crates that the change
           # did not reach, which rust-cache never keeps.
+          # The time depends on the runner's processor: 24 to 37 minutes on ten pushes in a row, then a cut at 40 (#1099).
           - lane: tests
             only: nextest,doctests
-            timeout: 40
+            timeout: 60
             tools: cargo-nextest@0.9.152
             sccache: true
           - lane: wasm
