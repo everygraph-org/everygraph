@@ -49,7 +49,7 @@ test("a piece in the middle of a chunk index is checked against its neighbours a
 });
 
 test("a section table is whole, its names are each there once, and its ids fit in 32 bits", () => {
-  const table = (nodes: bigint, ...names: string[]): Uint8Array => {
+  const table = (nodes: bigint, regions: bigint, ...names: string[]): Uint8Array => {
     const bytes = new Uint8Array(48 + 64 * names.length);
     const view = viewOf(bytes);
     const write = (text: string, at: number): void => bytes.set(new TextEncoder().encode(text), at);
@@ -57,7 +57,7 @@ test("a section table is whole, its names are each there once, and its ids fit i
     view.setUint16(8, 1, true);
     view.setUint32(12, names.length, true);
     view.setBigUint64(16, nodes, true);
-    view.setBigUint64(24, 1n, true);
+    view.setBigUint64(24, regions, true);
     for (const [i, name] of names.entries()) {
       write(name, 48 + 64 * i);
       view.setUint8(48 + 64 * i + 32, 1);
@@ -67,12 +67,14 @@ test("a section table is whole, its names are each there once, and its ids fit i
     return bytes;
   };
   const read = (bytes: Uint8Array): string[] => readSectionTable(bytes, 0, 100).arrays.map(({ name }) => name);
-  const good = table(2n ** 32n - 1n, "a", "b");
+  const [most, over] = [2n ** 32n - 1n, 2n ** 32n];
+  const good = table(most, most, "a", "b");
   assert.deepEqual(read(good), ["a", "b"]);
   for (let length = 0; length < good.length; length++) {
     assert.throws(() => read(good.subarray(0, length)), EgmapError, `${length} bytes`);
   }
-  for (const bad of [table(2n ** 32n, "a"), table(1n, "a", "a"), table(1n, "b", "a")]) assert.throws(() => read(bad), EgmapError);
+  const bad = [table(over, 1n, "a"), table(1n, over, "a"), table(1n, 0n, "a"), table(1n, 1n, "a", "a"), table(1n, 1n, "b", "a")];
+  for (const bytes of bad) assert.throws(() => read(bytes), EgmapError);
 });
 
 /** A directory of entries (id, offset, length, run), each offset written out (§ 2.3). */
