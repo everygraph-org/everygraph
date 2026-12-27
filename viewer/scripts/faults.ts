@@ -8,6 +8,8 @@ const MAY_IMPORT: Readonly<Record<string, readonly string[]>> = {
   source: ["format"],
   view: [],
   load: ["format", "source", "view"],
+  links: ["format"],
+  scene: ["format", "view", "links"],
   page: ["format", "source", "load"],
 };
 

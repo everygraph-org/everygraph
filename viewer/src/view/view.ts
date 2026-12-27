@@ -37,6 +37,13 @@ export interface Entity {
 /** CSS pixels for one unit of the map. */
 export const scaleOf = (zoom: number): number => 256 * 2 ** zoom;
 
+/** The first whole zoom at which a disc has a radius of `px` pixels (docs/spec/egmap.md § 3.1). */
+export function size(r: number, px: number): number {
+  let z = 0;
+  while (z < 255 && r * scaleOf(z) < px) z++;
+  return z;
+}
+
 /** The place on the screen of a point of the map. */
 export function toScreen({ x, y, zoom }: Camera, { width, height }: Size, mx: number, my: number): [number, number] {
   const k = scaleOf(zoom);
