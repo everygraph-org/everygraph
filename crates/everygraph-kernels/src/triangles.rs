@@ -252,7 +252,7 @@ fn orient<'s, 'g, S: Source>(
     }
     let at = one_segment_mut(&mut offsets)?;
     let mut longest = 0;
-    for v in 0..n {
+    for v in par::watched(0..n) {
         longest = longest.max(at[v + 1]);
         at[v + 1] += at[v];
     }
@@ -322,16 +322,16 @@ fn ranks<'s, 'g, S: Source>(
     let len = ix(n.into());
     let mut first = NodeArray::try_from_fn(memory, "triangle degree counts", len + 1, |_| 0_u32)?;
     let f = one_segment_mut(&mut first)?;
-    for &x in &*d {
+    for &x in par::watched(&*d) {
         f[ix(x.into())] += 1;
     }
     let mut sum = 0;
-    for x in f.iter_mut() {
+    for x in par::watched(f.iter_mut()) {
         (*x, sum) = (sum, sum + *x);
     }
     let mut nodes = NodeArray::try_from_fn(memory, "triangle rank nodes", len, |_| 0_u32)?;
     let by_rank = one_segment_mut(&mut nodes)?;
-    for (v, &x) in (0..n).zip(&*d) {
+    for (v, &x) in par::watched((0..n).zip(&*d)) {
         let next = &mut f[ix(x.into())];
         by_rank[ix((*next).into())] = v;
         *next += 1;
@@ -339,7 +339,7 @@ fn ranks<'s, 'g, S: Source>(
     drop((degree, first));
     let mut rank = NodeArray::try_from_fn(memory, "triangle ranks", len, |_| 0_u32)?;
     let r = one_segment_mut(&mut rank)?;
-    for (k, &v) in (0..n).zip(&*by_rank) {
+    for (k, &v) in par::watched((0..n).zip(&*by_rank)) {
         r[ix(v.into())] = k;
     }
     Ok((rank, nodes))
@@ -546,7 +546,9 @@ fn count(
                     };
                     let at_u = fu.entries().start;
                     let (vu, mut via_u) = (arc(at_v + k), 0);
-                    // The third node ranks above `u`: it is after `u` in `v`'s list.
+                    // The third node ranks above `u`: it is after `u` in `v`'s list. The
+                    // entries of `fu` are told as they are read.
+                    par::worked((fv.len() - k) as u64);
                     intersect(ids(&fv[k + 1..]), ids(fu.list), |j, q| {
                         let j = k + 1 + j;
                         mine += arc(at_u + q);

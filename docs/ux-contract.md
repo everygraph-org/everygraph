@@ -2500,7 +2500,8 @@ anyway.
   `NAME.eg.partial`. The interrupted phase's
   files are removed.
 - **C-4** A clean stop is prompt: workers check for cancellation at chunk boundaries, at
-  least every 64 MiB of input or 10⁶ items of work (*placeholders*), and the stop block
+  least every 64 MiB of input or 10⁶ items of work (*placeholders*; the entries that a
+  node's calculation compares are its work, not the node), and the stop block
   is printed within 2 s of the signal on an idle machine (*placeholder*). This is the
   one rule for interrupt checks, on every surface.
 - **C-5** A second `Ctrl-C` while the first is being handled ends the process at once,

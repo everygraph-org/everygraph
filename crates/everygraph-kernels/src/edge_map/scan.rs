@@ -3,7 +3,7 @@
 //! The scan drivers.
 
 use std::num::NonZeroUsize;
-use std::ops::{ControlFlow, Range};
+use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
 
@@ -20,6 +20,10 @@ use super::{
 /// before: a piece decoded past the entry a body stops at is at most this many times
 /// what it read.
 const GROWTH: usize = 4;
+
+/// Entries that the bodies of a task's rows read of other lists before the task says how
+/// far it is.
+const ROW_WORK: u64 = 1 << 16;
 
 impl<'s, 'g, S: Source> EdgeMap<'s, 'g, S> {
     /// Runs `task` on every task in parallel, each with its part of `out` and of the
@@ -169,11 +173,12 @@ impl<'s, 'g, S: Source> EdgeMap<'s, 'g, S> {
         let backward = self.scans.fetch_add(1, Ordering::Relaxed) % 2 == 1 && self.alternate;
         self.run(out, backward, |starts, mut out, sums| {
             let task = span(starts);
+            let (begin, end) = (self.at(task.start), self.at(task.end));
             let mut w = take(&scratch, &init);
             let result = self.with_slot(|Slot { reader, side }| {
                 self.source.begin_task(reader, task.clone());
                 let (mut lists, mut entries, mut work) = (0, 0, Traversed::default());
-                let mut failed = None;
+                let (mut failed, mut told, mut due) = (None, begin, ROW_WORK);
                 for (b, sum) in ranges(starts).zip(sums) {
                     let mut acc = A::ZERO;
                     let filter = |v| {
@@ -207,15 +212,24 @@ impl<'s, 'g, S: Source> EdgeMap<'s, 'g, S> {
                             };
                             let i = ix((v - task.start).into());
                             stop.check(body(&mut acc, &mut out, i, row, &mut worker), &mut failed);
+                            // A task of rows whose bodies read much says how far it is.
+                            if work.entries >= due {
+                                due = work.entries + ROW_WORK;
+                                let now = first_entry + list.len() as u64;
+                                par::advance(now - told);
+                                told = now;
+                            }
                         })?;
                     *sum = acc;
                 }
                 self.count(work.add(Traversed { lists, entries }));
-                failed.map_or(Ok(()), Err)
+                failed.map_or(Ok(told), Err)
             });
             give(&scratch, w);
-            self.passed(&task);
-            result
+            // All its entries, also those of the lists that its filter left out, so that a
+            // scan counts as one pass, as in `scans`.
+            par::advance(end - result.as_ref().map_or(end, |&told| told));
+            result.map(|_| ())
         })
         .map(|sum| {
             let kept = scratch.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -341,16 +355,13 @@ impl<'s, 'g, S: Source> EdgeMap<'s, 'g, S> {
                 self.count(work);
                 failed.map_or(Ok(()), Err)
             });
-            self.passed(&task);
+            par::advance(self.at(task.end) - self.at(task.start));
             result
         })
     }
 
-    /// Tells the call's watch that a scan has passed the nodes of `task`: all their
-    /// entries, also those of the lists that its filter left out, so that a scan counts as
-    /// one pass, as in [`scans`](Self::scans).
-    fn passed(&self, task: &Range<u32>) {
-        let at = |v| self.source.entry_offset(v);
-        par::advance(at(task.end) - at(task.start));
+    /// The entries before the list of node `v`.
+    fn at(&self, v: u32) -> u64 {
+        self.source.entry_offset(v)
     }
 }

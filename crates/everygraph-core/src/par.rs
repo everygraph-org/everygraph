@@ -42,13 +42,14 @@
 //!
 //! [`with_threads_until`] gives a call a [`Watch`], which another thread holds too: it
 //! asks the call to stop, and reads how many entries the call has read. Every function
-//! here that takes chunks looks at it before each chunk, and work that is not cut into
-//! chunks says what it read, with [`advance`], at least every 10^6 entries. A thread that
-//! finds the stop asked for unwinds, with a value that only [`with_threads_until`]
-//! catches, as salsa cancels a query: so no kernel has code for it, and what a call holds
-//! is given back as after a panic. A call without a watch is never stopped. A destructor
-//! starts no work in chunks: in a call that unwinds, to unwind again there would end the
-//! process.
+//! here that takes chunks looks at it before each chunk. Work that is not cut into chunks,
+//! or whose chunks say little of their work, tells what it does: the entries it read, with
+//! [`advance`], at least every 10^6; anything else with [`worked`], or as a loop over
+//! [`watched`] items. A thread that finds the stop asked for unwinds, with a value that
+//! only [`with_threads_until`] catches, as salsa cancels a query: so no kernel has code to
+//! undo what it did, and what a call holds is given back as after a panic. A call without
+//! a watch is never stopped. A destructor starts no such work: in a call that unwinds, to
+//! unwind again there would end the process.
 //!
 //! # Parallel writes without `unsafe`
 //!
@@ -80,7 +81,7 @@
 //! the thread count. That order must never reach a result (DESIGN D14), so such code
 //! has to sort afterwards anyway. [`scatter`] writes the same order on every run.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -144,13 +145,32 @@ where
 
 /// What two threads share of a call that one of them runs ([`with_threads_until`]):
 /// the other asks it to stop, and reads how far it is.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Watch {
     stop: AtomicBool,
     read: AtomicU64,
+    /// The entries read at which it asks for the stop itself.
+    until: u64,
+}
+
+impl Default for Watch {
+    fn default() -> Self {
+        Self::until(u64::MAX)
+    }
 }
 
 impl Watch {
+    /// A watch that also asks its call to stop once the call has read `entries` entries:
+    /// a stop at the same point of a call in each run on one thread.
+    #[must_use]
+    pub fn until(entries: u64) -> Self {
+        Self {
+            stop: AtomicBool::new(false),
+            read: AtomicU64::new(0),
+            until: entries,
+        }
+    }
+
     /// Asks the call to stop at its next chunk. It cannot be taken back.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -172,7 +192,13 @@ impl Watch {
 thread_local! {
     /// The watch of the call whose work this thread does.
     static WATCH: RefCell<Option<Arc<Watch>>> = const { RefCell::new(None) };
+    /// The work this thread was told of ([`worked`]), which wraps.
+    static WORK: Cell<u64> = const { Cell::new(0) };
 }
+
+/// Work between two looks at the watch, as [`worked`] counts it: a power of two far below
+/// the 10^6 items of C-4, so that an item may be several steps.
+const LOOK: u64 = 1 << 16;
 
 /// What a thread of a stopped call unwinds with.
 struct Unwound;
@@ -220,10 +246,30 @@ fn check() {
 pub fn advance(entries: u64) {
     WATCH.with_borrow(|w| {
         if let Some(watch) = w {
-            watch.read.fetch_add(entries, Ordering::Relaxed);
+            let before = watch.read.fetch_add(entries, Ordering::Relaxed);
+            if before.saturating_add(entries) >= watch.until {
+                watch.stop();
+            }
         }
     });
     check();
+}
+
+/// The thread has done `more` work that no chunk and no [`advance`] tells of (entries
+/// compared, slots probed, nodes passed): it looks at the stop once in 2^16.
+#[inline]
+pub fn worked(more: u64) {
+    let before = WORK.get();
+    let after = before.wrapping_add(more);
+    WORK.set(after);
+    if before / LOOK != after / LOOK {
+        check();
+    }
+}
+
+/// `items`, each counted as one [`worked`]: for a loop over all the nodes on one thread.
+pub fn watched<I: IntoIterator>(items: I) -> impl Iterator<Item = I::Item> {
+    items.into_iter().inspect(|_| worked(1))
 }
 
 /// Runs `f` on the call's pool: the current one inside [`with_threads`], else a pool of

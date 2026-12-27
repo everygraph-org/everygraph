@@ -302,6 +302,44 @@ fn a_stop_reaches_the_threads_of_its_call_alone() {
     }
 }
 
+/// Work that is told of ends within 2^16 of a stop, whoever tells of it and in steps of
+/// any size, and a watch asks for the stop itself at the entries it was given.
+#[test]
+fn told_work_ends_soon_after_a_stop() {
+    let (one, look) = (grain(1), 1_u64 << 16);
+    for step in [1, 1000, look + 1] {
+        let (watch, done) = (Arc::new(Watch::default()), AtomicU64::new(0));
+        let out = with_threads_until(one, &watch, || {
+            loop {
+                if done.fetch_add(step, Ordering::Relaxed) == 10 * step {
+                    watch.stop();
+                }
+                worked(step);
+            }
+        });
+        assert_eq!(out, Ok(Err::<(), _>(Stopped)));
+        assert!(done.into_inner() <= 11 * step + look, "{step}");
+    }
+
+    let watch = Arc::new(Watch::default());
+    let passed = AtomicU64::new(0);
+    let out = with_threads_until(one, &watch, || {
+        for i in watched(0..u64::MAX) {
+            assert_eq!(i, passed.fetch_add(1, Ordering::Relaxed));
+            if i == 5 {
+                watch.stop();
+            }
+        }
+    });
+    assert_eq!(out, Ok(Err(Stopped)));
+    assert!(passed.into_inner() <= look + 1);
+
+    let watch = Arc::new(Watch::until(25));
+    let read = || (0..10).for_each(|_| advance(10));
+    assert_eq!(with_threads_until(one, &watch, read), Ok(Err(Stopped)));
+    assert_eq!(watch.read(), 30);
+}
+
 /// A panic of a watched call goes on to its caller with its own value.
 #[test]
 fn a_panic_of_a_watched_call_is_not_a_stop() {
