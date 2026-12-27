@@ -42,32 +42,38 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **The first lanes run**, each in the worktree that `tools/start.sh --list` names. At most 6
   agents that compile, 4 while a job of the queue holds 24 GB or more; no lane is added while
   less than 12 GB of memory are available, or while `some avg300` of `/proc/pressure/cpu` stays
-  above 25 %. The order of the merges: #1088, then #1080; #1081, then #1086.
-  - #1038 with two boxes of #838, #1088: SSSP, k-core, triangles in blocks, strong components.
-    Decided by the quiet rows of `lane1038/quiet-long.txt`: a worker takes at most 1,024 nodes
-    out of turn. In review. Its gate `changed` was red by three time limits and no result; the
-    three pass alone.
+  above 25 %. The order of the merges: #1080, #1098, part 2 of #1049; #1081, then #1086.
+  - #1088 is merged and #1038 closed: SSSP, k-core, triangles in blocks, strong components.
+    One `matrix validation --ops` after #1080 covers both (`docs/checks.md`).
   - #316, #1080: the tables of communities and the tasks handed out one at a time, a general rule
-    in `par.rs`. The review has 4 must-fix and no wrong result; the author is in the fix round,
-    whose first item is the red speed comparison below. The coordinator runs the trial of the
-    table sizes (2^16, 2^17, 2^18 slots) on the queue's half when the author has the arms.
+    in `par.rs`. The review has 4 must-fix and no wrong result; the fixes are written, and the
+    last one is the slow counter of #1096 (`components::number` counts in blocks). The trial of
+    the table sizes (2^16, 2^17, 2^18 slots) runs on the queue's half (`lane316/m3.txt`): the
+    size is free if the arms differ by no more than the arm run twice. Then the reviewer reads
+    the fixes, and `gate.yml` on the branch says if #1096 is closed.
   - #1049, draft #1078: the codec and the builders of the short lists are written, and the
     reviewer runs the experiments. The files that they build do not open before part 2 (the edge
-    map, the planner), which starts when #1088 is in.
-  - #69, #1081: the builder and the format 0.2. In review. **It does not merge before the cause
-    of 21 GB in a fuzz of its reviewer is known** (the builder above its plan, or the test).
-  - #71, draft #1086: the drawing (`71-drawing-02`) has one must-fix left, a bound on what a
-    hostile file makes the page hold. It enters #1086 when #1081 is in.
-  - #833 with #837 and #1024: the three defects that lose data are in (#1093). Draft #1098: an
-    export read again is the same graph, then the words. Its parts in `everygraph-ingest` and
-    `everygraph-io/src/table.rs` need an independent reviewer.
-  - #1097 (approved): the status screen adds up the memory limits; it merges with #1088.
+    map, the planner, the read-ahead), which may be written on `dev` now and merges `dev` again
+    after #1080 and after #1098.
+  - #69, #1081: the builder and the format 0.2, in the fix round: 1 must-fix (a region too small
+    gets the disc of its parent). The 21 GB of a fuzz were the reviewer's own test, not the
+    builder, which never passed its plan in 96 builds.
+  - #71, draft #1086: the drawing (`71-drawing-02`); the reviewer reads the last fixes, a bound
+    on what a hostile file makes the page hold. It enters #1086 when #1081 is in.
+  - #833 with #837 and #1024, draft #1098: an export read again is the same graph, then the
+    words. It takes no new point: what stays open goes to a pull request after part 2 of #1049,
+    on the command line, the host and Python only. The coordinator has read the command line and
+    the host (0 must-fix); the commits in `everygraph-ingest` and `everygraph-io/src/table.rs`
+    wait for an independent reviewer, who starts when a place on the host is free. Its last
+    assertions wait for #1080.
 - **The quiet window of 27 December is done** (`scratch/window/`): the tables of communities,
   the lists in lines (faster than version 1 everywhere) and the kernels of #1088 are decided.
   Friendster's communities end at 1 thread (985 s) and at 16 (113 s) with the same result.
-- **Red: the nightly comparison of speed on 0142c07d6:** the components are 6 to 9 % slower
-  since #1073, by a counter in a loop on one thread (#1096). A bug box of #316, whose lane holds
-  `par.rs`. The two red jobs of the morning (32 bits, Windows) are repaired (#1092).
+- **Red: the nightly comparison of speed on 0142c07d6** (#1096): the components are 6 to 9 %
+  slower since #1073, by a counter in a loop on one thread. A bug box of #316, in #1080.
+- **`main` waits for a green run on `dev`:** the job of the tests was cut at its 40 minutes on
+  5199f3ad4 with no failed test. Repaired by #1100: 60 minutes, and a cut run shows what its
+  steps had written.
 - **A merge gate goes before the lanes' work** (`tools/merge.sh`, #1082), and a pull request that
   GitHub would refuse is a `conflict` before the gate.
 - **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): `run` keeps its result

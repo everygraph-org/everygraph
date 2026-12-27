@@ -264,13 +264,13 @@ class Plan(unittest.TestCase):
 
 
 class Memory(unittest.TestCase):
-    """A made-up /proc and tree of groups: `run-a.scope` has 12G, `slice/run-b.scope` 16G in a
-    slice of 8G, `tmux.scope` none."""
+    """A made-up /proc and tree of groups: `run-a.scope` has 12G, `everygraph.slice/run-b.scope`
+    16G in a slice of 8G, `tmux.scope` none."""
 
     def setUp(self):
         self.dir = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for group, limit in (("", None), ("run-a.scope", 12 << 30), ("slice", 8 << 30),
-                             ("slice/run-b.scope", 16 << 30), ("small.scope", 1 << 20), ("tmux.scope", "max")):
+        for group, limit in (("", None), ("run-a.scope", 12 << 30), ("everygraph.slice", 8 << 30),
+                             ("everygraph.slice/run-b.scope", 16 << 30), ("small.scope", 1 << 20), ("tmux.scope", "max")):
             (self.dir / "cg" / group).mkdir(parents=True, exist_ok=True)
             if limit:
                 (self.dir / "cg" / group / "memory.max").write_text(f"{limit}\n")
@@ -290,7 +290,7 @@ class Memory(unittest.TestCase):
     def test_the_limits_of_what_runs_are_added_once_each_and_the_outer_one_counts(self):
         self.process(1, "run-a.scope", 3)
         self.process(2, "run-a.scope", 1, exe="usr/rustc", cwd="work/wt")
-        self.process(3, "slice/run-b.scope", 5)
+        self.process(3, "everygraph.slice/run-b.scope", 5)
         self.process(4, "small.scope", 0)
         self.assertEqual(self.screen(61), ["  limits: 12G + 8G = 20G of 61G"])
         self.assertEqual(self.screen(19), ["  limits: 12G + 8G = 20G of 19G - ABOVE THE HOST"])
@@ -306,6 +306,24 @@ class Memory(unittest.TestCase):
         self.assertEqual(self.screen(61), [
             "  limits: 0G = 0G of 61G", "  NO LIMIT: pid 2, 21.0G: tests --exact",
             "  NO LIMIT: pid 1, 2.5G: tests --exact"])
+
+    def test_the_slice_says_what_it_has_in_use_and_how_often_it_was_full(self):
+        slice_ = self.dir / "cg" / "everygraph.slice"
+        (slice_ / "memory.stat").write_text(f"anon {5 << 30}\nfile {3 << 30}\nshmem {1 << 30}\nslab 7\n")
+        (slice_ / "memory.events.local").write_text("low 0\nmax 9\noom 2\noom_kill 0\n")
+        self.process(1, "everygraph.slice/run-b.scope", 5)
+        self.assertEqual(self.screen(61), [
+            "  limits: 8G = 8G of 61G",
+            "  everygraph.slice: 6G in use and 2G of files' pages; it came to its limit 2 times"])
+
+    def test_a_compile_server_outside_the_slice_is_named_and_its_clients_are_not(self):
+        for pid, group, arguments in ((1, "run-a.scope", ""), (2, "run-a.scope", "rustc\0--crate-name\0x\0"),
+                                      (3, "everygraph.slice/run-b.scope", "")):
+            self.process(pid, group, 0.1, exe="home/sccache", cwd="work")
+            (self.dir / "proc" / str(pid) / "cmdline").write_text(f"home/sccache\0{arguments}")
+        lines = self.screen(61)
+        self.assertEqual(lines[0], "  limits: 0G = 0G of 61G")
+        self.assertEqual([x.split(" runs")[0] for x in lines[1:]], ["  the compile server (pid 1)"])
 
     def test_a_process_that_ends_while_it_is_read_is_left_out(self):
         self.process(1, "run-a.scope", 3)
