@@ -38,7 +38,7 @@ canvas { display: block; width: 100%; background: var(--map-bg); }
 <body>
 <main>
 <h1>The links of a map</h1>
-<p>On a map an edge counts as much as a node. Every open region shows how its parts are joined, by the room on the screen; near by, a band becomes its links. This page draws the decided rule (<code>docs/adr/0040</code>) and the decided look (<code>design/DECISIONS.md</code>, "How a link looks") on the hard cases. It comes before the code of #73 and takes the place of L1 to L4 of <a href="small-graphs.html">A small graph with its links</a>.</p>
+<p>On a map an edge counts as much as a node. Every open region shows how its parts are joined, by the room on the screen; near by, a band becomes its links. This page draws the decided rule (<code>docs/adr/0040</code>) and the decided look (<code>design/DECISIONS.md</code>, "How a link looks") on the hard cases. Loops, the size of a node and the smallest graphs are in <a href="small-graphs.html">a page of their own</a>.</p>
 <p class="muted">The graphs are real, but for the star and the dense one. The places come from the prototype of the layout (#1047), so the built map will differ in its places and not in its rule. Move the pointer on the figures that say so.</p>
 <div class="bar" role="group" aria-label="How the page is drawn"><span>Canvas</span><button data-mode="dark" aria-pressed="true">Dark</button><button data-mode="light" aria-pressed="false">Light</button><span>Contrast</span><button data-more="0" aria-pressed="true">As the system</button><button data-more="1" aria-pressed="false">More</button></div>
 
@@ -73,7 +73,7 @@ canvas { display: block; width: 100%; background: var(--map-bg); }
 <div class="pair">
 <figure data-g="lesmis" data-live="1" data-crop="220,20,760,760"><figcaption><b>77 nodes, 254 links; move the pointer on a node.</b> All drawn.</figcaption></figure>
 <figure data-g="star61" data-crop="220,20,760,760"><figcaption><b>A star of 60 leaves.</b> Under the limit of 105: every link is drawn.</figcaption></figure>
-<figure data-g="dense60" data-live="1" data-crop="220,20,760,760"><figcaption><b>An almost complete graph: 60 nodes, 1,594 links of 1,770; move the pointer on a node.</b> All of them would be fog. The map draws those that fit, and says how many it left out.</figcaption></figure>
+<figure data-g="dense60" data-live="1" data-crop="220,20,760,760"><figcaption><b>An almost complete graph: 60 nodes, 1,594 links of 1,770; move the pointer on a node.</b> All of them would be fog. The map draws those that fit, of equal links the shorter first, and says how many it left out.</figcaption></figure>
 <figure data-g="dense60" data-first="20" data-crop="220,20,760,760"><figcaption><b>The same with the pointer on a node.</b> All its links, also those that the map left out.</figcaption></figure>
 </div>
 
@@ -92,6 +92,8 @@ canvas { display: block; width: 100%; background: var(--map-bg); }
 <ul>
 <li>com-orkut's fullest view reads only as "all to all": the pointer and the selection carry it.</li>
 <li>Where the amounts are nearly flat (the top of web-google), the drawn bands hold 35 % of the amount.</li>
+<li>Of equal links the shorter comes first, so at rest the long links inside a region show last: the caption counts them, the pointer and a selection show them.</li>
+<li>A name can lie under an amount or under a marker on the border: the viewer does not draw it (#73).</li>
 <li>The figures of ink and of time on built maps, large screens and a software renderer are #77's.</li>
 </ul>
 </main>
