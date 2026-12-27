@@ -51,7 +51,7 @@ pub enum DirectedFrom {
     Caller,
     /// A comment at the head of the file says it, in these words (`# Directed graph`).
     Comment(&'static str),
-    /// The source and target columns are named `from`/`to` or `source`/`target`.
+    /// The source and target columns are named `from`/`to`, `source`/`target` or `src`/`dst`.
     ColumnNames,
     /// Nothing said: undirected.
     Default,
@@ -59,7 +59,7 @@ pub enum DirectedFrom {
 
 /// The direction of a graph read with `layout`: what the caller asked; else what a comment
 /// at the head of the file says; else directed exactly when the source and target columns
-/// are named like a direction (`from`/`to`, `source`/`target`, in any case).
+/// are named like a direction (`from`/`to`, `source`/`target`, `src`/`dst`, in any case).
 #[must_use]
 pub fn infer_direction(layout: &TextLayout, asked: Option<bool>) -> (bool, DirectedFrom) {
     match (asked, layout.direction) {

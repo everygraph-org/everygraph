@@ -29,8 +29,8 @@ static PARAMS: [Param; 2] = [
 pub(crate) static ENTRY: Entry = Entry::new(
     "degrees",
     Category::Structure,
-    "the edges at each node, a kept loop counted twice; on a directed graph, the edges out \
-     of it, and when the file holds the in-lists also into it and its neighbours either way",
+    "the distinct neighbours of each node, a kept loop counted twice; on a directed graph \
+     out of it, into it and either way",
     Returns::Of(result),
     work,
     &Degrees,
@@ -53,7 +53,7 @@ fn result(args: &Args, shape: Shape) -> Schema {
     const OUT_DEGREE: ColumnSpec = ColumnSpec::new(
         "out_degree",
         ResultColumnType::U32,
-        "the edges out of the node",
+        "the distinct neighbours that the node has an edge to",
     );
     const WEIGHTED: ColumnSpec = ColumnSpec::new(
         "weighted",
@@ -64,7 +64,7 @@ fn result(args: &Args, shape: Shape) -> Schema {
         ColumnSpec::new(
             "degree",
             ResultColumnType::U32,
-            "the edges at the node, a kept loop counted twice",
+            "the distinct neighbours of the node, a kept loop counted twice",
         ),
         WEIGHTED,
     ];
@@ -73,13 +73,13 @@ fn result(args: &Args, shape: Shape) -> Schema {
         ColumnSpec::new(
             "in_degree",
             ResultColumnType::U32,
-            "the edges into the node",
+            "the distinct neighbours that have an edge to the node, when the file holds the in-lists",
         ),
         OUT_DEGREE,
         ColumnSpec::new(
             Representation::DEGREE,
             ResultColumnType::U32,
-            "the neighbours of the node, in either direction",
+            "the distinct neighbours of the node, in either direction",
         ),
         WEIGHTED,
     ];

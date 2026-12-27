@@ -204,7 +204,7 @@ fn what_is_not_a_graph_file_says_so_and_a_directory_cannot_be_read() {
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         words(&stdout(&o)).starts_with(&words(&format!(
-            "error: {} is not an Everygraph graph file.",
+            "error: {} is not a graph file.",
             csv.display()
         ))),
         "{}",
@@ -293,7 +293,7 @@ fn usage_errors_exit_with_status_2_and_help_is_a_result() {
     }
     let o = everygraph(&["verify", "--deeep", "a.eg"]);
     assert!(
-        stderr(&o).starts_with("error: Unknown option --deeep.\n"),
+        stderr(&o).starts_with("error: Unknown option --deeep: did you mean --deep?\n"),
         "{}",
         stderr(&o)
     );
@@ -301,7 +301,7 @@ fn usage_errors_exit_with_status_2_and_help_is_a_result() {
     assert_eq!(o.status.code(), Some(2));
     assert!(
         stdout(&o)
-            .starts_with(r#"{"schema":1,"error":"UsageError","message":"Unknown option --deeep.""#)
+            .starts_with(r#"{"schema":1,"error":"UsageError","message":"Unknown option --deeep: did you mean --deep?""#)
     );
     for args in [&["--help"][..], &["verify", "--help"]] {
         let o = everygraph(args);

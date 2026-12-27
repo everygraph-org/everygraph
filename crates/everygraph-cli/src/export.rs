@@ -2,21 +2,29 @@
 
 //! `everygraph export GRAPH --out FILE [--topology-only]` (`docs/api-sketch.md`
 //! § 5.1): the graph's edges as a table, `source` and `target`, in the format of
-//! `FILE`'s extension. One row per connected pair, in graph order; an undirected pair
-//! once, from its smaller node. The edge columns stored with the lists (a weight, a
-//! time) are not exported yet: the command says which it leaves out. With
-//! `--topology-only` it leaves them out on purpose, and prints that the output is not
-//! anonymized (`design/DECISIONS.md`, "A structure-only export";
+//! `FILE`'s extension. One row per stored edge, in graph order, so that the file read
+//! again is the same graph: a pair that the input repeats has as many rows, and an
+//! undirected pair is written from its smaller node. The edge columns stored with the
+//! lists (a weight, a time) are not exported yet: the command says which it leaves out.
+//! With `--topology-only` it leaves them and the repeated rows out on purpose, and prints
+//! that the output is not anonymized (`design/DECISIONS.md`, "A structure-only export";
 //! `docs/research/README.md` H7).
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Reservation, widen};
-use everygraph_format::adjacency::{Adjacency, Batch, SLACK};
-use everygraph_ingest::graph::Graph;
-use everygraph_ingest::ids::DictionaryError;
+use everygraph_core::{InsufficientBudget, Memory, MemoryKind, NodeId, Reservation, widen};
+use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, Batch, FormatError, SLACK};
+use everygraph_format::container::{Provenance, Section};
+use everygraph_host::message;
+use everygraph_host::render::{MadeReport, left_out};
+use everygraph_host::text::{command, option};
+use everygraph_ingest::build::PROVENANCE;
+use everygraph_ingest::graph::{Graph, OpenError};
+use everygraph_ingest::ids::{DictionaryError, IdColumnType, KeyKind};
+use everygraph_ingest::text::{IdType, TextOptions, TextReader};
+use everygraph_io::FileSource;
 use everygraph_io::table::{Format, TableError, TableWriter};
 use serde_json::json;
 
@@ -38,8 +46,9 @@ Usage
 
 Options
   --out FILE            where the edges go: .parquet, .arrow, .csv or .json
-  --topology-only       the edges alone, without any property column; the output
-                        is not anonymized: structure alone can identify people
+  --topology-only       each connected pair once, without any property column; the
+                        output is not anonymized: structure alone can identify
+                        people
   --overwrite           replace FILE if it is in the way
   --memory SIZE         the memory budget, for example 8GB
   --threads N           the most threads to use
@@ -89,33 +98,40 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let out = common.out.as_deref().unwrap_or(path);
     let format = table::format_of(out)?;
     failure::over_input(path, out)?;
-    failure::can_create(out, common.overwrite)?;
+    failure::can_write(out, common.overwrite)?;
     let machine = Machine::probe();
     let (budget, memory) = machine.accountant(common, machine.threads(common), path)?;
     let limits = (budget, machine.total());
     let graph = graph::open(path, &memory, limits)?;
     let nodes = Nodes::new(graph::dictionary(&graph, path, &memory, limits)?);
-    let left_out = graph.edge_columns();
+    let record = (graph.container().read_provenance(PROVENANCE))
+        .map_err(|e| graph::container_error(path, &e))?;
+    names_come_back(&graph, &nodes, &record, (path, format))?;
     if topology {
         let _ = writeln!(
             io::stderr(),
             "The output is not anonymized: structure alone can identify people."
-        );
-    } else if !left_out.is_empty() {
-        let _ = writeln!(
-            io::stderr(),
-            "Not exported: the edge columns {}. The output holds source and target only.",
-            left_out.join(", ")
         );
     }
     let data = graph.data().map_err(|e| graph::container_error(path, &e))?;
     let bytes = everygraph_core::ByteSource::as_slice(&data)
         .ok_or_else(|| failure::internal("The adjacency data is not in memory."))?;
     let adjacency = Adjacency::new(graph.index(), bytes).map_err(|e| failure::corrupt(path, &e))?;
+    let events = if topology {
+        None
+    } else {
+        graph.events(&memory).map_err(|e| match e {
+            OpenError::Budget(refused) => failure::memory("Opening the events", limits, &refused),
+            other => failure::corrupt(path, &other),
+        })?
+    };
     // Every list is read once; an undirected graph writes about half of its entries.
     let style = crate::render::stderr().progress(common.plain());
     let lines = Lines::of_bytes(style, widen(bytes.len()));
-    let total = rows_of(&graph, &memory);
+    let total = match topology {
+        true => pairs_of(&graph, &memory),
+        false => graph.edges(),
+    };
     lines.start(Phase::told("writing", "rows", Some(total)));
     let mut rows = 0_u64;
     let schema = [
@@ -124,8 +140,8 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     ];
     let refused = |e: &InsufficientBudget| failure::memory("The export", limits, e);
     let written = table::write(out, (&memory, &refused), &schema, |writer, failed| {
-        rows = pairs(
-            &adjacency,
+        rows = edges(
+            (&adjacency, events.as_ref().map(|(events, _)| events)),
             graph.directed(),
             &nodes,
             (&memory, limits),
@@ -136,12 +152,27 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     })?;
     lines.done("writing", &counted(rows, "row", "rows"));
 
+    let built = |key: &str| record.parameters.get(key).and_then(|n| n.parse().ok());
+    let columns = graph.edge_columns();
+    let alone: u64 = built("counts.isolates").unwrap_or(0);
+    // The rows that the build summed into their pair, and those of a pair written once.
+    let repeated = graph.edges() + built("counts.merged").unwrap_or(0) - rows;
     let seconds = started.elapsed().as_secs_f64();
-    progress::made(
-        out,
-        &[size(written), counted(rows, "edge", "edges")],
+    let made = MadeReport {
+        facts: vec![size(written), counted(rows, "edge", "edges")],
         seconds,
-    );
+        read_again: match format {
+            Format::Csv => {
+                let ids = nodes.dictionary().column();
+                read_again(&graph, ids, &record, (out, &memory))
+            }
+            // `ingest` reads no file of these yet.
+            Format::Parquet | Format::Arrow | Format::Json => None,
+        },
+        left_out: left_out(&columns, alone, repeated),
+        ..MadeReport::default()
+    };
+    progress::made(out, made);
     if common.json {
         let job = native::job_id(&[
             "export",
@@ -156,6 +187,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
             "made": {"path": out.display().to_string(), "kind": "file", "bytes": written},
             "counts": {"rows": rows},
             "dropped": {},
+            "left_out": {"columns": columns, "nodes": alone, "rows": repeated},
             "kept": [],
             "elapsed_seconds": seconds,
         });
@@ -164,9 +196,102 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     Ok(0)
 }
 
-/// Writes every pair of `adjacency` to `writer`, a table in `format`; returns how many.
-/// On an undirected graph each pair is in both lists and is written once, from its
-/// smaller node.
+/// Refuses, before the work, a graph with names that the file cannot give back. A table holds
+/// text in UTF-8, and two names that are not could be written as one; a CSV file with a NUL
+/// byte is read as no text. The names are read unless the `record` counts none that is not
+/// UTF-8 and the `format` holds a NUL byte: a graph built before that count has none.
+fn names_come_back<S: everygraph_core::ByteSource + Sync>(
+    graph: &Graph<S>,
+    nodes: &Nodes<'_, Section<'_, S>>,
+    record: &Provenance,
+    (path, format): (&Path, Format),
+) -> Result<(), Failure> {
+    let dictionary = nodes.dictionary();
+    // The names of the other kinds are written in digits and letters.
+    let any_bytes = matches!(dictionary.kind(), KeyKind::Bytes | KeyKind::Fixed { .. });
+    let are_text = (record.parameters.get("counts.not_utf8")).is_some_and(|n| n == "0");
+    let csv = matches!(format, Format::Csv);
+    if !any_bytes || are_text && !csv {
+        return Ok(());
+    }
+    let (mut name, mut not_text, mut with_nul) = (Vec::new(), (0, None), (0, None));
+    for id in 0..graph.nodes() {
+        (dictionary.normalized_key(NodeId::new(id), &mut name))
+            .map_err(|e| failure::corrupt(path, &e))?;
+        let (count, first) = if !are_text && std::str::from_utf8(&name).is_err() {
+            &mut not_text
+        } else if csv && name.contains(&0) {
+            &mut with_nul
+        } else {
+            continue;
+        };
+        *count += 1;
+        first.get_or_insert_with(|| name.clone());
+    }
+    let file = path.display().to_string();
+    let message = match (not_text, with_nul) {
+        ((count, Some(first)), _) => {
+            let input = record.inputs.first().map_or("FILE", |input| &input.name);
+            message::names_not_utf8(&file, input, &first, count)
+        }
+        (_, (count, Some(first))) => message::names_with_nul(&file, &first, count),
+        _ => return Ok(()),
+    };
+    Err(Failure::of(message, failure::USAGE).on_existing_file())
+}
+
+/// The command that reads `out`, a text of the edges of `graph`, as the same graph; `None`
+/// when an ingest without options does.
+///
+/// The names `source` and `target` say that the edges have a direction, and an ingest drops
+/// the loops. How the identifiers are read, their first rows say, so the reader is asked; an
+/// option that it might not need is named when it does not answer in `memory`. Where the
+/// graph that an ingest writes by itself has a file in its way, which may be `graph`, the
+/// command names a free one.
+fn read_again<S: everygraph_core::ByteSource + Sync>(
+    graph: &Graph<S>,
+    ids: IdColumnType,
+    record: &Provenance,
+    (out, memory): (&Path, &Memory),
+) -> Option<String> {
+    let loops = graph.stats(memory).ok().and_then(|s| s.lists);
+    let keep = record
+        .parameters
+        .get("self_loops")
+        .is_some_and(|l| l == "keep");
+    let ids = match ids {
+        IdColumnType::UInt { .. } => IdType::Integer,
+        IdColumnType::Int { .. } => IdType::Signed,
+        _ => IdType::String,
+    };
+    let guessed = FileSource::open(out).ok().and_then(|text| {
+        let reader = TextReader::open_within(text, &TextOptions::default(), memory).ok()?;
+        Some(reader.layout().ids)
+    });
+    let options = [
+        (!graph.directed()).then(|| "--undirected".to_owned()),
+        (keep && loops.is_none_or(|l| l.loops > 0)).then(|| "--self-loops keep".to_owned()),
+        (guessed != Some(ids)).then(|| option("ids", ids.name())),
+        free_output(out).map(|free| option("out", &free.display().to_string())),
+    ];
+    let options: Vec<&str> = options.iter().flatten().map(String::as_str).collect();
+    let file = out.display().to_string();
+    (!options.is_empty()).then(|| command("ingest", &file, &options))
+}
+
+/// A name that no file has for the graph of the text `out`; `None` when the one that an
+/// ingest gives it is free.
+fn free_output(out: &Path) -> Option<PathBuf> {
+    let own = native::default_output(out);
+    let taken = |path: &Path| path.symlink_metadata().is_ok();
+    let stem = own.file_stem().unwrap_or_default().to_string_lossy();
+    let mut others = (2_u64..).map(|i| own.with_file_name(format!("{stem}-{i}.eg")));
+    taken(&own).then(|| others.find(|path| !taken(path)))?
+}
+
+/// Writes every edge of `adjacency` to `writer`, a table in `format`; returns how many: a
+/// row for each of the `events` of a pair, or one for each pair without them. On an
+/// undirected graph each pair is in both lists and is written from its smaller node.
 ///
 /// A batch decodes the lists of [`batch_pairs`] nodes, and the rows go to `writer` that
 /// many at a time: the file is the same at any budget and thread count. Before any row
@@ -175,8 +300,8 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
 /// and what the writer holds for every batch; a budget that cannot hold them is refused
 /// before a row is written, with the least budget that holds them. The writer then
 /// reserves its part itself. `lines` hears of the rows as they are written.
-fn pairs<S: everygraph_core::ByteSource>(
-    adjacency: &Adjacency<'_>,
+fn edges<S: everygraph_core::ByteSource>(
+    (adjacency, events): (&Adjacency<'_>, Option<&AdjacencyEvents<'_>>),
     directed: bool,
     nodes: &Nodes<'_, S>,
     (memory, limits): (&Memory, Limits),
@@ -187,19 +312,18 @@ fn pairs<S: everygraph_core::ByteSource>(
     let n = index.nodes();
     let corrupt = |e| failure::corrupt(graph, &e);
     let refused = |e| failure::memory("The export", limits, &e);
-    let entries = usize::try_from(index.entries()).unwrap_or(usize::MAX);
+    let stored = events.map_or(index.entries(), AdjacencyEvents::events);
+    let all = usize::try_from(stored).unwrap_or(usize::MAX);
     let largest = index.degrees(0..n).max().map_or(0, |d| d as usize);
-    // A batch never holds more rows than the graph has entries.
-    let holds =
-        |rows: usize| Ok(rows_bytes(nodes, rows.min(entries))? + lists_bytes(rows, largest));
+    // A batch never holds more rows than the lists have edges.
+    let holds = |rows: usize| Ok(rows_bytes(nodes, rows.min(all))? + lists_bytes(rows, largest));
     let most = batch_pairs(nodes, format, &holds, memory.available()).map_err(corrupt)?;
-    let capacity = most.min(entries);
+    let capacity = most.min(all);
     let held_bytes = holds(most).map_err(corrupt)?;
     let longest = nodes.longest().map_err(corrupt)?;
-    // Every entry counted as a row: an undirected graph writes about half of them, how
-    // many its loops alone say, which only a decode finds.
-    let written =
-        format.bound(&[nodes.file_type(false); 2], widen(entries), most, longest) - file_buffer();
+    // Every edge of the lists counted as a row: an undirected graph writes about half of
+    // them, how many its loops alone say, which only a decode finds.
+    let written = format.bound(&[nodes.file_type(false); 2], stored, most, longest) - file_buffer();
     // Declared first, the reservation is released after what it covers is freed.
     let mut held = Reservation::empty(memory, "export batch", MemoryKind::Anonymous);
     held.try_resize(held_bytes + written).map_err(refused)?;
@@ -219,6 +343,11 @@ fn pairs<S: everygraph_core::ByteSource>(
         targets.clear();
         Ok::<(), Failure>(())
     };
+    // The rows of each entry of the lists, in the order that they are decoded.
+    let mut repeats = events
+        .map(|events| events.multiplicities_from(0))
+        .transpose()
+        .map_err(|e| failure::corrupt(graph, &e))?;
     let lists = u32::try_from(most).expect("at most 2^16");
     let mut next = 0;
     while next < n {
@@ -227,11 +356,26 @@ fn pairs<S: everygraph_core::ByteSource>(
             .decode_nodes(range, most, &mut batch)
             .map_err(|e| failure::corrupt(graph, &e))?;
         for (u, list) in batch.iter() {
-            for &v in list.iter().filter(|&&v| directed || u.get() <= v) {
-                sources.push(Some(u.get()));
-                targets.push(Some(v));
-                if sources.len() == most {
-                    flush(&mut sources, &mut targets)?;
+            for &v in list {
+                let mut left = match &mut repeats {
+                    Some(repeats) => repeats.next().ok_or_else(|| {
+                        failure::corrupt(graph, &FormatError::Invalid("events that end early"))
+                    })?,
+                    None => 1,
+                };
+                if !directed && u.get() > v {
+                    continue;
+                }
+                // A pair of more rows than a batch goes over several.
+                while left > 0 {
+                    let room = most - sources.len();
+                    let fits = usize::try_from(left).map_or(room, |left| left.min(room));
+                    sources.extend(std::iter::repeat_n(Some(u.get()), fits));
+                    targets.extend(std::iter::repeat_n(Some(v), fits));
+                    left -= widen(fits);
+                    if sources.len() == most {
+                        flush(&mut sources, &mut targets)?;
+                    }
                 }
             }
         }
@@ -240,10 +384,10 @@ fn pairs<S: everygraph_core::ByteSource>(
     Ok(rows)
 }
 
-/// The rows that an export of `graph` writes: every entry, or, of an undirected graph, a
-/// row for each pair, whose two entries are one in a loop. Only for its progress: a file
+/// The connected pairs of `graph`: every entry, or, of an undirected graph, one for the two
+/// entries of a pair, which are one in a loop. Only for its progress: a file
 /// whose loops are not known counts as one without.
-fn rows_of<S: everygraph_core::ByteSource + Sync>(graph: &Graph<S>, memory: &Memory) -> u64 {
+fn pairs_of<S: everygraph_core::ByteSource + Sync>(graph: &Graph<S>, memory: &Memory) -> u64 {
     let entries = graph.index().entries();
     if graph.directed() {
         return entries;
@@ -316,10 +460,8 @@ mod tests {
     use crate::table::tests::{RESOLUTION, Scratch, cycle, ingested, long};
     use crate::table::{self, Nodes};
 
-    /// The export of `graph` to `out` in a budget of `budget` bytes on `threads`: its
-    /// exit status or its failure's document. It allocates no more beyond its ledger
-    /// than the counted allocator's resolution.
-    fn export(graph: &Path, out: &Path, budget: u64, threads: usize) -> Result<u8, Value> {
+    /// What the export of `graph` to `out` in a budget of `budget` bytes on `threads` is asked.
+    fn asked(graph: &Path, out: &Path, budget: u64, threads: usize) -> super::Args {
         let line: Vec<OsString> = [graph.as_os_str(), "--out".as_ref(), out.as_os_str()]
             .into_iter()
             .map(OsString::from)
@@ -330,6 +472,13 @@ mod tests {
         let Ok(Ok(Command::Export(export))) = args::parse(&line) else {
             panic!("not an export");
         };
+        export
+    }
+
+    /// The export that is [`asked`]: its exit status or its failure's document. It allocates
+    /// no more beyond its ledger than the counted allocator's resolution.
+    fn export(graph: &Path, out: &Path, budget: u64, threads: usize) -> Result<u8, Value> {
+        let export = asked(graph, out, budget, threads);
         let measure = untracked::Measure::start();
         let status = super::run(&export.graph, &export.common, export.topology_only);
         let beyond = measure.peak().unwrap();
@@ -341,9 +490,10 @@ mod tests {
     }
 
     /// The export of `graph` to a file `name` on one thread runs at the budget its
-    /// refusals name, each the least that their step needs, and not one byte below,
-    /// where its batch is refused; and writes the same bytes there as on 16 threads in a
-    /// budget of 1 GB. Returns that budget, and what the batch asked one byte below it.
+    /// refusals name, each the least that their step needs, and not two bytes below (the
+    /// share of a budget that its page tables take rounds up), where its batch is refused;
+    /// and writes the same bytes there as on 16 threads in a budget of 1 GB. Returns that
+    /// budget, and what the batch asked below it.
     fn the_same_at_its_smallest_budget(dir: &Path, graph: &Path, name: &str) -> (u64, u64) {
         let whole = dir.join(format!("whole-{name}"));
         assert_eq!(export(graph, &whole, 1 << 30, 16), Ok(0), "{name}");
@@ -363,7 +513,7 @@ mod tests {
             }
         }
         assert_eq!(step, "export batch", "{name}");
-        let below = export(graph, &out, budget - 1, 1).unwrap_err();
+        let below = export(graph, &out, budget - 2, 1).unwrap_err();
         assert_eq!(below["step"], "export batch", "{name}: {below}");
         let asked = below["needs_bytes"].as_u64().unwrap();
         assert_eq!(export(graph, &out, budget, 1), Ok(0), "{name}");
@@ -401,7 +551,8 @@ mod tests {
             let data = graph.data().unwrap();
             let bytes = everygraph_core::ByteSource::as_slice(&data).unwrap();
             let adjacency = Adjacency::new(graph.index(), bytes).unwrap();
-            let total = super::rows_of(&graph, &memory);
+            let total = super::pairs_of(&graph, &memory);
+            assert_eq!(total, graph.edges());
             let lines = Lines::new(PIPED, false);
             lines.start(Phase::told("writing", "rows", Some(total)));
             let id = nodes.file_type(false);
@@ -412,8 +563,8 @@ mod tests {
                 (&memory, &refused),
                 &[("source", id), ("target", id)],
                 |writer, failed| {
-                    rows = super::pairs(
-                        &adjacency,
+                    rows = super::edges(
+                        (&adjacency, None),
                         directed,
                         &nodes,
                         (&memory, limits),
@@ -426,6 +577,79 @@ mod tests {
             .unwrap();
             assert_eq!((rows, total), (49_999, 49_999));
             assert_eq!(done(&lines), Some(49_999.0));
+        }
+    }
+
+    /// What an export says of `graph` for a record without the entries `without`, as one of an
+    /// older build, whose identifiers it calls `integer`: whether its names come back, and the
+    /// command that reads `out` as the same graph.
+    fn of_an_older_build(graph: &Path, out: &Path, without: &[&str]) -> (bool, Option<String>) {
+        let memory = Memory::unlimited();
+        let limits = (u64::MAX, None);
+        let graph_file = crate::graph::open(graph, &memory, limits).unwrap();
+        let nodes = Nodes::new(graph_file.dictionary(&memory).unwrap());
+        let mut record = graph_file
+            .container()
+            .read_provenance(super::PROVENANCE)
+            .unwrap();
+        for key in without {
+            assert!(record.parameters.remove(*key).is_some(), "{key}");
+        }
+        (record.parameters).insert("ids".to_owned(), "integer".to_owned());
+        let named = super::names_come_back(&graph_file, &nodes, &record, (graph, Format::Csv));
+        let ids = nodes.dictionary().column();
+        let again = super::read_again(&graph_file, ids, &record, (out, &memory));
+        (named.is_ok(), again)
+    }
+
+    /// A graph file says by itself what its record leaves out or says in an older word: names
+    /// that are not UTF-8 are found without their count, not among identifiers that are kept
+    /// as numbers, and the type of the integers comes from the dictionary.
+    #[test]
+    fn the_file_of_an_older_build_is_exported_as_the_same_graph() {
+        let dir = Scratch::new("export-older");
+        let hashes = "0xff00ff00ff00ff00 0xfe00ff00ff00ff00\n";
+        for (name, text, comes_back, option) in [
+            ("latin", &b"\xe9a \xe8a\n\xe9a b\n"[..], false, None),
+            ("text", b"a b\n", true, None),
+            ("hashes", hashes.as_bytes(), true, None),
+            ("unsigned", b"1 2\n2 3\n", true, None),
+            ("signed", b"-1 2\n2 3\n", true, None),
+            ("asked", b"1 2\n2 3\n", true, Some("--ids int64")),
+        ] {
+            let path = dir.join(format!("{name}.txt"));
+            std::fs::write(&path, text).unwrap();
+            let graph = dir.join(format!("{name}.eg"));
+            let (given, out) = (
+                path.display().to_string(),
+                dir.join(format!("{name}-out.csv")),
+            );
+            // Its rows alone say `uint64`.
+            let ids = if name == "asked" { "int64" } else { "auto" };
+            let line: Vec<OsString> = [
+                "ingest",
+                &given,
+                "--directed",
+                "--ids",
+                ids,
+                "--threads",
+                "1",
+            ]
+            .map(Into::into)
+            .into();
+            let Ok(Ok(Command::Ingest(ingest))) = args::parse(&line) else {
+                panic!("not an ingest");
+            };
+            assert_eq!(crate::ingest::main(&ingest), 0);
+            if comes_back {
+                let export = asked(&graph, &out, 1 << 30, 1);
+                let status = super::run(&export.graph, &export.common, export.topology_only);
+                assert_eq!(status.ok(), Some(0));
+            }
+            let (named, again) = of_an_older_build(&graph, &out, &["counts.not_utf8"]);
+            assert_eq!(named, comes_back, "{name}");
+            let command = option.map(|o| format!("everygraph ingest {} {o}", out.display()));
+            assert!(!comes_back || again == command, "{name}: {again:?}");
         }
     }
 
@@ -444,7 +668,7 @@ mod tests {
     }
 
     /// An export holds what it reserves, and its file does not depend on the budget or
-    /// the threads. A budget one byte below the one its refusal names is refused, so the
+    /// the threads. A budget two bytes below the one its refusal names is refused, so the
     /// reservation holds its rows, the buffer of the largest list and the writer's
     /// bound, no more. Pairs of identifiers of 4,000 bytes, on a directed graph, whose
     /// two columns differ, and an undirected one: a batch's rows and what the writer
@@ -453,7 +677,7 @@ mod tests {
     /// the budget asks it to and runs where a Parquet export, whose batch follows from
     /// the graph alone, is refused; at its smallest budget its batch is one row. A star
     /// of 300,000 leaves has a list longer than a batch, written in every format in
-    /// more than one batch.
+    /// more than one batch, and so has a pair that the input repeats 200,000 times.
     #[test]
     fn an_export_holds_its_rows_in_its_budget() {
         let dir = Scratch::new("export");
@@ -491,6 +715,27 @@ mod tests {
                 let shaped = matches!(format, Format::Arrow | Format::Parquet);
                 assert_eq!(tight.unwrap(), if shaped { most } else { 1 }, "{format:?}");
             }
+        }
+        // A pair of more rows than a batch holds, beside others.
+        for (directed, name) in [(true, "repeated"), (false, "repeated-pairs")] {
+            let line = |i| format!("0 {}\n", 1 + i / 199_990);
+            // The text is freed before an export is measured.
+            let graph = ingested(
+                &dir,
+                name,
+                &(0..200_000).map(line).collect::<String>(),
+                directed,
+            );
+            for format in ["arrow", "parquet", "csv", "json"] {
+                the_same_at_its_smallest_budget(&dir, &graph, &format!("{name}.{format}"));
+            }
+            let csv = std::fs::read_to_string(dir.join(format!("{name}.csv"))).unwrap();
+            let mut rows = csv.lines().skip(1).fuse();
+            assert_eq!(
+                rows.by_ref().take(199_990).filter(|&r| r == "0,1").count(),
+                199_990
+            );
+            assert_eq!(rows.filter(|&r| r == "0,2").count(), 10);
         }
         let leaves = 300_000;
         let text: String = (1..=leaves).map(|i| format!("0 {i}\n")).collect();

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What a command does with its outputs (`docs/ux-contract.md` § 2.1, § 6.1, § 6.2): it
-//! never writes over the file that it reads, it says when standard output cannot be
-//! written, and it says when a result did not converge.
+//! never writes over the file that it reads, and it says when standard output cannot be
+//! written, when a result did not converge, and which file keeps it.
 
 #![forbid(unsafe_code)]
 
@@ -298,8 +298,7 @@ fn a_result_that_did_not_converge_says_so() {
     let warning = format!(
         "warning: pagerank: {words}.\n\n  The last iteration still changed the values by --tol \
          (0.000001) or more: they\n  are not the final ones.\n\n  Ways forward:\n    \
-         --max-iter 1000         more iterations, where the values still settle\n    \
-         --tol 0.00001           stops earlier, with a less exact result\n"
+         --damping 0.85          the default: the values always settle\n"
     );
     let first = ok(&dir, &swings);
     assert_eq!(stderr(&first), warning);
@@ -318,20 +317,6 @@ fn a_result_that_did_not_converge_says_so() {
     let info = stdout(&ok(&dir, &["info", "s.eg"]));
     assert!(info.contains(words), "{info}");
 
-    // The ways are values of this call, and one that cannot help is not given.
-    let ways = |more: &[&str]| {
-        let out = ok(&dir, &[&["run", "pagerank", "s.eg"][..], more].concat());
-        let said = stderr(&out);
-        let (_, ways) = said.split_once("Ways forward:\n").unwrap_or_default();
-        let ways = ways
-            .lines()
-            .map(|l| l.trim().split("  ").next().unwrap().to_owned());
-        ways.collect::<Vec<_>>()
-    };
-    assert_eq!(
-        ways(&["--max-iter", "3"]),
-        ["--max-iter 100", "--tol 0.00001"]
-    );
     // One that converged has no warning.
     let settled = ok(&dir, &["run", "pagerank", "s.eg"]);
     assert_eq!(stderr(&settled), "");
@@ -360,4 +345,82 @@ fn a_run_of_a_given_number_of_iterations_does_not_warn() {
     let info = stdout(&ok(&dir, &["info", "g.eg"]));
     assert!(info.contains("7 iterations, as asked"), "{info}");
     assert!(!(kept + &info).contains("converged"));
+}
+
+/// The last line of a run with `--out` says that the graph's file holds the result too: when
+/// it was calculated now and when it was read from there, and not when the file cannot be
+/// written or the operation keeps none. The help of `run` says it before the options.
+#[test]
+fn a_run_says_that_the_file_of_the_graph_keeps_its_result() {
+    let dir = graph("kept-in");
+    let kept = |args: &str| {
+        let args = [&["run"], &*args.split(' ').collect::<Vec<_>>()].concat();
+        let said = stderr(&ok(
+            &dir,
+            &[&args[..], &["--out", "r.csv", "--overwrite"]].concat(),
+        ));
+        let last = said.lines().last().unwrap();
+        assert!(last.starts_with("ok r.csv | "), "{said}");
+        last.ends_with(" | also kept in g.eg")
+    };
+    assert!(!kept("bfs g.eg a"));
+    assert!(kept("pagerank g.eg"));
+    assert!(kept("pagerank g.eg"));
+    let mut permissions = fs::metadata(dir.join("g.eg")).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(dir.join("g.eg"), permissions).unwrap();
+    // The administrator writes such a file too.
+    if fs::File::options()
+        .write(true)
+        .open(dir.join("g.eg"))
+        .is_err()
+    {
+        assert!(!kept("components g.eg"));
+        assert!(kept("pagerank g.eg"));
+    }
+    let help = stdout(&ok(&dir, &["run", "--help"]));
+    let (before, _) = help.split_once("\nOptions\n").unwrap();
+    let line = "The result is kept in GRAPH, and the same call reads it from there.\n";
+    assert!(before.contains(line), "{help}");
+}
+
+/// The way that the warning gives converges: it is run as it is printed, for each damping,
+/// tolerance and precision, on a path, whose ranks swing the longest, and on a graph with
+/// a node without out-links.
+#[test]
+fn the_way_of_a_result_that_did_not_converge_converges() {
+    let dir = dir("output", "ways");
+    fs::write(dir.join("path.csv"), "a,b\n1,2\n2,3\n").unwrap();
+    fs::write(dir.join("arcs.csv"), "source,target\n1,2\n2,1\n2,3\n4,1\n").unwrap();
+    let mut given = 0;
+    for graph in ["path", "arcs"] {
+        ok(&dir, &["ingest", &format!("{graph}.csv")]);
+        let graph = format!("{graph}.eg");
+        for damping in ["1", "0.99", "0.85"] {
+            for tol in ["0.000001", "0.000000001"] {
+                for precision in ["full", "low"] {
+                    let call = format!(
+                        "run pagerank {graph} --damping {damping} --tol {tol} \
+                         --precision {precision} --max-iter 5"
+                    );
+                    let said = stderr(&ok(&dir, &call.split(' ').collect::<Vec<_>>()));
+                    let Some((_, ways)) = said.split_once("Ways forward:\n") else {
+                        continue;
+                    };
+                    let way = ways.trim().split("  ").next().unwrap().trim();
+                    // The option of the way takes the place of the one that the call had.
+                    let mut args: Vec<&str> = call.split(' ').collect();
+                    for option in way.split(" --").map(|o| o.trim_start_matches("--")) {
+                        let (name, value) = option.split_once(' ').unwrap();
+                        let at = args.iter().position(|a| a.strip_prefix("--") == Some(name));
+                        args[at.unwrap() + 1] = value;
+                    }
+                    let said = stderr(&ok(&dir, &args));
+                    assert!(!said.contains("not converged"), "{args:?}: {said}");
+                    given += 1;
+                }
+            }
+        }
+    }
+    assert!(given >= 20, "{given} ways");
 }

@@ -29,7 +29,9 @@ use crate::failure::Failure;
 use crate::graph;
 use crate::machine::Machine;
 use crate::output;
-use crate::render::{Style, age, count, counted, date, duration, printable, size, timestamp};
+use crate::render::{
+    Style, WIDTH, age, count, counted, date, duration, printable, size, timestamp,
+};
 
 const HELP: &str = "\
 What a graph file holds and what was computed so far.
@@ -176,8 +178,8 @@ impl Info<'_> {
         self.record.parameters.get(key).map_or("", String::as_str)
     }
 
-    fn edges_text(&self, style: Style) -> String {
-        let dot = style.dot();
+    /// The direction of the edges, and what the build did with its rows.
+    fn edges_text(&self) -> (&'static str, Vec<&'static str>) {
         let direction = if self.graph.directed() {
             "directed"
         } else {
@@ -194,11 +196,9 @@ impl Info<'_> {
             "keep" => "self-loops kept",
             _ => "",
         };
-        [direction, duplicates, loops]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(dot)
+        let mut rows = vec![duplicates, loops];
+        rows.retain(|said| !said.is_empty());
+        (direction, rows)
     }
 
     fn ids_text(&self) -> String {
@@ -267,13 +267,25 @@ impl Info<'_> {
             count(self.graph.edges()),
         );
         let width = nodes.len().max(edges.len());
+        let (direction, rows) = self.edges_text();
         let _ = writeln!(t, "  {}{nodes:>width$}", label("nodes"));
-        let _ = writeln!(
-            t,
-            "  {}{edges:>width$}{dot}{}",
-            label("edges"),
-            self.edges_text(style)
-        );
+        // The degrees count the pairs (Q1 of `docs/spec/graph-semantics.md`).
+        let between = match self.parameter("counts.pairs").parse() {
+            Ok(pairs) if pairs != self.graph.edges() => {
+                format!(" between {}", counted(pairs, "pair", "pairs"))
+            }
+            _ => String::new(),
+        };
+        let edges = format!("{edges:>width$}{between}{dot}{direction}");
+        let rows = rows.join(dot);
+        let one_line = 12 + edges.chars().count() + dot.chars().count() + rows.chars().count();
+        // A second line, under the first value, when one does not fit.
+        let and = match (rows.is_empty(), one_line <= WIDTH) {
+            (true, _) => String::new(),
+            (_, true) => format!("{dot}{rows}"),
+            (_, false) => format!("\n{}{rows}", " ".repeat(12)),
+        };
+        let _ = writeln!(t, "  {}{edges}{and}", label("edges"));
         let _ = writeln!(t, "  {}{}", label("ids"), self.ids_text());
         let columns = self.columns_text();
         if !columns.is_empty() {
@@ -337,7 +349,8 @@ impl Info<'_> {
             }
             let _ = writeln!(t, "    {label:<width$}{}", facts.join(dot));
         }
-        if reclaimable > 0 {
+        // A copy of the whole file is worth it from a fifth of it.
+        if reclaimable > 0 && reclaimable.saturating_mul(5) >= file.source().len() {
             let next = command("compact", &self.path.display().to_string(), &[]);
             let _ = write!(t, "\n  next: {}\n", style.bold(&next));
         }

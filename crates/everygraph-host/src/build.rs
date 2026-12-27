@@ -196,12 +196,14 @@ pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
     )
 }
 
-/// How the text that is `asked` for is read, by its first lines; `None` when they refuse it.
-/// What that holds is given back before it returns.
-pub(crate) fn settled(asked: &Asked) -> Option<Layout> {
-    let memory = Memory::from(Arc::new(Budget::new(opening(0))));
-    let prepared = prepare(asked, &memory).ok()?;
-    Some(prepared.reader.layout().clone())
+/// How the text that is `asked` for, which a call of `budget` bytes opened before, is read, by
+/// its first lines; `None` when they refuse it. What that holds is given back before it
+/// returns.
+pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Layout> {
+    let memory = Memory::from(Arc::new(Budget::new(opening(budget))));
+    let (source, _) = native::open_input(&asked.path).ok()?;
+    let reader = TextReader::open_again(ReadBack::Stream(source), &asked.text, &memory).ok()?;
+    Some(reader.layout().clone())
 }
 
 /// The option that asks for the column `column`, a name or a position, as `name`: as Python
@@ -257,7 +259,9 @@ pub enum PrepareError {
 /// [`PrepareError::Parquet`] for a Parquet file; [`PrepareError::Text`] for one whose
 /// first lines cannot be read.
 pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError> {
-    let (source, identity) = native::open_input(&asked.path).map_err(PrepareError::Open)?;
+    let (source, identity) = crate::no_file(&asked.path)
+        .and_then(|()| native::open_input(&asked.path))
+        .map_err(PrepareError::Open)?;
     if parquet::is_parquet(&asked.path, &source) {
         return Err(PrepareError::Parquet);
     }

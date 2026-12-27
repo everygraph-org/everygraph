@@ -260,7 +260,10 @@ In a terminal the space between a number and its unit is an ordinary space.
 - **P-16** A memory budget larger than the machine's memory in all (or than the
   container's limit, when that is lower) is refused before any work, as a usage error
   (exit status 2; in Python a `ValueError` with the same text): what was asked, what the
-  machine has, and the ways forward. It is never silently lowered. The way `what is
+  machine has, and the ways forward. It is never silently lowered: only one above the
+  limit by less than a page is taken as the limit, because Linux cuts the limit of a
+  container down to whole pages (`--memory 400MB` under a limit of 400,000,000 bytes). The
+  two figures of the refusal never read alike. The way `what is
   free now` types what is free rounded down to a budget that can be typed, never more
   than is free; when less is free than the reserve of the process and one thread
   (P-21), which every budget that works holds, the way is the least a way offers
@@ -496,11 +499,11 @@ Rules for the lines:
 
 | Line | Content, in order | Variants |
 |---|---|---|
-| headline | name · size · rows | `~1.83 B rows` when the count is sampled (a text file); for a graph: name · size · nodes · edges |
+| headline | name · size · rows | `~1.83 B rows` when the count is sampled (a text file); `no valid row` when none that was looked at is one, and the `columns` line then says nothing of how a time is read; for a graph: name · size · nodes · edges |
 | `ids` | kind of identifier (width) · distinct count | kinds: `integers`, `hex addresses (20 bytes)`, `text`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)` for decimal integers that no 64-bit integer type holds together; `text (00100 starts with a zero: as an integer it would be 100)` |
 | `nodes` | `one set: user 1 and film 1 are the same node` | only when the names of the two columns are no known pair of a direction and the identifiers are integers or text, which two types of node may share; without a header `one set: 1 in column 1 and 1 in column 2 are the same node` |
 | `edges` | direction · repeated edges · self-loops | repeated edges `duplicates kept as events`, `duplicates collapsed` or `duplicates summed`, for the options `duplicates="events"`, `"collapse"`, `"sum"` (#36); `self-loops dropped` or `self-loops kept`; `directed (from the column names)` or `undirected (the column names give no direction)` when the caller did not say; `directed (from the comment # Directed graph)`, `undirected (from the comment % sym)` when a comment at the head of the file says it; a second line, aligned with the first value, when one does not fit |
-| `columns` | each used column `name → role` · `ignored:` the rest | `a → source · b → target` first when they were detected rather than given; more than three ignored columns are counted: `ignored: 12 columns`; without a header the names are `column 3`; a time has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)` (in Python `time_unit="ms"`); as many as fit on a line, the next under the first |
+| `columns` | each used column `name → role` · `ignored:` the rest | `a → source · b → target` first when they were detected rather than given; more than three ignored columns are counted: `ignored: 12 columns`; without a header the names are `column 3`, and so is that of a column whose name is empty: `ignored: column 1 (it has no name)`; a time has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)` (in Python `time_unit="ms"`); as many as fit on a line, the next under the first; then `to choose: --source NAME --target NAME` (in Python `to choose: source="NAME", target="NAME"`) when the names of a header are no known pair (`from`/`to`, `source`/`target`, `src`/`dst`), neither end was asked for and a column with a name is left |
 | `comments` | `4 lines at the head, the first: ` and the start of that line, cut with `…` | only when lines at the head were passed over; a second line, `if they are rows: --no-comments` (in Python `comments=False`), when one of them has as many fields as the first row and no blank after its `#` or `%` |
 | `machine` | physical cores · memory installed (free) · free disk where scratch and output go | `(8.0 GB allowed by the container)` in place of the free figure when a limit is lower; a figure the platform does not report is left out, never shown as 0 |
 | `budget` | size `memory` (where it came from) | `(default)`, `(--memory)`, `(memory=)`, `(EVERYGRAPH_MEMORY)`, `(set when the graph was opened)` for a default given to `eg.read` or `eg.open` (origin `graph`); when the budget is more than is free now (P-17), a second line aligned with the value: `more than the 16 GB free now: the system may swap`; at the default of a system that reports no memory figure (P-11), the second line `the smallest that fits: the system reports no memory figure`; at a default of 0 because less than the process's reserve is free (P-11), the second line `the 30 MB free now is less than the process's reserve` |
@@ -532,8 +535,10 @@ Rules for the lines:
     forward offers a budget above the machine (P-16): on a machine with less than
     100 MB, the least a way offers is the reserve of the process and one thread
     (`--memory 19MB`), and below that the way is `a machine with at least 100 MB of
-    memory`. A command that takes no `--memory` (`info`, `verify`) is offered the
-    variable: `EVERYGRAPH_MEMORY=19MB`. The refusal of `run` and `explain` at a default
+    memory`. A budget that does not hold the process itself (`It is what the process
+    itself takes, whatever it does.`) is offered that reserve and 1 MiB, which opens a
+    small graph: `--memory 20MB`, on both surfaces. A command that takes no `--memory`
+    (`info`, `verify`) is offered the variable: `EVERYGRAPH_MEMORY=20MB`. The refusal of `run` and `explain` at a default
     that does not hold the process, or the open graph beside it, names the smallest
     budget of the call in one step: the call is planned, not run, in a ledger of what is
     free now, and the ways forward are those of its plan's refusal (`--memory 21MB  the
@@ -991,7 +996,8 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
   rounded **up** to a value that can be typed: two significant digits at every size
   (`2.9MB`, `110MB`, `6.6GB`, `84GB`), so it is at most a tenth above what the plan
   needs. A budget that is only a lower bound (`at least this; the whole run may need
-  more`) follows the same rule from 100 MB, the least it offers (P-11). The exact figure
+  more`) follows the same rule from 100 MB, or for the process itself from 20 MB, the
+  least it offers (P-11). The exact figure
   is in the machine-readable form. The smallest budget is the one of a single thread;
   when the budget for all the threads the call would take rounds to another value, and
   the machine has it, the refusal names both (`design/preview/cli.md` § 2):
@@ -1941,6 +1947,8 @@ When the last phase finishes, the result block follows after one empty line:
   (`✓ friends.csv · in memory · 68,304 nodes · 999,962 edges · 2 s`). An operation
   that returns a table or an object has no result block: its last phase line is the
   record, and the result follows on its own channel (§ 2.1).
+  A table that `run` writes with `--out` ends its line with `also kept in g.eg` when the
+  graph's file holds the result too.
 - **G-12** `dropped:` follows when rows of the input did not become edges, with the
   exact count of each kind. It is left out when nothing was dropped. The kinds, in
   this order, joined by ` · `: `N invalid rows` (`skip_invalid=True`, key
@@ -1964,6 +1972,14 @@ When the last phase finishes, the result block follows after one empty line:
   next: everygraph map transfers.eg
 ```
 
+- **G-23** `left out:` follows the `✓` line of an `export` when the graph has something that
+  the file does not hold. `dropped` is what a read left out of its input; `left out` is what
+  is still in the graph. In this order, joined by ` · `: `columns amount, when` (`column
+  amount` for one), the weight and the time declared at the read; `N nodes without an edge`,
+  which a file of edges cannot hold; and `N repeated rows`, those that `duplicates="sum"`
+  merged into their pair or that `--topology-only` writes once. The file document has them
+  always, as `left_out` (§ 4.7).
+
 - **G-22** What the read changed or cannot show follows, a line each, only when its count
   is not 0 (D7 of `design/preview/own-data.md`). Nothing is refused for it.
 
@@ -1977,6 +1993,8 @@ When the last phase finishes, the result block follows after one empty line:
 - **G-13** At most two hints follow, each a label and something that can be run, the
   runnable part in bold: `next:` on the command line; in Python the hint is a call
   (`reopen later: eg.open("transfers.eg")`). A hint is never a sentence of advice.
+  After an `export` to CSV, `next:` is the shortest command that reads the file as the
+  same graph, and it is left out when an ingest without options does.
 
 ```console
 $ everygraph map transfers.eg
@@ -2437,6 +2455,16 @@ The continued ingest of § 5.4, with `--json`:
       "type": "object",
       "additionalProperties": {"$ref": "#/$defs/count"}
     },
+    "left_out": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["columns", "nodes", "rows"],
+      "properties": {
+        "columns": {"type": "array", "items": {"type": "string"}},
+        "nodes": {"$ref": "#/$defs/count"},
+        "rows": {"$ref": "#/$defs/count"}
+      }
+    },
     "kept": {"type": "array", "items": {"type": "string"}},
     "elapsed_seconds": {"type": "number", "minimum": 0},
     "run": {"type": "object"},
@@ -2874,8 +2902,8 @@ Nothing was changed.
   planner (#45) yet, which gives the exact value for the operations it plans; `available_bytes` only ever free disk (for
   `InsufficientDisk`) or free machine memory; `machine_memory_bytes` the machine's
   memory in all; `holds`, for `OutputExists`, what the file in the way holds (`other
-  graph`, `not ours`, or `the input`, the file that the call reads, which no option
-  replaces); `column`, for an `InvalidInput` about a column rather than
+  graph`, `not ours`; `the input`, the file that the call reads, which no option
+  replaces; or `a file`, in the way of a result, whose contents are not looked at); `column`, for an `InvalidInput` about a column rather than
   rows, or an `Unsupported` for a column that the graph does not hold, the column's name.
   Every way forward has the same three keys in every document:
   `command` (what the command line shows under `Ways forward:` — an option alone, a
@@ -2942,7 +2970,7 @@ Nothing was changed.
       }
     },
     "path": {"type": "string"},
-    "holds": {"enum": ["other graph", "not ours", "the input"]},
+    "holds": {"enum": ["other graph", "not ours", "the input", "a file"]},
     "section": {"type": ["string", "null"]},
     "column": {"type": "string"},
     "node": {"type": "string"},
@@ -3253,10 +3281,10 @@ in `docs/api-sketch.md` § 2.7):
 | `InvalidExpression` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |
-| `OutputExists` | `FILE exists and holds another graph.` or `FILE exists and was not written by Everygraph.`; for an output that is the file that the call reads, by any path or link, `Cannot write FILE: it is the same file as the input, INPUT.`, or `Cannot write FILE: it is first written as FILE.partial, the same file as the input, INPUT.` |
-| `CorruptFile` | `FILE is damaged.` |
-| `IoError` (command line only; in Python the operating system's own `OSError` subclass — `FileNotFoundError`, `PermissionError`, … — with its own text) | `Cannot read FILE: REASON.` or `Cannot write FILE: REASON.`, the reason as the operating system gives it |
-| `UsageError` (command line only; in Python the same case is a `TypeError` or `ValueError` with the same text) | the one thing that is wrong: `Unknown option --memroy.`, `The memory budget is more than this machine has.` (P-16), `EVERYGRAPH_MEMORY=X is not a size, such as 8GB.`, `run bfs takes the GRAPH first, then the NODE.` (when the graph named is not a file and the node is; its way forward is the command with the two swapped) |
+| `OutputExists` | `FILE exists and holds another graph.` or `FILE exists and was not written by Everygraph.`; for a result, `FILE exists.`; for an output that is the file that the call reads, by any path or link, `Cannot write FILE: it is the same file as the input, INPUT.`, or `Cannot write FILE: it is first written as FILE.partial, the same file as the input, INPUT.` |
+| `CorruptFile` | `FILE is damaged: REASON.`; for one that was cut, `FILE is damaged: it ends at 1.0 MB, and its contents need 37.0 MB.`; for one that is none, `FILE is not a graph file.` |
+| `IoError` (command line only; in Python the operating system's own `OSError` subclass — `FileNotFoundError`, `PermissionError`, … — with its own text) | `Cannot read FILE: REASON.` or `Cannot write FILE: REASON.`, the reason as the operating system gives it, or `it is a directory`, or `it is a pipe, and only a file can be read` |
+| `UsageError` (command line only; in Python the same case is a `TypeError` or `ValueError` with the same text) | the one thing that is wrong: `Unknown option --memroy: did you mean --memory?` (the same for an algorithm and a command; without the question when no name is within one edit for each three characters), `The memory budget is more than this machine has.` (P-16), `EVERYGRAPH_MEMORY=X is not a size, such as 8GB.`, `run bfs takes the GRAPH first, then the NODE.` (when the graph named is not a file and the node is; its way forward is the command with the two swapped) |
 | `EverygraphError` (no more specific class) | one sentence of what, for example `Another run of this job is in progress.` |
 
 **Worked example: invalid input rows.** Each problem is located as `file:line`, the line
@@ -3428,13 +3456,18 @@ full result: three.eg · export with --out pagerank.parquet
   are not the final ones.
 
   Ways forward:
-    --max-iter 1000         more iterations, where the values still settle
-    --tol 0.00001           stops earlier, with a less exact result
+    --damping 0.85          the default: the values always settle
 ```
 
-The values of the ways follow the call: ten times what it had, and no less than the
-default. A tolerance of 0 asks for a number of iterations and no more: every line says
-`100 iterations, as asked`, nothing warns, and the document keeps `"converged": false`.
+The way is one with which this call converges. With a damping of 1 the values may swing
+for ever, so it is the default damping. Below 1 it is `--max-iter N`, `enough for this
+tolerance`: the change after an iteration is at most the damping times the change before
+it, and `N` is the least number that is enough by that, rounded up to two digits. A run
+in the 32-bit state, whose rounding can move the values for ever, gets `--precision
+full` too. For a tolerance within the rounding of 64 bits there is none, and the warning
+says `The tolerance is below what 64-bit numbers can reach here.` A
+tolerance of 0 asks for a number of iterations and no more: every line says `100
+iterations, as asked`, nothing warns, and the document keeps `"converged": false`.
 
 - **M-13** A result that did not converge is a success: exit status 0, `"converged":
   false` in the `meta` of the JSON document. In Python it is `warnings.warn(text,
@@ -3446,9 +3479,8 @@ default. A tolerance of 0 asks for a number of iterations and no more: every lin
 >>> ranks = g.pagerank(damping=1)
 <stdin>:1: ConvergenceWarning: pagerank: 100 iterations, not converged.
 The last iteration still changed the values by tol (0.000001) or more: they
-are not the final ones. Ways forward: max_iter=1000 (more iterations, where
-the values still settle), or tol=0.00001 (stops earlier, with a less exact
-result).
+are not the final ones. Ways forward: damping=0.85 (the default: the values
+always settle).
 ```
 
 Stable codes of the warnings of an operation in 0.1 (the `code` of the `warning` event):
@@ -3558,10 +3590,10 @@ on an idle machine (`docs/WORKER.md` § 1).
 |---|---|---|
 | S-1, S-2, G-20 | Run each command with standard output and standard error captured separately. With `--json`, standard output parses as exactly one JSON document in every outcome — a result (the file document for `ingest`, `map` and `export`, the result document for `run` and `query`), a plan, an error (a usage error included), and a stop: SIGINT and SIGTERM sent during a run give the stop document, valid against its schema, with exit status 130 and 143. Without `--json` and piped, standard output is the result in its piped form — a tab-separated table with a header, the lines of a result's summary or of `info`, a dry run's plan — or empty. Standard error never contains a result row; the summary of an input is on standard error and the summary of communities on standard output. | #98 |
 | S-3, M-12 | A Python test with `progress=False` asserts nothing is written to either stream; with `progress=f`, that `f` received events and nothing was written. A `khop` stopped at its limit, inside `warnings.catch_warnings(record=True)`, records exactly one `eg.TruncatedWarning` attributed to the calling line, and the result's text form ends with the `cut short at limit=` footer; with `simplefilter("ignore", eg.TruncatedWarning)` nothing is written; with `"error"` it raises. In the widget's tests (#76) the result's card carries the "Cut short." note. | #440 |
-| S-4, P-4 | Every command runs to completion with standard input closed. The message catalogue contains no question mark at the end of a line. | #467 |
+| S-4, P-4 | Every command runs to completion with standard input closed. No message waits for an answer: one that suggests a name (`did you mean --memory?`) is part of a refusal, and the command has ended. | #467 |
 | S-6 – S-9, W-1 – W-6, G-14 | **Golden transcripts.** Recorded event streams (one JSON object per line) are rendered for each surface in four renderings (`colour`, `plain`, `ascii`, `piped`) at widths 80 and 60 and compared with stored files, colour instructions included. A checker asserts for every golden file: no line over 80 columns; no redrawn line over 78; the `ascii` and `piped` files are pure ASCII; the `plain` file has no escape sequence; the `colour` file uses only the six instructions of S-7. | #467 |
 | §§ 2.5, 2.6, N-1, N-2 | Unit tests of the formatters on a table of inputs and expected strings (every example in § 2.6 is a row). A property test: a value with basis `sampled` or `model` never renders without `~` or "about". | #98 |
-| P-1, P-5, P-16 – P-18 | With the scratch and output directories on a file system that records writes, a refused operation performs none. Fault injection: each of the three checks of P-5 fails in turn and the matching refusal is produced. With a fake probe: a budget above the machine's memory is a usage error with exit status 2 before any plan; a budget above the free memory runs and its plan has the second `budget` line; a scratch root reported as `tmpfs` adds the scratch's upper bound to the memory check and, when that fails, the refusal's ways forward start with `--temp-dir`; a smallest budget above the machine's memory gives a refusal with no `--memory` way, and `smallest_budget_bytes` still names it. With scratch in `/dev/shm`: an ingest of a compressed input followed through the budgets its refusals name completes, each refusal with a disk first, the copy in every plan and in the peak, on both surfaces with the same figures (`a_compressed_input_completes_at_the_budgets_named_with_scratch_in_memory`, `crates/everygraph-cli/tests/all/ingest.rs`; `test_a_read_with_scratch_in_memory_plans_the_same_on_both_surfaces`, `crates/everygraph-py/tests/test_surfaces.py`); its files never pass what the plan counts for them (`ids::tests`, `CountingScratch`). | #40, #45, #702 |
+| P-1, P-5, P-16 – P-18 | With the scratch and output directories on a file system that records writes, a refused operation performs none. Fault injection: each of the three checks of P-5 fails in turn and the matching refusal is produced. With a fake probe: a budget above the machine's memory is a usage error with exit status 2 before any plan, and one above it by less than a page is taken as the limit; a budget above the free memory runs and its plan has the second `budget` line; a scratch root reported as `tmpfs` adds the scratch's upper bound to the memory check and, when that fails, the refusal's ways forward start with `--temp-dir`; a smallest budget above the machine's memory gives a refusal with no `--memory` way, and `smallest_budget_bytes` still names it. With scratch in `/dev/shm`: an ingest of a compressed input followed through the budgets its refusals name completes, each refusal with a disk first, the copy in every plan and in the peak, on both surfaces with the same figures (`a_compressed_input_completes_at_the_budgets_named_with_scratch_in_memory`, `crates/everygraph-cli/tests/all/ingest.rs`; `test_a_read_with_scratch_in_memory_plans_the_same_on_both_surfaces`, `crates/everygraph-py/tests/test_surfaces.py`); its files never pass what the plan counts for them (`ids::tests`, `CountingScratch`). | #40, #45, #702 |
 | P-2 | Planning an ingest reads no more than the sample: counted through the I/O layer's read counters (#29). | #40 |
 | P-3 | One byte of counted work apart, just under and at `B_PLAN`: no plan block and no progress, respectively both; `export` and `compact`, which have no plan, are long by the bytes that they read. An ingest of a ten-line file prints its headline and summary. | #719 (progress and stop checks) |
 | P-6 – P-8, P-10 – P-12 | Golden transcripts of the plan for: ingest of a Parquet file, of a text file (sampled row count), an operation on a graph, an `explain`, a plan with a kept phase. A unit test: the printed ratio is `working_bytes / budget.memory_bytes` rounded to one decimal. | #40, #45 |
@@ -3574,6 +3606,7 @@ on an idle machine (`docs/WORKER.md` § 1).
 | G-1, G-2 | Every phase name in the registry matches `^[a-z]{1,11}$`; every operation's emitted phases equal its plan's. | #45 |
 | G-5 – G-9 | Property tests on recorded streams: percentages never decrease and never reach 100 before the final event; no `eta_seconds` before the thresholds of G-7; none when `total` is null; a final event's detail contains no `~`. | #1028 (a stop's cause and bound) |
 | G-22 | A file with one of each: the lines on each surface and the counts in the file document, the `result` event and `info` (`a_file_is_read_and_refused_in_the_words_of_the_previews`, `what_a_read_left_out_is_kept_with_its_graph`, `test_a_table_is_read_in_the_same_words_on_both_surfaces`). | #632 |
+| G-23 | Six graphs, exported: the line, and `left_out` in the file document against its schema; an export that leaves nothing out has no line, and its `left_out` is empty (`an_export_says_what_is_not_in_the_file`, `crates/everygraph-cli/tests/all/export.rs`). | #837 |
 | G-21 | In every phase of every entry of the registry, a `done` is between its start and its end: the count that a run shows while it calculates is stopped inside each phase and read there. In the recorded streams `done` never goes down, in the unit of the phase, and reaches the total before the final event. A writing or checking phase counts in its own unit: the rows of `--out` and `export` and the bytes of `compact`, as they are written. | #719; the phases of an ingest: #1022 |
 | G-10 | A fake clock drives 1,000 updates in one second; the renderer emits at most 4 redraws, and one when a second passes with no update. | #1028 |
 | G-18, G-19, C-6 | A callback that raises on its third call: the exception propagates, a `stopped` event with reason `exception` precedes it, and the conditions of C-2 and C-3 hold. `signal.getsignal` returns the same handlers before, during and after a long call. `_thread.interrupt_main()` during a call yields the stop block and a plain `KeyboardInterrupt`, after which the graph object still answers a query. Every event's `job` is the first 16 digits of the fingerprint the manifest records, the same in every event of the run and in a second run of the same job. | #719 |

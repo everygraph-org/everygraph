@@ -179,7 +179,7 @@ impl Failure {
     }
 
     /// The text form, as a stream of `style` shows it.
-    fn text(&self, style: Style) -> String {
+    pub(crate) fn text(&self, style: Style) -> String {
         let document = self.document();
         let event = Event::Error {
             document: &document,
@@ -228,7 +228,7 @@ pub(crate) fn reason(e: &dyn std::fmt::Display) -> String {
 /// An operating-system error on `path`; `verb` is `read` or `write`.
 pub(crate) fn io(verb: &str, path: &Path, e: &io::Error) -> Failure {
     let way = if verb == "read" {
-        "check the path, and that the file can be read"
+        message::unreadable(e)
     } else {
         "check that the directory exists, can be written and has room"
     };
@@ -244,11 +244,17 @@ pub(crate) fn io(verb: &str, path: &Path, e: &io::Error) -> Failure {
 }
 
 /// Checks, before the work, that the output `path` can be created
-/// ([`everygraph_io::can_create`]), and that no file is in its way without `overwrite`.
-pub(crate) fn can_create(path: &Path, overwrite: bool) -> Result<(), Failure> {
-    everygraph_io::can_create(path).map_err(|e| io("write", path, &e))?;
+/// ([`everygraph_io::can_create`]).
+pub(crate) fn can_create(path: &Path) -> Result<(), Failure> {
+    everygraph_io::can_create(path).map_err(|e| io("write", path, &e))
+}
+
+/// [`can_create`] of a result, and that no file is in its way without `overwrite`.
+pub(crate) fn can_write(path: &Path, overwrite: bool) -> Result<(), Failure> {
+    can_create(path)?;
     if path.exists() && !overwrite {
-        return Err(output_exists(path, is_graph(path)));
+        let message = message::result_exists(&path.display().to_string());
+        return Err(Failure::of(message, FAILED));
     }
     Ok(())
 }
@@ -278,11 +284,10 @@ pub(crate) fn over_input(input: &Path, out: &Path) -> Result<(), Failure> {
     }
 }
 
-/// Whether `path` is a graph file.
-fn is_graph(path: &Path) -> bool {
-    FileSource::open(path)
-        .ok()
-        .is_some_and(|s| Container::open(s).is_ok())
+/// Whether `path` is a graph file. Only a file is opened: to open a pipe waits for its
+/// writer.
+pub(crate) fn is_graph(path: &Path) -> bool {
+    path.is_file() && FileSource::open(path).is_ok_and(|s| Container::open(s).is_ok())
 }
 
 /// A failure of the text reader on the input that was `asked` for, which reads within
@@ -290,11 +295,7 @@ fn is_graph(path: &Path) -> bool {
 pub(crate) fn text(asked: &Asked, limits: Limits, e: TextError) -> Failure {
     match e {
         TextError::Budget(refused) => memory("The read", limits, &refused),
-        TextError::Read(cause) => {
-            let file = asked.path.display().to_string();
-            Failure::new("IoError", format!("Cannot read {file}: {cause}."), FAILED)
-                .key("path", file)
-        }
+        TextError::Read(cause) => io("read", &asked.path, &io::Error::other(cause)),
         e => build(asked, limits, false, BuildError::Text(e)),
     }
 }
@@ -303,7 +304,7 @@ pub(crate) fn text(asked: &Asked, limits: Limits, e: TextError) -> Failure {
 /// ledger refused is a refusal at a checkpoint: the build has started (P-22). `in_memory`
 /// says that its scratch is held there (P-18).
 pub(crate) fn build(asked: &Asked, limits: Limits, in_memory: bool, e: BuildError) -> Failure {
-    if let Some(message) = message::invalid_input(&e, asked) {
+    if let Some(message) = message::invalid_input(&e, asked, limits.0) {
         return Failure::of(message, INVALID);
     }
     match e {

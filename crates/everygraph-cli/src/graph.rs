@@ -10,14 +10,13 @@ use std::path::Path;
 use everygraph_core::{Memory, ReadError};
 use everygraph_format::container::{Container, ContainerError, Section};
 use everygraph_host::text::command;
-use everygraph_host::{FileError, GraphFile, MapError};
+use everygraph_host::{FileError, GraphFile, MapError, message};
 use everygraph_ingest::graph::{Graph, OpenError};
 use everygraph_ingest::ids::{Dictionary, DictionaryError};
 use everygraph_io::MmapSource;
 
 use crate::failure::{self, Failure};
 use crate::machine::Limits;
-use everygraph_ingest::native;
 
 /// The file at `path`, held open, and its committed part, mapped
 /// (`everygraph_host::map`).
@@ -104,37 +103,21 @@ pub(crate) fn dictionary<'g>(
 
 /// The failure for a container that cannot be opened or read.
 pub(crate) fn container_error(path: &Path, e: &ContainerError) -> Failure {
+    let file = path.display().to_string();
+    if let Some(message) = message::not_a_graph(&file, e) {
+        return Failure::of(message, failure::DAMAGED).on_existing_file();
+    }
     match e {
         ContainerError::Read(ReadError::Backend(e)) => {
             failure::io("read", path, &std::io::Error::other(e.to_string())).on_existing_file()
         }
-        ContainerError::NotAContainer | ContainerError::NotCommitted => Failure::new(
-            "CorruptFile",
-            format!("{} is not an Everygraph graph file.", path.display()),
-            failure::DAMAGED,
-        )
-        .ways(vec![if path.extension().is_some_and(|e| e == "eg") {
-            (
-                command("verify", &path.display().to_string(), &[]),
-                "what the file holds".into(),
-            )
-        } else {
-            (
-                command("ingest", &path.display().to_string(), &[]),
-                format!(
-                    "if it is a file of edges: builds {}",
-                    native::default_output(path).display()
-                ),
-            )
-        }])
-        .on_existing_file(),
         ContainerError::NoSuchSection(_) => Failure::new(
             "CorruptFile",
-            format!("{} holds no graph.", path.display()),
+            format!("{file} holds no graph."),
             failure::DAMAGED,
         )
         .ways(vec![(
-            command("verify", &path.display().to_string(), &[]),
+            command("verify", &file, &[]),
             "what the file holds".into(),
         )])
         .on_existing_file(),

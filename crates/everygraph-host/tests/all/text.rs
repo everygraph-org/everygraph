@@ -289,8 +289,9 @@ fn the_phase_line_of_every_operation_fits_80_columns() {
 }
 
 /// Every operation that declares `converged` says that a run did not converge, in the line
-/// of its phase, at any number of iterations, and in a warning that has an option to go
-/// further and says the same on both surfaces; a run that converged, or whose operation
+/// of its phase, at any number of iterations, and in a warning that has an option with which
+/// it converges and says the same on both surfaces: an operation with no parameter that its
+/// iteration contracts by has none, and fails here; a run that converged, or whose operation
 /// does not say, has neither (`docs/ux-contract.md` § 4.1, § 6.2).
 #[test]
 fn every_operation_that_declares_converged_says_when_it_did_not() {
@@ -301,7 +302,10 @@ fn every_operation_that_declares_converged_says_when_it_did_not() {
     assert_eq!(flags.filter(|(_, l)| declares(l)).count(), 0);
     let mut checked = 0;
     for listed in &listing {
-        let call = everygraph_engine::call(listed.entry.name, []);
+        // One iteration is never enough for the default tolerance.
+        let limit = listed.entry.params.iter().find(|p| p.name == "max_iter");
+        let one = limit.map(|p| (p.name, Value::Count(1)));
+        let call = everygraph_engine::call(listed.entry.name, one);
         let run = |converged, n| {
             listed.facts.iter().map(move |f| {
                 let value = match f.ty {
@@ -359,17 +363,34 @@ fn every_operation_that_declares_converged_says_when_it_did_not() {
     assert!(checked >= 2, "no operation declares `converged`");
 }
 
-/// The ways forward of a run that did not converge are values of its own call: more than it
-/// had, no less than the default, and none that would change nothing.
+/// The way forward of a run that did not converge is one with which this call does: the
+/// iterations that are enough for its damping and its tolerance, or the default damping where
+/// no number that the option takes is enough; both in the state of 64 bits. For a
+/// tolerance within the rounding of that state there is none, and the warning says so.
 #[test]
-fn the_ways_to_go_further_follow_the_call() {
-    for (max_iter, tol, ways) in [
-        (100, 1e-6, &["--max-iter 1000", "--tol 0.00001"][..]),
-        (3, 1e-6, &["--max-iter 100", "--tol 0.00001"]),
-        (200, 3e-9, &["--max-iter 2000", "--tol 0.000001"]),
-        (u32::MAX, 0.5, &["--tol 5"]),
+fn the_way_to_converge_follows_the_call() {
+    for (damping, max_iter, tol, precision, ways) in [
+        (0.85, 3, 1e-6, "full", &["--max-iter 91"][..]),
+        (0.85, 100, 1e-9, "full", &["--max-iter 140"]),
+        (0.85, 100, 1e-9, "low", &["--precision full --max-iter 140"]),
+        (0.85, 100, 1e-6, "low", &["--precision full"]),
+        (0.85, 100, 1e-15, "full", &[]),
+        (0.0, 1, 1e-6, "full", &["--max-iter 2"]),
+        (0.99, 100, 1e-6, "full", &["--max-iter 1500"]),
+        (0.99, 1, 3.0, "full", &["--max-iter 2"]),
+        (1.0, 100, 1e-6, "full", &["--damping 0.85"]),
+        (
+            1.0,
+            100,
+            1e-9,
+            "low",
+            &["--damping 0.85 --precision full --max-iter 140"],
+        ),
+        (0.999_999_999_9, 100, 1e-6, "full", &["--damping 0.85"]),
     ] {
         let given = [
+            ("precision", Value::Choice(precision)),
+            ("damping", Value::Real(damping)),
             ("max_iter", Value::Count(max_iter)),
             ("tol", Value::Real(tol)),
         ];
@@ -381,7 +402,14 @@ fn the_ways_to_go_further_follow_the_call() {
         let warning = not_converged(Surface::Command, &call, facts).unwrap();
         assert_eq!(warning.headline, "pagerank: not converged.");
         let said: Vec<&str> = warning.ways.iter().map(|w| w.command.as_str()).collect();
-        assert_eq!(said, ways, "{max_iter} {tol}");
+        assert_eq!(said, ways, "{damping} {max_iter} {tol} {precision}");
+        let never = "The tolerance is below what 64-bit numbers can reach here.";
+        let says = warning.why.iter().any(|line| line == never);
+        assert_eq!(says, ways.is_empty(), "{:?}", warning.why);
+        let python = not_converged(Surface::Python, &call, facts)
+            .unwrap()
+            .headline;
+        assert_eq!(python.ends_with(never), ways.is_empty(), "{python}");
     }
     // A tolerance of 0 asks for a number of iterations: they ran, and nothing is wrong.
     let call = everygraph_engine::call("pagerank", [("tol", Value::Real(0.0))]).unwrap();

@@ -340,8 +340,16 @@ fn json_string(text: &str, out: &mut String) {
     out.push('"');
 }
 
+/// A text as a field of CSV, quoted when a reader would not give it back as it is without:
+/// it holds a delimiter, a quote or a line end; it starts or ends with a blank, which many
+/// readers take off, `everygraph_ingest::text` among them; or it is empty, which is a null.
 fn csv_field(text: &str, out: &mut String) {
-    if text.contains([',', '"', '\n', '\r']) {
+    let blank = [' ', '\t'];
+    if text.contains([',', '"', '\n', '\r'])
+        || text.starts_with(blank)
+        || text.ends_with(blank)
+        || text.is_empty()
+    {
         out.push('"');
         out.push_str(&text.replace('"', "\"\""));
         out.push('"');
@@ -725,6 +733,12 @@ mod tests {
         let mut out = String::new();
         csv_field("a,\"b\"", &mut out);
         assert_eq!(out, "\"a,\"\"b\"\"\"");
+        out.clear();
+        for text in ["", " a", "a\t", "a b", "#a"] {
+            csv_field(text, &mut out);
+            out.push(',');
+        }
+        assert_eq!(out, "\"\",\" a\",\"a\t\",a b,#a,");
         out.clear();
         json_string("a\"\n\u{1}", &mut out);
         assert_eq!(out, r#""a\"\n\u0001""#);

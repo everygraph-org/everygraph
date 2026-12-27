@@ -264,10 +264,10 @@ fn words(d: &Value) -> (String, String) {
         }
         "above_machine" => (
             "The memory budget is more than this machine has.".to_owned(),
-            format!(
-                "The budget asks for {}; this machine has {} of memory in all.",
-                size(figure(&cause["asked_bytes"])),
-                rough_size(figure(&d["machine_memory_bytes"]))
+            more_than_machine(
+                "The budget",
+                figure(&cause["asked_bytes"]),
+                figure(&d["machine_memory_bytes"]),
             ),
         ),
         "not_kept" => (
@@ -444,6 +444,17 @@ fn parts_words(parts: &Value, d: &Value) -> String {
         Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
         _ => words.concat(),
     }
+}
+
+/// Why `given`, a budget of `bytes`, is refused on a machine of `total` bytes (P-16): the
+/// two never read alike.
+pub(super) fn more_than_machine(given: &str, bytes: u64, total: u64) -> String {
+    let (asked, has) = if rough_size(bytes) == rough_size(total) {
+        apart(bytes, total)
+    } else {
+        (size(bytes), rough_size(total))
+    };
+    format!("{given} asks for {asked}; this machine has {has} of memory in all.")
 }
 
 /// `a` and `b` as sizes (§ 2.6), with as many more decimals as they need to read apart.

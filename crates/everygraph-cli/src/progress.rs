@@ -52,17 +52,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The first line of the result block (G-11), on standard error: `✓`, the name of the
-/// file made, `facts`, and the time.
-pub(crate) fn made(path: &Path, facts: &[String], seconds: f64) {
+/// file made, and the facts and the time of `made`.
+pub(crate) fn made(path: &Path, made: MadeReport) {
     let made = MadeReport {
-        name: path
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-        facts: facts.to_vec(),
-        seconds,
-        ..MadeReport::default()
+        name: file_name(path),
+        ..made
     };
     print(crate::render::stderr(), Event::Made(&made));
+}
+
+/// The name of the file at `path`, without its directories.
+pub(crate) fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
 /// Prints the text of `event` on standard error, in `style`, in the place of the running

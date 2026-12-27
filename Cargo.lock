@@ -703,6 +703,7 @@ dependencies = [
  "bytes",
  "everygraph-core",
  "everygraph-engine",
+ "everygraph-fixtures",
  "everygraph-format",
  "everygraph-host",
  "everygraph-ingest",

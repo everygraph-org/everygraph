@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What a new user is told (`design/preview/first-use.md`, U7): a refusal names the thing
+//! that is wrong and a way that works.
+
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::support::{dir, document, run, run_to_its_end, run_with, schema, stderr, stdout};
+
+/// `info` says how many pairs the edges are between, where it is another number: the
+/// degrees count the pairs. A line that does not fit goes on under its value.
+#[test]
+fn info_says_the_edges_and_their_pairs() {
+    let dir = dir("words", "pairs");
+    let shown = |text: &str, direction: &str| {
+        fs::write(dir.join("in.txt"), text).unwrap();
+        let read = [
+            "ingest",
+            "in.txt",
+            direction,
+            "--out",
+            "g.eg",
+            "--overwrite",
+        ];
+        assert_eq!(run(&dir, &read).status.code(), Some(0));
+        stdout(&run(&dir, &["info", "g.eg"]))
+    };
+    let text = shown("1,2\n2,3\n", "--undirected");
+    let line = "  edges     2 | undirected | duplicates kept as events | self-loops dropped\n";
+    assert!(text.contains(line), "{text}");
+    let text = shown("1,2\n1,2\n2,1\n2,3\n", "--undirected");
+    let line = "  edges     4 between 2 pairs | undirected\n            \
+                duplicates kept as events | self-loops dropped\n";
+    assert!(text.contains(line), "{text}");
+    let text = shown("1,2\n1,2\n2,1\n2,3\n", "--directed");
+    assert!(text.contains("4 between 3 pairs | directed"), "{text}");
+}
+
+/// A directory with the table `in.txt` and its graph `g.eg`.
+fn graph(name: &str) -> PathBuf {
+    let dir = dir("words", name);
+    fs::write(dir.join("in.txt"), "a b\nb c\nc a\nc d\n").unwrap();
+    let out = run(&dir, &["ingest", "in.txt", "--undirected", "--out", "g.eg"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    dir
+}
+
+/// Every command that reads `file`, which is refused with `status`, says `text`, on
+/// standard output for the report of `verify`, and its document has the class `error`.
+fn each_says(
+    dir: &Path,
+    file: &str,
+    commands: &[&[&str]],
+    (status, error): (i32, &str),
+    text: &str,
+) {
+    for command in commands {
+        let args: Vec<&str> = (command.iter())
+            .map(|word| if *word == "FILE" { file } else { word })
+            .collect();
+        let out = run_to_its_end(dir, &args);
+        assert_eq!(out.status.code(), Some(status), "{args:?}");
+        let said = stdout(&out) + &stderr(&out);
+        let left = match args[0] {
+            "ingest" => "\n\nNothing was written.\n",
+            _ => "\n\nNothing was changed.\n",
+        };
+        assert_eq!(said, format!("{text}{left}"), "{args:?}");
+        let out = document(&run_to_its_end(dir, &[&args[..], &["--json"]].concat()));
+        match out.get("intact") {
+            Some(intact) => assert_eq!(*intact, false, "{out}"),
+            None => assert_eq!(out["error"], error, "{out}"),
+        }
+    }
+}
+
+const READS_A_GRAPH: [&[&str]; 6] = [
+    &["info", "FILE"],
+    &["verify", "FILE"],
+    &["run", "pagerank", "FILE"],
+    &["explain", "pagerank", "FILE"],
+    &["export", "FILE", "--out", "x.csv"],
+    &["compact", "FILE"],
+];
+
+/// A directory, a pipe and a device are named as what they are, before anything is read, by every
+/// command that reads a file.
+#[test]
+fn what_is_no_file_is_named_as_what_it_is() {
+    let dir = dir("words", "no-file");
+    fs::create_dir(dir.join("d")).unwrap();
+    let commands = [&READS_A_GRAPH[..], &[&["ingest", "FILE"]]].concat();
+    let text = "error: Cannot read d: it is a directory.\n\n  Ways forward:\n    \
+                give the path of a file";
+    each_says(&dir, "d", &commands, (1, "IoError"), text);
+    let stream = |name: &str, what: &str| {
+        format!(
+            "error: Cannot read {name}: it is {what}, and only a file can be read.\n\n  \
+             Ways forward:\n    write it to a file, then give the path of that file"
+        )
+    };
+    each_says(&dir, "-", &commands, (1, "IoError"), &stream("-", "a pipe"));
+    // A pipe without a writer: to open it would wait for ever.
+    #[cfg(unix)]
+    {
+        use std::process::{Command, Stdio};
+        let made = Command::new("mkfifo").arg(dir.join("p")).status();
+        assert!(made.unwrap().success());
+        each_says(&dir, "p", &commands, (1, "IoError"), &stream("p", "a pipe"));
+        // Nor is it waited for as an output that is in the way.
+        fs::write(dir.join("in.txt"), "a b\n").unwrap();
+        let read = run(&dir, &["ingest", "in.txt", "--out", "g.eg"]);
+        assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+        for write in [["ingest", "in.txt"], ["compact", "g.eg"]] {
+            let out = run_to_its_end(&dir, &[&write[..], &["--out", "p"]].concat());
+            assert_eq!(out.status.code(), Some(1), "{write:?}");
+            let said = stderr(&out);
+            assert!(said.starts_with("error: p "), "{said}");
+            assert!(said.ends_with("Nothing was written.\n"), "{said}");
+        }
+        let null = "/dev/null";
+        let text = stream(null, "a device");
+        each_says(&dir, null, &commands, (1, "IoError"), &text);
+        // A pipe as the standard input of a command that opens a graph.
+        let mut child = Command::new(env!("CARGO_BIN_EXE_everygraph"))
+            .args(["info", "/dev/stdin"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let writer = child.stdin.take();
+        let out = child.wait_with_output().unwrap();
+        drop(writer);
+        assert!(
+            stderr(&out).starts_with(&stream("/dev/stdin", "a pipe")),
+            "{}",
+            stderr(&out)
+        );
+    }
+}
+
+/// A graph file that was cut says where it ends and what it needs, the same on every
+/// command; two sizes that print the same have as many digits as they need. One that ends
+/// in its header, and a text, are not graph files, and a text has the command that reads it.
+#[test]
+fn a_cut_graph_and_a_text_say_the_same_on_every_command() {
+    let dir = graph("cut");
+    let whole = fs::read(dir.join("g.eg")).unwrap();
+    let again = "\n\n  Ways forward:\n    read the input again";
+    let commands = &READS_A_GRAPH;
+    let damaged = (5, "CorruptFile");
+    for (len, ends) in [(20_000, "20.0 kB"), (whole.len() / 2, "")] {
+        fs::write(dir.join("cut.eg"), &whole[..len]).unwrap();
+        let said = stderr(&run(&dir, &["info", "cut.eg"]));
+        let first = said.lines().next().unwrap();
+        let start = format!("error: cut.eg is damaged: it ends at {ends}");
+        assert!(first.starts_with(&start), "{first}");
+        assert!(first.contains(", and its contents need "), "{first}");
+        each_says(
+            &dir,
+            "cut.eg",
+            commands,
+            damaged,
+            &format!("{first}{again}"),
+        );
+    }
+    fs::write(dir.join("cut.eg"), &whole[..whole.len() - 1]).unwrap();
+    let said = stderr(&run(&dir, &["info", "cut.eg"]));
+    let sizes: Vec<&str> = (said.split_whitespace())
+        .filter(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+        .collect();
+    assert!(sizes.len() == 2 && sizes[0] != sizes[1], "{said}");
+    for (file, bytes) in [("new.eg", &whole[..100]), ("empty.eg", &[])] {
+        fs::write(dir.join(file), bytes).unwrap();
+        let text = format!("error: {file} is not a graph file.{again}");
+        each_says(&dir, file, commands, damaged, &text);
+    }
+    let text = "error: in.txt is not a graph file.\n\n  Ways forward:\n    \
+                everygraph ingest in.txt  read it as a file of edges";
+    each_says(&dir, "in.txt", commands, damaged, text);
+}
+
+/// A file in the way of a result is said as a file, and its ways are of a result.
+#[test]
+fn a_file_in_the_way_of_a_result_is_not_called_a_graph() {
+    let dir = graph("in-the-way");
+    fs::write(dir.join("x.csv"), "mine\n").unwrap();
+    let text = "error: x.csv exists.\n\n  Ways forward:\n    \
+                --out FILE              write the result under another name\n    \
+                --overwrite             replace it\n\nNothing was written.\n";
+    for command in [
+        &["run", "pagerank", "g.eg", "--out", "x.csv"][..],
+        &["run", "pagerank", "g.eg", "--out", "x.csv", "--dry-run"],
+        &["export", "g.eg", "--out", "x.csv"],
+    ] {
+        let out = run(&dir, command);
+        assert_eq!(out.status.code(), Some(1), "{command:?}");
+        assert_eq!(stderr(&out), text, "{command:?}");
+        let refused = document(&run(&dir, &[command, &["--json"]].concat()));
+        schema::check("error", &refused).unwrap_or_else(|e| panic!("{e}: {refused}"));
+        assert_eq!(refused["holds"], "a file", "{refused}");
+    }
+    assert_eq!(fs::read_to_string(dir.join("x.csv")).unwrap(), "mine\n");
+    // `explain` has no option that replaces it, and says what the run would do.
+    let plan = run(&dir, &["explain", "pagerank", "g.eg", "--out", "x.csv"]);
+    assert_eq!(plan.status.code(), Some(0), "{}", stderr(&plan));
+}
+
+/// A plan says of an output that cannot be created what the run says, and leaves nothing.
+#[test]
+fn a_plan_says_what_the_run_says_of_its_output() {
+    let dir = graph("plan");
+    let out = ["--out", "no-such-directory/x.csv"];
+    let call = ["pagerank", "g.eg"];
+    let said = |args: &[&str]| {
+        let out = run(&dir, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(stdout(&out), "", "{args:?}");
+        stderr(&out)
+    };
+    let refused = said(&[&["run"], &call[..], &out].concat());
+    assert!(
+        refused.contains("Cannot write no-such-directory/x.csv: "),
+        "{refused}"
+    );
+    assert_eq!(said(&[&["explain"], &call[..], &out].concat()), refused);
+    let dry = [&["run"], &call[..], &out, &["--dry-run"]].concat();
+    assert_eq!(said(&dry), refused);
+    let ingest = ["ingest", "in.txt", "--out", "no-such-directory/x.eg"];
+    assert_eq!(said(&[&ingest[..], &["--dry-run"]].concat()), said(&ingest));
+    let before = fs::read_dir(&dir).unwrap().count();
+    let plan = run(&dir, &["explain", "pagerank", "g.eg", "--out", "x.csv"]);
+    assert_eq!(plan.status.code(), Some(0), "{}", stderr(&plan));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), before);
+}
+
+/// An ingest of `text` with `options`, which a dry run plans when it is `valid`: what it says.
+fn read(name: &str, text: &str, options: &[&str], valid: bool) -> String {
+    let dir = dir("words", name);
+    fs::write(dir.join("t.csv"), text).unwrap();
+    let out = run(&dir, &[&["ingest", "t.csv", "--dry-run"], options].concat());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    if valid {
+        return stdout(&out);
+    }
+    let out = run(&dir, &[&["ingest", "t.csv"], options].concat());
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    stderr(&out)
+}
+
+/// Where the names of the columns do not say which are the ends and others are left, the
+/// summary says how to choose them; not when they do, when no other is left, when one was
+/// asked for, and for a table without names. `src` and `dst` are a known pair.
+#[test]
+fn the_plan_teaches_how_to_choose_the_columns() {
+    let choose = "ignored: friend_id\n            to choose: --source NAME --target NAME\n";
+    let users = "id,user_id,friend_id\n1,2,3\n";
+    assert!(read("choose", users, &[], true).contains(choose));
+    for (n, (text, options)) in [
+        (users, &["--source", "user_id"][..]),
+        ("from,to,x\n1,2,3\n", &[]),
+        ("a,b\n1,2\n", &[]),
+        ("a,b,w\n1,2,3\n", &["--weight", "w"]),
+        ("1,2,3\n", &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let said = read(&format!("chosen-{n}"), text, options, true);
+        assert!(!said.contains("to choose"), "{said}");
+    }
+    let said = read("src-dst", "id,SRC,dst\n1,2,3\n", &[], true);
+    assert!(said.contains("directed (from the column names)"), "{said}");
+    assert!(said.contains("SRC -> source | dst -> target"), "{said}");
+}
+
+/// A number or a time in a form that is not read says the form that is; a table without a
+/// valid row does not say that it has 0 rows, nor how its times are read.
+#[test]
+fn a_number_or_a_time_in_another_form_says_the_form_that_is_read() {
+    let number = "a number is read as 1.5\n";
+    let said = read(
+        "number",
+        "from;to;w\n1;2;1,5\n2;3;1,200.00\n",
+        &["--weight", "w"],
+        false,
+    );
+    assert!(said.starts_with("t.csv | 31 B | no valid row\n"), "{said}");
+    assert!(said.contains(number), "{said}");
+    let dates = "from,to,at\n1,2,27/12/2026\n2,3,28/12/2026\n";
+    let said = read("time", dates, &["--time", "at"], false);
+    assert!(said.contains("| no valid row\n"), "{said}");
+    assert!(said.contains(" at -> time\n"), "{said}");
+    assert!(said.contains("a time is read as 2026-12-27\n"), "{said}");
+    let options = ["--time", "at", "--time-unit", "s"];
+    let said = read("time-unit", dates, &options, false);
+    assert!(
+        said.contains("a time is read as a number, 1764547200\n"),
+        "{said}"
+    );
+    // One valid row is enough to say both.
+    let said = read(
+        "one-row",
+        "from,to,at\n1,2,7\n2,3,x\n",
+        &["--time", "at"],
+        false,
+    );
+    assert!(
+        said.contains("| 1 row\n") && said.contains("(whole numbers"),
+        "{said}"
+    );
+}
+
+/// A budget that does not hold the process is refused with one that works: the command
+/// with it, as typed, opens a small graph and ends well.
+#[test]
+fn the_least_budget_that_is_offered_works() {
+    let dir = graph("least");
+    for args in [
+        &["info", "g.eg"][..],
+        &["verify", "g.eg"],
+        &["run", "pagerank", "g.eg"],
+        &["export", "g.eg", "--out", "x.csv"],
+    ] {
+        let at = |memory: &str| run_with(&dir, args, &[("EVERYGRAPH_MEMORY", memory)]);
+        let refused = at("1KB");
+        let said = stderr(&refused);
+        assert_eq!(refused.status.code(), Some(4), "{args:?}: {said}");
+        assert!(!said.contains("arena"), "{said}");
+        let way = said.split("Ways forward:\n    ").nth(1).unwrap();
+        let words: Vec<&str> = way.split_whitespace().take(4).collect();
+        let threads = if words[2] == "--threads" {
+            &words[2..4]
+        } else {
+            &[]
+        };
+        let typed = words[0].trim_start_matches("EVERYGRAPH_MEMORY=");
+        let typed = if typed == "--memory" { words[1] } else { typed };
+        assert_eq!(typed, "20MB", "{said}");
+        let out = run_with(
+            &dir,
+            &[args, threads].concat(),
+            &[("EVERYGRAPH_MEMORY", typed)],
+        );
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+    }
+}
+
+/// `info` offers to compact a file from a fifth of it that this frees, not for less: each
+/// result that is replaced leaves its bytes in the file. The command can be pasted, whatever
+/// the name.
+#[test]
+fn compact_is_offered_from_a_fifth_of_the_file() {
+    let dir = graph("compact");
+    fs::rename(dir.join("g.eg"), dir.join("my g.eg")).unwrap();
+    let (mut without, mut with) = (0, 0);
+    for damping in 10..60 {
+        let info = document(&run(&dir, &["info", "my g.eg", "--json"]));
+        let of = |key: &str| info[key].as_u64().unwrap();
+        let (frees, bytes) = (of("reclaimable_bytes"), of("bytes"));
+        let said = stdout(&run(&dir, &["info", "my g.eg"]));
+        let offered = said.ends_with("\n  next: everygraph compact 'my g.eg'\n");
+        assert_eq!(offered, frees * 5 >= bytes, "{frees} of {bytes}: {said}");
+        assert_eq!(said.contains("next:"), offered, "{said}");
+        *(if offered { &mut with } else { &mut without }) += u32::from(frees > 0);
+        if with > 0 {
+            break;
+        }
+        let damping = format!("0.{damping}");
+        let args = ["run", "pagerank", "my g.eg", "--damping", &damping];
+        assert_eq!(run(&dir, &args).status.code(), Some(0));
+    }
+    assert!(without > 0 && with > 0, "{without} without, {with} with");
+}

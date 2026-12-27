@@ -324,15 +324,16 @@ pub enum Held {
 /// ([`build::parameters`]): the same graph when its input is `input` and every
 /// parameter a build records is the same, those given and those not given (a weight
 /// column). Only a path that does not exist holds [`Held::Nothing`]: a file that cannot
-/// be opened is [`Held::NotOurs`], and is never replaced unasked.
+/// be opened is [`Held::NotOurs`], and is never replaced unasked. So is what is no file,
+/// which is not opened: to open a pipe waits for its writer.
 #[must_use]
 pub fn held(output: &Path, input: &Input, parameters: &BTreeMap<String, String>) -> Held {
-    let source = match FileSource::open(output) {
-        Ok(source) => source,
+    match std::fs::metadata(output) {
+        Ok(at) if at.is_file() => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Held::Nothing,
-        Err(_) => return Held::NotOurs,
-    };
-    let Ok(file) = Container::open(source) else {
+        _ => return Held::NotOurs,
+    }
+    let Some(file) = (FileSource::open(output).ok()).and_then(|s| Container::open(s).ok()) else {
         return Held::NotOurs;
     };
     let Ok(stored) = file.read_provenance(PROVENANCE) else {

@@ -10,6 +10,7 @@
 //! standard error, status 0, or 5 with `--strict` ("A lost newest commit").
 
 use std::fmt::Write as _;
+use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +18,8 @@ use everygraph_community::hierarchy;
 use everygraph_core::{InsufficientBudget, Memory, ReadError, par};
 use everygraph_format::container::Container;
 use everygraph_format::verify::{Depth, Problem, Report, verify};
-use everygraph_host::message::Way;
+use everygraph_host::MapError;
+use everygraph_host::message::{self, Way};
 use everygraph_ingest::ids::{Dictionary, DictionaryError};
 use everygraph_io::MmapSource;
 use everygraph_map::layout;
@@ -64,7 +66,7 @@ pub(crate) struct Args {
 
 /// Why the check could not be finished.
 enum Stop {
-    Io(String),
+    Io(io::Error),
     Memory(InsufficientBudget),
 }
 
@@ -93,31 +95,22 @@ fn run(path: &Path, options: &Args) -> u8 {
     };
     // The checks run on the one thread the budget counts, not on the global pool, whose
     // threads would each take a buffer the budget does not hold.
-    let outcome = if path.is_dir() {
-        Err(Stop::Io("it is a directory".to_owned()))
-    } else {
-        match par::with_threads(NonZeroUsize::MIN, || check(path, options, &memory)) {
-            Ok(outcome) => outcome,
-            Err(e) => return failure::threads(&e).report(options.json),
+    // What the other commands say of a file that they cannot open.
+    let unopened = match everygraph_host::map(path) {
+        Err(MapError::Io(e)) => {
+            return (failure::io("read", path, &e).on_existing_file()).report(options.json);
         }
+        Err(MapError::Container(e)) => message::not_a_graph(&shown, &e),
+        Ok(_) => None,
     };
-    let report = match outcome {
-        Ok(report) => report,
-        Err(Stop::Io(reason)) => {
-            return Failure::new(
-                "IoError",
-                format!("Cannot read {shown}: {reason}."),
-                failure::FAILED,
-            )
-            .key("path", shown)
-            .ways(vec![(
-                "check the path, and that the file can be read".into(),
-                String::new(),
-            )])
-            .on_existing_file()
-            .report(options.json);
+    let checked = par::with_threads(NonZeroUsize::MIN, || check(path, options, &memory));
+    let report = match checked {
+        Err(e) => return failure::threads(&e).report(options.json),
+        Ok(Ok(report)) => report,
+        Ok(Err(Stop::Io(e))) => {
+            return (failure::io("read", path, &e).on_existing_file()).report(options.json);
         }
-        Err(Stop::Memory(e)) => {
+        Ok(Err(Stop::Memory(e))) => {
             return failure::memory("The check", (free, machine.total()), &e)
                 .by_variable()
                 .on_existing_file()
@@ -139,7 +132,12 @@ fn run(path: &Path, options: &Args) -> u8 {
         output::document(&document(&shown, options.deep, &report))
     } else {
         let style = crate::render::stdout();
-        output::print(&text(&shown, options.deep, &report, style))
+        output::print(&match unopened {
+            Some(message) => {
+                (Failure::of(message, failure::DAMAGED).on_existing_file()).text(style)
+            }
+            None => text(&shown, options.deep, &report, style),
+        })
     };
     if let Err(failure) = printed {
         return failure.on_existing_file().report(options.json);
@@ -153,19 +151,19 @@ fn run(path: &Path, options: &Args) -> u8 {
 }
 
 fn check(path: &Path, options: &Args, memory: &Memory) -> Result<Report, Stop> {
-    let io = |e: &dyn std::fmt::Display| Stop::Io(failure::reason(e));
-    let source = MmapSource::open(path).map_err(|e| io(&e))?;
+    let io = |e: ReadError| Stop::Io(io::Error::other(e));
+    let source = MmapSource::open(path).map_err(Stop::Io)?;
     let depth = if options.deep {
         Depth::Deep
     } else {
         Depth::Fast
     };
-    let mut report = verify(&source, depth, memory).map_err(|e| io(&e))?;
+    let mut report = verify(&source, depth, memory).map_err(io)?;
     if options.deep {
         check_dictionary(&source, memory, &mut report)?;
         if let Ok(file) = Container::open(&source) {
-            hierarchy::check(&file, memory, &mut report).map_err(|e| io(&e))?;
-            layout::check(&file, memory, &mut report).map_err(|e| io(&e))?;
+            hierarchy::check(&file, memory, &mut report).map_err(io)?;
+            layout::check(&file, memory, &mut report).map_err(io)?;
         }
     }
     Ok(report)
@@ -192,7 +190,7 @@ fn check_dictionary(source: &MmapSource, memory: &Memory, report: &mut Report) -
     }
     let damaged = |report: &mut Report, e: DictionaryError| match e {
         DictionaryError::Budget(e) => Err(Stop::Memory(e)),
-        DictionaryError::Read(e @ ReadError::Backend(_)) => Err(Stop::Io(failure::reason(&e))),
+        DictionaryError::Read(e @ ReadError::Backend(_)) => Err(Stop::Io(io::Error::other(e))),
         e => {
             report.problem(Some("ids.header"), e.to_string());
             Ok(())

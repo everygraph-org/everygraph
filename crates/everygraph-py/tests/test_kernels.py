@@ -571,6 +571,23 @@ def test_the_default_budget_follows_the_memory_the_system_states(tmp_path, monke
     assert eg.open(tmp_path / "g.eg").kcore(progress=False).num_rows == 4
 
 
+def test_a_budget_above_the_limit_by_less_than_a_page_is_the_limit(monkeypatch):
+    """P-16: a container's limit is cut down to whole pages, so its owner's figure may be
+    above it. One page above is refused."""
+    from everygraph import _graph
+
+    page = os.sysconf("SC_PAGE_SIZE") if sys.platform == "linux" else 1
+    limit = 400_000_000 // page * page
+    monkeypatch.setattr(_graph, "_machine", lambda: (limit, limit, limit // 2))
+    monkeypatch.setattr(_graph, "_process", lambda: None)
+    for asked in (limit, limit + page - 1):
+        assert _graph._memory(asked) == (limit, "argument")
+    monkeypatch.setenv("EVERYGRAPH_MEMORY", str(limit + page - 1))
+    assert _graph._memory(None) == (limit, "environment")
+    with pytest.raises(ValueError, match="more than this machine has"):
+        _graph._memory(limit + page)
+
+
 def test_threads_and_memory_say_where_they_came_from(small, tmp_path, monkeypatch):
     _, path = small
     g = eg.read(path, out=tmp_path / "g.eg", progress=False)

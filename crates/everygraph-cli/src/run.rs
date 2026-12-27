@@ -27,7 +27,7 @@ use everygraph_host::budget;
 use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
 use everygraph_host::message;
-use everygraph_host::render::{Event, Surface};
+use everygraph_host::render::{Event, MadeReport, Surface};
 use everygraph_host::{DataParts, GraphFile, PartsError, PlanError};
 use everygraph_ingest::graph::OpenError;
 use everygraph_ingest::ids::{DictionaryError, Key, KeyKind};
@@ -172,20 +172,20 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
     if let Some(out) = &common.out {
         table::format_of(out)?;
         failure::over_input(&args.graph, out)?;
-        if !args.dry_run {
-            failure::can_create(out, common.overwrite)?;
+        match args.verb {
+            Verb::Run => failure::can_write(out, common.overwrite)?,
+            Verb::Explain => failure::can_create(out)?,
         }
     }
     // The process's ledger: the budget asked for, or the default now, or none where the
     // system reports no memory figure (P-11).
     let cores = common.threads.unwrap_or(machine.cores).get();
-    crate::machine::within(common.memory.as_ref(), machine.memory.as_ref(), cores)
+    let asked = crate::machine::within(common.memory.as_ref(), machine.memory.as_ref(), cores)
         .map_err(Failure::on_existing_file)?;
-    let asked = common.memory.as_ref().map(|given| given.bytes);
     let process =
         budget::given_or_default(asked, machine.memory.as_ref(), cores).unwrap_or(budget::NO_LIMIT);
     let limits = (process, machine.memory.map(|m| m.total()));
-    let given = common.memory.as_ref().map(|g| (g.bytes, g.origin));
+    let given = asked.zip(common.memory.as_ref().map(|g| g.origin));
     let default = given.is_none().then_some(machine.memory).flatten();
     // The call, or the refusal of a budget that does not hold the process, or the open
     // graph beside it: no plan was made.
@@ -498,7 +498,13 @@ fn carry_out(
         let rows = counted(nodes_written, "row", "rows");
         lines.done("writing", &rows);
         if !common.json {
-            progress::made(out, &[size(bytes), rows], started.elapsed().as_secs_f64());
+            let made = MadeReport {
+                facts: vec![size(bytes), rows],
+                seconds: started.elapsed().as_secs_f64(),
+                kept_in: kept.then(|| progress::file_name(&args.graph)),
+                ..MadeReport::default()
+            };
+            progress::made(out, made);
         }
     }
     if let Some(reason) = at.advance(Stage::Print) {
@@ -1045,9 +1051,7 @@ fn footer(graph: &Path, op: &Call, shown: &Shown<'_>, nodes: u32, cached: bool, 
     if let Some(column) = op.args().column() {
         text.push_str(&format!("{dot}{}", weighted_by(column)));
     }
-    let file = graph
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let file = progress::file_name(graph);
     if !stored {
         text.push_str(&format!(
             "{dot}not kept in {file}: the next call computes it again"
@@ -1360,7 +1364,7 @@ mod tests {
             if note.starts_with("at least this") {
                 // What is free does not hold the open graph: the least any budget holds.
                 assert!(opens.is_none(), "{free} free after {opens:?}: {refused}");
-                assert_eq!(typed, "--memory 100MB", "{free} free: {refused}");
+                assert_eq!(typed, "--memory 20MB", "{free} free: {refused}");
                 least += 1;
             } else {
                 assert!(default < smallest, "{free} free: {refused}");

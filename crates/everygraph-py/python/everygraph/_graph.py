@@ -76,6 +76,17 @@ def _parse_size(value: str | int, name: str = "memory") -> int:
     return size
 
 
+def _on_machine(given: str, budget: int, machine: tuple[int, int, int] | None) -> int:
+    """The budget of `budget` bytes, given as `given`, on `machine`: one larger than the
+    machine is a `ValueError` (P-16)."""
+    if machine is None:
+        return budget
+    taken = _native.budget_on_machine(budget, machine[0])
+    if taken is None:
+        raise _errors.usage(json.loads(_native.budget_above_machine(given, budget, *machine)))
+    return taken
+
+
 def _process() -> None:
     """Sets the budget of the process the first time a graph or a call needs it:
     `EVERYGRAPH_MEMORY`, else the default. Every graph and call of the process shares it;
@@ -90,8 +101,8 @@ def _process() -> None:
             # The command line's words, as the variable is set in a shell.
             raise ValueError(f"EVERYGRAPH_MEMORY={value} is not a size, such as 8GB.")
     machine = _machine()
-    if budget is not None and machine is not None and budget > machine[0]:
-        raise _errors.usage(json.loads(_native.budget_above_machine(f"EVERYGRAPH_MEMORY={value}", budget, *machine)))
+    if budget is not None:
+        budget = _on_machine(f"EVERYGRAPH_MEMORY={value}", budget, machine)
     try:
         _native.process_budget(budget)
     except _native.NativeError as e:
@@ -111,10 +122,7 @@ def _memory(value: Size | None) -> tuple[int | None, str]:
         given = f"EVERYGRAPH_MEMORY={value}"
     if value is None:
         return (machine[2] if machine else None), "default"
-    budget = _parse_size(value)
-    if machine is not None and budget > machine[0]:
-        raise _errors.usage(json.loads(_native.budget_above_machine(given, budget, *machine)))
-    return budget, origin
+    return _on_machine(given, _parse_size(value), machine), origin
 
 
 def _build_memory(value: Size | None) -> tuple[int, str]:
@@ -142,7 +150,9 @@ def _progress_arg(progress: ProgressArg) -> ProgressArg:
 def _choice(name: str, value: str, options: tuple[str, ...]) -> str:
     if value not in options:
         words = " or ".join(repr(o) for o in options)
-        raise ValueError(f"{name} takes {words}, not {value!r}")
+        near = _native.nearest(value, [o for o in options if o]) if isinstance(value, str) else None
+        meant = f": did you mean {near!r}?" if near else ""
+        raise ValueError(f"{name} takes {words}, not {value!r}{meant}")
     return value
 
 
@@ -168,18 +178,19 @@ def read(
     progress: ProgressArg = True,
 ) -> Graph:
     """Reads a text edge list (CSV, TSV or whitespace; plain, `.gz` or `.zst`) and
-    returns its graph. The ends of an edge are the columns named `from`/`to` or
-    `source`/`target`, else the first two; a column is asked for by its name in the header
-    or by its position from 1 (`time=3`). The graph is directed when a comment at the head
-    of the file (`# Directed graph`) or those names say so, unless `directed` is given.
+    returns its graph. The ends of an edge are the columns named `from`/`to`,
+    `source`/`target` or `src`/`dst`, else the first two that have a name; a column is
+    asked for by its name in the header or by its position from 1 (`time=3`). The graph is
+    directed when a comment at the head of the file (`# Directed graph`) or those names say
+    so, unless `directed` is given.
 
     The numbers of a `time` column stay as they are written, unless `time_unit` says what
     they count since 1970. The lines at the head that start with `#` or `%` are comments,
     unless `comments=False`. A row that is not valid refuses the file; with
-    `skip_invalid=True` it is left out and counted. With `out`, or for an input of 100 MB or more (a compressed one counts as 4
-    times its size), the graph is written to a `.eg` file (beside the input by default)
-    that `eg.open` reopens; a smaller one stays in memory. Reading the same input again
-    with the same options opens that file::
+    `skip_invalid=True` it is left out and counted. With `out`, or for an input of 100 MB
+    or more (a compressed one counts as 4 times its size), the graph is written to a `.eg`
+    file (beside the input by default) that `eg.open` reopens; a smaller one stays in
+    memory. Reading the same input again with the same options opens that file::
 
         >>> import everygraph as eg
         >>> g = eg.read("friends.csv")
@@ -329,6 +340,14 @@ def open(  # noqa: A001 - the approved name (docs/api-sketch.md § 3.1)
         _errors.raise_native(e, "open", f"eg.open({str(path)!r})", machine_memory=machine[0] if machine else None)
         raise
     return Graph(native, memory=memory, threads=threads, temp_dir=temp_dir, given_in="eg.open")
+
+
+def _kind(value: Any) -> str:
+    """What `value` is, as a sentence says it: `None`, `a list`, `an ndarray`."""
+    if value is None:
+        return "None"
+    kind = type(value).__name__
+    return f"{'an' if kind[0].lower() in 'aeiou' else 'a'} {kind}"
 
 
 def _keys(nodes: Node | Iterable[Node], operation: str) -> list[Any]:
@@ -557,7 +576,10 @@ class Graph(Operations):
                 raise ValueError(f"{name}={value!r}: {what}" + (f", {within}" if within else ""))
             return number, number
         if kind == "node":
-            found = self._native.lookup([value])[0]
+            try:
+                found = self._native.lookup([value])[0]
+            except TypeError:
+                raise TypeError(f"{operation}() takes one node, not {_kind(value)}.") from None
             if found is None:
                 raise _errors.native("UnknownNode", {"node": str(value)}, operation, f"g.{operation}()",
                                      self._where())

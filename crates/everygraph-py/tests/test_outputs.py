@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import os
 import pathlib
+import subprocess
+import sys
 import warnings
 
 import pytest
@@ -66,8 +68,8 @@ def test_a_result_that_did_not_converge_warns(table: pathlib.Path) -> None:
         assert caught[0].filename == __file__
         assert str(caught[0].message) == (
             "pagerank: 100 iterations, not converged. The last iteration still changed the values by tol "
-            "(0.000001) or more: they are not the final ones. Ways forward: max_iter=1000 (more iterations, "
-            "where the values still settle), or tol=0.00001 (stops earlier, with a less exact result).")
+            "(0.000001) or more: they are not the final ones. Ways forward: damping=0.85 (the default: the "
+            "values always settle).")
         assert ranks.meta["converged"] is False
         assert "3 rows" in repr(ranks) and "not converged" in repr(ranks)
         assert "not converged" in repr(ranks.top(2))
@@ -103,3 +105,55 @@ def test_a_run_of_a_given_number_of_iterations_does_not_warn(table: pathlib.Path
             assert "converged" not in repr(ranks)
     said = capfd.readouterr().err
     assert "7 iterations, as asked" in said and "converged" not in said
+
+def test_a_file_that_is_no_whole_graph_is_said_as_what_it_is(table: pathlib.Path) -> None:
+    """A graph file that was cut, a text under the name of a graph, and a directory are
+    refused by what they are, with the way that fits."""
+    here = table.parent
+    eg.read(table, out=here / "s.eg", progress=False)
+    whole = (here / "s.eg").read_bytes()
+    (here / "cut.eg").write_bytes(whole[:len(whole) // 2])
+    with pytest.raises(eg.CorruptFile):
+        eg.open(here / "cut.eg")
+    with pytest.raises(eg.EverygraphError) as refused:
+        eg.open(table)
+    assert refused.value.message == f"{table} is not a graph file."
+    assert any("eg.read(" in way.python for way in refused.value.ways_forward)
+    for call in (eg.open, eg.read):
+        with pytest.raises((eg.EverygraphError, OSError), match="directory"):
+            call(here)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipe on this system")
+def test_a_pipe_is_refused_and_never_waited_for(tmp_path: pathlib.Path) -> None:
+    """Neither as an input nor as an output in the way. The calls run in another process:
+    one that waits does not end, and is killed."""
+    os.mkfifo(tmp_path / "p")
+    (tmp_path / "in.csv").write_text(EDGES)
+    calls = """
+import everygraph as eg
+for call in (lambda: eg.open("p"), lambda: eg.read("p", progress=False),
+             lambda: eg.read("in.csv", out="p", progress=False)):
+    try:
+        call()
+    except (eg.EverygraphError, OSError) as refused:
+        print(type(refused).__name__, "it is a pipe" in str(refused))
+"""
+    ran = subprocess.run([sys.executable, "-c", calls], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert ran.stdout.split("\n") == ["OSError True", "OSError True", "OutputExists False", ""], ran.stderr
+
+
+def test_a_call_that_takes_one_node_says_what_it_was_given(table: pathlib.Path) -> None:
+    g = eg.read(table, progress=False)
+    for value, kind in (([1, 2], "a list"), (None, "None"), (1.5, "a float")):
+        with pytest.raises(TypeError) as refused:
+            g.bfs(value, progress=False)
+        assert str(refused.value) == f"bfs() takes one node, not {kind}."
+
+
+def test_a_name_that_is_almost_right_is_answered_with_the_one_that_was_meant(table: pathlib.Path) -> None:
+    g = eg.read(table, progress=False)
+    with pytest.raises(ValueError, match="not 'pagernk': did you mean 'pagerank'\\?$"):
+        g.explain("pagernk")
+    with pytest.raises(ValueError, match="not 'frobnicate'$"):
+        g.explain("frobnicate")

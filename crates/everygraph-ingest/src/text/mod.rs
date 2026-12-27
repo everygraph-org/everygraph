@@ -259,11 +259,37 @@ impl<S: ByteSource + Sync> TextReader<S> {
         Self::open_tuned(source, options, TUNING, memory)
     }
 
+    /// [`open_within`](Self::open_within) of a text that it has opened before, so that it is
+    /// of no other [`Format`]. What looks like the comments of a DIMACS file is not read again
+    /// to its end: it may be a whole table whose first column is `c`.
+    ///
+    /// # Errors
+    ///
+    /// As [`open_within`](Self::open_within).
+    pub fn open_again(
+        source: S,
+        options: &TextOptions,
+        memory: &Memory,
+    ) -> Result<Self, TextError> {
+        Self::settle(source, options, TUNING, memory, Some(false))
+    }
+
     pub(crate) fn open_tuned(
         source: S,
         options: &TextOptions,
         tuning: Tuning,
         memory: &Memory,
+    ) -> Result<Self, TextError> {
+        Self::settle(source, options, tuning, memory, None)
+    }
+
+    /// Opens `source`; `dimacs` is whether it is a DIMACS file, where that is known.
+    fn settle(
+        source: S,
+        options: &TextOptions,
+        tuning: Tuning,
+        memory: &Memory,
+        dimacs: Option<bool>,
     ) -> Result<Self, TextError> {
         let compression = decompress::detect(&source)?;
         let pages = memory.pages();
@@ -304,9 +330,9 @@ impl<S: ByteSource + Sync> TextReader<S> {
         if let Some(format) = format::of(&sample) {
             return Err(TextError::Format(format, compression));
         }
-        let mut dimacs = format::Dimacs::default();
+        let mut search = format::Dimacs::default();
         let start = sample.strip_prefix(format::BOM).unwrap_or(&sample);
-        let mut found = dimacs.read(start, complete);
+        let mut found = dimacs.or_else(|| search.read(start, complete));
         if found.is_none() {
             // Its comments go on after the sample: they are read up to the line after them, and
             // the text once more when it is no such file.
@@ -317,7 +343,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
                 piece.clear();
                 let complete = more(&mut reader, &mut piece, at, SAMPLE)?;
                 at += widen(piece.len());
-                found = dimacs.read(&piece, complete);
+                found = search.read(&piece, complete);
             }
             if reader.take().is_some() {
                 reader = Some(decompress::reader(&source, compression, 0, memory)?);
