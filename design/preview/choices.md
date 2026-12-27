@@ -42,7 +42,7 @@ during development, not at 0.1).
 > **Call everything a community** — simpler, less honest.
 
 > **B3 — names of regions on the map**
-> ★ **Automatic, from the most central members** ("around 0x28c6…1d60 and 2 others") or
+> ★ **Automatic, from the most central members** (the form is in `map.md` M1a) or
 > from a column you choose (`label`), with "Region 1842" as the fallback.
 > **Numbers only** until the user supplies labels.
 

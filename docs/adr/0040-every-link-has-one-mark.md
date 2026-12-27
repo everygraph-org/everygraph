@@ -120,12 +120,9 @@ web-google's top draws 35 %, because its amounts are nearly flat.
 - A full map grows by the outer rows and the discs, and shrinks by more: the adjacency in map
   order is smaller on each graph counted. A directed map adds one byte for each entry.
 - A summary map applies to `outer.*` what it applies to the matrix, or leaves it out (#196).
-- **No quota of nodes by importance enters the tiles without #122 first.** US 9,299,176 asks
-  for zoom levels of edges together with vertices assigned by importance up to a prescribed
-  maximum. Links now have a zoom; what a tile shows still follows from the size of a node on
-  the screen. The size guard of a tile (`docs/spec/egmap.md` § 3.5) is the one rule near the
-  second: it is a size in bytes, and never becomes a number of nodes. These are facts for the
-  professional of #122, not a legal opinion (`docs/legal/patent-check.md`).
+- The viewer computes the zoom of a line from the amounts and the discs, and the file does not
+  hold it ([ADR 0043](0043-what-a-tile-shows.md)): a filter needs the computation in any case,
+  and a better rule then needs no map built again.
 
 ## What would change our mind
 
