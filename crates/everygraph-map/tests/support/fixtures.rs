@@ -1700,7 +1700,7 @@ fn drawn(raw: Take<'_>, small: &Raw) {
     };
     region("region-of-two-counts", "in a tile", 99, &|g| g.nodes += 1);
     region("region-of-another-depth", "in a tile", 99, &|g| {
-        g.depth += 1
+        g.depth += 1;
     });
     region("region-of-another-kind", "in a tile", 99, &|g| {
         g.kind = RegionKind::Super;
@@ -1709,7 +1709,7 @@ fn drawn(raw: Take<'_>, small: &Raw) {
         g.colour = (g.colour + 1) % 5;
     });
     region("region-too-early", "the zoom of § 3.1", 99, &|g| {
-        g.zmin -= 1
+        g.zmin -= 1;
     });
     region("region-of-two-labels", "different records", 1, &|g| {
         g.z_top = Some(16);

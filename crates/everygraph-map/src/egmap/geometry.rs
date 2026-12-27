@@ -101,12 +101,12 @@ mod tests {
     /// Each side of each limit: a `>` for a `>=`, or a zoom more, fails here.
     #[test]
     fn a_disc_is_drawn_from_the_first_zoom_at_which_it_has_its_pixels() {
-        let half = |z: i32| 0.5_f32.powi(z);
         assert_eq!(size(0.5, 128.0), 0);
         assert_eq!(size(0.5_f32.next_down(), 128.0), 1);
-        assert_eq!(size(half(9), 128.0), 8);
-        assert_eq!(size(half(23), 2.0), 16);
-        assert_eq!(size(half(23).next_down(), 2.0), NEVER);
+        assert_eq!(size(1.0 / 512.0, 128.0), 8);
+        // 2^-23 of the map's width.
+        assert_eq!(size(f32::EPSILON, 2.0), 16);
+        assert_eq!(size(f32::EPSILON.next_down(), 2.0), NEVER);
         assert!(!fills(9.0, 10.0) && fills(9.0_f32.next_up(), 10.0));
     }
 }

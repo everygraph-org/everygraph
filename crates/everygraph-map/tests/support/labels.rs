@@ -166,12 +166,12 @@ impl Labels {
                     label.top = Some(z);
                     boxes[own].1 = r;
                 }
-                for n in lines..texts.lines[g].len() {
+                for (n, line) in texts.lines[g].iter().enumerate().skip(lines) {
                     let more = of(g, n + 1, label.top.is_some());
                     let Some(r) = more.filter(|&r| free(&boxes, g, r)) else {
                         break;
                     };
-                    label.lines.push((texts.lines[g][n].clone(), z));
+                    label.lines.push((line.clone(), z));
                     boxes[own].1 = r;
                 }
             }
