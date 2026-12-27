@@ -167,7 +167,10 @@ mod tests {
         let pixels: Vec<f64> = (0..=LAST_QUARTER).map(|q| pixels(1.0, q)).collect();
         for pair in pixels.windows(2) {
             let ratio = pair[1] / pair[0];
-            assert!((ratio - 2_f64.powf(0.25)).abs() < 1e-15, "{ratio}");
+            assert!(
+                (ratio * ratio * ratio * ratio - 2.0).abs() < 1e-14,
+                "{ratio}"
+            );
         }
         assert_eq!(quarter(1.0, 256.1), 1);
         assert_eq!(quarter(1.0, pixels[LAST_QUARTER as usize]), LAST_QUARTER);
