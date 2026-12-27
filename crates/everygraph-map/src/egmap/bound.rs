@@ -9,7 +9,7 @@
 
 use std::mem::size_of;
 
-use super::metadata::{KnownLayer, Layer, Level, Measure, Step, Window};
+use super::metadata::{Extent, KnownLayer, Layer, Level, Measure, Step, Window};
 use super::pmtiles::{Entry, Span};
 use super::sections::{ENTRY, NAME, Section, TABLE_ENTRIES, TABLE_HEADER};
 use super::{HEAD_LEN, MAX_DECODED_BYTES, pmtiles};
@@ -29,7 +29,7 @@ const STRING: usize = size_of::<String>();
 /// Each kind of element of the metadata of which there can be many: its least text, with
 /// the comma, and what the reader holds of it. A longer text adds at most two bytes for
 /// each of its own: a name is held twice at most.
-const ELEMENTS: [(&str, usize); 10] = [
+const ELEMENTS: [(&str, usize); 11] = [
     // A step to come: what it is, `step `, and its text.
     (r#"{"":0},"#, size_of::<Step>() + 5 + 6),
     (r#"{"edges":""},"#, size_of::<Step>()),
@@ -47,10 +47,19 @@ const ELEMENTS: [(&str, usize); 10] = [
         r#"{"name":"a","kind":"","type":""},"#,
         size_of::<Measure>() + 1 + in_tree::<String>() + 1 + in_tree::<&str>(),
     ),
-    // The columns of the sums are in a set.
+    // The columns of the sums are in a set. An extent is a block of its own.
     (
-        r#"{"name":"a","kind":"sum","type":"float64","column":""},"#,
+        r#"{"name":"a","kind":"sum","type":"float64","column":"","between_nodes":null,"between_regions":null},"#,
         size_of::<Measure>() + 1 + 2 * in_tree::<String>() + 1 + in_tree::<&str>(),
+    ),
+    (
+        r#"{"name":"a","kind":"sum","type":"float64","column":"","between_nodes":{"least":0,"most":0},"between_regions":{"least":0,"most":0}},"#,
+        size_of::<Measure>()
+            + 1
+            + 2 * in_tree::<String>()
+            + 1
+            + in_tree::<&str>()
+            + 2 * size_of::<Extent>(),
     ),
     (r#""a":{"type":""},"#, in_tree::<(String, Layer)>() + 1),
     // An origin to come: what it is, `origin `, and its text.
@@ -62,6 +71,10 @@ const ELEMENTS: [(&str, usize); 10] = [
     (r#""a","#, STRING + 1),
 ];
 
+const fn larger(a: usize, b: usize) -> usize {
+    if a > b { a } else { b }
+}
+
 /// The most that the metadata holds: 1 MiB of the element that holds the most for a byte
 /// of its text. `At::list` holds a list to it before it reads the values.
 pub(super) const METADATA: usize = {
@@ -69,10 +82,7 @@ pub(super) const METADATA: usize = {
     let mut i = 0;
     while i < ELEMENTS.len() {
         let (text, held) = ELEMENTS[i];
-        let all = (MAX_DECODED_BYTES * held).div_ceil(text.len());
-        if all > most {
-            most = all;
-        }
+        most = larger(most, (MAX_DECODED_BYTES * held).div_ceil(text.len()));
         i += 1;
     }
     most
@@ -91,12 +101,7 @@ const ARRAYS: usize = FIRST + 4 * TABLE;
 
 const SKIPPED: usize = size_of::<(String, Span)>();
 /// An array, known or skipped, in its list, and its name.
-const ARRAY: usize = NAME
-    + if SKIPPED > size_of::<Section>() {
-        SKIPPED
-    } else {
-        size_of::<Section>()
-    };
+const ARRAY: usize = NAME + larger(SKIPPED, size_of::<Section>());
 
 /// What stays when the second-level tables are read.
 const KEPT: usize = ROOT + METADATA + ARRAYS * ARRAY;
@@ -134,3 +139,69 @@ const _: () = {
         i += 1;
     }
 };
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::*;
+
+    /// Every figure by hand from the sizes of the types: the table of § 9 has the four parts
+    /// of the sixth peak, and the fourth peak beside it.
+    #[test]
+    fn the_parts_are_those_that_the_specification_adds_up() {
+        let types = [
+            size_of::<Step>(),
+            size_of::<Measure>(),
+            size_of::<Extent>(),
+            size_of::<(String, Layer)>(),
+            size_of::<KnownLayer>(),
+            size_of::<Entry>(),
+            size_of::<Section>(),
+            SKIPPED,
+        ];
+        assert_eq!(types, [56, 104, 72, 48, 168, 32, 56, 40]);
+        // 11 entries and 14 words of 8 bytes, over 5.
+        let trees = [
+            in_tree::<String>(),
+            in_tree::<&str>(),
+            in_tree::<(String, Layer)>(),
+        ];
+        assert_eq!(trees, [76, 58, 128]);
+        let held = ELEMENTS.map(|(text, held)| (text.len(), held));
+        assert_eq!(
+            held,
+            [
+                (7, 67),
+                (13, 56),
+                (23, 83),
+                (57, 152),
+                (42, 40),
+                (33, 240),
+                (99, 316),
+                (131, 460),
+                (16, 129),
+                (53, 315),
+                (4, 25)
+            ]
+        );
+        let (root, steps) = (16_384 + 262_144 * 32, 10_036_371);
+        assert_eq!((ROOT, METADATA, KEYS), (root, steps, 13_456_726));
+        let (all, last) = (255 + 65_536, 16_384);
+        let kept = root + steps + all * (56 + 32);
+        let text = 1 << 20;
+        assert_eq!(
+            PEAKS,
+            [
+                root + 5 * text,
+                root + text + 13_456_726,
+                root + 6 * text + steps,
+                root + text + 2 * steps,
+                kept - last * (56 + 32) + 5 * text,
+                kept + all * 56 + last * (56 + 40),
+                kept + all * 16,
+                kept + all * 58,
+                kept + 2 * last * (76 + 32),
+            ]
+        );
+        assert_eq!((PEAKS[5], PEAKS[3]), (29_488_131, 29_526_310));
+    }
+}

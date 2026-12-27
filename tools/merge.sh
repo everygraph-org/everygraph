@@ -15,7 +15,7 @@
 # gate runs their code on this host) that close no issue with a box they do not tick
 # (tools/record.py --check, one pull request at a time); in the worktree, reset to the tip,
 # then `git merge --squash` and one commit per pull request (one that does not apply is left
-# out); the gate on the result, unless tools/green_tree.sh has that tree green with the flags
+# out: merge dev into its branch); the gate on the result, unless tools/green_tree.sh has that tree green with the flags
 # it needs. Green and origin/dev still at the tip: `gh pr merge --squash --match-head-commit`
 # in the same order (the commit is the title and the number, its body only the pull request's
 # own closing keywords), tools/start.sh --release of each branch, and the record in the issues
@@ -31,8 +31,9 @@
 # EVERYGRAPH_LOCK_WAIT     seconds that --lock waits for the lock (default 3600)
 #
 # The gate runs under systemd-run with MemoryMax=16G, on the cores of the host lock's
-# class `gate`, and its test steps take that class's lock, as every other gate of the
-# host does (tools/host_lock.sh). Logs go to
+# class `gate`, where it goes before the lanes' work (CPUWeight=1000: on a full host a test
+# passed its time limit), and its test steps take that class's lock, as every other gate of
+# the host does (tools/host_lock.sh). Logs go to
 # <common git dir>/everygraph-merge-logs/. The last line is one of
 #   merge: merged N... | merge: tested N... (dry run)    then any of
 #   red N log=PATH | conflict N... | refused N... | unmerged N |
@@ -82,7 +83,7 @@ flock -n 9 || { echo "merge: busy"; exit 75; }
 wt=${EVERYGRAPH_MERGE_WT:-$(dirname "${EVERYGRAPH_DATA:?set EVERYGRAPH_MERGE_WT or EVERYGRAPH_DATA}")/merge-wt}
 read -ra gate <<<"${EVERYGRAPH_MERGE_GATE:-tools/gate.sh merge}"
 scope=()
-command -v systemd-run >/dev/null && scope=(systemd-run --user --scope -q -p MemoryMax=16G -p MemorySwapMax=0 -p OOMPolicy=continue)
+command -v systemd-run >/dev/null && scope=(systemd-run --user --scope -q --slice=-.slice -p CPUWeight=1000 -p MemoryMax=16G -p MemorySwapMax=0 -p OOMPolicy=continue)
 logs=$common/everygraph-merge-logs/$(date -u +%Y%m%dT%H%M%S)
 mkdir -p "$logs"
 say() { echo "[merge] $*" >&2; }
@@ -148,13 +149,14 @@ for it in "${items[@]}"; do
 done
 
 # Reset the worktree to the tip and squash each of $@ on it, one commit each; `applied`
-# gets those that applied. A pull request that does not apply is a conflict.
+# gets those that applied. A pull request that does not apply is a conflict. GitHub merges
+# without .gitattributes, so its `merge=union` is not used here either.
 apply() {
   git -C "$wt" checkout -q -f --detach "$tip"; git -C "$wt" clean -fdq
   applied=()
-  local l
+  local l none; none=$(git hash-object -t tree /dev/null)
   for l in "$@"; do
-    if git -C "$wt" merge -q --squash "${sha[$l]}" >/dev/null 2>&1; then
+    if git -C "$wt" --attr-source="$none" merge -q --squash "${sha[$l]}" >/dev/null 2>&1; then
       git -C "$wt" commit -q --no-verify --allow-empty -m "${title[$l]}" -m "${body[$l]}"
       applied+=("$l")
     else

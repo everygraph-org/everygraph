@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// The arrays that version 1.0 knows, one row each (§ 5.3, § 5.5, § 5.6). An array of another
+// The arrays that this format has, one row each (§ 5.3, § 5.5, § 5.6). An array of another
 // name is left alone.
 
 import type { ArrayEntry, Element, SectionTable, SkippedArray } from "./arrays.ts";
@@ -28,41 +28,47 @@ function rules(
   const requiredIf = (holds: boolean): Rule["there"] => (holds ? "required" : "no");
   const optionalIf = (holds: boolean): Rule["there"] => (holds ? "optional" : "no");
 
+  const isMapped = isFull && nodes > 0;
   row("regions.parent", "u32", regions, "required");
   row("regions.kind", "u8", regions, "required");
   row("regions.nodes", "u64", regions, "required");
   row("regions.merged", "u32", regions, "required");
   row("regions.partner", "u32", regions, "required");
-  row("regions.first", "u64", regions, requiredIf(isFull && nodes > 0));
-  row("order.map", "u32", nodes, requiredIf(isFull && nodes > 0));
-  row("order.inverse", "u32", nodes, requiredIf(isFull && nodes > 0));
+  row("regions.disc", "f32", 3 * regions, "required");
+  row("regions.main", "u32", 3 * regions, requiredIf(isMapped));
+  row("regions.first", "u64", regions, requiredIf(isMapped));
+  row("order.map", "u32", nodes, requiredIf(isMapped));
+  row("order.inverse", "u32", nodes, requiredIf(isMapped));
   row("nodes.graph", "u32", nodes, requiredIf(isFull && view !== null));
-  row("positions", "f32", 2 * nodes, "optional");
+  row("positions", "f32", 2 * nodes, requiredIf(isMapped));
 
   // Lists: the offsets come with the values.
   row("regions.name.bytes", "u8", null, "optional");
   row("regions.name.offsets", "u64", regions + 1, requiredIf(count("regions.name.bytes") !== undefined));
-  const pairs = count("matrix.pairs");
-  row("matrix.pairs", "u32", null, "optional");
-  row("matrix.offsets", "u64", regions + 1, requiredIf(pairs !== undefined));
   const links = count("adjacency.targets");
-  row("adjacency.targets", "u32", null, "optional");
-  row("adjacency.offsets", "u64", nodes + 1, requiredIf(links !== undefined));
-  row("adjacency.dir", "u8", links ?? null, optionalIf(links !== undefined && directed));
+  row("adjacency.targets", "u32", null, requiredIf(isMapped));
+  row("adjacency.offsets", "u64", nodes + 1, requiredIf(isMapped));
+  row("adjacency.dir", "u8", links ?? null, requiredIf(isMapped && directed));
+  // A map without a loop has no such array, not an empty one.
+  row("adjacency.loops", "u32", Math.max(count("adjacency.loops") ?? 0, 1), optionalIf(isMapped));
+  const [pairs, outer] = [count("matrix.pairs"), count("outer.regions")];
+  for (const list of ["matrix.pairs", "outer.regions"]) row(list, "u32", null, isFull ? requiredIf(isMapped) : "optional");
+  row("matrix.offsets", "u64", regions + 1, requiredIf(pairs !== undefined));
+  row("outer.offsets", "u64", regions + 1, requiredIf(outer !== undefined));
 
-  for (const { name, kind, type } of metadata.measures) {
-    const [of, element] = [`measures.${name}`, AMOUNTS[type]];
+  for (const measure of metadata.measures) {
+    const [of, element] = [`measures.${measure.name}`, AMOUNTS[measure.type]];
+    // The main measure alone, and not `pairs`, of which `adjacency.dir` says as much.
+    const isLinked = isMapped && measure.kind !== "pairs" && metadata.mainIsKnown && measure === metadata.measures[0];
     row(`${of}.internal`, element, regions, "required");
     for (const [isHere, crossing, ways] of [
       [!directed, [".external"], [""]], [directed, [".out", ".in"], [".out", ".in"]],
     ] as const) {
       for (const way of crossing) row(`${of}${way}`, element, regions, requiredIf(isHere));
-      for (const way of ways) row(`${of}.matrix${way}`, element, pairs ?? null, requiredIf(isHere && pairs !== undefined));
-      // Optional, and those of the two directions together.
-      const canBe = isHere && links !== undefined && kind !== "pairs";
-      const some = ways.some((way) => count(`${of}.links${way}`) !== undefined);
       for (const way of ways) {
-        row(`${of}.links${way}`, element, links ?? null, some ? requiredIf(canBe) : optionalIf(canBe));
+        row(`${of}.matrix${way}`, element, pairs ?? null, requiredIf(isHere && pairs !== undefined));
+        row(`${of}.outer${way}`, element, outer ?? null, requiredIf(isHere && outer !== undefined));
+        row(`${of}.links${way}`, element, links ?? null, requiredIf(isHere && isLinked));
       }
     }
   }
@@ -71,7 +77,7 @@ function rules(
     const sum = type.startsWith("float") ? "f64" : type.startsWith("decimal") ? "i256" : "i128";
     const bins = legend?.length ?? count(`${of}.bins`);
     row(`${of}.node`, element, nodes, requiredIf(isFull));
-    row(`${of}.valid`, "u8", Math.ceil(nodes / 8), "optional");
+    row(`${of}.valid`, "u8", Math.ceil(nodes / 8), optionalIf(isFull));
     row(`${of}.region.count`, "u64", regions, "required");
     row(`${of}.region.sum`, sum, regions, requiredIf(isNumber));
     row(`${of}.region.min`, element, regions, requiredIf(isNumber));
@@ -85,7 +91,7 @@ function rules(
 
 /** What a summary map never has, also under a name that the reader does not know (§ 7). */
 const OF_NODES =
-  /^(?:(?:adjacency|search|order)(?:\..*)?|positions|nodes\.graph|regions\.first|measures\.[^.]*\.links(?:\..*)?|layers\.[^.]*\.(?:node|valid))$/;
+  /^(?:(?:adjacency|search|order)(?:\..*)?|positions|nodes\.graph|regions\.(?:first|main)|measures\.[^.]*\.links(?:\..*)?|layers\.[^.]*\.(?:node|valid))$/;
 
 /** Refuses a map whose arrays are not those that § 5.3 to § 5.6 give it. */
 export function checkArrays(

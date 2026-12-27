@@ -3,6 +3,7 @@
 //! What the writer refuses, and a write that fails at any operation.
 
 use std::error::Error;
+use std::io::Read;
 use std::sync::Arc;
 
 use everygraph_core::{Budget, Memory};
@@ -11,9 +12,10 @@ use everygraph_map::egmap::{
     EgmapError, Element, MapInfo, MapReader, MapWriter, RegionKind, Values,
 };
 
-use crate::support::fixtures::{directed, small};
-use crate::support::map::{Map, add_layers, choose, pyramid};
-use crate::{Mem, open, verify};
+use crate::support::fixtures::{directed, full, grouped, small};
+use crate::support::map::{Map, add_layers, choose, pyramid, summary};
+use crate::support::raw::region;
+use crate::{Mem, open, read_array, verify};
 
 fn invalid<T: std::fmt::Debug>(r: Result<T, EgmapError>, what: &str) {
     match r {
@@ -29,7 +31,7 @@ fn writer(info: MapInfo) -> MapWriter<Mem> {
 #[test]
 fn the_writer_refuses_what_breaks_its_order() {
     type Call<'a> = &'a dyn Fn(&mut MapWriter<Mem>) -> Result<(), EgmapError>;
-    let map = pyramid(5, 3);
+    let map = pyramid(5);
     // After one tile, and after the array `positions`: the call is refused, and so is
     // every one after it.
     let refuses = |array: Option<bool>, what: &str, call: Call<'_>| {
@@ -105,7 +107,7 @@ fn the_writer_refuses_what_breaks_its_order() {
         },
     ] {
         let w = MapWriter::create(Mem::new(Vec::new()), &Memory::unlimited(), info);
-        invalid(w, "need .egmap 2.0");
+        invalid(w, "has fewer than 2^32");
     }
     let _ = writer(MapInfo {
         nodes: u32::MAX.into(),
@@ -136,6 +138,46 @@ fn the_writer_does_not_finish_inside_an_array() {
     let mut w = writer(map.info);
     w.begin_array("positions", Element::F32, 256).unwrap();
     invalid(w.finish(&map.metadata), "still open");
+}
+
+/// What the maps of a format hold, but for the bytes of gzip and what follows from their
+/// sizes. When a digest changes and the maps of the tests did not, the format did: raise its
+/// number (§ 8), then write the new digests beside it.
+#[test]
+fn a_map_of_the_same_format_holds_the_same() {
+    let digest = |map: &Map| {
+        let mut hash = 0xCBF2_9CE4_8422_2325_u64;
+        let mut take = |bytes: &[u8]| {
+            for &b in bytes {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3);
+            }
+        };
+        let file = map.write(64);
+        // The header after its offsets and counts, and the head of the section table.
+        take(&file[96..127]);
+        take(&file[region(&file, 0).end..][..48]);
+        let mut json = Vec::new();
+        let metadata = &file[region(&file, 1)];
+        flate2::read::GzDecoder::new(metadata)
+            .read_to_end(&mut json)
+            .unwrap();
+        take(&json);
+        let reader = open(file).unwrap();
+        for s in reader.sections() {
+            take(format!("{} {} {} {}", s.name, s.element as u8, s.chunk, s.count).as_bytes());
+            take(&read_array(&reader, &s.name));
+        }
+        map.tiles.iter().for_each(|t| take(&t.encode().unwrap()));
+        hash
+    };
+    let maps = [full(), directed(), summary(grouped(), 5)];
+    let format = maps[0].metadata.to_json()["version"].clone();
+    let expected = [
+        0x8341_C22F_E8F1_9D7F,
+        0x6487_0857_D792_101C,
+        0x1812_1FDC_6E27_1B43,
+    ];
+    assert_eq!((format, maps.map(|m| digest(&m))), ("0.1".into(), expected));
 }
 
 /// The largest metadata and the largest second-level table.
@@ -197,7 +239,7 @@ fn the_writer_refuses_a_map_that_a_reader_would() {
         invalid(map.write_into(Mem::new(Vec::new()), 16), what);
     }
     // Tiles of entities that the section table does not count.
-    let map = pyramid(5, 3);
+    let map = pyramid(5);
     let t = map.tiles.iter().find(|t| !t.nodes.is_empty()).unwrap();
     for info in [
         MapInfo {
@@ -224,7 +266,7 @@ fn the_writer_refuses_a_map_that_a_reader_would() {
 /// The bytes that a failed write leaves behind are no map: the header is written last.
 #[test]
 fn a_write_that_fails_at_any_byte_leaves_no_map() {
-    let mut whole = pyramid(6, 2);
+    let mut whole = pyramid(6);
     choose(&mut whole);
     add_layers(&mut whole);
     for map in [whole, directed()] {

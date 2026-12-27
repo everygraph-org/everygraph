@@ -7,9 +7,11 @@ use std::hash::Hasher;
 
 use everygraph_core::{Memory, NodeArray, Rounding, index, usize_of};
 
-use super::{EgmapError, MapInfo, Tile, invalid};
+use super::geometry::size;
+use super::{EgmapError, MapInfo, Tile, ZoomRule, invalid};
 
-/// What a [`Census`] found (§ 6). Each count is of entities or labels, not of tiles.
+/// What a [`Census`] found (§ 6). Each count is of entities or of lines of labels, not of
+/// tiles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CensusReport {
     /// Tiles given.
@@ -20,46 +22,43 @@ pub struct CensusReport {
     pub popping: u64,
     /// Entities not seen at the deepest zoom.
     pub vanished: u64,
-    /// Entities first seen after their `zmin`.
-    pub late: u64,
-    /// Entities or labels whose record differs between two tiles.
+    /// Entities, or lines of a region's label, whose record differs between two tiles.
     pub inconsistent: u64,
-    /// Distinct labels seen.
+    /// Distinct lines of regions' labels seen.
     pub labels: u64,
-    /// Labels seen at a zoom, not at a deeper one, then seen again.
+    /// Lines seen at a zoom, not at a deeper one, then seen again.
     pub label_popping: u64,
-    /// Labels not seen at every zoom of their interval, up to the deepest zoom.
+    /// Lines not seen at every zoom from their first until the region's radius is that at
+    /// which its label goes off.
     pub label_cut: u64,
 }
 
-/// What the tiles so far said of an entity (0) and of its label (1).
+/// What the tiles so far said of an entity, or of a line of a region's label.
 #[derive(Clone, Copy, Debug, Default)]
 struct Seen {
     /// Of the first record seen.
-    fingerprint: [u64; 2],
+    fingerprint: u64,
     /// The zooms it was seen at, a bit each.
-    zooms: [u32; 2],
-    differs: [bool; 2],
-    zmin: u8,
-    z_on: u8,
-    z_off: u8,
+    zooms: u32,
+    /// The zooms at which it should be: from the one up to, not including, the other.
+    from: u8,
+    to: u8,
+    differs: bool,
 }
-
-const ENTITY: usize = 0;
-const LABEL: usize = 1;
 
 impl Seen {
-    /// Takes one more record of `what`; gives whether it is the first.
-    fn see(&mut self, what: usize, z: u8, fingerprint: u64) -> bool {
-        let first = self.zooms[what] == 0;
-        if first {
-            self.fingerprint[what] = fingerprint;
+    /// Takes one more record, at zoom `z`.
+    fn see(&mut self, z: u8, fingerprint: u64, zooms: std::ops::Range<u8>) {
+        if self.zooms == 0 {
+            (self.fingerprint, self.from, self.to) = (fingerprint, zooms.start, zooms.end);
         }
-        self.zooms[what] |= 1 << z;
-        self.differs[what] |= self.fingerprint[what] != fingerprint;
-        first
+        self.zooms |= 1 << z;
+        self.differs |= self.fingerprint != fingerprint;
     }
 }
+
+/// A region, then the lines of its label from the top down.
+type OfRegion = [Seen; 4];
 
 /// Whether a zoom between two of `zooms`, which are not none, is missing.
 fn gaps(zooms: u32) -> bool {
@@ -68,17 +67,19 @@ fn gaps(zooms: u32) -> bool {
 }
 
 /// Counts the zoom-consistency faults of a set of tiles: a whole pyramid, or the
-/// tiles of a scripted dive. It keeps 32 bytes per region and per node of the map.
+/// tiles of a scripted dive. It keeps 64 bytes per region and 16 per node of the map.
 #[derive(Debug)]
 pub struct Census {
     info: MapInfo,
-    regions: NodeArray<Seen>,
+    /// The radius in pixels at which a region's label goes off.
+    off: f64,
+    regions: NodeArray<OfRegion>,
     nodes: NodeArray<Seen>,
     tiles: u64,
 }
 
-// The figure of the docs of `Census` and of `MapReader::verify`.
-const _: () = assert!(size_of::<Seen>() == 32);
+// The figures of the docs of `Census` and of `MapReader::verify`.
+const _: () = assert!(size_of::<OfRegion>() == 64 && size_of::<Seen>() == 16);
 
 fn fingerprint(words: &[u64]) -> u64 {
     let mut h = DefaultHasher::new();
@@ -97,33 +98,35 @@ fn text(s: &str) -> u64 {
 impl Census {
     /// The bytes that a census of a map of `info` reserves.
     pub(super) fn bytes(info: &MapInfo, round: Rounding) -> u64 {
-        [info.regions, info.nodes]
-            .into_iter()
-            .flat_map(NodeArray::<Seen>::bytes_for)
-            .map(|b| round.block(b))
-            .sum()
+        let sizes = [
+            NodeArray::<OfRegion>::bytes_for(info.regions),
+            NodeArray::<Seen>::bytes_for(info.nodes),
+        ];
+        sizes.iter().flatten().map(|&b| round.block(b)).sum()
     }
 
-    /// An empty census of a map of `info`.
+    /// An empty census of a map of `info`, whose tiles were built with `zoom`.
     ///
     /// # Errors
     ///
     /// [`EgmapError::Invalid`] for more regions or nodes than a map has;
     /// [`EgmapError::Memory`] if the budget refuses its memory.
-    pub fn new(memory: &Memory, info: &MapInfo) -> Result<Self, EgmapError> {
+    pub fn new(memory: &Memory, info: &MapInfo, zoom: &ZoomRule) -> Result<Self, EgmapError> {
+        const PURPOSE: &str = "map census";
         if let Some(what) = info.too_many() {
             return Err(invalid(what));
         }
-        let seen = |n| NodeArray::try_from_fn(memory, "map census", index(n), |_| Seen::default());
+        let (regions, nodes) = (index(info.regions), index(info.nodes));
         Ok(Self {
             info: *info,
-            regions: seen(info.regions)?,
-            nodes: seen(info.nodes)?,
+            off: zoom.label_off_px,
+            regions: NodeArray::try_from_fn(memory, PURPOSE, regions, |_| OfRegion::default())?,
+            nodes: NodeArray::try_from_fn(memory, PURPOSE, nodes, |_| Seen::default())?,
             tiles: 0,
         })
     }
 
-    /// Adds the entities and labels of `tile`, which must have passed the checks of
+    /// Adds the entities and lines of `tile`, which must have passed the checks of
     /// [`Tile::decode`].
     ///
     /// # Errors
@@ -135,11 +138,6 @@ impl Census {
         }
         self.tiles += 1;
         let z = tile.z;
-        let entity = |seen: &mut Seen, zmin: u8, fingerprint: u64| {
-            if seen.see(ENTITY, z, fingerprint) {
-                seen.zmin = zmin;
-            }
-        };
         for g in &tile.regions {
             let f = fingerprint(&[
                 u64::from(g.x.to_bits()),
@@ -148,9 +146,11 @@ impl Census {
                 g.nodes,
                 u64::from(g.kind.code()),
                 u64::from(g.colour),
+                u64::from(g.depth),
                 u64::from(g.zmin),
+                u64::from(g.z_top.unwrap_or(u8::MAX)),
             ]);
-            entity(&mut self.regions[usize_of(g.id)], g.zmin, f);
+            self.regions[usize_of(g.id)][0].see(z, f, g.zmin..u8::MAX);
         }
         for v in &tile.nodes {
             let f = fingerprint(&[
@@ -162,26 +162,16 @@ impl Census {
                 v.degree,
                 u64::from(v.colour),
                 u64::from(v.zmin),
+                u64::from(v.z_on.unwrap_or(u8::MAX)),
             ]);
-            entity(&mut self.nodes[usize_of(v.id)], v.zmin, f);
+            self.nodes[usize_of(v.id)].see(z, f, v.zmin..u8::MAX);
         }
-        for a in &tile.labels {
-            let f = fingerprint(&[
-                text(&tile.strings[usize_of(a.text)]),
-                u64::from(a.z_on),
-                u64::from(a.z_off),
-                a.anchor as u64,
-            ]);
-            let i = usize_of(a.entity);
-            let seen = if let Some(g) = tile.regions.get(i) {
-                &mut self.regions[usize_of(g.id)]
-            } else if let Some(v) = tile.nodes.get(i - tile.regions.len()) {
-                &mut self.nodes[usize_of(v.id)]
-            } else {
-                &mut self.regions[usize_of(tile.cover)]
-            };
-            if seen.see(LABEL, z, f) {
-                (seen.z_on, seen.z_off) = (a.z_on, a.z_off);
+        for lines in tile.lines.chunk_by(|a, b| a.region == b.region) {
+            let g = &tile.regions[usize_of(lines[0].region)];
+            let seen = &mut self.regions[usize_of(g.id)][1..];
+            for (line, seen) in lines.iter().zip(seen) {
+                let words = [text(&tile.strings[usize_of(line.text)]), line.z_on.into()];
+                seen.see(z, fingerprint(&words), line.z_on..size(g.r, self.off));
             }
         }
         Ok(())
@@ -194,21 +184,23 @@ impl Census {
             tiles: self.tiles,
             ..CensusReport::default()
         };
-        for s in self.regions.iter().chain(self.nodes.iter()) {
-            report.inconsistent += s.differs.iter().map(|&d| u64::from(d)).sum::<u64>();
-            let [entity, label] = s.zooms;
-            if entity != 0 {
+        let mut entity = |s: &Seen| {
+            if s.zooms != 0 {
                 report.entities += 1;
-                report.popping += u64::from(gaps(entity));
-                report.vanished += u64::from(entity & (1 << zmax) == 0);
-                report.late += u64::from(entity.trailing_zeros() > u32::from(s.zmin));
+                report.popping += u64::from(gaps(s.zooms));
+                report.vanished += u64::from(s.zooms & (1 << zmax) == 0);
+                report.inconsistent += u64::from(s.differs);
             }
-            if label != 0 {
+        };
+        self.nodes.iter().for_each(&mut entity);
+        self.regions.iter().for_each(|g| entity(&g[0]));
+        for s in self.regions.iter().flat_map(|g| &g[1..]) {
+            if s.zooms != 0 {
                 report.labels += 1;
-                report.label_popping += u64::from(gaps(label));
-                let end = u32::from(s.z_off.min(zmax + 1));
-                let want = (u32::MAX >> (32 - end)) & (u32::MAX << s.z_on);
-                report.label_cut += u64::from(label != want);
+                report.label_popping += u64::from(gaps(s.zooms));
+                let want: u32 = (s.from..s.to.min(zmax + 1)).map(|z| 1 << z).sum();
+                report.label_cut += u64::from(s.zooms != want);
+                report.inconsistent += u64::from(s.differs);
             }
         }
         report

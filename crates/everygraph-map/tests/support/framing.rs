@@ -5,7 +5,7 @@
 
 use everygraph_map::egmap::{Node, Tile};
 
-use super::fixtures::{Refused, full, small};
+use super::fixtures::{OTHER, Refused, alone, full, small};
 use super::map::{chunk_of, summary};
 use super::raw::{Entry, Raw, directory, gzip, plain_directory, region};
 
@@ -239,8 +239,14 @@ fn head(file: &[u8]) -> Refused {
     edited("no-section-table", "not a map", &|f| {
         f[table] = b'e';
     });
-    edited("section-table-2", "version 2", &|f| {
-        f[table + 8] = 2;
+    // Before any other rule, which another version may not have: earlier, later, and with
+    // a header that this one refuses.
+    edited("section-table-1", OTHER, &|f| {
+        f[table + 8..table + 12].copy_from_slice(&[1, 0, 0, 0]);
+    });
+    edited("section-table-after", OTHER, &|f| {
+        f[table + 10] = 2;
+        f[96] = 0;
     });
     edited("reserved-bytes", "reserved", &|f| {
         f[table + 47] = 1;
@@ -266,6 +272,9 @@ fn head(file: &[u8]) -> Refused {
     });
     edited("whole-least-zoom", "outside the header's zooms", &|f| {
         f[100] = 1;
+    });
+    edited("whole-most-zoom", "the header's zooms", &|f| {
+        f[101] += 1;
     });
     // The index of `positions`: the starts of its chunks and the end of the last.
     let entry = (table + 48..)
@@ -346,11 +355,7 @@ fn tiles(small: &Raw) -> Refused {
         edit(&mut raw.tiles[0].1);
         out.push((format!("whole-{name}"), what, raw.build()));
     };
-    edited("tile-label-past-the-zooms", "past the deepest zoom", &|t| {
-        let mut tile = Tile::decode(t).unwrap();
-        tile.labels[0].z_off = 9;
-        *t = tile.encode().unwrap();
-    });
+    edited("tile-of-another-version", OTHER, &|t| t[6] = 2);
     edited(
         "tile-region-past-the-table",
         "the map does not have",
@@ -360,18 +365,19 @@ fn tiles(small: &Raw) -> Refused {
             *t = tile.encode().unwrap();
         },
     );
-    // The first block is of regions: its rows are at 52, its length at 56 and its body at
-    // 64; the strings are the last.
+    // The first block is of regions: its rows are at 28, its length at 32 and its body at
+    // 40; the strings are the last.
     edited("tile-block-rows", "the length its rows give", &|t| {
-        let len = usize::from(t[56]) + 256 * usize::from(t[57]);
-        t.splice(64 + len..64 + len, [0; 8]);
-        t[56..58].copy_from_slice(&(len as u16 + 8).to_le_bytes());
+        let len = usize::from(t[32]) + 256 * usize::from(t[33]);
+        t.splice(40 + len..40 + len, [0; 8]);
+        t[32..34].copy_from_slice(&(len as u16 + 8).to_le_bytes());
     });
     edited("tile-strings-length", "the length its strings give", &|t| {
         let mut tile = Tile::decode(t).unwrap();
         // The last string ends at byte 1 of 8, and the block says that it has 16.
         tile.strings = vec!["a".into()];
-        tile.labels.iter_mut().for_each(|a| a.text = 0);
+        tile.lines.iter_mut().for_each(|l| l.text = 0);
+        tile.nodes.iter_mut().for_each(|v| v.name = 0);
         *t = tile.encode().unwrap();
         let len = t.len() - 16 - 8;
         t[len] += 8;
@@ -381,11 +387,27 @@ fn tiles(small: &Raw) -> Refused {
         t[9] = 1;
     });
     edited("tile-block-of-nothing", "block of 0 rows", &|t| {
-        t[52] = 0;
+        t[28] = 0;
     });
     edited("tile-past-the-cap", "more than 1048576 bytes", &|t| {
         t.resize((1 << 20) + 1, 0);
     });
+    // A node ends at the edge of a tile, where the file had a bit more of it.
+    let (x, r) = (11.0 / 16.0, 3.0_f32 / 16.0);
+    let more = r.next_up().to_le_bytes();
+    let place = |t: &[u8]| t.windows(4).position(|w| w == more);
+    let mut touches = Raw::of(&alone(&[(x, 0.5, r.next_up()), (0.3, 0.3, 0.002)], &[]), 64);
+    let mut found = touches
+        .tiles
+        .iter_mut()
+        .filter_map(|t| Some((place(&t.1)?, &mut t.1)));
+    let (at, tile) = found.nth(1).unwrap();
+    tile[at..at + 4].copy_from_slice(&r.to_le_bytes());
+    out.push((
+        "whole-tile-node-that-touches".into(),
+        "is not a disc placed in the tile",
+        touches.build(),
+    ));
     let mut swapped = small.clone();
     let (a, b) = swapped.tiles.split_at_mut(1);
     std::mem::swap(&mut a[0].1, &mut b[0].1);
@@ -407,6 +429,7 @@ fn tiles(small: &Raw) -> Refused {
         degree: 0,
         colour: g.colour,
         zmin: tile.z,
+        z_on: None,
     });
     nodes.tiles[0].1 = tile.encode().unwrap();
     out.push((

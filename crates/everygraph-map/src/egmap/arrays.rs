@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The arrays of version 1.0 (§ 5.3, § 5.5, § 5.6): for a map of these counts and this
+//! The arrays of a map (§ 5.3, § 5.5, § 5.6): for one of these counts and this
 //! metadata, which arrays must be there, which may, and the type and the length of each.
 //! One list, which the writer checks before it finishes a file and the reader when it
 //! opens one.
@@ -46,13 +46,13 @@ fn of_nodes(name: &str) -> bool {
         ["adjacency" | "search" | "order", ..]
             | ["positions"]
             | ["nodes", "graph"]
-            | ["regions", "first"]
+            | ["regions", "first" | "main"]
             | ["measures", _, "links", ..]
             | ["layers", _, "node" | "valid"]
     )
 }
 
-/// Calls `rule` with each array that 1.0 knows in a map of `info` and `metadata`; `count`
+/// Calls `rule` with each array that this version knows in a map of `info` and `metadata`; `count`
 /// gives the length of an array that is there. One at a time, so that a file that names
 /// thousands of measures and layers is refused at the first array it does not have.
 fn each_rule(
@@ -73,20 +73,27 @@ fn each_rule(
     };
     let (nodes, regions) = (info.nodes, info.regions);
     let full = info.summary == 0;
-    let ordered = need(full && nodes > 0);
+    // What only a full map with nodes has.
+    let own = full && nodes > 0;
+    let ordered = need(own);
+    // The amounts between regions: all of them, or in a summary map those that it shows.
+    let between = if full { ordered } else { Optional };
     let directed = metadata.source.directed;
     let links = count("adjacency.targets");
+    let loops = count("adjacency.loops");
     let optional = |may| if may { Optional } else { Never };
-    let pairs = count("matrix.pairs");
+    let (pairs, outer) = (count("matrix.pairs"), count("outer.regions"));
     let named = count("regions.name.bytes");
     let each = Some(regions);
     let ends = regions.checked_add(1);
+    let three = regions.checked_mul(3);
     for (name, need, element, count) in [
         ("regions.parent", Required, Element::U32, each),
         ("regions.kind", Required, Element::U8, each),
         ("regions.nodes", Required, Element::U64, each),
         ("regions.merged", Required, Element::U32, each),
         ("regions.partner", Required, Element::U32, each),
+        ("regions.disc", Required, Element::F32, three),
         ("regions.name.bytes", Optional, Element::U8, None),
         (
             "regions.name.offsets",
@@ -95,6 +102,7 @@ fn each_rule(
             ends,
         ),
         ("regions.first", ordered, Element::U64, each),
+        ("regions.main", ordered, Element::U32, three),
         ("order.map", ordered, Element::U32, Some(nodes)),
         ("order.inverse", ordered, Element::U32, Some(nodes)),
         (
@@ -103,52 +111,54 @@ fn each_rule(
             Element::U32,
             Some(nodes),
         ),
-        ("positions", Optional, Element::F32, nodes.checked_mul(2)),
-        ("adjacency.targets", Optional, Element::U32, None),
+        ("positions", ordered, Element::F32, nodes.checked_mul(2)),
         (
             "adjacency.offsets",
-            need(links.is_some()),
+            ordered,
             Element::U64,
             nodes.checked_add(1),
         ),
+        ("adjacency.targets", ordered, Element::U32, None),
+        ("adjacency.dir", need(own && directed), Element::U8, links),
+        // A map without a loop has no such array, not an empty one.
         (
-            "adjacency.dir",
-            optional(directed && links.is_some()),
-            Element::U8,
-            links,
+            "adjacency.loops",
+            optional(own),
+            Element::U32,
+            loops.map(|n| n.max(1)),
         ),
-        ("matrix.pairs", Optional, Element::U32, None),
+        ("matrix.pairs", between, Element::U32, None),
         ("matrix.offsets", need(pairs.is_some()), Element::U64, ends),
+        ("outer.regions", between, Element::U32, None),
+        ("outer.offsets", need(outer.is_some()), Element::U64, ends),
     ] {
         rule(name, need, element, count)?;
     }
-    for m in &metadata.measures {
+    for (rank, m) in metadata.measures.iter().enumerate() {
         let Some(element) = m.kind.element() else {
             continue;
         };
-        let named = |array: &str| format!("measures.{}.{array}", m.name);
-        let matrix = need(pairs.is_some());
-        let linked = optional(links.is_some() && m.kind != MeasureKind::Pairs);
-        // The amounts of links that leave a node come with those that enter it.
-        let one = ["links.out", "links.in"].map(|a| count(&named(a)).is_some());
-        let both = match linked {
-            Optional if one.contains(&true) => Required,
-            linked => linked,
-        };
+        let (matrix, outside) = (need(pairs.is_some()), need(outer.is_some()));
+        // `adjacency.dir` says of `pairs` what these arrays would.
+        let linked = need(own && rank == 0 && m.kind != MeasureKind::Pairs);
         for (array, this_way, wanted, count) in [
             ("internal", true, Required, each),
             ("external", !directed, Required, each),
             ("matrix", !directed, matrix, pairs),
+            ("outer", !directed, outside, outer),
             ("links", !directed, linked, links),
             ("out", directed, Required, each),
             ("in", directed, Required, each),
             ("matrix.out", directed, matrix, pairs),
             ("matrix.in", directed, matrix, pairs),
-            ("links.out", directed, both, links),
-            ("links.in", directed, both, links),
+            ("outer.out", directed, outside, outer),
+            ("outer.in", directed, outside, outer),
+            ("links.out", directed, linked, links),
+            ("links.in", directed, linked, links),
         ] {
             let wanted = if this_way { wanted } else { Never };
-            rule(&named(array), wanted, element, count)?;
+            let name = format!("measures.{}.{array}", m.name);
+            rule(&name, wanted, element, count)?;
         }
     }
     for (name, layer) in &metadata.layers {
