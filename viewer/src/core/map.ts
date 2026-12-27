@@ -4,6 +4,7 @@
 
 import { forgetWidths, Labels, type LabelPlace, type LabelStyle, type Under } from "../draw/labels.ts";
 import { Renderer, type Colours, type Frame, type Rgb } from "../draw/renderer.ts";
+import { CLOSER } from "../format/directory.ts";
 import type { Tile } from "../format/tile.ts";
 import type { Line, LineLayer, LineRule } from "../links/line.ts";
 import { Loader } from "../load/loader.ts";
@@ -74,8 +75,6 @@ const ASK_MS = 120;
 const REST_MS = 150;
 /** Pixels around the whole map: a name hangs below its node. */
 const MARGIN = 32;
-/** How much closer than the deepest tiles one may go (docs/spec/egmap.md § 3.1). */
-const CLOSER = 4;
 
 /** Draws a map in an element until it is stopped; null when the browser has no WebGL 2. */
 export async function showMap(place: HTMLElement, source: Source, options: MapOptions): Promise<{ map: MapHandle; stop: () => void } | null> {
@@ -170,6 +169,7 @@ class DrawnMap implements MapHandle {
     };
     this.#loader = new Loader(source, top, keepBytes, () => {
       this.#parents.retry();
+      this.#links?.retry();
       changed();
     });
     this.#parents = new Parents(source, changed);
@@ -319,12 +319,13 @@ class DrawnMap implements MapHandle {
   }
 
   get #isMissing(): boolean {
-    return this.#loader.held.isMissing || this.#parents.isMissing;
+    return this.#loader.held.isMissing || this.#parents.isMissing || (this.#links?.isMissing ?? false);
   }
 
   /** Asks once more for what failed. */
   #askAgain(): void {
     this.#parents.retry();
+    this.#links?.retry();
     this.#loader.want(this.#state.goal, this.#size);
     this.#scene = null;
     this.#draw();
@@ -373,8 +374,8 @@ class DrawnMap implements MapHandle {
 
   #theScene(): Scene {
     if (this.#scene === null) {
-      const { tiles } = this.#loader.held;
-      this.#scene = sceneOf(tiles, this.source.about, this.#parents.of, this.#links?.of(tiles) ?? []);
+      const { tiles, zoom } = this.#loader.held;
+      this.#scene = sceneOf(tiles, this.source.about, this.#parents.of, this.#links?.of(tiles, zoom) ?? []);
       this.#parents.read();
     }
     return this.#scene;

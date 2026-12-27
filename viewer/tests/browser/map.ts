@@ -35,7 +35,7 @@ export async function shown(
     const place = document.createElement("div");
     place.style.cssText = css;
     document.body.replaceChildren(place);
-    window.showing = await window.viewer.show(place, url, { theme, links: () => ({ of: () => lines, isSettled: true, failure: undefined, stop() {} }) });
+    window.showing = await window.viewer.show(place, url, { theme, links: () => ({ of: () => lines, isSettled: true, isMissing: false, failure: undefined, retry() {}, stop() {} }) });
     if (window.showing.map !== null) window.map = window.showing.map;
   }, [`${server.url}/maps/${name}.egmap`, `width:${width}px;height:${height}px`, theme, lines] as const);
 }

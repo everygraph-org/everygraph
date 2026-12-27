@@ -34,12 +34,15 @@ export interface Line {
 
 /** The lines of one map. A tile has none, so what they come from is read from the map's arrays, and is there later. */
 export interface LineLayer {
-  /** Those of these tiles, as far as they are known now: those of one depth together, from the weak to the strong. */
-  of(tiles: readonly Tile[]): readonly Line[];
+  /** Those of these tiles of a view at this whole zoom, as far as they are known now: those of one depth together, from the weak to the strong. */
+  of(tiles: readonly Tile[], zoom: number): readonly Line[];
   /** Whether nothing more comes for the tiles that it was asked for last. */
   readonly isSettled: boolean;
   /** Why something will not come. */
   readonly failure: unknown;
+  /** Whether something failed that may come if it is asked for again, which `retry` lets the next `of` do. */
+  readonly isMissing: boolean;
+  retry(): void;
   stop(): void;
 }
 

@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// The members of a region and what joins them two by two, wherever the view is, from the
+// matrix, the outer rows and the adjacency (docs/spec/egmap.md § 3.8).
+
+import { need } from "../format/bytes.ts";
+import type { Source } from "../source/source.ts";
+import { add, plus, turned, type Amounts, type Joint } from "./amounts.ts";
+import type { Amount, Member, Pair } from "./rule.ts";
+import type { Inside, Tree } from "./tree.ts";
+
+/** Two members and what joins them, from `a` to `b`. */
+export interface Joined extends Pair, Joint {}
+
+/** The links of a run of nodes, to nodes everywhere. */
+export interface Rows {
+  /** The first of the nodes, a map position. */
+  readonly from: number;
+  /** Where the links of each start in `targets`, and where the last ones end. */
+  readonly starts: readonly number[];
+  readonly targets: Uint32Array;
+  readonly joint: (link: number) => Joint;
+}
+
+export interface Contents {
+  /** The radius of the region. */
+  readonly r: number;
+  /** The regions as `Inside` has them, then the nodes. */
+  readonly members: readonly Member[];
+  /** The map position of each node, and its id in the graph. */
+  readonly nodes: readonly number[];
+  readonly ids: readonly number[];
+  /** Null where the region has too many of them, or the file has none (§ 3.8). */
+  readonly pairs: readonly Joined[] | null;
+  readonly rows: readonly Rows[];
+}
+
+/** The most entries that are read for the pairs of one region. */
+const MOST_ENTRIES = 262_144;
+/** A parent of more children has no matrix (docs/spec/egmap.md § 5.3). */
+const MOST_IN_MATRIX = 65_535;
+
+type Span = readonly [from: number, to: number];
+
+/** A list of the file: where the rows start, and what they have. */
+interface List {
+  readonly starts: string;
+  readonly values: string;
+}
+const MATRIX: List = { starts: "matrix.offsets", values: "matrix.pairs" };
+const OUTER: List = { starts: "outer.offsets", values: "outer.regions" };
+const ADJACENCY: List = { starts: "adjacency.offsets", values: "adjacency.targets" };
+
+export async function contentsOf(
+  source: Source, tree: Tree, amounts: Amounts, inside: Inside, signal: AbortSignal,
+): Promise<Contents> {
+  const { regions, nodes: runs, holders } = inside;
+  const [places, names] = await Promise.all([
+    Promise.all(runs.map(([from, to]) => source.values("positions", 2 * from, 2 * to, signal))),
+    Promise.all(runs.map(([from, to]) => source.values("order.map", from, to, signal))),
+  ]);
+  const ids = names.flatMap((run) => Array.from(run, Number));
+  const nodes = runs.flatMap(([from, to]) => Array.from({ length: to - from }, (_, i) => from + i));
+  const points = places.flatMap((run) => Array.from({ length: run.length / 2 }, (_, i) => ({ x: Number(run[2 * i]), y: Number(run[2 * i + 1]) })));
+  const without = (): Contents => ({
+    members: [...regions.map((region) => ({ ...region, volume: 0 })), ...points.map((point) => ({ ...point, r: null, volume: 0 }))],
+    r: inside.region.r, nodes, ids, pairs: null, rows: [],
+  });
+  if (holders.some(({ from, to }) => to - from > MOST_IN_MATRIX)) return without();
+
+  const count = (list: List): number => source.about.arrays.get(list.values)!.count;
+  const checked = (list: List, starts: readonly Amount[]): number[] => {
+    const all = starts.map(Number);
+    need(all.every((start, i) => i === 0 || all[i - 1]! <= start) && all.at(-1)! <= count(list), `array ${list.starts}: it is no list of ${list.values}`);
+    return all;
+  };
+  const spanOf = async (list: List, id: number): Promise<Span> =>
+    checked(list, await tree.values(list.starts, id, id + 2)) as [number, number];
+  const far = regions.map((region, i) => ({ ...region, i })).filter(({ parent }) => parent !== inside.region.id);
+  const [blocks, outer, starts] = await Promise.all([
+    Promise.all(holders.map(({ id }) => spanOf(MATRIX, id))),
+    Promise.all(far.map(({ id }) => spanOf(OUTER, id))),
+    Promise.all(runs.map(async ([from, to]) =>
+      checked(ADJACENCY, Array.from(await source.values(ADJACENCY.starts, from, to + 1, signal))))),
+  ]);
+  const entries = [...blocks, ...outer, ...starts.map((run) => [run[0]!, run.at(-1)!] as const)]
+    .reduce((sum, [from, to]) => sum + to - from, 0);
+  if (entries > MOST_ENTRIES) return without();
+
+  const read = async (list: List, place: "matrix" | "outer" | "links", [from, to]: Span) => {
+    const [values, joint] = await Promise.all([
+      source.values(list.values, from, to, signal) as Promise<Uint32Array>, amounts.of(place, from, to, signal),
+    ]);
+    return { values, joint };
+  };
+  const pairs: Joined[] = [];
+  const at = new Map(regions.map(({ id }, i) => [id, i]));
+  const join = (a: number, b: number, joint: Joint): void =>
+    void pairs.push(a < b ? { a, b, ...joint } : { a: b, b: a, ...turned(joint) });
+  await Promise.all([
+    ...holders.map(async ({ from }, i) => {
+      const { values, joint } = await read(MATRIX, "matrix", blocks[i]!);
+      for (const [entry, ranks] of values.entries()) {
+        const [a, b] = [at.get(from + (ranks >>> 16) - 1), at.get(from + (ranks & 0xffff) - 1)];
+        // What joins one that is never drawn is in the rows of what it holds.
+        if (a !== undefined && b !== undefined && a !== b) join(a, b, joint(entry));
+      }
+    }),
+    ...far.map(async ({ i: a }, row) => {
+      const { values, joint } = await read(OUTER, "outer", outer[row]!);
+      for (const [entry, id] of values.entries()) {
+        const b = at.get(id);
+        if (b !== undefined && a !== b) join(a, b, joint(entry));
+      }
+    }),
+  ]);
+
+  const rows = await Promise.all(runs.map(async ([from], run): Promise<Rows> => {
+    const own = starts[run]!;
+    const { values, joint } = await read(ADJACENCY, "links", [own[0]!, own.at(-1)!]);
+    return { from, starts: own.map((start) => start - own[0]!), targets: values, joint };
+  }));
+  const memberAt = finder(inside);
+  const volumes: Amount[] = [];
+  for (const { from, starts, targets, joint } of rows) {
+    for (let row = 0; row + 1 < starts.length; row++) {
+      const me = memberAt(from + row)!;
+      let volume: Amount | undefined;
+      let last: { b: number; joint: Joint } | undefined;
+      for (let link = starts[row]!; link < starts[row + 1]!; link++) {
+        const one = joint(link);
+        volume = volume === undefined ? one.amount : add(volume, one.amount);
+        const b = memberAt(targets[link]!);
+        // Between two nodes, from the first one alone.
+        if (b === undefined || (b >= regions.length && b <= me)) continue;
+        if (b >= regions.length) join(me, b, one);
+        else if (last?.b === b) last.joint = plus(last.joint, one);
+        else {
+          if (last !== undefined) join(me, last.b, last.joint);
+          last = { b, joint: one };
+        }
+      }
+      if (last !== undefined) join(me, last.b, last.joint);
+      volumes.push(volume ?? 0);
+    }
+  }
+  const sizes = await volumesOf(tree, amounts, inside);
+  return {
+    members: [
+      ...regions.map((region) => ({ ...region, volume: sizes.get(region.id)! })),
+      ...points.map((point, i) => ({ ...point, r: null, volume: volumes[i]! })),
+    ],
+    r: inside.region.r, nodes, ids, pairs, rows,
+  };
+}
+
+/** Of a region of which these are the members, the member that has the node at a map position. */
+function finder({ regions, nodes }: Inside): (position: number) => number | undefined {
+  let first = regions.length;
+  const spans = [
+    ...regions.map(({ from, to }, i) => ({ from, to, first: i, isNode: 0 })),
+    ...nodes.map(([from, to]) => {
+      first += to - from;
+      return { from, to, first: first - (to - from), isNode: 1 };
+    }),
+  ].sort((a, b) => a.from - b.from);
+  return (position) => {
+    let [low, high] = [0, spans.length];
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (spans[middle]!.to <= position) low = middle + 1;
+      else high = middle;
+    }
+    const span = spans[low];
+    return span === undefined || position < span.from ? undefined : span.first + span.isNode * (position - span.from);
+  };
+}
+
+/** Twice what is inside each region, and what crosses its edge. */
+async function volumesOf(tree: Tree, amounts: Amounts, { regions, holders }: Inside): Promise<Map<number, Amount>> {
+  const volumes = new Map<number, Amount>();
+  if (regions.length === 0) return volumes;
+  await Promise.all(holders.map(async ({ from, to }) => {
+    const [internal, ...crossing] = await Promise.all(
+      [`measures.${amounts.counted.name}.internal`, ...amounts.crossing].map((array) => tree.values(array, from, to)));
+    for (const [i, inside] of internal!.entries()) {
+      volumes.set(from + i, crossing.reduce((sum, values) => add(sum, values[i]!), add(inside, inside)));
+    }
+  }));
+  return volumes;
+}

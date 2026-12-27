@@ -800,8 +800,8 @@ the reader does not know. The **amount** of a pair of things is that of this mea
 both directions added, for a `float64` rounded once more. Of a link in `pairs` it is 1, and 2
 where `adjacency.dir` is 3.
 
-**The members of a region** are what is drawn in it: each region that is drawn at some zoom (§
-3.1), and each node, of which it is the nearest drawn region that holds it. For the root it is the
+**The members of a region** are what is drawn in it: each region but the two kinds that are never
+drawn (§ 3.1), and each node, of which it is the nearest drawn region that holds it. For the root it is the
 regions that no drawn region holds. They are its children, and in the place of a child that is
 never drawn what that holds. A region of which every member is a node is a **leaf**. The members
 are numbered: the regions by id, then the nodes by map position.
@@ -882,6 +882,9 @@ then it is inside a closed region or left out. In a view, the marks are the line
 in it: a disc, or for a node its point, that meets the view. Nothing else depends on the view. So
 a pan changes no line, and going closer takes none away but a band, for its links.
 
+A pair of two nodes in a region that is no leaf is its own link: it has a line from its first scale
+on, and no scale until which it is there.
+
 **A dash.** Of a pair that is over, a member with no other link in the graph shows a dash of 6
 pixels from its edge toward the other, from the `open` of the leaf on.
 
@@ -908,7 +911,7 @@ of `between_regions` and `between_nodes` together:
   power of ten from `least` to `most`, at most 4.5, and 4.5 where `least` is 0; and 1.5 where the
   two are equal;
 - the strength is `(√w − √w₀) / (√w₁ − √w₀)`, with `w₀` and `w₁` the smallest and the largest
-  amount of the pairs of the region, or for a link whose band gave way of the links of that band.
+  amount of the pairs of the region, or for a link whose band gave way those of `between_nodes`.
   The ink is 25 % at a strength of 0 and 90 % at 1, and 55 % where all are equal.
 
 **The three amounts.** A view says how much of the measure it shows, in the main measure. Take the

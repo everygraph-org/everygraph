@@ -10,9 +10,12 @@ import { toMap, type Camera, type Size } from "../view/view.ts";
 
 export type Place = readonly [z: number, x: number, y: number];
 
+/** The nearest whole zoom that the map has. */
+const zoomOf = ({ zoom }: Camera, maxZoom: number): number => Math.min(Math.max(Math.round(zoom), 0), maxZoom);
+
 /** The tiles of a view: those of the nearest whole zoom that it meets, the one in the middle first. */
 export function tilesOf(camera: Camera, size: Size, { maxZoom }: { maxZoom: number }): Place[] {
-  const z = Math.min(Math.max(Math.round(camera.zoom), 0), maxZoom);
+  const z = zoomOf(camera, maxZoom);
   const n = 2 ** z;
   const [left, top] = toMap(camera, size, 0, 0);
   const [right, bottom] = toMap(camera, size, size.width, size.height);
@@ -30,6 +33,8 @@ export function tilesOf(camera: Camera, size: Size, { maxZoom }: { maxZoom: numb
 export interface Held {
   /** An entity may be in many of them, with one record. */
   readonly tiles: readonly Tile[];
+  /** The whole zoom of the view that they are for. */
+  readonly zoom: number;
   /** Whether every tile of the view is there, or failed. */
   readonly isSettled: boolean;
   /** Why a tile of the view is not there, also while it is asked for again. */
@@ -55,6 +60,7 @@ export class Loader {
   readonly #top: Tile;
   readonly #keepBytes: number;
   readonly #changed: () => void;
+  #zoom = 0;
   /** The tiles of the view, by name. */
   #wanted = new Map<string, Asked>();
   /** Those who wait for one tile share it: an answer of the source is a copy of its own. */
@@ -85,6 +91,7 @@ export class Loader {
     // Through many views of which none gets whole, no more is held than what is kept.
     this.#before = this.held.tiles.filter((tile) => this.#kept.get(nameOf([tile.z, tile.x, tile.y])) === tile);
     this.#wanted = wanted;
+    this.#zoom = zoomOf(goal, this.#source.about.maxZoom);
     // The new ones first, so that a tile which they share with one that is left is still read.
     for (const [name, asked] of wanted) if (old.get(name) !== asked) void this.#load(asked);
     for (const [name, asked] of old) if (wanted.get(name) !== asked) asked.stop.abort();
@@ -97,7 +104,7 @@ export class Loader {
     const tiles = new Set(this.#before);
     for (const { place, tile } of asked) tiles.add(tile ?? this.#above(place));
     return {
-      tiles: [...tiles], isSettled: asked.every(isDone), isMissing: asked.some(({ failure }) => mayPass(failure)),
+      tiles: [...tiles], zoom: this.#zoom, isSettled: asked.every(isDone), isMissing: asked.some(({ failure }) => mayPass(failure)),
       failure: asked.filter(({ tile }) => tile === undefined).map(({ failure, before }) => failure ?? before).find((e) => e !== undefined),
     };
   }

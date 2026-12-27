@@ -2,7 +2,7 @@
 // The tile payload (§ 4). A column is a view of the payload, not a copy.
 
 import { formatAt, hasMagic, isZero, need, needFormat, pad8, text, utf8Length, viewOf } from "./bytes.ts";
-import { MAX_ZOOM } from "./directory.ts";
+import { CLOSER, MAX_ZOOM } from "./directory.ts";
 
 type U8 = Uint8Array<ArrayBuffer>;
 type U32 = Uint32Array<ArrayBuffer>;
@@ -11,8 +11,8 @@ type F32 = Float32Array<ArrayBuffer>;
 
 /** In the place of a zoom, or of a quarter of one, from which something shows: none. */
 export const NEVER = 255;
-/** The quarter of the closest view of the deepest map: four zooms past the last tiles (§ 3.1). */
-const LAST_QUARTER = 4 * (MAX_ZOOM + 4);
+/** The quarter of the closest view of the deepest map. */
+const LAST_QUARTER = 4 * (MAX_ZOOM + CLOSER);
 /** The last colour, grey (§ 3.2). */
 const GREY = 5;
 
