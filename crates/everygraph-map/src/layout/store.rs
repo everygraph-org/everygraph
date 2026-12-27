@@ -11,7 +11,8 @@ use everygraph_format::container::{
 };
 
 use super::build::Layout;
-use super::{Disc, array, invalid, whole_mut};
+use super::{Disc, invalid};
+use crate::array::{array, whole_mut};
 
 /// The operation of the result (`results/layout/<key>`).
 pub const OPERATION: &str = "layout";
@@ -171,6 +172,24 @@ impl<'f, S: ByteSource> StoredLayout<'f, S> {
         Ok(out)
     }
 
+    /// Reads the radii of [`radius`](Self::radius) through a small buffer: a function that is
+    /// asked for each region, in order.
+    pub(crate) fn each_radius(
+        &self,
+    ) -> Result<impl FnMut(u32) -> Result<f32, HierarchyError> + '_, HierarchyError> {
+        const PIECE: usize = 1024;
+        let part = self.part(RADIUS)?;
+        let mut buffer = [0.0; PIECE];
+        Ok(move |g: u32| {
+            let at = g as usize % PIECE;
+            if at == 0 {
+                let len = PIECE.min(self.regions.saturating_sub(g) as usize);
+                part.read(g.into(), &mut buffer[..len])?;
+            }
+            Ok(buffer[at])
+        })
+    }
+
     /// The centre of each node in its leaf's unit disc.
     ///
     /// # Errors
@@ -203,7 +222,8 @@ mod tests {
     use everygraph_kernels::edge_map::{Raw, Settings};
 
     use super::super::{Plan, build};
-    use super::{Layout, StoredLayout, key, store, whole_mut};
+    use super::{Layout, StoredLayout, key, store};
+    use crate::array::whole_mut;
 
     /// Whatever made it, a value that is not finite is refused before anything is written,
     /// and the writer goes on.
