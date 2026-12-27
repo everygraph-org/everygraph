@@ -13,8 +13,9 @@ use crate::text::{IdType, OnInvalid, TimeUnit, Times};
 /// the text reader would pick by name, else the first two, and refuses invalid rows.
 #[derive(Clone, Debug)]
 pub struct ParquetOptions {
-    /// The source column: its name, or its position from 1. Default: the column named `from` or `source` if the table has
-    /// the pair `from`/`to` or `source`/`target`, else the first.
+    /// The source column: its name, or its position from 1. Default: the column named
+    /// `from` or `source` if the table has the pair `from`/`to` or `source`/`target`, else
+    /// the first; or the other of the two when this one is the target that was asked for.
     pub source: Option<String>,
     /// The target column. Default: `to` or `target` as for the source, else the second.
     pub target: Option<String>,

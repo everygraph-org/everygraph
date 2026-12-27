@@ -103,6 +103,14 @@ report. *The node set does not change with an option that is about edges, and no
 identifier the user gave disappears without being counted.* Graph order (the order of
 `g.nodes()`, `docs/api-sketch.md` § 2.2) is #34's.
 
+**The source and the target column** are the ones asked for, by name or by position from 1.
+When neither is, they are the columns named `from` and `to`, or `source` and `target`, in any
+case; else the first two. When one is, the other is its counterpart in that pair, whichever of
+the two was asked for: with the header `id,source,target`, `--source source` reads `target`
+as the target, and so does `--source id`; `--source target` reads `source`; and with `a,b`,
+`--source b` reads `a`. One column asked for as both is refused with `InvalidInput`: every row
+would be a self-loop. A text and a table follow one rule.
+
 **The lines of a text file.** The head of the file is its empty lines and its comments, the
 lines that start with `#` or `%` after any blanks, up to the header or the first row. After
 it every line that is not empty is a row, also one that starts with `#`. The comments are

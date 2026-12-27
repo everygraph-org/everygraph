@@ -38,11 +38,7 @@ fn parquet_sizes_a_file_declares_are_not_allocated() {
                 ..file.clone()
             });
         }
-        let options = ParquetOptions {
-            source: Some("1".into()),
-            target: Some("1".into()),
-            ..ParquetOptions::default()
-        };
+        let options = ParquetOptions::default();
         for crafted in hostile {
             let bytes = crafted.bytes();
             let mut result = None;
@@ -323,11 +319,7 @@ fn a_zstd_page_holds_no_more_than_its_decompressor_reserves() {
             codec: 6,
             ..Crafted::of(&[])
         };
-        let options = ParquetOptions {
-            source: Some("1".into()),
-            target: Some("1".into()),
-            ..ParquetOptions::default()
-        };
+        let options = ParquetOptions::default();
         for (name, file, rows) in [
             ("a dictionary page", dictionary, Some(1)),
             ("valid", page(valid, 32_769), Some(32_769)),

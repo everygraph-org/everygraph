@@ -184,7 +184,8 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
     /// is not valid Parquet or declares sizes its bytes do not justify;
     /// [`ParquetError::Unsupported`] for what this reader does not read;
     /// [`ParquetError::UnknownColumn`] or [`ParquetError::BeyondColumns`] for a column
-    /// asked for that does not exist; [`ParquetError::Budget`] if what it keeps does not
+    /// asked for that does not exist; [`ParquetError::SameColumn`] for one asked for as both
+    /// ends; [`ParquetError::Budget`] if what it keeps does not
     /// fit.
     pub fn open(
         source: S,

@@ -825,10 +825,9 @@ impl CompiledLayout {
         self.identifiers(|c| starts_with_zero(fields[c].value(line)))
     }
 
-    /// How many of the columns of the source and the target are `such`: of one column, once.
+    /// How many of the columns of the source and the target are `such`.
     fn identifiers(&self, such: impl Fn(usize) -> bool) -> u64 {
-        let other = self.target != self.source && such(self.target);
-        u64::from(such(self.source)) + u64::from(other)
+        u64::from(such(self.source)) + u64::from(such(self.target))
     }
 
     fn id(&self, line: &[u8], field: Field, out: &mut Ids) -> Result<(), ProblemKind> {

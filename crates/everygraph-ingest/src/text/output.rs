@@ -186,6 +186,11 @@ pub(crate) fn beyond_columns(position: usize, columns: usize) -> String {
     format!("it has {columns} column{s}, so there is no column {position}")
 }
 
+/// What is said of a column asked for as the source and as the target.
+pub(crate) fn same_column(name: &str) -> String {
+    format!("{name} is asked for as the source and as the target")
+}
+
 /// What is said of `id`, an identifier whose digits start with a zero, when it is known
 /// and not longer than an excerpt.
 pub(super) fn leading_zero(id: Option<&[u8]>) -> String {
@@ -330,6 +335,9 @@ pub enum TextError {
         /// The columns that there are.
         columns: usize,
     },
+    /// One column was asked for as the source and as the target: every row would be a
+    /// self-loop.
+    SameColumn(String),
     /// Rows were invalid and [`OnInvalid::Refuse`] was in force.
     InvalidRows(Box<Summary>),
     /// The budget does not hold the sample the layout is settled from
@@ -369,6 +377,7 @@ impl fmt::Display for TextError {
             Self::BeyondColumns { position, columns } => {
                 f.write_str(&beyond_columns(*position, *columns))
             }
+            Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::InvalidRows(summary) => match summary.invalid_rows {
                 1 => f.write_str("1 line is not a valid row"),
                 n => write!(f, "{n} lines are not valid rows"),

@@ -4,7 +4,7 @@
 
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
-use super::options::{column_at, default_pair, position};
+use super::options::{column_at, column_name, position, source_and_target};
 use super::output::leading_zero;
 use super::parse::{Field, each_field, is_digits, is_empty, signed, starts_with_zero, unsigned};
 use super::time::{Written, written};
@@ -118,22 +118,22 @@ pub(super) fn detect(
 
     let resolve = |asked: &String| resolve(asked, header.as_deref(), columns);
     let optional = |asked: &Option<String>| asked.as_ref().map(resolve).transpose();
-    let pair = match (&options.source, &options.target) {
-        (None, None) => default_pair(header.iter().flatten().map(String::as_str)),
-        _ => (0, 1),
-    };
-    let or_at = |asked: &Option<String>, at: usize| match optional(asked)? {
-        Some(asked) => Ok(asked),
-        None if at < columns => Ok(at),
-        None => Err(TextError::BeyondColumns {
+    let ids_at = source_and_target(
+        [optional(&options.source)?, optional(&options.target)?],
+        header.iter().flatten().map(String::as_str),
+    );
+    if let Some(at) = ids_at.into_iter().find(|&at| at >= columns) {
+        return Err(TextError::BeyondColumns {
             position: at + 1,
             columns,
-        }),
-    };
-    let ids_at = [
-        or_at(&options.source, pair.0)?,
-        or_at(&options.target, pair.1)?,
-    ];
+        });
+    }
+    if ids_at[0] == ids_at[1] {
+        return Err(TextError::SameColumn(column_name(
+            header.as_deref(),
+            ids_at[0],
+        )));
+    }
     let digits = if two_kinds {
         let column = rows.column_of_digits(ids_at);
         Some(column.ok_or(TextError::Format(Format::TwoKinds))?)

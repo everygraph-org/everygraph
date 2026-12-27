@@ -470,7 +470,7 @@ impl Crafted {
             footer_len: None,
             declared_groups: None,
             groups: 1,
-            columns: 1,
+            columns: 2,
         }
     }
 

@@ -4,7 +4,7 @@
 
 use super::meta::{Field, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetLayout, ParquetOptions, Plan, Role, Time, unsupported};
-use crate::text::{IdType, TimeUnit, Times, column_at, default_pair};
+use crate::text::{IdType, TimeUnit, Times, column_at, source_and_target};
 
 /// The layout and plan of `options` over `fields`, and the fields to read (each a
 /// leaf, once).
@@ -28,14 +28,17 @@ pub(super) fn select(
             )
         })
     };
-    let pair = default_pair(names());
-    let pick = |column: &Option<String>, at: usize| match column {
-        Some(asked) => find(asked),
-        None if at < fields.len() => Ok(at),
-        None => Err(beyond(at + 1)),
-    };
-    let source = pick(&options.source, pair.0)?;
-    let target = pick(&options.target, pair.1)?;
+    let asked = [
+        options.source.as_ref().map(find).transpose()?,
+        options.target.as_ref().map(find).transpose()?,
+    ];
+    let [source, target] = source_and_target(asked, names());
+    if let Some(at) = [source, target].into_iter().find(|&at| at >= fields.len()) {
+        return Err(beyond(at + 1));
+    }
+    if source == target {
+        return Err(ParquetError::SameColumn(fields[source].name.clone()));
+    }
     let weight = options.weight.as_ref().map(find).transpose()?;
     let time = options.time.as_ref().map(find).transpose()?;
     let kind = options.kind.as_ref().map(find).transpose()?;

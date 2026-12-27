@@ -11,7 +11,7 @@ use super::thrift;
 use super::{ParquetOptions, ParquetReader};
 #[cfg(doc)]
 use crate::text::OnInvalid;
-use crate::text::beyond_columns;
+use crate::text::{beyond_columns, same_column};
 
 /// Why a row is not valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +116,9 @@ pub enum ParquetError {
         /// Columns at the top of the schema.
         columns: usize,
     },
+    /// This column was asked for as the source and as the target: every row would be a
+    /// self-loop.
+    SameColumn(String),
     /// No unit was given for this time column of floating-point numbers.
     FractionOfTime(String),
     /// A unit was given for this column, whose type of times has its own.
@@ -139,6 +142,7 @@ impl fmt::Display for ParquetError {
             Self::BeyondColumns { position, columns } => {
                 f.write_str(&beyond_columns(*position, *columns))
             }
+            Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::FractionOfTime(column) => {
                 write!(f, "{column} has numbers with a fraction, and no unit")
             }

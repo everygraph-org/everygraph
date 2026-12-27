@@ -67,14 +67,25 @@ pub(super) fn position(asked: &str) -> Option<usize> {
 /// The names, in any case, of a source and a target column that say a direction.
 const DIRECTIONS: [(&str, &str); 2] = [("from", "to"), ("source", "target")];
 
-/// Where the source and the target columns are when none was asked for: at a pair of
-/// [`DIRECTIONS`] among `names`, else the first two.
-pub(crate) fn default_pair<'n>(names: impl Iterator<Item = &'n str> + Clone) -> (usize, usize) {
+/// Where the source and the target columns are, `asked` being those asked for: at a pair of
+/// [`DIRECTIONS`] among `names`, else the first two. A column that was not asked for is
+/// never the one that was: it is then the other of the pair.
+pub(crate) fn source_and_target<'n>(
+    asked: [Option<usize>; 2],
+    names: impl Iterator<Item = &'n str> + Clone,
+) -> [usize; 2] {
     let named = |name: &str| names.clone().position(|n| n.eq_ignore_ascii_case(name));
-    DIRECTIONS
+    let (source, target) = DIRECTIONS
         .into_iter()
         .find_map(|(s, t)| Some((named(s)?, named(t)?)))
-        .unwrap_or((0, 1))
+        .unwrap_or((0, 1));
+    let or = |asked: Option<usize>, own, other, taken| {
+        asked.unwrap_or(if taken == Some(own) { other } else { own })
+    };
+    [
+        or(asked[0], source, target, asked[1]),
+        or(asked[1], target, source, asked[0]),
+    ]
 }
 
 /// How the source and target fields are read.
@@ -191,7 +202,8 @@ pub struct TextOptions {
     pub comments: bool,
     /// The source column: its name in the header, or its position from 1. Default: the
     /// column named `from` or `source` if the header has the pair `from`/`to` or
-    /// `source`/`target`, else the first.
+    /// `source`/`target`, else the first; or the other of the two when this one is the
+    /// target that was asked for.
     pub source: Option<String>,
     /// The target column. Default: `to` or `target` as for the source, else the second.
     pub target: Option<String>,
@@ -329,9 +341,14 @@ impl Layout {
     /// `column N` (from 1).
     #[must_use]
     pub fn column_name(&self, index: usize) -> String {
-        match self.header.as_ref().and_then(|names| names.get(index)) {
-            Some(name) => name.clone(),
-            None => format!("column {}", index + 1),
-        }
+        column_name(self.header.as_deref(), index)
+    }
+}
+
+/// [`Layout::column_name`] of a text with the names `header`.
+pub(super) fn column_name(header: Option<&[String]>, index: usize) -> String {
+    match header.and_then(|names| names.get(index)) {
+        Some(name) => name.clone(),
+        None => format!("column {}", index + 1),
     }
 }

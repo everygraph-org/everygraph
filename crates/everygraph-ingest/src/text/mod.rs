@@ -119,11 +119,11 @@ pub use options::{
     Comments, Compression, Delimiter, Direction, Header, IdType, Layout, OnInvalid, TextOptions,
     TimeUnit, Times,
 };
-pub(crate) use options::{column_at, default_pair};
-pub(crate) use output::beyond_columns;
+pub(crate) use options::{column_at, source_and_target};
 pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
+pub(crate) use output::{beyond_columns, same_column};
 pub use parse::{Ids, Strings};
 pub(crate) use parse::{is_rounded, truncate};
 #[cfg(feature = "native")]

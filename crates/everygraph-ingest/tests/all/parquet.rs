@@ -456,11 +456,7 @@ fn files_of_production_writers_read_as_written() {
 }
 
 fn open(bytes: Vec<u8>) -> Result<ParquetReader<MemorySource<Vec<u8>>>, ParquetError> {
-    let options = ParquetOptions {
-        source: Some("1".into()),
-        target: Some("1".into()),
-        ..ParquetOptions::default()
-    };
+    let options = ParquetOptions::default();
     ParquetReader::open(MemorySource::new(bytes), &options, &Memory::unlimited())
 }
 
@@ -678,8 +674,9 @@ fn long_fixed_length_values_are_reserved_as_they_are_held() {
         ..Crafted::of(&[])
     };
     let reader = open(file.bytes()).unwrap();
+    // Two columns of it.
     assert!(
-        reader.row_group_memory(0) < 8 << 20,
+        reader.row_group_memory(0) < 10 << 20,
         "{}",
         reader.row_group_memory(0)
     );
@@ -701,11 +698,7 @@ fn a_file_rewritten_while_it_is_read_is_refused() {
     assert_eq!(before.len(), after.len());
     let source = support::Changing::new(before, after);
     let swapped = Arc::clone(&source.switched);
-    let options = ParquetOptions {
-        source: Some("1".into()),
-        target: Some("1".into()),
-        ..ParquetOptions::default()
-    };
+    let options = ParquetOptions::default();
     let reader = ParquetReader::open(source, &options, &Memory::unlimited()).unwrap();
     swapped.store(true, Ordering::Relaxed);
     let result = reader
@@ -914,6 +907,7 @@ const COLUMNS: &str = "message t {
     required int32 d (DATE); required int64 ts (TIMESTAMP(MICROS,true));
     repeated int64 l;
     optional group n { optional int64 x; optional int64 y; }
+    required int64 v (INTEGER(64,false)); required binary t (STRING);
 }";
 
 /// A column the table lacks, or that cannot take the role asked of it, is refused when
@@ -934,7 +928,7 @@ fn a_column_that_cannot_take_its_role_is_refused_with_a_sentence_that_names_it()
                 weight: Some("100".into()),
                 ..ParquetOptions::default()
             },
-            "it has 11 columns, so there is no column 100",
+            "it has 13 columns, so there is no column 100",
         ),
         (
             ids("l", "dst"),
@@ -949,7 +943,7 @@ fn a_column_that_cannot_take_its_role_is_refused_with_a_sentence_that_names_it()
             "the column w of type DOUBLE as a source is not supported",
         ),
         (
-            ids("j", "j"),
+            ids("j", "s"),
             "the column j of type BYTE_ARRAY (with a logical type) as a source is not supported",
         ),
         (
@@ -1029,26 +1023,26 @@ fn each_role_takes_the_columns_named_for_it() {
             &bytes,
             ParquetOptions {
                 source: name("U"),
-                target: Some("6".into()),
+                target: Some("12".into()),
                 weight: name("u"),
                 time: name("d"),
                 kind: name("s"),
                 extra: vec!["j".to_owned()],
                 ..ParquetOptions::default()
             },
-            (5, 5, Some(5), Some(7), Some(3), vec![6]),
+            (5, 11, Some(5), Some(7), Some(3), vec![6]),
             IdType::Integer,
         ),
         (
             &bytes,
             ParquetOptions {
                 source: name("s"),
-                target: name("s"),
+                target: name("t"),
                 weight: name("w"),
                 time: name("ts"),
                 ..ParquetOptions::default()
             },
-            (3, 3, Some(2), Some(8), None, vec![]),
+            (3, 12, Some(2), Some(8), None, vec![]),
             IdType::String,
         ),
         (
@@ -1142,6 +1136,73 @@ fn a_parquet_file_is_known_by_its_name_or_by_its_magic_at_both_ends() {
         let found =
             everygraph_ingest::parquet::is_parquet(Path::new(name), &MemorySource::new(bytes));
         assert_eq!(found, parquet, "{name}");
+    }
+}
+
+/// The source and the target of a table, whether text or Parquet, when none, one or both are
+/// asked for, by name or by position: a column that is not asked for is the other one of the
+/// pair that the names say, else of the first two, and never the one that is.
+#[test]
+fn a_column_not_asked_for_is_not_the_one_asked_for() {
+    let named = ["id", "source", "target"];
+    let first = ["a", "b", "c"];
+    let same = "is asked for as the source and as the target";
+    for (columns, source, target, found) in [
+        (&named[..], None, None, Ok(("source", "target"))),
+        (&named, Some("source"), None, Ok(("source", "target"))),
+        (&named, None, Some("target"), Ok(("source", "target"))),
+        (&named, Some("2"), None, Ok(("source", "target"))),
+        (&named, None, Some("3"), Ok(("source", "target"))),
+        (&named, Some("target"), None, Ok(("target", "source"))),
+        (&named, None, Some("source"), Ok(("target", "source"))),
+        (&named, Some("id"), None, Ok(("id", "target"))),
+        (&named, None, Some("1"), Ok(("source", "id"))),
+        (&named, Some("target"), Some("id"), Ok(("target", "id"))),
+        (&named, Some("source"), Some("SOURCE"), Err("source")),
+        (&named, Some("2"), Some("source"), Err("source")),
+        (&first, None, None, Ok(("a", "b"))),
+        (&first, Some("a"), None, Ok(("a", "b"))),
+        (&first, Some("b"), None, Ok(("b", "a"))),
+        (&first, Some("2"), None, Ok(("b", "a"))),
+        (&first, Some("c"), None, Ok(("c", "b"))),
+        (&first, None, Some("a"), Ok(("b", "a"))),
+        (&first, None, Some("1"), Ok(("b", "a"))),
+        (&first, None, Some("b"), Ok(("a", "b"))),
+        (&first, None, Some("c"), Ok(("a", "c"))),
+        (&first, Some("3"), Some("1"), Ok(("c", "a"))),
+        (&first, Some("3"), Some("3"), Err("c")),
+        (&["from", "x", "TO"], Some("TO"), None, Ok(("TO", "from"))),
+        (&["a"], Some("a"), Some("1"), Err("a")),
+    ] {
+        let what = format!("{columns:?}, {source:?}, {target:?}");
+        let found = found.map_err(|column| format!("{column} {same}"));
+        let asked = |column: Option<&str>| column.map(str::to_owned);
+        let text = format!(
+            "{}\n{}\n",
+            columns.join(","),
+            ["1"].repeat(columns.len()).join(",")
+        );
+        let options = TextOptions {
+            source: asked(source),
+            target: asked(target),
+            header: Header::Present,
+            ..TextOptions::default()
+        };
+        let source_text = MemorySource::new(text.into_bytes());
+        let opened = TextReader::open_within(source_text, &options, &Memory::unlimited());
+        let of_text = opened.map(|r| (columns[r.layout().source], columns[r.layout().target]));
+        assert_eq!(of_text.map_err(|e| e.to_string()), found, "{what}");
+
+        let fields = columns.iter().map(|name| format!("required int64 {name};"));
+        let bytes = empty(&format!("message t {{ {} }}", fields.collect::<String>()));
+        let options = ParquetOptions {
+            source: asked(source),
+            target: asked(target),
+            ..ParquetOptions::default()
+        };
+        let opened = ParquetReader::open(MemorySource::new(bytes), &options, &Memory::unlimited());
+        let of_table = opened.map(|r| (columns[r.layout().source], columns[r.layout().target]));
+        assert_eq!(of_table.map_err(|e| e.to_string()), found, "{what}");
     }
 }
 
