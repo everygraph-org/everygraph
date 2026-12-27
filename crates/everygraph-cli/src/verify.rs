@@ -151,10 +151,7 @@ fn run(path: &Path, options: &Args) -> u8 {
 }
 
 fn check(path: &Path, options: &Args, memory: &Memory) -> Result<Report, Stop> {
-    let io = |e: &dyn std::fmt::Display| {
-        let text = e.to_string();
-        Stop::Io(text.split(" (os error").next().unwrap_or(&text).to_owned())
-    };
+    let io = |e: &dyn std::fmt::Display| Stop::Io(failure::reason(e));
     let source = MmapSource::open(path).map_err(|e| io(&e))?;
     let depth = if options.deep {
         Depth::Deep
@@ -193,7 +190,7 @@ fn check_dictionary(source: &MmapSource, memory: &Memory, report: &mut Report) -
     }
     let damaged = |report: &mut Report, e: DictionaryError| match e {
         DictionaryError::Budget(e) => Err(Stop::Memory(e)),
-        DictionaryError::Read(e @ ReadError::Backend(_)) => Err(Stop::Io(e.to_string())),
+        DictionaryError::Read(e @ ReadError::Backend(_)) => Err(Stop::Io(failure::reason(&e))),
         e => {
             report.problem(Some("ids.header"), e.to_string());
             Ok(())
