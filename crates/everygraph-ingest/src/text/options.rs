@@ -71,17 +71,28 @@ pub(super) fn position(asked: &str) -> Option<usize> {
 const DIRECTIONS: [(&str, &str); 2] = [("from", "to"), ("source", "target")];
 
 /// Where the source and the target columns are, `asked` being those asked for: at a pair of
-/// [`DIRECTIONS`] among `names`, else the first two. A column that was not asked for is
-/// never the one that was: it is then the other of the pair.
+/// [`DIRECTIONS`] among `names`, the one that holds a column asked for before another, else
+/// the first two. A column that was not asked for is never the one that was: it is then the
+/// other of the pair. Nor is it one that `has_other_role`, so that it may be past the last
+/// column.
 pub(crate) fn source_and_target<'n>(
     asked: [Option<usize>; 2],
+    has_other_role: impl Fn(usize) -> bool,
     names: impl Iterator<Item = &'n str> + Clone,
 ) -> [usize; 2] {
+    let is_asked = |at: &usize| asked.contains(&Some(*at));
+    let free = |at: &usize| is_asked(at) || !has_other_role(*at);
     let named = |name: &str| names.clone().position(|n| n.eq_ignore_ascii_case(name));
-    let (source, target) = DIRECTIONS
+    let mut pairs = DIRECTIONS
         .into_iter()
-        .find_map(|(s, t)| Some((named(s)?, named(t)?)))
-        .unwrap_or((0, 1));
+        .filter_map(|(s, t)| Some([named(s)?, named(t)?]))
+        .filter(|pair| pair.iter().all(free));
+    let [source, target] = (pairs.clone().find(|pair| pair.iter().any(is_asked)))
+        .or_else(|| pairs.next())
+        .unwrap_or_else(|| {
+            let mut columns = (0..).filter(free);
+            std::array::from_fn(|_| columns.next().expect("the columns are without end"))
+        });
     let or = |asked: Option<usize>, own, other, taken| {
         asked.unwrap_or(if taken == Some(own) { other } else { own })
     };
@@ -214,10 +225,10 @@ pub struct TextOptions {
     /// Whether the lines at the head of the text that start with `#` or `%`, after any
     /// blanks, are comments. Without it they are rows, as they are everywhere else.
     pub comments: bool,
-    /// The source column: its name in the header, or its position from 1. Default: the
-    /// column named `from` or `source` if the header has the pair `from`/`to` or
-    /// `source`/`target`, else the first; or the other of the two when this one is the
-    /// target that was asked for.
+    /// The source column: its name in the header, or its position from 1. Default: of the
+    /// columns without another role, the one named `from` or `source` if they have the pair
+    /// `from`/`to` or `source`/`target`, else the first; or the other of the two when this
+    /// one is the target that was asked for.
     pub source: Option<String>,
     /// The target column. Default: `to` or `target` as for the source, else the second.
     pub target: Option<String>,

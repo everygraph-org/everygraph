@@ -186,6 +186,11 @@ pub(crate) fn beyond_columns(position: usize, columns: usize) -> String {
     format!("it has {columns} column{s}, so there is no column {position}")
 }
 
+/// What is said of a table of `columns` that has fewer than two for its ends.
+pub(crate) fn no_column_left(columns: usize) -> String {
+    format!("it has {columns} columns, and fewer than two are left for the source and the target")
+}
+
 /// What is said of a column asked for as the source and as the target.
 pub(crate) fn same_column(name: &str) -> String {
     format!("{name} is asked for as the source and as the target")
@@ -347,6 +352,9 @@ pub enum TextError {
         /// The columns that there are.
         columns: usize,
     },
+    /// Fewer than two of so many columns are left for the source and the target: the others
+    /// were asked for in another role.
+    NoColumnLeft(usize),
     /// One column was asked for as the source and as the target: every row would be a
     /// self-loop.
     SameColumn(String),
@@ -392,6 +400,7 @@ impl fmt::Display for TextError {
             Self::BeyondColumns { position, columns } => {
                 f.write_str(&beyond_columns(*position, *columns))
             }
+            Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::InvalidRows(summary) => match summary.invalid_rows {
                 1 => f.write_str("1 line is not a valid row"),

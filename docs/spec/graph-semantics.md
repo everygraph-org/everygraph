@@ -105,11 +105,15 @@ identifier the user gave disappears without being counted.* Graph order (the ord
 
 **The source and the target column** are the ones asked for, by name or by position from 1.
 When neither is, they are the columns named `from` and `to`, or `source` and `target`, in any
-case; else the first two. When one is, the other is its counterpart in that pair, whichever of
-the two was asked for: with the header `id,source,target`, `--source source` reads `target`
-as the target, and so does `--source id`; `--source target` reads `source`; and with `a,b`,
-`--source b` reads `a`. One column asked for as both is refused with `InvalidInput`: every row
-would be a self-loop. A text and a table follow one rule.
+case; else the first two. A column asked for in another role (the weight, the time, the edge
+type, one to keep) is left out of these: with `user,time,item`, `--time time` reads `user` and
+`item`. When only one of the two is asked for, the other is its counterpart in the pair of
+names that holds it, else in the pair that there is, whichever of the two was asked for: with
+the header `id,source,target`, `--source source` reads `target` as the target, and so does
+`--source id`; `--source target` reads `source`; with `from,to,source,target`,
+`--source source` reads `target`; and with `a,b`, `--source b` reads `a`. One column asked for
+as both is refused with `InvalidInput`, because every row would be a self-loop, and so is a
+table whose other roles leave fewer than two columns. A text and a table follow one rule.
 
 **The lines of a text file.** The head of the file is its empty lines and its comments, the
 lines that start with `#` or `%` after any blanks, up to the header or the first row. After

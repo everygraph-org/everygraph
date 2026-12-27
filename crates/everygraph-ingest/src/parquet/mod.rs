@@ -187,8 +187,8 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
     /// [`ParquetError::Unsupported`] for what this reader does not read;
     /// [`ParquetError::UnknownColumn`] or [`ParquetError::BeyondColumns`] for a column
     /// asked for that does not exist; [`ParquetError::SameColumn`] for one asked for as both
-    /// ends; [`ParquetError::Budget`] if what it keeps does not
-    /// fit.
+    /// ends, and [`ParquetError::NoColumnLeft`] if other roles leave fewer than two;
+    /// [`ParquetError::Budget`] if what it keeps does not fit.
     pub fn open(
         source: S,
         options: &ParquetOptions,

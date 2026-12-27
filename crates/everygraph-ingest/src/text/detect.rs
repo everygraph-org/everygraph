@@ -127,14 +127,22 @@ pub(super) fn detect(
 
     let resolve = |asked: &String| resolve(asked, header.as_deref(), columns);
     let optional = |asked: &Option<String>| asked.as_ref().map(resolve).transpose();
+    let asked = [optional(&options.source)?, optional(&options.target)?];
+    let (weight, time) = (optional(&options.weight)?, optional(&options.time)?);
+    let kind = optional(&options.kind)?;
+    let extra = (options.extra.iter().map(resolve)).collect::<Result<Vec<_>, _>>()?;
     let ids_at = source_and_target(
-        [optional(&options.source)?, optional(&options.target)?],
+        asked,
+        |at| [weight, time, kind].contains(&Some(at)) || extra.contains(&at),
         header.iter().flatten().map(String::as_str),
     );
     if let Some(at) = ids_at.into_iter().find(|&at| at >= columns) {
-        return Err(TextError::BeyondColumns {
-            position: at + 1,
-            columns,
+        return Err(match columns {
+            0 | 1 => TextError::BeyondColumns {
+                position: at + 1,
+                columns,
+            },
+            _ => TextError::NoColumnLeft(columns),
         });
     }
     if ids_at[0] == ids_at[1] {
@@ -149,9 +157,6 @@ pub(super) fn detect(
     } else {
         None
     };
-    let (weight, time) = (optional(&options.weight)?, optional(&options.time)?);
-    let kind = optional(&options.kind)?;
-    let extra = (options.extra.iter().map(resolve)).collect::<Result<_, _>>()?;
     let (ids, ids_note) = match options.ids {
         IdType::Auto => match rows.guess_ids(ids_at) {
             // `-` is a prefix here: `-0` and `0` are two nodes.

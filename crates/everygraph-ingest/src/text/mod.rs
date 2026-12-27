@@ -123,7 +123,7 @@ pub(crate) use options::{column_at, source_and_target};
 pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
-pub(crate) use output::{beyond_columns, same_column};
+pub(crate) use output::{beyond_columns, no_column_left, same_column};
 pub use parse::{Ids, Strings};
 pub(crate) use parse::{is_rounded, truncate};
 #[cfg(feature = "native")]
@@ -246,8 +246,9 @@ impl<S: ByteSource + Sync> TextReader<S> {
     /// decompressed through; [`TextError::Format`], [`TextError::Empty`],
     /// [`TextError::FirstLineTooLong`] or [`TextError::NotATable`] for a file that is no
     /// table of edges; [`TextError::UnknownColumn`], [`TextError::NoHeader`] or
-    /// [`TextError::BeyondColumns`] if a column asked for does not exist, and
-    /// [`TextError::SameColumn`] if one is asked for as both ends; and
+    /// [`TextError::BeyondColumns`] if a column asked for does not exist,
+    /// [`TextError::SameColumn`] if one is asked for as both ends, and
+    /// [`TextError::NoColumnLeft`] if other roles leave fewer than two; and
     /// [`TextError::FractionOfTime`] or [`TextError::UnitOfDates`] when the times lack their
     /// unit, or take none.
     pub fn open_within(

@@ -975,7 +975,7 @@ fn a_column_that_cannot_take_its_role_is_refused_with_a_sentence_that_names_it()
         (
             ParquetOptions {
                 kind: name("src"),
-                ..ParquetOptions::default()
+                ..ids("src", "dst")
             },
             "the column src of type INT64 as an edge type is not supported",
         ),
@@ -1140,13 +1140,52 @@ fn a_parquet_file_is_known_by_its_name_or_by_its_magic_at_both_ends() {
     }
 }
 
-/// The source and the target of a table, whether text or Parquet, when none, one or both are
-/// asked for, by name or by position: a column that is not asked for is the other one of the
-/// pair that the names say, else of the first two, and never the one that is.
+/// The source and the target of a table of `columns` that `asked` gives, or what is said when
+/// there is none: the same from a text and from Parquet.
+fn ends(columns: &[&str], asked: &TextOptions) -> Result<(String, String), String> {
+    let of = |source: usize, target: usize| (columns[source].into(), columns[target].into());
+    let row = ["1"].repeat(columns.len()).join(",");
+    let text = format!("{}\n{row}\n", columns.join(","));
+    let options = TextOptions {
+        header: Header::Present,
+        ..asked.clone()
+    };
+    let text = MemorySource::new(text.into_bytes());
+    let of_text = TextReader::open_within(text, &options, &Memory::unlimited())
+        .map(|r| of(r.layout().source, r.layout().target))
+        .map_err(|e| e.to_string());
+
+    let fields = columns.iter().map(|&name| {
+        let bytes = asked.kind.iter().chain(&asked.extra).any(|n| n == name);
+        let of_type = if bytes { "binary" } else { "int64" };
+        format!("required {of_type} {name};")
+    });
+    let table = empty(&format!("message t {{ {} }}", fields.collect::<String>()));
+    let options = ParquetOptions {
+        source: asked.source.clone(),
+        target: asked.target.clone(),
+        weight: asked.weight.clone(),
+        time: asked.time.clone(),
+        kind: asked.kind.clone(),
+        extra: asked.extra.clone(),
+        ..ParquetOptions::default()
+    };
+    let of_table = ParquetReader::open(MemorySource::new(table), &options, &Memory::unlimited())
+        .map(|r| of(r.layout().source, r.layout().target))
+        .map_err(|e| e.to_string());
+    assert_eq!(of_text, of_table, "{columns:?}, {asked:?}");
+    of_text
+}
+
+/// The source and the target of a table when none, one or both are asked for, by name or by
+/// position: a column that is not asked for is the other one of the pair that the names say,
+/// else of the first two, and never the one that is. A weight and a time that are asked for,
+/// wherever they are among the columns, change nothing.
 #[test]
 fn a_column_not_asked_for_is_not_the_one_asked_for() {
     let named = ["id", "source", "target"];
     let first = ["a", "b", "c"];
+    let both = ["from", "to", "source", "target"];
     let same = "is asked for as the source and as the target";
     for (columns, source, target, found) in [
         (&named[..], None, None, Ok(("source", "target"))),
@@ -1174,37 +1213,109 @@ fn a_column_not_asked_for_is_not_the_one_asked_for() {
         (&first, Some("3"), Some("3"), Err("c")),
         (&["from", "x", "TO"], Some("TO"), None, Ok(("TO", "from"))),
         (&["a"], Some("a"), Some("1"), Err("a")),
+        (&both, None, None, Ok(("from", "to"))),
+        (&both, Some("source"), None, Ok(("source", "target"))),
+        (&both, Some("4"), None, Ok(("target", "source"))),
+        (&both, None, Some("target"), Ok(("source", "target"))),
+        (&both, None, Some("source"), Ok(("target", "source"))),
+        (&both, None, Some("to"), Ok(("from", "to"))),
+        (&both, Some("to"), None, Ok(("to", "from"))),
     ] {
-        let what = format!("{columns:?}, {source:?}, {target:?}");
-        let found = found.map_err(|column| format!("{column} {same}"));
+        let found = found
+            .map(|(source, target)| (source.to_owned(), target.to_owned()))
+            .map_err(|column| format!("{column} {same}"));
         let asked = |column: Option<&str>| column.map(str::to_owned);
-        let text = format!(
-            "{}\n{}\n",
-            columns.join(","),
-            ["1"].repeat(columns.len()).join(",")
-        );
         let options = TextOptions {
             source: asked(source),
             target: asked(target),
-            header: Header::Present,
             ..TextOptions::default()
         };
-        let source_text = MemorySource::new(text.into_bytes());
-        let opened = TextReader::open_within(source_text, &options, &Memory::unlimited());
-        let of_text = opened.map(|r| (columns[r.layout().source], columns[r.layout().target]));
-        assert_eq!(of_text.map_err(|e| e.to_string()), found, "{what}");
+        assert_eq!(ends(columns, &options), found);
 
-        let fields = columns.iter().map(|name| format!("required int64 {name};"));
-        let bytes = empty(&format!("message t {{ {} }}", fields.collect::<String>()));
-        let options = ParquetOptions {
-            source: asked(source),
-            target: asked(target),
-            ..ParquetOptions::default()
-        };
-        let opened = ParquetReader::open(MemorySource::new(bytes), &options, &Memory::unlimited());
-        let of_table = opened.map(|r| (columns[r.layout().source], columns[r.layout().target]));
-        assert_eq!(of_table.map_err(|e| e.to_string()), found, "{what}");
+        for weight in 0..=columns.len() {
+            for time in 0..=columns.len() + 1 {
+                let mut more = columns.to_vec();
+                more.insert(weight, "w");
+                more.insert(time, "t");
+                // A position is that of the same column among more.
+                let moved = |column: Option<&str>| {
+                    let position = column?.parse::<usize>().ok();
+                    let at = position.map(|p| more.iter().position(|c| *c == columns[p - 1]));
+                    at.map_or(asked(column), |at| Some((at.unwrap() + 1).to_string()))
+                };
+                let options = TextOptions {
+                    source: moved(source),
+                    target: moved(target),
+                    weight: asked(Some("w")),
+                    time: asked(Some("t")),
+                    ..TextOptions::default()
+                };
+                assert_eq!(ends(&more, &options), found, "{more:?}");
+            }
+        }
     }
+}
+
+/// A column asked for in another role, whichever it is, is an end only when it is asked for
+/// as one too; a pair of names that lacks one of its two for that is none.
+#[test]
+fn a_column_of_another_role_is_no_end() {
+    let some = |name: &str| Some(name.to_owned());
+    type Role = fn(&mut TextOptions, String);
+    let roles: [Role; 4] = [
+        |o, name| o.weight = Some(name),
+        |o, name| o.time = Some(name),
+        |o, name| o.kind = Some(name),
+        |o, name| o.extra.push(name),
+    ];
+    let left = "columns, and fewer than two are left for the source and the target";
+    for role in roles {
+        for (columns, other, source, found) in [
+            (
+                &["user", "time", "item"][..],
+                "time",
+                None,
+                Ok(("user", "item")),
+            ),
+            (&["a", "b", "c"], "a", None, Ok(("b", "c"))),
+            (&["a", "b", "c"], "a", Some("c"), Ok(("c", "b"))),
+            (
+                &["source", "target", "x"],
+                "target",
+                None,
+                Ok(("source", "x")),
+            ),
+            (
+                &["from", "to", "source", "target"],
+                "to",
+                None,
+                Ok(("source", "target")),
+            ),
+            (
+                &["from", "to", "source", "target"],
+                "to",
+                Some("from"),
+                Ok(("from", "target")),
+            ),
+            (&["a", "b"], "b", None, Err(format!("it has 2 {left}"))),
+            (&["a", "b", "c"], "b", Some("a"), Ok(("a", "c"))),
+        ] {
+            let mut options = TextOptions {
+                source: source.map(str::to_owned),
+                ..TextOptions::default()
+            };
+            role(&mut options, other.to_owned());
+            let found = found.map(|(source, target)| (source.to_owned(), target.to_owned()));
+            assert_eq!(ends(columns, &options), found, "{columns:?}, {options:?}");
+        }
+    }
+    let options = TextOptions {
+        source: some("a"),
+        weight: some("a"),
+        ..TextOptions::default()
+    };
+    let found = Ok(("a".to_owned(), "b".to_owned()));
+    assert_eq!(ends(&["a", "b", "c"], &options), found);
 }
 
 /// A floating-point time is the number that a text writes for it, in each unit, and as many

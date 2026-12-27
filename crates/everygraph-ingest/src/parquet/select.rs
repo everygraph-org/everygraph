@@ -32,13 +32,6 @@ pub(super) fn select(
         options.source.as_ref().map(find).transpose()?,
         options.target.as_ref().map(find).transpose()?,
     ];
-    let [source, target] = source_and_target(asked, names());
-    if let Some(at) = [source, target].into_iter().find(|&at| at >= fields.len()) {
-        return Err(beyond(at + 1));
-    }
-    if source == target {
-        return Err(ParquetError::SameColumn(fields[source].name.clone()));
-    }
     let weight = options.weight.as_ref().map(find).transpose()?;
     let time = options.time.as_ref().map(find).transpose()?;
     let kind = options.kind.as_ref().map(find).transpose()?;
@@ -47,6 +40,17 @@ pub(super) fn select(
         .iter()
         .map(find)
         .collect::<Result<Vec<_>, _>>()?;
+    let has_other_role = |at| [weight, time, kind].contains(&Some(at)) || extra.contains(&at);
+    let [source, target] = source_and_target(asked, has_other_role, names());
+    if let Some(at) = [source, target].into_iter().find(|&at| at >= fields.len()) {
+        return Err(match fields.len() {
+            0 | 1 => beyond(at + 1),
+            columns => ParquetError::NoColumnLeft(columns),
+        });
+    }
+    if source == target {
+        return Err(ParquetError::SameColumn(fields[source].name.clone()));
+    }
 
     let leaf = |f: usize, what: &str| -> Result<Leaf, ParquetError> {
         let field = &fields[f];
