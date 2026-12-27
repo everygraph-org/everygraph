@@ -126,17 +126,14 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly
   for (const [i, region] of regions.entries()) {
     const { tile, row, id, x, y, r, kind, depth, zmin } = region;
     const { from, holdsNodes, hasEdges } = contents[i]!;
-    const isAll = region.nodes === BigInt(map.nodes);
-    // A ring around one node, or around everything, says nothing once that is there.
-    const isBare = region.nodes === 1n;
-    const gone = isAll ? from : isBare || kind === SUBCOMMUNITY ? tile.regions.zNodes[row]! : NEVER;
+    const end = endOf(region, map);
     const isHatched = kind === AGGREGATE || kind === OTHER || kind === UNGROUPED;
     const outline = isHatched ? OUTLINE.thin : depth === 1 ? OUTLINE.top : holdsNodes ? OUTLINE.leaf : OUTLINE.below;
     // Nodes without an edge stay on their hatched area; anything else opens.
     const open = isHatched && holdsNodes && !hasEdges ? NEVER : from;
     discs.id[i] = id;
     discs.place.set([x, y, r], 3 * i);
-    discs.zooms.set([zmin, open, gone], 4 * i);
+    discs.zooms.set([zmin, open, end], 4 * i);
     discs.look.set([
       tile.regions.colour[row]!,
       (kind === SUBCOMMUNITY ? DASHED : 0) | (isHatched ? HATCHED : 0), depth, outline,
@@ -145,8 +142,7 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly
     if (lines === undefined) continue;
     labels.push({
       kind: "region", id, x, y, r, lines, count: written(region.nodes), top: tile.regions.zTop[row]!,
-      // The name of a region without its outline would stand among its nodes and say nothing.
-      off: Math.min(quarterOfSize(r, map.metadata.zoom.label_off_px), 4 * gone), hatched: isHatched ? open : 0,
+      off: Math.min(quarterOfSize(r, map.metadata.zoom.label_off_px), 4 * end), hatched: isHatched ? open : 0,
     });
   }
 
@@ -174,6 +170,19 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly
   }
   const drawn = { ...dots, count: Math.min(dots.count, mostNodes) };
   return { regions: discs, nodes: drawn, lines: linesFor(lines), layers: layersOf(discs, lines), labels };
+}
+
+/**
+ * The zoom from which a region has no outline and no label, or `NEVER` (§ 3.4). A subdivision is
+ * there to keep a large region readable, and a ring around one node says nothing: they end with
+ * the first node. One around everything ends where the region opens.
+ */
+function endOf({ tile, row, r, nodes, kind, zmin }: Region, map: MapFigures): number {
+  const first = tile.regions.zNodes[row]!;
+  // Where no node is ever drawn, nothing else would say what is there.
+  if (first === NEVER) return NEVER;
+  if (nodes === BigInt(map.nodes)) return Math.max(zmin, Math.ceil(quarterOfSize(r, map.metadata.zoom.open_px) / 4));
+  return nodes === 1n || kind === SUBCOMMUNITY ? first : NEVER;
 }
 
 /** A name of at most 24 characters (docs/spec/egmap.md § 3.4). */

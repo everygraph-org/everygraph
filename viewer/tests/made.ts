@@ -100,7 +100,7 @@ export function withMadeTiles(map: Buffer, maxZoom: number, ...tiles: readonly M
 function tilePayload({ at: [z, x, y] = [0, 0, 0], cover = 0, regions = [], nodes = [] }: MadeTile): Uint8Array {
   const parts: Buffer[] = [Buffer.alloc(24)];
   parts[0]!.write("EGMT");
-  parts[0]!.writeUInt16LE(1, 6);
+  parts[0]!.writeUInt16LE(2, 6);
   parts[0]!.writeUInt8(z, 8);
   for (const [i, value] of [x, y, cover].entries()) parts[0]!.writeUInt32LE(value, 12 + 4 * i);
   const column = (values: readonly number[], width: 1 | 4 | 8, isFloat = false): Buffer => {
@@ -125,7 +125,7 @@ function tilePayload({ at: [z, x, y] = [0, 0, 0], cover = 0, regions = [], nodes
   block(1, regions.length, column(regions.map(({ id }) => id), 4), ...(["x", "y", "r"] as const).map((of) =>
     column(regions.map((region) => region[of]), 4, true)), column(regions.map(({ nodes }) => nodes), 8),
   column(regions.map(({ kind }) => kind), 1), column(regions.map(() => 0), 1), column(regions.map(({ depth }) => depth), 1),
-  column(regions.map(() => 0), 1), column(regions.map(() => never), 1));
+  column(regions.map(() => 0), 1), column(regions.map(() => never), 1), column(regions.map(() => never), 1));
   block(2, nodes.length, column(nodes.map(({ id }) => id), 4), column(nodes.map(({ region }) => region), 4),
     ...(["x", "y", "r"] as const).map((of) => column(nodes.map((node) => node[of]), 4, true)), column(nodes.map(() => 0), 4),
     column(nodes.map(({ degree }) => degree), 8), column(nodes.map(() => 0), 1), column(nodes.map(() => 0), 1),

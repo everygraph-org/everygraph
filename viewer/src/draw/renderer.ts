@@ -3,7 +3,7 @@
 // a renderer can be thrown away and made again from the scene.
 
 import { DASHED, type Discs, type Lines, type Scene } from "../scene/scene.ts";
-import { scaleOf, type Camera, type Entity, type Size } from "../view/view.ts";
+import { scaleOf, zoomIn, type Camera, type Entity, type Size } from "../view/view.ts";
 import {
   LINE_FRAGMENT, LINE_POINTS, LINE_VERTEX, NODE_FRAGMENT, NODE_VERTEX, REGION_FRAGMENT, REGION_VERTEX, RING_FRAGMENT,
   RING_VERTEX, SCREEN_FRAGMENT, SCREEN_VERTEX,

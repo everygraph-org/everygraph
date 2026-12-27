@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NEVER, type Tile } from "../../src/format/tile.ts";
 import { ABOVE, type Line } from "../../src/links/line.ts";
-import { DASHED, GREY, HATCHED, OUTLINE, sceneOf, short, type Discs, type Scene } from "../../src/scene/scene.ts";
+import { DASHED, HATCHED, OUTLINE, sceneOf, short, type Discs, type Scene } from "../../src/scene/scene.ts";
 import { Tree } from "../../src/scene/tree.ts";
 import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
@@ -30,9 +30,6 @@ const bits = (values: Float32Array<ArrayBuffer>): number[] => [...new Uint32Arra
 const rowsOf = ({ count, id, place, zooms }: Discs): string[] =>
   Array.from({ length: count }, (_, i) => [id[i], ...bits(place.subarray(3 * i, 3 * i + 3)), zooms[4 * i]].join(" ")).sort();
 const sorted = (set: Iterable<string>): string[] => [...new Set(set)].sort();
-
-/** A zoom of a label in quarters, which are what the lists have. */
-const quarters = (zoom: bigint): number => (zoom === 255n ? NEVER : 4 * Number(zoom));
 
 /** The label of a node as § 3.4 says it, by its bytes alone. */
 const shortOf = (name: string): string => {
@@ -61,10 +58,10 @@ test("at each zoom the lists have the regions, the nodes and the labels of its t
         lines.map(({ text, on }) => [kind, id, text, on, count, top].join(" ")));
       const saidLabels = tiles.flatMap(({ regions, nodes, lines, strings }) => [
         ...lines.map(([row, text, on]) => {
-          const [id, , , , count, , , , , top] = regions[Number(row)]!;
-          return ["region", id, strings[Number(text)], quarters(on!), count!.toLocaleString("en-US"), quarters(top!)].join(" ");
+          const [id, , , , count, , , , , , top] = regions[Number(row)]!;
+          return ["region", id, strings[Number(text)], on, count!.toLocaleString("en-US"), top].join(" ");
         }),
-        ...nodes.filter((row) => row[zOn]! < 255n).map((row) => ["node", row[0], shortOf(strings[Number(row[5])]!), quarters(row[zOn]!), null, NEVER].join(" ")),
+        ...nodes.filter((row) => row[zOn]! < 255n).map((row) => ["node", row[0], shortOf(strings[Number(row[5])]!), row[zOn], null, NEVER].join(" ")),
       ]);
       assert.deepEqual(labels.sort(), sorted(saidLabels), `${what}: labels`);
       compared += scene.regions.count + scene.nodes.count + labels.length;
@@ -101,7 +98,7 @@ test("the outline of a community stays, and that of a subdivision goes when its 
   // The name of a subdivision goes with its outline; that of a community stays until it is large.
   for (const { kind, id, off } of (await sceneAt(map, 1)).labels) if (kind === "region") assert.equal(off === 4, id > 4, `region ${id}`);
   const closed = looks((await sceneAt(map, 0)).regions);
-  assert.equal(closed.get(5)!.gone, NEVER, "no node is there at zoom 0");
+  assert.equal(closed.get(5)!.gone, 1, "no node is there at zoom 0, and the tile says when");
 });
 
 test("a region of one node, and one of all, goes when that is there, with its label", async () => {
@@ -112,35 +109,31 @@ test("a region of one node, and one of all, goes when that is there, with its la
   }
   // Region 2 of touching.egmap has one node, which is drawn from zoom 5.
   const map = await opened("touching");
-  assert.equal(looks((await sceneAt(map, 4)).regions).get(2)!.gone, NEVER);
-  assert.equal(looks((await sceneAt(map, 5)).regions).get(2)!.gone, 5);
+  for (const z of [4, 5]) assert.equal(looks((await sceneAt(map, z)).regions).get(2)!.gone, 5);
 });
 
-test("an aggregate is grey with all in it, hatched while it is closed; the others have the colour of the file", async () => {
+test("an aggregate is hatched while it is closed, and each disc has the colour of the file", async () => {
   const map = await opened("full");
   const tiles = await tilesAt(map, 3);
   const { regions, nodes } = sceneOf(tiles, map.about, [], all);
   const at = looks(regions);
-  const parent = (await map.values("regions.parent", 0, map.about.regions)) as Uint32Array;
   const kind = (await map.values("regions.kind", 0, map.about.regions)) as Uint8Array;
-  const isGrey = (id: number): boolean => id > 0 && (kind[id] === 2 || isGrey(parent[id]!));
-  let greys = 0;
+  let aggregates = 0;
   for (const tile of tiles) {
     for (const [row, id] of tile.regions.id.entries()) {
       const { colour, how, outline, depth, open } = at.get(id)!;
-      assert.equal(colour, isGrey(id) ? GREY : tile.regions.colour[row], `region ${id}`);
+      assert.equal(colour, tile.regions.colour[row], `region ${id}`);
       assert.equal((how! & HATCHED) !== 0, kind[id] === 2, `region ${id}`);
+      aggregates += Number(kind[id] === 2);
       if (kind[id] === 2) assert.equal(outline, OUTLINE.thin);
       else assert.equal(outline === OUTLINE.top, depth === 1);
       if (kind[id] === 2) assert.ok(open! < NEVER, "it opens on nodes that have edges");
     }
     for (const [row, id] of tile.nodes.id.entries()) {
-      const isIn = isGrey(tile.nodes.region[row]!);
-      assert.equal(looks(nodes).get(id)!.colour, isIn ? GREY : tile.nodes.colour[row], `node ${id}`);
-      greys += Number(isIn);
+      assert.equal(looks(nodes).get(id)!.colour, tile.nodes.colour[row], `node ${id}`);
     }
   }
-  assert.ok(greys > 0);
+  assert.ok(aggregates > 0);
 });
 
 test("nodes without an edge stay on their hatched area", async () => {

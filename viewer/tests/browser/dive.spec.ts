@@ -4,12 +4,12 @@
 import { expect } from "@playwright/test";
 import { scaleOf, toScreen, type Camera, type Size } from "../../src/view/view.ts";
 import { written } from "../../src/words.ts";
-import { said, type Disc, type Region, type Said } from "./said.ts";
+import { said, type Disc, type Said } from "./said.ts";
 import { drawn, moved } from "./map.ts";
 import { test } from "./page.ts";
 
-/** What a view at a whole zoom shows, by the rules of § 3 and those of the small graphs. */
-function inView({ regions, nodes, count }: Said, camera: Camera, size: Size) {
+/** What a view at a whole zoom shows, by the rules of § 3. */
+function inView({ regions, nodes }: Said, camera: Camera, size: Size) {
   const k = scaleOf(camera.zoom);
   const z = Math.max(camera.zoom, 0);
   const place = (disc: Disc, most = Infinity) => {
@@ -18,26 +18,19 @@ function inView({ regions, nodes, count }: Said, camera: Camera, size: Size) {
   };
   const isSeen = ({ x, y, r }: { x: number; y: number; r: number }): boolean =>
     Math.hypot(Math.max(-x, x - size.width, 0), Math.max(-y, y - size.height, 0)) < r;
-  const there = [...nodes.values()].filter(({ zmin }) => zmin <= z);
-  /** The regions that hold a node which is drawn. */
-  const holds = new Set<number>();
-  for (const { region } of there) for (let at = region; at > 0; at = regions.get(at)?.parent ?? 0) holds.add(at);
-  const open = [...regions.values()].filter(({ zmin }) => zmin <= z);
-  const isBare = (region: Region): boolean =>
-    (region.nodes === 1 && holds.has(region.id)) || (region.nodes === count && (there.length > 0 || open.length > 1));
-  const seenNodes = there.map((node) => ({ ...node, ...place(node, 14) })).filter(isSeen);
-  const seenRegions = open.map((region) => ({ ...region, ...place(region), isBare: isBare(region) })).filter(isSeen);
-  const outlined = seenRegions.filter(({ isBare, kind, id }) => !isBare && !(kind === 1 && holds.has(id)));
+  const seenNodes = [...nodes.values()].filter(({ zmin }) => zmin <= z).map((node) => ({ ...node, ...place(node, 14) })).filter(isSeen);
+  const seenRegions = [...regions.values()].filter(({ zmin }) => zmin <= z).map((region) => ({ ...region, ...place(region) })).filter(isSeen);
+  const outlined = seenRegions.filter(({ end }) => z < end);
   return {
     nodes: seenNodes,
     regions: outlined,
     /** A subdivision answers to the pointer also without its outline. */
-    picked: seenRegions.filter(({ isBare, kind }) => !isBare || kind === 1),
+    picked: seenRegions.filter(({ end, kind }) => z < end || kind === 1),
     labels: [
-      ...outlined.filter(({ labelOn, r }) => labelOn <= z && r < 330)
-        .map(({ id, label, nodes }) => `region ${id}: ${label.filter((line) => Number(line.split(" ").at(-1)) <= z)
-          .map((line) => line.replace(/ \d+$/, "")).join("|")} (${written(nodes)})`),
-      ...seenNodes.filter(({ on }) => on <= z).map(({ id }) => `node ${id}`),
+      ...outlined.map((region) => ({ ...region, lines: region.lines.filter(({ on }) => on <= 4 * z) }))
+        .filter(({ lines, labelEnd }) => lines.length > 0 && 4 * z < labelEnd)
+        .map(({ id, lines, nodes }) => `region ${id}: ${lines.map(({ text }) => text).join("|")} (${written(nodes)})`),
+      ...seenNodes.filter(({ on }) => on <= 4 * z).map(({ id }) => `node ${id}`),
     ],
   };
 }
@@ -74,10 +67,7 @@ for (const name of ["full", "directed-pairs", "directed", "grid", "folded", "gro
         const places = (list: { id: number; x: number; y: number; r: number }[]): number[][] =>
           list.map(({ id, x, y, r }) => [id, x, y, r].map((v) => Math.round(10 * v) / 10)).sort((a, b) => a[0]! - b[0]!);
         const byId = (list: number[][]): number[][] => list.sort((a, b) => a[0]! - b[0]!);
-        // The regions of placed.egmap are not nested: whether the nodes of one are drawn somewhere, no
-        // tile beside them says. So the outlines that depend on it may be there.
-        const isSure = (id: number): boolean => name !== "placed" || (map.regions.get(id)!.kind !== 1 && map.regions.get(id)!.nodes > 1);
-        expect(byId(is.regions).filter(([id]) => isSure(id!)), `${at}: regions`).toEqual(places(want.regions).filter(([id]) => isSure(id!)));
+        expect(byId(is.regions), `${at}: regions`).toEqual(places(want.regions));
         expect(byId(is.nodes), `${at}: nodes`).toEqual(places(want.nodes));
         // A label may hang outside the view of its entity, and one of an entity outside may hang into it.
         const seen = new Set([...want.regions.map(({ id }) => `region ${id}`), ...want.nodes.map(({ id }) => `node ${id}`)]);
@@ -93,7 +83,7 @@ for (const name of ["full", "directed-pairs", "directed", "grid", "folded", "gro
             .filter(({ d, r }) => d < Math.max(r, 8) + 0.5).sort((a, b) => (a.d - a.r) - (b.d - b.r));
           const around = want.picked.map((region) => ({ ...region, d: region.r - Math.hypot(region.x - x, region.y - y) }));
           // Within a pixel of an edge either answer is right.
-          if (around.some(({ d, id }) => Math.abs(d) < 1.5 || (d > 0 && !isSure(id))) || near.some(({ d, r }) => Math.abs(d - Math.max(r, 8)) < 1)
+          if (around.some(({ d }) => Math.abs(d) < 1.5) || near.some(({ d, r }) => Math.abs(d - Math.max(r, 8)) < 1)
             || (near[1] !== undefined && Math.abs(near[0]!.d - near[0]!.r - near[1].d + near[1].r) < 1)) continue;
           const inside = around.filter(({ d }) => d > 0).sort((a, b) => b.depth - a.depth || b.id - a.id)[0];
           const wanted = near[0] !== undefined ? { kind: "node", id: near[0].id } : inside ? { kind: "region", id: inside.id } : null;

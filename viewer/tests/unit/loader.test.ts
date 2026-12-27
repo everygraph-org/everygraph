@@ -9,7 +9,7 @@ import type { About, Source } from "../../src/source/source.ts";
 import { toMap } from "../../src/view/view.ts";
 
 const SIZE = { width: 500, height: 500 };
-const ZOOMS = { minZoom: 0, maxZoom: 6 };
+const ZOOMS = { maxZoom: 6 };
 const BYTES = 1000;
 
 /** A tile of BYTES bytes, with nothing in it that the loader reads. */
@@ -27,7 +27,7 @@ function started({ keepBytes = 100 * BYTES, absent = [] as string[] } = {}) {
   const asked: string[] = [];
   const left: string[] = [];
   const source: Source = {
-    about: ZOOMS as About,
+    about: ZOOMS as unknown as About,
     tile(z, x, y, signal) {
       const name = `${z}/${x}/${y}`;
       const answer = Promise.withResolvers<Tile | null>();
@@ -164,11 +164,12 @@ test("where the map has no tile, the nearest one above it is asked for, and is t
   assert.ok(held().length > 0 && held().every((name) => name.startsWith("3/")), held().join(" "));
 });
 
-test("a map with no tile at all is whole with none", async () => {
+test("a source without the tile of zoom 0 fails for its view, and does not ask on", async () => {
   const { loader, answer, held } = started({ absent: ["0/0/0"] });
   loader.want(at(0.5, 0.5, 0), SIZE);
   await answer("0/0/0");
-  assert.deepEqual([held(), loader.held.isSettled, loader.held.failure], [[], true, undefined]);
+  assert.deepEqual([held(), loader.held.isSettled], [[], true]);
+  assert.match(String(loader.held.failure), /no tile of zoom 0/);
 });
 
 test("a tile that fails is told, does not hold up the others, and is asked for with the next view", async () => {

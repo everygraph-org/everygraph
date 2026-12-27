@@ -179,12 +179,12 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   `map.shown` says `isSettled` when every tile of the view is there or failed; the caption says
   "loading" until then, and names a failure. The next view asks for what failed again.
 - **Where the map has no tile** (`egmap.md` § 3.5), the nearest one above is that of the place.
+  An entity that this one and a deeper tile beside it both have is drawn once.
 - The caches count decoded bytes and drop what was used longest ago. Together they take 1/64 of
   the memory that the browser reports: three quarters for the source, of which three quarters
   for tiles and the rest for chunks, and one quarter for the tiles that stand in. Firefox and
   Safari report none: then it is as for 4 GB, so 48 MiB and 16 MiB. #77 measures these numbers.
-- **The first view has the whole map.** It is computed from the top tile. A map whose first
-  tiles are deep starts at one zoom above them, since from far they would be too many.
+- **The first view has the whole map.** It is computed from the top tile, which every map has.
 
 **The scene** is a pure function: tiles, figures of the map, lines → lists of typed arrays, one
 array for each channel (place, zooms, look). It is made again when the tiles or the lines
@@ -198,13 +198,14 @@ smooth at zoom 16.
   `zmin` k goes from 0 at k − ½ to full at k. So at a whole zoom the screen has exactly what the
   tiles say, and nothing jumps when the tiles change.
 - **At rest a label is there or it is not.** The labels at zoom z are those of the last quarter,
-  `⌊4z⌋ / 4`, whole, each in one place, since a box that fits at one zoom may lie on another
-  before it. When the quarter changes, a label that comes, goes, moves from the centre to the
+  `⌊4z⌋` (`egmap.md` § 3.4), whole, each in one place, since a box that fits at one may lie on
+  another before it. When the quarter changes, a label that comes, goes, moves from the centre to the
   top or gets a line does it in 190 ms (`--dur-base`), the one form over the other; with
   `prefers-reduced-motion` at once. The picture at rest follows from the zoom alone, and that is
   the one that an export or a test takes. While labels change, only their canvas is drawn.
-- **The name of a subdivision ends with its outline,** at the first zoom at which a node in it is
-  drawn. A pointer over it brings back the outline alone.
+- **The name of a region ends with its outline,** if not before: for a subdivision and a region
+  of one node at the zoom of its first node, which the tile says, and for a region of every node
+  where it opens. A pointer over a subdivision brings back the outline alone.
 - **What a region holds is known from the tiles held.** Which region is in which follows from
   the places, in a layout of nested discs; in another, a node counts for its own region only.
 - **The filter** (#72) is one value for each instance and a range with soft ends, as a uniform.

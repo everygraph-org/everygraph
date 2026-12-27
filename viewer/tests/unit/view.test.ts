@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fade, fit, flight, kept, panned, scaleOf, toMap, toScreen, zoomed, type Camera } from "../../src/view/view.ts";
+import { fade, fit, flight, kept, panned, quarterOfSize, scaleOf, toMap, toScreen, zoomed, type Camera } from "../../src/view/view.ts";
 
 const SIZE = { width: 900, height: 600 };
 const near = (a: number, b: number, by: number, what: string): void => assert.ok(Math.abs(a - b) <= by, `${what}: ${a}, not ${b}`);
@@ -12,6 +12,11 @@ test("the tile of a whole zoom is 256 pixels wide, and the centre is in the midd
   assert.deepEqual(toScreen(camera, SIZE, 0.25, 0.75), [450, 300]);
   assert.deepEqual(toScreen(camera, SIZE, 0.25 + 1 / 8, 0.75), [450 + 256, 300]);
   assert.deepEqual(toMap(camera, SIZE, 450, 300 - 256), [0.25, 0.75 - 1 / 8]);
+});
+
+test("a radius has its pixels from the first quarter of a zoom that gives them", () => {
+  assert.deepEqual([330 / 256, 330 / 512, 330 / 512 - 1e-9, 1].map((r) => quarterOfSize(r, 330)), [0, 4, 5, 2]);
+  for (let r = 0.9; r > 1e-7; r *= 0.83) assert.equal(quarterOfSize(r, 330), Math.max(Math.ceil(4 * Math.log2(330 / 256 / r)), 0), `${r}`);
 });
 
 test("the first view has every disc whole, and touches the margin with one", () => {

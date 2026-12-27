@@ -10,7 +10,7 @@ import { sceneOf, type Discs, type Scene } from "../scene/scene.ts";
 import type { Source } from "../source/source.ts";
 import {
   fade, fit, flight, kept, NODE_PX, scaleOf, toScreen, type Camera, type Entity, type Flight, type Limits, type Size,
-  type ViewState,
+  type ViewState, zoomIn,
 } from "../view/view.ts";
 
 /** Where an entity is on the screen: a node as large as it is drawn. */
