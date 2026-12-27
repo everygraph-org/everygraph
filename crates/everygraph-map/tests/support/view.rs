@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use everygraph_map::egmap::{Node, Region, Tile};
 
-use super::labels::{self, Rect, boxed, covers, end, overlap, pixels, short};
+use crate::support::labels::{self, Rect, boxed, covers, end, overlap, pixels, short};
 
 /// How many zooms the closest view of a map is past its last tiles (§ 3.1).
 pub const CLOSER: u8 = 4;

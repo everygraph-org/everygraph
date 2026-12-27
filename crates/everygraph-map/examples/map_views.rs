@@ -33,6 +33,8 @@
 
 #[path = "../tests/support/mod.rs"]
 mod support;
+#[path = "../tests/support/view.rs"]
+mod view;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -41,7 +43,8 @@ use everygraph_map::egmap::{EgmapError, LayoutKind, MapReader, Tile};
 use support::Disc;
 use support::labels::{end, pixels};
 use support::tree::drawn_from;
-use support::view::{CLOSER, View, is_named};
+
+use view::{CLOSER, View, is_named};
 
 type Map = MapReader<FileSource>;
 

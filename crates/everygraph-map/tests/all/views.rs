@@ -17,7 +17,7 @@ use crate::support::fixtures::{fixtures, meeting, middle};
 use crate::support::labels::{self, covers, overlap, pixels};
 use crate::support::map::Map;
 use crate::support::tree::drawn_from;
-use crate::support::view::{CLOSER, View};
+use crate::view::{CLOSER, View};
 
 type At = (u8, u32, u32);
 

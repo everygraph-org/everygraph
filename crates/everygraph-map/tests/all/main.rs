@@ -28,6 +28,8 @@ mod metadata;
 #[path = "../support/mod.rs"]
 mod support;
 mod tile;
+#[path = "../support/view.rs"]
+mod view;
 mod views;
 mod writer;
 
