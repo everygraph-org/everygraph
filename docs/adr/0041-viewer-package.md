@@ -301,7 +301,7 @@ steps with nothing installed but the four packages and the two browsers: Firefox
 there with the runner's Xvfb, and the renderer that it names is llvmpipe. The run took 3
 minutes.
 
-**The reader** as built, with its messages: 31 KB, 13 KB with gzip.
+**The reader** as built, with its messages: 32 KB, 13 KB with gzip.
 
 **Not measured:** the time to make a scene on a full view; frame times; the size of the
 caches; the size of the whole code.
