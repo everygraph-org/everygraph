@@ -19,11 +19,11 @@ use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, Batch, FormatErro
 use everygraph_format::container::{Provenance, Section};
 use everygraph_host::message;
 use everygraph_host::render::{MadeReport, left_out};
-use everygraph_host::text::command;
+use everygraph_host::text::{command, option};
 use everygraph_ingest::build::PROVENANCE;
 use everygraph_ingest::graph::{Graph, OpenError};
-use everygraph_ingest::ids::DictionaryError;
-use everygraph_ingest::text::{TextOptions, TextReader};
+use everygraph_ingest::ids::{DictionaryError, IdColumnType, KeyKind};
+use everygraph_ingest::text::{IdType, TextOptions, TextReader};
 use everygraph_io::FileSource;
 use everygraph_io::table::{Format, TableError, TableWriter};
 use serde_json::json;
@@ -106,7 +106,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let nodes = Nodes::new(graph::dictionary(&graph, path, &memory, limits)?);
     let record = (graph.container().read_provenance(PROVENANCE))
         .map_err(|e| graph::container_error(path, &e))?;
-    names_are_text(&graph, &nodes, &record, path)?;
+    names_come_back(&graph, &nodes, &record, (path, format))?;
     if topology {
         let _ = writeln!(
             io::stderr(),
@@ -162,7 +162,10 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         facts: vec![size(written), counted(rows, "edge", "edges")],
         seconds,
         read_again: match format {
-            Format::Csv => read_again(&graph, &record, out, &memory),
+            Format::Csv => {
+                let ids = nodes.dictionary().column();
+                read_again(&graph, ids, &record, (out, &memory))
+            }
             // `ingest` reads no file of these yet.
             Format::Parquet | Format::Arrow | Format::Json => None,
         },
@@ -193,35 +196,47 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     Ok(0)
 }
 
-/// Refuses, before the work, a graph with names that are not UTF-8, as its `record` counts
-/// them: a table holds text in UTF-8, and two such names could be written as one.
-fn names_are_text<S: everygraph_core::ByteSource + Sync>(
+/// Refuses, before the work, a graph with names that the file cannot give back. A table holds
+/// text in UTF-8, and two names that are not could be written as one; a CSV file with a NUL
+/// byte is read as no text. The names are read unless the `record` counts none that is not
+/// UTF-8 and the `format` holds a NUL byte: a graph built before that count has none.
+fn names_come_back<S: everygraph_core::ByteSource + Sync>(
     graph: &Graph<S>,
     nodes: &Nodes<'_, Section<'_, S>>,
     record: &Provenance,
-    path: &Path,
+    (path, format): (&Path, Format),
 ) -> Result<(), Failure> {
-    if (record.parameters.get("counts.not_utf8")).is_none_or(|n| n == "0") {
+    let dictionary = nodes.dictionary();
+    // The names of the other kinds are written in digits and letters.
+    let any_bytes = matches!(dictionary.kind(), KeyKind::Bytes | KeyKind::Fixed { .. });
+    let are_text = (record.parameters.get("counts.not_utf8")).is_some_and(|n| n == "0");
+    let csv = matches!(format, Format::Csv);
+    if !any_bytes || are_text && !csv {
         return Ok(());
     }
-    let (mut name, mut first, mut count) = (Vec::new(), None, 0);
+    let (mut name, mut not_text, mut with_nul) = (Vec::new(), (0, None), (0, None));
     for id in 0..graph.nodes() {
-        (nodes
-            .dictionary()
-            .normalized_key(NodeId::new(id), &mut name))
-        .map_err(|e| failure::corrupt(path, &e))?;
-        if std::str::from_utf8(&name).is_err() {
-            first.get_or_insert_with(|| name.clone());
-            count += 1;
-        }
+        (dictionary.normalized_key(NodeId::new(id), &mut name))
+            .map_err(|e| failure::corrupt(path, &e))?;
+        let (count, first) = if !are_text && std::str::from_utf8(&name).is_err() {
+            &mut not_text
+        } else if csv && name.contains(&0) {
+            &mut with_nul
+        } else {
+            continue;
+        };
+        *count += 1;
+        first.get_or_insert_with(|| name.clone());
     }
-    let input = record.inputs.first().map_or("FILE", |input| &input.name);
-    let message = message::names_not_utf8(
-        &path.display().to_string(),
-        input,
-        &first.unwrap_or_default(),
-        count,
-    );
+    let file = path.display().to_string();
+    let message = match (not_text, with_nul) {
+        ((count, Some(first)), _) => {
+            let input = record.inputs.first().map_or("FILE", |input| &input.name);
+            message::names_not_utf8(&file, input, &first, count)
+        }
+        (_, (count, Some(first))) => message::names_with_nul(&file, &first, count),
+        _ => return Ok(()),
+    };
     Err(Failure::of(message, failure::USAGE).on_existing_file())
 }
 
@@ -230,32 +245,48 @@ fn names_are_text<S: everygraph_core::ByteSource + Sync>(
 ///
 /// The names `source` and `target` say that the edges have a direction, and an ingest drops
 /// the loops. How the identifiers are read, their first rows say, so the reader is asked; an
-/// option that it might not need is named when it does not answer in `memory`.
+/// option that it might not need is named when it does not answer in `memory`. Where the
+/// graph that an ingest writes by itself has a file in its way, which may be `graph`, the
+/// command names a free one.
 fn read_again<S: everygraph_core::ByteSource + Sync>(
     graph: &Graph<S>,
+    ids: IdColumnType,
     record: &Provenance,
-    out: &Path,
-    memory: &Memory,
+    (out, memory): (&Path, &Memory),
 ) -> Option<String> {
-    let built = |key: &str| record.parameters.get(key).map_or("", String::as_str);
     let loops = graph.stats(memory).ok().and_then(|s| s.lists);
-    let keeps = built("self_loops") == "keep" && loops.is_none_or(|l| l.loops > 0);
+    let keep = record
+        .parameters
+        .get("self_loops")
+        .is_some_and(|l| l == "keep");
+    let ids = match ids {
+        IdColumnType::UInt { .. } => IdType::Integer,
+        IdColumnType::Int { .. } => IdType::Signed,
+        _ => IdType::String,
+    };
     let guessed = FileSource::open(out).ok().and_then(|text| {
         let reader = TextReader::open_within(text, &TextOptions::default(), memory).ok()?;
-        Some(reader.layout().ids.name())
+        Some(reader.layout().ids)
     });
-    let same = guessed == Some(built("ids"));
-    let ids = format!("--ids {}", built("ids"));
-    let options: Vec<&str> = [
-        (!graph.directed(), "--undirected"),
-        (keeps, "--self-loops keep"),
-        (!same, ids.as_str()),
-    ]
-    .into_iter()
-    .filter_map(|(asked, option)| asked.then_some(option))
-    .collect();
+    let options = [
+        (!graph.directed()).then(|| "--undirected".to_owned()),
+        (keep && loops.is_none_or(|l| l.loops > 0)).then(|| "--self-loops keep".to_owned()),
+        (guessed != Some(ids)).then(|| option("ids", ids.name())),
+        free_output(out).map(|free| option("out", &free.display().to_string())),
+    ];
+    let options: Vec<&str> = options.iter().flatten().map(String::as_str).collect();
     let file = out.display().to_string();
     (!options.is_empty()).then(|| command("ingest", &file, &options))
+}
+
+/// A name that no file has for the graph of the text `out`; `None` when the one that an
+/// ingest gives it is free.
+fn free_output(out: &Path) -> Option<PathBuf> {
+    let own = native::default_output(out);
+    let taken = |path: &Path| path.symlink_metadata().is_ok();
+    let stem = own.file_stem().unwrap_or_default().to_string_lossy();
+    let mut others = (2_u64..).map(|i| own.with_file_name(format!("{stem}-{i}.eg")));
+    taken(&own).then(|| others.find(|path| !taken(path)))?
 }
 
 /// Writes every edge of `adjacency` to `writer`, a table in `format`; returns how many: a
@@ -429,10 +460,8 @@ mod tests {
     use crate::table::tests::{RESOLUTION, Scratch, cycle, ingested, long};
     use crate::table::{self, Nodes};
 
-    /// The export of `graph` to `out` in a budget of `budget` bytes on `threads`: its
-    /// exit status or its failure's document. It allocates no more beyond its ledger
-    /// than the counted allocator's resolution.
-    fn export(graph: &Path, out: &Path, budget: u64, threads: usize) -> Result<u8, Value> {
+    /// What the export of `graph` to `out` in a budget of `budget` bytes on `threads` is asked.
+    fn asked(graph: &Path, out: &Path, budget: u64, threads: usize) -> super::Args {
         let line: Vec<OsString> = [graph.as_os_str(), "--out".as_ref(), out.as_os_str()]
             .into_iter()
             .map(OsString::from)
@@ -443,6 +472,13 @@ mod tests {
         let Ok(Ok(Command::Export(export))) = args::parse(&line) else {
             panic!("not an export");
         };
+        export
+    }
+
+    /// The export that is [`asked`]: its exit status or its failure's document. It allocates
+    /// no more beyond its ledger than the counted allocator's resolution.
+    fn export(graph: &Path, out: &Path, budget: u64, threads: usize) -> Result<u8, Value> {
+        let export = asked(graph, out, budget, threads);
         let measure = untracked::Measure::start();
         let status = super::run(&export.graph, &export.common, export.topology_only);
         let beyond = measure.peak().unwrap();
@@ -541,6 +577,86 @@ mod tests {
             .unwrap();
             assert_eq!((rows, total), (49_999, 49_999));
             assert_eq!(done(&lines), Some(49_999.0));
+        }
+    }
+
+    /// What an export says of `graph` for a record without the entries `without`, as one of an
+    /// older build, whose identifiers it calls `integer`: whether its names come back, and the
+    /// command that reads `out` as the same graph.
+    fn of_an_older_build(graph: &Path, out: &Path, without: &[&str]) -> (bool, Option<String>) {
+        let memory = Memory::unlimited();
+        let limits = (u64::MAX, None);
+        let graph_file = crate::graph::open(graph, &memory, limits).unwrap();
+        let nodes = Nodes::new(graph_file.dictionary(&memory).unwrap());
+        let mut record = graph_file
+            .container()
+            .read_provenance(super::PROVENANCE)
+            .unwrap();
+        for key in without {
+            assert!(record.parameters.remove(*key).is_some(), "{key}");
+        }
+        (record.parameters).insert("ids".to_owned(), "integer".to_owned());
+        let named = super::names_come_back(&graph_file, &nodes, &record, (graph, Format::Csv));
+        let ids = nodes.dictionary().column();
+        let again = super::read_again(&graph_file, ids, &record, (out, &memory));
+        (named.is_ok(), again)
+    }
+
+    /// A graph file says by itself what its record leaves out or says in an older word: names
+    /// that are not UTF-8 are found without their count, not among identifiers that are kept
+    /// as numbers, and the type of the integers comes from the dictionary.
+    #[test]
+    fn the_file_of_an_older_build_is_exported_as_the_same_graph() {
+        let dir = Scratch::new("export-older");
+        let hashes = "0xff00ff00ff00ff00 0xfe00ff00ff00ff00\n";
+        for (name, text, comes_back, option) in [
+            ("latin", &b"\xe9a \xe8a\n\xe9a b\n"[..], false, None),
+            ("text", b"a b\n", true, None),
+            ("hashes", hashes.as_bytes(), true, None),
+            ("unsigned", b"1 2\n2 3\n", true, None),
+            ("signed", b"-1 2\n2 3\n", true, None),
+            (
+                "asked",
+                b"1 2
+2 3
+",
+                true,
+                Some("--ids int64"),
+            ),
+        ] {
+            let path = dir.join(format!("{name}.txt"));
+            std::fs::write(&path, text).unwrap();
+            let graph = dir.join(format!("{name}.eg"));
+            let (given, out) = (
+                path.display().to_string(),
+                dir.join(format!("{name}-out.csv")),
+            );
+            // Its rows alone say `uint64`.
+            let ids = if name == "asked" { "int64" } else { "auto" };
+            let line: Vec<OsString> = [
+                "ingest",
+                &given,
+                "--directed",
+                "--ids",
+                ids,
+                "--threads",
+                "1",
+            ]
+            .map(Into::into)
+            .into();
+            let Ok(Ok(Command::Ingest(ingest))) = args::parse(&line) else {
+                panic!("not an ingest");
+            };
+            assert_eq!(crate::ingest::main(&ingest), 0);
+            if comes_back {
+                let export = asked(&graph, &out, 1 << 30, 1);
+                let status = super::run(&export.graph, &export.common, export.topology_only);
+                assert_eq!(status.ok(), Some(0));
+            }
+            let (named, again) = of_an_older_build(&graph, &out, &["counts.not_utf8"]);
+            assert_eq!(named, comes_back, "{name}");
+            let command = option.map(|o| format!("everygraph ingest {} {o}", out.display()));
+            assert!(!comes_back || again == command, "{name}: {again:?}");
         }
     }
 

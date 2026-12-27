@@ -257,3 +257,46 @@ fn an_export_says_what_is_not_in_the_file() {
     let said = stderr(&run(&dir, &all));
     assert!(!said.contains("left out"), "{said}");
 }
+
+/// A text with a NUL byte is read as no text, so an export to CSV of a name with one, which
+/// the first rows of its input did not show, is refused before it writes. A format that holds
+/// the name is its way, and works.
+#[test]
+fn an_export_to_csv_of_a_name_with_a_nul_byte_is_refused() {
+    let dir = dir("export", "nul");
+    let mut text: String = (0..20_000).map(|i| format!("n{i} n{}\n", i + 1)).collect();
+    text.push_str("n0 a\0b\n");
+    fs::write(dir.join("in.txt"), text).unwrap();
+    ok(&dir, &["ingest", "in.txt", "--out", "g.eg"]);
+    let out = run(&dir, &["export", "g.eg", "--out", "e.csv"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let words = "error: export cannot be done on g.eg.\n\n  1 node has a name with a NUL byte, \
+                 the first a\\x00b. A file with such a byte\n  is not read as text.\n\n  Ways \
+                 forward:\n    --out FILE.parquet      a format that holds such a name\n\n\
+                 Nothing was changed.\n";
+    assert_eq!(stderr(&out), words);
+    assert!(!dir.join("e.csv").exists());
+    ok(&dir, &["export", "g.eg", "--out", "e.parquet"]);
+}
+
+/// The command that an export names never writes over a file, first of all not over the graph
+/// that was exported, which may hold a weight that the text does not: it has a free name for
+/// its own graph, and runs as it is.
+#[test]
+fn the_command_that_reads_an_export_again_has_a_free_output() {
+    let dir = dir("export", "free");
+    fs::write(dir.join("my g.csv"), "from,to,w\na,b,1\nb,c,2\n").unwrap();
+    ok(&dir, &["ingest", "my g.csv", "--weight", "w"]);
+    let graph = fs::read(dir.join("my g.eg")).unwrap();
+    for free in ["my g-2.eg", "my g-3.eg"] {
+        let out = run(
+            &dir,
+            &["export", "my g.eg", "--out", "my g.csv", "--overwrite"],
+        );
+        let next = format!("  next: everygraph ingest 'my g.csv' --out '{free}'\n");
+        assert!(stderr(&out).ends_with(&next), "{}", stderr(&out));
+        let read = ok(&dir, &["ingest", "my g.csv", "--out", free]);
+        assert_eq!(read["counts"]["edges"], 2);
+        assert_eq!(fs::read(dir.join("my g.eg")).unwrap(), graph);
+    }
+}

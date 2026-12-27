@@ -967,6 +967,20 @@ pub fn names_not_utf8(graph: &str, input: &str, first: &[u8], count: u64) -> Mes
     super::unsupported(Surface::Command, "export", graph, &reason, vec![way])
 }
 
+/// A CSV export of `graph`, with `count` names that hold a NUL byte, the `first` of them among
+/// them: an ingest takes the file for no text.
+#[must_use]
+pub fn names_with_nul(graph: &str, first: &[u8], count: u64) -> Message {
+    let first = cut(&first.escape_ascii().to_string(), 40);
+    let nodes = counted(count, "node has", "nodes have");
+    let reason = format!(
+        "{nodes} a name with a NUL byte, the first {first}. A file with such a byte is not \
+         read as text"
+    );
+    let way = Way::new("--out FILE.parquet", "", "a format that holds such a name");
+    super::unsupported(Surface::Command, "export", graph, &reason, vec![way])
+}
+
 /// Another run of the same job holds its scratch directory.
 #[must_use]
 pub fn busy() -> Message {
