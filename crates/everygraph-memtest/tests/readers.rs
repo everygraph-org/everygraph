@@ -38,8 +38,9 @@ const SLACK: usize = 16 << 10;
 /// the lists are shorter than the slack and the test checks nothing else.
 const LONG: u32 = if cfg!(miri) { 300 } else { 10_000 };
 
-/// Nodes of the sparse graph, all in one task: far more than the lists of a reader's batch.
-const SPARSE: u32 = if cfg!(miri) { 3_000 } else { 1 << 18 };
+/// Nodes of the sparse graph, all in one task: far more than the lists of a reader's batch, and
+/// under Miri half of them are more.
+const SPARSE: u32 = if cfg!(miri) { 2_200 } else { 1 << 18 };
 
 /// Nodes 0, 1 and 2 list `LONG`, `LONG + 1` and `LONG + 2` nodes; the others a few.
 fn graph(n: u32) -> (Vec<u64>, Vec<u32>) {
@@ -202,7 +203,11 @@ fn a_view_of_a_sparse_parent_is_read_within_what_its_readers_reserve() {
         let bytes = Faulty::new(MemorySource::new(&data[..]), faults::FaultPlan::NONE);
         let compressed = Compressed::new(Adjacency::new(&index, &data).unwrap());
         let streamed = Compressed::streamed(&index, &bytes, 0).unwrap();
-        for (parent, source) in [("in memory", &compressed), ("streamed", &streamed)] {
+        // Under Miri a view that scans its parent, and in memory one that picks lists: those of a
+        // stream take it minutes, and `readers_hold_no_more_heap_than_they_reserve` reads some.
+        for (parent, source, under_miri) in
+            [("in memory", &compressed, 2), ("streamed", &streamed, 1)]
+        {
             type Keep = fn(u64) -> bool;
             let kept: [(&str, Option<Keep>); 4] = [
                 ("all nodes", None),
@@ -210,7 +215,8 @@ fn a_view_of_a_sparse_parent_is_read_within_what_its_readers_reserve() {
                 ("runs of two", Some(|v| v % 3 != 0)),
                 ("one run", Some(|v| v < u64::from(SPARSE / 2))),
             ];
-            for (nodes, keep) in kept {
+            let views = if cfg!(miri) { under_miri } else { kept.len() };
+            for (nodes, keep) in kept.into_iter().take(views) {
                 let keep = keep.map(|keep| bits(SPARSE.into(), keep));
                 let (free, settings) = (Memory::unlimited(), Settings::default());
                 let mut view = View::new(source, &free, settings, keep, None).unwrap();
