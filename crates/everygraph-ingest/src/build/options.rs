@@ -9,7 +9,7 @@ use super::PARAMETERS;
 #[cfg(doc)]
 use super::{keys, lists};
 use crate::ids;
-use crate::text::{IdType, Layout as TextLayout};
+use crate::text::{Layout as TextLayout, OnInvalid, Times};
 
 /// What happens to a row from a node to itself (`docs/spec/graph-semantics.md` § 2.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,35 +49,24 @@ pub struct GraphOptions {
 pub enum DirectedFrom {
     /// The caller said.
     Caller,
+    /// A comment at the head of the file says it, in these words (`# Directed graph`).
+    Comment(&'static str),
     /// The source and target columns are named `from`/`to` or `source`/`target`.
     ColumnNames,
     /// Nothing said: undirected.
     Default,
 }
 
-/// The direction of a graph read with `layout`: what the caller asked, else directed
-/// exactly when the source and target columns are named like a direction (`from`/`to`,
-/// `source`/`target`, in any case).
+/// The direction of a graph read with `layout`: what the caller asked; else what a comment
+/// at the head of the file says; else directed exactly when the source and target columns
+/// are named like a direction (`from`/`to`, `source`/`target`, in any case).
 #[must_use]
 pub fn infer_direction(layout: &TextLayout, asked: Option<bool>) -> (bool, DirectedFrom) {
-    if let Some(directed) = asked {
-        return (directed, DirectedFrom::Caller);
-    }
-    let name = |i| {
-        layout
-            .header
-            .as_ref()
-            .and_then(|h| h.get(i))
-            .map(|n: &String| n.to_ascii_lowercase())
-    };
-    match (
-        name(layout.source).as_deref(),
-        name(layout.target).as_deref(),
-    ) {
-        (Some("from"), Some("to")) | (Some("source"), Some("target")) => {
-            (true, DirectedFrom::ColumnNames)
-        }
-        _ => (false, DirectedFrom::Default),
+    match (asked, layout.direction) {
+        (Some(directed), _) => (directed, DirectedFrom::Caller),
+        (None, Some(said)) => (said.directed, DirectedFrom::Comment(said.comment)),
+        (None, None) if layout.names_direction() => (true, DirectedFrom::ColumnNames),
+        (None, None) => (false, DirectedFrom::Default),
     }
 }
 
@@ -114,7 +103,10 @@ impl BuildOptions {
 /// The parameters that a build of the text read as `layout` with `graph` records in its
 /// provenance, before what the build itself finds (graph order, isolated nodes): the
 /// direction, self-loops, duplicates, the identifier type, the source and target
-/// columns, and the weight and time columns when there are. Two builds with the same
+/// columns, the weight and time columns when there are, whether these are names of a header
+/// and the positions of the four, since two columns may have one name, how the times are
+/// read, and the rules that change which rows and identifiers there are: comments passed
+/// over, invalid rows skipped, and zeros at the start of an integer dropped. Two builds with the same
 /// parameters from the same input make the same graph, so a file whose provenance holds
 /// these is the cache of that build (`docs/api-sketch.md` § 2.7).
 #[must_use]
@@ -128,21 +120,35 @@ pub fn parameters(graph: &GraphOptions, layout: &TextLayout) -> BTreeMap<String,
         Duplicates::Collapse => "collapse",
         Duplicates::Sum => "sum",
     };
-    let ids = match layout.ids {
-        IdType::String => "string",
-        IdType::Hex => "hex",
-        _ => "integer",
-    };
+    let times = layout.times.map(|times| match times {
+        Times::Numbers => "as written",
+        Times::Dates => "dates",
+        Times::Since1970(unit) => unit.name(),
+    });
     let name = |at: Option<usize>| at.map(|at| layout.column_name(at));
+    let read = [
+        Some(layout.source),
+        Some(layout.target),
+        layout.weight,
+        layout.time,
+    ];
+    let positions = read.map(|at| at.map_or_else(|| "-".to_owned(), |at| (at + 1).to_string()));
     let values = [
         Some(graph.directed.to_string()),
         Some(self_loops.into()),
         Some(duplicates.into()),
-        Some(ids.into()),
+        // The reader has settled which: never `auto`.
+        Some(layout.ids.name().into()),
         name(Some(layout.source)),
         name(Some(layout.target)),
         name(layout.weight),
         name(layout.time),
+        Some(layout.header.is_some().to_string()),
+        Some(positions.join(",")),
+        times.map(str::to_owned),
+        Some((layout.comments.lines > 0).to_string()),
+        Some((layout.on_invalid == OnInvalid::Skip).to_string()),
+        Some(layout.reads_zeros().to_string()),
     ];
     PARAMETERS
         .into_iter()

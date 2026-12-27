@@ -1,0 +1,15 @@
+name,next,n
+0,"5""",0
+"5""","""starts",1
+"""starts","ends""",2
+"ends""","a ""b"" c",3
+"a ""b"" c",tab	here,4
+tab	here,"comma, here",5
+"comma, here",two words,6
+two words,"""",7
+"""","""""",8
+"""""","""all""",9
+"""all""",José,10
+José,#ai,11
+#ai,x,12
+x,0,13

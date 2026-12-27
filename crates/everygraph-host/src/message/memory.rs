@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::engine::apart;
 use super::{Call, MEMORY_VARIABLE, Message, Way};
 use crate::render::Surface;
-use crate::text::{counted, parse_size, rough_size, size, typed};
+use crate::text::{command, counted, parse_size, rough_size, size, typed};
 
 /// The note of a process that peaked at `peak`, as its system counts it, above its
 /// `budget`, in which the run held `held` at most, as its ledger counts it: the rest are
@@ -247,7 +247,7 @@ pub fn overrun(
             size(counted)
         ));
         if let Some(graph) = graph {
-            let verify = format!("everygraph verify {graph} --deep");
+            let verify = command("verify", graph, &["--deep"]);
             ways.push(Way::new(
                 &verify,
                 &verify,

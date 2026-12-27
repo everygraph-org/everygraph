@@ -4,7 +4,8 @@
 # Before a push: `tools/gate.sh fast` when a pushed ref changes code (any file outside the
 # paths that ci.yml ignores: *.md, docs/, design/, lab/, bench/results/, LICENSE*),
 # or has no base in origin/dev, on the working tree. A push to `main` is refused unless
-# tools/promote.sh makes it, and so is a push of a new commit whose message credits an
+# tools/promote.sh makes it, and so are a push that drops commits of the remote branch (a
+# forced one, whatever script runs it) and a push of a new commit whose message credits an
 # assistant (tools/assistant_credit.txt).
 # Enabled for every worktree by `git config core.hooksPath tools/hooks`.
 set -euo pipefail
@@ -16,6 +17,9 @@ while read -r _ local_sha remote_ref remote_sha; do
     continue
   fi
   [ "$local_sha" != $zero ] || continue
+  if [ "$remote_sha" != $zero ] && ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+    echo "pre-push: this push drops commits of $remote_ref on the remote: merge them, or push under a new name" >&2; exit 1
+  fi
   if [ "$remote_sha" = $zero ] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
     remote_sha=$(git merge-base origin/dev "$local_sha" 2>/dev/null) || { code=1; continue; }
   fi

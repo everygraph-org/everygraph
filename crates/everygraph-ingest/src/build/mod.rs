@@ -65,7 +65,7 @@ use everygraph_format::container::{Kind, Provenance, Writer};
 use everygraph_format::identity;
 
 use crate::ids::{self, Buf, Dictionary, IdOrder, KeyKind, Scratch, build_dictionary};
-use crate::text::{OnInvalid, TextReader};
+use crate::text::{OnInvalid, Remarks, TextReader};
 
 pub(crate) use check::read_section;
 pub use check::{Checked, check};
@@ -257,6 +257,8 @@ pub struct KeyCounts {
     pub invalid_rows: u64,
     /// Rows from an identifier to itself.
     pub loops: u64,
+    /// What there is to say of the valid rows.
+    pub remarks: Remarks,
 }
 
 impl<'a, D: ByteSource> Keys<'a, D> {
@@ -373,7 +375,7 @@ where
     if let Some(name) = columns::clash(&columns) {
         return Err(BuildError::ColumnClash(name.to_owned()));
     }
-    ids::check_stored(rows::id_column(reader.layout().ids), options.ids.kind)?;
+    ids::check_stored(reader.layout().ids.column(), options.ids.kind)?;
     progress.admit()?;
     progress.begin(BuildPhase::Reading, Some(widen(blocks)));
     let fingerprints = rows::Fingerprints::new(memory, blocks, reader.holds())?;
@@ -389,14 +391,21 @@ where
     }
     let most = keys_at_most(reader.text_len());
     ids_options.max_keys = Some(ids_options.max_keys.map_or(most, |keys| keys.min(most)));
-    let built = build_dictionary(&keys, &ids_options, memory.accountant(), scratch)?;
+    let mut built = build_dictionary(&keys, &ids_options, memory.accountant(), scratch)?;
+    if built.invalid.count > 0 && reader.on_invalid() == OnInvalid::Skip {
+        let kind = built.dictionary.kind();
+        keys.only(kind);
+        ids_options.kind = Some(kind);
+        drop(built);
+        built = build_dictionary(&keys, &ids_options, memory.accountant(), scratch)?;
+    }
     if blocks == 0 {
         progress.end(BuildPhase::Reading, 0);
         progress.begin(BuildPhase::Identifiers, None);
     }
     let (threads, loops) = (keys.threads(), keys.loops());
     let summary = keys.summarize()?;
-    if built.invalid.count > 0 && reader.on_invalid() == OnInvalid::Refuse {
+    if built.invalid.count > 0 {
         return Err(BuildError::InvalidKeys(built.invalid));
     }
     finish(
@@ -411,6 +420,7 @@ where
             rows: summary.rows,
             invalid_rows: summary.invalid_rows,
             loops,
+            remarks: summary.remarks,
         },
         threads,
     })
@@ -584,6 +594,7 @@ where
         regime,
         buckets,
         spilled_bytes,
+        remarks: keys.counts.remarks,
     };
     let mut parameters = parameters(&graph, reader.layout());
     let mut put = |key: &str, value: String| parameters.insert(key.to_owned(), value);
@@ -784,8 +795,8 @@ where
     ))
 }
 
-/// The keys of [`parameters`]: those of every build, then the weight and time columns.
-pub(crate) const PARAMETERS: [&str; 8] = [
+/// The keys of [`parameters`].
+pub(crate) const PARAMETERS: [&str; 14] = [
     "directed",
     "self_loops",
     "duplicates",
@@ -794,6 +805,12 @@ pub(crate) const PARAMETERS: [&str; 8] = [
     "target",
     "weight",
     "time",
+    "header",
+    "positions",
+    "time_unit",
+    "comments",
+    "skip_invalid",
+    "leading_zeros_dropped",
 ];
 
 /// What [`copy_dictionary`] reserves: a piece of a section.

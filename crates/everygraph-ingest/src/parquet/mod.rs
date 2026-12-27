@@ -47,10 +47,13 @@
 //! Only columns at the top of the schema, neither nested nor repeated, are read. Ids are
 //! integers (`INT32`, `INT64`: signed ones give [`Ids::Signed`], unsigned ones
 //! [`Ids::Integer`]) or bytes (`BYTE_ARRAY`, `FIXED_LEN_BYTE_ARRAY`). A weight
-//! is any integer or floating-point column, read as a 64-bit float. A time is a
-//! `TIMESTAMP` (milliseconds, microseconds or nanoseconds, the last truncated), a
-//! `DATE`, an `INT96` timestamp, or a number in [`ParquetOptions::time_unit`]. The type
-//! and extra columns are bytes. A null in a column read makes its row invalid.
+//! is any integer or floating-point column, read as a 64-bit float; the integers that one
+//! does not hold are counted ([`Summary::rounded_weights`]). A time is a `TIMESTAMP`, a
+//! `DATE`, an `INT96` timestamp (truncated to microseconds, and counted then:
+//! [`Summary::truncated_times`]), an integer in a unit of its own, or a number in
+//! [`ParquetOptions::time_unit`], one with a fraction read as the text of it. The type
+//! and extra columns are bytes. A null in a column read makes its row invalid, and so does an
+//! empty identifier.
 //!
 //! Pages may be uncompressed or compressed with Snappy, gzip or zstd; LZ4, Brotli and
 //! LZO are refused, as are encrypted files and column chunks in other files.
@@ -125,7 +128,8 @@ enum Time {
     Timestamp(Unit),
     Date,
     Int96,
-    Number(TimeUnit),
+    Numbers,
+    Since1970(TimeUnit),
 }
 
 /// What each column of a [`Batch`] reads: an index into the footer's columns read
@@ -182,8 +186,9 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
     /// is not valid Parquet or declares sizes its bytes do not justify;
     /// [`ParquetError::Unsupported`] for what this reader does not read;
     /// [`ParquetError::UnknownColumn`] or [`ParquetError::BeyondColumns`] for a column
-    /// asked for that does not exist; [`ParquetError::Budget`] if what it keeps does not
-    /// fit.
+    /// asked for that does not exist; [`ParquetError::SameColumn`] for one asked for as both
+    /// ends, and [`ParquetError::NoColumnLeft`] if other roles leave fewer than two;
+    /// [`ParquetError::Budget`] if what it keeps does not fit.
     pub fn open(
         source: S,
         options: &ParquetOptions,
@@ -554,6 +559,8 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
         let mut tally = Tally {
             rows: 0,
             invalid: 0,
+            rounded_weights: 0,
+            truncated_times: 0,
             problems: Vec::new(),
         };
         let mut next = vec![0; slots];
@@ -599,6 +606,8 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
         for tally in tallies {
             summary.rows += tally.rows;
             summary.invalid_rows += tally.invalid;
+            summary.rounded_weights += tally.rounded_weights;
+            summary.truncated_times += tally.truncated_times;
             let room = self.max_problems - summary.problems.len();
             summary
                 .problems
@@ -690,11 +699,13 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
                 Ok((source, target, weight, time)) => {
                     push_id(&mut batch.source, source);
                     push_id(&mut batch.target, target);
-                    if let (Some(column), Some(w)) = (batch.weight.as_mut(), weight) {
+                    if let (Some(column), Some((w, rounded))) = (batch.weight.as_mut(), weight) {
                         column.push(w);
+                        tally.rounded_weights += u64::from(rounded);
                     }
-                    if let (Some(column), Some(t)) = (batch.time.as_mut(), time) {
+                    if let (Some(column), Some((t, truncated))) = (batch.time.as_mut(), time) {
                         column.push(t);
+                        tally.truncated_times += u64::from(truncated);
                     }
                     let bytes = |slot: usize| match cell(slot) {
                         Some(Cell::Bytes(b)) => b,

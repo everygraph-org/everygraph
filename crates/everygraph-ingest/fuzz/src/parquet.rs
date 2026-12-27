@@ -15,7 +15,7 @@ use std::sync::Arc;
 use everygraph_core::{Budget, Memory, MemorySource};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
 use everygraph_ingest::parquet::{ParquetOptions, ParquetReader};
-use everygraph_ingest::text::{Batch, ColumnSelector, OnInvalid};
+use everygraph_ingest::text::{Batch, OnInvalid};
 use parquet::basic::{Compression, Encoding, GzipLevel};
 use parquet::column::writer::ColumnWriter;
 use parquet::data_type::ByteArray;
@@ -179,8 +179,8 @@ fn damaged(bytes: &[u8]) -> (Vec<u8>, ParquetOptions) {
         }
     }
     let options = ParquetOptions {
-        weight: Some(ColumnSelector::from("w")),
-        kind: Some(ColumnSelector::from("k")),
+        weight: Some("w".to_owned()),
+        kind: Some("k".to_owned()),
         on_invalid: OnInvalid::Skip,
         ..ParquetOptions::default()
     };

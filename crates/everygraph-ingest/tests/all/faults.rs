@@ -16,7 +16,6 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -85,7 +84,7 @@ impl FaultyStore {
 impl Store for FaultyStore {
     type File = Faulty<Unsynced>;
     type Source = Faulty<ReadBack>;
-    type Lock = File;
+    type Lock = <Disk as Store>::Lock;
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         Disk.create_dir(path)
@@ -95,7 +94,7 @@ impl Store for FaultyStore {
         Disk.owned(path)
     }
 
-    fn lock(&self, path: &Path) -> io::Result<Option<File>> {
+    fn lock(&self, path: &Path) -> io::Result<Option<Self::Lock>> {
         Disk.lock(path)
     }
 

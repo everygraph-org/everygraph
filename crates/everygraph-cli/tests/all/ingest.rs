@@ -508,6 +508,156 @@ fn invalid_rows_are_refused_with_their_lines() {
     assert!(reason.starts_with("the gzip data is damaged"), "{reason}");
 }
 
+/// The words of a read that the previews of `design/preview/own-data.md` draw: `args` on a
+/// file of `text`, its exit status, and what it prints, without its phases, its times and
+/// sizes.
+#[test]
+fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
+    let summary = "  edges     undirected (the column names give no direction)\n            \
+                   duplicates kept as events | self-loops dropped\n";
+    let (integers, text) = ("  ids       integers\n", "  ids       text\n");
+    let columns = "  columns   column 1 -> source | column 2 -> target\n";
+    let one_set = "  nodes     one set: 1 in column 1 and 1 in column 2 are the same node\n";
+    let messages = [
+        ("5 6 1.5 7\n6 7 1.5 8\n", "--time 4 --time-unit s", 0, format!(
+            "\n{integers}{one_set}{summary}  columns   column 1 -> source | column 2 -> target | \
+             column 4 -> time (seconds)\n            ignored: column 3\n\n"
+        )),
+        ("a,b,when\n1,2,1764547200123\n2,3,5\n", "--time 3", 0, format!(
+            "\n{integers}  nodes     one set: a 1 and b 1 are the same node\n{summary}  \
+             columns   a -> source | b -> target\n            when -> time \
+             (whole numbers, as written; a unit: --time-unit ms)\n\n"
+        )),
+        ("# Directed graph (each unordered pair of nodes is saved once): CollegeMsg.txt\n\
+          # Nodes: 2\n1 2\n", "", 0, format!(
+            "\n{integers}{one_set}  edges     directed (from the comment # Directed graph)\n            \
+             duplicates kept as events | self-loops dropped\n{columns}  comments  \
+             2 lines at the head, the first: # Directed graph (each unordered ...\n\n"
+        )),
+        ("#ai,#ml\na,b\n", "", 0, format!(
+            "\n{text}  nodes     one set: \"a\" in column 1 and \"a\" in column 2 are the same \
+             node\n{summary}{columns}  comments  1 line at the head: #ai,#ml\n            \
+             if it is a row: --no-comments\n\n"
+        )),
+        ("from,to,value\n1,2,9007199254740993\nx,3,1\n3,3,2\n4,5\n",
+         "--weight value --ids uint64 --skip-invalid", 0,
+            "  dropped: 2 invalid rows | 1 self-loop\n  weights: 1 of value is above 2^53 in size \
+             and was rounded to the nearest\n    number\n  next: ".to_owned()),
+        ("from,to,at\n007,2,2024-03-02T11:04:35.1234567Z\n", "--time at --ids int64", 0,
+            "  ids: 1 starts with a zero and was read as the integer without it\n  times: 1 of \
+             at has a digit beyond a microsecond, which was not kept\n  next: ".to_owned()),
+        ("from,to,w,at\n1,2,-9007199254740993,1.5\n2,3,1,1.0000000015\n3,4,9007199254740993,2\n",
+         "--weight w --time at --time-unit ns", 0,
+            "  weights: 2 of w are above 2^53 in size and were rounded to the nearest number\n  \
+             times: 2 of at have a digit beyond a nanosecond, which was not kept\n  next: "
+                .to_owned()),
+        ("from,to\ncaf\u{fffd},b\nna\u{fffd}f,\u{fffd}\n", "", 0,
+            "  names: 3 are not UTF-8, the first at line 2;\n    \
+             to convert: iconv -f LATIN1 -t UTF-8 file.csv > NEW\n  next: ".to_owned()),
+        ("from,to,when\n1,2,1764547200.123\n", "--time when", 3,
+            "error: Cannot read file.csv: when has numbers with a fraction, and no unit.\n\n  \
+             file.csv:2 is 1764547200.123.\n\n  Ways forward:\n    --time-unit s           \
+             read them as seconds\n    leave out --time when\n\nNothing was written.\n"
+                .to_owned()),
+        ("from,to,when\n1,2,2024-03-02\n", "--time when --time-unit ms", 3,
+            "error: Cannot read file.csv: when has dates, which take no unit.\n\n  Ways \
+             forward:\n    leave out --time-unit ms\n\nNothing was written.\n"
+                .to_owned()),
+        ("0 1 2 3\n1 2\n2 3\n", "", 3,
+            "error: Cannot read file.csv: 2 lines are not valid rows.\n\n  file.csv:2    2 \
+             fields where the first row has 4\n    1 2\n\n  file.csv:3    2 fields where the \
+             first row has 4\n    2 3\n\n  The whole file was checked: 3 lines, 2 of them \
+             invalid.\n\n  Ways forward:\n    correct those 2 lines, then run the same command \
+             again\n    or, if each line is a node and its neighbours: write one edge in each \
+             row\n\nNothing was written.\n"
+                .to_owned()),
+        ("from,to,value\n1,2,3\n-1,3,n/a\n2,3,1\n", "--weight value --ids uint64", 3,
+            "error: Cannot read file.csv: 1 line is not a valid row.\n\n  file.csv:3    from \
+             is negative, in a column of unsigned integers\n    -1,3,n/a\n\n  The whole file \
+             was checked: 4 lines, 1 of them invalid.\n\n  Ways forward:\n    correct that \
+             line, then run the same command again\n    --ids int64             read them as \
+             signed integers\n    --skip-invalid          leave it out: the graph has 1 row \
+             fewer\n\nNothing was written.\n"
+                .to_owned()),
+        // The column to leave out is the one that is wrong, and rows are left out only of a table
+        // that has others.
+        ("from,to,value,at\n1,2,x,1\n2,3,y,2\n", "--weight value --time at", 3,
+            "  Ways forward:\n    correct those 2 lines, then run the same command again\n    or \
+             leave out --weight value: those rows are then valid edges\n\nNothing was written.\n"
+                .to_owned()),
+        ("from,to,value,at\n1,2,3,x\n2,3,4,2\n", "--weight value --time at", 3,
+            "    or leave out --time at: line 2 is then a valid edge\n    --skip-invalid          \
+             leave it out: the graph has 1 row fewer\n\nNothing was written.\n"
+                .to_owned()),
+        ("1 2 3\n2 3 4\n", "--weight 7", 3,
+            "error: Cannot read file.csv: it has 3 columns, so there is no column 7.\n\n  Ways \
+             forward:\n    give a position from 1 to 3\n\nNothing was written.\n"
+                .to_owned()),
+        ("", "", 3,
+            "error: Cannot read file.csv: it is empty: there is no header and no row to read.\n\n  \
+             Ways forward:\n    check the step that wrote it\n\nNothing was written.\n"
+                .to_owned()),
+        ("#ai,#ml\n", "", 3,
+            "  It has 1 comment, the first: #ai,#ml\n\n  Ways forward:\n    \
+             --no-comments           read every line as a row\n    check the step that wrote \
+             it\n".to_owned()),
+    ];
+    for (n, (text, args, status, expected)) in messages.into_iter().enumerate() {
+        let dir = dir("ingest", &format!("as-written-{n}"));
+        // A character that no text has stands for one that is not UTF-8.
+        let text: Vec<u8> = (text.chars())
+            .flat_map(|c| match c {
+                '\u{fffd}' => vec![0xe9],
+                c => c.to_string().into_bytes(),
+            })
+            .collect();
+        std::fs::write(dir.join("file.csv"), text).unwrap();
+        let args: Vec<&str> = (["ingest", "file.csv"].into_iter())
+            .chain(args.split_whitespace())
+            .collect();
+        let out = run(&dir, &args);
+        let words = stderr(&out);
+        assert_eq!(out.status.code(), Some(status), "{args:?}: {words}");
+        assert!(
+            words.contains(&expected),
+            "{args:?}: {words}\n--- not\n{expected}"
+        );
+        let json = run(&dir, &[&args[..], &["--json", "--overwrite"]].concat());
+        let document: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        let kind = if status == 0 { "file" } else { "error" };
+        schema::check(kind, &document).unwrap_or_else(|e| panic!("{e}: {document}"));
+    }
+}
+
+/// What a build left out and changed is in its document and stays in its graph file, where
+/// `info` says it; a table with a comment that is not UTF-8 and a wide header has the same.
+#[test]
+fn what_a_read_left_out_is_kept_with_its_graph() {
+    let dir = dir("ingest", "left-out");
+    let text = "# a\n# b\nfrom,to,value,at\n1,2,9007199254740993,1.0000001\nx,3,1,1\n3,3,2,2\n";
+    std::fs::write(dir.join("t.csv"), text).unwrap();
+    let args =
+        "ingest t.csv --weight value --time at --time-unit s --ids int64 --skip-invalid --json";
+    let args: Vec<&str> = args.split(' ').collect();
+    let out = run(&dir, &args);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let made: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let info = run(&dir, &["info", "t.eg", "--json"]);
+    let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    for document in [&made, &info["build"]] {
+        assert_eq!(document["dropped"]["rejected"], 1, "{document}");
+        assert_eq!(document["dropped"]["self_loops"], 1, "{document}");
+        for count in ["rounded_weights", "truncated_times"] {
+            assert_eq!(document["counts"][count], 1, "{count}: {document}");
+        }
+        assert_eq!(document["counts"]["comments"], 2, "{document}");
+    }
+    let words = run(&dir, &["info", "t.eg"]);
+    let words = String::from_utf8(words.stdout).unwrap();
+    let lines = "  dropped   1 invalid row | 1 self-loop\n  comments  2 lines at the head\n";
+    assert!(words.contains(lines), "{words}");
+}
+
 /// The error document of `ingest FILE` with `--json`, valid by its schema, and the words,
 /// the same with and without it; the exit status is 3 and nothing is written.
 fn refused(dir: &Path, file: &str) -> (serde_json::Value, String) {
@@ -568,11 +718,10 @@ fn an_identifier_that_starts_with_a_zero_is_kept_or_refused() {
     std::fs::write(dir.join("both.csv"), format!("{late}8,x\n")).unwrap();
     let (document, words) = refused(&dir, "both.csv");
     assert!(words.contains("2 lines are not valid rows."), "{words}");
-    let ways = document["ways_forward"].as_array().unwrap();
-    assert_eq!(
-        (ways.len(), &ways[1]["command"]),
-        (2, &"--ids string".into())
-    );
+    let ways: Vec<_> = (document["ways_forward"].as_array().unwrap().iter())
+        .map(|way| way["command"].as_str().unwrap())
+        .collect();
+    assert_eq!(ways[1..], ["--ids string", "--skip-invalid"], "{document}");
 
     let out = run(&dir, &["ingest", "late.csv", "--ids", "string"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -702,6 +851,9 @@ fn usage_errors_exit_with_two() {
         &["ingest"][..],
         &["ingest", "a.txt", "--duplicates", "some"],
         &["ingest", "a.txt", "--memroy", "8GB"],
+        &["ingest", "a.txt", "--ids", "hex"],
+        &["ingest", "a.txt", "--time", "when", "--time-unit", "h"],
+        &["ingest", "a.txt", "--time-unit", "ms"],
         &["frobnicate"],
     ] {
         let out = run(&dir, args);
@@ -1634,7 +1786,8 @@ fn a_graph_with_repeated_pairs_passes_the_deep_check() {
 #[test]
 fn weight_and_time_columns_are_stored() {
     let dir = dir("ingest", "columns");
-    let text = "from,to,amount,at\n1,2,0.5,2024-01-01T00:00:00Z\n2,3,1.5,10\n1,2,2.0,5\n";
+    let text =
+        "from,to,amount,at\n1,2,0.5,2024-01-01T00:00:00Z\n2,3,1.5,2024-01-02\n1,2,2.0,2023-12-31\n";
     std::fs::write(dir.join("edges.csv"), text).unwrap();
     let args = [
         "ingest",

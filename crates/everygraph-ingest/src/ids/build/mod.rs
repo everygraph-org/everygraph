@@ -267,6 +267,9 @@ pub trait KeySource: Sync {
 pub struct InvalidKeys {
     /// How many were met.
     pub count: u64,
+    /// Of them, those longer than [`MAX_KEY_BYTES`](super::MAX_KEY_BYTES), which no kind
+    /// takes.
+    pub too_long: u64,
     /// The first ones by position (at most 16), with the key shortened to 64 bytes.
     pub first: Vec<InvalidKey>,
 }
@@ -278,11 +281,15 @@ pub struct InvalidKey {
     pub position: u64,
     /// The key (its first 64 bytes, as text).
     pub key: String,
+    /// Whether it is longer than [`MAX_KEY_BYTES`](super::MAX_KEY_BYTES).
+    pub too_long: bool,
 }
 
 impl InvalidKeys {
     fn add(&mut self, position: u64, key: Key<'_>) {
+        let too_long = matches!(key, Key::Bytes(b) if b.len() > MAX_KEY_BYTES);
         self.count += 1;
+        self.too_long += u64::from(too_long);
         let full = self.first.len() >= MAX_EXAMPLES;
         if full && self.first.last().is_some_and(|l| l.position <= position) {
             return;
@@ -293,12 +300,20 @@ impl InvalidKeys {
             Key::Bytes(b) => String::from_utf8_lossy(&b[..b.len().min(64)]).into_owned(),
         };
         let at = self.first.partition_point(|k| k.position <= position);
-        self.first.insert(at, InvalidKey { position, key });
+        self.first.insert(
+            at,
+            InvalidKey {
+                position,
+                key,
+                too_long,
+            },
+        );
         self.first.truncate(MAX_EXAMPLES);
     }
 
     fn merge(&mut self, other: &Self) {
         self.count += other.count;
+        self.too_long += other.too_long;
         self.first.extend(other.first.iter().cloned());
         self.first
             .sort_by(|a, b| (a.position, &a.key).cmp(&(b.position, &b.key)));
