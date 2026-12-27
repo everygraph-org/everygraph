@@ -46,6 +46,8 @@ export type Name = Pick<End, "kind" | "id">;
 
 /** What is lit with something under the pointer. */
 export interface Lit {
+  /** Of a node with too many links to read them all here, how many there are: then none is lit. */
+  readonly degree: bigint | null;
   /** All its links to what the tiles have, also those that have no room at rest, from the weak to the strong. */
   readonly lines: readonly Line[];
   /** What each of them stands for, the strongest first: at its other end, or for one line in its middle. */

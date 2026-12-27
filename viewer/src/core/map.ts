@@ -29,6 +29,8 @@ export interface Shown {
   readonly regions: readonly Place[];
   readonly nodes: readonly Place[];
   readonly labels: readonly LabelPlace[];
+  /** The degree of a node under the pointer that has more links than are lit; null for any other thing. */
+  readonly degree: bigint | null;
   /** Whether all that the view needs is there, or failed. */
   readonly isSettled: boolean;
   /** Why a part of it is not there. */
@@ -132,7 +134,7 @@ class DrawnMap implements MapHandle {
   #style: LabelStyle;
   #scene: Scene | null = null;
   /** What is lit with the pointer on this scene; undefined until it is asked for. */
-  #lit: (Lit & { readonly list: Lines }) | null | undefined;
+  #lit: (Lit & { readonly list: Lines | null }) | null | undefined;
   #placed: readonly LabelPlace[] = [];
   #shown: Shown | null = null;
   #flight: { readonly way: Flight; readonly from: number; readonly ms: number } | null = null;
@@ -386,11 +388,12 @@ class DrawnMap implements MapHandle {
   }
 
   /** What is lit with the pointer, from the scene that is there. */
-  #theLit(): (Lit & { readonly list: Lines }) | null {
+  #theLit(): (Lit & { readonly list: Lines | null }) | null {
     if (this.#lit === undefined) {
       const { pointer } = this.#state;
       const lit = this.#links?.lit(pointer?.kind === "line" ? pointer.ends : pointer) ?? null;
-      this.#lit = lit && { ...lit, list: linesFor(lit.lines) };
+      // The others keep their ink where none can be lit.
+      this.#lit = lit && { ...lit, list: lit.degree === null ? linesFor(lit.lines) : null };
     }
     return this.#lit;
   }
@@ -432,6 +435,7 @@ class DrawnMap implements MapHandle {
     const parts = [this.#loader.held, this.#parents, ...(this.#links === undefined ? [] : [this.#links])];
     return {
       regions: seen(regions, "region"), nodes: seen(nodes, "node"), labels: this.#placed,
+      degree: this.#theLit()?.degree ?? null,
       isSettled: this.#asking === 0 && parts.every(({ isSettled }) => isSettled),
       failure: parts.find(({ failure }) => failure !== undefined)?.failure,
     };

@@ -25,6 +25,7 @@ export const CAPTION = {
   edges: (n: number | bigint): string => COUNT(n, "edge", "edges"),
   merged: (k: number): string => `groups of fewer than ${COUNT(k, "node", "nodes")} are merged`,
   tooSmall: (n: number): string => `${COUNT(n, "node", "nodes")} too small to draw`,
+  tooMany: (degree: bigint): string => `this node has degree ${written(degree)}: more links than are shown here`,
   failed: "a part of the map could not be loaded",
 };
 

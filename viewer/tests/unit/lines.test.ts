@@ -204,7 +204,7 @@ test("under the pointer a node has all its links: to each node of an open region
     return lit!.lines.map((line, i) => `${nameOf(line)}: ${lit!.amounts.at(-1 - i)!.text}`).sort();
   };
   const [near, far] = [await lit(8), await lit(0)];
-  assert.deepEqual(near, ["node 0 - node 1: 1", "node 0 - node 10: 1", "node 0 - node 11: 1", "node 0 - node 20: 1", "node 0 - node 21: 1"]);
+  assert.deepEqual(near, ["node 0 - node 10: 1", "node 0 - node 11: 1", "node 0 - node 1: 1", "node 0 - node 20: 1", "node 0 - node 21: 1"]);
   assert.deepEqual(far, ["node 0 - node 1: 1", "node 0 - region 2: 2", "node 0 - region 4: 2"]);
 });
 
@@ -223,5 +223,41 @@ test("each link has one mark at every scale: its own line, a band, or none in a 
       assert.ok(marks.length <= 1, `zoom ${zoom}: ${a} - ${b} has ${marks.map(nameOf).join(", ")}`);
       if (zoom === 12) assert.equal(marks.length, 1, `${a} - ${b} has no mark near by`);
     }
+  }
+});
+
+test("a node with 262,144 links lights them all; with one more, none, and its degree is said", async () => {
+  for (const [links, isAll] of [[262_144, true], [262_145, false]] as const) {
+    // The node is with a second one in its own region, and all others are in a closed one.
+    const graph: Graph = {
+      nodes: links + 1, maxZoom: 0,
+      regions: [{ parent: 0, x: 0.3, y: 0.5, r: 0.2, from: 0, to: 2 }, { parent: 0, x: 0.7, y: 0.5, r: 0.15, from: 2, to: links + 1 }],
+      links: Array.from({ length: links }, (_, i) => [0, i + 1] as const),
+      place: (node) => (node === 0 ? [0.25, 0.5] : node === 1 ? [0.35, 0.5] : [0.7, 0.5]),
+    };
+    const { source, asked } = graphSource(graph);
+    const { lit } = await litAt(source, [graphTile(graph, [0, 1])], 0, { kind: "node", id: 0 });
+    assert.equal(lit!.degree, isAll ? null : BigInt(links));
+    assert.deepEqual(lit!.lines.map(nameOf), isAll ? ["node 0 - node 1", "node 0 - region 2"] : []);
+    const most = Math.max(...asked.filter(({ array }) => array === "adjacency.targets").map(({ from, to }) => to - from), 0);
+    assert.equal(most, isAll ? links : 0);
+  }
+});
+
+test("a band stays over a region whose links are more than 262,144 entries, so none of them is without a mark", async () => {
+  for (const [entries, isEnding] of [[262_144, true], [262_145, false]] as const) {
+    // The first node has all links: one in its region, one in the next one, the others far away.
+    const far = entries - 3;
+    const graph: Graph = {
+      nodes: 4 + far, maxZoom: 10,
+      regions: [
+        { parent: 0, x: 0.2, y: 0.3, r: 0.1, from: 0, to: 2 }, { parent: 0, x: 0.5, y: 0.3, r: 0.1, from: 2, to: 4 },
+        { parent: 0, x: 0.5, y: 0.75, r: 0.2, from: 4, to: 4 + far },
+      ],
+      links: [[0, 1], [0, 2], ...Array.from({ length: far }, (_, i) => [0, 4 + i] as const)],
+    };
+    const lines = await linesAt(graphSource(graph).source, [graphTile(graph, [0, 1, 2, 3])], 10);
+    assert.equal(lines.find((line) => nameOf(line) === "region 1 - region 2")!.last < NEVER, isEnding, `${entries} entries`);
+    assert.equal(lines.some((line) => nameOf(line) === "node 0 - node 2"), isEnding);
   }
 });

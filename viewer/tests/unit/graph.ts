@@ -119,6 +119,7 @@ export function graphSource({
   arrays.set("regions.kind", Uint8Array.from(regions, ({ kind = 0 }) => kind));
   arrays.set("regions.first", BigUint64Array.from(regions, ({ from }) => BigInt(from)));
   arrays.set("regions.nodes", BigUint64Array.from(regions, ({ from, to }) => BigInt(to - from)));
+  arrays.set("order.inverse", Uint32Array.from({ length: nodes }, (_, i) => i));
   arrays.set("order.map", Uint32Array.from({ length: nodes }, (_, i) => i));
   arrays.set("positions", Float32Array.from(Array.from({ length: nodes }, (_, i) => place(i)).flat()));
 
@@ -147,10 +148,12 @@ export function graphSource({
 }
 
 /** A tile with every region of a graph but the root, and these nodes, all drawn from zoom 0. */
-export function graphTile({ regions, nodes, place = () => [0.5, 0.5] }: Graph, shown: Iterable<number> = Array(nodes).keys()): Tile {
+export function graphTile({ regions, nodes, links, place = () => [0.5, 0.5] }: Graph, shown: Iterable<number> = Array(nodes).keys()): Tile {
   const depths = [0];
   for (const { parent } of regions) depths.push(depths[parent]! + 1);
   const dots = [...shown];
+  const degrees = new Uint32Array(nodes);
+  for (const [a, b] of links) for (const end of [a, b]) degrees[end]!++;
   const home = (node: number): number => regions.findLastIndex(({ from, to }) => from <= node && node < to) + 1;
   const zeros = (count: number): Uint8Array<ArrayBuffer> => new Uint8Array(count);
   const floats = (values: readonly number[]): Float32Array<ArrayBuffer> => Float32Array.from(values);
@@ -166,7 +169,7 @@ export function graphTile({ regions, nodes, place = () => [0.5, 0.5] }: Graph, s
     nodes: {
       id: Uint32Array.from(dots), region: Uint32Array.from(dots, home), name: new Uint32Array(dots.length),
       x: floats(dots.map((node) => place(node)[0])), y: floats(dots.map((node) => place(node)[1])),
-      r: floats(dots.map(() => 1e-3)), degree: new BigUint64Array(dots.length).fill(1n), colour: zeros(dots.length),
+      r: floats(dots.map(() => 1e-3)), degree: BigUint64Array.from(dots, (node) => BigInt(degrees[node]!)), colour: zeros(dots.length),
       zmin: zeros(dots.length), zOn: zeros(dots.length).fill(255), zBelow: zeros(dots.length).fill(255),
     },
     lines: { region: new Uint32Array(), text: new Uint32Array(), zOn: zeros(0) },

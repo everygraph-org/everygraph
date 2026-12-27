@@ -301,9 +301,9 @@ test("an arrow is wider than its line at its head and has none at the other end;
   expect(on).toBeCloseTo(0.6, 1);
   expect((await read(["head", "head"], 4))[0]).toBeCloseTo(0.78, 1);
   const dots = await inkAt(viewer, server, [line(away(-100), away(100), { width: 2.6, ink: 0.6, marks: ["dot", "dot"] })], [[-99, 1], [98, 1], [-80, 1]]);
-  expect(dots[0]).toBeGreaterThan(0.5);
-  expect(dots[1]).toBeGreaterThan(0.5);
-  expect(dots[2]).toBeLessThan(0.4);
+  expect(dots[0], "the ink of a dot is 1.15 times that of the line").toBeGreaterThan(0.62);
+  expect(dots[1]).toBeGreaterThan(0.62);
+  expect(dots[2]).toBeLessThan(0.55);
 });
 
 test("a dash has the first 6 px of its way", async ({ viewer, server }) => {
@@ -325,7 +325,7 @@ test("a line is there while both its ends are in the view: a disc that meets it,
 
 test("under the pointer its lines lie above every disc, the others keep 30 % of their ink, and no name lies on an amount", async ({ viewer, server }) => {
   const [weak, strong] = [line(away(-100, -40), away(100, -40), { ink: 0.8 }), line(away(-100, 40), away(100, 40), { ink: 0.9 })];
-  const lit = { lines: [strong], amounts: [{ at: { x: 0.5, y: 0.5 + 40 / K, r: 0 }, isNode: false, text: "1,234" }] };
+  const lit = { degree: null, lines: [strong], amounts: [{ at: { x: 0.5, y: 0.5 + 40 / K, r: 0 }, isNode: false, text: "1,234" }] };
   await drawn(viewer, server, "empty", { lines: [weak], lit });
   const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
   const camera = await moved(viewer, BESIDE);
@@ -349,7 +349,7 @@ test("under the pointer its lines lie above every disc, the others keep 30 % of 
     const k = 256 * 2 ** camera.zoom;
     return { x: camera.x + (px - size.width / 2) / k, y: camera.y + (py - size.height / 2) / k, r: 0 };
   }, [name!.left + name!.width / 2, name!.top + name!.height / 2] as const);
-  await drawn(viewer, server, "full", { lit: { lines: [], amounts: [{ at, isNode: false, text: "5,578" }] } });
+  await drawn(viewer, server, "full", { lit: { degree: null, lines: [], amounts: [{ at, isNode: false, text: "5,578" }] } });
   expect((await labels()).map(({ kind, id }) => `${kind} ${id}`)).toContain(`${name!.kind} ${name!.id}`);
   await viewer.evaluate(() => window.map.set({ pointer: { kind: "region", id: 1 } }, "move"));
   await expect.poll(async () => (await labels()).map(({ kind, id }) => `${kind} ${id}`)).not.toContain(`${name!.kind} ${name!.id}`);

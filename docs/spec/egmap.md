@@ -872,10 +872,13 @@ gives way to the links that it stands for, all at once, where these have room at
 
 band `i` is there **until** the largest of its own first scale, `(12 · F_i) / (π · (r · r))`, and
 the `open` of its members and of every drawn region in them. So each link is counted as long as
-the way between the two centres. A band of which the two members hold more than **16,384** nodes
-together never gives way: where all in them is open, the two are at least 2,100 pixels wide side
-by side. From that scale on each of its links is a line, as soon as its two nodes are drawn; the
-105 and the room do not count for it.
+the way between the two centres. From that scale on each of its links is a line, as soon as its
+two nodes are drawn; the 105 and the room do not count for it. Two kinds of band never give way:
+
+- one of which the two members hold more than **16,384** nodes together: where all in them is
+  open, the two are at least 2,100 pixels wide side by side;
+- one of which a member is, or holds, a region that has no pairs because of the bounds above: not
+  every link of it could be read.
 
 So each link of the graph has **one mark** at every scale: a line of its own, a band, or none, and
 then it is inside a closed region or left out. In a view, the marks are the lines with both ends

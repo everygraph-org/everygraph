@@ -8,7 +8,7 @@ import { NEVER, type Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
 import { writtenAmount } from "../words.ts";
 import { Amounts, plus, turned, type Joint, type Ways } from "./amounts.ts";
-import { contentsOf, linksOf, outerOf, type Contents, type Joined, type Rows } from "./contents.ts";
+import { allOpen, contentsOf, linksOf, outerOf, type Contents, type Joined, type Rows } from "./contents.ts";
 import { Known } from "./known.ts";
 import { ABOVE, type End, type Line, type LineLayer, type LineRule, type Lit, type Mark, type Name } from "./line.ts";
 import { bowOf, LEAST_BOW, LINK_BOW, rank, type Amount } from "./rule.ts";
@@ -20,8 +20,11 @@ interface Present {
   /** The scale from which it is drawn. */
   readonly from: number;
   readonly depth: number;
-  /** For a node, the deepest region that holds it. */
+}
+interface Dot extends Present {
+  /** The deepest region that holds it. */
   readonly home: number;
+  readonly degree: bigint;
 }
 /** What a line is, beside its two ends and what joins them. */
 interface Form {
@@ -101,7 +104,7 @@ class Layer implements LineLayer {
   readonly #allOpen: Known<number>;
   /** For what is under the pointer: what joins a region to those outside its parent, and all the links of a node. */
   readonly #outer: Known<{ id: number; joint: Joint }[]>;
-  readonly #rows: Known<Rows>;
+  readonly #rows: Known<Rows | null>;
   /** The region that the nodes of a region are drawn in. */
   readonly #homes: Known<number>;
   readonly #scale: number;
@@ -119,7 +122,7 @@ class Layer implements LineLayer {
     this.#homes = new Known((id) => tree.drawnAt(id), changed);
     this.#scale = amounts.main.scale ?? 0;
     this.#insides = new Known((id) => tree.inside(id), changed);
-    this.#allOpen = new Known((id) => tree.allOpen(id), changed);
+    this.#allOpen = new Known((id) => allOpen(source, tree, id), changed);
     this.#groups = new Known(async (id, stop) =>
       ordered(await contentsOf(source, tree, amounts, await tree.inside(id), stop)), changed);
     const { between_nodes: links, between_regions: bands } = amounts.counted;
@@ -207,14 +210,18 @@ class Layer implements LineLayer {
 
   /** The one line between two ends, stronger. */
   #between([a, b]: readonly [Name, Name], { lines }: View): Lit | null {
-    const line = lines.find(({ ends }) => [a, b].every(({ kind, id }, i) => ends[i]!.kind === kind && ends[i]!.id === id));
+    const line = lines.find(({ ends }) => isNamed(ends[0], a) && isNamed(ends[1], b));
     if (line === undefined) return null;
     const { ends: [from, to], bow, amount } = line;
     const at = { x: (from.x + to.x) / 2 - bow * (to.y - from.y), y: (from.y + to.y) / 2 + bow * (to.x - from.x), r: 0 };
     return {
-      lines: [{ ...line, depth: ABOVE, ink: LIT_INK.least + LIT_INK.more }],
+      degree: null, lines: [{ ...line, depth: ABOVE, ink: LIT_INK.least + LIT_INK.more }],
       amounts: [{ at, isNode: false, text: writtenAmount(amount, this.#scale) }],
     };
+  }
+
+  #said(at: End, amount: Amount): Lit["amounts"][number] {
+    return { at, isNode: at.kind === "node", text: writtenAmount(amount, this.#scale) };
   }
 
   /** What joins a region to its siblings, each where it is at rest, and to those of the regions around it. */
@@ -246,6 +253,8 @@ class Layer implements LineLayer {
     const home = me && this.#homes.get(me.home);
     const [rows, group] = [me && this.#rows.get(id), home === undefined ? undefined : this.#groups.get(home)];
     if (me === undefined || rows === undefined || group === undefined) return null;
+    // Its region has no line either, and no band over it gives way: nothing of it is drawn.
+    if (rows === null) return { degree: me.degree, lines: [], amounts: [] };
     // The nodes of its own region are here also while that is closed.
     const beside = new Map(group.nodes.map((position, i) => [position, view.here.nodes.get(group.ids[i]!)]));
     const [links, closed] = [[] as LitLink[], new Map<number, Joint>()];
@@ -274,12 +283,12 @@ class Layer implements LineLayer {
     links.sort(({ joint: { amount: v } }, { joint: { amount: w } }) => (v > w ? -1 : v < w ? 1 : 0));
     const most = Number(links[0]?.joint.amount ?? 0);
     return {
+      degree: null,
       lines: links.map(({ from, to, joint, bow }) => this.#line(from, to, joint, {
         first: Math.max(from.from, to.from), until: Infinity, bow, depth: ABOVE,
         ink: LIT_INK.least + LIT_INK.more * (most > 0 ? Math.sqrt(Number(joint.amount) / most) : 1),
       })).reverse(),
-      amounts: links.map(({ joint, far: { end } }) =>
-        ({ at: end, isNode: end.kind === "node", text: writtenAmount(joint.main, this.#scale) })),
+      amounts: links.map(({ joint, far: { end } }) => this.#said(end, joint.main)),
     };
   }
 
@@ -347,6 +356,8 @@ class Layer implements LineLayer {
   }
 }
 
+const isNamed = (end: End, { kind, id }: Name): boolean => end.kind === kind && end.id === id;
+
 interface LitLink {
   readonly from: Present;
   readonly to: Present;
@@ -409,26 +420,26 @@ function ordered(contents: Contents): Group {
 interface Here {
   readonly regions: ReadonlyMap<number, Present & { readonly count: number }>;
   /** By the id of the graph. */
-  readonly nodes: ReadonlyMap<number, Present>;
+  readonly nodes: ReadonlyMap<number, Dot>;
   /** How many nodes of each region, by the region of their record. */
   readonly nodesIn: ReadonlyMap<number, number>;
 }
 
 function presentIn(tiles: readonly Tile[]): Here {
   const regions = new Map<number, Present & { count: number }>();
-  const [nodes, nodesIn] = [new Map<number, Present>(), new Map<number, number>()];
+  const [nodes, nodesIn] = [new Map<number, Dot>(), new Map<number, number>()];
   for (const { regions: there, nodes: dots } of tiles) {
     for (const [i, id] of there.id.entries()) {
       regions.set(id, {
         end: { kind: "region", id, x: there.x[i]!, y: there.y[i]!, r: there.r[i]! },
-        from: scaleAt(there.zmin[i]!), depth: there.depth[i]!, home: 0, count: Number(there.nodes[i]),
+        from: scaleAt(there.zmin[i]!), depth: there.depth[i]!, count: Number(there.nodes[i]),
       });
     }
     for (const [i, id] of dots.id.entries()) {
       if (nodes.has(id)) continue;
       const home = dots.region[i]!;
       nodes.set(id, {
-        end: { kind: "node", id, x: dots.x[i]!, y: dots.y[i]!, r: dots.r[i]! }, from: scaleAt(dots.zmin[i]!), depth: ABOVE, home,
+        end: { kind: "node", id, x: dots.x[i]!, y: dots.y[i]!, r: dots.r[i]! }, from: scaleAt(dots.zmin[i]!), depth: ABOVE, home, degree: dots.degree[i]!,
       });
       nodesIn.set(home, (nodesIn.get(home) ?? 0) + 1);
     }

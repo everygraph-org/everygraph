@@ -77,13 +77,7 @@ export class Tree {
     return (await this.#nearest(id))?.id ?? 0;
   }
 
-  /** The largest scale from which this region, or a drawn one in it, is open. */
-  async allOpen(id: number): Promise<number> {
-    const { open, regions } = await this.inside(id);
-    return Math.max(open, ...(await Promise.all(regions.map((region) => this.allOpen(region.id)))));
-  }
-
-  /** The values `from` to `to` of an array of the regions. */
+  /** The values `from` to `to` of an array, by the whole chunks that are kept. */
   async values(array: string, from: number, to: number): Promise<Amount[]> {
     const { chunk } = this.#source.about.arrays.get(array)!;
     const first = Math.floor(from / chunk);

@@ -31,9 +31,9 @@ band between two sibling regions, or it is inside a closed region.**
    graph, and none depends on the view: a pan changes no line, and zooming in removes none,
    except a band that gives way to its own links.
    Two bounds keep what a browser reads for one region small, whatever the file holds:
-   - **262,144 entries** of the lists for the pairs of one region, else it has no line of its own
-     and all that joins its members counts as left out: the targets of so many are 1 MiB, and they
-     are sorted while a person waits;
+   - **262,144 entries** of the lists for the pairs of one region, else it has no line of its own,
+     all that joins its members counts as left out, and a band over it stays a band: the targets
+     of so many are 1 MiB, and they are sorted while a person waits;
    - **16,384 nodes** under the two ends of a band that gives way, else it stays a band: to know
      that all in them is open, every region under them has to be read.
 4. **Three exact amounts** are always said: drawn, inside closed regions, left out.
