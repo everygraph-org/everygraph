@@ -236,14 +236,11 @@ def begins(z_on):
 def ending(region, nodes, zoom):
     """The first quarter at which the label of `region`, a record, is off in a map of `nodes`
     nodes (§ 3.4): when it is large, or when its outline ends."""
-    _, _, _, r, count, kind, _, _, zmin, z_nodes, _ = region
+    _, _, _, r, count, kind, _, _, _, z_nodes, _ = region
     r = f32(r, "region")
     ends = [quarter(r, zoom["label_off_px"])]
-    if z_nodes != NEVER and (kind == SUBCOMMUNITY or count == 1):
+    if z_nodes != NEVER and (kind == SUBCOMMUNITY or count in (1, nodes)):
         ends.append(4 * z_nodes)
-    opens = max(zmin, size(r, zoom["open_px"]))
-    if z_nodes != NEVER and count == nodes and opens < PAST:
-        ends.append(4 * opens)
     return min(ends)
 
 

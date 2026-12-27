@@ -26,6 +26,7 @@ mod metadata;
 #[path = "../support/mod.rs"]
 mod support;
 mod tile;
+mod views;
 mod writer;
 
 use std::fmt::Debug;

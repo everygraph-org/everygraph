@@ -178,7 +178,7 @@ impl Plan {
                     sizes.nodes,
                     labels::BLOCK,
                     labels::CLASSES * shape.levels.len(),
-                ),
+                ) + labels::wave_bytes(index(sizes.nodes), index(regions)),
                 0,
             ),
             sizes.stage(

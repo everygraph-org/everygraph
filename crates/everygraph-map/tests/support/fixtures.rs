@@ -118,8 +118,8 @@ pub fn alone(nodes: &[Disc], pairs: &[(usize, usize)]) -> Map {
     map_of(&tree, &once(pairs), Shape::default())
 }
 
-/// A community that is the whole graph and opens at zoom 1: it has its key at the half zoom
-/// before that, and neither key nor outline from there on.
+/// A community that is the whole graph and opens at zoom 1. Its nodes are drawn from zoom 2:
+/// until there it has its key and its outline, and neither from there on.
 pub fn opening() -> Map {
     let node = |i: usize| (1, (0.47 + 0.02 * i as f32, 0.5, 0.002), "node");
     let regions = [(0, KIND[0], ROOT), (0, KIND[1], (0.5, 0.5, 0.045))];
@@ -127,8 +127,7 @@ pub fn opening() -> Map {
     map_of(&tree, &once(&[(0, 1), (2, 3)]), Shape::default())
 }
 
-/// The same, drawn from zoom 15 and too small to open at any: its outline stays, and no tile
-/// has its nodes.
+/// The same, so small that no zoom draws its nodes: its outline stays.
 pub fn closed() -> Map {
     let regions = [(0, KIND[0], ROOT), (0, KIND[1], (0.3, 0.6, 4e-7))];
     let node = |name| (1, (0.3, 0.6, 5e-8), name);
@@ -408,7 +407,7 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
             alone(&[node(0.2, 0.1), node(0.5, 0.1), node(0.8, 0.1)], &[]).write(64),
         ),
         ("opening", opening().write(64)),
-        // No node is drawn, so neither the outline nor the key ends when the region opens.
+        // No node is drawn, so neither the outline nor the key ends.
         ("summary-of-one", summary(opening(), 5).write(64)),
         ("closed", closed().write(64)),
         ("lone", lone().write(64)),
@@ -2073,14 +2072,14 @@ fn labels_of_a_map(raw: Take<'_>) {
         }
     }
     raw("line-that-is-never-on", "label is off", Raw::of(&late, 64));
-    // The label of a region of all the nodes where they show.
+    // A line of a region of all the nodes that begins where they show.
     let mut late = opening();
-    let lines = lines_of(&late.tiles);
-    let (text, z_on) = lines[&1][0].clone();
-    let t = late.tiles.iter_mut().find(|t| t.z == 2).unwrap();
-    let row = t.regions.iter().position(|g| g.id == 1).unwrap();
-    put_line(t, row, &text, z_on);
-    raw("label-of-an-open-map", "label is off", Raw::of(&late, 64));
+    for t in late.tiles.iter_mut().filter(|t| t.z == 2) {
+        if let Some(row) = t.regions.iter().position(|g| g.id == 1) {
+            put_line(t, row, "#1", 8);
+        }
+    }
+    raw("label-over-all-nodes", "label is off", Raw::of(&late, 64));
     // The label of a sub-community past the zoom that draws the first of its nodes.
     let mut late = uneven();
     let part = |t: &Tile| t.regions.iter().position(|g| g.id == 3 && t.z == 4);

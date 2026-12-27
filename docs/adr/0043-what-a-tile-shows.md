@@ -69,9 +69,8 @@ They were chosen on their merit for a reader of the map, by the rule of ADR 0039
    so one byte still says when a label comes. A disc still comes in over half a zoom: a shape can
    be half there, and a word cannot be read so.
 8. **The label of a region lasts as long as its outline.** That of a subcommunity, which is there
-   to keep a large region readable, and that of a region of one node end where the first of its
-   nodes is drawn; that of a region that holds every node ends where it opens
-   (`design/DECISIONS.md`, "When a region has an outline" and "The size of a node, and rings that
+   to keep a large region readable, that of a region of one node and that of a region that holds
+   every node end where the first of its nodes is drawn (`design/DECISIONS.md`, "When a region has an outline" and "The size of a node, and rings that
    say nothing"). On a grid the label of a subcommunity covered the middle node of each group, and
    the name of a main member stood twice. The room is then free for the names of the nodes.
    - **The record of a region says that zoom, `z_nodes`,** one byte. A reader cannot find it: the
@@ -81,6 +80,9 @@ They were chosen on their merit for a reader of the map, by the rule of ADR 0039
    - *Not taken:* to end the label half a zoom earlier, where the tiles change, and to write a
      tile wherever a label ends. That needs no byte, but more tiles, and the outline would still
      follow the nodes that a view happens to have.
+   - *Not taken:* to end that of a region that holds every node where the region opens. Its nodes
+     can be too small to be drawn there: a region of 10,000 nodes would leave an empty map from
+     the first view to zoom 9.5.
 9. **Names go on for 4 zooms past the last tiles,** the closest view. No new disc comes there and
    the room grows sixteen times, so a node that has no place for its name at the deepest zoom can
    get one. Its record says from which quarter. The number is in the specification, once.
