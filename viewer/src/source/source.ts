@@ -12,7 +12,7 @@ export interface About {
   readonly edges: bigint;
   /** 0 for a full map, else the `k` of a summary map. */
   readonly summary: number;
-  readonly minZoom: number;
+  /** The zoom of the deepest tile; the least is 0, and that tile is always there. */
   readonly maxZoom: number;
   readonly tileCount: number;
   readonly metadata: Metadata;
@@ -28,7 +28,7 @@ export interface About {
  */
 export interface Source {
   readonly about: About;
-  /** The tile, or null when the map has none there. */
+  /** The tile, or null when the map has none there: it shows nothing that the nearest one above it does not (§ 3.5). */
   tile(z: number, x: number, y: number, signal?: AbortSignal): Promise<Tile | null>;
   /**
    * The values `from` to `to`, `to` not included, of an array that `about` lists; those of a

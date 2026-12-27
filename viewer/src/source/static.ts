@@ -68,7 +68,7 @@ async function open(from: string | Blob, cacheBytes: number, signal: AbortSignal
   const names = [...arrays, ...skipped].map(({ name }) => name);
   const about: About = {
     nodes: table.nodes, regions: table.regions, edges: table.edges, summary: table.summary,
-    minZoom: header.minZoom, maxZoom: header.maxZoom, tileCount: header.tileCount,
+    maxZoom: header.maxZoom, tileCount: header.tileCount,
     metadata, arrays: byName,
     unknown: [...metadata.unknown, ...undescribed(names, metadata.described)],
   };

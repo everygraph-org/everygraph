@@ -15,7 +15,8 @@ use everygraph_format::verify::Report;
 use everygraph_kernels::edge_map::Error;
 
 use super::store::{OPERATION, StoredLayout, TREE};
-use super::{Disc, array, invalid, whole, whole_mut};
+use super::{Disc, invalid};
+use crate::array::{array, whole, whole_mut};
 
 /// Regions of one task.
 const GRAIN: NonZeroUsize = NonZeroUsize::new(256).expect("non-zero");

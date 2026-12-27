@@ -14,7 +14,8 @@ use everygraph_format::adjacency::AdjacencyEvents;
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Settings, Source};
 
 use super::plan::{Plan, SIBLING_BATCH, cells};
-use super::{Disc, array, invalid, place, whole, whole_mut};
+use super::{Disc, invalid, place};
+use crate::array::{array, whole, whole_mut};
 
 /// The regions of one task, about, and the nodes of its leaves.
 const TASK_REGIONS: usize = 1 << 10;

@@ -4,8 +4,10 @@
 
 use everygraph_core::{le, pad8, usize_of, widen};
 
-use super::geometry::{Disc, covers, is_disc, placed};
-use super::{EgmapError, MAX_DECODED_BYTES, MAX_ZOOM, VERSION, check_version, invalid, malformed};
+use super::geometry::{Disc, LAST_QUARTER, covers, is_disc, placed, quarter};
+use super::{
+    EgmapError, MAX_DECODED_BYTES, MAX_ZOOM, VERSION, ZoomRule, check_version, invalid, malformed,
+};
 
 const MAGIC: &[u8; 4] = b"EGMT";
 const HEADER: usize = 24;
@@ -15,14 +17,14 @@ const REQUIRED: u32 = 0x8000_0000;
 const STRINGS: u32 = REQUIRED + BLOCKS;
 /// The blocks of this version have the numbers 1 to this one.
 const BLOCKS: u32 = 4;
-/// The number of region colours of the approved style (`design/DECISIONS.md`).
-pub(super) const COLOURS: u8 = 5;
+/// The colour of what is left over, after the hues (§ 3.2).
+pub(crate) const GREY: u8 = 5;
 /// The most bytes of the name of a node in a tile (§ 3.3).
 const NAME_BYTES: usize = 128;
 /// The most characters of a line of a label, and the most lines of a region (§ 3.4).
 const LINE_CHARS: usize = 24;
 const LINES: usize = 3;
-/// The zoom of what never comes, in a column of zooms.
+/// The zoom, or the quarter, of what never comes, in a column of them.
 const NEVER: u8 = u8::MAX;
 
 /// What a region is (§ 3.2).
@@ -102,15 +104,20 @@ pub struct Region {
     pub nodes: u64,
     /// What it is; never [`RegionKind::Root`].
     pub kind: RegionKind,
-    /// The colour index of its top region, below 5.
+    /// The hue of its top region, 0 to 4; or 5, grey, for what is left over.
     pub colour: u8,
     /// How deep it is below the root: 1 for a child of the root.
     pub depth: u8,
     /// The first zoom at which it is drawn (§ 3.1).
     pub zmin: u8,
-    /// The first zoom at which its label stands at the top of its disc, no longer at the
+    /// The zoom from which the first of the nodes that it holds, at any depth, is drawn;
+    /// `None` when none is.
+    pub z_nodes: Option<u8>,
+    /// The quarter from which its label stands at the top of its disc, no longer at the
     /// centre (§ 3.4); `None` when it never does.
     pub z_top: Option<u8>,
+    /// The quarter from which its label is off (§ 3.4); `None` when it never is.
+    pub z_off: Option<u8>,
 }
 
 impl Region {
@@ -138,12 +145,16 @@ pub struct Node {
     pub name: u32,
     /// Its degree in the undirected projection, a loop counted twice.
     pub degree: u64,
-    /// Its region's colour index.
+    /// That of its region.
     pub colour: u8,
     /// The first zoom at which it is drawn (§ 3.1).
     pub zmin: u8,
-    /// The first zoom at which its name is on the map (§ 3.4); `None` when it never is.
+    /// The quarter from which its name is on the map (§ 3.4); `None` when it never is.
     pub z_on: Option<u8>,
+    /// The quarter from which its name stands below its disc, that of [`z_on`](Self::z_on) or
+    /// a later one (§ 3.4): before it the name is on the middle of the disc, on a filled box.
+    /// `None` when it never does.
+    pub z_below: Option<u8>,
 }
 
 impl Node {
@@ -159,8 +170,26 @@ pub struct Line {
     pub region: u32,
     /// Its text, of at most 24 characters: an index into [`Tile::strings`].
     pub text: u32,
-    /// The first zoom at which it is on the map.
+    /// The quarter from which it is on the map.
     pub z_on: u8,
+}
+
+impl Region {
+    /// The quarter from which its label is off, whatever its main node does, in a map of `nodes`
+    /// nodes (§ 3.4): where it is large, or where its outline ends.
+    pub(crate) fn end(&self, zoom: &ZoomRule, nodes: u64) -> u8 {
+        let large = quarter(self.r, zoom.label_off_px);
+        let ends = self.kind == RegionKind::Subcommunity || [1, nodes].contains(&self.nodes);
+        let shows = self.z_nodes.filter(|_| ends);
+        shows.map_or(large, |zoom| large.min(4 * zoom))
+    }
+}
+
+impl Line {
+    /// The first zoom whose tiles hold it (§ 3.5).
+    pub(crate) const fn begins(z_on: u8) -> u8 {
+        (z_on + 2) / 4
+    }
 }
 
 /// One tile (§ 4).
@@ -205,18 +234,18 @@ fn bits(v: f32) -> u64 {
     u64::from(v.to_bits())
 }
 
-/// A zoom that may never come, as its column has it.
-fn zoom(z: Option<u8>) -> u64 {
+/// A zoom or a quarter that may never come, as its column has it.
+fn from(z: Option<u8>) -> u64 {
     z.unwrap_or(NEVER).into()
 }
 
-fn some_zoom(value: u64) -> Option<u8> {
+fn some(value: u64) -> Option<u8> {
     Some(narrow(value)).filter(|&z| z != NEVER)
 }
 
 impl Record for Region {
     const TAG: u32 = REQUIRED + 1;
-    const WIDTHS: &'static [usize] = &[4, 4, 4, 4, 8, 1, 1, 1, 1, 1];
+    const WIDTHS: &'static [usize] = &[4, 4, 4, 4, 8, 1, 1, 1, 1, 1, 1, 1];
     fn empty() -> Self {
         Self {
             id: 0,
@@ -228,7 +257,9 @@ impl Record for Region {
             colour: 0,
             depth: 0,
             zmin: 0,
+            z_nodes: None,
             z_top: None,
+            z_off: None,
         }
     }
     fn get(&self, column: usize) -> u64 {
@@ -242,7 +273,9 @@ impl Record for Region {
             6 => self.colour.into(),
             7 => self.depth.into(),
             8 => self.zmin.into(),
-            _ => zoom(self.z_top),
+            9 => from(self.z_nodes),
+            10 => from(self.z_top),
+            _ => from(self.z_off),
         }
     }
     fn set(&mut self, column: usize, v: u64) {
@@ -256,14 +289,16 @@ impl Record for Region {
             6 => self.colour = narrow(v),
             7 => self.depth = narrow(v),
             8 => self.zmin = narrow(v),
-            _ => self.z_top = some_zoom(v),
+            9 => self.z_nodes = some(v),
+            10 => self.z_top = some(v),
+            _ => self.z_off = some(v),
         }
     }
 }
 
 impl Record for Node {
     const TAG: u32 = REQUIRED + 2;
-    const WIDTHS: &'static [usize] = &[4, 4, 4, 4, 4, 4, 8, 1, 1, 1];
+    const WIDTHS: &'static [usize] = &[4, 4, 4, 4, 4, 4, 8, 1, 1, 1, 1];
     fn empty() -> Self {
         Self {
             id: 0,
@@ -276,6 +311,7 @@ impl Record for Node {
             colour: 0,
             zmin: 0,
             z_on: None,
+            z_below: None,
         }
     }
     fn get(&self, column: usize) -> u64 {
@@ -289,7 +325,8 @@ impl Record for Node {
             6 => self.degree,
             7 => self.colour.into(),
             8 => self.zmin.into(),
-            _ => zoom(self.z_on),
+            9 => from(self.z_on),
+            _ => from(self.z_below),
         }
     }
     fn set(&mut self, column: usize, v: u64) {
@@ -303,7 +340,8 @@ impl Record for Node {
             6 => self.degree = v,
             7 => self.colour = narrow(v),
             8 => self.zmin = narrow(v),
-            _ => self.z_on = some_zoom(v),
+            9 => self.z_on = some(v),
+            _ => self.z_below = some(v),
         }
     }
 }
@@ -599,7 +637,10 @@ impl Tile {
             return fail(format!("not a tile of zooms 0 to {MAX_ZOOM}"));
         }
         let geometry = |disc| is_disc(disc) && placed(disc, self.z, self.x, self.y);
-        let comes = |z: Option<u8>, from: u8| z.is_none_or(|z| z >= from);
+        // A label comes after the disc that it hangs on (§ 3.4).
+        let comes = |quarter: Option<u8>, zmin: u8| {
+            quarter.is_none_or(|q| (4 * zmin..=LAST_QUARTER).contains(&q))
+        };
         let mut covered = self.cover == 0;
         for (i, g) in self.regions.iter().enumerate() {
             if (i == 0 && g.id == 0) || (i > 0 && self.regions[i - 1].id >= g.id) {
@@ -608,11 +649,14 @@ impl Tile {
             // A known code under `Later` would decode as another value.
             let kind = g.kind != RegionKind::Root && RegionKind::from(g.kind.code()) == g.kind;
             if !kind
-                || g.colour >= COLOURS
+                || g.colour > GREY
                 || g.depth == 0
                 || g.zmin > self.z
                 || g.nodes == 0
+                || g.z_nodes.is_some_and(|z| z > MAX_ZOOM)
                 || !comes(g.z_top, g.zmin)
+                || g.z_off
+                    .is_some_and(|off| off > LAST_QUARTER || g.z_top.is_some_and(|q| q >= off))
             {
                 return fail(format!("region {} breaks a rule of § 4.3", g.id));
             }
@@ -637,10 +681,12 @@ impl Tile {
                 return fail("node ids do not increase".into());
             }
             if v.region == 0
-                || v.colour >= COLOURS
+                || v.colour > GREY
                 || v.zmin > self.z
                 || string(v.name).is_none_or(|name| name.len() > NAME_BYTES)
                 || !comes(v.z_on, v.zmin)
+                || v.z_below
+                    .is_some_and(|q| q > LAST_QUARTER || v.z_on.is_none_or(|on| on > q))
             {
                 return fail(format!("node {} breaks a rule of § 4.3", v.id));
             }
@@ -660,8 +706,12 @@ impl Tile {
                 return fail("lines are not by region, three of each at most".into());
             }
             let from = above.filter(|b| b.region == a.region);
-            let from = from.map_or(g.zmin, |b| b.z_on);
-            if !(from..=self.z).contains(&a.z_on) || text.chars().count() > LINE_CHARS {
+            let from = from.map_or(4 * g.zmin, |b| b.z_on);
+            let off = |off| a.z_on >= off || off + 2 <= 4 * self.z;
+            if !(from..=4 * self.z + 1).contains(&a.z_on)
+                || g.z_off.is_some_and(off)
+                || text.chars().count() > LINE_CHARS
+            {
                 return fail(format!("line {i} is not on at this zoom, or is too long"));
             }
         }

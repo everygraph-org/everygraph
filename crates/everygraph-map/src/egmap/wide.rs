@@ -8,14 +8,38 @@
 /// modulo it, so that two different ones agree with a chance of about 2^-64.
 pub(super) const PRIME: u64 = u64::MAX - 58;
 
+/// The least and the largest of some amounts, `None` for none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Ends(pub(crate) Option<(Wide, Wide)>);
+
+impl Ends {
+    pub(crate) fn take(&mut self, amount: Wide) {
+        self.join(Self(Some((amount, amount))));
+    }
+
+    /// Those of these amounts and of `other`.
+    pub(crate) fn join(&mut self, other: Self) {
+        let (Some((least, most)), Some(new)) = (&mut self.0, other.0) else {
+            self.0 = self.0.or(other.0);
+            return;
+        };
+        if least.above(new.0) {
+            *least = new.0;
+        }
+        if new.1.above(*most) {
+            *most = new.1;
+        }
+    }
+}
+
 /// An integer in two's complement of 320 bits, the least significant word first. Every
 /// amount of a map is below 2^253 in size, so 2^64 of them add up without a wrap.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Wide([u64; 5]);
+pub(crate) struct Wide([u64; 5]);
 
 impl Wide {
     /// The value of `bytes`, little-endian in two's complement, at most 32 of them.
-    pub(super) fn signed(bytes: &[u8]) -> Self {
+    pub(crate) fn signed(bytes: &[u8]) -> Self {
         let negative = bytes.last().is_some_and(|b| b & 0x80 != 0);
         Self::extended(bytes, if negative { 0xFF } else { 0 })
     }
@@ -23,6 +47,19 @@ impl Wide {
     /// The value of `bytes`, little-endian without a sign, at most 32 of them.
     pub(super) fn unsigned(bytes: &[u8]) -> Self {
         Self::extended(bytes, 0)
+    }
+
+    /// The value of `words` in two's complement, the lowest first: at most five.
+    pub(crate) fn of_words(words: &[u64]) -> Self {
+        let negative = words.last().is_some_and(|w| w >> 63 == 1);
+        let mut all = [if negative { u64::MAX } else { 0 }; 5];
+        all[..words.len()].copy_from_slice(words);
+        Self(all)
+    }
+
+    /// Its lowest words, as [`of_words`](Self::of_words) takes them.
+    pub(crate) fn words(&self) -> &[u64; 5] {
+        &self.0
     }
 
     fn extended(bytes: &[u8], fill: u8) -> Self {
@@ -35,8 +72,24 @@ impl Wide {
         Self(words)
     }
 
+    /// A float as an integer that orders as it does.
+    pub(crate) fn of_float(v: f64) -> Self {
+        let size = Self([v.abs().to_bits(), 0, 0, 0, 0]);
+        if v < 0.0 {
+            Self::default().minus(size)
+        } else {
+            size
+        }
+    }
+
+    /// The float of which [`of_float`](Self::of_float) gives this.
+    pub(crate) fn float(self) -> f64 {
+        let size = f64::from_bits(self.size().0[0]);
+        if self.is_negative() { -size } else { size }
+    }
+
     /// The sum, modulo 2^320.
-    pub(super) fn plus(self, other: Self) -> Self {
+    pub(crate) fn plus(self, other: Self) -> Self {
         let mut carry = false;
         let mut words = self.0;
         for (a, b) in words.iter_mut().zip(other.0) {
@@ -81,7 +134,7 @@ impl Wide {
     }
 
     /// The bytes of the value in two's complement, little-endian, if 32 hold it.
-    fn bytes(self) -> Option<[u8; 32]> {
+    pub(crate) fn bytes(self) -> Option<[u8; 32]> {
         let mut raw = [0; 40];
         for (b, word) in raw.as_chunks_mut::<8>().0.iter_mut().zip(self.0) {
             *b = word.to_le_bytes();
@@ -133,12 +186,12 @@ impl Wide {
     }
 
     /// Whether the value is above `other`.
-    pub(super) fn above(self, other: Self) -> bool {
+    pub(crate) fn above(self, other: Self) -> bool {
         other.minus(self).is_negative()
     }
 
     /// Ten to the power of `digits`, at most 76.
-    pub(super) fn ten_to(digits: u32) -> Self {
+    pub(crate) fn ten_to(digits: u32) -> Self {
         (0..digits).fold(Self([1, 0, 0, 0, 0]), |power, _| power.ten_times())
     }
 
@@ -150,7 +203,7 @@ impl Wide {
     }
 
     /// Whether the value without its sign is below `limit`.
-    pub(super) fn within(self, limit: Self) -> bool {
+    pub(crate) fn within(self, limit: Self) -> bool {
         limit.above(self.size())
     }
 }
@@ -163,6 +216,57 @@ pub(super) fn low(value: u128) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2^64 is 59 more than the prime.
+    #[test]
+    fn a_residue_is_that_of_the_prime() {
+        assert_eq!(PRIME, 0xFFFF_FFFF_FFFF_FFC5);
+        let mut bytes = [0; 9];
+        bytes[8] = 1;
+        assert_eq!(Wide::unsigned(&bytes).residue(), 59);
+        assert_eq!(Wide::unsigned(&PRIME.to_le_bytes()).residue(), 0);
+    }
+
+    #[test]
+    fn floats_keep_their_order_and_come_back() {
+        let values = [
+            -f64::MAX,
+            -1.5,
+            -f64::MIN_POSITIVE,
+            0.0,
+            5e-324,
+            1.0,
+            f64::MAX,
+        ];
+        for (i, &a) in values.iter().enumerate() {
+            assert_eq!(Wide::of_float(a).float().to_bits(), a.to_bits());
+            for (j, &b) in values.iter().enumerate() {
+                assert_eq!(Wide::of_float(a).above(Wide::of_float(b)), i > j, "{a} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_ends_of_two_parts_are_those_of_all() {
+        let wide = |v: i64| Wide::signed(&v.to_le_bytes());
+        let of = |amounts: &[i64]| {
+            let mut ends = Ends::default();
+            amounts.iter().for_each(|&v| ends.take(wide(v)));
+            ends
+        };
+        assert_eq!(of(&[]), Ends(None));
+        assert_eq!(of(&[3, -7, 5, 0]), Ends(Some((wide(-7), wide(5)))));
+        for (a, b) in [
+            (&[3, -7][..], &[5, 0][..]),
+            (&[], &[1]),
+            (&[1], &[]),
+            (&[9], &[-9]),
+        ] {
+            let mut ends = of(a);
+            ends.join(of(b));
+            assert_eq!(ends, of(&[a, b].concat()));
+        }
+    }
 
     #[test]
     fn sums_signs_and_digits_are_those_of_i128() {
