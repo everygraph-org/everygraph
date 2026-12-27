@@ -878,7 +878,17 @@ fn a_stored_map_reads_back_the_tree_its_counts_and_its_siblings_and_verifies() {
         map::key(id, &MapOptions::default()).unwrap(),
         map::key(id, &cpm).unwrap()
     );
+    // The nodes of each region are kept in a list of their own: on the corpus graph of 2^21
+    // sparse identifiers they take 2.4 GB, most of the address space of a 32-bit target.
+    let most = if cfg!(target_pointer_width = "32") {
+        1 << 20
+    } else {
+        u32::MAX
+    };
     for (name, lists, partition) in graphs() {
+        if lists.nodes() > most {
+            continue;
+        }
         let o = MapOptions {
             fan_out: 2..=8,
             leaf: 16,
