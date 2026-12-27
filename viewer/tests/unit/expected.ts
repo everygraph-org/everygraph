@@ -72,9 +72,9 @@ export function saidValues({ element }: ArrayEntry, values: Values): Said {
   return values.map((v) => (element === "i128" ? `${v}` : BigInt.asUintN(256, v).toString(16).padStart(64, "0")));
 }
 
-/** From 2^53 the reader rounds a number of a directory: it is past every file, and no more. */
+/** From 2^53 the reader rounds a place in the file, which is then past every file; an id is exact. */
 export const pastFiles = (rows: readonly (readonly (number | bigint)[])[]): Said =>
-  rows.map((row) => row.map((v) => Math.min(Number(v), 2 ** 53)));
+  rows.map(([id, ...places]) => [id!, ...places.map((v) => Math.min(Number(v), 2 ** 53))]);
 
 /** A value of the metadata as JSON, with what is unknown in its place and nothing `undefined`. */
 function plain(value: unknown): Said {

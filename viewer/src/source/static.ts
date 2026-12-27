@@ -6,7 +6,7 @@ import {
   checkChunk, chunksOf, indexSpan, needApart, readEntries, readIndex, readSectionTable, readValues,
   type ArrayEntry, type Entries, type Values,
 } from "../format/arrays.ts";
-import { EgmapError, inflate, need, needPackedFits, type Span } from "../format/bytes.ts";
+import { EgmapError, inflate, need, needPackedFits, VersionError, type Span } from "../format/bytes.ts";
 import {
   find, HEAD_BYTES, isTile, leafSpan, readHeader, readLeaf, readRoot, tileId, type Header, type Place,
 } from "../format/directory.ts";
@@ -126,7 +126,7 @@ class StaticMap implements Source {
         checkTile(tile, z, x, y, this.about);
         return { tile, bytes: payload.length };
       } catch (e) {
-        throw e instanceof EgmapError ? new EgmapError(`${what}: ${e.message}`) : e;
+        throw e instanceof EgmapError && !(e instanceof VersionError) ? new EgmapError(`${what}: ${e.message}`) : e;
       }
     }, signal);
     return tile;
