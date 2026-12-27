@@ -297,6 +297,14 @@ pub enum TextError {
     /// There is no header and no row: no byte, or nothing after the comments, which may be
     /// what was meant as rows.
     Empty(Comments),
+    /// The first line after the head is longer than all that is looked at, so that it says
+    /// neither the columns nor how many there are.
+    FirstLineTooLong {
+        /// The line, from 1.
+        line: u64,
+        /// The bytes that are looked at.
+        limit: usize,
+    },
     /// Fewer than 1 in 10 of the first rows, of 10 at the least, are valid
     /// ([`Summary::rows`] and [`Summary::invalid_rows`] are of these alone): it is no table
     /// of edges, or the columns asked for are not what they were asked as.
@@ -357,6 +365,9 @@ impl fmt::Display for TextError {
             } => write!(f, "the {compression} data is damaged ({reason})"),
             Self::Format(format) => write!(f, "{format}"),
             Self::Empty(_) => f.write_str("it is empty: there is no header and no row to read"),
+            Self::FirstLineTooLong { line, limit } => {
+                write!(f, "line {line}, its first, is longer than {limit} bytes")
+            }
             Self::NotATable(first) => write!(
                 f,
                 "it does not look like a table of edges: {} of its first {} lines are not valid \

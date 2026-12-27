@@ -118,7 +118,10 @@ counted (§ 2.8); `comments=False` / `--no-comments` reads them as rows.
 
 **The fields of a line** are separated by the first of tab, comma, semicolon and `|` that
 gives the first line at least two fields and more than half of the first lines as many; else
-by runs of blanks, and then those at the ends of a line are no field. Every row has as many
+by runs of blanks, and then those at the ends of a line are no field. Where blanks would leave
+the first line one field, more than half of the first lines need only two fields or more, as
+those of a list of neighbours have (`a,b,c`, `b,c`): its rows are then of different lengths,
+and refused for that. Every row has as many
 fields as the header, or without one as the first row. A field between two quotes is what is
 between them, with `""` for a quote and any separator. In a file separated by commas,
 semicolons or `|`, a quote that starts a field and does not end it makes the row one that
@@ -154,9 +157,12 @@ with `skip_invalid=True`:
 - one of another format, told by its first bytes, after decompression by gzip or zstd: a zip,
   7z or tar archive, bzip2, xz, an Excel workbook, an SQLite database, an Arrow file, UTF-16,
   GML, GraphML, GEXF, JSON (a `{` before `"` or `}`, or a `[` before a value: `[deleted]` is a
-  name), Matrix Market (`%%MatrixMarket`, in any case; #85), whose line of sizes would be an
-  edge, and any other with a zero byte in what is looked at;
+  name), Matrix Market (`%%MatrixMarket`, in any case; #85) and DIMACS (a first line
+  `p WORD N M` with two whole numbers, after lines whose first word is `c`), whose line of
+  sizes would be an edge, and any other with a zero byte in what is looked at;
 - one whose lines end with `\r` alone;
+- one whose header, or first row, is longer than what is looked at for the columns (2 MiB). A
+  comment may have any length; any other line above 1 MiB is a row that cannot be read;
 - one without a header or a row: no byte, or comments alone. A header alone is an empty graph.
   The only line of a file is a header when it holds a name that a header has (`from`, `to`,
   `source`, `target`, `src`, `dst`, `weight`, `time`) or one that was asked for;

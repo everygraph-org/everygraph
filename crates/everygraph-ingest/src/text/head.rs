@@ -3,7 +3,7 @@
 //! The head of a text: the lines before its header or its first row.
 
 use super::format::konect;
-use super::parse::{EXCERPT, each_field, is_empty};
+use super::parse::{EXCERPT, each_field, is_blank, is_empty};
 use super::{Comments, Delimiter, Direction, find};
 
 /// The delimiters that a text is looked at for, in order; blanks are the last.
@@ -17,6 +17,10 @@ pub(super) struct Head {
     comments: bool,
     /// The separator that was asked for.
     asked: Option<Option<u8>>,
+    /// Whether the start of the text is inside a comment, longer than all that is looked at.
+    within: bool,
+    /// Whether a comment has no end but has a `\r` in it: the lines of the text end so.
+    pub(super) carriage_returns: bool,
     /// Lines passed over, comments and empty ones.
     pub(super) lines: u64,
     /// Those that are comments.
@@ -42,24 +46,30 @@ impl Head {
     }
 
     /// Passes over the comments and the empty lines at the start of `text`, whose last line
-    /// may go on unless `complete`. Returns the bytes of the lines passed over.
-    pub(super) fn pass(&mut self, text: &[u8], complete: bool) -> usize {
+    /// may go on unless `complete`. Returns the bytes of the lines passed over. When `text`
+    /// is the `most` that is looked at, it passes over the part of a comment that fills it.
+    pub(super) fn pass(&mut self, text: &[u8], complete: bool, most: bool) -> usize {
         let mut at = 0;
         while at < text.len() {
             let rest = &text[at..];
-            let next = match find(b'\n', rest) {
+            let end = find(b'\n', rest);
+            let start = rest.iter().find(|&&b| !is_blank(b));
+            let comment = self.comments && matches!(start, Some(b'#' | b'%'));
+            let next = match end {
                 Some(k) => k + 1,
-                None if complete => rest.len(),
+                None if complete || self.within || most && at == 0 && comment => rest.len(),
                 None => return at,
             };
             let line = rest[..next].trim_ascii_end();
-            if !is_empty(line, None) {
-                if !self.comments || !matches!(line.trim_ascii_start()[0], b'#' | b'%') {
+            if !self.within && !is_empty(line, None) {
+                if !comment {
                     return at;
                 }
                 self.comment(line);
+                self.carriage_returns = end.is_none() && line.contains(&b'\r');
             }
-            self.lines += 1;
+            self.within = end.is_none() && !complete;
+            self.lines += u64::from(!self.within);
             at += next;
         }
         at

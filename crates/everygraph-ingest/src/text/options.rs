@@ -10,8 +10,10 @@ use super::{Batch, Remarks, TextReader};
 /// How fields are separated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Delimiter {
-    /// Detect it from the first lines: tab, comma, semicolon or `|` if one of them
-    /// appears the same number of times on every line looked at, else whitespace.
+    /// Detect it from the first lines: the first of tab, comma, semicolon and `|` that
+    /// gives the first line two fields or more, and more than half of the lines as many;
+    /// else whitespace. Where whitespace leaves the first line one field, more than half of
+    /// the lines need only two fields or more, as those of a list of neighbours have.
     #[default]
     Auto,
     /// Runs of spaces and tabs (SNAP and most edge lists).

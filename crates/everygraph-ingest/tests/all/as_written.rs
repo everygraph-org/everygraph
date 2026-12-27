@@ -145,6 +145,53 @@ fn comments_longer_than_the_sample_are_passed_over() {
             assert_eq!(problems, [lines + 3, lines + 4]);
         }
     }
+    // One longer than all that is looked at, by more and by less than a step, and the last
+    // line of a text.
+    let tuning = tunings()[0];
+    for length in [65_535, 65_536, 65_537, 65_538, 131_072, 200_000] {
+        let comment = format!("#a,{}", "b".repeat(length - 3));
+        for bytes in [
+            format!("{comment}\n1,2\n1,2\n3\n").into_bytes(),
+            gzip(format!("{comment}\r\n\n# c\n1,2\n1,2\n3\n").as_bytes()),
+        ] {
+            let skip = with(|o| o.on_invalid = OnInvalid::Skip);
+            let (layout, rows, summary) = read_with(&bytes, &skip, tuning).unwrap();
+            assert_eq!((layout.columns, rows.len()), (2, 2), "{length}");
+            assert_eq!(layout.comments.first.unwrap().len(), 160);
+            let line = if summary.remarks.comments == 1 { 4 } else { 6 };
+            assert_eq!(summary.problems[0].line, line, "{length}");
+        }
+        let alone = read_with(comment.as_bytes(), &TextOptions::default(), tuning);
+        assert_eq!(
+            alone.unwrap_err(),
+            "it is empty: there is no header and no row to read"
+        );
+    }
+}
+
+/// A first line after the head that is longer than all that is looked at says neither the
+/// columns nor how many there are: the text is refused, also when invalid rows are left out.
+#[test]
+fn a_first_row_longer_than_the_sample_is_refused() {
+    for on_invalid in [OnInvalid::Refuse, OnInvalid::Skip] {
+        for (length, refused) in [(65_535, false), (65_536, true), (300_000, true)] {
+            let text = format!("# a\n\n1,{}\n1,2\n3,4\n", "2".repeat(length - 2));
+            for bytes in [text.clone().into_bytes(), gzip(text.as_bytes())] {
+                let options = with(|o| o.on_invalid = on_invalid);
+                let opened = open_tuned(MemorySource::new(&bytes[..]), &options, tunings()[0]);
+                match opened {
+                    Ok(_) => assert!(!refused, "{length}"),
+                    Err(e) => {
+                        assert!(refused, "{length}: {e}");
+                        assert_eq!(
+                            e.to_string(),
+                            "line 3, its first, is longer than 65535 bytes"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A comment may be a row when it has the fields of the first row and no blank after its
@@ -262,6 +309,16 @@ fn a_row_of_another_length_than_the_first_is_invalid() {
             &[(2, first(2, 4)), (3, first(3, 4)), (4, first(2, 4))][..],
         ),
         ("0 1\n0 2 3\n", &["#0>#1"], &[(2, first(3, 2))]),
+        (
+            "0,1,2,3\n1,2\n2,3,4\n3,4\n",
+            &["#0>#1"],
+            &[(2, first(2, 4)), (3, first(3, 4)), (4, first(2, 4))],
+        ),
+        (
+            "a;b;c\nb;c\nc;d;e;f\n",
+            &["a>b"],
+            &[(2, first(2, 3)), (3, first(4, 3))],
+        ),
         (
             " 0 1 \t\n 0   2  \n5 6\n",
             &["#0>#1", "#0>#2", "#5>#6"],
@@ -749,7 +806,7 @@ fn a_file_of_another_format_is_refused_by_its_name() {
         (b"\xFD7zXZ\0\0\x04".to_vec(), Format::Xz),
         (b"SQLite format 3\0\x10\0".to_vec(), Format::Sqlite),
         (b"ARROW1\0\0\xFF\xFF".to_vec(), Format::Arrow),
-        (b"FEA1\0\0".to_vec(), Format::Arrow),
+        (b"FEA1\0\0\0\0\x01".to_vec(), Format::Arrow),
         (utf16, Format::Utf16),
         (swapped, Format::Utf16),
         (b"\xFF\xFE\0\x001\0\0\0".to_vec(), Format::Binary),
@@ -775,6 +832,16 @@ fn a_file_of_another_format_is_refused_by_its_name() {
         (b"<gexf version=\"1.3\">\n".to_vec(), Format::Gexf),
         (b"from,to\r1,2\r3,4\r".to_vec(), Format::CarriageReturns),
         (b"from,to\r1,2".to_vec(), Format::CarriageReturns),
+        (
+            b"# Directed graph\r1 2\r2 3\r".to_vec(),
+            Format::CarriageReturns,
+        ),
+        (b"# a\n# b\r1 2".to_vec(), Format::CarriageReturns),
+        (b"p sp 3 2\na 1 2 5\n".to_vec(), Format::Dimacs),
+        (
+            b"c 9th challenge\r\nc\n\n p  edge 5 4 \r\ne 1 2\n".to_vec(),
+            Format::Dimacs,
+        ),
     ] {
         for options in [
             TextOptions::default(),
@@ -797,6 +864,17 @@ fn a_file_of_another_format_is_refused_by_its_name() {
         "7z,rar\n",
         "<a>,<b>\n",
         "ustar,1\n",
+        &format!("{},ustar\n", "x".repeat(256)),
+        "FEA1,BRCA1\nBRCA1,TP53\n",
+        "ARROW1 b\nb c\n",
+        "graph [deleted]\n[deleted] a\n",
+        "graph[1],a\n",
+        "# a\rb\n1 2\n",
+        "p sp 3\n",
+        "p 1 3 2\n",
+        "p q 3 2.5\n",
+        "p,q,3,2\n",
+        "c a\np q\n",
         "1,2\r",
     ] {
         open(text.as_bytes(), &TextOptions::default()).unwrap();

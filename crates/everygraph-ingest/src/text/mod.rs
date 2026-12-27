@@ -242,10 +242,11 @@ impl<S: ByteSource + Sync> TextReader<S> {
     ///
     /// [`TextError::Read`] or [`TextError::Damaged`] if the first bytes cannot be read,
     /// [`TextError::Budget`] when `memory` does not hold the sample or what the source is
-    /// decompressed through; [`TextError::Format`], [`TextError::Empty`] or
-    /// [`TextError::NotATable`] for a file that is no table of edges;
-    /// [`TextError::UnknownColumn`], [`TextError::NoHeader`] or
-    /// [`TextError::BeyondColumns`] if a column asked for does not exist; and
+    /// decompressed through; [`TextError::Format`], [`TextError::Empty`],
+    /// [`TextError::FirstLineTooLong`] or [`TextError::NotATable`] for a file that is no
+    /// table of edges; [`TextError::UnknownColumn`], [`TextError::NoHeader`] or
+    /// [`TextError::BeyondColumns`] if a column asked for does not exist, and
+    /// [`TextError::SameColumn`] if one is asked for as both ends; and
     /// [`TextError::FractionOfTime`] or [`TextError::UnitOfDates`] when the times lack their
     /// unit, or take none.
     pub fn open_within(
@@ -312,10 +313,11 @@ impl<S: ByteSource + Sync> TextReader<S> {
         // lines.
         let most = SAMPLE.max(2 * tuning.max_line);
         loop {
-            let passed = head.pass(&sample[..sample.len().min(want)], complete);
+            let looked_at = &sample[..sample.len().min(want)];
+            let passed = head.pass(looked_at, complete, want == most);
             drop_first(&mut sample, passed);
             start += widen(passed);
-            if complete {
+            if complete || head.carriage_returns {
                 break;
             }
             if passed == 0 {

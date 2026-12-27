@@ -175,7 +175,7 @@ fn longest_line(text: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
-const fn is_blank(b: u8) -> bool {
+pub(super) const fn is_blank(b: u8) -> bool {
     b == b' ' || b == b'\t'
 }
 

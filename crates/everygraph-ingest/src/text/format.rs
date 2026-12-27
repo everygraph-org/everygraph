@@ -37,6 +37,8 @@ pub enum Format {
     Gexf,
     /// JSON, or lines of JSON.
     Json,
+    /// DIMACS, whose line of sizes would be read as an edge.
+    Dimacs,
     /// Matrix Market, whose line of sizes would be read as an edge.
     MatrixMarket,
     /// The first line declares two kinds of node (KONECT's `% bip`), which both count from
@@ -66,6 +68,7 @@ impl fmt::Display for Format {
             Self::GraphMl => "it is a GraphML file, which is not read yet",
             Self::Gexf => "it is a GEXF file, which is not read yet",
             Self::Json => "it is a JSON file, which is not read yet",
+            Self::Dimacs => "it is a DIMACS file, which is not read yet",
             Self::MatrixMarket => "it is a Matrix Market file, which is not read yet",
             Self::TwoKinds => "its first line, % bip, declares two kinds of node",
             Self::CarriageReturns => "its lines end with \\r, which is not read",
@@ -86,8 +89,9 @@ pub(super) fn of(start: &[u8]) -> Option<Format> {
         (b"7z\xBC\xAF\x27\x1C", Format::SevenZip),
         (b"\xFD7zXZ\0", Format::Xz),
         (b"SQLite format 3\0", Format::Sqlite),
-        (b"ARROW1", Format::Arrow),
-        (b"FEA1", Format::Arrow),
+        // Zeros pad its magic, whose letters may start a name.
+        (b"ARROW1\0\0", Format::Arrow),
+        (b"FEA1\0\0\0\0", Format::Arrow),
         // UTF-32 starts as UTF-16 does: it is not text that a way for UTF-16 helps.
         (b"\xFF\xFE\0\0", Format::Binary),
         (b"\xFF\xFE", Format::Utf16),
@@ -99,7 +103,8 @@ pub(super) fn of(start: &[u8]) -> Option<Format> {
     if bzip2(start) {
         return Some(Format::Bzip2);
     }
-    if start.get(257..262) == Some(b"ustar") {
+    let magic = start.get(257..).unwrap_or_default();
+    if magic.starts_with(b"ustar\0") || magic.starts_with(b"ustar  \0") {
         return Some(Format::Tar);
     }
     let text = start.strip_prefix(BOM).unwrap_or(start).trim_ascii_start();
@@ -120,6 +125,8 @@ pub(super) fn of(start: &[u8]) -> Option<Format> {
         Some(Format::Gexf)
     } else if matrix_market(text) {
         Some(Format::MatrixMarket)
+    } else if dimacs(text) {
+        Some(Format::Dimacs)
     } else {
         gml(text).then_some(Format::Gml)
     }
@@ -178,6 +185,25 @@ fn matrix_market(text: &[u8]) -> bool {
     words(first_line(text)).next().is_some_and(banner)
 }
 
+/// Whether `text` is of a DIMACS challenge: after comments, which start with the word `c`,
+/// `p WORD N M`, the problem and its sizes.
+fn dimacs(text: &[u8]) -> bool {
+    let mut lines = text.split(|&b| b == b'\n').map(words);
+    let first = lines.find_map(|mut line| {
+        let word = line.next().filter(|word| *word != b"c")?;
+        Some([
+            Some(word),
+            line.next(),
+            line.next(),
+            line.next(),
+            line.next(),
+        ])
+    });
+    let number = |word: &[u8]| word.iter().all(u8::is_ascii_digit);
+    matches!(first, Some([Some(b"p"), Some(problem), Some(nodes), Some(edges), None])
+        if !number(problem) && number(nodes) && number(edges))
+}
+
 /// Whether `text` is GML: after comments, and the lines that name its maker and version,
 /// `graph` and a bracket.
 fn gml(text: &[u8]) -> bool {
@@ -190,8 +216,8 @@ fn gml(text: &[u8]) -> bool {
         })
         .flat_map(words);
     match words.next() {
-        Some(b"graph") => words.next().is_some_and(|word| word[0] == b'['),
-        word => word.is_some_and(|word| word.starts_with(b"graph[")),
+        Some(b"graph") => words.next() == Some(b"["),
+        word => word == Some(b"graph["),
     }
 }
 

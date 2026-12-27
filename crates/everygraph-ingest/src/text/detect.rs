@@ -66,6 +66,9 @@ pub(super) fn detect(
     options: &TextOptions,
     hold: &mut dyn FnMut(u64) -> Result<(), TextError>,
 ) -> Result<Detected, TextError> {
+    if head.carriage_returns {
+        return Err(TextError::Format(Format::CarriageReturns));
+    }
     if sample.is_empty() {
         return Err(TextError::Empty(head.comments(None, None)));
     }
@@ -74,6 +77,12 @@ pub(super) fn detect(
         return Err(TextError::Format(Format::CarriageReturns));
     }
     let whole = whole_lines(sample, complete);
+    if whole.is_empty() {
+        return Err(TextError::FirstLineTooLong {
+            line: head.lines + 1,
+            limit: sample.len() - 1,
+        });
+    }
     // The lines that hold a header or a row, and where the one after each starts.
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(ROWS + 1);
     let mut ends = Vec::with_capacity(ROWS + 1);
@@ -349,15 +358,20 @@ fn names(
 }
 
 /// The first of tab, comma, semicolon and `|` that gives the first line that is not
-/// malformed two fields or more, and more than half of the lines as many; else blanks
-/// (`None`). Not all of them: a malformed row must be reported, not change the delimiter.
+/// malformed two fields or more, and more than half of the lines as many. Not all of them: a
+/// malformed row must be reported, not change the delimiter. Else blanks (`None`), unless
+/// they give that line one field: then the first delimiter that gives it and more than half
+/// of the lines two fields or more, whatever their numbers, as in a list of neighbours.
 fn guess_delimiter(lines: &[Line<'_>]) -> Option<u8> {
-    DELIMITERS.into_iter().flatten().find(|&d| {
-        let counts = lines.iter().filter_map(|(_, line)| count(line, Some(d)));
-        counts.clone().next().is_some_and(|first| {
-            first > 1 && 2 * counts.filter(|&c| c == first).count() > lines.len()
-        })
-    })
+    let counts = |d| lines.iter().filter_map(move |(_, line)| count(line, d));
+    let first = |d| counts(d).next().unwrap_or(0);
+    let most = |d, such: &dyn Fn(usize) -> bool| {
+        first(d) > 1 && 2 * counts(d).filter(|&c| such(c)).count() > lines.len()
+    };
+    let mut marks = DELIMITERS.into_iter().filter(Option::is_some);
+    (marks.clone().find(|&d| most(d, &|c| c == first(d))))
+        .or_else(|| marks.find(|&d| first(None) == 1 && most(d, &|c| c > 1)))
+        .flatten()
 }
 
 /// Whether the first of `lines` is a header, as [`Header::Auto`] says; `only` when it is the
