@@ -306,7 +306,8 @@ impl Regions {
     /// The place in `leaves` of the leaf that holds map position `p`.
     pub(super) fn leaf_at(&self, p: usize) -> usize {
         let from = self.near[p / NEAR] as usize;
-        let last = (from + NEAR).min(self.leaves.len());
+        let next = self.near.get(p / NEAR + 1);
+        let last = next.map_or(self.leaves.len(), |&leaf| leaf as usize + 1);
         let after = |&g: &u32| self.first[g as usize] as usize <= p;
         from + whole(&self.leaves)[from..last].partition_point(after) - 1
     }

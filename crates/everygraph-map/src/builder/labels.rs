@@ -7,14 +7,19 @@
 //! and go one by one. The nodes go in waves: the threads drop those whose box overlaps one that
 //! is there, and what is left goes one by one. So the labels are those of one thread.
 //!
+//! Two names that overlap at one quarter do so until one at which they are apart, and from then
+//! on they do not. So a node whose box overlaps other names is looked at again only when all
+//! these are apart from it.
+//!
 //! The boxes that are on are found by the point that they hang on, in a table of cells that a
 //! hash of the cell's place finds. An entity is in one cell: a search visits every cell in which
-//! the point of an overlapping box may be.
+//! the point of an overlapping box may be. The point of a name does not move with the zoom, so
+//! the table of the names serves the four quarters of one.
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 
-use everygraph_core::{Memory, NodeArray, index, par};
+use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, index, par, widen};
 
 use super::frame::{Places, Regions, id};
 use super::links::Degrees;
@@ -25,7 +30,7 @@ use super::{BuildError, Name, Stop, go_on};
 use crate::array::{array, whole, whole_mut};
 use crate::egmap::geometry::{Disc, LAST_QUARTER, NEVER, pixels};
 use crate::egmap::members::{MOST, NONE};
-use crate::egmap::{CLOSER, MAX_ZOOM, Region, RegionKind};
+use crate::egmap::{CLOSER, Region, RegionKind};
 
 /// The height of a line, the space above a label at the top of a disc, and the least radius of
 /// a region that has one there, in pixels.
@@ -33,7 +38,7 @@ const LINE: f64 = 14.0;
 const ABOVE: f64 = 6.0;
 const TOP: f64 = 60.0;
 /// Nodes that a wave looks at, and those of a task.
-const WAVE: usize = 1 << 17;
+const WAVE: usize = 1 << 16;
 const TASK: NonZeroUsize = NonZeroUsize::new(1 << 10).expect("not zero");
 /// Nodes of a block whose order is found together, and the classes of the degrees of one depth.
 pub(super) const BLOCK: usize = 1 << 16;
@@ -42,8 +47,10 @@ pub(super) const CLASSES: usize = u64::BITS as usize + 1;
 const END: u32 = u32::MAX;
 /// The quarter of what is never on.
 const OFF: u8 = u8::MAX;
-/// Of a node whose name is not on, more than the first zoom that draws it.
+/// Of a node whose name is not on, more than the next quarter at which it may be.
 const WAITS: u8 = 128;
+/// More than the rounding of a place in the largest map, in pixels.
+const ROUNDING: f64 = 1.0 / 1024.0;
 
 /// The label of a region.
 #[derive(Clone, Copy, Debug)]
@@ -72,13 +79,13 @@ pub(super) struct Labels {
     pub(super) regions: NodeArray<Label>,
     /// The first quarter of the name of each node, by map position; [`WAITS`] or more for one
     /// that is not on.
-    nodes: NodeArray<u8>,
+    nodes: NodeArray<AtomicU8>,
 }
 
 impl Labels {
     /// The first quarter at which the name of the node at map position `p` is on the map.
     pub(super) fn node(&self, p: usize) -> Option<u8> {
-        Some(self.nodes[p]).filter(|&q| q < WAITS)
+        Some(self.nodes[p].load(Relaxed)).filter(|&q| q < WAITS)
     }
 }
 
@@ -153,12 +160,16 @@ fn overlap(a: Rect, b: Rect) -> bool {
 
 /// Entities by the cell of the point that their box hangs on: the middle of its upper side.
 struct Cells {
+    /// The first entity of the cells of each slot, in the first `slots`.
     first: NodeArray<AtomicU32>,
+    slots: usize,
     /// The next entity in the cell of each.
     next: NodeArray<AtomicU32>,
     /// Half the width of the widest box, and the height of the highest.
     half: f64,
     height: f64,
+    /// A length in the pixels of the cells, for one in those of this quarter.
+    scale: f64,
 }
 
 impl Cells {
@@ -166,9 +177,11 @@ impl Cells {
         let len = Self::len(entities);
         Ok(Self {
             first: array(memory, "map labels", len, |_| AtomicU32::new(END))?,
+            slots: len,
             next: array(memory, "map labels", entities, |_| AtomicU32::new(END))?,
-            half: half.max(1.0),
-            height,
+            half: half.max(1.0) + ROUNDING,
+            height: height + ROUNDING,
+            scale: 1.0,
         })
     }
 
@@ -177,16 +190,19 @@ impl Cells {
         (entities / 4).max(64).next_power_of_two()
     }
 
-    fn clear(&mut self) {
-        par::for_each_chunk_mut(whole_mut(&mut self.first), TASK, |_, chunk| {
+    /// Takes all out, for `entities` more.
+    fn clear(&mut self, entities: usize) {
+        self.slots = Self::len(entities);
+        let slots = &mut whole_mut(&mut self.first)[..self.slots];
+        par::for_each_chunk_mut(slots, TASK, |_, chunk| {
             chunk.iter_mut().for_each(|c| *c.get_mut() = END);
         });
     }
 
-    /// The cell of a point: twice as wide as half the widest box, and as high as the highest.
+    /// The cell of a point: as wide as the widest box, and as high as the highest.
     fn cell(&self, x: f64, y: f64) -> (i64, i64) {
         #[allow(clippy::cast_possible_truncation)]
-        let of = |v: f64, size: f64| (v / size).floor() as i64;
+        let of = |v: f64, size: f64| (v * self.scale / size).floor() as i64;
         (of(x, 2.0 * self.half), of(y, self.height))
     }
 
@@ -194,7 +210,7 @@ impl Cells {
         let mixed = (x.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64.cast_signed()) ^ y)
             .wrapping_mul(0xD6E8_FEB8_6659_FD93_u64.cast_signed())
             .cast_unsigned();
-        index(mixed >> 32) & (self.first.len() - 1)
+        index(mixed >> 32) & (self.slots - 1)
     }
 
     /// Adds `entity`, whose box is `rect`. Threads may add at once.
@@ -220,7 +236,7 @@ impl Cells {
 
     /// Whether the box, given by `of`, of an entity that is here overlaps `rect`; `of` gives
     /// `None` for one that does not count.
-    fn any(&self, rect: Rect, of: impl Fn(usize) -> Option<Rect>) -> bool {
+    fn any(&self, rect: Rect, mut of: impl FnMut(usize) -> Option<Rect>) -> bool {
         let (left, top) = self.cell(rect[0] - self.half, rect[2] - self.height);
         let (right, bottom) = self.cell(rect[1] + self.half, rect[3]);
         for x in left..=right {
@@ -236,6 +252,25 @@ impl Cells {
         }
         false
     }
+}
+
+/// The bytes of a wave of a map of `nodes` nodes and `regions` regions: the boxes of its nodes
+/// and their cells, and its entities, twice.
+pub(super) fn wave_bytes(nodes: usize, regions: usize) -> u64 {
+    let [nodes, all] = [nodes, nodes.max(regions)].map(|len| len.min(WAVE));
+    let of_nodes = nodes * (size_of::<Rect>() + 4) + 4 * Cells::len(nodes);
+    widen(of_nodes) + entity_bytes(all)
+}
+
+fn entity_bytes(entities: usize) -> u64 {
+    widen(2 * size_of::<u32>() * entities.min(WAVE))
+}
+
+/// The nodes of a wave whose boxes overlap none of those before the wave.
+struct Wave {
+    boxes: NodeArray<Rect>,
+    /// The places in it of those that have their name.
+    cells: Cells,
 }
 
 /// The lines that a region may have.
@@ -269,6 +304,12 @@ fn half(width: u16) -> f64 {
     f64::from(width) / f64::from(2 * PARTS)
 }
 
+/// The box at quarter `q` of a name that hangs on a point.
+fn name([x, y, half]: [f64; 3], q: u8) -> Rect {
+    let [x, y] = [x, y].map(|d| pixels(d, q));
+    [x - half, x + half, y, y + LINE]
+}
+
 impl Choice<'_> {
     /// The box of `lines` lines of region `g` and its count, at the top or the centre of its
     /// disc, if it fits there.
@@ -297,38 +338,73 @@ impl Choice<'_> {
             .flatten()
     }
 
-    /// The box of the name of the node at map position `p`.
-    fn node(&self, p: usize) -> Rect {
-        let content = self.content;
-        let leaf = content.regions.home(p);
-        let ([x, y], r) = (content.places.centres[p], content.places.radius[leaf]);
-        let below = f64::from(y) + f64::from(r);
-        let [x, y] = [x.into(), below].map(|d| pixels(d, self.q));
-        let half = half(self.names[p]);
-        [x - half, x + half, y, y + LINE]
+    /// The lowest point of the node at map position `p`, and half the width of its name.
+    fn below(&self, p: usize) -> [f64; 3] {
+        let places = self.content.places;
+        let [x, y] = places.centres[p].map(f64::from);
+        let r = places.radius[self.content.regions.home(p)];
+        [x, y + f64::from(r), half(self.names[p])]
     }
 
-    /// Whether `rect`, a box of region `own`, or of a node for `None`, overlaps no other.
-    fn free(&self, rect: Rect, own: Option<usize>) -> bool {
-        let of = |g| if Some(g) == own { None } else { self.region(g) };
-        !self.of_regions.any(rect, of) && !self.of_nodes.any(rect, |p| Some(self.node(p)))
+    /// The box of the name of the node at map position `p`.
+    fn node(&self, p: usize) -> Rect {
+        name(self.below(p), self.q)
+    }
+
+    /// The same, for one that is over or under `rect`; its height on the map takes longer to
+    /// find.
+    fn node_near(&self, p: usize, rect: Rect) -> Option<Rect> {
+        let (x, half) = (self.content.places.centres[p][0], half(self.names[p]));
+        let x = pixels(x.into(), self.q);
+        (x - half < rect[1] && rect[0] < x + half).then(|| self.node(p))
+    }
+
+    /// Whether `rect`, a box of region `own`, overlaps no other.
+    fn free(&self, rect: Rect, own: usize) -> bool {
+        let of = |g| (g != own).then(|| self.region(g)).flatten();
+        !self.of_regions.any(rect, of) && !self.of_nodes.any(rect, |p| self.node_near(p, rect))
+    }
+
+    /// The first quarter from this one on at which the box of the name of the node at map
+    /// position `p` may overlap none: this one, when it does not now.
+    fn free_from(&self, p: usize) -> u8 {
+        let (own, mut from) = (self.below(p), self.q);
+        let rect = name(own, self.q);
+        self.of_nodes.any(rect, |other| {
+            if self
+                .node_near(other, rect)
+                .is_some_and(|o| overlap(rect, o))
+            {
+                let other = self.below(other);
+                let apart = |q: &u8| !overlap(name(own, *q), name(other, *q));
+                let apart = (from.max(self.q + 1)..=LAST_QUARTER).find(apart);
+                from = apart.unwrap_or(LAST_QUARTER + 1);
+            }
+            None
+        });
+        let region = || self.of_regions.any(rect, |g| self.region(g));
+        from + u8::from(from == self.q && region())
     }
 
     /// The boxes of the labels that stay on at this quarter.
     fn stay(&mut self) {
-        self.of_regions.clear();
-        self.of_nodes.clear();
-        for g in 1..self.lines.len() {
-            if let Some(rect) = self.region(g) {
-                self.of_regions.add(g, rect);
-            }
-        }
-        let names = whole(&self.labels.nodes);
-        par::for_each_range(names.len(), TASK, |range| {
-            for p in range.filter(|&p| names[p] < WAITS) {
-                self.of_nodes.add(p, self.node(p));
+        self.of_regions.clear(self.lines.len());
+        par::for_each_range(self.lines.len(), TASK, |range| {
+            for g in range {
+                if let Some(rect) = self.region(g) {
+                    self.of_regions.add(g, rect);
+                }
             }
         });
+        self.of_nodes.scale = pixels(1.0, self.q / 4 * 4) / pixels(1.0, self.q);
+        if self.q.is_multiple_of(4) {
+            self.of_nodes.clear(self.names.len());
+            par::for_each_range(self.names.len(), TASK, |range| {
+                for p in range.filter(|&p| self.labels.node(p).is_some()) {
+                    self.of_nodes.add(p, self.node(p));
+                }
+            });
+        }
     }
 
     /// Whether region `g` may have its label at the top at this quarter.
@@ -339,11 +415,27 @@ impl Choice<'_> {
 
     /// Whether `lines` lines of region `g` fit, and overlap no label.
     fn fits(&self, g: usize, lines: usize, top: bool) -> bool {
-        self.boxed(g, lines, top)
-            .is_some_and(|r| self.free(r, Some(g)))
+        self.boxed(g, lines, top).is_some_and(|r| self.free(r, g))
     }
 
-    /// Rule 2: the label of region `g`, if it has one, goes to the top, and gets more lines.
+    /// Those of the regions `order` for which `may`, which asks for no other region, is true.
+    fn some(&self, order: &[u32], may: impl Fn(&Self, usize) -> bool + Sync) -> Vec<u32> {
+        let of = |r: std::ops::Range<usize>| {
+            let some = order[r].iter().copied();
+            some.filter(|&g| may(self, g as usize)).collect::<Vec<_>>()
+        };
+        par::map_ranges(order.len(), TASK, of).concat()
+    }
+
+    /// Whether region `g` has a label that may go to the top or get a line.
+    fn grows(&self, g: usize) -> bool {
+        let (label, own) = (&self.labels.regions[g], &self.lines[g]);
+        let on = label.lines().len();
+        let more = on < own.len.into() && self.q <= self.last;
+        on > 0 && self.q < own.end && (more || label.top == OFF && self.tops(g))
+    }
+
+    /// Rule 2: the label of region `g` goes to the top, and gets more lines.
     fn grow(&mut self, g: usize) {
         let Some(before) = self.region(g) else {
             return;
@@ -363,13 +455,17 @@ impl Choice<'_> {
         self.set(g, label);
     }
 
-    /// Rule 3: a label for region `g`, if it has none and may have one.
+    /// Whether region `g` has no label, and room for one.
+    fn starts(&self, g: usize) -> bool {
+        let may = 4 * self.content.shown.region[g]..self.lines[g].end.min(self.last + 1);
+        self.labels.regions[g].lines().is_empty()
+            && may.contains(&self.q)
+            && (self.boxed(g, 1, false).is_some() || self.boxed(g, 1, true).is_some())
+    }
+
+    /// Rule 3: a label for region `g`.
     fn start(&mut self, g: usize) {
         let mut label = self.labels.regions[g];
-        let may = 4 * self.content.shown.region[g]..self.lines[g].end.min(self.last + 1);
-        if !label.lines().is_empty() || !may.contains(&self.q) {
-            return;
-        }
         let all = 1..=usize::from(self.lines[g].len);
         let tops = all
             .clone()
@@ -384,6 +480,42 @@ impl Choice<'_> {
             }
             self.set(g, label);
         }
+    }
+
+    /// Rule 3 for the nodes at the map positions `nodes`, in their order.
+    fn names(&self, nodes: &[u32], wave: &mut Wave) {
+        let state = |p: u32| &self.labels.nodes[p as usize];
+        let free = par::map_ranges(nodes.len(), TASK, |r| {
+            let some = nodes[r].iter().copied().filter(|&p| {
+                if !(WAITS..=WAITS + self.q).contains(&state(p).load(Relaxed)) {
+                    return false;
+                }
+                let from = self.free_from(p as usize);
+                state(p).store(WAITS + from, Relaxed);
+                from == self.q
+            });
+            some.collect::<Vec<u32>>()
+        });
+        let free = free.concat();
+        let boxes = &mut whole_mut(&mut wave.boxes)[..free.len()];
+        par::for_each_chunk_mut(boxes, TASK, |first, chunk| {
+            for (rect, &p) in chunk.iter_mut().zip(&free[first..]) {
+                *rect = self.node(p as usize);
+            }
+        });
+        // Of these, each that overlaps none of those before it.
+        wave.cells.clear(free.len());
+        for (i, (&p, &rect)) in free.iter().zip(&*boxes).enumerate() {
+            if !wave.cells.any(rect, |other| Some(boxes[other])) {
+                state(p).store(self.q, Relaxed);
+                wave.cells.add(i, rect);
+            }
+        }
+        par::for_each_range(free.len(), TASK, |range| {
+            for i in range.filter(|&i| state(free[i]).load(Relaxed) < WAITS) {
+                self.of_nodes.add(free[i] as usize, boxes[i]);
+            }
+        });
     }
 
     fn set(&mut self, g: usize, label: Label) {
@@ -423,11 +555,12 @@ pub(super) fn labels(content: &Content<'_>, memory: &Memory) -> Result<Labels, B
             top: OFF,
         })?,
         nodes: {
-            let mut quarters = array(memory, "map labels", names.len(), |_| 0_u8)?;
+            let mut quarters = array(memory, "map labels", names.len(), |_| AtomicU8::new(OFF))?;
             par::for_each_chunk_mut(whole_mut(&mut quarters), TASK, |first, chunk| {
                 let homes = regions.homes(first..first + chunk.len());
                 for (quarter, (_, leaf)) in chunk.iter_mut().zip(homes) {
-                    *quarter = WAITS + shown.nodes[leaf];
+                    let zoom = shown.nodes[leaf];
+                    *quarter = AtomicU8::new(if zoom < NEVER { WAITS + 4 * zoom } else { OFF });
                 }
             });
             quarters
@@ -443,32 +576,29 @@ pub(super) fn labels(content: &Content<'_>, memory: &Memory) -> Result<Labels, B
         q: 0,
         last: 4 * shown.deepest + 1,
     };
+    let most = nodes.len().min(WAVE);
+    let found = entity_bytes(nodes.len().max(count_regions));
+    let found = memory.reserve("map labels", MemoryKind::Anonymous, found);
+    let _found = found.map_err(MemoryError::from)?;
+    let mut wave = Wave {
+        boxes: array(memory, "map labels", most, |_| [0.0; 4])?,
+        cells: Cells::new(memory, most, of_nodes, LINE)?,
+    };
     for q in 0..=4 * (shown.deepest + CLOSER) {
         go_on(content.stop)?;
         choice.q = q;
         choice.stay();
-        order.iter().for_each(|&g| choice.grow(g as usize));
-        order.iter().for_each(|&g| choice.start(g as usize));
-        for wave in whole(&nodes).chunks(WAVE) {
+        for regions in whole(&order).chunks(WAVE) {
+            let some = choice.some(regions, Choice::grows);
+            some.into_iter().for_each(|g| choice.grow(g as usize));
+        }
+        for regions in whole(&order).chunks(WAVE) {
+            let some = choice.some(regions, Choice::starts);
+            some.into_iter().for_each(|g| choice.start(g as usize));
+        }
+        for nodes in whole(&nodes).chunks(WAVE) {
             go_on(content.stop)?;
-            let waits = WAITS..=WAITS + (q / 4).min(MAX_ZOOM);
-            let drawn = |p: usize| waits.contains(&choice.labels.nodes[p]);
-            let free = par::map_ranges(wave.len(), TASK, |r| {
-                let some = wave[r].iter().copied().filter(|&p| {
-                    let p = p as usize;
-                    drawn(p) && choice.free(choice.node(p), None)
-                });
-                some.collect::<Vec<u32>>()
-            });
-            let first = free.iter().find_map(|part| part.first()).copied();
-            for p in free.into_iter().flatten() {
-                let rect = choice.node(p as usize);
-                // The first of the wave has only those before the wave around it.
-                if Some(p) == first || !choice.of_nodes.any(rect, |q| Some(choice.node(q))) {
-                    choice.labels.nodes[p as usize] = q;
-                    choice.of_nodes.add(p as usize, rect);
-                }
-            }
+            choice.names(nodes, &mut wave);
         }
     }
     Ok(choice.labels)
@@ -522,7 +652,8 @@ fn lines(content: &Content<'_>, memory: &Memory) -> Result<NodeArray<Lines>, Bui
     Ok(lines)
 }
 
-const _: () = assert!(LAST_QUARTER < WAITS && NEVER < OFF - WAITS && size_of::<Lines>() == 10);
+const _: () =
+    assert!(LAST_QUARTER < WAITS && LAST_QUARTER + 1 < OFF - WAITS && size_of::<Lines>() == 10);
 
 /// The map positions of the nodes in the order of the labels: the smaller depth of the leaf, the
 /// higher degree, the lower id.
