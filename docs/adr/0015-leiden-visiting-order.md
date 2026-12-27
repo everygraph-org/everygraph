@@ -352,18 +352,23 @@ busiest thread: a thread that has no core takes fewer tasks.
   | Graph | 16 threads, time: new / A | B / A | 1 thread, instructions: new / A | B / A |
   |---|---|---|---|---|
   | ego-facebook | 0.97 | 1.21 | 0.94 | 1.29 |
-  | com-youtube | 1.05 | 1.14 | 1.01 | 1.23 |
-  | web-google | 0.97 | 1.16 | 0.97 | 1.16 |
-  | roadnet-ca | 0.99 | 1.02 | 0.97 | 1.08 |
-  | cit-patents | 0.77 | 1.04 | 1.02 | 1.22 |
-  | com-livejournal | 0.88 | 1.08 | 1.04 | 1.30 |
-  | com-orkut | 0.60 | 1.20 | 1.06 | 1.46 |
-  | rmat-20-a570 | 0.85 | 1.37 | 1.19 | 1.75 |
+  | com-youtube | 1.05 | 1.14 | 0.99 | 1.23 |
+  | web-google | 0.97 | 1.16 | 0.96 | 1.16 |
+  | roadnet-ca | 0.99 | 1.02 | 0.96 | 1.08 |
+  | cit-patents | 0.77 | 1.04 | 0.99 | 1.22 |
+  | com-livejournal | 0.88 | 1.08 | 1.01 | 1.30 |
+  | com-orkut | 0.60 | 1.20 | 1.04 | 1.46 |
+  | rmat-20-a570 | 0.85 | 1.37 | 1.10 | 1.75 |
 
-  com-youtube gave 0.99 in another run of 25 pairs. On one thread the user cycles, which the
-  load moves, are between 0.87 and 1.10 of A's on the other graphs, and 1.16 on rmat-20-a570:
-  a row set aside is summed twice, in the worker's table and in the shared array, and one
-  thread gains nothing from it.
+  com-youtube gave 0.99 in another run of 25 pairs. Two things cost instructions on one
+  thread. A row that the count keeps is written twice, encoded and then into the arrays: on
+  rmat-20-a570, a graph with hardly any communities (modularity 0.08), the first two quotient
+  graphs keep 97 and 75 % of the graph's entries, and this takes 6.7 of 30.2 G instructions.
+  A wide row is summed twice, in the worker's table and in the shared array: 6.8 of 150 G on
+  com-orkut, 0.7 on rmat-20-a570. Whole runs of the command line on the stored graphs take
+  between 0.94 and 1.05 of the instructions of before on nine graphs of the validation
+  matrix: 0.99 on rmat-20-a570, and the most on ldbc-graph500-22 (1.05, modularity 0.07) and
+  rmat-20-a450 (1.03, modularity 0.12).
 
 - *`T` is flat from 2^15 keys up,* and slower below on the graphs whose rows are wide (16
   threads, median of 5 to 7 paired ratios against 2^15 keys; "none" was not run):
