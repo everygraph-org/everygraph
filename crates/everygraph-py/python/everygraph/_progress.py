@@ -31,12 +31,16 @@ _ESTIMATES = ("peak_memory_bytes", "scratch_bytes", "output_bytes")
 
 
 def say(text: str) -> None:
-    """Writes `text` on standard error. A program may have none (`pythonw`, a service), or
-    one that is closed or cannot be written: the operation goes on, as after a warning."""
-    if sys.stderr is None:
+    """Writes `text` on standard error, the one place of the package that does. A program
+    may have none (`pythonw`, a service), one that has `write` alone, or one that is closed
+    or cannot be written: the operation goes on, as after a warning."""
+    stream = sys.stderr
+    if stream is None:
         return
     try:
-        print(text, end="", file=sys.stderr, flush=True)
+        stream.write(text)
+        if hasattr(stream, "flush"):
+            stream.flush()
     except (OSError, ValueError):
         pass
 

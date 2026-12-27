@@ -196,14 +196,18 @@ def test_a_phase_of_several_passes_has_no_time_left(validate):
         validate(event, "urn:everygraph:schema:event:1")
 
 
-class Redirector:
-    """What a log takes standard error with: no `isatty`."""
+class Writer:
+    """The least that Python takes as standard error."""
 
     def __init__(self):
         self.text = ""
 
     def write(self, text):
         self.text += text
+
+
+class Redirector(Writer):
+    """What a log takes standard error with: no `isatty`."""
 
     def flush(self):
         pass
@@ -215,7 +219,9 @@ def closed():
     return stream
 
 
-@pytest.mark.parametrize("stream", [lambda: None, Redirector, closed], ids=["none", "redirector", "closed"])
+@pytest.mark.parametrize(
+    "stream", [lambda: None, Writer, Redirector, closed], ids=["none", "writer", "redirector", "closed"]
+)
 def test_a_program_without_a_terminal_gets_its_results(tmp_path, monkeypatch, capsys, stream):
     """A service, `pythonw` or a log redirector; a long operation, which draws its line and
     prints its plan where it can."""
@@ -227,7 +233,7 @@ def test_a_program_without_a_terminal_gets_its_results(tmp_path, monkeypatch, ca
         assert g.pagerank(progress=progress).num_rows == g.num_nodes
         with pytest.raises(eg.EverygraphError):
             g.pagerank(memory=1, progress=progress)
-        if isinstance(sys.stderr, Redirector):
+        if isinstance(sys.stderr, Writer):
             assert ("  machine   " in sys.stderr.text) == (i > 0)
     assert capsys.readouterr().out == ""
 
