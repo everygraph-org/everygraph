@@ -517,22 +517,21 @@ Issues: #1037 (`g.subgraph`), #85 (converters and file formats, with size guards
 
 ```python
 g = eg.open("com-orkut.eg")
-g.explain("communities", memory="6GB")      # look before running: a Plan
-g.communities(memory="6GB")                 # or just try: it is refused first
+g.explain("communities", memory="300MB")    # look before running: a Plan
+g.communities(memory="300MB")               # or just try: it is refused first
 ```
 
 ```text
->>> g.communities(memory="6GB")
+>>> g.communities(memory="300MB")
 Traceback (most recent call last):
   File "<stdin>", line 1, in <module>
-InsufficientBudget: communities() needs 10.1 GB on 16 threads: 5.7 GB for the
-quotient graphs, 3.5 GB for the community tables (16 × 218 MB) and 892 MB for
-the rest; the budget is 6.0 GB.
+InsufficientBudget: communities() needs 4.3 GB on 16 threads: 3.9 GB for the
+quotient graphs, 178 MB for the level state and 199 MB for the rest; the budget
+is 300 MB.
 The edges stay on disk either way.
 
   Ways forward:
-    g.communities(memory="7GB")       the smallest budget that works (1 thread)
-    g.communities(memory="11GB")      the budget for all 16 threads
+    g.communities(memory="4.3GB")     the smallest budget that works
 
 Nothing was changed.
 ```
@@ -542,16 +541,15 @@ every stage with its holders, the regime and the read mode with their reasons, a
 counted passes (the text form of `docs/ux-contract.md` § 3.4).
 
 ```console
-$ everygraph run communities com-orkut.eg --memory 6GB
+$ everygraph run communities com-orkut.eg --memory 300MB
 ✗ Not enough memory for this step.
 
-  communities needs 10.1 GB on 16 threads: 5.7 GB for the quotient graphs, 3.5
-  GB for the community tables (16 × 218 MB) and 892 MB for the rest. The budget
-  is 6.0 GB. The edges stay on disk either way.
+  communities needs 4.3 GB on 16 threads: 3.9 GB for the quotient graphs, 178 MB
+  for the level state and 199 MB for the rest. The budget is 300 MB. The edges
+  stay on disk either way.
 
   Ways forward:
-    --memory 7GB             the smallest budget that works (1 thread)
-    --memory 11GB            the budget for all 16 threads
+    --memory 4.3GB           the smallest budget that works
 
 Nothing was changed.
 $ echo $?

@@ -6,7 +6,7 @@
 - **Amended:** 2026-12-01, by #454 (leiden schedule): the schedule of the
   deterministic mode, chosen from r3 E1 ("Amendment" below); 2026-12-01, by #532
   (#532): refinement in blocks, option B ("Second amendment"
-  below).
+  below); 2026-12-27, by #316: the memory of a run ("Third amendment" below).
 
 ## Context
 
@@ -233,6 +233,144 @@ core do not follow the model.
   (#60, r3 E3).
 - In RAM, B's time is close to today's: medians per cell 0.89–1.04×, per seed 0.71–1.28×
   (paired by seed, loaded machine, exploratory).
+
+## Third amendment (2026-12-27, #316): the memory of a run does not grow with its threads
+
+**Context.** Each worker had a table of its own that grew to the widest row it met. The plan
+could only declare a bound that no graph reaches: 3.5 GB of tables on 16 threads, two
+quotient graphs each as large as the graph, and an upper bound for every other holder; in
+all 3.3 to 13 times what a run held. Friendster was refused on a host where it fits. While a
+table grew, its worker held the old and the new slots and the ledger counted one of the two.
+And a row was one task, at its community's smallest node: on com-orkut at 16 threads the
+busiest thread read 7.5 times the mean of the first quotient graph's entries.
+
+**Decision.** The visiting order and the results stay as they are. What changes is how a run
+sums the weights of a row by community, how the quotient graph is built, and what the entry
+declares.
+
+1. *A small table for each worker, and the wide rows in a second phase* (TeraPart, Salwasser
+   et al. 2024, § III-B, Algorithm 2). A worker's table has at most 2^16 slots, of which half
+   hold keys, whatever the row asks (`SLOTS`; `T` = 2^15 keys below). A row that finds more
+   keys is set aside; so is a row of more than 2^18 entries (`WHOLE`), untried, because one
+   worker would hold it while the others wait. When the others are done, the rows set aside
+   are built one after another by every thread, over one array of sums with a cell for each
+   community (8 bytes), which is made at the first such row. A row is cut into pieces of 2^15
+   entries (`PIECE`), a long list into several, and a worker sums a piece in its own table
+   before it adds it to the array. Local moving, refinement and the quotient graph share this
+   code; the rows are taken in id order, so the deterministic mode has one result.
+2. *The quotient graph's tasks are cut by the work of the members:* 2^16 entries and members
+   a task (`TASK`), at most 2^12 tasks. A row lists its targets in the order its members'
+   lists first name them, as before: the array keeps the first place that named each key.
+3. *One pass, or two.* The rows are counted before the arrays are made. The count keeps them,
+   encoded, where the budget has room for them, and the arrays are decoded from them; where
+   it has not, the rows are built again. The quotient graph is the same array.
+4. *The weights of a quotient graph take 4 bytes* where those of the graph add up to less
+   than 2^32: every graph without weights of fewer than about 2^32 entries.
+5. *The entry counts what it holds.* Its strengths, its membership, its level state and its
+   tables (never fewer than 16, so that 1 and 16 threads take the same) are exact, and
+   reserved before the run works. The quotient graphs alone have a bound; the run counts the
+   first at a checkpoint (ADR 0031, P-22), before a byte of it is reserved, and the second is
+   at most the first. A later iteration may make a larger first one, so with more than one
+   iteration the bound stays.
+6. *Randomized refinement* (the `arms` feature; no interface has it) draws a community by the
+   Gumbel method: the largest of `gain / θ` plus a draw for each candidate, found in one pass
+   over the sums in any order. It held a list of the candidates before. The distribution is
+   the same and the draws are others, so the results of this arm change once.
+
+**Evidence** (exploratory: a loaded host, 2026-12-27; memory and counts do not depend on the
+load).
+
+- *The hashes are the same* as before the change at 1, 4 and 16 threads on ego-facebook,
+  com-youtube, web-google, cit-patents, roadnet-ca, com-livejournal, com-orkut and
+  rmat-20-a570, and on the graphs of the determinism grid (`recorded`, in the crate's tests).
+- *What a run declares and holds*, MB: its plan at the start, its plan once the first
+  quotient graph is counted, and the peak of the ledger; before is e82b23dbc.
+
+  | Graph, threads | Before: plan → held | Plan at the start | At the count | Held |
+  |---|---|---|---|---|
+  | com-livejournal, 16 | 6,064 → 890 | 1,687 | 803 | 665 |
+  | com-livejournal, 1 | 2,686 → 790 | 1,651 | 798 | 664 |
+  | com-orkut, 16 | 9,882 → 1,350 | 4,263 | 1,209 | 1,002 |
+  | com-orkut, 1 | 6,501 → 1,091 | 4,225 | 1,202 | 1,002 |
+  | cit-patents, 16 | 5,562 → 679 | 1,761 | 988 | 563 |
+  | cit-patents, 1 | not measured | 1,726 | 984 | 563 |
+  | roadnet-ca, 16 | 2,321 → 176 | 401 | 217 | 158 |
+  | roadnet-ca, 1 | not measured | 366 | 214 | 157 |
+
+  By holder, declared → held at 16 threads (at one thread they are the same):
+
+  | Holder | com-livejournal | com-orkut | cit-patents | roadnet-ca |
+  |---|---|---|---|---|
+  | Community tables | 21 → 21 | 21 → 21 | 21 → 21 | 21 → 21 |
+  | Level state | 230 → 230 | 178 → 178 | 217 → 217 | 113 → 113 |
+  | Strengths | 32 → 32 | 25 → 25 | 45 → 30 | 16 → 16 |
+  | Quotient graphs, at the start | 1,302 | 3,897 | 974 | 183 |
+  | Quotient graphs, at the count | 480 → 365 | 911 → 759 | 445 → 173 | 53 → 0 |
+
+  The quotient graphs are the one holder that is planned at more than twice what it holds.
+  At the start nothing but the graph's own size bounds them. At the count the second is taken
+  as large as the first, though it has 0.27 to 0.52 of its entries; and what the level state
+  of a smaller level leaves free holds a part of them, on roadnet-ca all. The strengths of
+  cit-patents count 4 bytes a node for weights, which the run gives back when every pair
+  weighs 1.
+- *com-livejournal in 1 GB:* admitted at its checkpoint, and it comes to its end under a hard
+  limit of 1 GB without swap, on one thread, in a peak of @@LJ1G@@ MB for the process.
+- *The share of the entries read by the rows that find more than `T` keys,* for each quotient
+  graph:
+
+  | Graph | First | Second | Third |
+  |---|---|---|---|
+  | com-orkut | 26.8 % (18 rows) | 1.7 % (1) | none |
+  | com-livejournal | 5.0 % (3) | 6.5 % (5) | 17.4 % (3) |
+  | rmat-20-a570 | 0.2 % (1) | 4.1 % (8) | none |
+  | cit-patents, roadnet-ca, web-google, com-youtube, ego-facebook | none | none | none |
+
+  com-friendster is not counted yet. The rows of more than 2^18 entries that find fewer keys,
+  set aside untried, have besides up to 1.8, 22.1 and 19.9 % of the entries on com-orkut, 0.4
+  and 8.7 % on com-livejournal, and 27.7 % of the third on rmat-20-a570.
+
+- *The entries of the busiest thread against the mean,* in the pass that builds each of the
+  first three quotient graphs, before → after (medians of 5 runs):
+
+  | Graph, threads | First | Second | Third |
+  |---|---|---|---|
+  | web-google, 16 | 5.52 → 1.35 | 3.42 → 1.39 | 5.87 → 1.43 |
+  | web-google, 32 | 7.24 → 1.56 | 6.84 → 1.87 | 11.73 → 2.86 |
+  | com-orkut, 16 | 7.49 → 1.19 | 5.23 → 1.28 | 3.68 → 1.24 |
+  | com-orkut, 32 | 7.55 → 1.36 | 8.34 → 1.87 | 5.92 → 1.65 |
+
+  What is left: rayon hands out about one piece a thread, and the smallest graphs have fewer
+  tasks than threads.
+- *Time,* interleaved with the tables of before (A) and with a table for each worker that
+  starts small and grows with the keys it finds (B); the median of the paired ratios:
+
+@@AB@@
+
+- *`T` is flat from 2^15 keys up* and slower below 2^14 (16 threads, median of paired ratios
+  against 2^15):
+
+@@T@@
+
+**Rejected.** *A table that grows with the keys it finds, with no second phase* (B above): it
+is less code, but a worker still holds the largest row it meets, so the peak grows with the
+threads and that row is one task. *One large table that a worker waits for:* it builds the
+wide rows one after another, and on com-orkut they are 27 % of the first quotient graph's
+entries.
+
+**Consequences.**
+
+- A run needs no more memory on 16 threads than on one but its read buffers and the partial
+  values of its passes, which the engine counts. Beyond 16 each thread adds a table of
+  1.3 MB.
+- A graph of a few thousand nodes reserves the 16 tables too, up to 1.3 MB each at 2^15 nodes.
+- A refusal at the checkpoint comes after local moving and refinement of the first level. The
+  second quotient graph is planned as large as the first; its own count is #1021's.
+- `T`, `WHOLE`, `PIECE` and `TASK` are counts that hold on every machine: the first is
+  measured, the others are choices (FINDINGS § K).
+
+**What would change our mind.** A graph where the rows set aside, built one after another,
+take more of the time than the rows of the tables; or one whose rows set aside are so many
+that the fork of each costs more than the work it splits.
 
 ## Closed by
 

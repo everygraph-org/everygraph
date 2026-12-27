@@ -87,7 +87,7 @@ A measurable condition.
 | [0010](0010-views-mask-or-materialize.md) | Views: mask or materialize | open — needs experiment | #713 |
 | [0011](0011-execution-regimes.md) | Execution regimes, read modes and the resident share (result of #16 added; amended by 0029 and by the review of 2026-12) | accepted, partly validated | #60, #1021 |
 | [0012](0012-edge-map-framework.md) | One edge-map framework: a sealed Source, shared primitives | accepted | — |
-| [0013](0013-threads-per-kernel.md) | Threads: the physical cores the process may use | accepted, partly validated | #22, #259, #316 |
+| [0013](0013-threads-per-kernel.md) | Threads: the physical cores the process may use | accepted, partly validated | #22, #259 |
 | [0014](0014-deterministic-by-default.md) | Deterministic by default, across threads, platforms, budgets and regimes | accepted, partly validated | #54, #60 |
 | [0015](0015-leiden-visiting-order.md) | Leiden with block-permuted order and a connectivity guarantee | accepted, partly validated | #455, #259 |
 | [0016](0016-two-community-outputs.md) | Two community outputs, one artifact: the partition T inside the map tree (amended by #63: the bounds are guarantees, measures and summaries beside the tree) | accepted | #280 |

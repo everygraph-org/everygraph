@@ -2394,6 +2394,11 @@ request holds the command and its output.
   on roadnet-ca at 16 threads: 16 and 32 close, 8 and 64 slower (PR #697).
 - **`PASS_TASKS` of a node set** (`kernels/src/edge_map/node.rs`). 2^14 nodes a task
   gave SSSP on web-google at 16 threads 0.76 of the time of 2^18 (PR #662; § F2-25).
+- **`SLOTS` of a community table** (`community/src/table.rs`): 2^16, of which half hold
+  keys. Flat from there up and slower below 2^15 (ADR 0015, third amendment).
+- **`WHOLE` and `TASK` of the community tables and of the quotient graph, `PIECE` of a wide
+  row** (`community/src/table.rs`, `aggregate.rs`, `shared.rs`): 2^18, 2^16 and 2^15
+  entries, not measured.
 - **Bits or a table for the nodes a query has seen** (`query/src/seen.rs`). Bits up to 8
   times the table's memory made 3-hop queries with a limit of 10,000 on orkut 1.12×
   slower (interleaved A/B, the pull request of #90).

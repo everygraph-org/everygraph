@@ -398,9 +398,10 @@ A run that streamed shows the bytes it read, the read rate and the compute per b
 
 ## 7. Leiden (experimental)
 
-Leiden's entry (`crates/everygraph-community/src/entry.rs`) declares every holder as an
-upper bound from the counts; on lj and orkut a run reserved a tenth to a sixth of it
-(#316). The same form shows that:
+When this was drawn, Leiden's entry declared every holder as an upper bound from the
+counts, and a run reserved a tenth to a sixth of it on lj and orkut. The same form shows
+that. The entry now counts all but the quotient graphs exactly, so its plan has no note;
+an experimental operation whose holders are all upper bounds still has it:
 
 ```diff
  >>> g.explain("communities")
