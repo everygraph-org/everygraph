@@ -166,149 +166,154 @@ function hasFingerprint(value: Json | undefined): boolean {
   return value.has("key") || value.has("digest") || [...value.values()].some(hasFingerprint);
 }
 
+/** What each part needs of the whole: the map's counts, and the list of what is not known. */
+interface Context extends Counts {
+  readonly unknown: string[];
+}
+
+/** A digest, which a summary map does not have. */
+const digest = (c: Context, o: JsonObject, what: string): { digest?: string } =>
+  (c.summary > 0 ? {} : { digest: get(o, "digest", what, HEX_64) });
+
+function readOrigin(c: Context, o: JsonObject, what: string): Origin {
+  const from = get(o, "from", what, string);
+  if (from === "result") {
+    return {
+      from, operation: get(o, "operation", what, string),
+      ...optional(o, "column", what, string), ...optional(o, "key", what, HEX_32),
+    };
+  }
+  if (from === "column") return { from, name: get(o, "name", what, string), ...digest(c, o, what) };
+  if (from === "outside") {
+    const type = get(o, "type", what, string);
+    if (isColumnType(type)) return { from, type, name: get(o, "name", what, string), ...digest(c, o, what) };
+    c.unknown.push(`${what}: outside values of type ${type}`);
+  } else {
+    c.unknown.push(`${what}: origin ${from}`);
+  }
+  return { unknown: o };
+}
+
+function readWindow(c: Context, o: JsonObject): Window | undefined {
+  const unit = get(o, "unit", "window", orNull(string));
+  if (unit !== null && unit !== "s" && unit !== "ms" && unit !== "us" && unit !== "ns") {
+    c.unknown.push(`view: unit ${unit}`);
+    return undefined;
+  }
+  const end = (key: string): bigint | null => {
+    const digits = get(o, key, "window", orNull(integer));
+    return digits === null ? null : BigInt(digits);
+  };
+  const [from, to] = [end("from"), end("to")];
+  need(from !== null || to !== null, "metadata: a window: from is not an end, nor is to");
+  need(from === null || to === null || from <= to, "metadata: a window: from is not at or before to");
+  return { column: get(o, "column", "window", string), unit, from, to };
+}
+
+/** `most` is how many nodes the graph has: a step after a set of nodes only takes some away. */
+function readStep(c: Context, value: Json, most: bigint): Step {
+  const o = object(value);
+  need(o?.size === 1, "metadata: a step of the view is not one key");
+  const key = o.keys().next().value!;
+  const inner = (): JsonObject => get(o, key, "a step", object);
+  switch (key) {
+    case "edges": return { edges: get(o, key, "a step", string) };
+    case "nodes": return { nodes: get(o, key, "a step", string) };
+    case "node_set": {
+      const nodes = get(inner(), "nodes", key, count);
+      need(BigInt(c.nodes) <= nodes && nodes <= most,
+        "metadata: a node_set is not from the nodes of the map to those of the graph");
+      return { node_set: { nodes, ...digest(c, inner(), key) } };
+    }
+    case "window": {
+      const known = readWindow(c, inner());
+      return known === undefined ? { unknown: o } : { window: known };
+    }
+    default:
+      c.unknown.push(`view: step ${key}`);
+      return { unknown: o };
+  }
+}
+
+function readLayout(c: Context, o: JsonObject): Metadata["source"]["layout"] {
+  const kind = get(o, "kind", "layout", string);
+  if (kind === "nested-discs" || kind === "coordinates") return { kind };
+  c.unknown.push(`layout: kind ${kind}`);
+  return { unknown: o };
+}
+
+function readSource(c: Context, o: JsonObject): Metadata["source"] {
+  const nodes = get(o, "nodes", "source", count);
+  const edges = get(o, "edges", "source", count);
+  const directed = get(o, "directed", "source", boolean);
+  const graph = c.summary > 0 ? {} : { graph: get(o, "graph", "source", HEX_64) };
+  const steps = get(o, "view", "source", orNull((v) => (array(v)?.length ? array(v) : undefined)));
+  need(nodes >= BigInt(c.nodes) && edges >= c.edges && (steps !== null || nodes === BigInt(c.nodes)),
+    "metadata: source counts fewer nodes or edges than the map, or others without a view");
+  return {
+    ...graph, nodes, edges, directed,
+    view: steps?.map((s) => readStep(c, s, nodes)) ?? null,
+    hierarchy: readOrigin(c, get(o, "hierarchy", "source", object), "hierarchy"),
+    layout: readLayout(c, get(o, "layout", "source", object)),
+    engine: get(o, "engine", "source", string),
+    seed: get(o, "seed", "source", integer),
+  };
+}
+
+/** The name of a measure, and the measure when its kind and type are known. */
+function readMeasure(c: Context, value: Json): [string, Measure | undefined] {
+  const o = object(value);
+  need(o !== undefined, "metadata: a measure is not an object");
+  const name = get(o, "name", "a measure", string);
+  need(isName(name), `metadata: ${JSON.stringify(name)} does not name a measure`);
+  const what = `measure ${name}`;
+  const kind = get(o, "kind", what, string);
+  const type = get(o, "type", what, string);
+  if (!(kind === "pairs" || kind === "events" || kind === "sum") || !isKeyOf(AMOUNTS, type)) {
+    c.unknown.push(`${what}: kind ${kind}, type ${type}`);
+    return [name, undefined];
+  }
+  const [isSum, isDecimal] = [kind === "sum", type.startsWith("decimal")];
+  need(isSum === (type !== "uint64"), `metadata: ${what}: type is not one of its kind`);
+  for (const [key, fits] of [["scale", isDecimal], ["column", isSum], ["digest", isSum]] as const) {
+    need(fits || !o.has(key), `metadata: ${what}: ${key} does not go with its type`);
+  }
+  return [name, {
+    name, kind, type,
+    ...(isSum && { column: get(o, "column", what, string), ...digest(c, o, what) }),
+    ...(isDecimal && { scale: get(o, "scale", what, scale) }),
+  }];
+}
+
+function readLayer(c: Context, name: string, value: Json): Layer | undefined {
+  need(isName(name), `metadata: ${JSON.stringify(name)} does not name a layer`);
+  const what = `layer ${name}`;
+  const o = object(value);
+  need(o !== undefined, `metadata: ${what} is not an object`);
+  const type = get(o, "type", what, string);
+  if (!isKeyOf(LAYER_VALUES, type)) {
+    c.unknown.push(`${what}: type ${type}`);
+    return undefined;
+  }
+  const title = get(o, "title", what, string);
+  const from = readOrigin(c, get(o, "origin", what, object), what);
+  const isApproximate = o.has("approximate") && get(o, "approximate", what, boolean);
+  const isDecimal = type.startsWith("decimal");
+  const isCategory = type === "category";
+  for (const [key, fits] of [["scale", isDecimal], ["legend", isCategory]] as const) {
+    need(fits || !o.has(key), `metadata: ${what}: ${key} does not go with its type`);
+  }
+  return {
+    title, type, origin: from,
+    ...optional(o, "unit", what, string),
+    ...(isApproximate && { approximate: true }),
+    ...(isDecimal && { scale: get(o, "scale", what, scale) }),
+    ...(isCategory && { legend: get(o, "legend", what, legend) }),
+  };
+}
+
 export function readMetadata(json: Json, table: Counts): Metadata {
-  const isSummary = table.summary > 0;
-  const unknown: string[] = [];
-  const digest = (o: JsonObject, what: string): { digest?: string } =>
-    (isSummary ? {} : { digest: get(o, "digest", what, HEX_64) });
-
-  const origin = (o: JsonObject, what: string): Origin => {
-    const from = get(o, "from", what, string);
-    if (from === "result") {
-      return {
-        from, operation: get(o, "operation", what, string),
-        ...optional(o, "column", what, string), ...optional(o, "key", what, HEX_32),
-      };
-    }
-    if (from === "column") return { from, name: get(o, "name", what, string), ...digest(o, what) };
-    if (from === "outside") {
-      const type = get(o, "type", what, string);
-      if (isColumnType(type)) return { from, type, name: get(o, "name", what, string), ...digest(o, what) };
-      unknown.push(`${what}: outside values of type ${type}`);
-    } else {
-      unknown.push(`${what}: origin ${from}`);
-    }
-    return { unknown: o };
-  };
-
-  const window = (o: JsonObject): Window | undefined => {
-    const unit = get(o, "unit", "window", orNull(string));
-    if (unit !== null && unit !== "s" && unit !== "ms" && unit !== "us" && unit !== "ns") {
-      unknown.push(`view: unit ${unit}`);
-      return undefined;
-    }
-    const end = (key: string): bigint | null => {
-      const digits = get(o, key, "window", orNull(integer));
-      return digits === null ? null : BigInt(digits);
-    };
-    const [from, to] = [end("from"), end("to")];
-    need(from !== null || to !== null, "metadata: a window: from is not an end, nor is to");
-    need(from === null || to === null || from <= to, "metadata: a window: from is not at or before to");
-    return { column: get(o, "column", "window", string), unit, from, to };
-  };
-
-  /** `most` is how many nodes the graph has: a step after a set of nodes only takes some away. */
-  const step = (value: Json, most: bigint): Step => {
-    const o = object(value);
-    need(o?.size === 1, "metadata: a step of the view is not one key");
-    const key = o.keys().next().value!;
-    const inner = (): JsonObject => get(o, key, "a step", object);
-    switch (key) {
-      case "edges": return { edges: get(o, key, "a step", string) };
-      case "nodes": return { nodes: get(o, key, "a step", string) };
-      case "node_set": {
-        const nodes = get(inner(), "nodes", key, count);
-        need(BigInt(table.nodes) <= nodes && nodes <= most,
-          "metadata: a node_set is not from the nodes of the map to those of the graph");
-        return { node_set: { nodes, ...digest(inner(), key) } };
-      }
-      case "window": {
-        const known = window(inner());
-        return known === undefined ? { unknown: o } : { window: known };
-      }
-      default:
-        unknown.push(`view: step ${key}`);
-        return { unknown: o };
-    }
-  };
-
-  const layout = (o: JsonObject): Metadata["source"]["layout"] => {
-    const kind = get(o, "kind", "layout", string);
-    if (kind === "nested-discs" || kind === "coordinates") return { kind };
-    unknown.push(`layout: kind ${kind}`);
-    return { unknown: o };
-  };
-
-  const readSource = (o: JsonObject): Metadata["source"] => {
-    const nodes = get(o, "nodes", "source", count);
-    const edges = get(o, "edges", "source", count);
-    const directed = get(o, "directed", "source", boolean);
-    const graph = isSummary ? {} : { graph: get(o, "graph", "source", HEX_64) };
-    const steps = get(o, "view", "source", orNull((v) => (array(v)?.length ? array(v) : undefined)));
-    need(nodes >= BigInt(table.nodes) && edges >= table.edges && (steps !== null || nodes === BigInt(table.nodes)),
-      "metadata: source counts fewer nodes or edges than the map, or others without a view");
-    return {
-      ...graph, nodes, edges, directed,
-      view: steps?.map((s) => step(s, nodes)) ?? null,
-      hierarchy: origin(get(o, "hierarchy", "source", object), "hierarchy"),
-      layout: layout(get(o, "layout", "source", object)),
-      engine: get(o, "engine", "source", string),
-      seed: get(o, "seed", "source", integer),
-    };
-  };
-
-  /** The name of a measure, and the measure when its kind and type are known. */
-  const measure = (value: Json): [string, Measure | undefined] => {
-    const o = object(value);
-    need(o !== undefined, "metadata: a measure is not an object");
-    const name = get(o, "name", "a measure", string);
-    need(isName(name), `metadata: ${JSON.stringify(name)} does not name a measure`);
-    const what = `measure ${name}`;
-    const kind = get(o, "kind", what, string);
-    const type = get(o, "type", what, string);
-    if (!(kind === "pairs" || kind === "events" || kind === "sum") || !isKeyOf(AMOUNTS, type)) {
-      unknown.push(`${what}: kind ${kind}, type ${type}`);
-      return [name, undefined];
-    }
-    const [isSum, isDecimal] = [kind === "sum", type.startsWith("decimal")];
-    need(isSum === (type !== "uint64"), `metadata: ${what}: type is not one of its kind`);
-    for (const [key, fits] of [["scale", isDecimal], ["column", isSum], ["digest", isSum]] as const) {
-      need(fits || !o.has(key), `metadata: ${what}: ${key} does not go with its type`);
-    }
-    return [name, {
-      name, kind, type,
-      ...(isSum && { column: get(o, "column", what, string), ...digest(o, what) }),
-      ...(isDecimal && { scale: get(o, "scale", what, scale) }),
-    }];
-  };
-
-  const layer = (name: string, value: Json): Layer | undefined => {
-    need(isName(name), `metadata: ${JSON.stringify(name)} does not name a layer`);
-    const what = `layer ${name}`;
-    const o = object(value);
-    need(o !== undefined, `metadata: ${what} is not an object`);
-    const type = get(o, "type", what, string);
-    if (!isKeyOf(LAYER_VALUES, type)) {
-      unknown.push(`${what}: type ${type}`);
-      return undefined;
-    }
-    const title = get(o, "title", what, string);
-    const from = origin(get(o, "origin", what, object), what);
-    const isApproximate = o.has("approximate") && get(o, "approximate", what, boolean);
-    const isDecimal = type.startsWith("decimal");
-    const isCategory = type === "category";
-    for (const [key, fits] of [["scale", isDecimal], ["legend", isCategory]] as const) {
-      need(fits || !o.has(key), `metadata: ${what}: ${key} does not go with its type`);
-    }
-    return {
-      title, type, origin: from,
-      ...optional(o, "unit", what, string),
-      ...(isApproximate && { approximate: true }),
-      ...(isDecimal && { scale: get(o, "scale", what, scale) }),
-      ...(isCategory && { legend: get(o, "legend", what, legend) }),
-    };
-  };
-
+  const c: Context = { nodes: table.nodes, edges: table.edges, summary: table.summary, unknown: [] };
   const o = object(json);
   need(o !== undefined, "metadata: it is not an object");
   get(o, "format", "it", (v) => v === "everygraph-egmap" || undefined);
@@ -323,11 +328,11 @@ export function readMetadata(json: Json, table: Counts): Metadata {
   const source = get(o, "source", "it", object);
   // A layer's own name is not such a key.
   const layersSaid = object(o.get("layers") ?? null)?.values() ?? [];
-  need(!isSummary || !(source.has("graph") || [source, o.get("measures"), ...layersSaid].some(hasFingerprint)),
+  need(c.summary === 0 || !(source.has("graph") || [source, o.get("measures"), ...layersSaid].some(hasFingerprint)),
     "metadata: a summary map with an identity, a key or a digest");
-  const sourceRead = readSource(source);
+  const madeFrom = readSource(c, source);
 
-  const listed = get(o, "measures", "it", array).map(measure);
+  const listed = get(o, "measures", "it", array).map((value) => readMeasure(c, value));
   const measures = listed.flatMap(([, m]) => m ?? []);
   need(isEachOnce(listed.map(([name]) => name)), "metadata: the name of a measure is there twice");
   need(get(o, "measures", "it", array).filter((m) => object(m)?.get("kind") === "pairs").length === 1,
@@ -348,7 +353,7 @@ export function readMetadata(json: Json, table: Counts): Metadata {
   // By name, so that what is unknown is said in one order whatever that of the file.
   const described = o.has("layers") ? get(o, "layers", "it", object) : new Map<string, Json>();
   for (const name of [...described.keys()].sort()) {
-    const known = layer(name, described.get(name)!);
+    const known = readLayer(c, name, described.get(name)!);
     if (known !== undefined) layers.set(name, known);
   }
   if (o.has("time")) get(o, "time", "it", object);
@@ -359,10 +364,10 @@ export function readMetadata(json: Json, table: Counts): Metadata {
       region_px: pixels("region_px"), open_px: pixels("open_px"),
       node_px: pixels("node_px"), label_off_px: pixels("label_off_px"),
     },
-    source: sourceRead,
+    source: madeFrom,
     measures,
     mainIsKnown: listed[0]?.[1] !== undefined,
-    levels, layers, unknown,
+    levels, layers, unknown: c.unknown,
     described: new Set([...listed.map(([name]) => `measure ${name}`), ...[...described.keys()].map((name) => `layer ${name}`)]),
   };
 }
