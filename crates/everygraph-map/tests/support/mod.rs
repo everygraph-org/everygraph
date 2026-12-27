@@ -53,8 +53,8 @@ fn square(z: u8, tx: u32, ty: u32) -> (f64, f64, f64, f64) {
     )
 }
 
-/// Whether a disc meets the closed square of a tile (§ 3.5), written apart from the
-/// reader's own test.
+/// Whether a disc has more than a point in common with the closed square of a tile (§ 3.5),
+/// written apart from the reader's own test.
 pub fn meets((x, y, r): Disc, z: u8, tx: u32, ty: u32) -> bool {
     let (x0, x1, y0, y1) = square(z, tx, ty);
     let gap = |c: f64, lo: f64, hi: f64| {
@@ -67,7 +67,7 @@ pub fn meets((x, y, r): Disc, z: u8, tx: u32, ty: u32) -> bool {
         }
     };
     let (dx, dy) = (gap(f64::from(x), x0, x1), gap(f64::from(y), y0, y1));
-    dx * dx + dy * dy <= f64::from(r) * f64::from(r)
+    dx * dx + dy * dy < f64::from(r) * f64::from(r)
 }
 
 /// Whether a disc covers the closed square of a tile: every corner inside (§ 3.5).

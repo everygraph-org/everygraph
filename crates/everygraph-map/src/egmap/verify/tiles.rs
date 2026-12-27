@@ -126,7 +126,8 @@ impl Rules {
         Ok(())
     }
 
-    /// The covering region is the deepest drawn one over the entities of the tile.
+    /// No drawn region that holds an entity of the tile and covers it is deeper than its
+    /// covering region. Another as deep would overlap that one, which this check does not say.
     fn cover(&self, t: &Tile, regions: &NodeArray<Region>) -> Result<(), EgmapError> {
         if !self.nested {
             return if t.cover == 0 {
@@ -137,15 +138,16 @@ impl Rules {
                 ))
             };
         }
+        let deepest = regions[usize_of(t.cover)].depth;
         // A node lies in its region, which can cover the tile; a region of the tile does not.
         let others = t.regions.iter().filter(|g| g.id != t.cover);
         let starts = others.map(|g| regions[usize_of(g.id)].parent);
         for start in starts.chain(t.nodes.iter().map(|v| v.region)) {
             let mut x = start;
-            // The way up ends at the root: a parent's id is below its child's.
-            while x != t.cover {
+            // The way up ends at the root, whose depth is 0.
+            while regions[usize_of(x)].depth > deepest {
                 let r = &regions[usize_of(x)];
-                if x == 0 || (r.zmin <= t.z && covers(r.disc, t.z, t.x, t.y)) {
+                if r.zmin <= t.z && covers(r.disc, t.z, t.x, t.y) {
                     return Err(malformed(format!(
                         "tile {}/{}/{}: its covering region is not the deepest one over its \
                          entities",

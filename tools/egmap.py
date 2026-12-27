@@ -196,10 +196,10 @@ def covers(x, y, r, z, tx, ty):
 
 
 def placed(x, y, r, z, tx, ty):
-    # § 3.5: meets and does not cover.
+    # § 3.5: meets, by more than a point, and does not cover.
     x0, x1, y0, y1 = bounds(z, tx, ty)
     dx, dy = max(x0 - x, x - x1, 0.0), max(y0 - y, y - y1, 0.0)
-    return dx * dx + dy * dy <= r * r and not covers(x, y, r, z, tx, ty)
+    return dx * dx + dy * dy < r * r and not covers(x, y, r, z, tx, ty)
 
 
 def inside(c, p):
@@ -272,8 +272,10 @@ def decode_tile(payload):
         need(z_top >= zmin, f"{what}: its label is at the top before it is drawn")
         need(nn >= 1, f"{what}: nodes is 0")
         at = disc(geo, what)
-        need(covers(*at, z, x, y) if rid == cover else placed(*at, z, x, y),
-             f"{what}: disc does not meet the tile or covers it, or is that of its covering region and does not")
+        if rid == cover:
+            need(covers(*at, z, x, y), f"{what} is the covering region of a tile that it does not cover")
+        else:
+            need(placed(*at, z, x, y), f"{what} is not a disc placed in the tile")
     need(not cover or cover in {r[0] for r in regions}, "tile: cover is no region of the tile")
     prev = -1
     for nid, region, *geo, name, _degree, colour, zmin, z_on in nodes:
@@ -286,7 +288,7 @@ def decode_tile(payload):
         need(z_on >= zmin, f"{what}: its name is on before it is drawn")
         need(name < len(strings), f"{what}: name is not a string of the tile")
         need(len(raw[name]) <= 128, f"{what}: a name of more than 128 bytes")
-        need(placed(*disc(geo, what), z, x, y), f"{what}: disc does not meet the tile or covers it")
+        need(placed(*disc(geo, what), z, x, y), f"{what} is not a disc placed in the tile")
     row, on = -1, []
     for region, line, z_on in lines:
         need(row <= region < len(regions), "lines: regions decrease, or are not in the tile")
@@ -1429,11 +1431,12 @@ def check_tiles(m, tiles, vals, own, depth):
                  f"node {nid} is not drawn from the zoom of § 3.1")
             nodes.add(nid)
         need(nested or not c, f"{tile} names a covering region, and the layout is not of nested discs")
-        # No region on the way up from an entity to the covering region covers the tile too.
+        # No drawn region that holds an entity and covers the tile is deeper than its covering
+        # region. Another as deep would overlap that one, which this check does not say.
         ways = [par[r[0]] for r in t["regions"] if r[0] != c] + [n[1] for n in t["nodes"]]
         for a in ways if nested else ():
-            while a != c:
-                need(a and not (first[a] <= z and covers(*discs[a], z, t["x"], t["y"])),
+            while depth[a] > depth[c]:
+                need(first[a] > z or not covers(*discs[a], z, t["x"], t["y"]),
                      f"{tile}: its covering region is not the deepest one over its entities")
                 a = par[a]
     for i, z in enumerate(first if nested else ()):

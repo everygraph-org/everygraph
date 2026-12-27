@@ -109,7 +109,7 @@ const KIND: [RegionKind; 4] = [
 ];
 
 /// A community that is the whole graph, and in it `nodes`.
-fn alone(nodes: &[Disc], pairs: &[(usize, usize)]) -> Map {
+pub fn alone(nodes: &[Disc], pairs: &[(usize, usize)]) -> Map {
     let names: Vec<String> = (1..=nodes.len()).map(|i| i.to_string()).collect();
     let nodes = nodes.iter().zip(&names).map(|(&d, name)| (1, d, &name[..]));
     let regions = [(0, KIND[0], ROOT), (0, KIND[1], (0.5, 0.5, 63.0 / 128.0))];
@@ -192,6 +192,29 @@ pub fn folded() -> Map {
     let mut pairs: Vec<(usize, usize)> = (1..40).map(|v| (0, v)).collect();
     pairs.extend([(40, 41), (41, 42), (43, 44), (0, 45), (1, 43)]);
     map_of(&Tree::of(&regions, &nodes), &once(&pairs), Shape::default())
+}
+
+/// Discs that touch at the corner of a tile that one of them covers: in a community, a part
+/// and a node, which is not in that tile; and two communities, the second with a radius of
+/// one bit too many, as a rounding may leave it, which is in it.
+pub fn touching() -> Map {
+    // A disc of radius `5 k` that ends at (x, y), above it on the left or below on the right.
+    let above = |x: f32, y: f32, k: f32| (x - 3.0 * k, y - 4.0 * k, 5.0 * k);
+    let below = |x: f32, y: f32, k: f32| (x + 3.0 * k, y + 4.0 * k, 5.0 * k);
+    let (x, y, r) = below(0.5, 0.5, 1.0 / 64.0);
+    let regions = [
+        (0, KIND[0], ROOT),
+        (0, KIND[1], above(0.5, 0.5, 1.0 / 64.0)),
+        (0, KIND[1], (x, y, r.next_up())),
+        (1, KIND[2], above(15.0 / 32.0, 14.0 / 32.0, 1.0 / 128.0)),
+    ];
+    let nodes = [
+        (3, (0.44, 0.4, 0.0003), "a"),
+        (3, (0.45, 0.41, 0.0003), "b"),
+        (1, below(15.0 / 32.0, 14.0 / 32.0, 1.0 / 512.0), "touches"),
+        (2, (x, y, 0.0003), "c"),
+    ];
+    map_of(&Tree::of(&regions, &nodes), &[], Shape::default())
 }
 
 /// A root over 1,500 communities of three nodes: arrays of several of the least chunks.
@@ -302,6 +325,7 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         ("siblings", siblings().write(1)),
         ("equals", equals().write(8)),
         ("folded", folded().write(64)),
+        ("touching", touching().write(64)),
         ("crowd", crowd(65_536).write(1 << 14)),
         ("grid", grid().write(256)),
         ("one-node", alone(&[node(0.5, 0.3)], &[]).write(64)),
@@ -1793,21 +1817,25 @@ fn drawn(raw: Take<'_>, small: &Raw) {
         "the zoom of § 3.1",
         Raw::of(&filled, 64),
     );
-    // The covering region: not said, and not over all that the tile has.
+    // The covering region: not said, and one around the deepest.
     let mut map = self::small();
     let covered = map.tiles.iter_mut();
     let covered = covered.filter(|t| t.cover != 0 && !t.nodes.is_empty());
     covered.take(1).for_each(uncover);
     raw("cover-forgotten", "covering region", Raw::of(&map, 64));
-    let two = [
-        (0, KIND[0], ROOT),
-        (0, KIND[1], (0.4, 0.5, 0.4)),
-        (0, KIND[1], (0.6, 0.5, 0.35)),
-    ];
-    let nodes = [(1, (0.1, 0.5, 0.003), "a"), (2, (0.9, 0.5, 0.003), "b")];
-    let map = map_of(&Tree::of(&two, &nodes), &[], Shape::default());
+    let mut map = touching();
+    let first = |t: &Tile| t.regions.iter().find(|g| g.id == 1).copied();
+    let outer = map.tiles.iter().find_map(first).unwrap();
+    let mut tiles = map.tiles.iter_mut();
+    let t = tiles.find(|t| t.cover == 3 && !t.nodes.is_empty()).unwrap();
+    uncover(t);
+    t.cover = outer.id;
+    let row = t.regions.partition_point(|g| g.id < outer.id);
+    t.regions.insert(row, outer);
+    let after = t.lines.iter_mut().filter(|l| l.region as usize >= row);
+    after.for_each(|l| l.region += 1);
     raw(
-        "cover-of-another-region",
+        "cover-around-the-deepest",
         "covering region",
         Raw::of(&map, 64),
     );

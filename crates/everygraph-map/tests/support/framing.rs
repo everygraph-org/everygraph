@@ -5,7 +5,7 @@
 
 use everygraph_map::egmap::{Node, Tile};
 
-use super::fixtures::{OTHER, Refused, full, small};
+use super::fixtures::{OTHER, Refused, alone, full, small};
 use super::map::{chunk_of, summary};
 use super::raw::{Entry, Raw, directory, gzip, plain_directory, region};
 
@@ -392,6 +392,22 @@ fn tiles(small: &Raw) -> Refused {
     edited("tile-past-the-cap", "more than 1048576 bytes", &|t| {
         t.resize((1 << 20) + 1, 0);
     });
+    // A node ends at the edge of a tile, where the file had a bit more of it.
+    let (x, r) = (11.0 / 16.0, 3.0_f32 / 16.0);
+    let more = r.next_up().to_le_bytes();
+    let place = |t: &[u8]| t.windows(4).position(|w| w == more);
+    let mut touches = Raw::of(&alone(&[(x, 0.5, r.next_up()), (0.3, 0.3, 0.002)], &[]), 64);
+    let mut found = touches
+        .tiles
+        .iter_mut()
+        .filter_map(|t| Some((place(&t.1)?, &mut t.1)));
+    let (at, tile) = found.nth(1).unwrap();
+    tile[at..at + 4].copy_from_slice(&r.to_le_bytes());
+    out.push((
+        "whole-tile-node-that-touches".into(),
+        "is not a disc placed in the tile",
+        touches.build(),
+    ));
     let mut swapped = small.clone();
     let (a, b) = swapped.tiles.split_at_mut(1);
     std::mem::swap(&mut a[0].1, &mut b[0].1);

@@ -48,8 +48,8 @@ fn square(z: u8, tx: u32, ty: u32) -> (f64, f64, f64, f64) {
     )
 }
 
-/// Whether the disc meets the closed square of tile `(z, tx, ty)` and does not cover it
-/// (§ 3.5).
+/// Whether the disc has more than a point in common with the closed square of tile
+/// `(z, tx, ty)`, and does not cover it (§ 3.5).
 pub(super) fn placed((x, y, r): Disc, z: u8, tx: u32, ty: u32) -> bool {
     let (x0, x1, y0, y1) = square(z, tx, ty);
     let (cx, cy, rr) = (f64::from(x), f64::from(y), f64::from(r));
@@ -57,7 +57,7 @@ pub(super) fn placed((x, y, r): Disc, z: u8, tx: u32, ty: u32) -> bool {
         (x0 - cx).max(cx - x1).max(0.0),
         (y0 - cy).max(cy - y1).max(0.0),
     );
-    dx * dx + dy * dy <= rr * rr && !covers((x, y, r), z, tx, ty)
+    dx * dx + dy * dy < rr * rr && !covers((x, y, r), z, tx, ty)
 }
 
 /// Whether the disc holds every corner of tile `(z, tx, ty)` (§ 3.5).
@@ -81,15 +81,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inside_and_placed_are_closed_and_exact_at_the_boundary() {
+    fn inside_is_closed_and_placed_is_open_at_the_boundary() {
         assert!(inside((0.5, 0.5, 0.25), (0.5, 0.5, 0.25)));
         assert!(inside((0.75, 0.5, 0.25), (0.5, 0.5, 0.5)));
         assert!(!inside((0.75, 0.5, 0.25), (0.5, 0.5, 0.4999)));
         assert!(!inside((0.5, 0.5, 0.3), (0.5, 0.5, 0.25)));
-        // Tile 1/0/0 is [0, 0.5]²: a disc touching its edge meets it; one holding every
-        // corner covers it, so it is not placed there.
-        assert!(placed((0.75, 0.25, 0.25), 1, 0, 0));
-        assert!(!placed((0.75, 0.25, 0.2499), 1, 0, 0));
+        // Tile 1/0/0 is [0, 0.5]²: a disc that touches its edge, or its corner, has nothing to
+        // draw in it; one holding every corner covers it, so it is not placed there.
+        assert!(!placed((0.75, 0.25, 0.25), 1, 0, 0));
+        assert!(placed((0.75, 0.25, 0.25_f32.next_up()), 1, 0, 0));
+        assert!(!placed((0.546_875, 0.5625, 0.078_125), 1, 0, 0));
         assert!(!placed((0.25, 0.25, 0.36), 1, 0, 0));
         assert!(placed((0.25, 0.25, 0.35), 1, 0, 0));
         // Off the axes: the distance is that of both coordinates.

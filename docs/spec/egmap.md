@@ -517,8 +517,9 @@ Let `w = 1 / 2^z`, `x0 = x·w`, `x1 = (x + 1)·w` and `y0`, `y1` the same in `y`
 `(z, x, y)`, and `(cx, cy, r)` a disc. In binary64, from the stored binary32 values, each
 operation one IEEE 754 operation rounded to nearest:
 
-- the disc **meets** the tile when `dx·dx + dy·dy ≤ r·r`, with
-  `dx = max(x0 − cx, cx − x1, 0)` and `dy` the same in `y`;
+- the disc **meets** the tile when `dx·dx + dy·dy < r·r`, with
+  `dx = max(x0 − cx, cx − x1, 0)` and `dy` the same in `y`. A disc that has only a point in
+  common with the tile, at its edge or its corner, has nothing to draw there;
 - the disc **covers** the tile when `ex·ex + ey·ey ≤ r·r`, with
   `ex = max(cx − x0, x1 − cx)` and `ey` the same in `y`: every corner is inside.
 
@@ -544,9 +545,9 @@ and does not tell from a position which region a node is in: `region` (§ 4.2) s
 **Containment.** A disc `(cx, cy, r)` is **inside** a disc `(px, py, pr)` when
 `r ≤ pr` and `(cx − px)² + (cy − py)² ≤ (pr − r)²`, computed in the same way. The
 builder makes each region's disc inside its parent's, and each node's disc inside its
-region's, in the stored values. The discs of two siblings do not overlap (disc packing, ADR
-0017), and neither do those of two nodes of one region, or of a node and a child of its
-region.
+region's, in the stored values. In these too, the discs of two siblings do not overlap (disc
+packing, ADR 0017): the distance of their centres is at least the sum of their radii. So it
+is for two nodes of one region, and for a node and a child of its region.
 
 **The covering region.** Each tile names the deepest drawn region (`zmin ≤ z`) whose disc
 covers it, or 0 when none does, and holds it, with the lines of its label. It is the "where
@@ -596,19 +597,19 @@ The whole-file check (§ 2.4) refuses a map where:
 - the layout is `nested-discs`, and one of these holds: a region's disc is not inside its
   parent's, or a node's not inside its region's; a tile draws a region that is never drawn (§
   3.1), or an entity whose `zmin` is not what § 3.1 gives; a region that is drawn, with a
-  `zmin` of at most 16, is in no tile; an entity of a tile does not lie under the covering
-  region (a node lies under its own region); a drawn region on the way up from such an entity
-  to the covering region, the two ends left out, with a `zmin` of at most the tile's zoom,
-  covers the tile too;
+  `zmin` of at most 16, is in no tile; a drawn region that holds an entity of a tile, with a
+  `zmin` of at most the tile's zoom, covers the tile and is deeper than its covering region (a
+  node's own region holds it, and a region does not hold itself);
 - the layout is of another kind, and a tile's covering region is not 0;
 - the nodes that no tile holds are not `undrawn_nodes`;
 - the same entity has two different records in two tiles, or the same line of a region two
   different texts or first zooms.
 
-So a map that passes has no tile that leaves a drawn region out of the map, and none that
-shows a thing too early, too late or too small. That an entity is in each tile that its disc
-meets, and that a covering region is the deepest where no entity tells, only the builder's
-tests check; and so which tiles hold a covering region alone.
+So a map that passes leaves no drawn region out, and shows nothing too early, too late or too
+small. That an entity is in each tile that its disc meets, and that a covering region is the
+deepest where no entity tells, only the builder's tests check; and so which tiles hold a
+covering region alone. A covering region that does not hold an entity of its tile is not
+refused: two discs that touch may overlap by a rounding, and overlaps are not checked (§ 2.4).
 
 ### 3.7 Edges
 

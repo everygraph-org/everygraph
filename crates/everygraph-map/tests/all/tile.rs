@@ -338,8 +338,8 @@ fn a_tile_full_of_the_smallest_nodes_is_written_and_read() {
     // Rows of discs, each shifted by a radius against the one before.
     for i in 0..5_776 {
         let (column, row) = (i % 76, i / 76);
-        let x = -4.0 + 4.0 * f64::from(column) + 2.0 * f64::from(row % 2);
-        let y = -2.0 + 2.0 * 3.0_f64.sqrt() * f64::from(row);
+        let x = -1.9 + 4.0 * f64::from(column) + 2.0 * f64::from(row % 2);
+        let y = -1.9 + 2.0 * 3.0_f64.sqrt() * f64::from(row);
         let at = |tile: u32, v: f64| ((f64::from(tile) * 256.0 + v) * pixel) as f32;
         let (x, y, r) = (at(3, x), at(4, y), (2.0 * pixel) as f32);
         if meets((x, y, r), 3, 3, 4) {
