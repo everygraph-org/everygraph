@@ -184,18 +184,19 @@ function fileOf(bytes: Buffer, take: (from: number, to: number) => "read" | "sil
 }
 
 test("of 1,000 chunks that are asked for at once, few are read or decoded at one time", async () => {
-  const chunk = gzipSync(new Uint8Array(CAP));
-  const bytes = withArray(mapBytes("grouped.egmap"), "regions.name.bytes", CAP, 1000 * CAP, Array(1000).fill(chunk));
+  const [size, count] = [1 << 14, 1000];
+  const chunk = gzipSync(new Uint8Array(size));
+  const bytes = withArray(mapBytes("grouped.egmap"), "regions.name.bytes", size, count * size, Array(count).fill(chunk));
   let [begun, ended, most] = [0, 0, 0];
   const map = await openMap(fileOf(bytes, (from, to) => {
     if (to - from === chunk.length) most = Math.max(most, ++begun - ended);
     return "read";
   }), CACHE);
-  await Promise.all(Array.from({ length: 1000 }, async (_, i) => {
-    assert.deepEqual(await map.values("regions.name.bytes", i * CAP, i * CAP + 1), new Uint8Array(1));
+  await Promise.all(Array.from({ length: count }, async (_, i) => {
+    assert.deepEqual(await map.values("regions.name.bytes", i * size, i * size + 1), new Uint8Array(1));
     ended++;
   }));
-  assert.equal(begun, 1000);
+  assert.equal(begun, count);
   // The next one starts a little before the answer is there.
   assert.ok(8 <= most && most <= 16, `${most} at one time`);
 });
@@ -260,7 +261,7 @@ test("a request ends when the server is silent for a minute, not when it is slow
   const read = Array.from({ length: 8 }, (_, i) => ask(i));
   await settle();
   assert.equal(sent.length, 8);
-  // One of them comes a byte a minute: the server is not silent, so that all wait.
+  // One of them comes a byte in 50 seconds: the server is not silent, so that all wait.
   const { from, answer } = sent[0]!;
   const length = gzipSync(new Uint8Array(1024)).length;
   let part!: ReadableStreamDefaultController<Uint8Array>;
@@ -269,19 +270,41 @@ test("a request ends when the server is silent for a minute, not when it is slow
   }));
   await settle();
   for (let at = 0; at < length; at++) {
-    t.mock.timers.tick(60_000);
+    t.mock.timers.tick(50_000);
     part.enqueue(new Uint8Array(bytes.subarray(from + at, from + at + 1)));
     await settle();
   }
   assert.deepEqual(sent.map(({ signal }) => signal.aborted), Array(8).fill(false));
   part.close();
   assert.equal(await read[0], "read");
-  t.mock.timers.tick(60_000);
-  t.mock.timers.tick(60_000);
+  t.mock.timers.tick(50_000);
+  await settle();
+  assert.deepEqual(sent.slice(1).map(({ signal }) => signal.aborted), Array(7).fill(false));
+  t.mock.timers.tick(20_000);
   for (const said of await Promise.all(read.slice(1))) assert.match(said, /^unreachable: .*silent for 60 seconds/);
   for (let i = 0; i < 8; i++) void ask(i + (i < 1 ? 8 : 0));
   await settle();
   assert.equal(sent.length, 16);
+});
+
+test("a page that wakes with one late beat before the answer still takes it, and no beat stays", async (t) => {
+  const beats = new Set<() => void>();
+  t.mock.method(globalThis, "setInterval", (beat: () => void) => {
+    beats.add(beat);
+    return beat;
+  });
+  t.mock.method(globalThis, "clearInterval", (beat: () => void) => void beats.delete(beat));
+  const { server, map } = await opened(t, mapBytes(MAP));
+  assert.equal(beats.size, 0);
+  const asked = Promise.withResolvers<() => void>();
+  server.answer = (...args) => asked.resolve(() => answerRange(...args));
+  const tile = map.tile(0, 0, 0);
+  const answer = await asked.promise;
+  assert.equal(beats.size, 1);
+  for (const beat of beats) beat();
+  answer();
+  assert.equal((await tile)!.z, 0);
+  assert.equal(beats.size, 0);
 });
 
 test("an answer is not read past what was asked for, nor when it is refused", async (t) => {

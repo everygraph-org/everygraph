@@ -20,6 +20,7 @@ function started({ regions = 1 << 20, parent = (id: number): number => id >> 1 }
       assert.ok(0 <= from && from < to && to <= regions, `${from} to ${to}`);
       const answer = Promise.withResolvers<Uint32Array<ArrayBuffer>>();
       asked.push({ from, to, answer, signal: signal! });
+      signal!.addEventListener("abort", () => answer.reject(signal!.reason));
       return answer.promise;
     },
   };
@@ -137,12 +138,17 @@ test("what only the scene before needed is taken back, after the new one has ask
   old[0]!.signal.addEventListener("abort", () => { atEnd = asked.length; });
   scene([1000, 9000]);
   assert.deepEqual([asked.map(({ from }) => from), old.map(({ signal }) => signal.aborted), atEnd], [[1000, 9000], [true, true], 2]);
+  await settle();
+  assert.equal(parents.failure, undefined, "what was taken back has not failed");
+  await answer();
+  assert.deepEqual([parents.of(1000), parents.of(9000)], [500, 4500], "also what both need");
   // No question stays open, however often the view moves on.
   for (let i = 0; i < 100; i++) scene([20_000 + 100 * i]);
   assert.equal(asked.filter(({ signal }) => !signal.aborted).length, 1);
   asked.splice(0, asked.length - 1);
+  const before = changes();
   await answer();
-  assert.deepEqual([changes(), parents.isSettled, parents.of(29_900)], [1, true, 14_950]);
+  assert.deepEqual([changes() - before, parents.isSettled, parents.of(29_900)], [1, true, 14_950]);
   scene([40_000]);
   const [{ signal }] = asked as [typeof asked[number]];
   scene([29_900]);

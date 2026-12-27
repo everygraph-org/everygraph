@@ -163,10 +163,12 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   decode to 1 MiB each. The two have turns apart, so that no tile waits for a chunk. One that
   nobody needs any more leaves the line, or gives its turn back. How many tiles are read at once
   is said by the size of the screen.
-- **A request ends when the server has sent nothing at all for a minute,** or for two at the most.
-  The browsers do not end it: Chromium and Firefox still waited after 21 minutes, for an answer
-  that never began and for one that stopped half way. A server that is only slow is heard, and
-  is waited for.
+- **A request ends when the server has sent nothing at all for a minute.** The browsers do not end
+  it: Chromium and Firefox still waited after 21 minutes, for an answer that never began and for
+  one that stopped half way. So a server is waited for while anything arrives, for this request
+  or for another, and else for a minute, also for its first byte. The minute is six beats of ten
+  seconds with nothing in between: a page that slept wakes with one beat, which may come before
+  the answer.
 - A browser decodes all that it was given before the reader can stop it. So the decoder gets
   4 KiB at a time, and only when it asks: they make 4 MiB at most.
 - The metadata has a small JSON reader of its own: `JSON.parse` keeps the last of two equal
@@ -214,8 +216,11 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   up is read at a time, that of the last picture: what only the picture before needed is left.
 - **The opening has a limit of 30 s,** up to the top tile. A server that is silent for so long
   is said to be. After it only silence has one: what is there can be used, and the caption says
-  "loading" until the requests end, and then that a part of the map could not be loaded. The next
-  tiles ask for it again.
+  "loading" until the requests end, and then that a part of the map could not be loaded.
+- **What failed is asked for again** with the next tiles, and once each time that the page is seen
+  or online again (`visibilitychange`, `online`). A browser promises neither after a sleep, and
+  one that is online may still not reach the server (HTML Standard, "Page visibility" and
+  "Browser state"): what fails again waits for the next of them.
 - The caches count what a decoded tile holds, its strings too, and at least 1 KiB for each, and
   drop what was used longest ago; the tiles of the view stay. Together they take 1/64 of
   the memory that the browser reports: three quarters for the source, of which three quarters

@@ -183,7 +183,18 @@ class DrawnMap implements MapHandle {
       this.#draw();
     };
     document.fonts.addEventListener("loadingdone", fonts);
-    this.#ends.push(() => sizes.disconnect(), () => document.fonts.removeEventListener("loadingdone", fonts));
+    // Neither is promised after a sleep, and a page that is online may still not reach the server:
+    // so what fails again waits for the next of them, or for a move.
+    const seen = (): void => {
+      if (document.visibilityState === "visible") this.#askAgain();
+    };
+    const online = (): void => this.#askAgain();
+    document.addEventListener("visibilitychange", seen);
+    window.addEventListener("online", online);
+    this.#ends.push(
+      () => sizes.disconnect(), () => document.fonts.removeEventListener("loadingdone", fonts),
+      () => document.removeEventListener("visibilitychange", seen), () => window.removeEventListener("online", online),
+    );
     this.#ask();
     this.#draw();
     for (const tool of tools) {
@@ -306,6 +317,14 @@ class DrawnMap implements MapHandle {
     }
     this.#asked = performance.now();
     this.#loader.want(this.#state.goal, this.#size);
+  }
+
+  /** Asks once more for what failed. */
+  #askAgain(): void {
+    this.#parents.retry();
+    this.#loader.want(this.#state.goal, this.#size);
+    this.#scene = null;
+    this.#draw();
   }
 
   /** Draws the next picture, one for all that changes before it. */

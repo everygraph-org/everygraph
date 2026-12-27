@@ -59,10 +59,12 @@ export class LocalFile implements FileBytes {
 /** A joined request answers nobody before all of it is there, so it has a largest size. */
 const MOST_JOINED = 1 << 20;
 /**
- * A request ends when the server sent nothing, to it or to another one, for so long, and at
- * most twice that. Chromium and Firefox wait for ever.
+ * A request ends after so many beats in a row in which the server sent nothing, to it or to
+ * another one. Chromium and Firefox wait for ever. Beats, since a page that slept wakes with
+ * one, however long that was, and may get it before the answer.
  */
-const SILENT_MS = 60_000;
+const BEATS = 6;
+const BEAT_MS = 10_000;
 
 interface Ask {
   readonly span: Span;
@@ -127,11 +129,12 @@ export class RemoteFile implements FileBytes {
   /** Stops the work when the server is silent. */
   async #watched<T>(work: (stop: AbortSignal) => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
     const silent = new AbortController();
-    let heard = this.#heard;
+    let [heard, beats] = [this.#heard, 0];
     const watch = setInterval(() => {
-      if (heard === this.#heard) silent.abort(new Error(`it was silent for ${SILENT_MS / 1000} seconds`));
+      beats = heard === this.#heard ? beats + 1 : 0;
       heard = this.#heard;
-    }, SILENT_MS);
+      if (beats === BEATS) silent.abort(new Error(`it was silent for ${BEATS * BEAT_MS / 1000} seconds`));
+    }, BEAT_MS);
     try {
       return await work(signal === undefined ? silent.signal : AbortSignal.any([signal, silent.signal]));
     } finally {
