@@ -18,7 +18,8 @@ use everygraph_engine::planner::{
     self, Force, GraphFacts, Machine, Origin, Plan, RefusedAt, Regime, Request, Tier,
 };
 use everygraph_engine::run::{
-    Call, Column, FileAdjacency, RunError, Session, Table, execute, kept, store, stored,
+    Call, Column, FileAdjacency, Follow, RunError, Session, Table, execute_then, kept, store,
+    stored,
 };
 use everygraph_engine::weights::{BadWeights, PairColumn, PairColumns};
 use everygraph_format::container::{Container, ContainerError, Provenance, Writer};
@@ -38,7 +39,7 @@ use everygraph_oracle::{reference, relations};
 use crate::schema;
 
 /// The rows `rows` of a graph of the nodes that they name.
-fn graph(name: &str, directed: bool, rows: &[(u32, u32)]) -> Graph {
+pub(crate) fn graph(name: &str, directed: bool, rows: &[(u32, u32)]) -> Graph {
     let mut g = Graph::with_nodes(name, 0, directed);
     g.n = rows.iter().map(|&(u, v)| u.max(v) + 1).max().unwrap_or(0);
     (g.src, g.dst) = rows.iter().copied().unzip();
@@ -120,15 +121,15 @@ fn graphs() -> Vec<Graph> {
 }
 
 /// A graph file that the ingest wrote from the rows of an oracle's graph, open.
-struct File<S: ByteSource = MemorySource<Vec<u8>>> {
-    graph: Opened<S>,
+pub(crate) struct File<S: ByteSource = MemorySource<Vec<u8>>> {
+    pub(crate) graph: Opened<S>,
     pairs: PairColumns,
     facts: GraphFacts,
 }
 
 /// The rows of `g` in a graph file, by its semantics, its weights declared as `amount`;
 /// with its in-lists or not. Node `v` of the oracle is node `v` of the file.
-fn file(g: &Graph, in_adjacency: bool) -> File {
+pub(crate) fn file(g: &Graph, in_adjacency: bool) -> File {
     file_of(g, in_adjacency, "amount")
 }
 
@@ -171,11 +172,18 @@ fn file_of(g: &Graph, in_adjacency: bool, column: &str) -> File {
         .unwrap()
         .commit(Provenance::default())
         .unwrap();
-    let bytes = ByteSource::len(&sink);
-    let graph = Opened::open(sink, &memory).unwrap();
+    let file = open(sink);
+    let graph = &file.graph;
     assert_eq!(graph.nodes(), g.n, "{}", g.name);
     let last = graph.dictionary(&memory).unwrap().key(NodeId::new(g.n - 1));
     assert_eq!(last.unwrap().to_string(), (g.n - 1).to_string());
+    file
+}
+
+/// The graph file that `source` holds, open.
+pub(crate) fn open<S: ByteSource + Sync>(source: S) -> File<S> {
+    let (bytes, memory) = (source.len(), Memory::unlimited());
+    let graph = Opened::open(source, &memory).unwrap();
     let pairs = PairColumns::of(graph.container(), &memory).unwrap();
     let facts = facts(&graph, &pairs, bytes);
     File {
@@ -231,6 +239,11 @@ impl<S: ByteSource + Sync> File<S> {
     }
 
     fn execute(&self, plan: &Plan, memory: &Memory) -> Result<Table, RunError> {
+        Ok(self.followed(plan, memory)?.0)
+    }
+
+    /// The run of `plan`, and the entries it read.
+    fn followed(&self, plan: &Plan, memory: &Memory) -> Result<(Table, u64), RunError> {
         let graph = &self.graph;
         let held = Memory::unlimited();
         let (data, back) = (graph.data().unwrap(), graph.in_data().ok());
@@ -251,7 +264,20 @@ impl<S: ByteSource + Sync> File<S> {
             pairs: Some(&self.pairs),
             directed: graph.directed(),
         };
-        execute(plan, &lists, memory, &mut Session::new(), &|_| {}, None)
+        let watch = Arc::default();
+        let follow = Follow {
+            begin: &|_, _| {},
+            clock: None,
+            watch: &watch,
+        };
+        let table = execute_then(plan, &lists, memory, &mut Session::new(), &follow, Ok)?;
+        Ok((table, watch.read()))
+    }
+
+    /// The run of `call`, and the entries it read.
+    pub(crate) fn counted(&self, call: &Call) -> (Table, u64) {
+        let plan = self.plan(call, 1 << 40, Force::default());
+        self.followed(&plan, &Memory::unlimited()).unwrap()
     }
 
     fn run(&self, call: &Call) -> Table {
@@ -261,7 +287,7 @@ impl<S: ByteSource + Sync> File<S> {
 }
 
 /// The column of `table` named `name`, each value as bits.
-fn column(table: &Table, name: &str) -> Vec<u64> {
+pub(crate) fn column(table: &Table, name: &str) -> Vec<u64> {
     let (_, column, _) = table
         .columns()
         .find(|(spec, ..)| spec.name == name)

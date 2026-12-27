@@ -14,9 +14,12 @@
 //!     --kernel pr32|pr64|eig|wcc|cc|cc-one-pass|kcore|bfs|bfs-parents|msbfs|sssp|scc|tarjan
 //!     --threads T [--reps R]
 //!     [--iters I] [--chunk ENTRIES] [--batch ENTRIES] [--costs uniform|skewed|file]
-//!     [--delta-scale X] [--in same|DIR] [--in-store same|STORE]
+//!     [--loopless 1] [--delta-scale X] [--in same|DIR] [--in-store same|STORE]
 //!     [--window BYTES] [--direct 1] [--resident 1] [--alternate 0|1]
 //! ```
+//!
+//! With `--loopless 1` the core numbers take the graph as one without a loop, as the engine
+//! does for a file that says so.
 //!
 //! `scc` is the strong components on the out-lists of `--graph` and the in-lists
 //! of `--in` (a CSR directory; `same` for a symmetric graph), or of `--in-store` for the
@@ -274,7 +277,7 @@ fn time_plan<S: Source>(
                 (hash, summary)
             }
             "kcore" => {
-                let core = kcore(plan, memory).expect("kcore");
+                let core = kcore(plan, a.contains_key("loopless"), memory).expect("kcore");
                 secs.push(t.elapsed().as_secs_f64());
                 let core: Vec<u32> = core.iter().copied().collect();
                 let max = core.iter().copied().max().unwrap_or(0);

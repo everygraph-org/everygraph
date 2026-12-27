@@ -89,7 +89,7 @@ fn run<S: Source + Sync>(
     let memory = Memory::unlimited();
     par::with_threads(NonZeroUsize::new(threads).unwrap(), || {
         EdgeMap::with(source, &memory, Settings::default(), |plan| {
-            let core = kcore(&plan, &memory).unwrap();
+            let core = kcore(&plan, true, &memory).unwrap();
             let core = core.iter().map(|&c| u64::from(c)).collect();
             let d = sssp(
                 &plan,

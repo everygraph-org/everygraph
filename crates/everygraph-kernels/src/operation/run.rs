@@ -33,6 +33,9 @@ pub struct KernelInput<'p, 's, 'g, S: Source> {
     /// The extents of the `weights` that are known: [`checked`](Self::checked) reads those
     /// of the others.
     pub extents: [Option<Extent>; 2],
+    /// Whether the graph is known to have no loop: no node is in its own list. A kernel is
+    /// faster for it, and right without it.
+    pub loopless: bool,
     /// Where the kernel reads the value of each entry of `out` and of `inn`.
     pub values: [Option<&'p dyn EntryValues>; 2],
     /// The representations that the call's entry declares: [`own`](Self::own).
@@ -112,6 +115,7 @@ impl<'p, 's, 'g, S: Source> KernelInput<'p, 's, 'g, S> {
             directed,
             weights: [None; 2],
             extents: [None; 2],
+            loopless: false,
             values: [None; 2],
             own: &[],
             settings: Settings::default(),
@@ -151,6 +155,12 @@ impl<'p, 's, 'g, S: Source> KernelInput<'p, 's, 'g, S> {
             Some(extent) => Ok(Some(Weights::known(values, extent))),
             None => Weights::check(values).map(Some),
         }
+    }
+
+    /// The same, of a graph known to have no loop if `loopless`.
+    #[must_use]
+    pub fn with_loopless(self, loopless: bool) -> Self {
+        Self { loopless, ..self }
     }
 
     /// The same, with `values`.

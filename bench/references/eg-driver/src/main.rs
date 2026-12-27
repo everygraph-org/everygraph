@@ -144,7 +144,7 @@ fn whole<S: Source>(plan: &EdgeMap<'_, '_, S>, kernel: &str, memory: &Memory) ->
             };
             Output::u32s(wcc(plan, memory, options).expect("wcc").iter().map(load))
         }
-        "kcore" => Output::u32s(kcore(plan, memory).expect("kcore").iter().copied()),
+        "kcore" => Output::u32s(kcore(plan, true, memory).expect("kcore").iter().copied()),
         "tc" => {
             let t = triangles(plan, memory, Settings::default()).expect("triangles");
             let words = t.triangles.iter().copied().collect();

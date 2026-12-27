@@ -33,11 +33,13 @@ use std::sync::{Arc, OnceLock};
 use everygraph_core::par::{self, Stopped, ThreadsError, Watch};
 use everygraph_core::{
     AccessHint, Budget, ByteSource, Clock, FileBytes, InsufficientBudget, Memory, MemoryError,
-    MemoryKind, ReadMode, ReadModes, Reservation,
+    MemoryKind, ReadMode, ReadModes, Reservation, index, widen,
 };
-use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
+use everygraph_format::adjacency::{
+    Adjacency, AdjacencyEvents, AdjacencyIndex, AdjacencyStats, DegreeProfile, MAX_SECTION_BYTES,
+};
 use everygraph_format::columns::ColumnError;
-use everygraph_format::container::{Container, ContainerError, GraphIdentity};
+use everygraph_format::container::{Container, ContainerError, GraphIdentity, Kind};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw};
 pub use everygraph_kernels::operation::Unsupported;
 use everygraph_kernels::operation::{
@@ -166,7 +168,43 @@ impl<S: ByteSource> FileAdjacency<'_, S> {
         };
         held.filter(|_| plan.supply(rep) == Some(Supply::File))
     }
+
+    /// Whether the file says that no node is in its own list: its statistics count the
+    /// loops of the out-lists, which are those of the in-lists and of the projection too. A
+    /// file without a count that this version reads says it when its edges were read
+    /// without loops; so does one whose count does not fit in `memory` beside the run. It
+    /// chooses how a kernel starts, never what it gives.
+    fn loopless(&self, memory: &Memory) -> Result<bool, RunError> {
+        let [lists, data, stats] = ["index", "data", "stats"].map(|s| format!("{LISTS}.{s}"));
+        let entry = self.file.get(&stats);
+        let entry = entry.filter(|e| e.len <= widen(MAX_SECTION_BYTES));
+        if let Some(entry) = entry.filter(|e| e.kind == Kind::ADJACENCY_STATS) {
+            let mut buffer = [0; MAX_SECTION_BYTES];
+            let bytes = &mut buffer[..index(entry.len)];
+            let read = self.file.source().read_at(entry.offset, bytes);
+            read.map_err(ContainerError::Read)?;
+            let hash = |name| self.file.get(name).map_or([0; 32], |e| e.hash);
+            let binding = AdjacencyStats::binding(&hash(&lists), &hash(&data));
+            let heap = widen(DegreeProfile::heap_bytes_for(self.index.nodes()));
+            let held = memory.reserve("adjacency statistics", MemoryKind::Anonymous, heap);
+            let parsed = held.map(|_held| AdjacencyStats::parse(bytes, self.index, &binding));
+            if let Ok(Ok(Some(stats))) = parsed {
+                return Ok(stats.lists().loops == 0);
+            }
+        }
+        match self.file.provenance(&lists) {
+            Ok(record) => {
+                let rule = record.and_then(|mut r| r.parameters.remove("self_loops"));
+                Ok(rule.as_deref() == Some("drop"))
+            }
+            Err(e @ ContainerError::Read(_)) => Err(e.into()),
+            Err(_) => Ok(false),
+        }
+    }
 }
+
+/// The sections of the out-lists.
+const LISTS: &str = "adjacency.out";
 
 /// What a sequence of operations on one graph keeps from one to the next: the
 /// representations its plans built (`crate::represent`), each in the budget it was built
@@ -729,10 +767,12 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
             }
         };
         let beside = beside(Some(index))?;
+        let loopless = self.file.loopless(self.memory)?;
         EdgeMap::with_pair(out, &inn, self.memory, settings, |o, i| {
             let lanes = KernelInput {
                 inn: Some(&i),
                 ..KernelInput::out(&o, directed)
+                    .with_loopless(loopless)
                     .with_settings(settings)
                     .with_checkpoint(self.gate)
                     .with_own(own)
@@ -754,8 +794,10 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
         own: &[Own<'_>],
     ) -> Result<(T, u64), RunError> {
         let settings = self.plan.settings();
+        let loopless = self.file.loopless(self.memory)?;
         let ran = EdgeMap::with(source, self.memory, settings, |p| {
             let lanes = KernelInput::out(&p, directed)
+                .with_loopless(loopless)
                 .with_settings(settings)
                 .with_checkpoint(self.gate)
                 .with_own(own);
