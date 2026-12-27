@@ -71,6 +71,27 @@ test("a load that failed is started again", async () => {
   assert.deepEqual(loads.started, ["a", "a"]);
 });
 
+test("a load that ends after all have left is not kept, nor counted", async () => {
+  // Loads that do not look at their signal, in a cache with room for one value.
+  const answers: PromiseWithResolvers<string>[] = [];
+  const cache = new Cache<string>(4, (value) => value.length);
+  const get = (signal?: AbortSignal): Promise<string> => cache.get("a", () => {
+    answers.push(Promise.withResolvers());
+    return answers.at(-1)!.promise;
+  }, signal);
+  const leaver = new AbortController();
+  const left = get(leaver.signal);
+  leaver.abort();
+  await assert.rejects(left, { name: "AbortError" });
+  const stayed = get();
+  answers[0]!.resolve("late");
+  answers[1]!.resolve("new ");
+  assert.equal(await stayed, "new ");
+  const kept = get();
+  assert.equal(answers.length, 2, "it is asked for again");
+  assert.equal(await kept, "new ");
+});
+
 test("past its size, the cache drops what was used longest ago", async () => {
   const loads = new Loads();
   await loads.load("a", "1234");

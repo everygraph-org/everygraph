@@ -2,6 +2,7 @@
 // The two ways to read the bytes of a map file: over HTTP and from a disk.
 
 import { readAtMost, type Span } from "../format/bytes.ts";
+import { Shared } from "./shared.ts";
 
 /** Why bytes could not be read; the viewer has a sentence for each. */
 export type Fault =
@@ -25,6 +26,7 @@ export class SourceError extends Error {
 type Bytes = Uint8Array<ArrayBuffer>;
 type Body = ReadableStream<Bytes> | null;
 
+/** A signal stops the reading, where that can be: who waits has left by then (`Shared`). */
 export interface FileBytes {
   /** At most the first `most` bytes, and the size of the file. Asked for once, before all else. */
   first(most: number, signal?: AbortSignal): Promise<{ bytes: Bytes; size: number }>;
@@ -40,23 +42,22 @@ export class LocalFile implements FileBytes {
     this.#file = file;
   }
 
-  async first(most: number, signal?: AbortSignal): Promise<{ bytes: Bytes; size: number }> {
+  async first(most: number): Promise<{ bytes: Bytes; size: number }> {
     const { size } = this.#file;
-    return { bytes: await this.read({ offset: 0, length: Math.min(most, size) }, signal), size };
+    return { bytes: await this.read({ offset: 0, length: Math.min(most, size) }), size };
   }
 
-  async read({ offset, length }: Span, signal?: AbortSignal): Promise<Bytes> {
-    signal?.throwIfAborted();
-    let buffer: ArrayBuffer;
+  async read({ offset, length }: Span): Promise<Bytes> {
     try {
-      buffer = await this.#file.slice(offset, offset + length).arrayBuffer();
+      return new Uint8Array(await this.#file.slice(offset, offset + length).arrayBuffer());
     } catch (e) {
       throw new SourceError("changed", `the file cannot be read any more (${String(e)})`);
     }
-    signal?.throwIfAborted();
-    return new Uint8Array(buffer);
   }
 }
+
+/** A joined request answers nobody before all of it is there, so it has a largest size. */
+const MOST_JOINED = 1 << 20;
 
 interface Ask {
   readonly span: Span;
@@ -67,9 +68,8 @@ interface Ask {
 /** A file on a server that answers byte ranges. */
 export class RemoteFile implements FileBytes {
   readonly #url: string;
-  /** What the first answer said, which every later one must say too. No tag when the server
-   * gives none, or does not let the page read it. */
-  #opened: { readonly size: number; readonly etag: string | null } | undefined;
+  /** What the first answer said, which every later one must say too. */
+  #opened: { readonly size: number; readonly version: string } | undefined;
   #asked: Ask[] = [];
 
   constructor(url: string) {
@@ -77,12 +77,12 @@ export class RemoteFile implements FileBytes {
   }
 
   async first(most: number, signal?: AbortSignal): Promise<{ bytes: Bytes; size: number }> {
-    const { size, etag, body } = await this.#request({ offset: 0, length: most }, signal);
-    this.#opened = { size, etag };
-    return { bytes: await this.#body(body, Math.min(most, size), signal), size };
+    const { size, version, body } = await this.#request({ offset: 0, length: most }, signal);
+    this.#opened = { size, version };
+    return { bytes: await this.#body(body, Math.min(most, size)), size };
   }
 
-  /** Spans that touch and are asked for together, before any other code runs, are one request. */
+  /** Spans that touch and are asked for together, before any other code runs, are joined. */
   read(span: Span, signal?: AbortSignal): Promise<Bytes> {
     const answer = Promise.withResolvers<Bytes>();
     this.#asked.push({ span, signal, answer });
@@ -93,45 +93,32 @@ export class RemoteFile implements FileBytes {
   #send(): void {
     const asked = this.#asked.sort((a, b) => a.span.offset - b.span.offset);
     this.#asked = [];
-    let end = NaN;
-    const groups: Ask[][] = [];
+    const groups: { offset: number; end: number; asks: Ask[] }[] = [];
     for (const ask of asked) {
-      if (ask.span.offset === end) groups.at(-1)!.push(ask);
-      else groups.push([ask]);
-      end = ask.span.offset + ask.span.length;
+      const { offset, length } = ask.span;
+      const last = groups.at(-1);
+      if (last?.end === offset && offset + length - last.offset <= MOST_JOINED) {
+        last.asks.push(ask);
+        last.end += length;
+      } else groups.push({ offset, end: offset + length, asks: [ask] });
     }
-    for (const group of groups) void this.#readGroup(group);
-  }
-
-  async #readGroup(group: readonly Ask[]): Promise<void> {
-    const stop = new AbortController();
-    const leave = (): void => {
-      if (group.every(({ signal }) => signal?.aborted)) stop.abort();
-    };
-    for (const { signal } of group) signal?.addEventListener("abort", leave);
-    try {
-      leave();
-      const { offset } = group[0]!.span;
-      const last = group.at(-1)!.span;
-      const bytes = await this.#readSpan({ offset, length: last.offset + last.length - offset }, stop.signal);
-      for (const { span, answer } of group) {
-        answer.resolve(bytes.subarray(span.offset - offset, span.offset - offset + span.length));
+    for (const { offset, end, asks } of groups) {
+      const joined = new Shared((stop) => this.#readSpan({ offset, length: end - offset }, stop));
+      for (const { span, signal, answer } of asks) {
+        const from = span.offset - offset;
+        answer.resolve(joined.join(signal).then((bytes) => bytes.subarray(from, from + span.length)));
       }
-    } catch (e) {
-      for (const { signal, answer } of group) answer.reject(signal?.aborted ? signal.reason : e);
-    } finally {
-      for (const { signal } of group) signal?.removeEventListener("abort", leave);
     }
   }
 
   async #readSpan(span: Span, signal: AbortSignal): Promise<Bytes> {
     const { body } = await this.#request(span, signal);
-    return this.#body(body, span.length, signal);
+    return this.#body(body, span.length);
   }
 
   /** Asks for a span, which may pass the end of the file, and checks the head of the answer. */
   async #request({ offset, length }: Span, signal: AbortSignal | undefined): Promise<{
-    size: number; etag: string | null; body: Body;
+    size: number; version: string; body: Body;
   }> {
     let response: Response;
     try {
@@ -143,7 +130,6 @@ export class RemoteFile implements FileBytes {
         ...(signal && { signal }),
       });
     } catch (e) {
-      signal?.throwIfAborted();
       throw new SourceError("unreachable", `no answer from the server (${String(e)})`);
     }
     const { status, headers, body } = response;
@@ -158,22 +144,23 @@ export class RemoteFile implements FileBytes {
     const range = headers.get("Content-Range");
     if (range === null) return refuse("hidden", "the server does not let this page read the header Content-Range");
     const [from, to, size] = (/^bytes (\d+)-(\d+)\/(\d+)$/.exec(range) ?? []).slice(1).map(Number);
-    const etag = headers.get("ETag");
-    if (size !== undefined && this.#opened !== undefined && (size !== this.#opened.size || etag !== this.#opened.etag)) {
+    // Either is null when the server does not give it; the page may read the second one from
+    // any origin, and the tag only when the server lets it.
+    const version = `${headers.get("ETag")} ${headers.get("Last-Modified")}`;
+    if (size !== undefined && this.#opened !== undefined && (size !== this.#opened.size || version !== this.#opened.version)) {
       return refuse("changed", changed);
     }
     if (size === undefined || from !== offset || to !== Math.min(offset + length, size) - 1) {
       return refuse("incomplete", `the server answered with ${range}`);
     }
-    return { size, etag, body };
+    return { size, version, body };
   }
 
-  async #body(body: Body, length: number, signal: AbortSignal | undefined): Promise<Bytes> {
+  async #body(body: Body, length: number): Promise<Bytes> {
     let bytes: Bytes | null;
     try {
       bytes = body && (await readAtMost(body, length));
     } catch (e) {
-      signal?.throwIfAborted();
       throw new SourceError("unreachable", `the answer of the server broke off (${String(e)})`);
     }
     if (bytes?.length !== length) throw new SourceError("incomplete", "the server sent another number of bytes than it said");

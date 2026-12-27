@@ -16,12 +16,13 @@ import { readMetadata } from "../format/metadata.ts";
 import { checkTile, readTile, type Tile } from "../format/tile.ts";
 import { LocalFile, RemoteFile, type FileBytes } from "./bytes.ts";
 import { Cache } from "./cache.ts";
+import { Shared } from "./shared.ts";
 import type { About, Source } from "./source.ts";
 
 /** Index entries read at once: their request costs about what one of a single entry does. */
 const INDEX_PIECE = 1024;
 
-/** What the cache holds: a leaf directory, where some chunks are, or a decoded chunk. */
+/** What is kept beside the tiles: a leaf directory, where some chunks are, or a decoded chunk. */
 type Kept = Place | readonly Span[] | Bytes;
 type Bytes = Uint8Array<ArrayBuffer>;
 
@@ -33,9 +34,12 @@ function sizeOf(kept: Kept): number {
 
 /**
  * Opens a map at a URL or from a file of the user, and checks its head (§ 2.4). The source
- * keeps at most `cacheBytes` of what it decoded.
+ * keeps at most `cacheBytes` of what it decoded, three quarters of it for tiles.
  */
-export async function openMap(from: string | Blob, cacheBytes: number, signal?: AbortSignal): Promise<Source> {
+export const openMap = (from: string | Blob, cacheBytes: number, signal?: AbortSignal): Promise<Source> =>
+  new Shared((stop) => open(from, cacheBytes, stop)).join(signal);
+
+async function open(from: string | Blob, cacheBytes: number, signal: AbortSignal): Promise<Source> {
   const file = typeof from === "string" ? new RemoteFile(from) : new LocalFile(from);
   const { bytes: first, size } = await file.first(HEAD_BYTES, signal);
   const header = readHeader(first, size);
@@ -68,12 +72,12 @@ export async function openMap(from: string | Blob, cacheBytes: number, signal?: 
     metadata, arrays: byName,
     unknown: [...metadata.unknown, ...undescribed(names, metadata.described)],
   };
-  return new StaticMap(file, header, root, about, new Cache<Kept>(cacheBytes, sizeOf));
+  return new StaticMap(file, header, root, about, cacheBytes);
 }
 
 /** Reads the second-level table of a family, which is one chunk (§ 5.4). */
 async function readFamily(
-  array: ArrayEntry, file: FileBytes, size: number, signal: AbortSignal | undefined,
+  array: ArrayEntry, file: FileBytes, size: number, signal: AbortSignal,
 ): Promise<Entries> {
   const what = `table ${array.name}`;
   need(chunksOf(array) === 1, `${what}: not one chunk`);
@@ -91,14 +95,16 @@ class StaticMap implements Source {
   readonly #file: FileBytes;
   readonly #header: Header;
   readonly #root: Place;
+  readonly #tiles: Cache<{ readonly tile: Tile; readonly bytes: number }>;
   readonly #cache: Cache<Kept>;
 
-  constructor(file: FileBytes, header: Header, root: Place, about: About, cache: Cache<Kept>) {
+  constructor(file: FileBytes, header: Header, root: Place, about: About, cacheBytes: number) {
     this.about = about;
     this.#file = file;
     this.#header = header;
     this.#root = root;
-    this.#cache = cache;
+    this.#tiles = new Cache(cacheBytes * 0.75, ({ bytes }) => bytes);
+    this.#cache = new Cache(cacheBytes * 0.25, sizeOf);
   }
 
   async tile(z: number, x: number, y: number, signal?: AbortSignal): Promise<Tile | null> {
@@ -112,21 +118,27 @@ class StaticMap implements Source {
     }
     if (found === null) return null;
     const what = `tile ${z}/${x}/${y}`;
-    const payload = await this.#item(this.#header.tiles, found.tile, what, signal);
-    try {
-      const tile = readTile(payload);
-      checkTile(tile, z, x, y, this.about);
-      return tile;
-    } catch (e) {
-      throw e instanceof EgmapError ? new EgmapError(`${what}: ${e.message}`) : e;
-    }
+    const span = found.tile;
+    const { tile } = await this.#tiles.get(what, async (stop) => {
+      const payload = await this.#item(this.#header.tiles, span, what, stop);
+      try {
+        const tile = readTile(payload);
+        checkTile(tile, z, x, y, this.about);
+        return { tile, bytes: payload.length };
+      } catch (e) {
+        throw e instanceof EgmapError ? new EgmapError(`${what}: ${e.message}`) : e;
+      }
+    }, signal);
+    return tile;
   }
 
   async values(name: string, from: number, to: number, signal?: AbortSignal): Promise<Values> {
     const array = this.about.arrays.get(name);
-    if (array === undefined || !(0 <= from && from <= to && to <= array.count)) {
+    if (array === undefined || ![from, to].every(Number.isInteger) || !(0 <= from && from <= to && to <= array.count)) {
       throw new RangeError(`no values ${from} to ${to} of an array ${name}`);
     }
+    // It has no chunk to read; its index says so, and that nothing else is there (§ 5.2).
+    if (array.count === 0) await this.#index(array, 0, signal);
     const { chunk } = array;
     const first = Math.floor(from / chunk);
     const end = from === to ? first : Math.ceil(to / chunk);
@@ -138,15 +150,19 @@ class StaticMap implements Source {
   #chunk(array: ArrayEntry, i: number, signal: AbortSignal | undefined): Promise<Bytes> {
     const what = `array ${array.name}`;
     return this.#kept(`${what} chunk ${i}`, async (stop) => {
-      const piece = Math.floor(i / INDEX_PIECE);
-      const spans = await this.#kept(`${what} index ${piece}`, async (stop) => {
-        const from = piece * INDEX_PIECE;
-        const to = Math.min(from + INDEX_PIECE, chunksOf(array));
-        return readIndex(array, from, to, await this.#file.read(indexSpan(array, from, to), stop));
-      }, stop);
+      const spans = await this.#index(array, Math.floor(i / INDEX_PIECE), stop);
       const bytes = await this.#item(array, spans[i % INDEX_PIECE]!, `${what} chunk ${i}`, stop);
       checkChunk(array, i, bytes);
       return bytes;
+    }, signal);
+  }
+
+  /** Where the chunks of one piece of the index are. */
+  #index(array: ArrayEntry, piece: number, signal: AbortSignal | undefined): Promise<readonly Span[]> {
+    return this.#kept(`array ${array.name} index ${piece}`, async (stop) => {
+      const from = piece * INDEX_PIECE;
+      const to = Math.min(from + INDEX_PIECE, chunksOf(array));
+      return readIndex(array, from, to, await this.#file.read(indexSpan(array, from, to), stop));
     }, signal);
   }
 
@@ -159,7 +175,7 @@ class StaticMap implements Source {
   }
 
   /** Reads and decodes an item at `at` from the start of `part`. */
-  async #item(part: Span, at: Span, what: string, signal: AbortSignal | undefined): Promise<Bytes> {
+  async #item(part: Span, at: Span, what: string, signal: AbortSignal): Promise<Bytes> {
     needPackedFits(at.length, what);
     return inflate(await this.#file.read({ offset: part.offset + at.offset, length: at.length }, signal), what);
   }

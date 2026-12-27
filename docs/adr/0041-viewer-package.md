@@ -133,16 +133,27 @@ a `File`. The live engine (#74) is another source with the same three and its ow
 
 - A row of a matrix, of the outer rows or of the adjacency is `values` between two offsets,
   so the arrays of the links are read as every other array, a chunk at a time. An amount is a
-  `bigint`, or a binary64 marked as rounded.
-- Every answer by HTTP must be a 206 of the range asked, with the length and the `ETag` of the
-  first. A server without ranges and a file that changed are errors with names. The first
-  request asks the server whether what the browser kept is still the file; the others need not.
-- Ranges that touch and are asked for together are one request. So a map opens
-  with two: its first 16 KiB, then its second-level tables with its metadata, which the writer
-  puts last. The index of an array is read 1,024 entries at a time and kept, as a chunk is.
-- Those who ask for one thing at once share one request; it stops when the last has gone.
-- The metadata has a small JSON parser of its own: `JSON.parse` keeps the last of two equal
-  keys and rounds an integer above 2^53.
+  `bigint`, or a binary64 when the measure's type is `float64`.
+- Every answer by HTTP must be a 206 of the range asked, with the length, the `ETag` and the
+  `Last-Modified` of the first; a page of any origin may read the last one. A server without
+  ranges and a file that changed are errors with names. The first request asks the server
+  whether what the browser kept is still the file; the others need not.
+- Ranges that touch and are asked for together are one request, of at most 1 MiB, since it
+  answers nobody before all of it is there. So a map opens with two: its first 16 KiB, then its
+  second-level tables with its metadata, which the writer puts last. The index of an array is
+  read 1,024 entries at a time and kept, as a chunk is.
+- Those who ask for one thing at once, a tile, a chunk or a joined range, share one load. Each
+  leaves by its own signal, at once; the load stops when the last has gone.
+- The source keeps what it decoded: tiles, and apart from them chunks and leaves.
+- A browser decodes all that it was given before the reader can stop it. So the decoder gets
+  4 KiB at a time, and only when it asks: they make 4 MiB at most.
+- The metadata has a small JSON reader of its own: `JSON.parse` keeps the last of two equal
+  keys, rounds an integer above 2^53, and may build a tree of more than 100 MiB
+  (`egmap.md` § 9). This one checks the text in place, and builds a value only when a rule
+  asks for it.
+- A size, a place or an id above 2^53 is a rounded number. It is past every file, so it is
+  refused as the exact one is; but the count of tiles that the header gives is only shown, and
+  a tile id just below 2^64 is refused. No tile of a map has one.
 - The reader is held to the bounds of `egmap.md` § 9, not to the whole-file check. What a value
   of an array means is not checked: who uses it as an index, a length or a step tests it first.
 
@@ -156,9 +167,10 @@ a `File`. The live engine (#74) is another source with the same three and its ow
 - **Meanwhile the nearest ancestor in the cache stands in.** The top tile is never dropped,
   so there always is one. The state says `settled` when every tile of the view is there.
 - The caches of tiles and chunks count decoded bytes and drop what was used longest ago. The
-  two take 1/64 of the memory that the browser reports, three quarters of it for tiles, and
-  always hold the tiles of the view. Firefox and Safari report none: then it is as for 4 GB,
-  so 48 MiB and 16 MiB. #77 measures both numbers.
+  source has them; the loader holds the tiles of the view, and those that stand in, by itself.
+  The two take 1/64 of the memory that the browser reports, three quarters of it for tiles.
+  Firefox and Safari report none: then it is as for 4 GB, so 48 MiB and 16 MiB. #77 measures
+  both numbers.
 
 **The scene** is a pure function: state, size of the screen, loaded data, colours → lists of
 typed arrays, one array for each channel (place, colour, filter value). It is made again when
@@ -244,7 +256,7 @@ lists.
 | Part | Test | The truth it is held to |
 |---|---|---|
 | `format`, `source` | in Node, on every fixture: the dump, value by value; a map, a tile or an array that breaks a rule is refused; tiles, directories, metadata and heads changed at random are refused or read alike | `tools/egmap.py`, written from the specification alone |
-| ranges | in both browsers: a server that answers only ranges, and a `File`; one that ignores them; a file that changes; a request that is cancelled | the log of the server |
+| ranges | in Node: each question cancelled at each request it makes; what is too long; what is sent past the range; a file that changes. In both browsers: a server that answers only ranges, and a `File`; one that ignores them; what the browser keeps; how much the decoder is given | the log of the server |
 | `load` | in Node, with a source that answers when told: joining, cancelling, dropping. In a browser: a flight | the tiles of the last view, computed in the test |
 | `view`, `scene` | in Node: at each zoom of a dive the lists equal the tiles; a pan changes no list; the fade is 0, then 1 | the dump of `tools/egmap.py` |
 | `links` | shared cases in JSON under `viewer/tests/shared/`, read also by the Rust of #1062; the properties of #73 | a recount by an independent script |

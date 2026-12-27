@@ -21,12 +21,18 @@ export interface About {
   readonly unknown: readonly string[];
 }
 
+/**
+ * A signal ends the question that it comes with, and the reading too when nobody else asked
+ * for the same thing. Without one, a question waits as long as the browser does for a server
+ * that does not answer, and so does `openMap`.
+ */
 export interface Source {
   readonly about: About;
   /** The tile, or null when the map has none there. */
   tile(z: number, x: number, y: number, signal?: AbortSignal): Promise<Tile | null>;
   /**
-   * The values `from` to `to`, `to` not included, of an array that `about` lists. Nothing is
+   * The values `from` to `to`, `to` not included, of an array that `about` lists; those of a
+   * decimal type and the integers of 64 bits are exact, as bigints. Nothing is
    * said of what they mean: the caller tests one before it is an index, a length or a step
    * of a loop (docs/spec/egmap.md § 9).
    */

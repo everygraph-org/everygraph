@@ -56,8 +56,6 @@ async function assertItems(map: Source, { names, tiles, arrays }: Items, at: str
   }
   for (const [name, said] of Object.entries(arrays)) {
     const array = map.about.arrays.get(name)!;
-    // An array of no value has no chunk to read, so nothing is asked for.
-    if (array.count === 0) continue;
     assertAgrees(await tried(async () => saidValues(array, await map.values(name, 0, array.count))), said, `${at} ${name}`);
   }
 }
@@ -182,7 +180,7 @@ test("what is no place of a tile, and no values of an array, is not looked for",
   }
   assert.ok(isTile(16, 65535, 65535));
   const { count } = map.about.arrays.get("order.map")!;
-  for (const [from, to] of [[-1, 1], [2, 1], [0, count + 1], [NaN, 1]] as const) {
+  for (const [from, to] of [[-1, 1], [2, 1], [0, count + 1], [NaN, 1], [0.25, 1.25], [0, 1.5]] as const) {
     await assert.rejects(map.values("order.map", from, to), RangeError, `${from} to ${to}`);
   }
   await assert.rejects(map.values("order.mapp", 0, 1), RangeError);

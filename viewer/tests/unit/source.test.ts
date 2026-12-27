@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// The source of a map that is a file, against a server that a test tells what to answer. The
+// tests of tests/browser/ are of what a browser does by itself.
+
+import assert from "node:assert/strict";
+import { openAsBlob } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
+import { test as base, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { CAP, EgmapError } from "../../src/format/bytes.ts";
+import type { Source } from "../../src/source/source.ts";
+import { openMap } from "../../src/source/static.ts";
+import { withArray, withMetadata, withTiles } from "../made.ts";
+import { answerRange, mapBytes, serve, type Server } from "../server.ts";
+import { mapFile, OUT } from "./expected.ts";
+
+const CACHE = 1 << 24;
+const MAP = "directed.egmap";
+/** More than the cap and the 4 KiB beside it. */
+const TOO_LONG = new Uint8Array(CAP + 5000).fill(7);
+
+/** A request that should end and does not would wait for ever. */
+const test = (name: string, run: (t: TestContext) => Promise<void>): void => void base(name, { timeout: 30_000 }, run);
+
+async function served(t: TestContext, name = MAP): Promise<{ server: Server; url: string }> {
+  const server = await serve();
+  t.after(() => server.close());
+  return { server, url: `${server.url}/maps/${name}` };
+}
+
+/** Opens a map that is other bytes than those of a fixture. */
+async function opened(t: TestContext, bytes: Buffer): Promise<{ server: Server; map: Source }> {
+  const { server, url } = await served(t);
+  server.answer = (request, response) => answerRange(request, response, bytes);
+  return { server, map: await openMap(url, CACHE) };
+}
+
+const tile = (map: Source, signal: AbortSignal): Promise<unknown> => map.tile(0, 0, 0, signal);
+const value = (map: Source, signal: AbortSignal): Promise<unknown> => map.values("order.map", 0, 1, signal);
+// What waits, in which map, after how many answers. Tile 0 of two-levels.egmap is in a leaf of a leaf.
+for (const [what, name, answered, ask] of [
+  ["a tile", MAP, 0, tile], ["a leaf", "two-levels.egmap", 0, tile], ["a leaf of a leaf", "two-levels.egmap", 1, tile],
+  ["a tile of a leaf", "two-levels.egmap", 2, tile], ["an index", MAP, 0, value], ["a chunk", MAP, 1, value],
+  ["the head", MAP, 0, null], ["the tables and the metadata", MAP, 1, null],
+] as const) {
+  test(`who waits for ${what} and leaves ends the request`, async (t) => {
+    const { server, url } = await served(t, name);
+    const map = ask && (await openMap(url, CACHE));
+    const before = server.asked.length;
+    const leaver = new AbortController();
+    const silent = Promise.withResolvers<void>();
+    server.answer = (...args) => {
+      if (server.asked.length <= before + answered) answerRange(...args);
+      else silent.resolve();
+    };
+    const asked = map === null ? openMap(url, CACHE, leaver.signal) : ask!(map, leaver.signal);
+    await silent.promise;
+    leaver.abort();
+    await assert.rejects(asked, { name: "AbortError" });
+    assert.equal(await server.asked.at(-1)!.done, false);
+    assert.equal(server.asked.length, before + answered + 1);
+  });
+}
+
+test("a question that is cancelled before it is asked asks nothing", async (t) => {
+  const { server, url } = await served(t);
+  const signal = AbortSignal.abort();
+  await assert.rejects(openMap(url, CACHE, signal), { name: "AbortError" });
+  await assert.rejects(openMap(await mapFile(MAP), CACHE, signal), { name: "AbortError" });
+  assert.equal(server.asked.length, 0);
+});
+
+test("a tile that is asked for at once by three is one request, and is then kept", async (t) => {
+  const { server, map } = await opened(t, mapBytes(MAP));
+  const before = server.asked.length;
+  const [first, ...others] = await Promise.all([map.tile(1, 1, 1), map.tile(1, 1, 1), map.tile(1, 1, 1)]);
+  assert.deepEqual([first!.z, first!.x, first!.y], [1, 1, 1]);
+  for (const other of [...others, await map.tile(1, 1, 1)]) assert.equal(other, first);
+  assert.equal(server.asked.length, before + 1);
+});
+
+test("tiles that touch are joined up to 1 MiB, and asked for in full", async (t) => {
+  const length = 400_000;
+  // They are no tiles; what counts is what is asked for.
+  const bytes = withTiles(mapBytes(MAP), new Uint8Array(4 * length), [0, 0, length, 1], [1, length, length, 1],
+    [2, 2 * length, length, 1], [3, 3 * length, length, 1]);
+  const { server, map } = await opened(t, bytes);
+  const before = server.asked.length;
+  await Promise.all(([[0, 0, 0], [1, 0, 0], [1, 0, 1], [1, 1, 1]] as const).map(([z, x, y]) =>
+    assert.rejects(map.tile(z, x, y), EgmapError)));
+  const start = mapBytes(MAP).length;
+  // They go out at once, so they arrive in any order.
+  assert.deepEqual(server.asked.slice(before).map(({ from, to }) => [from - start, to - start]).sort(([a], [b]) => a! - b!),
+    [[0, 2 * length], [2 * length, 4 * length]]);
+});
+
+test("an item longer than the cap allows is refused before it is asked for", async (t) => {
+  const map = mapBytes(MAP);
+  const chunk = [TOO_LONG];
+  const cases: [string, Buffer, ((map: Source) => Promise<unknown>) | null][] = [
+    ["the metadata", withMetadata(map, TOO_LONG), null],
+    ["a table", withArray(map, "measures", 16384, 1, chunk), null],
+    ["a tile", withTiles(map, TOO_LONG, [0, 0, TOO_LONG.length, 1]), (map) => map.tile(0, 0, 0)],
+    ["a leaf", withTiles(map, TOO_LONG, [0, 0, TOO_LONG.length, 0]), (map) => map.tile(0, 0, 0)],
+    ["a chunk", withArray(mapBytes("grouped.egmap"), "regions.name.bytes", 1024, 1, chunk),
+      (map) => map.values("regions.name.bytes", 0, 1)],
+  ];
+  for (const [what, bytes, ask] of cases) {
+    const { server, url } = await served(t);
+    server.answer = (request, response) => answerRange(request, response, bytes);
+    const asked = openMap(url, CACHE).then((map) => ask?.(map));
+    await assert.rejects(asked, (e) => e instanceof EgmapError && /cap plus 4 KiB/.test(e.message), what);
+    // Only the index after the item may be read.
+    const start = bytes.indexOf(TOO_LONG);
+    for (const { from, to } of server.asked.slice(1)) {
+      assert.ok(to <= start || from >= start + TOO_LONG.length, `${what}: bytes ${from} to ${to} were asked for`);
+    }
+  }
+});
+
+test("a value is found in an array whose index is read in pieces", async (t) => {
+  // 2,500 chunks, so three pieces of the index; the last chunk is not full.
+  const count = 2500 * 1024 - 100;
+  const values = Uint8Array.from({ length: count }, (_, i) => (i * 31 + (i >> 10) * 7) % 251);
+  const chunks = Array.from({ length: 2500 }, (_, i) => gzipSync(values.subarray(1024 * i, 1024 * (i + 1))));
+  const { map } = await opened(t, withArray(mapBytes("grouped.egmap"), "regions.name.bytes", 1024, count, chunks));
+  for (const middle of [1024, 1024 * 1023, 1024 * 1024, 1024 * 1025, 1024 * 2048]) {
+    const [from, to] = [middle - 3, middle + 1030];
+    assert.deepEqual(await map.values("regions.name.bytes", from, to), values.slice(from, to), `from ${from}`);
+  }
+  assert.deepEqual(await map.values("regions.name.bytes", count - 1000, count), values.slice(-1000));
+});
+
+test("an answer is not read past what was asked for, nor when it is refused", async (t) => {
+  // In the place of the browser's, whose stream does not say that it was left.
+  let answer: Response;
+  t.mock.method(globalThis, "fetch", () => Promise.resolve(answer));
+  const range = (from: number, to: number): object => ({ "Content-Range": `bytes ${from}-${to}/1000000` });
+  for (const [what, fault, status, headers] of [
+    ["more bytes than the range", "incomplete", 206, range(0, 16383)], ["another range", "incomplete", 206, range(1, 2)],
+    ["the whole file", "no-ranges", 200, {}], ["an error", "status", 500, {}], ["no range that can be read", "hidden", 206, {}],
+  ] as const) {
+    let [parts, isStopped] = [0, false];
+    const body = new ReadableStream({
+      pull: (controller) => (parts++ < 64 ? controller.enqueue(new Uint8Array(1 << 14)) : controller.close()),
+      cancel: () => { isStopped = true; },
+    });
+    answer = new Response(body, { status, headers: { ...headers } });
+    await assert.rejects(openMap("x", CACHE), { name: "SourceError", fault }, what);
+    assert.ok(isStopped, `${what}: the rest of it still comes`);
+  }
+});
+
+test("a file that changed on the server after the open is said to have changed", async (t) => {
+  for (const [what, answer] of [
+    ["it is shorter now", (_, response) => void response.writeHead(416).end()],
+    ["another time and no tag", (request, response, map) =>
+      answerRange(request, response, map, { "Last-Modified": "Sun, 27 Dec 2026 10:00:01 GMT" })],
+  ] as [string, Server["answer"]][]) {
+    const { server, url } = await served(t);
+    server.answer = (request, response, map) =>
+      answerRange(request, response, map, { "Last-Modified": "Sun, 27 Dec 2026 10:00:00 GMT" });
+    const map = await openMap(url, CACHE);
+    server.answer = answer;
+    await assert.rejects(map.tile(0, 0, 0), { name: "SourceError", fault: "changed" }, what);
+  }
+});
+
+test("a file of the user that changed on the disk is said to have changed", async (t) => {
+  const path = fileURLToPath(new URL("changing.egmap", OUT));
+  t.after(() => rm(path));
+  await writeFile(path, mapBytes(MAP));
+  const map = await openMap(await openAsBlob(path), CACHE);
+  await writeFile(path, "another");
+  await assert.rejects(map.tile(0, 0, 0), { name: "SourceError", fault: "changed" });
+});

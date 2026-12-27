@@ -147,6 +147,32 @@ test("a request that nobody waits for any more is cancelled", async ({ viewer, s
   expect(await ask).toEqual(["AbortError", "AbortError"]);
 });
 
+test("a tile that nobody waits for ends at once, and takes nothing from the one it shares a request with", async ({ viewer, server }) => {
+  await viewer.evaluate(async (url) => {
+    Object.assign(window, { map: await window.viewer.openMap(url, 1 << 20), leaver: new AbortController() });
+  }, `${server.url}/maps/${MAP}`);
+  const opened = server.asked.length;
+  const held: Parameters<Server["answer"]>[] = [];
+  server.answer = (...args) => void held.push(args);
+  type Page = { map: Awaited<ReturnType<typeof window.viewer.openMap>>; leaver: AbortController; stays: Promise<unknown> };
+  // Tiles 1 and 2, whose bytes touch.
+  const left = viewer.evaluate(() => {
+    const page = window as unknown as Page;
+    const leaves = page.map.tile(1, 0, 0, page.leaver.signal).then(() => "read", (e: Error) => e.name);
+    page.stays = page.map.tile(1, 0, 1);
+    return leaves;
+  });
+  await expect.poll(() => held.length).toBe(1);
+  await viewer.evaluate(() => (window as unknown as Page).leaver.abort());
+  expect(await left, "the server has not answered yet").toBe("AbortError");
+  answerRange(...held[0]!);
+  expect(await viewer.evaluate(async () => {
+    const { z, x, y } = (await (window as unknown as Page).stays) as { z: number; x: number; y: number };
+    return [z, x, y];
+  })).toEqual([1, 0, 1]);
+  expect(server.asked).toHaveLength(opened + 1);
+});
+
 test("a decoder is given little more than the cap needs, whatever the item holds", async ({ viewer, server }) => {
   // 100 MiB of zeros in 100 KB: the cap is reached after 1 KB of it.
   const bomb = withMetadata(mapBytes(MAP), gzipSync(Buffer.alloc(100 << 20)));

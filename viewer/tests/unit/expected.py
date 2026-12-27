@@ -263,13 +263,13 @@ def varint(v):
 
 def entries_swept(data, size):
     """The entries of a table with one entry over the next; and for the first of each element
-    type, with each field, alone, at each of its edges."""
+    type and those of no value, with each field, alone, at each of its edges."""
     seen = set()
     for at in range(0, len(data), 64):
         if at + 128 <= len(data):
             yield data[:at + 64] + data[at:at + 64] + data[at + 128:]
         element, chunk, count, offset, length = struct.unpack_from("<B3xIQQQ", data, at + 32)
-        if element in seen:
+        if element in seen and count:
             continue
         seen.add(element)
         used = (data[at:at + 32] + b"\0").index(0)
