@@ -174,8 +174,9 @@ fn the_quotient_graph_is_its_definition_in_one_pass_and_in_two() {
 }
 
 /// Where the rows do not fit beside the arrays, the count finds it before it has encoded
-/// them all: it holds the room of the arrays while it counts. Kills a count that keeps
-/// every row first and drops them when the arrays do not fit.
+/// them all: it holds the room of the arrays while it counts. On one thread: each other
+/// thread may have encoded a task more when the first finds no room. Kills a count that
+/// keeps every row first and drops them when the arrays do not fit.
 #[test]
 fn a_count_without_room_stops_keeping_its_rows() {
     let sizes: Vec<u32> = (0..2000).map(|b| 3 + b % 23).collect();
@@ -186,9 +187,12 @@ fn a_count_without_room_stops_keeping_its_rows() {
         let budget = Arc::new(Budget::new(limit));
         let memory = Memory::from(Arc::clone(&budget));
         let csr = Raw::new(&offsets, &targets).unwrap();
-        let q = EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
-            quotient(&plan, &memory, Weights::Unit, d)
+        let q = par::with_threads(NonZeroUsize::MIN, || {
+            EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
+                quotient(&plan, &memory, Weights::Unit, d)
+            })
         });
+        let q = q.unwrap();
         let rows = budget.report().purposes;
         let rows = rows.iter().find(|p| p.purpose == "quotient rows");
         (
