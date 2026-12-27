@@ -5,9 +5,9 @@
 import type { Values } from "../format/arrays.ts";
 import { need } from "../format/bytes.ts";
 import type { Source } from "../source/source.ts";
-import { add, plus, turned, type Amounts, type Joint } from "./amounts.ts";
+import { add, plus, turned, type Amounts, type Joint, type Ways } from "./amounts.ts";
 import type { Amount, Member, Pair } from "./rule.ts";
-import type { Inside, Tree } from "./tree.ts";
+import type { Inside, Region, Tree } from "./tree.ts";
 
 /** Two members and what joins them, from `a` to `b`. */
 export interface Joined extends Pair, Joint {}
@@ -191,7 +191,7 @@ export async function allOpen(source: Source, tree: Tree, id: number, limit: num
  */
 export function readAhead(source: Source, amounts: Amounts, signal: AbortSignal): void {
   const { arrays } = source.about;
-  const crossed = [`measures.${amounts.counted.name}.internal`, ...amounts.crossing];
+  const crossed = [`measures.${amounts.counted.name}.internal`, ...amounts.crossingOf(amounts.counted)];
   for (const array of ["regions.parent", "regions.disc", "regions.kind", "regions.first", "regions.nodes", MATRIX.starts, MATRIX.values, ...amounts.ofMatrix, ...crossed]) {
     // Who needs it asks again, and says why it is not there.
     if (arrays.get(array)!.count > 0) source.values(array, 0, 1, signal).catch(() => {});
@@ -204,24 +204,65 @@ async function spanOf(source: Source, tree: Tree, list: List, from: number, to: 
   return checkedStarts(source, list, [start, end]) as [number, number];
 }
 
-/** The outer row of a region: the regions outside its parent that a pair joins to it. */
-export async function outerOf(source: Source, tree: Tree, amounts: Amounts, id: number, signal: AbortSignal): Promise<{ id: number; joint: Joint }[]> {
-  const [from, to] = await spanOf(source, tree, OUTER, id, id + 1);
-  const [ids, joint] = await Promise.all([source.values(OUTER.values, from, to, signal), amounts.of("outer", from, to, signal)]);
-  return listOf(ids).map((id, i) => ({ id: Number(id), joint: joint(i) }));
+/** What leaves and enters a region. */
+export interface Outer {
+  /** Its outer row: the regions outside its parent that a pair joins to it. */
+  readonly row: readonly { readonly region: Region; readonly joint: Joint }[];
+  /** In the main measure, of the whole region: both ways together, and in a graph with directions each. */
+  readonly total: Amount;
+  readonly ways: Ways | null;
 }
 
-/** All the links of one node, by its id in the graph; null when they are too many. */
-export async function linksOf(source: Source, amounts: Amounts, id: number, signal: AbortSignal): Promise<Rows | null> {
+export async function outerOf(source: Source, tree: Tree, amounts: Amounts, id: number, signal: AbortSignal): Promise<Outer> {
+  const [from, to] = await spanOf(source, tree, OUTER, id, id + 1);
+  const [ids, joint, crossing] = await Promise.all([
+    source.values(OUTER.values, from, to, signal), amounts.of("outer", from, to, signal),
+    Promise.all(amounts.crossingOf(amounts.main).map((array) => tree.values(array, id, id + 1))),
+  ]);
+  const regions = await Promise.all(listOf(ids).map((id) => {
+    need(Number(id) < source.about.regions, `array ${OUTER.values}: there is no region ${id}`);
+    return tree.region(Number(id));
+  }));
+  const ways = crossing.map(([amount]) => amount!);
+  return {
+    row: regions.map((region, i) => ({ region, joint: joint(i) })), total: ways.reduce(add),
+    ways: amounts.isDirected ? ways as unknown as Ways : null,
+  };
+}
+
+/** A node with all its links. */
+export interface Own {
+  /** Its map position, and its place. */
+  readonly at: number;
+  readonly x: number;
+  readonly y: number;
+  readonly degree: number;
+  /** Null when they are too many. */
+  readonly links: Links | null;
+}
+export interface Links {
+  readonly targets: Uint32Array;
+  readonly joint: (link: number) => Joint;
+}
+
+/** All the links of one node, by its id in the graph. */
+export async function linksOf(source: Source, amounts: Amounts, id: number, signal: AbortSignal): Promise<Own> {
   const from = Number((await source.values("order.inverse", id, id + 1, signal))[0]);
   need(from < source.about.nodes, `array order.inverse: node ${id} is at no place`);
-  const starts = checkedStarts(source, ADJACENCY, listOf(await source.values(ADJACENCY.starts, from, from + 2, signal)));
-  if (starts[1]! - starts[0]! > MOST_ENTRIES) return null;
+  const [said, place] = await Promise.all([
+    source.values(ADJACENCY.starts, from, from + 2, signal), source.values("positions", 2 * from, 2 * from + 2, signal),
+  ]);
+  const starts = checkedStarts(source, ADJACENCY, listOf(said));
+  const [x, y] = Array.from(place, Number) as [number, number];
+  const own = { at: from, x, y, degree: starts[1]! - starts[0]! };
+  if (own.degree > MOST_ENTRIES) return { ...own, links: null };
   const [targets, joint] = await Promise.all([
     source.values(ADJACENCY.values, starts[0]!, starts[1]!, signal) as Promise<Uint32Array>,
     amounts.of("links", starts[0]!, starts[1]!, signal),
   ]);
-  return { from, starts: [0, starts[1]! - starts[0]!], targets, joint };
+  need(targets.every((target, i) => target < source.about.nodes && (i === 0 || targets[i - 1]! < target)),
+    `array ${ADJACENCY.values}: the links of node ${id} do not increase, or lead to no node`);
+  return { ...own, links: { targets, joint } };
 }
 
 const listOf = (values: Values): Amount[] => Array.from<Amount>(values as ArrayLike<Amount>);
@@ -262,7 +303,7 @@ async function volumesOf(tree: Tree, amounts: Amounts, { regions, holders }: Ins
   if (regions.length === 0) return volumes;
   await Promise.all(holders.map(async ({ from, to }) => {
     const [internal, ...crossing] = await Promise.all(
-      [`measures.${amounts.counted.name}.internal`, ...amounts.crossing].map((array) => tree.values(array, from, to)));
+      [`measures.${amounts.counted.name}.internal`, ...amounts.crossingOf(amounts.counted)].map((array) => tree.values(array, from, to)));
     for (const [i, inside] of internal!.entries()) {
       volumes.set(from + i, crossing.reduce((sum, values) => add(sum, values[i]!), add(inside, inside)));
     }

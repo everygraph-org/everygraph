@@ -224,7 +224,7 @@ export class Renderer {
     if (rings !== this.#rings) {
       this.#rings = rings;
       this.#send("rings place", rings.place, 3);
-      this.#send("rings form", rings.form, 3);
+      this.#send("rings form", rings.form, 4);
     }
     this.#use(this.#ring, frame, ratio);
     gl.uniform3fv(this.#ring.at("u_ink"), frame.colours.ink);

@@ -3,7 +3,7 @@
 
 import { expect, type Page } from "@playwright/test";
 import { readdirSync } from "node:fs";
-import { ABOVE, type End, type Line } from "../../src/links/line.ts";
+import { ABOVE, type End, type Line, type Lit } from "../../src/links/line.ts";
 import { scaleOf, toScreen, type Size } from "../../src/view/view.ts";
 import { withMadeTiles, type MadeTile } from "../made.ts";
 import { answerRange, mapBytes, type Server } from "../server.ts";
@@ -18,6 +18,11 @@ const [CANVAS, INK] = [[0x13, 0x12, 0x10], [0xec, 0xe8, 0xdd]];
 const end = (kind: End["kind"], x: number, y: number, r = 0.001, id = 0): End => ({ kind, id, x, y, r, isNode: kind === "node" });
 const line = (a: End, b: End, more: Partial<Line> = {}): Line =>
   ({ ends: [a, b], bow: 0, width: 6, ink: 0.8, depth: 0, first: 0, last: 255, marks: ["none", "none"], isDash: false, amount: 1n, ...more });
+/** What is lit, with nothing in it. */
+const LIT: Lit = {
+  degree: null, me: null, isHere: true, lines: [], dashes: 0, amounts: [], ends: [], total: null,
+  measure: { name: "pairs", kind: "pairs", type: "uint64", between_regions: null, between_nodes: null },
+};
 
 /** The part of the ink in a colour that lies over `ground`. */
 const inkOf = (colour: readonly number[], ground: readonly number[]): number =>
@@ -325,7 +330,7 @@ test("a line is there while both its ends are in the view: a disc that meets it,
 
 test("under the pointer its lines lie above every disc, the others keep 30 % of their ink, and no name lies on an amount", async ({ viewer, server }) => {
   const [weak, strong] = [line(away(-100, -40), away(100, -40), { ink: 0.8 }), line(away(-100, 40), away(100, 40), { ink: 0.9 })];
-  const lit = { degree: null, lines: [strong], amounts: [{ at: { x: 0.5, y: 0.5 + 40 / K, r: 0 }, isNode: false, text: "1,234" }] };
+  const lit = { ...LIT, lines: [strong], amounts: [{ at: { x: 0.5, y: 0.5 + 40 / K, r: 0 }, isNode: false, text: "1,234" }] };
   await drawn(viewer, server, "empty", { lines: [weak], lit });
   const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
   const camera = await moved(viewer, BESIDE);
@@ -349,7 +354,7 @@ test("under the pointer its lines lie above every disc, the others keep 30 % of 
     const k = 256 * 2 ** camera.zoom;
     return { x: camera.x + (px - size.width / 2) / k, y: camera.y + (py - size.height / 2) / k, r: 0 };
   }, [name!.left + name!.width / 2, name!.top + name!.height / 2] as const);
-  await drawn(viewer, server, "full", { lit: { degree: null, lines: [], amounts: [{ at, isNode: false, text: "5,578" }] } });
+  await drawn(viewer, server, "full", { lit: { ...LIT, amounts: [{ at, isNode: false, text: "5,578" }] } });
   expect((await labels()).map(({ kind, id }) => `${kind} ${id}`)).toContain(`${name!.kind} ${name!.id}`);
   await viewer.evaluate(() => window.map.set({ pointer: { kind: "region", id: 1 } }, "move"));
   await expect.poll(async () => (await labels()).map(({ kind, id }) => `${kind} ${id}`)).not.toContain(`${name!.kind} ${name!.id}`);

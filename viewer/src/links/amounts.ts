@@ -98,7 +98,7 @@ export class Amounts {
   }
 
   /** The names of the arrays with what crosses the edge of a region. */
-  get crossing(): readonly string[] {
-    return (this.isDirected ? ["out", "in"] : ["external"]).map((way) => `measures.${this.counted.name}.${way}`);
+  crossingOf({ name }: Measure): readonly string[] {
+    return (this.isDirected ? ["out", "in"] : ["external"]).map((way) => `measures.${name}.${way}`);
   }
 }

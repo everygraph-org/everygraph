@@ -40,15 +40,15 @@ const linesAt = async (source: Source, tiles: readonly Tile[], zoom: number): Pr
 
 /** The same, with what is lit with this under the pointer. */
 async function litAt(
-  source: Source, tiles: readonly Tile[], zoom: number, what: Parameters<LineLayer["lit"]>[0],
+  source: Source, tiles: readonly Tile[], zoom: number, what: Parameters<LineLayer["lit"]>[0], box = ALL,
 ): Promise<{ drawn: Drawn; lit: Lit | null }> {
   let told = Promise.withResolvers<void>();
   const layer = everyLine(source, () => told.resolve());
-  let [drawn, lit] = [layer.of({ tiles, zoom, area: ALL }), layer.lit(what)];
+  let [drawn, lit] = [layer.of({ tiles, zoom, area: ALL }), layer.lit(what, box, zoom)];
   while (!layer.isSettled) {
     await told.promise;
     told = Promise.withResolvers();
-    [drawn, lit] = [layer.of({ tiles, zoom, area: ALL }), layer.lit(what)];
+    [drawn, lit] = [layer.of({ tiles, zoom, area: ALL }), layer.lit(what, box, zoom)];
   }
   assert.equal(layer.failure, undefined);
   layer.stop();
@@ -136,8 +136,8 @@ async function assertEnds(what: string, source: Source, tiles: readonly Tile[], 
     const pointers = [...scene.regions.id.slice(0, 6)].map((id) => ({ kind: "region", id }) as const);
     for (const pointer of at === zoom ? pointers : []) {
       const { lit } = await litAt(source, tiles, zoom, pointer);
-      const { place, form } = ringsFor(scene, pointer, lit?.lines ?? []);
-      const rings = new Map(Array.from({ length: form.length / 3 }, (_, i) => [`${place.subarray(3 * i, 3 * i + 3)}`, fade(at, form[3 * i + 2]!)]));
+      const { place, form } = ringsFor(scene, pointer, lit?.lines ?? [], null);
+      const rings = new Map(Array.from({ length: form.length / 4 }, (_, i) => [`${place.subarray(3 * i, 3 * i + 3)}`, fade(at, form[4 * i + 2]!)]));
       for (const line of lit?.lines ?? []) {
         check(line, (id) => rings.get(`${scene.regions.place.subarray(3 * regions.get(id)!, 3 * regions.get(id)! + 3)}`) ?? 0);
       }

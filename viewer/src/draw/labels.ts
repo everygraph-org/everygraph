@@ -3,6 +3,7 @@
 // § 3.4), so nothing is moved here, and nothing left out from zoom 0 on.
 
 import type { Label } from "../scene/scene.ts";
+import { MARGIN_PX as MARKER_MARGIN_PX, overlap, type Box } from "./markers.ts";
 import { isFigure, room } from "./room.ts";
 import {
   fade, NODE_PX, quarterOf, scaleOf, toScreen, zoomIn, type Camera, type Disc, type Entity, type Size,
@@ -17,13 +18,6 @@ export interface LabelStyle {
   readonly name: string;
   readonly node: string;
   readonly figure: string;
-}
-
-interface Box {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-  readonly height: number;
 }
 
 /** Where a label is on the screen, and how much of it is there. */
@@ -46,9 +40,22 @@ export interface Said {
   readonly text: string;
 }
 
-/** The strongest ends alone say their amounts. */
-const MOST_SAID = 8;
+/** A text on ink, with its box on the screen. */
+export interface Plate extends Box {
+  readonly text: string;
+}
 const SAID_PX = { tall: 22, aside: 7 } as const;
+/** From this radius on an amount is in its disc, so far below the middle, or as near to that as there is room. */
+const LARGE_PX = 19;
+const BELOW_PX = 24;
+
+/** How far below the middle of a disc its amount can be, the best place first. */
+function middlesOf(r: number): number[] {
+  if (r === 0) return [0];
+  if (r <= LARGE_PX) return [r + 14, -r - 14];
+  const steps = Array.from({ length: Math.ceil((r + BELOW_PX) / 4) }, (_, i) => 4 * i);
+  return [BELOW_PX, ...steps.flatMap((by) => [BELOW_PX + by, BELOW_PX - by])].filter((at, i) => i === 0 || Math.abs(at) <= r);
+}
 
 const LINE_PX = 14;
 /** From the highest point of a region to its label. */
@@ -70,9 +77,6 @@ function widthOf(on: CanvasRenderingContext2D, font: string, text: string): numb
   widths.set(key, width);
   return width;
 }
-
-const overlap = (a: Box, b: Box): boolean =>
-  a.left < b.left + b.width && b.left < a.left + a.width && a.top < b.top + b.height && b.top < a.top + a.height;
 
 /** Forgets the widths that were measured before a font was there. */
 export const forgetWidths = (): void => widths.clear();
@@ -108,7 +112,8 @@ export class Labels {
   /** Draws those in the view at a time, and says where they are. A change takes `ms`. */
   draw(
     labels: readonly Label[], style: LabelStyle, now: number, ms: number,
-    { camera, size, ratio }: { camera: Camera; size: Size; ratio: number }, under: Under | null, said: readonly Said[] = [],
+    { camera, size, ratio }: { camera: Camera; size: Size; ratio: number }, under: Under | null,
+    said: readonly Said[] = [], markers: readonly Plate[] = [],
   ): LabelPlace[] {
     const on = this.#on;
     const [width, height] = [Math.round(size.width * ratio), Math.round(size.height * ratio)];
@@ -123,7 +128,7 @@ export class Labels {
 
     const [k, zoom] = [scaleOf(camera.zoom), zoomIn(camera)];
     this.#change(labels, quarterOf(zoom), now, ms);
-    const amounts = this.#amounts(said, style, camera, size);
+    const plates = [...markers, ...this.#amounts(said, markers, style, camera, size)];
     const drawn: LabelPlace[] = [];
     for (const { label, lines, isAtEdge, part } of this.#forms.values()) {
       if (part === 0) continue;
@@ -141,8 +146,8 @@ export class Labels {
       const wide = Math.max(...wides);
       if (x + wide / 2 < 0 || x - wide / 2 > size.width) continue;
       const place = { left: x - wide / 2, top, width: wide, height: tall };
-      // The names come from the file, which knows of no amount.
-      if (amounts.some((amount) => overlap(place, amount))) continue;
+      // The names come from the file, which knows of no amount and no marker.
+      if (plates.some((plate) => overlap(place, plate))) continue;
       // The places of the file have room from zoom 0 on, and a small element has its whole map before it.
       if (camera.zoom < 0 && drawn.some((other) => overlap(place, other))) continue;
       const isOnBox = isNode && !isAtEdge;
@@ -178,7 +183,7 @@ export class Labels {
       drawn.push({ label, lines, isOnBox, ...place, part });
     }
     on.globalAlpha = 1;
-    for (const { left, top, width, height, text } of amounts) {
+    for (const { left, top, width, height, text } of plates) {
       on.beginPath();
       on.roundRect(left, top, width, height, height / 2);
       on.fillStyle = style.ink;
@@ -190,8 +195,13 @@ export class Labels {
     return drawn;
   }
 
-  /** The boxes of the strongest amounts of which the ends are in the view, none over another. */
-  #amounts(said: readonly Said[], style: LabelStyle, camera: Camera, size: Size): (Box & { readonly text: string })[] {
+  /** How large the plate of a text is. */
+  plateOf(text: string, style: LabelStyle): Pick<Box, "width" | "height"> {
+    return { width: widthOf(this.#on, style.name, text) + 2 * SAID_PX.aside, height: SAID_PX.tall };
+  }
+
+  /** The amounts of which the ends are in the view, none over another nor over a marker; one without room is not there. */
+  #amounts(said: readonly Said[], markers: readonly Plate[], style: LabelStyle, camera: Camera, size: Size): Plate[] {
     const k = scaleOf(camera.zoom);
     const here = said.map(({ at, isNode, text }) => {
       const [x, y] = toScreen(camera, size, at.x, at.y);
@@ -201,14 +211,14 @@ export class Labels {
       const away = Math.hypot(Math.max(-x, x - size.width, 0), Math.max(-y, y - size.height, 0));
       return isNode ? away === 0 : away <= r;
     });
-    const boxes: (Box & { readonly text: string })[] = [];
-    for (const { x, y, r, text } of here.slice(0, MOST_SAID)) {
-      const { tall, aside } = SAID_PX;
-      const width = widthOf(this.#on, style.name, text) + 2 * aside;
-      // Below the name of a large region, else below its edge.
-      const middle = y + (r === 0 ? 0 : r > 19 ? 24 : r + 14);
-      const box = { left: x - width / 2, top: middle - tall / 2, width, height: tall, text };
-      if (!boxes.some((other) => overlap(box, other))) boxes.push(box);
+    const boxes: Plate[] = [];
+    for (const { x, y, r, text } of here) {
+      const { width, height } = this.plateOf(text, style);
+      // Whole in the view, also where the middle of its disc is not.
+      const inside = (at: number, wide: number, all: number): number => Math.max(Math.min(at - wide / 2, all - wide - MARKER_MARGIN_PX), MARKER_MARGIN_PX);
+      const place = middlesOf(r).map((middle): Plate => ({ left: inside(x, width, size.width), top: inside(y + middle, height, size.height), width, height, text }))
+        .find((box) => ![...markers, ...boxes].some((other) => overlap(box, other)));
+      if (place !== undefined) boxes.push(place);
     }
     return boxes;
   }

@@ -27,7 +27,14 @@ export interface ViewState {
   readonly goal: Camera;
   /** What is under the pointer. */
   readonly pointer: Pointed | null;
+  /** What a click chose: it stays until another one. */
+  readonly selection: Entity | null;
+  /** Which lines there are: those of the zoom, those of the selection alone, or none. */
+  readonly links: LinkChoice;
 }
+
+export const LINK_CHOICES = ["automatic", "selection", "none"] as const;
+export type LinkChoice = (typeof LINK_CHOICES)[number];
 
 export interface Entity {
   readonly kind: "region" | "node";

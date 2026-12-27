@@ -60,29 +60,52 @@ export const isLeaf = (members: readonly Member[]): boolean => members.every(({ 
 export const openFrom = (r: number, members: number, isLeaf: boolean): number =>
   (OPEN_PX[isLeaf ? "nodes" : "regions"] * Math.sqrt(2 * members)) / r;
 
+interface Orders {
+  /** The places of the pairs, and the square of the way of each. */
+  readonly all: readonly number[];
+  readonly ways: Float64Array;
+  /** Two orders of the pairs, by their places; of equals the nearer comes first, then the lower members. */
+  readonly heavier: (i: number, j: number) => number;
+  readonly tighter: () => (i: number, j: number) => number;
+}
+
+function ordersOf(members: readonly Member[], pairs: readonly Pair[]): Orders {
+  const ways = Float64Array.from(pairs, ({ a, b }) => {
+    const [dx, dy] = [members[a]!.x - members[b]!.x, members[a]!.y - members[b]!.y];
+    return dx * dx + dy * dy;
+  });
+  const nearer = (i: number, j: number): number =>
+    ways[i]! - ways[j]! || pairs[i]!.a - pairs[j]!.a || pairs[i]!.b - pairs[j]!.b;
+  return {
+    all: pairs.map((_, i) => i), ways,
+    heavier(i, j) {
+      const [v, w] = [pairs[i]!.amount, pairs[j]!.amount];
+      return v > w ? -1 : v < w ? 1 : nearer(i, j);
+    },
+    tighter() {
+      const coupled = pairs.map((pair) => coupling(pair, members));
+      return (i, j) => compare(coupled[j]!, coupled[i]!) || nearer(i, j);
+    },
+  };
+}
+
+/**
+ * The most tightly coupled pairs of a region, at most so many: of a light pair the coupling says
+ * little, so only those are taken that are at least as heavy as the middle one of all.
+ */
+export function tightest<P extends Pair>({ members, pairs }: { readonly members: readonly Member[]; readonly pairs: readonly P[] }, most: number): P[] {
+  if (pairs.length === 0) return [];
+  const { all, heavier, tighter } = ordersOf(members, pairs);
+  const least = pairs[all.toSorted(heavier)[Math.ceil(pairs.length / 2) - 1]!]!.amount;
+  return all.filter((i) => pairs[i]!.amount >= least).sort(tighter()).slice(0, most).map((i) => pairs[i]!);
+}
+
 /** `more`: by how much the room of every line is raised, for the whole map. */
 export function rank({ r, members, pairs }: Group, more = 1): Ranked[] {
   const isOfNodes = isLeaf(members);
-  const [ways, lengths] = [new Float64Array(pairs.length), new Float64Array(pairs.length)];
-  for (const [i, { a, b }] of pairs.entries()) {
-    const [from, to] = [members[a]!, members[b]!];
-    const [dx, dy] = [from.x - to.x, from.y - to.y];
-    ways[i] = dx * dx + dy * dy;
-    lengths[i] = Math.max(Math.sqrt(ways[i]!) - (from.r ?? 0) - (to.r ?? 0), 0);
-  }
-  const nearer = (i: number, j: number): number =>
-    ways[i]! - ways[j]! || pairs[i]!.a - pairs[j]!.a || pairs[i]!.b - pairs[j]!.b;
-  const heavier = (i: number, j: number): number => {
-    const [v, w] = [pairs[i]!.amount, pairs[j]!.amount];
-    return v > w ? -1 : v < w ? 1 : nearer(i, j);
-  };
-  const all = pairs.map((_, i) => i);
-  let tighter = heavier;
-  if (!isOfNodes) {
-    const coupled = pairs.map((pair) => coupling(pair, members));
-    tighter = (i, j) => compare(coupled[j]!, coupled[i]!) || nearer(i, j);
-  }
-  const inForest = forest(all.toSorted(tighter), pairs, members.length);
+  const { all, ways, heavier, tighter } = ordersOf(members, pairs);
+  const lengths = Float64Array.from(pairs, ({ a, b }, i) => Math.max(Math.sqrt(ways[i]!) - (members[a]!.r ?? 0) - (members[b]!.r ?? 0), 0));
+  const inForest = forest(all.toSorted(isOfNodes ? heavier : tighter()), pairs, members.length);
   const order = all.toSorted((i, j) => Number(inForest[j]) - Number(inForest[i]) || heavier(i, j));
 
   const [room, roomOfLinks] = [isOfNodes ? ROOM_PX.nodes : ROOM_PX.regions, ROOM_PX.nodes].map((px) => px * more) as [number, number];

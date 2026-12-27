@@ -74,9 +74,28 @@ export class Tree {
     return this.#insides.get(String(id), () => this.#read(id));
   }
 
-  /** The nearest drawn region that is this one or around it, 0 for none. */
-  async drawnAt(id: number): Promise<number> {
-    return (await this.#nearest(id))?.id ?? 0;
+  /** The deepest drawn region that holds the node at a map position, 0 for none. */
+  async homeOf(position: number): Promise<number> {
+    for (let id = 0; ;) {
+      const inner = (await this.inside(id)).regions.find(({ from, to }) => from <= position && position < to);
+      if (inner === undefined) return id;
+      id = inner.id;
+    }
+  }
+
+  async region(id: number): Promise<Region> {
+    return (await this.#regions(id, id + 1))[0]!;
+  }
+
+  /** The regions from the top down to this one, each with its rank among its siblings, from 1. */
+  async wayTo(id: number): Promise<{ readonly id: number; readonly rank: number }[]> {
+    const way: { id: number; rank: number }[] = [];
+    while (id > 0) {
+      const parent = await this.#parent(id);
+      way.unshift({ id, rank: id - (await this.#firstIn(parent)) + 1 });
+      id = parent;
+    }
+    return way;
   }
 
   /** The values `from` to `to` of an array, by the whole chunks that are kept. */

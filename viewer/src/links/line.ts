@@ -2,8 +2,11 @@
 // The form of a line, a band between two regions or a link between two nodes. Which lines a
 // map has is a rule apart: the core takes one, and knows none.
 
+import type { Measure } from "../format/metadata.ts";
 import type { Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
+import type { Called } from "./names.ts";
+import type { Where } from "./reach.ts";
 import type { Amount } from "./rule.ts";
 import type { Sums } from "./sums.ts";
 
@@ -47,14 +50,52 @@ export interface Line {
 /** A region or a node, by its id. */
 export type Name = Pick<End, "kind" | "id">;
 
-/** What is lit with something under the pointer. */
+/** A region or a node that links of another one lead to. */
+export interface Far {
+  readonly name: Name;
+  /** Its disc; a node, or a region of one node, is its point. */
+  readonly at: Place;
+  readonly isNode: boolean;
+  readonly where: Where;
+  /** In the main measure, all of them together. */
+  readonly amount: Amount;
+  /** Its part of all links of the other one, in the measure that the lines go by. */
+  readonly part: number;
+}
+type Place = Pick<End, "x" | "y" | "r">;
+
+/** What is lit with something under the pointer, or selected. */
 export interface Lit {
   /** Of a node with too many links to read them all here, how many there are: then none is lit. */
   readonly degree: bigint | null;
-  /** All its links to what the tiles have, also those that have no room at rest, from the weak to the strong. */
+  /** Itself, also where no tile here has it; null for a line. */
+  readonly me: End | null;
+  /** Whether it is in the view: outside it, nothing is lit. */
+  readonly isHere: boolean;
+  /** All its links to what is drawn in the view, also those that have no room at rest, from the weak to the strong. */
   readonly lines: readonly Line[];
-  /** What each of them stands for, the strongest first: at its other end, or for one line in its middle. */
-  readonly amounts: readonly { readonly at: { readonly x: number; readonly y: number; readonly r: number }; readonly isNode: boolean; readonly text: string }[];
+  /** How many of them are a dash alone. */
+  readonly dashes: number;
+  /** What the strongest ones stand for, in their order: at the other end, or for one line in its middle. */
+  readonly amounts: readonly { readonly at: Place; readonly isNode: boolean; readonly text: string }[];
+  /** All that its links lead to, the strongest first. */
+  readonly ends: readonly Far[];
+  /** All its links together, and each way in a graph with directions. */
+  readonly total: { readonly amount: Amount; readonly ways: readonly [out: Amount, back: Amount] | null } | null;
+  readonly measure: Measure;
+}
+
+/** The regions of a map, and what joins them, in the main measure. */
+export interface Overview {
+  /** How many things are drawn at the top, how many pairs of them are joined; null for the pairs when the file does not say them all. */
+  readonly regions: number;
+  readonly pairs: number | null;
+  readonly inside: Amount;
+  readonly between: Amount;
+  /** The most tightly coupled pairs, the tightest first: `times` as much as the same degrees would have at random. */
+  readonly coupled: readonly { readonly ends: readonly [Name, Name]; readonly amount: Amount; readonly times: number }[];
+  readonly measure: Measure;
+  readonly isSigned: boolean;
 }
 
 /** The tiles that there are for a view: also those of the view before, until all of its own came. */
@@ -79,10 +120,14 @@ export interface Drawn {
 export interface LineLayer {
   /** Those of these tiles. What is outside the area has the lines that are known, and nothing is read for it. */
   of(tiles: Tiles): Drawn;
-  /** Of the tiles of the last `of`: what is lit with a region, a node or the line between two; null while it is not known. */
-  lit(what: Name | readonly [Name, Name] | null): Lit | null;
+  /** Of the tiles of the last `of`: what is lit with a region, a node or the line between two, in this part of their area and at this zoom; null while it is not known. */
+  lit(what: Name | readonly [Name, Name] | null, box: Area, zoom: number): Lit | null;
   /** How much the lines show in a part of the area of the last `of`, at this zoom; null while it is not known, and for a map without links. */
   sums(box: Area, zoom: number): Sums | null;
+  /** Undefined while it is not known, and for a map without links. */
+  readonly overview: Overview | undefined;
+  /** What this is called; undefined while it is not known, and for a map without links. It is forgotten when nobody asked for it between two calls of `of`. */
+  called(name: Name): Called | undefined;
   /** Whether nothing more comes for the tiles that it was asked for last. */
   readonly isSettled: boolean;
   /** Why something will not come. */

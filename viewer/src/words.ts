@@ -3,6 +3,9 @@
 
 import { FORMAT } from "./format/bytes.ts";
 
+/** What a node without a name is called; a region without one has a key. */
+export const nameless = ({ kind, id }: { readonly kind: "region" | "node"; readonly id: number }): string => `${kind} ${id}`;
+
 /** A whole number with a comma before each group of three digits. */
 export const written = (n: number | bigint): string => String(n).replace(/\B(?=(?:\d{3})+$)/g, ",");
 /** An integer or a decimal exactly, with the digits of its scale; a binary64 value rounded, and said to be. */
@@ -47,7 +50,50 @@ export const CAPTION = {
   inside: (amount: string): string => `${amount} inside closed regions`,
   dashes: (n: number): string => (n === 1 ? "1 leaf on the screen shows a dash toward its node" : `${written(n)} leaves on the screen show a dash toward their node`),
   tooMany: (degree: bigint): string => `this node has degree ${written(degree)}: more links than are shown here`,
+  hidden: "links hidden",
+  untilSelected: "no links drawn until you select",
+  /** What is selected, and how much joins it to the rest: out of it and into it in a graph with directions. */
+  leaving: (kind: string, amount: string, isOne: boolean): string => `One ${kind} selected: ${amount} ${isOne ? "leaves" : "leave"} it`,
+  both: (kind: string, out: string, into: string): string => `One ${kind} selected: ${out} out of it and ${into} into it`,
+  outside: (kind: string): string => `One ${kind} selected, outside the view`,
+  here: (amount: string, isOne: boolean, things: number): string => `${amount} ${isOne ? "goes" : "go"} to ${COUNT(things, "thing", "things")} on the screen`,
+  hereBoth: (amount: string, isOne: boolean, things: number): string => `${amount} ${isOne ? "joins" : "join"} it to ${COUNT(things, "thing", "things")} on the screen`,
+  markers: (n: number, amount: string): string => `${COUNT(n, "marker", "markers")} on the border ${n === 1 ? "holds" : "hold"} ${amount} more`,
+  listed: (amount: string): string => `the panel lists the other ${amount}`,
   failed: "a part of the map could not be loaded",
+};
+
+/** The unit of a measure: a sum has the name of its column. */
+export const unitOf = ({ kind, column = "" }: { readonly kind: string; readonly column?: string }): string => (kind === "sum" ? short(column) : "edges");
+
+/** What the panel of the connections says. */
+export const PANEL = {
+  title: "Connections",
+  choice: "Links on the map",
+  choices: { automatic: "Automatic", selection: "Of the selection", none: "None" },
+  loading: "Loading…",
+  overview: "Overview · nothing selected",
+  regions: (n: number): string => (n === 1 ? "One region" : `All ${written(n)} regions`),
+  holding: "Inside or between",
+  inside: "Inside the regions",
+  between: "Between them",
+  coupled: "Most tightly coupled",
+  both: (a: string, b: string): string => `${a} and ${b}`,
+  expected: (times: number): string => `${times < 0.01 ? "under 0.01" : times.toPrecision(2)}× expected`,
+  ranked: (n: number, pairs: number): string =>
+    `By the amount over the one expected at random, among the heavier half of the pairs. Showing ${written(n)} of ${COUNT(pairs, "pair", "pairs")}.`,
+  region: (nodes: number | undefined): string => (nodes === undefined ? "Region" : `Region · ${COUNT(nodes, "node", "nodes")}`),
+  node: "Node",
+  outside: "To and from the others",
+  all: "All together",
+  out: "Out",
+  in: "In",
+  degree: "Degree",
+  strongest: "Strongest connections",
+  nothing: "Nothing is joined to it.",
+  shown: (n: number, all: number, part: string): string => `Showing ${written(n)} of ${written(all)} · ${part} of the amount`,
+  more: (n: number): string => `Show ${n} more`,
+  clear: "Clear the selection",
 };
 
 export const NO_NODES = "This graph has no nodes.";

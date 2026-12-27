@@ -49,12 +49,12 @@ export interface Lines {
   readonly look: Uint8Array<ArrayBuffer>;
 }
 
-/** Rings over the discs: around what is under the pointer, and where a line lit with it ends at a region without an outline. */
+/** Rings over the discs: around what is under the pointer, two around what is selected, and where a line lit with it ends at a region without an outline. */
 export interface Rings {
   readonly count: number;
   /** `x`, `y`, `r`. */
   readonly place: Float32Array<ArrayBuffer>;
-  /** Whether it is drawn as a node, whether it is dashed, and from which zoom it is there. */
+  /** Whether it is drawn as a node, whether it is dashed, from which zoom it is there, and for one of the two around the selection how many pixels it is outside; 0 for the others. */
   readonly form: Float32Array<ArrayBuffer>;
 }
 
@@ -282,23 +282,32 @@ export function linesFor(list: readonly Line[]): Lines {
   };
 }
 
-export function ringsFor({ regions, nodes }: Scene, pointer: Pointed | null, lit: readonly Line[]): Rings {
+/** From the edge of what is selected to the middle of each ring. */
+const SELECTED_PX = [3, 7] as const;
+
+export function ringsFor({ regions, nodes }: Scene, pointer: Pointed | null, lit: readonly Line[], selected: End | null): Rings {
   const [place, form]: [number[], number[]] = [[], []];
   const ring = ({ place: places, look }: Discs, i: number, from: number): void => {
     place.push(...places.subarray(3 * i, 3 * i + 3));
-    form.push(Number(places === nodes.place), look[4 * i + 1]! & DASHED, from);
+    form.push(Number(places === nodes.place), look[4 * i + 1]! & DASHED, from, 0);
   };
-  if (pointer !== null && pointer.kind !== "line") {
+  if (pointer !== null && pointer.kind !== "line" && !(selected?.kind === pointer.kind && selected.id === pointer.id)) {
     const discs = pointer.kind === "node" ? nodes : regions;
     const at = discs.id.indexOf(pointer.id);
     if (at >= 0) ring(discs, at, 0);
+  }
+  if (selected !== null) {
+    for (const aside of SELECTED_PX) {
+      place.push(selected.x, selected.y, selected.r);
+      form.push(Number(selected.isNode), 0, 0, aside);
+    }
   }
   const ends = new Set(lit.flatMap((line) => line.ends.filter(({ isNode }) => !isNode).map(({ id }) => id)));
   for (const [i, id] of regions.id.entries()) {
     const gone = regions.zooms[4 * i + 2]!;
     if (gone < NEVER && ends.has(id) && !(pointer?.kind === "region" && pointer.id === id)) ring(regions, i, gone);
   }
-  return { count: form.length / 3, place: new Float32Array(place), form: new Float32Array(form) };
+  return { count: form.length / 4, place: new Float32Array(place), form: new Float32Array(form) };
 }
 
 /** Discs of a depth, then the lines above them; depths without a line go together. */

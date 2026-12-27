@@ -6,6 +6,7 @@ import type { Measure } from "../format/metadata.ts";
 import { add, less, type Joint } from "./amounts.ts";
 import type { Contents, Joined } from "./contents.ts";
 import type { Area } from "./line.ts";
+import { discOf } from "./reach.ts";
 import type { Amount } from "./rule.ts";
 import type { Inside } from "./tree.ts";
 import { bandOf, keyOf, linksUnder, type Insides } from "./under.ts";
@@ -56,15 +57,15 @@ export interface Counted {
 const isPartial = ({ holders }: Inside): boolean =>
   holders.some(({ from, to }) => holders.filter(({ id }) => from <= id && id < to).length > 1);
 
+/** Whether a part of the map has something of a disc, or a point. */
+export const isInBox = ([left, top, right, bottom]: Area) => ({ x, y, r }: { readonly x: number; readonly y: number; readonly r: number | null }): boolean => {
+  const [dx, dy] = [Math.max(left - x, x - right, 0), Math.max(top - y, y - bottom, 0)];
+  return dx * dx + dy * dy <= (r ?? 0) * (r ?? 0);
+};
+
 /** Null while something of it is not known. */
 export function sumsOf({ box, scale, insides, regionFrom, nodeFrom, untilOf, groupOf, sizesOf, measure, isSigned }: Counted): Sums | null {
-  const [left, top, right, bottom] = box;
-  const isIn = ({ x, y, r }: { readonly x: number; readonly y: number; readonly r: number | null }): boolean => {
-    const [dx, dy] = [Math.max(left - x, x - right, 0), Math.max(top - y, y - bottom, 0)];
-    return dx * dx + dy * dy <= (r ?? 0) * (r ?? 0);
-  };
-  // One node is its point, also as a region.
-  const isRegionIn = ({ from, to, ...disc }: Inside["regions"][number]): boolean => isIn(to - from === 1 ? { ...disc, r: null } : disc);
+  const isIn = isInBox(box);
   const isOpen = (id: number): boolean => regionFrom(id) <= scale && (insides.get(id)?.open ?? Infinity) <= scale;
 
   let [pairs, lines, dashes] = [0, 0, 0];
@@ -80,7 +81,7 @@ export function sumsOf({ box, scale, insides, regionFrom, nodeFrom, untilOf, gro
   for (const open of insides.values()) {
     const { region: { id }, regions } = open;
     if (!isOpen(id) || (id !== 0 && !isIn(open.region))) continue;
-    const there = regions.map(isRegionIn);
+    const there = regions.map((region) => isIn(discOf(region)));
     const closed = regions.flatMap((region, i) => (there[i] && !isOpen(region.id) ? [i] : []));
     let group: Opened | undefined;
     if (open.nodes.length > 0 || there.filter(Boolean).length > 1) {
