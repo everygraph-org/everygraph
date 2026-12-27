@@ -19,7 +19,9 @@ use everygraph_format::container::{Kind, Writer};
 use super::columns::{self, FromRow, Item, Layouts, Out, Stored};
 use super::fill::{self, Resident};
 use super::finish::{Finish, Multiplicities, Output, PairCounts, finish_round, multiplicities};
-use super::layout::{Costs, CutMemory, Layout, Sizing, Uncut, index_bytes, index_room, values};
+use super::layout::{
+    Costs, CutMemory, FILLING_ARRAYS, Layout, Sizing, Uncut, index_bytes, index_room, values,
+};
 use super::needs::{Cut, Held, MappedRows, Shape, Sizes};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items, Rows, each_block};
 use super::{BuildError, BuildPhase, Duplicates, GraphOptions, Progress, Resources, Tuning, widen};
@@ -286,7 +288,14 @@ pub(super) fn laid_out(
     memory: &Memory,
 ) -> Result<Layout, BuildError> {
     let sizing = sizing.checked()?;
-    Layout::new(values(&counts.into_items()), sizing, memory)
+    let counts = counts.into_items();
+    let (nodes, most) = sizing.lists();
+    debug_assert!(
+        counts.reserved_bytes()
+            <= index_room(nodes, most) + memory.pages().rounding().most(FILLING_ARRAYS),
+        "the counts are in the room of the index"
+    );
+    Layout::new(values(&counts), sizing, memory)
 }
 
 /// Pass 3: the items sent to the buckets of `layout`, in memory or to spill files, once
@@ -302,6 +311,11 @@ pub(super) fn fill_cut<T: Item, I: Items<T>, Sc: Scratch>(
     let (nodes, most) = layout.sizing.lists();
     let mut index = ListWriter::new(cx.memory, 0)?;
     index.reserve(nodes, most)?;
+    debug_assert_eq!(
+        index.reserved_bytes(),
+        index_bytes(nodes.into(), most),
+        "the index holds what its plan counts"
+    );
     let (resident, spills, spilled_bytes) =
         fill::fill(items, &layout, cx.memory, cx.scratch, tuning)?;
     Ok(Filled {

@@ -57,18 +57,17 @@ const TABLE_LIMIT: u64 = 1 << 28;
 /// bucket directory stays small next to the items.
 const MIN_BUCKET_ITEMS: u64 = 1 << 12;
 
-/// The most that the bytes of a bucket are rounded up by: a line of the index, a count more
-/// than its nodes, twice, and a control byte.
-const ROUNDED: u64 = 128;
-
 /// Bytes a bucket needs while it is finished: [`Costs::finish`] per item, the control
-/// bytes of the long lists, two counts per node, its part of the index, and its entry in the
-/// lists of its round. Several buckets need no more together than one of all their items and
-/// nodes, with an empty one for each.
+/// bytes of the long lists, two counts per node and two more, its part of the index, and its
+/// entry in the lists of its round.
+///
+/// Several buckets need no more together than one of all their items and nodes, with one of an
+/// item and a node for each: a bucket rounds its control bytes up by less than one, and its
+/// lines by less than two, which are what that small one has.
 pub(super) fn finish_bytes(items: u64, nodes: u64, costs: Costs) -> u64 {
     let control = list_bytes_bound(items) - 4 * items;
     let index = index_bytes(nodes, items);
-    items * costs.finish + control + nodes * (4 + 4) + index + ROUNDED + ROUND_ENTRY
+    items * costs.finish + control + (nodes + 1) * (4 + 4) + index + ROUND_ENTRY
 }
 
 /// What the index of `nodes` lists of at most `items` items holds while it is made.
@@ -79,7 +78,7 @@ pub(super) fn index_bytes(nodes: u64, items: u64) -> u64 {
 /// What is kept free for the index while the items are sent to their buckets: no less than
 /// the counts of those items, in whose place it comes, since the bucket directory is made
 /// while they are held. The pages that the counts are rounded to are those of the arrays that
-/// are made after them ([`arrays`]).
+/// are made after them ([`FILLING_ARRAYS`]).
 pub(super) fn index_room(nodes: u32, items: u64) -> u64 {
     let counts = ItemCounts::bytes_for(nodes.into(), Ends::None);
     index_bytes(nodes.into(), items).max(counts)
@@ -271,7 +270,7 @@ impl Limits {
         };
         let buckets = self.buckets(u32::try_from(nodes).unwrap_or(u32::MAX), bounds.items);
         let bytes = Bucket::whole(bounds.items, nodes).spilled_bytes(costs)
-            + buckets * finish_bytes(0, 0, costs);
+            + buckets * finish_bytes(1, 1, costs);
         // A round ends where the next bucket does not fit: it holds more than `after` less
         // that bucket, and more than `after` together with the round that starts there.
         let by_bucket = match after.saturating_sub(bucket) {
@@ -336,11 +335,12 @@ impl Bucket {
         costs.item * self.items + self.finish_bytes(costs)
     }
 
-    /// The least that buckets of its items and nodes take to load and finish: which of the
-    /// lists are long is not known.
+    /// The least that buckets of its items and nodes take together to load and finish, and
+    /// that the largest takes of those that have them on average: which of the lists are long
+    /// is not known, and less than a line and two control bytes are rounding.
     fn least_spilled_bytes(self, costs: Costs) -> u64 {
         let long = index_bytes(self.nodes, self.items) - index_bytes(self.nodes, 0);
-        self.spilled_bytes(costs) - long - ROUNDED
+        self.spilled_bytes(costs) - long - (64 + 2)
     }
 }
 
@@ -378,12 +378,10 @@ impl Rounds {
     }
 }
 
-/// The arrays that a page backend rounds and that a cut on `threads` threads makes: while
-/// the items are sent to their buckets, the resident items and each thread's batch; while
-/// the lists are written, the reader of a spill file.
-pub(super) fn arrays(threads: usize) -> [u64; 2] {
-    [2 + widen(threads), 1]
-}
+/// The arrays that a page backend rounds and that a cut makes while the items are sent to
+/// their buckets: the two of the resident items. A thread's batch, and the reader of a spill
+/// file while the lists are written, are whole pages as they are.
+pub(super) const FILLING_ARRAYS: u64 = 2;
 
 /// How the items are cut, but for where each bucket starts: what a plan of the build
 /// needs of its cut.
@@ -571,9 +569,9 @@ impl Sizing {
         } = items;
         let limits = Limits::new(work.reading, costs, tuning);
         let directory = limits.directory_bytes(nodes, most);
-        // The pages of the arrays each stage makes are not free for what they hold.
-        let [filling, writing] = arrays(threads).map(|arrays| work.rounding.most(arrays));
-        let after = kept(work.after.saturating_sub(writing + directory)).saturating_sub(work.lists);
+        let after = kept(work.after.saturating_sub(directory)).saturating_sub(work.lists);
+        // The pages of the arrays that it makes are not free for what they hold.
+        let filling = work.rounding.most(FILLING_ARRAYS);
         let free = work.reading.saturating_sub(filling + directory);
         let reading = kept(free).saturating_sub(work.batches + work.lists);
 
@@ -961,9 +959,9 @@ mod tests {
             let (work, cut) = self.cut(Lengths::Counted(&self.counts), reading);
             assert!(cut.fits(), "{:?} at {reading}", self.bounds);
             let holds = cut.holders();
-            let pages = arrays(self.threads).map(|n| self.rounding.most(n));
-            let filling = holds.directory + holds.spill + holds.items + pages[0];
-            let writing = holds.directory + holds.lists + holds.finishing + pages[1];
+            let pages = self.rounding.most(FILLING_ARRAYS);
+            let filling = holds.directory + holds.spill + holds.items + pages;
+            let writing = holds.directory + holds.lists + holds.finishing;
             assert!(filling <= work.reading, "{filling} of {}", work.reading);
             assert!(writing <= work.after, "{writing} of {}", work.after);
         }
@@ -1026,6 +1024,71 @@ mod tests {
             let least = least(&|reading| lists.known_fits(reading));
             for step in 0..=400 {
                 lists.check(least + least * step / 200);
+            }
+        }
+    }
+
+    /// Buckets need no more together than one of all their items and nodes and a small one for
+    /// each ([`finish_bytes`]), so that what bounds the lists gives no fewer rounds than their
+    /// cut has and no smaller bucket, whatever is free for a round; and the least of their
+    /// items gives no more and no larger. With buckets of as many lists as a line has and one
+    /// less or more, of one list, of many, and of a hub between short lists.
+    #[test]
+    fn the_bounds_of_the_lists_bound_their_buckets_and_rounds() {
+        let shapes = [
+            vec![4096; 2000],
+            vec![2049; 700],
+            vec![17; 30_000],
+            vec![1; 70_000],
+            (0..2000)
+                .map(|v| if v % 2 == 0 { 4096 } else { 1 })
+                .collect(),
+            (0..3000)
+                .map(|v| if v % 700 == 9 { 90_000 } else { v % 40 })
+                .collect(),
+        ];
+        for (bucket_nodes, columns) in [(1 << 16, 0), (48, 0), (49, 1), (47, 0), (5, 1)] {
+            let tuning = Tuning {
+                bucket_nodes,
+                ..super::super::TUNING
+            };
+            for (lists, events) in shapes.iter().zip([false, true].into_iter().cycle()) {
+                let lists = Lists::new(lists, 1, 1, events, false);
+                let (total, nodes) = (lists.bounds.items, widen(lists.counts.len()));
+                let costs = Costs::of::<u32>(events, columns);
+                let limits = Limits::new(0, costs, &tuning);
+                let (mut buckets, mut largest, mut sum) = (0, 0, 0);
+                limits.each_bucket(values(&lists.counts), |bucket| {
+                    let bytes = bucket.spilled_bytes(costs);
+                    (buckets, largest, sum) = (buckets + 1, bytes.max(largest), sum + bytes);
+                });
+                let case = format!("{:?} in {buckets} of {bucket_nodes} nodes", lists.bounds);
+                let whole = Bucket::whole(total, nodes).spilled_bytes(costs);
+                assert!(sum <= whole + buckets * finish_bytes(1, 1, costs), "{case}");
+                let uncut = Uncut {
+                    nodes: u32::try_from(nodes).unwrap(),
+                    most: total,
+                    blocks: 1,
+                    events,
+                    costs,
+                };
+                // Rounds of the largest bucket and up, and each of an equal part of the bytes.
+                let near = (0..64).map(|i| largest + i * largest / 32);
+                let parts = (1..buckets)
+                    .step_by(1 + index(buckets / 64))
+                    .map(|rounds| sum / rounds);
+                for after in near.chain(parts.filter(|&after| after >= largest)) {
+                    let of = |lengths| super::Lists::of(lengths, uncut, limits, after, 1);
+                    let cut = of(Lengths::Counted(&lists.counts));
+                    let most = of(Lengths::Known(lists.bounds));
+                    let least = of(Lengths::Least(total));
+                    let case = format!("{case}, rounds of {after} bytes");
+                    assert!((least.rounds..=most.rounds).contains(&cut.rounds), "{case}");
+                    assert!(
+                        (least.largest..=most.largest).contains(&cut.largest),
+                        "{case}"
+                    );
+                }
             }
         }
     }

@@ -40,7 +40,8 @@ use everygraph_format::identity;
 
 use super::columns::{Copied, Item, Layouts, Out, digest_bytes, outputs_stored};
 use super::layout::{
-    Costs, CutMemory, Holders, Lengths, Sizing, Uncut, arrays, index_bytes, index_room, longest,
+    Costs, CutMemory, FILLING_ARRAYS, Holders, Lengths, Sizing, Uncut, index_bytes, index_room,
+    longest,
 };
 use super::lists::{
     Context, Names, batch_bytes, count, fill_cut, laid_out, list_buffers, tuned, write_lists,
@@ -98,13 +99,13 @@ fn part(index: &AdjacencyIndex, nodes: Range<u32>) -> Range<u32> {
 /// [`part`] at a time: `entries` entries and `lists` lists at most, which take `read` bytes
 /// when the data section is not in memory, and each of `columns` columns through a piece.
 fn block_bytes(entries: u64, lists: u64, read: u64, columns: u64, rounding: Rounding) -> u64 {
-    let targets = widen(Batch::entries_for(to_usize(entries)) * size_of::<u32>());
-    let ends = widen(Batch::bytes_for(
-        0,
+    let decoded = Batch::held_for(
+        Batch::entries_for(to_usize(entries)),
         to_usize(lists.min(DECODE_LISTS.into())),
-    ));
+        rounding,
+    );
     let pieces = columns * widen(PIECE_ROWS * 8);
-    rounding.block(targets) + rounding.block(read) + ends + pieces
+    decoded + rounding.block(read) + pieces
 }
 
 /// A column of the out-adjacency, as the transposition reads it: 8-byte values without
@@ -357,6 +358,7 @@ impl<'a, R: ByteSource + Sync> Reversed<'a, R> {
             return Ok(ranges.map(|r| &all[to_usize(r.start)..to_usize(r.end)]));
         }
         let [first, second] = ranges.each_ref().map(|r| to_usize(r.end - r.start));
+        debug_assert!(first + second <= buf.capacity(), "a read grows the buffer");
         buf.resize(first + second, 0);
         let (a, b) = buf.split_at_mut(first);
         for (range, out) in ranges.iter().zip([&mut *a, &mut *b]) {
@@ -385,10 +387,8 @@ impl<'a, R: ByteSource + Sync> Reversed<'a, R> {
             to_usize(lists.min(DECODE_LISTS.into())),
         );
         let reserved = batch.capacity();
-        let mut read = match self.mapped {
-            Some(_) => Vec::new_in(memory.pages().allocator()),
-            None => buffer(memory, to_usize(bytes), IN_FLIGHT)?,
-        };
+        let most_read = if self.mapped.is_some() { 0 } else { bytes };
+        let mut read = buffer(memory, to_usize(most_read), IN_FLIGHT)?;
         let mut entry = self.index.entry_offset(NodeId::new(nodes.start)).get();
         let mut event = self.event_of(entry)?;
         let mut multiplicities = match self.events {
@@ -1048,7 +1048,6 @@ impl<'a> Transposition<'a> {
             needs
         };
         let items = self.lengths.items();
-        let [filling, writing] = arrays(threads);
         BuildNeeds {
             stages: vec![
                 stage(
@@ -1080,7 +1079,7 @@ impl<'a> Transposition<'a> {
                         ],
                         in_files,
                     ),
-                    filling,
+                    FILLING_ARRAYS,
                 ),
                 stage(
                     "writing",
@@ -1094,7 +1093,7 @@ impl<'a> Transposition<'a> {
                         ],
                         in_all,
                     ),
-                    writing,
+                    0,
                 ),
                 stage("sealing", vec![held, BuildNeed::exact(SEALING, sealing)], 0),
             ],
@@ -1200,8 +1199,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     use everygraph_core::{InsufficientBudget, MemorySource, ReadError, WriteError};
+    use everygraph_format::adjacency::lines::ListWriter;
 
     use super::*;
+    use crate::build::layout::Bounds;
     use crate::build::{BuildOptions, Cut, MappedRows, build};
     use crate::ids::MemoryScratch;
     use crate::text::{TextOptions, TextReader};
@@ -1284,6 +1285,49 @@ mod tests {
             }
             Ok(cut.resources())
         }
+    }
+
+    /// Where every event is kept, a block of out-lists is planned to hold any part of them that is
+    /// read at a time, and no more than that: the second part of these lists starts at the last
+    /// node of a line whose short lists, of 15 words of 4 bytes, are all read with it, and its own
+    /// lists are 3,855 of 17 such words.
+    #[test]
+    fn a_block_of_lists_not_written_is_planned_at_the_most() {
+        let (far, first, nodes) = (1_u32 << 23, 91 * 48 + 47_u32, 10_000);
+        let mut writer = ListWriter::new(&Memory::unlimited(), 0).unwrap();
+        let mut data = Vec::new();
+        for v in 0..nodes {
+            let degree = match v {
+                _ if v >= first => 17,
+                _ if (90 * 48..90 * 48 + 31).contains(&v) => 1,
+                _ if (90 * 48..91 * 48).contains(&v) => 0,
+                _ => 15,
+            };
+            let gap = if degree == 17 { (1 << 24) + 1 } else { 1 };
+            let list = (0..degree).map(|i| v + far + i * gap);
+            writer.push(list, &mut data).unwrap();
+        }
+        let index = writer.finish(true, &mut data).unwrap();
+        assert_eq!(part(&index, 0..nodes).end, first);
+        let (entries, lists, read) = largest(&index, 0..nodes);
+        let largest = block_bytes(entries, lists, read, 0, Rounding::NONE);
+        let block = Transposition::ahead(OutPass {
+            nodes,
+            events: true,
+            items: index.entries(),
+            longest: vec![17],
+            in_lengths: Lengths::Known(Bounds::default()),
+            columns: Layouts::of_outputs(&[], 0),
+            tuning: TUNING,
+            rounding: Rounding::NONE,
+            held: 0,
+            scratch_in_memory: false,
+        })
+        .block;
+        assert!(
+            (largest..largest + 16).contains(&block),
+            "{block} B for a block of {largest} B"
+        );
     }
 
     /// Where pairs are collapsed or summed, the first cut refuses no budget that holds the

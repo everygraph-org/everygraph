@@ -10,13 +10,14 @@ use std::num::NonZeroUsize;
 use everygraph_core::{
     ByteSource, InsufficientBudget, Memory, MemoryKind, Rounding, usize_of, widen,
 };
+use everygraph_format::identity;
 
 use super::columns::{FromRow, Layouts, Tagged};
 use super::fill::SPILL_BUFFER;
 use super::keys_at_most;
 use super::layout::{
-    Bounds, Costs, CutMemory, Holders, Lengths, Sizing, Uncut, arrays, index_bytes, index_room,
-    values,
+    Bounds, Costs, CutMemory, FILLING_ARRAYS, Holders, Lengths, Sizing, Uncut, index_bytes,
+    index_room, values,
 };
 use super::lists::{batch_bytes, list_buffers, stats_bytes, tuned};
 use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
@@ -1084,14 +1085,13 @@ fn staged_in(
     let [of_filling, of_writing] = cut.beyond_cut(threads, ledger, mapped);
     filling.needs.extend(of_filling.into_iter().map(planned));
     writing.needs.extend(of_writing.into_iter().map(planned));
-    let [of_filling, of_writing] = arrays(threads);
-    filling.arrays += of_filling;
-    // The four buffers of each task of the graph identity's pass.
-    let of_tasks = shape.unrounded(4 * widen(threads));
-    writing.arrays += of_writing + of_tasks;
+    filling.arrays += FILLING_ARRAYS;
+    let of_tasks = shape.unrounded(identity::TASK_ARRAYS * widen(threads));
+    writing.arrays += of_tasks;
     let mut next = cut.transposition(threads, ledger);
     for stage in &mut next {
-        // Those buffers, or as many for the out-lists in flight, and the item counts.
+        // Those of the identity's tasks, or as many for the out-lists in flight, and the item
+        // counts.
         stage.arrays += of_tasks + shape.unrounded(1);
         stage.needs = stage.needs.iter().copied().map(planned).collect();
     }
@@ -1365,11 +1365,9 @@ impl Cut<'_> {
         writing.needs.extend(of_writing);
         // The dictionary's room is a part of the ledger, and what the ledger held at the
         // cut, the blocks in flight and the mapped rows have their pages already: the
-        // arrays left are the resident items, each thread's batch, and the reader of a
-        // spill file.
+        // arrays left are the resident items.
         let mut stages = [identifiers, counting, filling, writing];
-        let [of_filling, of_writing] = arrays(threads);
-        for (stage, arrays) in stages.iter_mut().zip([0, 0, of_filling, of_writing]) {
+        for (stage, arrays) in stages.iter_mut().zip([0, 0, FILLING_ARRAYS, 0]) {
             stage.arrays = arrays;
         }
         let stages =

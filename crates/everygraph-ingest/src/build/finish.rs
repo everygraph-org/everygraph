@@ -16,7 +16,7 @@ use everygraph_format::container::SectionWriter;
 
 use super::columns::{Item, Out, Stored};
 use super::fill::{Chunked, Resident};
-use super::layout::{Layout, finish_bytes};
+use super::layout::{Layout, finish_bytes, index_bytes};
 use super::{BuildError, Duplicates, GraphOptions, ONE, buffer};
 use crate::ids::{Buf, Scratch};
 
@@ -146,6 +146,17 @@ fn finish_bucket<T: Item>(
         lists: ListCounts::default(),
         _held: Reservation::empty(held.memory(), held.purpose(), held.kind()),
     };
+    debug_assert_eq!(
+        widen(
+            2 * starts.capacity() * size_of::<u32>()
+                + ordered.capacity() * size_of::<T>()
+                + out.data.capacity()
+                + out.multiplicities.as_ref().map_or(0, Vec::capacity) * size_of::<u32>()
+                + out.columns.iter().map(Vec::capacity).sum::<usize>() * size_of::<u64>()
+        ),
+        held.bytes(),
+        "a bucket makes what its plan counts"
+    );
     let mut repeated = false;
     for local in 0..nodes {
         let v = first + u32::try_from(local).expect("buckets hold 2^16 nodes");
@@ -226,19 +237,27 @@ pub(super) fn finish_round<T: Item>(
     // lists stay until its buckets are written.
     let lists_bytes = widen(end - first) * ROUND_ENTRY;
     let lists = memory.reserve(FINISHING, MemoryKind::Anonymous, lists_bytes)?;
-    let mut rooms: Vec<Option<Room>> = Vec::with_capacity(end - first);
+    let (mut rooms, mut planned) = (Vec::<Option<Room>>::with_capacity(end - first), 0);
     for b in first..end {
         let items = layout.offsets[b + 1] - layout.offsets[b];
         let nodes = layout.starts[b + 1] - layout.starts[b];
         let mut index = ListWriter::new(memory, layout.starts[b])?;
         index.reserve(nodes, items)?;
-        // What is planned for the bucket, less what the round's lists and the index hold.
-        let rest = finish_bytes(items, nodes.into(), layout.sizing.costs())
-            - ROUND_ENTRY
-            - ListWriter::bytes_for(nodes, items);
+        let bytes = finish_bytes(items, nodes.into(), layout.sizing.costs());
+        planned += bytes;
+        // Its other buffers: the round's lists and the index are reserved.
+        let rest = bytes - ROUND_ENTRY - index_bytes(nodes.into(), items);
         let held = memory.reserve(FINISHING, MemoryKind::Anonymous, rest)?;
         rooms.push(Some((index, held)));
     }
+    debug_assert_eq!(
+        lists.bytes()
+            + (rooms.iter().flatten())
+                .map(|(index, held)| index.reserved_bytes() + held.bytes())
+                .sum::<u64>(),
+        planned,
+        "a round reserves what its plan counts"
+    );
     let rooms = Mutex::new(rooms);
     let offsets: Vec<u64> = layout.offsets[first..=end]
         .iter()
