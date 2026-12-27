@@ -241,9 +241,13 @@ pub fn number(labels: &NodeArray<AtomicU32>, memory: &Memory) -> Result<Numbered
             by_size[ix(s.into())] += 1;
         }
     }
+    // In blocks: to count each size in `par::watched` would cost more than to add it.
     let mut above = 0;
-    for here in par::watched(by_size.iter_mut().rev()) {
-        (*here, above) = (above, above + *here);
+    for block in by_size.rchunks_mut(GRAIN.get()) {
+        par::worked(block.len() as u64);
+        for here in block.iter_mut().rev() {
+            (*here, above) = (above, above + *here);
+        }
     }
     for &v in par::watched(&*roots) {
         let next = match size_of(v).checked_sub(2) {
