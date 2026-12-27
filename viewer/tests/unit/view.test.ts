@@ -28,12 +28,23 @@ test("the first view has every disc whole, and touches the margin with one", () 
 test("a zoom leaves the point under the pointer where it is, and a pan moves all by the same", () => {
   const camera = { x: 0.3, y: 0.6, zoom: 5.2 };
   const before = toMap(camera, SIZE, 100, 500);
-  const after = toMap(zoomed(camera, SIZE, 100, 500, 7.9), SIZE, 100, 500);
+  const after = toMap(zoomed(camera, SIZE, 100, 500, 7.9, { least: 0, most: 9 }), SIZE, 100, 500);
   near(after[0], before[0], 1e-12, "x");
   near(after[1], before[1], 1e-12, "y");
   const [x, y] = toScreen(panned(camera, 30, -20), SIZE, ...before);
   near(x, 130, 1e-9, "x");
   near(y, 480, 1e-9, "y");
+});
+
+test("a zoom past the limit stops at it, with the point under the pointer still there", () => {
+  const camera = { x: 0.3, y: 0.6, zoom: 5.2 };
+  for (const [to, end] of [[12, 9], [-2, 1]] as const) {
+    const after = zoomed(camera, SIZE, 100, 500, to, { least: 1, most: 9 });
+    assert.equal(after.zoom, end);
+    const [x, y] = toScreen(after, SIZE, ...toMap(camera, SIZE, 100, 500));
+    near(x, 100, 1e-9, "x");
+    near(y, 500, 1e-9, "y");
+  }
 });
 
 test("a camera stays on the map and inside the zooms", () => {

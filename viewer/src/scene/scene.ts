@@ -3,15 +3,17 @@
 // it, so a pan or a zoom changes no list; what comes and goes with the zoom has its zooms here,
 // and the GPU does the rest.
 
+import type { Metadata } from "../format/metadata.ts";
 import { NEVER, type Tile } from "../format/tile.ts";
 import { ABOVE, type End, type Line } from "../links/line.ts";
 import { size, type Disc, type Entity } from "../view/view.ts";
+import { written } from "../words.ts";
 import { Tree } from "./tree.ts";
 
 /** The figures of a map that its drawing needs. */
 export interface MapFigures {
   readonly nodes: number;
-  readonly metadata: { readonly zoom: { readonly open_px: number; readonly label_off_px: number } };
+  readonly metadata: Pick<Metadata, "zoom" | "source">;
 }
 
 /** The place of the grey one after the five colours of regions (`--d1` to `--d5`, `--d10`). */
@@ -56,8 +58,10 @@ export interface Label extends Entity, Disc {
   readonly count: string | null;
   /** From this zoom a region's label is at the top of its disc. */
   readonly top: number;
-  /** From this zoom it is not there any more. */
+  /** The tiles from this zoom on do not have it. */
   readonly off: number;
+  /** Up to this zoom its disc is hatched. */
+  readonly hatched: number;
 }
 
 /** One draw call for each kind of thing: the discs of a depth, then the lines above them. */
@@ -102,26 +106,29 @@ interface Contents {
 
 /** @param mostNodes how many nodes are drawn at most: the first by zoom, degree and id. */
 export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly Line[], mostNodes: number): Scene {
-  // The same entity has one record in every tile, but the lines of its label grow with the zoom.
+  // An entity has one record in every tile that holds it.
   const byZoom = tiles.toSorted((a, b) => a.z - b.z);
   const regions = joinRegions(byZoom);
-  const tree = new Tree(regions);
+  // Only discs that are nested say by their places what is in what (§ 3.5).
+  const { layout } = map.metadata.source;
+  const tree = "kind" in layout && layout.kind === "nested-discs" ? new Tree(regions) : null;
+  const parents = tree?.parent ?? regions.map(() => -1);
   const nodes = joinNodes(byZoom);
   const rowOf = new Map(regions.map(({ id }, i) => [id, i]));
   const homes = nodes.map(({ tile: { nodes }, row }) => {
     const [region, x, y] = [nodes.region[row]!, nodes.x[row]!, nodes.y[row]!];
     // A region that covers every tile here is in none of them.
-    return rowOf.get(region) ?? tree.around(x, y);
+    return rowOf.get(region) ?? tree?.around(x, y) ?? -1;
   });
-  const contents = contentsOf(regions, tree, nodes, homes, whole(byZoom), map);
+  const contents = contentsOf(regions, parents, nodes, homes);
   const isGrey: boolean[] = [];
   for (const [i, { kind }] of regions.entries()) {
-    isGrey.push([AGGREGATE, OTHER, UNGROUPED].includes(kind) || isGrey[tree.parent[i]!] === true);
+    isGrey.push([AGGREGATE, OTHER, UNGROUPED].includes(kind) || isGrey[parents[i]!] === true);
   }
 
   const discs = emptyDiscs(regions.length);
   const labels: Label[] = [];
-  const linesOf = new Map<Tile, LabelLine[][]>();
+  const said = linesOf(tiles);
   for (const [i, region] of regions.entries()) {
     const { tile, row, id, x, y, r, kind, depth, zmin } = region;
     const { any, nodes, holdsNodes, hasEdges } = contents[i]!;
@@ -140,12 +147,12 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly
       isGrey[i] ? GREY : tile.regions.colour[row]!,
       (kind === SUBCOMMUNITY ? DASHED : 0) | (isHatched ? HATCHED : 0), depth, outline,
     ], 4 * i);
-    if (!linesOf.has(tile)) linesOf.set(tile, linesOfRows(tile));
-    const said = linesOf.get(tile)![row]!;
-    if (said.length === 0) continue;
+    const lines = said.get(id);
+    if (lines === undefined) continue;
     labels.push({
-      kind: "region", id, x, y, r, lines: said, count: written(region.nodes), top: tile.regions.zTop[row]!,
-      off: Math.min(size(r, map.metadata.zoom.label_off_px), isBare ? gone : NEVER),
+      kind: "region", id, x, y, r, lines, count: written(region.nodes), top: tile.regions.zTop[row]!,
+      // The name of a subdivision without its outline would stand among its nodes and say nothing.
+      off: Math.min(size(r, map.metadata.zoom.label_off_px), gone), hatched: isHatched ? open : 0,
     });
   }
 
@@ -167,7 +174,7 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly
     if (at < mostNodes && on !== NEVER) {
       labels.push({
         kind: "node", id, x, y, r, lines: [{ text: short(tile.strings[from.name[row]!]!), on }], count: null,
-        top: NEVER, off: NEVER,
+        top: NEVER, off: NEVER, hatched: 0,
       });
     }
   }
@@ -182,9 +189,6 @@ export function short(name: string): string {
   if (letters.includes(" ")) return `${letters.slice(0, 23).join("").replace(/ +$/, "")}…`;
   return `${letters.slice(0, 6).join("")}…${letters.slice(-4).join("")}`;
 }
-
-/** A whole number with a comma before each group of three digits. */
-export const written = (n: bigint | number): string => String(n).replace(/\B(?=(?:\d{3})+$)/g, ",");
 
 const emptyDiscs = (count: number): Discs => ({
   count, id: new Uint32Array(count), place: new Float32Array(3 * count), zooms: new Uint8Array(4 * count),
@@ -212,29 +216,16 @@ function joinNodes(tiles: readonly Tile[]): { tile: Tile; row: number }[] {
   return [...found.values()];
 }
 
-/** The rectangle around the deepest tiles: what is in it is known. */
-function whole(byZoom: readonly Tile[]): (disc: Disc) => boolean {
-  const z = byZoom.at(-1)?.z ?? 0;
-  const deepest = byZoom.filter((tile) => tile.z === z);
-  const n = 2 ** z;
-  const [x0, x1] = [Math.min(...deepest.map(({ x }) => x)) / n, (Math.max(...deepest.map(({ x }) => x)) + 1) / n];
-  const [y0, y1] = [Math.min(...deepest.map(({ y }) => y)) / n, (Math.max(...deepest.map(({ y }) => y)) + 1) / n];
-  // Nothing of a map is outside it.
-  const isPast = (low: number, high: number, from: number, to: number): boolean =>
-    (low < from && from > 0) || (high > to && to < 1);
-  return ({ x, y, r }) => !isPast(x - r, x + r, x0, x1) && !isPast(y - r, y + r, y0, y1);
-}
-
 function contentsOf(
-  regions: readonly Region[], tree: Tree, nodes: readonly { tile: Tile; row: number }[], homes: readonly number[],
-  isWhole: (disc: Disc) => boolean, map: MapFigures,
+  regions: readonly Region[], parents: readonly number[], nodes: readonly { tile: Tile; row: number }[],
+  homes: readonly number[],
 ): Contents[] {
   const all = regions.map((): Contents => ({ any: NEVER, nodes: NEVER, holdsNodes: false, hasEdges: false }));
   for (const [i, { tile, row }] of nodes.entries()) {
     const zmin = tile.nodes.zmin[row]!;
     const home = all[homes[i]!];
     if (home !== undefined) home.holdsNodes = true;
-    for (let at = homes[i]!; at >= 0; at = tree.parent[at]!) {
+    for (let at = homes[i]!; at >= 0; at = parents[at]!) {
       const it = all[at]!;
       it.any = Math.min(it.any, zmin);
       it.nodes = Math.min(it.nodes, zmin);
@@ -242,24 +233,25 @@ function contentsOf(
     }
   }
   for (const [i, { zmin }] of regions.entries()) {
-    const parent = all[tree.parent[i]!];
+    const parent = all[parents[i]!];
     if (parent !== undefined) parent.any = Math.min(parent.any, zmin);
-  }
-  // Of a region that goes on outside, what it holds may be there: it is then as large as an open one.
-  for (const [i, region] of regions.entries()) {
-    if (isWhole(region)) continue;
-    const it = all[i]!;
-    const open = Math.max(region.zmin, size(region.r, map.metadata.zoom.open_px));
-    if (it.any === NEVER) it.any = open;
-    if (it.nodes === NEVER) it.nodes = open;
   }
   return all;
 }
 
-/** The lines of the labels of a tile, for each row of its regions. */
-function linesOfRows({ regions, lines, strings }: Tile): LabelLine[][] {
-  const all = Array.from(regions.id, (): LabelLine[] => []);
-  for (const [i, row] of lines.region.entries()) all[row]!.push({ text: strings[lines.text[i]!]!, on: lines.zOn[i]! });
+/** The lines of each region that has a label, from the tile that has most of them: they grow
+ * with the zoom, and from the one at which the label is gone a tile has none. */
+function linesOf(tiles: readonly Tile[]): Map<number, LabelLine[]> {
+  const all = new Map<number, LabelLine[]>();
+  for (const { regions, lines, strings } of tiles) {
+    const here = new Map<number, LabelLine[]>();
+    for (const [i, row] of lines.region.entries()) {
+      const id = regions.id[row]!;
+      if (!here.has(id)) here.set(id, []);
+      here.get(id)!.push({ text: strings[lines.text[i]!]!, on: lines.zOn[i]! });
+    }
+    for (const [id, said] of here) if (said.length > (all.get(id)?.length ?? 0)) all.set(id, said);
+  }
   return all;
 }
 

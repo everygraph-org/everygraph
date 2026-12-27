@@ -18,7 +18,7 @@ export const ABOVE = 255;
 
 export interface Line {
   readonly ends: readonly [End, End];
-  /** How far its middle is from the straight one, a part of its length; to the left of the way. */
+  /** How far the control point of its curve is from the middle, a part of its length; to the right of the way. */
   readonly bow: number;
   /** In pixels. */
   readonly width: number;
@@ -26,7 +26,7 @@ export interface Line {
   readonly ink: number;
   /** It lies above the discs of this depth and under those of the next one. */
   readonly depth: number;
-  /** It is there from the first zoom to the last, with half a zoom to come and to go. */
+  /** It is whole from the first of these zooms, and gone at the last; each takes half a zoom. */
   readonly first: number;
   readonly last: number;
 }

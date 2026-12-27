@@ -41,8 +41,8 @@ export function withTiles(map: Buffer, bytes: Uint8Array, ...entries: readonly E
   const out = appended(map, hasLeaves ? 40 : 56, bytes);
   const old = at(map, 16);
   const root = gzipSync(directory(...entries));
-  assert.ok(root.length <= old, "the new root directory is longer than the old one");
   const table = map.subarray(127 + old, 127 + old + 48 + 64 * map.readUInt32LE(127 + old + 12));
+  assert.ok(127 + root.length + table.length <= 16384, "the head has no room for the new root directory");
   out.set(root, 127);
   out.set(table, 127 + root.length);
   out.writeBigUInt64LE(BigInt(root.length), 16);
@@ -62,4 +62,49 @@ export function withArray(map: Buffer, name: string, chunk: number, count: numbe
   out.writeUInt32LE(chunk, entry + 36);
   out.writeBigUInt64LE(BigInt(count), entry + 40);
   return out;
+}
+
+export interface MadeRegion {
+  readonly id: number; readonly x: number; readonly y: number; readonly r: number; readonly nodes: number;
+  readonly kind: number; readonly depth: number;
+}
+export interface MadeNode {
+  readonly id: number; readonly region: number; readonly x: number; readonly y: number; readonly r: number;
+  readonly degree: number;
+}
+
+/** The payload of a tile of zoom 0 with these, all there from it on, and no label (§ 4). */
+export function tilePayload(regions: readonly MadeRegion[], nodes: readonly MadeNode[]): Uint8Array {
+  const parts: Buffer[] = [Buffer.alloc(24)];
+  parts[0]!.write("EGMT");
+  parts[0]!.writeUInt16LE(1, 6);
+  const column = (values: readonly number[], width: 1 | 4 | 8, isFloat = false): Buffer => {
+    const bytes = Buffer.alloc(Math.ceil((values.length * width) / 8) * 8);
+    for (const [i, v] of values.entries()) {
+      if (isFloat) bytes.writeFloatLE(v, 4 * i);
+      else if (width === 8) bytes.writeBigUInt64LE(BigInt(v), 8 * i);
+      else bytes.writeUIntLE(v, width * i, width);
+    }
+    return bytes;
+  };
+  const block = (number: number, rows: number, ...columns: Buffer[]): void => {
+    const head = Buffer.alloc(16);
+    const body = Buffer.concat(columns);
+    head.writeUInt32LE(2 ** 31 + number, 0);
+    head.writeUInt32LE(rows, 4);
+    head.writeBigUInt64LE(BigInt(body.length), 8);
+    parts.push(head, body);
+  };
+  const never = 255;
+  block(1, regions.length, column(regions.map(({ id }) => id), 4), ...(["x", "y", "r"] as const).map((of) =>
+    column(regions.map((region) => region[of]), 4, true)), column(regions.map(({ nodes }) => nodes), 8),
+  column(regions.map(({ kind }) => kind), 1), column(regions.map(() => 0), 1), column(regions.map(({ depth }) => depth), 1),
+  column(regions.map(() => 0), 1), column(regions.map(() => never), 1));
+  block(2, nodes.length, column(nodes.map(({ id }) => id), 4), column(nodes.map(({ region }) => region), 4),
+    ...(["x", "y", "r"] as const).map((of) => column(nodes.map((node) => node[of]), 4, true)), column(nodes.map(() => 0), 4),
+    column(nodes.map(({ degree }) => degree), 8), column(nodes.map(() => 0), 1), column(nodes.map(() => 0), 1),
+    column(nodes.map(() => never), 1));
+  // One string, the empty one.
+  block(4, 1, column([0], 4));
+  return new Uint8Array(Buffer.concat(parts));
 }

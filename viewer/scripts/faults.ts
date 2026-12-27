@@ -10,7 +10,10 @@ const MAY_IMPORT: Readonly<Record<string, readonly string[]>> = {
   load: ["format", "source", "view"],
   links: ["format"],
   scene: ["format", "view", "links"],
-  page: ["format", "source", "load"],
+  draw: ["scene", "view"],
+  core: ["format", "source", "view", "load", "links", "scene", "draw"],
+  tools: ["core", "view", "source"],
+  page: ["format", "source", "load", "links", "core", "tools"],
 };
 
 /** An import of a value or a type, one that is exported again, and a dynamic one. */

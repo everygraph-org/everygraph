@@ -120,9 +120,13 @@ not have fails.
 | `draw` | WebGL 2, the canvas of the labels, picking; the one module that knows WebGL | `scene`, `view` |
 | `core` | joins them: the clock, the size, the events, the handle of § 7 | all above |
 | `tools` | what stands on the map or beside it, one file each: gestures, caption, notices | the types of `core`, `view`, `source` |
-| `page` | the module's exports and the page | `core`, `tools` |
+| `page` | the module's exports, the page, and what stands there when no map can be drawn | `format`, `source`, `load`, `links`, `core`, `tools` |
 
 Every sentence that the viewer shows is in one file, `words.ts`, which any module may import.
+
+**The map lives in a shadow root,** so that the styles of a page that holds it and its own do
+not meet. The build puts `tokens.css` in it with `:host` for `:root`: the tokens have one
+source. The fonts are the document's, since a shadow root cannot have its own.
 
 ### 6. From the file to the screen
 
@@ -162,23 +166,31 @@ a `File`. The live engine (#74) is another source with the same three and its ow
 
 **The loader.**
 
+- **The whole source runs in one worker**: requests, decoding, checks and caches. The page gets
+  typed arrays, moved and not copied. The questions of one turn go there in one message, so
+  that ranges that touch are still one request.
 - **The zoom of the tiles is the nearest whole zoom** to that of the view, at most the file's
   last. A tile is then 181 to 362 px wide.
 - **Only the goal is fetched.** The state holds the view and, during a flight, the view where
   it ends. The loader asks for the tiles of the goal alone, those at the centre first, and
   cancels a request when no tile in it is wanted any more.
 - **Meanwhile the nearest ancestor in the cache stands in.** The top tile is never dropped,
-  so there always is one. The state says `settled` when every tile of the view is there.
-- The caches of tiles and chunks count decoded bytes and drop what was used longest ago. The
-  source has them; the loader holds the tiles of the view, and those that stand in, by itself.
-  The two take 1/64 of the memory that the browser reports, three quarters of it for tiles.
-  Firefox and Safari report none: then it is as for 4 GB, so 48 MiB and 16 MiB. #77 measures
-  both numbers.
+  so there always is one, and what was drawn before stays until the view is whole.
+  `map.shown` says `isSettled` when every tile of the view is there or failed; the caption says
+  "loading" until then, and names a failure. The next view asks for what failed again.
+- **Where the map has no tile** (`egmap.md` § 3.5), the nearest one above is that of the place.
+- The caches count decoded bytes and drop what was used longest ago. Together they take 1/64 of
+  the memory that the browser reports: three quarters for the source, of which three quarters
+  for tiles and the rest for chunks, and one quarter for the tiles that stand in. Firefox and
+  Safari report none: then it is as for 4 GB, so 48 MiB and 16 MiB. #77 measures these numbers.
+- **The first view has the whole map.** It is computed from the top tile. A map whose first
+  tiles are deep starts at one zoom above them, since from far they would be too many.
 
-**The scene** is a pure function: state, size of the screen, loaded data, colours → lists of
-typed arrays, one array for each channel (place, colour, filter value). It is made again when
-the tiles, the selection, the colour or the pointer change, not when the view moves: the
-camera is a uniform. The centre is given in two binary32 parts, so a pan is smooth at zoom 16.
+**The scene** is a pure function: tiles, figures of the map, lines → lists of typed arrays, one
+array for each channel (place, zooms, look). It is made again when the tiles or the lines
+change (#72 adds the selection and the colours), not when the view or the pointer moves: the
+camera and the tokens are uniforms. The centre is given in two binary32 parts, so a pan is
+smooth at zoom 16.
 
 - **A list is for the view, not for a tile.** A disc that lies in four tiles must be drawn
   once, since it is see-through; so entities are joined by id.
@@ -186,9 +198,13 @@ camera is a uniform. The centre is given in two binary32 parts, so a pan is smoo
   k − ½ to full at k, and a line of a label the same from its `z_on`. When m is the first zoom
   at which a region has the radius `label_off_px`, its label goes out between m − 1 and m − ½;
   in the same way the label at the centre gives way to the one at the top, which comes from
-  `z_top` − ½. So at a whole zoom the screen has exactly what the tiles say, and nothing jumps
-  when the tiles change.
-- **The filter** is one value for each instance and a range with soft ends, as a uniform.
+  `z_top` − ½. The two cross at half strength, so a region always has a name. So at a whole
+  zoom the screen has exactly what the tiles say, and nothing jumps when the tiles change.
+- **The name of a subdivision lasts as long as its outline**: both go at the first zoom at which
+  a node in it is drawn. A pointer over it brings back the outline alone.
+- **What a region holds is known from the tiles held.** Which region is in which follows from
+  the places, in a layout of nested discs; in another, a node counts for its own region only.
+- **The filter** (#72) is one value for each instance and a range with soft ends, as a uniform.
 - The 600 nodes of a software renderer are the first by `zmin`, degree, then id; the scene
   returns how many it left out.
 
@@ -200,8 +216,11 @@ camera is a uniform. The centre is given in two binary32 parts, so a pan is smoo
 | 2. | `ink` | the links between nodes of two leaves |
 | 3. | screen | `ground`, with the colour of the ink over it by the value of `ink` |
 | 4. the pointer pass | `ink`, cleared; then screen | the links of what is under the pointer or selected, above the discs; step 3 then takes 30 % of its ink |
-| 5. | screen | nodes, loops, rings of a selection |
-| 6. | a 2D canvas above | labels, markers on the border, amounts at the pointer |
+| 5. | screen | nodes, the ring of what is under the pointer; loops (#73), rings of a selection (#72) |
+| 6. | a 2D canvas above | labels; markers on the border, amounts at the pointer (#73) |
+
+Step 4, the marks at the ends of a line and the dashes of a weak split come with the rule of
+#73, which says where they are.
 
 - **Two buffers make the rules exact.** `ground` is the colour of the discs; `ink` is one
   number for each pixel. A line writes its ink in place of what is there, and 0 in its halo of
@@ -216,9 +235,10 @@ camera is a uniform. The centre is given in two binary32 parts, so a pan is smoo
   marks at its ends. The GPU makes the curve and stops it at the discs' edges, which move
   with the zoom. Within a depth the lines go from the weak to the strong. The rule gives the
   lines of one region once; no line depends on the view.
-- **Picking** draws the same lists with the same order into a small buffer of whole numbers
-  around the point: a layer and a place in its list. So what is picked is what is seen on
-  top. A line is at least 8 px wide there. Labels are boxes and are asked first.
+- **Picking** draws the same lists with the same order into one pixel of whole numbers, that of
+  the point: a kind and a place in its list. So what is picked is what is seen on top. There a
+  line is at least 8 px wide and a node at least 8 px in radius, and of two such nodes the
+  nearer edge wins. Labels are boxes and are asked first.
 - **Labels are a 2D canvas** (as in sigma.js): the browser shapes the text, and there is no
   atlas of letters to build again after a lost context.
 - **A frame is drawn only when** the state, the data or the size changed, on every renderer.
@@ -306,10 +326,10 @@ steps with nothing installed but the four packages and the two browsers: Firefox
 there with the runner's Xvfb, and the renderer that it names is llvmpipe. The run took 3
 minutes.
 
-**The reader** as built, with its messages: 34 KB, 14 KB with gzip.
+**The code** as built: 78 KB, 31 KB with gzip, of which the reader is 34 KB, 14 KB with gzip.
 
 **Not measured:** the time to make a scene on a full view; frame times; the size of the
-caches; the size of the whole code.
+caches.
 
 ## Consequences
 
@@ -340,5 +360,5 @@ caches; the size of the whole code.
 
 ## Closed by
 
-#71 (the sizes), #73 (the layer with the rule), #77 (frame times, caches,
+#73 (the layer with the rule), #77 (frame times, caches,
 GPUs).

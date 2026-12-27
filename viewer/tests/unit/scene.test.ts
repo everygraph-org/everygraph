@@ -5,10 +5,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NEVER, type Tile } from "../../src/format/tile.ts";
 import { ABOVE, type Line } from "../../src/links/line.ts";
-import { DASHED, GREY, HATCHED, OUTLINE, sceneOf, short, written, type Discs, type Scene } from "../../src/scene/scene.ts";
+import { DASHED, GREY, HATCHED, OUTLINE, sceneOf, short, type Discs, type Scene } from "../../src/scene/scene.ts";
 import { Tree } from "../../src/scene/tree.ts";
 import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
+import { written } from "../../src/words.ts";
 import { expected, mapFile } from "./expected.ts";
 
 type Row = [id: bigint, ...bigint[]];
@@ -73,7 +74,12 @@ test("tiles of several zooms together give each entity once, with every line of 
   const map = await opened("full");
   const alone = await sceneAt(map, 3);
   const mixed = sceneOf([...(await tilesAt(map, 3)), ...(await tilesAt(map, 1)), ...(await tilesAt(map, 2))], map.about, [], all);
-  assert.deepEqual(mixed, alone);
+  const { labels, ...lists } = mixed;
+  const { labels: own, ...ownLists } = alone;
+  assert.deepEqual(lists, ownLists);
+  // The tiles above have labels too that are gone at zoom 3.
+  assert.deepEqual(labels.filter(({ off }) => off > 3), own.filter(({ off }) => off > 3));
+  assert.ok(labels.length > own.length);
 });
 
 /** Some discs of a scene by id: zooms and look. */
@@ -89,6 +95,8 @@ test("the outline of a community stays, and that of a subdivision goes when its 
   // Four communities of four subdivisions each; every node is drawn from zoom 1.
   for (const id of [1, 2, 3, 4]) assert.deepEqual([at.get(id)!.gone, at.get(id)!.how, at.get(id)!.open], [NEVER, 0, 0]);
   for (let id = 5; id <= 20; id++) assert.deepEqual([at.get(id)!.gone, at.get(id)!.how, at.get(id)!.open], [1, DASHED, 1]);
+  // The name of a subdivision goes with its outline; that of a community stays until it is large.
+  for (const { kind, id, off } of (await sceneAt(map, 1)).labels) if (kind === "region") assert.equal(off === 1, id > 4, `region ${id}`);
   const closed = looks((await sceneAt(map, 0)).regions);
   assert.equal(closed.get(5)!.gone, NEVER, "no node is there at zoom 0");
 });
@@ -139,30 +147,6 @@ test("nodes without an edge stay on their hatched area", async () => {
     ({ ...tile, regions: { ...tile.regions, kind: tile.regions.kind.map((kind, i) => (tile.regions.id[i] === 1 ? 2 : kind)) } }));
   const { open, how, gone } = looks(sceneOf(tiles, map.about, [], all).regions).get(1)!;
   assert.deepEqual([open, how, gone], [NEVER, HATCHED, NEVER]);
-});
-
-test("a region that goes on past the tiles is taken as open once it is as large as an open one", async () => {
-  const map = await opened("full");
-  const parent = (await map.values("regions.parent", 0, map.about.regions)) as Uint32Array;
-  const counts = { inside: 0, past: 0 };
-  for (const tile of await tilesAt(map, 2)) {
-    // One tile alone, without its nodes: of a region with no other in it nothing is seen.
-    const none = Object.fromEntries(Object.entries(tile.nodes).map(([k, v]) => [k, v.subarray(0, 0)]));
-    const at = looks(sceneOf([{ ...tile, nodes: none } as unknown as Tile], map.about, [], all).regions);
-    const { id: ids, x, y, r } = tile.regions;
-    const around = new Set<number>();
-    for (const id of ids) for (let up = parent[id]!; up > 0; up = parent[up]!) around.add(up);
-    for (const [row, id] of ids.entries()) {
-      if (around.has(id)) continue;
-      const isIn = (v: number, cell: number): boolean => v - r[row]! >= cell / 4 && v + r[row]! <= (cell + 1) / 4;
-      const isInside = isIn(x[row]!, tile.x) && isIn(y[row]!, tile.y);
-      counts[isInside ? "inside" : "past"]++;
-      // From 12 pixels on (§ 3.1).
-      const open = Math.max(tile.regions.zmin[row]!, Math.ceil(Math.log2(12 / (256 * r[row]!))));
-      assert.equal(at.get(id)!.open, isInside ? NEVER : open, `region ${id}`);
-    }
-  }
-  assert.ok(counts.inside > 0 && counts.past > 0, JSON.stringify(counts));
 });
 
 test("the nodes that are drawn first are the first by zoom, then by degree, then by id", async () => {

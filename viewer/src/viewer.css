@@ -1,0 +1,41 @@
+/* SPDX-License-Identifier: Apache-2.0 OR MIT */
+/* The viewer inside its shadow root, after design/system/tokens.css. */
+:host { display: block; position: relative; overflow: hidden; }
+
+.map {
+  position: relative; box-sizing: border-box; width: 100%; height: 100%;
+  display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  background: var(--map-bg); color: var(--map-ink);
+  font: var(--weight-regular) var(--text-md)/var(--lh-md) var(--font-sans);
+}
+.stage, .gestures { grid-area: 2 / 1; position: relative; min-width: 0; min-height: 0; }
+.notices { grid-area: 1 / 1; }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.gestures { touch-action: none; cursor: grab; }
+.gestures:active { cursor: grabbing; }
+
+.notices p { margin: 0; }
+.notices .software {
+  padding: var(--space-1) var(--space-3); border-bottom: var(--border) solid var(--line);
+  background: var(--surface); color: var(--ink-2); font-size: var(--text-xs); line-height: var(--lh-xs);
+}
+.notices .empty { position: absolute; inset: 0; display: grid; place-content: center; pointer-events: none; }
+
+.caption {
+  grid-area: 3 / 1; box-sizing: border-box; padding: var(--space-1) var(--space-3);
+  background: var(--surface); color: var(--ink-2); border-top: var(--border) solid var(--line);
+  font-size: var(--text-xs); line-height: var(--lh-xs);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.state {
+  grid-area: 1 / 1 / -1 / -1; place-self: center; display: grid; justify-items: center; gap: var(--space-3);
+  padding: var(--space-5); text-align: center;
+}
+.state p { margin: 0; max-width: 46ch; }
+.state .title { font-size: var(--text-lg); line-height: var(--lh-lg); font-weight: var(--weight-semibold); }
+.state button {
+  height: var(--control-md); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); cursor: pointer;
+  background: var(--accent); color: var(--on-accent); font: inherit; font-size: var(--text-sm);
+}
+.state button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

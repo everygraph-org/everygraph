@@ -82,8 +82,11 @@ export function panned(camera: Camera, dx: number, dy: number): Camera {
   return { ...camera, x: camera.x - dx / k, y: camera.y - dy / k };
 }
 
-/** Another zoom, with the point under (`px`, `py`) where it is. */
-export function zoomed(camera: Camera, size: Size, px: number, py: number, zoom: number): Camera {
+/** Another zoom, as far as it may go, with the point under (`px`, `py`) where it is. */
+export function zoomed(
+  camera: Camera, size: Size, px: number, py: number, to: number, { least, most }: Limits,
+): Camera {
+  const zoom = Math.min(Math.max(to, least), most);
   const [mx, my] = toMap(camera, size, px, py);
   const k = scaleOf(zoom);
   return { x: mx - (px - size.width / 2) / k, y: my - (py - size.height / 2) / k, zoom };
@@ -129,6 +132,9 @@ export function flight(from: Camera, to: Camera, { width }: Size): Flight {
     },
   };
 }
+
+/** A node is drawn at most this large, at the centre of its place, in pixels. */
+export const NODE_PX = 14;
 
 /**
  * How much of what comes at zoom `at` is there: nothing up to half a zoom before it, all from

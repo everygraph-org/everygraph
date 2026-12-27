@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// A map that is drawn in the page, and what a test asks of it.
+
+import { expect, type Page } from "@playwright/test";
+import type { MapHandle } from "../../src/core/map.ts";
+import type { Line } from "../../src/links/line.ts";
+import type { Showing } from "../../src/page/viewer.ts";
+import type { Camera } from "../../src/view/view.ts";
+import type { Server } from "../server.ts";
+
+declare global {
+  interface Window {
+    showing: Showing;
+    map: MapHandle;
+  }
+}
+
+export interface Drawing {
+  readonly width?: number;
+  readonly height?: number;
+  readonly theme?: "dark" | "light";
+  readonly lines?: readonly Line[];
+}
+
+/** Draws a map in an element of this size, and waits until it is whole. */
+export async function drawn(
+  viewer: Page, server: Server, name: string, { width = 900, height = 700, theme = "dark", lines = [] }: Drawing = {},
+): Promise<void> {
+  await viewer.setViewportSize({ width: Math.max(width, 200), height: Math.max(height, 200) });
+  await viewer.evaluate(async ([url, css, theme, lines]) => {
+    document.body.style.margin = "0";
+    const place = document.createElement("div");
+    place.style.cssText = css;
+    document.body.replaceChildren(place);
+    window.showing = await window.viewer.show(place, url, { theme, links: () => lines });
+    if (window.showing.map !== null) window.map = window.showing.map;
+  }, [`${server.url}/maps/${name}.egmap`, `width:${width}px;height:${height}px`, theme, lines] as const);
+  await atRest(viewer);
+}
+
+/** Moves the view, and waits until it is whole. */
+export async function moved(viewer: Page, camera: Camera): Promise<Camera> {
+  await viewer.evaluate((camera) => window.map.set({ camera }, "move"), camera);
+  await atRest(viewer);
+  return viewer.evaluate(() => window.map.state.camera);
+}
+
+/** Until the tiles are there and the picture is that of a view at rest. */
+export async function atRest(viewer: Page): Promise<void> {
+  await viewer.evaluate(async () => {
+    if (window.showing.map === null) return;
+    await document.fonts.ready;
+    const { map } = window;
+    for (;;) {
+      const picture = new Promise<void>((resolve) => {
+        const stop = map.on(() => {
+          stop();
+          resolve();
+        });
+      });
+      // Another pointer is another picture of the same view.
+      const { pointer } = map.state;
+      map.set({ pointer: pointer === null ? { kind: "node", id: -1 } : null }, "move");
+      map.set({ pointer }, "move");
+      await picture;
+      if (map.shown.isSettled && JSON.stringify(map.state.camera) === JSON.stringify(map.state.goal)) return;
+    }
+  });
+}
+
+/** The colours of the canvas of the map at these points, without the labels, in the next picture. */
+export const colours = (viewer: Page, points: readonly (readonly [number, number])[]): Promise<number[][]> =>
+  viewer.evaluate((points) => new Promise<number[][]>((resolve) => {
+    const canvas = document.querySelector("div")!.shadowRoot!.querySelector<HTMLCanvasElement>("canvas.ground")!;
+    const stop = window.map.on(() => {
+      stop();
+      const copy = document.createElement("canvas");
+      Object.assign(copy, { width: canvas.width, height: canvas.height });
+      const on = copy.getContext("2d", { willReadFrequently: true })!;
+      on.drawImage(canvas, 0, 0);
+      const { data, width } = on.getImageData(0, 0, copy.width, copy.height);
+      resolve(points.map(([x, y]) => [...data.subarray(4 * (Math.floor(y) * width + Math.floor(x))).subarray(0, 3)]));
+    });
+    const { pointer } = window.map.state;
+    window.map.set({ pointer: pointer === null ? { kind: "node", id: -1 } : null }, "move");
+    window.map.set({ pointer }, "move");
+  }), points);
+
+export const text = (viewer: Page, part: string): Promise<string | null> =>
+  viewer.evaluate((part) => document.querySelector("div")!.shadowRoot!.querySelector(part)?.textContent ?? null, part);
+
+export const captionIs = async (viewer: Page, said: string): Promise<void> => expect.poll(() => text(viewer, ".caption")).toBe(said);
