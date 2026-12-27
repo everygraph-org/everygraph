@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// The form of a line, a band between two regions or a link between two nodes. Which lines a
+// map has is a rule apart: the core takes one, and knows none.
+
+import type { Tile } from "../format/tile.ts";
+import type { Source } from "../source/source.ts";
+
+export interface End {
+  readonly kind: "region" | "node";
+  readonly id: number;
+  /** Its disc, where the line stops. */
+  readonly x: number;
+  readonly y: number;
+  readonly r: number;
+}
+
+/** The depth of a line that lies above every disc: a link between nodes of two regions. */
+export const ABOVE = 255;
+
+export interface Line {
+  readonly ends: readonly [End, End];
+  /** How far the control point of its curve is from the middle, a part of its length; to the right of the way. */
+  readonly bow: number;
+  /** In pixels. */
+  readonly width: number;
+  /** From 0 to 1. Where two lines cross, the later one is seen: a list goes from the weak to the strong. */
+  readonly ink: number;
+  /** It lies above the discs of this depth and under those of the next one. */
+  readonly depth: number;
+  /** It is whole from the first of these zooms, and gone at the last; each takes half a zoom. */
+  readonly first: number;
+  readonly last: number;
+}
+
+/** The lines of one map. A tile has none, so what they come from is read from the map's arrays, and is there later. */
+export interface LineLayer {
+  /** Those of these tiles, as far as they are known now: those of one depth together, from the weak to the strong. */
+  of(tiles: readonly Tile[]): readonly Line[];
+  /** Whether nothing more comes for the tiles that it was asked for last. */
+  readonly isSettled: boolean;
+  /** Why something will not come. */
+  readonly failure: unknown;
+  stop(): void;
+}
+
+/** Starts the lines of a map; `changed` is to be called when others are known, or none will come. */
+export type LineRule = (source: Source, changed: () => void) => LineLayer;

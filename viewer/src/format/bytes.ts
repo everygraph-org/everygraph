@@ -2,9 +2,18 @@
 // What every part of the reader needs: the refusal, the cap, and gzip that stops at it.
 // § numbers in this directory are those of docs/spec/egmap.md.
 
+/** What is wrong with a file: it is no map at all, it ends before the map does, or it breaks a rule. */
+export type Wrong = "no-map" | "cut" | "broken";
+
 /** The bytes are not a map that this reader accepts. The message says which rule they break. */
 export class EgmapError extends Error {
   override name = "EgmapError";
+  readonly wrong: Wrong;
+
+  constructor(message: string, wrong: Wrong = "broken") {
+    super(message);
+    this.wrong = wrong;
+  }
 }
 
 /** The one format that this reader reads. */
@@ -27,12 +36,12 @@ export function needFormat(found: string, what: string): void {
   if (found !== FORMAT) throw new VersionError(found, what);
 }
 
-export function refuse(message: string): never {
-  throw new EgmapError(message);
+export function refuse(message: string, wrong?: Wrong): never {
+  throw new EgmapError(message, wrong);
 }
 
-export function need(holds: boolean, message: string): asserts holds {
-  if (!holds) refuse(message);
+export function need(holds: boolean, message: string, wrong?: Wrong): asserts holds {
+  if (!holds) refuse(message, wrong);
 }
 
 /** No tile, directory, metadata or chunk decodes to more (§ 1). */
@@ -66,6 +75,10 @@ export const isZero = (bytes: Uint8Array): boolean => bytes.every((b) => b === 0
 export interface Span {
   readonly offset: number;
   readonly length: number;
+}
+
+export function needInFile({ offset, length }: Span, size: number, what: string): void {
+  need(offset + length <= size, `${what} lies outside the file`, "cut");
 }
 
 /** Asked before the bytes of an item are read. */
@@ -104,9 +117,12 @@ export async function inflate(packed: Uint8Array<ArrayBuffer>, what: string): Pr
   return bytes;
 }
 
-/** Reads a stream to its end, or stops it and gives null when it has more than `most` bytes. */
+/**
+ * Reads a stream to its end, or stops it and gives null when it has more than `most` bytes.
+ * `heard` is called for each part that comes.
+ */
 export async function readAtMost(
-  stream: ReadableStream<Uint8Array<ArrayBuffer>>, most: number,
+  stream: ReadableStream<Uint8Array<ArrayBuffer>>, most: number, heard: () => void = () => {},
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   const reader = stream.getReader();
   const parts: Uint8Array[] = [];
@@ -114,6 +130,7 @@ export async function readAtMost(
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    heard();
     length += value.length;
     if (length > most) {
       await reader.cancel();

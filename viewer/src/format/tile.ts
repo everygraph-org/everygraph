@@ -75,6 +75,18 @@ export interface Tile {
   readonly strings: readonly string[];
 }
 
+/** What a tile takes beside its columns, about: the least, and for each string. */
+const TILE_BYTES = 1024;
+const STRING_BYTES = 32;
+
+/** About how much memory a tile holds. None is free, so that a number of bytes is one of tiles too. */
+export function bytesOf({ regions, nodes, lines, strings }: Tile): number {
+  // The columns are views of one payload; a block that is not there has none of it.
+  const buffers = new Set([regions.id, nodes.id, lines.region].map(({ buffer }) => buffer));
+  return [...buffers].reduce((sum, { byteLength }) => sum + byteLength, TILE_BYTES) +
+    strings.reduce((sum, { length }) => sum + 2 * length + STRING_BYTES, 0);
+}
+
 const HEADER_BYTES = 24;
 const BLOCK_HEADER_BYTES = 16;
 /** The block numbers of this version. */

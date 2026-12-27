@@ -15,7 +15,7 @@ and marks from here. The rules that values cannot say are in
 | `mark/` | Generated from `tokens.css`: the Nest (light, dark, one colour), the Seal and the small Seal for 16 px and below (light and dark page), and `favicon.svg`, which follows the system theme. |
 | `social/` | The repository's social preview: `card.html`, `render.mjs` (headless Chromium through Playwright) and the PNG it writes, 1280 × 640. Not in the npm package. |
 | `package.json` | The npm manifest: what the package ships (the files above) and its exports. |
-| `tools/` | `build.py` (generates `tokens.json` and `mark/`), `measure.mjs` (contrast and palette floors), `widths.mjs` (the widths of the characters of the fonts, which the map builder lays its labels out with), `lint_colours.py` (no colour literals in product stylesheets), `search-palette.mjs` (searches a categorical palette) and `color.mjs` (the colour maths the two Node tools share). No dependencies beyond Python's standard library and Node. |
+| `tools/` | `build.py` (generates `tokens.json` and `mark/`), `measure.mjs` (contrast and palette floors), `widths.mjs` (the widths of the characters of the fonts, which the map builder lays its labels out with and the viewer draws them in), `lint_colours.py` (no colour literals in product stylesheets), `search-palette.mjs` (searches a categorical palette) and `color.mjs` (the colour maths the two Node tools share). No dependencies beyond Python's standard library and Node. |
 
 In npm the package is `@everygraph/style`; it is kept private until the first release.
 

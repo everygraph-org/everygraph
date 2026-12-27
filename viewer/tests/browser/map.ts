@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// A map that is drawn in the page, and what a test asks of it.
+
+import { expect, type Page } from "@playwright/test";
+import type { MapHandle } from "../../src/core/map.ts";
+import type { Line } from "../../src/links/line.ts";
+import type { Showing } from "../../src/page/viewer.ts";
+import type { Camera } from "../../src/view/view.ts";
+import type { Server } from "../server.ts";
+
+declare global {
+  interface Window {
+    showing: Showing;
+    map: MapHandle;
+  }
+}
+
+export interface Drawing {
+  readonly width?: number;
+  readonly height?: number;
+  readonly theme?: "dark" | "light";
+  readonly lines?: readonly Line[];
+  /** Flights, and labels that come and go, take their time. */
+  readonly motion?: boolean;
+}
+
+/** Shows a map in an element of this size, with what is there of it by then. */
+export async function shown(
+  viewer: Page, server: Server, name: string, { width = 900, height = 700, theme = "dark", lines = [], motion = false }: Drawing = {},
+): Promise<void> {
+  await viewer.setViewportSize({ width: Math.max(width, 200), height: Math.max(height, 200) });
+  await viewer.emulateMedia({ reducedMotion: motion ? "no-preference" : "reduce" });
+  await viewer.evaluate(async ([url, css, theme, lines]) => {
+    document.body.style.margin = "0";
+    const place = document.createElement("div");
+    place.style.cssText = css;
+    document.body.replaceChildren(place);
+    window.showing = await window.viewer.show(place, url, { theme, links: () => ({ of: () => lines, isSettled: true, failure: undefined, stop() {} }) });
+    if (window.showing.map !== null) window.map = window.showing.map;
+  }, [`${server.url}/maps/${name}.egmap`, `width:${width}px;height:${height}px`, theme, lines] as const);
+}
+
+/** Shows a map, and waits until it is whole. */
+export async function drawn(viewer: Page, server: Server, name: string, drawing: Drawing = {}): Promise<void> {
+  await shown(viewer, server, name, drawing);
+  await atRest(viewer);
+}
+
+/** Moves the view, and waits until it is whole. */
+export async function moved(viewer: Page, camera: Camera): Promise<Camera> {
+  await viewer.evaluate((camera) => window.map.set({ camera }, "move"), camera);
+  await atRest(viewer);
+  return viewer.evaluate(() => window.map.state.camera);
+}
+
+/** Until the tiles are there and the picture is that of a view at rest. */
+export async function atRest(viewer: Page): Promise<void> {
+  await viewer.evaluate(async () => {
+    if (window.showing.map === null) return;
+    await document.fonts.ready;
+    const { map } = window;
+    for (;;) {
+      // Another pointer is another picture of the same view.
+      const { pointer } = map.state;
+      map.set({ pointer: pointer === null ? { kind: "node", id: -1 } : null }, "move");
+      map.set({ pointer }, "move");
+      // The map has asked for its frame before this one, so it draws first.
+      await new Promise(requestAnimationFrame);
+      if (map.shown.isSettled && JSON.stringify(map.state.camera) === JSON.stringify(map.state.goal)) return;
+    }
+  });
+}
+
+/** The next picture of the map: its colours at these points, and whether it has one alone. */
+const pictureOf = (
+  viewer: Page, points: readonly (readonly [number, number])[], canvases = "canvas.ground",
+): Promise<{ colours: number[][]; isEmpty: boolean }> =>
+  viewer.evaluate(([points, canvases]) => new Promise<{ colours: number[][]; isEmpty: boolean }>((resolve) => {
+    const all = [...document.querySelector("div")!.shadowRoot!.querySelectorAll<HTMLCanvasElement>(canvases)];
+    const { pointer } = window.map.state;
+    window.map.set({ pointer: pointer === null ? { kind: "node", id: -1 } : null }, "move");
+    window.map.set({ pointer }, "move");
+    // In the same frame, after the map: later its canvas has nothing to read.
+    requestAnimationFrame(() => {
+      const copy = document.createElement("canvas");
+      Object.assign(copy, { width: all[0]!.width, height: all[0]!.height });
+      const on = copy.getContext("2d", { willReadFrequently: true })!;
+      for (const canvas of all) on.drawImage(canvas, 0, 0);
+      const { data, width } = on.getImageData(0, 0, copy.width, copy.height);
+      const pixels = new Uint32Array(data.buffer);
+      resolve({
+        colours: points.map(([x, y]) => [...data.subarray(4 * (Math.floor(y) * width + Math.floor(x))).subarray(0, 3)]),
+        isEmpty: pixels.every((pixel) => pixel === pixels[0]),
+      });
+    });
+  }), [points, canvases] as const);
+
+/** The colours at these points, without the labels. */
+export const colours = async (viewer: Page, points: readonly (readonly [number, number])[]): Promise<number[][]> =>
+  (await pictureOf(viewer, points)).colours;
+
+/** The colours at these points as they are seen, with the labels. */
+export const seenColours = async (viewer: Page, points: readonly (readonly [number, number])[]): Promise<number[][]> =>
+  (await pictureOf(viewer, points, "canvas")).colours;
+
+/** The height of what stands above and below the map. */
+export const strips = (viewer: Page): Promise<number> => viewer.evaluate(() => {
+  const root = document.querySelector("div")!.shadowRoot!;
+  return root.querySelector(".map")!.clientHeight - root.querySelector(".stage")!.clientHeight;
+});
+
+/** Whether nothing is drawn, beside the labels. */
+export const isEmpty = async (viewer: Page): Promise<boolean> => (await pictureOf(viewer, [])).isEmpty;
+
+export const text = (viewer: Page, part: string): Promise<string | null> =>
+  viewer.evaluate((part) => document.querySelector("div")!.shadowRoot!.querySelector(part)?.textContent ?? null, part);
+
+export const captionIs = async (viewer: Page, said: string): Promise<void> => expect.poll(() => text(viewer, ".caption")).toBe(said);

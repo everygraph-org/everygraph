@@ -13,14 +13,20 @@ import {
 import { parseJson } from "../format/json.ts";
 import { checkArrays, undescribed } from "../format/known.ts";
 import { readMetadata } from "../format/metadata.ts";
-import { checkTile, readTile, type Tile } from "../format/tile.ts";
+import { bytesOf, checkTile, readTile, type Tile } from "../format/tile.ts";
 import { LocalFile, RemoteFile, type FileBytes } from "./bytes.ts";
 import { Cache } from "./cache.ts";
 import { Shared } from "./shared.ts";
 import type { About, Source } from "./source.ts";
+import { Turns } from "./turns.ts";
 
 /** Index entries read at once: their request costs about what one of a single entry does. */
 const INDEX_PIECE = 1024;
+/**
+ * Chunks that are read and decoded at once, and as many leaves. The file says in how many of them the
+ * answer to one view is, and a file of 2 MiB may have 1,500, of 1 MiB each when decoded.
+ */
+const MOST_AT_ONCE = 8;
 
 /** What is kept beside the tiles: a leaf directory, where some chunks are, or a decoded chunk. */
 type Kept = Place | readonly Span[] | Bytes;
@@ -95,15 +101,18 @@ class StaticMap implements Source {
   readonly #file: FileBytes;
   readonly #header: Header;
   readonly #root: Place;
-  readonly #tiles: Cache<{ readonly tile: Tile; readonly bytes: number }>;
+  readonly #tiles: Cache<Tile>;
   readonly #cache: Cache<Kept>;
+  readonly #chunkTurns = new Turns(MOST_AT_ONCE);
+  /** Apart, so that no tile waits for a chunk. */
+  readonly #leafTurns = new Turns(MOST_AT_ONCE);
 
   constructor(file: FileBytes, header: Header, root: Place, about: About, cacheBytes: number) {
     this.about = about;
     this.#file = file;
     this.#header = header;
     this.#root = root;
-    this.#tiles = new Cache(cacheBytes * 0.75, ({ bytes }) => bytes);
+    this.#tiles = new Cache(cacheBytes * 0.75, bytesOf);
     this.#cache = new Cache(cacheBytes * 0.25, sizeOf);
   }
 
@@ -119,17 +128,16 @@ class StaticMap implements Source {
     if (found === null) return null;
     const what = `tile ${z}/${x}/${y}`;
     const span = found.tile;
-    const { tile } = await this.#tiles.get(what, async (stop) => {
+    return this.#tiles.get(what, async (stop) => {
       const payload = await this.#item(this.#header.tiles, span, what, stop);
       try {
         const tile = readTile(payload);
         checkTile(tile, z, x, y, this.about);
-        return { tile, bytes: payload.length };
+        return tile;
       } catch (e) {
         throw e instanceof EgmapError && !(e instanceof VersionError) ? new EgmapError(`${what}: ${e.message}`) : e;
       }
     }, signal);
-    return tile;
   }
 
   async values(name: string, from: number, to: number, signal?: AbortSignal): Promise<Values> {
@@ -149,12 +157,12 @@ class StaticMap implements Source {
 
   #chunk(array: ArrayEntry, i: number, signal: AbortSignal | undefined): Promise<Bytes> {
     const what = `array ${array.name}`;
-    return this.#kept(`${what} chunk ${i}`, async (stop) => {
+    return this.#kept(`${what} chunk ${i}`, (stop) => this.#chunkTurns.take(async () => {
       const spans = await this.#index(array, Math.floor(i / INDEX_PIECE), stop);
       const bytes = await this.#item(array, spans[i % INDEX_PIECE]!, `${what} chunk ${i}`, stop);
       checkChunk(array, i, bytes);
       return bytes;
-    }, signal);
+    }, stop), signal);
   }
 
   /** Where the chunks of one piece of the index are. */
@@ -170,8 +178,8 @@ class StaticMap implements Source {
   #leaf(above: Place, i: number, signal: AbortSignal | undefined): Promise<Place> {
     const span = leafSpan(above, i);
     const what = `leaf directory at ${span.offset}`;
-    return this.#kept(what, async (stop) =>
-      readLeaf(await this.#item(this.#header.leaves, span, what, stop), above, i, this.#header), signal);
+    return this.#kept(what, (stop) => this.#leafTurns.take(async () =>
+      readLeaf(await this.#item(this.#header.leaves, span, what, stop), above, i, this.#header), stop), signal);
   }
 
   /** Reads and decodes an item at `at` from the start of `part`. */

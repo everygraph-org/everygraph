@@ -2,20 +2,19 @@
 // The widths of the texts of a map (docs/spec/egmap.md § 3.4), read from the shipped fonts:
 // a label that the builder of a map accepts does not cover another in the viewer.
 //
-//   node design/system/tools/widths.mjs           write the table
-//   node design/system/tools/widths.mjs --check   fail if it is out of date
+//   node design/system/tools/widths.mjs           write the table, for the builder and for the viewer
+//   node design/system/tools/widths.mjs --check   fail if one of the two is out of date
 //
 // Names are in Inter at the optical size of 12 px: those of nodes at --weight-regular, those of
 // regions at --weight-semibold. Numbers, addresses and identifiers are in JetBrains Mono, whose
 // characters all have one width. The table has the advance of each character that Inter has, the
 // wider of the two weights, in thousandths of the font size, rounded up. Kerning is left out: a
 // line with it is seldom wider.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { brotliDecompressSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const root = new URL('../', import.meta.url);
-const out = new URL('../../crates/everygraph-map/src/builder/text/table.rs', root);
 const tokens = readFileSync(new URL('tokens.css', root), 'utf8');
 const WEIGHTS = ['regular', 'semibold'].map((name) => +new RegExp(`--weight-${name}:\\s*(\\d+)`).exec(tokens)[1]);
 const OPTICAL = 12;
@@ -173,9 +172,10 @@ const lines = (widths) => {
   }
   return text.join('\n');
 };
-const text = `// SPDX-License-Identifier: Apache-2.0 OR MIT
-// Written by design/system/tools/widths.mjs from the fonts of design/system/fonts: run it
-// again after a change of them. \`--check\` fails when this file differs.
+const by = `// Written by design/system/tools/widths.mjs from the fonts of design/system/fonts: run it
+// again after a change of them. \`--check\` fails when this file differs.`;
+const rust = `// SPDX-License-Identifier: Apache-2.0 OR MIT
+${by}
 
 /// The width of every character of \`JetBrains\` Mono, in thousandths of the font size.
 pub const MONO: u32 = ${[...mono][0]};
@@ -187,9 +187,25 @@ pub const INTER: &[(u32, &[u16])] = &[
 ${runs.map((r) => `    (0x${r.first.toString(16).toUpperCase()}, &[\n${lines(r.widths)}\n    ]),`).join('\n')}
 ];
 `;
-if (process.argv.includes('--check')) {
-  if (readFileSync(out, 'utf8') !== text) {
+const script = `// SPDX-License-Identifier: Apache-2.0 OR MIT
+${by}
+
+/** The width of every character of JetBrains Mono, in thousandths of the font size. */
+export const MONO = ${[...mono][0]};
+
+/**
+ * A line for each run of characters that Inter has: the first one, and their widths at the
+ * weight ${WEIGHTS.join(' or ')}, the wider one, in thousandths of the font size. Numbers of base 36.
+ */
+export const INTER = \`
+${runs.map((r) => [r.first, ...r.widths].map((n) => n.toString(36)).join(' ')).join('\n')}
+\`;
+`;
+for (const [path, text] of [['crates/everygraph-map/src/builder/text/table.rs', rust], ['viewer/src/draw/table.ts', script]]) {
+  const out = new URL(`../../${path}`, root);
+  if (!process.argv.includes('--check')) writeFileSync(out, text);
+  else if (!existsSync(out) || readFileSync(out, 'utf8') !== text) {
     console.error(`${fileURLToPath(out)} is out of date: run node design/system/tools/widths.mjs`);
-    process.exit(1);
+    process.exitCode = 1;
   }
-} else writeFileSync(out, text);
+}

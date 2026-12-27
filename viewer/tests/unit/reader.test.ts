@@ -176,6 +176,22 @@ function known(is: Said): Said {
   return { said: knownMetadata(said, unknown), unknown };
 }
 
+test("a file that is no map, one that ends too early and one that breaks a rule are three different things", async () => {
+  const map = await mapFile("full.egmap");
+  const table = 127 + new DataView(await map.slice(0, 127).arrayBuffer()).getUint32(16, true);
+  const without = async (at: number, bytes: string): Promise<Blob> => new Blob([map.slice(0, at), bytes, map.slice(at + bytes.length)]);
+  for (const [what, file, wrong] of [
+    ["nothing", new Blob([]), "cut"], ["the first letters of a map", new Blob(["PMT"]), "cut"],
+    ["another short file", new Blob(["PNG"]), "no-map"], ["another long one", new Blob(["PNG".repeat(9000)]), "no-map"],
+    ["an older container", await without(7, "\x02"), "no-map"], ["a container of other tiles", await without(table, "NO TABLE"), "no-map"],
+    ["a rule of the header", await without(97, "\x01"), "broken"],
+    ...[127, 1000, 16384, map.size - 1].map((size) => [`${size} bytes of it`, map.slice(0, size), "cut"] as const),
+  ] as const) await assert.rejects(openMap(file, CACHE), { name: "EgmapError", wrong }, what);
+  // A container of other tiles has other rules in its header too, and is no map before that.
+  const other = await without(table, "NO TABLE");
+  await assert.rejects(openMap(new Blob([other.slice(0, 97), "\x01\x01\x02", other.slice(100)]), CACHE), { wrong: "no-map" });
+});
+
 test("what is no place of a tile, and no values of an array, is not looked for", async () => {
   const map = await openMap(await mapFile("full.egmap"), CACHE);
   assert.notEqual(await map.tile(0, 0, 0), null);

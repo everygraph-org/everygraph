@@ -7,7 +7,8 @@ import { Shared } from "./shared.ts";
 /** Why bytes could not be read; the viewer has a sentence for each. */
 export type Fault =
   | "unreachable" // no answer, or one that the page may not read
-  | "status" // the server answered with an error
+  | "busy" // the server answered with an error that may pass
+  | "status" // it answered with another error
   | "no-ranges" // the server sends whole files only
   | "hidden" // it sends ranges, and does not let a page of another origin read their headers
   | "incomplete" // an answer that is not the range asked for
@@ -22,6 +23,11 @@ export class SourceError extends Error {
     this.fault = fault;
   }
 }
+
+/** Whether a new request may bring what this one did not: the file and its place are not at fault. */
+export const mayPass = (e: unknown): boolean => e instanceof SourceError && (e.fault === "unreachable" || e.fault === "busy");
+/** Too slow a request, too many of them; every error of the server's own is one too. */
+const BUSY = [408, 429];
 
 type Bytes = Uint8Array<ArrayBuffer>;
 type Body = ReadableStream<Bytes> | null;
@@ -58,6 +64,13 @@ export class LocalFile implements FileBytes {
 
 /** A joined request answers nobody before all of it is there, so it has a largest size. */
 const MOST_JOINED = 1 << 20;
+/**
+ * A request ends after so many beats in a row in which the server sent nothing, to it or to
+ * another one. Chromium and Firefox wait for ever. Beats, since a page that slept wakes with
+ * one, however long that was, and may get it before the answer.
+ */
+const BEATS = 6;
+const BEAT_MS = 10_000;
 
 interface Ask {
   readonly span: Span;
@@ -71,15 +84,19 @@ export class RemoteFile implements FileBytes {
   /** What the first answer said, which every later one must say too. */
   #opened: { readonly size: number; readonly version: string } | undefined;
   #asked: Ask[] = [];
+  /** How often the server has sent something. */
+  #heard = 0;
 
   constructor(url: string) {
     this.#url = url;
   }
 
   async first(most: number, signal?: AbortSignal): Promise<{ bytes: Bytes; size: number }> {
-    const { size, version, body } = await this.#request({ offset: 0, length: most }, signal);
-    this.#opened = { size, version };
-    return { bytes: await this.#body(body, Math.min(most, size)), size };
+    return this.#watched(async (stop) => {
+      const { size, version, body } = await this.#request({ offset: 0, length: most }, stop);
+      this.#opened = { size, version };
+      return { bytes: await this.#body(body, Math.min(most, size)), size };
+    }, signal);
   }
 
   /** Spans that touch and are asked for together, before any other code runs, are joined. */
@@ -111,27 +128,42 @@ export class RemoteFile implements FileBytes {
     }
   }
 
-  async #readSpan(span: Span, signal: AbortSignal): Promise<Bytes> {
-    const { body } = await this.#request(span, signal);
-    return this.#body(body, span.length);
+  #readSpan(span: Span, signal: AbortSignal): Promise<Bytes> {
+    return this.#watched(async (stop) => this.#body((await this.#request(span, stop)).body, span.length), signal);
+  }
+
+  /** Stops the work when the server is silent. */
+  async #watched<T>(work: (stop: AbortSignal) => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    const silent = new AbortController();
+    let [heard, beats] = [this.#heard, 0];
+    const watch = setInterval(() => {
+      beats = heard === this.#heard ? beats + 1 : 0;
+      heard = this.#heard;
+      if (beats === BEATS) silent.abort(new Error(`it was silent for ${BEATS * BEAT_MS / 1000} seconds`));
+    }, BEAT_MS);
+    try {
+      return await work(signal === undefined ? silent.signal : AbortSignal.any([signal, silent.signal]));
+    } finally {
+      clearInterval(watch);
+    }
   }
 
   /** Asks for a span, which may pass the end of the file, and checks the head of the answer. */
-  async #request({ offset, length }: Span, signal: AbortSignal | undefined): Promise<{
+  async #request({ offset, length }: Span, signal: AbortSignal): Promise<{
     size: number; version: string; body: Body;
   }> {
     let response: Response;
     try {
       response = await fetch(this.#url, {
         headers: { Range: `bytes=${offset}-${offset + length - 1}` },
-        // The browser may hold the head of an older file, which no other part would fit. So the
-        // first request asks the server whether it is still that one.
-        cache: this.#opened === undefined ? "no-cache" : "default",
-        ...(signal && { signal }),
+        // With its cache a browser sends the requests for one URL one after the other (Chromium).
+        cache: "no-store",
+        signal,
       });
     } catch (e) {
       throw new SourceError("unreachable", `no answer from the server (${String(e)})`);
     }
+    this.#heard += 1;
     const { status, headers, body } = response;
     const refuse = async (fault: Fault, message: string): Promise<never> => {
       await body?.cancel();
@@ -140,7 +172,7 @@ export class RemoteFile implements FileBytes {
     const changed = "the file on the server is not the one that was opened";
     if (status === 200) return refuse("no-ranges", "the server sent the whole file, not the part asked for");
     if (status === 416 && this.#opened !== undefined) return refuse("changed", changed);
-    if (status !== 206) return refuse("status", `the server answered with status ${status}`);
+    if (status !== 206) return refuse(status >= 500 || BUSY.includes(status) ? "busy" : "status", `the server answered with status ${status}`);
     const range = headers.get("Content-Range");
     if (range === null) return refuse("hidden", "the server does not let this page read the header Content-Range");
     const [from, to, size] = (/^bytes (\d+)-(\d+)\/(\d+)$/.exec(range) ?? []).slice(1).map(Number);
@@ -159,7 +191,7 @@ export class RemoteFile implements FileBytes {
   async #body(body: Body, length: number): Promise<Bytes> {
     let bytes: Bytes | null;
     try {
-      bytes = body && (await readAtMost(body, length));
+      bytes = body && (await readAtMost(body, length, () => { this.#heard += 1; }));
     } catch (e) {
       throw new SourceError("unreachable", `the answer of the server broke off (${String(e)})`);
     }

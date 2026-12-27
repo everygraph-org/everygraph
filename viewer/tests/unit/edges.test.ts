@@ -135,7 +135,7 @@ test("a map that is cut in its head is not whole, wherever the cut is", async ()
   const bytes = new Uint8Array(await map.slice(0, 1024).arrayBuffer());
   const table = 127 + u64(viewOf(bytes), 16);
   for (let size = 0; size <= table + 48; size++) {
-    await assert.rejects(openMap(map.slice(0, size), 0), { name: "EgmapError" }, `${size} bytes`);
+    await assert.rejects(openMap(map.slice(0, size), 0), { name: "EgmapError", wrong: "cut" }, `${size} bytes`);
   }
 });
 

@@ -120,14 +120,18 @@ not have fails.
 | `source` | the data source: its questions, the static file that answers them, the two ways to read bytes, the cache that joins those who ask for one thing | `format` |
 | `view` | the view state, the camera, the flight from one view to another | nothing |
 | `load` | the tiles that a view needs: ask, join, cancel, decode in workers, keep | `format`, `source`, `view` |
-| `links` | which lines, from which zoom: the pure rule (#73), and the form of a line | `format` |
+| `links` | which lines, from which zoom: the rule (#73), and the form of a line | `format`, `source` |
 | `scene` | the pure function from the state and the loaded data to the lists to draw | `format`, `view`, `links` |
 | `draw` | WebGL 2, the canvas of the labels, picking; the one module that knows WebGL | `scene`, `view` |
 | `core` | joins them: the clock, the size, the events, the handle of § 7 | all above |
 | `tools` | what stands on the map or beside it, one file each: gestures, caption, notices | the types of `core`, `view`, `source` |
-| `page` | the module's exports and the page | `core`, `tools` |
+| `page` | the module's exports, the page, and what stands there when no map can be drawn | `format`, `source`, `load`, `links`, `core`, `tools` |
 
 Every sentence that the viewer shows is in one file, `words.ts`, which any module may import.
+
+**The map lives in a shadow root,** so that the styles of a page that holds it and its own do
+not meet. The build puts `tokens.css` in it with `:host` for `:root`: the tokens have one
+source. The fonts are the document's, since a shadow root cannot have its own.
 
 ### 6. From the file to the screen
 
@@ -141,15 +145,30 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   `bigint`, or a binary64 when the measure's type is `float64`.
 - Every answer by HTTP must be a 206 of the range asked, with the length, the `ETag` and the
   `Last-Modified` of the first; a page of any origin may read the last one. A server without
-  ranges and a file that changed are errors with names. The first request asks the server
-  whether what the browser kept is still the file; the others need not.
+  ranges and a file that changed are errors with names.
+- **No request goes through the cache of the browser.** With it, Chromium sends the requests for
+  one URL one after the other. Measured on maps of three real graphs, by HTTP/1.1 with 200 ms
+  for each answer: without it the first view is whole after 1.3 s and not 1.9 to 2.3 s, and a
+  step to zoom 6 after 0.5 s and not 1.6 to 2.5 s. The price is that a second visit costs as much
+  as the first, 1.3 s and not 0.7 s, where the server lets the browser keep the file.
 - Ranges that touch and are asked for together are one request, of at most 1 MiB, since it
-  answers nobody before all of it is there. So a map opens with two: its first 16 KiB, then its
+  answers nobody before all of it is there. So a file opens with two: its first 16 KiB, then its
   second-level tables with its metadata, which the writer puts last. The index of an array is
   read 1,024 entries at a time and kept, as a chunk is.
 - Those who ask for one thing at once, a tile, a chunk or a joined range, share one load. Each
   leaves by its own signal, at once; the load stops when the last has gone.
 - The source keeps what it decoded: tiles, and apart from them chunks and leaves.
+- **At most 8 chunks are read and decoded at once, and 8 leaves;** the others wait their turn.
+  Where a view finds its values is said by the file, and one of 2 MiB may have 1,500 chunks that
+  decode to 1 MiB each. The two have turns apart, so that no tile waits for a chunk. One that
+  nobody needs any more leaves the line, or gives its turn back. How many tiles are read at once
+  is said by the size of the screen.
+- **A request ends when the server has sent nothing at all for a minute.** The browsers do not end
+  it: Chromium and Firefox still waited after 21 minutes, for an answer that never began and for
+  one that stopped half way. So a server is waited for while anything arrives, for this request
+  or for another, and else for a minute, also for its first byte. The minute is six beats of ten
+  seconds with nothing in between: a page that slept wakes with one beat, which may come before
+  the answer.
 - A browser decodes all that it was given before the reader can stop it. So the decoder gets
   4 KiB at a time, and only when it asks: they make 4 MiB at most.
 - The metadata has a small JSON reader of its own: `JSON.parse` keeps the last of two equal
@@ -167,33 +186,94 @@ a `File`. The live engine (#74) is another source with the same three and its ow
 
 **The loader.**
 
+- **The whole source runs in one worker**: requests, decoding, checks and caches. The page gets
+  a copy of a tile, since the source keeps its own for the next question. The copy costs little:
+  0.07 ms for the largest of 1,075 tiles of three real graphs (831 entities, 37 KB; Chromium, this
+  host), and near half of that for the strings, which cannot be moved. The questions of one turn
+  go there in one message, so that ranges that touch are still one request.
 - **The zoom of the tiles is the nearest whole zoom** to that of the view, at most the file's
   last. A tile is then 181 to 362 px wide.
 - **Only the goal is fetched.** The state holds the view and, during a flight, the view where
   it ends. The loader asks for the tiles of the goal alone, those at the centre first, and
   cancels a request when no tile in it is wanted any more.
-- **Meanwhile the nearest ancestor in the cache stands in.** The top tile is never dropped,
-  so there always is one. The state says `settled` when every tile of the view is there.
-- The caches of tiles and chunks count decoded bytes and drop what was used longest ago. The
-  source has them; the loader holds the tiles of the view, and those that stand in, by itself.
-  The two take 1/64 of the memory that the browser reports, three quarters of it for tiles.
-  Firefox and Safari report none: then it is as for 4 GB, so 48 MiB and 16 MiB. #77 measures
-  both numbers.
+- **Meanwhile the nearest ancestor in the cache stands in.** The map has its top tile before it
+  is shown and never drops it, so there always is one, and what was drawn before stays until the
+  view is whole.
+  `map.shown` says `isSettled` when every tile of the view is there or failed; the caption says
+  "loading" until then, and names a failure. The next view asks for what failed again.
+- **Where the map has no tile** (`egmap.md` § 3.5), the nearest one above is that of the place,
+  one copy for all the places under it. An entity that this one and a deeper tile beside it both
+  have is drawn once.
+- **Which region is in which** is the array `regions.parent`, read for the regions that the
+  tiles name and kept apart from them: a tile gives a depth and no parent. The first of them are
+  asked for beside the top tile, which saves one answer of the server or none. A picture does not
+  wait for it: without it a region opens with its first node, and with it with its first part.
+  The way up is read to its end before the next picture. A way of more than 255 steps, or a
+  parent that does not come before its child, is damage: the way ends there, and the caption
+  says what it says of a damaged tile. The page holds at most twice 1,048,576 regions of the
+  tree, whatever the file says and however the view moves. A map of which one picture needs more
+  than 1,048,576 is drawn without its tree from then on, and the caption says the same. One way
+  up is read at a time, that of the last picture: what only the picture before needed is left.
+- **The opening has a limit of 30 s,** up to the top tile. A server that is silent for so long
+  is said to be. After it only silence has one: what is there can be used, and the caption says
+  "loading" until the requests end, and then that a part of the map could not be loaded.
+- **What could not be fetched is asked for again after 1, 4 and 16 seconds,** and then no more.
+  The first wait is for a network that has just come back: in Chromium the page may hear of it
+  before a request can go out. The last is for a server that starts again. A move asks at once
+  for the tiles that it needs; the parents of regions that are missing alone wait for other tiles
+  or for a try. The count begins again with a move and each time that the page is seen or online
+  again (`visibilitychange`, `online`). A browser promises neither event after a sleep, and one that
+  is online may still not reach the server (HTML Standard, "Page visibility" and "Browser state").
+  The caption says that a part is missing until it is there, also during a try.
+- **What a new request cannot change is not tried again:** a damaged part, a file that is not
+  there (404) or is another one now. A view of other tiles asks for all it needs but the damaged
+  parents. An answer 5xx, 408 or 429 may pass, as no answer does.
+- The caches count what a decoded tile holds, its strings too, and at least 1 KiB for each, and
+  drop what was used longest ago; the tiles of the view stay. Together they take 1/64 of
+  the memory that the browser reports: three quarters for the source, of which three quarters
+  for tiles and the rest for chunks, and one quarter for the tiles that stand in. Firefox and
+  Safari report none: then it is as for 4 GB, so 48 MiB and 16 MiB. #77 measures these numbers.
+- **The first view has the whole map.** It is computed from the top tile, which every map has.
 
-**The scene** is a pure function: state, size of the screen, loaded data, colours → lists of
-typed arrays, one array for each channel (place, colour, filter value). It is made again when
-the tiles, the selection, the colour or the pointer change, not when the view moves: the
-camera is a uniform. The centre is given in two binary32 parts, so a pan is smooth at zoom 16.
+**The scene** is a pure function: tiles, figures of the map, parents, lines → lists of typed
+arrays, one array for each channel (place, zooms, look). It is made again when the tiles, the
+parents or the lines change (#72 adds the selection and the colours), not when the view or the
+pointer moves: the camera and the tokens are uniforms. The centre is given in two binary32 parts,
+so a pan is smooth at zoom 16. Its work grows with the number of entities, and not with their
+square, whatever a file says (`egmap.md` § 9): the page has one thread for it and the pointer.
 
 - **A list is for the view, not for a tile.** A disc that lies in four tiles must be drawn
   once, since it is see-through; so entities are joined by id.
-- **The fade is a function of the zoom, not of time.** An entity of `zmin` k goes from 0 at
-  k − ½ to full at k, and a line of a label the same from its `z_on`. When m is the first zoom
-  at which a region has the radius `label_off_px`, its label goes out between m − 1 and m − ½;
-  in the same way the label at the centre gives way to the one at the top, which comes from
-  `z_top` − ½. So at a whole zoom the screen has exactly what the tiles say, and nothing jumps
-  when the tiles change.
-- **The filter** is one value for each instance and a range with soft ends, as a uniform.
+- **The fade of discs, outlines and lines is a function of the zoom, not of time.** An entity of
+  `zmin` k goes from 0 at k − ½ to full at k. So at a whole zoom the screen has exactly what the
+  tiles say, and nothing jumps when the tiles change.
+- **At rest a label is there or it is not.** The labels at zoom z are those of the last quarter,
+  `⌊4z⌋` (`egmap.md` § 3.4), whole, each in one place, since a box that fits at one may lie on
+  another before it. When the quarter changes, a label that comes, goes, moves from the centre to the
+  top or gets a line does it in 190 ms (`--dur-base`), the one form over the other; with
+  `prefers-reduced-motion` at once. The picture at rest follows from the zoom alone, and that is
+  the one that an export or a test takes. While labels change, only their canvas is drawn.
+- **The name of a region ends with its outline,** if not before: for a subdivision, a region of
+  one node and one of every node, at the zoom of its first node, which the tile says. So the
+  outline goes while the node comes, and a graph that is not empty never has an empty canvas. A
+  pointer over a subdivision brings back the outline alone.
+- **A line is never wider than its writer counted.** The viewer counts the room of each line by the
+  writer's rule (`docs/spec/egmap.md` § 3.4), and draws the line narrower where the browser gives it
+  more (the last argument of `fillText`), else it lies on its neighbours. A character that the
+  shipped fonts do not have comes from the system, at any width: the file counts 1 em, an emoji
+  takes 1.25. A figure is drawn in the font of figures, and such a character in it is wider still
+  than the 0.6 em that each one has there. `design/system/tools/widths.mjs` writes the widths of the
+  font for the builder and for the viewer, and the hosted check refuses one that is out of date.
+  They are 4 KB of `viewer.js` with gzip. *Not taken:* which characters the font has, without their
+  widths, is 0.4 KB; but then a measure in the browser is the count, and a system that rounds each
+  width to a pixel gives another one than the file.
+- **Before zoom 0 labels may be left out.** An element narrower than about 320 px has the whole
+  map there, and the places of the file have room from zoom 0 on. Of two labels that would lie on
+  each other, the later one in the order of the file's writer is not drawn.
+- **The name of a node** stands below its disc. Up to a quarter that the tile says it may be over
+  the disc instead, on a box in the colour of the canvas, where it may hide nodes without a
+  name. The pointer still reaches them, and the one under it is seen above the box.
+- **The filter** (#72) is one value for each instance and a range with soft ends, as a uniform.
 - The 600 nodes of a software renderer are the first by `zmin`, degree, then id; the scene
   returns how many it left out.
 
@@ -205,8 +285,11 @@ camera is a uniform. The centre is given in two binary32 parts, so a pan is smoo
 | 2. | `ink` | the links between nodes of two leaves |
 | 3. | screen | `ground`, with the colour of the ink over it by the value of `ink` |
 | 4. the pointer pass | `ink`, cleared; then screen | the links of what is under the pointer or selected, above the discs; step 3 then takes 30 % of its ink |
-| 5. | screen | nodes, loops, rings of a selection |
-| 6. | a 2D canvas above | labels, markers on the border, amounts at the pointer |
+| 5. | screen | nodes, the ring of what is under the pointer; loops (#73), rings of a selection (#72) |
+| 6. | a 2D canvas above | labels; markers on the border, amounts at the pointer (#73) |
+
+Step 4, the marks at the ends of a line and the dashes of a weak split come with the rule of
+#73, which says where they are.
 
 - **Two buffers make the rules exact.** `ground` is the colour of the discs; `ink` is one
   number for each pixel. A line writes its ink in place of what is there, and 0 in its halo of
@@ -221,14 +304,16 @@ camera is a uniform. The centre is given in two binary32 parts, so a pan is smoo
   marks at its ends. The GPU makes the curve and stops it at the discs' edges, which move
   with the zoom. Within a depth the lines go from the weak to the strong. The rule gives the
   lines of one region once; no line depends on the view.
-- **Picking** draws the same lists with the same order into a small buffer of whole numbers
-  around the point: a layer and a place in its list. So what is picked is what is seen on
-  top. A line is at least 8 px wide there. Labels are boxes and are asked first.
+- **Picking** draws the same lists with the same order into one pixel of whole numbers, that of
+  the point: a kind and a place in its list. So what is picked is what is seen on top. There a
+  line is at least 8 px wide and a node at least 8 px in radius, and of two such nodes the
+  nearer edge wins. Labels are boxes and are asked first.
 - **Labels are a 2D canvas** (as in sigma.js): the browser shapes the text, and there is no
   atlas of letters to build again after a lost context.
 - **A frame is drawn only when** the state, the data or the size changed, on every renderer.
 - **Nothing lives only on the GPU.** `draw` can be thrown away and made again from the lists,
-  which is what #1032 does.
+  which is what #1032 does. A map that is stopped gives its context back at once: a browser has
+  about 16, and takes the oldest one away for the next.
 
 **The view state** is one plain object, replaced and never changed in place:
 
@@ -266,16 +351,19 @@ lists.
 | Part | Test | The truth it is held to |
 |---|---|---|
 | `format`, `source` | in Node, on every fixture: the dump, value by value; a map, a tile or an array that breaks a rule is refused; tiles, directories, metadata and heads changed at random are refused or read alike | `tools/egmap.py`, written from the specification alone |
-| ranges | in Node: each question cancelled at each request it makes; what is too long; what is sent past the range; a file that changes. In both browsers: a server that answers only ranges, and a `File`; one that ignores them; what the browser keeps; how much the decoder is given | the log of the server |
-| `load` | in Node, with a source that answers when told: joining, cancelling, dropping. In a browser: a flight | the tiles of the last view, computed in the test |
-| `view`, `scene` | in Node: at each zoom of a dive the lists equal the tiles; a pan changes no list; the fade is 0, then 1 | the dump of `tools/egmap.py` |
+| ranges | in Node: each question cancelled at each request it makes; what is too long; what is sent past the range; a file that changes. In both browsers: a server that answers only ranges, and a `File`; one that ignores them; what the browser keeps; parts asked for at once; how much the decoder is given | the log of the server |
+| `load` | in Node, with a source that answers when told: joining, cancelling, dropping, the count of what is kept. In a browser: a flight; a server that delays each tile, or is silent; what is left after `stop` | the tiles of the last view, computed in the test; the nearest tile that was sent |
+| `view`, `scene` | in Node: at each zoom of a dive the lists equal the tiles; a pan changes no list; the fade is 0, then 1; how often a parent is asked for in a deep tree | the dump of `tools/egmap.py` |
 | `links` | shared cases in JSON under `viewer/tests/shared/`, read also by the Rust of #1062; the properties of #73 | a recount by an independent script |
-| `draw` | in both browsers: the ink at a crossing, under one disc and under two; the entity at each sampled pixel | arithmetic on the fixed list; the dump |
+| `draw` | in both browsers: the ink at a crossing, under one disc and under two; the colour of each region and node, the tints and the widths of the outlines; no label outside the room that the file has for it, and in Node the room of a line; the entity at each sampled pixel. Firefox sees no font but the shipped ones there | arithmetic on the fixed list; the dump and `design/system/tokens.css`; a list of texts that a test of the builder is held to as well |
 | `core`, `tools` | in both browsers: the caption, the notices, no frame while nothing changes, the smallest maps | the approved words and the dump |
 | the borders, the built files | the checks of § 4, each with a seeded fault | — |
 
-The layer of links is tested in #71 with a fixed list of lines, in the place of the rule: the
-core takes the rule as an argument, and has none until #73.
+The layer of links is tested in #71 with a fixed list of lines, in the place of the rule, and
+with one that comes from an array of the map: the core takes the rule as an argument, and has none
+until #73. The rule gets the source and a function to call. It answers with the lines that it
+knows, says whether more come or why not, and calls when it knows others. A tile has no link
+(`egmap.md` § 3.7), so all it needs is in the arrays, which come later.
 
 ## Evidence
 
@@ -311,10 +399,10 @@ steps with nothing installed but the four packages and the two browsers: Firefox
 there with the runner's Xvfb, and the renderer that it names is llvmpipe. The run took 3
 minutes.
 
-**The reader** as built, with its messages: 34 KB, 14 KB with gzip.
+**The code** as built: 79 KB, 31 KB with gzip, of which the reader is 34 KB, 14 KB with gzip.
 
 **Not measured:** the time to make a scene on a full view; frame times; the size of the
-caches; the size of the whole code.
+caches.
 
 ## Consequences
 
@@ -333,7 +421,9 @@ caches; the size of the whole code.
   tile, and of the regions that cover a tile only the deepest is in it.
 - *Lines blended by opacity*: ink adds up where they cross. *Lines painted opaque in the
   colour of their ground*: right in one region, wrong for a line that crosses several tints.
-- *A fade by time*: the same state would give two pictures.
+- *A fade by time for discs and lines*: a flight would show what its zoom does not have. *A fade
+  by the zoom for labels*, which was built first: the first view of com-livejournal rests at zoom
+  1.8, where names were grey for as long as one looked, and four regions had theirs twice.
 - *Labels by WebGL*: an atlas of letters, or a picture for each text, to gain time that nobody
   has measured yet.
 
@@ -345,5 +435,5 @@ caches; the size of the whole code.
 
 ## Closed by
 
-#71 (the sizes), #73 (the layer with the rule), #77 (frame times, caches,
+#73 (the layer with the rule), #77 (frame times, caches,
 GPUs).
