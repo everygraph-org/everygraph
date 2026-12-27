@@ -388,6 +388,13 @@ com-orkut and rmat-20-a570 at 1 and 16 threads) or on a quiet host (the rest).
   the command line on the stored graphs take between 0.94 and 1.05 of the instructions of
   before on nine graphs of the validation matrix: 0.99 on rmat-20-a570, and the most on
   ldbc-graph500-22 (1.05, modularity 0.07) and rmat-20-a450 (1.03, modularity 0.12).
+- *One pass or two* (counts, 14 graphs at 16 threads in a budget of 14 GB): one pass builds the
+  first quotient graph of each. Two passes build only the second of rmat-20-a570, rmat-20-a450
+  and ldbc-graph500-22, which has 0.77, 0.98 and 0.70 of the entries of the first; no other has
+  more than 0.54. There the count on rmat-20-a570 has encoded 85 % of the rows when it meets
+  the first task without room, about 1.8 of the 38.6 G instructions of the run. To keep the
+  tasks that fit and build only the others again would spare them, with a third way to write
+  a row; it was not built.
 - *With no budget* the kept rows take memory too: on com-friendster, on raw lists at 16
   threads, the ledger's peak is 27.7 GB, against 32.5 to 33.9 of A and 25.3 of B. In the
   budget above it is 17.2 GB.
