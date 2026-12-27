@@ -928,7 +928,7 @@ in — and the same content as attributes.
 | `InvalidExpression` | `ValueError` | The text of a filter does not parse or names a column the graph lacks. Raised by `g.filter()` itself, not later. | `expression`, `position` | 2 |
 | `UnknownNode` | `LookupError` | A call about one node names an identifier that is not in the graph or the view. | `node` | 6 |
 | `Unsupported` | — | The operation is not defined for this graph: `window` without a time column or on a graph read with `duplicates="sum"`, `strong=True` or `use_direction=True` on an undirected graph; an operation that reads the in-edges of a directed graph whose file was built without them; or it is above a size guard (`to_networkx`). | `operation`, `reason` | 2 |
-| `OutputExists` | `FileExistsError` | The output path holds a file that Everygraph may not replace (below). Before any work. | `path`, `holds` (`"other graph"` or `"not ours"`) | 1 |
+| `OutputExists` | `FileExistsError` | The output path holds a file that Everygraph may not replace (below). Before any work. | `path`, `holds` (`"other graph"`, `"not ours"` or `"the input"`) | 1 |
 | `CorruptFile` | — | A graph or map file fails its integrity checks, or was written by a format this version cannot read. | `path`, `section` | 5 |
 
 `UnknownNode` derives from `LookupError` and not `KeyError`, because `KeyError` quotes
@@ -974,6 +974,11 @@ holds:
   from elsewhere, a `.eg` of another graph) unless `overwrite=True` / `--overwrite`.
   Nothing is promised that cannot be detected: a CSV written by Everygraph cannot be
   told from anyone else's, so writing over it needs `overwrite=True`.
+
+- The file that a call reads is never its output, by any path or link, and no option
+  replaces it: the call raises `OutputExists` before any work, whose one way forward is
+  another name. `everygraph compact FILE` replaces `FILE` by a copy of the same contents,
+  also as `--out FILE`.
 
 A file that is replaced is written beside it and renamed over it at the end, so it is
 never half-written (`docs/ux-contract.md` § 5.2, C-1).
@@ -1375,7 +1380,7 @@ is kept for the session (§ 2.8).
 
 | Method | Returns (columns) | Notes | Implemented by |
 |---|---|---|---|
-| `pagerank()` | `node`, `pagerank` | Scores sum to 1. Stops when the sum of absolute changes between two iterations is below `tol` — not scaled by the number of nodes, unlike NetworkX — or after `max_iter` iterations; `meta` has `iterations` and `converged`, except for a result read back from the file, which does not record them yet (#419). `personalize`: restart at these nodes only; such a result is not kept in the file. `precision="low"`: 32-bit state, labelled, never chosen for you (§ 2.4). | #47 |
+| `pagerank()` | `node`, `pagerank` | Scores sum to 1. Stops when the sum of absolute changes between two iterations is below `tol` — not scaled by the number of nodes, unlike NetworkX — or after `max_iter` iterations; `meta` has `iterations` and `converged`, and a result that did not converge gives a `ConvergenceWarning`, except with `tol=0`, which asks for `max_iter` iterations. `personalize`: restart at these nodes only; such a result is not kept in the file. `precision="low"`: 32-bit state, labelled, never chosen for you (§ 2.4). | #47 |
 | `components()` | `node`, `component` | Weakly connected components; `strong=True` for strongly connected ones (directed graphs only). Numbered from 0 by decreasing size (§ 2.12). `.sizes()` gives `component`, `nodes`; `meta["components"]` is their number. | #48 |
 | `kcore()` | `node`, `core` | The core number of each node, direction ignored (§ 2.13). `.sizes()` gives `core`, `nodes`; `meta["largest_core"]` is the largest core number. | #50 |
 | `triangles()` | `node`, `triangles`, `clustering` | Triangles through each node and its local clustering coefficient. `meta` has `triangles_total` and `transitivity`. Direction is ignored. `use_direction=True` gives the clustering coefficient of LDBC Graphalytics instead (`node`, `clustering`): the arcs among a node's neighbours in either direction, over their ordered pairs; `Unsupported` on an undirected graph. | #51 |
@@ -1963,6 +1968,7 @@ class OutputExists(EverygraphError, FileExistsError): ...
 class CorruptFile(EverygraphError): ...
 
 class TruncatedWarning(UserWarning): ...     # a result was cut short (§ 2.5)
+class ConvergenceWarning(UserWarning): ...   # an iteration stopped before it settled
 ```
 
 When each is raised, their attributes and their exit statuses are in § 2.7; the message
@@ -1972,7 +1978,8 @@ error card, explanation first and traceback folded (#76). `TruncatedWarning` is 
 with `warnings.warn`, so Python displays it as it displays any warning (story 3) and
 its filters apply; in a notebook the result's card also carries the "Cut short." note
 of `notebook.html` cell 8, so the warning reaches loops and scripts that never display
-the result, and the card the person looking at it.
+the result, and the card the person looking at it. `ConvergenceWarning` is issued the same
+way, for a result whose `meta["converged"]` is false (`docs/ux-contract.md` M-13).
 
 ---
 
@@ -2918,8 +2925,8 @@ line only, so that `--json` can describe those failures too:
 
 | Status | Meaning |
 |---|---|
-| 0 | Done. Includes a result cut short, and a dry run whose plan fits. |
-| 1 | Failed for a reason not listed below: an operating-system error reading or writing a file (`IoError`), an output file that may not be replaced (`OutputExists`), another run of the same job in progress or an internal error (`EverygraphError` with no more specific class). |
+| 0 | Done. Includes a result cut short, one that did not converge, and a dry run whose plan fits. |
+| 1 | Failed for a reason not listed below: an operating-system error reading or writing a file or standard output (`IoError`), an output file that may not be replaced (`OutputExists`), another run of the same job in progress or an internal error (`EverygraphError` with no more specific class). |
 | 2 | Usage: the command line could not be understood or cannot be honoured — an unknown command or option, a missing argument such as `--reveal` with `map --out` (`UsageError`), a budget larger than the machine's memory, a filter that does not parse (`InvalidExpression`), an operation the graph does not support (`Unsupported`). |
 | 3 | The input is not valid (`InvalidInput`): rows that cannot be read, or a weight column with negative, NaN or infinite values where an operation needs weights. |
 | 4 | Refused before starting for lack of memory or disk (`InsufficientBudget`, `InsufficientDisk`), or the disk fills during a run (`InsufficientDisk`). Also a dry run whose plan does not fit. |
@@ -3017,6 +3024,7 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `OutputExists` | #81; #28, #39 | — |
 | `CorruptFile` | #28, #41 | — |
 | `TruncatedWarning` | #81, #90 | 3 |
+| `ConvergenceWarning` | #1024 | — |
 
 **Parameters and environment**
 
@@ -3343,7 +3351,7 @@ that makes a previewed feature usable)
 | `p.found`, `p.hops`, `p.truncated`, `p.meta`, `p.nodes()`, `p.edges()`, `p.on_map()` | The `Path` object the issue asks for; `on_map()` mirrors `Table.on_map()`. |
 | `Selection.clauses`, `Selection.save()`, `Clause` and its fields, `m.region()`, `m.interval()`, `m.match()`, `m.where()`, `m.saved()`; `m.file`, `m.levels`, `m.hierarchy`; `Hierarchy.depth`, `Hierarchy.table()`, `Hierarchy.siblings()`, `Hierarchy.of()`; `Plan.operation`, `Plan.fits`, `Plan.estimate`, `Plan.measured`, `Plan.refusal`, `Plan.to_dict()` | The object model the issue asks for; `measured` is what `explain` shows after a run (`docs/ux-contract.md` P-20). |
 | `start=`, `end=` (of `m.interval`), `progress=`, `temp_dir=` `out=`, `overwrite=`, `reveal=`, `strong=`, `method=`, `resolution=`, `objective=`, `iterations=`, `use_direction=`, `personalize=`, `damping=`, `tol=`, `max_iter=`, `max_edges=`, `self_loops=`, `duplicates=`, `communities=` of `g.map()`, `seed=`, `weight=` of `degrees` and `to_scipy` | Parameters the implementing issues describe without naming (#36, #47, #48, #57, #58, #63, #81, #85), and `overwrite=` for § 2.7. |
-| `InsufficientDisk`, `InvalidExpression`, `UnknownNode`, `Unsupported`, `OutputExists`, `CorruptFile`, `EverygraphError` and its attributes `message`, `why`, `arithmetic`, `ways_forward`, `changed`, `kept`, `machine_memory_bytes`, `to_dict()`, `Way` and its fields `command`, `python`, `note`, `needs_bytes`, `TruncatedWarning` | § 2.7 and § 2.5; the attributes and fields are the keys of the error document of `docs/ux-contract.md` § 6.1. |
+| `InsufficientDisk`, `InvalidExpression`, `UnknownNode`, `Unsupported`, `OutputExists`, `CorruptFile`, `EverygraphError` and its attributes `message`, `why`, `arithmetic`, `ways_forward`, `changed`, `kept`, `machine_memory_bytes`, `to_dict()`, `Way` and its fields `command`, `python`, `note`, `needs_bytes`, `TruncatedWarning`, `ConvergenceWarning` | § 2.7, § 2.5 and § 3.10; the attributes and fields are the keys of the error document of `docs/ux-contract.md` § 6.1. |
 | `--window`, `--edges`, `--nodes`, `--avoid-hubs`, `--reveal`, `--deep`, `--no-weight`, `--directed`, `--undirected`, `--strong`, `--use-direction`, `--self-loops`, `--duplicates`, `--overwrite`, `--personalize`, `--precision` of `run pagerank` | Items 9, 16, 18 and 10. |
 | `time_unit=`, `comments=`, `skip_invalid=` of `eg.read`; `--time-unit`, `--no-comments`, `--skip-invalid` | D2, D3 and D4 of `design/preview/own-data.md`. |
 | `ids=` of `eg.read`; `--ids`, `--topology-only`, `compact` and its `--out` | `design/DECISIONS.md` rows of 2026-11-26: "How identifiers are read: `ids=`", "A structure-only export", "The `compact` command". |

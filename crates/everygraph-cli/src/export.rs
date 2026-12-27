@@ -24,6 +24,7 @@ use crate::args::Common;
 use crate::failure::{self, Failure, usage};
 use crate::graph;
 use crate::machine::{Limits, Machine};
+use crate::output;
 use crate::progress::{self, Lines, Phase};
 use crate::render::{counted, size};
 use crate::table::{self, Nodes};
@@ -87,6 +88,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let started = Instant::now();
     let out = common.out.as_deref().unwrap_or(path);
     let format = table::format_of(out)?;
+    failure::over_input(path, out)?;
     failure::can_create(out, common.overwrite)?;
     let machine = Machine::probe();
     let (budget, memory) = machine.accountant(common, machine.threads(common), path)?;
@@ -157,7 +159,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
             "kept": [],
             "elapsed_seconds": seconds,
         });
-        println!("{doc}");
+        output::document(&doc).map_err(|failure| failure.written(out))?;
     }
     Ok(0)
 }

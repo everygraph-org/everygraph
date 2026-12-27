@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::args::Common;
 use crate::failure::{self, Failure};
 use crate::machine::Machine;
+use crate::output;
 use crate::render::{Style, WIDTH, count, printable, wrap};
 
 const HELP: &str = "\
@@ -134,13 +135,14 @@ fn run(path: &Path, options: &Args) -> u8 {
             "Nothing was changed.",
         );
     }
-    if options.json {
-        println!("{}", document(&shown, options.deep, &report));
+    let printed = if options.json {
+        output::document(&document(&shown, options.deep, &report))
     } else {
-        print!(
-            "{}",
-            text(&shown, options.deep, &report, crate::render::stdout())
-        );
+        let style = crate::render::stdout();
+        output::print(&text(&shown, options.deep, &report, style))
+    };
+    if let Err(failure) = printed {
+        return failure.on_existing_file().report(options.json);
     }
     let lost = options.strict && report.lost_generation.is_some();
     if report.is_intact() && !lost {
