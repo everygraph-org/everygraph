@@ -457,6 +457,11 @@ is on the map (§ 3.4). A name has at most 128 bytes: a longer one is cut after 
 whole character within 125 bytes, and `…` follows. Its tree path is its region and that
 region's ancestors, from `regions.parent` (§ 5.3).
 
+**The children of the root hold every node:** the nodes that a grouping gives no group are a
+region of kind ungrouped (§ 3.2), and a tree of one region is the root and a child with the
+whole graph. So a node is never in the root itself, which nothing draws. Further down a region
+may hold nodes that none of its children has.
+
 A disc's radius `r` is **geometry, not a style**: containment and packing (§ 3.5) depend
 on it. A viewer that sizes nodes by a result draws a glyph inside the disc; it never
 changes `r`. The thresholds that turn radii into zooms are in the metadata (§ 2.2).
@@ -803,7 +808,8 @@ The rules:
 - `nodes ≥ 1` below the root, `merged ≥ 1` exactly for aggregate and other, and
   `partner` 0 or a sibling (another region with the same parent); the root's `partner`
   is 0;
-- the children's `nodes` add up to at most their parent's;
+- the children's `nodes` add up to at most their parent's, and those of the root to all of its
+  own (§ 3.3);
 - a disc has its centre in `[0, 1]²` and a radius above 0 and at most 1. The root's is
   `(0.5, 0.5, 0.5)`, the largest in the map's square: nothing draws it, and it gives the root an area
   as every other region has one. In a layout of `nested-discs` each disc is inside its

@@ -249,12 +249,15 @@ pub fn siblings() -> Map {
     map
 }
 
-/// A root over three communities, a pair between each two of them, and three nodes of its
-/// own, one of which a pair joins to the first community: the matrix has less than what
-/// crosses the edge of that one. Each has two siblings of as many pairs.
+/// A community cut into three, a pair between each two of them, and three nodes of its own,
+/// one of which a pair joins to the first part: the matrix has less than what crosses the
+/// edge of that one. Each has two siblings of as many pairs.
 pub fn equals() -> Map {
-    let regions = [0, 1, 1, 1].map(|kind| (0, KIND[kind], if kind == 0 { ROOT } else { TINY }));
-    let nodes: Vec<_> = (0..12).map(|v| ((v / 3 + 1) % 4, TINY, "far")).collect();
+    let part = (1, KIND[2], TINY);
+    let regions = [(0, KIND[0], ROOT), (0, KIND[1], TINY), part, part, part];
+    let nodes: Vec<_> = (0..12)
+        .map(|v| ([2, 3, 4, 1][v / 3], TINY, "far"))
+        .collect();
     let pairs = once(&[(0, 3), (0, 6), (3, 6), (0, 9)]);
     map_of(&Tree::of(&regions, &nodes), &pairs, Shape::default())
 }
@@ -1270,9 +1273,17 @@ fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
     // Each rule of the region table broken in a tree that keeps the others.
     type Rows = &'static [(u32, RegionKind, u64)];
     use RegionKind::{Community, Other, Root, Subcommunity, Super};
-    let trees: [(&str, &str, Rows); 11] = [
-        ("root-under-1", "not the root", &[(1, Root, 9)]),
-        ("root-of-another-kind", "not the root", &[(0, Super, 9)]),
+    let trees: [(&str, &str, Rows); 12] = [
+        (
+            "root-under-1",
+            "not the root",
+            &[(1, Root, 9), (0, Community, 9)],
+        ),
+        (
+            "root-of-another-kind",
+            "not the root",
+            &[(0, Super, 9), (0, Community, 9)],
+        ),
         (
             "parent-after-its-child",
             "breadth first",
@@ -1281,12 +1292,12 @@ fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
         (
             "parent-of-itself",
             "breadth first",
-            &[(0, Root, 9), (1, Community, 5)],
+            &[(0, Root, 9), (1, Community, 9)],
         ),
         (
             "root-under-the-root",
             "breadth first",
-            &[(0, Root, 9), (0, Root, 5)],
+            &[(0, Root, 9), (0, Root, 9)],
         ),
         (
             "parents-backwards",
@@ -1295,7 +1306,7 @@ fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
                 (0, Root, 9),
                 (0, Community, 5),
                 (1, Subcommunity, 3),
-                (0, Community, 2),
+                (0, Community, 4),
             ],
         ),
         (
@@ -1311,17 +1322,22 @@ fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
         (
             "super-in-a-community",
             "a super region under",
-            &[(0, Root, 9), (0, Community, 5), (1, Super, 5)],
+            &[(0, Root, 9), (0, Community, 9), (1, Super, 5)],
         ),
         (
             "other-in-a-full-map",
             "of kind other in a full map",
-            &[(0, Root, 9), (0, Other, 5)],
+            &[(0, Root, 9), (0, Other, 9)],
         ),
         (
             "region-of-no-node",
             "has no node",
-            &[(0, Root, 9), (0, Community, 0)],
+            &[(0, Root, 9), (0, Community, 9), (0, Community, 0)],
+        ),
+        (
+            "node-of-the-root",
+            "do not hold every node",
+            &[(0, Root, 9), (0, Community, 8)],
         ),
     ];
     for (name, what, rows) in trees {
@@ -1374,7 +1390,7 @@ fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
     });
     raw("partner-of-the-higher-id", "another partner", {
         let mut map = equals();
-        map.u32s("regions.partner")[2] = 3;
+        map.u32s("regions.partner")[3] = 4;
         Raw::of(&map, 64)
     });
     raw("sum-past-binary64", "the root's sum", {

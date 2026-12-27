@@ -105,6 +105,9 @@ impl<S: ByteSource> MapReader<S> {
             regions[index(i)] = r;
             last = r;
         }
+        if !regions[0].is_split() {
+            return Err(malformed("the children of the root do not hold every node"));
+        }
         let from_result = matches!(
             self.metadata().source.hierarchy,
             Origin::Result { .. } | Origin::Later(_)

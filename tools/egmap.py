@@ -1009,6 +1009,7 @@ def check_regions(m, vals):
              f"{what} has a partner that is not its sibling")
     for i in range(regions):
         need(sum(nn[c] for c in children[i]) <= nn[i], f"region {i}: its children have more nodes than it")
+    need(sum(nn[c] for c in children[0]) == nn[0], "the children of the root do not hold every node")
     grouped = GROUP in kind or UNGROUPED in kind
     origin = m.metadata.said["source"]["hierarchy"]["from"]
     need(not (COMMUNITY in kind and (grouped or origin in ("column", "outside"))),
