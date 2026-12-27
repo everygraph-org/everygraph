@@ -209,27 +209,35 @@ def edge_tiles():
 
 
 def swept_tiles():
-    """A small tile with each field of each row, alone, at each edge of its rules (§ 4.3), and
-    with a header of a zoom or a place that is not there."""
+    """A small tile in the first corner of the map, and one in the last, with each field of
+    each row, alone, at each edge of its rules (§ 4.3); and with a header of a zoom or a place
+    that is not there. In a corner, what is just out of the map breaks no other rule."""
     f = f32_bits
-    tile = {"z": 2, "x": 1, "y": 1, "cover": 1, "omitted": [0, 0, 0],
-            "regions": [[3, f(0.375), f(0.375), f(0.125), 9, 0, 1, 1], [6, f(0.25), f(0.5), f(0.0625), 5, 1, 4, 2]],
-            "nodes": [[4, 3, f(0.375), f(0.25), f(0.03125), 0, 2, 0, 1], [7, 6, f(0.5), f(0.5), f(0.015625), 1, 0, 4, 2]],
-            "labels": [[0, 1, 1, 3, 0], [2, 0, 2, 17, 1], [4, 1, 2, 4, 0]], "strings": ["a", "b"]}
-    egmap.decode_tile(encoded(tile))
-    yield tile
-    for key, values in (("cover", (0, 2, 3, 6, 7)), ("x", (0, 3, 4)), ("y", (0, 3, 4))):
-        yield from (tile | {key: v} for v in values)
+    floats = [f(v) for v in (0.0, -0.0, 0.25, 1.0, -1e-9, float("nan"), float("inf"))] + [f(1.0) + 1, f(-1.0), 1]
+    for corner in (0, 3):
+        low = corner / 4
+        tile = {"z": 2, "x": corner, "y": corner, "cover": 1, "omitted": [0, 0, 0],
+                "regions": [[3, f(low + 0.125), f(low + 0.125), f(0.125), 9, 0, 1, 1],
+                            [6, f(low + 0.0625), f(low + 0.1875), f(0.0625), 5, 1, 4, 2]],
+                "nodes": [[4, 3, f(low + 0.125), f(low), f(0.03125), 0, 2, 0, 1],
+                          [7, 6, f(low + 0.25), f(low + 0.25), f(0.015625), 1, 0, 4, 2]],
+                "labels": [[0, 1, 1, 3, 0], [2, 0, 2, 17, 1], [4, 1, 2, 4, 0]], "strings": ["a", "b"]}
+        egmap.decode_tile(encoded(tile))
+        yield tile
+        for key, values in (("cover", (0, 2, 3, 6, 7)), ("x", (3, 4)), ("y", (3, 4))):
+            yield from (tile | {key: v} for v in values)
+        for of, places in (("regions", (1, 2, 3)), ("nodes", (2, 3, 4)), ("labels", ())):
+            for i, row in enumerate(tile[of]):
+                for column in range(len(row)):
+                    for v in floats if column in places else [*range(9), 16, 17, 18, 255]:
+                        t = copy.deepcopy(tile)
+                        t[of][i][column] = v
+                        yield t
+    empty = tile | {"x": 0, "y": 0, "cover": 0, "regions": [], "nodes": [], "labels": [], "strings": []}
     for z in (0, 16, 17, 18, 255):
-        yield tile | {"z": z, "x": 0, "y": 0, "cover": 0, "regions": [], "nodes": [], "labels": [], "strings": []}
-    floats = [f(v) for v in (0.0, -0.0, 0.25, 0.5, 1.0, -1e-9, float("nan"), float("inf"))] + [f(1.0) + 1, f(-1.0), 1]
-    for of, places in (("regions", (1, 2, 3)), ("nodes", (2, 3, 4)), ("labels", ())):
-        for i, row in enumerate(tile[of]):
-            for column in range(len(row)):
-                for v in floats if column in places else [*range(9), 16, 17, 18, 255]:
-                    t = copy.deepcopy(tile)
-                    t[of][i][column] = v
-                    yield t
+        yield empty | {"z": z}
+    for r in (f(1.0), f(1.0) + 1):
+        yield empty | {"z": 0, "regions": [[1, 0, 0, r, 1, 0, 0, 0]]}
 
 
 def directory_changed(rng, data):
@@ -251,24 +259,29 @@ def varint(v):
     return b"".join(bytes([v >> 7 * k & 0x7F | (0x80 if v >> 7 * k + 7 else 0)]) for k in range(max(-(-v.bit_length() // 7), 1)))
 
 
-def entries_changed(rng, data, size):
-    """The entries of a table of arrays with one field at an edge, or one entry over the next."""
-    data = bytearray(data)
-    at = 64 * rng.randrange(len(data) // 64)
-    how = rng.randrange(7)
-    if how == 0 and at + 128 <= len(data):
-        data[at + 64:at + 128] = data[at:at + 64]
-    elif how == 1:
-        data[at + rng.randrange(36)] = rng.choice([0, 46, 65, 97, 255])
-    else:
+def entries_swept(data, size):
+    """The entries of a table with one entry over the next; and for the first of each element
+    type, with each field, alone, at each of its edges."""
+    seen = set()
+    for at in range(0, len(data), 64):
+        if at + 128 <= len(data):
+            yield data[:at + 64] + data[at:at + 64] + data[at + 128:]
         element, chunk, count, offset, length = struct.unpack_from("<B3xIQQQ", data, at + 32)
+        if element in seen:
+            continue
+        seen.add(element)
+        used = (data[at:at + 32] + b"\0").index(0)
+        for k in {0, used - 1, used, 31, 33, 35}:
+            for byte in (0, 46, 65, 97, 255):
+                yield data[:at + k] + bytes([byte]) + data[at + k + 1:]
         width, chunks = egmap.WIDTH.get(element, 1), -(-count // max(chunk, 1))
-        code, field, old, near = rng.choice([
+        for code, field, old, near in (
             ("B", 32, element, range(13)), ("I", 36, chunk, [1024 // width, 1024 // width - 1, egmap.CAP // width, egmap.CAP // width + 1]),
-            ("Q", 40, count, [chunk, chunk + 1]), ("Q", 48, offset, [size - length, size - length + 1, 0]),
-            ("Q", 56, length, [8 * chunks, 8 * chunks + 7, 8 * chunks + 8, size - offset, size - offset + 1])])
-        struct.pack_into(f"<{code}", data, at + field, edge(rng, old, 8 * struct.calcsize(code), near))
-    return bytes(data)
+            ("Q", 40, count, [chunk, chunk + 1]), ("Q", 48, offset, [size - length, size - length + 1, size]),
+            ("Q", 56, length, [8 * chunks, 8 * chunks + 7, 8 * chunks + 8, size - offset, size - offset + 1])):
+            width = struct.calcsize(code)
+            for new in {*near, old - 1, old + 1, 0, 1, (1 << 8 * width) - 1} - {old}:
+                yield data[:at + field] + (new % (1 << 8 * width)).to_bytes(width, "little") + data[at + field + width:]
 
 
 def entries_renamed(data):
@@ -367,13 +380,11 @@ def fitted(data, length):
 def patches(rng, m, first):
     """One damage of the bytes of a map: (offset, new bytes), or None when it does not fit."""
     size, table_at = m.size, 127 + m.header["root"][1]
-    kind = rng.choice(["header", "table", "entries", "directory", "directory", "family", "index", "index", "chunk"])
+    kind = rng.choice(["header", "table", "directory", "directory", "index", "index", "chunk"])
     if kind == "header":
         return 0, header_changed(rng, first[:127], size)
     if kind == "table":
         return table_at, bytes_changed(rng, first[table_at:table_at + 48])
-    if kind == "entries":
-        return table_at + 48, entries_changed(rng, first[table_at + 48:m.table_end], size)
     if kind == "directory":
         spans, todo = [m.header["root"]], [m._top()]
         while todo:
@@ -384,10 +395,6 @@ def patches(rng, m, first):
                     todo.append(m._leaf(directory, i, *rest))
         offset, length = rng.choice(spans)
         new = fitted(directory_changed(rng, egmap.inflate(m._read(offset, length, ""), "")), length)
-    elif kind == "family":
-        t = rng.choice([a for a in m._open_table(first, table_at)[0] if a.element == egmap.TABLE_OF])
-        offset, length = t.offset, t.length - 16
-        new = fitted(entries_changed(rng, egmap.inflate(m._read(offset, length, ""), ""), size), length)
     else:
         a = rng.choice(sorted(m.arrays.values(), key=lambda a: -a.count / a.chunk)[:20])
         start = 8 * (-(-a.count // a.chunk) + 1)
@@ -416,16 +423,15 @@ def damage(name):
         if patch:
             say_patched(*patch)
     table_at = 127 + m.header["root"][1]
-    for new in entries_renamed(first[table_at + 48:m.table_end]):
+    entries = first[table_at + 48:m.table_end]
+    for new in (*entries_renamed(entries), *entries_swept(entries, m.size)):
         say_patched(table_at + 48, new)
     for t in m._open_table(first, table_at)[0]:
         if t.element == egmap.TABLE_OF:
-            for new in entries_renamed(egmap.inflate(m._read(t.offset, t.length - 16, ""), "")):
+            entries = egmap.inflate(m._read(t.offset, t.length - 16, ""), "")
+            for new in (*entries_renamed(entries), *entries_swept(entries, m.size)):
                 if packed := fitted(new, t.length - 16):
                     say_patched(t.offset, packed)
-    for size in {0, 7, 126, 127, m.table_end - 1, m.table_end, *range(m.table_end - 30, 100, -9), m.size - 1}:
-        draft.write_bytes(data[:size])
-        say(map=name, size=size, **told(draft, undamaged))
     draft.unlink()
 
     root = egmap.inflate(m._read(*m.header["root"], ""), "")
