@@ -34,4 +34,7 @@ export EVERYGRAPH_CLI=${CARGO_TARGET_DIR:-$PWD/target}/debug/everygraph
 # On a disk: scratch in a /tmp that is held in memory counts against a test's budget (P-18).
 export TMPDIR=$PWD/target/py-tmp
 mkdir -p "$TMPDIR"
-RAYON_NUM_THREADS=${RAYON_NUM_THREADS:-8} "$venv/bin/python" -m pytest -q crates/everygraph-py/tests
+# SIGINT back to its default: a check started from a background shell ignores it, and the
+# Ctrl-C tests then wait for a stop that never comes.
+env --default-signal=INT RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-8}" \
+  "$venv/bin/python" -m pytest -q crates/everygraph-py/tests
