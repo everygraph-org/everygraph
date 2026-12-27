@@ -295,19 +295,20 @@ com-orkut and rmat-20-a570 at 1 and 16 threads) or on a quiet host (the rest).
 
   | Graph, threads | Before: plan → held | Plan at the start | At the count | Held |
   |---|---|---|---|---|
-  | com-livejournal, 16 | 6,064 → 890 | 1,687 | 803 | 665 |
-  | com-livejournal, 1 | 2,686 → 790 | 1,651 | 798 | 664 |
-  | com-orkut, 16 | 9,882 → 1,350 | 4,263 | 1,209 | 1,002 |
-  | com-orkut, 1 | 6,501 → 1,091 | 4,225 | 1,202 | 1,002 |
-  | cit-patents, 16 | 5,562 → 679 | 1,761 | 988 | 563 |
-  | cit-patents, 1 | not measured | 1,726 | 984 | 563 |
+  | com-livejournal, 16 | 6,064 → 890 | 1,688 | 804 | 668 |
+  | com-livejournal, 1 | 2,686 → 790 | 1,653 | 799 | 667 |
+  | com-orkut, 16 | 9,882 → 1,350 | 4,269 | 1,210 | 1,001 |
+  | com-orkut, 1 | 6,501 → 1,091 | 4,231 | 1,204 | 1,001 |
+  | cit-patents, 16 | 5,562 → 679 | 1,761 | 988 | 564 |
+  | cit-patents, 1 | not measured | 1,727 | 985 | 564 |
   | roadnet-ca, 16 | 2,321 → 176 | 401 | 217 | 158 |
-  | roadnet-ca, 1 | not measured | 366 | 214 | 157 |
+  | roadnet-ca, 1 | not measured | 367 | 214 | 158 |
   | com-friendster, 16 | 157,900 → 33,900 | 66,700 | 30,254 | 17,249 |
   | com-friendster, 1 | 103,900 → not measured | 66,700 | 30,246 | 17,249 |
 
   com-friendster ran in a budget of 53.2 GB, the default of a host with 64 GB, under a hard
-  limit of that size without swap, and gave the same communities on 1 and on 16 threads. On
+  limit of that size without swap, and gave the same communities on 1 and on 16 threads. Its
+  figures are from before the pieces of 2^13 entries, which add 85 MB to its level state. On
   one, as the product runs it, it is admitted at its checkpoint and takes 985 s and 27.6 GB for
   the process. On 16 it takes 113 s and 27.7 GB, with a trial build that keeps its threads: the
   product falls to one thread in this budget, because the bound at the start is above it
@@ -318,10 +319,10 @@ com-orkut and rmat-20-a570 at 1 and 16 threads) or on a quiet host (the rest).
   | Holder | com-livejournal | com-orkut | cit-patents | roadnet-ca | com-friendster |
   |---|---|---|---|---|---|
   | Community tables | 21 → 21 | 21 → 21 | 21 → 21 | 21 → 21 | 21 → 21 |
-  | Level state | 230 → 230 | 178 → 178 | 217 → 217 | 113 → 113 | 3,800 → 3,795 |
+  | Level state | 232 → 232 | 184 → 184 | 218 → 218 | 113 → 113 | 3,800 → 3,795 |
   | Strengths | 32 → 32 | 25 → 25 | 45 → 30 | 16 → 16 | 525 → 525 |
   | Quotient graphs, at the start | 1,302 | 3,897 | 974 | 183 | 60,900 |
-  | Quotient graphs, at the count | 480 → 365 | 911 → 759 | 445 → 173 | 53 → 0 | 24,500 → 12,645 |
+  | Quotient graphs, at the count | 480 → 367 | 911 → 759 | 445 → 173 | 53 → 0 | 24,500 → 12,645 |
 
   The quotient graphs are the one holder that is planned at more than twice what it holds.
   At the start nothing but the graph's own size bounds them. At the count the second is taken
