@@ -4,15 +4,18 @@
 //! bytes are the only bytes of that tile: any damaged payload is refused or decodes to a
 //! tile that encodes back to those bytes.
 
+use std::f64::consts::PI;
+
 use everygraph_core::{Memory, MemorySource};
 use everygraph_map::egmap::{
-    EgmapError, Label, MAX_DECODED_BYTES, MAX_ZOOM, MapInfo, MapWriter, RegionKind, Tile,
+    EgmapError, Line, MAX_DECODED_BYTES, MAX_ZOOM, MapInfo, MapWriter, Node, Region, RegionKind,
+    Tile,
 };
 use everygraph_oracle::rng::SplitMix64;
 use proptest::prelude::*;
 
 use crate::refused;
-use crate::support::{random_tile, size};
+use crate::support::{RULE, meets, random_tile, size, sort_strings};
 
 proptest! {
     #![proptest_config(everygraph_oracle::strategies::config(200))]
@@ -44,9 +47,7 @@ proptest! {
             bytes.truncate(usize::from(cut) % bytes.len());
         }
         if let Ok(t) = Tile::decode(&bytes) {
-            // Minor versions read alike (§ 8); the writer writes its own. Optional
-            // blocks it skipped follow the known ones (§ 4.2).
-            bytes[6..8].fill(0);
+            // Optional blocks it skipped follow the known ones (§ 4.2).
             prop_assert!(bytes.starts_with(&t.encode().unwrap()));
         }
     }
@@ -62,21 +63,63 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
         ("x outside the zoom", Box::new(|t| t.x = 64)),
         ("ids out of order", Box::new(|t| t.regions.swap(0, 1))),
         ("node ids out of order", Box::new(|t| t.nodes.swap(0, 1))),
-        ("labels out of order", Box::new(|t| t.labels.swap(0, 1))),
         (
-            "region 0 under a cover",
+            "lines out of order",
             Box::new(|t| {
-                t.regions[0].id = 0;
-                t.cover = 1 << 20;
+                let last = t.lines.len() - 1;
+                t.lines.swap(0, last);
+            }),
+        ),
+        ("a region of no depth", Box::new(|t| t.regions[0].depth = 0)),
+        (
+            "a label at the top before its region",
+            Box::new(|t| {
+                t.regions[0].zmin = 3;
+                t.regions[0].z_top = Some(2);
             }),
         ),
         (
-            "region label before its region",
+            "a name on before its node",
             Box::new(|t| {
-                let i = t.labels[0].entity as usize;
-                assert!(i < t.regions.len(), "the first label is of a node");
-                t.regions[i].zmin = t.z;
-                t.labels[0].z_on = t.z - 1;
+                t.nodes[0].zmin = 3;
+                t.nodes[0].z_on = Some(2);
+            }),
+        ),
+        (
+            "a line before its region",
+            Box::new(|t| {
+                let row = t.lines[0].region as usize;
+                t.regions[row].zmin = t.z;
+                t.lines[0].z_on = t.z - 1;
+            }),
+        ),
+        (
+            "a line before the one above",
+            Box::new(|t| {
+                t.regions[0].zmin = 1;
+                let line = |z_on| Line {
+                    region: 0,
+                    text: 0,
+                    z_on,
+                };
+                t.lines = vec![line(3), line(2)];
+            }),
+        ),
+        (
+            "a line that is not on yet",
+            Box::new(|t| t.lines[0].z_on = t.z + 1),
+        ),
+        (
+            "four lines of a region",
+            Box::new(|t| {
+                t.lines = vec![
+                    Line {
+                        region: 0,
+                        text: 0,
+                        z_on: t.z
+                    };
+                    4
+                ];
             }),
         ),
         ("region 0", Box::new(|t| t.regions[0].id = 0)),
@@ -104,15 +147,13 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
             }),
         ),
         ("disc covering the tile", Box::new(|t| t.regions[0].r = 1.0)),
-        ("cover in the tile", Box::new(|t| t.cover = t.regions[0].id)),
         (
-            "cover label without a cover",
-            Box::new(|t| {
-                t.labels.push(Label {
-                    entity: (t.regions.len() + t.nodes.len()) as u32,
-                    ..t.labels[0]
-                });
-            }),
+            "a cover that is not in the tile",
+            Box::new(|t| t.cover = 1 << 20),
+        ),
+        (
+            "a cover that does not cover the tile",
+            Box::new(|t| t.cover = t.regions[0].id),
         ),
         (
             "name out of range",
@@ -125,31 +166,19 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
             }),
         ),
         (
-            "label of nothing",
+            "a line of no region",
             Box::new(|t| {
-                t.labels.push(Label {
-                    entity: 10_000,
-                    ..t.labels[0]
-                });
+                let region = t.regions.len() as u32;
+                let line = Line {
+                    region,
+                    ..t.lines[0]
+                };
+                t.lines.push(line);
             }),
         ),
         (
-            "label off at this zoom",
-            Box::new(|t| t.labels[0].z_off = t.z),
-        ),
-        ("label past zoom 16", Box::new(|t| t.labels[0].z_off = 18)),
-        (
-            "label before its entity",
-            Box::new(|t| {
-                let i = t
-                    .labels
-                    .iter()
-                    .position(|a| a.entity as usize >= t.regions.len())
-                    .unwrap();
-                let v = t.labels[i].entity as usize - t.regions.len();
-                t.nodes[v].zmin = t.z;
-                t.labels[i].z_on = t.z - 1;
-            }),
+            "a line of no text",
+            Box::new(|t| t.lines[0].text = t.strings.len() as u32),
         ),
     ];
     for (what, edit) in breaks {
@@ -177,7 +206,7 @@ fn a_payload_past_the_cap_is_neither_written_nor_read() {
     // The header, a block header, the end of the one string, and its bytes.
     let mut tile = Tile::new(0, 0, 0);
     tile.strings
-        .push("z".repeat(MAX_DECODED_BYTES - 48 - 16 - 8));
+        .push("z".repeat(MAX_DECODED_BYTES - 24 - 16 - 8));
     let bytes = tile.encode().unwrap();
     assert_eq!(bytes.len(), MAX_DECODED_BYTES);
     assert_eq!(Tile::decode(&bytes).unwrap(), tile);
@@ -227,31 +256,28 @@ fn block_numbers_start_at_1_and_unknown_ones_are_skipped_only_when_optional() {
         b
     };
     assert_eq!(Tile::decode(&with(0x0000_0010)).unwrap(), tile);
-    assert!(matches!(
-        Tile::decode(&with(0x8000_0010)),
-        Err(EgmapError::Unsupported(_))
-    ));
+    refused(Tile::decode(&with(0x8000_0010)), "unknown required block");
     // Rows of no byte: the block header ends the payload.
     let mut none = with(0x10);
     none.truncate(bytes.len() + 16);
     none[bytes.len() + 8] = 0;
     assert_eq!(Tile::decode(&none).unwrap(), tile);
     // A block number 0, alone after the header.
-    let mut zero = bytes[..48].to_vec();
+    let mut zero = bytes[..24].to_vec();
     zero.extend_from_slice(&with(0)[bytes.len()..]);
-    refused(Tile::decode(&zero), "block");
-    let mut later = bytes.clone();
-    later[4] = 2;
-    assert!(matches!(
-        Tile::decode(&later),
-        Err(EgmapError::Unsupported(_))
-    ));
-    let mut minor = bytes.clone();
-    minor[6] = 9;
-    assert_eq!(Tile::decode(&minor).unwrap(), tile);
+    refused(Tile::decode(&zero), "do not start at 1");
+    // Every other version, an earlier one too, whatever follows it.
+    for (at, version) in [(4, 1), (6, 0), (6, 2)] {
+        let mut other = bytes[..8].to_vec();
+        other[at] = version;
+        assert!(matches!(
+            Tile::decode(&other),
+            Err(EgmapError::OtherVersion(_))
+        ));
+    }
     let mut bare = bytes;
-    bare[48 + 3] &= 0x7F;
-    refused(Tile::decode(&bare), "block");
+    bare[24 + 3] &= 0x7F;
+    refused(Tile::decode(&bare), "lacks its required bit");
 }
 
 #[test]
@@ -278,4 +304,155 @@ fn zoom_16_separates_pixels_and_zoom_17_is_refused() {
     )
     .unwrap();
     assert!(w.add_tile(&Tile::new(17, 0, 0)).is_err());
+}
+
+/// A name has at most 128 bytes, and a line at most 24 characters (§ 4.3).
+#[test]
+fn a_name_and_a_line_are_as_long_as_a_tile_allows() {
+    let base = random_tile(&mut SplitMix64::new(7), 6, 8, 10);
+    let with = |name: String, line: String| {
+        let mut t = base.clone();
+        let last = t.strings.len() as u32;
+        t.strings.extend([name, line]);
+        (t.nodes[0].name, t.lines[0].text) = (last, last + 1);
+        sort_strings(&mut t);
+        t.encode()
+    };
+    let (most, long) = ("é".repeat(64), "é".repeat(24));
+    with(most.clone(), long.clone()).unwrap();
+    let past = [
+        with(most.clone() + "a", long.clone()),
+        with(most, long + "a"),
+    ];
+    for r in past {
+        assert!(matches!(r, Err(EgmapError::Invalid(_))), "{r:?}");
+    }
+}
+
+/// Nodes of 2 pixels as close as discs lie, the names of all as long as they may be: a real
+/// tile that is within 2 % of the most that § 3.5 counts.
+#[test]
+fn a_tile_full_of_the_smallest_nodes_is_written_and_read() {
+    let mut tile = Tile::new(3, 3, 4);
+    let pixel = 1.0 / f64::from(256 << 3);
+    // Rows of discs, each shifted by a radius against the one before.
+    for i in 0..5_776 {
+        let (column, row) = (i % 76, i / 76);
+        let x = -1.9 + 4.0 * f64::from(column) + 2.0 * f64::from(row % 2);
+        let y = -1.9 + 2.0 * 3.0_f64.sqrt() * f64::from(row);
+        let at = |tile: u32, v: f64| ((f64::from(tile) * 256.0 + v) * pixel) as f32;
+        let (x, y, r) = (at(3, x), at(4, y), (2.0 * pixel) as f32);
+        if meets((x, y, r), 3, 3, 4) {
+            tile.strings.push(format!("{i:0>128}"));
+            tile.nodes.push(Node {
+                id: i,
+                region: 1,
+                x,
+                y,
+                r,
+                name: tile.nodes.len() as u32,
+                degree: u64::MAX,
+                colour: 4,
+                zmin: 3,
+                z_on: None,
+            });
+        }
+    }
+    assert!(tile.nodes.len() > 4_908, "{}", tile.nodes.len());
+    let bytes = tile.encode().unwrap();
+    assert!(bytes.len() > 819_636, "{}", bytes.len());
+    assert_eq!(Tile::decode(&bytes).unwrap(), tile);
+}
+
+/// The table of § 3.5: the most that a tile holds, from the thresholds of § 3.1 and the
+/// widths of the columns, is under the cap.
+#[test]
+fn no_tile_that_keeps_the_rules_passes_the_cap() {
+    // How many discs of a radius of `r` pixels or more meet a tile, none over another.
+    let most = |r: f64| {
+        let area = 65_536.0 + 1024.0 * r + PI * r * r;
+        let around = 1024.0 + 2.0 * PI * r;
+        (2.0 / 3.0_f64.sqrt() * area / (4.0 * r * r) + around / (4.0 * r) + 1.0).floor() as usize
+    };
+    // The bytes of 8 more rows, whose columns end at a multiple of 8.
+    let bytes = |rows: usize, edit: &dyn Fn(&mut Tile, usize)| {
+        let mut t = Tile::new(0, 0, 0);
+        t.strings = (0..16).map(|i| format!("{i:08x}")).collect();
+        (0..rows).for_each(|i| edit(&mut t, i));
+        t.encode().unwrap().len()
+    };
+    let width = |edit: &dyn Fn(&mut Tile, usize)| (bytes(16, edit) - bytes(8, edit)) / 8;
+    let region = |t: &mut Tile, i: usize| {
+        t.regions.push(Region {
+            id: i as u32 + 1,
+            x: 0.5,
+            y: 0.5,
+            r: 0.25,
+            nodes: 1,
+            kind: RegionKind::Community,
+            colour: 0,
+            depth: 1,
+            zmin: 0,
+            z_top: None,
+        });
+    };
+    let node = width(&|t, i| {
+        t.nodes.push(Node {
+            id: i as u32,
+            region: 1,
+            x: 0.5,
+            y: 0.5,
+            r: 0.25,
+            name: i as u32,
+            degree: 1,
+            colour: 0,
+            zmin: 0,
+            z_on: None,
+        });
+    });
+    let line = |t: &mut Tile, i: usize| {
+        region(t, i);
+        t.lines.push(Line {
+            region: i as u32,
+            text: i as u32,
+            z_on: 0,
+        });
+    };
+    let region = width(&region);
+    let line = width(&line) - region;
+    assert_eq!((node, region, line), (35, 29, 9));
+    // The end of a string, a name, and a line of 24 characters.
+    let (end, name, text) = (4, 128, 24 * 4);
+    let nodes = most(RULE.node_px) * (node + end + name);
+    // The regions that hold another entity of the tile, by their radius: none of those from
+    // `r` to 10/9 of it holds another of them. And the covering region.
+    let radii = |from: f64, to: f64| {
+        let next = |r: &f64| Some(r * 10.0 / 9.0);
+        std::iter::successors(Some(from), next).take_while(move |&r| r < to)
+    };
+    let deepest = f64::from(256 << MAX_ZOOM);
+    let open: usize = radii(RULE.open_px, deepest).map(most).sum();
+    let regions = (open + 1) * region;
+    // The lines of a region of at most `r` pixels, and its count, are a box in its disc: of
+    // 14 pixels each, and as wide as the bytes of a line.
+    let lines = radii(14.0, RULE.label_off_px).map(|r| {
+        let r1 = (r * 10.0 / 9.0).min(RULE.label_off_px);
+        let bytes = |lines: usize| {
+            let half = 7.0 * (lines + 1) as f64;
+            let wide = 2.0 * (r1 * r1 - half * half).max(0.0).sqrt();
+            (half < r1)
+                .then_some((lines * (line + end)) as f64 + lines as f64 * wide.min(text as f64))
+        };
+        most(r) as f64 * (1..=3).filter_map(bytes).fold(0.0, f64::max)
+    });
+    let lines = lines.sum::<f64>().ceil() as usize;
+    // The header, those of the blocks, and at most 7 bytes after each of 24 columns.
+    let rest = 24 + 4 * 16 + 24 * 7;
+    assert_eq!(
+        (nodes, regions, lines, rest),
+        (836_336, 45_008, 125_823, 256)
+    );
+    let all = nodes + regions + lines + rest;
+    assert_eq!(all, 1_007_423);
+    assert!(all < MAX_DECODED_BYTES);
 }

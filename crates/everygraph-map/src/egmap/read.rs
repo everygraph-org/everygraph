@@ -15,7 +15,7 @@ use super::wide::Wide;
 use super::write::MapInfo;
 use super::{
     EgmapError, HEAD_BYTES, HEAD_LEN, MAX_DECODED_BYTES, RegionKind, Tile, arrays, gzip, invalid,
-    malformed,
+    malformed, pmtiles,
 };
 
 /// The most compressed bytes that can decode within [`MAX_DECODED_BYTES`]: deflate
@@ -53,15 +53,17 @@ impl<S: ByteSource> MapReader<S> {
     ///
     /// # Errors
     ///
-    /// [`EgmapError::Foreign`] for a file that is not a map, [`EgmapError::Unsupported`]
-    /// for a later version, [`EgmapError::Malformed`] for a broken rule,
-    /// [`EgmapError::Read`] if the source fails.
+    /// [`EgmapError::Foreign`] for a file that is not a map, [`EgmapError::OtherVersion`]
+    /// for a map of another version, earlier or later, [`EgmapError::Malformed`] for a
+    /// broken rule, [`EgmapError::Read`] if the source fails.
     pub fn open(source: S) -> Result<Self, EgmapError> {
         let file_len = source.len();
         let mut head = Vec::new();
         let head_len = usize::try_from(file_len.min(HEAD_BYTES)).unwrap_or(HEAD_LEN);
         head.extend(std::iter::repeat_n(0, head_len));
         source.read_at(0, &mut head)?;
+        // Before any other rule, which another version may not have (§ 8).
+        sections::check_table_version(&head, pmtiles::table_at(&head))?;
         let header = Header::parse(&head, file_len)?;
         let root_span = span_range(header.root);
         let root_bytes = head
@@ -292,13 +294,6 @@ impl<S: ByteSource> MapReader<S> {
         }
         if tile.z < self.header.min_zoom || tile.z > self.header.max_zoom {
             return Err(malformed("a tile outside the header's zooms"));
-        }
-        if tile
-            .labels
-            .iter()
-            .any(|a| a.z_off > self.header.max_zoom + 1)
-        {
-            return Err(malformed("a label is drawn past the deepest zoom"));
         }
         if let Some(what) = self.info.refuses(&tile) {
             return Err(malformed(what));
@@ -575,6 +570,12 @@ impl<'r, S: ByteSource> ArrayReader<'r, S> {
     /// Value `i` of an unsigned type of at most 32 bits.
     pub(super) fn id(&mut self, i: u64) -> Result<u32, EgmapError> {
         self.get(i).map(|v| u32::try_from(v).unwrap_or(u32::MAX))
+    }
+
+    /// Value `i` of a type of floats; `None` in an array of another type.
+    pub(super) fn float(&mut self, i: u64) -> Result<Option<f64>, EgmapError> {
+        let element = self.section.element;
+        Ok(element.float(self.bytes(i)?))
     }
 
     /// Value `i` of an integer or decimal type, exactly.

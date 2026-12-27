@@ -7,9 +7,11 @@ import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { gzip } from "node:zlib";
 import { readIndex, readSectionTable, readValues, type ArrayEntry, type Element } from "../../src/format/arrays.ts";
-import { CAP, EgmapError, inflate, needPackedFits, u64, viewOf } from "../../src/format/bytes.ts";
-import { find, readHeader, readLeaf, readRoot, type Header } from "../../src/format/directory.ts";
+import { CAP, EgmapError, inflate, needPackedFits, u64, VersionError, viewOf } from "../../src/format/bytes.ts";
+import { find, readDirectory, readHeader, readLeaf, readRoot, type Header } from "../../src/format/directory.ts";
 import { list, object, parseJson, scalar, type Json } from "../../src/format/json.ts";
+import { checkArrays } from "../../src/format/known.ts";
+import type { Metadata } from "../../src/format/metadata.ts";
 import { openMap } from "../../src/source/static.ts";
 import { directory } from "../made.ts";
 import { mapFile } from "./expected.ts";
@@ -34,6 +36,25 @@ test("a stored number above 2^53 stays above every place in a file", () => {
   }
 });
 
+test("the numbers of a directory are exact up to the last of 64 bits", () => {
+  const most = [...Array.from({ length: 9 }, () => 0xff), 1];
+  const over = [...Array.from({ length: 9 }, () => 0x80), 2];
+  // Two entries of 1 byte: the first id, the step to the second, then runs, lengths and offsets.
+  const read = (first: number[], step: number[]): BigUint64Array =>
+    readDirectory(new Uint8Array([2, ...first, ...step, 1, 1, 1, 1, 1, 0]), "x").ids;
+  assert.deepEqual([...read([0], most)], [0n, 2n ** 64n - 1n]);
+  assert.deepEqual([...read(most.with(0, 0xfe), [1])], [2n ** 64n - 2n, 2n ** 64n - 1n]);
+  assert.deepEqual([...read([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 1], [1])], [2n ** 49n, 2n ** 49n + 1n]);
+  // Both halves of the sum carry: 2^49 - 1 and 1.
+  assert.deepEqual([...read([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f], [1])], [2n ** 49n - 1n, 2n ** 49n]);
+  assert.throws(() => read([1], most), /64 bits/);
+  assert.throws(() => read([0], over), /64 bits/);
+  assert.throws(() => read([0], [0]), /increase/);
+  const length = (length: number[]): Float64Array => readDirectory(new Uint8Array([1, 0, 1, ...length, 1]), "x").lengths;
+  assert.deepEqual([...length(most)], [2 ** 64]);
+  assert.throws(() => length(over), /64 bits/);
+});
+
 test("a piece in the middle of a chunk index is checked against its neighbours and the end", () => {
   // Four chunks, whose index starts at byte 40 of the array.
   const four = array("u64", 128, 512, 40 + 8 * 5);
@@ -55,7 +76,7 @@ test("a section table is whole, its names are each there once, and its ids fit i
     const view = viewOf(bytes);
     const write = (text: string, at: number): void => bytes.set(new TextEncoder().encode(text), at);
     write("EGMAPTBL", 0);
-    view.setUint16(8, 1, true);
+    view.setUint16(10, 1, true);
     view.setUint32(12, names.length, true);
     view.setBigUint64(16, nodes, true);
     view.setBigUint64(24, regions, true);
@@ -97,11 +118,25 @@ test("leaves fill their part of the file in order, at most two levels deep", () 
   const full = { ...above, leavesEnd: 61 };
   assert.throws(() => readLeaf(directory([10, 60, 1, 0]), full, 1, header), /third level/);
 
+  // The last leaf may hold the last id of 64 bits.
+  const last = readRoot(directory([5, 0, 100, 0]), header);
+  const id = 2n ** 64n - 1n;
+  assert.equal(readLeaf(directory([5, 0, 1, 1], [id, 0, 1, 1]), last, 0, header).directory.ids[1], id);
+
   for (const [what, ...entries] of [
     ["not at the start", [0, 1, 99, 0]], ["shared bytes", [0, 0, 10, 0], [1, 9, 91, 0]],
     ["past the leaves", [0, 0, 101, 0]], ["no leaf", [0, 0, 50, 1]], ["a run", [0, 0, 100, 0], [1, 0, 1, 2]],
     ["a tile past the tile data", [0, 0, 100, 0], [1, 1, 50, 1]],
   ] as const) assert.throws(() => readRoot(directory(...entries), header), EgmapError, what);
+});
+
+test("a map that is cut in its head is not whole, wherever the cut is", async () => {
+  const map = await mapFile("one-node.egmap");
+  const bytes = new Uint8Array(await map.slice(0, 1024).arrayBuffer());
+  const table = 127 + u64(viewOf(bytes), 16);
+  for (let size = 0; size <= table + 48; size++) {
+    await assert.rejects(openMap(map.slice(0, size), 0), { name: "EgmapError" }, `${size} bytes`);
+  }
 });
 
 test("a header is read up to its last bounds", () => {
@@ -201,4 +236,58 @@ test("a decimal has at most the digits of its type, on both sides of zero", () =
     for (const value of [most, -most, 0n, -1n, 2n ** 64n, -(2n ** 64n)]) assert.deepEqual(read(value), [value]);
     for (const value of [most + 1n, -most - 1n]) assert.throws(() => read(value), EgmapError, `${value}`);
   }
+});
+
+test("a map has the arrays that its nodes, its direction and its lists ask for, each as long as they say", async () => {
+  type Change = { [name: string]: number | null };
+  /** The arrays of a fixture with other lengths, `null` for one away, are those of a map (§ 5.3, § 7). */
+  const isMap = async (name: string, change: Change, source: Partial<Metadata["source"]> = {}): Promise<boolean> => {
+    const { about } = await openMap(await mapFile(`${name}.egmap`), 0);
+    const arrays = new Map(about.arrays);
+    for (const [array, count] of Object.entries(change)) {
+      const element = array.startsWith("measures.") ? "u64" : "u32";
+      if (count === null) assert.ok(arrays.delete(array), array);
+      else arrays.set(array, { name: array, element, chunk: 1024, offset: 0, length: 0, ...arrays.get(array), count });
+    }
+    const metadata = { ...about.metadata, source: { ...about.metadata.source, ...source } };
+    const table = { ...about, arrays: [], tables: [], skipped: [], end: 0 };
+    try {
+      checkArrays(table, metadata, arrays, []);
+      return true;
+    } catch (e) {
+      assert.ok(e instanceof EgmapError, String(e));
+      return false;
+    }
+  };
+  const count = async (name: string, array: string): Promise<number> =>
+    (await openMap(await mapFile(`${name}.egmap`), 0)).about.arrays.get(array)!.count;
+
+  // One value for each link.
+  for (const [name, array] of [["directed", "adjacency.dir"], ["full", "measures.m1.links"]] as const) {
+    const links = await count(name, "adjacency.targets");
+    assert.equal(await isMap(name, { [array]: links }), true, array);
+    for (const other of [links - 1, links + 1]) assert.equal(await isMap(name, { [array]: other }), false, `${array}: ${other}`);
+  }
+
+  // A summary map may have the outer rows without the matrix, and the matrix without the outer rows.
+  const { about } = await openMap(await mapFile("summary.egmap"), 0);
+  const all = [...about.arrays.keys()];
+  const away = (part: RegExp): Change => Object.fromEntries(all.filter((name) => part.test(name)).map((name) => [name, null]));
+  const [matrix, outer] = [away(/^matrix\.|\.matrix/), away(/^outer\.|\.outer/)];
+  assert.ok(Object.keys(matrix).length > 2 && Object.keys(outer).length > 2);
+  for (const [others, rows] of [[matrix, outer], [outer, matrix]] as const) {
+    assert.equal(await isMap("summary", others), true, "one of the two alone");
+    for (const name of Object.keys(rows)) assert.equal(await isMap("summary", { ...others, [name]: null }), false, `without ${name}`);
+  }
+
+  // A map of a view has the ids of its nodes in the graph, also when it has no node.
+  const view = [{ edges: "a > 1" }];
+  assert.equal(await isMap("empty", { "nodes.graph": 0 }, { view }), true);
+  assert.equal(await isMap("empty", {}, { view }), false);
+  assert.equal(await isMap("empty", { "adjacency.loops": 1 }), false, "a loop of no node");
+});
+
+test("a tile of another version is refused as one, with the version", async () => {
+  const map = await openMap(await mapFile("refused-whole-tile-of-another-version.egmap"), 0);
+  await assert.rejects(map.tile(0, 0, 0), (e) => e instanceof VersionError && e.name === "VersionError" && e.found === "0.2");
 });

@@ -4,7 +4,7 @@ One line of JSON for each; a refusal is `{"error": …}` in the place of the val
 
 - `{"map": NAME, "dump": …}` for a map that breaks no rule: its whole dump.
 - `{"map": NAME, …}` for a map of the fixtures that breaks a rule, and with `"patch":
-  [OFFSET, BASE64]` or `"size"` for one of them with other bytes there or cut to a size:
+  [OFFSET, BASE64]` for one of them with other bytes there:
   `error` when the open refuses it, else `names` of its arrays and the `tiles` and `arrays`,
   each asked for alone. The viewer never makes the whole-file check, so what only that check
   sees is no refusal here. Of a patched map, what the patch did not change is left out.
@@ -122,13 +122,13 @@ def f32_bits(v):
 
 def encoded(t):
     """The payload of a decoded tile (§ 4)."""
-    out = struct.pack("<4sHHB3xIII3Q", b"EGMT", 1, 0, t["z"], t["x"], t["y"], t["cover"], *t["omitted"])
+    out = struct.pack("<4sHHB3xIII", b"EGMT", *egmap.VERSION, t["z"], t["x"], t["y"], t["cover"])
     pad = lambda b: b + bytes(-len(b) % 8)
     raw = [s.encode() for s in t["strings"]]
     ends = [sum(map(len, raw[:i + 1])) for i in range(len(raw))]
     blocks = [(len(t[name]), b"".join(pad(struct.pack(f"<{len(t[name])}{code}", *column))
                                       for code, column in zip(cols, zip(*t[name]))))
-              for name, cols in (("regions", egmap.REGION_COLS), ("nodes", egmap.NODE_COLS), ("labels", egmap.LABEL_COLS))]
+              for name, cols in (("regions", egmap.REGION_COLS), ("nodes", egmap.NODE_COLS), ("lines", egmap.LINE_COLS))]
     blocks.append((len(raw), pad(struct.pack(f"<{len(raw)}I", *ends)) + pad(b"".join(raw))))
     for number, (rows, body) in enumerate(blocks, 1):
         if rows:
@@ -141,11 +141,9 @@ def tile_changed(rng, m, payload):
     if rng.random() < 0.25:
         return bytes_changed(rng, payload)
     t = copy.deepcopy(egmap.decode_tile(payload))
-    entities = len(t["regions"]) + len(t["nodes"])
-    near = [entities - 1, entities, entities + 1, len(t["regions"]), len(t["strings"]), t["z"], t["z"] + 1,
-            m.header["max_zoom"] + 1, m.header["max_zoom"] + 2, m.table["regions"], m.table["regions"] - 1,
+    near = [len(t["regions"]), len(t["strings"]), t["z"], t["z"] + 1, m.table["regions"], m.table["regions"] - 1,
             m.table["nodes"], m.table["nodes"] - 1, 3, 4, 16, 17, 18]
-    of = rng.choice(["cover", "regions", "nodes", "labels", "strings"])
+    of = rng.choice(["cover", "regions", "nodes", "lines", "strings"])
     if of == "cover" or not t[of]:
         t["cover"] = edge(rng, t["cover"], 32, near + [r[0] for r in t["regions"]])
         return encoded(t)
@@ -153,7 +151,7 @@ def tile_changed(rng, m, payload):
     if of == "strings" or rng.random() < 0.1:
         rows[i:i + 1] = rng.choice([[], [rows[i], rows[i]], rows[i + 1:i + 2] + [rows[i]]])
         return encoded(t)
-    codes = {"regions": egmap.REGION_COLS, "nodes": egmap.NODE_COLS, "labels": egmap.LABEL_COLS}[of]
+    codes = {"regions": egmap.REGION_COLS, "nodes": egmap.NODE_COLS, "lines": egmap.LINE_COLS}[of]
     column = rng.randrange(len(codes))
     if column in {"regions": (1, 2, 3), "nodes": (2, 3, 4)}.get(of, ()):
         near = [f32_bits(v) for v in (0.0, -0.0, 1.0, -1e-9, float("nan"), float("inf"), t["x"] / (1 << t["z"]))]
@@ -167,7 +165,7 @@ def tile_changed(rng, m, payload):
 def reframed(payload):
     """A payload with each field of each block header at its edges, cut, and with a block after
     the last (§ 4.2)."""
-    heads, at = [], 48
+    heads, at = [], 24
     while at < len(payload):
         heads.append(at)
         at += 16 + struct.unpack_from("<Q", payload, at + 8)[0]
@@ -177,7 +175,7 @@ def reframed(payload):
                    [(tag, n, length) for n in (0, rows - 1, rows + 1)] + \
                    [(tag, rows, n) for n in (0, length - 8, length - 4, length + 4, length + 8, 1 << 63)]:
             yield payload[:at] + struct.pack("<IIQ", *new) + payload[at + 16:]
-    for size in [*range(0, 49, 4), *range(heads[-1], heads[-1] + 25, 4), len(payload) - 8]:
+    for size in [*range(0, 25, 4), *range(heads[-1], heads[-1] + 25, 4), len(payload) - 8]:
         yield payload[:size]
     for tag, length, there in ((5, 8, 8), (5, 0, 0), (5, 4, 4), (5, 4, 8), (5, 8, 0), (1 << 31 | 5, 8, 8), (9, 8, 8)):
         yield payload + struct.pack("<IIQ", tag, 1, length) + bytes(there)
@@ -195,17 +193,27 @@ def past_the_map(m, payload):
 
 def edge_tiles():
     """Payloads at the edges of § 3.5 and § 4.3 that no fixture has: discs that touch the
-    tile, or cover it, with no room, and a label up to the deepest zoom."""
-    tile = {"z": 16, "x": 0, "y": 0, "cover": 1, "omitted": [0, 0, 0], "regions": [], "nodes": [], "labels": [],
-            "strings": ["a"]}
-    for z_off in (16, 17, 18):
-        yield encoded(tile | {"labels": [[0, 0, 16, z_off, 0]]})
+    tile, or cover it, with no room, as its covering region and not; and the longest texts."""
+    tile = {"cover": 0, "regions": [], "nodes": [], "lines": [], "strings": []}
     for z in (1, 3):
         w = 1 / (1 << z)
-        for disc in ((0.5 * w, 1.5 * w, 0.5 * w), (1.5 * w, 0.75 * w, 0.25 * w), (0.5 * w, 1.5 * w, 0.49 * w), (w + 0.75 * w, w, 1.25 * w), (w + 0.75 * w, w, 1.2 * w),
-                     (0.5 * w, 0.5 * w, 0.7 * w), (0.0, 0.0, 1.0)):
-            bits = [f32_bits(v) for v in disc]
-            yield encoded(tile | {"z": z, "x": 1, "y": 1, "cover": 0, "strings": [], "regions": [[1, *bits, 1, 0, 0, z]]})
+        for disc in ((0.5, 1.5, 0.5), (0.5, 1.5, 0.51), (0.25, 0.0, 1.25), (0.25, 0.0, 1.26), (0.5, 1.5, 0.49),
+                     (1.5, 0.75, 0.25), (1.75, 1.0, 1.25), (1.75, 1.0, 1.24), (0.5, 0.5, 0.7), (0.0, 0.0, 1 / w)):
+            bits = [f32_bits(v * w) for v in disc]
+            for cover in (0, 1):
+                yield encoded(tile | {"z": z, "x": 1, "y": 1, "cover": cover, "regions": [[1, *bits, 1, 0, 0, 1, z, z]]})
+    half = [f32_bits(0.5)] * 3
+    for text in ("x" * 24, "x" * 25, "\U0001f600" * 24, "\U0001f600" * 25, "e\u0301" * 12, "e\u0301" * 13):
+        yield encoded(tile | {"z": 0, "x": 0, "y": 0, "regions": [[1, *half, 1, 0, 0, 1, 0, 0]], "lines": [[0, 0, 0]],
+                              "strings": [text]})
+    for text in ("x" * 128, "x" * 129, "é" * 64, "é" * 64 + "x", "\U0001f600" * 32, "\U0001f600" * 32 + "x"):
+        yield encoded(tile | {"z": 0, "x": 0, "y": 0, "nodes": [[0, 1, *half, 0, 0, 0, 0, 0]], "strings": [text]})
+
+
+def tiles_of_other_versions():
+    """What follows the version may have another form in another format."""
+    return [b"EGMT" + struct.pack("<HH", *version) + rest
+            for version in ((0, 0), (0, 2), (1, 0), (1, 1), (256, 1)) for rest in (b"", b"\xff" * 40)]
 
 
 def swept_tiles():
@@ -216,30 +224,31 @@ def swept_tiles():
     floats = [f(v) for v in (0.0, -0.0, 0.25, 1.0, -1e-9, float("nan"), float("inf"))] + [f(1.0) + 1, f(-1.0), 1]
     for corner in (0, 3):
         low = corner / 4
-        tile = {"z": 2, "x": corner, "y": corner, "cover": 1, "omitted": [0, 0, 0],
-                "regions": [[3, f(low + 0.125), f(low + 0.125), f(0.125), 9, 0, 1, 1],
-                            [6, f(low + 0.0625), f(low + 0.1875), f(0.0625), 5, 1, 4, 2]],
-                "nodes": [[4, 3, f(low + 0.125), f(low), f(0.03125), 0, 2, 0, 1],
-                          [7, 6, f(low + 0.25), f(low + 0.25), f(0.015625), 1, 0, 4, 2]],
-                "labels": [[0, 1, 1, 3, 0], [2, 0, 2, 17, 1], [4, 1, 2, 4, 0]], "strings": ["a", "b"]}
+        tile = {"z": 2, "x": corner, "y": corner, "cover": 1,
+                "regions": [[1, f(low + 0.125), f(low + 0.125), f(0.25), 20, 4, 0, 1, 0, 1],
+                            [3, f(low + 0.125), f(low + 0.125), f(0.125), 9, 0, 1, 2, 1, 255],
+                            [6, f(low + 0.0625), f(low + 0.1875), f(0.0625), 5, 1, 4, 3, 2, 2]],
+                "nodes": [[4, 3, f(low + 0.125), f(low), f(0.03125), 0, 2, 0, 1, 2],
+                          [7, 6, f(low + 0.25), f(low + 0.25), f(0.015625), 1, 0, 4, 2, 255]],
+                "lines": [[0, 0, 0], [0, 1, 1], [0, 0, 2], [1, 1, 2], [2, 0, 2]], "strings": ["a", "b"]}
         egmap.decode_tile(encoded(tile))
         yield tile
         for key, values in (("cover", (0, 2, 3, 6, 7)), ("x", (3, 4)), ("y", (3, 4))):
             yield from (tile | {key: v} for v in values)
-        for of, places in (("regions", (1, 2, 3)), ("nodes", (2, 3, 4)), ("labels", ())):
+        for of, places in (("regions", (1, 2, 3)), ("nodes", (2, 3, 4)), ("lines", ())):
             for i, row in enumerate(tile[of]):
                 for column in range(len(row)):
                     for v in floats if column in places else [*range(9), 16, 17, 18, 255]:
                         t = copy.deepcopy(tile)
                         t[of][i][column] = v
                         yield t
-    empty = tile | {"x": 0, "y": 0, "cover": 0, "regions": [], "nodes": [], "labels": [], "strings": []}
+    empty = tile | {"x": 0, "y": 0, "cover": 0, "regions": [], "nodes": [], "lines": [], "strings": []}
     for z in (0, 16, 17, 18, 255):
         yield empty | {"z": z}
     for key in ("x", "y"):
         yield from (empty | {key: v} for v in (3, 4))
     for r in (f(1.0), f(1.0) + 1):
-        yield empty | {"z": 0, "regions": [[1, 0, 0, r, 1, 0, 0, 0]]}
+        yield empty | {"z": 0, "regions": [[1, 0, 0, r, 1, 0, 0, 1, 0, 0]]}
 
 
 def directory_changed(rng, data):
@@ -310,7 +319,13 @@ VALUES = [None, True, 0, -1, 7, 1.5, -0.0, 1e300, 1 << 64, 1 << 70, "", "x", "1.
           {"key": 1}, {"window": {}}, {"nodes": "a"}, {"$serde_json::x": 1}]
 VALUES_OF = {
     "scale": [76, 77, -76, -77, 2.0], "seed": INTEGERS, "from": [*INTEGERS, "result", "column", "outside"], "to": INTEGERS,
+    "between_regions": [None], "between_nodes": [None],
     "edges": [(1 << 64) - 1, 1 << 64], "unit": ["s", "ns", "weeks", None], "kind": ["pairs", "events", "sum", "nested-discs"],
+    # Amounts of integers and decimals, and of floats.
+    **dict.fromkeys(("least", "most"), [*INTEGERS, "-" + "9" * 77, "9" * 77, "9" * 78, "0" + "9" * 76, f"{(1 << 255) - 1}",
+                                        f"{1 << 255}", f"{-(1 << 255)}", f"{-(1 << 255) - 1}", 1.5, -1e300, 7]),
+    "undrawn_nodes": [0, 1, -1, 1.0, "1", None, 1 << 70],
+    "version": ["0.1", "0.0", "0.2", "1.0", "1.1", "00.1", "0.01", "0.1.0", "0.99999", "0.100000", " 0.1", 0.1],
     "legend": [["x" * 1024], ["x" * 1025], ["é" * 512], ["é" * 513], [f"{i}" for i in range(256)], [f"{i}" for i in range(257)]],
     "type": ["uint64", "float64", "decimal128", "category", "int32", "uint128", "dictionary", "timestamp[us]", "timestamp[m]",
              "decimal128(38, 76)", "decimal128(39, 2)", "decimal128(38, -77)", "decimal256(76, -76)", "decimal256(77, 0)",
@@ -420,11 +435,17 @@ def damage(name):
         draft.write_bytes(data[:offset] + new + data[offset + len(new):])
         say(map=name, patch=[offset, b64(new)], **told(draft, undamaged))
 
+    table_at = 127 + m.header["root"][1]
+    # Of another format, and with a header that breaks a rule of this one.
+    for version in ((0, 0), (0, 2), (1, 0), (1, 1), egmap.VERSION):
+        new = bytearray(first[:table_at + 12])
+        new[96] = 0
+        struct.pack_into("<HH", new, table_at + 8, *version)
+        say_patched(0, bytes(new))
     for seed in range(DAMAGED):
         patch = patches(random.Random(seed), m, first)
         if patch:
             say_patched(*patch)
-    table_at = 127 + m.header["root"][1]
     entries = first[table_at + 48:m.table_end]
     for new in (*entries_renamed(entries), *entries_swept(entries, m.size)):
         say_patched(table_at + 48, new)
@@ -434,10 +455,18 @@ def damage(name):
             for new in (*entries_renamed(entries), *entries_swept(entries, m.size)):
                 if packed := fitted(new, t.length - 16):
                     say_patched(t.offset, packed)
-    draft.unlink()
 
     root = egmap.inflate(m._read(*m.header["root"], ""), "")
     meta = egmap.inflate(m._read(*m.header["metadata"], ""), "")
+    for i, measure in enumerate(json.loads(meta)["measures"]):
+        # A kind to come, also of the main measure, with the one of `pairs` last.
+        value = json.loads(meta)
+        value["measures"][i]["kind"] = measure["kind"][::-1]
+        value["measures"][1:] = sorted(value["measures"][1:], key=lambda m: m["kind"] == "pairs")
+        offset, length = m.header["metadata"]
+        if packed := fitted(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode(), length):
+            say_patched(offset, packed)
+    draft.unlink()
     entries = list(m._tile_entries(*m._top()))[:300]
     payloads = [egmap.inflate(m._read(m.header["data"][0] + e[1], e[2], ""), "") for e in entries]
 
@@ -474,7 +503,8 @@ for path in sorted(MAPS.glob("*.egmap")):
         say(map=path.name, dump=egmap.dump(path))
 for name in ("full.egmap", "later.egmap", "summary.egmap", "two-levels.egmap"):
     damage(name)
-for payload in [*(p for tile in edge_tiles() for p in (tile, *reframed(tile))), *map(encoded, swept_tiles())]:
+for payload in [*(p for tile in edge_tiles() for p in (tile, *reframed(tile))), *map(encoded, swept_tiles()),
+                *tiles_of_other_versions()]:
     say(part="payload", map="full.egmap", bytes=b64(payload), **{"is": tried(lambda: egmap.decode_tile(payload))})
 rng = random.Random(0)
 places = [(z, rng.randrange(1 << z), rng.randrange(1 << z)) for z in range(17) for _ in range(20)]

@@ -3,8 +3,7 @@
 //! The `.egmap` reader on untrusted bytes (`docs/spec/egmap.md` § 9): decoding
 //! a tile payload, opening a map, finding tiles, reading chunks and verifying all of it
 //! must never panic, read out of bounds or allocate past the caps. A payload that decodes
-//! encodes back to the same bytes, apart from its minor version and the optional blocks
-//! it skipped (§ 4.3).
+//! encodes back to the same bytes, apart from the optional blocks it skipped (§ 4.3).
 //!
 //! The first byte picks the mode, its remainder by 6, and the map that the mode edits,
 //! its quotient ([`maps`]). A hit is 4 bytes: a position in 3 bytes, and a byte to xor.
@@ -61,8 +60,7 @@ fn tile(bytes: &[u8], seen: &mut Outcome) {
     let decoded = Tile::decode(bytes);
     seen.see(&decoded);
     if let Ok(t) = decoded {
-        let mut again = t.encode().expect("a decoded tile encodes");
-        again[6..8].copy_from_slice(&bytes[6..8]);
+        let again = t.encode().expect("a decoded tile encodes");
         // Optional blocks a reader skips come after the known ones (their numbers are
         // higher), so the writer's bytes are the input up to them.
         assert!(bytes.starts_with(&again), "a tile has two encodings");

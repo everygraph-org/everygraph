@@ -56,7 +56,9 @@ fn tile_json(t: &Tile) -> Value {
                 g.nodes,
                 g.kind.code(),
                 g.colour,
-                g.zmin
+                g.depth,
+                g.zmin,
+                g.z_top.unwrap_or(u8::MAX)
             ])
         })
         .collect();
@@ -73,19 +75,19 @@ fn tile_json(t: &Tile) -> Value {
                 v.name,
                 v.degree,
                 v.colour,
-                v.zmin
+                v.zmin,
+                v.z_on.unwrap_or(u8::MAX)
             ])
         })
         .collect();
-    let labels: Vec<Value> = t
-        .labels
+    let lines: Vec<Value> = t
+        .lines
         .iter()
-        .map(|a| json!([a.entity, a.text, a.z_on, a.z_off, a.anchor as u8]))
+        .map(|a| json!([a.region, a.text, a.z_on]))
         .collect();
     json!({
         "z": t.z, "x": t.x, "y": t.y, "cover": t.cover,
-        "omitted": [t.omitted.regions, t.omitted.region_nodes, t.omitted.nodes],
-        "regions": regions, "nodes": nodes, "labels": labels, "strings": t.strings,
+        "regions": regions, "nodes": nodes, "lines": lines, "strings": t.strings,
     })
 }
 
@@ -162,7 +164,8 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
         "sections": sections,
         "arrays": arrays,
         "tiles": tiles,
-        "popping": report.popping,
+        "popping": report.census.popping,
+        "rows": [report.whole_rows, report.part_rows],
     }))
 }
 
