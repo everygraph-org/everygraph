@@ -6,6 +6,7 @@
 
 use everygraph_host::explain;
 use everygraph_host::message::{self as catalogue, Call, LastLine, Problem, Shortfall, Way};
+use everygraph_host::progress::Reached;
 use everygraph_host::render::{Event, MadeReport, Surface, render};
 use everygraph_host::text::{self, Style, WIDTH};
 use everygraph_ingest::text::LeadingZeros;
@@ -49,6 +50,50 @@ pub(crate) fn phase_line(name: &str, detail: &str, seconds: Option<f64>) -> Stri
         detail,
         seconds,
     }])
+}
+
+/// How far a running phase is, as its event (§ 4.6) and its line on a terminal say it:
+/// its `fraction`, `pass`, `rate`, `eta_seconds`, and the line, of `unit`, `done` of
+/// `total`, and `items` for the rate, in `seconds`.
+#[pyfunction]
+#[pyo3(signature = (name, unit, done, total, items, seconds))]
+pub(crate) fn running(
+    name: &str,
+    unit: &str,
+    done: f64,
+    total: Option<f64>,
+    items: f64,
+    seconds: f64,
+) -> Running {
+    let reached = Reached {
+        unit,
+        done,
+        total,
+        items,
+        seconds,
+    };
+    (
+        reached.fraction(),
+        reached.pass(),
+        reached.rate(),
+        reached.seconds_left(),
+        python(&[Event::Redrawn, Event::Running { name, reached }]),
+    )
+}
+
+/// What [`running`] gives: the pass is its index and how many there are.
+type Running = (
+    Option<f64>,
+    Option<(f64, Option<f64>)>,
+    Option<f64>,
+    Option<f64>,
+    String,
+);
+
+/// What clears the running line, before other text takes its place.
+#[pyfunction]
+pub(crate) fn redrawn() -> String {
+    python(&[Event::Redrawn])
 }
 
 /// The stop block of the `stopped` object of a stop event (§ 5.4).

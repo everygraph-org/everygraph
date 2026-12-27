@@ -372,6 +372,10 @@ impl<'s, 'g, S: Source> EdgeMap<'s, 'g, S> {
             stop.check(body(acc, row, &mut worker), failed);
             work
         };
+        // Tells the call's watch what a run read, or a part of the entries `list`.
+        let read = |list: u64, result: &Result<(A, Traversed), Error>| {
+            par::advance(result.as_ref().map_or(0, |(_, work)| list + work.entries));
+        };
         // A run: lists read by one reader, each handed to the body whole.
         let run = |nodes: &[u32]| {
             let mut w = take(scratch, &init);
@@ -401,6 +405,7 @@ impl<'s, 'g, S: Source> EdgeMap<'s, 'g, S> {
                 failed.map_or(Ok((acc, work)), Err)
             });
             give(scratch, w);
+            read(0, &result);
             result
         };
         // One part of a list that was copied out.
@@ -417,6 +422,7 @@ impl<'s, 'g, S: Source> EdgeMap<'s, 'g, S> {
                 failed.map_or(Ok((acc, work)), Err)
             });
             give(scratch, w);
+            read(list.len() as u64, &result);
             result
         };
         let degree = |i: usize| ix(self.source.degree(frontier[i]).into());

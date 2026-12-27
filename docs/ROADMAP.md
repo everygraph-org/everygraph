@@ -170,17 +170,15 @@ the data that is already in memory is accepted, and the words are right.
 
 | Lane | Effort | Crates and locks | Blocks of the first list, in order |
 |---|---|---|---|
-| Engine | high | `everygraph-core`, `everygraph-engine` (`engine-run`, `planner` from block 2), `everygraph-kernels` (`edge-map`), `everygraph-py` | 1. #719 (Ctrl-C and the running line) [`everygraph-host`, and one arm of `everygraph-cli`]. 2. #1021 (a file read again is said; the threads and the two counts of a run that counts first; it waits for #316) with #1024 (the rows and refusals of the operations) [`everygraph-host`, `everygraph-cli`; `everygraph-community` by path, after #316]. 3. #874 (opening planned) [by path: io's `storage.rs` and `table.rs`, ingest's `graph.rs`] |
-| Community | xhigh | `everygraph-community` | 1. #316 (the memory of communities) [`crates/everygraph-core/src/par.rs` by path, for its tasks handed out one at a time, when #719 has merged] |
+| Engine | high | `everygraph-core`, `everygraph-engine` (`engine-run`, `planner`), `everygraph-kernels` (`edge-map`), `everygraph-py` | 1. #1021 (a file read again is said; the threads and the two counts of a run that counts first; it waits for #316) with #1024 (the rows and refusals of the operations) [`everygraph-host`, `everygraph-cli`; `everygraph-community` by path, after #316]. 2. #874 (opening planned) [by path: io's `storage.rs` and `table.rs`, ingest's `graph.rs`] |
+| Community | xhigh | `everygraph-community` | 1. #316 (the memory of communities) [`crates/everygraph-core/src/par.rs` by path, for its tasks handed out one at a time] |
 | Ingest | high | `everygraph-ingest`, `ingest-dict` | 1. #632 (text as written) with #282 (columns and invalid rows) and #512 (files that are no table) [by path `crates/everygraph-cli/src/ingest.rs`, `crates/everygraph-py/src/read.rs`, `crates/everygraph-engine/src/planner/build/document.rs`, and the words in `everygraph-host`]. 2. #1050 (the input as columns), the door that the next two use. 3. #33 (Parquet) with #1022 (disk checks and true figures) and #1023 (input name, major version 0) [`everygraph-format` with `eg-format`; `crates/everygraph-engine/src/planner/build/` by path]. 4. #1025 (data in memory in Python) [`everygraph-py`] |
-| Command line | high | `everygraph-cli` (`cli-run`, `cli-output`), `everygraph-host` | 1. #833 (right words) with #837 (faithful export) [by path the planner's `mod.rs` and `document.rs`, the help of `everygraph-kernels` and the words of `everygraph-py`] |
+| Command line | high | `everygraph-cli` (`cli-run`, `cli-output`), `everygraph-host` | 1. #833 (right words) with #837 (faithful export) [by path the planner's `mod.rs` and `document.rs`, the help of `everygraph-kernels` and the words of `everygraph-py`]. 2. #1079 (a run that leaves the graph's file as it is) [`everygraph-py`; by path the engine where a result is kept] |
 | Evidence and release | medium | the workflows, `bench/`, `docs/` | 1. #852 (the default budget on three systems). 2. #450 (the package and its trial by profiles), when its list is closed |
 
-The first themes are #719, #316 and #632 with its two: their crates are disjoint, and they
-start together. #833 with #837 is the fourth. It needs the command line and
-`everygraph-host`, which #719 also changes, so it starts when #719 has merged. #632 builds
-the reader first; its options, words and Python arguments come last, when the lanes of
-#719 and #833 have merged or are in review.
+The first themes are #316 and #632 with its two, on separate crates. #833 with #837 is the
+next. It needs the command line and `everygraph-host`, which the options and the words of
+#632 also change, so it starts when #632 is in review.
 
 **The speed themes** go on beside that list, in the same lanes: a crate has one owner,
 and this table gives the place of each theme in the queue of its crates. The widest gap
@@ -188,8 +186,8 @@ of the engine is the ingest, so #1050 and #439 do not slip to the end.
 
 | Lane | Effort | Crates and locks | Speed themes, in order |
 |---|---|---|---|
-| Reading | xhigh for #1049, then high | `everygraph-kernels` (`edge-map`), `everygraph-format` (`eg-format`) | 1. #1049 (short lists, ADR 0042); its code waits for #719 and for #1038, and takes the writer of the ingest by path. 2. #438 (scans) with #670 (rounds) |
-| Kernels, file by file | high | `everygraph-kernels` by path | 1. #1038 (SSSP and k-core) with #838 (components, strong components, triangles), after #719 and before the code of #1049. 2. #1054 (threads and places), after #1049 [`planner`]. 3. #1051 (identifiers walked), when the ingest's lane is in review [`ingest-dict`, and by path `everygraph-cli` and `everygraph-py`] |
+| Reading | xhigh for #1049, then high | `everygraph-kernels` (`edge-map`), `everygraph-format` (`eg-format`) | 1. #1049 (short lists, ADR 0042): the format, its writer and its second reader first, then the edge map, when #1038 has given back `buckets.rs`, then the builders by path. 2. #438 (scans) with #670 (rounds) and the three boxes of #838 that read the form of the lists |
+| Kernels, file by file | high | `everygraph-kernels` by path | 1. #1038 (SSSP and k-core) with the two boxes of #838 that do not read the form of the lists (triangles in blocks, strong components with Tarjan), beside #1049 [`edge-map` for `buckets.rs`]. 2. #1054 (threads and places), after #1049 [`planner`]. 3. #1051 (identifiers walked), when the ingest's lane is in review [`ingest-dict`, and by path `everygraph-cli` and `everygraph-py`] |
 | Ingest | high | as above | 1. #1050 (the input as columns), between #632 and #33. 2. #439 (no step on one thread, and Friendster), after #1049. 3. #1026 (Parquet's speed) |
 | Community | xhigh | as above | 1. #316, which holds the quotient in one pass and the tasks one at a time. 2. After #302: #1052 (the cost of the map tree) [`crates/everygraph-core/src/memory/` by path] |
 | Map | high | `everygraph-map` | 1. #1047 (small graphs), after #69. 2. #1053 (the layout's lanes) |

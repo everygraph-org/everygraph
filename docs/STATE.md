@@ -40,11 +40,35 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 ## In flight
 
 - **The first lanes run** since the night of 27 December, each in the worktree that
-  `tools/start.sh --list` names: #719, #316, #632 (with #282 and #512), #69 and #71 (draft
-  pull request #1069: ADR 0041, which the coordinator has read, then the package, its checks
-  and the reader). At most 6 agents that compile, 4 while a job of the queue holds 24 GB or
-  more; no lane is added while less than 12 GB of memory are available, or while `some
-  avg300` of `/proc/pressure/cpu` stays above 25 %.
+  `tools/start.sh --list` names. At most 6 agents that compile, 4 while a job of the queue
+  holds 24 GB or more; no lane is added while less than 12 GB of memory are available, or
+  while `some avg300` of `/proc/pressure/cpu` stays above 25 %.
+  - #632 with #282 and #512, draft #1075: the reader is reviewed and corrected; the options,
+    the plan and the words are being written. A whole number in a `FLOAT` column of times
+    stays itself (the last comment of the pull request).
+  - #316, draft #1080: the tables of communities. The hand-out of tasks one at a time in
+    `par.rs` stays only if its times gain: the rule is written before the times, and they are
+    taken on the half of the cores of the long runs (75 minutes, after the running job).
+  - #69: the format 0.1 is in (#1074), with its readers in Rust, Python and TypeScript. The
+    builder is draft #1081, and it makes the maps of five real graphs. The rule of 9/10 stays:
+    it hides ten regions on five graphs (ADR 0043). Its specification of the format 0.2 is
+    pushed (1c0e23720): tiles that show nothing new are left out, labels change at quarters of
+    a zoom, grey is a colour of the file, the closest view is 4 zooms past the tiles. The code,
+    the checkers and the fixtures follow; it also measures names that do not lie on nodes, and
+    2, 3 or 4 zooms for the closest view, for a choice.
+  - #71: `71-the-map-is-drawn` draws the real maps (first view in 0.3 to 0.6 s). Its author
+    commits the reader of 0.2 on the branch of #1081, as was done for #1074; the drawing is a
+    pull request of its own, after it. No branch is pushed yet.
+  - #1049, draft #1078: the format first, then the edge map when #1038 gives back
+    `buckets.rs`, then the builders by path.
+  - #1038, with the two boxes of #838 that need no short list: SSSP and k-core. It takes
+    `crates/everygraph-engine/src/run/mod.rs` by path, for the count of the loops.
+- **A merge gate goes before the lanes' work** (`tools/merge.sh`, #1082), and a pull request that
+  GitHub would refuse is a `conflict` before the gate.
+- **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): `run` keeps its result
+  in the graph's file, and a later timing would read it. A trial works on a copy.
+- **What `run` says and leaves in the file is decided** (`design/DECISIONS.md`, 2026-12-27):
+  the words are a box of #833; `--no-keep` and `compact --drop-results` are #1079.
 - **`tier release` is green** on b3c67df38 (1,667 tests), after the repair of the mutants'
   build directory (#1067): the red tests of 26 December were the tool's. The
   seeded oracle is green too (af90ff49e).
@@ -56,8 +80,8 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   studies behind them are comments of #1038, #438, #1052 and #439.
 - **#1049, the form of the short lists, is decided:** the adjacency in lines of 48 nodes (ADR
   0042, #1068), by the monitor session's measurement, whose rows are in `lab/lines/`. The
-  specification is a comment of #1049. The code comes after #719 and #1038, and the directory
-  goes with it.
+  specification is a comment of #1049. The components, the community orders and the triangles
+  of #838 come after it, with #438.
 - **The owner's words of 2026-12-26** are in the issues and in the roadmap: the trial of
   the engine is made by the owner and the monitor session, by profiles (#450); the
   publication is #1045, when the owner says so, and nothing waits for it; the
@@ -128,19 +152,14 @@ less (#439).
 
 ## Next
 
-1. **The first themes,** on separate crates (`docs/ROADMAP.md`, "F2's lanes"): #719 (Ctrl-C
-   in Python and the running line), #316 (the memory of communities; its part in `par.rs`
-   when #719 has merged), #632 with #282 and #512 (a text file as it is written; its
-   options and words when #719 and #833 have merged or are in review), and #69 (the tiles of
-   the map, its arrays of the edges first); then #833 with #837, when #719 has merged. Each
-   has its cause, its numbers, its design, its crates and its boxes in the issue.
+1. **The first themes** are the lanes above. Next, in the lane of the command line, #833 with
+   #837 and then #1079, when the words of #632 are in review: they share the crates of the
+   surfaces.
 2. **After them, the rest of the list of #450,** with the speed themes in the same lanes
-   (`docs/ROADMAP.md`, "The speed themes"): #1050 after #632 and before #33; #1038 with #838
-   after #719; the tasks of `par.rs` (#316) after #719. Then #1021 with #1024, #33 with #1022
-   and #1023, #874, #1025, #852; then #450.
-3. **The first visible map** beside it: #71, which compiles no Rust, waits for no lane and
-   starts with its ADR, which the coordinator reads before the code,
-   #1047 after #69 and #316, then #302 (after it #1059, one stored form of every result) and
+   (`docs/ROADMAP.md`, "The speed themes"): #1050 after #632 and before #33. Then #1021 with
+   #1024, #33 with #1022 and #1023, #874, #1025, #852; then #450.
+3. **The first visible map** beside it: #71 (the map is drawn), which compiles no
+   Rust and waits for no lane, #1047 after #69 and #316, then #302 (after it #1059, one stored form of every result) and
    #722, with the links at every zoom (#73).
 4. **The engine first** (the owner, 2026-12-26): right and inside the memory, then fast from
    common pieces, beside it the algorithms that people look for; then the official

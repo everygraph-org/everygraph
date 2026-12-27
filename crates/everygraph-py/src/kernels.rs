@@ -22,7 +22,7 @@ use std::sync::Arc;
 use arrow_array::types::{Float32Type, Float64Type, Int64Type, UInt32Type, UInt64Type};
 use everygraph_core::{AccessHint, Budget, Memory, MemoryError, ReadMode, untracked};
 use everygraph_engine::planner::{self, Force, Origin, Request, Tier};
-use everygraph_engine::run::{self, Call, Column, RunError, Session, Table};
+use everygraph_engine::run::{self, Call, Column, Follow, RunError, Session, Table};
 use everygraph_format::container::Container;
 use everygraph_host::message;
 use everygraph_host::{DataParts, PartsError, PlanError};
@@ -34,7 +34,7 @@ use everygraph_kernels::result::{Domain, Fact, is_valid, regime_name};
 
 use crate::error::{self, Failure};
 use crate::graph::{self, Shared};
-use crate::run::{Event, Events};
+use crate::run::{Calculating, Event, Events};
 use crate::source::Bytes;
 use crate::table;
 
@@ -191,7 +191,18 @@ pub(crate) fn execute(
     let started = everygraph_io::now_ns();
     let untracked = untracked::Measure::start();
     let op = plan.call();
-    let begin = |p: &planner::Phase| events.send(Event::Begin(p.name, None));
+    let follow = Follow {
+        begin: &|p, pass| {
+            events.send(Event::Calculate(Calculating {
+                phase: p.name,
+                passes: p.passes,
+                pass,
+                from: events.watch().read(),
+            }));
+        },
+        clock: Some(clock),
+        watch: events.watch(),
+    };
     let fail = |e| failure(op, e, plan.budget(), Some((plan, g.path())));
     let lists = parts.lists();
     let finish = |mut output: Table| {
@@ -215,7 +226,7 @@ pub(crate) fn execute(
         };
         Ok((computed, unkept))
     };
-    run::execute_then(plan, &lists, memory, session, &begin, Some(clock), finish).map_err(fail)
+    run::execute_then(plan, &lists, memory, session, &follow, finish).map_err(fail)
 }
 
 /// The refusal of a call asked as `asked`: its error document, and for a budget the
@@ -282,6 +293,8 @@ fn failure(
         RunError::Refused(r) => refused(&r, message::PythonCall::Call(op), 0),
         RunError::Threads(e) => Failure::new("EverygraphError")
             .text("message", format!("Cannot start the threads: {e}.")),
+        // What asked for the stop is raised in its place (`crate::run::run`).
+        RunError::Stopped => Failure::new("EverygraphError").text("message", "Stopped."),
     }
 }
 

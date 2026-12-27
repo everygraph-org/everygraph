@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Reservation, widen};
 use everygraph_format::adjacency::{Adjacency, Batch, SLACK};
+use everygraph_ingest::graph::Graph;
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError, TableWriter};
 use serde_json::json;
@@ -23,7 +24,7 @@ use crate::args::Common;
 use crate::failure::{self, Failure, usage};
 use crate::graph;
 use crate::machine::{Limits, Machine};
-use crate::progress::{self, Lines};
+use crate::progress::{self, Lines, Phase};
 use crate::render::{counted, size};
 use crate::table::{self, Nodes};
 use everygraph_ingest::native;
@@ -109,8 +110,11 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let bytes = everygraph_core::ByteSource::as_slice(&data)
         .ok_or_else(|| failure::internal("The adjacency data is not in memory."))?;
     let adjacency = Adjacency::new(graph.index(), bytes).map_err(|e| failure::corrupt(path, &e))?;
-    let lines = Lines::new(crate::render::stderr().progress(common.plain()));
-    lines.start();
+    // Every list is read once; an undirected graph writes about half of its entries.
+    let style = crate::render::stderr().progress(common.plain());
+    let lines = Lines::of_bytes(style, widen(bytes.len()));
+    let total = rows_of(&graph, &memory);
+    lines.start(Phase::told("writing", "rows", Some(total)));
     let mut rows = 0_u64;
     let schema = [
         ("source", nodes.file_type(false)),
@@ -124,11 +128,11 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
             &nodes,
             (&memory, limits),
             (writer, format, failed),
-            path,
+            (path, &lines),
         )?;
         Ok(())
     })?;
-    lines.done_if_long("writing", &counted(rows, "row", "rows"));
+    lines.done("writing", &counted(rows, "row", "rows"));
 
     let seconds = started.elapsed().as_secs_f64();
     progress::made(
@@ -168,14 +172,14 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
 /// their identifiers, the batch's buffer, which holds the graph's largest list whole,
 /// and what the writer holds for every batch; a budget that cannot hold them is refused
 /// before a row is written, with the least budget that holds them. The writer then
-/// reserves its part itself.
+/// reserves its part itself. `lines` hears of the rows as they are written.
 fn pairs<S: everygraph_core::ByteSource>(
     adjacency: &Adjacency<'_>,
     directed: bool,
     nodes: &Nodes<'_, S>,
     (memory, limits): (&Memory, Limits),
     (writer, format, failed): (&mut TableWriter, Format, &dyn Fn(TableError) -> Failure),
-    graph: &Path,
+    (graph, lines): (&Path, &Lines),
 ) -> Result<u64, Failure> {
     let index = adjacency.index();
     let n = index.nodes();
@@ -208,6 +212,7 @@ fn pairs<S: everygraph_core::ByteSource>(
         let t = nodes.ids(targets.iter().copied()).map_err(corrupt)?;
         writer.write(&[s.values(), t.values()]).map_err(failed)?;
         rows += sources.len() as u64;
+        lines.advance(sources.len() as u64);
         sources.clear();
         targets.clear();
         Ok::<(), Failure>(())
@@ -231,6 +236,18 @@ fn pairs<S: everygraph_core::ByteSource>(
     }
     flush(&mut sources, &mut targets)?;
     Ok(rows)
+}
+
+/// The rows that an export of `graph` writes: every entry, or, of an undirected graph, a
+/// row for each pair, whose two entries are one in a loop. Only for its progress: a file
+/// whose loops are not known counts as one without.
+fn rows_of<S: everygraph_core::ByteSource + Sync>(graph: &Graph<S>, memory: &Memory) -> u64 {
+    let entries = graph.index().entries();
+    if graph.directed() {
+        return entries;
+    }
+    let lists = graph.stats(memory).ok().and_then(|s| s.lists);
+    (entries + lists.map_or(0, |l| l.loops)).div_ceil(2)
 }
 
 /// Bytes `rows` pairs hold, as nodes and as their identifiers.
@@ -287,13 +304,15 @@ mod tests {
     use std::path::Path;
 
     use everygraph_core::{Memory, untracked, widen};
-    use everygraph_format::adjacency::Batch;
+    use everygraph_format::adjacency::{Adjacency, Batch};
     use everygraph_io::table::Format;
     use serde_json::Value;
 
     use crate::args::{self, Command};
-    use crate::table::Nodes;
-    use crate::table::tests::{RESOLUTION, Scratch, cycle, long};
+    use crate::progress::tests::{PIPED, done};
+    use crate::progress::{Lines, Phase};
+    use crate::table::tests::{RESOLUTION, Scratch, cycle, ingested, long};
+    use crate::table::{self, Nodes};
 
     /// The export of `graph` to `out` in a budget of `budget` bytes on `threads`: its
     /// exit status or its failure's document. It allocates no more beyond its ledger
@@ -360,6 +379,52 @@ mod tests {
         let file = crate::graph::open(graph, &memory, (u64::MAX, None)).unwrap();
         let nodes = Nodes::new(file.dictionary(&memory).unwrap());
         super::rows_bytes(&nodes, 1).unwrap() + super::lists_bytes(1, largest)
+    }
+
+    /// The rows that an export tells its line are the rows that it writes, and as many as
+    /// it said before: a loop is one entry of its list in either kind of graph.
+    #[test]
+    fn an_export_counts_the_rows_that_it_writes() {
+        let dir = Scratch::new("export-rows");
+        for directed in [true, false] {
+            let name = if directed { "directed" } else { "undirected" };
+            let ring = (0..40_000).map(|i| format!("{i} {}\n", (i + 1) % 40_000));
+            let loops = (0..9_999).map(|i| format!("{i} {i}\n"));
+            let text: String = ring.chain(loops).collect();
+            let path = ingested(&dir, name, &text, directed);
+            let memory = Memory::unlimited();
+            let limits = (u64::MAX, None);
+            let graph = crate::graph::open(&path, &memory, limits).unwrap();
+            let nodes = Nodes::new(graph.dictionary(&memory).unwrap());
+            let data = graph.data().unwrap();
+            let bytes = everygraph_core::ByteSource::as_slice(&data).unwrap();
+            let adjacency = Adjacency::new(graph.index(), bytes).unwrap();
+            let total = super::rows_of(&graph, &memory);
+            let lines = Lines::new(PIPED, false);
+            lines.start(Phase::told("writing", "rows", Some(total)));
+            let id = nodes.file_type(false);
+            let refused = |e: &_| panic!("{e:?}");
+            let mut rows = 0;
+            table::write(
+                &dir.join("g.csv"),
+                (&memory, &refused),
+                &[("source", id), ("target", id)],
+                |writer, failed| {
+                    rows = super::pairs(
+                        &adjacency,
+                        directed,
+                        &nodes,
+                        (&memory, limits),
+                        (writer, Format::Csv, failed),
+                        (&path, &lines),
+                    )?;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!((rows, total), (49_999, 49_999));
+            assert_eq!(done(&lines), Some(49_999.0));
+        }
     }
 
     /// What a batch reserves for the lists it decodes is what its buffer holds.

@@ -30,7 +30,7 @@ use std::any::Any;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use everygraph_core::par::{self, ThreadsError};
+use everygraph_core::par::{self, Stopped, ThreadsError, Watch};
 use everygraph_core::{
     AccessHint, Budget, ByteSource, Clock, FileBytes, InsufficientBudget, Memory, MemoryError,
     MemoryKind, ReadMode, ReadModes, Reservation,
@@ -71,6 +71,8 @@ pub enum RunError {
     Refused(Box<planner::Refusal>),
     /// The threads of the plan could not be started.
     Threads(ThreadsError),
+    /// The run was asked to stop ([`Follow::watch`]), and did.
+    Stopped,
 }
 
 /// A plain code and its data, for a log: `everygraph-host` words the error for people.
@@ -82,6 +84,7 @@ impl fmt::Display for RunError {
             Self::Stored(e) => e.fmt(f),
             Self::Refused(r) => write!(f, "{} {}", r.error, r.why),
             Self::Threads(e) => e.fmt(f),
+            Self::Stopped => f.write_str("Stopped"),
         }
     }
 }
@@ -378,26 +381,45 @@ pub fn execute<S: ByteSource + Sync>(
     begin: &(dyn Fn(&planner::Phase) + Sync),
     clock: Option<&dyn Clock>,
 ) -> Result<Table, RunError> {
-    execute_then(plan, lists, memory, session, begin, clock, Ok)
+    let follow = Follow {
+        begin: &|phase, _| begin(phase),
+        clock,
+        watch: &Arc::default(),
+    };
+    execute_then(plan, lists, memory, session, &follow, Ok)
 }
 
-/// [`execute`], then `finish` on its table, as one run: `finish` is what the host does
-/// with the result before the call returns, within `memory` (the bitmaps of the columns
-/// it hands out). When `finish` fails or panics the run has failed, and leaves no trace.
+/// How a caller follows a run, and stops it.
+#[expect(missing_debug_implementations, reason = "a set of borrows of traits")]
+pub struct Follow<'a> {
+    /// Called with each phase as it starts, and with the entries that one pass of it reads,
+    /// the unit of its [`Phase::passes`](planner::Phase::passes).
+    pub begin: &'a (dyn Fn(&planner::Phase, u64) + Sync),
+    /// The clock of [`execute`].
+    pub clock: Option<&'a dyn Clock>,
+    /// Counts the entries the run reads, and stops it.
+    pub watch: &'a Arc<Watch>,
+}
+
+/// [`execute`], followed by `follow`, then `finish` on its table, as one run: `finish` is
+/// what the host does with the result before the call returns, within `memory` (the bitmaps
+/// of the columns it hands out). When `finish` fails or panics the run has failed, and
+/// leaves no trace. A stop cuts the calculation, never `finish`.
 ///
 /// # Errors
 ///
-/// Those of [`execute`], and the error of `finish`.
+/// Those of [`execute`], and the error of `finish`; [`RunError::Stopped`] when the stop was
+/// asked for before the calculation ended: the run then leaves no trace.
 pub fn execute_then<S: ByteSource + Sync, T>(
     plan: &planner::Plan,
     lists: &FileAdjacency<'_, S>,
     memory: &Memory,
     session: &mut Session,
-    begin: &(dyn Fn(&planner::Phase) + Sync),
-    clock: Option<&dyn Clock>,
+    follow: &Follow<'_>,
     finish: impl FnOnce(Table) -> Result<T, RunError>,
 ) -> Result<T, RunError> {
     let call = plan.call();
+    let clock = follow.clock;
     if let Some(refusal) = plan.refusal() {
         return Err(RunError::Refused(Box::new(refusal.clone())));
     }
@@ -426,11 +448,11 @@ pub fn execute_then<S: ByteSource + Sync, T>(
         // is not counted: `with_threads` makes a pool for the call.
         let read = |c: &dyn Clock| (c.now_ns(), par::sum_over_threads(|| c.thread_cpu_ns()));
         let mut first = None;
-        let mut began = |p: &planner::Phase| {
+        let mut began = |p: &planner::Phase, pass| {
             if first.is_none() {
                 first = clock.map(read);
             }
-            begin(p);
+            (follow.begin)(p, pass);
         };
         // A run that did not fit with what it counted is refused at its checkpoint, and
         // its session drops what it kept beside the run: the budget the refusal names
@@ -485,8 +507,9 @@ pub fn execute_then<S: ByteSource + Sync, T>(
         };
         Ok(table)
     };
-    let table = par::with_threads(plan.threads(), || work(&mut *built.session))
-        .map_err(RunError::Threads)??;
+    let table = par::with_threads_until(plan.threads(), follow.watch, || work(&mut *built.session))
+        .map_err(RunError::Threads)?
+        .map_err(|Stopped| RunError::Stopped)??;
     let out = finish(table)?;
     built.completed = true;
     Ok(out)
@@ -624,6 +647,24 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
             && !self.reads(needs, Representation::Projection)
     }
 
+    /// The entries that one pass of a kernel of these `needs` reads.
+    fn pass(&self, needs: &Needs, session: &Session) -> Result<u64, Error> {
+        if self.out.is_some() && self.reads(needs, Representation::Projection) {
+            let both = self.lists(Representation::Projection, session)?;
+            return Ok(both.index().entries());
+        }
+        // The projection's degrees are counted from both lists.
+        let directions = 1 + u64::from(self.plan.builds(Representation::Degrees));
+        Ok(directions * self.file.index.entries())
+    }
+
+    /// The entries that one pass of a build of a form of the lists reads: those of the
+    /// out-lists, and of the in-lists if it is `from` them too.
+    fn pass_of_build(&self, from: &Needs) -> u64 {
+        let directions = 1 + u64::from(from.uses(Representation::InLists));
+        directions * self.file.index.entries()
+    }
+
     /// The lists of `rep`, held in memory: the file's, when the plan supplies them from
     /// it, else those that `session` keeps.
     fn lists<'l>(
@@ -725,6 +766,16 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
     }
 }
 
+/// The advice of a phase on the file's lists, which stay mapped after the run: it ends with
+/// the phase, also when a stop, an error or a panic does.
+struct Advised<'a, F: Fn(AccessHint)>(&'a F);
+
+impl<F: Fn(AccessHint)> Drop for Advised<'_, F> {
+    fn drop(&mut self) {
+        (self.0)(AccessHint::Normal);
+    }
+}
+
 /// Runs the kernel of `plan` on its tier: the raw copy of the out-lists, or the compressed
 /// lists of `lists`, held in memory or streamed in the plan's read mode; after the builds
 /// of the representations the plan builds first, for the session to keep or for the kernel
@@ -735,7 +786,7 @@ fn compute<S: ByteSource + Sync>(
     lists: &FileAdjacency<'_, S>,
     memory: &Memory,
     session: &mut Session,
-    begin: &mut dyn FnMut(&planner::Phase),
+    begin: &mut dyn FnMut(&planner::Phase, u64),
     clock: Option<&dyn Clock>,
     gate: &Gate<'_>,
 ) -> Result<Ran, RunError> {
@@ -751,15 +802,14 @@ fn compute<S: ByteSource + Sync>(
     };
     let mut phases = plan.phases().iter();
     // The next phase begins; its reads of the file's lists where they are get its advice,
-    // which ends with the phase. Gives whether there are any.
-    let mut next = |in_place: bool| {
-        phases.next().is_some_and(|p| {
-            begin(p);
-            let advised = in_place && p.bytes_read.is_none_or(|b| b.high > 0);
-            if advised {
-                advise(p.advice);
-            }
-            advised
+    // which ends when what this gives is dropped.
+    let mut next = |in_place: bool, pass: u64| {
+        let p = phases.next()?;
+        begin(p, pass);
+        let advised = in_place && p.bytes_read.is_none_or(|b| b.high > 0);
+        advised.then(|| {
+            advise(p.advice);
+            Advised(&advise)
         })
     };
     // The stream advises its own reads, by phase. Opening it for direct reads opens
@@ -796,10 +846,10 @@ fn compute<S: ByteSource + Sync>(
     let mut passes = 0;
     let mut own = Vec::new();
     for (d, kept) in plan.builds_first() {
-        let advised = next(match kept.build {
-            Builder::Lists(..) => true,
-            Builder::Own(_) => edges.in_place(&d.from),
-        });
+        let advised = match kept.build {
+            Builder::Lists(..) => next(true, edges.pass_of_build(&d.from)),
+            Builder::Own(_) => next(edges.in_place(&d.from), edges.pass(&d.from, session)?),
+        };
         session.kept.retain(|k| k.rep != d.rep);
         let built = match kept.build {
             Builder::Lists(_, build) => {
@@ -818,9 +868,7 @@ fn compute<S: ByteSource + Sync>(
                 })
             }
         };
-        if advised {
-            advise(AccessHint::Normal);
-        }
+        drop(advised);
         let built = built?;
         match d.rep {
             Representation::Own(declared) if plan.supply(d.rep) == Some(Supply::Alone) => {
@@ -830,7 +878,8 @@ fn compute<S: ByteSource + Sync>(
         }
     }
     let needs = plan.needs();
-    let advised = next(edges.in_place(needs));
+    let pass = edges.pass(needs, session)?;
+    let advised = next(edges.in_place(needs), pass);
     for &d in needs.declared() {
         own.extend((session.value(Representation::Own(d))).map(|value| Own::kept(d, value)));
     }
@@ -850,9 +899,7 @@ fn compute<S: ByteSource + Sync>(
         let degrees = (Representation::DEGREE, Column::U32(degrees));
         output.columns.insert(at, degrees);
     }
-    if advised {
-        advise(AccessHint::Normal);
-    }
+    drop(advised);
     Ok(Ran {
         output,
         reads: match (mode, &edges.out) {
