@@ -40,9 +40,9 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(everygraph
 
 [workspace.lints.clippy]
 # The portability, allocation and numerics rules. The lists live in the `clippy.toml` of
-# each crate they apply to, written from tools/lints.toml. `deny` so that they fail without `-D warnings` too;
-# a crate they apply to raises them to `forbid` at its root, so that they cannot be
-# allowed away.
+# each crate they apply to, written from tools/lints.toml. `deny` so that they fail
+# without `-D warnings` too; a crate they apply to raises them to `forbid` at its root, so
+# that they cannot be allowed away.
 disallowed_types = "deny"
 disallowed_methods = "deny"
 disallowed_macros = "deny"
