@@ -477,7 +477,10 @@ impl<'a> Read<'a> {
                 format!("correct those {} lines", count(n)),
             ),
         };
-        let mut ways = vec![again(&fix)];
+        let mut ways = vec![Way {
+            note: self.forms(summary),
+            ..again(&fix)
+        }];
         if neighbours(summary) {
             ways.push(Way::phrase(&format!("or, {NEIGHBOURS}"), ""));
         } else {
@@ -492,6 +495,22 @@ impl<'a> Read<'a> {
             }
         }
         self.rows(self.cannot(what).why(why).ways(ways), summary)
+    }
+
+    /// How a number and a time are written that this call reads, for the rows `summary` that
+    /// have another form; empty for others.
+    fn forms(&self, summary: &Summary) -> String {
+        let has = |kind| summary.problems.iter().any(|p| p.kind == kind);
+        let number = has(ProblemKind::NotANumber).then_some("a number is read as 1.5");
+        let time = has(ProblemKind::NotATime).then_some(match self.asked.text.time_unit {
+            Some(_) => "a time is read as a number, 1764547200",
+            None => "a time is read as 2026-12-27",
+        });
+        number
+            .into_iter()
+            .chain(time)
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 
     /// The ways to read the rows `summary` otherwise, by what is wrong in those shown.

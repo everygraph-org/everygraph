@@ -464,7 +464,7 @@ fn make(
         let summary = render::Input::of(
             name,
             opened.input.identity.bytes,
-            opened.input.reader.layout(),
+            (&ask.read.text, opened.input.reader.layout()),
             (sample.rows, exact),
             &opened.input.graph,
             opened.input.from,
@@ -574,7 +574,8 @@ fn make(
     };
     drop(job);
     let graph = match written {
-        Written::File(path, _) => graph::open_path(&path, Arc::clone(&run.budget), limit),
+        Written::File(path, _) => graph::open_path(&path, Arc::clone(&run.budget), limit)
+            .map_err(|e| e.once_written(&path)),
         Written::Memory(bytes) => graph::in_memory(bytes, Arc::clone(&run.budget), limit),
     }
     .map_err(Fail::begun)?;

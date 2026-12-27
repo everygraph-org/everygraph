@@ -331,6 +331,14 @@ def open(  # noqa: A001 - the approved name (docs/api-sketch.md § 3.1)
     return Graph(native, memory=memory, threads=threads, temp_dir=temp_dir, given_in="eg.open")
 
 
+def _kind(value: Any) -> str:
+    """What `value` is, as a sentence says it: `None`, `a list`, `an ndarray`."""
+    if value is None:
+        return "None"
+    kind = type(value).__name__
+    return f"{'an' if kind[0].lower() in 'aeiou' else 'a'} {kind}"
+
+
 def _keys(nodes: Node | Iterable[Node], operation: str) -> list[Any]:
     """The identifiers of a node set (`docs/api-sketch.md` § 2.2) given as identifiers."""
     if isinstance(nodes, (str, int, bytes)):
@@ -557,7 +565,10 @@ class Graph(Operations):
                 raise ValueError(f"{name}={value!r}: {what}" + (f", {within}" if within else ""))
             return number, number
         if kind == "node":
-            found = self._native.lookup([value])[0]
+            try:
+                found = self._native.lookup([value])[0]
+            except TypeError:
+                raise TypeError(f"{operation}() takes one node, not {_kind(value)}.") from None
             if found is None:
                 raise _errors.native("UnknownNode", {"node": str(value)}, operation, f"g.{operation}()",
                                      self._where())

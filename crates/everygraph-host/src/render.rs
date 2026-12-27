@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use everygraph_ingest::build::{DirectedFrom, Duplicates, GraphOptions, Report, SelfLoops};
-use everygraph_ingest::text::{Comments, IdType, Layout, TimeUnit, Times};
+use everygraph_ingest::text::{Comments, IdType, Layout, TextOptions, TimeUnit, Times};
 use serde_json::Value;
 
 use crate::message::{LastLine, Way};
@@ -55,19 +55,22 @@ pub struct Input {
     pub times: Option<Times>,
     /// The columns that are not read.
     pub ignored: Vec<String>,
+    /// That the source and the target may be other columns, by their names in the header:
+    /// nothing says that those taken are the ones.
+    pub to_choose: bool,
     /// The lines at its head that were passed over as comments.
     pub comments: Comments,
 }
 
 impl Input {
-    /// What a read of the file `name`, of `bytes`, understood: its layout, its `rows`
-    /// and whether they are exact, and the graph it makes, with where its direction came
-    /// from.
+    /// What a read of the file `name`, of `bytes`, understood as `asked`: its layout, its
+    /// `rows` and whether they are exact, and the graph it makes, with where its direction
+    /// came from.
     #[must_use]
     pub fn of(
         name: String,
         bytes: u64,
-        layout: &Layout,
+        (asked, layout): (&TextOptions, &Layout),
         rows: (u64, bool),
         graph: &GraphOptions,
         from: DirectedFrom,
@@ -114,13 +117,18 @@ impl Input {
             ("time", layout.time),
         ];
         let used: Vec<usize> = roles.iter().filter_map(|&(_, at)| at).collect();
-        let ignored = (0..layout.columns)
+        let ignored: Vec<String> = (0..layout.columns)
             .filter(|i| !used.contains(i))
             .map(|i| match layout.is_nameless(i) {
                 true => format!("{} (it has no name)", column(layout, i)),
                 false => column(layout, i),
             })
             .collect();
+        let free = |i| !used.contains(&i) && !layout.is_nameless(i);
+        let to_choose = layout.header.is_some()
+            && (asked.source.is_none() && asked.target.is_none())
+            && !layout.names_direction()
+            && (0..layout.columns).any(free);
         Self {
             name,
             bytes,
@@ -143,6 +151,7 @@ impl Input {
                 .collect(),
             times: layout.times,
             ignored,
+            to_choose,
             comments: layout.comments.clone(),
         }
     }
@@ -408,6 +417,7 @@ pub fn render(events: &[Event<'_>], surface: Surface, style: Style, width: usize
 fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, width: usize) {
     let dot = style.dot();
     let rows = match input.rows {
+        (0, _) => "no valid row".to_owned(),
         (n, true) => counted(n, "row", "rows"),
         (n, false) => format!("~{} rows", rough_count(n)),
     };
@@ -446,7 +456,8 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
         Surface::Command => command,
         Surface::Python => python,
     };
-    let times = match input.times {
+    // Without a valid row, no value has said how the times are read.
+    let times = match input.times.filter(|_| input.rows.0 > 0) {
         Some(Times::Since1970(TimeUnit::Seconds)) => " (seconds)",
         Some(Times::Since1970(TimeUnit::Milliseconds)) => " (milliseconds)",
         Some(Times::Since1970(TimeUnit::Microseconds)) => " (microseconds)",
@@ -476,6 +487,13 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
             }
             _ => lines.push(column),
         }
+    }
+    if input.to_choose {
+        let ends = option(
+            "to choose: --source NAME --target NAME",
+            "to choose: source=\"NAME\", target=\"NAME\"",
+        );
+        lines.push(ends.to_owned());
     }
     let under = format!("\n{}", " ".repeat(12));
     let _ = writeln!(out, "  {}   {}", style.dim("columns"), lines.join(&under));

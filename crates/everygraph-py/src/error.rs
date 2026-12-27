@@ -109,6 +109,19 @@ impl Fail {
         }
     }
 
+    /// The failure to open the graph file that the call has just written, `out`: a refusal for
+    /// memory says that the file is there and what opens it.
+    pub(crate) fn once_written(self, out: &Path) -> Self {
+        match self {
+            Self::Engine(f) if f.class == "InsufficientBudget" => {
+                let file = out.file_name().unwrap_or_default().to_string_lossy();
+                let line = format!("{file} is written: open it with a larger budget.");
+                Self::Engine(f).kept(Some(line))
+            }
+            other => other,
+        }
+    }
+
     pub(crate) fn into_err(self, py: Python<'_>) -> PyErr {
         match self {
             Self::Engine(f) => f.into_err(py),

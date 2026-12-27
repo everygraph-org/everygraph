@@ -349,6 +349,7 @@ fn input() -> Input {
         columns: vec![("from".to_owned(), "source"), ("to".to_owned(), "target")],
         times: Some(Times::Numbers),
         ignored: vec!["gas".to_owned(), "nonce".to_owned()],
+        to_choose: false,
         comments: Comments {
             lines: 4,
             first: Some(

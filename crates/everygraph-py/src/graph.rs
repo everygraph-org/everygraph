@@ -34,7 +34,7 @@ use everygraph_ingest::graph::Graph as Opened;
 use everygraph_ingest::ids::{IdColumnType, Key, OwnedKey};
 use everygraph_kernels::operation::{Representation, Value};
 use everygraph_kernels::result::Fact;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -284,13 +284,24 @@ impl Shared {
                 } else if let Ok(v) = key.extract::<&str>() {
                     dictionary.lookup(Key::Bytes(v.as_bytes()))
                 } else {
-                    dictionary.lookup(Key::Bytes(key.extract::<&[u8]>()?))
+                    let bytes = key.extract::<&[u8]>().map_err(|_| no_node(key))?;
+                    dictionary.lookup(Key::Bytes(bytes))
                 };
                 found
                     .map(|id| id.map(NodeId::get))
                     .map_err(|e| error::dictionary(e, self.budget.limit()).into_err(key.py()))
             })
             .collect()
+    }
+}
+
+/// The error of a `value` that is no identifier of a node.
+fn no_node(value: &Bound<'_, PyAny>) -> PyErr {
+    match value.get_type().name() {
+        Ok(kind) => PyTypeError::new_err(format!(
+            "a node is an integer, a text or bytes, not of the type {kind}"
+        )),
+        Err(e) => e,
     }
 }
 

@@ -144,8 +144,10 @@ Usage
   everygraph ingest FILE [OPTIONS]
 
 Options
-  --source COLUMN       the source column (default: from, source, or the first)
-  --target COLUMN       the target column (default: to, target, or the second)
+  --source COLUMN       the source column (default: from, source or src, else the
+                        first)
+  --target COLUMN       the target column (default: to, target or dst, else the
+                        second)
   --weight COLUMN       a weight column, stored with the edges
   --time COLUMN         a time column, stored with the edges
   --time-unit s|ms|us|ns    the unit of its numbers since 1970 (default: none,

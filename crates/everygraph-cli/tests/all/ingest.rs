@@ -587,7 +587,8 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
         // The column to leave out is the one that is wrong, and rows are left out only of a table
         // that has others.
         ("from,to,value,at\n1,2,x,1\n2,3,y,2\n", "--weight value --time at", 3,
-            "  Ways forward:\n    correct those 2 lines, then run the same command again\n    or \
+            "  Ways forward:\n    correct those 2 lines, then run the same command again\n\x20                           a number is \
+             read as 1.5\n    or \
              leave out --weight value: those rows are then valid edges\n\nNothing was written.\n"
                 .to_owned()),
         ("from,to,value,at\n1,2,3,x\n2,3,4,2\n", "--weight value --time at", 3,

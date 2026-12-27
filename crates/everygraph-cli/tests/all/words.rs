@@ -224,6 +224,83 @@ fn a_plan_says_what_the_run_says_of_its_output() {
     assert_eq!(fs::read_dir(&dir).unwrap().count(), before);
 }
 
+/// An ingest of `text` with `options`, which a dry run plans when it is `valid`: what it says.
+fn read(name: &str, text: &str, options: &[&str], valid: bool) -> String {
+    let dir = dir("words", name);
+    fs::write(dir.join("t.csv"), text).unwrap();
+    let out = run(&dir, &[&["ingest", "t.csv", "--dry-run"], options].concat());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    if valid {
+        return stdout(&out);
+    }
+    let out = run(&dir, &[&["ingest", "t.csv"], options].concat());
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    stderr(&out)
+}
+
+/// Where the names of the columns do not say which are the ends and others are left, the
+/// summary says how to choose them; not when they do, when no other is left, when one was
+/// asked for, and for a table without names. `src` and `dst` are a known pair.
+#[test]
+fn the_plan_teaches_how_to_choose_the_columns() {
+    let choose = "ignored: friend_id\n            to choose: --source NAME --target NAME\n";
+    let users = "id,user_id,friend_id\n1,2,3\n";
+    assert!(read("choose", users, &[], true).contains(choose));
+    for (n, (text, options)) in [
+        (users, &["--source", "user_id"][..]),
+        ("from,to,x\n1,2,3\n", &[]),
+        ("a,b\n1,2\n", &[]),
+        ("a,b,w\n1,2,3\n", &["--weight", "w"]),
+        ("1,2,3\n", &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let said = read(&format!("chosen-{n}"), text, options, true);
+        assert!(!said.contains("to choose"), "{said}");
+    }
+    let said = read("src-dst", "id,SRC,dst\n1,2,3\n", &[], true);
+    assert!(said.contains("directed (from the column names)"), "{said}");
+    assert!(said.contains("SRC -> source | dst -> target"), "{said}");
+}
+
+/// A number or a time in a form that is not read says the form that is; a table without a
+/// valid row does not say that it has 0 rows, nor how its times are read.
+#[test]
+fn a_number_or_a_time_in_another_form_says_the_form_that_is_read() {
+    let number = "a number is read as 1.5\n";
+    let said = read(
+        "number",
+        "from;to;w\n1;2;1,5\n2;3;1,200.00\n",
+        &["--weight", "w"],
+        false,
+    );
+    assert!(said.starts_with("t.csv | 31 B | no valid row\n"), "{said}");
+    assert!(said.contains(number), "{said}");
+    let dates = "from,to,at\n1,2,27/12/2026\n2,3,28/12/2026\n";
+    let said = read("time", dates, &["--time", "at"], false);
+    assert!(said.contains("| no valid row\n"), "{said}");
+    assert!(said.contains(" at -> time\n"), "{said}");
+    assert!(said.contains("a time is read as 2026-12-27\n"), "{said}");
+    let options = ["--time", "at", "--time-unit", "s"];
+    let said = read("time-unit", dates, &options, false);
+    assert!(
+        said.contains("a time is read as a number, 1764547200\n"),
+        "{said}"
+    );
+    // One valid row is enough to say both.
+    let said = read(
+        "one-row",
+        "from,to,at\n1,2,7\n2,3,x\n",
+        &["--time", "at"],
+        false,
+    );
+    assert!(
+        said.contains("| 1 row\n") && said.contains("(whole numbers"),
+        "{said}"
+    );
+}
+
 /// A budget that does not hold the process is refused with one that works: the command
 /// with it, as typed, opens a small graph and ends well.
 #[test]

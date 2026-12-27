@@ -160,9 +160,10 @@ impl IngestPlan {
             self_loops: args.self_loops,
             duplicates: args.duplicates,
         };
-        let rows = (self.sample.0.rows, self.sample.1);
         let bytes = reader.source().len();
-        let input = Input::of(name, bytes, reader.layout(), rows, &graph, self.directed.1);
+        let layout = (&args.asked().text, reader.layout());
+        let rows = (self.sample.0.rows, self.sample.1);
+        let input = Input::of(name, bytes, layout, rows, &graph, self.directed.1);
         let document = self.document(args, reader);
         let mut events = vec![Event::Input(&input)];
         if block {
