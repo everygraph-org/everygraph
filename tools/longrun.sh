@@ -31,9 +31,9 @@
 #                              (release), as many at once as the half has CPUs
 #
 # Each job holds the class `long` (scripts inside it do not take it again) and runs under
-# systemd-run with MemoryMax=$EVERYGRAPH_LONGRUN_MEMORY (default 24G) and MemorySwapMax=0,
-# and at most $EVERYGRAPH_LONGRUN_TIMEOUT seconds (default 43200). Each ends with one line
-# of results.txt:
+# tools/bound.sh with a limit of $EVERYGRAPH_LONGRUN_MEMORY (default 24G), and at most
+# $EVERYGRAPH_LONGRUN_TIMEOUT seconds (default 43200). Each ends with one line of
+# results.txt:
 #
 #   DATE COMMIT JOB...: ok|failed|empty EVIDENCE exit=N wall=Ns log=PATH
 #
@@ -222,11 +222,11 @@ case ${1:-} in
       mark=$dir/tmp/start; touch "$mark"
       # SIGINT back to its default: a runner started in the background ignores it, and the
       # Python package's Ctrl-C tests then fail.
-      # OOMPolicy=continue: a mutant or a test that the kernel kills for memory is one
-      # result of the job; the default policy stops the whole scope, the job included.
-      (EVERYGRAPH_LOCK_HELD=long systemd-run --user --scope -q \
-        -p MemoryMax="${EVERYGRAPH_LONGRUN_MEMORY:-24G}" -p MemorySwapMax=0 -p OOMPolicy=continue \
-        env --default-signal=INT timeout -k 60 "${EVERYGRAPH_LONGRUN_TIMEOUT:-43200}" "$root/tools/longrun.sh" job "$wt" "${words[@]}") \
+      # A mutant or a test that the kernel kills for memory is one result of the job, which
+      # goes on. Without the shared compile cache: its server is on the lanes' half of the
+      # cores, and the build of a mutant is of no use to anyone else.
+      (EVERYGRAPH_LOCK_HELD=long "$root/tools/bound.sh" --first "${EVERYGRAPH_LONGRUN_MEMORY:-24G}" \
+        env --default-signal=INT -u RUSTC_WRAPPER timeout -k 60 "${EVERYGRAPH_LONGRUN_TIMEOUT:-43200}" "$root/tools/longrun.sh" job "$wt" "${words[@]}") \
         8>&- 9>&- </dev/null >"$log" 2>&1 || status=$?
       [ "$host_lock_taken" = 0 ] || exec 8>&-
       if [ "${words[0]}" = fuzz ]; then
