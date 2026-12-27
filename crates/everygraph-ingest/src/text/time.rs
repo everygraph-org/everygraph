@@ -74,11 +74,20 @@ pub(super) fn is_truncated(b: &[u8], times: Times) -> bool {
     })
 }
 
-/// A floating-point time of `unit`: that of the shortest number that reads as `value`, in 32
-/// or in 64 bits as it is, which is what a text has for it, and whether a digit of it is
-/// dropped. `None` when it is too far from 1970, or no number.
-pub(crate) fn of_float(value: impl Display, unit: TimeUnit) -> Option<(i64, bool)> {
-    let text = value.to_string();
+/// A floating-point time of `unit`, and whether a digit of it is dropped: a whole number is
+/// itself, and one with a fraction is the shortest decimal number that reads as `value`, in 32
+/// or in 64 bits as it is, which is what a text has for it. `None` when it is too far from
+/// 1970, or no number.
+pub(crate) fn of_float(
+    value: impl Display + Into<f64> + Copy,
+    unit: TimeUnit,
+) -> Option<(i64, bool)> {
+    let exact: f64 = value.into();
+    let text = if exact.fract() == 0.0 {
+        format!("{exact:.0}")
+    } else {
+        value.to_string()
+    };
     let time = since_1970(number(text.as_bytes())?, unit).ok()?;
     Some((time, is_truncated(text.as_bytes(), Times::Since1970(unit))))
 }

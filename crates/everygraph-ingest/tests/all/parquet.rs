@@ -1318,8 +1318,8 @@ fn a_column_of_another_role_is_no_end() {
     assert_eq!(ends(&["a", "b", "c"], &options), found);
 }
 
-/// A floating-point time, of 32 or of 64 bits, is the number that a text writes for it, in
-/// each unit, and as many
+/// A floating-point time, of 32 or of 64 bits, is the number that a text writes for it, a
+/// whole one with all its digits, in each unit, and as many
 /// of them lose a digit.
 #[test]
 fn a_time_of_a_float_is_the_one_of_its_text() {
@@ -1343,9 +1343,16 @@ fn a_time_of_a_float_is_the_one_of_its_text() {
         })
         .collect();
     values.extend([0.0, -0.0, 0.1, 1e-9, -1e-300, 1e15, 9e12, 1.5, 1e-7]);
-    // Of 32 bits, those and 0.0, 0.1, … 99.9.
+    // Whole numbers above 2^53, whose shortest decimal is another number.
+    values.extend([
+        9_007_199_254_740_994.0,
+        1_764_547_200_123_456_768.0,
+        -7.3e17,
+    ]);
+    // Of 32 bits, those, 0.0, 0.1, … 99.9, and whole numbers above 2^24.
     let singles: Vec<f32> = (0..1000_u16)
         .map(|tenths| f32::from(tenths) / 10.0)
+        .chain([1_764_547_328.0, 16_777_218.0, -33_554_436.0])
         .chain(values.iter().map(|v| v.to_string().parse::<f32>().unwrap()))
         .collect();
     let table = |of_type: &str, times: Values, rows: usize| {
@@ -1355,17 +1362,24 @@ fn a_time_of_a_float_is_the_one_of_its_text() {
         let ids = || Values::Int64(vec![1; rows]);
         columns(&schema, &[ids(), ids(), times])
     };
-    let csv = |value: String| format!("1,1,{value}\n");
+    // A whole number is written with all its digits, as it is.
+    let csv = |exact: f64, shortest: String| match exact.fract() == 0.0 {
+        true => format!("1,1,{exact:.0}\n"),
+        false => format!("1,1,{shortest}\n"),
+    };
     for (table, csv) in [
         (
             table("float", Values::Float(singles.clone()), singles.len()),
-            singles.iter().map(|v| csv(v.to_string())).collect(),
+            singles
+                .iter()
+                .map(|&v| csv(v.into(), v.to_string()))
+                .collect(),
         ),
         (
             table("double", Values::Double(values.clone()), values.len()),
             values
                 .iter()
-                .map(|v| csv(v.to_string()))
+                .map(|&v| csv(v, v.to_string()))
                 .collect::<String>(),
         ),
     ] {
