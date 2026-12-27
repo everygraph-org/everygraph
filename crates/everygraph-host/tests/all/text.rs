@@ -270,7 +270,7 @@ fn the_phase_line_of_every_operation_fits_80_columns() {
                     FactType::Bool => Fact::Bool(true),
                 })
                 .collect();
-            let detail = phase_detail(listed.facts.iter().zip(facts), " · ");
+            let detail = phase_detail(listed.facts.iter().zip(facts), None, " · ");
             let line = format!(
                 "  {:<13}{}  {detail:<32}  {:>11}",
                 listed.entry.name,
@@ -313,14 +313,21 @@ fn every_operation_that_declares_converged_says_when_it_did_not() {
             })
         };
         for n in [0, 1, 100, u64::from(u32::MAX), u64::MAX] {
-            let detail = phase_detail(run(false, n), " · ");
+            let tol = Some(1e-6);
+            let detail = phase_detail(run(false, n), tol, " · ");
             assert_eq!(
                 detail.contains("not converged"),
                 declares(listed),
                 "{detail}"
             );
             assert!(detail.chars().count() <= PHASE_DETAIL, "{detail}");
-            assert!(!phase_detail(run(true, n), " · ").contains("converged"));
+            assert!(!phase_detail(run(true, n), tol, " · ").contains("converged"));
+            // A tolerance of 0 asks for a number of iterations.
+            let detail = phase_detail(run(false, n), Some(0.0), " · ");
+            assert!(!detail.contains("converged"), "{detail}");
+            assert!(detail.chars().count() <= PHASE_DETAIL, "{detail}");
+            // The words go where the count needs the room.
+            assert_eq!(detail.contains("as asked"), n <= 100 && declares(listed));
         }
         for surface in [Surface::Command, Surface::Python] {
             // One that has no default call has nodes to give, and no `converged`.
@@ -361,8 +368,6 @@ fn the_ways_to_go_further_follow_the_call() {
         (3, 1e-6, &["--max-iter 100", "--tol 0.00001"]),
         (200, 3e-9, &["--max-iter 2000", "--tol 0.000001"]),
         (u32::MAX, 0.5, &["--tol 5"]),
-        // No number of iterations is enough for a tolerance of 0.
-        (50, 0.0, &["--tol 0.000001"]),
     ] {
         let given = [
             ("max_iter", Value::Count(max_iter)),
@@ -377,6 +382,12 @@ fn the_ways_to_go_further_follow_the_call() {
         assert_eq!(warning.headline, "pagerank: not converged.");
         let said: Vec<&str> = warning.ways.iter().map(|w| w.command.as_str()).collect();
         assert_eq!(said, ways, "{max_iter} {tol}");
+    }
+    // A tolerance of 0 asks for a number of iterations: they ran, and nothing is wrong.
+    let call = everygraph_engine::call("pagerank", [("tol", Value::Real(0.0))]).unwrap();
+    let spec = FactSpec::new("converged", FactType::Bool, "");
+    for surface in [Surface::Command, Surface::Python] {
+        assert!(not_converged(surface, &call, [(&spec, Fact::Bool(false))]).is_none());
     }
 }
 
@@ -413,7 +424,7 @@ fn communities_say_their_modularity_and_what_fits_their_phase_line() {
         (5, 0.4, "5 communities · modularity 0.400"),
     ] {
         assert_eq!(
-            phase_detail(facts(communities, modularity, 3), " · "),
+            phase_detail(facts(communities, modularity, 3), None, " · "),
             detail
         );
     }

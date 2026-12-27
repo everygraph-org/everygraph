@@ -313,7 +313,8 @@ impl Info<'_> {
             let mut facts = vec![size(r.bytes)];
             // The first fact the entry phrases: a line holds 80 columns (W-4).
             let declared = self::facts(r).0;
-            let said = phrases(declared.iter().map(|(spec, fact)| (spec, *fact)));
+            let tol = p.parameters.get("tol").and_then(|tol| tol.parse().ok());
+            let said = phrases(declared.iter().map(|(spec, fact)| (spec, *fact)), tol);
             facts.extend(said.into_iter().next());
             facts.extend(seconds(p.started, p.finished).map(duration));
             if let Some(finished) = p.finished {

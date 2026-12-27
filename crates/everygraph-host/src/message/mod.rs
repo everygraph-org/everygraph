@@ -22,7 +22,7 @@ pub use engine::{
 };
 pub use input::{
     busy, corrupt, internal, invalid_input, not_converged, output_exists, over_input, parquet,
-    unkept, unknown_node,
+    tolerance, unkept, unknown_node,
 };
 pub use memory::{
     Reserve, Shortfall, below_reserve, budget, budget_above_machine, default_zero, memory_note,

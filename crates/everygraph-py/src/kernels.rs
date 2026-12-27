@@ -305,7 +305,7 @@ fn failure(
 fn computed(op: &Call, output: Table, memory: &Memory) -> Result<Computed, RunError> {
     let rows = (output.schema().domain != Domain::Nodes).then(|| output.rows());
     let facts = output.facts().map(|(f, v)| (f.name, v)).collect();
-    let detail = everygraph_host::text::phase_detail(output.facts(), " · ");
+    let detail = everygraph_host::text::phase_detail(output.facts(), message::tolerance(op), " · ");
     let unconverged = message::not_converged(Surface::Python, op, output.facts());
     let run = run::run_json(&output.run).to_string();
     let mut columns = Vec::new();

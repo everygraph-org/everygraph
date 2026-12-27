@@ -697,20 +697,32 @@ pub fn unkept(surface: Surface, file: &str, why: &str) -> (String, &'static str)
     }
 }
 
-/// The warning of a result of `op` whose `facts` say that it did not converge, else `None`:
-/// what that means, and the options that go further, each with a value for this call. On the
-/// command line it is the headline, why and the ways; in Python the headline says all of it,
-/// on one line (`docs/ux-contract.md` § 6.2).
+/// The tolerance of `op`, when it has one: with 0 it runs all the iterations it was given.
+#[must_use]
+pub fn tolerance(op: &Call) -> Option<f64> {
+    match op.args().value("tol") {
+        Some(&Arg::Real(tol)) => Some(tol),
+        _ => None,
+    }
+}
+
+/// The warning of a result of `op` whose `facts` say that it did not converge, else `None`,
+/// also for a tolerance of 0, which asks for a number of iterations and no more. It says
+/// what that means, and the options that go further, each with a value for this call. On
+/// the command line it is the headline, why and the ways; in Python the headline says all
+/// of it, on one line (`docs/ux-contract.md` § 6.2).
 pub fn not_converged<'a>(
     surface: Surface,
     op: &Call,
     facts: impl IntoIterator<Item = (&'a FactSpec, Fact)>,
 ) -> Option<Message> {
-    let facts: Vec<_> = facts.into_iter().collect();
-    if !text::not_converged(facts.iter().copied()) {
+    let tol = tolerance(op);
+    if tol == Some(0.0) {
         return None;
     }
-    let ran = phrases(facts).into_iter().next()?;
+    let facts: Vec<_> = facts.into_iter().collect();
+    text::unsettled(facts.iter().copied(), tol)?;
+    let ran = phrases(facts, tol).into_iter().next()?;
     // What the call has, and the default.
     let given = |name: &str| {
         let param = op.entry().params.iter().find(|p| p.name == name)?;
@@ -724,13 +736,11 @@ pub fn not_converged<'a>(
         Some((&Arg::Count(n), Literal::Count(default))) => Some((n, default)),
         _ => None,
     };
-    let (tol_name, max_iter_name) = match surface {
-        Surface::Command => ("--tol", "--max-iter"),
-        Surface::Python => ("tol", "max_iter"),
+    let tol_name = match surface {
+        Surface::Command => "--tol",
+        Surface::Python => "tol",
     };
-    let endless = tol.is_some_and(|(tol, _)| tol <= 0.0);
     let why = match tol {
-        Some(_) if endless => format!("With {tol_name} 0 it always runs until {max_iter_name}."),
         Some((tol, _)) => format!(
             "The last iteration still changed the values by {tol_name} ({tol}) or more: they \
              are not the final ones."
@@ -739,7 +749,7 @@ pub fn not_converged<'a>(
     };
     // Ten times what the call has, and no less than the default.
     let mut ways = Vec::new();
-    if let Some((n, default)) = max_iter.filter(|&(n, _)| !endless && n < u32::MAX) {
+    if let Some((n, default)) = max_iter.filter(|&(n, _)| n < u32::MAX) {
         let more = n.saturating_mul(10).max(default);
         ways.push(Way::new(
             &format!("--max-iter {more}"),

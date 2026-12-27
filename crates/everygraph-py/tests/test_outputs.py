@@ -89,3 +89,17 @@ def test_the_line_of_a_run_that_did_not_converge_says_so(table: pathlib.Path, ca
         g.pagerank(damping=1.0, progress=False)
         g.pagerank(damping=1.0)
     assert "100 iterations, not converged" in capfd.readouterr().err
+
+
+def test_a_run_of_a_given_number_of_iterations_does_not_warn(table: pathlib.Path, capfd) -> None:
+    """A tolerance of 0 asks for a number of iterations: they ran as asked, computed or
+    kept, so nothing warns and the table says nothing; `meta` keeps the fact."""
+    g = eg.read(table, out=table.parent / "s.eg", progress=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", eg.ConvergenceWarning)
+        for tol in (0, 0.0):
+            ranks = g.pagerank(tol=tol, max_iter=7)
+            assert ranks.meta["converged"] is False
+            assert "converged" not in repr(ranks)
+    said = capfd.readouterr().err
+    assert "7 iterations, as asked" in said and "converged" not in said

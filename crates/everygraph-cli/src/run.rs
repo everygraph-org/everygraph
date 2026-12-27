@@ -140,9 +140,10 @@ pub(crate) fn main(args: &Args) -> u8 {
     execute(args, &machine).unwrap_or_else(|failure| failure.report(args.common.json))
 }
 
-/// The detail of the line of a phase that made `output`.
-fn phase_detail(output: &Table) -> String {
-    everygraph_host::text::phase_detail(output.facts(), crate::render::stderr().dot())
+/// The detail of the line of a phase of `op` that made `output`.
+fn phase_detail(op: &Call, output: &Table) -> String {
+    let dot = crate::render::stderr().dot();
+    everygraph_host::text::phase_detail(output.facts(), message::tolerance(op), dot)
 }
 
 /// The call of `args` on `machine`: [`main`], with the machine as an argument. A signal
@@ -448,11 +449,11 @@ fn carry_out(
         .map_err(|e| kernel_failure(e, op, &args.graph, (plan.budget(), limits.1), Some(plan)))?;
     let mut stored_in = None;
     if cached {
-        lines.kept(name, &phase_detail(&output));
+        lines.kept(name, &phase_detail(op, &output));
         stored_in = Some(args.graph.display().to_string());
     } else {
         output.run.measured(&grant.budget().report(), &untracked);
-        lines.done(name, &phase_detail(&output));
+        lines.done(name, &phase_detail(op, &output));
         if plan.stored() {
             // A signal waits until the result is whole in the file, or not in it.
             lock(&at.at).stage = Stage::Keep;

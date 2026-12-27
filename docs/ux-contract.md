@@ -3438,7 +3438,8 @@ full result: three.eg · export with --out pagerank.parquet
 ```
 
 The values of the ways follow the call: ten times what it had, and no less than the
-default. With `--tol 0` a run always reaches its limit, and only `--tol` is offered.
+default. A tolerance of 0 asks for a number of iterations and no more: every line says
+`100 iterations, as asked`, nothing warns, and the document keeps `"converged": false`.
 
 - **M-13** A result that did not converge is a success: exit status 0, `"converged":
   false` in the `meta` of the JSON document. In Python it is `warnings.warn(text,

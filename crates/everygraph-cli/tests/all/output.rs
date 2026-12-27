@@ -332,7 +332,6 @@ fn a_result_that_did_not_converge_says_so() {
         ways(&["--max-iter", "3"]),
         ["--max-iter 100", "--tol 0.00001"]
     );
-    assert_eq!(ways(&["--max-iter", "5", "--tol", "0"]), ["--tol 0.000001"]);
     // One that converged has no warning.
     let settled = ok(&dir, &["run", "pagerank", "s.eg"]);
     assert_eq!(stderr(&settled), "");
@@ -342,4 +341,23 @@ fn a_result_that_did_not_converge_says_so() {
         kept.iter().any(|r| r["facts"]["converged"] == true),
         "{info}"
     );
+}
+
+/// A tolerance of 0 asks for a number of iterations, as a comparison of engines does: the
+/// run, the kept result and `info` say that they ran as asked, and nothing warns; the
+/// document keeps the fact.
+#[test]
+fn a_run_of_a_given_number_of_iterations_does_not_warn() {
+    let dir = graph("as-asked");
+    let run = ["run", "pagerank", "g.eg", "--tol", "0", "--max-iter", "7"];
+    let first = ok(&dir, &[&run[..], &["--json"]].concat());
+    assert_eq!(stderr(&first), "");
+    assert_eq!(document(&first)["meta"]["converged"], false);
+    // Read from the file, and by a phase line that is always printed.
+    let kept = stderr(&ok(&dir, &run));
+    assert!(kept.contains("7 iterations, as asked"), "{kept}");
+    assert_eq!(kept.lines().count(), 1, "{kept}");
+    let info = stdout(&ok(&dir, &["info", "g.eg"]));
+    assert!(info.contains("7 iterations, as asked"), "{info}");
+    assert!(!(kept + &info).contains("converged"));
 }
