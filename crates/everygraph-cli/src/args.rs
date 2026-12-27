@@ -12,7 +12,8 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::error::{ContextKind, ErrorKind};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
+use everygraph_engine::nearest::nearest;
 use everygraph_engine::planner::Origin;
 use everygraph_host::message::MEMORY_VARIABLE;
 
@@ -252,6 +253,42 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Result<Command, u8>, Failure> {
     }
 }
 
+/// An option of `command`, such as `run pagerank`, that `option` is near to.
+fn near_option(option: &str, command: &str) -> Option<String> {
+    let mut everygraph = Everygraph::command();
+    everygraph.build();
+    let words = command.split_whitespace();
+    let of = words.fold(&everygraph, |of, word| {
+        of.find_subcommand(word).unwrap_or(of)
+    });
+    let options = of.get_arguments().filter(|a| !a.is_hide_set());
+    let near = nearest(
+        option.strip_prefix("--")?,
+        options.filter_map(clap::Arg::get_long),
+    )?;
+    Some(format!("--{near}"))
+}
+
+/// A command that `word` is near to; an algorithm has the whole command that runs it.
+fn near_command(word: &str, algorithms: &[&str]) -> Option<String> {
+    let everygraph = Everygraph::command();
+    let commands = everygraph.get_subcommands().map(clap::Command::get_name);
+    let near = nearest(word, commands.chain(algorithms.iter().copied()))?;
+    Some(if algorithms.contains(&near) {
+        format!("everygraph run {near}")
+    } else {
+        near.to_owned()
+    })
+}
+
+/// The sentence of a name that does not exist, with the one it may have been meant to be.
+fn unknown(kind: &str, name: &str, near: Option<String>) -> String {
+    near.map_or_else(
+        || format!("Unknown {kind} {name}."),
+        |near| format!("Unknown {kind} {name}: did you mean {near}?"),
+    )
+}
+
 /// The usage error of a `clap` error, in the words of the contract.
 fn from_clap(e: &clap::Error, args: &[OsString]) -> Failure {
     // The words from the command on: the options of `everygraph` itself come first.
@@ -286,21 +323,20 @@ fn from_clap(e: &clap::Error, args: &[OsString]) -> Failure {
         &command
     };
     let what = match e.kind() {
-        ErrorKind::UnknownArgument if arg.starts_with('-') => format!("Unknown option {option}."),
+        ErrorKind::UnknownArgument if arg.starts_with('-') => {
+            unknown("option", &option, near_option(&option, &command))
+        }
         ErrorKind::UnknownArgument => {
             format!("{name} takes no {arg}; it is one argument too many.")
         }
         ErrorKind::InvalidSubcommand if verb.is_some() => {
-            format!(
-                "Unknown algorithm {}.",
-                context(ContextKind::InvalidSubcommand)
-            )
+            let asked = context(ContextKind::InvalidSubcommand);
+            let near = nearest(&asked, names.iter().copied()).map(str::to_owned);
+            unknown("algorithm", &asked, near)
         }
         ErrorKind::InvalidSubcommand => {
-            format!(
-                "Unknown command {}.",
-                context(ContextKind::InvalidSubcommand)
-            )
+            let asked = context(ContextKind::InvalidSubcommand);
+            unknown("command", &asked, near_command(&asked, &names))
         }
         ErrorKind::InvalidValue if value.is_empty() => format!("{option} needs a value."),
         ErrorKind::InvalidValue => {
@@ -366,8 +402,27 @@ mod tests {
     #[test]
     fn errors_are_said_in_the_words_of_the_contract() {
         let cases: &[(&[&str], &str)] = &[
-            (&["verify", "--deeep", "a.eg"], "Unknown option --deeep."),
+            (
+                &["verify", "--deeep", "a.eg"],
+                "Unknown option --deeep: did you mean --deep?",
+            ),
+            (
+                &["run", "pagerank", "g.eg", "--tpo=3"],
+                "Unknown option --tpo: did you mean --top?",
+            ),
             (&["frobnicate"], "Unknown command frobnicate."),
+            (
+                &["pagerank", "g.eg"],
+                "Unknown command pagerank: did you mean everygraph run pagerank?",
+            ),
+            (
+                &["ingset", "a.txt"],
+                "Unknown command ingset: did you mean ingest?",
+            ),
+            (
+                &["run", "pagernk", "g.eg"],
+                "Unknown algorithm pagernk: did you mean pagerank?",
+            ),
             (
                 &["run", "frobnicate", "g.eg"],
                 "Unknown algorithm frobnicate.",

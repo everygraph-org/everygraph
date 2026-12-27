@@ -294,6 +294,13 @@ pub(crate) fn unkept(file: &str, why: &str) -> (String, &'static str) {
     catalogue::unkept(Surface::Python, file, why)
 }
 
+/// The one of `names` that `asked` was meant to be, if one is near.
+#[pyfunction]
+pub(crate) fn nearest(asked: &str, names: Vec<String>) -> Option<String> {
+    let near = everygraph_engine::nearest::nearest(asked, names.iter().map(String::as_str));
+    near.map(str::to_owned)
+}
+
 /// The budget that one of `bytes` is on a machine of `total`, or `None` above it (P-16).
 #[pyfunction]
 pub(crate) fn budget_on_machine(bytes: u64, total: u64) -> Option<u64> {

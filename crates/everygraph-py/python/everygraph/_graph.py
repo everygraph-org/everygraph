@@ -150,7 +150,9 @@ def _progress_arg(progress: ProgressArg) -> ProgressArg:
 def _choice(name: str, value: str, options: tuple[str, ...]) -> str:
     if value not in options:
         words = " or ".join(repr(o) for o in options)
-        raise ValueError(f"{name} takes {words}, not {value!r}")
+        near = _native.nearest(value, options) if isinstance(value, str) else None
+        meant = f": did you mean {near!r}?" if near else ""
+        raise ValueError(f"{name} takes {words}, not {value!r}{meant}")
     return value
 
 
