@@ -1313,7 +1313,7 @@ fn a_row_left_out_makes_no_node() {
 /// `ids` of every column of integers was `integer`) for none.
 #[test]
 fn the_parameters_name_each_rule_that_makes_another_graph() {
-    use everygraph_ingest::text::{IdType::*, OnInvalid, TimeUnit::*};
+    use everygraph_ingest::text::{Header, IdType::*, OnInvalid, TimeUnit::*};
     let base = TextOptions {
         time: Some("3".into()),
         on_invalid: OnInvalid::Skip,
@@ -1355,6 +1355,33 @@ fn the_parameters_name_each_rule_that_makes_another_graph() {
     assert_ne!(of_text(b"1,2,3\n", found), of_text(b"1,2,3\n", asked));
     // Without a comment to pass over, comments or none is the same graph.
     assert_eq!(of_text(b"1,2,3\n", found), of_text(b"1,2,3\n", &options[8]));
+    // Of two columns with one name, each is another graph in each role; however a column is
+    // asked for, it is the same one.
+    let column = |role: usize, asked: &str| {
+        let mut options = TextOptions::default();
+        let TextOptions {
+            source,
+            target,
+            weight,
+            time,
+            ..
+        } = &mut options;
+        *[source, target, weight, time][role] = Some(asked.to_owned());
+        of_text(b"a,b,c,c\nx,y,1,2\n", &options)
+    };
+    for role in 0..4 {
+        assert_ne!(column(role, "3"), column(role, "4"), "{role}");
+        assert_eq!(column(role, "3"), column(role, "c"), "{role}");
+    }
+    // Names of a header are not the positions of a text without one.
+    let words = |header| {
+        let options = TextOptions {
+            header,
+            ..TextOptions::default()
+        };
+        of_text(b"column 1,column 2\nx,y\n", &options)
+    };
+    assert_ne!(words(Header::Present), words(Header::Absent));
 }
 
 /// Direction from the caller, else from a comment, else from the column names, else

@@ -796,7 +796,7 @@ where
 }
 
 /// The keys of [`parameters`].
-pub(crate) const PARAMETERS: [&str; 12] = [
+pub(crate) const PARAMETERS: [&str; 14] = [
     "directed",
     "self_loops",
     "duplicates",
@@ -805,6 +805,8 @@ pub(crate) const PARAMETERS: [&str; 12] = [
     "target",
     "weight",
     "time",
+    "header",
+    "positions",
     "time_unit",
     "comments",
     "skip_invalid",

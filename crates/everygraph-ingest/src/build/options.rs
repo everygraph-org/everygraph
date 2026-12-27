@@ -103,8 +103,8 @@ impl BuildOptions {
 /// The parameters that a build of the text read as `layout` with `graph` records in its
 /// provenance, before what the build itself finds (graph order, isolated nodes): the
 /// direction, self-loops, duplicates, the identifier type, the source and target
-/// columns, the weight and time columns when there are and how the times are read, and the
-/// rules that change which rows and identifiers there are: comments passed over, invalid
+/// columns, the weight and time columns when there are, whether these are names of a
+/// header and the positions of the four, since two columns may have one name, how the times are read, and the rules that change which rows and identifiers there are: comments passed over, invalid
 /// rows skipped, and zeros at the start of an integer dropped. Two builds with the same
 /// parameters from the same input make the same graph, so a file whose provenance holds
 /// these is the cache of that build (`docs/api-sketch.md` § 2.7).
@@ -125,6 +125,13 @@ pub fn parameters(graph: &GraphOptions, layout: &TextLayout) -> BTreeMap<String,
         Times::Since1970(unit) => unit.name(),
     });
     let name = |at: Option<usize>| at.map(|at| layout.column_name(at));
+    let read = [
+        Some(layout.source),
+        Some(layout.target),
+        layout.weight,
+        layout.time,
+    ];
+    let positions = read.map(|at| at.map_or_else(|| "-".to_owned(), |at| (at + 1).to_string()));
     let values = [
         Some(graph.directed.to_string()),
         Some(self_loops.into()),
@@ -135,6 +142,8 @@ pub fn parameters(graph: &GraphOptions, layout: &TextLayout) -> BTreeMap<String,
         name(Some(layout.target)),
         name(layout.weight),
         name(layout.time),
+        Some(layout.header.is_some().to_string()),
+        Some(positions.join(",")),
         times.map(str::to_owned),
         Some((layout.comments.lines > 0).to_string()),
         Some((layout.on_invalid == OnInvalid::Skip).to_string()),
