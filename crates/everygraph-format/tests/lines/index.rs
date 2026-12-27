@@ -17,6 +17,7 @@ use everygraph_io::faults::{FaultPlan, Faulty};
 
 use super::support::MIRI;
 use super::{decoded, encoded, id, rising};
+use everygraph_oracle::ix;
 
 const EVENTS: u32 = 1 << 1;
 
@@ -168,12 +169,19 @@ fn hostile_headers_are_refused() {
     assert!(matches!(e, FormatError::Length { .. }), "{e:?}");
 }
 
-/// Each rule of a line, broken in the first line and in the second: the refusal names the nodes
-/// of the line and the rule.
+/// Each rule of a line, broken in the first line and in the second: the refusal names the rule
+/// and the nodes of the line, with those of the line beside it that the rule compares it with.
 #[test]
 fn hostile_lines_are_refused_by_name() {
-    let case = |l: usize, what: &'static str, change: &dyn Fn(&mut Raw)| {
-        let (first, end) = [(0, 48), (48, 50)][l];
+    let (items, place, entries) = (
+        "the items in the table",
+        "the place in the data",
+        "the entries",
+    );
+    let case = |l: u32, what: &'static str, change: &dyn Fn(&mut Raw)| {
+        let first = if what == place { 0 } else { 48 * l };
+        let with_next = what == items || what == entries;
+        let end = if l == 1 || with_next { 50 } else { 48 };
         let e = refused(&Raw::with(change));
         assert_eq!(e, FormatError::Nodes { first, end, what });
         let text = e.to_string();
@@ -186,7 +194,6 @@ fn hostile_lines_are_refused_by_name() {
         case(0, "a node byte", &|r| r.lines[0].codes[1] = code);
         case(1, "a node byte", &|r| r.lines[1].codes[1] = code);
     }
-    let items = "the items in the table";
     case(0, items, &|r| r.lines[1].first = 1);
     case(0, items, &|r| r.lines[1].first = 3);
     case(0, items, &|r| r.lines[1].first = u32::MAX);
@@ -194,6 +201,10 @@ fn hostile_lines_are_refused_by_name() {
     case(0, items, &|r| r.lines[0].codes.push(0x80));
     case(0, items, &|r| r.lines[0].codes[0] = 0);
     case(1, items, &|r| r.lines[1].codes[1] = 0x80);
+    // More long lists than the whole table has items, with a next line that agrees.
+    case(0, items, &|r| {
+        (r.lines[0].codes, r.lines[1].first) = (vec![0x80; 5], 5);
+    });
     let degree = "the degree of a long list";
     case(0, degree, &|r| r.items[0][0].0 = 15);
     case(0, degree, &|r| r.items[0][1].0 = 31);
@@ -205,29 +216,20 @@ fn hostile_lines_are_refused_by_name() {
     case(0, length, &|r| r.items[0][0].1 = 22 + 69);
     case(0, length, &|r| r.items[0][0].1 = 21);
     case(1, length, &|r| r.items[1][0].1 = 19);
-    let place = "the place in the data";
     case(0, place, &|r| r.lines[0].place = 43);
     case(0, place, &|r| r.items[0][0].1 = 43);
     case(1, place, &|r| r.lines[1].place = 63);
     case(1, place, &|r| r.lines[1].place = 19);
     // A width more: the lists of the line before end later.
     case(1, place, &|r| r.lines[0].codes[1] |= 1);
-    let entries = "the entries";
     case(0, entries, &|r| r.lines[1].entries = 34);
     case(0, entries, &|r| r.lines[0].codes[1] = 3 << 2 | 1);
     case(1, entries, &|r| r.lines[1].codes[1] = 2 << 2);
     // Bit 47 of word 1: items of four units, where the line has them of one.
     let mut wide = good().bytes();
     wide[64 + 8 + 5] |= 0x80;
-    let what = items;
-    assert_eq!(
-        refused(&wide),
-        FormatError::Nodes {
-            first: 0,
-            end: 48,
-            what
-        }
-    );
+    let (first, end, what) = (0, 50, items);
+    assert_eq!(refused(&wide), FormatError::Nodes { first, end, what });
     // Two broken lines: the first is named.
     case(0, "a node byte", &|r| {
         (r.lines[0].codes[1], r.lines[1].codes[1]) = (1, 1);
@@ -247,18 +249,50 @@ fn hostile_ends_are_refused() {
     refused(last, &|r| r.lines[2].first = 2);
     refused(last, &|r| r.lines[2].wide = true);
     refused(last, &|r| r.lines[2].codes = vec![4]);
-    refused("the lists do not end where the data does", &|r| {
+    let refused = |(first, end): (u32, u32), what: &'static str, change: &dyn Fn(&mut Raw)| {
+        let e = self::refused(&Raw::with(change));
+        assert_eq!(e, FormatError::Nodes { first, end, what });
+    };
+    let what = "the lists do not end where the data does";
+    refused((48, 50), what, &|r| {
         (r.data_bytes, r.lines[2].place) = (66, 66);
     });
+    // The width of the last list.
+    refused((48, 50), what, &|r| r.lines[1].codes[1] |= 1);
     let start = "the first line does not start at 0";
-    refused(start, &|r| r.lines[0].entries = 1);
-    refused(start, &|r| r.lines[0].first = 1);
+    refused((0, 48), start, &|r| r.lines[0].entries = 1);
+    refused((0, 48), start, &|r| r.lines[0].first = 1);
     let past = "a node byte past the last node";
-    refused(past, &|r| r.lines[1].codes.push(4));
-    refused(past, &|r| {
+    refused((48, 50), past, &|r| r.lines[1].codes.push(4));
+    refused((48, 50), past, &|r| {
         r.lines[1].codes.resize(47, 0);
         r.lines[1].codes.push(1);
     });
+}
+
+/// An index is checked 2,048 lines a task: one of 2,050 lines opens, and a damaged line on either
+/// side of the cut is named, with the one after it.
+#[test]
+#[cfg_attr(miri, ignore = "an index of 2,050 lines")]
+fn an_index_of_many_lines_is_checked_in_parts() {
+    let n = 2050 * 48 - 5;
+    let lists: Vec<_> = (0..n)
+        .map(|v| rising([1, 0, 16, 3][ix(v % 4)], v, 1))
+        .collect();
+    let index = encoded(&lists).index;
+    assert_eq!(AdjacencyIndex::parse(index.as_bytes()).as_ref(), Ok(&index));
+    for l in [0, 2046, 2047, 2048, 2049] {
+        // Two bytes for the entry of the first node of the line.
+        let mut damaged = index.as_bytes().to_vec();
+        damaged[64 * (ix(l) + 1) + 16] |= 1;
+        let what = if l == 2049 {
+            "the lists do not end where the data does"
+        } else {
+            "the place in the data"
+        };
+        let (first, end) = (48 * l, n.min(48 * (l + 2)));
+        assert_eq!(refused(&damaged), FormatError::Nodes { first, end, what });
+    }
 }
 
 /// A wide line is one that must be: with its first record 65,536 bytes back, or that many
@@ -394,7 +428,7 @@ fn stored(index: &[u8]) -> (Vec<u8>, Entry) {
     (file, entry)
 }
 
-/// A source whose header reads differently the second time.
+/// A source whose header reads differently the first time.
 struct Changed(Vec<u8>, AtomicU32);
 
 impl ByteSource for Changed {
@@ -404,7 +438,7 @@ impl ByteSource for Changed {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
         MemorySource::new(&self.0).read_at(offset, buf)?;
-        if self.1.fetch_add(1, Ordering::Relaxed) > 0 {
+        if self.1.fetch_add(1, Ordering::Relaxed) == 0 {
             buf[12] ^= 2;
         }
         Ok(())
@@ -460,16 +494,19 @@ fn an_index_opens_from_its_section() {
 }
 
 /// The bound of an index holds what the index holds, for lists that make it largest: every list
-/// long, and every line wide.
+/// long, and every line wide, also with nearly the fewest entries that make a line so.
 #[test]
 fn an_index_is_within_its_bound() {
+    // 255 differences of 4 bytes and 87 of 3 after the first: 1,368 bytes a list.
+    let costly = (0..343).map(|j: u32| j.min(255) * (1 << 24 | 1) + j.saturating_sub(255) * 65_537);
+    let costly = vec![costly.collect::<Vec<_>>(); 48];
     let wide = if MIRI { 0 } else { 60_000 };
     let mostly_long: Vec<_> = (0..200).map(|v| rising(16, v, 1)).collect();
     let mut wide_lines = vec![rising(16, 0, 1); 480];
     for v in (0..480).step_by(48) {
         wide_lines[v] = rising(wide.max(16), 0, 1);
     }
-    for lists in [vec![], vec![vec![]; 49], mostly_long, wide_lines] {
+    for lists in [vec![], vec![vec![]; 49], mostly_long, wide_lines, costly] {
         let e = encoded(&lists);
         let entries = e.index.entries();
         assert!(e.index.heap_bytes() <= index_bytes_bound(lists.len() as u64, entries));

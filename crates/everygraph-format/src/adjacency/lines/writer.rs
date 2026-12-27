@@ -8,7 +8,7 @@ use std::alloc::Allocator;
 use everygraph_core::{Memory, MemoryError, SegVec, index as to_usize, usize_of, widen};
 
 use super::index::{AdjacencyIndex, Item, Start, line, moved};
-use super::short::{LINE, LINE_NODES, LONG, SHORT, append};
+use super::short::{LINE, LINE_NODES, LONG, SHORT, append, width_of};
 use crate::adjacency::{EncodeError, svb};
 
 /// What the lines and the table are reserved as while they grow.
@@ -150,8 +150,8 @@ impl Open {
 /// about 4 KiB: the record of a long list goes out at once.
 ///
 /// A build in parallel gives each part of the nodes a writer of its own, which may start and end
-/// anywhere, and [`append`](Self::append)s the parts in order. The bytes are the same however the
-/// lists are cut.
+/// anywhere, and [`append`](Self::append)s each part to the one before it. The bytes are the same
+/// however the lists are cut, and in whatever order the parts are joined.
 ///
 /// ```
 /// use everygraph_core::Memory;
@@ -248,24 +248,19 @@ impl ListWriter {
         self.open.entries += u64::from(degree);
         self.entries += u64::from(degree);
         if self.next.is_multiple_of(LINE_NODES) {
-            let line = std::mem::take(&mut self.open);
-            if self.head.is_none() && self.starts_inside(v) {
-                self.head = Some((line, self.data_bytes));
-            } else {
-                out.put(&line.shorts);
-                self.close(&line)?;
-            }
+            out.put(&self.close(v)?);
         }
         Ok(degree)
     }
 
-    /// Whether the first node of the writer is in the line of `v` but does not start it.
-    fn starts_inside(&self, v: u32) -> bool {
-        !self.first.is_multiple_of(LINE_NODES) && self.first / LINE_NODES == v / LINE_NODES
-    }
-
-    /// Keeps the bytes of `line`, whose records were given and whose short lists come next.
-    fn close(&mut self, open: &Open) -> Result<(), EncodeError> {
+    /// Ends the line of node `v`, whose records were given: its short lists, which come next in
+    /// the data. A line that starts before the writer does is kept as its `head`, and gives none.
+    fn close(&mut self, v: u32) -> Result<Vec<u8>, EncodeError> {
+        let open = std::mem::take(&mut self.open);
+        if !self.first.is_multiple_of(LINE_NODES) && self.first / LINE_NODES == v / LINE_NODES {
+            self.head = Some((open, self.data_bytes));
+            return Ok(Vec::new());
+        }
         let start = Start {
             place: self.data_bytes,
             entries: self.entries - open.entries,
@@ -284,7 +279,7 @@ impl ListWriter {
             self.table.try_extend_from_slice(&units[..count])?;
         }
         self.data_bytes += widen(open.shorts.len());
-        Ok(())
+        Ok(open.shorts)
     }
 
     /// Adds the lists of `part`, the writer of the nodes after these, and gives its bytes of the
@@ -324,9 +319,7 @@ impl ListWriter {
             self.open.join(&head, self.data_bytes);
             self.data_bytes += bytes;
             self.entries += head.entries;
-            let line = std::mem::take(&mut self.open);
-            self.close(&line)?;
-            (seam, head_bytes) = (Some((bytes, line.shorts)), bytes);
+            (seam, head_bytes) = (Some((bytes, self.close(part.first)?)), bytes);
         }
         // What the starts of the part, which count from its first byte, list and item, grow by.
         let (bytes, unit) = (self.data_bytes - head_bytes, widen(self.table.len()));
@@ -349,12 +342,11 @@ impl ListWriter {
         Ok(seam)
     }
 
-    /// Ends the line that the writer is in, if it is in one: nothing comes after it.
+    /// Ends the line that the writer, which starts a line, is in, if it is in one: nothing comes
+    /// after it.
     pub(super) fn end(&mut self, out: &mut impl Output) -> Result<(), EncodeError> {
         if !self.next.is_multiple_of(LINE_NODES) {
-            let line = std::mem::take(&mut self.open);
-            out.put(&line.shorts);
-            self.close(&line)?;
+            out.put(&self.close(self.next - 1)?);
         }
         Ok(())
     }
@@ -423,9 +415,7 @@ const TOO_LARGE: EncodeError = EncodeError::Offsets(
 #[must_use]
 pub fn list_bytes(v: u32, list: &[u32]) -> Option<u64> {
     if list.len() <= SHORT {
-        let mut bytes = Vec::new();
-        append(v, list, &mut bytes).ok()?;
-        return Some(widen(bytes.len()));
+        return Some(widen(list.len() * width_of(v, list).ok()?));
     }
     let mut count = Count::default();
     svb::append(v, list.iter().copied(), &mut count).ok()?;

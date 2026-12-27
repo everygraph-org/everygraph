@@ -42,10 +42,11 @@ impl<'a> Bytes<'a> {
 ///
 /// # Untrusted input
 ///
-/// Every list decoded whole is checked: a short list strictly increases, and the record of a
-/// longer one ends where the index says. A damaged or hostile file can still hold lists that
-/// name targets `>= nodes()`, and records that do not increase. Code that indexes arrays with
-/// decoded targets checks them first.
+/// Every read is checked: a short list strictly increases; a longer one ends where the index
+/// says, and a read of a part of it stops before that. So the bytes that follow a list never
+/// change what a read of it gives. A damaged or hostile file can still hold lists that name
+/// targets `>= nodes()`, and records that do not increase. Code that indexes arrays with decoded
+/// targets checks them first.
 #[derive(Clone, Copy, Debug)]
 pub struct Adjacency<'a> {
     index: &'a AdjacencyIndex,
@@ -92,7 +93,7 @@ impl Found<'_> {
         }
     }
 
-    /// Decodes its first `kept` entries, checked if they are all.
+    /// Decodes its first `kept` entries, checked as [`Adjacency`] says.
     #[inline(always)]
     fn read<K: Kernel>(self, kernel: K, kept: usize, out: &mut [u32]) -> Result<(), DecodeError> {
         let read = match self.form {
@@ -104,7 +105,7 @@ impl Found<'_> {
             Form::Long(..) if kept == 0 => true,
             Form::Long(degree, bytes) => kernel
                 .record(self.bytes, self.node, degree, kept, out)
-                .is_ok_and(|used| kept < degree || widen(used) == bytes),
+                .is_ok_and(|used| ends_well(used, bytes, kept == degree)),
         };
         if read {
             Ok(())
@@ -112,6 +113,14 @@ impl Found<'_> {
             Err(corrupt(self.node))
         }
     }
+}
+
+/// Whether a read that took `used` of the `bytes` of a record stayed in it, and took them all when
+/// it went on `to_end`.
+#[inline(always)]
+fn ends_well(used: usize, bytes: u64, to_end: bool) -> bool {
+    let used = widen(used);
+    used == bytes || (used < bytes && !to_end)
 }
 
 fn corrupt(v: u32) -> DecodeError {
@@ -445,9 +454,8 @@ impl<'a> Adjacency<'a> {
     /// A reader that needs only some lists decodes many of them before the work on them, so that
     /// the cache misses of one do not wait for the work on another; a reader that needs only the
     /// start of each does not decode the rest (bottom-up BFS skips the nodes it reached and stops
-    /// at the first parent). A prefix is not checked against the end of the record, so a damaged
-    /// byte after it goes unseen. On damaged input, a prefix may also read past its own record,
-    /// but never past the bytes that this adjacency holds.
+    /// at the first parent). A damaged byte after a prefix goes unseen, unless the prefix then
+    /// passes the end of the record.
     ///
     /// # Errors
     ///
@@ -530,12 +538,7 @@ impl<'a> Adjacency<'a> {
     /// without the entries before or after them: the later pieces of a list that a
     /// reader decodes until it has what it needs. `prev` is entry `from − 1` as an
     /// earlier decode returned it; `from` is a multiple of four with `4 ≤ from < to`, and
-    /// `to` is at most the degree. A part that ends the list is checked to end where the
-    /// index says.
-    ///
-    /// A wrong `prev` gives wrong targets. A part that does not end the list is not checked
-    /// against the record's end: on damaged input it may read past the record, but never past the
-    /// bytes this adjacency holds.
+    /// `to` is at most the degree. A wrong `prev` gives wrong targets.
     ///
     /// # Errors
     ///
@@ -572,7 +575,7 @@ impl<'a> Adjacency<'a> {
                     let used = kernel
                         .resume(found.bytes, d, (from, prev), to, &mut batch.targets)
                         .map_err(|Corrupt| corrupt(v.get()))?;
-                    if to == d && widen(used) != bytes {
+                    if !ends_well(used, bytes, to == d) {
                         return Err(corrupt(v.get()));
                     }
                 }

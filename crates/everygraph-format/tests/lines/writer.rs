@@ -12,7 +12,7 @@ use everygraph_format::adjacency::lines::{
     list_bytes_bound, merge, union_degrees,
 };
 use everygraph_format::adjacency::{EncodeError, encode as old_encode};
-use everygraph_oracle::to_usize;
+use everygraph_oracle::{ix, to_usize};
 use proptest::prelude::*;
 
 use super::support::{MIRI, config, csr};
@@ -37,40 +37,77 @@ fn every_line() -> Lists {
     lists
 }
 
-/// The bytes and the index of `lists`, written in parts that start at `cuts`.
-fn in_parts(lists: &Lists, cuts: &[usize]) -> Encoded {
+/// A writer of some of the lists, and what it gave.
+type Part = (ListWriter, Vec<u8>);
+
+/// `part` with the lists of `next`, the part after it.
+fn joined((mut part, mut data): Part, (next, bytes): Part) -> Part {
+    let put = |b: &[u8]| {
+        data.put(b);
+        Ok::<_, EncodeError>(())
+    };
+    part.append(next, &bytes, put).unwrap();
+    assert_eq!(part.data_bytes(), data.len() as u64);
+    (part, data)
+}
+
+/// The bytes and the index of `lists`, written in parts that start at 0 and at `cuts`. Of the
+/// parts left, `order` tells which one takes the next, given how many can.
+fn in_parts(lists: &Lists, cuts: &[usize], mut order: impl FnMut(usize) -> usize) -> Encoded {
     let memory = Memory::unlimited();
-    let mut data = Vec::new();
-    let mut all = ListWriter::new(&memory, 0);
-    let cuts: Vec<_> = cuts
-        .iter()
-        .map(|&c| c.min(lists.len()))
-        .chain([lists.len()])
-        .collect();
+    let cuts = cuts.iter().map(|&cut| cut.min(lists.len()));
+    let ends = cuts.chain([lists.len()]);
     let mut start = 0;
-    for end in cuts {
-        let mut part = ListWriter::new(&memory, node(start));
-        let mut bytes = Vec::new();
-        for list in &lists[start..end] {
-            part.push(list.iter().copied(), &mut bytes).unwrap();
-        }
-        assert_eq!(part.data_bytes(), bytes.len() as u64);
-        assert_eq!(part.lists(), node(end - start));
-        let put = |b: &[u8]| {
-            data.put(b);
-            Ok::<_, EncodeError>(())
-        };
-        all.append(part, &bytes, put).unwrap();
-        start = end;
+    let mut parts: Vec<_> = ends
+        .map(|end| {
+            let mut part = ListWriter::new(&memory, node(start));
+            let mut bytes = Vec::new();
+            for list in &lists[start..end] {
+                part.push(list.iter().copied(), &mut bytes).unwrap();
+            }
+            assert_eq!(part.data_bytes(), bytes.len() as u64);
+            assert_eq!(part.lists(), node(end - start));
+            start = end;
+            (part, bytes)
+        })
+        .collect();
+    while parts.len() > 1 {
+        let i = order(parts.len() - 1);
+        let next = parts.remove(i + 1);
+        let part = std::mem::replace(&mut parts[i], (ListWriter::new(&memory, 0), Vec::new()));
+        parts[i] = joined(part, next);
     }
+    let (all, mut data) = parts.remove(0);
     let entries = lists.iter().map(|l| l.len() as u64).sum::<u64>();
     assert_eq!((all.entries(), all.lists()), (entries, node(lists.len())));
     let index = all.finish(false, &mut data).unwrap();
     Encoded { index, data }
 }
 
+/// The parts joined from the first on, as a build does.
 fn same_in_parts(lists: &Lists, whole: &Encoded, cuts: &[usize]) {
-    assert!(&in_parts(lists, cuts) == whole, "cut at {cuts:?}");
+    assert!(&in_parts(lists, cuts, |_| 0) == whole, "cut at {cuts:?}");
+}
+
+/// Three parts that start and end at every place of two lines, joined from the first on and from
+/// the last on: a part that starts inside a line takes one that ends it, or that ends in it too.
+#[test]
+fn parts_joined_in_any_order_give_the_same_bytes() {
+    let list = |v: u32| rising([1, 16, 0, 3, 17, 15][ix(v % 6)], v, 1 + v * 40);
+    let lists: Lists = (0..100).map(list).collect();
+    let whole = encoded(&lists);
+    for b in (0..=lists.len()).step_by(if MIRI { 33 } else { 1 }) {
+        for a in (0..=b).step_by(if MIRI { 25 } else { 1 }) {
+            for from_last in [false, true] {
+                let order = |joins: usize| if from_last { joins - 1 } else { 0 };
+                let parts = in_parts(&lists, &[a, b], order);
+                assert!(
+                    parts == whole,
+                    "cut at {a} and {b}, last first: {from_last}"
+                );
+            }
+        }
+    }
 }
 
 /// A cut at every node of two lines, two cuts in one line, empty parts, and a part a node.
@@ -109,7 +146,7 @@ fn any_number_of_threads_gives_the_same_bytes() {
         par::with_threads(threads, || encoded(&lists)).unwrap()
     };
     let one = of(1);
-    assert!(one == of(4) && one == in_parts(&lists, &[7000, 7001]));
+    assert!(one == of(4) && one == in_parts(&lists, &[7000, 7001], |_| 0));
 }
 
 /// Each list takes the bytes that `list_bytes` says, and no more than the bound.
@@ -176,6 +213,39 @@ fn lists_that_do_not_increase_are_refused() {
     writer.push([1], &mut Vec::new()).unwrap();
     let refused = writer.push([1], &mut Vec::new());
     assert!(matches!(refused, Err(EncodeError::Offsets(_))));
+}
+
+/// An output that says of each record that it is 2^47 bytes long.
+struct Far(u64);
+
+impl Output for Far {
+    fn len(&self) -> u64 {
+        self.0
+    }
+
+    fn put(&mut self, _: &[u8]) {}
+
+    fn zeros(&mut self, _: usize) {
+        self.0 += 1 << 47;
+    }
+
+    fn set(&mut self, _: u64, _: u8) {}
+}
+
+/// A place in the data has 48 bits.
+#[test]
+fn lists_past_what_a_line_can_say_are_refused() {
+    let mut writer = ListWriter::new(&Memory::unlimited(), 0);
+    let mut far = Far(0);
+    for v in 0..95 {
+        let list = rising(if v % 48 == 0 { 16 } else { 0 }, v, 1);
+        writer.push(list, &mut far).unwrap();
+    }
+    let refused = writer.push([], &mut far);
+    assert!(
+        matches!(refused, Err(EncodeError::Offsets(_))),
+        "{refused:?}"
+    );
 }
 
 /// The lines are held in the budget: a writer that has no room for them is refused, one that has
@@ -267,11 +337,13 @@ proptest! {
     #[test]
     fn arbitrary_parts_give_the_same_bytes(
         lists in arb_lists(),
-        cuts in proptest::collection::vec(any::<prop::sample::Index>(), 0..5),
+        cuts in proptest::collection::vec(any::<[prop::sample::Index; 2]>(), 0..6),
     ) {
-        let mut cuts: Vec<_> = cuts.iter().map(|c| c.index(lists.len() + 1)).collect();
-        cuts.sort_unstable();
-        same_in_parts(&lists, &encoded(&lists), &cuts);
+        let mut at: Vec<_> = cuts.iter().map(|[at, _]| at.index(lists.len() + 1)).collect();
+        at.sort_unstable();
+        let mut order = cuts.iter().map(|[_, order]| order);
+        let parts = in_parts(&lists, &at, |joins| order.next().unwrap().index(joins));
+        prop_assert!(parts == encoded(&lists));
     }
 
     #[test]

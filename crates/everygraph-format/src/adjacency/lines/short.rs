@@ -53,16 +53,20 @@ pub(super) fn fewest(v: u32, first: u32, last: u32) -> usize {
         .unwrap_or(4)
 }
 
-/// Appends the bytes of `list`, the short list of node `v`, to `out`, and returns its node
-/// byte; the index of the first entry that is not above the one before, if there is one.
-pub(super) fn append(v: u32, list: &[u32], out: &mut Vec<u8>) -> Result<u8, usize> {
-    let (Some(&first), Some(&last)) = (list.first(), list.last()) else {
-        return Ok(0);
-    };
+/// The bytes of each entry of `list`, a short list of node `v`: 1 when it is empty; the index of
+/// the first entry that is not above the one before, if there is one.
+pub(super) fn width_of(v: u32, list: &[u32]) -> Result<usize, usize> {
     if let Some(j) = list.windows(2).position(|w| w[0] >= w[1]) {
         return Err(j + 1);
     }
-    let width = fewest(v, first, last);
+    let ends = list.first().zip(list.last());
+    Ok(ends.map_or(1, |(&first, &last)| fewest(v, first, last)))
+}
+
+/// Appends the bytes of `list`, the short list of node `v`, to `out`, and returns its node byte.
+/// Errors as [`width_of`].
+pub(super) fn append(v: u32, list: &[u32], out: &mut Vec<u8>) -> Result<u8, usize> {
+    let width = width_of(v, list)?;
     for x in list {
         out.extend_from_slice(&x.wrapping_sub(v).to_le_bytes()[..width]);
     }

@@ -392,6 +392,16 @@ fn where_a_batch_ends() {
     assert_eq!(end(2, 2), if MIRI { n - 1 } else { (1 << 16) + 2 });
     assert_eq!((end(n - 1, 0), end(n, 0)), (n, n));
     assert_eq!(e.index.batch_end(2..4, u64::MAX), 4);
+    // Lists picked, of two entries and one: a batch that they fill has both.
+    let adjacency = Adjacency::new(&e.index, &e.data).unwrap();
+    for (entries, lists) in [(0, 1), (2, 1), (3, 2)] {
+        let (mut some, mut batch) = ([3, node(n - 1)].into_iter().peekable(), Batch::default());
+        let picked = adjacency.decode_picked(&mut some, usize::MAX, entries, &mut batch);
+        assert_eq!(
+            (picked, batch.len(), some.count()),
+            (Ok(()), lists, 2 - lists)
+        );
+    }
 }
 
 /// A batch frees what it held beyond what it is shrunk to.
@@ -445,6 +455,35 @@ fn a_list_larger_than_the_budget_is_refused() {
         );
         drop(held);
         assert_eq!(budget.used(), 0);
+    }
+}
+
+/// A read that stops before the end of a damaged record refuses it as soon as it passes that end,
+/// whatever follows the record.
+#[test]
+fn a_read_that_stops_early_stays_in_its_record() {
+    // 16 entries in 20 bytes. With 4 bytes for each of the first four, the record ends after
+    // them; with 4 for the next three, after seven.
+    for (group, control, whole) in [(0, 0xff, 4), (1, 0x3f, 7)] {
+        let mut e = encoded(&vec![rising(16, 0, 1); 2]);
+        e.data[group] = control;
+        for adjacency in decoded(&e) {
+            let alone = Adjacency::window(&e.index, 0..1, [&e.data[..20], &[]]).unwrap();
+            for adjacency in [adjacency, alone.with_decoder(adjacency.decoder())] {
+                let ((mut buf, mut held), mut batch) = (unlimited(), Batch::default());
+                for k in 1..16 {
+                    let list = adjacency.neighbors_prefix(id(0), k, &mut buf, &mut held);
+                    assert_eq!(list.is_ok(), k <= whole, "{k} entries");
+                    let picked =
+                        adjacency.decode_picked(&mut [0].into_iter().peekable(), k, 99, &mut batch);
+                    assert_eq!(picked.is_ok(), k <= whole, "{k} entries");
+                    if k > 4 {
+                        let part = adjacency.decode_part(id(0), (4, 3), k, &mut batch);
+                        assert_eq!(part.is_ok(), k <= whole, "entries 4..{k}");
+                    }
+                }
+            }
+        }
     }
 }
 

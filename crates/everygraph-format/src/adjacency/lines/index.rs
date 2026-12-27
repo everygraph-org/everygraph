@@ -270,19 +270,20 @@ impl<'a> Lines<'a> {
     }
 
     /// The rules of `docs/spec/eg-adjacency.md` § 5 for line `l`, given where the data of the
-    /// line before end. `Ok`: where its own end.
-    fn check(self, l: usize, at: u64) -> Result<u64, &'static str> {
+    /// line before end. `Ok`: where its own end. A refusal is the rule and the lines that it reads.
+    fn check(self, l: usize, at: u64) -> Result<u64, (Range<usize>, &'static str)> {
+        let (own, with_next) = (l..l + 1, l..l + 2);
         let (line, next) = (self.line(l), self.line(l + 1));
         let codes = line.codes();
         if !codes.iter().fold(true, |ok, &c| ok & is_node_byte(c)) {
-            return Err("a node byte");
+            return Err((own, "a node byte"));
         }
         let all = before(codes, LINE);
         // The units first: an item is read only when it is one of the line.
         let units = all.longs * if line.is_wide() { 4 } else { 1 };
         let end = line.first_unit().checked_add(units);
         if end != Some(next.first_unit()) || usize_of(next.first_unit()) > self.table.len() {
-            return Err("the items in the table");
+            return Err((with_next, "the items in the table"));
         }
         let items = self.items(l);
         let (mut sum, longs) = (0, usize_of(all.longs));
@@ -290,11 +291,11 @@ impl<'a> Lines<'a> {
             let (item, end) = (items.get(j).unwrap_or_default(), items.back(j + 1));
             let degree = item.entries.checked_sub(sum);
             let Some(d) = degree.filter(|&d| d > widen(SHORT) && u32::try_from(d).is_ok()) else {
-                return Err("the degree of a long list");
+                return Err((own, "the degree of a long list"));
             };
             let bytes = item.back.checked_sub(end);
             if !bytes.is_some_and(|b| (d.div_ceil(4) + d..=d.div_ceil(4) + 4 * d).contains(&b)) {
-                return Err("the length of a long list");
+                return Err((own, "the length of a long list"));
             }
             sum = item.entries;
         }
@@ -302,13 +303,13 @@ impl<'a> Lines<'a> {
             .get(0)
             .zip(longs.checked_sub(1).and_then(|last| items.get(last)));
         if line.is_wide() != ends.is_some_and(|(first, last)| Item::are_wide(first, last)) {
-            return Err("the size of the items");
+            return Err((own, "the size of the items"));
         }
         if line.place().checked_sub(items.back(0)) != Some(at) {
-            return Err("the place in the data");
+            return Err((l.saturating_sub(1)..l + 1, "the place in the data"));
         }
         if next.entries() != line.entries() + u64::from(all.entries) + sum {
-            return Err("the entries");
+            return Err((with_next, "the entries"));
         }
         Ok(line.place() + u64::from(all.bytes))
     }
@@ -574,7 +575,7 @@ impl AdjacencyIndex {
             return Err(FormatError::Invalid("the last line"));
         }
         if start(0) != (0, 0) {
-            return Err(FormatError::Invalid("the first line does not start at 0"));
+            return Err(self.refused(0..1, "the first line does not start at 0"));
         }
         let (end_line, end_node) = split(header.nodes);
         if end_node > 0
@@ -582,7 +583,7 @@ impl AdjacencyIndex {
                 .iter()
                 .any(|&c| c != 0)
         {
-            return Err(FormatError::Invalid("a node byte past the last node"));
+            return Err(self.refused(end_line..last, "a node byte past the last node"));
         }
         let parts = par::map_ranges(last, CHECK_GRAIN, |range| {
             // The data of the line before end after its short lists.
@@ -591,7 +592,8 @@ impl AdjacencyIndex {
                 line.place() + u64::from(before(line.codes(), LINE).bytes)
             });
             for l in range {
-                at = lines.check(l, at).map_err(|what| self.refused(l, what))?;
+                let checked = lines.check(l, at);
+                at = checked.map_err(|(lines, what)| self.refused(lines, what))?;
             }
             Ok(at)
         });
@@ -600,19 +602,19 @@ impl AdjacencyIndex {
             data = part?;
         }
         if data != header.data_bytes {
-            return Err(FormatError::Invalid(
-                "the lists do not end where the data does",
-            ));
+            let what = "the lists do not end where the data does";
+            return Err(self.refused(last.saturating_sub(1)..last, what));
         }
         Ok(())
     }
 
-    /// The refusal of line `l`.
-    fn refused(&self, l: usize, what: &'static str) -> FormatError {
-        let first = u32::try_from(l * LINE).expect("a node");
+    /// The refusal of `lines`.
+    fn refused(&self, lines: Range<usize>, what: &'static str) -> FormatError {
+        let nodes = self.header.nodes;
+        let node = |l: usize| u32::try_from(l * LINE).map_or(nodes, |v| v.min(nodes));
         FormatError::Nodes {
-            first,
-            end: first.saturating_add(LINE_NODES).min(self.header.nodes),
+            first: node(lines.start),
+            end: node(lines.end),
             what,
         }
     }
@@ -854,4 +856,34 @@ pub fn index_bytes_bound(nodes: u64, entries: u64) -> u64 {
     let longs = nodes.min(entries / (widen(SHORT) + 1));
     let in_wide = longs.min((entries / 15_262).saturating_mul(widen(LINE)));
     heap_bytes(lines * widen(BYTES) + 4 * longs + 12 * in_wide)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line says each start up to the limits of the format, and none past one of them.
+    #[test]
+    fn a_line_holds_its_start_up_to_the_limits() {
+        let most = Start {
+            place: (1 << 48) - 1,
+            entries: (1 << 47) - 1,
+            unit: u32::MAX.into(),
+        };
+        for wide in [false, true] {
+            let bytes = line(most, wide, &[LONG; LINE]).expect("the limits");
+            let read = Line(&bytes);
+            let start = (read.place(), read.entries(), read.first_unit());
+            assert_eq!(start, (most.place, most.entries, u32::MAX));
+            assert_eq!((read.is_wide(), read.codes()), (wide, &[LONG; LINE]));
+        }
+        let past = |change: fn(&mut Start)| {
+            let mut start = most;
+            change(&mut start);
+            line(start, false, &[0; LINE])
+        };
+        assert_eq!(past(|s| s.place += 1), None);
+        assert_eq!(past(|s| s.entries += 1), None);
+        assert_eq!(past(|s| s.unit += 1), None);
+    }
 }

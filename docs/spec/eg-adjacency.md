@@ -399,14 +399,16 @@ last line is as § 3 says. Then each line in order:
    those of the next line less its own. The last line's place is where the last list ends.
 
 Then the data length must equal `data_bytes`. After this no degree, place or length that a reader
-takes from the index is outside the data. A refusal names the nodes of the line and the rule
-(`nodes 48..96: the degree of a long list`).
+takes from the index is outside the data. A refusal names the rule and the nodes of the line
+(`nodes 48..96: the degree of a long list`), or those of two lines that do not agree, where the
+bytes cannot tell which of them changed (`nodes 0..96: the place in the data`).
 
-**Reading a list.** Every read stays inside the data. A short list must strictly increase. A
-record that is read to its end must end exactly where the index says. A refusal names the node.
-Of a prefix of a long list only what is read is checked. A reader is not required to detect a
-record whose words wrap past 2^32, so that its list does not increase, nor a target of `n` or
-more, which is the graph's rule and not the codec's (§ 8).
+**Reading a list.** What a read gives comes from the bytes of its list alone, and no read passes
+the end of the data. A short list must strictly increase. A record that is read to its end must
+end exactly where the index says, and a read that stops earlier must not pass that end. A refusal
+names the node. A reader is not required to detect a record whose words wrap past 2^32, so that
+its list does not increase, nor a target of `n` or more, which is the graph's rule and not the
+codec's (§ 8).
 
 **What the data can hide.** Only `everygraph verify` reads the hash of the data. The part of the
 changed bits of the data that a read does not see, but gives as a wrong list, is 68 to 78 % on
@@ -494,7 +496,7 @@ against version 1, −12.6 to +14.3 % on the graphs above 3 MB):
 | Graph | Data | Lines | Table | Bits an entry |
 |---|--:|--:|--:|--:|
 | roadNet-CA | 8,582,444 | 2,620,352 | 0 | 16.20 |
-| web-google | 22,683,781 | 1,167,744 | 559,308 | 22.59 |
+| web-google, out | 14,562,226 | 1,167,744 | 288,060 | 25.10 |
 | rmat-20-a570 | 62,621,956 | 860,992 | 703,328 | 16.35 |
 | forest-20 | 7,563,173 | 1,398,208 | 8 | 28.36 |
 | com-livejournal | 151,744,456 | 5,330,688 | 4,504,848 | 18.64 |
