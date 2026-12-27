@@ -294,6 +294,12 @@ pub(crate) fn unkept(file: &str, why: &str) -> (String, &'static str) {
     catalogue::unkept(Surface::Python, file, why)
 }
 
+/// The budget that one of `bytes` is on a machine of `total`, or `None` above it (P-16).
+#[pyfunction]
+pub(crate) fn budget_on_machine(bytes: u64, total: u64) -> Option<u64> {
+    everygraph_host::budget::on_machine(bytes, total)
+}
+
 /// The error document of a budget of `bytes`, given as `given`, above the machine's
 /// `total` (P-16), with what is `free` now and the `default` budget.
 #[pyfunction]

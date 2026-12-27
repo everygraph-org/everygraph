@@ -61,6 +61,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(text::message, m)?)?;
     m.add_function(wrap_pyfunction!(text::unkept, m)?)?;
     m.add_function(wrap_pyfunction!(text::budget_above_machine, m)?)?;
+    m.add_function(wrap_pyfunction!(text::budget_on_machine, m)?)?;
     m.add_function(wrap_pyfunction!(text::counted, m)?)?;
     m.add_function(wrap_pyfunction!(text::size, m)?)?;
     m.add_function(wrap_pyfunction!(text::weighted_by, m)?)?;

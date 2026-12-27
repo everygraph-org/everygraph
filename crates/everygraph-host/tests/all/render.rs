@@ -1088,6 +1088,39 @@ fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
     }
 }
 
+/// P-16: the budget and the memory of the machine never read alike, nor with the smaller
+/// first, however near the two are.
+#[test]
+fn the_two_figures_of_a_budget_above_the_machine_differ() {
+    for (asked, has, words) in [
+        (
+            80_000_000_000,
+            61_000_000_000,
+            "80.0 GB; this machine has 61 GB",
+        ),
+        (
+            61_040_000_000,
+            61_000_000_000,
+            "61.04 GB; this machine has 61.00 GB",
+        ),
+        (
+            60_900_000_000,
+            60_600_000_000,
+            "60.9 GB; this machine has 60.6 GB",
+        ),
+        (
+            400_003_072,
+            399_998_976,
+            "400.003 MB; this machine has 399.999 MB",
+        ),
+    ] {
+        let refused = message::budget_above_machine("--memory X", asked, has, has, has);
+        let text = plain(&refused, Surface::Command, 80);
+        let words = format!("--memory X asks for {words} of memory in");
+        assert!(text.contains(&words), "{text}");
+    }
+}
+
 /// P-16 for a budget from `EVERYGRAPH_MEMORY` names the variable as it was set, and its
 /// ways change the variable, on both surfaces (R3 of `design/preview/refusals.md`).
 #[test]

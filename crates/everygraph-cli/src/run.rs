@@ -180,13 +180,12 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
     // The process's ledger: the budget asked for, or the default now, or none where the
     // system reports no memory figure (P-11).
     let cores = common.threads.unwrap_or(machine.cores).get();
-    crate::machine::within(common.memory.as_ref(), machine.memory.as_ref(), cores)
+    let asked = crate::machine::within(common.memory.as_ref(), machine.memory.as_ref(), cores)
         .map_err(Failure::on_existing_file)?;
-    let asked = common.memory.as_ref().map(|given| given.bytes);
     let process =
         budget::given_or_default(asked, machine.memory.as_ref(), cores).unwrap_or(budget::NO_LIMIT);
     let limits = (process, machine.memory.map(|m| m.total()));
-    let given = common.memory.as_ref().map(|g| (g.bytes, g.origin));
+    let given = asked.zip(common.memory.as_ref().map(|g| g.origin));
     let default = given.is_none().then_some(machine.memory).flatten();
     // The call, or the refusal of a budget that does not hold the process, or the open
     // graph beside it: no plan was made.

@@ -8,7 +8,7 @@ use everygraph_engine::planner::rounded_down;
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::Value;
 
-use super::engine::apart;
+use super::engine::{apart, more_than_machine};
 use super::{Call, MEMORY_VARIABLE, Message, Way};
 use crate::render::Surface;
 use crate::text::{command, counted, parse_size, rough_size, size, typed};
@@ -313,11 +313,7 @@ pub fn budget_above_machine(
         "UsageError",
         "The memory budget is more than this machine has.",
     )
-    .why(vec![format!(
-        "{given} asks for {}; this machine has {} of memory in all.",
-        size(bytes),
-        rough_size(total)
-    )])
+    .why(vec![more_than_machine(given, bytes, total)])
     .ways(vec![free_now(free, total, variable), leave_out])
 }
 

@@ -35,9 +35,10 @@ const NO_FIGURE_BUDGET: u64 = 8_000_000_000;
 pub(crate) fn request(args: &Args, machine: &planner::Machine) -> Result<(Request, u64), Failure> {
     let asked = args.common.memory.as_ref();
     let threads = args.common.threads.unwrap_or(machine.cores).get();
-    crate::machine::within(asked, machine.memory.as_ref(), threads)?;
-    let (memory, budget) = match (asked, machine.memory) {
-        (Some(given), _) => (Some((given.bytes, given.origin)), given.bytes),
+    let taken = crate::machine::within(asked, machine.memory.as_ref(), threads)?;
+    let given = taken.zip(asked.map(|given| given.origin));
+    let (memory, budget) = match (given, machine.memory) {
+        (Some(given), _) => (Some(given), given.0),
         (None, None) => (Some((NO_FIGURE_BUDGET, Origin::Default)), NO_FIGURE_BUDGET),
         (None, Some(memory)) => (None, memory.default_budget(threads)),
     };

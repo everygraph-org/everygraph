@@ -65,8 +65,7 @@ impl Machine {
     /// A budget above the machine's memory in all is a usage error (P-16).
     pub(crate) fn budget(&self, common: &Common, threads: NonZeroUsize) -> Result<u64, Failure> {
         let threads = threads.get();
-        within(common.memory.as_ref(), self.memory.as_ref(), threads)?;
-        let given = common.memory.as_ref().map(|g| g.bytes);
+        let given = within(common.memory.as_ref(), self.memory.as_ref(), threads)?;
         Ok(
             budget::given_or_default(given, self.memory.as_ref(), threads)
                 .unwrap_or(budget::NO_LIMIT),
@@ -119,30 +118,32 @@ impl Machine {
     }
 }
 
-/// A budget `given` larger than the machine, which states `memory`, is a usage error
-/// before any plan (P-16), with the default on `threads` threads among its ways.
+/// The bytes of the budget `given` on the machine, which states `memory`
+/// ([`budget::on_machine`]).
 ///
 /// # Errors
 ///
-/// That usage error.
+/// One larger than the machine is a usage error before any plan (P-16), with the default on
+/// `threads` threads among its ways.
 pub(crate) fn within(
     given: Option<&Given>,
     memory: Option<&SystemMemory>,
     threads: usize,
-) -> Result<(), Failure> {
-    match (given, memory) {
-        (Some(given), Some(memory)) if given.bytes > memory.total() => {
-            let message = everygraph_host::message::budget_above_machine(
-                &given.typed(),
-                given.bytes,
-                memory.total(),
-                memory.available(),
-                memory.default_budget(threads),
-            );
-            Err(Failure::of(message, failure::USAGE))
-        }
-        _ => Ok(()),
-    }
+) -> Result<Option<u64>, Failure> {
+    let (Some(given), Some(memory)) = (given, memory) else {
+        return Ok(given.map(|g| g.bytes));
+    };
+    let taken = budget::on_machine(given.bytes, memory.total()).ok_or_else(|| {
+        let message = message::budget_above_machine(
+            &given.typed(),
+            given.bytes,
+            memory.total(),
+            memory.available(),
+            memory.default_budget(threads),
+        );
+        Failure::of(message, failure::USAGE)
+    })?;
+    Ok(Some(taken))
 }
 
 /// Where a run ran, as its run facts name it (ADR 0035, decision 8): the system, and what
@@ -231,6 +232,27 @@ mod tests {
         let typed = above.memory.unwrap().typed();
         let expected = message::budget_above_machine(&typed, 65 << 30, 64 << 30, 20 << 30, default);
         assert_eq!(refused.document(), expected.document());
+    }
+
+    /// P-16: Linux cuts the limit of a container down to whole pages, so its owner's figure
+    /// may be above it by less than one. That budget is the limit; one a page above it is
+    /// refused.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_budget_equal_to_the_limit_of_a_container_as_it_was_written_is_the_limit() {
+        let page = everygraph_io::PAGES.rounding().page;
+        let limit = 400_000_000 / page * page;
+        let budget = |bytes| container(limit).budget(&given(bytes), NonZeroUsize::MIN);
+        for (asked, taken) in [
+            (limit - 1, limit - 1),
+            (limit, limit),
+            (limit + 1, limit),
+            (limit + page - 1, limit),
+        ] {
+            assert_eq!(budget(asked).ok(), Some(taken), "{asked}");
+        }
+        let refused = budget(limit + page).unwrap_err();
+        assert_eq!(refused.status(), crate::failure::USAGE);
     }
 
     /// Where the system reports no memory figure, `info`, `export` and `verify` take no

@@ -76,6 +76,17 @@ def _parse_size(value: str | int, name: str = "memory") -> int:
     return size
 
 
+def _on_machine(given: str, budget: int, machine: tuple[int, int, int] | None) -> int:
+    """The budget of `budget` bytes, given as `given`, on `machine`: one larger than the
+    machine is a `ValueError` (P-16)."""
+    if machine is None:
+        return budget
+    taken = _native.budget_on_machine(budget, machine[0])
+    if taken is None:
+        raise _errors.usage(json.loads(_native.budget_above_machine(given, budget, *machine)))
+    return taken
+
+
 def _process() -> None:
     """Sets the budget of the process the first time a graph or a call needs it:
     `EVERYGRAPH_MEMORY`, else the default. Every graph and call of the process shares it;
@@ -90,8 +101,8 @@ def _process() -> None:
             # The command line's words, as the variable is set in a shell.
             raise ValueError(f"EVERYGRAPH_MEMORY={value} is not a size, such as 8GB.")
     machine = _machine()
-    if budget is not None and machine is not None and budget > machine[0]:
-        raise _errors.usage(json.loads(_native.budget_above_machine(f"EVERYGRAPH_MEMORY={value}", budget, *machine)))
+    if budget is not None:
+        budget = _on_machine(f"EVERYGRAPH_MEMORY={value}", budget, machine)
     try:
         _native.process_budget(budget)
     except _native.NativeError as e:
@@ -111,10 +122,7 @@ def _memory(value: Size | None) -> tuple[int | None, str]:
         given = f"EVERYGRAPH_MEMORY={value}"
     if value is None:
         return (machine[2] if machine else None), "default"
-    budget = _parse_size(value)
-    if machine is not None and budget > machine[0]:
-        raise _errors.usage(json.loads(_native.budget_above_machine(given, budget, *machine)))
-    return budget, origin
+    return _on_machine(given, _parse_size(value), machine), origin
 
 
 def _build_memory(value: Size | None) -> tuple[int, str]:
