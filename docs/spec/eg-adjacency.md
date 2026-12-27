@@ -253,8 +253,8 @@ without the others: they are not known, never 0. It does not enter the graph ide
 ```
 offset  size     field
 0       8        magic          "EGADJSTA"
-8       4        version        1
-12      4        flags          0 (no flag is defined in version 1)
+8       4        version        3
+12      4        flags          0 (no flag is defined in version 3)
 16      32       sections       the binding to the index and data (below)
 48      8        nodes          the index's nodes
 56      8        entries        the index's entries
@@ -262,15 +262,14 @@ offset  size     field
 72      8        loops          entries of a node in its own list
 80      8        gap_bits       the log-gap bits (below)
 88      8        hubs           lists with d · nodes > entries: longer than the mean
-96      8        hub_lines      lines (below) that hold at least one hub
-104     4        range_shift    s: a range holds 2^s nodes (below)
-108     4        reserved       0
-112     33 × 8   lists          lists per degree bucket k, k = 0 … 32
-376     33 × 8   bucket_entries entries of those lists, per bucket
-640     r × 8    range_entries  entries of the lists of each range, in node order
-                 (version 2 only:)
-640+8r  8        in_max_degree  the longest in-list (below)
-648+8r  8        in_data_bytes  the bytes of the in-lists' data part (below)
+96      8        hub_groups     groups (below) that hold at least one hub
+104     8        in_max_degree  the longest in-list (below)
+112     8        in_data_bytes  the bytes of the in-lists' data part (below)
+120     4        range_shift    s: a range holds 2^s nodes (below)
+124     4        reserved       0
+128     33 × 8   lists          lists per degree bucket k, k = 0 … 32
+392     33 × 8   bucket_entries entries of those lists, per bucket
+656     r × 8    range_entries  entries of the lists of each range, in node order
 ```
 
 - **Binding.** `sections` is BLAKE3 of the 32-byte hashes, in the table of contents, of
@@ -289,33 +288,30 @@ offset  size     field
   `g = 0`. `gap_bits` is their sum over all entries.
 - **In-lists.** The in-lists of an adjacency are its transpose: the list of `t` holds
   each `v` whose list holds `t`. `in_max_degree` is the longest of them and
-  `in_data_bytes` the length of their data part as § 1 encodes it, `Σ_t (⌈d_t/4⌉ + the
-  bytes of its words)`. For the out-adjacency of a directed graph they are the
+  `in_data_bytes` the length of their data part as § 1 encodes it: the sum over `t` of
+  `d_t·w_t` for a short list (§ 1.1), and of `⌈d_t/4⌉` and the bytes of its words for a long
+  one (§ 1.2). For the out-adjacency of a directed graph they are the
   in-adjacency's (§ 3.2), whether the file holds it or not; for an in-adjacency they are
-  the out-adjacency's; for an undirected graph they are its own lists. A writer that has
-  not counted them writes version 1.
+  the out-adjacency's; for an undirected graph they are its own lists.
 - **Unchecked counts.** A planner reads `max_degree` and the in-lists as a record gives
   them, checked only by the rules of § 5, so a record can say less than the lists hold.
   The run sizes every buffer from the index and the lists it reads, under the memory
   budget's ledger: a record that lies low turns a plan that fits into a typed refusal
   during the run, never into more memory than the budget.
-- **Lines.** Line `i` holds the nodes `16·i … 16·i + 15`. Sixteen nodes is a fixed
-  resolution of id locality, not the size of a cache line: a reader that needs the count
-  at another width (8-byte values, 128-byte lines) counts it from the index. At this
-  resolution, the packing factor of Balaji and Lucia (IISWC 2018, Algorithm 2) is
-  `hub_lines / ⌈hubs / 16⌉`.
+- **Groups.** Group `i` holds the nodes `16·i … 16·i + 15`. Sixteen nodes is a fixed
+  resolution of id locality, neither the line of § 3 nor the size of a cache line: a reader
+  that needs the count at another width counts it from the index. At this resolution, the
+  packing factor of Balaji and Lucia (IISWC 2018, Algorithm 2) is
+  `hub_groups / ⌈hubs / 16⌉`.
 
-A version-1 record is `640 + 8r` bytes, at most 8,832; a version-2 record is `656 + 8r`
-bytes, at most 8,848. A reader of version 2 reads both: a version-1 record has every
-field but the in-lists, which are then not known.
+A record is `656 + 8r` bytes, at most 8,848.
 
 **A reader uses a record only when it can trust all of it, and otherwise reads the
 section as absent** (the section is optional, and its degree counts come again from the
 index): a record of a version or flags it does not know, a record longer than its
-version gives, and a record whose `sections` is not the binding of the file's index and
-data are ignored, never an error. Later counts may be appended to the record within this
-kind, under a new version; a reader ignores the fields beyond what it knows by ignoring
-the record. A record of version 1 or 2 shorter than its length, or whose counts break a
+length, and a record whose `sections` is not the binding of the file's index and
+data are ignored, never an error. Other counts are a new version of the record within this
+kind. A record of version 3 that is shorter than its length, or whose counts break a
 rule of § 5, is an error.
 
 Each field names its reader (a field without one is not written):
@@ -326,14 +322,13 @@ Each field names its reader (a field without one is not written):
 | `max_degree` | the registry's memory formulas: a reader's longest batch, a merge task, the long lists of a wave (#418, #424) |
 | `lists`, `bucket_entries` | the graph profile's degree histogram (#183); the registry's formulas over the lists and entries above a degree (#444, #316); hub residency |
 | `loops` | the graph profile; `verify` against the provenance `self_loops` |
-| `gap_bits`, `hubs`, `hub_lines` | the choice to offer a reorder, and its line in `explain` (#179) |
+| `gap_bits`, `hubs`, `hub_groups` | the choice to offer a reorder, and its line in `explain` (#179) |
 | `range_entries` | partition-centric layouts (#22) |
 | `in_max_degree`, `in_data_bytes` | the planner's bound of the in-lists a directed file does not hold, which a call builds: their readers and the bytes they hold (#424) |
 
 Not stored, because the file already holds them: the bytes of each section (the table of
-contents), the bytes of each block (the byte offsets at the block starts, § 3), the
-events and the largest number of events of an entry (§ 3.1, and the provenance parameter
-`multiplicity.max`, `eg-container.md` § 6). Counts that depend on results (the largest
+contents), the events and the largest number of events of an entry (§ 3.1, and the
+provenance parameter `multiplicity.max`, `eg-container.md` § 6). Counts that depend on results (the largest
 component, the levels of a BFS or a k-core) are not counts of the build: they come from
 stored results (`everygraph_engine::hints`).
 
@@ -432,7 +427,7 @@ that takes multiplicities from a per-pair column never pays them.
 
 **The statistics,** when the adjacency has a `.stats` section of kind 14. On opening: the
 magic; then the record is ignored (§ 3.3) for another version or flags, a length above
-that of version 1, or a binding that is not the file's. Otherwise: the exact length;
+its own, or a binding that is not the file's. Otherwise: the exact length;
 `nodes` and `entries` equal to the index's; `range_shift` equal to the rule of § 3.3 and
 the reserved field zero; `max_degree` below 2^32; the lists of the buckets add up to
 `nodes`, their entries and the range entries to `entries`; the entries of each bucket fit
@@ -441,11 +436,13 @@ bucket 0); `max_degree` lies in the last bucket that holds a list, `t` (bucket 0
 there is no entry), and with `L = lists[t]`, `max_degree + (L − 1)·2^(t−1) ≤
 bucket_entries[t] ≤ L·max_degree`; `loops ≤ entries`, `gap_bits ≤ 32·entries` and
 `gap_bits + loops ≥ entries` (only the first entry of a list can have a gap of 0, and
-only a loop); `hubs ≤ nodes` and `⌈hubs / 16⌉ ≤ hub_lines ≤ min(hubs, ⌈nodes / 16⌉)`;
-in version 2, `in_max_degree` is 0 exactly when `entries` is, `in_max_degree ≤ min(nodes,
-entries)` and `in_max_degree · nodes ≥ entries`, and with `c = ⌈entries / 4⌉` and
-`C = ⌊(entries + 3·min(nodes, entries)) / 4⌋`, `entries + c ≤ in_data_bytes ≤
-4·entries + C` (the control bytes and 1 to 4 bytes a word).
+only a loop); `hubs ≤ nodes` and `⌈hubs / 16⌉ ≤ hub_groups ≤ min(hubs, ⌈nodes / 16⌉)`;
+`in_max_degree` is 0 exactly when `entries` is, `in_max_degree ≤ min(nodes, entries)` and
+`in_max_degree · nodes ≥ entries`. An entry of the in-lists takes 1 to 4 bytes, and only long
+lists have control bytes: `entries ≤ in_data_bytes ≤ 4·entries` when `in_max_degree ≤ 15`,
+else `entries + ⌈in_max_degree / 4⌉ ≤ in_data_bytes ≤ 4·entries + ⌊5·entries / 17⌋` (the
+longest list has that many control bytes, and no list of 16 entries or more has more for each
+entry than one of 17 entries, 5).
 These make one stored form for the counts' shape; whether the counts are those of the
 lists only a pass over the lists tells: `everygraph verify --deep` counts every field
 again and compares (the in-lists in one pass in node order, 8 bytes a node), and reports
