@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# Runs a command under a hard memory limit, with every other one that it runs under one cap.
+#
+#   tools/bound.sh [--first] [--weight N] LIMIT COMMAND [ARGS...]
+#
+# LIMIT is the command's own, such as 8G: its processes above it are ended by the kernel,
+# and the command goes on (OOMPolicy=continue). All that runs through here is in the slice
+# everygraph.slice of the user's systemd, whose cap is 4/5 of the host's memory, with no
+# swap. So a run without a bound, or many at once, never slow the host down or end a
+# session. Above the cap the kernel ends the largest process of the slice: one without
+# --first goes before one with it (the merge gate, the queue, a timed trial), whose memory
+# would have to be half the cap larger. --weight is the share of the CPU among them
+# (CPUWeight, 100 for the others).
+#
+# The server of the shared compile cache is a service of its own in the slice, on the lanes'
+# half of the cores (tools/host_lock.sh) and with a limit of 20G. Else the first command that
+# compiles starts it: it then stays in that command's limit and on that command's cores, and
+# compiles there for everyone. A server that runs already is left as it is.
+#
+# Pages of a file count while they are in memory, in the limit and in the cap, and leave when
+# the room is needed: a timing says under which limit it ran.
+#
+# Without a systemd of the user (macOS, CI, a container) the command runs with no limit, and
+# a line says so.
+set -euo pipefail
+
+usage() { sed -n '/^#   tools/s/^#   //p' "$0" >&2; exit 2; }
+adjust=500 weight=()
+while :; do
+  case ${1:-} in
+    --first) adjust=0; shift ;;
+    --weight) weight=(-p "CPUWeight=${2:?}"); shift 2 ;;
+    *) break ;;
+  esac
+done
+if ! [[ ${1:-} =~ ^[0-9]+[KMG]?$ ]] || [ $# -lt 2 ]; then usage; fi
+limit=$1; shift
+
+if ! command -v systemd-run >/dev/null || ! systemctl --user show-environment >/dev/null 2>&1; then
+  echo "bound: no systemd of the user: $1 runs without a memory limit" >&2
+  exec "$@"
+fi
+
+slice=${EVERYGRAPH_SLICE:-everygraph.slice}
+cap=${EVERYGRAPH_CAP:-$(awk '/^MemTotal:/ { printf "%dK", $2 * 4 / 5 }' /proc/meminfo)}
+systemctl --user set-property --runtime "$slice" MemoryMax="$cap" MemorySwapMax=0
+server=${slice%.slice}-sccache
+if [ "$(basename "${RUSTC_WRAPPER:-none}")" = sccache ] && ! systemctl --user -q is-active "$server" &&
+  ! pgrep -xu "$(id -u)" sccache >/dev/null; then
+  # shellcheck source=tools/host_lock.sh
+  . "$(dirname "${BASH_SOURCE[0]}")/host_lock.sh"
+  # Two that start it at once: the second is refused, and the first one serves both.
+  systemd-run --user -q --collect --unit="$server" --slice="$slice" -p MemoryMax=20G -p MemorySwapMax=0 \
+    -p OOMPolicy=continue -p OOMScoreAdjust=500 -p CPUAffinity="$(host_half gate)" \
+    -E SCCACHE_START_SERVER=1 -E SCCACHE_NO_DAEMON=1 -E SCCACHE_IDLE_TIMEOUT=0 -E "PATH=$PATH" \
+    "$(command -v sccache)" 2>/dev/null || true
+fi
+exec systemd-run --user --scope -q --collect --slice="$slice" -p MemoryMax="$limit" -p MemorySwapMax=0 \
+  -p OOMPolicy=continue "${weight[@]}" choom -n "$adjust" -- "$@"

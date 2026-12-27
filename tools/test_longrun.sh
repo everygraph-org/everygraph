@@ -32,7 +32,7 @@ git init -q --bare -b dev "$tmp/origin.git"
 git clone -q "$tmp/origin.git" "$tmp/repo" 2>/dev/null
 cd "$tmp/repo"
 mkdir tools
-cp "$src/tools/longrun.sh" "$src/tools/host_lock.sh" tools/
+cp "$src/tools/longrun.sh" "$src/tools/host_lock.sh" "$src/tools/bound.sh" tools/
 # The fake fuzz.sh: a find (status 1) after 100 runs. libFuzzer then prints no Done line.
 printf '#!/bin/sh\nprintf "\\n#2\\tINITED cov: 5\\n#100\\tpulse  cov: 9\\n==1== ERROR: deadly signal\\n"\nexit 1\n' >tools/fuzz.sh
 # The fake mutants.sh: `diff BASE` records BASE; `pr` writes two caught mutants and exits
@@ -76,7 +76,7 @@ exit \$(cat "$tmp/status-\$w" 2>/dev/null || echo 0)
 EOF
 cat >"$tmp/bin/systemd-run" <<'EOF'
 #!/bin/sh
-while [ $# -gt 0 ]; do case $1 in --user | --scope | -q) shift ;; -p) shift 2 ;; *) break ;; esac; done
+while [ $# -gt 0 ]; do case $1 in --user | --scope | -q | --collect | --slice=*) shift ;; -p) shift 2 ;; *) break ;; esac; done
 exec "$@"
 EOF
 cat >"$tmp/bin/one-test" <<EOF
