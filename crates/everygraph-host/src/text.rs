@@ -454,15 +454,41 @@ pub fn phrase(spec: &FactSpec, fact: Fact) -> Option<String> {
     Some(if n == 1 { one } else { many }.replace("{}", &text))
 }
 
-/// The detail of a phase line: the facts that [`phrase`] says, in the order the entry
-/// declares them, joined by `dot`; a fact that does not fit in [`PHASE_DETAIL`] columns
-/// is left out, and the next ones are said where they fit (`docs/ux-contract.md` § 4.1).
+/// What is said of a run whose fact `converged` is false.
+const NOT_CONVERGED: &str = "not converged";
+
+/// Whether `facts` say that the run did not converge.
+pub(crate) fn not_converged<'a>(facts: impl IntoIterator<Item = (&'a FactSpec, Fact)>) -> bool {
+    (facts.into_iter()).any(|(spec, fact)| spec.name == "converged" && fact == Fact::Bool(false))
+}
+
+/// The facts that [`phrase`] says, in the order the entry declares them. A run that did not
+/// converge says so with the first of them, `100 iterations, not converged`, or alone
+/// (`docs/ux-contract.md` § 4.1).
+pub fn phrases<'a>(facts: impl IntoIterator<Item = (&'a FactSpec, Fact)>) -> Vec<String> {
+    let facts: Vec<_> = facts.into_iter().collect();
+    let mut out: Vec<String> = facts.iter().filter_map(|&(f, v)| phrase(f, v)).collect();
+    if not_converged(facts) {
+        match out.first_mut() {
+            Some(first) => *first = format!("{first}, {NOT_CONVERGED}"),
+            None => out.push(NOT_CONVERGED.to_owned()),
+        }
+    }
+    out
+}
+
+/// The detail of a phase line: the [`phrases`] of `facts`, joined by `dot`; one that does
+/// not fit in [`PHASE_DETAIL`] columns is left out, and the next ones are said where they
+/// fit (`docs/ux-contract.md` § 4.1). That a run did not converge is never left out.
 pub fn phase_detail<'a>(
     facts: impl IntoIterator<Item = (&'a FactSpec, Fact)>,
     dot: &str,
 ) -> String {
     let mut out = String::new();
-    for text in facts.into_iter().filter_map(|(f, v)| phrase(f, v)) {
+    for mut text in phrases(facts) {
+        if text.chars().count() > PHASE_DETAIL && text.ends_with(NOT_CONVERGED) {
+            NOT_CONVERGED.clone_into(&mut text);
+        }
         let dot = if out.is_empty() { "" } else { dot };
         if out.chars().count() + dot.chars().count() + text.chars().count() > PHASE_DETAIL {
             continue;

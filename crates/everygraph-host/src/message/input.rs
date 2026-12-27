@@ -4,6 +4,7 @@
 //! invalid rows and identifiers, columns, and a job that is busy.
 
 use std::fmt::Display;
+use std::path::Path;
 
 use everygraph_ingest::build::{BuildError, Duplicates};
 use everygraph_ingest::ids::{InvalidKeys, MAX_KEY_BYTES};
@@ -11,16 +12,18 @@ use everygraph_ingest::text::{
     Compression, Format, IdType, Layout, OnInvalid, Problem, ProblemKind, Summary, TextError,
     TextOptions, TimeUnit,
 };
+use everygraph_kernels::operation::{Call, Literal, Value as Arg};
+use everygraph_kernels::result::{Fact, FactSpec};
 use serde_json::{Value, json};
 
-use super::{Call, Message, Way};
+use super::{Message, Way};
 use crate::build::{Asked, column_option, settled, unit_option};
 use crate::render::Surface;
-use crate::text::{WIDTH, command, converted, count, counted, cut, printable};
+use crate::text::{self, WIDTH, command, converted, count, counted, cut, phrases, printable};
 
 /// A file in the way of an output (M-5): a graph file (`ours`), or another file.
 #[must_use]
-pub fn output_exists(path: &str, ours: bool, call: &Call) -> Message {
+pub fn output_exists(path: &str, ours: bool, call: &super::Call) -> Message {
     let (holds, key, replace) = if ours {
         (
             "holds another graph",
@@ -45,6 +48,35 @@ pub fn output_exists(path: &str, ours: bool, call: &Call) -> Message {
             ),
             Way::new("--overwrite", &call.with("overwrite=True"), replace),
         ])
+}
+
+/// The output `out` that is the file `input`, which the call reads, by any path or link,
+/// or that is first written under a name that is: `None` where it is neither. The file
+/// would be gone before it is read, so no option replaces it, and another name is the only
+/// way.
+#[must_use]
+pub fn over_input(input: &Path, out: &Path, call: &super::Call) -> Option<Message> {
+    let (path, read) = (out.display(), input.display());
+    let why = if everygraph_io::same_file(input, out) {
+        format!("it is the same file as the input, {read}")
+    } else if everygraph_io::same_file(input, &everygraph_io::partial(out)) {
+        let first = everygraph_io::partial(out);
+        format!(
+            "it is first written as {}, the same file as the input, {read}",
+            first.display()
+        )
+    } else {
+        return None;
+    };
+    let message = Message::new("OutputExists", format!("Cannot write {path}: {why}."))
+        .key("path", path.to_string())
+        .key("holds", "the input")
+        .ways(vec![Way::new(
+            "--out FILE",
+            &call.with("out=\"FILE\""),
+            "write it under another name",
+        )]);
+    Some(message)
 }
 
 /// A graph file that is damaged, in `section` when that is known.
@@ -663,6 +695,85 @@ pub fn unkept(surface: Surface, file: &str, why: &str) -> (String, &'static str)
             "It is returned, and is computed again next time.",
         ),
     }
+}
+
+/// The warning of a result of `op` whose `facts` say that it did not converge, else `None`:
+/// what that means, and the options that go further, each with a value for this call. On the
+/// command line it is the headline, why and the ways; in Python the headline says all of it,
+/// on one line (`docs/ux-contract.md` § 6.2).
+pub fn not_converged<'a>(
+    surface: Surface,
+    op: &Call,
+    facts: impl IntoIterator<Item = (&'a FactSpec, Fact)>,
+) -> Option<Message> {
+    let facts: Vec<_> = facts.into_iter().collect();
+    if !text::not_converged(facts.iter().copied()) {
+        return None;
+    }
+    let ran = phrases(facts).into_iter().next()?;
+    // What the call has, and the default.
+    let given = |name: &str| {
+        let param = op.entry().params.iter().find(|p| p.name == name)?;
+        Some((op.args().value(name)?, param.default?))
+    };
+    let tol = match given("tol") {
+        Some((&Arg::Real(tol), Literal::Real(default))) => Some((tol, default)),
+        _ => None,
+    };
+    let max_iter = match given("max_iter") {
+        Some((&Arg::Count(n), Literal::Count(default))) => Some((n, default)),
+        _ => None,
+    };
+    let (tol_name, max_iter_name) = match surface {
+        Surface::Command => ("--tol", "--max-iter"),
+        Surface::Python => ("tol", "max_iter"),
+    };
+    let endless = tol.is_some_and(|(tol, _)| tol <= 0.0);
+    let why = match tol {
+        Some(_) if endless => format!("With {tol_name} 0 it always runs until {max_iter_name}."),
+        Some((tol, _)) => format!(
+            "The last iteration still changed the values by {tol_name} ({tol}) or more: they \
+             are not the final ones."
+        ),
+        None => "The values are not the final ones.".to_owned(),
+    };
+    // Ten times what the call has, and no less than the default.
+    let mut ways = Vec::new();
+    if let Some((n, default)) = max_iter.filter(|&(n, _)| !endless && n < u32::MAX) {
+        let more = n.saturating_mul(10).max(default);
+        ways.push(Way::new(
+            &format!("--max-iter {more}"),
+            &format!("max_iter={more}"),
+            "more iterations, where the values still settle",
+        ));
+    }
+    if let Some((tol, default)) = tol {
+        let larger = two_digits((10.0 * tol).max(default));
+        ways.push(Way::new(
+            &format!("--tol {larger}"),
+            &format!("tol={larger}"),
+            "stops earlier, with a less exact result",
+        ));
+    }
+    let what = format!("{}: {ran}.", op.name());
+    let message = match surface {
+        Surface::Command => Message::new("ConvergenceWarning", what)
+            .why(vec![why])
+            .ways(ways),
+        Surface::Python => {
+            let ways: Vec<String> = (ways.iter())
+                .map(|way| format!("{} ({})", way.python, way.note))
+                .collect();
+            let text = format!("{what} {why} Ways forward: {}.", ways.join(", or "));
+            Message::new("ConvergenceWarning", text)
+        }
+    };
+    Some(message)
+}
+
+/// `x` rounded to two significant digits.
+fn two_digits(x: f64) -> f64 {
+    format!("{x:.1e}").parse().unwrap_or(x)
 }
 
 /// An identifier that is not a node of `graph`; with `of`, the number of the

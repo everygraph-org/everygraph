@@ -424,7 +424,8 @@ impl Shared {
     /// begins (`begin`), the last as it ends (`end`), or a kept phase (`kept`), with the
     /// seconds since the start and the budget's peak. The result is the table, or `None`
     /// for a dry run, with what its `meta` gains: `plan` and `plan_text` always, and
-    /// `unkept`, why a result could not be kept in the file.
+    /// `unkept`, why a result could not be kept in the file; for a table also
+    /// `unconverged`, the text of the warning of a run that did not converge, or `None`.
     fn call<'py>(
         self: &Arc<Self>,
         py: Python<'py>,
@@ -553,6 +554,7 @@ impl Shared {
             }
         }
         info.set_item("detail", out.detail)?;
+        info.set_item("unconverged", out.unconverged)?;
         info.set_item("run", out.run)?;
         info.set_item("estimate", out.estimate)?;
         info.set_item(

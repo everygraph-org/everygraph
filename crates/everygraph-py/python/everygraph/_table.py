@@ -237,6 +237,8 @@ def _grid(t: Table) -> str:
         foot = f"{shown:,} of {total:,} rows shown · {t._order}"
     else:
         foot = f"{n:,} {'row' if n == 1 else 'rows'} · {t._order}"
+    if t.meta.get("converged") is False:
+        foot += " · not converged"
     out.append(foot + _weighted_by(t))
     if t._last:
         out.append(t._last)

@@ -14,7 +14,7 @@ use everygraph_core::ByteSource;
 use everygraph_format::container::{FACTS, Form, Kind, ListedResult, Provenance};
 use everygraph_host::explain::shown_parameter;
 use everygraph_host::render::dropped;
-use everygraph_host::text::command;
+use everygraph_host::text::{command, phrases};
 use everygraph_ingest::build::PROVENANCE;
 use everygraph_ingest::graph::Graph;
 use everygraph_ingest::ids::KeyKind;
@@ -28,6 +28,7 @@ use crate::facts::fact_json;
 use crate::failure::Failure;
 use crate::graph;
 use crate::machine::Machine;
+use crate::output;
 use crate::render::{Style, age, count, counted, date, duration, printable, size, timestamp};
 
 const HELP: &str = "\
@@ -84,11 +85,12 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
         results: &results,
         now: everygraph_io::now_ns(),
     };
-    if json {
-        println!("{}", info.document());
+    let printed = if json {
+        output::document(&info.document())
     } else {
-        print!("{}", info.text(crate::render::stdout()));
-    }
+        output::print(&info.text(crate::render::stdout()))
+    };
+    printed.map_err(Failure::on_existing_file)?;
     Ok(0)
 }
 
@@ -310,12 +312,9 @@ impl Info<'_> {
             let p = &r.provenance;
             let mut facts = vec![size(r.bytes)];
             // The first fact the entry phrases: a line holds 80 columns (W-4).
-            facts.extend(
-                self::facts(r)
-                    .0
-                    .iter()
-                    .find_map(|(s, v)| everygraph_host::text::phrase(s, *v)),
-            );
+            let declared = self::facts(r).0;
+            let said = phrases(declared.iter().map(|(spec, fact)| (spec, *fact)));
+            facts.extend(said.into_iter().next());
             facts.extend(seconds(p.started, p.finished).map(duration));
             if let Some(finished) = p.finished {
                 facts.push(date(finished));

@@ -69,13 +69,17 @@ These rules apply to everything in §§ 3–6.
 | The summary of an input (§ 3.4), plan, progress, result line, hints | standard error | `sys.stderr` | one card in the cell's output, updated in place |
 | Warnings of an operation (§ 6.2) | standard error | `sys.stderr`, through the progress channel | a notice card |
 | A result cut short (§ 6.2) | standard error | a `warnings` warning of category `eg.TruncatedWarning` | the result's card carries the "Cut short." note of `notebook.html` cell 8, and the same warning is issued (M-12) |
+| A result that did not converge (§ 6.2) | standard error | a `warnings` warning of category `eg.ConvergenceWarning` | the same warning (M-13) |
 | Errors and refusals | standard error, and the exit code (§ 6.4) | an exception (§ 6.1) | the error card, traceback folded |
 | A plan asked for on its own (`--dry-run`, `dry_run=True`, `explain`) | standard output, all of it — headline, summary, plan, `phases`, `result` and the closing `Dry run: nothing was written.` with its hint: the plan is the result | the returned `Plan`; nothing is printed | the returned `Plan`; its card |
 
 - **S-1** Standard output of the command carries only what a program would consume: the
   result, and nothing else. `everygraph info`, `doctor`, `--help` and `--version` are
   results, and so is the summary a result prints above its table (the summary of
-  communities). Everything about *how the work is going* is on standard error.
+  communities). Everything about *how the work is going* is on standard error. Every
+  command says when its standard output cannot be written, as a full disk cannot, and ends
+  with exit status 1 (§ 6.4); a reader that closed the pipe asked for no more, and the
+  command ends in silence with the status that it would have had.
 - **S-2** With `--json`, standard output is exactly one JSON document in every outcome:
   the result — the result document of `docs/api-sketch.md` § 5.3 for a table, the
   file document of § 4.7 for an operation that makes a file (`ingest`, `map`,
@@ -88,9 +92,10 @@ These rules apply to everything in §§ 3–6.
 - **S-3** A library call prints only through the progress channel, and only when
   `progress=True` (the default). `progress=False` prints nothing; `progress=f` sends
   the events of § 4.6 to `f` and prints nothing. Results never print themselves. The
-  one exception is a result cut short (§ 6.2): it is reported with Python's
-  `warnings.warn(…, eg.TruncatedWarning)`, so Python's own warning filters show it,
-  silence it or turn it into an error, whatever `progress` says.
+  two exceptions are a result cut short and one that did not converge (§ 6.2): they are
+  reported with Python's `warnings.warn(…, eg.TruncatedWarning)` and
+  `eg.ConvergenceWarning`, so Python's own warning filters show them, silence them or
+  turn them into errors, whatever `progress` says.
 - **S-4** Nothing ever waits for an answer. There is no confirmation prompt and no
   `--yes`; standard input is not read except as data.
 - **S-5** Text is English only in 0.1.
@@ -2874,7 +2879,8 @@ Nothing was changed.
   planner (#45) yet, which gives the exact value for the operations it plans; `available_bytes` only ever free disk (for
   `InsufficientDisk`) or free machine memory; `machine_memory_bytes` the machine's
   memory in all; `holds`, for `OutputExists`, what the file in the way holds (`other
-  graph` or `not ours`); `column`, for an `InvalidInput` about a column rather than
+  graph`, `not ours`, or `the input`, the file that the call reads, which no option
+  replaces); `column`, for an `InvalidInput` about a column rather than
   rows, or an `Unsupported` for a column that the graph does not hold, the column's name.
   Every way forward has the same three keys in every document:
   `command` (what the command line shows under `Ways forward:` — an option alone, a
@@ -2941,7 +2947,7 @@ Nothing was changed.
       }
     },
     "path": {"type": "string"},
-    "holds": {"enum": ["other graph", "not ours"]},
+    "holds": {"enum": ["other graph", "not ours", "the input"]},
     "section": {"type": ["string", "null"]},
     "column": {"type": "string"},
     "node": {"type": "string"},
@@ -3252,7 +3258,7 @@ in `docs/api-sketch.md` § 2.7):
 | `InvalidExpression` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |
-| `OutputExists` | `FILE exists and holds another graph.` or `FILE exists and was not written by Everygraph.` |
+| `OutputExists` | `FILE exists and holds another graph.` or `FILE exists and was not written by Everygraph.`; for an output that is the file that the call reads, by any path or link, `Cannot write FILE: it is the same file as the input, INPUT.`, or `Cannot write FILE: it is first written as FILE.partial, the same file as the input, INPUT.` |
 | `CorruptFile` | `FILE is damaged.` |
 | `IoError` (command line only; in Python the operating system's own `OSError` subclass — `FileNotFoundError`, `PermissionError`, … — with its own text) | `Cannot read FILE: REASON.` or `Cannot write FILE: REASON.`, the reason as the operating system gives it |
 | `UsageError` (command line only; in Python the same case is a `TypeError` or `ValueError` with the same text) | the one thing that is wrong: `Unknown option --memroy.`, `The memory budget is more than this machine has.` (P-16), `EVERYGRAPH_MEMORY=X is not a size, such as 8GB.`, `run bfs takes the GRAPH first, then the NODE.` (when the graph named is not a file and the node is; its way forward is the command with the two swapped) |
@@ -3405,13 +3411,58 @@ error. The warning has no last line of what happens now: the query has finished.
 - **M-11** A result that is cut short is still a success: exit status 0, and
   `"truncated"` in the JSON document (`docs/api-sketch.md` § 2.5).
 
+**Worked example: a result that did not converge.** An iterative calculation that reaches
+its most iterations before its values settle returns them as they are. The line of the
+run says so with its count, `100 iterations, not converged`, and so do the line of a kept
+result and `everygraph info` (§ 4.1). The warning is of every operation that declares
+the fact `converged`; it comes after the result, also when the result is read from the
+file, and with `--json` and `--out`:
+
+```console
+$ everygraph run pagerank three.eg --damping 1
+node   pagerank
+1         0.333
+2         0.333
+3         0.333
+
+3 of 3 rows shown
+full result: three.eg · export with --out pagerank.parquet
+! pagerank: 100 iterations, not converged.
+
+  The last iteration still changed the values by --tol (0.000001) or more: they
+  are not the final ones.
+
+  Ways forward:
+    --max-iter 1000         more iterations, where the values still settle
+    --tol 0.00001           stops earlier, with a less exact result
+```
+
+The values of the ways follow the call: ten times what it had, and no less than the
+default. With `--tol 0` a run always reaches its limit, and only `--tol` is offered.
+
+- **M-13** A result that did not converge is a success: exit status 0, `"converged":
+  false` in the `meta` of the JSON document. In Python it is `warnings.warn(text,
+  eg.ConvergenceWarning)`, a `UserWarning`, under the rules of M-12: attributed to the
+  caller's line, whatever `progress` says, for Python's filters to show, silence or
+  raise. The table's footer says it too: `3 rows · in node order · not converged`.
+
+```text
+>>> ranks = g.pagerank(damping=1)
+<stdin>:1: ConvergenceWarning: pagerank: 100 iterations, not converged.
+The last iteration still changed the values by tol (0.000001) or more: they
+are not the final ones. Ways forward: max_iter=1000 (more iterations, where
+the values still settle), or tol=0.00001 (stops earlier, with a less exact
+result).
+```
+
 Stable codes of the warnings of an operation in 0.1 (the `code` of the `warning` event):
 `slow-gzip`, `read-only` (a result cannot be stored in the graph file, said before the work
 when the plan knows it (P-5), else after it: it is returned
 and computed again next time; from 0.2 it is kept for the session) and `old-scratch`
 (R-10). A result cut short is not one of them:
 point queries take no `progress=`, so they have no event stream; the mark is on the
-result (`truncated`) and the warning is Python's (M-12). A direction
+result (`truncated`) and the warning is Python's (M-12). Nor is one that did not
+converge: the mark is `converged` in its `meta`, and the warning is Python's (M-13). A direction
 that was guessed is not a warning: the `edges` line of the summary states it (§ 3.4),
 and the summary is always printed (P-3).
 
@@ -3434,8 +3485,8 @@ Plain sentences with no symbol, each fixed:
 
 | Status | Meaning |
 |---|---|
-| 0 | Done. Includes a result cut short, and a dry run whose plan fits. |
-| 1 | Failed for a reason not listed below: an operating-system error reading or writing a file (`IoError`), an output file that may not be replaced (`OutputExists`), another run of the same job in progress or an internal error (`EverygraphError` with no more specific class). |
+| 0 | Done. Includes a result cut short, one that did not converge, and a dry run whose plan fits. |
+| 1 | Failed for a reason not listed below: an operating-system error reading or writing a file or standard output (`IoError`), an output file that may not be replaced (`OutputExists`), another run of the same job in progress or an internal error (`EverygraphError` with no more specific class). |
 | 2 | Usage: the command line could not be understood or cannot be honoured — an unknown command or option, a missing argument such as `--reveal` with `map --out` (`UsageError`), a budget larger than the machine's memory, a filter that does not parse (`InvalidExpression`), an operation the graph does not support (`Unsupported`). |
 | 3 | The input is not valid (`InvalidInput`): rows that cannot be read, a column the input lacks, or a weight column with negative, NaN or infinite values where an operation needs weights. |
 | 4 | Refused before starting for lack of memory or disk (`InsufficientBudget`, `InsufficientDisk`), or the disk fills during a run (`InsufficientDisk`). Also a dry run whose plan does not fit. |
@@ -3535,6 +3586,7 @@ on an idle machine (`docs/WORKER.md` § 1).
 | C-4, C-5, C-7 | An instrumented run counts the work done between two cancellation checks and asserts it never exceeds the bounds of C-4; two SIGINTs 10 ms apart leave the conditions of C-1 true; exit statuses are 130 and 143. The 2 s bound is measured by the harness on the tier-1 datasets on an idle machine, not asserted in the suite. | #1028; C-5 and C-7: #719 |
 | R-4 – R-7, R-10 | Unit tests of the fingerprint: changing `--memory`, `--threads`, `progress`, the input's bytes or a phase's algorithm version does not change it; changing any other parameter, the input's path or the output path does. Table-driven tests of R-7, one per row, each asserting the line printed and, for a changed input, that the old directory is gone. A scratch root holding a directory of another fingerprint with no live owner — another command's stopped job included — gives the `old-scratch` warning and leaves the directory in place. | #40 |
 | M-1 – M-4, M-6 – M-10, § 6.3 | Golden transcripts of every worked example in § 6, on each surface. The corpus of malformed inputs (#32) produces `file:line` locations that are checked against the corpus's own index. | #32, #98, #81 |
+| S-1, § 6.1, M-13 | `crates/everygraph-cli/tests/all/output.rs`: each command with standard output on `/dev/full`, in text and in JSON, has exit status 1 and says so, and on a closed pipe says nothing; each command that reads a file refuses it as its output, by path, link and temporary name; a run that did not converge says so in its line, its warning and `info`. A test over the registry asks the words of every operation that declares `converged`. | #833, #837, #1024 |
 | § 6.4, M-11 | A table-driven test: each exception class raised inside the command, and each usage error, yields its exit status. A query stopped at its limit exits with 0 and has a non-null `"truncated"` in its `--json` document. | #467 |
 | G-3, G-4, G-11 – G-13 | Golden transcripts of: a run that continues (a `kept` phase); `map` when communities exist already; a result block with and without `dropped:`, with `duplicates` under `"collapse"` and with `merged:` under `"sum"`, whose counts add up to the rows read; a graph kept in memory; an operation that returns a table (no result block). Every `✓` line ends with a duration. In the `colour` files a bar contains no instruction other than faint. A check on the registry of hints: no operation has more than two. | #98, #81 |
 | C-8, C-9, R-9 | **Clean-up tests.** After a successful run the scratch root holds no `.everygraph-*` directory. With a failure injected in each phase in turn (invalid row, disk full, a budget refused at a checkpoint), the scratch is gone, or holds exactly the finished phases when the error's last line says they were kept, or the plain copy, which the next run reads without decompressing its input and a clean stop keeps too (`the_plain_copy_is_kept_as_soon_as_it_is_whole`, `every_crash_state_of_a_job_continues_to_the_same_graph`, `crates/everygraph-ingest/tests/all/`). A scratch directory with an old modification time is still there after an unrelated run. | #40 |

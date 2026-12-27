@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What a command does with its outputs (`docs/ux-contract.md` § 2.1, § 6.1, § 6.2): it
+//! never writes over the file that it reads, it says when standard output cannot be
+//! written, and it says when a result did not converge.
+
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use serde_json::Value;
+
+use crate::support::{dir, document, run, schema, stderr, stdout};
+
+const EDGES: &str = "a b\nb c\nc a\nc i\nd e\ne f\nh a\n";
+
+/// A directory with the table `in.txt` and its graph `g.eg`.
+fn graph(name: &str) -> PathBuf {
+    let dir = dir("output", name);
+    fs::write(dir.join("in.txt"), EDGES).unwrap();
+    ok(&dir, &["ingest", "in.txt", "--undirected", "--out", "g.eg"]);
+    dir
+}
+
+/// Runs `args`, which succeed.
+fn ok(dir: &Path, args: &[&str]) -> Output {
+    let out = run(dir, args);
+    assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+    out
+}
+
+/// Runs `args` with standard output on `to`: its status, and what it said.
+fn printing_to(dir: &Path, args: &[&str], to: impl Into<Stdio>) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_everygraph"))
+        .current_dir(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(to)
+        .env_remove("EVERYGRAPH_MEMORY")
+        .env("LANG", "C.UTF-8")
+        .output()
+        .unwrap();
+    (out.status.code(), stderr(&out))
+}
+
+/// An output that is the file that the command reads, by another spelling of its path or
+/// by a link, or whose temporary name is that file, is refused before the work, also with
+/// `--overwrite`: a new name is its only way, and the file is as it was.
+#[cfg(unix)]
+#[test]
+fn no_command_writes_over_the_file_that_it_reads() {
+    let dir = graph("same-file");
+    fs::create_dir(dir.join("sub")).unwrap();
+    // A command takes a graph under any name, and `--out` a name that says a format.
+    fs::copy(dir.join("g.eg"), dir.join("g.csv")).unwrap();
+    for (file, symbolic, hard) in [
+        ("in.txt", "link.eg", ["hard.eg", "first.eg.partial"]),
+        ("g.csv", "link.csv", ["hard.csv", "first.csv.partial"]),
+    ] {
+        std::os::unix::fs::symlink(file, dir.join(symbolic)).unwrap();
+        for name in hard {
+            fs::hard_link(dir.join(file), dir.join(name)).unwrap();
+        }
+    }
+    let text = [
+        "in.txt",
+        "./in.txt",
+        "sub/../in.txt",
+        "link.eg",
+        "hard.eg",
+        "first.eg",
+    ];
+    let graph = [
+        "g.csv",
+        "./g.csv",
+        "sub/../g.csv",
+        "link.csv",
+        "hard.csv",
+        "first.csv",
+    ];
+    let commands: [(&[&str], &[&str]); 5] = [
+        (&["ingest", "in.txt"], &text),
+        (&["run", "pagerank", "g.csv"], &graph),
+        (&["run", "bfs", "g.csv", "a"], &graph),
+        (&["export", "g.csv"], &graph),
+        // By another path it is in place, below.
+        (&["compact", "g.csv"], &["hard.csv", "first.csv"]),
+    ];
+    let files = || ["in.txt", "g.csv"].map(|name| fs::read(dir.join(name)).unwrap());
+    let before = files();
+    for (command, outs) in commands {
+        let input = if command[0] == "ingest" {
+            "in.txt"
+        } else {
+            "g.csv"
+        };
+        for (out, overwrite) in outs.iter().flat_map(|out| [(out, false), (out, true)]) {
+            let mut args = [command, &["--out", out]].concat();
+            if overwrite {
+                args.push("--overwrite");
+            }
+            let why = if out.starts_with("first") {
+                format!("it is first written as {out}.partial, the same file as the input, {input}")
+            } else {
+                format!("it is the same file as the input, {input}")
+            };
+            let refused = run(&dir, &args);
+            let said = stderr(&refused);
+            assert_eq!(refused.status.code(), Some(1), "{args:?}: {said}");
+            // A long headline goes on in the next line.
+            let (head, rest) = said.split_once("\n\n").unwrap();
+            let head = head.replace("\n  ", " ");
+            assert_eq!(
+                head,
+                format!("error: Cannot write {out}: {why}."),
+                "{args:?}"
+            );
+            let way = "  Ways forward:\n    --out FILE              write it under another \
+                       name\n\nNothing was changed.\n";
+            assert_eq!(rest, way, "{args:?}");
+            args.push("--json");
+            let refused = document(&run(&dir, &args));
+            schema::check("error", &refused).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            assert_eq!(refused["error"], "OutputExists", "{refused}");
+            assert_eq!(refused["holds"], "the input", "{refused}");
+            assert!(files() == before, "{args:?}");
+        }
+    }
+    // A plan of such a call is refused as the call is.
+    for args in [
+        &["ingest", "in.txt", "--out", "./in.txt", "--dry-run"][..],
+        &["run", "pagerank", "g.csv", "--out", "./g.csv", "--dry-run"],
+        &["explain", "pagerank", "g.csv", "--out", "./g.csv"],
+    ] {
+        let refused = run(&dir, args);
+        let said = stderr(&refused);
+        assert_eq!(refused.status.code(), Some(1), "{args:?}: {said}");
+        assert!(
+            said.contains("the same file as the input"),
+            "{args:?}: {said}"
+        );
+    }
+    // A graph is still compacted onto itself, by any path that leads to it.
+    ok(&dir, &["compact", "g.eg", "--out", "./g.eg"]);
+    ok(&dir, &["verify", "g.eg", "--deep"]);
+}
+
+/// Each command that prints a result, in each form, with the last line of its message when
+/// that result cannot be printed. `run` and `ingest` come in the order that makes a result
+/// computed, then served.
+fn printers() -> Vec<(Vec<&'static str>, &'static str)> {
+    const CHANGED: &str = "Nothing was changed.";
+    const WRITTEN: &str = "Nothing was written.";
+    const KEPT: &str =
+        "The result is kept in g.eg: once there is room, run the same command again.";
+    let mut all = vec![
+        (vec!["--help"], WRITTEN),
+        (vec!["run", "--help"], WRITTEN),
+        (vec!["run", "pagerank", "--help"], WRITTEN),
+        (vec!["info", "--help"], WRITTEN),
+        (vec!["--version"], WRITTEN),
+        (vec!["--json-usage"], WRITTEN),
+        (
+            vec!["export", "g.eg", "--out", "e.csv", "--overwrite", "--json"],
+            "e.csv is written.",
+        ),
+        (vec!["compact", "g.eg", "--json"], "g.eg is written."),
+        (
+            vec!["compact", "g.eg", "--out", "c.eg", "--overwrite", "--json"],
+            "c.eg is written.",
+        ),
+        (
+            vec!["ingest", "in.txt", "--out", "n.eg", "--overwrite", "--json"],
+            "n.eg is written.",
+        ),
+        // Up to date: opened, not rebuilt.
+        (vec!["ingest", "in.txt", "--out", "n.eg", "--json"], CHANGED),
+        (
+            vec![
+                "run",
+                "degrees",
+                "g.eg",
+                "--out",
+                "d.csv",
+                "--overwrite",
+                "--json",
+            ],
+            "d.csv is written.",
+        ),
+    ];
+    for (command, left) in [
+        (&["info", "g.eg"][..], CHANGED),
+        (&["verify", "g.eg"], CHANGED),
+        (&["verify", "g.eg", "--deep"], CHANGED),
+        (&["explain", "pagerank", "g.eg"], WRITTEN),
+        (&["run", "pagerank", "g.eg", "--dry-run"], WRITTEN),
+        (&["ingest", "in.txt", "--out", "m.eg", "--dry-run"], WRITTEN),
+        (&["run", "pagerank", "g.eg"], KEPT),
+        (&["run", "pagerank", "g.eg", "--top", "3"], KEPT),
+        (&["run", "bfs", "g.eg", "a"], WRITTEN),
+    ] {
+        all.push((command.to_vec(), left));
+        all.push(([command, &["--json"]].concat(), left));
+    }
+    all
+}
+
+/// Standard output on a full disk: every command says so, ends with exit status 1, and its
+/// last line is true of the files.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_result_that_cannot_be_printed_is_said_by_every_command() {
+    let dir = graph("full");
+    for (args, left) in printers() {
+        let full = fs::File::options().write(true).open("/dev/full").unwrap();
+        let (status, said) = printing_to(&dir, &args, full);
+        assert_eq!(status, Some(1), "{args:?}: {said}");
+        let error = "error: Cannot write standard output: No space left on device.\n\n  \
+                     Ways forward:\n    check that the place it goes to can be written and has \
+                     room\n";
+        assert!(said.contains(error), "{args:?}: {said}");
+        assert!(said.ends_with(&format!("\n\n{left}\n")), "{args:?}: {said}");
+    }
+    // What the last line says is there.
+    for name in ["e.csv", "c.eg", "n.eg", "d.csv"] {
+        assert!(dir.join(name).exists(), "{name}");
+    }
+    let again = document(&ok(&dir, &["run", "pagerank", "g.eg", "--json"]));
+    assert_eq!(again["cached"], true, "{again}");
+}
+
+/// A reader that closed the pipe asked for no more: every command ends in silence, with the
+/// status that it has when all is read.
+#[test]
+fn a_closed_pipe_ends_every_command_in_silence() {
+    let dir = graph("closed");
+    fs::write(
+        dir.join("damaged.eg"),
+        &fs::read(dir.join("g.eg")).unwrap()[..9000],
+    )
+    .unwrap();
+    let mut all = printers();
+    all.push((vec!["verify", "damaged.eg"], ""));
+    all.push((vec!["verify", "damaged.eg", "--json"], ""));
+    for (args, _) in all {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let (status, said) = printing_to(&dir, &args, writer);
+        let expected = if args.contains(&"damaged.eg") { 5 } else { 0 };
+        assert_eq!(status, Some(expected), "{args:?}: {said}");
+        assert!(
+            !said.contains("error") && !said.contains("panicked"),
+            "{args:?}: {said}"
+        );
+        if matches!(args[0], "info" | "verify" | "explain") || args.contains(&"--help") {
+            assert_eq!(said, "", "{args:?}");
+        }
+    }
+}
+
+/// Standard error that cannot be written changes neither the result nor the exit status.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_standard_error_changes_no_status() {
+    let dir = graph("full-stderr");
+    let status = |args: &[&str]| {
+        let full = fs::File::options().write(true).open("/dev/full").unwrap();
+        Command::new(env!("CARGO_BIN_EXE_everygraph"))
+            .current_dir(&dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(full)
+            .status()
+            .unwrap()
+            .code()
+    };
+    assert_eq!(status(&[]), Some(2));
+    assert_eq!(status(&["run", "pagerank", "g.eg"]), Some(0));
+    assert_eq!(status(&["run", "bfs", "g.eg", "zz"]), Some(6));
+    assert_eq!(status(&["export", "g.eg", "--out", "e.csv"]), Some(0));
+}
+
+/// An iteration that stops at its limit says so wherever the result is said: when it is
+/// computed, when it is read from the file, with `--out`, with `--json`, and in `info`. On
+/// a path of three nodes with damping 1 the ranks swing for ever: 1/3 each after an even
+/// number of iterations, where the answer is 1/4, 1/2, 1/4.
+#[test]
+fn a_result_that_did_not_converge_says_so() {
+    let dir = dir("output", "converged");
+    fs::write(dir.join("s.csv"), "a,b\n1,2\n2,3\n").unwrap();
+    ok(&dir, &["ingest", "s.csv"]);
+    let swings = ["run", "pagerank", "s.eg", "--damping", "1"];
+    let words = "100 iterations, not converged";
+    let warning = format!(
+        "warning: pagerank: {words}.\n\n  The last iteration still changed the values by --tol \
+         (0.000001) or more: they\n  are not the final ones.\n\n  Ways forward:\n    \
+         --max-iter 1000         more iterations, where the values still settle\n    \
+         --tol 0.00001           stops earlier, with a less exact result\n"
+    );
+    let first = ok(&dir, &swings);
+    assert_eq!(stderr(&first), warning);
+    // Read from the file, the line of the run says it too.
+    let again = ok(&dir, &swings);
+    let said = stderr(&again);
+    let (line, rest) = said.split_once('\n').unwrap();
+    assert!(line.contains(words) && line.ends_with("kept"), "{said}");
+    assert_eq!(rest, warning);
+    assert_eq!(stdout(&first), stdout(&again));
+    let out = ok(&dir, &[&swings[..], &["--json"]].concat());
+    assert_eq!(document(&out)["meta"]["converged"], false);
+    assert!(stderr(&out).ends_with(&warning), "{}", stderr(&out));
+    let out = ok(&dir, &[&swings[..], &["--out", "pr.csv"]].concat());
+    assert!(stderr(&out).ends_with(&warning), "{}", stderr(&out));
+    let info = stdout(&ok(&dir, &["info", "s.eg"]));
+    assert!(info.contains(words), "{info}");
+
+    // The ways are values of this call, and one that cannot help is not given.
+    let ways = |more: &[&str]| {
+        let out = ok(&dir, &[&["run", "pagerank", "s.eg"][..], more].concat());
+        let said = stderr(&out);
+        let (_, ways) = said.split_once("Ways forward:\n").unwrap_or_default();
+        let ways = ways
+            .lines()
+            .map(|l| l.trim().split("  ").next().unwrap().to_owned());
+        ways.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ways(&["--max-iter", "3"]),
+        ["--max-iter 100", "--tol 0.00001"]
+    );
+    assert_eq!(ways(&["--max-iter", "5", "--tol", "0"]), ["--tol 0.000001"]);
+    // One that converged has no warning.
+    let settled = ok(&dir, &["run", "pagerank", "s.eg"]);
+    assert_eq!(stderr(&settled), "");
+    let info: Value = document(&ok(&dir, &["info", "s.eg", "--json"]));
+    let kept = info["results"].as_array().unwrap();
+    assert!(
+        kept.iter().any(|r| r["facts"]["converged"] == true),
+        "{info}"
+    );
+}

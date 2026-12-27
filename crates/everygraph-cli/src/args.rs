@@ -18,7 +18,7 @@ use everygraph_host::message::MEMORY_VARIABLE;
 
 use crate::failure::{Failure, usage};
 use crate::render::parse_size;
-use crate::{compact, export, info, ingest, operations, run, verify};
+use crate::{compact, export, info, ingest, operations, output, run, verify};
 
 /// The command line.
 #[derive(Debug, Parser)]
@@ -222,7 +222,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Result<Command, u8>, Failure> {
         )),
         Ok(cli) if cli.json_usage => {
             let usage = operations::usage(&everygraph_engine::listing());
-            let _ = writeln!(std::io::stdout(), "{usage}");
+            output::document(&usage)?;
             Ok(Err(0))
         }
         Ok(cli) => {
@@ -239,11 +239,12 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Result<Command, u8>, Failure> {
         }
         Err(e) => match e.kind() {
             ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
-                print!("{}", crate::render::stdout().symbols(&e.to_string()));
+                output::print(&crate::render::stdout().symbols(&e.to_string()))?;
                 Ok(Err(0))
             }
             ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand if args.is_empty() => {
-                eprint!("{}", crate::render::stderr().symbols(&e.to_string()));
+                let help = crate::render::stderr().symbols(&e.to_string());
+                let _ = std::io::stderr().write_all(help.as_bytes());
                 Ok(Err(2))
             }
             _ => Err(from_clap(&e, args)),

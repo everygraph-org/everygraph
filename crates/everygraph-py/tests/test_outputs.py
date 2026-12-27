@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+"""What a call does with its outputs, as the command line does (`docs/ux-contract.md`
+§ 6.1, § 6.2): a read never writes over the file that it reads, and a result that did not
+converge says so."""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import warnings
+
+import pytest
+
+import everygraph as eg
+
+EDGES = "a,b\n1,2\n2,3\n"
+
+
+@pytest.fixture
+def table(tmp_path: pathlib.Path) -> pathlib.Path:
+    path = tmp_path / "s.csv"
+    path.write_text(EDGES)
+    return path
+
+
+def test_a_read_never_writes_over_its_input(table: pathlib.Path) -> None:
+    """The output that is the input — by its path, by another spelling, by a link, or by
+    the name it is first written under — is refused, also with `overwrite=True`: another
+    name is the only way forward, and the file is as it was."""
+    here = table.parent
+    (here / "sub").mkdir()
+    (here / "symbolic.eg").symlink_to(table)
+    os.link(table, here / "hard.eg")
+    os.link(table, here / "first.eg.partial")
+    named = here / "graph.eg"
+    named.write_text(EDGES)
+    cases = [(table, table), (table, here / "sub" / ".." / "s.csv"), (table, here / "symbolic.eg"),
+             (table, here / "hard.eg"), (table, here / "first.eg"), (named, named)]
+    for path, out in cases:
+        for overwrite in (False, True):
+            with pytest.raises(eg.OutputExists) as refused:
+                eg.read(path, out=out, overwrite=overwrite, progress=False)
+            error = refused.value
+            assert error.holds == "the input", out
+            assert f"the same file as the input, {path}." in error.message
+            assert isinstance(error, FileExistsError)
+            assert [way.note for way in error.ways_forward] == ["write it under another name"]
+            assert 'out="FILE"' in error.ways_forward[0].python
+            assert "overwrite=True" not in error.ways_forward[0].note
+            assert str(error).endswith("Nothing was changed.")
+            assert path.read_text() == EDGES, out
+    assert eg.read(table, out=here / "new.eg", progress=False).num_edges == 2
+
+
+def test_a_result_that_did_not_converge_warns(table: pathlib.Path) -> None:
+    """The ranks of a path with damping 1 swing for ever. The warning has its own category,
+    is attributed to the caller's line, whatever `progress` says, also when the result is
+    read from the file, and Python's filters apply; the table says it under its rows. One
+    that converged, and a plan, say nothing."""
+    g = eg.read(table, out=table.parent / "s.eg", progress=False)
+    for progress in (False, lambda event: None):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            ranks = g.pagerank(damping=1.0, progress=progress)
+        assert [w.category for w in caught] == [eg.ConvergenceWarning]
+        assert caught[0].filename == __file__
+        assert str(caught[0].message) == (
+            "pagerank: 100 iterations, not converged. The last iteration still changed the values by tol "
+            "(0.000001) or more: they are not the final ones. Ways forward: max_iter=1000 (more iterations, "
+            "where the values still settle), or tol=0.00001 (stops earlier, with a less exact result).")
+        assert ranks.meta["converged"] is False
+        assert "3 rows" in repr(ranks) and "not converged" in repr(ranks)
+        assert "not converged" in repr(ranks.top(2))
+    assert ranks.meta["cached"] is True
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", eg.ConvergenceWarning)
+        with pytest.raises(eg.ConvergenceWarning):
+            g.pagerank(damping=1.0, progress=False)
+        assert "converged" not in repr(g.pagerank(progress=False))
+        g.pagerank(damping=1.0, dry_run=True)
+    assert issubclass(eg.ConvergenceWarning, UserWarning)
+
+
+def test_the_line_of_a_run_that_did_not_converge_says_so(table: pathlib.Path, capfd) -> None:
+    """The line of the calculation, also of a kept one, as the command line prints it."""
+    g = eg.read(table, out=table.parent / "s.eg", progress=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", eg.ConvergenceWarning)
+        g.pagerank(damping=1.0, progress=False)
+        g.pagerank(damping=1.0)
+    assert "100 iterations, not converged" in capfd.readouterr().err

@@ -10,7 +10,7 @@ use std::path::Path;
 
 use everygraph_core::{InsufficientBudget, MemoryError};
 use everygraph_host::build::Asked;
-use everygraph_host::message;
+use everygraph_host::message::{self, Message};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::graph::OpenError;
 use everygraph_ingest::ids::DictionaryError;
@@ -165,6 +165,13 @@ fn system(e: std::io::Error) -> std::io::Error {
     e
 }
 
+/// The error `message` of the catalogue, whose document both surfaces have as it is.
+pub(crate) fn document(message: &Message) -> Fail {
+    Failure::new(message.class)
+        .text("document", message.document())
+        .into()
+}
+
 /// `input` is a Parquet file, which a read does not take yet.
 pub(crate) fn parquet(input: &Path) -> Fail {
     Failure::new("Unsupported")
@@ -202,10 +209,7 @@ pub(crate) fn write(asked: &Asked, budget_bytes: u64, in_memory: bool, e: WriteE
 /// started (`docs/ux-contract.md` P-22).
 fn build(asked: &Asked, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fail {
     if let Some(message) = message::invalid_input(&e, asked) {
-        // Its document as both surfaces have it.
-        return Failure::new("InvalidInput")
-            .text("document", message.document())
-            .into();
+        return document(&message);
     }
     match e {
         BuildError::Budget(refused)
