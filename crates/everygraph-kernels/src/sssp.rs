@@ -45,11 +45,11 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 
-use everygraph_core::{Memory, NodeArray, SegVec, usize_of};
+use everygraph_core::{Memory, NodeArray, usize_of};
 
 use crate::edge_map::{
     Buckets, EdgeMap, Error, Frontier, Node, NodeSet, PART_ENTRIES, PerNode, Row, Source,
-    one_segment,
+    one_segment, one_segment_mut,
 };
 use crate::weights::Weights;
 
@@ -70,16 +70,6 @@ const QUEUES: usize = 64;
 /// small graph, so that the queues hold at most 4 bytes a node of the graph.
 fn queue_room(n: u32) -> usize {
     FUSE.min(usize_of(n) / (QUEUES * size_of::<(Node<'_>, u64)>() / 4))
-}
-
-/// The queues of a search on `n` nodes, each reserved full.
-fn queues<'g>(n: u32, memory: &Memory) -> Result<Vec<Queued<'g>>, Error> {
-    let queue = |_| -> Result<Queued<'g>, Error> {
-        let mut queue = SegVec::new(memory, "sssp queues");
-        queue.try_reserve(queue_room(n))?;
-        Ok(queue)
-    };
-    (0..QUEUES).map(queue).collect()
 }
 
 /// Nodes of a round up to which a worker relaxes a node as soon as it has queued it: so few
@@ -211,7 +201,9 @@ pub fn sssp<'g, S: Source>(
         let k = bucket(dist[v].load(Relaxed), per_width);
         done.is_none_or(|d| k > d).then_some(k)
     };
-    let mut queues = queues(n, memory)?;
+    let room = queue_room(n);
+    let mut queues = NodeArray::try_from_fn(memory, "sssp queues", QUEUES * room, |_| (source, 0))?;
+    let queues = one_segment_mut(&mut queues)?;
     while let Some(k) = buckets.pop(|v| key(v, done), &mut frontier)? {
         frontier.rounds(|now, next| {
             rounds += 1;
@@ -225,14 +217,14 @@ pub fn sssp<'g, S: Source>(
                 k,
                 buckets: &buckets,
             };
-            let free = Mutex::new(queues.iter_mut());
+            let free = Mutex::new(queues.chunks_mut(room.max(1)));
             // `fetch_min` commutes, so a hub's list may be cut into parts.
             out.push_set(
                 now,
                 most,
                 || {
                     let mut free = free.lock().unwrap_or_else(PoisonError::into_inner);
-                    Queue::new(free.next(), next)
+                    Queue::new(free.next().unwrap_or_default(), next)
                 },
                 |(): &mut (), row, w| {
                     step.relax(row, w.scratch);
@@ -277,47 +269,53 @@ fn bucket(bits: u64, per_width: f64) -> u32 {
     k
 }
 
-/// The nodes of a queue, with the bits of the distance that each was lowered to.
-type Queued<'g> = SegVec<(Node<'g>, u64)>;
-
 /// A worker's queue of bucket fusion, for one round, in which it takes no more nodes than
 /// it has room for. Those that still wait when it is dropped, at the end of the round, go to
 /// the next one.
 struct Queue<'a, 'g> {
-    /// All it took, empty before and after the round; `None` for a worker without a queue.
-    nodes: Option<&'a mut Queued<'g>>,
-    /// How many of them were relaxed or skipped.
+    /// Its room, none for a worker without a queue: first the nodes that it took, with the
+    /// bits of the distance that each was lowered to.
+    nodes: &'a mut [(Node<'g>, u64)],
+    /// How many nodes it took, and how many of them were relaxed or skipped.
+    taken: usize,
     done: usize,
     /// The nodes of the next round.
     next: &'a NodeSet<'g>,
 }
 
 impl<'a, 'g> Queue<'a, 'g> {
-    fn new(nodes: Option<&'a mut Queued<'g>>, next: &'a NodeSet<'g>) -> Self {
+    fn new(nodes: &'a mut [(Node<'g>, u64)], next: &'a NodeSet<'g>) -> Self {
         Self {
             nodes,
+            taken: 0,
             done: 0,
             next,
         }
     }
 
-    /// Adds `v`, lowered to the distance of these `bits`; it goes to the next round if there
-    /// is no room.
-    fn push(&mut self, v: Node<'g>, bits: u64) {
-        let nodes = self.nodes.as_mut().filter(|q| q.len() < q.capacity());
-        if !nodes.is_some_and(|q| q.try_push((v, bits)).is_ok()) {
-            self.next.insert(v);
+    /// Adds `v`, lowered to the distance of these `bits`, if there is room and `fits` is
+    /// true, which is asked last; else `v` goes to the next round.
+    #[inline]
+    fn push(&mut self, v: Node<'g>, bits: u64, fits: impl FnOnce() -> bool) {
+        match self.nodes.get_mut(self.taken) {
+            Some(place) if fits() => {
+                *place = (v, bits);
+                self.taken += 1;
+            }
+            _ => {
+                self.next.insert(v);
+            }
         }
     }
 
     /// The nodes that wait.
     fn waiting(&self) -> usize {
-        self.nodes.as_ref().map_or(0, |q| q.len()) - self.done
+        self.taken - self.done
     }
 
     /// The first node that waits, which waits no more.
     fn pop(&mut self) -> Option<(Node<'g>, u64)> {
-        let first = *self.nodes.as_ref()?.get(self.done)?;
+        let first = *self.nodes[..self.taken].get(self.done)?;
         self.done += 1;
         Some(first)
     }
@@ -327,9 +325,6 @@ impl Drop for Queue<'_, '_> {
     fn drop(&mut self) {
         while let Some((v, _)) = self.pop() {
             self.next.insert(v);
-        }
-        if let Some(nodes) = &mut self.nodes {
-            nodes.clear();
         }
     }
 }
@@ -371,11 +366,7 @@ impl<'g, S: Source> Step<'_, '_, 'g, S> {
             }
             let k = bucket(new, self.per_width);
             if k == self.k {
-                if self.plan.degree(v) as usize <= PART_ENTRIES {
-                    queue.push(v, new);
-                } else {
-                    queue.next.insert(v);
-                }
+                queue.push(v, new, || self.plan.degree(v) as usize <= PART_ENTRIES);
             } else if f64::from_bits(old).is_finite() {
                 self.buckets.decreased(v, bucket(old, self.per_width), k);
             } else {
@@ -388,15 +379,13 @@ impl<'g, S: Source> Step<'_, '_, 'g, S> {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
-    use std::sync::Arc;
 
-    use everygraph_core::{Budget, par};
+    use everygraph_core::par;
 
     use super::*;
     use crate::edge_map::{Raw, Settings};
 
-    /// The queues are in the ledger, or refused, before a search begins, and take at most 4
-    /// bytes a node. A queue takes the nodes that it has room for, and gives them out in their
+    /// The queues take at most 4 bytes a node. A queue takes the nodes that it has room for, and gives them out in their
     /// order; the others, and those that wait at the end, go to the next round.
     #[test]
     fn the_queues_are_reserved_and_leave_nodes_to_the_next_round() {
@@ -411,29 +400,20 @@ mod tests {
         }
         let csr = Raw::new(&[0, 0, 0, 0, 0], &[]).unwrap();
         EdgeMap::with(&csr, &Memory::unlimited(), Settings::default(), |plan| {
-            let bytes = bytes(512);
-            let short = Memory::from(Arc::new(Budget::new(bytes - 1)));
-            let e = queues(512, &short).unwrap_err();
-            assert!(matches!(e, Error::Memory(_)), "{e}");
-            let budget = Arc::new(Budget::unlimited());
-            let mut made = queues(512, &Memory::from(Arc::clone(&budget))).unwrap();
-            assert_eq!((made.len(), made[0].capacity()), (QUEUES, 2));
-            assert!(budget.used() >= bytes);
             let next = plan.node_set(&Memory::unlimited()).unwrap();
             let [a, b, c, d] = [0, 1, 2, 3].map(|v| plan.node(v).unwrap());
-            let mut queue = Queue::new(made.first_mut(), &next);
+            let mut room = [(d, 0); 2];
+            let mut queue = Queue::new(&mut room, &next);
             for v in [a, b, c] {
-                queue.push(v, 7);
+                queue.push(v, 7, || true);
             }
             assert_eq!((queue.pop(), queue.waiting()), (Some((a, 7)), 1));
             drop(queue);
-            assert_eq!(made[0].len(), 0);
-            Queue::new(None, &next).push(d, 7);
+            Queue::new(&mut [], &next).push(d, 7, || true);
             assert_eq!(
                 [a, b, c, d].map(|v| next.contains(v)),
                 [false, true, true, true]
             );
-            assert_eq!(budget.used(), budget.peak());
         });
     }
 
@@ -513,8 +493,8 @@ mod tests {
                 list: &list,
                 first_entry: 0,
             };
-            let mut made = queues(1 << 20, &memory).unwrap();
-            let mut queue = Queue::new(made.first_mut(), &next);
+            let mut room = [(zero, 0); 4];
+            let mut queue = Queue::new(&mut room, &next);
             step.relax(row, &mut queue);
             assert_eq!(queue.waiting(), 1);
             assert_eq!(queue.pop(), Some((plan.node(1).unwrap(), 0)));
