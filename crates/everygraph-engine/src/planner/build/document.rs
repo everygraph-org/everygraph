@@ -4,7 +4,7 @@
 
 use everygraph_format::adjacency::record_bound;
 use everygraph_ingest::build::{self, DirectedFrom, Duplicates, Sample, SelfLoops};
-use everygraph_ingest::text::{Compression, IdType};
+use everygraph_ingest::text::{Compression, IdType, Layout, TimeUnit, Times};
 use serde_json::{Value, json};
 
 use super::{BuildPlan, BuildSite, INGEST, PHASES};
@@ -20,6 +20,35 @@ fn read(sample: &Sample) -> bool {
 /// The end of a range that nothing bounds: an estimate's `low` and `high` are numbers
 /// (§ 3.6), so a figure of an input that was not read claims no more than 0 and this.
 const NO_BOUND: u64 = u64::MAX;
+
+/// The columns of the input that is read as `layout`: those that are read, then the first of
+/// the others, so that a table of very many does not make a document of them.
+fn columns(layout: &Layout) -> Vec<Value> {
+    const OTHERS: usize = 100;
+    let time = layout.times.map(|times| match times {
+        Times::Numbers => "int64",
+        Times::Since1970(TimeUnit::Nanoseconds) => "timestamp[ns]",
+        Times::Since1970(_) | Times::Dates => "timestamp[us]",
+    });
+    let read = [
+        ("source", Some(layout.source), None),
+        ("target", Some(layout.target), None),
+        ("weight", layout.weight, Some("float64")),
+        ("time", layout.time, time),
+    ];
+    let is_read = |at: &usize| read.iter().any(|&(_, read, _)| read == Some(*at));
+    let others = (0..layout.columns).filter(|at| !is_read(at)).take(OTHERS);
+    let others: Vec<_> = others.map(|at| ("ignored", Some(at), None)).collect();
+    (read.iter().chain(&others))
+        .filter_map(|&(role, at, kind)| {
+            let mut column = json!({"name": layout.column_name(at?), "role": role});
+            if let Some(kind) = kind {
+                column["type"] = json!(kind);
+            }
+            Some(column)
+        })
+        .collect()
+}
 
 /// The rows of the input (P-7): exact when the sample is the whole input, else the
 /// sample's rows in every block; of an input not read, the model's figure with no range.
@@ -133,23 +162,21 @@ impl BuildPlan {
         let parameters: serde_json::Map<String, Value> = build::parameters(graph, layout)
             .into_iter()
             .map(|(key, value)| {
+                // A column may have such a name.
+                let column = ["source", "target", "weight", "time"].contains(&&*key);
                 let value = match value.as_str() {
-                    "true" => json!(true),
-                    "false" => json!(false),
+                    "true" if !column => json!(true),
+                    "false" if !column => json!(false),
                     _ => json!(value),
                 };
                 (key, value)
             })
             .collect();
-        let columns: Vec<Value> = [
-            ("source", Some(layout.source)),
-            ("target", Some(layout.target)),
-            ("weight", layout.weight),
-            ("time", layout.time),
-        ]
-        .into_iter()
-        .filter_map(|(role, at)| Some(json!({"name": layout.column_name(at?), "role": role})))
-        .collect();
+        // Of the two columns that may be two types of node and were read as one set.
+        let nodes = layout.one_set.then(|| {
+            let columns = [layout.source, layout.target].map(|at| layout.column_name(at));
+            json!({"types": null, "columns": columns})
+        });
         let phases: Vec<Value> = PHASES
             .iter()
             .map(|p| {
@@ -210,8 +237,10 @@ impl BuildPlan {
                         IdType::Hex => "hex",
                         _ => "integer",
                     },
+                    "note": layout.ids_note(),
                     "distinct": distinct(sample),
                 },
+                "nodes": nodes,
                 "edges": {
                     "directed": graph.directed,
                     "directed_from": match site.directed_from {
@@ -230,7 +259,12 @@ impl BuildPlan {
                         SelfLoops::Keep => "kept",
                     },
                 },
-                "columns": columns,
+                "columns": columns(layout),
+                "comments": {
+                    "lines": layout.comments.lines,
+                    "first": layout.comments.first,
+                    "may_be_rows": layout.comments.may_be_rows,
+                },
             },
             "machine": machine_json(&self.machine),
             "budget": budget,
