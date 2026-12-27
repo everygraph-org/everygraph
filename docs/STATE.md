@@ -39,38 +39,35 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## In flight
 
-- **The first lanes run** since the night of 27 December, each in the worktree that
-  `tools/start.sh --list` names. At most 6 agents that compile, 4 while a job of the queue
-  holds 24 GB or more; no lane is added while less than 12 GB of memory are available, or
-  while `some avg300` of `/proc/pressure/cpu` stays above 25 %.
-  - #316, draft #1080: the tables of communities are decided: 5 to 31 % less time in every cell,
-    and on Friendster at 16 threads 86 to 88 s against 138 to 150, with less memory and the same
-    result. The hand-out of tasks one at a time in `par.rs` is decided too: BFS on com-livejournal
-    takes 10 to 15 % less time, and the loss of triangles (4 to 6 %) is of today's kernel: with the
-    kernel of #1088 no cell loses. So it is the general rule, and #1080 merges after #1088.
-    Its lane waits for the owner's answer to a permission question.
-  - #69, draft #1081: the builder and the format 0.2. New since the last push, in the worktree
-    and not compiled yet: the rule of the names (`design/DECISIONS.md` on the branch): a name
-    covers no other node, but for that of the first main node of each group, on a filled box.
-    Open: the place of that name, centred or below, chosen on pictures from lane #71.
-  - #71, draft #1086: the drawing (`71-drawing-02`) is reviewed and in its one fix round: a
-    hostile map that stops the page, a cache without a bound, an empty first view on a slow
-    server. It enters #1086 when #1081 is in.
-  - #1049, draft #1078: part 1, the form and its codec, is approved. Part 3 (the builders)
-    starts after the window, since #1075 is in; part 2 (the edge map) when #1088 is.
-  - #1038 with the two boxes of #838 that need no short list, draft #1088: SSSP, k-core,
-    triangles in blocks, strong components. The review has read it and has its experiments
-    ready; the author writes S1 to S4; the constants wait for the window's rows.
-- **The quiet window runs** since 08:26 of 2026-12-27, at most 4 hours: the whole host only
-  measures, and no lane compiles or tests until `scratch/window/window.log` says `done`. The jobs
-  are `scratch/window/jobs/*.sh`; the results are in `lane316/fr.txt` and `window.txt`,
-  `lane-1049/rows.tsv`, `lane1038/window/`. After it the queue goes on by itself: `sizes`, then
-  the mutants of #1075 (`mutants diff ad7b0c3fd`). Then each lane is told to go on.
-- **Two red jobs on c470d6e7c** (#1090, #1091) are the coordinator's, on the branch
-  `red-1090-1091` (written, compiled after the window): on 32 bits a test held every graph of the
-  nightly corpus at once and passed the address space now and then; on Windows a refusal ended with
-  two full stops, and a test did not know the line's width. The Windows job stopped at its first
-  failure: it now shows them all, and the branch has a CI run before its merge.
+- **The first lanes run**, each in the worktree that `tools/start.sh --list` names. At most 6
+  agents that compile, 4 while a job of the queue holds 24 GB or more; no lane is added while
+  less than 12 GB of memory are available, or while `some avg300` of `/proc/pressure/cpu` stays
+  above 25 %. The order of the merges: #1088, then #1080; #1081, then #1086.
+  - #1038 with two boxes of #838, draft #1088: SSSP, k-core, triangles in blocks, strong
+    components. Decided by the quiet rows of `lane1038/quiet-long.txt`: a worker takes at most
+    1,024 nodes out of turn, and the pull request is not divided. The author writes the tables;
+    then its reviewer, who has the experiments ready.
+  - #316, #1080: the tables of communities and the tasks handed out one at a time, a general rule
+    in `par.rs`. In review (experiments); then one fix round, whose first item is the red speed
+    comparison below.
+  - #1049, draft #1078: the codec and the builders of the short lists are written. The files that
+    they build do not open before part 2 (the edge map, the planner), which starts when #1088 is
+    in. The review of the builders is read, with experiments to run: no must-fix, two should-fix.
+  - #69, draft #1081: the builder and the format 0.2. The rule of the names is approved on
+    pictures: a name covers no other node, and a box comes no nearer than half a radius to the
+    centre of a disc of another group. It ends the whole check on com-livejournal, its speed and
+    its mutants; then the review.
+  - #71, draft #1086: the drawing (`71-drawing-02`) has its fixes, which the reviewer checks. It
+    enters #1086 when #1081 is in.
+  - #833 with #837 and the first box of #1024, draft #1093: first a command that overwrites the
+    file it reads, an output that cannot be written, a ranking that did not converge; then the
+    words.
+- **The quiet window of 27 December is done** (`scratch/window/`): the tables of communities,
+  the lists in lines (faster than version 1 everywhere) and the kernels of #1088 are decided.
+  Friendster's communities end at 1 thread (985 s) and at 16 (113 s) with the same result.
+- **Red: the nightly comparison of speed on 0142c07d6:** the components are 6 to 9 % slower
+  since #1073, by a counter in a loop on one thread. A bug box of #316, whose lane holds
+  `par.rs`. The two red jobs of the morning (32 bits, Windows) are repaired (#1092).
 - **A merge gate goes before the lanes' work** (`tools/merge.sh`, #1082), and a pull request that
   GitHub would refuse is a `conflict` before the gate.
 - **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): `run` keeps its result
@@ -160,8 +157,8 @@ less (#439).
 
 ## Next
 
-1. **The first themes** are the lanes above. Next, in the lane of the command line, #833 with
-   #837 and then #1079, after the window.
+1. **The first themes** are the lanes above. Next, in the lane of the command line, #1079
+   after #833.
 2. **After them, the rest of the list of #450,** with the speed themes in the same lanes
    (`docs/ROADMAP.md`, "The speed themes"): #1050 before #33. Then #1021 with
    #1024, #33 with #1022 and #1023, #874, #1025, #852; then #450.
