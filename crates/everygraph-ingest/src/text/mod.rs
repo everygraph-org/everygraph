@@ -306,7 +306,10 @@ impl<S: ByteSource + Sync> TextReader<S> {
         }
         let mut dimacs = format::Dimacs::default();
         let start = sample.strip_prefix(format::BOM).unwrap_or(&sample);
-        let mut found = dimacs.read(start, complete);
+        let mut found = match options.opened_before {
+            true => Some(false),
+            false => dimacs.read(start, complete),
+        };
         if found.is_none() {
             // Its comments go on after the sample: they are read up to the line after them, and
             // the text once more when it is no such file.

@@ -1104,3 +1104,40 @@ fn remarks_are_of_the_whole_text() {
         }
     }
 }
+
+/// A source that counts the bytes read from it.
+struct Counting<'a>(MemorySource<Vec<u8>>, &'a std::sync::atomic::AtomicU64);
+
+impl everygraph_core::ByteSource for Counting<'_> {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), everygraph_core::ReadError> {
+        self.1
+            .fetch_add(widen(buf.len()), std::sync::atomic::Ordering::Relaxed);
+        self.0.read_at(offset, buf)
+    }
+}
+
+/// The lines of a table whose first column is `c` look like the comments of a DIMACS file, so
+/// its first opening reads them to their end. One that was opened before is read as the same
+/// table from its first lines.
+#[test]
+fn a_text_that_was_opened_before_is_not_searched_again() {
+    let table = "c a\n".repeat(1 << 20).into_bytes();
+    let len = widen(table.len());
+    let open = |options: &TextOptions| {
+        let read = std::sync::atomic::AtomicU64::new(0);
+        let source = Counting(MemorySource::new(table.clone()), &read);
+        let reader = TextReader::open_within(source, options, &Memory::unlimited()).unwrap();
+        let layout = reader.layout().clone();
+        drop(reader);
+        (layout, read.into_inner())
+    };
+    let (first, read) = open(&TextOptions::default());
+    assert!(read >= len, "{read} of {len}");
+    let (again, read) = open(&with(|o| o.opened_before = true));
+    assert_eq!(first, again);
+    assert!(read < len / 8, "{read} of {len}");
+}

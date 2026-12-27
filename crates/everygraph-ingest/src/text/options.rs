@@ -303,6 +303,10 @@ pub struct TextOptions {
     pub on_invalid: OnInvalid,
     /// How many problems to keep for the report; all are counted.
     pub max_problems: usize,
+    /// Whether the text was opened before, and is of no other [`Format`](super::Format). What
+    /// looks like the comments of a DIMACS file is then not read again to its end: it may be
+    /// a whole table whose first column is `c`.
+    pub opened_before: bool,
 }
 
 impl Default for TextOptions {
@@ -321,6 +325,7 @@ impl Default for TextOptions {
             time_unit: None,
             on_invalid: OnInvalid::Refuse,
             max_problems: 10,
+            opened_before: false,
         }
     }
 }

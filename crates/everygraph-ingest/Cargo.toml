@@ -59,7 +59,7 @@ everygraph-core = { path = "../everygraph-core", features = ["parallel"] }
 everygraph-oracle = { path = "../everygraph-oracle" }
 # The page backend of native builds (the dictionary benchmark and the retention test)
 # and the failing scratch of the error-path sweep (tests/all/faults.rs).
-everygraph-io = { path = "../everygraph-io", features = ["faults"] }
+everygraph-io = { path = "../everygraph-io", features = ["faults", "tables"] }
 proptest = { version = "1.7", default-features = false, features = ["std"] }
 # The hash of the graph identity, which the tests compute again from the oracle's lists.
 blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
