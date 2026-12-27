@@ -72,7 +72,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
-OPS = {"pagerank", "wcc", "kcore", "degrees", "build"}
+OPS = {"pagerank", "wcc", "kcore", "degrees", "communities", "build"}
 REGIMES = ["in_memory", "mapped", "streamed"]
 TIMEOUT_PER_GIB = 900  # the slowest cold cells measured: about 850 s a GiB (PR 847)
 HELPER_RESERVE = 64 << 20  # the harness's: `measure` runs beside the command (bench/README.md)
