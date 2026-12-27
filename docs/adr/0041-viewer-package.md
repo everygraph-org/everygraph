@@ -151,8 +151,9 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   keys, rounds an integer above 2^53, and may build a tree of more than 100 MiB
   (`egmap.md` § 9). This one checks the text in place, and builds a value only when a rule
   asks for it.
-- A size, a place or an id above 2^53 is a rounded number. It is past every file, so it is
-  refused as the exact one is; the count of tiles that the header gives is only shown.
+- A size or a place above 2^53 is a rounded number. It is past every file, so it is refused as
+  the exact one is; the count of tiles that the header gives is only shown. The ids of a
+  directory are exact.
 - The version of the section table comes before every other rule of the file, and that of a
   tile before every other rule of the tile. A map of another format is an error of its own
   name with the number found, so the page can say it (`egmap.md` § 8).
@@ -305,7 +306,7 @@ steps with nothing installed but the four packages and the two browsers: Firefox
 there with the runner's Xvfb, and the renderer that it names is llvmpipe. The run took 3
 minutes.
 
-**The reader** as built, with its messages: 32 KB, 13 KB with gzip.
+**The reader** as built, with its messages: 34 KB, 14 KB with gzip.
 
 **Not measured:** the time to make a scene on a full view; frame times; the size of the
 caches; the size of the whole code.

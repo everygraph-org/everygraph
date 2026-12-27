@@ -9,9 +9,12 @@ export const HEAD_BYTES = 16384;
 const HEADER_BYTES = 127;
 export const MAX_ZOOM = 16;
 
+/** The first number that no tile id is. */
+const IDS_END = 2n ** 64n;
+
 /** The entries of a directory, by increasing tile id. */
 export interface Directory {
-  readonly ids: Float64Array;
+  readonly ids: BigUint64Array;
   readonly offsets: Float64Array;
   readonly lengths: Float64Array;
   /** 1 for a tile, 0 for a leaf directory. */
@@ -82,15 +85,13 @@ export function readDirectory(bytes: Uint8Array, what: string): Directory {
   const count = varint();
   need(count * 4 <= bytes.length, `${what}: ${bytes.length} bytes cannot hold ${count} entries`);
   const column = (): Float64Array => new Float64Array(count).map(varint);
-  let [idLow, idHigh] = [0, 0];
-  const ids = new Float64Array(count).map((_, i) => {
+  let id = 0n;
+  const ids = new BigUint64Array(count).map((_, i) => {
     read();
     need(i === 0 || low + high >= 1, `${what}: ids do not increase strictly`);
-    const sum = idLow + low;
-    idLow = sum % 2 ** 49;
-    idHigh += high + Math.floor(sum / 2 ** 49);
-    need(idHigh < 2 ** 15, `${what}: a tile id does not fit in 64 bits`);
-    return idHigh * 2 ** 49 + idLow;
+    id += (BigInt(high) << 49n) + BigInt(low);
+    need(id < IDS_END, `${what}: a tile id does not fit in 64 bits`);
+    return id;
   });
   const [runs, lengths, offsets] = [column(), column(), column()];
   need(at === bytes.length, `${what}: bytes follow the entries`);
@@ -108,7 +109,7 @@ export interface Place {
   /** 0 for the root, then 1 and 2. */
   readonly level: number;
   /** The first tile id past it, and where the leaves under it end in the leaf directories. */
-  readonly idsEnd: number;
+  readonly idsEnd: bigint;
   readonly leavesEnd: number;
 }
 
@@ -132,7 +133,7 @@ export function readRoot(bytes: Uint8Array, header: Header): Place {
     }
   }
   need(end > 0 || header.leaves.length === 0, `${what}: no leaves, which do not fill the leaf directories`);
-  return { directory, level: 0, idsEnd: Infinity, leavesEnd: header.leaves.length };
+  return { directory, level: 0, idsEnd: IDS_END, leavesEnd: header.leaves.length };
 }
 
 /** Where the leaf of entry `i` is, among the leaf directories. */
@@ -171,17 +172,18 @@ export function readLeaf(bytes: Uint8Array, above: Place, i: number, header: Hea
 /** Looks a tile up in one directory (§ 2.4). */
 export function find({ directory }: Place, id: number): Found {
   const { ids, offsets, lengths, runs } = directory;
+  const wanted = BigInt(id);
   let low = 0;
   let high = ids.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
-    if (ids[middle]! <= id) low = middle + 1;
+    if (ids[middle]! <= wanted) low = middle + 1;
     else high = middle;
   }
   const i = low - 1;
   if (i < 0) return null;
   if (runs[i] === 0) return { leaf: i };
-  return ids[i] === id ? { tile: { offset: offsets[i]!, length: lengths[i]! } } : null;
+  return ids[i] === wanted ? { tile: { offset: offsets[i]!, length: lengths[i]! } } : null;
 }
 
 export const isTile = (z: number, x: number, y: number): boolean =>

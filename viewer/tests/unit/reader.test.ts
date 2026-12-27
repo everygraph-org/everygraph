@@ -34,7 +34,7 @@ async function tried<T>(read: () => T | Promise<T>): Promise<T | EgmapError> {
 /** Both refuse, and a map of another version is not said to be damaged. */
 function assertRefused(is: EgmapError, error: string | undefined, at: string): void {
   assert.ok(error !== undefined, `${at}: refused (${is.message}), and it breaks no rule`);
-  assert.equal(is instanceof VersionError, error.startsWith("another version"), `${at}: ${is.message}, and not ${error}`);
+  assert.equal(is instanceof VersionError, /^(?:tile \d+: )?another version/.test(error), `${at}: ${is.message}, and not ${error}`);
 }
 
 /** What was read is what was said: the same value, or a refusal by both. */
