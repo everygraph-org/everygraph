@@ -268,6 +268,7 @@ s merge docs docs-transcripts python3 docs/tools/check_transcripts.py docs/ux-co
 s full docs docs-schemas uv run -q --no-project --with jsonschema==4.26.0 python3 docs/tools/check_schemas.py docs/ux-contract.md docs/api-sketch.md
 s full docs design-build python3 design/system/tools/build.py --check
 s full docs design-measure node design/system/tools/measure.mjs
+s full docs design-widths node design/system/tools/widths.mjs --check
 s full docs design-colours python3 design/system/tools/lint_colours.py
 s changed gate,test changed-build if:no_changed_crate env EVERYGRAPH_TIER=pr \
   cargo nextest run --locked --no-run "${changed[@]}"

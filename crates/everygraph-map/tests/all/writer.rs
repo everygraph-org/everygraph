@@ -185,9 +185,9 @@ fn a_map_of_the_same_format_holds_the_same() {
     let maps = [full(), directed(), summary(grouped(), 5)];
     let format = maps[0].metadata.to_json()["version"].clone();
     let expected = [
-        0x8341_C22F_E8F1_9D7F,
-        0x6487_0857_D792_101C,
-        0x1812_1FDC_6E27_1B43,
+        0x0295_5A53_BC15_C350,
+        0xB007_02DF_9789_9817,
+        0xAF53_5952_9A26_494A,
     ];
     assert_eq!((format, maps.map(|m| digest(&m))), ("0.1".into(), expected));
 }
@@ -263,13 +263,19 @@ fn the_writer_refuses_a_map_that_a_reader_would() {
             ..map.info
         },
     ] {
-        invalid(add(&mut writer(info), std::slice::from_ref(t)), "does not have");
+        invalid(
+            add(&mut writer(info), std::slice::from_ref(t)),
+            "does not have",
+        );
     }
     let summary = MapInfo {
         summary: 5,
         ..map.info
     };
-    invalid(add(&mut writer(summary), std::slice::from_ref(t)), "holds no nodes");
+    invalid(
+        add(&mut writer(summary), std::slice::from_ref(t)),
+        "holds no nodes",
+    );
     let mut other = t.clone();
     other.regions[0].kind = RegionKind::Other;
     invalid(add(&mut writer(map.info), &[other]), "kind other");

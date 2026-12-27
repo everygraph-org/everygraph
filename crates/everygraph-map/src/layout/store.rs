@@ -11,7 +11,8 @@ use everygraph_format::container::{
 };
 
 use super::build::Layout;
-use super::{Disc, array, invalid, whole_mut};
+use super::{Disc, invalid};
+use crate::array::{array, whole_mut};
 
 /// The operation of the result (`results/layout/<key>`).
 pub const OPERATION: &str = "layout";
@@ -203,7 +204,8 @@ mod tests {
     use everygraph_kernels::edge_map::{Raw, Settings};
 
     use super::super::{Plan, build};
-    use super::{Layout, StoredLayout, key, store, whole_mut};
+    use super::{Layout, StoredLayout, key, store};
+    use crate::array::whole_mut;
 
     /// Whatever made it, a value that is not finite is refused before anything is written,
     /// and the writer goes on.

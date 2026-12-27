@@ -504,6 +504,8 @@ pub fn map_of(tree: &Tree, pairs: &[Pair], shape: Shape) -> Map {
     }
     let discs: Vec<Disc> = tree.regions.iter().map(|g| g.disc).collect();
     set_discs(&mut map, &discs);
+    let merged: Vec<u32> = tree.regions.iter().map(|g| g.merged).collect();
+    map.set("regions.merged", merged);
     let order = tree.order();
     let mut inverse = vec![0_u32; n];
     for (p, &v) in order.iter().enumerate() {
@@ -563,6 +565,14 @@ pub fn map_of(tree: &Tree, pairs: &[Pair], shape: Shape) -> Map {
         );
         map.set("order.inverse", inverse);
         add_measures(&mut map, tree, pairs, &adjacent, &order, shape.measures);
+    } else if shape.directed {
+        map.arrays.remove("measures.m1.external");
+        for way in ["out", "in"] {
+            map.set(
+                &format!("measures.m1.{way}"),
+                vec![0_u64; tree.regions.len()],
+            );
+        }
     }
     if let Some(names) = &given {
         set_names(&mut map, names);
@@ -751,10 +761,10 @@ fn add_measures(
     }
 }
 
-type Amounts = (MeasureKind, fn(&Pair) -> i64, fn(Vec<i64>) -> Data);
+pub type Amounts = (MeasureKind, fn(&Pair) -> i64, fn(Vec<i64>) -> Data);
 
 /// One measure of each kind and each type (§ 5.3).
-fn measures() -> Vec<Amounts> {
+pub fn measures() -> Vec<Amounts> {
     let sum = |column: &str, amount| MeasureKind::Sum {
         column: column.into(),
         digest: Some([0x5C; 32]),
@@ -1135,7 +1145,7 @@ pub fn summary(mut map: Map, k: u32) -> Map {
             let g = &t.regions[line.region as usize];
             let parent = parents[g.id as usize];
             let first = parents.iter().skip(1).position(|&p| p == parent).unwrap() + 1;
-            t.strings.push(key(g.kind, g.id - first as u32 + 1));
+            t.strings.push(key(g.kind, g.id - first as u32 + 1, 3));
             line.text = t.strings.len() as u32 - 1;
         }
         sort_strings(t);

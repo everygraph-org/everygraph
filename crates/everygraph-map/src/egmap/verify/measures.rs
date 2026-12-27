@@ -7,7 +7,7 @@ use everygraph_core::{ByteSource, NodeArray, index, usize_of};
 
 use super::super::metadata::{Extent, Measure, MeasureKind};
 use super::super::read::{ArrayReader, MapReader};
-use super::super::wide::{PRIME, Wide, low};
+use super::super::wide::{Ends, PRIME, Wide, low};
 use super::super::{EgmapError, Element, malformed};
 use super::{Region, is_zero, mix};
 
@@ -41,18 +41,8 @@ pub(super) fn whole_rows(r: &Region, regions: &NodeArray<Region>) -> bool {
     r.whole && regions[usize_of(r.parent)].children <= MAX_RANKS
 }
 
-/// A float as an integer that orders as it does.
-fn order(v: f64) -> Wide {
-    let size = Wide::unsigned(&v.abs().to_bits().to_le_bytes());
-    if v < 0.0 {
-        Wide::default().minus(size)
-    } else {
-        size
-    }
-}
-
 /// The amount of entry `i` between two regions or two nodes, the directions in `arrays`
-/// added; a float by its [`order`].
+/// added; a float by [`Wide::of_float`].
 fn both<S: ByteSource>(arrays: &mut [ArrayReader<'_, S>], i: u64) -> Result<Wide, EgmapError> {
     let (mut exact, mut rounded) = (Wide::default(), None);
     for a in arrays {
@@ -61,27 +51,7 @@ fn both<S: ByteSource>(arrays: &mut [ArrayReader<'_, S>], i: u64) -> Result<Wide
             None => exact = exact.plus(a.wide(i)?),
         }
     }
-    Ok(rounded.map_or(exact, order))
-}
-
-/// The least and the largest of some amounts.
-type Ends = Option<(Wide, Wide)>;
-
-fn take(ends: &mut Ends, amount: Wide) {
-    let (least, most) = ends.get_or_insert((amount, amount));
-    if least.above(amount) {
-        *least = amount;
-    }
-    if amount.above(*most) {
-        *most = amount;
-    }
-}
-
-fn ends_of(extent: &Extent) -> (Wide, Wide) {
-    match extent {
-        Extent::Exact { least, most } => (Wide::signed(least), Wide::signed(most)),
-        Extent::Rounded { least, most } => (order(*least), order(*most)),
-    }
+    Ok(rounded.map_or(exact, Wide::of_float))
 }
 
 /// A sum modulo [`PRIME`].
@@ -223,9 +193,10 @@ impl<S: ByteSource> MapReader<S> {
         let linked = self
             .section("adjacency.targets")
             .is_some_and(|a| a.count > 0);
-        let given = m.between_nodes.as_deref().map(ends_of);
-        if m.between_regions.as_deref().map(ends_of) != regions
-            || given.is_some() != linked
+        let ends = |extent: &Option<Box<Extent>>| Ends(extent.as_deref().map(Extent::ends));
+        let given = ends(&m.between_nodes);
+        if ends(&m.between_regions) != regions
+            || given.0.is_some() != linked
             || nodes.is_some_and(|found| found != given)
         {
             return Err(malformed(format!(
@@ -239,11 +210,11 @@ impl<S: ByteSource> MapReader<S> {
     /// The least and the largest amount of `m` over the entries of each of `groups`, which
     /// has an array for each direction.
     fn ends(&self, m: &Measure, groups: &[&[&str]]) -> Result<Ends, EgmapError> {
-        let mut ends = None;
+        let mut ends = Ends::default();
         for arrays in groups {
             let mut arrays = self.amounts(m, arrays)?;
             for i in 0..arrays.first().map_or(0, ArrayReader::count) {
-                take(&mut ends, both(&mut arrays, i)?);
+                ends.take(both(&mut arrays, i)?);
             }
         }
         Ok(ends)
@@ -251,18 +222,18 @@ impl<S: ByteSource> MapReader<S> {
 
     /// How many pairs a link is, at the least and at the most.
     fn ends_of_pairs(&self) -> Result<Ends, EgmapError> {
-        let mut ends = None;
+        let mut ends = Ends::default();
         let one = Wide::unsigned(&[1]);
         if let Some(mut dir) = self.optional("adjacency.dir") {
             for i in 0..dir.count() {
                 let both = dir.get(i)? == 3;
-                take(&mut ends, if both { one.plus(one) } else { one });
+                ends.take(if both { one.plus(one) } else { one });
             }
         } else if self
             .section("adjacency.targets")
             .is_some_and(|a| a.count > 0)
         {
-            take(&mut ends, one);
+            ends.take(one);
         }
         Ok(ends)
     }

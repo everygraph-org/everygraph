@@ -9,6 +9,10 @@ use everygraph_map::egmap::RegionKind;
 use super::tree::{Shown, Tree};
 use super::{Disc, RULE, size};
 
+/// The advance widths of the viewer's fonts, as the builder has them.
+#[path = "../../src/builder/text/table.rs"]
+mod widths;
+
 /// The short form of a name.
 pub fn short(name: &str) -> String {
     let chars: Vec<char> = name.chars().collect();
@@ -29,10 +33,10 @@ pub fn cut(name: &str) -> String {
     name[..end.unwrap_or(0)].to_owned() + "…"
 }
 
-/// The key of the region of rank `rank`; every one that has some merged has 3 (`map.rs`).
-pub fn key(kind: RegionKind, rank: u32) -> String {
+/// The key of the region of rank `rank` that stands for `merged` regions.
+pub fn key(kind: RegionKind, rank: u32, merged: u32) -> String {
     match kind {
-        RegionKind::Aggregate | RegionKind::Other => "+3".into(),
+        RegionKind::Aggregate | RegionKind::Other => format!("+{merged}"),
         _ => format!("#{rank}"),
     }
 }
@@ -68,21 +72,42 @@ pub struct Labels {
 /// Left, right, top and bottom, in pixels.
 type Rect = [f64; 4];
 
-/// The width of a line: 7 pixels a character in the place of the viewer's font, and at
-/// least one pixel a byte.
+/// The width of a line, in the wider of the fonts that the viewer may take for it, and at least
+/// one pixel a byte.
 fn width(text: &str) -> f64 {
-    (7 * text.chars().count()).max(text.len()) as f64
+    let em = |c: char| {
+        let widths = widths::INTER.iter().find_map(|&(first, widths)| {
+            widths
+                .get((c as usize).checked_sub(first as usize)?)
+                .copied()
+        });
+        u64::from(widths.unwrap_or(1000))
+    };
+    let names: u64 = text.chars().map(em).sum();
+    let numbers = if text.chars().any(|c| c.is_ascii_digit()) && !text.contains(' ') {
+        u64::from(widths::MONO) * text.chars().count() as u64
+    } else {
+        0
+    };
+    // 12 pixels, in sixteenths of one, rounded up.
+    let drawn = (names.max(numbers) * 12 * 16).div_ceil(1000);
+    (drawn as f64 / 16.0).max(text.len() as f64)
+}
+
+/// The number of the nodes as a label has it.
+fn count(nodes: u64) -> String {
+    let digits = nodes.to_string();
+    let groups: Vec<&[u8]> = digits.as_bytes().rchunks(3).rev().collect();
+    String::from_utf8(groups.join(&b',')).unwrap()
 }
 
 /// The box of `lines` and a count of `nodes` at the top or the centre of a region, if it
 /// fits there.
 fn boxed(disc: Disc, scale: f64, lines: &[&str], nodes: u64, top: bool) -> Option<Rect> {
-    let digits = nodes.to_string();
-    let count = digits.len() + (digits.len() - 1) / 3;
     let w = lines
         .iter()
         .map(|l| width(l))
-        .fold(7.0 * count as f64, f64::max);
+        .fold(width(&count(nodes)), f64::max);
     let h = 14.0 * (lines.len() + 1) as f64;
     let (x, y, r) = (
         f64::from(disc.0) * scale,

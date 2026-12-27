@@ -16,6 +16,7 @@
 )]
 
 mod arrays;
+mod builder;
 mod container;
 // The generators of graphs of the community tests.
 #[path = "../../../everygraph-community/tests/support/mod.rs"]

@@ -6,17 +6,17 @@
 use super::{MAX_ZOOM, TILE_PX};
 
 /// A disc: its centre and its radius, in units of the map's width.
-pub(super) type Disc = (f32, f32, f32);
+pub(crate) type Disc = (f32, f32, f32);
 
 /// The disc of the root, the largest of the map (§ 5.3).
-pub(super) const ROOT: Disc = (0.5, 0.5, 0.5);
+pub(crate) const ROOT: Disc = (0.5, 0.5, 0.5);
 
 /// The zoom of what no zoom shows.
-pub(super) const NEVER: u8 = MAX_ZOOM + 1;
+pub(crate) const NEVER: u8 = MAX_ZOOM + 1;
 
 /// The least zoom at which a radius `r` has `px` pixels or more; [`NEVER`] when that is past
 /// the deepest zoom of a file.
-pub(super) fn size(r: f32, px: f64) -> u8 {
+pub(crate) fn size(r: f32, px: f64) -> u8 {
     (0..=MAX_ZOOM)
         .find(|&z| f64::from(r) * f64::from(TILE_PX << z) >= px)
         .unwrap_or(NEVER)
@@ -24,7 +24,7 @@ pub(super) fn size(r: f32, px: f64) -> u8 {
 
 /// Whether a region of radius `r` takes almost all of the drawn one of radius `around` that
 /// holds it, so that the two would be one outline (§ 3.1).
-pub(super) fn fills(r: f32, around: f32) -> bool {
+pub(crate) fn fills(r: f32, around: f32) -> bool {
     10.0 * f64::from(r) > 9.0 * f64::from(around)
 }
 
@@ -50,7 +50,7 @@ fn square(z: u8, tx: u32, ty: u32) -> (f64, f64, f64, f64) {
 
 /// Whether the disc has more than a point in common with the closed square of tile
 /// `(z, tx, ty)`, and does not cover it (§ 3.5).
-pub(super) fn placed((x, y, r): Disc, z: u8, tx: u32, ty: u32) -> bool {
+pub(crate) fn placed((x, y, r): Disc, z: u8, tx: u32, ty: u32) -> bool {
     let (x0, x1, y0, y1) = square(z, tx, ty);
     let (cx, cy, rr) = (f64::from(x), f64::from(y), f64::from(r));
     let (dx, dy) = (
@@ -61,7 +61,7 @@ pub(super) fn placed((x, y, r): Disc, z: u8, tx: u32, ty: u32) -> bool {
 }
 
 /// Whether the disc holds every corner of tile `(z, tx, ty)` (§ 3.5).
-pub(super) fn covers((x, y, r): Disc, z: u8, tx: u32, ty: u32) -> bool {
+pub(crate) fn covers((x, y, r): Disc, z: u8, tx: u32, ty: u32) -> bool {
     let (x0, x1, y0, y1) = square(z, tx, ty);
     let (cx, cy, r) = (f64::from(x), f64::from(y), f64::from(r));
     let (ex, ey) = ((cx - x0).max(x1 - cx), (cy - y0).max(y1 - cy));
@@ -69,7 +69,7 @@ pub(super) fn covers((x, y, r): Disc, z: u8, tx: u32, ty: u32) -> bool {
 }
 
 /// Whether `disc` is inside `outer` (§ 3.5).
-pub(super) fn inside(disc: Disc, outer: Disc) -> bool {
+pub(crate) fn inside(disc: Disc, outer: Disc) -> bool {
     let (x, y, r) = (f64::from(disc.0), f64::from(disc.1), f64::from(disc.2));
     let (px, py, pr) = (f64::from(outer.0), f64::from(outer.1), f64::from(outer.2));
     let (dx, dy) = (x - px, y - py);

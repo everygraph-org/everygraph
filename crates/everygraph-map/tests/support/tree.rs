@@ -18,6 +18,21 @@ pub struct Group {
     pub parent: usize,
     pub disc: Disc,
     pub kind: RegionKind,
+    /// How many regions it stands for: 0 but for an aggregate.
+    pub merged: u32,
+}
+
+impl Group {
+    /// One that stands for 3 regions, if it stands for some.
+    pub fn new(parent: usize, kind: RegionKind, disc: Disc) -> Self {
+        let merged = u32::from(matches!(kind, RegionKind::Aggregate | RegionKind::Other)) * 3;
+        Self {
+            parent,
+            disc,
+            kind,
+            merged,
+        }
+    }
 }
 
 /// A node, by its id: its region, its disc and its name.
@@ -69,7 +84,7 @@ fn apart(a: Disc, b: Disc) -> bool {
 }
 
 /// A name of a node: some are long, some are addresses.
-fn name(v: usize) -> String {
+pub fn name(v: usize) -> String {
     match v % 7 {
         0 => format!(
             "0x{:040x}",
@@ -88,7 +103,7 @@ impl Tree {
     /// region, the disc and the name of each.
     pub fn of(regions: &[(usize, RegionKind, Disc)], nodes: &[(usize, Disc, &str)]) -> Self {
         let group =
-            |&(parent, kind, disc): &(usize, RegionKind, Disc)| Group { parent, disc, kind };
+            |&(parent, kind, disc): &(usize, RegionKind, Disc)| Group::new(parent, kind, disc);
         let dot = |&(home, disc, name): &(usize, Disc, &str)| Dot {
             home,
             disc,
@@ -124,24 +139,22 @@ impl Tree {
             let mut inside = Vec::new();
             if depth == 2 && leaf.is_none() {
                 leaf = Some(g);
-                tree.regions[g].kind = if groups {
+                let kind = if groups {
                     RegionKind::Ungrouped
                 } else {
                     RegionKind::Aggregate
                 };
+                tree.regions[g] = Group::new(tree.regions[g].parent, kind, disc);
             } else if depth < 3 {
                 for _ in 0..2 + rng.below(3) {
                     if let Some(d) = place(rng, disc, 0.2, 0.42, &mut inside) {
-                        tree.regions.push(Group {
-                            parent: g,
-                            disc: d,
-                            kind: match depth {
-                                0 => RegionKind::Super,
-                                1 if groups => RegionKind::Group,
-                                1 => RegionKind::Community,
-                                _ => RegionKind::Subcommunity,
-                            },
-                        });
+                        let kind = match depth {
+                            0 => RegionKind::Super,
+                            1 if groups => RegionKind::Group,
+                            1 => RegionKind::Community,
+                            _ => RegionKind::Subcommunity,
+                        };
+                        tree.regions.push(Group::new(g, kind, d));
                         discs.push((d, depth + 1));
                     }
                 }
@@ -397,7 +410,8 @@ impl Tree {
     pub fn key(&self, g: usize) -> String {
         let siblings = self.children(self.regions[g].parent);
         let rank = siblings.iter().position(|&s| s == g).unwrap_or(0);
-        key(self.regions[g].kind, rank as u32 + 1)
+        let Group { kind, merged, .. } = self.regions[g];
+        key(kind, rank as u32 + 1, merged)
     }
 
     fn colour(&self, g: usize) -> u8 {

@@ -24,9 +24,9 @@
 mod arrays;
 mod bound;
 mod census;
-mod geometry;
+pub(crate) mod geometry;
 mod gzip;
-mod members;
+pub(crate) mod members;
 mod metadata;
 mod pmtiles;
 mod read;
@@ -34,7 +34,7 @@ mod sections;
 mod tile;
 mod verify;
 mod wide;
-mod write;
+pub(crate) mod write;
 
 use std::error::Error;
 use std::fmt;
@@ -51,6 +51,7 @@ pub use read::MapReader;
 pub use sections::{Element, Section, Values};
 pub use tile::{Line, Node, Region, RegionKind, Tile};
 pub use verify::Verified;
+pub(crate) use wide::{Ends, Wide};
 pub use write::{MapInfo, MapWriter};
 
 /// The version of the format, which the tile payload, the section table and the metadata

@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The first two stages: the region table and the map order from the map tree
+//! ([`Regions::read`], [`order`]), and the places on the map from its layout
+//! ([`Regions::place`], [`places`]).
+
+use std::num::NonZeroUsize;
+use std::ops::Range;
+
+use everygraph_community::map::{Kind, StoredMap};
+use everygraph_core::{ByteSource, Memory, NodeArray, par};
+
+use super::{BuildError, invalid};
+use crate::array::{array, whole, whole_mut};
+use crate::egmap::RegionKind;
+use crate::egmap::geometry::{Disc, ROOT, inside};
+use crate::layout::StoredLayout;
+
+/// The deepest that a map tree may be below its root (§ 3.2).
+const DEEPEST: usize = 255;
+/// The nodes that a task places.
+const NODES: NonZeroUsize = NonZeroUsize::new(1 << 14).expect("not zero");
+/// The positions of one entry of `near`.
+const NEAR: usize = 64;
+/// The most that a centre moves when its two coordinates, of at most 1, are rounded to
+/// binary32: `√2 · 2^-25`, rounded up.
+const MOVED: f64 = 1.415 / (1 << 25) as f64;
+
+fn too_deep() -> BuildError {
+    invalid(format!("a map tree more than {DEEPEST} regions deep"))
+}
+
+/// A region, a node or a map position, of which a map has fewer than 2^32 ([`MapInfo`]).
+///
+/// [`MapInfo`]: crate::egmap::MapInfo
+#[allow(clippy::cast_possible_truncation)]
+pub(super) fn id(i: usize) -> u32 {
+    debug_assert!(u32::try_from(i).is_ok(), "{i}");
+    i as u32
+}
+
+/// How wide a map tree is, level by level: what the size of the outer rows follows from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Shape {
+    /// The regions of each depth, and the most children of one of them.
+    pub(super) levels: Vec<(u64, u32)>,
+    /// The entries of the graph's lists, each pair from both its ends.
+    entries: u64,
+}
+
+impl Shape {
+    /// That of `tree`, of a graph whose links are `entries`, each from both its ends.
+    pub(super) fn of<S: ByteSource>(
+        tree: &StoredMap<'_, S>,
+        entries: u64,
+    ) -> Result<Self, BuildError> {
+        // The regions are numbered level by level: those left of this one, and its children.
+        let mut levels = Vec::new();
+        let (mut all, mut left, mut below, mut widest) = (1, 1_u64, 0_u64, 0);
+        let mut deep = false;
+        tree.each_region(|_, _, children| {
+            (below, widest) = (below + u64::from(children), widest.max(children));
+            left = left.saturating_sub(1);
+            if left == 0 {
+                deep |= levels.len() > DEEPEST;
+                if !deep {
+                    levels.push((all, widest));
+                }
+                (all, left, below, widest) = (below, below, 0, 0);
+            }
+        })?;
+        if deep {
+            return Err(too_deep());
+        }
+        Ok(Self { levels, entries })
+    }
+
+    /// The most siblings of a region of `depth` and of the regions around it, itself and they
+    /// included.
+    fn within(&self, depth: usize) -> u64 {
+        let above = self.levels.iter().take(depth);
+        above.map(|&(_, widest)| u64::from(widest)).sum()
+    }
+
+    /// The most siblings of a leaf and of the regions around it.
+    pub(super) fn around(&self) -> u32 {
+        u32::try_from(self.within(self.levels.len())).unwrap_or(u32::MAX)
+    }
+
+    /// The most entries of the outer rows of the regions of `depth`: the siblings of the
+    /// regions around each, and no more than the links that leave them.
+    pub(super) fn outer(&self, depth: usize) -> u64 {
+        let around = self.within(depth.saturating_sub(1));
+        let regions = self.levels.get(depth).map_or(0, |l| l.0);
+        regions.saturating_mul(around).min(self.entries)
+    }
+}
+
+/// The regions of the map, by id.
+pub(super) struct Regions {
+    pub(super) parent: NodeArray<u32>,
+    /// The first child of each region, and past the last region the end: the children of `p`
+    /// are `child[p]..child[p + 1]`.
+    pub(super) child: NodeArray<u32>,
+    pub(super) nodes: NodeArray<u32>,
+    /// The map position of the first node.
+    pub(super) first: NodeArray<u32>,
+    pub(super) kind: NodeArray<RegionKind>,
+    pub(super) depth: NodeArray<u8>,
+    /// The regions that each aggregate stands for.
+    pub(super) merged: NodeArray<u32>,
+    /// The regions without children, which hold the nodes, in the order of the positions.
+    pub(super) leaves: NodeArray<u32>,
+    /// The place in `leaves` of the leaf that holds each [`NEAR`]th position.
+    near: NodeArray<u32>,
+}
+
+impl Regions {
+    /// Those of `tree`.
+    pub(super) fn read<S: ByteSource>(
+        tree: &StoredMap<'_, S>,
+        memory: &Memory,
+    ) -> Result<Self, BuildError> {
+        let count = tree.regions() as usize;
+        let mut child = array(memory, "map regions", count + 1, |_| 1_u32)?;
+        let mut nodes = array(memory, "map regions", count, |_| 0_u32)?;
+        let (ends, sizes) = (whole_mut(&mut child), whole_mut(&mut nodes));
+        tree.each_region(|g, size, children| {
+            ends[g as usize + 1] = ends[g as usize].saturating_add(children);
+            sizes[g as usize] = size;
+        })?;
+        let parent = tree.parents(memory)?;
+        let mut first = array(memory, "map regions", count, |_| 0_u32)?;
+        let mut depth = array(memory, "map regions", count, |_| 0_u8)?;
+        let mut all = 0;
+        for p in 0..count {
+            let mut at = first[p];
+            let children = child[p] as usize..child[p + 1] as usize;
+            if children.is_empty() {
+                all += 1;
+                continue;
+            }
+            let below = u32::from(depth[p]) + 1;
+            for c in children {
+                if nodes[c] == 0 {
+                    return Err(invalid("a map tree with a region without nodes"));
+                }
+                first[c] = at;
+                at = at.saturating_add(nodes[c]);
+                depth[c] = u8::try_from(below).map_err(|_| too_deep())?;
+            }
+            if at.checked_sub(first[p]) != Some(nodes[p]) {
+                return Err(invalid("a map tree whose leaves do not hold its nodes"));
+            }
+        }
+        let mut leaf = 0;
+        let mut leaves = array(memory, "map regions", all, |_| 0_u32)?;
+        for g in (0_u32..).zip(child.iter().zip(child.iter().skip(1))) {
+            if g.1.0 == g.1.1 {
+                leaves[leaf] = g.0;
+                leaf += 1;
+            }
+        }
+        whole_mut(&mut leaves).sort_unstable_by_key(|&g| first[g as usize]);
+        let mut near = array(memory, "map regions", nodes[0] as usize / NEAR + 1, |_| {
+            0_u32
+        })?;
+        let mut leaf = 0;
+        for (i, near) in whole_mut(&mut near).iter_mut().enumerate() {
+            while leaf + 1 < all && first[leaves[leaf + 1] as usize] as usize <= i * NEAR {
+                leaf += 1;
+            }
+            *near = id(leaf);
+        }
+        let kinds = tree.kinds(memory)?;
+        let kind = array(memory, "map regions", count, |g| match kinds[g] {
+            Kind::Root => RegionKind::Root,
+            Kind::Super => RegionKind::Super,
+            Kind::Community => RegionKind::Community,
+            Kind::Subcommunity => RegionKind::Subcommunity,
+            Kind::Aggregate => RegionKind::Aggregate,
+        })?;
+        let mut merged = array(memory, "map regions", count, |_| 0_u32)?;
+        for g in (1..count).rev() {
+            let p = parent[g] as usize;
+            if kind[p] == RegionKind::Aggregate {
+                merged[p] += match kind[g] {
+                    RegionKind::Aggregate => merged[g],
+                    _ => 1,
+                };
+            }
+        }
+        Ok(Self {
+            parent,
+            child,
+            nodes,
+            first,
+            kind,
+            depth,
+            merged,
+            leaves,
+            near,
+        })
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// The children of region `p`.
+    pub(super) fn children(&self, p: usize) -> Range<usize> {
+        self.child[p] as usize..self.child[p + 1] as usize
+    }
+
+    /// The map positions of the nodes of region `g`.
+    pub(super) fn positions(&self, g: usize) -> Range<usize> {
+        let first = self.first[g] as usize;
+        first..first + self.nodes[g] as usize
+    }
+
+    /// The rank of region `g`, not the root, among the children of its parent, from 1.
+    pub(super) fn rank(&self, g: usize) -> u32 {
+        id(g) - self.child[self.parent[g] as usize] + 1
+    }
+
+    /// The place in `leaves` of the leaf that holds map position `p`.
+    pub(super) fn leaf_at(&self, p: usize) -> usize {
+        let from = self.near[p / NEAR] as usize;
+        let last = (from + NEAR).min(self.leaves.len());
+        let after = |&g: &u32| self.first[g as usize] as usize <= p;
+        from + whole(&self.leaves)[from..last].partition_point(after) - 1
+    }
+
+    /// The leaf that holds map position `p`.
+    pub(super) fn home(&self, p: usize) -> usize {
+        self.leaves[self.leaf_at(p)] as usize
+    }
+
+    /// The map positions `range`, each with the leaf that holds it.
+    pub(super) fn homes(&self, range: Range<usize>) -> impl Iterator<Item = (usize, usize)> {
+        let mut leaf = if range.is_empty() {
+            0
+        } else {
+            self.leaf_at(range.start)
+        };
+        range.map(move |p| {
+            while p >= self.positions(self.leaves[leaf] as usize).end {
+                leaf += 1;
+            }
+            (p, self.leaves[leaf] as usize)
+        })
+    }
+
+    /// The disc of each region on the map from that in its parent's: inside its parent's, and
+    /// apart from its siblings', in the stored values. One without room for that at binary32
+    /// has the disc of its parent, which no zoom draws.
+    ///
+    /// The centre is the nearest value to its exact place, and the radius is that much
+    /// smaller.
+    pub(super) fn place<S: ByteSource>(
+        &self,
+        layout: &StoredLayout<'_, S>,
+        memory: &Memory,
+    ) -> Result<NodeArray<Disc>, BuildError> {
+        let own = layout.discs(memory)?;
+        let mut discs = array(memory, "map discs", self.count(), |_| ROOT)?;
+        let discs_of = whole_mut(&mut discs);
+        for g in 1..self.count() {
+            let around = discs_of[self.parent[g] as usize];
+            let [x, y, r] = own[g].map(f64::from);
+            let (cx, cy) = (at(around.0, around.2, x), at(around.1, around.2, y));
+            let moved = {
+                let of = |c: f32, centre: f32, x: f64| {
+                    f64::from(c) - (f64::from(centre) + f64::from(around.2) * x)
+                };
+                let (dx, dy) = (of(cx, around.0, x), of(cy, around.1, y));
+                (dx * dx + dy * dy).sqrt()
+            };
+            let r = below(f64::from(around.2) * r - moved);
+            discs_of[g] =
+                shrunk(r, |r| inside((cx, cy, r), around)).map_or(around, |r| (cx, cy, r));
+        }
+        Ok(discs)
+    }
+}
+
+/// `centre + radius · x`, in binary32.
+fn at(centre: f32, radius: f32, x: f64) -> f32 {
+    narrow(f64::from(centre) + f64::from(radius) * x).clamp(0.0, 1.0)
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn narrow(x: f64) -> f32 {
+    x as f32
+}
+
+/// The largest binary32 value below `x`.
+fn below(x: f64) -> f32 {
+    let r = narrow(x);
+    if f64::from(r) < x { r } else { r.next_down() }
+}
+
+/// `r`, or the first value below it with `holds`; `None` when none above 0 has it.
+fn shrunk(mut r: f32, holds: impl Fn(f32) -> bool) -> Option<f32> {
+    while r > 0.0 && !holds(r) {
+        r = r.next_down();
+    }
+    (r > 0.0).then_some(r)
+}
+
+/// The nodes in map order (§ 5.5), and the map position of each node.
+pub(super) fn order<S: ByteSource>(
+    tree: &StoredMap<'_, S>,
+    regions: &Regions,
+    memory: &Memory,
+) -> Result<(NodeArray<u32>, NodeArray<u32>), BuildError> {
+    let n = tree.nodes() as usize;
+    let mut inverse = tree.membership(memory)?;
+    let mut order = array(memory, "map order", n, |_| 0_u32)?;
+    let mut next = array(memory, "map leaves", regions.count(), |g| regions.first[g])?;
+    // The nodes of a leaf come in increasing id.
+    for (v, &leaf) in (0..).zip(inverse.iter()) {
+        let leaf = leaf as usize;
+        let at = next[leaf];
+        if at as usize >= regions.positions(leaf).end || !regions.children(leaf).is_empty() {
+            return Err(invalid("a map tree whose leaves do not hold its nodes"));
+        }
+        order[at as usize] = v;
+        next[leaf] += 1;
+    }
+    for (&v, p) in order.iter().zip(0..) {
+        inverse[v as usize] = p;
+    }
+    Ok((order, inverse))
+}
+
+/// The places of the nodes on the map.
+pub(super) struct Places {
+    /// The centre of each node, by map position.
+    pub(super) centres: NodeArray<[f32; 2]>,
+    /// The radius of the nodes of each region that is a leaf; 0 where binary32 has no room
+    /// for one, and for the other regions.
+    pub(super) radius: NodeArray<f32>,
+}
+
+/// The place of each node from that in its leaf's disc: inside it, and apart from the other
+/// nodes of the leaf, in the stored values.
+pub(super) fn places<S: ByteSource>(
+    layout: &StoredLayout<'_, S>,
+    regions: &Regions,
+    discs: &NodeArray<Disc>,
+    order: &NodeArray<u32>,
+    memory: &Memory,
+) -> Result<Places, BuildError> {
+    let own = layout.places(memory)?;
+    let mut centres = array(memory, "map positions", order.len(), |_| [0.0_f32; 2])?;
+    par::for_each_chunk_mut(whole_mut(&mut centres), NODES, |first, chunk| {
+        let homes = regions.homes(first..first + chunk.len());
+        for (centre, (p, leaf)) in chunk.iter_mut().zip(homes) {
+            let disc = discs[leaf];
+            let [x, y] = own[order[p] as usize].map(f64::from);
+            *centre = [at(disc.0, disc.2, x), at(disc.1, disc.2, y)];
+        }
+    });
+    drop(own);
+    let mut radius = layout.radius(memory)?;
+    let whole_radius = whole_mut(&mut radius);
+    par::for_each_chunk_mut(whole_radius, NonZeroUsize::MIN, |g, chunk| {
+        if !regions.children(g).is_empty() {
+            return;
+        }
+        let disc = discs[g];
+        let r = below(f64::from(disc.2) * f64::from(chunk[0]) - MOVED);
+        let nodes = &whole(&centres)[regions.positions(g)];
+        let all = |r: f32| nodes.iter().all(|&[x, y]| inside((x, y, r), disc));
+        chunk[0] = shrunk(r, all).unwrap_or(0.0);
+    });
+    Ok(Places { centres, radius })
+}

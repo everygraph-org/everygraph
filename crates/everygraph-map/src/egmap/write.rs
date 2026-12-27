@@ -8,8 +8,7 @@
 use std::num::NonZeroUsize;
 
 use everygraph_core::{
-    ByteSink, ByteSource, Memory, MemoryError, MemoryKind, Reservation, SegVec, WriteError, index,
-    par, usize_of, widen,
+    ByteSink, ByteSource, Memory, SegVec, WriteError, index, par, usize_of, widen,
 };
 
 use super::pmtiles::{Entry, HEADER_BYTES, Header, Span, encode_directory, tile_id};
@@ -91,24 +90,21 @@ fn waiting(width: usize, chunk: u32) -> usize {
 struct Packing {
     /// Its offset and its length are known at the end.
     section: Section,
-    /// The values that wait.
-    buffer: Vec<u8>,
+    /// The bytes of the values that wait.
+    buffer: SegVec<u8>,
     /// Relative offsets of the chunks written so far, and of the end of the last.
     index: SegVec<u64>,
-    /// The bytes of `buffer` and of its chunks compressed.
-    _held: Reservation,
+    memory: Memory,
 }
 
 impl Packing {
     fn new(memory: &Memory, name: &str, element: Element, chunk: u32) -> Result<Self, EgmapError> {
-        const PURPOSE: &str = "map chunks";
         let width = element.width();
         if !sections::CHUNK_BYTES.contains(&usize_of(chunk).saturating_mul(width)) {
             return Err(invalid("a chunk decodes to 1 KiB to 1 MiB"));
         }
-        let held = memory
-            .reserve(PURPOSE, MemoryKind::Anonymous, array_bytes(width, chunk))
-            .map_err(MemoryError::from)?;
+        let mut buffer = SegVec::new(memory, "map chunks");
+        buffer.try_reserve(waiting(width, chunk))?;
         let mut index = SegVec::new(memory, "map chunk index");
         index.try_push(0)?;
         Ok(Self {
@@ -120,9 +116,9 @@ impl Packing {
                 offset: 0,
                 len: 0,
             },
-            buffer: Vec::with_capacity(waiting(width, chunk)),
+            buffer,
             index,
-            _held: held,
+            memory: memory.clone(),
         })
     }
 
@@ -142,9 +138,11 @@ impl Packing {
         let most = waiting(width, self.section.chunk);
         let mut done = 0;
         while done < values.len() {
-            let room = (most - self.buffer.len()) / width;
-            let take = room.min(values.len() - done);
-            values.append(done..done + take, &mut self.buffer)?;
+            let waiting = self.buffer.len();
+            let take = ((most - waiting) / width).min(values.len() - done);
+            self.buffer.try_resize(waiting + take * width, 0)?;
+            let room = self.buffer.as_mut_slice().unwrap_or_default();
+            values.put(done..done + take, &mut room[waiting..])?;
             done += take;
             if self.buffer.len() == most {
                 self.flush(&mut put)?;
@@ -162,11 +160,12 @@ impl Packing {
         let bytes = usize_of(self.section.chunk) * self.section.element.width();
         let grain = NonZeroUsize::new(bytes).unwrap_or(NonZeroUsize::MIN);
         let packed = par::map_ranges(self.buffer.len(), grain, |r| {
-            gzip::compress(&self.buffer[r])
+            gzip::compress(&self.memory, &gzip::all(&self.buffer)[r])
         });
         let mut end = self.len();
         for chunk in packed {
-            put(&chunk)?;
+            let chunk = chunk?;
+            put(gzip::all(&chunk))?;
             end += widen(chunk.len());
             self.index.try_push(end)?;
         }
@@ -320,17 +319,22 @@ impl<K: ByteSink> MapWriter<K> {
         if self.failed {
             return Err(invalid("an earlier call failed").into());
         }
-        let info = self.info;
+        let (info, memory) = (self.info, self.memory.clone());
         let packed = par::map_ranges(count, NonZeroUsize::MIN, |r| -> Result<_, E> {
             let tile = make(r.start)?;
             match info.refuses(&tile) {
                 Some(what) => Err(invalid(what).into()),
-                None => Ok(((tile.z, tile.x, tile.y), gzip::compress(&tile.encode()?))),
+                None => {
+                    let packed = gzip::compress(&memory, &tile.encode()?);
+                    let mut packed = packed.map_err(EgmapError::from)?;
+                    packed.shrink_to_fit();
+                    Ok(((tile.z, tile.x, tile.y), packed))
+                }
             }
         });
         let result = packed.into_iter().try_for_each(|tile| {
             let (place, packed) = tile?;
-            Ok(self.tile(place, &packed)?)
+            Ok(self.tile(place, gzip::all(&packed))?)
         });
         self.failed = result.is_err();
         result
@@ -418,10 +422,7 @@ impl<K: ByteSink> MapWriter<K> {
     /// [`EgmapError::Write`] or [`EgmapError::Memory`] from the sink and the budget.
     pub fn write_values(&mut self, values: Values<'_>) -> Result<(), EgmapError> {
         self.attempt(|w| {
-            let open = w
-                .open
-                .as_mut()
-                .ok_or_else(|| invalid("no array is open"))?;
+            let open = w.open.as_mut().ok_or_else(|| invalid("no array is open"))?;
             open.push(values, put(&mut w.sink, &mut w.at))
         })
     }
@@ -468,19 +469,26 @@ impl<K: ByteSink> MapWriter<K> {
         scratch: &mut S,
     ) -> Result<(), EgmapError> {
         let section = self.attempt(|w| {
-            w.free(&spooled.packing.section.name, spooled.packing.section.element)?;
+            w.free(
+                &spooled.packing.section.name,
+                spooled.packing.section.element,
+            )?;
             spooled.end(scratch)?;
             let Spooled { mut packing, base } = spooled;
             packing.section.offset = w.at;
             let end = base + packing.len();
             // The room of the chunks that waited.
-            let mut buffer = std::mem::take(&mut packing.buffer);
+            let mut buffer = std::mem::replace(
+                &mut packing.buffer,
+                SegVec::new(&packing.memory, "map chunks"),
+            );
             let mut from = base;
             while from < end {
                 let len = (end - from).min(widen(buffer.capacity()));
-                buffer.resize(index(len), 0);
-                scratch.read_at(from, &mut buffer)?;
-                put(&mut w.sink, &mut w.at)(&buffer)?;
+                buffer.try_resize(index(len), 0)?;
+                let room = buffer.as_mut_slice().unwrap_or_default();
+                scratch.read_at(from, room)?;
+                put(&mut w.sink, &mut w.at)(room)?;
                 from += len;
             }
             w.index(packing)
@@ -518,7 +526,8 @@ impl<K: ByteSink> MapWriter<K> {
             self.begin(family, Element::Table, TABLE_ENTRIES)?;
             if let Some(open) = &mut self.open {
                 open.section.count = widen(own.len());
-                open.buffer = sections::encode_entries(own);
+                open.buffer
+                    .try_extend_from_slice(&sections::encode_entries(own))?;
             }
             head.push(self.end()?);
         }
@@ -564,12 +573,13 @@ impl<K: ByteSink> MapWriter<K> {
             offset: leaves_start,
             len: self.at - leaves_start,
         };
-        let meta = gzip::compress(text.as_bytes());
+        let meta = gzip::compress(&self.memory, text.as_bytes())?;
+        let meta = gzip::all(&meta);
         let metadata_span = Span {
             offset: self.at,
             len: widen(meta.len()),
         };
-        self.sink.write_at(self.at, &meta)?;
+        self.sink.write_at(self.at, meta)?;
         self.at += widen(meta.len());
         self.sink.set_len(self.at)?;
         let (min_zoom, max_zoom) = self.zooms.unwrap_or((0, 0));
@@ -587,7 +597,7 @@ impl<K: ByteSink> MapWriter<K> {
         };
         let mut head = Vec::new();
         head.extend_from_slice(&header.encode());
-        head.extend_from_slice(&root);
+        head.extend_from_slice(gzip::all(&root));
         head.extend_from_slice(&table);
         // The head makes the file a map: all that it points to is durable before it.
         self.sink.sync()?;
@@ -598,13 +608,13 @@ impl<K: ByteSink> MapWriter<K> {
 
     /// Writes the leaf directories at the current offset, if any are needed, and gives
     /// the compressed root directory, which must fit in `room` bytes.
-    fn directories(&mut self, room: usize) -> Result<Vec<u8>, EgmapError> {
+    fn directories(&mut self, room: usize) -> Result<SegVec<u8>, EgmapError> {
         let count = self.entries.len();
         let chunk = |range: std::ops::Range<usize>| -> Vec<Entry> {
             range.filter_map(|i| self.entries.get(i).copied()).collect()
         };
         if count <= MAX_LEAF_ENTRIES {
-            let root = gzip::compress(&encode_directory(&chunk(0..count)));
+            let root = gzip::compress(&self.memory, &encode_directory(&chunk(0..count)))?;
             if root.len() <= room {
                 return Ok(root);
             }
@@ -616,17 +626,17 @@ impl<K: ByteSink> MapWriter<K> {
             let mut roots = Vec::new();
             for first in (0..count).step_by(per_leaf) {
                 let entries = chunk(first..count.min(first + per_leaf));
-                let leaf = gzip::compress(&encode_directory(&entries));
+                let leaf = gzip::compress(&self.memory, &encode_directory(&entries))?;
                 roots.push(Entry {
                     id: entries[0].id,
                     offset: at - start,
                     len: widen(leaf.len()),
                     run: 0,
                 });
-                self.sink.write_at(at, &leaf)?;
+                self.sink.write_at(at, gzip::all(&leaf))?;
                 at += widen(leaf.len());
             }
-            let root = gzip::compress(&encode_directory(&roots));
+            let root = gzip::compress(&self.memory, &encode_directory(&roots))?;
             if root.len() <= room {
                 self.at = at;
                 return Ok(root);
