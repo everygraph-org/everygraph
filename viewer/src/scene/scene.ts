@@ -4,6 +4,7 @@
 // and the GPU does the rest.
 
 import type { Metadata } from "../format/metadata.ts";
+import { MAX_ZOOM } from "../format/directory.ts";
 import { NEVER, type Tile } from "../format/tile.ts";
 import { ABOVE, type End, type Line } from "../links/line.ts";
 import { quarterOfSize, type Disc, type Entity } from "../view/view.ts";
@@ -172,17 +173,16 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly
   return { regions: discs, nodes: drawn, lines: linesFor(lines), layers: layersOf(discs, lines), labels };
 }
 
-/**
- * The zoom from which a region has no outline and no label, or `NEVER` (§ 3.4). A subdivision is
- * there to keep a large region readable, and a ring around one node says nothing: they end with
- * the first node. One around everything ends where the region opens.
- */
+/** The zoom from which a region has no outline and no label, or `NEVER` (docs/spec/egmap.md § 3.4). */
 function endOf({ tile, row, r, nodes, kind, zmin }: Region, map: MapFigures): number {
   const first = tile.regions.zNodes[row]!;
   // Where no node is ever drawn, nothing else would say what is there.
   if (first === NEVER) return NEVER;
-  if (nodes === BigInt(map.nodes)) return Math.max(zmin, Math.ceil(quarterOfSize(r, map.metadata.zoom.open_px) / 4));
-  return nodes === 1n || kind === SUBCOMMUNITY ? first : NEVER;
+  const open = Math.max(zmin, Math.ceil(quarterOfSize(r, map.metadata.zoom.open_px) / 4));
+  return Math.min(
+    kind === SUBCOMMUNITY || nodes === 1n ? first : NEVER,
+    nodes === BigInt(map.nodes) && open <= MAX_ZOOM ? open : NEVER,
+  );
 }
 
 /** A name of at most 24 characters (docs/spec/egmap.md § 3.4). */

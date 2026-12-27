@@ -146,10 +146,15 @@ impl<S: ByteSource> MapReader<S> {
             .chain(undescribed.map(|n| format!("{n}: arrays without a description")))
     }
 
-    /// The shallowest and deepest zoom with a tile.
+    /// The deepest zoom of the map, which is that of its deepest tile (§ 3.1).
     #[must_use]
-    pub fn zooms(&self) -> (u8, u8) {
-        (self.header.min_zoom, self.header.max_zoom)
+    pub fn max_zoom(&self) -> u8 {
+        self.header.max_zoom
+    }
+
+    /// Where the tiles are in the file.
+    pub(super) fn tile_data(&self) -> Span {
+        self.header.tiles
     }
 
     /// The number of tiles.
@@ -274,7 +279,8 @@ impl<S: ByteSource> MapReader<S> {
         })
     }
 
-    fn decode(&self, e: &Entry) -> Result<Tile, EgmapError> {
+    /// The tile of `e`.
+    pub(super) fn decode(&self, e: &Entry) -> Result<Tile, EgmapError> {
         let span = Span {
             offset: self
                 .header
@@ -292,8 +298,8 @@ impl<S: ByteSource> MapReader<S> {
                 e.id
             )));
         }
-        if tile.z < self.header.min_zoom || tile.z > self.header.max_zoom {
-            return Err(malformed("a tile outside the header's zooms"));
+        if tile.z > self.header.max_zoom {
+            return Err(malformed("a tile past the header's zooms"));
         }
         if let Some(what) = self.info.refuses(&tile) {
             return Err(malformed(what));
@@ -301,7 +307,8 @@ impl<S: ByteSource> MapReader<S> {
         Ok(tile)
     }
 
-    /// The tile `(z, x, y)`, or `None` if the map has none there.
+    /// The tile `(z, x, y)`, or `None` if the file does not have it: it shows nothing that the
+    /// nearest tile above it does not (§ 3.5).
     ///
     /// # Errors
     ///
@@ -337,39 +344,49 @@ impl<S: ByteSource> MapReader<S> {
         &self,
         mut f: impl FnMut(Tile) -> Result<(), EgmapError>,
     ) -> Result<(), EgmapError> {
-        let mut next = 0_u64;
-        let mut count = 0_u64;
-        let mut zooms: Option<(u8, u8)> = None;
-        self.for_each_entry(&self.root, &mut |e| {
+        self.for_each_entry(|e| f(self.decode(e)?))
+    }
+
+    /// Calls `f` with the entry of every tile in tile-id order, checking that they are those
+    /// that the header says, and fill the tile data.
+    pub(super) fn for_each_entry(
+        &self,
+        mut f: impl FnMut(&Entry) -> Result<(), EgmapError>,
+    ) -> Result<(), EgmapError> {
+        let (tiles, most) = (self.header.tiles.len, self.header.tile_count);
+        let missing = || malformed("the directory does not account for every tile");
+        let (mut next, mut count, mut last) = (0_u64, 0_u64, 0);
+        self.entries(&self.root, &mut |e| {
             if e.offset != next {
                 return Err(malformed("tiles share or skip bytes"));
             }
             // In the tile data, which `open` and `leaf` checked.
             next += e.len;
             count += 1;
-            let tile = self.decode(e)?;
-            let (lo, hi) = zooms.unwrap_or((tile.z, tile.z));
-            zooms = Some((lo.min(tile.z), hi.max(tile.z)));
-            f(tile)
+            last = e.id;
+            if count > most {
+                return Err(missing());
+            }
+            f(e)
         })?;
-        if next != self.header.tiles.len || count != self.header.tile_count {
-            return Err(malformed("the directory does not account for every tile"));
+        if next != tiles || count != most {
+            return Err(missing());
         }
-        if zooms.unwrap_or((0, 0)) != self.zooms() {
+        if tile_of_id(last).map(|(z, ..)| z) != Some(self.max_zoom()) {
             return Err(malformed("the header's zooms are not those of the tiles"));
         }
         Ok(())
     }
 
     /// Calls `f` with every tile entry of `directory` and of the leaves below it.
-    fn for_each_entry(
+    fn entries(
         &self,
         directory: &Directory,
         f: &mut impl FnMut(&Entry) -> Result<(), EgmapError>,
     ) -> Result<(), EgmapError> {
         for (i, e) in directory.entries.iter().enumerate() {
             if e.run == 0 {
-                self.for_each_entry(&self.leaf(directory, i)?, f)?;
+                self.entries(&self.leaf(directory, i)?, f)?;
             } else {
                 f(e)?;
             }
@@ -483,6 +500,9 @@ fn parse_root(packed: &[u8], header: &Header) -> Result<Directory, EgmapError> {
         MAX_DECODED_BYTES,
         "the root directory",
     )?)?;
+    if entries.first().is_none_or(|e| e.id != 0) {
+        return Err(malformed("a map without the tile of zoom 0"));
+    }
     let mut leaves = None;
     for e in &entries {
         let end = e.offset.checked_add(e.len);

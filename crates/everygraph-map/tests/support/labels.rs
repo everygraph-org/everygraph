@@ -4,10 +4,14 @@
 
 use std::cmp::Reverse;
 
-use everygraph_map::egmap::RegionKind;
+use everygraph_map::egmap::{Region, RegionKind};
 
 use super::tree::{Shown, Tree};
 use super::{Disc, RULE, size};
+
+/// The advance widths of the viewer's fonts, as the builder has them.
+#[path = "../../src/builder/text/table.rs"]
+mod widths;
 
 /// The short form of a name.
 pub fn short(name: &str) -> String {
@@ -29,10 +33,10 @@ pub fn cut(name: &str) -> String {
     name[..end.unwrap_or(0)].to_owned() + "…"
 }
 
-/// The key of the region of rank `rank`; every one that has some merged has 3 (`map.rs`).
-pub fn key(kind: RegionKind, rank: u32) -> String {
+/// The key of the region of rank `rank` that stands for `merged` regions.
+pub fn key(kind: RegionKind, rank: u32, merged: u32) -> String {
     match kind {
-        RegionKind::Aggregate | RegionKind::Other => "+3".into(),
+        RegionKind::Aggregate | RegionKind::Other => format!("+{merged}"),
         _ => format!("#{rank}"),
     }
 }
@@ -43,20 +47,44 @@ pub struct Texts {
     pub nodes: Vec<String>,
 }
 
-/// The label of a region: its lines, each with its first zoom.
+/// The pixels of a length `d` of the map at quarter `q` of a zoom.
+pub fn pixels(d: f64, q: u8) -> f64 {
+    let step = [
+        0x3FF0_0000_0000_0000,
+        0x3FF3_06FE_0A31_B715,
+        0x3FF6_A09E_667F_3BCD,
+        0x3FFA_E89F_995A_D3AD,
+    ][usize::from(q % 4)];
+    (d * f64::from_bits(step)) * 256.0 * f64::from(1_u32 << (q / 4))
+}
+
+/// The first quarter at which the label of `g` is off, in a map of `nodes` nodes.
+pub fn end(g: &Region, nodes: u64) -> u8 {
+    let large = (0..=80).find(|&q| pixels(g.r.into(), q) >= RULE.label_off_px);
+    let first = g.kind == RegionKind::Subcommunity || g.nodes == 1;
+    let first = g.z_nodes.filter(|_| first);
+    let open = g.zmin.max(size(g.r, RULE.open_px));
+    let open = (g.nodes == nodes && open <= 16).then_some(open);
+    let open = open.filter(|_| g.z_nodes.is_some());
+    let ends = [large, first.map(|z| 4 * z), open.map(|z| 4 * z)];
+    ends.into_iter().flatten().min().unwrap_or(81)
+}
+
+/// The label of a region: its lines, each with its first quarter.
 #[derive(Clone, Debug, Default)]
 pub struct Label {
     pub top: Option<u8>,
     pub lines: Vec<(String, u8)>,
-    /// The first zoom at which it is off.
-    off: u8,
+    /// The first quarter at which it is off.
+    end: u8,
 }
 
 impl Label {
-    /// The lines that are on at zoom `z`.
-    pub fn on(&self, z: u8) -> &[(String, u8)] {
-        let count = self.lines.iter().take_while(|l| l.1 <= z).count();
-        &self.lines[..if z < self.off { count } else { 0 }]
+    /// The lines that a tile of zoom `z` holds: those that are on at a quarter from half a
+    /// zoom before it to half a zoom after.
+    pub fn held(&self, z: u8) -> &[(String, u8)] {
+        let count = self.lines.iter().take_while(|l| l.1 <= 4 * z + 1).count();
+        &self.lines[..if self.end + 2 > 4 * z { count } else { 0 }]
     }
 }
 
@@ -66,35 +94,67 @@ pub struct Labels {
 }
 
 /// Left, right, top and bottom, in pixels.
-type Rect = [f64; 4];
+pub type Rect = [f64; 4];
 
-/// The width of a line: 7 pixels a character in the place of the viewer's font, and at
-/// least one pixel a byte.
-fn width(text: &str) -> f64 {
-    (7 * text.chars().count()).max(text.len()) as f64
+/// The width of a line, in the wider of the fonts that the viewer may take for it, and at least
+/// one pixel a byte.
+pub fn width(text: &str) -> f64 {
+    let em = |c: char| {
+        let widths = widths::INTER.iter().find_map(|&(first, widths)| {
+            widths
+                .get((c as usize).checked_sub(first as usize)?)
+                .copied()
+        });
+        u64::from(widths.unwrap_or(1000))
+    };
+    let names: u64 = text.chars().map(em).sum();
+    let numbers = if text.chars().any(|c| c.is_ascii_digit()) && !text.contains(' ') {
+        u64::from(widths::MONO) * text.chars().count() as u64
+    } else {
+        0
+    };
+    // 12 pixels, in sixteenths of one, rounded up.
+    let drawn = (names.max(numbers) * 12 * 16).div_ceil(1000);
+    (drawn as f64 / 16.0).max(text.len() as f64)
+}
+
+/// The number of the nodes as a label has it.
+pub fn count(nodes: u64) -> String {
+    let digits = nodes.to_string();
+    let groups: Vec<&[u8]> = digits.as_bytes().rchunks(3).rev().collect();
+    String::from_utf8(groups.join(&b',')).unwrap()
 }
 
 /// The box of `lines` and a count of `nodes` at the top or the centre of a region, if it
-/// fits there.
-fn boxed(disc: Disc, scale: f64, lines: &[&str], nodes: u64, top: bool) -> Option<Rect> {
-    let digits = nodes.to_string();
-    let count = digits.len() + (digits.len() - 1) / 3;
+/// fits there, where `px` gives the pixels of a length.
+pub fn boxed(
+    disc: Disc,
+    px: &dyn Fn(f64) -> f64,
+    lines: &[&str],
+    nodes: u64,
+    top: bool,
+) -> Option<Rect> {
     let w = lines
         .iter()
         .map(|l| width(l))
-        .fold(7.0 * count as f64, f64::max);
+        .fold(width(&count(nodes)), f64::max);
     let h = 14.0 * (lines.len() + 1) as f64;
-    let (x, y, r) = (
-        f64::from(disc.0) * scale,
-        f64::from(disc.1) * scale,
-        f64::from(disc.2) * scale,
-    );
+    let (y, r) = (f64::from(disc.1), f64::from(disc.2));
+    let (x, high) = (px(disc.0.into()), px(y - r));
+    let (y, r) = (px(y), px(r));
     let (fits, y0) = if top {
-        (w <= 1.25 * r, y - r + 6.0)
+        (w <= 1.25 * r, high + 6.0)
     } else {
         ((w * w + h * h) / 4.0 <= r * r, y - h / 2.0)
     };
     fits.then_some([x - w / 2.0, x + w / 2.0, y0, y0 + h])
+}
+
+/// The box of the name `text` of a node, where `px` gives the pixels of a length.
+pub fn below(disc: Disc, px: &dyn Fn(f64) -> f64, text: &str) -> Rect {
+    let w = width(text);
+    let (x, y) = (px(disc.0.into()), px(f64::from(disc.1) + f64::from(disc.2)));
+    [x - w / 2.0, x + w / 2.0, y, y + 14.0]
 }
 
 fn overlap(a: Rect, b: Rect) -> bool {
@@ -111,33 +171,28 @@ impl Labels {
         let mut nodes: Vec<usize> = (0..tree.nodes.len()).collect();
         nodes.sort_by_key(|&v| (tree.depth(tree.nodes[v].home), Reverse(degree[v]), v));
         let mut all = Self {
-            regions: tree
-                .regions
-                .iter()
+            regions: (0..count)
                 .map(|g| Label {
-                    off: size(g.disc.2, RULE.label_off_px),
+                    end: end(&tree.record(g, shown), tree.nodes.len() as u64),
                     ..Label::default()
                 })
                 .collect(),
             nodes: vec![None; tree.nodes.len()],
         };
-        for z in 0..=shown.deepest() {
-            let scale = 256.0 * f64::from(1_u32 << z);
+        // The tiles of the deepest zoom hold no line that comes after this quarter.
+        let last = 4 * shown.deepest() + 1;
+        for q in 0..=4 * (shown.deepest() + 4) {
+            let px = |d: f64| pixels(d, q);
             let of = |g: usize, lines: usize, top: bool| {
                 let lines: Vec<&str> = texts.lines[g][..lines].iter().map(|l| &l[..]).collect();
-                boxed(tree.regions[g].disc, scale, &lines, members[g], top)
+                boxed(tree.regions[g].disc, &px, &lines, members[g], top)
             };
-            let below = |v: usize| {
-                let (d, w) = (tree.nodes[v].disc, width(&texts.nodes[v]));
-                let x = f64::from(d.0) * scale;
-                let y = (f64::from(d.1) + f64::from(d.2)) * scale;
-                [x - w / 2.0, x + w / 2.0, y, y + 14.0]
-            };
+            let below = |v: usize| below(tree.nodes[v].disc, &px, &texts.nodes[v]);
             // 1. What is on stays.
             let mut boxes: Vec<(usize, Rect)> = Vec::new();
             for &g in &order {
                 let label = &all.regions[g];
-                if !label.lines.is_empty() && z < label.off {
+                if !label.lines.is_empty() && q < label.end {
                     let there = of(g, label.lines.len(), label.top.is_some());
                     boxes.push((g, there.unwrap()));
                 }
@@ -151,7 +206,7 @@ impl Labels {
                 boxes.iter().all(|&(o, b)| o == e || !overlap(b, r))
             };
             let tops =
-                |g: usize| z >= shown.open[g] && f64::from(tree.regions[g].disc.2) * scale >= 60.0;
+                |g: usize| q >= 4 * shown.open[g] && px(tree.regions[g].disc.2.into()) >= 60.0;
             // 2. To the top, and more lines.
             for &g in &order {
                 let label = &mut all.regions[g];
@@ -163,22 +218,24 @@ impl Labels {
                     && tops(g)
                     && let Some(r) = of(g, lines, true).filter(|&r| free(&boxes, g, r))
                 {
-                    label.top = Some(z);
+                    label.top = Some(q);
                     boxes[own].1 = r;
                 }
+                let lines = if q <= last { lines } else { usize::MAX };
                 for (n, line) in texts.lines[g].iter().enumerate().skip(lines) {
                     let more = of(g, n + 1, label.top.is_some());
                     let Some(r) = more.filter(|&r| free(&boxes, g, r)) else {
                         break;
                     };
-                    label.lines.push((line.clone(), z));
+                    label.lines.push((line.clone(), q));
                     boxes[own].1 = r;
                 }
             }
             // 3. New labels.
             for &g in &order {
                 let label = &mut all.regions[g];
-                if shown.regions[g] > z || !label.lines.is_empty() || z >= label.off {
+                let may = 4 * shown.regions[g].min(20)..label.end.min(last + 1);
+                if !may.contains(&q) || !label.lines.is_empty() {
                     continue;
                 }
                 let most = texts.lines[g].len();
@@ -188,15 +245,19 @@ impl Labels {
                     .filter_map(|(n, top)| Some((n, top, of(g, n, top)?)))
                     .find(|&(.., r)| free(&boxes, g, r));
                 if let Some((n, top, r)) = first {
-                    label.top = top.then_some(z);
-                    label.lines = texts.lines[g][..n].iter().map(|l| (l.clone(), z)).collect();
+                    label.top = top.then_some(q);
+                    label.lines = texts.lines[g][..n].iter().map(|l| (l.clone(), q)).collect();
                     boxes.push((g, r));
                 }
             }
             for &v in &nodes {
                 let r = below(v);
-                if shown.nodes[v] <= z && all.nodes[v].is_none() && free(&boxes, count + v, r) {
-                    all.nodes[v] = Some(z);
+                if 4 * shown.nodes[v].min(20) <= q
+                    && shown.nodes[v] <= 16
+                    && all.nodes[v].is_none()
+                    && free(&boxes, count + v, r)
+                {
+                    all.nodes[v] = Some(q);
                     boxes.push((count + v, r));
                 }
             }

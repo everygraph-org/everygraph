@@ -52,8 +52,8 @@ export async function said(name: string): Promise<Said> {
     for (const region of regions.values()) {
       const { id, r, kind, zmin, nodes } = region;
       const node = first.get(id);
-      if (node !== undefined && nodes === Number(info.nodes)) region.end = Math.max(zmin, Math.ceil(from(r, 12)));
-      else if (node !== undefined && (nodes === 1 || kind === 1)) region.end = node;
+      if (node !== undefined && (nodes === 1 || kind === 1)) region.end = node;
+      if (node !== undefined && nodes === Number(info.nodes)) region.end = Math.min(region.end, Math.max(zmin, Math.ceil(from(r, 12))));
       region.labelEnd = Math.min(4 * region.end, Math.ceil(4 * from(r, 330)));
     }
     return { regions, nodes, zooms: new Set(tiles.map(({ z }) => Number(z))) };

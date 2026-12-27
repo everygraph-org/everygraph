@@ -291,5 +291,5 @@ test("a map has the arrays that its nodes, its direction and its lists ask for, 
 
 test("a tile of another version is refused as one, with the version", async () => {
   const map = await openMap(await mapFile("refused-whole-tile-of-another-version.egmap"), 0);
-  await assert.rejects(map.tile(0, 0, 0), (e) => e instanceof VersionError && e.name === "VersionError" && e.found === "0.2");
+  await assert.rejects(map.tile(0, 0, 0), (e) => e instanceof VersionError && e.name === "VersionError" && e.found === "0.3");
 });

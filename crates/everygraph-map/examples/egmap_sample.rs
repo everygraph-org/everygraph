@@ -12,8 +12,11 @@
 //!
 //! The dump is JSON on standard output: the section table's figures, the zooms, what the
 //! metadata says as the reader understood it, the names it does not know, the arrays
-//! (floats as their bits, integers past 64 bits as text) and every tile (its records as
-//! lists of numbers in the order of the spec's columns, f32 as bits).
+//! (floats as their bits, integers past 64 bits as text), every tile (its records as lists
+//! of numbers in the order of the spec's columns, f32 as bits), and as `absent`, of the tiles
+//! that the file does not have, those in a tile that it has, one zoom deeper, as they are
+//! drawn (§ 3.5): the covering region, the ids of the regions and of the nodes, and the
+//! lines, each with the id of its region.
 //!
 //! ```sh
 //! cargo run -p everygraph-map --example egmap_sample -- fixtures maps
@@ -40,8 +43,9 @@ mod support;
 use std::collections::BTreeSet;
 
 use everygraph_core::{Memory, MemorySource, le};
-use everygraph_map::egmap::{EgmapError, Element, MapReader, RegionKind, Tile};
+use everygraph_map::egmap::{EgmapError, Element, LayoutKind, MapReader, RegionKind, Tile};
 use serde_json::{Value, json};
+use support::tree::drawn_from;
 
 fn tile_json(t: &Tile) -> Value {
     let regions: Vec<Value> = t
@@ -58,6 +62,7 @@ fn tile_json(t: &Tile) -> Value {
                 g.colour,
                 g.depth,
                 g.zmin,
+                g.z_nodes.unwrap_or(u8::MAX),
                 g.z_top.unwrap_or(u8::MAX)
             ])
         })
@@ -91,6 +96,18 @@ fn tile_json(t: &Tile) -> Value {
     })
 }
 
+fn absent_json(t: &Tile) -> Value {
+    let id = |row: u32| t.regions[row as usize].id;
+    let lines = t.lines.iter();
+    let lines = lines.map(|l| json!([id(l.region), t.strings[l.text as usize], l.z_on]));
+    json!({
+        "z": t.z, "x": t.x, "y": t.y, "cover": t.cover,
+        "regions": t.regions.iter().map(|g| g.id).collect::<Vec<_>>(),
+        "nodes": t.nodes.iter().map(|v| v.id).collect::<Vec<_>>(),
+        "lines": lines.collect::<Vec<_>>(),
+    })
+}
+
 /// A value of an array: floats as their bits, integers past 64 bits as decimal text, or
 /// for 32 bytes as hexadecimal digits from the most significant.
 fn value(element: Element, c: &[u8]) -> Value {
@@ -117,8 +134,19 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
     let reader = MapReader::open(MemorySource::new(bytes))?;
     let report = reader.verify(&Memory::unlimited())?;
     let mut tiles = Vec::new();
+    let mut absent = Vec::new();
+    let nested = reader.metadata().source.layout == LayoutKind::NestedDiscs;
+    let nodes = reader.info().nodes;
     reader.for_each_tile(|t| {
         tiles.push(tile_json(&t));
+        let (z, x, y) = (t.z + 1, 2 * t.x, 2 * t.y);
+        if t.z < reader.max_zoom() {
+            for at in [(z, x, y), (z, x, y + 1), (z, x + 1, y), (z, x + 1, y + 1)] {
+                if reader.tile(at.0, at.1, at.2)?.is_none() {
+                    absent.push(absent_json(&drawn_from(&t, at, nested, nodes)));
+                }
+            }
+        }
         Ok(())
     })?;
     let mut arrays = serde_json::Map::new();
@@ -154,7 +182,7 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({
         "info": {"nodes": info.nodes, "regions": info.regions, "edges": info.edges, "summary": info.summary},
-        "zooms": [reader.zooms().0, reader.zooms().1],
+        "zooms": [0, reader.max_zoom()],
         "tile_count": reader.tile_count(),
         "metadata": metadata.to_json(),
         "unknown": unknown,
@@ -164,7 +192,7 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
         "sections": sections,
         "arrays": arrays,
         "tiles": tiles,
-        "popping": report.census.popping,
+        "absent": absent,
         "rows": [report.whole_rows, report.part_rows],
     }))
 }

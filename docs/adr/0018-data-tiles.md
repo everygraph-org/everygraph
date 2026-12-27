@@ -5,7 +5,8 @@
 - **Date:** 2026-11-25
 - **Amended:** 2026-12-25 by [ADR 0037](0037-what-a-map-says-of-its-data.md); 2026-12-26 by
   [ADR 0040](0040-every-link-has-one-mark.md); 2026-12-27, with the arrays of the edges, the
-  builder's stages and their memory, and the number of the format (#69)
+  builder's stages and their memory, the number of the format, and the tiles that are not in
+  the file (#69)
 
 ## Context
 
@@ -188,6 +189,39 @@ records, so its in-lists need not be in the graph file.
 the same in the tiles, the section table and the metadata. A reader opens its own number and
 refuses every other as a map of another version, never as a damaged one. A test holds the
 digest of a few maps beside the number.
+
+**6. A tile that shows nothing new is not in the file** (`docs/spec/egmap.md` § 3.5). A tile is
+there when an entity or a line of a label begins in it, and tile 0 always. A reader that finds
+none draws the nearest tile above that is there.
+
+- *Why:* an outline is in every tile that it crosses, at every deeper zoom, and most deep tiles
+  hold nothing else. On five graphs, with every tile written (exploratory, the real builder):
+
+  | | web-google | roadNet-CA | com-youtube | com-livejournal | com-orkut |
+  |---|---|---|---|---|---|
+  | Tiles | 412,777 | 310,791 | 1,274,329 | 1,319,585 | 2,912,699 |
+  | That show nothing new | 75 % | 80 % | 86 % | 64 % | 86 % |
+  | Their part of the bytes of the tiles | 40 % | 46 % | 62 % | 28 % | 54 % |
+
+- *Why it is exact:* the record of an entity is the same at every zoom, so the tile above has all
+  that the missing one would hold; the specification has the proof. A label that ends or goes to
+  the top needs no tile, since the record of its region says both.
+- *The number of tiles has a bound,* whatever the depth of the map: an entity begins in at most 4
+  tiles, and a line in at most 21. So the builder's plan has the bytes of the directory. With
+  every tile written nothing bounded them but the 4^16 tiles of a zoom.
+- *It replaces a rule:* a tile inside one region was left out already, with a rule of its own for
+  the reader. The region that covers a missing tile is found in the tile above, from the discs.
+- *It is the practice of the makers of map tiles.* tippecanoe's `--generate-variable-depth-tile-pyramid`
+  leaves out the "child tiles for any tile that should be sufficient to be overzoomed to any
+  higher zoom level", for servers "that will find the appropriate tile to overzoom from"
+  ([its manual](https://github.com/felt/tippecanoe/blob/main/README.md), read 2026-12-27). The
+  style specification of MapLibre has it for the reader: with `sparse`, a tile that is not found
+  "is drawn from the nearest ancestor tile that exists"
+  ([sources](https://maplibre.org/maplibre-style-spec/sources/), read 2026-12-27, experimental).
+  There a whole branch ends where its tile has all the detail; here a tile in the middle of a
+  branch can be missing too, since the directory says at once which tiles there are.
+- *What it costs:* a view can need tiles of more than one zoom, and a reader must draw an entity
+  once that it finds in two of them.
 
 **What is built:** the format, its two readers and the fixtures. The builder comes next (#69).
 

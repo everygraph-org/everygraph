@@ -292,7 +292,8 @@ function checkLines({ z, regions, lines, strings }: Tile): void {
     // The tile serves the views up to half a zoom past its own.
     need(least <= zOn[i]! && zOn[i]! <= 4 * z + 1,
       "lines: a first quarter is not from the region's zmin to the tile's last, or before that of the line above");
-    need(regions.kind[row] !== SUBCOMMUNITY || regions.zNodes[row]! >= z, "lines: of a subcommunity whose nodes are there");
+    const isBrief = regions.kind[row] === SUBCOMMUNITY || regions.nodes[row] === 1n;
+    need(!isBrief || regions.zNodes[row]! >= z, "lines: the label has ended, with the outline of its region");
   }
 }
 

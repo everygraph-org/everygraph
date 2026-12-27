@@ -2,26 +2,25 @@
 
 //! The arrays (§ 5) and what ties the tiles to them (§ 3.6): a pyramid placed by the
 //! rules of § 3 reads back tile by tile and chunk by chunk, the whole-file check accepts
-//! it, its census finds no fault, and each fault planted in it is found.
+//! it, and the tiles that the file does not have follow from those that it has.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{Budget, ByteSource, Memory, MemoryError, ReadError};
-use everygraph_map::egmap::{
-    Census, CensusReport, EgmapError, Element, MapInfo, MapReader, RegionKind, Tile,
-};
+use everygraph_map::egmap::{EgmapError, Element, MapReader, RegionKind, Tile};
 
-use crate::support::RULE;
-use crate::support::fixtures::{directed, full, grouped, mirror, poke, small};
+use crate::support::fixtures::{
+    directed, folded, full, grid, grouped, mirror, placed, poke, small, touching, uneven,
+};
 use crate::support::map::{Data, Map, Shape, bare, crowd, map_of, once, pyramid, set_names};
 use crate::support::raw::Raw;
-use crate::support::tree::{ROOT, Tree};
+use crate::support::tree::{ROOT, Tree, drawn_from};
 use crate::{Mem, bounded, open, read_array, refused, verify};
 
 #[test]
-fn a_written_map_reads_back_whole_and_its_census_is_clean() {
+fn a_written_map_reads_back_whole() {
     let map = pyramid(1);
     let nodes = map.info.nodes;
     let deepest = map.tiles.iter().map(|t| t.z).max().unwrap();
@@ -29,31 +28,9 @@ fn a_written_map_reads_back_whole_and_its_census_is_clean() {
     assert_eq!(map.write(7), file, "the same input gave other bytes");
     let reader = open(file).unwrap();
     assert_eq!(reader.info(), map.info);
-    assert_eq!(reader.zooms(), (0, deepest));
+    assert_eq!(reader.max_zoom(), deepest);
     assert_eq!(reader.tile_count(), map.tiles.len() as u64);
-    let count = |what: &dyn Fn(&Tile) -> Vec<(u32, u32)>| {
-        let all: BTreeSet<(u32, u32)> = map.tiles.iter().flat_map(what).collect();
-        all.len() as u64
-    };
-    let regions = count(&|t| t.regions.iter().map(|g| (g.id, 0)).collect());
-    let drawn = count(&|t| t.nodes.iter().map(|v| (v.id, 0)).collect());
-    let lines = count(&|t| {
-        let first = |row| t.lines.iter().position(|l| l.region == row).unwrap();
-        let rank = |i: usize| i - first(t.lines[i].region);
-        let line = |i: usize| (t.regions[t.lines[i].region as usize].id, rank(i) as u32);
-        (0..t.lines.len()).map(line).collect()
-    });
-    assert!(regions > 10 && drawn > 20 && lines > 0);
     let report = reader.verify(&bounded()).unwrap();
-    assert_eq!(
-        report.census,
-        CensusReport {
-            tiles: map.tiles.len() as u64,
-            entities: regions + drawn,
-            labels: lines,
-            ..CensusReport::default()
-        }
-    );
     assert_eq!(
         (report.whole_rows, report.part_rows),
         (map.info.regions - 1, 0)
@@ -67,9 +44,6 @@ fn a_written_map_reads_back_whole_and_its_census_is_clean() {
         .unwrap();
     assert_eq!(reader.tile(absent.0, absent.1, absent.2).unwrap(), None);
     assert_eq!(reader.tile(deepest + 1, 0, 0).unwrap(), None);
-    let covered = map.tiles.iter().filter(|t| t.cover != 0);
-    let alone = |t: &&Tile| t.regions.len() == 1 && t.nodes.is_empty();
-    assert!(covered.clone().any(|t| alone(&t)) && covered.clone().any(|t| !alone(&t)));
     let s = reader.section("positions").unwrap();
     assert_eq!(
         (s.element, s.chunk, s.count),
@@ -88,84 +62,47 @@ fn a_written_map_reads_back_whole_and_its_census_is_clean() {
     assert_eq!(elements.len(), 10);
 }
 
-/// The first region with a line in a tile of a zoom above `deepest`, with that zoom.
-fn labelled(map: &Map, deepest: u8) -> (u32, u8) {
-    let mut on = map.tiles.iter().filter(|t| t.z + 2 <= deepest);
-    on.find_map(|t| {
-        let line = t.lines.first()?;
-        Some((t.regions[line.region as usize].id, t.z))
-    })
-    .unwrap()
-}
-
+/// What § 3.5 says of a tile that the file does not have: it holds what the nearest one above
+/// it gives there, by the discs and the ends of the labels, and nothing else. Without the
+/// search for the covering region, or with that of the tile above, the third count fails.
 #[test]
-fn the_census_finds_each_planted_fault() {
-    let map = pyramid(2);
-    let deepest = map.tiles.iter().map(|t| t.z).max().unwrap();
-    let census = |tiles: &[Tile]| {
-        let mut c = Census::new(&Memory::unlimited(), &map.info, &RULE).unwrap();
-        tiles.iter().for_each(|t| c.add(t).unwrap());
-        c.finish(deepest)
-    };
-    assert_eq!(census(&map.tiles).popping, 0);
-    let large = MapInfo {
-        nodes: 1 << 32,
-        ..map.info
-    };
-    let refusal = Census::new(&Memory::unlimited(), &large, &RULE);
-    assert!(matches!(refusal, Err(EgmapError::Invalid(_))));
-    // A node shown at its zmin, gone one zoom deeper, back after.
-    let nodes = || map.tiles.iter().flat_map(|t| &t.nodes);
-    let v = nodes().find(|v| v.zmin + 2 <= deepest).unwrap();
-    let without = |z: u8| {
-        let mut tiles = map.tiles.clone();
-        for t in tiles.iter_mut().filter(|t| t.z == z) {
-            t.nodes.retain(|n| n.id != v.id);
-        }
-        census(&tiles)
-    };
-    let r = without(v.zmin + 1);
-    assert_eq!((r.popping, r.vanished), (1, 0), "{r:?}");
-    assert_eq!(without(deepest).vanished, 1);
-    // Another record in every tile but the first: one entity, whatever its tiles.
-    let mut moved = map.tiles.clone();
-    let id = moved.iter().find(|t| t.z == 0).unwrap().regions[0].id;
-    let mut changed = 0;
-    for t in moved.iter_mut().skip(1) {
-        for g in t.regions.iter_mut().filter(|g| g.id == id) {
-            g.nodes += 1;
-            changed += 1;
-        }
-    }
-    assert!(changed > 1);
-    assert_eq!(census(&moved).inconsistent, 1);
-    // A line of another text at one zoom, and none there.
-    let (id, z) = labelled(&map, deepest);
-    let edited = |edit: &dyn Fn(&mut Tile, u32)| {
-        let mut tiles = map.tiles.clone();
-        for t in tiles.iter_mut().filter(|t| t.z == z + 1) {
-            if let Some(row) = t.regions.iter().position(|g| g.id == id) {
-                edit(t, row as u32);
+fn a_tile_that_the_file_does_not_have_is_drawn_from_the_one_above_it() {
+    let (mut old, mut covered, mut deeper, mut alone) = (0, 0, 0, 0);
+    let maps = [
+        (pyramid(1), true),
+        (grid(), true),
+        (uneven(), true),
+        (folded(), true),
+        (touching(), true),
+        (placed(), false),
+    ];
+    for (map, nested) in maps {
+        let deepest = map.tiles.last().unwrap().z;
+        let of = |tiles: &[Tile]| -> BTreeMap<(u8, u32, u32), Tile> {
+            let at = |t: &Tile| ((t.z, t.x, t.y), t.clone());
+            tiles.iter().map(at).collect()
+        };
+        let (file, every) = (of(&map.tiles), of(&map.every_tile));
+        for z in 0..=deepest {
+            for (x, y) in (0..1 << z).flat_map(|x| (0..1 << z).map(move |y| (x, y))) {
+                let own = every.get(&(z, x, y)).cloned();
+                let own = own.unwrap_or_else(|| Tile::new(z, x, y));
+                if let Some(t) = file.get(&(z, x, y)) {
+                    assert_eq!(t, &own);
+                    continue;
+                }
+                let up = (1..=z).find_map(|d| file.get(&(z - d, x >> d, y >> d)));
+                let up = up.unwrap();
+                assert_eq!(drawn_from(up, (z, x, y), nested, map.info.nodes), own);
+                old += u32::from(own.regions.len() + own.nodes.len() > 0);
+                covered += u32::from(own.cover != 0);
+                deeper += u32::from(own.cover != up.cover);
+                alone += u32::from(own.cover != 0 && own.regions.len() == 1);
             }
         }
-        census(&tiles)
-    };
-    let renamed = edited(&|t, row| {
-        t.strings.push("another".into());
-        let last = t.strings.len() as u32 - 1;
-        let first = t.lines.iter_mut().find(|l| l.region == row);
-        first.unwrap().text = last;
-    });
-    assert_eq!(renamed.inconsistent, 1);
-    let gone = edited(&|t, row| t.lines.retain(|l| l.region != row));
-    assert!(
-        gone.label_cut > 0 && gone.label_popping == gone.label_cut,
-        "{gone:?}"
-    );
-    // A tile of another map.
-    let other = bare(&[(0, RegionKind::Root, 0)]).info;
-    let mut other = Census::new(&Memory::unlimited(), &other, &RULE).unwrap();
-    assert!(other.add(&map.tiles[0]).is_err());
+    }
+    let all = [old, covered, deeper, alone, covered - alone];
+    assert!(all.iter().all(|&n| n > 9), "{all:?}");
 }
 
 /// The rules of the matrix hold for a parent of 65,535 children, as many as a rank can
@@ -380,9 +317,9 @@ fn the_check_reserves_its_memory_before_it_reads() {
         r => panic!("{r:?}"),
     };
     let needed = refusal(0);
-    // The figures of § 9, for 3,001 regions, 3,000 of them of one parent, and 3,000 nodes, and
-    // chunks of 1,024 values of 8 bytes, before the rounding of each block.
-    let least = 128 * 3_001 + 20 * 3_000 + 3_000 / 8 + 128 * 3_000 + 11 * 8 * 1_024;
+    // The figures of § 9, for 3,001 regions, 3,000 of them of one parent, 3,000 nodes, one
+    // tile, and chunks of 1,024 values of 8 bytes, before the rounding of each block.
+    let least = 96 * 3_001 + 12 * 3_000 + 3_000 / 8 + 16 + 128 * 3_000 + 11 * 8 * 1_024;
     assert!(
         (least..least + 8 * 4096).contains(&needed),
         "{needed} against {least}"

@@ -122,7 +122,7 @@ export function readRoot(bytes: Uint8Array, header: Header): Place {
   const directory = readDirectory(bytes, what);
   const { ids, runs, offsets, lengths } = directory;
   // Of a leaf entry it is the first id of the leaf.
-  need(ids[0] === 0n, `${what}: the map has no tile of zoom 0`);
+  need(ids[0] === 0n, `${what}: a map without the tile of zoom 0`);
   let end = 0;
   for (let i = 0; i < runs.length; i++) {
     need(runs[i]! <= 1, `${what}: an entry repeats a tile`);

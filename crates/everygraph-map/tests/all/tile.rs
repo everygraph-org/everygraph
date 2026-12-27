@@ -4,7 +4,7 @@
 //! bytes are the only bytes of that tile: any damaged payload is refused or decodes to a
 //! tile that encodes back to those bytes.
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, SQRT_2};
 
 use everygraph_core::{Memory, MemorySource};
 use everygraph_map::egmap::{
@@ -75,14 +75,42 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
             "a label at the top before its region",
             Box::new(|t| {
                 t.regions[0].zmin = 3;
-                t.regions[0].z_top = Some(2);
+                t.regions[0].z_top = Some(11);
             }),
         ),
         (
             "a name on before its node",
             Box::new(|t| {
                 t.nodes[0].zmin = 3;
-                t.nodes[0].z_on = Some(2);
+                t.nodes[0].z_on = Some(11);
+            }),
+        ),
+        (
+            "a label at the top after the last quarter",
+            Box::new(|t| t.regions[0].z_top = Some(81)),
+        ),
+        (
+            "a name on after the last quarter",
+            Box::new(|t| t.nodes[0].z_on = Some(81)),
+        ),
+        (
+            "nodes from zoom 17",
+            Box::new(|t| t.regions[0].z_nodes = Some(17)),
+        ),
+        (
+            "a label of a sub-community whose nodes are drawn",
+            Box::new(|t| {
+                let row = t.lines[0].region as usize;
+                t.regions[row].kind = RegionKind::Subcommunity;
+                t.regions[row].z_nodes = Some(t.z - 1);
+            }),
+        ),
+        (
+            "a label of a region of one node that is drawn",
+            Box::new(|t| {
+                let row = t.lines[0].region as usize;
+                (t.regions[row].kind, t.regions[row].nodes) = (RegionKind::Community, 1);
+                t.regions[row].z_nodes = Some(t.z - 1);
             }),
         ),
         (
@@ -90,7 +118,7 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
             Box::new(|t| {
                 let row = t.lines[0].region as usize;
                 t.regions[row].zmin = t.z;
-                t.lines[0].z_on = t.z - 1;
+                t.lines[0].z_on = 4 * t.z - 1;
             }),
         ),
         (
@@ -102,12 +130,15 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
                     text: 0,
                     z_on,
                 };
-                t.lines = vec![line(3), line(2)];
+                t.lines = vec![line(5), line(4)];
             }),
         ),
         (
             "a line that is not on yet",
-            Box::new(|t| t.lines[0].z_on = t.z + 1),
+            Box::new(|t| {
+                t.lines.truncate(1);
+                t.lines[0].z_on = 4 * t.z + 2;
+            }),
         ),
         (
             "four lines of a region",
@@ -116,7 +147,7 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
                     Line {
                         region: 0,
                         text: 0,
-                        z_on: t.z
+                        z_on: 4 * t.z
                     };
                     4
                 ];
@@ -127,8 +158,8 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
             "kind root",
             Box::new(|t| t.regions[0].kind = RegionKind::Root),
         ),
-        ("colour 5", Box::new(|t| t.regions[0].colour = 5)),
-        ("node colour 5", Box::new(|t| t.nodes[0].colour = 5)),
+        ("colour 6", Box::new(|t| t.regions[0].colour = 6)),
+        ("node colour 6", Box::new(|t| t.nodes[0].colour = 6)),
         ("zmin above the zoom", Box::new(|t| t.nodes[0].zmin = 7)),
         ("no nodes", Box::new(|t| t.regions[0].nodes = 0)),
         ("node in region 0", Box::new(|t| t.nodes[0].region = 0)),
@@ -267,7 +298,7 @@ fn block_numbers_start_at_1_and_unknown_ones_are_skipped_only_when_optional() {
     zero.extend_from_slice(&with(0)[bytes.len()..]);
     refused(Tile::decode(&zero), "do not start at 1");
     // Every other version, an earlier one too, whatever follows it.
-    for (at, version) in [(4, 1), (6, 0), (6, 2)] {
+    for (at, version) in [(4, 1), (6, 1), (6, 3)] {
         let mut other = bytes[..8].to_vec();
         other[at] = version;
         assert!(matches!(
@@ -303,7 +334,10 @@ fn zoom_16_separates_pixels_and_zoom_17_is_refused() {
         MapInfo::default(),
     )
     .unwrap();
-    assert!(w.add_tile(&Tile::new(17, 0, 0)).is_err());
+    assert!(
+        w.add_tiles(1, |_| Ok::<_, EgmapError>(Some(Tile::new(17, 0, 0))))
+            .is_err()
+    );
 }
 
 /// A name has at most 128 bytes, and a line at most 24 characters (§ 4.3).
@@ -393,6 +427,7 @@ fn no_tile_that_keeps_the_rules_passes_the_cap() {
             colour: 0,
             depth: 1,
             zmin: 0,
+            z_nodes: None,
             z_top: None,
         });
     };
@@ -420,7 +455,7 @@ fn no_tile_that_keeps_the_rules_passes_the_cap() {
     };
     let region = width(&region);
     let line = width(&line) - region;
-    assert_eq!((node, region, line), (35, 29, 9));
+    assert_eq!((node, region, line), (35, 30, 9));
     // The end of a string, a name, and a line of 24 characters.
     let (end, name, text) = (4, 128, 24 * 4);
     let nodes = most(RULE.node_px) * (node + end + name);
@@ -435,8 +470,11 @@ fn no_tile_that_keeps_the_rules_passes_the_cap() {
     let regions = (open + 1) * region;
     // The lines of a region of at most `r` pixels, and its count, are a box in its disc: of
     // 14 pixels each, and as wide as the bytes of a line.
-    let lines = radii(14.0, RULE.label_off_px).map(|r| {
-        let r1 = (r * 10.0 / 9.0).min(RULE.label_off_px);
+    // The label may be there at a quarter of a zoom only, up to half a zoom from that of the
+    // tile: at which the region has at least `r / 2^¼` and at most `r · √2` pixels.
+    let step = 2.0_f64.powf(0.25);
+    let lines = radii(14.0 / step, RULE.label_off_px * SQRT_2).map(|r| {
+        let r1 = (r * 10.0 / 9.0 * step).min(RULE.label_off_px);
         let bytes = |lines: usize| {
             let half = 7.0 * (lines + 1) as f64;
             let wide = 2.0 * (r1 * r1 - half * half).max(0.0).sqrt();
@@ -446,13 +484,13 @@ fn no_tile_that_keeps_the_rules_passes_the_cap() {
         most(r) as f64 * (1..=3).filter_map(bytes).fold(0.0, f64::max)
     });
     let lines = lines.sum::<f64>().ceil() as usize;
-    // The header, those of the blocks, and at most 7 bytes after each of 24 columns.
-    let rest = 24 + 4 * 16 + 24 * 7;
+    // The header, those of the blocks, and at most 7 bytes after each of 25 columns.
+    let rest = 24 + 4 * 16 + 25 * 7;
     assert_eq!(
         (nodes, regions, lines, rest),
-        (836_336, 45_008, 125_823, 256)
+        (836_336, 46_560, 164_366, 263)
     );
     let all = nodes + regions + lines + rest;
-    assert_eq!(all, 1_007_423);
+    assert_eq!(all, 1_047_525);
     assert!(all < MAX_DECODED_BYTES);
 }
