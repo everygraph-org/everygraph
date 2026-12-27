@@ -2381,8 +2381,13 @@ request holds the command and its output.
 - **Triangles by rank, not by id** (`kernels/src/triangles.rs`). Ranks take 19% fewer
   instructions and 15% fewer cycles on orkut at 16 threads (`perf stat`, the pull
   request of #51).
-- **`SKEW` of the triangle intersection** (`kernels/src/triangles.rs`): 32, not
-  measured.
+- **`BLOCKS` and `SKEW` of the triangle intersection** (`kernels/src/triangles.rs`).
+  Branches guessed wrong, 8 threads, raw arrays, the merge node by node → blocks of 4 nodes
+  where both lists hold 16: com-orkut 5,002 → 1,458 M, rmat-20-a570 1,518 → 410 M,
+  com-livejournal 492 → 306 M. Short lists pay for the blocks: from 8 nodes, com-orkut has
+  1,266 M and web-google, whose misses do not fall, takes 5 % more instructions; from 16,
+  1 % (`perf stat`, PR #1088). A `SKEW` of 16 against 32 takes 6 % fewer instructions on
+  rmat-20-a570 and misses 2 % more; elsewhere the two differ by 2 % at most.
 - **One exact sum per worker in `PageRank`** (`kernels/src/pagerank.rs`). One per
   reduction block cost 4% of the time on orkut (interleaved A/B, PR #339).
 - **`LONG` of k-core** (`kernels/src/kcore.rs`). On twitter-sym a limit of 1,024 entries

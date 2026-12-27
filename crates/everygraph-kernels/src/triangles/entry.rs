@@ -164,10 +164,11 @@ fn planned_lists(c: &Counts, per_entry: u64) -> Holder {
 }
 
 /// The forward lists while they are built: beside them, the rank of each node (4 bytes),
-/// and the ends of the scans' chunks, no more than the reduction blocks and one (8 bytes
-/// each). Before their offsets are made, the degrees and their counting sort take less.
+/// and two ends for each of the scans' chunks, no more than the reduction blocks and one
+/// (8 bytes each). Before their offsets are made, the degrees and their counting sort take
+/// less: 8 bytes a node, and at most 6 a node and 80 in the sort's table.
 fn orienting(c: &Counts, per_entry: u64) -> Holder {
-    let ends = (u64::from(blocks(c.nodes)) + 1) * 8;
+    let ends = (u64::from(blocks(c.nodes)) + 1) * 16 + 80;
     let built = Bytes::nodes(20).and_entries(per_entry).and(8 + ends);
     Holder::upper(FORWARD_LISTS, built).at_least(Bytes::nodes(20).and(8))
 }

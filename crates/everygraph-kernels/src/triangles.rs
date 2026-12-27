@@ -17,9 +17,10 @@
 //!   keeps: a later count reads no edges.
 //! - **Intersection.** Each triangle `v < u < w` in rank is found once, from `v`: `w`
 //!   is in the forward list of `u`, and after `u` in that of `v`. The two are
-//!   intersected by merge, or by galloping through the longer one when it is more than
-//!   `SKEW` times the other. Ranks, not ids, take fewer instructions and cycles
-//!   (FINDINGS § K).
+//!   intersected by galloping through the longer one when it is more than `SKEW` times the
+//!   other, else by a merge, in blocks of 4 nodes where both are long: the processor cannot
+//!   guess which of two nodes is lower, and a block asks it a quarter as often. Ranks, not
+//!   ids, take fewer instructions and cycles (FINDINGS § K).
 //! - **Counts per node.** The task of `v` counts its own triangles, and for each node of
 //!   its forward list the triangles that list position takes part in; it then adds each
 //!   to the node's counter, once per position. So a counter takes an atomic add per
@@ -33,7 +34,7 @@
 
 use std::num::NonZeroUsize;
 use std::ops::{ControlFlow, Range};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 
 use everygraph_core::{Memory, MemoryKind, NodeArray, SegVec, par, to_f64};
@@ -46,10 +47,22 @@ mod entry;
 pub(crate) use entry::{DIRECTED, ENTRY};
 
 /// A list more than this many times longer than the other is searched by galloping, not
-/// merged. A merge reads `a + b` entries; galloping makes about `c · a · log2(b / a)`
-/// probes, each dearer than a step of the merge by a factor `c` that is not measured
+/// merged. A merge reads `a + b` entries, a block of 4 at a time where both are long;
+/// galloping makes about `a · log2(b / a)` probes, each a branch that the processor cannot
+/// guess (FINDINGS § K).
+const SKEW: usize = 16;
+
+/// Two lists of at least this many nodes each are compared in blocks of 4 nodes, shorter
+/// ones node by node: there the blocks spare fewer wrong guesses than they cost
 /// (FINDINGS § K).
-const SKEW: usize = 32;
+const BLOCKS: usize = 16;
+
+/// Degrees below which a node has its place by the counting sort of [`ranks`], at most.
+const DEGREES: u32 = 512;
+
+/// The most blocks of that sort, and the fewest nodes of one unless it is alone.
+const SORT_BLOCKS: u32 = 1024;
+const SORT_NODES: u32 = 1 << 14;
 
 /// Nodes per chunk of the sums over all nodes.
 const GRAIN: NonZeroUsize = NonZeroUsize::new(1 << 14).expect("non-zero");
@@ -219,8 +232,8 @@ fn orient<'s, 'g, S: Source>(
 ) -> Result<Forward, Error> {
     let n = ix(out.nodes().into());
     let (ranked, nodes) = ranks(out, inn, memory)?;
-    let (rank, by_rank) = (one_segment(&ranked)?, one_segment(&nodes)?);
-    let before = |a: u32, b: u32| rank[ix(a.into())] < rank[ix(b.into())];
+    let (ranked, by_rank) = (one_segment(&ranked)?, one_segment(&nodes)?);
+    let rank = |v: u32| ranked[ix(v.into())].load(Relaxed);
     let mut neighbours = NodeArray::try_from_fn(memory, "triangle neighbours", n, |_| 0_u32)?;
     let mut offsets = NodeArray::try_from_fn(memory, "forward offsets", n + 1, |_| 0_u64)?;
     // The chunks are the scans' tasks, so that a stream reads each window once.
@@ -232,46 +245,65 @@ fn orient<'s, 'g, S: Source>(
         tasks: out.tasks(),
         starts: out.block_starts()?,
     };
-    // The chunks' first nodes and the end, then where their forward lists begin and end.
-    let mut ends = NodeArray::try_from_fn(memory, "triangle chunk ends", read.tasks.len(), |i| {
+    // The chunks' first nodes and the end.
+    let ends = NodeArray::try_from_fn(memory, "triangle chunk ends", read.tasks.len(), |i| {
         u64::from(read.tasks[i].0)
     })?;
+    let ends = one_segment(&ends)?;
     {
         let at = one_segment_mut(&mut offsets)?;
         let k = one_segment_mut(&mut neighbours)?;
         let rows = (&mut at[1..], k);
-        read.by_nodes(rows, one_segment(&ends)?, |first, (at, k), v, row| {
+        read.by_nodes(rows, ends, |first, (at, k), v, row| {
             let (mut forward, mut all) = (0_u64, 0_u32);
             for u in row {
                 all += 1;
-                forward += u64::from(before(v, u));
+                forward += u64::from(rank(v) < rank(u));
             }
             let i = ix((v - first).into());
             (at[i], k[i]) = (forward, all);
         })?;
     }
+    // Each list's end within its chunk, then in all.
     let at = one_segment_mut(&mut offsets)?;
-    let mut longest = 0;
-    for v in par::watched(0..n) {
-        longest = longest.max(at[v + 1]);
-        at[v + 1] += at[v];
+    let longest = AtomicU64::new(0);
+    par::for_each_range_mut(&mut at[1..], ends, NonZeroUsize::MIN, |_, chunk| {
+        let (mut sum, mut most) = (0, 0);
+        for x in chunk {
+            most = most.max(*x);
+            sum += *x;
+            *x = sum;
+        }
+        longest.fetch_max(most, Relaxed);
+    });
+    // Where each chunk's lists begin, and the end.
+    let mut starts = NodeArray::try_from_fn(memory, "triangle chunk ends", ends.len(), |_| 0)?;
+    let starts = one_segment_mut(&mut starts)?;
+    for i in 1..ends.len() {
+        let chunk = if ends[i] > ends[i - 1] {
+            at[ix(ends[i])]
+        } else {
+            0
+        };
+        starts[i] = starts[i - 1] + chunk;
     }
-    let at = &*at;
+    par::for_each_range_mut(&mut at[1..], ends, NonZeroUsize::MIN, |i, chunk| {
+        for x in chunk {
+            *x += starts[i];
+        }
+    });
+    let (at, starts) = (&*at, &*starts);
     let entries = ix(at[n]);
     let mut targets = NodeArray::try_from_fn(memory, "forward lists", entries, |_| 0_u32)?;
-    for end in one_segment_mut(&mut ends)?.iter_mut() {
-        *end = at[ix(*end)];
-    }
-    let ends = one_segment(&ends)?;
     let fill = |first: u32, rows: &mut dyn Rows, v: u32, row: Neighbours<'_>| {
         let base = at[ix(first.into())];
         let list = ix(at[ix(v.into())] - base)..ix(at[ix(v.into()) + 1] - base);
         let (out, inn) = (row.a, row.b);
         let (list, arcs) = rows.list(list);
-        let mut higher = row.filter(|&u| before(v, u));
+        let mut higher = row.filter(|&u| rank(v) < rank(u));
         let mut written = 0;
         for (slot, u) in list.iter_mut().zip(&mut higher) {
-            *slot = rank[ix(u.into())];
+            *slot = rank(u);
             written += 1;
         }
         debug_assert!(
@@ -287,11 +319,11 @@ fn orient<'s, 'g, S: Source>(
     let arcs = if inn.is_some() {
         let mut arcs = NodeArray::try_from_fn(memory, "forward arcs", entries, |_| 0_u8)?;
         let rows = (one_segment_mut(&mut targets)?, one_segment_mut(&mut arcs)?);
-        read.by_nodes(rows, ends, |f, r, v, row| fill(f, r, v, row))?;
+        read.by_nodes(rows, starts, |f, r, v, row| fill(f, r, v, row))?;
         Some(arcs)
     } else {
         let rows = one_segment_mut(&mut targets)?;
-        read.by_nodes(rows, ends, |f, r, v, row| fill(f, r, v, row))?;
+        read.by_nodes(rows, starts, |f, r, v, row| fill(f, r, v, row))?;
         None
     };
     Ok(Forward {
@@ -300,48 +332,59 @@ fn orient<'s, 'g, S: Source>(
         arcs,
         nodes,
         neighbours,
-        longest,
+        longest: longest.into_inner(),
     })
 }
 
-/// Each node's rank, and the node of each rank: by degree, then id, a counting sort.
-/// The degree is that of `out`, plus that of `inn` when given, at most `n`.
+/// Each node's rank, and the node of each rank: by degree, then id. The degree is that of
+/// `out`, plus that of `inn` when given, at most `n`.
+///
+/// A counting sort puts the nodes in order of the degrees below [`DEGREES`]. The others,
+/// of which there are few beside the entries, are then sorted.
 fn ranks<'s, 'g, S: Source>(
     out: &EdgeMap<'s, 'g, S>,
     inn: Option<&EdgeMap<'s, 'g, S>>,
     memory: &Memory,
-) -> Result<(NodeArray<u32>, NodeArray<u32>), Error> {
+) -> Result<(NodeArray<AtomicU32>, NodeArray<u32>), Error> {
     let n = out.nodes();
-    let mut degree = NodeArray::try_from_fn(memory, "triangle degrees", ix(n.into()), |_| 0_u32)?;
+    let len = ix(n.into());
+    let mut degree = NodeArray::try_from_fn(memory, "triangle degrees", len, |_| 0_u32)?;
     let d = one_segment_mut(&mut degree)?;
     for plan in std::iter::once(out).chain(inn) {
         plan.vertices(&mut *d, |(): &mut (), d, i, _, x| {
             d[i] = d[i].saturating_add(x).min(n);
         })?;
     }
-    let len = ix(n.into());
-    let mut first = NodeArray::try_from_fn(memory, "triangle degree counts", len + 1, |_| 0_u32)?;
-    let f = one_segment_mut(&mut first)?;
-    for &x in par::watched(&*d) {
-        f[ix(x.into())] += 1;
-    }
-    let mut sum = 0;
-    for x in par::watched(f.iter_mut()) {
-        (*x, sum) = (sum, sum + *x);
-    }
+    let d = &*d;
     let mut nodes = NodeArray::try_from_fn(memory, "triangle rank nodes", len, |_| 0_u32)?;
     let by_rank = one_segment_mut(&mut nodes)?;
-    for (v, &x) in par::watched((0..n).zip(&*d)) {
-        let next = &mut f[ix(x.into())];
-        by_rank[ix((*next).into())] = v;
-        *next += 1;
-    }
-    drop((degree, first));
-    let mut rank = NodeArray::try_from_fn(memory, "triangle ranks", len, |_| 0_u32)?;
-    let r = one_segment_mut(&mut rank)?;
-    for (k, &v) in par::watched((0..n).zip(&*by_rank)) {
-        r[ix(v.into())] = k;
-    }
+    let grain = ix(n.div_ceil(SORT_BLOCKS).max(SORT_NODES).into());
+    // The degrees that have a bucket of their own, few enough for the sort's table to be
+    // small beside the nodes.
+    let last = (n / 4).min(DEGREES);
+    let starts = par::scatter(
+        memory,
+        "triangle degree counts",
+        len.div_ceil(grain),
+        NonZeroUsize::MIN.saturating_add(ix(last.into())),
+        |b, sink| {
+            let from = grain * b;
+            for (v, &x) in (0..n).skip(from).zip(&d[from..]).take(grain) {
+                sink.push(ix(x.min(last).into()), v);
+            }
+            Ok::<_, Error>(())
+        },
+        [&mut *by_rank],
+    )?;
+    by_rank[starts[ix(last.into())]..].sort_unstable_by_key(|&v| (d[ix(v.into())], v));
+    drop(degree);
+    let rank = NodeArray::try_from_fn(memory, "triangle ranks", len, |_| AtomicU32::new(0))?;
+    let r = one_segment(&rank)?;
+    par::for_each_range(len, GRAIN, |ranks| {
+        for (k, &v) in (0..n).skip(ranks.start).zip(&by_rank[ranks]) {
+            r[ix(v.into())].store(k, Relaxed);
+        }
+    });
     Ok((rank, nodes))
 }
 
@@ -582,23 +625,54 @@ fn count(
 /// repeats.
 fn intersect(a: &[u32], b: &[u32], mut found: impl FnMut(usize, usize)) {
     if a.len() > SKEW * b.len() {
-        gallop(b, a, |q, j| found(j, q));
-    } else if b.len() > SKEW * a.len() {
-        gallop(a, b, found);
-    } else {
-        let (mut j, mut q) = (0, 0);
-        while j < a.len() && q < b.len() {
-            match a[j].cmp(&b[q]) {
-                std::cmp::Ordering::Less => j += 1,
-                std::cmp::Ordering::Greater => q += 1,
-                std::cmp::Ordering::Equal => {
-                    found(j, q);
-                    j += 1;
-                    q += 1;
-                }
+        return gallop(b, a, |q, j| found(j, q));
+    }
+    if b.len() > SKEW * a.len() {
+        return gallop(a, b, found);
+    }
+    let (mut j, mut q) = (0, 0);
+    if a.len().min(b.len()) >= BLOCKS {
+        // The block with the lower last node has no equal further on; no branch depends on
+        // which it is.
+        while let (Some(x), Some(y)) = (a[j..].first_chunk(), b[q..].first_chunk()) {
+            let mut equal = common(x, y);
+            while equal != 0 {
+                let i = ix(equal.trailing_zeros().into());
+                let below = y.iter().filter(|&&y| y < x[i]).count();
+                found(j + i, q + below);
+                equal &= equal - 1;
+            }
+            let (x, y) = (x[3], y[3]);
+            j += 4 * usize::from(x <= y);
+            q += 4 * usize::from(y <= x);
+        }
+    }
+    while j < a.len() && q < b.len() {
+        match a[j].cmp(&b[q]) {
+            std::cmp::Ordering::Less => j += 1,
+            std::cmp::Ordering::Greater => q += 1,
+            std::cmp::Ordering::Equal => {
+                found(j, q);
+                j += 1;
+                q += 1;
             }
         }
     }
+}
+
+/// Bit `i` is set where `x[i]` is in `y`. The compiler makes of the two loops the compare
+/// of a vector with the four rotations of another.
+#[inline]
+fn common(x: &[u32; 4], y: &[u32; 4]) -> u32 {
+    let mut set = 0;
+    for i in 0..4 {
+        let mut equal = false;
+        for turn in 0..4 {
+            equal |= x[i] == y[(i + turn) % 4];
+        }
+        set |= u32::from(equal) << i;
+    }
+    set
 }
 
 /// [`intersect`] of a short list `a` with a long list `b`: each node of `a` is looked
@@ -631,10 +705,12 @@ fn gallop(a: &[u32], b: &[u32], mut found: impl FnMut(usize, usize)) {
 mod tests {
     use std::collections::BTreeSet;
 
+    use everygraph_core::Memory;
     use everygraph_oracle::rng::SplitMix64;
     use proptest::prelude::*;
 
-    use super::{SKEW, intersect};
+    use super::{BLOCKS, DEGREES, SKEW, SORT_NODES, common, intersect, ranks};
+    use crate::edge_map::{EdgeMap, Raw, Settings};
 
     /// `intersect` of `a` and `b` both ways round equals a plain merge.
     fn check(a: &[u32], b: &[u32]) {
@@ -670,8 +746,96 @@ mod tests {
         }
     }
 
+    /// Every way to place 4 nodes of one block among those of another.
+    #[test]
+    fn a_block_finds_each_common_node() {
+        let blocks: Vec<[u32; 4]> = (0_u32..1 << 7)
+            .filter(|set| set.count_ones() == 4)
+            .map(|set| {
+                let mut nodes = (0..7).filter(|i| set >> i & 1 == 1);
+                [(); 4].map(|()| nodes.next().unwrap())
+            })
+            .collect();
+        for x in &blocks {
+            for y in &blocks {
+                let want: u32 = (0..4).map(|i| u32::from(y.contains(&x[i])) << i).sum();
+                assert_eq!(common(x, y), want, "{x:?} in {y:?}");
+            }
+        }
+    }
+
+    /// The ranks are the order of degree, then id: with one block of the sort and with
+    /// several, and with nodes on both sides of the last degree that has a bucket.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "safe code; Miri checks the unsafe code, which the framework tests reach"
+    )]
+    fn ranks_follow_degree_then_id() {
+        for (n, most) in [
+            (1, 1),
+            (3, 3),
+            (5000, DEGREES + 3),
+            (3 * SORT_NODES + 7, 40),
+        ] {
+            let mut rng = SplitMix64::new(n.into());
+            let degrees: Vec<u32> = (0..n)
+                .map(|v| {
+                    if v % 50 == 0 {
+                        most - v % 3 % most
+                    } else {
+                        rng.below_u32(4.min(most))
+                    }
+                })
+                .collect();
+            let mut offsets = vec![0_u64];
+            offsets.extend(degrees.iter().scan(0, |sum, &d| {
+                *sum += u64::from(d);
+                Some(*sum)
+            }));
+            let targets: Vec<u32> = degrees
+                .iter()
+                .flat_map(|&d| 0..d)
+                .map(|u| u.min(n - 1))
+                .collect();
+            let csr = Raw::new(&offsets, &targets).unwrap();
+            let memory = Memory::unlimited();
+            let (rank, nodes) = EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
+                ranks(&plan, None, &memory).unwrap()
+            });
+            let mut want: Vec<u32> = (0..n).collect();
+            want.sort_by_key(|&v| degrees[v as usize].min(n));
+            assert!(nodes.iter().eq(&want), "{n} nodes");
+            for (k, &v) in (0..n).zip(&want) {
+                assert_eq!(rank[v as usize].load(super::Relaxed), k);
+            }
+        }
+    }
+
     proptest! {
         #![proptest_config(everygraph_oracle::strategies::config(64))]
+
+        /// Lists of like lengths, on both sides of the switch to blocks, that share from
+        /// few of their nodes to nearly all.
+        #[test]
+        fn blocks_equal_a_merge(
+            len in prop::sample::select(vec![1, BLOCKS - 1, BLOCKS, BLOCKS + 1, 100]),
+            more in 0_usize..40,
+            spread in 1_u32..12,
+            seed: u64,
+        ) {
+            let mut rng = SplitMix64::new(seed);
+            let mut list = |len: usize| {
+                let mut x = 0;
+                (0..len)
+                    .map(|_| {
+                        x += 1 + rng.below_u32(spread);
+                        x
+                    })
+                    .collect::<Vec<_>>()
+            };
+            check(&list(len), &list(len + more));
+        }
 
         /// Lists `skew` times longer than the other, around the switch to galloping and
         /// far past it, with both ends of the long list in the short one.
