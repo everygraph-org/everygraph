@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// What every part of the reader needs: the refusal, the cap, and gzip that stops at it.
+// § numbers in this directory are those of docs/spec/egmap.md.
+
+/** The bytes are not a map that this reader accepts. The message says which rule they break. */
+export class EgmapError extends Error {
+  override name = "EgmapError";
+}
+
+/** The one format that this reader reads. */
+export const FORMAT = "0.1";
+
+/** The map is of another format than `FORMAT`, which does not make it a damaged one (§ 8). */
+export class VersionError extends EgmapError {
+  override name = "VersionError";
+  readonly found: string;
+
+  constructor(found: string, what: string) {
+    super(`another version of Everygraph wrote this map: its ${what} is of format ${found}, and this reader reads ` +
+      `${FORMAT}; build the map again, or open it with the viewer that came with it`);
+    this.found = found;
+  }
+}
+
+/** Asked before any other rule of `what`. */
+export function needFormat(found: string, what: string): void {
+  if (found !== FORMAT) throw new VersionError(found, what);
+}
+
+export function refuse(message: string): never {
+  throw new EgmapError(message);
+}
+
+export function need(holds: boolean, message: string): asserts holds {
+  if (!holds) refuse(message);
+}
+
+/** No tile, directory, metadata or chunk decodes to more (§ 1). */
+export const CAP = 1 << 20;
+
+/** Deflate stores what it cannot compress at 5 bytes for 65,535, so an item of the cap fits. */
+const PACKED_CAP = CAP + 4096;
+
+export const pad8 = (n: number): number => Math.ceil(n / 8) * 8;
+
+/** Whether `bytes` have `magic` at `at`. */
+export const hasMagic = (bytes: Uint8Array, at: number, magic: string): boolean =>
+  [...magic].every((c, i) => bytes[at + i] === c.charCodeAt(0));
+
+/** The major and the minor number at `at`, as the metadata writes them. */
+export const formatAt = (view: DataView, at: number): string =>
+  `${view.getUint16(at, true)}.${view.getUint16(at + 2, true)}`;
+
+export const viewOf = (bytes: Uint8Array): DataView =>
+  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+/**
+ * A stored u64 as a number. From 2^53 it is rounded, and is then still above every size and
+ * place in a file: a test against one of those is exact, whatever the file says.
+ */
+export const u64 = (view: DataView, at: number): number => Number(view.getBigUint64(at, true));
+
+export const isZero = (bytes: Uint8Array): boolean => bytes.every((b) => b === 0);
+
+/** An item's place among others in the file. */
+export interface Span {
+  readonly offset: number;
+  readonly length: number;
+}
+
+/** Asked before the bytes of an item are read. */
+export function needPackedFits(length: number, what: string): void {
+  need(length <= PACKED_CAP, `${what}: its ${length} bytes are more than the cap plus 4 KiB`);
+}
+
+/**
+ * How much the decoder is given at once. It decodes all that it was given, up to 1,032 times
+ * as much, before the reader can stop it; and a browser reads a `Blob` far ahead.
+ */
+const GIVEN = 4096;
+
+/** The bytes in parts, each given only when the decoder has none left. */
+function inParts(bytes: Uint8Array<ArrayBuffer>): ReadableStream<Uint8Array<ArrayBuffer>> {
+  let at = 0;
+  return new ReadableStream({
+    pull(controller) {
+      if (at >= bytes.length) return controller.close();
+      controller.enqueue(bytes.subarray(at, at + GIVEN));
+      at += GIVEN;
+    },
+  });
+}
+
+/** Decodes one gzip member of at most the cap, into a buffer of its own. */
+export async function inflate(packed: Uint8Array<ArrayBuffer>, what: string): Promise<Uint8Array<ArrayBuffer>> {
+  const stream = inParts(packed).pipeThrough(new DecompressionStream("gzip"));
+  let bytes: Uint8Array<ArrayBuffer> | null;
+  try {
+    bytes = await readAtMost(stream, CAP);
+  } catch {
+    refuse(`${what}: not one gzip member`);
+  }
+  need(bytes !== null, `${what} decodes to more than ${CAP} bytes`);
+  return bytes;
+}
+
+/** Reads a stream to its end, or stops it and gives null when it has more than `most` bytes. */
+export async function readAtMost(
+  stream: ReadableStream<Uint8Array<ArrayBuffer>>, most: number,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  const reader = stream.getReader();
+  const parts: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.length;
+    if (length > most) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(length);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+// Fatal: other bytes than UTF-8 are refused. `ignoreBOM` keeps a mark at the start as text.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+const encoder = new TextEncoder();
+export const utf8Length = (text: string): number => encoder.encode(text).length;
+
+export function text(bytes: Uint8Array, message: string): string {
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    refuse(message);
+  }
+}

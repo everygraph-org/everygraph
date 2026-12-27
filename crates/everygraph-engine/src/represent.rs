@@ -28,9 +28,12 @@
 //! lists for each call (`crate::weights`), and are not declared here.
 
 use std::fmt;
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use everygraph_core::{
     AccessHint, MAX_SEGMENT_BYTES, Memory, MemoryError, MemoryKind, NodeArray, NodeId, Reservation,
+    par,
 };
 use everygraph_format::adjacency::{
     Adjacency, AdjacencyIndex, BLOCK_ENTRIES, BLOCK_NODES, Batch, EncodeError, ListError, SLACK,
@@ -56,6 +59,8 @@ pub struct Work {
     pub arrays: u64,
     /// Bytes of compressed lists it reads.
     pub bytes_read: u64,
+    /// The passes over the entries of those lists that it makes.
+    pub passes: u64,
 }
 
 /// A derived representation, declared once (ADR 0032).
@@ -282,6 +287,9 @@ fn encoded(e: Encoded) -> BuiltValue {
 /// Nodes per task of a merge and of the union degrees (`adjacency/merge.rs`, `GRAIN`).
 pub(crate) const MERGE_GRAIN: u64 = 1 << 12;
 
+/// Nodes per task of the count of the in-lists' record bytes.
+const RECORDS: NonZeroUsize = NonZeroUsize::new(1 << 14).unwrap();
+
 /// The offsets and targets of the copy (`edge_map::Raw`). A part of the targets ends at a
 /// list, so two parts in a row hold more than `PART_ENTRIES` entries: with the offsets
 /// there are at most twice as many arrays as full parts.
@@ -294,6 +302,7 @@ fn raw_work(g: &GraphFacts, _: usize) -> Work {
         held_arrays: 2 * g.entries.div_ceil(Raw::PART_ENTRIES).max(1),
         arrays: 0,
         bytes_read: g.data_bytes,
+        passes: 1,
     }
 }
 
@@ -341,6 +350,7 @@ fn in_lists_work(g: &GraphFacts, _: usize) -> Work {
         arrays: 3,
         // It decodes the out-lists twice: it counts, then it fills.
         bytes_read: 2 * g.data_bytes,
+        passes: 2,
     }
 }
 
@@ -385,6 +395,7 @@ fn projection_work(g: &GraphFacts, threads: usize) -> Work {
         arrays: 0,
         // It decodes both lists twice: it counts, then it fills.
         bytes_read: 2 * (g.data_bytes + in_lists(g).data_bytes),
+        passes: 2,
     }
 }
 
@@ -407,6 +418,7 @@ fn degrees_work(g: &GraphFacts, threads: usize) -> Work {
         // The column.
         arrays: 1,
         bytes_read: g.data_bytes + in_lists(g).data_bytes,
+        passes: 1,
     }
 }
 
@@ -534,7 +546,9 @@ fn transpose(out: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
             let mut at = block.start;
             while at < block.end {
                 at = out.decode_nodes(at..block.end, usize::MAX, &mut batch)?;
+                let mut read = 0;
                 for (v, list) in batch.iter() {
+                    read += list.len() as u64;
                     for &target in list {
                         let u = everygraph_core::usize_of(target);
                         if u >= nodes {
@@ -552,6 +566,7 @@ fn transpose(out: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
                         }
                     }
                 }
+                par::advance(read);
             }
         }
         if fill {
@@ -559,7 +574,7 @@ fn transpose(out: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
             offsets.copy_within(0..nodes, 1);
             offsets[0] = 0;
         } else {
-            for v in 0..nodes {
+            for v in par::watched(0..nodes) {
                 offsets[v + 1] += offsets[v];
             }
         }
@@ -569,13 +584,22 @@ fn transpose(out: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
     let targets_slice = one_segment(&targets)?;
     // The exact data part, as the plan counts it from the statistics: one pass over the
     // sorted in-lists.
-    let mut data_bytes = 0;
-    for (t, w) in (0..n).zip(offsets_slice.windows(2)) {
-        let list = &targets_slice[usize::try_from(w[0]).unwrap_or(usize::MAX)
-            ..usize::try_from(w[1]).unwrap_or(usize::MAX)];
-        data_bytes +=
-            record_bytes(t, list).ok_or(Error::Invalid("an in-list that is not increasing"))?;
+    let at = |t: usize| usize::try_from(offsets_slice[t]).unwrap_or(usize::MAX);
+    let (total, increasing) = (AtomicU64::new(0), AtomicBool::new(true));
+    par::for_each_range(nodes, RECORDS, |range| {
+        let bytes = |t: usize| {
+            let node = u32::try_from(t).ok()?;
+            record_bytes(node, &targets_slice[at(t)..at(t + 1)])
+        };
+        match range.map(bytes).sum::<Option<u64>>() {
+            Some(bytes) => _ = total.fetch_add(bytes, Ordering::Relaxed),
+            None => increasing.store(false, Ordering::Relaxed),
+        }
+    });
+    if !increasing.into_inner() {
+        return Err(Error::Invalid("an in-list that is not increasing"));
     }
+    let data_bytes = total.into_inner();
     let index_bound =
         index_bytes_bound(u64::from(n), index.entries(), data_bytes).unwrap_or(u64::MAX);
     // `encode` writes the records' lengths, the data part and the index outside the

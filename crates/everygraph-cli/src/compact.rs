@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use everygraph_core::ByteSource;
+use everygraph_core::{ByteSink, ByteSource, ReadError, WriteError};
 use everygraph_format::container::{ContainerError, compact};
 use everygraph_io::FileSink;
 use serde_json::json;
@@ -22,7 +22,7 @@ use serde_json::json;
 use crate::args::{Common, Progress};
 use crate::failure::{self, Failure};
 use crate::graph;
-use crate::progress::{self, Lines};
+use crate::progress::{self, Lines, Phase};
 use crate::render::{counted, size};
 use crate::table::Partial;
 use everygraph_ingest::native;
@@ -73,6 +73,38 @@ pub(crate) fn main(args: &Args) -> u8 {
     run(&args.file, &common).unwrap_or_else(|failure| failure.report(args.json))
 }
 
+/// The copy as it is written, which tells `lines` its bytes.
+struct Copied<'a> {
+    sink: FileSink,
+    lines: &'a Lines,
+}
+
+impl ByteSource for Copied<'_> {
+    fn len(&self) -> u64 {
+        self.sink.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.sink.read_at(offset, buf)
+    }
+}
+
+impl ByteSink for Copied<'_> {
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), WriteError> {
+        self.sink.write_at(offset, data)?;
+        self.lines.advance(data.len() as u64);
+        Ok(())
+    }
+
+    fn set_len(&mut self, len: u64) -> Result<(), WriteError> {
+        self.sink.set_len(len)
+    }
+
+    fn sync(&mut self) -> Result<(), WriteError> {
+        self.sink.sync()
+    }
+}
+
 fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
     let started = Instant::now();
     // `--out FILE` is in place.
@@ -109,8 +141,13 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
     let partial = everygraph_io::partial(&destination);
     let sink = FileSink::create(&partial).map_err(|e| failure::io("write", &partial, &e))?;
     let mut guard = Partial(Some(partial.clone()));
-    let lines = Lines::new(crate::render::stderr().progress(common.plain()));
-    lines.start();
+    let copied = file.entries().iter().map(|e| e.len).sum();
+    let lines = Lines::of_bytes(crate::render::stderr().progress(common.plain()), copied);
+    lines.start(Phase::told("copying", "bytes", Some(copied)));
+    let sink = Copied {
+        sink,
+        lines: &lines,
+    };
     let sink = compact(&file, sink).map_err(|e| match e {
         ContainerError::Write(e) => failure::io("write", &partial, &io::Error::other(e)),
         e => graph::container_error(path, &e),
@@ -125,7 +162,7 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
     guard.0 = None;
     drop(held);
     let reclaimed = before.saturating_sub(bytes);
-    lines.done_if_long("copying", &counted(sections, "section", "sections"));
+    lines.done("copying", &counted(sections, "section", "sections"));
 
     let seconds = started.elapsed().as_secs_f64();
     let facts = [size(bytes), format!("{} reclaimed", size(reclaimed))];
@@ -149,4 +186,37 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
         println!("{doc}");
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progress::tests::{PIPED, done};
+    use crate::render::to_f64;
+    use crate::table::tests::{Scratch, cycle};
+
+    /// The bytes of a copy reach its line as they are written: all of them at its end.
+    #[test]
+    fn a_copy_counts_the_bytes_that_it_writes() {
+        let dir = Scratch::new("compact-bytes");
+        let path = cycle(&dir, "g", (1_000, true), |i| i.to_string());
+        let file = graph::container(&path).unwrap();
+        let sections: u64 = file.entries().iter().map(|e| e.len).sum();
+        let lines = Lines::new(PIPED, false);
+        lines.start(Phase::told("copying", "bytes", Some(sections)));
+        let mut sink = Copied {
+            sink: FileSink::create(dir.join("copy.eg")).unwrap(),
+            lines: &lines,
+        };
+        sink.write_at(0, &[0; 8]).unwrap();
+        assert_eq!(done(&lines), Some(8.0));
+        let copy = compact(&file, sink).unwrap();
+        // The sections, and what says where they are; the space between them is not
+        // written.
+        let written = done(&lines).unwrap() - 8.0;
+        assert!(
+            (to_f64(sections)..=to_f64(copy.len())).contains(&written),
+            "{written} of {sections}"
+        );
+    }
 }

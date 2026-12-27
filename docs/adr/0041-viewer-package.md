@@ -1,0 +1,344 @@
+# ADR 0041 — The viewer package and its checks
+
+- **Status:** accepted, partly validated
+- **Decision:** § 4 in [DESIGN.md](../DESIGN.md#4-decisions), row D36
+- **Date:** 2026-12-27
+
+## Context
+
+The map is drawn by a viewer of our own, in WebGL 2, with no dependency
+([ADR 0018](0018-data-tiles.md)). Links have the same rank as nodes, at every zoom
+([ADR 0040](0040-every-link-has-one-mark.md)). The repository has no TypeScript package and
+no check that opens a browser. #71 writes the first version, and it is the product's, not a
+trial: #72, #73, #1032 and #1061 build on it, so the parts and the borders between them are
+decided before the code.
+
+Two things shape the drawing. A region's tint is see-through, and so is a disc for the links
+that pass under it. And ink never adds up: where two lines cross, the stronger one is seen.
+
+## Decision
+
+### 1. The package
+
+- **`viewer/`**, npm name `@everygraph/viewer`, `"private": true` until the release (#105).
+  Its licence is that of the code, with the fonts' OFL-1.1.
+- **It builds two files:** `viewer.js`, one ES module, and `viewer.html`, one page that holds
+  everything and also opens from a disk. Nobody needs a build step to use them.
+- **No runtime dependency.** These count as one: an entry in `dependencies`,
+  `peerDependencies` or `optionalDependencies`; an import that stays in a built file; a
+  script, style, font or worker that a built file loads from another origin; code copied from
+  a package. The browser's own functions do not count: gzip is `DecompressionStream`, workers
+  start from a `Blob` that the file holds. `design/system/` is ours and is built in.
+- **The fonts** are Inter and JetBrains Mono Regular, whole, because the builder computes the
+  boxes of the labels from their widths (#69). They are 445 KB; `viewer.html` holds them with
+  their licence texts, and the module has them beside it. The size of the code and that of the
+  fonts are printed apart.
+- **It lives in a shadow root** from the first version, so that the style of a page cannot
+  break it and #1032 adds only the element. `tokens.css` gets `:host` beside `:root`, and the
+  fonts are registered with the document, since a shadow root cannot declare one.
+
+### 2. The tools
+
+Four development packages, exact versions, a lock file, `npm ci --ignore-scripts`. With what
+they need, nine packages and 67 MB, all MIT or Apache-2.0.
+
+| Tool | Version | Licence | For |
+|---|---|---|---|
+| `typescript` | 7.1.2 | Apache-2.0 | types only: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, no unused name, `erasableSyntaxOnly`; it writes no file |
+| `esbuild` | 0.28.2 | MIT | the two files; its list of what it bundled gives the imports and the sizes |
+| `@playwright/test` | 1.66.1 | Apache-2.0 | the tests in a browser |
+| `@types/node` | 26.6.12 | MIT | the types of the scripts and the tests |
+
+- **Node runs our TypeScript as it is**, scripts and unit tests (`node --test`), since it
+  removes the types itself: stable from 24.12, which is the least that `engines` allows. The
+  hosted job takes Node 26, as this host.
+- **Not taken:** a second test runner, a framework, a linter, a formatter. A fifth package is
+  an amendment of this table. #77 will ask for one: axe-core is MPL-2.0, which `deny.toml`
+  allows by name only.
+
+### 3. Browsers and renderers
+
+| Run | Browser | Renderer | Where |
+|---|---|---|---|
+| `chromium` | Chrome Headless Shell 161.0.8219.4 | SwiftShader: `--use-angle=swiftshader --enable-unsafe-swiftshader` | gate and hosted |
+| `firefox` | Firefox 162.0.1, headless, with a display from Xvfb | Mesa llvmpipe, chosen by name (`__GLX_VENDOR_LIBRARY_NAME=mesa`, `__EGL_VENDOR_LIBRARY_FILENAMES`, `LIBGL_ALWAYS_SOFTWARE=1`) | gate and hosted |
+| no WebGL 2 | both | `--disable-3d-apis`; `webgl.disabled` | with each |
+
+- They are the builds that Playwright 1.66.1 pins: 292 MB and 322 MB unpacked. The flags are
+  always given, although this Chromium takes SwiftShader without them: Chromium calls that
+  fallback deprecated.
+- **Firefox needs a display** for WebGL, also headless. `viewer/check.sh` takes the Xvfb of the
+  `PATH`, which the hosted runner has, else the one in `xvfb/` beside the browsers, where
+  Debian's package is unpacked without root. Only when it finds none is the step skipped with
+  its reason, as the 32-bit tests are; the hosted job fails on a skipped step.
+- **Every test runs on a software renderer**, so the decided limits for one (half resolution
+  while moving, 600 nodes, no frame when nothing changes) are what a test sees by default. A
+  test of the other path sets the renderer's class in the page; it does not need a GPU.
+- **A software renderer is known by its name** (SwiftShader, llvmpipe, softpipe, Microsoft
+  Basic Render). `failIfMajorPerformanceCaveat` does not tell: both browsers gave a context.
+- The RTX 4090 (`--use-angle=gl-egl --ignore-gpu-blocklist`) and frame times are #77's;
+  WebKit is #77's or #726's.
+
+### 4. The checks, and where their results go
+
+- **One script, `viewer/check.sh`,** in this order: install, types, borders between modules
+  (§ 5), fixtures, unit tests, build, what is built (no import, no loaded address, no word of one
+  field, the sizes), browser tests in Chromium. `viewer/check.sh firefox` runs the browser
+  tests in Firefox.
+- **The gate** has a lane `viewer` with these two steps, in `merge` and `full`. In `merge`
+  they run only when the change reaches `viewer/`, `design/system/`,
+  `crates/everygraph-map/`, `docs/spec/egmap.md` or `tools/egmap.py`. A change of `viewer/`
+  runs no Rust test: `tools/changed_crates.py` learns that it belongs to no crate.
+- **The hosted CI** has a workflow of its own, `viewer.yml`, on a pull request and a push to
+  `dev` that reach the same paths. It runs the gate's two steps, so a failure is reproduced
+  here by the same command. It is not a job of `ci.yml`, which runs on no pull request and
+  skips a change of `design/`. So `main` does not wait for it, as it does not for `docs.yml`.
+- **Results.** The log of the gate has one line for each test and the sizes. On a failure the
+  trace and the picture are in `viewer/out/`, which git ignores; the hosted job keeps it as an
+  artifact. Nothing is committed; the sizes go into the pull request.
+- **The browsers** are in `$PLAYWRIGHT_BROWSERS_PATH`, by default
+  `$EVERYGRAPH_SCRATCH/playwright`, else `viewer/.browsers/`, which git ignores. One copy
+  serves every worktree. A test's server binds to 127.0.0.1.
+- **The maps** are the fixtures of `everygraph-map`, written by its example `egmap_sample`, as
+  `tools/check_egmap_readers.py` does. None is committed: a copy would drift from the format.
+- **No picture is compared with a stored one.** Letters and edges differ between machines. A
+  test reads pixels at places that it computes, and asks the picking buffer.
+
+### 5. The modules
+
+Each is a directory of `viewer/src/`. A check reads every import, and one that this table does
+not have fails.
+
+| Module | Does | May import |
+|---|---|---|
+| `format` | bytes to values: header, directories, tables, metadata, tiles, chunks; every size checked first (`egmap.md` § 9) | nothing |
+| `source` | the data source: its questions, the static file that answers them, the two ways to read bytes, the cache that joins those who ask for one thing | `format` |
+| `view` | the view state, the camera, the flight from one view to another | nothing |
+| `load` | the tiles that a view needs: ask, join, cancel, decode in workers, keep | `format`, `source`, `view` |
+| `links` | which lines, from which zoom: the pure rule (#73), and the form of a line | `format` |
+| `scene` | the pure function from the state and the loaded data to the lists to draw | `format`, `view`, `links` |
+| `draw` | WebGL 2, the canvas of the labels, picking; the one module that knows WebGL | `scene`, `view` |
+| `core` | joins them: the clock, the size, the events, the handle of § 7 | all above |
+| `tools` | what stands on the map or beside it, one file each: gestures, caption, notices | the types of `core`, `view`, `source` |
+| `page` | the module's exports and the page | `core`, `tools` |
+
+Every sentence that the viewer shows is in one file, `words.ts`, which any module may import.
+
+### 6. From the file to the screen
+
+**The reader** is `format` under `source`. An open source has `about`, the checked head and
+metadata, and answers two questions: `tile(z, x, y)` and `values(array, from, to)`. Each takes
+a signal that cancels it. The static file answers them over byte ranges, read by HTTP or from
+a `File`. The live engine (#74) is another source with the same three and its own beside them.
+
+- A row of a matrix, of the outer rows or of the adjacency is `values` between two offsets,
+  so the arrays of the links are read as every other array, a chunk at a time. An amount is a
+  `bigint`, or a binary64 when the measure's type is `float64`.
+- Every answer by HTTP must be a 206 of the range asked, with the length, the `ETag` and the
+  `Last-Modified` of the first; a page of any origin may read the last one. A server without
+  ranges and a file that changed are errors with names. The first request asks the server
+  whether what the browser kept is still the file; the others need not.
+- Ranges that touch and are asked for together are one request, of at most 1 MiB, since it
+  answers nobody before all of it is there. So a map opens with two: its first 16 KiB, then its
+  second-level tables with its metadata, which the writer puts last. The index of an array is
+  read 1,024 entries at a time and kept, as a chunk is.
+- Those who ask for one thing at once, a tile, a chunk or a joined range, share one load. Each
+  leaves by its own signal, at once; the load stops when the last has gone.
+- The source keeps what it decoded: tiles, and apart from them chunks and leaves.
+- A browser decodes all that it was given before the reader can stop it. So the decoder gets
+  4 KiB at a time, and only when it asks: they make 4 MiB at most.
+- The metadata has a small JSON reader of its own: `JSON.parse` keeps the last of two equal
+  keys, rounds an integer above 2^53, and may build a tree of more than 100 MiB
+  (`egmap.md` § 9). This one checks the text in place, and builds a value only when a rule
+  asks for it.
+- A size or a place above 2^53 is a rounded number. It is past every file, so it is refused as
+  the exact one is; the count of tiles that the header gives is only shown. The ids of a
+  directory are exact.
+- The version of the section table comes before every other rule of the file, and that of a
+  tile before every other rule of the tile. A map of another format is an error of its own
+  name with the number found, so the page can say it (`egmap.md` § 8).
+- The reader is held to the bounds of `egmap.md` § 9, not to the whole-file check. What a value
+  of an array means is not checked: who uses it as an index, a length or a step tests it first.
+
+**The loader.**
+
+- **The zoom of the tiles is the nearest whole zoom** to that of the view, at most the file's
+  last. A tile is then 181 to 362 px wide.
+- **Only the goal is fetched.** The state holds the view and, during a flight, the view where
+  it ends. The loader asks for the tiles of the goal alone, those at the centre first, and
+  cancels a request when no tile in it is wanted any more.
+- **Meanwhile the nearest ancestor in the cache stands in.** The top tile is never dropped,
+  so there always is one. The state says `settled` when every tile of the view is there.
+- The caches of tiles and chunks count decoded bytes and drop what was used longest ago. The
+  source has them; the loader holds the tiles of the view, and those that stand in, by itself.
+  The two take 1/64 of the memory that the browser reports, three quarters of it for tiles.
+  Firefox and Safari report none: then it is as for 4 GB, so 48 MiB and 16 MiB. #77 measures
+  both numbers.
+
+**The scene** is a pure function: state, size of the screen, loaded data, colours → lists of
+typed arrays, one array for each channel (place, colour, filter value). It is made again when
+the tiles, the selection, the colour or the pointer change, not when the view moves: the
+camera is a uniform. The centre is given in two binary32 parts, so a pan is smooth at zoom 16.
+
+- **A list is for the view, not for a tile.** A disc that lies in four tiles must be drawn
+  once, since it is see-through; so entities are joined by id.
+- **The fade is a function of the zoom, not of time.** An entity of `zmin` k goes from 0 at
+  k − ½ to full at k, and a line of a label the same from its `z_on`. When m is the first zoom
+  at which a region has the radius `label_off_px`, its label goes out between m − 1 and m − ½;
+  in the same way the label at the centre gives way to the one at the top, which comes from
+  `z_top` − ½. So at a whole zoom the screen has exactly what the tiles say, and nothing jumps
+  when the tiles change.
+- **The filter** is one value for each instance and a range with soft ends, as a uniform.
+- The 600 nodes of a software renderer are the first by `zmin`, degree, then id; the scene
+  returns how many it left out.
+
+**The renderer** draws the lists in this order:
+
+| Step | Into | What |
+|---|---|---|
+| 1. for each depth d, from the root | `ground` and `ink` at once | the discs of depth d; then the links whose parent has depth d |
+| 2. | `ink` | the links between nodes of two leaves |
+| 3. | screen | `ground`, with the colour of the ink over it by the value of `ink` |
+| 4. the pointer pass | `ink`, cleared; then screen | the links of what is under the pointer or selected, above the discs; step 3 then takes 30 % of its ink |
+| 5. | screen | nodes, loops, rings of a selection |
+| 6. | a 2D canvas above | labels, markers on the border, amounts at the pointer |
+
+- **Two buffers make the rules exact.** `ground` is the colour of the discs; `ink` is one
+  number for each pixel. A line writes its ink in place of what is there, and 0 in its halo of
+  1.5 px. A disc multiplies the ink under it by ¼, and its outline by 0. So ink never adds up,
+  whatever the tint below, and one blend function serves all. A disc inside another lets ¼ of
+  ¼ through. A disc that covers the view has no tint and lets all through; it gets there
+  gradually, with the zoom.
+- **On a software renderer** the two buffers have half the size while the view moves; nodes
+  and labels stay sharp.
+- **A line** is one instance: the two ends (centre, radius, region or node), the bow, the
+  width, the ink, the first zoom and the last one (a band gives way to its links), and the
+  marks at its ends. The GPU makes the curve and stops it at the discs' edges, which move
+  with the zoom. Within a depth the lines go from the weak to the strong. The rule gives the
+  lines of one region once; no line depends on the view.
+- **Picking** draws the same lists with the same order into a small buffer of whole numbers
+  around the point: a layer and a place in its list. So what is picked is what is seen on
+  top. A line is at least 8 px wide there. Labels are boxes and are asked first.
+- **Labels are a 2D canvas** (as in sigma.js): the browser shapes the text, and there is no
+  atlas of letters to build again after a lost context.
+- **A frame is drawn only when** the state, the data or the size changed, on every renderer.
+- **Nothing lives only on the GPU.** `draw` can be thrown away and made again from the lists,
+  which is what #1032 does.
+
+**The view state** is one plain object, replaced and never changed in place:
+
+| Field | From | In the link of a view (#72) |
+|---|---|---|
+| centre and zoom; the goal of a flight | #71 | the goal |
+| what is under the pointer or the focus | #71 | no |
+| links: automatic, of the selection, none | #73 | yes |
+| their order, measure, least amount, direction | #1061 | yes |
+| the clauses of the selection; the colour | #72 | yes |
+
+A field comes with its issue, not before. What is a taste (theme, density, size of the text)
+is another object, kept by the browser, and never in a link (ADR 0039).
+
+### 7. The seam for tools and views
+
+A tool, a panel or a view beside the map is a function `(map, place) → stop`. It gets an
+element to fill and this handle, and nothing else:
+
+- `map.state`, `map.set(change, "step" | "move")` and `map.on(listener)`. A step is a history
+  entry for Back; a move replaces the last one.
+- `map.source`: the source of § 6.
+- `map.shown`: what the last scene drew, as data. Counts, what was left out, the amounts of
+  the links, and the place of each entity in pixels (for the tag beside the focus and the
+  structure for a screen reader, #197).
+- `map.at(x, y)`: the entity there, or none.
+
+A tool never gets the renderer. When it needs something new on the map (a path, a mark), that
+is a new field of the state that the scene reads. So #486, #504 and #312 are each one file in
+`tools`, with a canvas or elements of their own. Export (#72) is another reader of the scene's
+lists.
+
+### 8. How each part is tested
+
+| Part | Test | The truth it is held to |
+|---|---|---|
+| `format`, `source` | in Node, on every fixture: the dump, value by value; a map, a tile or an array that breaks a rule is refused; tiles, directories, metadata and heads changed at random are refused or read alike | `tools/egmap.py`, written from the specification alone |
+| ranges | in Node: each question cancelled at each request it makes; what is too long; what is sent past the range; a file that changes. In both browsers: a server that answers only ranges, and a `File`; one that ignores them; what the browser keeps; how much the decoder is given | the log of the server |
+| `load` | in Node, with a source that answers when told: joining, cancelling, dropping. In a browser: a flight | the tiles of the last view, computed in the test |
+| `view`, `scene` | in Node: at each zoom of a dive the lists equal the tiles; a pan changes no list; the fade is 0, then 1 | the dump of `tools/egmap.py` |
+| `links` | shared cases in JSON under `viewer/tests/shared/`, read also by the Rust of #1062; the properties of #73 | a recount by an independent script |
+| `draw` | in both browsers: the ink at a crossing, under one disc and under two; the entity at each sampled pixel | arithmetic on the fixed list; the dump |
+| `core`, `tools` | in both browsers: the caption, the notices, no frame while nothing changes, the smallest maps | the approved words and the dump |
+| the borders, the built files | the checks of § 4, each with a seeded fault | — |
+
+The layer of links is tested in #71 with a fixed list of lines, in the place of the rule: the
+core takes the rule as an argument, and has none until #73.
+
+## Evidence
+
+**A trial on this host** (2026-12-27; Debian 13, Node 26.4.0; the script and its output are in
+the pull request of this record). One page draws two crossing lines and two nested discs by
+§ 6, reads the pixels back, picks, and starts a worker from a `Blob`.
+
+| Run | WebGL 2 | Ink of the weak line, the strong, the crossing, under a disc, under two |
+|---|---|---|
+| asked for | | 0.300, 0.800, 0.800, 0.200, 0.050 |
+| Chromium, SwiftShader | yes | 0.299, 0.801, 0.801, 0.200, 0.053 |
+| Chromium, RTX 4090 | yes | the same |
+| Firefox, headless, no display (six settings) | **no** | — |
+| Firefox, headless, Xvfb, llvmpipe | yes | the same |
+| Chromium `--disable-3d-apis`; Firefox `webgl.disabled` | no, as asked | — |
+
+- In the halo beside the strong line the weak one is gone (the ground's own colour), and a
+  disc's outline has the same colour over a line and beside it. The picking buffer (`RG32UI`)
+  gave the inner of two discs. All this in each run that had WebGL 2.
+- Opened from a disk, a classic worker from a `Blob` starts in both browsers; one of type
+  `module` does not in Chromium. So the worker is a classic script.
+- With Xvfb and no vendor named, headless Firefox took the NVIDIA driver, also with
+  `LIBGL_ALWAYS_SOFTWARE=1`. Hence the names in § 3.
+- Xvfb was unpacked from Debian's package into a scratch directory, without root.
+
+**From the documentation, read on the same day.** Node: type stripping is stable since 24.12.
+Playwright: headed or not, it runs its own builds of the browsers; it advises against caching
+them in CI. Chromium: the automatic fallback to SwiftShader is deprecated. GitHub's image
+`ubuntu-24.04` has Xvfb and Node 26.
+
+**The hosted runner** (`ubuntu-24.04`, the first run of `viewer.yml`, 2026-12-27) passes both
+steps with nothing installed but the four packages and the two browsers: Firefox has WebGL 2
+there with the runner's Xvfb, and the renderer that it names is llvmpipe. The run took 3
+minutes.
+
+**The reader** as built, with its messages: 34 KB, 14 KB with gzip.
+
+**Not measured:** the time to make a scene on a full view; frame times; the size of the
+caches; the size of the whole code.
+
+## Consequences
+
+- #73 writes `links` and changes no other module but the state and a tool. What it needs from
+  the renderer is in § 6.
+- A tile has all that its regions need to be drawn, the depth and the covering region too
+  (ADR 0043). `regions.disc` has the end of a line whose region no loaded tile holds.
+- The nearest whole zoom needs more tiles than the whole zoom below: at most twice as many
+  in each direction. The first view of #77 counts them.
+- A browser is a dependency of the gate: 614 MB on the disk, once.
+
+**Not taken.**
+
+- *Vite, or a test runner of its own kind*: a server and a plugin system for two files.
+- *Drawing each tile apart, cut at its border*: a ring or a halo is cut where it leaves the
+  tile, and of the regions that cover a tile only the deepest is in it.
+- *Lines blended by opacity*: ink adds up where they cross. *Lines painted opaque in the
+  colour of their ground*: right in one region, wrong for a line that crosses several tints.
+- *A fade by time*: the same state would give two pictures.
+- *Labels by WebGL*: an atlas of letters, or a picture for each text, to gain time that nobody
+  has measured yet.
+
+## What would change our mind
+
+- #77 measures that making a scene, or the canvas of the labels, is the longest part of a
+  frame: then the lists are kept for each tile, or labels become pictures on the GPU.
+- `ink` in 8 bits shows steps on a dark canvas: then it takes 16.
+
+## Closed by
+
+#71 (the sizes), #73 (the layer with the rule), #77 (frame times, caches,
+GPUs).

@@ -30,6 +30,7 @@ pub mod build;
 pub mod document;
 pub mod explain;
 pub mod message;
+pub mod progress;
 pub mod render;
 pub mod text;
 

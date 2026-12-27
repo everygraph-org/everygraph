@@ -1,4 +1,5 @@
 use everygraph_core::MemoryError;
+use everygraph_engine::run::Follow;
 use everygraph_format::verify::{Depth, verify};
 use everygraph_kernels::edge_map::Error;
 
@@ -8,7 +9,7 @@ use super::*;
 /// directed with its in-lists and without them (a run builds them, and the projection),
 /// on one thread and on four, a multigraph whose events are counted, a raw copy built
 /// first, and a stream.
-fn fault_graphs() -> Vec<(&'static str, Stored, Force)> {
+pub(super) fn fault_graphs() -> Vec<(&'static str, Stored, Force)> {
     let one = Force {
         threads: Some(threads(1)),
         ..Force::default()
@@ -98,15 +99,12 @@ fn run_failing(
     let memory = failing.memory();
     let lists = s.lists(grant.plan().regime() == Regime::Mapped);
     let finish = |table: Table| host(&table, &memory).map(|()| bits(&table));
-    let out = execute_then(
-        grant.plan(),
-        &lists,
-        &memory,
-        session,
-        &|_| {},
-        None,
-        finish,
-    );
+    let follow = Follow {
+        begin: &|_, _| {},
+        clock: None,
+        watch: &Arc::default(),
+    };
+    let out = execute_then(grant.plan(), &lists, &memory, session, &follow, finish);
     drop((memory, grant));
     match out {
         Ok(bits) => {
@@ -220,14 +218,19 @@ fn a_run_that_panics_leaves_no_trace() {
             let plan = planner::plan(&op, &s.graph(), &machine(), &ask).unwrap();
             let grant = plan.admit(&root, session).unwrap();
             let lists = s.lists(grant.plan().regime() == Regime::Mapped);
-            let begin = |p: &planner::Phase| assert!(panic_in != Some(p.name), "the phase");
+            let begin = |p: &planner::Phase, _| assert!(panic_in != Some(p.name), "the phase");
             let finish = |_| {
                 assert!(panic_in != Some("host"), "the host");
                 Ok(())
             };
             catch_unwind(AssertUnwindSafe(|| {
                 let memory = grant.memory();
-                execute_then(grant.plan(), &lists, &memory, session, &begin, None, finish)
+                let follow = Follow {
+                    begin: &begin,
+                    clock: None,
+                    watch: &Arc::default(),
+                };
+                execute_then(grant.plan(), &lists, &memory, session, &follow, finish)
             }))
         };
         // A run that completes builds what its session keeps.

@@ -1,7 +1,3 @@
-use std::ops::Range;
-
-use everygraph_core::ReadError;
-
 use super::*;
 
 /// The representation that the entry of [`rating`] declares.
@@ -13,7 +9,7 @@ pub(super) fn forward() -> Representation {
     Representation::Own(needs.declared()[0])
 }
 
-const ONE: fn() -> Force = || Force {
+pub(super) const ONE: fn() -> Force = || Force {
     threads: Some(threads(1)),
     ..Force::default()
 };
@@ -222,28 +218,10 @@ fn a_second_count_of_triangles_reads_the_forward_lists_alone() {
 /// the file in its passes, and only the builds that read them there advise the system.
 #[test]
 fn a_build_from_the_merged_lists_counts_both_and_advises_neither() {
-    /// A data part that keeps the advice it was given.
-    struct Advised<'a>(&'a (dyn ByteSource + Sync), Mutex<Vec<AccessHint>>);
-    impl ByteSource for Advised<'_> {
-        fn len(&self) -> u64 {
-            self.0.len()
-        }
-        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
-            self.0.read_at(offset, buf)
-        }
-        fn as_slice(&self) -> Option<&[u8]> {
-            self.0.as_slice()
-        }
-        fn advise(&self, _: Range<u64>, hint: AccessHint) {
-            self.1.lock().unwrap().push(hint);
-        }
-    }
-
     let s = directed(300, 6000, 6);
     let op = call("triangles", Vec::new());
     let mut session = Session::new();
-    let [out, inn] =
-        [&s.out, s.inn.as_ref().unwrap()].map(|side| Advised(side.data(false), Mutex::default()));
+    let [out, inn] = [&s.out, s.inn.as_ref().unwrap()].map(|side| Advised::new(side.data(false)));
     let lists = FileAdjacency {
         data: &out,
         inn: s.inn.as_ref().map(|i| (&i.index, &inn as _)),

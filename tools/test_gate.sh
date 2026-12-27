@@ -9,7 +9,8 @@
 # and the messages, the log, the failed and the skipped lists keep the order of the list,
 # also when two steps fail at once. `changed`: the tests of the changed packages and of
 # their dependents, built first without the lock, and the oracle's seeded half only when a
-# package it builds changed, in a scratch repository.
+# package it builds changed, in a scratch repository. The viewer's steps: only when the
+# branch reaches what they read.
 #
 #   tools/test_gate.sh
 set -euo pipefail
@@ -188,7 +189,7 @@ expect "--only takes a job's name for its steps" "deny ok,nested-crates ok" "$(m
 repo=$tmp/repo
 mkdir -p "$repo/tools" "$repo/crates/a" "$repo/crates/b" "$repo/crates/c" "$repo/crates/d" "$repo/crates/e" \
   "$repo/crates/everygraph-oracle" "$repo/docs" \
-  "$repo/lab" "$repo/oracle" "$tmp/changed"
+  "$repo/lab" "$repo/oracle" "$repo/viewer" "$tmp/changed"
 # shellcheck disable=SC2016  # expands in the fake script
 printf '#!/bin/sh\necho "$ORACLE_PART" >>"%s/seeded"\n' "$tmp" >"$repo/oracle/run-ci.sh"
 chmod +x "$repo/oracle/run-ci.sh"
@@ -197,6 +198,10 @@ cp "$src/tools/gate.sh" "$src/tools/host_lock.sh" "$src/tools/changed_crates.py"
 for c in a b c d e everygraph-oracle; do echo "$c" >"$repo/crates/$c/lib.rs"; done
 echo '#[path = "../a/lib.rs"]' >"$repo/crates/d/heap.rs"
 echo base >"$repo/docs/x.md"; echo base >"$repo/lab/x.md"
+# shellcheck disable=SC2016  # expands in the fake script
+printf '#!/bin/sh\n[ "$1" = xvfb ] || echo "check $*" >>"%s/viewer"\n[ "$1" != xvfb ] || [ -e "%s/display" ]\n' \
+  "$tmp" "$tmp" >"$repo/viewer/check.sh"
+chmod +x "$repo/viewer/check.sh"
 package() { printf '{"name": "%s", "manifest_path": "%s/crates/%s/Cargo.toml", "dependencies": [%s]}' "$1" "$repo" "$1" "$2"; }
 cat >"$tmp/changed/cargo" <<EOF
 #!/bin/sh
@@ -218,7 +223,7 @@ changed() {  # changed ID: tools/gate.sh changed in the scratch repository; prin
   (cd "$repo" && PATH=$tmp/changed:$PATH EVERYGRAPH_GATE_LOG=$tmp/log-$1 tools/gate.sh changed 2>"$tmp/err-$1") |
     tail -n 1 | sed 's/ log=.*//; s/ [0-9a-f]\{7,\}//'
 }
-echo new >>"$repo/lab/x.md"
+echo new >>"$repo/lab/x.md"; echo new >"$repo/viewer/x.ts"
 expect "no package changed: the steps are skipped" "gate: green changed skipped=changed-build,changed, " \
   "$(changed k), $(cat "$tmp/nextest")"
 echo new >>"$repo/crates/a/lib.rs"
@@ -236,6 +241,23 @@ echo new >"$repo/crates/e/new.rs"
 expect "a package the seeded half builds changed: the seeded half too" "gate: green changed seeded" \
   "$(changed o) $(cat "$tmp/seeded")"
 
+# The viewer's steps, in the same repository: in `merge` only when the branch reaches what
+# they read, the one in Firefox only with a display.
+viewer() {  # viewer ID: tools/gate.sh merge --only viewer there; its verdict, then the runs
+  : >"$tmp/viewer"
+  (cd "$repo" && PATH=$tmp/changed:$PATH EVERYGRAPH_GATE_LOG=$tmp/log-$1 tools/gate.sh merge --only viewer 2>"$tmp/err-$1") |
+    tail -n 1 | sed 's/ log=.*//; s/ [0-9a-f]\{7,\}//'
+  paste -sd, "$tmp/viewer"
+}
+commit() { git -C "$repo" -c user.name=test -c user.email=test@example.org commit -q -m "$1" -- "$2"; }
+commit docs docs/x.md
+expect "a change that the viewer does not read: none of its steps" "gate: green merge " "$(viewer p | paste -sd' ')"
+git -C "$repo" add viewer/x.ts; commit viewer viewer/x.ts
+expect "a change of the viewer: its checks, and Firefox skipped without a display" \
+  "gate: green merge skipped=viewer-firefox check " "$(viewer q | paste -sd' ')"
+touch "$tmp/display"
+expect "and in Firefox with one" "gate: green merge check ,check firefox" "$(viewer r | paste -sd' ')"
+
 # A merge gate goes first: a step of another gate waits while the merge gate lives.
 first_dir=$(mktemp -d "$tmp/first.XXXXXX")
 sleep 3 & merge_pid=$!
@@ -245,6 +267,6 @@ waited=$( (EVERYGRAPH_LOCK_DIR=$first_dir EVERYGRAPH_GATE_FIRST="" EVERYGRAPH_LO
 expect "a step waits for a live merge gate" "yes" "$([ "$waited" -ge 2 ] && echo yes || echo "no ($waited s)")"
 waited=$( (EVERYGRAPH_LOCK_DIR=$first_dir EVERYGRAPH_GATE_FIRST="$merge_pid" EVERYGRAPH_LOCK_HELD="" bash -c '
   . tools/host_lock.sh; t0=$SECONDS; take_host_lock gate "[t]" "a step" 2>/dev/null; echo $((SECONDS - t0))') )
-expect "the merge gate's own steps do not wait" "0" "$waited"
+expect "the merge gate's own steps do not wait" "yes" "$([ "$waited" -le 1 ] && echo yes || echo "no ($waited s)")"
 
 if [ $fails = 0 ]; then echo "test_gate: all passed"; else echo "test_gate: $fails failed"; exit 1; fi

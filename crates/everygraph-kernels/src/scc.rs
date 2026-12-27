@@ -150,15 +150,28 @@ impl Pairs {
         (key != 0).then(|| unpack(key))
     }
 
+    /// The slot after `slot`, on a search. How many slots a search passes depends on the
+    /// pairs, not on the entries that ask for it, so it tells of them; fewer than 16 are
+    /// one step of its caller's.
+    fn after(&self, slot: usize) -> usize {
+        #[cold]
+        fn told() {
+            par::worked(16);
+        }
+        if slot.is_multiple_of(16) {
+            told();
+        }
+        (slot + 1) & (self.slots.len() - 1)
+    }
+
     /// The pairs of `v`: their slots and sources.
     fn of(&self, v: u32) -> impl Iterator<Item = (usize, u32)> + '_ {
-        let mask = self.slots.len() - 1;
         let mut i = self.home(v);
         std::iter::from_fn(move || {
             loop {
                 let (u, s) = self.pair(i)?;
                 let at = i;
-                i = (i + 1) & mask;
+                i = self.after(i);
                 if u == v {
                     return Some((at, s));
                 }
@@ -181,7 +194,6 @@ impl Pairs {
     /// load at most one half, so an empty slot is always ahead.
     fn insert(&self, v: u32, s: u32, mark: u8) -> bool {
         let key = pack(v, s);
-        let mask = self.slots.len() - 1;
         let mut i = self.home(v);
         loop {
             let slot = &self.slots[i];
@@ -195,7 +207,7 @@ impl Pairs {
                     Err(k) if k == key => return false,
                     Err(_) => continue,
                 },
-                _ => i = (i + 1) & mask,
+                _ => i = self.after(i),
             }
         }
     }
@@ -594,7 +606,39 @@ fn reach<'g, S: Source>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use everygraph_core::par::{Stopped, Watch};
+
     use super::*;
+
+    /// What a node's pairs make a body do is not bounded by its entries: a search of them
+    /// ends soon after a stop, whichever way it goes through them.
+    #[test]
+    fn a_search_of_the_pairs_sees_a_stop() {
+        let pairs = Pairs::new(&Memory::unlimited(), 1 << 11, 1 << 20, 1 << 20).unwrap();
+        for s in 0..1000 {
+            pairs.insert(7, s, OLD);
+        }
+        let of_all: [fn(&Pairs); 3] = [
+            |p| _ = p.insert(7, 999, OLD),
+            |p| assert!(p.contains(7, 999)),
+            |p| assert_eq!(p.sources(7, OLD).count(), 1000),
+        ];
+        for search in of_all {
+            let (watch, done) = (Arc::new(Watch::default()), AtomicU64::new(0));
+            let out = par::with_threads_until(NonZeroUsize::MIN, &watch, || {
+                watch.stop();
+                for _ in 0..1_000_000 {
+                    search(&pairs);
+                    done.fetch_add(1, Relaxed);
+                }
+            });
+            assert_eq!(out, Ok(Err(Stopped)));
+            // A search tells of at least 992 of its 1000 slots.
+            assert!(done.into_inner() <= (1 << 16) / 992 + 1);
+        }
+    }
 
     #[test]
     fn pairs_grow_and_keep_their_marks() {

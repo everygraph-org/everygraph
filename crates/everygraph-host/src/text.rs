@@ -9,8 +9,13 @@ pub use everygraph_core::to_f64;
 use everygraph_engine::planner::rounded;
 use everygraph_kernels::result::{Fact, FactSpec};
 
+use crate::progress::Reached;
+
 /// The width text is broken at (W-1).
 pub const WIDTH: usize = 80;
+
+/// The cells of a phase's bar (§ 4.2).
+const BAR: u32 = 16;
 
 /// How one stream is rendered (§ 2.2), chosen per stream (S-6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,14 +134,32 @@ impl Style {
         self.phase_line(name, detail, "kept")
     }
 
+    /// The line of a running phase (§ 4.2, § 4.3): the cells of its bar whose sixteenth is
+    /// complete are filled, in the text colour.
+    pub(crate) fn phase_running(self, name: &str, reached: &Reached<'_>) -> String {
+        let done = reached.fraction().unwrap_or(0.0);
+        let filled = (1..=BAR)
+            .filter(|&cell| done * f64::from(BAR) >= f64::from(cell))
+            .count();
+        let empty = self.pick("░", ".").repeat(BAR as usize - filled);
+        let bar = self.pick("█", "#").repeat(filled) + &self.dim(&empty);
+        let detail = reached.detail(self);
+        self.barred(name, &bar, &detail, &duration(reached.seconds))
+    }
+
     fn phase_line(self, name: &str, detail: &str, time: &str) -> String {
         if self.piped {
             let width = 45_usize.saturating_sub(detail.chars().count());
             format!("  {name:<13}{detail}{time:>width$}")
         } else {
-            let bar = self.dim(&self.pick("█", "#").repeat(16));
-            format!("  {name:<13}{bar}  {detail:<32}{time:>13}")
+            let bar = self.dim(&self.pick("█", "#").repeat(BAR as usize));
+            self.barred(name, &bar, detail, time)
         }
+    }
+
+    /// The columns of a line with a bar (§ 4.2).
+    fn barred(self, name: &str, bar: &str, detail: &str, time: &str) -> String {
+        format!("  {name:<13}{bar}  {detail:<32}{time:>13}")
     }
 }
 
@@ -165,6 +188,17 @@ pub fn counted(n: u64, one: &str, many: &str) -> String {
 /// An estimated count in a label-and-value line: three significant digits and a suffix
 /// (`212 M`), the figure rounded before its suffix is chosen, so 999,960 is `1.00 M`.
 pub fn rough_count(n: u64) -> String {
+    suffixed(n, 3)
+}
+
+/// A count per second (§ 4.4): two significant digits and a suffix: `5.6 M`, `210 k`.
+pub(crate) fn count_rate(n: u64) -> String {
+    suffixed(n, 2)
+}
+
+/// `n` in at least `digits` significant digits, 2 or 3, and a suffix; the figure is
+/// rounded before its suffix is chosen.
+fn suffixed(n: u64, digits: u32) -> String {
     const SUFFIXES: [(u128, &str); 3] = [(1_000, "k"), (1_000_000, " M"), (1_000_000_000, " B")];
     if n < 1000 {
         return n.to_string();
@@ -178,9 +212,9 @@ pub fn rough_count(n: u64) -> String {
     let (scale, suffix) = SUFFIXES[i];
     let hundredths = at(scale / 100);
     let tenths = at(scale / 10);
-    if hundredths < 1000 {
+    if digits == 3 && hundredths < 1000 {
         format!("{}.{:02}{suffix}", hundredths / 100, hundredths % 100)
-    } else if tenths < 1000 {
+    } else if tenths < 10_u128.pow(digits) {
         format!("{}.{}{suffix}", tenths / 10, tenths % 10)
     } else {
         format!("{}{suffix}", at(scale))

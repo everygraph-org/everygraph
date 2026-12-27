@@ -8,7 +8,7 @@ ADRs from 0026 on record a decision that is not one of D1…D25, such as the wor
 product promise in `docs/DESIGN.md` § 2; their header names what they decide (a promise,
 a decision row or a section) instead of `DN`. ADRs 0030–0033 are the rows D26–D29 of
 `docs/DESIGN.md` § 4; ADR 0034 records the array type of D2; ADRs 0035 to
-0040 are rows D30 to D35; ADR 0043 is row D37.
+0041 are rows D30 to D36; ADR 0043 is row D37.
 
 A decision changes only through a new or amended ADR, with `docs/DESIGN.md` updated in the
 same pull request (`CLAUDE.md` § 5). Implementing
@@ -109,12 +109,13 @@ A measurable condition.
 | [0032](0032-operation-registry.md) | The operation registry and the engine crate | accepted, partly validated | #54 |
 | [0033](0033-result-model.md) | The result model | accepted, partly validated | #1059 |
 | [0034](0034-per-node-array.md) | One per-node array type, with placement | accepted, partly validated | #114, #22 |
-| [0035](0035-what-the-budget-covers.md) | What the budget covers: exact inside, bounded outside, watched, and where it is verified (amends 0031 and 0011) | accepted, partly validated | #851 (reserve counts what the plan holds), #879, #525, #566, #719, #1021, #296 |
+| [0035](0035-what-the-budget-covers.md) | What the budget covers: exact inside, bounded outside, watched, and where it is verified (amends 0031 and 0011) | accepted, partly validated | #851 (reserve counts what the plan holds), #879, #525, #566, #1028, #1021, #296 |
 | [0036](0036-repositories.md) | The organisation's repositories: the product here, the rest beside it | accepted | #451 (F2's close) |
 | [0037](0037-what-a-map-says-of-its-data.md) | What a map says of its data: named exact measures, any grouping, the layout's kind, the view, data from outside (amends 0018) | accepted, partly validated | #1031 |
 | [0038](0038-one-graph-model.md) | One graph model, and what stays outside it | accepted | — |
 | [0039](0039-how-a-default-is-chosen.md) | How a default or an option is chosen when graphs disagree | accepted | — |
 | [0040](0040-every-link-has-one-mark.md) | Every link of a map has one mark, at every zoom (amends 0018 and 0025) | accepted, partly validated | #69, #73, #77 |
+| [0041](0041-viewer-package.md) | The viewer package and its checks: the tools, the browsers, the modules, the order of drawing, the seam for tools | accepted, partly validated | #71, #73, #77 |
 | [0042](0042-lines.md) | Lists are found by lines of 48 nodes, and short lists have a form of their own (amends 0004) | accepted, partly validated | #1049 |
 | [0043](0043-what-a-tile-shows.md) | From far, a region has the names of its main members; a tile leaves nothing out; labels change at quarters of a zoom (amends 0018) | accepted, partly validated | #69, #77 |
 

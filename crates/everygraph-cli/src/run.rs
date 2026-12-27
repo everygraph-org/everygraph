@@ -21,7 +21,7 @@ use clap::{ArgMatches, Command, FromArgMatches};
 use everygraph_core::{Budget, ByteSource, Memory, MemoryError, untracked};
 use everygraph_engine::CallError;
 use everygraph_engine::planner::{self, Machine, Origin, Plan, Refusal, Request};
-use everygraph_engine::run::{self, Call, RunError, Table};
+use everygraph_engine::run::{self, Call, Follow, RunError, Table};
 use everygraph_format::container::Section;
 use everygraph_host::budget;
 use everygraph_host::build::directory;
@@ -44,7 +44,7 @@ use crate::failure::{self, Failure};
 use crate::graph;
 use crate::machine::{Limits, RanOn};
 use crate::operations::{self, ParsedCall, Verb, Weight};
-use crate::progress::{self, Lines};
+use crate::progress::{self, Lines, Phase, SharedNow};
 use crate::render::{count, counted, size};
 use crate::stop;
 use crate::table::{self, Nodes, Rows, SHOWN, Shown};
@@ -430,30 +430,27 @@ fn carry_out(
             },
         );
     }
-    let lines = Lines::new(style.progress(common.plain()));
     let name = op.name();
-    lines.start();
-    let mut output = run::execute(
-        plan,
-        &parts.lists(),
-        &grant.memory(),
-        &mut session,
-        &|_| {},
-        Some(&clock),
-    )
-    .map_err(|e| kernel_failure(e, op, &args.graph, (plan.budget(), limits.1), Some(plan)))?;
     let cached = plan.kept();
+    let lines = Lines::new(style.progress(common.plain()), long);
+    lock(&at.at).now = Some(Arc::clone(lines.now()));
+    // The watch of a call ends the process ([`watch`]): this one counts.
+    let read = Arc::default();
+    let follow = Follow {
+        begin: &|p, pass| lines.start(Phase::read(p.name, p.passes, pass, &read)),
+        clock: Some(&clock),
+        watch: &read,
+    };
+    let (lists, held) = (parts.lists(), grant.memory());
+    let mut output = run::execute_then(plan, &lists, &held, &mut session, &follow, Ok)
+        .map_err(|e| kernel_failure(e, op, &args.graph, (plan.budget(), limits.1), Some(plan)))?;
     let mut stored_in = None;
     if cached {
         lines.kept(name, &phase_detail(&output));
         stored_in = Some(args.graph.display().to_string());
     } else {
         output.run.measured(&grant.budget().report(), &untracked);
-        if long {
-            lines.done(name, &phase_detail(&output));
-        } else {
-            lines.done_if_long(name, &phase_detail(&output));
-        }
+        lines.done(name, &phase_detail(&output));
         if plan.stored() {
             // A signal waits until the result is whole in the file, or not in it.
             lock(&at.at).stage = Stage::Keep;
@@ -481,7 +478,9 @@ fn carry_out(
     drop(grant);
     let shown = shown(op, &output, args, (memory, limits))?;
     if let Some(out) = &common.out {
-        let written = table::write_result(out, nodes, (memory, limits), &output, &corrupt);
+        let nodes_written = u64::from(file.graph().nodes());
+        lines.start(Phase::told("writing", "rows", Some(nodes_written)));
+        let written = table::write_result(out, nodes, (memory, limits), &output, &lines, &corrupt);
         let bytes = written.map_err(|failure| match kept {
             true => failure.kept_in(&args.graph, !cached),
             false => failure,
@@ -493,8 +492,9 @@ fn carry_out(
             return Ok(reason.status());
         }
         stored_in = Some(out.display().to_string());
+        let rows = counted(nodes_written, "row", "rows");
+        lines.done("writing", &rows);
         if !common.json {
-            let rows = counted(u64::from(file.graph().nodes()), "row", "rows");
             progress::made(out, &[size(bytes), rows], started.elapsed().as_secs_f64());
         }
     }
@@ -593,11 +593,13 @@ enum Stage {
 }
 
 /// What the watch of a call knows of it: its stage, whether the graph's identifiers are
-/// integers, once the graph is open, and whether its stop block was printed.
+/// integers, once the graph is open, its phases, and whether its stop block was printed.
 #[derive(Debug, Default)]
 struct At {
     stage: Stage,
     integers: Option<bool>,
+    /// Its phases, once it runs.
+    now: Option<SharedNow>,
     stopped: bool,
 }
 
@@ -681,6 +683,9 @@ impl Stop {
             Stage::Output { kept, written } => ("writing", kept, written),
             _ => (name, false, false),
         };
+        // The phase that runs: also the build of what the calculation reads.
+        let running = at.now.as_ref().and_then(progress::running);
+        let (during, fraction) = running.unwrap_or((during, None));
         let partial = (self.out.as_ref())
             .map(|o| everygraph_io::partial(o))
             .filter(|p| p.exists())
@@ -704,7 +709,7 @@ impl Stop {
         let stopped = json!({
             "reason": reason.name(),
             "during": during,
-            "fraction": null,
+            "fraction": fraction,
             "kept": if kept { vec![name] } else { Vec::new() },
             "dropped": [during],
             "scratch": null,
@@ -941,6 +946,8 @@ fn kernel_failure(
             Failure::of(message, failure::USAGE).on_existing_file()
         }
         RunError::Threads(e) => failure::threads(&e),
+        // Nothing asks for it: a signal ends the process.
+        RunError::Stopped => failure::internal("The run was stopped."),
         RunError::Refused(r) => refused(&r, op, graph),
         RunError::Kernel(Error::Memory(MemoryError::Budget(refused))) => match plan {
             Some(plan) => failure::overrun(op.name(), limits, &refused, Some((plan, graph)), false),

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use arrow_array::ArrayRef;
@@ -39,7 +40,7 @@ use pyo3::types::PyDict;
 use crate::error::{self, Fail};
 use crate::kernels::{self, CallOptions};
 use crate::operations;
-use crate::run::{Event, run};
+use crate::run::{Event, TICK, run};
 use crate::source::Bytes;
 use crate::table::{NULL, Table};
 
@@ -328,8 +329,8 @@ pub(crate) fn in_memory(bytes: Vec<u8>, budget: Arc<Budget>, limit: u64) -> Resu
 }
 
 /// The session of a graph, lent to one call at a time: a call on another Python thread
-/// waits for it, with the interpreter released, so that each plan counts the raw copy
-/// the session holds.
+/// waits for it, with the interpreter released and asking for signals, so that each plan
+/// counts the raw copy the session holds.
 pub(crate) struct Sessions {
     slot: Mutex<Option<Session>>,
     given: Condvar,
@@ -346,23 +347,26 @@ impl Default for Sessions {
 
 impl Sessions {
     /// The session, once no other call holds it.
-    fn take(&self, py: Python<'_>) -> Lent<'_> {
-        let session = py.detach(|| {
-            let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-            loop {
-                if let Some(session) = slot.take() {
-                    return session;
-                }
-                slot = self
-                    .given
-                    .wait(slot)
-                    .unwrap_or_else(PoisonError::into_inner);
+    ///
+    /// # Errors
+    ///
+    /// The exception of a signal that came while it waited.
+    fn take(&self, py: Python<'_>) -> PyResult<Lent<'_>> {
+        let slot = || self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut session = slot().take();
+        while session.is_none() {
+            session = py.detach(|| {
+                let waited = self.given.wait_timeout_while(slot(), TICK, |s| s.is_none());
+                waited.unwrap_or_else(PoisonError::into_inner).0.take()
+            });
+            if session.is_none() {
+                py.check_signals()?;
             }
-        });
-        Lent {
-            sessions: self,
-            session: Some(session),
         }
+        Ok(Lent {
+            sessions: self,
+            session,
+        })
     }
 }
 
@@ -444,10 +448,19 @@ impl Shared {
         };
         // The call's time starts once no other call holds the graph: the wait is not its
         // own (P-20).
-        let mut session = self.sessions.take(py);
+        let mut session = self.sessions.take(py)?;
         let mut clock = everygraph_io::CallClock::start();
-        let parts = kernels::parts(self, op).map_err(|e| e.into_err(py))?;
-        let plan = kernels::plan(self, op, &parts, &session, asked).map_err(|e| e.into_err(py))?;
+        // The call takes all its plan counts from the process's ledger at once, or is
+        // refused before any work. Other Python threads go on meanwhile: the events of
+        // the pairs are counted from the file, and the admission can wait for written
+        // files to reach the drive.
+        let planned = py.detach(|| {
+            let parts = kernels::parts(self, op)?;
+            let plan = kernels::plan(self, op, &parts, &session, asked)?;
+            let admitted = (!*dry_run).then(|| plan.admit(root(), &mut session));
+            Ok((parts, plan, admitted))
+        });
+        let (parts, plan, admitted) = planned.map_err(|e: error::Failure| e.into_err(py))?;
         let info = PyDict::new(py);
         let mut note = |plan: &planner::Plan| {
             let mut doc = everygraph_host::document::plan(plan);
@@ -463,14 +476,13 @@ impl Shared {
             clock.leave_out(|| on_event.call1(("plan", &document, None::<u64>, 0.0, 0)))?;
             PyResult::Ok(doc)
         };
-        if *dry_run {
+        let Some(admitted) = admitted else {
             note(&plan)?;
             return Ok((None, info));
-        }
-        // The call takes all its plan counts from the process's ledger at once, or is
-        // refused before any work. The `plan` event comes after: it is of the plan that
-        // was admitted or refused, also when another call took memory meanwhile.
-        let grant = match plan.admit(root(), &mut session) {
+        };
+        // The `plan` event comes after the admission: it is of the plan that was admitted
+        // or refused, also when another call took memory meanwhile.
+        let grant = match admitted {
             Ok(grant) => grant,
             Err(refused) => {
                 note(&refused)?;
@@ -487,6 +499,7 @@ impl Shared {
         let plan = grant.plan();
         let budget = grant.budget();
         let last = plan.phases().last().map_or(op.name(), |p| p.name);
+        let stored = AtomicBool::new(false);
         let out = run(
             py,
             NonZeroUsize::MIN,
@@ -504,8 +517,11 @@ impl Shared {
                     (budget, &grant.memory()),
                     (events, &clock),
                 );
-                if out.is_ok() && !plan.kept() {
-                    events.send(Event::End(last, 0));
+                if let Ok((_, unkept)) = &out {
+                    stored.store(plan.stored() && unkept.is_none(), Ordering::Relaxed);
+                    if !plan.kept() {
+                        events.send(Event::End(last, 0));
+                    }
                 }
                 out
             },
@@ -513,6 +529,14 @@ impl Shared {
         let (peak, kept) = (grant.peak(), plan.kept());
         drop(grant);
         drop(session);
+        let out = out.inspect_err(|_| {
+            // A stop asked for while the result was being kept: the package's stop event
+            // and block name what the file now holds (C-3).
+            if stored.load(Ordering::Relaxed) {
+                let kept = (vec![op.name()], None::<String>, 0, None::<String>);
+                let _ = on_event.call_method1("left", kept);
+            }
+        });
         let (out, unkept) = out?.map_err(|e| e.into_err(py))?;
         if let Some(why) = unkept {
             info.set_item("unkept", why)?;

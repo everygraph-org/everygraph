@@ -202,7 +202,8 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         ..prepared.spec(native::canonical(&output).display().to_string())
     };
     stop::handle().map_err(|e| failure::internal(&format!("Cannot handle signals: {e}.")))?;
-    let lines = Lines::new(err.progress(args.common.plain()));
+    // An ingest says each phase it ends, also when it is short.
+    let lines = Lines::new(err.progress(args.common.plain()), true);
     let job = Job::open(&root, &spec, &lines).map_err(|e| match e {
         JobError::Busy(_) => Failure::of(message::busy(), failure::FAILED),
         JobError::Io { path, error } => failure::io("write", &path, &error),
@@ -521,7 +522,8 @@ impl Run<'_> {
         let failure = match e {
             WriteError::Build(BuildError::Stopped) | WriteError::Withdrawn => {
                 let reason = stop::requested().unwrap_or(Reason::Interrupt);
-                let (during, fraction) = self.lines.running().unwrap_or(("checking", None));
+                let (during, fraction) =
+                    crate::progress::running(self.lines.now()).unwrap_or(("checking", None));
                 let left = self.job.stop();
                 let stop = Stop {
                     args: self.args,

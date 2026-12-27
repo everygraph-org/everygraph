@@ -116,6 +116,7 @@ pub(crate) fn report(
 ) {
     let event = Event::Stopped { stopped, written };
     let text = render(&[event], Surface::Command, style, WIDTH);
+    crate::progress::leave();
     let mut err = io::stderr().lock();
     let _ = writeln!(err, "{text}");
     let _ = err.flush();
