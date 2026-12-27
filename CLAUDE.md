@@ -108,10 +108,13 @@ open finding (§ 4). The script runs the gate, merges, writes the record in the 
 - **One fix round,** by the author, resumed with its context: the must-fixes, a red
   `changed`, and the should-fixes on the lane's crates. A should-fix that needs another
   crate, a preview or a decision becomes a box. A nit is fixed if it is small, else it is
-  polish.
+  polish. The round adds nothing beyond the findings: what the author finds is a box too.
 - **The fixes are checked** on their diff only: by the coordinator when no mechanism
-  changed, else by the reviewer that found them. One later review per area reads the
-  merged fixes of memory accounting and the formats together.
+  changed, else by the reviewer that found them. In this check a new must-fix is only a
+  wrong result with nothing said, lost data, a crash or a run that never ends, a broken
+  memory guarantee, or a red gate. Any other finding becomes a box, and the merge goes on.
+  One later review per area reads the merged fixes of memory accounting and the formats
+  together.
 - **Each verdict is a comment** on the pull request. Its first line starts with `Review:`
   and gives the verdict, the model and the number of must-fixes. A finding that becomes a
   box is a line `BOX #N: text`.
