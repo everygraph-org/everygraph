@@ -61,7 +61,7 @@ they need, nine packages and 67 MB, all MIT or Apache-2.0.
 | Run | Browser | Renderer | Where |
 |---|---|---|---|
 | `chromium` | Chrome Headless Shell 161.0.8219.4 | SwiftShader: `--use-angle=swiftshader --enable-unsafe-swiftshader` | gate and hosted |
-| `firefox` | Firefox 162.0.1, headless, with a display from Xvfb | Mesa llvmpipe, chosen by name (`__GLX_VENDOR_LIBRARY_NAME=mesa`, `__EGL_VENDOR_LIBRARY_FILENAMES`, `LIBGL_ALWAYS_SOFTWARE=1`) | gate and hosted |
+| `firefox` | Firefox 162.0.1, headless, with a display from Xvfb | Mesa llvmpipe, chosen by name (`__GLX_VENDOR_LIBRARY_NAME=mesa`, `__EGL_VENDOR_LIBRARY_FILENAMES`, `LIBGL_ALWAYS_SOFTWARE=1`); `webgl.force-enabled` | gate and hosted |
 | no WebGL 2 | both | `--disable-3d-apis`; `webgl.disabled` | with each |
 
 - They are the builds that Playwright 1.66.1 pins: 292 MB and 322 MB unpacked. The flags are
@@ -71,6 +71,11 @@ they need, nine packages and 67 MB, all MIT or Apache-2.0.
   `PATH`, which the hosted runner has, else the one in `xvfb/` beside the browsers, where
   Debian's package is unpacked without root. Only when it finds none is the step skipped with
   its reason, as the 32-bit tests are; the hosted job fails on a skipped step.
+- **Firefox is told to give WebGL without asking** (`webgl.force-enabled`). As it starts, a helper
+  process, `gfxtest`, tells it the renderer. When that fails or takes more than 4 s, Firefox
+  refuses WebGL 2 for as long as it runs (`widget/gtk/GfxInfo.cpp`, `GFX_TEST_TIMEOUT`; the
+  console says "AllowWebgl2:false"). This happened on the hosted runner. The preference leaves
+  that answer out, and the renderer is the same.
 - **Every test runs on a software renderer**, so the decided limits for one (half resolution
   while moving, 600 nodes, no frame when nothing changes) are what a test sees by default. A
   test of the other path sets the renderer's class in the page; it does not need a GPU.
@@ -151,9 +156,12 @@ a `File`. The live engine (#74) is another source with the same three and its ow
   keys, rounds an integer above 2^53, and may build a tree of more than 100 MiB
   (`egmap.md` § 9). This one checks the text in place, and builds a value only when a rule
   asks for it.
-- A size, a place or an id above 2^53 is a rounded number. It is past every file, so it is
-  refused as the exact one is; but the count of tiles that the header gives is only shown, and
-  a tile id just below 2^64 is refused. No tile of a map has one.
+- A size or a place above 2^53 is a rounded number. It is past every file, so it is refused as
+  the exact one is; the count of tiles that the header gives is only shown. The ids of a
+  directory are exact.
+- The version of the section table comes before every other rule of the file, and that of a
+  tile before every other rule of the tile. A map of another format is an error of its own
+  name with the number found, so the page can say it (`egmap.md` § 8).
 - The reader is held to the bounds of `egmap.md` § 9, not to the whole-file check. What a value
   of an array means is not checked: who uses it as an index, a length or a step tests it first.
 
@@ -180,9 +188,11 @@ camera is a uniform. The centre is given in two binary32 parts, so a pan is smoo
 - **A list is for the view, not for a tile.** A disc that lies in four tiles must be drawn
   once, since it is see-through; so entities are joined by id.
 - **The fade is a function of the zoom, not of time.** An entity of `zmin` k goes from 0 at
-  k − ½ to full at k, and a label the same from `z_on`; before `z_off` it goes out between
-  `z_off` − 1 and `z_off` − ½. So at a whole zoom the screen has exactly what the tiles say,
-  and nothing jumps when the tiles change. The GPU computes it.
+  k − ½ to full at k, and a line of a label the same from its `z_on`. When m is the first zoom
+  at which a region has the radius `label_off_px`, its label goes out between m − 1 and m − ½;
+  in the same way the label at the centre gives way to the one at the top, which comes from
+  `z_top` − ½. So at a whole zoom the screen has exactly what the tiles say, and nothing jumps
+  when the tiles change.
 - **The filter** is one value for each instance and a range with soft ends, as a uniform.
 - The 600 nodes of a software renderer are the first by `zmin`, degree, then id; the scene
   returns how many it left out.
@@ -301,7 +311,7 @@ steps with nothing installed but the four packages and the two browsers: Firefox
 there with the runner's Xvfb, and the renderer that it names is llvmpipe. The run took 3
 minutes.
 
-**The reader** as built, with its messages: 32 KB, 13 KB with gzip.
+**The reader** as built, with its messages: 34 KB, 14 KB with gzip.
 
 **Not measured:** the time to make a scene on a full view; frame times; the size of the
 caches; the size of the whole code.
@@ -310,11 +320,8 @@ caches; the size of the whole code.
 
 - #73 writes `links` and changes no other module but the state and a tool. What it needs from
   the renderer is in § 6.
-- The scene needs the depth of each region on the screen, and a tile does not have it. A byte
-  for it comes with the stage of #69 on the content of a tile. Until then the loader reads
-  `regions.parent` on the way up: one more chunk or a few before the first picture.
-- The fixtures of one node, of two nodes and of a grid cut into subdivisions come with the
-  first box of #69.
+- A tile has all that its regions need to be drawn, the depth and the covering region too
+  (ADR 0043). `regions.disc` has the end of a line whose region no loaded tile holds.
 - The nearest whole zoom needs more tiles than the whole zoom below: at most twice as many
   in each direction. The first view of #77 counts them.
 - A browser is a dependency of the gate: 614 MB on the disk, once.
@@ -323,7 +330,7 @@ caches; the size of the whole code.
 
 - *Vite, or a test runner of its own kind*: a server and a plugin system for two files.
 - *Drawing each tile apart, cut at its border*: a ring or a halo is cut where it leaves the
-  tile, and a region that covers a tile is not in it.
+  tile, and of the regions that cover a tile only the deepest is in it.
 - *Lines blended by opacity*: ink adds up where they cross. *Lines painted opaque in the
   colour of their ground*: right in one region, wrong for a line that crosses several tints.
 - *A fade by time*: the same state would give two pictures.

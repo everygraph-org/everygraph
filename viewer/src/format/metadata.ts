@@ -2,7 +2,7 @@
 // What a map says of its data, checked (§ 2.2, § 5.3, § 5.6). A name of a later version is no
 // fault: the reader opens the map and says what it does not know.
 
-import { need } from "./bytes.ts";
+import { need, needFormat, utf8Length } from "./bytes.ts";
 import { hasKey, list, object, scalar, textOf, type Json, type JsonObject, type Scalar } from "./json.ts";
 
 /** A part of the metadata that this reader does not know: its text, to be shown. */
@@ -34,6 +34,9 @@ export type Step =
 /** The elements of the amounts of a measure, by its type. */
 export const AMOUNTS = { uint64: "u64", decimal128: "i128", decimal256: "i256", float64: "f64" } as const;
 
+/** The least and the largest amount, integers without their scale. */
+export type Extent = { readonly least: bigint; readonly most: bigint } | { readonly least: number; readonly most: number };
+
 export interface Measure {
   readonly name: string;
   readonly kind: "pairs" | "events" | "sum";
@@ -41,6 +44,10 @@ export interface Measure {
   readonly scale?: number;
   readonly column?: string;
   readonly digest?: string;
+  /** Over the pairs of regions of `matrix.pairs` and `outer.regions`; null when there is none. */
+  readonly between_regions: Extent | null;
+  /** Over the links; null when there is none. */
+  readonly between_nodes: Extent | null;
 }
 
 /** The elements of the values of a layer, by its type. */
@@ -73,6 +80,8 @@ export interface Metadata {
   readonly zoom: {
     readonly region_px: number; readonly open_px: number; readonly node_px: number; readonly label_off_px: number;
   };
+  /** How many nodes no zoom draws. */
+  readonly undrawn_nodes: number;
   readonly source: {
     readonly graph?: string;
     readonly nodes: bigint;
@@ -128,10 +137,14 @@ const integer: Test<string> = (v) => {
   const digits = matches(/^(?:0|-?[1-9][0-9]{0,19})$/)(v);
   return digits !== undefined && -(1n << 63n) <= BigInt(digits) && BigInt(digits) < 1n << 64n ? digits : undefined;
 };
+/** An integer from −2^255 to 2^255 − 1 as text (§ 2.2). */
+const amount: Test<bigint> = (v) => {
+  const digits = matches(/^(?:0|-?[1-9][0-9]{0,76})$/)(v);
+  return digits !== undefined && BigInt.asIntN(256, BigInt(digits)) === BigInt(digits) ? BigInt(digits) : undefined;
+};
 const legend: Test<string[]> = (v) => {
   const kinds = list(v, string);
-  const size = new TextEncoder();
-  const isKind = (kind: string | undefined): kind is string => kind !== undefined && size.encode(kind).length <= 1024;
+  const isKind = (kind: string | undefined): kind is string => kind !== undefined && utf8Length(kind) <= 1024;
   return kinds !== undefined && kinds.length <= 256 && kinds.every(isKind) && isEachOnce(kinds) ? kinds : undefined;
 };
 
@@ -281,12 +294,26 @@ function readMeasure(c: Context, json: Json): { name: string; kind: string; know
   for (const [key, fits] of [["scale", isDecimal], ["column", isSum], ["digest", isSum]] as const) {
     need(fits || !o.has(key), `metadata: ${what}: ${key} does not go with its type`);
   }
+  const between_regions = readExtent(o, "between_regions", what, type);
+  const between_nodes = readExtent(o, "between_nodes", what, type);
+  need(c.summary === 0 || between_nodes === null, `metadata: ${what}: between_nodes is not null in a summary map`);
   const known: Measure = {
     name, kind, type,
     ...(isSum && { column: get(o, "column", what, string), ...digest(c, o, what) }),
     ...(isDecimal && { scale: get(o, "scale", what, scale) }),
+    between_regions, between_nodes,
   };
   return { name, kind, known };
+}
+
+function readExtent(o: JsonObject, key: string, what: string, type: Measure["type"]): Extent | null {
+  const extent = get(o, key, what, orNull(object));
+  if (extent === null) return null;
+  const ends = <T>(test: Test<T>): { least: T; most: T } =>
+    ({ least: get(extent, "least", `${what}: ${key}`, test), most: get(extent, "most", `${what}: ${key}`, test) });
+  const out = type === "float64" ? ends(number) : ends(amount);
+  need(out.least <= out.most, `metadata: ${what}: ${key}: least is not at most the largest`);
+  return out;
 }
 
 function readLayer(c: Context, name: string, json: Json): Layer | undefined {
@@ -321,7 +348,7 @@ export function readMetadata(json: Json, table: Counts): Metadata {
   const o = object(json);
   need(o !== undefined, "metadata: it is not an object");
   get(o, "format", "it", matches(/^everygraph-egmap$/));
-  get(o, "version", "it", matches(/^1\.[0-9]+$/));
+  needFormat(get(o, "version", "it", matches(/^(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})$/)), "metadata");
   const texts = {
     name: get(o, "name", "it", string),
     description: get(o, "description", "it", string),
@@ -329,6 +356,9 @@ export function readMetadata(json: Json, table: Counts): Metadata {
   };
   const zoom = get(o, "zoom", "it", object);
   const pixels = (key: string): number => get(zoom, key, "zoom", number);
+  const undrawn = Number(get(o, "undrawn_nodes", "it", count));
+  need((table.summary > 0 ? table.nodes : 0) <= undrawn && undrawn <= table.nodes,
+    "metadata: undrawn_nodes is not a count of the map's nodes, or not all of them in a summary map");
   const source = get(o, "source", "it", object);
   const described: JsonObject = o.has("layers") ? get(o, "layers", "it", object) : new Map();
   // Such a key confirms which graph the map is of (§ 2.2). A layer's own name is not one.
@@ -367,6 +397,7 @@ export function readMetadata(json: Json, table: Counts): Metadata {
       region_px: pixels("region_px"), open_px: pixels("open_px"),
       node_px: pixels("node_px"), label_off_px: pixels("label_off_px"),
     },
+    undrawn_nodes: undrawn,
     source: madeFrom,
     measures,
     mainIsKnown: listed[0]?.known !== undefined,

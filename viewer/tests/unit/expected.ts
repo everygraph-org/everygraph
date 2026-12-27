@@ -7,7 +7,8 @@ import { createReadStream, openAsBlob } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { ArrayEntry, Values } from "../../src/format/arrays.ts";
-import type { Metadata, Unknown } from "../../src/format/metadata.ts";
+import { FORMAT } from "../../src/format/bytes.ts";
+import type { Extent, Metadata, Unknown } from "../../src/format/metadata.ts";
 import type { Tile } from "../../src/format/tile.ts";
 
 export const OUT = new URL("../../out/", import.meta.url);
@@ -24,7 +25,7 @@ export interface Items {
   arrays: { [name: string]: Said };
 }
 export type Expected =
-  | ({ map: string; patch?: [offset: bigint, bytes: string]; size?: bigint; error?: string; dump?: { [key: string]: Said } }
+  | ({ map: string; patch?: [offset: bigint, bytes: string]; error?: string; dump?: { [key: string]: Said } }
     & Partial<Items>)
   | { part: "payload" | "tile" | "directory" | "metadata"; map: string; bytes: string; is: Said }
   | { ids: [...Place, id: bigint][] };
@@ -52,14 +53,14 @@ const bits = (floats: Float32Array<ArrayBuffer>): number[] =>
 const rows = (...columns: ArrayLike<Said>[]): Said[] =>
   Array.from(columns[0]!, (_, i) => columns.map((column) => column[i]!));
 
-export function saidTile({ z, x, y, cover, omitted, regions, nodes, labels, strings }: Tile): Said {
+export function saidTile({ z, x, y, cover, regions, nodes, lines, strings }: Tile): Said {
   return {
-    z, x, y, cover, omitted: [omitted.regions, omitted.regionNodes, omitted.nodes],
+    z, x, y, cover,
     regions: rows(regions.id, bits(regions.x), bits(regions.y), bits(regions.r), regions.nodes, regions.kind,
-      regions.colour, regions.zmin),
+      regions.colour, regions.depth, regions.zmin, regions.zTop),
     nodes: rows(nodes.id, nodes.region, bits(nodes.x), bits(nodes.y), bits(nodes.r), nodes.name, nodes.degree,
-      nodes.colour, nodes.zmin),
-    labels: rows(labels.entity, labels.text, labels.zOn, labels.zOff, labels.anchor),
+      nodes.colour, nodes.zmin, nodes.zOn),
+    lines: rows(lines.region, lines.text, lines.zOn),
     strings: [...strings],
   };
 }
@@ -71,9 +72,9 @@ export function saidValues({ element }: ArrayEntry, values: Values): Said {
   return values.map((v) => (element === "i128" ? `${v}` : BigInt.asUintN(256, v).toString(16).padStart(64, "0")));
 }
 
-/** From 2^53 the reader rounds a number of a directory: it is past every file, and no more. */
+/** From 2^53 the reader rounds a place in the file, which is then past every file; an id is exact. */
 export const pastFiles = (rows: readonly (readonly (number | bigint)[])[]): Said =>
-  rows.map((row) => row.map((v) => Math.min(Number(v), 2 ** 53)));
+  rows.map(([id, ...places]) => [id!, ...places.map((v) => Math.min(Number(v), 2 ** 53))]);
 
 /** A value of the metadata as JSON, with what is unknown in its place and nothing `undefined`. */
 function plain(value: unknown): Said {
@@ -85,19 +86,23 @@ function plain(value: unknown): Said {
 }
 
 export function saidMetadata(metadata: Metadata): { [key: string]: Said } {
-  const { name, description, attribution, zoom, source, measures, levels, layers } = metadata;
+  const { name, description, attribution, zoom, undrawn_nodes, source, levels, layers } = metadata;
   const view = source.view?.map((step) => {
     if (!("window" in step)) return step;
     const { from, to } = step.window;
     return { window: { ...step.window, from: from?.toString() ?? null, to: to?.toString() ?? null } };
   });
+  const inText = (extent: Extent | null): unknown =>
+    extent && Object.fromEntries(Object.entries(extent).map(([k, v]) => [k, typeof v === "bigint" ? `${v}` : v]));
+  const measures = metadata.measures.map((measure) =>
+    ({ ...measure, between_regions: inText(measure.between_regions), between_nodes: inText(measure.between_nodes) }));
   return plain({
-    format: "everygraph-egmap", version: "1.0", name, description, attribution, zoom, measures, levels,
+    format: "everygraph-egmap", version: FORMAT, name, description, attribution, zoom, undrawn_nodes, measures, levels,
     source: { ...source, view: view ?? null }, layers,
   }) as { [key: string]: Said };
 }
 
-/** The metadata of a dump without the measures and layers that a reader of 1.0 leaves out. */
+/** The metadata of a dump without the measures and layers that a reader leaves out. */
 export function knownMetadata(said: { [key: string]: Said }, unknown: readonly string[]): { [key: string]: Said } {
   const isKnown = (what: string): boolean => !unknown.some((u) => u.startsWith(`${what}: kind `) || u.startsWith(`${what}: type `));
   return {

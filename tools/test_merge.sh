@@ -33,6 +33,7 @@ cp "$src/tools/merge.sh" "$src/tools/promote.sh" "$src/tools/green_tree.sh" "$sr
 cp "$src/tools/hooks/pre-push" "$src/tools/hooks/commit-msg" tools/hooks/
 cp "$src/tools/assistant_credit.txt" tools/
 printf 'one\ntwo\n' >base.txt
+echo 'base.txt merge=union' >.gitattributes
 git add -A; git commit -q -m base; git push -q origin dev
 for b in a b bad d; do
   git switch -q -c "$b" dev; mkdir -p marker; echo "$b" >"marker/$b"
@@ -75,7 +76,7 @@ expect "the merge worktree is left reset to origin/dev" \
 
 : >"$runs"
 out=$(tools/merge.sh --dry-run --head e f 2>/dev/null || true)
-expect "a pull request that does not apply is left out" "merge: tested e conflict f" "$(last <<<"$out")"
+expect "a pull request that does not apply is left out, also where git alone would unite the lines" "merge: tested e conflict f" "$(last <<<"$out")"
 expect "one gate run when the batch is green" 1 "$(wc -l <"$runs")"
 
 # tools/green_tree.sh: the tree of a green gate run is reused, only with the flags needed.
@@ -276,6 +277,13 @@ git commit -q --amend --no-verify -m "$msg"
 out=$(git push -q origin credit 2>&1 | head -n 1 || true)
 expect "the pre-push hook refuses a commit that credits an assistant" \
   "pre-push: the message of $(git rev-parse HEAD) credits an assistant: take the line out" "$out"
+git switch -q -c rewritten "$first"; echo r >r.txt; git add r.txt; git commit -q -m rewritten
+git push -q --no-verify origin rewritten; pushed=$(git rev-parse HEAD)
+git commit -q --amend -m "rewritten again"
+out=$(git push -q --force-with-lease origin rewritten 2>&1 | head -n 1 || true)
+expect "the pre-push hook refuses a push that drops commits of the remote branch" \
+  "pre-push: this push drops commits of refs/heads/rewritten on the remote: merge them, or push under a new name" "$out"
+expect "and the remote branch stays" "$pushed" "$(git ls-remote origin refs/heads/rewritten | cut -f1)"
 git switch -q dev
 expect "a dry run says where main would move" "promote: main would move $first -> $(git rev-parse dev)" \
   "$(GREEN=$(git rev-parse dev) tools/promote.sh --dry-run)"

@@ -55,7 +55,7 @@ test("chunks that touch are one request, and one that is kept is none", async ({
     const all = (await map.values("adjacency.targets", 0, count)) as Uint32Array;
     const part = (await map.values("adjacency.targets", chunk - 1, chunk + 1)) as Uint32Array;
     return { chunks: Math.ceil(count / chunk), isPart: part[0] === all[chunk - 1] && part[1] === all[chunk] && part.length === 2 };
-  }, `${server.url}/maps/full.egmap`);
+  }, `${server.url}/maps/later.egmap`);
   expect(counts).toEqual({ chunks: 2, isPart: true });
   // Two to open the map, the index of the chunks, then both chunks.
   expect(server.asked).toHaveLength(4);

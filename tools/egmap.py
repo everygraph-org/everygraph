@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""Independent reader of the `.egmap` map file, version 1.0.
+"""Independent reader of the `.egmap` map file, format 0.1.
 
 This reader is written from `docs/spec/egmap.md` (and the public PMTiles v3
 specification) alone, without the Rust code. It shows that a third party can implement
@@ -8,7 +8,7 @@ a reader from the text. It applies every reading rule of the specification and r
 file that breaks one.
 
 Usage:
-    python3 -I tools/egmap.py dump PATH          the whole file as one line of JSON
+    python3 -I tools/egmap.py dump PATH          the whole file, checked (§ 2.4), as one line of JSON
     python3 -I tools/egmap.py tile PATH Z X Y    one tile through the lookup path, or null
 
 A refused file prints {"error": "<message>"} and exits with status 0.
@@ -28,11 +28,14 @@ import zlib
 from bisect import bisect_right
 from fractions import Fraction
 
+VERSION = 0, 1
 CAP = 1 << 20
 LEAST_CHUNK = 1024
 MAX_RANK = 65535
 FIRST = 16384
 MAX_ZOOM = 16
+PAST = MAX_ZOOM + 1  # the zoom of what no zoom of a file shows
+NO_MEMBER = 0xFFFFFFFF  # a place of regions.main without one (§ 5.3)
 U8, U16, U32, U64, F32, I32, I64, F64, TABLE_OF, I128, I256 = range(1, 12)
 WIDTH = {U8: 1, U16: 2, U32: 4, U64: 8, F32: 4, I32: 4, I64: 8, F64: 8, TABLE_OF: 64, I128: 16, I256: 32}
 CODE = {U8: "B", U16: "H", U32: "I", U64: "Q", F32: "I", I32: "i", I64: "q", F64: "Q"}  # floats: their bits
@@ -41,9 +44,9 @@ HEADER = struct.Struct("<7sB11Q6B4iB2i")
 TABLE = struct.Struct("<8sHHIQQQII")
 ENTRY = struct.Struct("<32sB3sIQQQ")
 NAME_CHARS = set(b"abcdefghijklmnopqrstuvwxyz0123456789._-")
-REGION_COLS = "IIIIQBBB"
-NODE_COLS = "IIIIIIQBB"
-LABEL_COLS = "IIBBB"
+REGION_COLS = "IIIIQBBBBB"
+NODE_COLS = "IIIIIIQBBB"
+LINE_COLS = "IIB"
 COMMUNITY, SUBCOMMUNITY, AGGREGATE, OTHER, SUPER, ROOT, GROUP, UNGROUPED = range(8)
 FAMILIES = ("attributes", "layers", "measures", "time")
 AMOUNTS = {"uint64": U64, "decimal128": I128, "decimal256": I256, "float64": F64}
@@ -53,6 +56,7 @@ COLUMN_TYPES = re.compile(
     r"u?int(8|16|32|64)|float(32|64)|bool|dictionary|timestamp\[(s|ms|us|ns)\]|"
     r"fixed_size_binary\[(?P<width>[1-9][0-9]*)\]|"
     r"decimal(?P<bits>128|256)\((?P<digits>[1-9][0-9]*), (?P<scale>0|-?[1-9][0-9]*)\)")
+VERSION_TEXT = re.compile(r"(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})")
 THRESHOLDS = ("region_px", "open_px", "node_px", "label_off_px")
 
 
@@ -63,6 +67,13 @@ class EgmapError(Exception):
 def need(cond, msg):
     if not cond:
         raise EgmapError(msg)
+
+
+def same_version(found, what):
+    """A map of another version is refused as one, and never as a damaged file (§ 8)."""
+    need(found == VERSION, "another version of Everygraph wrote this map: its {} is of format {}.{}, and this "
+         "reader reads {}.{}; build the map again, or open it with the viewer that came with it"
+         .format(what, *found, *VERSION))
 
 
 def pad8(n):
@@ -185,10 +196,10 @@ def covers(x, y, r, z, tx, ty):
 
 
 def placed(x, y, r, z, tx, ty):
-    # § 3.5: meets and does not cover.
+    # § 3.5: meets, by more than a point, and does not cover.
     x0, x1, y0, y1 = bounds(z, tx, ty)
     dx, dy = max(x0 - x, x - x1, 0.0), max(y0 - y, y - y1, 0.0)
-    return dx * dx + dy * dy <= r * r and not covers(x, y, r, z, tx, ty)
+    return dx * dx + dy * dy < r * r and not covers(x, y, r, z, tx, ty)
 
 
 def inside(c, p):
@@ -197,19 +208,23 @@ def inside(c, p):
     return c[2] <= p[2] and a * a + b * b <= d * d
 
 
+def size(r, pixels):
+    """The least zoom at which the radius `r` is `pixels` or more (§ 3.1), or `PAST`."""
+    return next((z for z in range(PAST) if r * 256 * 2 ** z >= pixels), PAST)
+
+
 def decode_tile(payload):
     """Decode an inflated tile payload and apply the rules of § 4.3."""
     p = payload
-    need(len(p) >= 48, "tile: payload shorter than its header")
-    magic, major, _minor, z = struct.unpack_from("<4sHHB", p, 0)
-    need(magic == b"EGMT", "tile: bad magic")
-    need(major == 1, f"tile: later format (version {major})")
+    need(p[:4] == b"EGMT" and len(p) >= 8, "tile: bad magic")
+    same_version(struct.unpack_from("<HH", p, 4), "tile")
+    need(len(p) >= 24, "tile: payload shorter than its header")
+    z = p[8]
     need(not any(p[9:12]), "tile: reserved bytes not zero")
     need(z <= MAX_ZOOM, f"tile: z above {MAX_ZOOM}")
     x, y, cover = struct.unpack_from("<III", p, 12)
     need(x < 1 << z and y < 1 << z, "tile: x or y not below 2^z")
-    omitted = list(struct.unpack_from("<3Q", p, 24))
-    blocks, pos, last = {}, 48, 0
+    blocks, pos, last = {}, 24, 0
     while pos < len(p):
         need(pos + 16 <= len(p), "tile: truncated block header")
         tag, rows, ln = struct.unpack_from("<IIQ", p, pos)
@@ -228,8 +243,8 @@ def decode_tile(payload):
     get = lambda n, spec, what: columns(blocks[n][1], blocks[n][0], spec, what) if n in blocks else []
     regions = get(1, REGION_COLS, "regions")
     nodes = get(2, NODE_COLS, "nodes")
-    labels = get(3, LABEL_COLS, "labels")
-    strings = []
+    lines = get(3, LINE_COLS, "lines")
+    strings, raw = [], []
     if 4 in blocks:
         rows, body = blocks[4]
         head = pad8(4 * rows)
@@ -247,39 +262,45 @@ def decode_tile(payload):
         except UnicodeDecodeError:
             raise EgmapError("strings: not UTF-8") from None
     prev = 0
-    for rid, *geo, nn, kind, colour, zmin in regions:
+    for rid, *geo, nn, kind, colour, depth, zmin, z_top in regions:
         what = f"region {rid}"
         need(rid > prev, "regions: ids do not increase strictly from 1")
         prev = rid
         need(kind != ROOT and colour <= 4, f"{what}: kind or colour out of range")
+        need(depth >= 1, f"{what}: depth is 0")
         need(zmin <= z, f"{what}: zmin above the tile's zoom")
+        need(z_top >= zmin, f"{what}: its label is at the top before it is drawn")
         need(nn >= 1, f"{what}: nodes is 0")
-        need(placed(*disc(geo, what), z, x, y), f"{what}: disc does not meet the tile or covers it")
-    need(cover not in {r[0] for r in regions}, "tile: cover is a region of the tile")
+        at = disc(geo, what)
+        if rid == cover:
+            need(covers(*at, z, x, y), f"{what} is the covering region of a tile that it does not cover")
+        else:
+            need(placed(*at, z, x, y), f"{what} is not a disc placed in the tile")
+    need(not cover or cover in {r[0] for r in regions}, "tile: cover is no region of the tile")
     prev = -1
-    for nid, region, *geo, name, _degree, colour, zmin in nodes:
+    for nid, region, *geo, name, _degree, colour, zmin, z_on in nodes:
         what = f"node {nid}"
         need(nid > prev, "nodes: ids do not increase strictly")
         prev = nid
         need(region >= 1, f"{what}: region is 0")
         need(colour <= 4, f"{what}: colour out of range")
         need(zmin <= z, f"{what}: zmin above the tile's zoom")
+        need(z_on >= zmin, f"{what}: its name is on before it is drawn")
         need(name < len(strings), f"{what}: name is not a string of the tile")
-        need(placed(*disc(geo, what), z, x, y), f"{what}: disc does not meet the tile or covers it")
-    prev = -1
-    for ent, text, z_on, z_off, anchor in labels:
-        need(ent > prev, "labels: entities do not increase strictly")
-        prev = ent
-        nr, ne = len(regions), len(regions) + len(nodes)
-        need(ent < ne or (ent == ne and cover), "label: entity not in the tile, nor a covering region")
-        need(text < len(strings), "label: text is not a string of the tile")
-        # § 4.3 rule 5: no zmin check for the covering region's label.
-        ez = regions[ent][7] if ent < nr else nodes[ent - nr][8] if ent < ne else 0
-        need(ez <= z_on <= z < z_off <= MAX_ZOOM + 1,
-             f"label: zoom interval breaks zmin <= z_on <= z < z_off <= {MAX_ZOOM + 1}")
-        need(anchor <= 1, "label: anchor above 1")
-    return {"z": z, "x": x, "y": y, "cover": cover, "omitted": omitted, "regions": regions, "nodes": nodes,
-            "labels": labels, "strings": strings}
+        need(len(raw[name]) <= 128, f"{what}: a name of more than 128 bytes")
+        need(placed(*disc(geo, what), z, x, y), f"{what} is not a disc placed in the tile")
+    row, on = -1, []
+    for region, line, z_on in lines:
+        need(row <= region < len(regions), "lines: regions decrease, or are not in the tile")
+        on = on + [z_on] if region == row else [z_on]
+        row = region
+        need(len(on) <= 3, "lines: more than three of a region")
+        need(line < len(strings) and len(strings[line]) <= 24,
+             "lines: text is not a string of the tile, or has more than 24 characters")
+        need(regions[region][8] <= on[0] and on == sorted(on) and z_on <= z,
+             "lines: a first zoom is not from the region's zmin to the tile's, or before that of the line above")
+    return {"z": z, "x": x, "y": y, "cover": cover, "regions": regions, "nodes": nodes, "lines": lines,
+            "strings": strings}
 
 
 def strict_json(raw):
@@ -353,6 +374,12 @@ def is_decimal(v):
             and -(1 << 63) <= int(v) < 1 << 64)
 
 
+def is_amount(v):
+    """A decimal string of an amount (§ 2.2)."""
+    return (isinstance(v, str) and re.fullmatch(r"0|-?[1-9][0-9]{0,77}", v) is not None
+            and -(1 << 255) <= int(v) < 1 << 255)
+
+
 def is_name(v):
     return isinstance(v, str) and re.fullmatch(r"[a-z0-9_-]{1,12}", v) is not None
 
@@ -370,7 +397,7 @@ def is_column_type(text):
 
 
 class Metadata:
-    """The metadata, checked (§ 2.2, § 5.3, § 5.6). `said` is what a reader of 1.0
+    """The metadata, checked (§ 2.2, § 5.3, § 5.6). `said` is what this reader
     understands, with the keys that it ignores left out. Of what it does not know, it holds
     what a reader shows: a step, a unit, an origin or a layout whole, a measure or a layer
     by its name; `unknown` lists those names."""
@@ -380,13 +407,16 @@ class Metadata:
         self.summary = table["summary"] > 0
         need(isinstance(meta, dict), "metadata: it is not an object")
         get(meta, "format", "it", lambda v: v == "everygraph-egmap")
-        get(meta, "version", "it",
-            lambda v: isinstance(v, str) and re.fullmatch(r"1\.[0-9]+", v) is not None)
-        said = self.said = {"format": "everygraph-egmap", "version": "1.0"}
+        version = get(meta, "version", "it", lambda v: isinstance(v, str) and VERSION_TEXT.fullmatch(v) is not None)
+        same_version(tuple(int(v) for v in version.split(".")), "metadata")
+        said = self.said = {"format": "everygraph-egmap", "version": version}
         for key in ("name", "description", "attribution"):
             said[key] = get(meta, key, "it", str)
         zoom = get(meta, "zoom", "it", dict)
         said["zoom"] = {k: float(get(zoom, k, "zoom", is_number)) for k in THRESHOLDS}
+        least = table["nodes"] if self.summary else 0
+        said["undrawn_nodes"] = get(meta, "undrawn_nodes", "it",
+                                    lambda v: is_count(v) and least <= v <= table["nodes"])
         source, measures = get(meta, "source", "it", dict), get(meta, "measures", "it", list)
         layers = get(meta, "layers", "it", dict) if "layers" in meta else {}
         if self.summary:
@@ -514,8 +544,23 @@ class Metadata:
                 said["scale"] = get(o, "scale", what, is_scale)
         for key in ("scale", "column", "digest"):
             need(key in allowed or key not in o, f"metadata: {what}: {key} does not go with its type")
+        for key in ("between_regions", "between_nodes"):
+            said[key] = self._extent(o, key, what, amount == "float64")
+        need(not self.summary or said["between_nodes"] is None,
+             f"metadata: {what}: between_nodes is not null in a summary map")
         self.measures[name] = said
         return said
+
+    @staticmethod
+    def _extent(o, key, what, rounded):
+        """The least and the largest amount (§ 5.3), or None."""
+        extent = get(o, key, what, lambda v: v is None or isinstance(v, dict))
+        if extent is None:
+            return None
+        ends = {k: get(extent, k, f"{what}: {key}", is_number if rounded else is_amount) for k in ("least", "most")}
+        number = float if rounded else int
+        need(number(ends["least"]) <= number(ends["most"]), f"metadata: {what}: {key}: least is not at most the largest")
+        return {k: float(v) for k, v in ends.items()} if rounded else ends
 
     def _layer(self, name, o):
         what = f"layer {name}"
@@ -542,49 +587,56 @@ class Metadata:
 
 
 def expected(table, meta, counts):
-    """The arrays that 1.0 knows in this map (§ 5.3, § 5.5, § 5.6): name -> (whether it is
-    required, None when it may not be there; element; count, None for any). `counts` are the
-    lengths of those that are there."""
+    """The arrays that this version knows in this map (§ 5.3, § 5.5, § 5.6): name ->
+    (whether it is required, None when it may not be there; element; count, None for any).
+    `counts` are the lengths of those that are there."""
     n, r, full = table["nodes"], table["regions"], not table["summary"]
     source = meta.said["source"]
+    directed = source["directed"]
+    when = lambda there: True if there else None
+    # The arrays of the nodes, and all the amounts between regions: a full map with nodes
+    # has them, and a summary map those of the amounts that it shows.
+    mapped = when(full and n > 0)
+    between = mapped if full else False
+    pairs, outer = counts.get("matrix.pairs"), counts.get("outer.regions")
+    links, loops = counts.get("adjacency.targets"), counts.get("adjacency.loops")
     out = {"regions.parent": (True, U32, r), "regions.kind": (True, U8, r), "regions.nodes": (True, U64, r),
-           "regions.merged": (True, U32, r), "regions.partner": (True, U32, r),
-           "regions.name.bytes": (False, U8, None), "matrix.pairs": (False, U32, None),
-           "positions": (False, F32, 2 * n), "adjacency.targets": (False, U32, None)}
-
-    def when(there, required):
-        return required if there else None
-    # The arrays that come together: the first is there exactly when the second is.
-    for a, b, rows in (("regions.name.offsets", "regions.name.bytes", r), ("matrix.offsets", "matrix.pairs", r),
-                       ("adjacency.offsets", "adjacency.targets", n)):
-        out[a] = (when(b in counts, True), U64, rows + 1)
-    mapped = when(full and n > 0, True)
-    out.update({"order.map": (mapped, U32, n), "order.inverse": (mapped, U32, n), "regions.first": (mapped, U64, r),
-                "nodes.graph": (when(full and source["view"] is not None, True), U32, n)})
-    links, pairs = counts.get("adjacency.targets"), counts.get("matrix.pairs")
-    out["adjacency.dir"] = (when(links is not None and source["directed"], False), U8, links)
-    for name, m in meta.measures.items():
-        element = AMOUNTS[m["type"]]
-        ways = {True: (".out", ".in"), False: ("",)}
+           "regions.merged": (True, U32, r), "regions.partner": (True, U32, r), "regions.disc": (True, F32, 3 * r),
+           "regions.main": (mapped, U32, 3 * r), "regions.first": (mapped, U64, r),
+           "regions.name.bytes": (False, U8, None),
+           "regions.name.offsets": (when("regions.name.bytes" in counts), U64, r + 1),
+           "order.map": (mapped, U32, n), "order.inverse": (mapped, U32, n),
+           "nodes.graph": (when(full and source["view"] is not None), U32, n),
+           "positions": (mapped, F32, 2 * n),
+           "adjacency.offsets": (mapped, U64, n + 1), "adjacency.targets": (mapped, U32, None),
+           "adjacency.dir": (mapped and when(directed), U8, links),
+           # A map without a loop has no such array, not an empty one.
+           "adjacency.loops": (mapped and False, U32, max(loops or 0, 1)),
+           "matrix.pairs": (between, U32, None), "matrix.offsets": (when(pairs is not None), U64, r + 1),
+           "outer.regions": (between, U32, None), "outer.offsets": (when(outer is not None), U64, r + 1)}
+    for rank, m in enumerate(meta.said["measures"]):
+        name, element = m["name"], AMOUNTS.get(m["type"])
+        if name not in meta.measures:
+            continue
+        # `adjacency.dir` says of `pairs` what its links would.
+        linked = mapped and when(rank == 0 and m["kind"] != "pairs")
         out[f"measures.{name}.internal"] = (True, element, r)
-        for directed in (True, False):
-            here = directed == source["directed"]
-            for way in ways[directed]:
-                out[f"measures.{name}{way or '.external'}"] = (when(here, True), element, r)
-                out[f"measures.{name}.matrix{way}"] = (when(here and pairs is not None, True), element, pairs)
-                linked = here and links is not None and m["kind"] != "pairs"
-                both = linked and any(f"measures.{name}.links{w}" in counts for w in ways[directed])
-                out[f"measures.{name}.links{way}"] = (when(linked, both), element, links)
+        for ways, here in ((("",), when(not directed)), ((".out", ".in"), when(directed))):
+            for way in ways:
+                out[f"measures.{name}{way or '.external'}"] = (here, element, r)
+                out[f"measures.{name}.matrix{way}"] = (here and when(pairs is not None), element, pairs)
+                out[f"measures.{name}.outer{way}"] = (here and when(outer is not None), element, outer)
+                out[f"measures.{name}.links{way}"] = (here and linked, element, links)
     for name, layer in meta.layers.items():
         element, numbers = LAYER_TYPES[layer["type"]], layer["type"] != "category"
         total = F64 if element in (F32, F64) else I256 if element in (I128, I256) else I128
         bins = counts.get(f"layers.{name}.bins") if numbers else len(layer["legend"])
         for array, rule in {
-            "node": (when(full, True), element, n), "valid": (when(full, False), U8, pad8(n) // 8),
-            "region.count": (True, U64, r), "region.sum": (when(numbers, True), total, r),
-            "region.min": (when(numbers, True), element, r), "region.max": (when(numbers, True), element, r),
-            "region.m2": (when(numbers, True), F64, r), "bins": (when(numbers, False), element, None),
-            "hist": (when(bins is not None, True), U64, r * (bins or 0)),
+            "node": (when(full), element, n), "valid": (False if full else None, U8, pad8(n) // 8),
+            "region.count": (True, U64, r), "region.sum": (when(numbers), total, r),
+            "region.min": (when(numbers), element, r), "region.max": (when(numbers), element, r),
+            "region.m2": (when(numbers), F64, r), "bins": (False if numbers else None, element, None),
+            "hist": (when(bins is not None), U64, r * (bins or 0)),
         }.items():
             out[f"layers.{name}.{array}"] = rule
     return out
@@ -623,6 +675,10 @@ class MapFile:
         v = HEADER.unpack_from(first)
         need(v[0] == b"PMTiles", "no PMTiles header")
         need(v[1] == 3, "a PMTiles version other than 3")
+        # The version before any other rule (§ 8): the table follows the root directory.
+        at = 127 + v[3]
+        if first[at:at + 8] == b"EGMAPTBL" and len(first) >= at + 12:
+            same_version(struct.unpack_from("<HH", first, at + 8), "section table")
         root_off, root_len, meta_off, meta_len, leaf_off, leaf_len, data_off, data_len = v[2:10]
         addressed, entries, contents, clustered, icomp, tcomp, ttype, minz, maxz = v[10:19]
         need(root_off == 127, "header: the root directory must start at 127")
@@ -684,9 +740,8 @@ class MapFile:
 
     def _open_table(self, first, t0):
         need(t0 + 48 <= len(first), "the section table does not end within the first 16 KiB")
-        magic, major, _minor, n, nodes, regions, edges, k, res = TABLE.unpack_from(first, t0)
+        magic, _major, _minor, n, nodes, regions, edges, k, res = TABLE.unpack_from(first, t0)
         need(magic == b"EGMAPTBL", "not a map: bad section table magic")
-        need(major == 1, f"section table: later format (version {major})")
         need(res == 0, "section table: reserved bytes not zero")
         need(regions >= 1, "the section table counts no region")
         need(nodes < 1 << 32 and regions < 1 << 32, "section table: more nodes or regions than 32 bits number")
@@ -697,7 +752,7 @@ class MapFile:
 
     def _entries(self, raw, table):
         """The arrays that the section table lists, or the second-level table named `table`
-        (§ 5.1, § 5.4), and the spans of those of an element code that 1.0 does not know."""
+        (§ 5.1, § 5.4), and the spans of those of an element code that this version does not know."""
         arrays, last, skipped = [], b"", []
         for name, el, res3, chunk, count, off, ln in ENTRY.iter_unpack(raw):
             cut = name.find(b"\0") if b"\0" in name else 32
@@ -729,7 +784,7 @@ class MapFile:
         if self.table["summary"]:
             for name in [*here, *skipped]:
                 need(not re.fullmatch(r"(adjacency|search|order)(\..*)?|positions|nodes\.graph|regions\.first|"
-                                      r"measures\.[^.]*\.links(\..*)?|layers\.[^.]*\.(node|valid)", name),
+                                      r"regions\.main|measures\.[^.]*\.links(\..*)?|layers\.[^.]*\.(node|valid)", name),
                      f"a summary map holds the array {name}")
         for name, (required, element, count) in rules.items():
             need(name not in skipped, f"array {name}: an unknown element type")
@@ -826,7 +881,6 @@ class MapFile:
         z, maxz, tb = t["z"], self.header["max_zoom"], self.table
         need(tile_id(z, t["x"], t["y"]) == tid, f"{what} is not stored under its own id")
         need(self.header["min_zoom"] <= z <= maxz, f"{what}: zoom outside the header's zooms")
-        need(all(lab[3] <= maxz + 1 for lab in t["labels"]), f"{what}: a label is drawn past the deepest zoom")
         need(not (tb["summary"] and t["nodes"]), f"{what}: a summary map holds no nodes")
         need(t["cover"] < tb["regions"], f"{what}: a covering region that the map does not have")
         for r in t["regions"]:
@@ -870,7 +924,7 @@ class MapFile:
         need(end == self.header["data"][1], "tile data: tiles do not end at the end of the tile data")
         need(count == self.header["tiles"], "the directory does not account for every tile of the header")
         need((min(zooms, default=0), max(zooms, default=0)) == (self.header["min_zoom"], self.header["max_zoom"]),
-             "header: min and max zoom are not the shallowest and deepest zoom of a tile")
+             "the header's zooms are not the shallowest and the deepest zoom of a tile")
 
 
 def open_map(path):
@@ -896,12 +950,40 @@ def lists(vals, group, values):
     return rows
 
 
+def discs_of(vals):
+    """The disc of each region, from `regions.disc`."""
+    flat = [f32(b, "regions.disc") for b in vals["regions.disc"]]
+    return list(zip(flat[::3], flat[1::3], flat[2::3]))
+
+
+def drawing(m, vals):
+    """For each region, the zoom from which § 3.1 draws it, `PAST` when none does, and the
+    one from which what it holds shows."""
+    par, kind, zoom = vals["regions.parent"], vals["regions.kind"], m.metadata.said["zoom"]
+    first, opened, around = [PAST], [0], [math.inf]
+    for i, (_, _, r) in enumerate(discs_of(vals)[1:], 1):
+        p = par[i]
+        # It fills the drawn region around it, or is an aggregate in one: what it holds is
+        # drawn as if that one held it.
+        if 10 * r > 9 * around[p] or kind[i] == kind[p] == AGGREGATE:
+            first.append(PAST)
+            opened.append(opened[p])
+            around.append(around[p])
+        else:
+            first.append(max(size(r, zoom["region_px"]), opened[p]))
+            opened.append(max(size(r, zoom["open_px"]), first[i]))
+            around.append(r)
+    return first, opened
+
+
 def check_regions(m, vals):
     """The rules of the region table and of the names (§ 5.3, § 3.2). Gives the children of
-    each region and the names."""
+    each region, the depths and the names."""
     nodes, regions, summary = m.table["nodes"], m.table["regions"], m.table["summary"]
+    discs, nested = discs_of(vals), m.metadata.layout == "nested-discs"
     par, kind, nn, merged, partner = (vals["regions." + n] for n in ("parent", "kind", "nodes", "merged", "partner"))
-    need(par[0] == 0 and kind[0] == ROOT and nn[0] == nodes, "region 0 is not the root of all nodes")
+    need(par[0] == 0 and kind[0] == ROOT and nn[0] == nodes and discs[0] == (0.5, 0.5, 0.5),
+         "region 0 is not the root of all nodes")
     depth, children = [0] * regions, [[] for _ in range(regions)]
     for i in range(regions):
         what = f"region {i}"
@@ -915,6 +997,9 @@ def check_regions(m, vals):
             need(kind[i] != SUPER or kind[p] in (SUPER, ROOT), f"{what} is a super region under one that is not")
             need(not children[p] or nn[i - 1] >= nn[i], f"{order}: a sibling before it is smaller")
             children[p].append(i)
+            x, y, r = discs[i]
+            need(0 <= x <= 1 and 0 <= y <= 1 and 0 < r <= 1 and (not nested or inside(discs[i], discs[p])),
+                 f"{what} has no disc in that of its parent")
         need(kind[i] != OTHER or summary, f"{what} is of kind other in a full map")
         # The root's count is the table's `nodes`, which may be 0 (§ 5.3).
         need(nn[i] >= 1 or not i, f"{what} has no node")
@@ -924,19 +1009,20 @@ def check_regions(m, vals):
              f"{what} has a partner that is not its sibling")
     for i in range(regions):
         need(sum(nn[c] for c in children[i]) <= nn[i], f"region {i}: its children have more nodes than it")
+    need(sum(nn[c] for c in children[0]) == nn[0], "the children of the root do not hold every node")
     grouped = GROUP in kind or UNGROUPED in kind
     origin = m.metadata.said["source"]["hierarchy"]["from"]
     need(not (COMMUNITY in kind and (grouped or origin in ("column", "outside"))),
          "regions: communities beside groups, or not from a result")
     if "regions.name.offsets" not in vals:
         need(GROUP not in kind, "regions: a map with groups has no names")
-        return children, [None] * regions
+        return children, depth, [None] * regions
     off, raw = vals["regions.name.offsets"], bytes(vals["regions.name.bytes"])
     need(all(0 <= b - a <= 1024 for a, b in zip(off, off[1:])), "the name of a region is not 0 to 1024 bytes")
     need(off[0] == 0 and off[-1] == len(raw), "regions.name.offsets does not cover the names")
     names = [text(raw[a:b], "a name of a region") for a, b in zip(off, off[1:])]
     # The empty text is the name of a group, and no name of another region (§ 5.3).
-    return children, [name if name or k == GROUP else None for name, k in zip(names, kind)]
+    return children, depth, [name if name or k == GROUP else None for name, k in zip(names, kind)]
 
 
 def check_order(m, vals, children):
@@ -961,119 +1047,237 @@ def check_order(m, vals, children):
     return own
 
 
-def check_nodes(m, vals):
-    """The arrays of nodes and links (§ 5.3)."""
+def check_links(m, vals):
+    """The arrays of nodes and links (§ 5.3). Gives the degree of the node at each map
+    position."""
     nodes, source = m.table["nodes"], m.metadata.said["source"]
-    for b in vals.get("positions", ()):
-        need(0.0 <= f32(b, "positions") <= 1.0, "a position outside the unit square")
     ids = vals.get("nodes.graph", [])
     need(all(a < b for a, b in zip(ids, ids[1:])) and all(v < source["nodes"] for v in ids[-1:]),
          "nodes.graph: not increasing strictly below the graph's nodes")
     if "adjacency.offsets" not in vals:
-        return
+        return []
+    for b in vals["positions"]:
+        need(0.0 <= f32(b, "positions") <= 1.0, "a position outside the unit square")
+    rows = lists(vals, "adjacency", "targets")
     place = {}
-    for u, row in enumerate(lists(vals, "adjacency", "targets")):
+    for u, row in enumerate(rows):
         need(all(v < nodes and v != u for v in row), f"adjacency: row {u} has a neighbour that is no node, or itself")
         for v in row:
             place[u, v] = len(place)
-    need(all((v, u) in place for u, v in place), "adjacency.targets: not symmetric")
+    need(all((v, u) in place for u, v in place), "adjacency.targets is not symmetric")
+    loops = vals.get("adjacency.loops", [])
+    need(all(a < b for a, b in zip(loops, loops[1:])) and all(v < nodes for v in loops),
+         "adjacency.loops does not increase below the nodes")
     # Both ends of a link say the same of it.
-    dirs = vals.get("adjacency.dir")
-    if dirs:
-        need(all(1 <= d <= 3 for d in dirs), "adjacency.dir: a link of no direction")
-        turned = {1: 2, 2: 1, 3: 3}
-        need(all(dirs[i] == turned[dirs[place[v, u]]] for (u, v), i in place.items()),
-             "adjacency.dir: a link has another direction from its two ends")
-    for name in m.metadata.measures:
+    dirs = vals.get("adjacency.dir", [])
+    need(all(1 <= d <= 3 for d in dirs), "adjacency.dir: a link of no direction")
+    turned = {1: 2, 2: 1, 3: 3}
+    need(all(dirs[i] == turned[dirs[place[v, u]]] for (u, v), i in place.items() if dirs),
+         "adjacency.dir: a link has another direction from its two ends")
+    # A link from `u` to a higher `v` counts once: its pairs, 1 or 2.
+    pairs = sum(dirs[i] == 3 if dirs else 0 for (u, v), i in place.items() if u < v) + len(place) // 2
+    need(pairs + len(loops) == m.table["edges"], "the links and the loops are not the pairs of the map")
+    for name, measure in m.metadata.measures.items():
         ways = (".out", ".in") if source["directed"] else ("", "")
         one, other = (vals.get(f"measures.{name}.links{w}") for w in ways)
-        need(one is None or all(one[i] == other[place[v, u]] for (u, v), i in place.items()),
+        if one is None:
+            continue
+        need(all(one[i] == other[place[v, u]] for (u, v), i in place.items()),
              f"measure {name}: a link has other amounts from its two ends")
         # An amount belongs to a pair of the graph, and a pair has an event or more.
-        events = m.metadata.measures[name]["kind"] == "events"
-        for way, amounts in zip((1, 2), (one, other)):
-            if amounts is None or (source["directed"] and dirs is None):
-                continue
-            there = [d & way for d in dirs] if source["directed"] else [1] * len(amounts)
-            need(all(a == 0 for a, t in zip(amounts, there) if not t),
-                 f"measure {name}: a link has an amount of no pair")
-            need(not events or all(a for a, t in zip(amounts, there) if t),
-                 f"measure {name}: a link has a pair of no event")
+        for way, amounts in ((1, one), (2, other)):
+            for i, a in enumerate(amounts):
+                there = dirs[i] & way if dirs else True
+                need(a or measure["kind"] != "events" if there else a == 0,
+                     f"measure {name}: links{ways[way - 1]} has an amount of no pair, or a pair of no event")
+    degrees = [len(row) for row in rows]
+    for p in loops:
+        degrees[p] += 2
+    return degrees
 
 
-def check_measures(m, vals, children):
-    """The amounts add up exactly (§ 5.3)."""
-    nn, full = vals["regions.nodes"], not m.table["summary"]
-    directed = m.metadata.said["source"]["directed"]
-    crossing = ("out", "in") if directed else ("external",)
-    matrix = [None] * len(children)
-    between = ()
-    if "matrix.offsets" in vals:
-        between = ("matrix.out", "matrix.in") if directed else ("matrix",)
-        rows = lists(vals, "matrix", "pairs")
-        for p, row in enumerate(rows):
+def stands_out(d, n, s):
+    """Whether a node of degree `d` stands out among `n` whose degrees add up to `s`: the
+    steps of § 5.3, in their order."""
+    if d * n < s:
+        return False
+    mean = float(s) / float(n)
+    u, t, i = 1.0, 1.0, d + 1
+    while True:
+        t = (t * mean) / i
+        if u + t == u:
+            break
+        u, i = u + t, i + 1
+    w, low, t = (n - 1) * u, 0.0, 1.0
+    for i in range(d, 0, -1):
+        t = (t * i) / mean
+        if low + t > w:
+            return True
+        if low + t == low:
+            return False
+        low += t
+    return False
+
+
+def check_members(vals, degrees):
+    """`regions.main` (§ 5.3): the main members that the degrees give."""
+    for r, first in enumerate(vals.get("regions.first", [])):
+        held = range(first, first + vals["regions.nodes"][r])
+        want = []
+        if held and vals["regions.kind"][r] not in (AGGREGATE, OTHER, UNGROUPED):
+            total = sum(degrees[p] for p in held)
+            best = sorted(held, key=lambda p: (-degrees[p], vals["order.map"][p]))[:3]
+            for p in best:
+                if not (stands_out(degrees[p], len(held), total) and 10 * degrees[p] >= degrees[best[0]]):
+                    break
+                want.append(p)
+        need(vals["regions.main"][3 * r:3 * r + 3] == (want + [NO_MEMBER] * 3)[:3],
+             f"regions.main of region {r} is not what the degrees of its nodes give")
+
+
+def check_rows(vals, children, depth):
+    """The rows that name the regions that pairs join to a region (§ 5.3)."""
+    par = vals["regions.parent"]
+    if "matrix.pairs" in vals:
+        for p, row in enumerate(lists(vals, "matrix", "pairs")):
             need(not row or len(children[p]) <= MAX_RANK, f"matrix: row {p} of a parent of too many children")
             need(all(1 <= e >> 16 < (e & 0xFFFF) <= len(children[p]) for e in row),
                  f"matrix: row {p} has a bad pair")
-        at = vals["matrix.offsets"]
-        matrix = [range(a, b) for a, b in zip(at, at[1:])]
-    by_kind = {}
+    if "outer.regions" in vals:
+        for r, row in enumerate(lists(vals, "outer", "regions")):
+            for g in row:
+                need(g < len(par), f"outer: row {r} names no region")
+                a = r
+                while depth[a] > depth[g]:
+                    a = par[a]
+                need(a not in (r, g) and par[a] == par[g],
+                     f"outer: row {r} names a region that is no sibling of one around it")
+
+
+def check_measures(m, vals, children):
+    """The amounts add up exactly, and the rows name where they go (§ 5.3). Gives of how
+    many regions the rows hold all that crosses their edge, and of how many a part."""
+    nn, par, full = vals["regions.nodes"], vals["regions.parent"], not m.table["summary"]
+    directed = m.metadata.said["source"]["directed"]
+    crossing = ("out", "in") if directed else ("external",)
+    ways = (".out", ".in") if directed else ("",)
+    between, outer = (tuple(rows + w for w in ways if array in vals)
+                      for rows, array in (("matrix", "matrix.pairs"), ("outer", "outer.regions")))
+    # Whether the children of a region hold all its nodes, and whether the rows of a region
+    # can name all that crosses its edge.
+    split = [sum(nn[c] for c in kids) == nn[p] for p, kids in enumerate(children)]
+    held, ranked = [True], [len(children[p]) <= MAX_RANK for p in par]
+    for p in par[1:]:
+        held.append(held[p] and split[p])
+    named = [a and b for a, b in zip(held, ranked)]
+    amounts = {name: {a: [*map(number(AMOUNTS[measure["type"]]), vals[f"measures.{name}.{a}"])]
+                      for a in ("internal", *crossing, *between, *outer)}
+               for name, measure in m.metadata.measures.items()}
+    kinds = {measure["kind"]: amounts[name] for name, measure in m.metadata.measures.items()}
+    if "pairs" in kinds:
+        pairs = kinds["pairs"]
+        need(pairs["internal"][0] == m.table["edges"], "the root does not hold every pair of the map")
+        for array, rows in (("matrix.pairs", between), ("outer.regions", outer)):
+            need(all(map(any, zip(*(pairs[a] for a in rows)))), f"an entry of {array} has no pair")
+        for a, events in kinds.get("events", {}).items():
+            need(all(e >= p for e, p in zip(events, pairs[a])), f"{a}: fewer events than pairs")
     for name, measure in m.metadata.measures.items():
-        amounts = {a: vals[f"measures.{name}.{a}"] for a in ("internal", *crossing, *between)}
-        by_kind[measure["kind"]] = amounts
-        for a in crossing:
-            need(amounts[a][0] == 0, f"measure {name}: something leaves or enters the root ({a})")
-        if measure["type"] == "float64":
+        of, what = amounts[name], f"measure {name}"
+        need(all(of[a][0] == 0 for a in crossing), f"{what}: something leaves or enters the root")
+        if measure["type"] != "float64":
+            counts = measure["kind"] != "sum"
+            check_sums(vals, children, split, of, crossing, between if full else (), counts, what)
+            if full and between:
+                rows = rows_of(vals, children, of, between, outer)
+                check_siblings(vals, children, split, named, rows, [of[a] for a in crossing], counts, what)
+                if name == m.metadata.said["measures"][0]["name"]:
+                    check_partners(vals, children, rows)
+        check_extents(vals, name, measure, [of[a] for a in between], [of[a] for a in outer], ways, what)
+    return [sum(named[1:]), len(named) - 1 - sum(named[1:])] if full and between else [0, 0]
+
+
+def check_sums(vals, children, split, of, crossing, between, counts, what):
+    """The amounts of a region are those of its children together, and what joins these."""
+    inside, twice = of["internal"], 1 if len(crossing) == 2 else 2
+    for p, kids in enumerate(children):
+        if not kids or not (split[p] or counts):
             continue
-        inside, twice = amounts["internal"], 1 if directed else 2
-        for p, kids in enumerate(children):
-            if not kids:
+        sums = [(twice * inside[p] + of[a][p], sum(twice * inside[c] + of[a][c] for c in kids)) for a in crossing]
+        if between and len(kids) <= MAX_RANK:
+            entries = range(*vals["matrix.offsets"][p:p + 2])
+            sums.append((inside[p], sum(inside[c] for c in kids) + sum(of[a][e] for a in between for e in entries)))
+        need(all(a == b if split[p] else a >= b for a, b in sums),
+             f"{what}: the children of region {p} do not add up to it")
+
+
+def rows_of(vals, children, of, between, outer):
+    """For each direction from a region, and each region: what joins it to its siblings, and
+    what joins it to the regions of its outer row, by their ids."""
+    empty = lambda: [{} for _ in children]
+    sides = [(empty(), empty()) for _ in between]
+    for p, kids in enumerate(children):
+        for e in range(*vals["matrix.offsets"][p:p + 2]):
+            pair = vals["matrix.pairs"][e]
+            i, j = kids[(pair >> 16) - 1], kids[(pair & 0xFFFF) - 1]
+            for k, a in enumerate(between):
+                # What leaves the one enters the other.
+                sides[k][0][i][j] = of[a][e]
+                sides[-1 - k][0][j][i] = of[a][e]
+        for e in range(*vals["outer.offsets"][p:p + 2]):
+            for k, a in enumerate(outer):
+                sides[k][1][p][vals["outer.regions"][e]] = of[a][e]
+    return sides
+
+
+def check_siblings(vals, children, split, named, sides, edges, counts, what):
+    """The rows of a region against what crosses its edge, and against the outer rows of
+    its children, region by region."""
+    par = vals["regions.parent"]
+    for (mates, others), edge in zip(sides, edges):
+        for r in range(1, len(par)):
+            total = sum(mates[r].values()) + sum(others[r].values())
+            need(total == edge[r] if named[r] else total <= edge[r] or not counts,
+                 f"{what}: the rows of region {r} are not what crosses its edge")
+    for mates, others in sides:
+        for r, kids in enumerate(children):
+            if not kids or not split[r] or len(children[par[r]]) > MAX_RANK:
                 continue
-            whole = sum(nn[c] for c in kids) == nn[p]
-            if not whole and measure["kind"] == "sum":
-                continue
-            sums = [(twice * inside[p] + amounts[a][p], sum(twice * inside[c] + amounts[a][c] for c in kids))
-                    for a in crossing]
-            if full and matrix[p] is not None and len(kids) <= MAX_RANK:
-                sums.append((inside[p], sum(inside[c] for c in kids)
-                             + sum(amounts[a][e] for a in between for e in matrix[p])))
-            need(all(a == b if whole else a >= b for a, b in sums),
-                 f"measure {name}: the children of region {p} do not add up to it")
-            if full and matrix[p] is not None and len(kids) <= MAX_RANK:
-                # What joins a child to its siblings, by the direction from the child.
-                joined = [{c: 0 for c in kids} for _ in crossing]
-                for e in matrix[p]:
-                    pair = vals["matrix.pairs"][e]
-                    i, j = kids[(pair >> 16) - 1], kids[(pair & 0xFFFF) - 1]
-                    for k, a in enumerate(between):
-                        joined[k][i] += amounts[a][e]
-                        joined[-1 - k][j] += amounts[a][e]
-                for a, sums in zip(crossing, joined):
-                    for c in kids:
-                        edge = amounts[a][c]
-                        need(edge == sums[c] if whole and not p else edge >= sums[c] or measure["kind"] == "sum",
-                             f"measure {name}: what crosses the edge of region {c} is not what the matrix has")
-    main = next(iter(m.metadata.measures.values()), {})
-    if between and full and m.metadata.first_is_known and main["type"] != "float64":
-        amounts = [vals[f"measures.{main['name']}.{a}"] for a in between]
-        for p, kids in enumerate(children):
-            mates = {c: [] for c in kids}
-            for e in matrix[p] if len(kids) <= MAX_RANK else ():
-                pair = vals["matrix.pairs"][e]
-                i, j = kids[(pair >> 16) - 1], kids[(pair & 0xFFFF) - 1]
-                amount = sum(a[e] for a in amounts)
-                mates[i].append((-amount, j))
-                mates[j].append((-amount, i))
-            for c in kids if len(kids) <= MAX_RANK else ():
-                need(vals["regions.partner"][c] == min(mates[c], default=(0, 0))[1],
-                     f"region {c} has another partner than the matrix gives")
-    pairs = by_kind.get("pairs")
-    if pairs is None:
-        return
-    need(pairs["internal"][0] == m.table["edges"], "the root does not hold every pair of the map")
-    need(not between or all(map(any, zip(*(pairs[a] for a in between)))), "an entry of matrix.pairs has no pair")
-    for a, events in by_kind.get("events", {}).items():
-        need(all(e >= p for e, p in zip(events, pairs[a])), f"{a}: fewer events than pairs")
+            sums = {}
+            for c in kids:
+                for g, a in others[c].items():
+                    sums[g] = sums.get(g, 0) + a
+            own = {**mates[r], **others[r]}
+            need(all(own.get(g, 0) == sums.get(g, 0) for g in {*own, *sums}),
+                 f"{what}: the outer rows of the children of region {r} do not add up to its amounts")
+
+
+def check_partners(vals, children, sides):
+    """`regions.partner`: the sibling of the largest amount of the main measure, both
+    directions added, the lowest id of equals. The matrix says it only of the children of a
+    parent of at most 65,535."""
+    for r in (c for kids in children if len(kids) <= MAX_RANK for c in kids):
+        joined = {g: sum(mates[r][g] for mates, _ in sides) for g in sides[0][0][r]}
+        best = min(joined, key=lambda g: (-joined[g], g), default=0)
+        need(vals["regions.partner"][r] == best, f"region {r} has another partner than the matrix gives")
+
+
+def check_extents(vals, name, measure, between, outer, ways, what):
+    """`between_regions` and `between_nodes`: the least and the largest amount."""
+    ends = lambda amounts: {"least": min(amounts), "most": max(amounts)} if amounts else None
+    added = lambda arrays: [sum(entry) for entry in zip(*arrays)]
+    said = {key: measure[key] and {k: v if isinstance(v, float) else int(v) for k, v in measure[key].items()}
+            for key in ("between_regions", "between_nodes")}
+    good = said["between_regions"] == ends(added(between) + added(outer))
+    links = [vals.get(f"measures.{name}.links{w}") for w in ways]
+    targets = vals.get("adjacency.targets", [])
+    if measure["kind"] == "pairs":
+        good &= said["between_nodes"] == ends([1 + (d == 3) for d in vals.get("adjacency.dir", [0] * len(targets))])
+    elif links[0] is not None:
+        read = number(AMOUNTS[measure["type"]])
+        good &= said["between_nodes"] == ends(added([map(read, a) for a in links]))
+    else:
+        good &= (said["between_nodes"] is not None) == bool(targets)
+    need(good, f"{what}: between_regions or between_nodes is not what the arrays give")
 
 
 def number(element):
@@ -1199,59 +1403,71 @@ def check_statistics(m, vals):
                 need(good, f"layer {name}: {key} of region {r} is {has[key]}, and its nodes give {v}")
 
 
-def check_ties(m, tiles, vals, own):
-    """§ 3.6, over the records seen in any tile."""
-    par, kind, nn = vals["regions.parent"], vals["regions.kind"], vals["regions.nodes"]
-    nested = m.metadata.layout == "nested-discs"
-    regs, nods, labs = {}, {}, {}
+def check_tiles(m, tiles, vals, own, depth):
+    """What ties the tiles to the arrays (§ 3.6), but for the degrees of the nodes."""
+    par, kind, nn, discs = vals["regions.parent"], vals["regions.kind"], vals["regions.nodes"], discs_of(vals)
+    nested, zoom = m.metadata.layout == "nested-discs", m.metadata.said["zoom"]
+    first, opened = drawing(m, vals)
+    top = [0]
+    for i, p in enumerate(par[1:], 1):
+        top.append(top[p] or i)
+    colours, regions, nodes = {}, set(), set()
+    late = "{} {} is in no tile of its first zoom, {}".format
+    # The tiles come zoom by zoom: the first of an entity is of its first zoom.
     for t in tiles:
-        s, nr = t["strings"], len(t["regions"])
-        for r in t["regions"]:
-            need(regs.setdefault(r[0], r) == r, f"region {r[0]}: two different records in two tiles")
-        for n in t["nodes"]:
-            rec = n[:5] + [s[n[5]]] + n[6:]
-            need(nods.setdefault(n[0], rec) == rec, f"node {n[0]}: two different records in two tiles")
-        ne = nr + len(t["nodes"])
-        for ent, text, *rest in t["labels"]:
-            key = ("r", t["regions"][ent][0]) if ent < nr else ("n", t["nodes"][ent - nr][0]) if ent < ne \
-                else ("r", t["cover"])
-            rec = [s[text], *rest]
-            need(labs.setdefault(key, rec) == rec, f"label of {key[0]}{key[1]}: two different records in two tiles")
-    for rid, r in regs.items():
-        what = f"region {rid}"
-        need(r[4] == nn[rid] and r[5] == kind[rid], f"{what} has another count or kind in a tile")
-        p = regs.get(par[rid])
-        if p is not None:
-            need(r[6] == p[6], f"{what} disagrees with its parent: its colour")
-            need(r[7] >= p[7], f"{what} disagrees with its parent: its zmin")
-            need(not nested or inside(disc(r[1:4], what), disc(p[1:4], what)),
-                 f"{what} disagrees with its parent: its disc")
-    for nid, n in nods.items():
-        what = f"node {nid}"
-        need(vals["order.inverse"][nid] in own[n[1]], f"{what} is not at a map position of its region")
-        r = regs.get(n[1])
-        if r is not None:
-            need(n[7] == r[6], f"{what} disagrees with its region: its colour")
-            need(not nested or inside(disc(n[2:5], what), disc(r[1:4], what)),
-                 f"{what} disagrees with its region: its disc")
-            need(n[8] >= r[7], f"{what} disagrees with its region: its zmin")
-    for t in tiles:
-        where, c = (t["z"], t["x"], t["y"]), t["cover"]
-        what = "tile {}/{}/{}".format(*where)
-        if not nested:
-            need(not c, f"{what} names a covering region, and the layout is not of nested discs")
-            continue
-        known = lambda rid: rid in regs and covers(*disc(regs[rid][1:4], what), *where)
-        need(not c or c not in regs or known(c), f"{what}: the covering region {c} does not cover the tile")
-        need(not c or c not in regs or regs[c][7] <= t["z"], f"{what}: the covering region {c} is not drawn yet")
-        # Each entity lies under the cover, and no region on the way to it covers the tile
-        # (§ 3.6); a region of the tile starts from its parent, a node from its region.
-        for ent, a in [(f"region {r[0]}", par[r[0]]) for r in t["regions"]] + \
-                      [(f"node {n[0]}", n[1]) for n in t["nodes"]]:
-            while a != c:
-                need(a, f"{what}: {ent} does not lie under the covering region {c}")
-                need(not known(a), f"{what}: region {a}, between {ent} and the covering region {c}, covers the tile")
+        z, c, tile = t["z"], t["cover"], "tile {z}/{x}/{y}".format(**t)
+        for rid, x, y, r, count, k, colour, deep, zmin, _ in t["regions"]:
+            need(disc((x, y, r), f"region {rid}") == discs[rid] and (count, k, deep) == (nn[rid], kind[rid], depth[rid])
+                 and colours.setdefault(top[rid], colour) == colour,
+                 f"region {rid} has another disc, count, kind, depth or colour in a tile")
+            need(not nested or zmin == first[rid], f"region {rid} is not drawn from the zoom of § 3.1")
+            need(rid in regions or zmin == z, late("region", rid, zmin))
+            regions.add(rid)
+        for row, _, _ in t["lines"]:
+            rid = t["regions"][row][0]
+            need(size(discs[rid][2], zoom["label_off_px"]) > z, f"{tile}: region {rid} is too large for its label")
+        for nid, region, x, y, r, _, _, colour, zmin, _ in t["nodes"]:
+            at = disc((x, y, r), f"node {nid}")
+            need(vals["order.inverse"][nid] in own[region] and colours.setdefault(top[region], colour) == colour
+                 and (not nested or inside(at, discs[region])),
+                 f"node {nid} disagrees with its region (map position, colour or disc)")
+            need(not nested or zmin == max(size(at[2], zoom["node_px"]), opened[region]),
+                 f"node {nid} is not drawn from the zoom of § 3.1")
+            need(nid in nodes or zmin == z, late("node", nid, zmin))
+            nodes.add(nid)
+        need(nested or not c, f"{tile} names a covering region, and the layout is not of nested discs")
+        # No drawn region that holds an entity and covers the tile is deeper than its covering
+        # region. Another as deep would overlap that one, which this check does not say.
+        ways = [par[r[0]] for r in t["regions"] if r[0] != c] + [n[1] for n in t["nodes"]]
+        for a in ways if nested else ():
+            while depth[a] > depth[c]:
+                need(first[a] > z or not covers(*discs[a], z, t["x"], t["y"]),
+                     f"{tile}: its covering region is not the deepest one over its entities")
                 a = par[a]
+    for i, z in enumerate(first if nested else ()):
+        need(z == PAST or i in regions, f"region {i} is drawn, and is in no tile")
+    need(m.table["nodes"] - len(nodes) == m.metadata.said["undrawn_nodes"],
+         "undrawn_nodes is not the nodes that no tile has")
+
+
+def check_records(tiles, vals, degrees):
+    """A tile draws a node as the arrays have it, and two tiles have the same record of an
+    entity and the same line of a region (§ 3.6)."""
+    seen = {}
+    same = lambda key, record: need(seen.setdefault(key, record) == record,
+                                    f"{key[0]} {key[1]}: two different records in two tiles")
+    for t in tiles:
+        for nid, _, x, y, _, _, degree, *_ in t["nodes"]:
+            p = vals["order.inverse"][nid]
+            need((x, y) == tuple(vals["positions"][2 * p:2 * p + 2]) and degree == degrees[p],
+                 f"node {nid}: a tile draws a node with another place or degree than the arrays have")
+        for r in t["regions"]:
+            same(("region", r[0]), r)
+        for n in t["nodes"]:
+            same(("node", n[0]), n[:5] + [t["strings"][n[5]]] + n[6:])
+        rows = [row for row, _, _ in t["lines"]]
+        for i, (row, text, z_on) in enumerate(t["lines"]):
+            same(("line of region", t["regions"][row][0], i - rows.index(row)), [t["strings"][text], z_on])
 
 
 def popping(tiles):
@@ -1268,12 +1484,15 @@ def dump(path):
     try:
         tiles = list(m.tiles())
         vals = m.values()
-        children, names = check_regions(m, vals)
+        children, depth, names = check_regions(m, vals)
         own = check_order(m, vals, children)
-        check_nodes(m, vals)
-        check_measures(m, vals, children)
+        check_tiles(m, tiles, vals, own, depth)
+        degrees = check_links(m, vals)
+        check_records(tiles, vals, degrees)
+        check_members(vals, degrees)
+        check_rows(vals, children, depth)
+        rows = check_measures(m, vals, children)
         check_layers(m, vals, children)
-        check_ties(m, tiles, vals, own)
         meta, kinds = m.metadata, sorted({k for k in vals["regions.kind"] if k > UNGROUPED})
         shown = {I128: str, I256: lambda v: f"{v % (1 << 256):064x}"}
         return {"info": m.table, "zooms": [m.header["min_zoom"], m.header["max_zoom"]],
@@ -1284,7 +1503,7 @@ def dump(path):
                              for a in m.arrays.values()],
                 "arrays": {n: [*map(shown[a.element], vals[n])] if a.element in shown else vals[n]
                            for n, a in m.arrays.items()},
-                "tiles": tiles, "popping": popping(tiles)}
+                "tiles": tiles, "popping": popping(tiles), "rows": rows}
     finally:
         m.close()
 

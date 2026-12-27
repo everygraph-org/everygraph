@@ -220,9 +220,9 @@ impl<S: ByteSource> MapReader<S> {
         for (i, r) in (0_u64..).zip(regions.iter()) {
             let n = count.get(i)?;
             let mut good = if full {
-                n == bits.ones(r.first..r.first + r.nodes)
+                n == bits.ones(r.interval())
             } else {
-                n <= r.nodes
+                n <= r.nodes.into()
             };
             if n == 0 {
                 for a in &mut others {
@@ -271,21 +271,18 @@ impl<S: ByteSource> MapReader<S> {
         let (mut above, mut below) = (self.sides(name)?, self.sides(name)?);
         let hist = above.hist.as_ref();
         let bars = hist.map_or(0, |h| h.count() / self.info().regions);
-        let mut child = 1;
-        for (p, r) in (0_u64..).zip(regions.iter()) {
-            let children = child..child + u64::from(r.children);
-            child = children.end;
-            if r.children == 0 {
-                continue;
-            }
-            let whole = r.held == r.nodes;
+        for (p, r) in (0_u64..)
+            .zip(regions.iter())
+            .filter(|(_, r)| r.children > 0)
+        {
+            let whole = r.is_split();
             // Counts of at most the nodes of each: no sum of them wraps.
-            let holds = |all: u64, part: u64| part == all || (part < all && !whole);
+            let holds = |all: u64, part: u64| if whole { part == all } else { part <= all };
             let mut count = 0;
             let mut total = Wide::default();
             let mut ends: Option<(Value, Value)> = None;
             let mut held = [0_u64; MAX_BINS];
-            for c in children {
+            for c in r.children().map(u64::from) {
                 let n = below.count.get(c)?;
                 count += n;
                 if let Some([amount, least, most]) = &mut below.numbers {

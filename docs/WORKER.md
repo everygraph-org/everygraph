@@ -61,7 +61,9 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
 
 - `.env.local` (`.env.local.example` lists it) has the host's paths, cores, memory and
   default limit; the settings give a session `EVERYGRAPH_DATA` and `EVERYGRAPH_SCRATCH`.
-- Datasets are in `$EVERYGRAPH_DATA`; `raw/` is read-only. Scratch goes under
+- Datasets are in `$EVERYGRAPH_DATA`. `raw/` and the graph files are read-only: `run` keeps
+  its result in the graph's file, also with `--out`, and the next run would time that
+  result. To keep one, work on a copy (`cp --no-preserve=mode`). Scratch goes under
   `$EVERYGRAPH_SCRATCH`, never `/tmp` (it is memory), and goes when the task ends. Leave
   nothing else outside the repository's ignored directories.
 - **What loads a graph, and every gate, runs under a hard memory limit:**

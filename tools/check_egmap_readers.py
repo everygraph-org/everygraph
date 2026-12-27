@@ -7,8 +7,7 @@
 """The map file check: the readers agree on what the Rust writer wrote.
 
 `everygraph-map`'s example `egmap_sample` writes the fixtures of its tests
-(`crates/everygraph-map/tests/support/fixtures.rs`). For each map that a reader of 1.0
-opens:
+(`crates/everygraph-map/tests/support/fixtures.rs`). For each map that a reader opens:
 
 1. The independent Python reader (`tools/egmap.py`, written from `docs/spec/egmap.md`
    alone) and the Rust reader dump the whole file: the dumps must be equal, value by
@@ -24,7 +23,7 @@ opens:
 Both readers refuse each map of the fixtures that breaks a rule, each with the words of
 the fixture that name the rule. So they do each damaged copy that this script makes:
 header counts that disagree, a section table of another magic, a cut file, a run length of
-2, a tile block numbered 0, and a tile whose covering region is taken away.
+2, and a tile block numbered 0.
 
 Usage: uv run --script tools/check_egmap_readers.py
 Exit status 0 if the check passes, 1 otherwise.
@@ -226,7 +225,6 @@ def main():
         ("cut-file", "outside the file", data[:-1]),
         ("run-length-of-2", "repeats a tile", with_root(data, run_of_two)),
         ("tile-block-number-0", "block", retile(data, block_zero)),
-        ("tile-without-its-covering-region", "covering region", retile(data, uncovered)),
     ):
         path = maps / f"damaged-{name}.egmap"
         path.write_bytes(damaged)
@@ -293,54 +291,28 @@ def run_of_two(cols):
     cols[1][0] = 2
 
 
-def retile(data, pick):
-    """`data` with one tile's payload changed: `pick(payload)` returns the changed payload
-    of the first tile it accepts, or None. The tile data, with the changed tile, moves to
-    the end of the file."""
+def retile(data, edit):
+    """`data` with the payload of its first tile changed by `edit`. The tile data, with the
+    changed tile, moves to the end of the file."""
     tiles_at, tiles_len = struct.unpack_from("<QQ", data, 56)
-    root_len = struct.unpack_from("<Q", data, 16)[0]
-    raw = gzip.decompress(data[127:127 + root_len])
-    n, p = varint(raw, 0)
-    for _ in range(2 * n):
-        _, p = varint(raw, p)
-    lengths = []
-    for _ in range(n):
-        v, p = varint(raw, p)
-        lengths.append(v)
-    at = 0
-    for k, length in enumerate(lengths):
-        changed = pick(bytearray(gzip.decompress(data[tiles_at + at:tiles_at + at + length])))
-        if changed is not None:
-            break
-        at += length
-    else:
-        raise SystemExit("FAILED: no tile to change in the sample")
-    packed = gzip.compress(bytes(changed), mtime=0)
-    tiles = data[tiles_at:tiles_at + tiles_len]
-    moved = tiles[:at] + packed + tiles[at + length:]
+    packed = b""
 
-    def edit(cols):
-        cols[2][k] = len(packed)
+    def first(cols):
+        nonlocal packed
+        length = cols[2][0]
+        payload = bytearray(gzip.decompress(data[tiles_at:tiles_at + length]))
+        edit(payload)
+        packed = gzip.compress(bytes(payload), mtime=0) + data[tiles_at + length:tiles_at + tiles_len]
+        cols[2][0] += len(packed) - tiles_len
 
-    out = bytearray(with_root(data, edit) + moved)
-    out[56:72] = struct.pack("<QQ", len(data), len(moved))
-    return bytes(out)
+    out = bytearray(with_root(data, first))
+    out[56:72] = struct.pack("<QQ", len(data), len(packed))
+    return bytes(out) + packed
 
 
 def block_zero(payload):
     """The first block numbered 0 (bit 31 kept)."""
-    payload[48:52] = struct.pack("<I", 0x80000000)
-    return payload
-
-
-def uncovered(payload):
-    """A tile with a covering region and no label of it, its cover set to 0."""
-    tile = egmap.decode_tile(bytes(payload))
-    entities = len(tile["regions"]) + len(tile["nodes"])
-    if not tile["cover"] or not entities or any(label[0] == entities for label in tile["labels"]):
-        return None
-    payload[20:24] = bytes(4)
-    return payload
+    payload[24:28] = struct.pack("<I", 0x80000000)
 
 
 if __name__ == "__main__":
