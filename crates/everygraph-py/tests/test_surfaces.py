@@ -261,6 +261,8 @@ TABLES = {
                          {"ids": "int64", "skip_invalid": True, "duplicates": "collapse"}, True),
     "many columns": (",".join(f"c{i}" for i in range(30)) + "\n" + ",".join("1" * 30) + "\n", {}, True),
     "invalid rows": ("a,b,v\n1,2,3\n-1,2,3\n1,2,x\x1b[2J\n1,2\n", {"weight": "v", "ids": "uint64"}, False),
+    "a header alone": ("from,to\n", {}, True),
+    "neighbours of many lengths": ("0 1 2 3\n" + "".join(f"{i} {i + 1}\n" for i in range(12)), {}, False),
     "neighbours": ("0 1 2 3\n1 2\n2 3\n", {}, False),
     "no table": ("".join(f"line {i}, of, a text\n" for i in range(30)), {"weight": 2}, False),
     "a fraction": ("a,b,when\n1,2,1764547200.123\n", {"time": "when"}, False),

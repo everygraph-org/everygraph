@@ -574,6 +574,16 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
              signed integers\n    --skip-invalid          leave it out: the graph has 1 row \
              fewer\n\nNothing was written.\n"
                 .to_owned()),
+        // The column to leave out is the one that is wrong, and rows are left out only of a table
+        // that has others.
+        ("from,to,value,at\n1,2,x,1\n2,3,y,2\n", "--weight value --time at", 3,
+            "  Ways forward:\n    correct those 2 lines, then run the same command again\n    or \
+             leave out --weight value: those rows are then valid edges\n\nNothing was written.\n"
+                .to_owned()),
+        ("from,to,value,at\n1,2,3,x\n2,3,4,2\n", "--weight value --time at", 3,
+            "    or leave out --time at: line 2 is then a valid edge\n    --skip-invalid          \
+             leave it out: the graph has 1 row fewer\n\nNothing was written.\n"
+                .to_owned()),
         ("1 2 3\n2 3 4\n", "--weight 7", 3,
             "error: Cannot read file.csv: it has 3 columns, so there is no column 7.\n\n  Ways \
              forward:\n    give a position from 1 to 3\n\nNothing was written.\n"

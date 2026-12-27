@@ -14,11 +14,11 @@ use everygraph_host::build::Asked;
 use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
 use everygraph_host::render::{Event, Input, MadeReport, Surface, render};
 use everygraph_host::text::{Style, parse_size, typed};
-use everygraph_ingest::build::BuildError;
+use everygraph_ingest::build::{BuildError, Duplicates, SelfLoops};
 use everygraph_ingest::ids::InvalidKeys;
 use everygraph_ingest::text::{
-    Comments, Compression, LeadingZeros, Problem, ProblemKind, Summary, TextError, TextOptions,
-    TimeUnit, Times,
+    Comments, Compression, IdType, LeadingZeros, OnInvalid, Problem, ProblemKind, Summary,
+    TextError, TextOptions, TimeUnit, Times,
 };
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::{Value, json};
@@ -291,9 +291,9 @@ fn visible(line: &str) -> usize {
     n
 }
 
-#[test]
-fn every_rendering_keeps_its_rules() {
-    let input = Input {
+/// A table that is said with every line there is.
+fn input() -> Input {
+    Input {
         name: "transfers.csv".to_owned(),
         bytes: 38_200_000_000,
         rows: (1_830_402_118, false),
@@ -312,7 +312,12 @@ fn every_rendering_keeps_its_rules() {
             ),
             may_be_rows: true,
         },
-    };
+    }
+}
+
+#[test]
+fn every_rendering_keeps_its_rules() {
+    let input = input();
     let plan = json!({
         "operation": "pagerank",
         "graph": {"path": "/data/g.eg", "bytes": 9_300_000_000_u64, "nodes": 41_652_230, "edges": 1_468_365_182},
@@ -469,6 +474,64 @@ fn a_refused_input_has_a_way_forward_that_can_be_typed() {
         ))),
     ] {
         assert!(message::invalid_input(&not_of_the_input, &asked).is_none());
+    }
+}
+
+/// Each option that is not the default, once as the command takes it and once as Python does:
+/// a name is quoted where it needs it, and `03` is a name in Python, which has no such number.
+#[test]
+fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
+    let asked = Asked {
+        path: "a.csv".into(),
+        out: Some("b c.eg".into()),
+        text: TextOptions {
+            source: Some("the \"from\"".to_owned()),
+            target: Some("03".to_owned()),
+            weight: Some("4".to_owned()),
+            time: Some("when".to_owned()),
+            time_unit: Some(TimeUnit::Nanoseconds),
+            ids: IdType::Signed,
+            comments: false,
+            on_invalid: OnInvalid::Skip,
+            ..TextOptions::default()
+        },
+        directed: Some(false),
+        self_loops: SelfLoops::Keep,
+        duplicates: Duplicates::Sum,
+        threads: NonZeroUsize::new(2),
+    };
+    assert_eq!(
+        asked.command(),
+        "everygraph ingest a.csv --source 'the \"from\"' --target 03 --weight 4 --time when \
+         --time-unit ns --undirected --self-loops keep --duplicates sum --ids int64 \
+         --no-comments --skip-invalid --out 'b c.eg'"
+    );
+    assert_eq!(
+        asked.python(),
+        "eg.read(\"a.csv\", source=\"the \\\"from\\\"\", target=\"03\", weight=4, time=\"when\", \
+         time_unit=\"ns\", directed=False, self_loops=\"keep\", duplicates=\"sum\", ids=\"int64\", \
+         comments=False, skip_invalid=True, out=\"b c.eg\")"
+    );
+    let plain = Asked {
+        path: "a.csv".into(),
+        ..Asked::default()
+    };
+    assert_eq!(plain.command(), "everygraph ingest a.csv");
+}
+
+#[test]
+fn a_time_is_said_in_the_unit_that_it_was_read_in() {
+    for (unit, said) in [
+        (TimeUnit::Seconds, "seconds"),
+        (TimeUnit::Milliseconds, "milliseconds"),
+        (TimeUnit::Microseconds, "microseconds"),
+        (TimeUnit::Nanoseconds, "nanoseconds"),
+    ] {
+        let mut input = input();
+        input.columns.push(("when".to_owned(), "time"));
+        input.times = Some(Times::Since1970(unit));
+        let text = render(&[Event::Input(&input)], Surface::Command, Style::PLAIN, 80);
+        assert!(text.contains(&format!("when → time ({said})")), "{text}");
     }
 }
 
