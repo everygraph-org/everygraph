@@ -3,8 +3,8 @@
 #
 # Tests of tools/bound.sh, in a slice of its own with a cap of 300 MiB: a command keeps its
 # status; one above its own limit is ended; and when two pass the cap together, the one
-# without --first is ended, whichever came first. Without a systemd of the user (CI) only
-# the way without a limit is tested.
+# without --first is ended, whichever came first. Without a systemd of the user (a
+# container) only the way without a limit is tested.
 #
 #   tools/test_bound.sh
 set -euo pipefail
@@ -47,19 +47,24 @@ PY
   expect "a command within its limit ends well" 0 "$(status "$bound" 200M python3 -I "$tmp/eat.py" 100 "$tmp/alone")"
   expect "a command above its own limit is ended" 137 "$(status "$bound" 50M python3 -I "$tmp/eat.py" 100 "$tmp/alone")"
   declare -A pid
-  for order in "first lane" "lane first"; do
+  settled() { [ -e "$tmp/$1" ] || ! kill -0 "${pid[$1]}" 2>/dev/null; }  # it holds its memory, or it ended
+  collide() {  # collide ORDER: the statuses of what is first and of the lane
     rm -f "$tmp"/{first,lane}{,.end}
-    for who in $order; do
+    for who in $1; do
       options=(); mib=150; [ "$who" = lane ] || { options=(--first); mib=200; }
       "$bound" "${options[@]}" 1G python3 -I "$tmp/eat.py" $mib "$tmp/$who" 2>/dev/null &
       pid[$who]=$!
-      for _ in $(seq 100); do [ ! -e "$tmp/$who" ] || break; kill -0 "${pid[$who]}" 2>/dev/null || break; sleep 0.05; done
+      for _ in $(seq 100); do ! settled "$who" || break; sleep 0.05; done
     done
-    for _ in $(seq 100); do [ ! -e "$tmp/first" ] || break; sleep 0.05; done
     touch "$tmp/first.end" "$tmp/lane.end"
     first=0 lane=0
     wait "${pid[first]}" || first=$?
     wait "${pid[lane]}" || lane=$?
+  }
+  for order in "first lane" "lane first"; do
+    # Again when the kernel ended both: see the header of bound.sh. A lane that lives on is
+    # an error at once.
+    for _ in $(seq 6); do collide "$order"; [ "$first $lane" = "137 137" ] || break; done
     expect "above the cap the lane is ended, not what is first ($order)" "0 137" "$first $lane"
   done
 fi
