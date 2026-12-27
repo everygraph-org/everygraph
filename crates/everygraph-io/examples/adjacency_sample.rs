@@ -19,7 +19,7 @@ use std::error::Error;
 use std::fs;
 
 use everygraph_core::Memory;
-use everygraph_format::adjacency::lines::{
+use everygraph_format::adjacency::{
     AdjacencyStats, DegreeProfile, InListsCounter, ListCounts, encode,
 };
 

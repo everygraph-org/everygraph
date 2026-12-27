@@ -21,7 +21,7 @@ use everygraph_engine::call;
 use everygraph_engine::hints::{Hint, Hints};
 use everygraph_engine::planner::{self, GraphFacts, Machine, Origin, Request};
 use everygraph_engine::run::{Call, KernelInput, Table, key, run, store};
-use everygraph_format::adjacency::{AdjacencyIndex, DegreeProfile, encode};
+use everygraph_format::adjacency::{DegreeProfile, encode};
 use everygraph_format::container::{Container, Kind, Provenance, ResultKey, Role, Writer};
 use everygraph_format::identity;
 use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings};
@@ -112,8 +112,13 @@ fn graph_file(w: &mut Writer<MemorySource<Vec<u8>>>, (offsets, targets): &(Vec<u
             w.remove(name).unwrap();
         }
     }
-    w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &e.index, None)
-        .unwrap();
+    w.add_section(
+        "adjacency.out.index",
+        Kind::ADJACENCY_INDEX,
+        e.index.as_bytes(),
+        None,
+    )
+    .unwrap();
     w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data, None)
         .unwrap();
     let mut record = Provenance::default();
@@ -180,7 +185,7 @@ fn name(file: &File, op: &Call) -> String {
 /// The `graph` part of the plan document of an operation on the graph `lists`, whose
 /// view has `hints`, checked against the closed schema.
 fn document((offsets, targets): &(Vec<u64>, Vec<u32>), hints: Hints) -> Value {
-    let index = AdjacencyIndex::parse(&encode(offsets, targets).unwrap().index).unwrap();
+    let index = encode(offsets, targets).unwrap().index;
     let graph = GraphFacts {
         hints,
         ..GraphFacts::of(

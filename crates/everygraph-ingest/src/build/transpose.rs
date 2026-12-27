@@ -29,11 +29,11 @@ use everygraph_core::index as to_usize;
 use everygraph_core::{
     ByteSink, ByteSource, Memory, MemoryKind, NodeId, Reservation, Rounding, par,
 };
-use everygraph_format::adjacency::lines::{
-    Adjacency, AdjacencyIndex, BATCH_ENTRIES, BATCH_NODES, Batch, InLists, InListsCounter,
-    index_bytes_bound, list_bytes_bound, window_bytes_bound,
+use everygraph_format::adjacency::{
+    Adjacency, AdjacencyEvents, AdjacencyIndex, BATCH_ENTRIES, BATCH_NODES, Batch, FormatError,
+    InLists, InListsCounter, List, events_section_bytes, index_bytes_bound, list_bytes_bound,
+    window_bytes_bound,
 };
-use everygraph_format::adjacency::{AdjacencyEvents, FormatError, events_section_bytes};
 use everygraph_format::columns::ColumnLayout;
 use everygraph_format::container::{Container, ContainerError, Entry, Writer};
 use everygraph_format::identity;
@@ -408,7 +408,12 @@ impl<'a, R: ByteSource + Sync> Reversed<'a, R> {
                     .decode_nodes(some, usize::MAX, &mut batch)
                     .map_err(|_| FormatError::Invalid("out-adjacency lists that do not decode"))?;
                 debug_assert_eq!(batch.capacity(), reserved, "a decode grew the batch");
-                for (v, list) in batch.iter() {
+                for List {
+                    node: v,
+                    targets: list,
+                    ..
+                } in batch.iter()
+                {
                     let increasing = list.windows(2).all(|w| w[0] < w[1]);
                     if !increasing || list.last().is_some_and(|&t| t >= n) {
                         return Err(FormatError::Invalid(
@@ -1199,7 +1204,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use everygraph_core::{InsufficientBudget, MemorySource, ReadError, WriteError};
-    use everygraph_format::adjacency::lines::ListWriter;
+    use everygraph_format::adjacency::ListWriter;
 
     use super::*;
     use crate::build::layout::Bounds;

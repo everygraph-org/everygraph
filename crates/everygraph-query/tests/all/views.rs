@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use everygraph_core::{Budget, ByteSource, Memory, ReadError};
 use everygraph_engine::planner::{self, ViewForm};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw, Settings, Source, all, ids};
 use everygraph_oracle::rng::SplitMix64;
 use everygraph_query::{ColumnView, Predicate, Scalar, Test, Values, ViewSpec};
@@ -221,7 +221,7 @@ fn check(g: &Graph, ask: &Ask) {
         .collect();
     let csr = Raw::new(&g.offsets, &g.targets).unwrap();
     let encoded = encode(&g.offsets, &g.targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
     check_on(&csr, g, ask, &parents, &expected, &want);
     check_on(&heap, g, ask, &parents, &expected, &want);
@@ -751,7 +751,7 @@ fn a_view_reserves_its_node_state_before_it_reads() {
     let budget = Arc::new(Budget::unlimited());
     let memory = Memory::from(Arc::clone(&budget));
     let encoded = encode(&g.offsets, &g.targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let source = Watched {
         bytes: encoded.data,
         budget: &budget,

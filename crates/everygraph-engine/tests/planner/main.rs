@@ -55,9 +55,9 @@ use everygraph_engine::planner::{
 use everygraph_engine::run::{
     self, Call, Column, FileAdjacency, Output, RunError, Session, Table, execute, execute_then,
 };
+use everygraph_fixtures::encoded;
 use everygraph_format::adjacency::{
-    AdjacencyEvents, AdjacencyIndex, DegreeProfile, Encoded, IndexBuilder, append_record, encode,
-    encode_events, merge,
+    AdjacencyEvents, AdjacencyIndex, DegreeProfile, Encoded, encode, encode_events, merge,
 };
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 use everygraph_format::identity;
@@ -160,7 +160,7 @@ fn graph_file(side: &Side, kept: Option<(&Call, &Table)>) -> File {
     w.add_section(
         "adjacency.out.index",
         Kind::ADJACENCY_INDEX,
-        &side.index_bytes,
+        side.index.as_bytes(),
         None,
     )
     .unwrap();
@@ -195,7 +195,6 @@ fn graph_file(side: &Side, kept: Option<(&Call, &Table)>) -> File {
 struct Side {
     offsets: Vec<u64>,
     targets: Vec<u32>,
-    index_bytes: Vec<u8>,
     index: AdjacencyIndex,
     data: MemorySource<Vec<u8>>,
     map: MmapSource,
@@ -237,8 +236,7 @@ impl Side {
         let path = dir.join(format!("{}-{k}.data", std::process::id()));
         std::fs::write(&path, &encoded.data).unwrap();
         Self {
-            index: AdjacencyIndex::parse(&encoded.index).unwrap(),
-            index_bytes: encoded.index,
+            index: encoded.index,
             data: MemorySource::new(encoded.data),
             map: MmapSource::open(&path).unwrap(),
             part: FileRange::new(
@@ -264,24 +262,11 @@ impl Side {
 /// The lists of `offsets` and `targets`, encoded with the flag of an adjacency that
 /// has a `.events` section, and that section, of `counts` events an entry.
 fn counted(offsets: &[u64], targets: &[u32], counts: &[u64]) -> (Encoded, &'static [u8]) {
-    let nodes = (offsets.len() - 1) as u32;
-    let mut builder = IndexBuilder::new(&Memory::unlimited(), nodes).unwrap();
-    let mut data = Vec::new();
-    for v in 0..nodes as usize {
-        let before = data.len();
-        let list = targets[offsets[v] as usize..offsets[v + 1] as usize]
-            .iter()
-            .copied();
-        let degree = append_record(v as u32, list, &mut data).unwrap();
-        builder.push(degree, (data.len() - before) as u64).unwrap();
-    }
-    let index = builder.finish(true).unwrap().to_vec();
+    let list = |at: &[u64]| targets[at[0] as usize..at[1] as usize].iter().copied();
+    let lists = encoded(offsets.windows(2).map(list), true);
     let total = counts.iter().sum();
     let events = encode_events(targets.len() as u64, total, counts.iter().copied()).unwrap();
-    (
-        Encoded { index, data },
-        Box::leak(events.into_boxed_slice()),
-    )
+    (lists, Box::leak(events.into_boxed_slice()))
 }
 
 /// The events of an adjacency: the section, parsed, and its counts as weights.
@@ -1452,6 +1437,8 @@ fn counted_graph(
         opened: 0,
         inn: in_lists,
         in_size: None,
+        // Not known: the bound of the entries holds.
+        union_growth: u64::MAX,
         hints: everygraph_engine::hints::Hints::default(),
         in_memory: false,
         read_only: false,

@@ -14,7 +14,7 @@
 use std::ops::Range;
 
 use everygraph_core::{Memory, MemoryKind, NodeId, Reservation};
-use everygraph_format::adjacency::lines::{Adjacency, AdjacencyIndex, Batch, encode};
+use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, Batch, encode};
 use everygraph_format::adjacency::{DecodeError, Decoder, ListError};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
 
@@ -75,9 +75,9 @@ fn same<'a>(
     assert_eq!(got, error);
     if error.is_none() {
         assert_eq!(batch.len(), want.clone().count());
-        for ((v, list), want) in batch.iter().zip(want) {
-            let first = &list[..list.len().min(prefix)];
-            assert_eq!(Ok(first), want.as_deref(), "{v:?}");
+        for (list, want) in batch.iter().zip(want) {
+            let first = &list.targets[..list.targets.len().min(prefix)];
+            assert_eq!(Ok(first), want.as_deref(), "{:?}", list.node);
         }
     }
 }
@@ -98,14 +98,14 @@ fn outcomes(
     for (v, list) in (0..nodes).zip(&lists) {
         let own = window(adjacency, data, v..v + 1);
         let got = own.decode_list(NodeId::new(v), &mut batch);
-        same(got.err(), &batch, usize::MAX, std::iter::once(list));
+        assert_eq!(&got.map(|got| got.targets.to_vec()), list, "node {v}");
         assert_eq!(alone(own, prefix)[0], heads[v as usize], "node {v}");
         let degree = index.degree(NodeId::new(v)) as usize;
         if degree > 4 {
             let [whole, own] = [adjacency, own].map(|adjacency| {
                 let to = degree.min(4 + prefix);
                 let got = adjacency.decode_part(NodeId::new(v), (4, v), to, &mut batch);
-                got.map(|()| batch.list(0).to_vec())
+                got.map(<[u32]>::to_vec)
             });
             assert_eq!(own, whole, "node {v}");
             out.push(whole);
@@ -122,11 +122,9 @@ fn outcomes(
         let got = window.decode_nodes(at..end, usize::MAX, &mut batch);
         same(got.err(), &batch, usize::MAX, lists[own.clone()].iter());
         let picked = own.filter(|v| v % 3 != 1);
-        let mut some = picked.clone().map(|v| v as u32).peekable();
-        if some.peek().is_some() {
-            let got = window.decode_picked(&mut some, prefix, usize::MAX, &mut batch);
-            same(got.err(), &batch, prefix, picked.map(|v| &heads[v]));
-        }
+        let some: Vec<_> = picked.clone().map(|v| v as u32).collect();
+        let got = window.decode_picked(&some, prefix, usize::MAX, &mut batch);
+        same(got.err(), &batch, prefix, picked.map(|v| &heads[v]));
         at = end;
     }
     let mut offsets = vec![0; nodes as usize + 1];

@@ -8,7 +8,7 @@
 //! valid section hashes.
 
 use everygraph_core::{Budget, ByteSource, Memory, MemorySource};
-use everygraph_format::adjacency::lines::encode;
+use everygraph_format::adjacency::encode;
 use everygraph_format::columns::{
     Bits, CodeWidth, ColumnSpec, ColumnType, ColumnWriter, Dictionary, SectionNames,
     Values as ColumnValues, write_column,

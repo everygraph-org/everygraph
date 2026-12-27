@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemoryError, MemorySource};
-use everygraph_format::adjacency::lines::AdjacencyIndex;
+use everygraph_format::adjacency::AdjacencyIndex;
 use everygraph_format::container::{
     Container, GraphIdentity, Provenance, ResultKey, Writer, compact,
 };

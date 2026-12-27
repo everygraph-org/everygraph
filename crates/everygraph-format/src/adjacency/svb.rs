@@ -13,13 +13,11 @@
 //! reference: every SIMD decoder in `simd` must return exactly what it returns, for any
 //! input, valid or not.
 
-use std::alloc::Allocator;
-
-use super::lines::Output;
+use super::Output;
 
 /// Bytes the shortest code of `w` takes (1 to 4).
 #[inline]
-pub(crate) fn word_len(w: u32) -> usize {
+pub(super) fn word_len(w: u32) -> usize {
     // The fuzz canary (CONTRIBUTING.md, "Fuzzing"): an off-by-one that codes
     // 0x100 in one byte. Only a build with `--cfg everygraph_canary` has it, and the
     // round trip of the `adjacency` fuzz target must find it.
@@ -38,86 +36,20 @@ pub(crate) fn word_len(w: u32) -> usize {
 /// `zigzag32(x − v)`: the wrapping difference read as an `i32`, so any two ids give a
 /// word, and ids close to `v` a small one.
 #[inline]
-pub(crate) fn first_word(v: u32, x: u32) -> u32 {
+pub(super) fn first_word(v: u32, x: u32) -> u32 {
     let d = x.wrapping_sub(v);
     (d << 1) ^ (0u32.wrapping_sub(d >> 31))
 }
 
 /// Inverse of [`first_word`].
 #[inline]
-pub(crate) fn first_neighbour(v: u32, w: u32) -> u32 {
+pub(super) fn first_neighbour(v: u32, w: u32) -> u32 {
     v.wrapping_add((w >> 1) ^ 0u32.wrapping_sub(w & 1))
-}
-
-/// The words of a record, in order, or the index of the first entry that is not above
-/// its predecessor.
-fn words(v: u32, list: &[u32]) -> impl Iterator<Item = Result<u32, usize>> + '_ {
-    list.iter().enumerate().map(move |(j, &x)| match j {
-        0 => Ok(first_word(v, x)),
-        _ if x > list[j - 1] => Ok(x - list[j - 1] - 1),
-        _ => Err(j),
-    })
-}
-
-/// Byte length of the record of `list` (0 for an empty list), or the index of the first
-/// entry that is not strictly above its predecessor.
-pub(crate) fn record_len(v: u32, list: &[u32]) -> Result<usize, usize> {
-    let mut len = list.len().div_ceil(4);
-    for w in words(v, list) {
-        len += word_len(w?);
-    }
-    Ok(len)
-}
-
-/// Writes the record of `list`, which must be strictly increasing, into `out`, whose
-/// length must be [`record_len`].
-pub(crate) fn write_record(v: u32, list: &[u32], out: &mut [u8]) {
-    let (control, mut data) = out.split_at_mut(list.len().div_ceil(4));
-    control.fill(0);
-    for (j, w) in words(v, list).enumerate() {
-        let w = w.expect("checked by record_len");
-        let len = word_len(w);
-        let code = u8::try_from(len - 1).expect("1 to 4 bytes");
-        control[j / 4] |= code << (2 * (j % 4));
-        let (head, rest) = data.split_at_mut(len);
-        head.copy_from_slice(&w.to_le_bytes()[..len]);
-        data = rest;
-    }
-    debug_assert!(data.is_empty(), "out must be exactly record_len bytes");
-}
-
-/// Appends the record of `list` to `out`, checking that it is strictly increasing as it
-/// goes. Returns `Err(j)` at the first entry `j` that is not above its predecessor; `out`
-/// is then as it was.
-pub(crate) fn append_record<A: Allocator>(
-    v: u32,
-    list: impl ExactSizeIterator<Item = u32>,
-    out: &mut Vec<u8, A>,
-) -> Result<(), usize> {
-    let start = out.len();
-    out.resize(start + list.len().div_ceil(4), 0);
-    let mut prev: Option<u32> = None;
-    for (j, x) in list.enumerate() {
-        let w = match prev {
-            None => first_word(v, x),
-            Some(p) if x > p => x - p - 1,
-            Some(_) => {
-                out.truncate(start);
-                return Err(j);
-            }
-        };
-        prev = Some(x);
-        let len = word_len(w);
-        let code = u8::try_from(len - 1).expect("1 to 4 bytes");
-        out[start + j / 4] |= code << (2 * (j % 4));
-        out.extend_from_slice(&w.to_le_bytes()[..len]);
-    }
-    Ok(())
 }
 
 /// Appends the record of `list`, the list of node `v`, to `out`, or tells the index of the first
 /// entry that is not above the one before it.
-pub(crate) fn append(
+pub(super) fn append(
     v: u32,
     list: impl ExactSizeIterator<Item = u32>,
     out: &mut impl Output,
@@ -152,7 +84,7 @@ pub(crate) fn append(
 }
 
 /// Number of data bytes behind each control byte.
-pub(crate) static GROUP_LEN: [u8; 256] = {
+pub(super) static GROUP_LEN: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut c = 0;
     while c < 256 {
@@ -168,7 +100,7 @@ pub(crate) static GROUP_LEN: [u8; 256] = {
 
 /// The record is not what the index says (too short, or the wrong length).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Corrupt;
+pub(super) struct Corrupt;
 
 /// What every decoder does before its own loop.
 ///
@@ -178,7 +110,7 @@ pub(crate) struct Corrupt;
 /// value before the first word, chosen so that adding `w_0 + 1` to it gives `x_0`.
 /// Unused fields of the last control byte are written as zero and never read.
 #[inline]
-pub(crate) fn prologue(
+pub(super) fn prologue(
     bytes: &[u8],
     v: u32,
     total: usize,
@@ -210,7 +142,7 @@ fn read_word(bytes: &[u8], at: usize, code: u8) -> Result<u32, Corrupt> {
 /// just past the last word read. The SIMD decoders call this for what their loop leaves
 /// over.
 #[inline]
-pub(crate) fn tail(
+pub(super) fn tail(
     bytes: &[u8],
     (from, skip): (usize, usize),
     mut at: usize,
@@ -231,7 +163,7 @@ pub(crate) fn tail(
 /// Where the data of word `from`, a multiple of four, starts in a record of `total`
 /// words: after the control bytes and the data of the groups before it.
 #[inline]
-pub(crate) fn data_start(bytes: &[u8], total: usize, from: usize) -> Result<usize, Corrupt> {
+pub(super) fn data_start(bytes: &[u8], total: usize, from: usize) -> Result<usize, Corrupt> {
     debug_assert!(from.is_multiple_of(4) && from <= total);
     let groups = total.div_ceil(4);
     let control = bytes.get(..groups).ok_or(Corrupt)?;
@@ -249,7 +181,7 @@ pub(crate) fn data_start(bytes: &[u8], total: usize, from: usize) -> Result<usiz
 /// The scalar decoder: the first `k` neighbours of a record of `total` words into
 /// `out[..k]`. Returns the record's byte length when `k == total` (a smaller number,
 /// of no use, otherwise).
-pub(crate) fn decode(
+pub(super) fn decode(
     bytes: &[u8],
     v: u32,
     total: usize,
@@ -264,7 +196,7 @@ pub(crate) fn decode(
 /// The scalar decoder from word `from` on: words `from..k` of a record of `total` words
 /// into `out[..k - from]`, where `prev` is word `from − 1` as decoded and `from` is a
 /// multiple of four with `4 ≤ from < k ≤ total`. Returns as [`decode`].
-pub(crate) fn resume(
+pub(super) fn resume(
     bytes: &[u8],
     total: usize,
     from: usize,
@@ -287,6 +219,12 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    fn record(v: u32, list: &[u32]) -> Vec<u8> {
+        let mut out = Vec::new();
+        append(v, list.iter().copied(), &mut out).unwrap();
+        out
+    }
 
     #[test]
     fn zigzag_of_the_wrapping_difference_covers_every_pair() {
@@ -315,9 +253,7 @@ mod tests {
     #[test]
     fn the_example_of_the_specification() {
         let list = [3, 4, 300];
-        assert_eq!(record_len(5, &list), Ok(5));
-        let mut rec = [0xaa; 5];
-        write_record(5, &list, &mut rec);
+        let rec = record(5, &list);
         assert_eq!(rec, [0x10, 0x03, 0x00, 0x27, 0x01]);
         let mut out = [0; 3];
         assert_eq!(decode(&rec, 5, 3, 3, &mut out), Ok(5));
@@ -338,9 +274,8 @@ mod tests {
         fn records_round_trip(v in any::<u32>(), mut list in proptest::collection::vec(any::<u32>(), 1..40)) {
             list.sort_unstable();
             list.dedup();
-            let len = record_len(v, &list).unwrap();
-            let mut rec = vec![0u8; len];
-            write_record(v, &list, &mut rec);
+            let rec = record(v, &list);
+            let len = rec.len();
             let d = list.len();
             let mut out = vec![0u32; d];
             prop_assert_eq!(decode(&rec, v, d, d, &mut out), Ok(len));
@@ -359,7 +294,7 @@ mod tests {
         #[test]
         fn unsorted_lists_are_refused(v in any::<u32>(), list in proptest::collection::vec(0u32..8, 2..10)) {
             let sorted = list.windows(2).all(|w| w[0] < w[1]);
-            prop_assert_eq!(record_len(v, &list).is_ok(), sorted);
+            prop_assert_eq!(append(v, list.iter().copied(), &mut Vec::new()).is_ok(), sorted);
         }
     }
 }

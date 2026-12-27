@@ -90,9 +90,8 @@ fn write(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         offsets.push(targets.len() as u64);
     }
     let encoded = adjacency::encode(&offsets, &targets)?;
-    let index = AdjacencyIndex::parse(&encoded.index)?;
-    let stats =
-        AdjacencyStats::new(DegreeProfile::of(&index), counts).with_in_lists(in_lists.finish());
+    let degrees = DegreeProfile::of(&encoded.index);
+    let stats = AdjacencyStats::new(degrees, counts, in_lists.finish());
     let private = Kind::new(0x8000_0001).ok_or("kind")?;
 
     let partial = path.with_extension("eg.partial");
@@ -100,7 +99,7 @@ fn write(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     w.add_section(
         "adjacency.out.index",
         Kind::ADJACENCY_INDEX,
-        &encoded.index,
+        encoded.index.as_bytes(),
         None,
     )?;
     w.add_section(
@@ -307,26 +306,25 @@ fn stats_json(file: &Container<FileSource>, base: &str) -> String {
     };
     let (d, l) = (stats.degrees(), stats.lists());
     let in_lists = stats.in_lists();
-    let or_null = |x: Option<u64>| x.map_or_else(|| "null".to_owned(), |x| x.to_string());
     let list = |xs: &[u64]| {
         let xs: Vec<String> = xs.iter().map(u64::to_string).collect();
         format!("[{}]", xs.join(", "))
     };
     format!(
-        "{{\"nodes\": {}, \"entries\": {}, \"max_degree\": {}, \"loops\": {}, \"gap_bits\": {}, \"hubs\": {}, \"hub_lines\": {}, \"range_nodes\": {}, \"lists\": {}, \"bucket_entries\": {}, \"range_entries\": {}, \"in_max_degree\": {}, \"in_data_bytes\": {}}}",
+        "{{\"nodes\": {}, \"entries\": {}, \"max_degree\": {}, \"loops\": {}, \"gap_bits\": {}, \"hubs\": {}, \"hub_groups\": {}, \"range_nodes\": {}, \"lists\": {}, \"bucket_entries\": {}, \"range_entries\": {}, \"in_max_degree\": {}, \"in_data_bytes\": {}}}",
         d.nodes(),
         d.entries(),
         d.max_degree(),
         l.loops,
         l.gap_bits,
         d.hubs(),
-        d.hub_lines(),
+        d.hub_groups(),
         d.range_nodes(),
         list(d.bucket_lists()),
         list(d.bucket_entries()),
         list(d.range_entries()),
-        or_null(in_lists.map(|i| u64::from(i.max_degree))),
-        or_null(in_lists.map(|i| i.data_bytes)),
+        in_lists.max_degree,
+        in_lists.data_bytes,
     )
 }
 

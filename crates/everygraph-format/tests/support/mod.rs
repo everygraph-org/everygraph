@@ -8,8 +8,8 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{ByteSink, ByteSource, Memory, ReadError, WriteError};
+use everygraph_format::adjacency::ListWriter;
 use everygraph_format::adjacency::encode_events;
-use everygraph_format::adjacency::lines::ListWriter;
 use everygraph_format::columns::{ColumnSpec, ColumnType, write_column};
 use everygraph_format::container::{Kind, Provenance, Writer};
 use everygraph_format::identity;

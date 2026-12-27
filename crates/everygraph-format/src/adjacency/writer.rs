@@ -11,7 +11,7 @@ use everygraph_core::{
 
 use super::index::{AdjacencyIndex, BYTES, Item, Start, line, line_count, moved, units_bound};
 use super::short::{LINE, LINE_NODES, LONG, SHORT, append, width_of};
-use crate::adjacency::{EncodeError, svb};
+use super::{EncodeError, svb};
 
 /// What the lines and the table are reserved as while they grow.
 const PURPOSE: &str = "adjacency index being written";
@@ -115,8 +115,10 @@ struct Open {
 /// The most bytes of the short lists of a line.
 const SHORTS: usize = LINE * SHORT * size_of::<u32>();
 
-/// What the two lines that a writer may keep hold: the one that it is in, and its `head`.
-const OPEN_BYTES: u64 = 2 * widen(SHORTS + LINE * size_of::<(u64, u64)>());
+/// What a writer holds beside its lines and its table: the two lines that it may keep, the one that
+/// it is in and its `head`, and itself, as a build in parallel keeps one for each part.
+const OPEN_BYTES: u64 =
+    widen(2 * (SHORTS + LINE * size_of::<(u64, u64)>()) + size_of::<ListWriter>());
 
 impl Open {
     /// An empty line, with room for any lists.
@@ -169,7 +171,7 @@ impl Open {
 ///
 /// ```
 /// use everygraph_core::Memory;
-/// use everygraph_format::adjacency::lines::{Adjacency, ListWriter};
+/// use everygraph_format::adjacency::{Adjacency, ListWriter};
 ///
 /// let mut data = Vec::new();
 /// let mut writer = ListWriter::new(&Memory::unlimited(), 0)?;
@@ -196,7 +198,7 @@ pub struct ListWriter {
     lines: SegVec<[u8; 64]>,
     table: SegVec<[u8; 4]>,
     open: Open,
-    /// Holds `open` and `head`.
+    /// Holds [`OPEN_BYTES`].
     held: Reservation,
 }
 
@@ -232,6 +234,14 @@ impl ListWriter {
         self.lines.try_reserve(line_count(nodes))?;
         self.table
             .try_reserve(to_usize(units_bound(nodes.into(), entries)))
+    }
+
+    /// Makes room for the lines and the table of all `parts`, which come after its lists in order.
+    pub(super) fn reserve_for(&mut self, parts: &[Self]) -> Result<(), MemoryError> {
+        let nodes = parts.last().map_or(0, |last| last.next - self.next);
+        self.lines.try_reserve(line_count(nodes))?;
+        self.table
+            .try_reserve(parts.iter().map(|part| part.table.len()).sum())
     }
 
     /// What a new writer holds after [`reserve`](Self::reserve) with these arguments.

@@ -25,7 +25,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_core::{Budget, Memory, par};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, Encoded, encode};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Raw, Settings, Source};
 use everygraph_kernels::triangles::{directed_clustering, triangles};
 use everygraph_oracle::projection::Projection;
@@ -139,36 +139,23 @@ fn run<S: Source>(source: &S, threads: usize, chunk: u64) -> Got {
 /// entries per chunk).
 const RUNS: [(bool, usize, u64); 2] = [(false, 1, 1 << 16), (true, 16, 64)];
 
-/// `l` encoded in the compressed format.
-struct Encoded {
-    index: Vec<u8>,
-    data: Vec<u8>,
+/// `l` in the compressed format.
+fn encoded(l: &Lists) -> Encoded {
+    encode(&l.offsets, &l.targets).unwrap()
 }
 
-impl Encoded {
-    fn new(l: &Lists) -> Self {
-        let e = encode(&l.offsets, &l.targets).unwrap();
-        Self {
-            index: e.index,
-            data: e.data,
-        }
-    }
-
-    fn with<T>(&self, f: impl FnOnce(&Compressed<'_>) -> T) -> T {
-        let index = AdjacencyIndex::parse(&self.index).unwrap();
-        f(&Compressed::new(
-            Adjacency::new(&index, &self.data).unwrap(),
-        ))
-    }
+/// `f` over the compressed source of `e`.
+fn with<T>(e: &Encoded, f: impl FnOnce(&Compressed<'_>) -> T) -> T {
+    f(&Compressed::new(Adjacency::new(&e.index, &e.data).unwrap()))
 }
 
 /// The kernel at each of [`RUNS`]: both the same.
 fn count(l: &Lists) -> Got {
     let raw = Raw::new(&l.offsets, &l.targets).unwrap();
-    let encoded = Encoded::new(l);
+    let encoded = encoded(l);
     let [first, rest @ ..] = RUNS.map(|(compressed, threads, chunk)| {
         if compressed {
-            encoded.with(|c| run(c, threads, chunk))
+            with(&encoded, |c| run(c, threads, chunk))
         } else {
             run(&raw, threads, chunk)
         }
@@ -353,10 +340,10 @@ proptest! {
             Raw::new(&out.offsets, &out.targets).unwrap(),
             Raw::new(&inn.offsets, &inn.targets).unwrap(),
         );
-        let (eo, ei) = (Encoded::new(&out), Encoded::new(&inn));
+        let (eo, ei) = (encoded(&out), encoded(&inn));
         for (compressed, threads, chunk) in RUNS {
             let got = if compressed {
-                eo.with(|co| ei.with(|ci| directed(co, ci, threads, chunk)))
+                with(&eo, |co| with(&ei, |ci| directed(co, ci, threads, chunk)))
             } else {
                 directed(&ro, &ri, threads, chunk)
             };

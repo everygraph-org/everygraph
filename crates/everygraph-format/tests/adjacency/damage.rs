@@ -4,7 +4,7 @@
 //! panic, and no read outside of the bytes.
 
 use everygraph_core::NodeId;
-use everygraph_format::adjacency::lines::{Adjacency, AdjacencyIndex, Batch};
+use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, Batch};
 use everygraph_format::adjacency::{DecodeError, Decoder, ListError};
 use everygraph_oracle::{ix, to_usize};
 use proptest::prelude::*;
@@ -41,20 +41,17 @@ fn outcomes(adjacency: Adjacency<'_>) -> Vec<Outcome> {
     for v in nodes.clone() {
         let (d, list) = (ix(index.degree(NodeId::new(v))), &lists[ix(v)]);
         let whole = adjacency.decode_list(NodeId::new(v), &mut batch);
-        assert_eq!(&whole.map(|()| batch.list(0).to_vec()), list, "node {v}");
+        assert_eq!(&whole.map(|got| got.targets.to_vec()), list, "node {v}");
         for (from, to) in [(4, 5), (4, 9), (4, d), (8, d)] {
             if from < to && to <= d {
                 let got = adjacency.decode_part(NodeId::new(v), (from, v ^ 0x5bd1), to, &mut batch);
-                out.push(got.map(|()| batch.list(0).to_vec()));
+                out.push(got.map(<[u32]>::to_vec));
             }
         }
         if d > 4 {
             let previous = list.as_ref().map_or(0, |l| l[3]);
             let got = adjacency.decode_part(NodeId::new(v), (4, previous), d, &mut batch);
-            assert_eq!(got.is_ok(), list.is_ok(), "node {v}");
-            if let Ok(list) = list {
-                assert_eq!(batch.list(0), &list[4..], "node {v}");
-            }
+            assert_eq!(got.ok(), list.as_deref().ok().map(|list| &list[4..]), "{v}");
         }
     }
     // Batches from here and there on: the lists alone, or the error of the first that has one.
@@ -62,19 +59,19 @@ fn outcomes(adjacency: Adjacency<'_>) -> Vec<Outcome> {
     for from in nodes.clone().step_by(if MIRI { 30 } else { 5 }) {
         let got = adjacency.decode_nodes(from..nodes.end, usize::MAX, &mut batch);
         assert_eq!(got.err(), first_error(from));
-        for (v, list) in batch.iter() {
-            assert_eq!(Ok(list.to_vec()), lists[v.index()]);
+        for list in batch.iter() {
+            assert_eq!(Ok(list.targets.to_vec()), lists[list.node.index()]);
         }
     }
     let prefixes: &[usize] = if MIRI { &[6] } else { &[1, 4, 6, 17] };
     for &prefix in prefixes {
         let heads = alone(adjacency, prefix);
-        let mut some = nodes.clone().peekable();
-        let got = adjacency.decode_picked(&mut some, prefix, usize::MAX, &mut batch);
+        let some: Vec<_> = nodes.clone().collect();
+        let got = adjacency.decode_picked(&some, prefix, usize::MAX, &mut batch);
         assert_eq!(got.err(), heads.iter().find_map(|list| list.clone().err()));
-        for (v, list) in batch.iter() {
-            let kept = &list[..prefix.min(list.len())];
-            assert_eq!(Ok(kept.to_vec()), heads[v.index()]);
+        for list in batch.iter() {
+            let kept = &list.targets[..prefix.min(list.targets.len())];
+            assert_eq!(Ok(kept.to_vec()), heads[list.node.index()]);
         }
         out.extend(heads);
     }

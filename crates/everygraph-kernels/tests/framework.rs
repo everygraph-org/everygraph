@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use everygraph_core::{Budget, Memory, MemorySource, par};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_kernels::edge_map::{
     Compressed, EdgeMap, Error, FRONTIER_GRAIN, Node, NodeList, PREFIX, RUN_ENTRIES, Raw, Reduce,
     Settings, Source, Traversal, Traversed, all, ids,
@@ -43,7 +43,7 @@ fn graph(n: u32, seed: u64, sparse: bool) -> (Vec<u64>, Vec<u32>) {
         };
         // Four hubs in a row: their frontier group is more than one run.
         let d = if (n / 2..n / 2 + 4).contains(&v) {
-            u64::from(n.min(20_000)) * 3 / 4
+            u64::from(n.min(32_000)) * 3 / 4
         } else {
             d
         };
@@ -671,7 +671,7 @@ fn an_alternating_scan_reports_the_first_corrupt_list_in_node_order() {
         offsets.push(targets.len() as u64);
     }
     let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
     let settings = Settings {
         chunk_entries: 64,

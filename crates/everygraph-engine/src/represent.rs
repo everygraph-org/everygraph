@@ -28,16 +28,15 @@
 //! lists for each call (`crate::weights`), and are not declared here.
 
 use std::fmt;
-use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use everygraph_core::{
-    AccessHint, MAX_SEGMENT_BYTES, Memory, MemoryError, MemoryKind, NodeArray, NodeId, Reservation,
-    par,
+    AccessHint, MAX_SEGMENT_BYTES, Memory, MemoryError, MemoryKind, NodeArray, Reservation, index,
+    par, usize_of, widen,
 };
 use everygraph_format::adjacency::{
-    Adjacency, AdjacencyIndex, BLOCK_ENTRIES, BLOCK_NODES, Batch, EncodeError, ListError, SLACK,
-    encode, index_bytes_bound, merge, record_bytes, union_degrees,
+    self, Adjacency, BATCH_ENTRIES, BATCH_NODES, Batch, EncodeError, List, ListError, SLACK,
+    encode_within, encoder_bytes, index_bytes_bound, list_bytes_bound, merge, merge_bytes_bound,
+    union_degrees,
 };
 use everygraph_kernels::edge_map::{Error, Raw, one_segment, one_segment_mut};
 use everygraph_kernels::operation::{self, BuiltValue, Needs, Representation, Usage};
@@ -197,7 +196,7 @@ pub const DERIVED: [Derived; 4] = [
             reused_by: "calls",
             advice: None,
             build: Builder::Lists(in_lists_work, |out, _, memory| {
-                Ok(encoded(transpose(out, memory)?))
+                Ok(built(transpose(out, memory)?))
             }),
         }),
     },
@@ -218,7 +217,7 @@ pub const DERIVED: [Derived; 4] = [
                 let inn = from
                     .first()
                     .ok_or(Error::Invalid("a projection without in-lists"))?;
-                Ok(encoded(project(out, inn, memory)?))
+                Ok(built(project(out, inn, memory)?))
             }),
         }),
     },
@@ -279,16 +278,14 @@ pub(crate) fn kept(rep: Representation) -> Kept {
 }
 
 /// An encoded adjacency, as a session keeps it.
-fn encoded(e: Encoded) -> BuiltValue {
+fn built(e: Encoded) -> BuiltValue {
     let held = e.held();
     (Box::new(e), held)
 }
 
-/// Nodes per task of a merge and of the union degrees (`adjacency/merge.rs`, `GRAIN`).
+/// Nodes per task of the union degrees (`adjacency/merge.rs`, `GRAIN`), and no more than a task of
+/// a merge has.
 pub(crate) const MERGE_GRAIN: u64 = 1 << 12;
-
-/// Nodes per task of the count of the in-lists' record bytes.
-const RECORDS: NonZeroUsize = NonZeroUsize::new(1 << 14).unwrap();
 
 /// The offsets and targets of the copy (`edge_map::Raw`). A part of the targets ends at a
 /// list, so two parts in a row hold more than `PART_ENTRIES` entries: with the offsets
@@ -308,14 +305,12 @@ fn raw_work(g: &GraphFacts, _: usize) -> Work {
 
 /// The in-lists a file does not hold, before they are built: their size as the graph's
 /// statistics count it ([`GraphFacts::in_size`]); where they do not, no list longer than the
-/// graph's nodes or entries, and records of at most
-/// [`record_bound`](everygraph_format::adjacency::record_bound) bytes, `⌈d/4⌉ + 4d` for
-/// a list of `d` entries.
+/// graph's nodes or entries, and the most bytes that lists of so many entries take.
 #[must_use]
 pub fn in_lists_bound(g: &GraphFacts) -> InLists {
     let n = u64::from(g.nodes);
     g.in_size.unwrap_or(InLists {
-        data_bytes: 4 * g.entries + g.entries.div_ceil(4) + n,
+        data_bytes: list_bytes_bound(g.entries),
         max_degree: u32::try_from(g.entries.min(n)).unwrap_or(u32::MAX),
     })
 }
@@ -326,27 +321,20 @@ fn in_lists(g: &GraphFacts) -> InLists {
 }
 
 /// Its arrays first: the offsets (8 per node) and targets (4 per entry) of the transposed
-/// lists, and the out-lists of one index block, decoded at a time into a batch with the
-/// decoders' slack and the ends of each list (a block holds at most `BLOCK_ENTRIES`
-/// entries or one list, and at most `BLOCK_NODES` nodes, and no more than the graph).
-/// Then, the batch freed, their encoding: the records' lengths (8 per node), the data
-/// part and the index. Then the data part and the index, parsed beside its bytes
-/// ([`parsed`]).
-fn in_lists_work(g: &GraphFacts, _: usize) -> Work {
+/// lists, and a batch of the out-lists at a time ([`batch_of`]). Then, the batch freed, their
+/// encoding: the index and the data part, which are all that stays.
+fn in_lists_work(g: &GraphFacts, threads: usize) -> Work {
     let (n, inn) = (u64::from(g.nodes), in_lists(g));
-    let index = index_bytes_bound(n, g.entries, inn.data_bytes).unwrap_or(u64::MAX);
     let arrays = 8 * (n + 1) + 4 * g.entries;
-    let entries = u64::from(g.max_degree).max(BLOCK_ENTRIES).min(g.entries) + SLACK as u64;
-    let lists = n.min(BLOCK_NODES as u64);
-    let block = Batch::bytes_for(1, 0) as u64 * entries + Batch::bytes_for(0, 1) as u64 * lists;
-    let encoding = (arrays + 8 * (n + 1) + inn.data_bytes).saturating_add(index);
-    let held = inn.data_bytes.saturating_add(index.saturating_mul(3));
+    let (entries, lists) = batch_of(g.nodes, g.entries, g.max_degree);
+    let batch = entries.saturating_mul(4) + widen(Batch::bytes_for(0, lists));
+    let encoding = encoder_bytes(g.nodes, g.entries, inn.data_bytes, threads);
     Work {
-        held,
-        peak: (arrays + block).max(encoding).max(held),
+        held: encoded_bytes(g.nodes, g.entries, inn.data_bytes),
+        peak: arrays.saturating_add(batch.max(encoding)),
         exact: false,
         held_arrays: 0,
-        // The offsets, the targets and a block's lists.
+        // The offsets, the targets and the lists of a batch.
         arrays: 3,
         // It decodes the out-lists twice: it counts, then it fills.
         bytes_read: 2 * g.data_bytes,
@@ -354,19 +342,28 @@ fn in_lists_work(g: &GraphFacts, _: usize) -> Work {
     }
 }
 
-/// A list of the projection holds at most the entries of the node's two lists, so at
-/// most their entries and their longest lists together. A record codes its first entry
-/// from the node and each other entry as a gap from the one before it
-/// (`docs/spec/eg-adjacency.md` § 1). In the union every entry keeps a gap no longer than
-/// in its own list, but one: the first entry of the list that starts later becomes a gap
-/// from an entry of the other list, at most 4 bytes where it took at least 1. So the
-/// projection's data is at most both data parts and 3 bytes a node.
+/// The room of the batch that [`transpose`] decodes a graph of these counts with: entries and
+/// lists.
+fn batch_of(nodes: u32, entries: u64, max_degree: u32) -> (u64, usize) {
+    let most = BATCH_ENTRIES.max(max_degree.into()).min(entries);
+    (most + widen(SLACK), usize_of(nodes.min(BATCH_NODES)))
+}
+
+/// The most bytes that the encoded lists of `nodes` nodes with `entries` entries hold, their data
+/// part being of `data_bytes` bytes.
+fn encoded_bytes(nodes: u32, entries: u64, data_bytes: u64) -> u64 {
+    index_bytes_bound(nodes.into(), entries).saturating_add(data_bytes)
+}
+
+/// A list of the projection holds at most the entries of the node's two lists, so at most their
+/// entries and their longest lists together. Its data are within [`merge_bytes_bound`].
 #[must_use]
 fn projection_graph(g: &GraphFacts) -> GraphFacts {
-    let (n, inn) = (u64::from(g.nodes), in_lists(g));
+    let inn = in_lists(g);
+    let (entries, data_bytes) = (2 * g.entries, g.data_bytes + inn.data_bytes);
     GraphFacts {
-        entries: 2 * g.entries,
-        data_bytes: g.data_bytes + inn.data_bytes + 3 * n,
+        entries,
+        data_bytes: merge_bytes_bound(g.nodes, entries, data_bytes, g.union_growth),
         max_degree: g.max_degree.saturating_add(inn.max_degree),
         directed: false,
         kept: false,
@@ -378,18 +375,13 @@ fn projection_graph(g: &GraphFacts) -> GraphFacts {
     }
 }
 
-/// The entry and byte offsets (16 per node), the data, the index while it is built, and
-/// a task's three lists on each thread; then the data, the index, and its parse beside
-/// it ([`project`]), which holds more than the merge where the index is most of it.
+/// What the encoder of the merged lists holds, and a task's three lists on each thread; then the
+/// data and the index.
 fn projection_work(g: &GraphFacts, threads: usize) -> Work {
-    let n = u64::from(g.nodes);
     let both = projection_graph(g);
-    let index = index_bytes_bound(n, both.entries, both.data_bytes).unwrap_or(u64::MAX);
-    let merging = merging(n, &both, union_buffers(g, threads));
-    let held = both.data_bytes.saturating_add(index.saturating_mul(3));
     Work {
-        held,
-        peak: merging.max(held),
+        held: encoded_bytes(g.nodes, both.entries, both.data_bytes),
+        peak: merging(g, (both.entries, both.data_bytes), threads),
         exact: false,
         held_arrays: 0,
         arrays: 0,
@@ -399,12 +391,10 @@ fn projection_work(g: &GraphFacts, threads: usize) -> Work {
     }
 }
 
-/// What a merge of `n` nodes into lists of the counts of `both` holds while it writes
-/// them, its tasks holding `buffers`: the entry and byte offsets (8 + 8 per node and one
-/// more), the data and the index's room (`adjacency/merge.rs`).
-fn merging(n: u64, both: &GraphFacts, buffers: u64) -> u64 {
-    let index = index_bytes_bound(n, both.entries, both.data_bytes).unwrap_or(u64::MAX);
-    (16 * (n + 1) + both.data_bytes + buffers).saturating_add(index)
+/// What the merge of the lists of `g` holds, at most, into lists of `entries` entries and
+/// `data_bytes` bytes of data.
+fn merging(g: &GraphFacts, (entries, data_bytes): (u64, u64), threads: usize) -> u64 {
+    encoder_bytes(g.nodes, entries, data_bytes, threads).saturating_add(union_buffers(g, threads))
 }
 
 /// A task's lists on each thread, while [`projection_degrees`] counts; its column is
@@ -439,12 +429,11 @@ pub(crate) fn transposable(g: &GraphFacts) -> bool {
         && g.entries.saturating_mul(4) <= MAX_SEGMENT_BYTES
 }
 
-/// An adjacency encoded in memory: its index, parsed, its data part, and the reservation
-/// that holds both.
+/// An adjacency encoded in memory, and the reservation that holds its data part: the index holds
+/// its own.
 #[derive(Debug)]
 pub(crate) struct Encoded {
-    index: AdjacencyIndex,
-    data: Vec<u8>,
+    lists: adjacency::Encoded,
     held: Reservation,
 }
 
@@ -453,15 +442,15 @@ impl Encoded {
     ///
     /// # Errors
     ///
-    /// [`Error::Format`] if the data part is not of the index: it was made from it.
+    /// [`Error::Format`] if the data part is not of the index: it was made with it.
     pub(crate) fn adjacency(&self) -> Result<Adjacency<'_>, Error> {
-        Adjacency::new(&self.index, &self.data).map_err(Error::Format)
+        Adjacency::new(&self.lists.index, &self.lists.data).map_err(Error::Format)
     }
 
     /// Bytes it holds of its budget.
     #[must_use]
     pub(crate) fn held(&self) -> u64 {
-        self.held.bytes()
+        self.held.bytes() + self.lists.index.heap_bytes()
     }
 }
 
@@ -475,6 +464,7 @@ pub(crate) fn encode_error(e: EncodeError) -> Error {
         }),
         EncodeError::Decode(e) => Error::Decode(e),
         EncodeError::Offsets(what) => Error::Invalid(what),
+        EncodeError::NotIncreasing { .. } => Error::Invalid("a list that does not increase"),
         _ => Error::Invalid("the in-adjacency is not of the same graph"),
     }
 }
@@ -489,17 +479,6 @@ pub(crate) fn list_error(e: ListError) -> Error {
     })
 }
 
-/// The adjacency whose encoding is `index` and `data`, held by `held`, with its index
-/// parsed beside its bytes, then alone.
-fn parsed(index: &[u8], data: Vec<u8>, mut held: Reservation) -> Result<Encoded, Error> {
-    let bytes = index.len() as u64;
-    held.try_grow(2 * bytes)
-        .map_err(|e| Error::Memory(e.into()))?;
-    let index = AdjacencyIndex::parse(index).map_err(Error::Format)?;
-    held.shrink((2 * bytes).saturating_sub(index.heap_bytes() as u64));
-    Ok(Encoded { index, data, held })
-}
-
 /// The in-lists of the directed graph whose out-lists are `out`, transposed and encoded
 /// within `memory` (`in_lists_work`). A node's in-list holds the nodes with an entry for
 /// it, in increasing order, as a graph file's in-adjacency does.
@@ -509,65 +488,53 @@ fn parsed(index: &[u8], data: Vec<u8>, mut held: Reservation) -> Result<Encoded,
 /// [`Error::Memory`] when they do not fit; [`Error::Decode`] for damaged out-lists;
 /// [`Error::Invalid`] for more entries than one segment holds.
 fn transpose(out: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
-    let index = out.index();
-    let n = index.nodes();
-    let nodes = everygraph_core::usize_of(n);
-    let entries = usize::try_from(index.entries())
+    let lists = out.index();
+    let n = lists.nodes();
+    let nodes = usize_of(n);
+    let entries = usize::try_from(lists.entries())
         .map_err(|_| Error::Invalid("more entries than the address space"))?;
     let mut offsets = NodeArray::try_from_fn(memory, "in-lists offsets", nodes + 1, |_| 0_u64)?;
     let mut targets = NodeArray::try_from_fn(memory, "in-lists targets", entries, |_| 0_u32)?;
-    // A block's lists, decoded at a time into a batch reserved for the longest block in
-    // entries and in nodes: a decode into it does not allocate.
-    let (mut most, mut lists) = (0, 0);
-    for b in 0..index.blocks() {
-        let r = index.block_nodes(b);
-        let span = index.entry_offset(NodeId::new(r.end)).get()
-            - index.entry_offset(NodeId::new(r.start)).get();
-        most = most.max(span);
-        lists = lists.max(r.len());
-    }
-    let most = usize::try_from(most)
-        .map_err(|_| Error::Invalid("a block above memory"))?
-        .saturating_add(SLACK);
-    let _block = memory.reserve(
-        "in-lists block",
-        MemoryKind::Anonymous,
-        Batch::bytes_for(most, lists) as u64,
-    )?;
+    // A batch with room for the longest: a decode into it does not allocate.
+    let longest = par::watched(lists.degrees(0..n)).max().unwrap_or(0);
+    let (most, at_once) = batch_of(n, lists.entries(), longest);
+    let most = usize::try_from(most).map_err(|_| Error::Invalid("a list above memory"))?;
+    let bytes = widen(Batch::bytes_for(most, at_once));
+    let held = memory.reserve("in-lists batch", MemoryKind::Anonymous, bytes)?;
     let mut batch = Batch::default();
-    batch.reserve(most, lists);
+    batch.reserve(most, at_once);
     // Each out-list is read twice: once to count the in-degrees, once to place every
     // entry. Nodes come in increasing order, so each in-list is sorted as it is filled.
     for fill in [false, true] {
         let offsets = one_segment_mut(&mut offsets)?;
         let targets = one_segment_mut(&mut targets)?;
-        for b in 0..index.blocks() {
-            let block = index.block_nodes(b);
-            let mut at = block.start;
-            while at < block.end {
-                at = out.decode_nodes(at..block.end, usize::MAX, &mut batch)?;
-                let mut read = 0;
-                for (v, list) in batch.iter() {
-                    read += list.len() as u64;
-                    for &target in list {
-                        let u = everygraph_core::usize_of(target);
-                        if u >= nodes {
-                            return Err(Error::Target {
-                                node: v.get(),
-                                target,
-                            });
-                        }
-                        if fill {
-                            let slot = &mut offsets[u];
-                            targets[usize::try_from(*slot).unwrap_or(usize::MAX)] = v.get();
-                            *slot += 1;
-                        } else {
-                            offsets[u + 1] += 1;
-                        }
+        let mut at = 0;
+        while at < n {
+            at = out.decode_nodes(at..n, index(BATCH_ENTRIES), &mut batch)?;
+            for List {
+                node: v,
+                targets: list,
+                ..
+            } in batch.iter()
+            {
+                for &target in list {
+                    let u = usize_of(target);
+                    if u >= nodes {
+                        return Err(Error::Target {
+                            node: v.get(),
+                            target,
+                        });
+                    }
+                    if fill {
+                        let slot = &mut offsets[u];
+                        targets[index(*slot)] = v.get();
+                        *slot += 1;
+                    } else {
+                        offsets[u + 1] += 1;
                     }
                 }
-                par::advance(read);
             }
+            par::advance(widen(batch.targets().len()));
         }
         if fill {
             // Each slot now holds the end of its list: the start of the next.
@@ -579,44 +546,10 @@ fn transpose(out: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
             }
         }
     }
-    drop((batch, _block));
-    let offsets_slice = one_segment(&offsets)?;
-    let targets_slice = one_segment(&targets)?;
-    // The exact data part, as the plan counts it from the statistics: one pass over the
-    // sorted in-lists.
-    let at = |t: usize| usize::try_from(offsets_slice[t]).unwrap_or(usize::MAX);
-    let (total, increasing) = (AtomicU64::new(0), AtomicBool::new(true));
-    par::for_each_range(nodes, RECORDS, |range| {
-        let bytes = |t: usize| {
-            let node = u32::try_from(t).ok()?;
-            record_bytes(node, &targets_slice[at(t)..at(t + 1)])
-        };
-        match range.map(bytes).sum::<Option<u64>>() {
-            Some(bytes) => _ = total.fetch_add(bytes, Ordering::Relaxed),
-            None => increasing.store(false, Ordering::Relaxed),
-        }
-    });
-    if !increasing.into_inner() {
-        return Err(Error::Invalid("an in-list that is not increasing"));
-    }
-    let data_bytes = total.into_inner();
-    let index_bound =
-        index_bytes_bound(u64::from(n), index.entries(), data_bytes).unwrap_or(u64::MAX);
-    // `encode` writes the records' lengths, the data part and the index outside the
-    // budget: they are reserved beside it first, and the reservation then shrinks to
-    // what it made.
-    let mut held = memory.reserve(
-        "in-lists",
-        MemoryKind::Anonymous,
-        (8 * (u64::from(n) + 1) + data_bytes).saturating_add(index_bound),
-    )?;
-    let encoded = encode(offsets_slice, targets_slice).map_err(encode_error)?;
-    drop((offsets, targets));
-    held.shrink(
-        held.bytes()
-            .saturating_sub((encoded.data.len() + encoded.index.len()) as u64),
-    );
-    parsed(&encoded.index, encoded.data, held)
+    drop((batch, held));
+    let encoded = encode_within(one_segment(&offsets)?, one_segment(&targets)?, memory);
+    let (lists, held) = encoded.map_err(encode_error)?;
+    Ok(Encoded { lists, held })
 }
 
 /// The undirected projection of a directed graph, merged in memory from its out-lists
@@ -626,8 +559,8 @@ fn transpose(out: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
 ///
 /// [`Error::Memory`] when it does not fit; the errors of a damaged adjacency.
 fn project(out: &Adjacency<'_>, inn: &Adjacency<'_>, memory: &Memory) -> Result<Encoded, Error> {
-    let (merged, held) = merge(out, inn, memory).map_err(encode_error)?;
-    parsed(&merged.index, merged.data, held)
+    let (lists, held) = merge(out, inn, memory).map_err(encode_error)?;
+    Ok(Encoded { lists, held })
 }
 
 /// The degree of each node of a directed graph in its undirected projection, from its
@@ -641,7 +574,7 @@ pub(crate) fn projection_degrees(
     inn: &Adjacency<'_>,
     memory: &Memory,
 ) -> Result<NodeArray<u32>, Error> {
-    let n = everygraph_core::usize_of(out.index().nodes());
+    let n = usize_of(out.index().nodes());
     let mut values = NodeArray::try_from_fn(memory, "degrees", n, |_| 0_u32)?;
     union_degrees(out, inn, memory, one_segment_mut(&mut values)?).map_err(encode_error)?;
     Ok(values)
@@ -652,12 +585,12 @@ mod tests {
     use std::sync::Arc;
 
     use everygraph_core::{Budget, Memory, par};
-    use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, Encoded as Lists, encode};
+    use everygraph_format::adjacency::{
+        Adjacency, DegreeProfile, Encoded as Lists, encode, union_growth,
+    };
     use everygraph_oracle::rng::SplitMix64;
 
-    use super::{
-        GraphFacts, InLists, MERGE_GRAIN, in_lists_work, merging, project, transpose, union_buffers,
-    };
+    use super::{GraphFacts, InLists, in_lists_work, merging, project, projection_work, transpose};
     use crate::hints::Hints;
 
     /// A directed graph of `n` nodes with `d` random out-entries per node, and node 0
@@ -737,6 +670,7 @@ mod tests {
                 data_bytes: inn.index().data_bytes(),
                 max_degree: longest(inn),
             }),
+            union_growth: union_growth(&DegreeProfile::of(index)),
             hints: Hints::default(),
             in_memory: true,
             read_only: false,
@@ -757,64 +691,66 @@ mod tests {
         (budget.peak(), built)
     }
 
-    /// The peak of the merge of the projection of `lists` on `threads` threads; and the
-    /// facts of the graph, with the counts of the projection it made.
-    fn merged(lists: &[Vec<u32>], threads: usize) -> (u64, GraphFacts, GraphFacts) {
+    /// The peak of the merge of the projection of `lists` on `threads` threads, the facts of the
+    /// graph, and the entries and the bytes of data of the projection it made.
+    fn merged(lists: &[Vec<u32>], threads: usize) -> (u64, GraphFacts, (u64, u64)) {
         let (out, inn) = encoded(lists);
-        let out_index = AdjacencyIndex::parse(&out.index).expect("an index");
-        let in_index = AdjacencyIndex::parse(&inn.index).expect("an index");
-        let a = Adjacency::new(&out_index, &out.data).expect("the out-lists");
-        let b = Adjacency::new(&in_index, &inn.data).expect("the in-lists");
-        let g = facts(&a, &b);
-        let (peak, built) = peak(threads, |memory| {
+        let a = Adjacency::new(&out.index, &out.data).expect("the out-lists");
+        let b = Adjacency::new(&inn.index, &inn.data).expect("the in-lists");
+        let (peak, made) = peak(threads, |memory| {
             let both = project(&a, &b, memory).expect("the projection");
-            let index = both.adjacency().expect("its lists").index().clone();
+            let index = both.adjacency().expect("its lists").index();
             (index.entries(), index.data_bytes())
         });
-        let both = GraphFacts {
-            entries: built.0,
-            data_bytes: built.1,
-            ..g.clone()
-        };
-        (peak, g, both)
+        (peak, facts(&a, &b), made)
     }
 
-    /// The counted work of the in-lists' build is what its reservations reach, to the
-    /// byte, where the data part is known and the encoding holds the most: the source of
-    /// truth is the budget's peak.
+    /// Whether `peak` is within `counted` and not far from it.
+    fn near(peak: u64, counted: u64) -> bool {
+        peak <= counted && counted - peak <= peak / 8
+    }
+
+    /// The in-lists' build reserves what its counted work says, about, and never more: the
+    /// source of truth is the budget's peak. What it leaves is within what the work says that
+    /// it holds. On many nodes, where the encoding holds the most beside the lists, and on few
+    /// with long lists, where the batch does.
     #[test]
     fn the_in_lists_build_reserves_its_counted_peak() {
-        let (out, inn) = encoded(&hub(1 << 18, 4));
-        let out_index = AdjacencyIndex::parse(&out.index).expect("an index");
-        let in_index = AdjacencyIndex::parse(&inn.index).expect("an index");
-        let a = Adjacency::new(&out_index, &out.data).expect("the out-lists");
-        let b = Adjacency::new(&in_index, &inn.data).expect("the in-lists");
-        let g = facts(&a, &b);
-        let (peak, built) = peak(1, |memory| transpose(&a, memory).map(|e| e.held()));
-        let work = in_lists_work(&g, 1);
-        assert_eq!(peak, work.peak, "{work:?}");
-        assert!(built.expect("built") <= work.held, "{work:?}");
+        for lists in [hub(1 << 18, 4), circle(1 << 9, 1 << 8)] {
+            let (out, inn) = encoded(&lists);
+            let a = Adjacency::new(&out.index, &out.data).expect("the out-lists");
+            let b = Adjacency::new(&inn.index, &inn.data).expect("the in-lists");
+            let (peak, built) = peak(1, |memory| transpose(&a, memory));
+            let (built, work) = (built.expect("built"), in_lists_work(&facts(&a, &b), 1));
+            assert!(near(peak, work.peak), "{peak}: {work:?}");
+            assert!(near(built.held(), work.held), "{}: {work:?}", built.held());
+            assert!(built.lists == inn);
+        }
     }
 
-    /// The merge's counted work, on the counts of the projection it made, is what its
-    /// reservations reach, to the byte, where one node has both the longest out-list and
-    /// the longest in-list: the source of truth is the budget's peak.
+    /// The merge reserves what its counted work says, about, and never more, given the entries
+    /// and the data of the projection it made, where one node has both the longest out-list and
+    /// the longest in-list.
     #[test]
     fn the_projection_build_reserves_its_counted_peak() {
-        let (peak, g, both) = merged(&hub(1 << 15, 4), 1);
-        let n = u64::from(g.nodes);
-        assert_eq!(peak, merging(n, &both, union_buffers(&g, 1)));
+        let (peak, g, made) = merged(&hub(1 << 17, 4), 1);
+        let counted = merging(&g, made, 1);
+        assert!(near(peak, counted), "{peak} of {counted}");
+        // Without them, from the counts of the two sides.
+        let work = projection_work(&g, 1);
+        assert!(
+            counted <= work.peak && work.peak <= counted * 3 / 2,
+            "{work:?}"
+        );
     }
 
-    /// The merge's tasks on several threads each hold their lists at once: on a graph
-    /// where every node has the longest lists and there are 64 tasks, the merge on four
-    /// threads holds more than on one, and no more than its counted work on four.
+    /// The merge's tasks on several threads each hold their lists at once, and the counted work
+    /// says so: on a graph where every node has the longest lists and there are eight tasks.
     #[test]
     fn the_projection_build_counts_the_lists_of_each_thread() {
-        let lists = circle(u32::try_from(64 * MERGE_GRAIN).expect("nodes"), 8);
-        let (peak, g, both) = merged(&lists, 4);
-        let n = u64::from(g.nodes);
-        assert!(peak <= merging(n, &both, union_buffers(&g, 4)));
-        assert!(peak > merging(n, &both, union_buffers(&g, 1)));
+        let (peak, g, made) = merged(&circle(1 << 15, 1 << 6), 4);
+        let counted = merging(&g, made, 4);
+        assert!(peak <= counted, "{peak} of {counted}");
+        assert!(counted - merging(&g, made, 1) >= 3 * 8 * (4 << 6));
     }
 }

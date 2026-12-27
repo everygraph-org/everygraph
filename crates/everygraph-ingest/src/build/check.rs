@@ -5,8 +5,7 @@
 use std::alloc::Allocator;
 
 use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, Reservation, widen};
-use everygraph_format::adjacency::lines::{AdjacencyIndex, IndexError};
-use everygraph_format::adjacency::{AdjacencyEvents, FormatError};
+use everygraph_format::adjacency::{AdjacencyEvents, AdjacencyIndex, FormatError, IndexError};
 use everygraph_format::container::{Container, ContainerError, Entry, HASH_CHUNK, Kind};
 
 use super::{
@@ -141,7 +140,7 @@ fn check_adjacency<S: ByteSource>(
 
 /// The index in section `name` of the container in `source` (`entry` its entry), held in
 /// `memory`.
-pub(super) fn open_index<R: ByteSource>(
+pub(crate) fn open_index<R: ByteSource>(
     source: &R,
     entry: Option<&Entry>,
     name: &str,
@@ -161,7 +160,7 @@ pub(super) fn open_index<R: ByteSource>(
 /// builds beside them (the copy of an `.events` sequence, a column's layout). The
 /// bytes come from the pages of `held`'s accountant, so a large section is given back to
 /// the system, or kept for reuse inside the ledger, when it is dropped.
-pub(crate) fn read_section<R: ByteSource>(
+pub(super) fn read_section<R: ByteSource>(
     source: &R,
     entry: Option<&Entry>,
     name: &str,

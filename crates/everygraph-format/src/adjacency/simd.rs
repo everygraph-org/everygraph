@@ -21,7 +21,7 @@
 //!   by what a last load and a last store may pass them (`shorts_with`); else [`short::read`]
 //!   reads it.
 //! - Each kernel returns exactly what [`Scalar`] returns on the same input, valid or not (the
-//!   tests of `lines::short`, `tests/lines`, and the fuzz target).
+//!   tests of `short`, `tests/adjacency`, and the fuzz target).
 //!
 //! A kernel may write past the entries that it was asked for, up to the end of a group of four
 //! (never past `out`), when `out` is long enough; callers pass that slack when they have it, so
@@ -32,7 +32,7 @@
 //! `#[inline(always)]` and the primitives are small, so both are inlined into the function that
 //! [`with_kernel`] compiles for the feature (checked in the disassembly: no call per list).
 //!
-//! **Miri test.** `crates/everygraph-format/tests/lines` under Miri, with the scalar decoder and
+//! **Miri test.** `crates/everygraph-format/tests/adjacency` under Miri, with the scalar decoder and
 //! then with SSSE3 compiled in (`ci.yml`'s sanitizers job). NEON runs natively on the arm64
 //! runner of `ci.yml`'s platforms job, and `simd128` in Node by `tools/check_wasm_codec.py`.
 #![allow(unsafe_code)]
@@ -48,9 +48,7 @@
 
 use everygraph_core::widen;
 
-use super::DecodeError;
-use super::decode::{self, Done, Ends, Job};
-use super::lines::short::{self, Before, LINE, PAST_SHORT, Read, SHORT, SHORT_BYTES};
+use super::short::{self, Before, LINE, PAST_SHORT, Read, SHORT, SHORT_BYTES};
 use super::svb::{self, Corrupt};
 
 /// Which decoder runs. All of them return the same bytes; the SIMD ones are
@@ -111,45 +109,6 @@ impl Decoder {
             Kind::Simd128(_) => "simd128",
         }
     }
-
-    /// One record; see [`svb::decode`].
-    pub(crate) fn list(
-        self,
-        bytes: &[u8],
-        v: u32,
-        total: usize,
-        k: usize,
-        out: &mut [u32],
-    ) -> Result<usize, Corrupt> {
-        with_kernel!(self, |kernel| kernel.record(bytes, v, total, k, out))
-    }
-
-    /// Words `from..k` of one record; see [`svb::resume`].
-    pub(crate) fn resume(
-        self,
-        bytes: &[u8],
-        total: usize,
-        from: (usize, u32),
-        k: usize,
-        out: &mut [u32],
-    ) -> Result<usize, Corrupt> {
-        with_kernel!(self, |kernel| kernel.resume(bytes, total, from, k, out))
-    }
-
-    /// Consecutive records; see [`decode::run`].
-    pub(super) fn run(
-        self,
-        job: Job<'_, '_>,
-        out: &mut [u32],
-        ends: &mut Ends,
-    ) -> Result<Done, DecodeError> {
-        with_kernel!(self, |kernel| decode::run(
-            |b, v, t, k, o| kernel.record(b, v, t, k, o),
-            job,
-            out,
-            ends
-        ))
-    }
 }
 
 /// Runs `$body` as a closure (`return` and `?` leave it, not the function around it), with
@@ -209,6 +168,10 @@ pub(super) trait Kernel: Copy {
         ends: &mut [u64],
     ) -> Read;
 
+    /// The short list of `v` alone, as [`shorts`](Self::shorts) reads it: whether it strictly
+    /// increases.
+    fn short(self, code: u8, v: u32, data: &[u8], out: &mut [u32]) -> bool;
+
     /// The lists before node `i` of a line; see [`short::before`].
     fn before(self, codes: &[u8; LINE], i: usize) -> Before;
 }
@@ -263,6 +226,11 @@ impl Kernel for Scalar {
     }
 
     #[inline(always)]
+    fn short(self, code: u8, v: u32, data: &[u8], out: &mut [u32]) -> bool {
+        short::read(&[code], v, data, 0, out, &mut [0]).rises
+    }
+
+    #[inline(always)]
     fn before(self, codes: &[u8; LINE], i: usize) -> Before {
         short::before(codes, i)
     }
@@ -308,6 +276,12 @@ impl<L: Lanes> Kernel for L {
     ) -> Read {
         // SAFETY: a value of `L` exists only where its CPU feature is available.
         unsafe { shorts_with::<L>(codes, v, data, base, out, ends) }
+    }
+
+    #[inline(always)]
+    fn short(self, code: u8, v: u32, data: &[u8], out: &mut [u32]) -> bool {
+        // SAFETY: a value of `L` exists only where its CPU feature is available.
+        unsafe { short_with::<L>(code, v, data, out) }
     }
 
     #[inline(always)]
@@ -492,39 +466,16 @@ unsafe fn shorts_with<L: Lanes>(
     // SAFETY: `L`'s feature is available (caller).
     let mut node = unsafe { L::splat(v) };
     // SAFETY: feature (caller).
-    let nothing = unsafe { L::splat(0) };
-    let mut wrong = nothing;
+    let mut wrong = unsafe { L::splat(0) };
     for (end, &code) in ends.iter_mut().zip(codes) {
         if code >= PAST_SHORT {
             break;
         }
-        let (d, width) = (short::entries(code), short::width(code));
-        // Reads the entries from `j` on, `above` them the lanes that rise from the one before.
-        let mut group = |j: usize, before: L::V, above: &[u8; 16]| {
-            // SAFETY: feature (caller); `j` is 0 or below `d`, so the load ends at most `AHEAD`
-            // bytes past this list, which ends `AHEAD` bytes before the end of `data` (above;
-            // `at` is the sum of the bytes of the lists before it).
-            let stored = unsafe { L::load(data, at + j * width) };
-            // SAFETY: feature (caller).
-            let x = unsafe { L::entries(stored, &WIDTHS[width - 1], node) };
-            // SAFETY: feature (caller).
-            wrong = unsafe { L::falls(wrong, before, x, above) };
-            // SAFETY: feature (caller).
-            let read = unsafe { L::flip(x) };
-            // SAFETY: feature (caller); as the load: this list ends `PAST` entries before the
-            // end of `out`, and `e` is the sum of the entries of the lists before it.
-            unsafe { L::store(out, e + j, read) };
-            x
-        };
-        // An empty list too: to test its degree first would cost more.
-        let mut last = group(0, nothing, &ABOVE_FIRST[d]);
-        let mut j = 4;
-        while j < d {
-            last = group(j, last, &ABOVE[d - j]);
-            j += 4;
-        }
-        at += d * width;
-        e += d;
+        // SAFETY: feature (caller); `at` and `e` are the sums of the bytes and of the entries of
+        // the lists before this one, so it ends `AHEAD` and `PAST` before the ends (above).
+        wrong = unsafe { list_with::<L>(code, node, (data, at), (out, e), wrong) };
+        at += short::entries(code) * short::width(code);
+        e += short::entries(code);
         *end = base + widen(e);
         lists += 1;
         // SAFETY: feature (caller).
@@ -537,6 +488,67 @@ unsafe fn shorts_with<L: Lanes>(
         // SAFETY: feature (caller).
         rises: unsafe { L::is_zero(wrong) },
     }
+}
+
+/// As [`shorts_with`], for one short list: whether it strictly increases.
+///
+/// # Safety
+///
+/// `L`'s CPU feature is available.
+#[inline(always)]
+unsafe fn short_with<L: Lanes>(code: u8, v: u32, data: &[u8], out: &mut [u32]) -> bool {
+    if code >= PAST_SHORT || SHORT_BYTES + AHEAD > data.len() || SHORT + PAST > out.len() {
+        return short::read(&[code], v, data, 0, out, &mut [0]).rises;
+    }
+    // SAFETY: `L`'s feature is available (caller).
+    let node = unsafe { L::splat(v) };
+    // SAFETY: feature (caller).
+    let right = unsafe { L::splat(0) };
+    // SAFETY: feature (caller); the longest list ends `AHEAD` and `PAST` before the ends (above).
+    let wrong = unsafe { list_with::<L>(code, node, (data, 0), (out, 0), right) };
+    // SAFETY: feature (caller).
+    unsafe { L::is_zero(wrong) }
+}
+
+/// Reads the short list of `node`, which is in each lane: its bytes are at `data.1`, its entries go
+/// to `out.1`. Returns `wrong`, with the lanes where it does not rise.
+///
+/// # Safety
+///
+/// `L`'s CPU feature is available, `code` is below [`PAST_SHORT`], and the list ends at least
+/// [`AHEAD`] bytes before the end of `data.0` and [`PAST`] entries before the end of `out.0`.
+#[inline(always)]
+unsafe fn list_with<L: Lanes>(
+    code: u8,
+    node: L::V,
+    (data, at): (&[u8], usize),
+    (out, e): (&mut [u32], usize),
+    mut wrong: L::V,
+) -> L::V {
+    let (d, width) = (short::entries(code), short::width(code));
+    // Reads the entries from `j` on, `above` them the lanes that rise from the one before.
+    let mut group = |j: usize, before: L::V, above: &[u8; 16]| {
+        // SAFETY: feature (caller); `j` is 0 or below `d`, so the load ends at most `AHEAD` bytes
+        // past this list (caller).
+        let stored = unsafe { L::load(data, at + j * width) };
+        // SAFETY: feature (caller).
+        let x = unsafe { L::entries(stored, &WIDTHS[width - 1], node) };
+        // SAFETY: feature (caller).
+        wrong = unsafe { L::falls(wrong, before, x, above) };
+        // SAFETY: feature (caller).
+        let read = unsafe { L::flip(x) };
+        // SAFETY: feature (caller); as the load: at most `PAST` entries past this list.
+        unsafe { L::store(out, e + j, read) };
+        x
+    };
+    // An empty list too: to test its degree first would cost more.
+    let mut last = group(0, node, &ABOVE_FIRST[d]);
+    let mut j = 4;
+    while j < d {
+        last = group(j, last, &ABOVE[d - j]);
+        j += 4;
+    }
+    wrong
 }
 
 /// What reads four entries of one width.

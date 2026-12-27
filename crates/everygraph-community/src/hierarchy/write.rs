@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use everygraph_core::{ByteSink, Memory, MemoryKind, NodeArray, par};
 use everygraph_format::adjacency::{
-    IndexBuilder, append_record, encode_events, events_section_bytes, record_bound,
+    ListWriter, encode_events, events_section_bytes, list_bytes_bound,
 };
 use everygraph_format::container::{Kind, Provenance, ResultKey, Writer};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Settings, Source};
@@ -330,23 +330,28 @@ fn write_level<K: ByteSink>(
     Ok(())
 }
 
-/// One window of rows, encoded.
-#[derive(Default)]
+/// Some rows of a window, encoded.
 struct Piece {
-    records: Vec<u8>,
-    /// The degree and the record length of each row.
-    lists: Vec<(u32, u64)>,
+    lists: ListWriter,
+    /// What `lists` gave: bytes of the data part.
+    data: Vec<u8>,
     /// The weight of each entry, as events: `A`, and half of it on the diagonal.
     events: Vec<u64>,
 }
 
 /// Rows `rows` of the quotient in the new numbering, each sorted by neighbour.
 fn encode(
+    memory: &Memory,
     q: &Quotient,
     at: &Level<'_>,
     rows: std::ops::Range<usize>,
 ) -> Result<Piece, HierarchyError> {
-    let mut piece = Piece::default();
+    let first = u32::try_from(rows.start).expect("a community");
+    let mut piece = Piece {
+        lists: ListWriter::new(memory, first)?,
+        data: Vec::new(),
+        events: Vec::new(),
+    };
     let mut row = Vec::new();
     for r in rows {
         let c = at.old_of[r] as usize;
@@ -362,12 +367,8 @@ fn encode(
                 }),
         );
         row.sort_unstable_by_key(|&(t, _)| t);
-        let before = piece.records.len();
-        let r = u32::try_from(r).expect("a community");
-        let degree = append_record(r, row.iter().map(|&(t, _)| t), &mut piece.records)?;
-        piece
-            .lists
-            .push((degree, (piece.records.len() - before) as u64));
+        let list = row.iter().map(|&(t, _)| t);
+        piece.lists.push(list, &mut piece.data)?;
         piece.events.extend(row.iter().map(|&(_, x)| x));
     }
     Ok(piece)
@@ -388,7 +389,8 @@ fn write_quotient<G, K: ByteSink>(
     let count = at.parts.count;
     let entries = q.targets.len() as u64;
     let events = table.volume.iter().sum::<u64>() - table.internal.iter().sum::<u64>();
-    let mut index = IndexBuilder::new(memory, count)?;
+    let mut lists = ListWriter::new(memory, 0)?;
+    lists.reserve(count, 0)?;
     let mut data = writer.begin_result_part(
         key,
         &part(level, &format!("{QUOTIENT}.data")),
@@ -417,7 +419,7 @@ fn write_quotient<G, K: ByteSink>(
                 size += degree(next);
                 next += 1;
             }
-            let bytes = size * (16 + 8 + record_bound(1)) + (next - start) as u64 * 16;
+            let bytes = size * (16 + 8) + list_bytes_bound(size);
             drop(held.take());
             let mut step = || -> Result<Vec<u64>, HierarchyError> {
                 held = Some(
@@ -427,15 +429,14 @@ fn write_quotient<G, K: ByteSink>(
                 );
                 let grain = NonZeroUsize::new((next - start).div_ceil(64)).expect("a row");
                 let pieces = par::map_ranges(next - start, grain, |r| {
-                    encode(q, at, start + r.start..start + r.end)
+                    encode(memory, q, at, start + r.start..start + r.end)
                 });
                 let mut out = Vec::new();
                 for piece in pieces {
                     let piece = piece?;
-                    data.write(&piece.records)?;
-                    for (d, b) in piece.lists {
-                        index.push(d, b)?;
-                    }
+                    lists.append(piece.lists, &piece.data, |bytes| {
+                        data.write(bytes).map_err(HierarchyError::from)
+                    })?;
                     out.extend(piece.events);
                 }
                 Ok(out)
@@ -471,12 +472,14 @@ fn write_quotient<G, K: ByteSink>(
     }
     let events_bytes = events_bytes?;
     drop(held);
+    let mut last = Vec::new();
+    let index = lists.finish(events_bytes.is_some(), &mut last)?;
+    data.write(&last)?;
     data.finish()?;
-    let index_bytes = index.finish(events_bytes.is_some())?;
     let name = |suffix: &str| part(level, &format!("{QUOTIENT}.{suffix}"));
     let mut section =
         writer.begin_result_part(key, &name("index"), Kind::RESULT_ADJACENCY_INDEX)?;
-    section.write(&index_bytes)?;
+    section.write(index.as_bytes())?;
     section.finish()?;
     if let Some(bytes) = events_bytes {
         let mut section =

@@ -25,7 +25,7 @@
 use std::collections::BTreeMap;
 
 use everygraph_core::{ByteSource, Memory, MemorySource};
-use everygraph_format::adjacency::lines::{
+use everygraph_format::adjacency::{
     AdjacencyIndex, AdjacencyStats, DegreeProfile, InListsCounter, ListCounts, encode,
 };
 use everygraph_format::columns::{Bits, ColumnError, ColumnSpec, ColumnType, Values, write_column};

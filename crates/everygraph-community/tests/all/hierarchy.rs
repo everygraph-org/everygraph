@@ -34,8 +34,9 @@ use everygraph_community::{Communities, Options, leiden};
 use everygraph_core::{
     Budget, ByteSink, ByteSource, Memory, MemoryKind, MemorySource, Reservation, par,
 };
+use everygraph_fixtures::encoded;
 use everygraph_fixtures::file;
-use everygraph_format::adjacency::{IndexBuilder, append_record, encode_events};
+use everygraph_format::adjacency::encode_events;
 use everygraph_format::container::{
     Container, ContainerError, Kind, Provenance, ResultKey, Writer,
 };
@@ -556,20 +557,17 @@ fn quotient_parts(
         offsets.push(targets.len() as u64);
     }
     let (entries, events) = (weights.len() as u64, weights.iter().sum::<u64>());
-    let mut index = IndexBuilder::new(&Memory::unlimited(), nodes).unwrap();
-    let mut data = Vec::new();
-    for v in 0..nodes as usize {
-        let list = &targets[offsets[v] as usize..offsets[v + 1] as usize];
-        let before = data.len();
-        let d = append_record(v as u32, list.iter().copied(), &mut data).unwrap();
-        index.push(d, (data.len() - before) as u64).unwrap();
-    }
     let has_events = events > entries;
-    let index = index.finish(has_events).unwrap().to_vec();
+    let list = |at: &[u64]| targets[at[0] as usize..at[1] as usize].iter().copied();
+    let lists = encoded(offsets.windows(2).map(list), has_events);
     let name = |s: &str| format!("{level}/quotient.{s}");
     vec![
-        (name("index"), Kind::RESULT_ADJACENCY_INDEX, Some(index)),
-        (name("data"), Kind::RESULT_ADJACENCY_DATA, Some(data)),
+        (
+            name("index"),
+            Kind::RESULT_ADJACENCY_INDEX,
+            Some(lists.index.as_bytes().to_vec()),
+        ),
+        (name("data"), Kind::RESULT_ADJACENCY_DATA, Some(lists.data)),
         (
             name("events"),
             Kind::RESULT_ADJACENCY_EVENTS,

@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use everygraph_core::{Memory, MemorySource};
 use everygraph_format::adjacency::encode_events;
-use everygraph_format::adjacency::lines::{
+use everygraph_format::adjacency::{
     AdjacencyIndex, AdjacencyStats, DegreeProfile, InListsCounter, ListCounts,
 };
 use everygraph_format::columns::{ColumnSpec, ColumnType, write_column};

@@ -10,10 +10,10 @@ use std::sync::{Mutex, PoisonError};
 use everygraph_core::{
     ByteSink, ByteSource, MAX_ALLOCATION_BYTES, Memory, MemoryKind, Reservation, par,
 };
-use everygraph_format::adjacency::lines::{
+use everygraph_format::adjacency::{
     AdjacencyStats, DegreeProfile, InLists, ListCounts, ListWriter, STATS_HEAP_BYTES,
+    encode_events, events_section_bytes,
 };
-use everygraph_format::adjacency::{encode_events, events_section_bytes};
 use everygraph_format::container::{Kind, Writer};
 
 use super::columns::{self, FromRow, Item, Layouts, Out, Stored};

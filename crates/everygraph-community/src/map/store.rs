@@ -7,9 +7,7 @@
 use std::cmp::Reverse;
 
 use everygraph_core::{ByteSink, Memory, MemoryKind, NodeArray, SegVec, par};
-use everygraph_format::adjacency::{
-    IndexBuilder, append_record, encode_events, events_section_bytes,
-};
+use everygraph_format::adjacency::{ListWriter, encode_events, events_section_bytes};
 use everygraph_format::container::{
     ContainerError, GraphIdentity, Input, Kind as Section, Provenance, ResultKey, Value, Writer,
 };
@@ -422,25 +420,28 @@ fn write<K: ByteSink>(
     writer.add_result_part(key, VOLUME, c.volume.iter().copied())?;
     writer.add_result_part(key, MEMBERSHIP, t.membership.iter().copied())?;
     let siblings = c.siblings.as_slice().unwrap_or(&[]);
-    let mut index = IndexBuilder::new(memory, u32::try_from(r).expect("regions"))?;
+    let regions = u32::try_from(r).expect("regions");
+    let mut lists = ListWriter::new(memory, 0)?;
+    lists.reserve(regions, 0)?;
     let mut data = writer.begin_result_part(
         key,
         &format!("{SIBLINGS}.data"),
         Section::RESULT_ADJACENCY_DATA,
     )?;
-    let mut record = Vec::new();
+    let mut written = Vec::new();
     let mut at = 0;
-    for a in 0..u32::try_from(r).expect("regions") {
+    for a in 0..regions {
         let len = siblings[at..].iter().take_while(|e| e.0 == a).count();
-        record.clear();
-        let degree = append_record(a, siblings[at..at + len].iter().map(|e| e.1), &mut record)?;
-        data.write(&record)?;
-        index.push(degree, record.len() as u64)?;
+        lists.push(siblings[at..at + len].iter().map(|e| e.1), &mut written)?;
+        data.write(&written)?;
+        written.clear();
         at += len;
     }
-    data.finish()?;
     let entries = siblings.len() as u64;
     let events: u64 = siblings.iter().map(|e| e.2).sum();
+    let index = lists.finish(events > entries, &mut written)?;
+    data.write(&written)?;
+    data.finish()?;
     // Declared before the bytes it covers, so that it is released after they are freed.
     let _events_held;
     let events_bytes = if events > entries {
@@ -464,12 +465,11 @@ fn write<K: ByteSink>(
         _events_held = None;
         None
     };
-    let index_bytes = index.finish(events_bytes.is_some())?;
     let parts = [
         (
             "index",
             Section::RESULT_ADJACENCY_INDEX,
-            Some(&index_bytes[..]),
+            Some(index.as_bytes()),
         ),
         (
             "events",

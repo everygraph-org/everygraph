@@ -12,7 +12,7 @@
 //! x86-64 with SSSE3 or on AArch64, 2 in wasm32 with `simd128`).
 
 use everygraph_core::{Memory, MemoryKind, NodeId, Reservation};
-use everygraph_format::adjacency::lines::{Adjacency, Batch, encode};
+use everygraph_format::adjacency::{Adjacency, Batch, encode};
 use everygraph_format::adjacency::{DecodeError, Decoder, ListError};
 
 fn splitmix64(state: &mut u64) -> u64 {
@@ -93,13 +93,12 @@ fn outcomes(adj: Adjacency<'_>) -> Vec<Outcome> {
             out.push(got.map(|_| batch.targets().to_vec()));
         }
     }
-    let mut some = (0..index.nodes()).step_by(3).peekable();
-    while some.peek().is_some() {
-        let got = adj.decode_picked(&mut some, 6, 500, &mut batch);
-        if got.is_err() {
-            some.next();
-        }
-        out.push(got.map(|()| batch.targets().to_vec()));
+    let some: Vec<u32> = (0..index.nodes()).step_by(3).collect();
+    let mut at = 0;
+    while at < some.len() {
+        let got = adj.decode_picked(&some[at..], 6, 500, &mut batch);
+        at += got.unwrap_or(1);
+        out.push(got.map(|_| batch.targets().to_vec()));
     }
     let mut offsets = vec![0; index.nodes() as usize + 1];
     let mut targets = vec![0; usize::try_from(index.entries()).expect("small graphs")];

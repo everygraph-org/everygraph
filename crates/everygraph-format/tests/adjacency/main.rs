@@ -2,11 +2,12 @@
 
 //! The adjacency codec (`docs/spec/eg-adjacency.md`): every access path of every decoder against
 //! the lists that were encoded, each rule of the index, damaged bytes, the writer cut into parts,
-//! and the statistics.
+//! the events and the statistics.
 
 #![forbid(unsafe_code)]
 
 mod damage;
+mod events;
 mod index;
 mod reads;
 mod stats;
@@ -15,8 +16,7 @@ mod support;
 mod writer;
 
 use everygraph_core::{Memory, MemoryKind, NodeId, Reservation};
-use everygraph_format::adjacency::Decoder;
-use everygraph_format::adjacency::lines::{Adjacency, Encoded, encode};
+use everygraph_format::adjacency::{Adjacency, Decoder, Encoded, encode};
 use everygraph_oracle::corpus::{Tier, specs};
 use everygraph_oracle::generators::generate;
 use everygraph_oracle::ix;

@@ -12,8 +12,9 @@ use everygraph_core::{
     InsufficientBudget, Memory, MemoryError, MemoryKind, NodeArray, Reservation, Rounding, index,
     usize_of, widen,
 };
-use everygraph_format::adjacency::events_section_bytes;
-use everygraph_format::adjacency::lines::{ListWriter, index_bytes_bound, list_bytes_bound};
+use everygraph_format::adjacency::{
+    ListWriter, events_section_bytes, index_bytes_bound, list_bytes_bound,
+};
 use everygraph_format::identity;
 
 use super::columns::Item;

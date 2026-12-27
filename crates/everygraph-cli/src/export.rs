@@ -226,8 +226,9 @@ fn pairs<S: everygraph_core::ByteSource>(
         next = adjacency
             .decode_nodes(range, most, &mut batch)
             .map_err(|e| failure::corrupt(graph, &e))?;
-        for (u, list) in batch.iter() {
-            for &v in list.iter().filter(|&&v| directed || u.get() <= v) {
+        for list in batch.iter() {
+            let u = list.node;
+            for &v in list.targets.iter().filter(|&&v| directed || u.get() <= v) {
                 sources.push(Some(u.get()));
                 targets.push(Some(v));
                 if sources.len() == most {

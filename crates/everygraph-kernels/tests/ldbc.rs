@@ -140,7 +140,7 @@ fn csr(l: Lists<'_>) -> Raw<'_> {
 fn stream_file(lists: Lists<'_>, path: &Path) -> (AdjacencyIndex, FileSource) {
     let encoded = encode(lists.offsets, lists.targets).expect("encode");
     std::fs::write(path, &encoded.data).expect("write the data part");
-    let index = AdjacencyIndex::parse(&encoded.index).expect("an index");
+    let index = encoded.index;
     (index, FileSource::open(path).expect("open the data part"))
 }
 

@@ -48,10 +48,10 @@ use std::sync::Arc;
 use everygraph_core::le::u64_at;
 use everygraph_core::{ByteSource, Memory, MemoryKind, ReadError, Reservation, par, widen};
 
-use crate::adjacency::lines::{
+use crate::adjacency::{AdjacencyEvents, FormatError};
+use crate::adjacency::{
     AdjacencyIndex, AdjacencyStats, DegreeProfile, IndexError, MAX_SECTION_BYTES, STATS_HEAP_BYTES,
 };
-use crate::adjacency::{AdjacencyEvents, FormatError};
 use crate::columns::ColumnError;
 use crate::container::layout::{self, BLOCK_USIZE, Block, HEADER_USED, padded, small};
 use crate::container::read::{HASH_CHUNK, hash_range};

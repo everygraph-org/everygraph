@@ -4,7 +4,7 @@
 
 use std::alloc::Allocator;
 
-use everygraph_core::{NodeId, Pages, Rounding, index as to_usize, widen};
+use everygraph_core::{NodeId, Pages, Rounding, index as to_usize, usize_of, widen};
 
 #[cfg(doc)]
 use super::Adjacency;
@@ -25,12 +25,46 @@ pub(super) struct Head {
     pub(super) entry: u64,
 }
 
+impl Head {
+    /// Of no list, for a place that is filled later.
+    pub(super) const NONE: Self = Self {
+        node: 0,
+        degree: 0,
+        entry: 0,
+    };
+
+    /// The list, or its first entries, `targets`.
+    #[inline(always)]
+    pub(super) fn list(self, targets: &[u32]) -> List<'_> {
+        List {
+            node: NodeId::new(self.node),
+            entry: self.entry,
+            degree: usize_of(self.degree),
+            targets,
+        }
+    }
+}
+
+/// One list that was decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct List<'a> {
+    /// Its node.
+    pub node: NodeId,
+    /// Its entry offset: the entries of the lists before it in the graph.
+    pub entry: u64,
+    /// The degree of the node: the length of the list, or more if the batch holds only its first
+    /// entries.
+    pub degree: usize,
+    /// The list: whole, or its first entries, as many as were asked for or more.
+    pub targets: &'a [u32],
+}
+
 /// Decoded lists: the caller's reusable buffer. [`Adjacency::decode_nodes`] fills it with the
 /// whole lists of consecutive nodes, [`Adjacency::decode_picked`] with the lists of some nodes,
 /// or their first entries.
 ///
 /// A batch grows as it decodes. A caller that counts its memory sizes it first:
-/// [`Adjacency::batch_entries`] says how many entries a call may need, [`reserve`](Self::reserve)
+/// [`Adjacency::room_for`] says how many entries a call may need, [`reserve`](Self::reserve)
 /// makes room for them, and the call then does not allocate.
 #[derive(Clone, Debug)]
 pub struct Batch {
@@ -107,7 +141,7 @@ impl Batch {
     }
 
     /// Makes room, without spare capacity, for a decode of `entries` entries (the value
-    /// of [`Adjacency::batch_entries`]) into at most `lists` lists, so that the decode
+    /// of [`Adjacency::room_for`]) into at most `lists` lists, so that the decode
     /// does not allocate.
     pub fn reserve(&mut self, entries: usize, lists: usize) {
         self.targets
@@ -155,67 +189,53 @@ impl Batch {
         self.ends.is_empty()
     }
 
-    /// The node of list `i`.
+    /// List `i` of the batch.
     ///
     /// # Panics
     ///
     /// If `i` is not below [`len`](Self::len).
     #[must_use]
-    pub fn node(&self, i: usize) -> NodeId {
-        assert!(i < self.len(), "list {i} of {}", self.len());
-        let node = self.heads.get(i).map_or_else(
-            || self.first + u32::try_from(i).expect("a list for each node"),
-            |head| head.node,
-        );
-        NodeId::new(node)
+    pub fn list(&self, i: usize) -> List<'_> {
+        let start = i.checked_sub(1).map_or(0, |before| self.ends[before]);
+        self.list_at(i, start, self.ends[i])
     }
 
-    /// The entry offset of list `i`: the entries of the lists before it in the graph.
-    ///
-    /// # Panics
-    ///
-    /// If `i` is not below [`len`](Self::len).
-    #[must_use]
-    pub fn entry(&self, i: usize) -> u64 {
-        assert!(i < self.len(), "list {i} of {}", self.len());
-        let start = || self.entry + widen(self.start(i));
-        self.heads.get(i).map_or_else(start, |head| head.entry)
+    /// List `i`, whose entries are `start..end` of the targets.
+    #[inline(always)]
+    fn list_at(&self, i: usize, start: u64, end: u64) -> List<'_> {
+        let targets = &self.targets[to_usize(start)..to_usize(end)];
+        if let Some(head) = self.heads.get(i) {
+            return head.list(targets);
+        }
+        let node = self.first + u32::try_from(i).expect("a list for each node");
+        List {
+            node: NodeId::new(node),
+            entry: self.entry + start,
+            degree: targets.len(),
+            targets,
+        }
     }
 
-    /// List `i` of the batch: whole, or its first entries, as many as were asked for or more.
-    #[must_use]
-    pub fn list(&self, i: usize) -> &[u32] {
-        &self.targets[self.start(i)..to_usize(self.ends[i])]
-    }
-
-    /// The degree of the node of list `i`: the length of the list, or more if the batch
-    /// holds only its first entries.
-    #[must_use]
-    pub fn degree(&self, i: usize) -> usize {
-        self.heads
-            .get(i)
-            .map_or_else(|| self.list(i).len(), |head| to_usize(head.degree.into()))
-    }
-
-    fn start(&self, i: usize) -> usize {
-        i.checked_sub(1)
-            .map_or(0, |before| to_usize(self.ends[before]))
+    /// Entries of all its lists.
+    #[inline(always)]
+    pub(super) fn entries(&self) -> usize {
+        self.ends.last().map_or(0, |&end| to_usize(end))
     }
 
     /// All entries, list after list.
     #[must_use]
     pub fn targets(&self) -> &[u32] {
-        &self.targets[..self.start(self.len())]
+        &self.targets[..self.entries()]
     }
 
-    /// Where each list ends in [`targets`](Self::targets).
-    #[must_use]
-    pub fn ends(&self) -> &[u64] {
-        &self.ends
-    }
-
-    /// The lists with their nodes.
-    pub fn iter(&self) -> impl Iterator<Item = (NodeId, &[u32])> + '_ {
-        (0..self.len()).map(|i| (self.node(i), self.list(i)))
+    /// The lists, one after the other.
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = List<'_>> {
+        let mut start = 0;
+        self.ends.iter().enumerate().map(move |(i, &end)| {
+            let list = self.list_at(i, start, end);
+            start = end;
+            list
+        })
     }
 }

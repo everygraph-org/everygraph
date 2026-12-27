@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use everygraph_core::{Budget, ByteSource, Memory, MemoryError, MemorySource, ReadError};
 use everygraph_format::adjacency::FormatError;
-use everygraph_format::adjacency::lines::{
-    Adjacency, AdjacencyIndex, Batch, IndexError, index_bytes_bound,
+use everygraph_format::adjacency::{
+    Adjacency, AdjacencyIndex, Batch, IndexError, List, index_bytes_bound,
 };
 use everygraph_format::container::{Container, Entry, Kind, Writer};
 use everygraph_io::faults::{FaultPlan, Faulty};
@@ -402,16 +402,12 @@ fn a_window_past_4_gib_decodes_on_every_target() {
         let window = whole.with_decoder(decoder);
         let mut batch = Batch::default();
         assert_eq!(window.decode_nodes(1..50, 8192, &mut batch), Ok(50));
-        assert_eq!((batch.list(0), batch.entry(0)), (&[0, 2][..], d));
-        assert_eq!(
-            (batch.list(48), batch.entry(48)),
-            (&rising(16, 49, 1)[..], d + 2)
-        );
-        window.decode_list(id(49), &mut batch).unwrap();
-        assert_eq!(
-            (batch.list(0), batch.entry(0)),
-            (&rising(16, 49, 1)[..], d + 2)
-        );
+        let last = rising(16, 49, 1);
+        let of = |list: List<'_>| (list.targets.to_vec(), list.entry);
+        assert_eq!(of(batch.list(0)), (vec![0, 2], d));
+        assert_eq!(of(batch.list(48)), (last.clone(), d + 2));
+        let alone = window.decode_list(id(49), &mut batch).unwrap();
+        assert_eq!(of(alone), (last, d + 2));
     }
 }
 

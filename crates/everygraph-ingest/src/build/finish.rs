@@ -11,7 +11,7 @@ use everygraph_core::{
     ByteSink, ByteSource, Memory, MemoryKind, Reservation, SegColumns, index as to_usize, leb128,
     usize_of, widen,
 };
-use everygraph_format::adjacency::lines::{ListCounts, ListWriter, list_bytes_bound};
+use everygraph_format::adjacency::{ListCounts, ListWriter, list_bytes_bound};
 use everygraph_format::container::SectionWriter;
 
 use super::columns::{Item, Out, Stored};

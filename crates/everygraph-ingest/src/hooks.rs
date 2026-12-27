@@ -8,7 +8,7 @@
 use std::num::NonZeroUsize;
 
 use everygraph_core::{ByteSink, ByteSource, Memory};
-use everygraph_format::adjacency::lines::AdjacencyIndex;
+use everygraph_format::adjacency::AdjacencyIndex;
 
 use crate::build::{self, BuildError, BuildOptions, Progress, Unfinished};
 use crate::ids::{DictionaryError, Distinct, Scratch};

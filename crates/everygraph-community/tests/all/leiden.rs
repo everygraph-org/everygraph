@@ -39,7 +39,7 @@ use std::sync::Arc;
 use everygraph_community::{Arms, Refinement, SplitAt};
 use everygraph_community::{Communities, Mode, Options, leiden, modularity};
 use everygraph_core::{Budget, Memory, NodeArray, par};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_kernels::edge_map::{Compressed, Error, Raw, Settings};
 use everygraph_oracle::corpus::{Tier, entries};
 use everygraph_oracle::projection::Projection;
@@ -622,7 +622,7 @@ fn communities_of_the_registry(
     let lists = Lists::of(&p);
     let weights = entry_weights(&p, &lists);
     let encoded = encode(&lists.offsets, &lists.targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let memory = Memory::unlimited();
     let [entry] = everygraph_community::operations()[..] else {
         unreachable!("one operation")

@@ -10,7 +10,7 @@ use everygraph_core::{
     WriteError,
 };
 use everygraph_format::adjacency::AdjacencyEvents;
-use everygraph_format::adjacency::lines::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
 use everygraph_format::container::Container;
 use everygraph_ingest::build::{
     Duplicates, GraphOptions, IN_DATA, IN_EVENTS, IN_INDEX, OUT_DATA, OUT_EVENTS, OUT_INDEX,

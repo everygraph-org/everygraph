@@ -29,10 +29,8 @@ use everygraph_core::{
     Reservation, Rounding, index as to_usize, usize_of, widen,
 };
 
-use crate::adjacency::lines::{
-    AdjacencyIndex, Batch, IndexError, index_bytes_bound, window_bytes_bound,
-};
 use crate::adjacency::{AdjacencyEvents, FormatError, events_section_bytes};
+use crate::adjacency::{AdjacencyIndex, Batch, IndexError, index_bytes_bound, window_bytes_bound};
 use crate::columns::{ColumnError, ColumnLayout, ColumnReader, MAX_LAYOUT_BYTES};
 use crate::container::layout::small;
 use crate::container::{
@@ -465,7 +463,7 @@ mod tests {
 
     use super::scan::group_starts;
     use super::*;
-    use crate::adjacency::lines::{Encoded, encode};
+    use crate::adjacency::{Encoded, encode};
 
     /// A writer holding the adjacency of `n` nodes of up to two neighbours each, and its
     /// encoding.

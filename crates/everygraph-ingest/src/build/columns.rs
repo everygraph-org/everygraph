@@ -628,7 +628,7 @@ mod tests {
     use std::sync::Arc;
 
     use everygraph_core::{Budget, MemorySource};
-    use everygraph_format::adjacency::lines::encode;
+    use everygraph_format::adjacency::encode;
     use everygraph_format::columns::write_column;
     use everygraph_format::container::Kind;
     use everygraph_format::identity::compute;

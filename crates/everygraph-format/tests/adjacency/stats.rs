@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use everygraph_core::Memory;
 use everygraph_format::adjacency::FormatError;
-use everygraph_format::adjacency::lines::{
+use everygraph_format::adjacency::{
     AdjacencyIndex, AdjacencyStats, DEGREE_BUCKETS, DegreeProfile, GROUP_SHIFT, InLists,
     InListsCounter, ListCounts, MAX_RANGES, MAX_SECTION_BYTES,
 };
@@ -246,7 +246,7 @@ fn the_bytes_of_the_in_lists_are_within_their_bounds() {
         // The lists that take the most: each entry 2^24 from the one before, and more from the
         // node than three bytes hold.
         let far = rising(d, 1 << 24, (1 << 24) + 1);
-        let taken = everygraph_format::adjacency::lines::list_bytes(3, &far).unwrap();
+        let taken = everygraph_format::adjacency::list_bytes(3, &far).unwrap();
         assert_eq!(taken, most, "{d} entries");
     }
 }

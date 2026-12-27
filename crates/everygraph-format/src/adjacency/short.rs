@@ -14,15 +14,15 @@ use everygraph_core::{usize_of, widen};
 /// Nodes of a line.
 pub(super) const LINE_NODES: u32 = 48;
 /// The same, as an index.
-pub(in crate::adjacency) const LINE: usize = usize_of(LINE_NODES);
+pub(super) const LINE: usize = usize_of(LINE_NODES);
 /// Entries of a short list, at most.
-pub(in crate::adjacency) const SHORT: usize = 15;
+pub(super) const SHORT: usize = 15;
 /// The node byte of a long list.
 pub(super) const LONG: u8 = 0x80;
 /// The first node byte that no short list has.
-pub(in crate::adjacency) const PAST_SHORT: u8 = 0x40;
+pub(super) const PAST_SHORT: u8 = 0x40;
 /// Bytes of a short list, at most.
-pub(in crate::adjacency) const SHORT_BYTES: usize = 4 * SHORT;
+pub(super) const SHORT_BYTES: usize = 4 * SHORT;
 
 /// Whether a writer makes this node byte.
 #[inline]
@@ -32,13 +32,13 @@ pub(super) fn is_node_byte(code: u8) -> bool {
 
 /// The entries of a short list.
 #[inline(always)]
-pub(in crate::adjacency) fn entries(code: u8) -> usize {
+pub(super) fn entries(code: u8) -> usize {
     usize::from(code >> 2)
 }
 
 /// The bytes of each entry of a short list.
 #[inline(always)]
-pub(in crate::adjacency) fn width(code: u8) -> usize {
+pub(super) fn width(code: u8) -> usize {
     usize::from(code & 3) + 1
 }
 
@@ -76,15 +76,15 @@ pub(super) fn append(v: u32, list: &[u32], out: &mut Vec<u8>) -> Result<u8, usiz
 
 /// What a reader of short lists read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::adjacency) struct Read {
+pub(super) struct Read {
     /// Lists: up to the first that is not short.
-    pub(in crate::adjacency) lists: usize,
+    pub(super) lists: usize,
     /// Entries of these lists.
-    pub(in crate::adjacency) entries: usize,
+    pub(super) entries: usize,
     /// Their bytes.
-    pub(in crate::adjacency) bytes: usize,
+    pub(super) bytes: usize,
     /// Whether each list strictly increases.
-    pub(in crate::adjacency) rises: bool,
+    pub(super) rises: bool,
 }
 
 /// Reads the short lists of `codes`, which are the lists of node `v` and of those after it, up
@@ -95,7 +95,7 @@ pub(in crate::adjacency) struct Read {
 ///
 /// If `data`, `out` or `ends` is too short.
 #[inline(always)]
-pub(in crate::adjacency) fn read(
+pub(super) fn read(
     codes: &[u8],
     v: u32,
     mut data: &[u8],
@@ -148,20 +148,20 @@ fn read_list<const W: usize>(v: u32, bytes: &[u8], out: &mut [u32]) -> bool {
 
 /// What the lists before a node of a line come to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::adjacency) struct Before {
+pub(super) struct Before {
     /// Entries of the short lists.
-    pub(in crate::adjacency) entries: u32,
+    pub(super) entries: u32,
     /// Bytes of the short lists.
-    pub(in crate::adjacency) bytes: u32,
+    pub(super) bytes: u32,
     /// The number of long lists.
-    pub(in crate::adjacency) longs: u32,
+    pub(super) longs: u32,
 }
 
 /// What the lists before node `i` of a line come to, from its node bytes. With eight node
 /// bytes at a time, in 64-bit words: a node byte gives at most 15 entries and 60 bytes, so that
 /// the sums of eight stay in a byte and in two halves.
 #[inline]
-pub(in crate::adjacency) fn before(codes: &[u8; LINE], i: usize) -> Before {
+pub(super) fn before(codes: &[u8; LINE], i: usize) -> Before {
     const ONES: u64 = u64::MAX / 0xff;
     let mut sum = Before::default();
     let mut left = 8 * i;

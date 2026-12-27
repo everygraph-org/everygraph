@@ -7,15 +7,14 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_core::{Budget, Memory, par};
-use everygraph_format::adjacency::lines::{
-    Adjacency, Encoded, ListWriter, Output, encode, index_bytes_bound, list_bytes,
-    list_bytes_bound, merge, union_degrees,
+use everygraph_format::adjacency::{
+    Adjacency, DegreeProfile, EncodeError, Encoded, ListWriter, Output, encode, index_bytes_bound,
+    list_bytes, list_bytes_bound, merge, merge_bytes_bound, union_degrees, union_growth,
 };
-use everygraph_format::adjacency::{EncodeError, encode as old_encode};
 use everygraph_oracle::{ix, to_usize};
 use proptest::prelude::*;
 
-use super::support::{MIRI, config, csr};
+use super::support::{MIRI, config};
 use super::{Lists, arb_lists, encoded, node, rising};
 
 /// The lists that make each kind of line: with items wide and narrow, of long lists alone, of
@@ -125,13 +124,37 @@ fn parts_cut_anywhere_give_the_same_bytes() {
     same_in_parts(&Lists::new(), &encoded(&[]), &[0, 0]);
 }
 
-/// The lists as version 1 stores them, for a second opinion on what `encode` was given: the
-/// records of the long lists are the same bytes in both.
+/// The record of the list of node `v`, written from the text of the specification (§ 1.2).
+fn record(v: usize, list: &[u32]) -> Vec<u8> {
+    let first = list[0].wrapping_sub(node(v)).cast_signed();
+    let first = if first < 0 {
+        2 * first.unsigned_abs() - 1
+    } else {
+        2 * first.unsigned_abs()
+    };
+    let gaps = list.windows(2).map(|w| w[1] - w[0] - 1);
+    let words: Vec<_> = std::iter::once(first).chain(gaps).collect();
+    let (mut control, mut data) = (Vec::new(), Vec::new());
+    for four in words.chunks(4) {
+        let mut byte = 0;
+        for (i, word) in four.iter().enumerate() {
+            let len = (1..4).find(|&b| *word < 1 << (8 * b)).unwrap_or(4);
+            byte += (len - 1) * 4_u8.pow(u32::try_from(i).unwrap());
+            data.extend_from_slice(&word.to_le_bytes()[..usize::from(len)]);
+        }
+        control.push(byte);
+    }
+    control.extend(data);
+    control
+}
+
+/// The data of long lists alone is their records.
 #[test]
-fn the_records_are_those_of_stream_vbyte() {
-    let lists: Lists = every_line().into_iter().filter(|l| l.len() > 15).collect();
-    let (offsets, targets) = csr(&lists);
-    assert!(encoded(&lists).data == old_encode(&offsets, &targets).unwrap().data);
+fn the_records_are_those_of_the_specification() {
+    let mut lists: Lists = every_line().into_iter().filter(|l| l.len() > 15).collect();
+    lists.push(rising(16, u32::MAX - 15 * (1 << 27), 1 << 27));
+    let records = lists.iter().enumerate().map(|(v, list)| record(v, list));
+    assert!(encoded(&lists).data == records.collect::<Vec<_>>().concat());
 }
 
 /// The bytes do not depend on how many threads write them.
@@ -374,6 +397,67 @@ proptest! {
     #[test]
     fn a_merge_is_the_encoded_union((a, b) in (arb_lists(), arb_lists())) {
         merge_is_the_encoded_union(a, b);
+    }
+}
+
+/// The union of two lists takes no more bytes than both and what [`union_growth`] says of either:
+/// lists of 0 to 18 entries next to their node, at one end of the ids, at the other and spread over
+/// them, among so many nodes that a difference takes 1, 2, 3 and 4 bytes. The bound is reached, but
+/// for one byte, where 14 entries near their node meet one far from it. And a merge takes no more
+/// than [`merge_bytes_bound`], with either growth.
+#[test]
+#[cfg_attr(miri, ignore = "8 million nodes")]
+fn a_union_grows_by_no_more_than_its_bound() {
+    for (width, n) in [
+        (1, 128_u32),
+        (2, 129),
+        (2, 1 << 15),
+        (3, 40_000),
+        (4, (1 << 23) + 1),
+    ] {
+        let growth: Vec<u64> = (0..=18)
+            .map(|degree| {
+                let mut lists = ListWriter::new(&Memory::unlimited(), 0).unwrap();
+                let mut data = Vec::new();
+                lists.push(0..degree, &mut data).unwrap();
+                for _ in 1..n {
+                    lists.push([], &mut data).unwrap();
+                }
+                let index = lists.finish(false, &mut data).unwrap();
+                union_growth(&DegreeProfile::of(&index))
+            })
+            .collect();
+        assert_eq!(growth[0], 0);
+        let mut most = 0;
+        for v in [0, n / 2, n - 1] {
+            let lists_of = |d: u32| -> [Vec<u32>; 4] {
+                let near = v.min(n - 1 - d);
+                [
+                    (near..near + d).collect(),
+                    (0..d).collect(),
+                    (n - d..n).collect(),
+                    (0..d).map(|k| k * (n / d.max(1))).collect(),
+                ]
+            };
+            for (x, y) in (0..=18).flat_map(|x| (0..=18).map(move |y| (x, y))) {
+                for a in &lists_of(x) {
+                    for b in &lists_of(y) {
+                        let mut union = [&a[..], b].concat();
+                        union.sort_unstable();
+                        union.dedup();
+                        let [a, b, union] = [a, b, &union].map(|l| list_bytes(v, l).unwrap());
+                        let growth = growth[to_usize(x.into())].min(growth[to_usize(y.into())]);
+                        assert!(union <= a + b + growth, "{n}: {v}, {x} and {y}");
+                        assert!(union <= merge_bytes_bound(n, (x + y).into(), a + b, growth));
+                        if (x, y) == (14, 1) {
+                            most = most.max(union.saturating_sub(a + b));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(most, 14 * (width - 1), "{n} nodes");
+        assert!(growth[14] <= most.max(14) + 1);
     }
 }
 

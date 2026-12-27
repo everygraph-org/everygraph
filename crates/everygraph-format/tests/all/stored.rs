@@ -11,7 +11,7 @@
 #![cfg(not(miri))]
 
 use everygraph_core::{ByteSource, Memory, MemorySource, ReadError};
-use everygraph_format::adjacency::lines::encode;
+use everygraph_format::adjacency::encode;
 use everygraph_format::columns::{Bits, ColumnError, ColumnSpec, ColumnType, Values};
 use everygraph_format::container::{
     Container, ContainerError, Domain, FACTS, Form, Input, Kind, Provenance, ResultKey, Role,

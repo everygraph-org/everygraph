@@ -43,9 +43,7 @@ mod bench {
     use std::time::Instant;
 
     use everygraph_core::{Budget, ByteSource, Memory, NodeId};
-    use everygraph_format::adjacency::lines::{
-        Adjacency, AdjacencyIndex, BATCH_ENTRIES, Batch, encode,
-    };
+    use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, BATCH_ENTRIES, Batch, encode};
     use everygraph_format::container::{Container, Kind, Provenance, Writer};
     use everygraph_ingest::build::{
         IN_DATA, IN_INDEX, OUT_DATA, OUT_INDEX, PROVENANCE, Silent, add_in_adjacency,

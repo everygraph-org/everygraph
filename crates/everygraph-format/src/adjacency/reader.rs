@@ -1,36 +1,130 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Reading: the decoders, single lists, batches of consecutive lists, the whole graph.
+//! Reading: single lists, batches of lists, the whole graph.
 
+use std::hint::black_box;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use everygraph_core::{NodeId, Reservation, par, usize_of};
+use everygraph_core::{NodeId, Reservation, index as to_usize, par, usize_of, widen};
 
-use super::decode::{Batch, Done, Ends, Job, SLACK, grow, grow_held, to_usize};
-use super::index::AdjacencyIndex;
-use super::simd::Decoder;
-use super::{DecodeError, FormatError, ListError};
+use super::batch::{Batch, Head, List, SLACK};
+use super::index::{AdjacencyIndex, BATCH_ENTRIES, Line, Lines, Long, outside, split};
+use super::short::{Before, LINE, LONG, SHORT};
+use super::simd::{Kernel, Scalar, with_kernel};
+use super::svb::Corrupt;
+use super::{DecodeError, Decoder, FormatError, ListError};
 
-/// Nodes per task when offsets are written in parallel.
-const OFFSET_GRAIN: NonZeroUsize = NonZeroUsize::new(1 << 16).expect("non-zero");
+/// Lists that [`Adjacency::decode_picked`] reads ahead together. The processor waits for about
+/// this many cache lines at once: 12 to 32 take the same time, 8 more (measured on europe-osm,
+/// com-orkut and six smaller graphs; exploratory).
+const AHEAD: usize = 16;
+/// Bytes of a cache line.
+const CACHE_LINE: u64 = 64;
+/// An adjacency of fewer bytes is not read ahead: it is in the caches of its processor already.
+const CACHED: u64 = 1 << 19;
+
+/// A run of bytes of the data part.
+#[derive(Clone, Copy, Debug)]
+struct Bytes<'a> {
+    bytes: &'a [u8],
+    /// The offset of the first in the data part.
+    base: u64,
+}
+
+impl<'a> Bytes<'a> {
+    /// The bytes from offset `at` of the data part on; none when `at` is before the first (an
+    /// empty list can be there) or past the last.
+    #[inline(always)]
+    fn from(self, at: u64) -> &'a [u8] {
+        let at = usize::try_from(at.wrapping_sub(self.base)).unwrap_or(usize::MAX);
+        self.bytes.get(at..).unwrap_or(&[])
+    }
+}
 
 /// A compressed adjacency: its index and its data part, in memory (a heap buffer or a
 /// memory map). Cheap to create and to copy; every method takes `&self`, so one value
 /// can be shared by many threads.
 ///
-/// A [`window`](Self::window) holds the records of a range of nodes only, for a data
+/// A [`window`](Self::window) holds the lists of a range of nodes only, for a data
 /// part that is read piece by piece.
+///
+/// # Untrusted input
+///
+/// Every read is checked: a short list strictly increases; a longer one ends where the index
+/// says, and a read of a part of it stops before that. So the bytes that follow a list never
+/// change what a read of it gives. A damaged or hostile file can still hold lists that name
+/// targets `>= nodes()`, and records that do not increase. Code that indexes arrays with decoded
+/// targets checks them first.
 #[derive(Clone, Copy, Debug)]
 pub struct Adjacency<'a> {
     index: &'a AdjacencyIndex,
-    data: &'a [u8],
-    /// The nodes whose records `data` holds: `first..end`.
+    lines: Lines<'a>,
+    /// The nodes whose lists `data` and `apart` hold: `first..end`.
     first: u32,
     end: u32,
-    /// Offset in the data part of `data[0]`.
-    base: u64,
+    data: Bytes<'a>,
+    /// The short lists of line `apart.0`, when `data` does not hold them.
+    apart: (usize, Bytes<'a>),
     decoder: Decoder,
+}
+
+/// Where the bytes of a list are, and how to read them.
+#[derive(Clone, Copy, Debug)]
+struct Place<'a> {
+    /// From the first byte of the list on.
+    bytes: &'a [u8],
+    /// The bytes of the record, of a long list.
+    record: u64,
+    /// Entries that a read of it gives.
+    kept: u32,
+    /// The node byte.
+    code: u8,
+}
+
+impl Place<'_> {
+    /// Of an empty list, for an array that is filled later.
+    const NONE: Self = Self {
+        bytes: &[],
+        record: 0,
+        kept: 0,
+        code: 0,
+    };
+
+    /// Decodes the entries that are kept, of the list of `head`, checked as [`Adjacency`] says.
+    #[inline(always)]
+    fn read<K: Kernel>(self, kernel: K, head: &Head, out: &mut [u32]) -> Result<(), DecodeError> {
+        let (degree, kept) = (usize_of(head.degree), usize_of(self.kept));
+        let read = if self.code != LONG {
+            kernel.short(self.code, head.node, self.bytes, out)
+        } else if kept == 0 {
+            true
+        } else {
+            kernel
+                .record(self.bytes, head.node, degree, kept, out)
+                .is_ok_and(|used| ends_well(used, self.record, kept == degree))
+        };
+        if read {
+            Ok(())
+        } else {
+            Err(corrupt(head.node))
+        }
+    }
+}
+
+/// Whether a read that took `used` of the `bytes` of a record stayed in it, and took them all when
+/// it went on `to_end`.
+#[inline(always)]
+fn ends_well(used: usize, bytes: u64, to_end: bool) -> bool {
+    let used = widen(used);
+    used == bytes || (used < bytes && !to_end)
+}
+
+fn corrupt(v: u32) -> DecodeError {
+    DecodeError {
+        first: v,
+        end: v + 1,
+    }
 }
 
 impl<'a> Adjacency<'a> {
@@ -40,30 +134,23 @@ impl<'a> Adjacency<'a> {
     ///
     /// [`FormatError::Length`] when `data` is not as long as the index says.
     pub fn new(index: &'a AdjacencyIndex, data: &'a [u8]) -> Result<Self, FormatError> {
-        let actual = u64::try_from(data.len()).unwrap_or(u64::MAX);
+        let actual = widen(data.len());
         if actual != index.data_bytes() {
             return Err(FormatError::Length {
                 expected: index.data_bytes(),
                 actual,
             });
         }
-        Ok(Self {
-            index,
-            data,
-            first: 0,
-            end: index.nodes(),
-            base: 0,
-            decoder: Decoder::best(),
-        })
+        Self::window(index, 0..index.nodes(), [data, &[]])
     }
 
-    /// The lists of `nodes` alone, from `records`: the bytes of the data part from the
-    /// start of the record of `nodes.start` to the end of the record of `nodes.end − 1`.
-    /// Only nodes of the window may be decoded.
+    /// The lists of `nodes` alone, from the bytes of the two
+    /// [`data_ranges`](AdjacencyIndex::data_ranges) of `nodes`: each slice starts at the start of
+    /// its range, and may go on after its end. Only nodes of the window may be decoded.
     ///
     /// # Errors
     ///
-    /// [`FormatError::Length`] when `records` is not as long as the index says.
+    /// [`FormatError::Length`] when a slice is shorter than its range.
     ///
     /// # Panics
     ///
@@ -71,27 +158,30 @@ impl<'a> Adjacency<'a> {
     pub fn window(
         index: &'a AdjacencyIndex,
         nodes: Range<u32>,
-        records: &'a [u8],
+        data: [&'a [u8]; 2],
     ) -> Result<Self, FormatError> {
-        assert!(
-            nodes.start <= nodes.end && nodes.end <= index.nodes(),
-            "nodes {nodes:?} outside 0..{}",
-            index.nodes()
-        );
-        let bytes = index.data_range(nodes.clone());
-        let actual = u64::try_from(records.len()).unwrap_or(u64::MAX);
-        if actual != bytes.end - bytes.start {
-            return Err(FormatError::Length {
-                expected: bytes.end - bytes.start,
-                actual,
-            });
+        let ranges = index.data_ranges(nodes.clone());
+        for (range, bytes) in ranges.iter().zip(data) {
+            let (expected, actual) = (range.end - range.start, widen(bytes.len()));
+            if actual < expected {
+                return Err(FormatError::Length { expected, actual });
+            }
         }
+        let [data, apart] = std::array::from_fn(|r| Bytes {
+            bytes: data[r],
+            base: ranges[r].start,
+        });
+        let last = match ranges[1].is_empty() {
+            true => usize::MAX,
+            false => split(nodes.end - 1).0,
+        };
         Ok(Self {
             index,
-            data: records,
+            lines: index.lines(),
             first: nodes.start,
             end: nodes.end,
-            base: bytes.start,
+            data,
+            apart: (last, apart),
             decoder: Decoder::best(),
         })
     }
@@ -121,19 +211,67 @@ impl<'a> Adjacency<'a> {
         self.index
     }
 
+    /// The bytes of the short lists of line `l` from its byte `at` on.
+    #[inline(always)]
+    fn shorts(&self, l: usize, line: Line<'_>, at: u32) -> &'a [u8] {
+        let run = if l == self.apart.0 {
+            self.apart.1
+        } else {
+            self.data
+        };
+        run.from(line.place() + u64::from(at))
+    }
+
+    /// What the index says of the list of `v`, for a read of its first `prefix` entries.
+    #[inline(always)]
+    fn find<K: Kernel>(&self, kernel: K, v: u32, prefix: usize) -> (Head, Place<'a>) {
+        if v < self.first || v >= self.end {
+            outside(v, self.first..self.end);
+        }
+        let (l, i) = split(v);
+        let line = self.lines.line(l);
+        let codes = line.codes();
+        let (code, before) = (codes[i], kernel.before(codes, i));
+        let (degree, kept, record, bytes);
+        if code == LONG {
+            let long = self.long(l, before);
+            degree = u32::try_from(long.degree).expect("checked at open");
+            kept = u32::try_from(prefix).map_or(degree, |prefix| prefix.min(degree));
+            (record, bytes) = (long.bytes, self.data.from(line.place() - long.back));
+        } else {
+            degree = u32::from(code >> 2);
+            // All of it.
+            kept = degree;
+            (record, bytes) = (0, self.shorts(l, line, before.bytes));
+        }
+        let entry = self.lines.entry(line, before);
+        let head = Head {
+            node: v,
+            degree,
+            entry,
+        };
+        let place = Place {
+            bytes,
+            record,
+            kept,
+            code,
+        };
+        (head, place)
+    }
+
+    /// The long list of line `l` that has these lists `before` it. Not inline, so that the short
+    /// lists, which are most of the lists, have the registers.
+    #[inline(never)]
+    fn long(&self, l: usize, before: Before) -> Long {
+        self.lines.items(l).long(usize_of(before.longs))
+    }
+
     /// The neighbours of `v`, decoded into `buf`, whose memory `held` holds: `buf`
     /// grows as needed, with `held`, and is never shrunk, so reusing it costs nothing.
     ///
-    /// # Untrusted input
-    ///
-    /// Every record is checked to end where the index says, but a damaged or hostile
-    /// file can still hold records that decode to lists that are not increasing or that
-    /// name targets `>= nodes()`. Code that indexes arrays with decoded targets checks
-    /// them first.
-    ///
     /// # Errors
     ///
-    /// [`ListError::Decode`] when the record of `v` is corrupt; [`ListError::Budget`] or
+    /// [`ListError::Decode`] when the list of `v` is corrupt; [`ListError::Budget`] or
     /// [`ListError::OutOfMemory`] when `buf` has to grow beyond what the budget of `held`
     /// or the allocator gives.
     ///
@@ -146,19 +284,16 @@ impl<'a> Adjacency<'a> {
         buf: &'b mut Vec<u32>,
         held: &mut Reservation,
     ) -> Result<&'b [u32], ListError> {
-        let d = self.index.degree(v);
-        let d = usize_of(d);
-        let k = self.prefix(v, d, d, buf, held)?;
-        Ok(&buf[..k])
+        self.neighbors_prefix(v, usize::MAX, buf, held)
     }
 
     /// The first `k` neighbours of `v` (all of them if it has fewer), decoded into
-    /// `buf` as by [`neighbors`](Self::neighbors), without decoding the rest of the
+    /// `buf` as by [`neighbors`](Self::neighbors), without decoding the rest of a long
     /// list. The degree is [`AdjacencyIndex::degree`].
     ///
     /// # Errors
     ///
-    /// As [`neighbors`](Self::neighbors), where the record of `v` was read.
+    /// As [`neighbors`](Self::neighbors), where the list of `v` was read.
     ///
     /// # Panics
     ///
@@ -170,91 +305,28 @@ impl<'a> Adjacency<'a> {
         buf: &'b mut Vec<u32>,
         held: &mut Reservation,
     ) -> Result<&'b [u32], ListError> {
-        let d = usize::try_from(self.index.degree(v)).expect("usize has at least 32 bits");
-        let k = self.prefix(v, d, k.min(d), buf, held)?;
+        let k = with_kernel!(self.decoder, |kernel| {
+            let (head, place) = self.find(kernel, v.get(), k);
+            let kept = usize_of(place.kept);
+            if buf.len() < kept + SLACK {
+                grow_held(buf, kept + SLACK, held)?;
+            }
+            place.read(kernel, &head, buf)?;
+            Ok::<_, ListError>(kept.min(k))
+        })?;
         Ok(&buf[..k])
     }
 
-    fn prefix(
-        &self,
-        v: NodeId,
-        d: usize,
-        k: usize,
-        buf: &mut Vec<u32>,
-        held: &mut Reservation,
-    ) -> Result<usize, ListError> {
-        if k == 0 {
-            return Ok(0);
-        }
-        let corrupt = DecodeError {
-            first: v.get(),
-            end: v.get() + 1,
-        };
-        assert!(
-            (self.first..self.end).contains(&v.get()),
-            "node {v} outside the window"
-        );
-        let range = self.index.record_range(v);
-        grow_held(buf, k + SLACK, held)?;
-        let used = self
-            .decoder
-            .list(
-                &self.data[to_usize(range.start - self.base)..],
-                v.get(),
-                d,
-                k,
-                buf,
-            )
-            .map_err(|_| corrupt)?;
-        if k == d && used as u64 != range.end - range.start {
-            return Err(corrupt.into());
-        }
-        Ok(k)
-    }
-
-    /// Decodes from `nodes.start` into `out` while the lists fit in `limit` entries,
-    /// each record checked against the index; returns where it stopped.
-    fn decode_into(
-        &self,
-        nodes: Range<u32>,
-        limit: usize,
-        (prefix, select): (usize, Option<&mut dyn FnMut(u32) -> bool>),
-        out: &mut [u32],
-        ends: &mut Ends,
-    ) -> Result<Done, DecodeError> {
-        let job = Job {
-            data: self.data,
-            base: self.base,
-            entries: self.index.entry_offsets(),
-            bytes: self.index.byte_offsets(),
-            nodes,
-            limit,
-            prefix,
-            select,
-        };
-        self.decoder.run(job, out, ends)
-    }
-
     /// Decodes consecutive lists into `batch`, replacing what it held: from
-    /// `nodes.start`, while the next list still fits in `max_entries` entries (the
-    /// first list always goes in, whatever its length), up to `nodes.end`. Returns the
-    /// first node not decoded, where the next batch starts.
+    /// `nodes.start` up to [`batch_end`](AdjacencyIndex::batch_end) with `max_entries`. Returns
+    /// the first node not decoded, where the next batch starts.
     ///
     /// This is how sequential access decodes: a batch at a time, before the work on it
-    /// (ADR 0004, condition 2); batches of a few thousand entries stay in the L1 cache
-    /// (the lab used 8,192). A block (see [`AdjacencyIndex::block_nodes`]) with
-    /// `usize::MAX` is a batch too.
-    ///
-    /// # Untrusted input
-    ///
-    /// Every record is checked to end where the index says, but a damaged or hostile
-    /// file can still hold records that decode to lists that are not increasing or that
-    /// name targets `>= nodes()`. Code that indexes arrays with decoded targets checks
-    /// them first.
+    /// (ADR 0004, condition 2); batches of a few thousand entries stay in the L1 cache.
     ///
     /// # Errors
     ///
-    /// [`DecodeError`] when a record in the range is corrupt; the batch is then empty.
+    /// [`DecodeError`] at the first list that is corrupt; the batch is then empty.
     ///
     /// # Panics
     ///
@@ -266,261 +338,404 @@ impl<'a> Adjacency<'a> {
         max_entries: usize,
         batch: &mut Batch,
     ) -> Result<u32, DecodeError> {
-        self.decode_into_batch(nodes, (usize::MAX, None), max_entries, batch)
+        self.assert_within(&nodes);
+        batch.heads.clear();
+        let (end, entries) = self.index.batch(nodes.clone(), widen(max_entries));
+        let nodes = nodes.start..end;
+        (batch.first, batch.entry) = (nodes.start, entries.start);
+        batch.grow(to_usize(entries.end - entries.start));
+        // It never writes a place twice: `resize` writes only what is new.
+        batch.ends.resize(nodes.len(), 0);
+        self.copy(nodes, 0, &mut batch.targets, &mut batch.ends)
+            .inspect_err(|_| batch.clear())?;
+        Ok(end)
     }
 
-    /// As [`decode_nodes`](Self::decode_nodes), but only of the lists of the nodes that
-    /// `select` passes, and of each only its first `prefix` entries (all of them if it
-    /// has fewer): list `i` of the batch is then that prefix, empty for a node left out,
-    /// and `max_entries` counts the entries decoded. The record of a node left out is
-    /// not read. A reader that needs only some lists, or only the start of each, does
-    /// not decode the rest (bottom-up BFS skips the nodes it reached and stops at the
-    /// first parent).
-    ///
-    /// `select` is called once for each node of the batch, in order, and once more for
-    /// the node a batch stops before. A record decoded in full is checked to end where
-    /// the index says; a prefix is not, so a damaged byte after it goes unseen. On
-    /// damaged input, a prefix may also read past its own record, into the records
-    /// after it, but never past the bytes this adjacency holds.
+    /// Decodes the list of `v` into the buffer of `batch`, which is empty after it: for a reader of
+    /// lists here and there.
     ///
     /// # Errors
     ///
-    /// As [`decode_nodes`](Self::decode_nodes).
+    /// [`DecodeError`] when the list is corrupt.
     ///
     /// # Panics
     ///
-    /// As [`decode_nodes`](Self::decode_nodes).
-    pub fn decode_prefixes(
+    /// If `v` is not a node of [`nodes`](Self::nodes), or the list does not fit in memory on this
+    /// target.
+    pub fn decode_list<'b>(
+        &self,
+        v: NodeId,
+        batch: &'b mut Batch,
+    ) -> Result<List<'b>, DecodeError> {
+        with_kernel!(self.decoder, |kernel| {
+            batch.clear();
+            let (head, place) = self.find(kernel, v.get(), usize::MAX);
+            batch.grow(usize_of(head.degree));
+            place.read(kernel, &head, &mut batch.targets)?;
+            Ok(head.list(&batch.targets[..usize_of(head.degree)]))
+        })
+    }
+
+    /// Decodes the lists of `nodes`, whole, one after the other into `out`, and where each ends,
+    /// counted from `base`, into `ends`.
+    fn copy(
         &self,
         nodes: Range<u32>,
+        base: u64,
+        out: &mut [u32],
+        ends: &mut [u64],
+    ) -> Result<(), DecodeError> {
+        let run = with_kernel!(self.decoder, |kernel| self.run(
+            kernel,
+            nodes.clone(),
+            base,
+            out,
+            ends
+        ));
+        run.map_err(|Corrupt| {
+            // The plain kernel reads the lists again, one by one, and names the first that is
+            // corrupt. Without one, the bytes changed since.
+            let bad = nodes.clone().find_map(|v| {
+                let (head, place) = self.find(Scalar, v, usize::MAX);
+                place.read(Scalar, &head, out).err()
+            });
+            bad.unwrap_or(DecodeError {
+                first: nodes.start,
+                end: nodes.end,
+            })
+        })
+    }
+
+    /// The loop of [`copy`](Self::copy). It tells that a list is corrupt, not which.
+    #[inline(always)]
+    fn run<K: Kernel>(
+        &self,
+        kernel: K,
+        nodes: Range<u32>,
+        base: u64,
+        out: &mut [u32],
+        ends: &mut [u64],
+    ) -> Result<(), Corrupt> {
+        assert_eq!(ends.len(), nodes.len(), "an end for each list");
+        let (mut v, mut e, mut rise) = (nodes.start, 0, true);
+        let mut ends = ends;
+        while v < nodes.end {
+            let (l, mut i) = split(v);
+            let (line, items) = (self.lines.line(l), self.lines.items(l));
+            let all = line.codes();
+            let codes = &all[..LINE.min(i + usize_of(nodes.end - v))];
+            let before = if i == 0 {
+                Before::default()
+            } else {
+                kernel.before(all, i)
+            };
+            let mut long = usize_of(before.longs);
+            let mut shorts = self.shorts(l, line, before.bytes);
+            while let Some(&code) = codes.get(i) {
+                let read = if code == LONG {
+                    let list = items.long(long);
+                    let d = to_usize(list.degree);
+                    let record = self.data.from(line.place() - list.back);
+                    let used = kernel.record(record, v, d, d, &mut out[e..])?;
+                    if widen(used) != list.bytes {
+                        return Err(Corrupt);
+                    }
+                    e += d;
+                    ends[0] = base + widen(e);
+                    long += 1;
+                    1
+                } else {
+                    let base = base + widen(e);
+                    let read = kernel.shorts(&codes[i..], v, shorts, base, &mut out[e..], ends);
+                    e += read.entries;
+                    shorts = &shorts[read.bytes..];
+                    rise &= read.rises;
+                    read.lists
+                };
+                i += read;
+                v += u32::try_from(read).expect("the lists of a line");
+                ends = &mut ends[read..];
+            }
+        }
+        if rise { Ok(()) } else { Err(Corrupt) }
+    }
+
+    /// Decodes the lists of `nodes`, in any order, into `batch`, replacing what it held: of a
+    /// long list only its first `prefix` entries. It stops before the node whose list would take
+    /// the batch past `max_entries` entries, and returns how many it took: the first list is
+    /// always in the batch. The lists of other nodes are not read.
+    ///
+    /// Lists here and there are a cache miss each, or two, that a loop over them meets one after
+    /// the other: this one reads the lines of some nodes, then the first bytes of their lists,
+    /// before it decodes any of them, so that the misses of all wait together. And a reader that
+    /// needs only the start of each list does not decode the rest (bottom-up BFS stops at the
+    /// first parent). A damaged byte after a prefix goes unseen, unless the prefix then passes the
+    /// end of the record.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError`] at the first list that is corrupt; the batch is then empty.
+    ///
+    /// # Panics
+    ///
+    /// If `nodes` has a node outside [`nodes`](Self::nodes), if `prefix` is 0, or if the batch
+    /// does not fit in memory on this target.
+    pub fn decode_picked(
+        &self,
+        nodes: &[u32],
         prefix: usize,
-        mut select: impl FnMut(u32) -> bool,
         max_entries: usize,
         batch: &mut Batch,
-    ) -> Result<u32, DecodeError> {
-        self.decode_into_batch(nodes, (prefix, Some(&mut select)), max_entries, batch)
-    }
-
-    fn decode_into_batch(
-        &self,
-        nodes: Range<u32>,
-        (prefix, select): (usize, Option<&mut dyn FnMut(u32) -> bool>),
-        max_entries: usize,
-        batch: &mut Batch,
-    ) -> Result<u32, DecodeError> {
-        assert!(
-            self.first <= nodes.start && nodes.start <= nodes.end && nodes.end <= self.end,
-            "nodes {nodes:?} outside {:?}",
-            self.first..self.end
-        );
-        batch.first = nodes.start;
+    ) -> Result<usize, DecodeError> {
+        assert!(prefix > 0, "a prefix of no entry");
         batch.clear();
-        if nodes.is_empty() {
-            return Ok(nodes.end);
-        }
-        grow(
-            &mut batch.targets,
-            self.prefix_entries(nodes.clone(), prefix, max_entries),
-        );
-        let (targets, ends) = (&mut batch.targets, &mut batch.ends);
-        match self.decode_into(nodes, max_entries, (prefix, select), targets, ends) {
-            Ok(done) => {
-                batch.entries = done.entries;
-                Ok(done.node)
+        let bytes = widen(self.index.as_bytes().len()) + widen(self.data.bytes.len());
+        let picked = with_kernel!(self.decoder, |kernel| {
+            for group in nodes.chunks(AHEAD) {
+                let far = bytes >= CACHED && self.are_far(group);
+                if !self.pick(kernel, group, far, prefix, max_entries, batch)? {
+                    break;
+                }
             }
-            Err(e) => {
-                batch.ends.clear();
-                Err(e)
-            }
-        }
+            Ok(batch.len())
+        });
+        picked.inspect_err(|_| batch.clear())
     }
 
-    /// The length [`decode_nodes`](Self::decode_nodes) with these arguments grows a
-    /// batch's buffer to, at most: the entries it may decode (the first list always, then
-    /// lists up to `max_entries`), and the decoders' slack. For [`Batch::reserve`].
+    /// Whether the lines of `group`, or its lists, are more than a cache line from each other,
+    /// about: closer ones the processor fetches on its own.
+    #[inline(always)]
+    fn are_far(&self, group: &[u32]) -> bool {
+        let place = |v: u32| self.lines.line(split(v).0).place();
+        let (first, last) = (group[0], group[group.len() - 1]);
+        usize_of(last.wrapping_sub(first)) >= AHEAD * LINE
+            || place(last).wrapping_sub(place(first)) >= widen(AHEAD) * CACHE_LINE
+    }
+
+    /// Adds the lists of `group` to the lists picked, up to the first that does not fit: whether
+    /// all did. Reads their bytes ahead when they are `far`.
+    #[inline(always)]
+    fn pick<K: Kernel>(
+        &self,
+        kernel: K,
+        group: &[u32],
+        far: bool,
+        prefix: usize,
+        max_entries: usize,
+        batch: &mut Batch,
+    ) -> Result<bool, DecodeError> {
+        if far {
+            read_ahead(
+                group
+                    .iter()
+                    .map(|&v| &self.lines.line(split(v).0).codes()[..]),
+            );
+        }
+        let (first, start) = (batch.len(), batch.entries());
+        batch.ends.resize(first + group.len(), 0);
+        batch.heads.resize(first + group.len(), Head::NONE);
+        let heads = batch.ends[first..]
+            .iter_mut()
+            .zip(&mut batch.heads[first..]);
+        let mut places = [Place::NONE; AHEAD];
+        let (mut end, mut taken) = (start, 0);
+        for ((place, (last, head)), &v) in places.iter_mut().zip(heads).zip(group) {
+            (*head, *place) = self.find(kernel, v, prefix);
+            let next = end + usize_of(place.kept);
+            if next > max_entries && first + taken > 0 {
+                break;
+            }
+            (end, taken) = (next, taken + 1);
+            *last = widen(end);
+        }
+        batch.ends.truncate(first + taken);
+        batch.heads.truncate(first + taken);
+        let places = &places[..taken];
+        if far {
+            read_ahead(places.iter().map(|place| place.bytes));
+        }
+        batch.grow(end);
+        let mut out = &mut batch.targets[start..];
+        for (place, head) in places.iter().zip(&batch.heads[first..]) {
+            place.read(kernel, head, out)?;
+            out = &mut out[usize_of(place.kept)..];
+        }
+        Ok(taken == group.len())
+    }
+
+    /// The length that [`decode_nodes`](Self::decode_nodes) from node `first` on, with a `prefix` of
+    /// `usize::MAX`, or [`decode_picked`](Self::decode_picked) of nodes that start with it makes
+    /// the buffer of a batch, at most: the first list or `max_entries` entries, and the decoders'
+    /// slack. For [`Batch::reserve`].
+    ///
+    /// It looks at the byte of one node, and further only for a long list: readers ask before each
+    /// batch.
     ///
     /// # Panics
     ///
-    /// If `nodes` is not a range within `0..nodes()`.
+    /// If `first` is not below the nodes of the index.
     #[must_use]
-    pub fn batch_entries(&self, nodes: Range<u32>, max_entries: usize) -> usize {
-        if nodes.is_empty() {
-            return 0;
-        }
-        let ef = self.index.entry_offsets();
-        let (start, end) = (to_usize(nodes.start.into()), to_usize(nodes.end.into()));
-        let (first, second) = ef.get_pair(start);
-        let span = to_usize(ef.get(end) - first);
-        max_entries.max(to_usize(second - first)).min(span) + SLACK
+    #[inline]
+    pub fn room_for(&self, first: u32, prefix: usize, max_entries: usize) -> usize {
+        let (l, i) = split(first);
+        let list = match self.lines.line(l).codes()[i] {
+            LONG => usize_of(self.index.degree(NodeId::new(first))).min(prefix),
+            _ => SHORT,
+        };
+        let all = to_usize(self.index.entries());
+        Batch::entries_for(list.max(max_entries).min(all))
     }
 
-    /// As [`batch_entries`](Self::batch_entries), for
-    /// [`decode_prefixes`](Self::decode_prefixes) with `prefix`: no more than the first
-    /// list's prefix or `max_entries`.
-    ///
-    /// # Panics
-    ///
-    /// If `nodes` is not a range within `0..nodes()`.
+    /// As [`room_for`](Self::room_for), for [`decode_part`](Self::decode_part), and for
+    /// the first `to` entries of one list: a short list is decoded whole.
     #[must_use]
-    pub fn prefix_entries(&self, nodes: Range<u32>, prefix: usize, max_entries: usize) -> usize {
-        let all = self.batch_entries(nodes, max_entries);
-        all.min(max_entries.max(prefix).saturating_add(SLACK))
+    pub const fn part_entries(from: usize, to: usize) -> usize {
+        let entries = to - from;
+        Batch::entries_for(if entries < SHORT { SHORT } else { entries })
     }
 
-    /// Entries `from..to` of the list of `v`, decoded into `batch` as its one list,
-    /// without the entries before or after them: the later pieces of a list that a
+    /// Entries `from..to` of the list of `v`, decoded into the buffer of `batch`, which is empty
+    /// after it, without the entries before or after them: the later pieces of a list that a
     /// reader decodes until it has what it needs. `prev` is entry `from − 1` as an
     /// earlier decode returned it; `from` is a multiple of four with `4 ≤ from < to`, and
-    /// `to` is at most the degree. A part that ends the list is checked to end where the
-    /// index says.
-    ///
-    /// # Untrusted input
-    ///
-    /// As [`decode_nodes`](Self::decode_nodes). A wrong `prev` gives wrong targets. A
-    /// part that does not end the list is not checked against the record's end: on
-    /// damaged input it may read past the record, but never past the bytes this
-    /// adjacency holds.
+    /// `to` is at most the degree. A wrong `prev` gives wrong targets.
     ///
     /// # Errors
     ///
-    /// [`DecodeError`] when the record of `v` is corrupt where it was read; the batch is
-    /// then empty.
+    /// [`DecodeError`] when the list of `v` is corrupt where it was read.
     ///
     /// # Panics
     ///
     /// If `v` is not a node of [`nodes`](Self::nodes), or `from` and `to` are not as
     /// above.
-    pub fn decode_part(
+    pub fn decode_part<'b>(
         &self,
         v: NodeId,
         (from, prev): (usize, u32),
         to: usize,
-        batch: &mut Batch,
-    ) -> Result<(), DecodeError> {
-        let d = to_usize(self.index.degree(v).into());
-        assert!(
-            from.is_multiple_of(4) && 4 <= from && from < to && to <= d,
-            "entries {from}..{to} of a list of {d}"
-        );
-        assert!(
-            (self.first..self.end).contains(&v.get()),
-            "node {v} outside the window"
-        );
-        batch.first = v.get();
-        batch.clear();
-        let corrupt = DecodeError {
-            first: v.get(),
-            end: v.get() + 1,
-        };
-        let range = self.index.record_range(v);
-        let rec = &self.data[to_usize(range.start - self.base)..];
-        grow(&mut batch.targets, self.part_entries(from, to));
-        let used = self
-            .decoder
-            .resume(rec, d, (from, prev), to, &mut batch.targets)
-            .map_err(|_| corrupt)?;
-        if to == d && used as u64 != range.end - range.start {
-            return Err(corrupt);
-        }
-        batch.entries = to - from;
-        batch.ends.entries.push(to - from);
-        Ok(())
-    }
-
-    /// The length [`decode_part`](Self::decode_part) of entries `from..to` grows a
-    /// batch's buffer to: for [`Batch::reserve`].
-    #[must_use]
-    pub fn part_entries(&self, from: usize, to: usize) -> usize {
-        to.saturating_sub(from) + SLACK
+        batch: &'b mut Batch,
+    ) -> Result<&'b [u32], DecodeError> {
+        with_kernel!(self.decoder, |kernel| {
+            batch.clear();
+            let (head, place) = self.find(kernel, v.get(), usize::MAX);
+            let d = usize_of(head.degree);
+            assert!(
+                from.is_multiple_of(4) && 4 <= from && from < to && to <= d,
+                "entries {from}..{to} of a list of {d}"
+            );
+            if place.code != LONG {
+                batch.grow(d);
+                place.read(kernel, &head, &mut batch.targets)?;
+                return Ok(&batch.targets[from..to]);
+            }
+            batch.grow(to - from);
+            let used = kernel
+                .resume(place.bytes, d, (from, prev), to, &mut batch.targets)
+                .map_err(|Corrupt| corrupt(v.get()))?;
+            if !ends_well(used, place.record, to == d) {
+                return Err(corrupt(v.get()));
+            }
+            Ok(&batch.targets[..to - from])
+        })
     }
 
     /// Decodes the whole adjacency into a raw CSR: `offsets` (`nodes + 1` entries) and
     /// `targets` (`entries`), which the caller allocates (against its memory budget).
-    /// Runs in parallel over blocks.
-    ///
-    /// # Untrusted input
-    ///
-    /// Every record is checked to end where the index says, but a damaged or hostile
-    /// file can still hold records that decode to lists that are not increasing or that
-    /// name targets `>= nodes()`. Code that indexes arrays with decoded targets checks
-    /// them first.
     ///
     /// # Errors
     ///
-    /// [`DecodeError`] for the first corrupt block, in node order.
+    /// As [`decode_lists`](Self::decode_lists).
     ///
     /// # Panics
     ///
     /// If the two slices do not have those lengths, or the adjacency is a
     /// [`window`](Self::window) of some of the nodes.
     pub fn decode_all(&self, offsets: &mut [u64], targets: &mut [u32]) -> Result<(), DecodeError> {
-        let index = self.index;
-        assert!(
-            self.first == 0 && self.end == index.nodes(),
-            "decode_all of a window"
-        );
-        assert_eq!(
-            offsets.len() as u64,
-            u64::from(index.nodes()) + 1,
-            "offsets length"
-        );
-        assert_eq!(targets.len() as u64, index.entries(), "targets length");
-        par::for_each_chunk_mut(offsets, OFFSET_GRAIN, |start, chunk| {
-            let mut values = index.entry_offsets().iter_from(start);
-            for o in chunk {
-                *o = values.next().expect("an entry offset per node");
-            }
-        });
-        self.decode_lists(0..index.nodes(), targets)
+        let (first, ends) = offsets.split_first_mut().expect("nodes + 1 offsets");
+        *first = 0;
+        self.decode_lists(0..self.index.nodes(), ends, targets)
     }
 
-    /// Decodes the lists of `nodes` into `targets`, which holds exactly their entries:
-    /// one part of a raw copy decoded part by part. Runs in parallel over the blocks the
-    /// range meets. The untrusted-input rule of [`decode_all`](Self::decode_all) holds.
+    /// Decodes the lists of `nodes` into `targets`, which holds exactly their entries, and the
+    /// entry offset where each ends into `ends`: one part of a raw copy decoded part by part.
+    /// Runs in parallel over batches of at most [`BATCH_ENTRIES`] entries.
     ///
     /// # Errors
     ///
-    /// [`DecodeError`] for the first corrupt block, in node order.
+    /// [`DecodeError`] at the first list that is corrupt, in node order.
     ///
     /// # Panics
     ///
-    /// If `nodes` is not a range within [`nodes`](Self::nodes), or `targets` does not
+    /// If `nodes` is not a range within [`nodes`](Self::nodes), or `ends` or `targets` does not
     /// have the length of its lists.
-    pub fn decode_lists(&self, nodes: Range<u32>, targets: &mut [u32]) -> Result<(), DecodeError> {
-        let index = self.index;
+    pub fn decode_lists(
+        &self,
+        nodes: Range<u32>,
+        mut ends: &mut [u64],
+        mut targets: &mut [u32],
+    ) -> Result<(), DecodeError> {
+        self.assert_within(&nodes);
+        let at = |v: u32| self.index.entry_offset(NodeId::new(v)).get();
+        assert_eq!(ends.len(), nodes.len(), "an end for each list");
+        assert_eq!(
+            widen(targets.len()),
+            at(nodes.end) - at(nodes.start),
+            "the targets of the lists"
+        );
+        let (mut parts, mut v) = (Vec::new(), nodes.start);
+        while v < nodes.end {
+            let (end, entries) = self.index.batch(v..nodes.end, BATCH_ENTRIES);
+            let part = v..end;
+            let taken = to_usize(entries.end - entries.start);
+            v = end;
+            let ends = ends.split_off_mut(..part.len()).expect("one for each");
+            let targets = targets.split_off_mut(..taken).expect("the entries");
+            parts.push((part, entries.start, targets, ends, Ok(())));
+        }
+        par::for_each_chunk_mut(&mut parts, NonZeroUsize::MIN, |_, chunk| {
+            for (nodes, base, targets, ends, result) in chunk {
+                *result = self.copy(nodes.clone(), *base, targets, ends);
+            }
+        });
+        parts.into_iter().try_for_each(|part| part.4)
+    }
+
+    fn assert_within(&self, nodes: &Range<u32>) {
         assert!(
             self.first <= nodes.start && nodes.start <= nodes.end && nodes.end <= self.end,
             "nodes {nodes:?} outside {:?}",
             self.first..self.end
         );
-        let at = |v: u32| index.entry_offset(NodeId::new(v)).get();
-        let total = to_usize(at(nodes.end) - at(nodes.start));
-        assert_eq!(targets.len(), total, "targets length");
-        let mut pieces = Vec::with_capacity(index.blocks());
-        let mut rest = targets;
-        for b in 0..index.blocks() {
-            let block = index.block_nodes(b);
-            let piece = block.start.max(nodes.start)..block.end.min(nodes.end);
-            if piece.is_empty() {
-                continue;
-            }
-            let (out, tail) = rest.split_at_mut(to_usize(at(piece.end) - at(piece.start)));
-            pieces.push((piece, out, Ok(())));
-            rest = tail;
-        }
-        par::for_each_chunk_mut(&mut pieces, NonZeroUsize::MIN, |_, chunk| {
-            for (nodes, out, result) in chunk.iter_mut() {
-                *result = self
-                    .decode_into(
-                        nodes.clone(),
-                        usize::MAX,
-                        (usize::MAX, None),
-                        out,
-                        &mut Ends::default(),
-                    )
-                    .map(|_| ());
-            }
-        });
-        pieces.into_iter().try_for_each(|p| p.2)
     }
+}
+
+/// Reads the first byte of each run and the one that a cache line further, if there is: a loop that
+/// does nothing else, so that the processor waits for many of them at once.
+#[inline(always)]
+fn read_ahead<'b>(runs: impl Iterator<Item = &'b [u8]>) {
+    let byte = |run: &[u8], at| run.get(at).copied().unwrap_or(0);
+    // What the bytes are does not matter: `black_box` keeps the compiler from leaving them out.
+    black_box(runs.fold(0, |all, run| all ^ byte(run, 0) ^ byte(run, 63)));
+}
+
+/// Makes `buf` `len` long, which it is not, within `held`, which holds its capacity. The old buffer is
+/// freed before the new one is allocated, so the two are never live together: its contents
+/// are decoded again. On an error `buf` is empty and `held` holds nothing.
+#[cold]
+fn grow_held(buf: &mut Vec<u32>, len: usize, held: &mut Reservation) -> Result<(), ListError> {
+    *buf = Vec::new();
+    let bytes = widen(len).saturating_mul(widen(size_of::<u32>()));
+    let grown = held
+        .try_resize(bytes)
+        .map_err(ListError::Budget)
+        .and_then(|()| {
+            buf.try_reserve_exact(len)
+                .map_err(|_| ListError::OutOfMemory { bytes })
+        });
+    if let Err(e) = grown {
+        held.shrink(held.bytes());
+        return Err(e);
+    }
+    buf.resize(len, 0);
+    Ok(())
 }

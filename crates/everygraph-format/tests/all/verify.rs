@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{Budget, ByteSource, Memory, MemorySource, ReadError, par};
 use everygraph_format::adjacency::encode_events;
-use everygraph_format::adjacency::lines::{
+use everygraph_format::adjacency::{
     AdjacencyStats, DegreeProfile, InListsCounter, ListCounts, MAX_SECTION_BYTES, STATS_HEAP_BYTES,
     encode,
 };

@@ -5,8 +5,10 @@
 use std::ops::Range;
 
 use everygraph_core::{Budget, Memory, MemoryKind, NodeId, Reservation};
-use everygraph_format::adjacency::lines::{Adjacency, BATCH_NODES, Batch, SLACK};
-use everygraph_format::adjacency::{DecodeError, FormatError, ListError};
+use everygraph_format::adjacency::{
+    Adjacency, BATCH_NODES, Batch, DecodeError, FormatError, List, ListError, SLACK,
+};
+use everygraph_oracle::rng::SplitMix64;
 use everygraph_oracle::{ix, to_usize};
 use proptest::prelude::*;
 
@@ -77,17 +79,18 @@ fn singly(adjacency: Adjacency<'_>, lists: &Lists, offsets: &[u64]) {
                 "{name} node {v} prefix {k}"
             );
         }
-        adjacency.decode_list(id(v), &mut batch).unwrap();
-        assert_eq!(
-            (batch.len(), batch.node(0), batch.entry(0)),
-            (1, id(v), offsets[v])
-        );
-        assert_eq!(
-            (batch.list(0), batch.degree(0)),
-            (&list[..], list.len()),
-            "{name} node {v}"
-        );
-        assert_eq!(batch.targets(), list);
+        let got = adjacency.decode_list(id(v), &mut batch).unwrap();
+        assert_eq!(got, of(v, offsets[v], list, list), "{name}");
+    }
+}
+
+/// What a batch says of the list of node `v`, whose entries `targets` it holds.
+fn of<'a>(v: usize, entry: u64, list: &[u32], targets: &'a [u32]) -> List<'a> {
+    List {
+        node: id(v),
+        entry,
+        degree: list.len(),
+        targets,
     }
 }
 
@@ -99,12 +102,10 @@ fn parts(adjacency: Adjacency<'_>, lists: &Lists) {
         for from in (4..d).step_by(4).take(if MIRI { 1 } else { 5 }) {
             for to in [from + 1, from + 4, from + 5, from + 13, d] {
                 let part = from..to.min(d);
-                adjacency
+                let got = adjacency
                     .decode_part(id(v), (from, list[from - 1]), part.end, &mut batch)
                     .unwrap();
-                assert_eq!((batch.len(), batch.node(0), batch.degree(0)), (1, id(v), d));
-                let entry = adjacency.index().entry_offset(id(v)).get() + from as u64;
-                assert_eq!((batch.entry(0), batch.list(0)), (entry, &list[part]));
+                assert_eq!(got, &list[part], "node {v}");
             }
         }
     }
@@ -128,7 +129,7 @@ fn range(adjacency: Adjacency<'_>, lists: &Lists, data: &[u8], nodes: Range<usiz
         let mut at = nodes.start;
         while at < nodes.end {
             // Sized first, the decode does not allocate.
-            let entries = adjacency.batch_entries(node(at)..ids.end, budget);
+            let entries = adjacency.room_for(node(at), usize::MAX, budget);
             batch.reserve(entries, nodes.end - at);
             let held = batch.heap_bytes();
             let next = ix(adjacency
@@ -140,27 +141,24 @@ fn range(adjacency: Adjacency<'_>, lists: &Lists, data: &[u8], nodes: Range<usiz
             // It ends where the next list does not fit.
             let taken = batch.targets().len();
             assert!(next == nodes.end || taken + lists[next].len() > budget);
-            for (i, (v, list)) in batch.iter().enumerate() {
-                assert_eq!(
-                    (v, list),
-                    (id(at + i), &lists[at + i][..]),
-                    "{name} {nodes:?}"
-                );
-                assert_eq!(batch.entry(i), index.entry_offset(v).get());
+            for (got, v) in batch.iter().zip(at..) {
+                let entry = index.entry_offset(id(v)).get();
+                assert_eq!(got, of(v, entry, &lists[v], &lists[v]), "{name} {nodes:?}");
             }
             assert!(next > at, "{name}: no progress at {at}");
             at = next;
         }
     }
-    picked(adjacency, lists, nodes.clone());
+    let some: Vec<_> = ids.clone().rev().filter(|v| v % 3 != 1).collect();
+    picked(adjacency, lists, &some);
     let (mut e, mut t) = (vec![0; nodes.len()], vec![0; targets.len()]);
     adjacency.decode_lists(ids.clone(), &mut e, &mut t).unwrap();
     assert_eq!((&e, &t), (&ends, &targets), "{name} decode_lists {nodes:?}");
     window(adjacency, lists, data, ids);
 }
 
-/// Some of the lists of `nodes`, whole and their first entries.
-fn picked(adjacency: Adjacency<'_>, lists: &Lists, nodes: Range<usize>) {
+/// The lists of `some` picked, whole and their first entries.
+fn picked(adjacency: Adjacency<'_>, lists: &Lists, some: &[u32]) {
     let mut batch = Batch::default();
     let cases: &[(usize, usize)] = if MIRI {
         &[(3, 5)]
@@ -168,28 +166,28 @@ fn picked(adjacency: Adjacency<'_>, lists: &Lists, nodes: Range<usize>) {
         &[(1, usize::MAX), (3, 5), (16, 0), (17, 64), (usize::MAX, 30)]
     };
     for &(prefix, budget) in cases {
-        let some = nodes.clone().rev().filter(|v| v % 3 != 1);
-        let want: Vec<_> = some.clone().collect();
-        let (mut some, mut seen) = (some.map(node).peekable(), Vec::new());
-        while some.peek().is_some() {
-            adjacency
-                .decode_picked(&mut some, prefix, budget, &mut batch)
+        let mut seen = Vec::new();
+        while seen.len() < some.len() {
+            let taken = adjacency
+                .decode_picked(&some[seen.len()..], prefix, budget, &mut batch)
                 .unwrap();
-            assert!(!batch.is_empty() && (batch.len() == 1 || batch.targets().len() <= budget));
-            for (i, (v, got)) in batch.iter().enumerate() {
-                let list = &lists[v.index()];
+            assert!(taken > 0 && taken == batch.len());
+            assert!(taken == 1 || batch.targets().len() <= budget);
+            for (i, (got, &v)) in batch.iter().zip(&some[seen.len()..]).enumerate() {
+                let list = &lists[ix(v)];
                 // A short list comes whole.
                 let len = if list.len() < 16 {
                     list.len()
                 } else {
                     prefix.min(list.len())
                 };
-                assert_eq!((got, batch.degree(i)), (&list[..len], list.len()));
-                assert_eq!(batch.entry(i), adjacency.index().entry_offset(v).get());
-                seen.push(v.index());
+                let entry = adjacency.index().entry_offset(NodeId::new(v)).get();
+                assert_eq!(got, of(ix(v), entry, list, &list[..len]));
+                assert_eq!(got, batch.list(i));
             }
+            seen.extend(batch.iter().map(|list| list.node.get()));
         }
-        assert_eq!(seen, want);
+        assert_eq!(seen, some);
     }
 }
 
@@ -230,12 +228,13 @@ fn window(adjacency: Adjacency<'_>, lists: &Lists, whole: &[u8], nodes: Range<u3
             .decode_nodes(nodes.clone(), usize::MAX, &mut batch)
             .unwrap();
         assert_eq!(end, nodes.end);
-        for (v, list) in batch.iter() {
-            assert_eq!(list, lists[v.index()], "window {nodes:?} node {v}");
+        for list in batch.iter() {
+            let v = list.node;
+            assert_eq!(list.targets, lists[v.index()], "window {nodes:?} node {v}");
         }
         for v in nodes.clone() {
-            window.decode_list(NodeId::new(v), &mut batch).unwrap();
-            assert_eq!(batch.list(0), lists[ix(v)], "window {nodes:?} node {v}");
+            let got = window.decode_list(NodeId::new(v), &mut batch).unwrap();
+            assert_eq!(got.targets, lists[ix(v)], "window {nodes:?} node {v}");
         }
     }
     for (r, range) in ranges.iter().enumerate().filter(|(_, r)| !r.is_empty()) {
@@ -395,12 +394,49 @@ fn where_a_batch_ends() {
     // Lists picked, of two entries and one: a batch that they fill has both.
     let adjacency = Adjacency::new(&e.index, &e.data).unwrap();
     for (entries, lists) in [(0, 1), (2, 1), (3, 2)] {
-        let (mut some, mut batch) = ([3, node(n - 1)].into_iter().peekable(), Batch::default());
-        let picked = adjacency.decode_picked(&mut some, usize::MAX, entries, &mut batch);
-        assert_eq!(
-            (picked, batch.len(), some.count()),
-            (Ok(()), lists, 2 - lists)
-        );
+        let mut batch = Batch::default();
+        let picked = adjacency.decode_picked(&[3, node(n - 1)], usize::MAX, entries, &mut batch);
+        assert_eq!((picked, batch.len()), (Ok(lists), lists));
+    }
+}
+
+/// Lists here and there of an adjacency that does not fit in a cache, whose bytes are read ahead,
+/// are those of the nodes asked for: nodes far apart, near, falling, twice, and some of each in a
+/// row; with a corrupt one among them, its node is named.
+#[test]
+#[cfg_attr(miri, ignore = "an adjacency longer than a cache, read by safe code")]
+fn lists_here_and_there_of_a_large_adjacency() {
+    let mut rng = SplitMix64::new(1049);
+    let mut below = |n: u32| u32::try_from(rng.next_u64() % u64::from(n)).unwrap();
+    let n = 100_000;
+    let lists: Lists = (0..n)
+        .map(|v| rising(below(if v % 50 == 0 { 90 } else { 16 }), v, 1 + below(900)))
+        .collect();
+    let mut e = encoded(&lists);
+    assert!(e.data.len() > 1 << 20);
+    let mut some: Vec<u32> = (0..999).map(|_| below(n)).collect();
+    some.extend((0..40).map(|i| 70_000 + 3 * i));
+    some.extend((0..40).map(|i| 60_000 - 3 * i));
+    some.extend((0..40).map(|i| 50_000 * (i % 2) + i / 5));
+    for adjacency in decoded(&e) {
+        for from in [0, 3, 999] {
+            picked(adjacency, &lists, &some[from..]);
+        }
+    }
+    // An entry twice, in the tenth list of a group.
+    let bad = (some[32 + 9]..).find(|&v| lists[ix(v)].len() == 7).unwrap();
+    some[32 + 9] = bad;
+    let bytes = e.index.data_ranges(bad..bad + 1)[0].clone();
+    let (at, width) = (to_usize(bytes.start), to_usize(bytes.end - bytes.start) / 7);
+    e.data.copy_within(at..at + width, at + width);
+    for adjacency in decoded(&e) {
+        let mut batch = Batch::default();
+        let got = adjacency.decode_picked(&some, usize::MAX, usize::MAX, &mut batch);
+        let end = bad + 1;
+        assert_eq!(got, Err(DecodeError { first: bad, end }));
+        assert!(batch.is_empty());
+        let before = adjacency.decode_picked(&some[..41], usize::MAX, usize::MAX, &mut batch);
+        assert_eq!(before, Ok(41));
     }
 }
 
@@ -474,8 +510,7 @@ fn a_read_that_stops_early_stays_in_its_record() {
                 for k in 1..16 {
                     let list = adjacency.neighbors_prefix(id(0), k, &mut buf, &mut held);
                     assert_eq!(list.is_ok(), k <= whole, "{k} entries");
-                    let picked =
-                        adjacency.decode_picked(&mut [0].into_iter().peekable(), k, 99, &mut batch);
+                    let picked = adjacency.decode_picked(&[0], k, 99, &mut batch);
                     assert_eq!(picked.is_ok(), k <= whole, "{k} entries");
                     if k > 4 {
                         let part = adjacency.decode_part(id(0), (4, 3), k, &mut batch);
@@ -515,8 +550,8 @@ fn a_corrupt_list_is_refused_by_name_in_every_way() {
                 Err(bad)
             );
             assert!(batch.is_empty());
-            let mut some = [50, v.get(), 7].into_iter().peekable();
-            let picked = adjacency.decode_picked(&mut some, usize::MAX, usize::MAX, &mut batch);
+            let some = [50, v.get(), 7];
+            let picked = adjacency.decode_picked(&some, usize::MAX, usize::MAX, &mut batch);
             assert_eq!(picked, Err(bad));
             assert!(batch.is_empty());
             assert_eq!(

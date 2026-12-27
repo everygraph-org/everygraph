@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use everygraph_core::{
     AccessHint, Budget, FileBytes, NoDirect, PROCESS_RESERVE, ReadMode, ReadModes, Rounding,
-    Storage, SystemMemory,
+    Storage, SystemMemory, widen,
 };
-use everygraph_format::adjacency::{AdjacencyIndex, DegreeProfile, InLists};
+use everygraph_format::adjacency::{AdjacencyIndex, DegreeProfile, InLists, union_growth};
 use everygraph_kernels::operation::{ListCounts, Regime, Representation};
 
 #[cfg(doc)]
@@ -85,16 +85,18 @@ pub struct GraphFacts {
     /// and its `Stats` keep reserved. `of` and `with_in` set those of the adjacencies
     /// they read.
     pub held: u64,
-    /// The most the budget held while the file was opened: `Graph::open` reads an index
-    /// section whole and parses it, three times its length. A smallest budget below it
+    /// The most the budget held while the file was opened: `Graph::open` holds the indexes, and
+    /// counts the lists that a file without statistics does not. A smallest budget below it
     /// cannot open the graph. 0 when the caller does not count the opening.
     pub opened: u64,
     /// The in-adjacency of a directed graph, when the file holds one.
     pub inn: Option<InLists>,
     /// The size of the in-lists, as the out-adjacency's statistics count it: what
-    /// building them makes when the file does not hold them. `None` where the
-    /// statistics do not say (a file written before they did).
+    /// building them makes when the file does not hold them. `None` for a file without them.
     pub in_size: Option<InLists>,
+    /// What the lists can grow by when each is joined with one in the other direction
+    /// ([`union_growth`]).
+    pub union_growth: u64,
     /// What the file's kept results say of the graph ([`Hints::of`]); unknown when the
     /// caller does not read them.
     pub hints: Hints,
@@ -134,7 +136,7 @@ impl Stored {
 
 /// Bytes the open file holds for the index and the statistics of one adjacency.
 fn held_for(index: &AdjacencyIndex, degrees: &DegreeProfile) -> u64 {
-    u64::try_from(index.heap_bytes() + degrees.heap_bytes()).unwrap_or(u64::MAX)
+    index.heap_bytes() + widen(degrees.heap_bytes())
 }
 
 impl GraphFacts {
@@ -164,6 +166,7 @@ impl GraphFacts {
             opened: 0,
             inn: None,
             in_size: None,
+            union_growth: union_growth(degrees),
             hints: Hints::default(),
             in_memory: false,
             read_only: false,
@@ -189,6 +192,7 @@ impl GraphFacts {
                 data_bytes: index.data_bytes(),
                 max_degree: degrees.max_degree(),
             }),
+            union_growth: self.union_growth.min(union_growth(degrees)),
             held: self.held.saturating_add(held_for(index, degrees)),
             ..self
         }

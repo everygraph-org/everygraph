@@ -669,8 +669,13 @@ fn a_result_is_kept_under_the_key_it_is_found_by() {
     let memory = Memory::unlimited();
     let e = encode(out.0, out.1).unwrap();
     let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
-    w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &e.index, None)
-        .unwrap();
+    w.add_section(
+        "adjacency.out.index",
+        Kind::ADJACENCY_INDEX,
+        e.index.as_bytes(),
+        None,
+    )
+    .unwrap();
     w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data, None)
         .unwrap();
     let mut record = Provenance::default();

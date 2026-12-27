@@ -13,10 +13,11 @@
 use crate::support;
 
 use std::alloc::Global;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use everygraph_core::{Budget, ByteSource, Memory, MemorySource, Pages, Rounding};
-use everygraph_format::adjacency::lines::{AdjacencyIndex, ListWriter, index_bytes_bound};
+use everygraph_core::{Budget, ByteSource, Memory, MemorySource, Pages, Rounding, par};
+use everygraph_format::adjacency::{AdjacencyIndex, ListWriter, index_bytes_bound};
 use everygraph_format::columns::{
     Bits, CodeWidth, ColumnLayout, ColumnReader, ColumnSpec, ColumnType, ColumnWriter, Dictionary,
     MAX_LAYOUT_BYTES, SectionNames, Values, write_column,
@@ -24,7 +25,9 @@ use everygraph_format::columns::{
 use everygraph_format::container::{
     ColumnDigest, Container, GraphIdentity, Kind, Provenance, Writer, compact,
 };
-use everygraph_format::identity::{Digests, GROUP, TASK_ARRAYS, compute, pass_bytes, seal};
+use everygraph_format::identity::{
+    DigestError, Digests, GROUP, TASK_ARRAYS, compute, pass_bytes, seal,
+};
 use everygraph_format::verify::{Depth, verify};
 use everygraph_oracle::rng::SplitMix64;
 use proptest::prelude::*;
@@ -131,9 +134,16 @@ fn the_identity_is_the_spec_digest_of_the_lists() {
     assert_eq!(identity(&Vec::new(), false), GraphIdentity::of_no_graph());
 }
 
+/// The pass over the graph of `w`, whose sections are read and not mapped, on one thread: one
+/// task at a time, as [`pass_bytes`] counts for one length.
+fn on_one_thread(w: &Writer<Mem>, memory: &Memory) -> Result<Digests, DigestError> {
+    let pass = || compute(&Unmapped(w.sink()), w.entries(), (true, false), memory);
+    par::with_threads(NonZeroUsize::MIN, pass).unwrap()
+}
+
 /// The pass holds at most [`pass_bytes`] for the longest list, whether that is given as
 /// its length or as a build counts it, by items (at least its entries, and beyond the
-/// node count on a multigraph). The tests run on one thread: one task at a time.
+/// node count on a multigraph).
 ///
 /// When one group holds every list, the pass holds the bound to the byte, the index
 /// counted at what it holds (the bound counts it by [`index_bytes_bound`], since a build
@@ -163,7 +173,7 @@ fn the_pass_holds_at_most_its_bound() {
         let w = graph(&lists);
         let budget = Arc::new(Budget::new(u64::MAX));
         let memory = Memory::from(Arc::clone(&budget));
-        compute(&Unmapped(w.sink()), w.entries(), (true, false), &memory).unwrap();
+        on_one_thread(&w, &memory).unwrap();
         let entries = lists.iter().map(Vec::len).sum::<usize>() as u64;
         let events: u64 = lists.iter().flatten().map(|&(_, m)| m).sum();
         let data = w.get("adjacency.out.data").unwrap().len;
@@ -252,7 +262,7 @@ fn the_bound_counts_the_short_lists_before_a_group() {
     for pages in [Pages::HEAP, WHOLE_PAGES] {
         let budget = Arc::new(Budget::new(u64::MAX).with_pages(pages));
         let memory = Memory::from(Arc::clone(&budget));
-        compute(&Unmapped(w.sink()), w.entries(), (true, false), &memory).unwrap_err();
+        on_one_thread(&w, &memory).unwrap_err();
         let (peak, bound) = (budget.peak(), bound(pages.rounding()));
         assert!(
             peak <= bound && bound < peak + 16,

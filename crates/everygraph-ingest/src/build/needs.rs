@@ -1558,7 +1558,7 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use everygraph_core::MemorySource;
-    use everygraph_format::{adjacency::lines::list_bytes_bound, identity};
+    use everygraph_format::{adjacency::list_bytes_bound, identity};
 
     use super::*;
     use crate::build::GraphOptions;

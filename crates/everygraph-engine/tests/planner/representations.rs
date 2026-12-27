@@ -268,7 +268,7 @@ fn the_view_takes_its_counts_from_the_statistics() {
     let view = GraphFacts::of(index, &profile, None, 0, 0);
     assert_eq!((view.nodes, view.entries, view.max_degree), stats);
     assert_eq!(view.data_bytes, index.data_bytes());
-    let held = |nodes| (index.heap_bytes() + DegreeProfile::heap_bytes_for(nodes)) as u64;
+    let held = |nodes| index.heap_bytes() + DegreeProfile::heap_bytes_for(nodes) as u64;
     assert!(DegreeProfile::heap_bytes_for(200) > 0);
     assert_eq!(view.held, held(200));
     let both = view.clone().with_in(index, &profile);
@@ -538,11 +538,11 @@ fn the_projection_built_from_kept_in_lists_counts_them_as_held() {
     assert_eq!(turned, [kept], "{plan:?}");
 }
 
-/// The projection's data is at most both data parts and 3 bytes a node: here an even
-/// node's out-list starts just above it and its in-list far below, so the first entry of
-/// each union becomes a long gap. The plan's step holds the merged data and index.
+/// The projection's data can pass both data parts: here the out-list of an even node is near it
+/// and its in-list far, so that each entry of the union takes the bytes of the far ones. The
+/// plan's step holds the merged data and index.
 #[test]
-fn the_projection_bound_holds_where_first_entries_become_gaps() {
+fn the_projection_bound_holds_where_near_lists_join_far_ones() {
     let n: u32 = 1 << 19;
     let mut offsets = vec![0];
     let mut targets = Vec::new();
@@ -564,11 +564,7 @@ fn the_projection_bound_holds_where_first_entries_become_gaps() {
     });
     let (merged, _) = merge(&out, &back, &Memory::unlimited()).unwrap();
     let both = s.out.index.data_bytes() + inn.index.data_bytes();
-    assert!(
-        merged.data.len() as u64 > both,
-        "the graph must defeat the old bound"
-    );
-    assert!(merged.data.len() as u64 <= both + 3 * u64::from(n));
+    assert!(merged.data.len() as u64 > both + u64::from(n));
     let plan = planner::plan(
         &kcore(),
         &s.graph(),
@@ -583,6 +579,6 @@ fn the_projection_bound_holds_where_first_entries_become_gaps() {
         .iter()
         .find(|s| s["step"] == "merge both directions into memory")
         .unwrap();
-    let held = (merged.data.len() + merged.index.len()) as u64;
+    let held = merged.data.len() as u64 + merged.index.heap_bytes();
     assert!(step["memory_bytes"].as_u64().unwrap() >= held);
 }

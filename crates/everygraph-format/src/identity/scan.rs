@@ -16,9 +16,7 @@ use everygraph_core::{
 use super::counts::Counts;
 use super::hash::Leaf;
 use super::{DECODED, GROUP, GROUPS_PER_TASK, LISTS, MAX_READ, PURPOSE};
-use crate::adjacency::lines::{
-    Adjacency, AdjacencyIndex, Batch, InLists, InListsCounter, ListCounts,
-};
+use crate::adjacency::{Adjacency, AdjacencyIndex, Batch, InLists, InListsCounter, ListCounts};
 use crate::container::Entry;
 use crate::container::layout::small;
 
@@ -220,18 +218,20 @@ impl<'a, S: ByteSource> Lists<'a, S> {
         let part = |v: u32| v..group.end.min(v.saturating_add(LISTS));
         room(
             batch,
-            lists.batch_entries(group.clone(), DECODED),
+            lists.room_for(group.start, usize::MAX, DECODED),
             part(group.start).len(),
             held,
         )?;
         let mut v = group.start;
         while v < group.end {
             let part = part(v);
-            room(batch, lists.batch_entries(part.clone(), DECODED), 0, held)?;
+            room(batch, lists.room_for(v, usize::MAX, DECODED), 0, held)?;
             v = lists
                 .decode_nodes(part, DECODED, batch)
                 .map_err(|e| Stop::Bad(e.first, "its list does not decode"))?;
-            batch.iter().try_for_each(|(v, list)| f(v.get(), list))?;
+            batch
+                .iter()
+                .try_for_each(|list| f(list.node.get(), list.targets))?;
         }
         Ok(())
     }

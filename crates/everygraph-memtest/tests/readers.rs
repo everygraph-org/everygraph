@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use everygraph_core::{Budget, Memory, MemorySource, NodeArray, Pages};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_io::faults::{self, Faulty};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Node, Raw, Settings, Source, View, all};
 use everygraph_memtest::counting::{self, Counting};
@@ -134,7 +134,7 @@ fn readers_hold_no_more_heap_than_they_reserve() {
         let n = 2 * LONG;
         let (offsets, targets) = graph(n);
         let encoded = encode(&offsets, &targets).unwrap();
-        let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+        let index = encoded.index;
         let compressed = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
         let data = Faulty::new(
             MemorySource::new(&encoded.data[..]),

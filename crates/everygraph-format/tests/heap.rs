@@ -18,10 +18,13 @@ mod support;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use everygraph_core::{ByteSource, Memory, MemoryKind, MemorySource, NodeId, Pages, Reservation};
-use everygraph_format::adjacency::lines::{
+use everygraph_core::{
+    Budget, ByteSource, Memory, MemoryKind, MemorySource, NodeId, Pages, Reservation, par, usize_of,
+};
+use everygraph_format::adjacency::{
     Adjacency, AdjacencyIndex, AdjacencyStats, Batch, DegreeProfile, InLists, ListCounts,
-    ListWriter, MAX_RANGES, Output, STATS_HEAP_BYTES, index_bytes_bound, merge,
+    ListWriter, MAX_RANGES, Output, STATS_HEAP_BYTES, encode_within, encoder_bytes,
+    index_bytes_bound, merge,
 };
 use everygraph_format::adjacency::{encode_events, events_section_bytes};
 use everygraph_format::columns::{
@@ -193,15 +196,14 @@ fn sized_structures(index_bytes: &[u8], data: &[u8]) {
     assert!(profile.heap_bytes() <= DegreeProfile::heap_bytes_for(index.nodes()));
     let adjacency = Adjacency::new(&index, data).unwrap();
     let n = index.nodes();
-    let degree = |v: u32| u64::from(index.degree(NodeId::new(v)));
     for (max_entries, max_lists) in [(1000, 100), (5000, 1000), (usize::MAX, 1 << 16)] {
         let mut at = 0;
         while at < n {
             let end = n.min(at.saturating_add(max_lists));
             let lists = usize::try_from(end - at).unwrap();
-            let entries = adjacency.batch_entries(at..end, max_entries);
-            let all: u64 = (at..end).map(degree).sum();
-            assert!(entries <= Batch::entries_for(usize::try_from(all).unwrap()));
+            let entries = adjacency.room_for(at, usize::MAX, max_entries);
+            let first = usize_of(index.degree(NodeId::new(at))).max(15);
+            assert!(entries <= Batch::entries_for(first.max(max_entries)));
             let (mut batch, held) = kept_by(|| {
                 let mut batch = Batch::default();
                 batch.reserve(entries, lists);
@@ -541,6 +543,52 @@ fn an_index_made_holds_no_more_than_its_bound() {
         beyond
     });
     assert_eq!(beyond, [], "heap held beyond the ledger");
+}
+
+/// The encoder of lists in memory reserves no more than [`encoder_bytes`], and holds nothing beyond
+/// the ledger, on shapes where each of its three steps holds the most, on one thread and on four.
+/// And the bound is not loose: where the data is most of what it holds, it is within 1/8 of it.
+#[test]
+fn the_encoder_holds_no_more_than_its_bound() {
+    // A shape: its name, its lists, the degree of list `v`, and whether the bound is near.
+    type Shape = (&'static str, u32, fn(u32) -> u32, bool);
+    let shapes: [Shape; 6] = [
+        ("no list", 0, |_| 0, false),
+        ("one short list", 1, |_| 5, false),
+        ("2^17 nodes without an edge", 1 << 17, |_| 0, false),
+        ("lists of 16 entries", 50_000, |_| 16, false),
+        ("lists of 100 entries", 100_000, |_| 100, true),
+        ("lists of 2^16 entries", 200, |_| 1 << 16, true),
+    ];
+    counted(|| {
+        for (shape, nodes, degree, tight) in shapes {
+            let ends = (0..nodes).scan(0, |end, v| {
+                *end += u64::from(degree(v));
+                Some(*end)
+            });
+            let offsets: Vec<u64> = std::iter::once(0).chain(ends).collect();
+            let targets: Vec<u32> = (0..nodes).flat_map(|v| 0..degree(v)).collect();
+            for threads in [1, 4] {
+                let budget = Arc::new(Budget::unlimited());
+                let memory = Memory::new(budget.clone());
+                let threads = NonZeroUsize::new(threads).unwrap();
+                let encoded =
+                    par::with_threads(threads, || encode_within(&offsets, &targets, &memory));
+                let (encoded, held) = encoded.unwrap().unwrap();
+                let (entries, data) = (widen(targets.len()), widen(encoded.data.len()));
+                assert_eq!(held.bytes(), data, "{shape}");
+                let bound = encoder_bytes(nodes, entries, data, threads.get());
+                let peak = budget.peak();
+                assert!(peak <= bound, "{shape}: {peak} B above {bound} B");
+                assert!(
+                    !tight || bound - peak <= peak / 8,
+                    "{shape}: {peak}, {bound} B"
+                );
+            }
+            let (_, phases) = beyond_ledger(|memory| encode_within(&offsets, &targets, memory));
+            within(shape, &phases);
+        }
+    });
 }
 
 /// The statistics of an adjacency (`docs/spec/eg-adjacency.md` § 3.3), counted from the
