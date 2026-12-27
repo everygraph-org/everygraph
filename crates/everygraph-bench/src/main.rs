@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The `everygraph-bench` command: datasets (issue #5) and the benchmark harness
-//! (issue #4).
+//! The `everygraph-bench` command: datasets and the benchmark harness.
 
 #![forbid(unsafe_code)]
 #![allow(

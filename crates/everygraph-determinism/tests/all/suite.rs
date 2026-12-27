@@ -189,7 +189,7 @@ fn leiden_on(part: Part) {
         ..randomized
     };
     // The last two read the graph's weights: 1.0 on the corpus, wide on the planted
-    // partitions (#58).
+    // partitions.
     let variants = [
         ("default", Options::default()),
         ("quality", Options::quality()),

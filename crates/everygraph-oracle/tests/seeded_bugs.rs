@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The oracle catches seeded bugs (issue #6, acceptance: the off-by-one in the last list
+//! The oracle catches seeded bugs (the off-by-one in the last list
 //! of a block is caught by at least two independent checks).
 //!
 //! Runs on the CI corpus in memory, without the Python references. With
