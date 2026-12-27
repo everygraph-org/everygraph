@@ -753,6 +753,7 @@ impl CompiledLayout {
         counts.invalid += 1;
         if counts.problems.len() < self.max_problems {
             super::grow_within(&mut counts.problems, 1, self.max_problems);
+            let row_without = self.row_without(column, text, &part.fields);
             let named = |i| self.names.iter().find(|&&(c, _)| c == i);
             counts.problems.push(Problem {
                 line,
@@ -760,7 +761,19 @@ impl CompiledLayout {
                 column: column.and_then(named).map(|(_, n)| n.clone()),
                 span,
                 excerpt: text[..text.len().min(EXCERPT)].to_vec(),
+                row_without,
             });
+        }
+    }
+
+    /// Whether `line`, whose field in `column` is what is wrong with it, is a row without that
+    /// column: the identifiers are read before the weight, and the weight before the time.
+    fn row_without(&self, column: Option<usize>, line: &[u8], fields: &[Field]) -> bool {
+        let time = |at: usize| time::parse(fields[at].value(line), self.times).is_ok();
+        match column {
+            None => false,
+            weight if weight == self.weight => self.time.is_none_or(time),
+            at => at == self.time,
         }
     }
 

@@ -6,16 +6,17 @@
 use std::fmt::Display;
 
 use everygraph_ingest::build::{BuildError, Duplicates};
-use everygraph_ingest::ids::InvalidKeys;
+use everygraph_ingest::ids::{InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::text::{
-    Format, IdType, OnInvalid, Problem, ProblemKind, Summary, TextError, TimeUnit,
+    Compression, Format, IdType, Layout, OnInvalid, Problem, ProblemKind, Summary, TextError,
+    TextOptions, TimeUnit,
 };
 use serde_json::{Value, json};
 
 use super::{Call, Message, Way};
-use crate::build::{Asked, column_option};
+use crate::build::{Asked, column_option, settled, unit_option};
 use crate::render::Surface;
-use crate::text::{WIDTH, converted, count, counted, cut, printable, shell_word};
+use crate::text::{WIDTH, command, converted, count, counted, cut, printable};
 
 /// A file in the way of an output (M-5): a graph file (`ours`), or another file.
 #[must_use]
@@ -49,7 +50,7 @@ pub fn output_exists(path: &str, ours: bool, call: &Call) -> Message {
 /// A graph file that is damaged, in `section` when that is known.
 #[must_use]
 pub fn corrupt(path: &str, what: &str, section: Option<&str>) -> Message {
-    let verify = format!("everygraph verify {path}");
+    let verify = command("verify", path, &[]);
     Message::new("CorruptFile", format!("{path} is damaged: {what}."))
         .key("path", path)
         .key("section", section)
@@ -69,7 +70,7 @@ fn again(what: &str) -> Way {
 /// error that is not of the input: the budget, the disk, the scratch.
 #[must_use]
 pub fn invalid_input(e: &BuildError, asked: &Asked) -> Option<Message> {
-    let read = Read::of(asked);
+    let read = Read::of(asked, e);
     Some(match e {
         BuildError::Text(TextError::Budget(_) | TextError::Read(_)) => return None,
         BuildError::Text(e) => read.text(e),
@@ -85,12 +86,55 @@ struct Read<'a> {
     asked: &'a Asked,
     /// The file, as text shows it.
     file: String,
+    /// How it was read; `None` where the refusal came before that was settled.
+    layout: Option<Layout>,
 }
 
 impl<'a> Read<'a> {
-    fn of(asked: &'a Asked) -> Self {
-        let file = printable(&asked.path.display().to_string());
-        Self { asked, file }
+    fn of(asked: &'a Asked, e: &BuildError) -> Self {
+        let layout = match e {
+            BuildError::Text(
+                TextError::NotATable { layout, .. } | TextError::FractionOfTime { layout, .. },
+            ) => Some(Layout::clone(layout)),
+            _ => settled(asked),
+        };
+        Self {
+            asked,
+            file: printable(&asked.path.display().to_string()),
+            layout,
+        }
+    }
+
+    /// The call that was made, `change`d: what a way forward asks for. `None` where that is no
+    /// way: the file is then refused from its first lines, or other columns are its source and
+    /// its target, or its header is a row or a row its header, so that the graph is another.
+    fn changed_to(&self, change: impl FnOnce(&mut Asked)) -> Option<String> {
+        let mut asked = self.asked.clone();
+        change(&mut asked);
+        let then = settled(&asked)?;
+        let table = |l: &Layout| (l.source, l.target, l.header.is_some());
+        let same = (self.layout.as_ref()).is_none_or(|layout| table(layout) == table(&then));
+        same.then(|| asked.again())
+    }
+
+    /// The way that adds the option `command` to a command, whose call is `change`d.
+    fn adding(&self, command: &str, note: &str, change: impl FnOnce(&mut Asked)) -> Option<Way> {
+        let python = self.changed_to(change)?;
+        Some(Way::new(command, &python, note))
+    }
+
+    /// The options `left`, each as Python and as the command writes it, without which the call
+    /// is `change`d: `--weight 3 and --time 4`.
+    fn without(
+        &self,
+        left: &[(String, String)],
+        change: impl FnOnce(&mut Asked),
+    ) -> Option<[String; 2]> {
+        self.changed_to(change)?;
+        let join = |of: fn(&(String, String)) -> &str| {
+            left.iter().map(of).collect::<Vec<_>>().join(" and ")
+        };
+        Some([join(|(_, command)| command), join(|(python, _)| python)])
     }
 
     /// `Cannot read FILE: REASON.`
@@ -103,34 +147,65 @@ impl<'a> Read<'a> {
     }
 
     /// The option that asks for the identifiers as `ids`, and what it does.
-    fn ids(&self, ids: IdType) -> Way {
+    fn ids(&self, ids: IdType) -> Option<Way> {
         let note = match ids {
             IdType::Signed => "read them as signed integers",
             _ => "read every identifier as text",
         };
-        let python = self.asked.with(|asked| asked.text.ids = ids);
-        Way::new(&format!("--ids {}", ids.name()), &python, note)
+        let option = format!("--ids {}", ids.name());
+        self.adding(&option, note, |asked| asked.text.ids = ids)
+    }
+
+    /// The option that reads the identifiers as text, unless one of those that `summary` shows
+    /// is longer than text may be.
+    fn as_text(&self, summary: &Summary) -> Option<Way> {
+        let too_long = |p: &Problem| p.span.as_ref().is_some_and(|s| s.len() > MAX_KEY_BYTES);
+        if summary.problems.iter().any(too_long) {
+            return None;
+        }
+        self.ids(IdType::String)
     }
 
     /// The option that reads times as seconds.
-    fn seconds(&self) -> Way {
-        let unit = Some(TimeUnit::Seconds);
-        let python = self.asked.with(|asked| asked.text.time_unit = unit);
-        Way::new("--time-unit s", &python, "read them as seconds")
+    fn seconds(&self) -> Option<Way> {
+        self.adding("--time-unit s", "read them as seconds", |asked| {
+            asked.text.time_unit = Some(TimeUnit::Seconds);
+        })
     }
 
-    /// The options that ask for the weight and for the time, as each surface writes them.
-    fn columns(&self) -> [Option<(String, String)>; 2] {
+    /// The options that ask for `role`, as each surface writes them; none when it was not
+    /// asked for. The unit goes with the time that it is of.
+    fn options_of(&self, role: Role) -> Vec<(String, String)> {
         let text = &self.asked.text;
-        [("weight", &text.weight), ("time", &text.time)]
-            .map(|(name, column)| Some(column_option(name, column.as_ref()?)))
+        let column = |name, column: &Option<String>| Some(column_option(name, column.as_ref()?));
+        match role {
+            Role::Weight => column("weight", &text.weight).into_iter().collect(),
+            Role::Time => (column("time", &text.time).into_iter())
+                .chain(text.time_unit.map(unit_option))
+                .collect(),
+        }
+    }
+
+    /// The way of the same table without the columns `roles`.
+    fn leave_out(&self, roles: &[Role]) -> Option<Way> {
+        let left: Vec<_> = roles
+            .iter()
+            .flat_map(|&role| self.options_of(role))
+            .collect();
+        if left.is_empty() {
+            return None;
+        }
+        let [command, python] = self.without(&left, |asked| {
+            roles.iter().for_each(|role| role.leave(&mut asked.text));
+        })?;
+        Some(leave_out(&command, &python))
     }
 
     fn text(&self, e: &TextError) -> Message {
         match e {
             TextError::InvalidRows(rows) => self.invalid_rows(rows),
-            TextError::NotATable(first) => self.no_table(e, first),
-            TextError::Format(format) => self.other_format(*format),
+            TextError::NotATable { first, .. } => self.no_table(e, first),
+            TextError::Format(format, compression) => self.other_format(*format, *compression),
             TextError::Empty(comments) => {
                 let mut ways = vec![Way::phrase("check the step that wrote it", "")];
                 let mut why = Vec::new();
@@ -140,7 +215,10 @@ impl<'a> Read<'a> {
                     why.push(format!("It has {lines}, the first: {}", cut(&first, 40)));
                 }
                 if comments.may_be_rows {
-                    ways.insert(0, self.comments("read every line as a row"));
+                    let rows = self.adding("--no-comments", "read every line as a row", |asked| {
+                        asked.text.comments = false;
+                    });
+                    ways.splice(0..0, rows);
                 }
                 self.cannot(e)
                     .key("reason", e.to_string())
@@ -159,24 +237,21 @@ impl<'a> Read<'a> {
                 column,
                 line,
                 value,
+                ..
             } => {
                 let value = cut(&printable(value), 40);
-                let mut ways = vec![self.seconds()];
-                ways.extend(self.columns()[1].as_ref().map(leave_out));
+                let ways = [self.seconds(), self.leave_out(&[Role::Time])];
                 self.cannot(e)
                     .key("column", column.as_str())
                     .why(vec![format!("{}:{line} is {value}.", self.file)])
-                    .ways(ways)
+                    .ways(ways.into_iter().flatten().collect())
             }
             TextError::UnitOfDates { column } => {
-                let unit = self.asked.text.time_unit.map_or("", TimeUnit::name);
-                let option = (
-                    format!("time_unit=\"{unit}\""),
-                    format!("--time-unit {unit}"),
-                );
+                let unit = self.asked.text.time_unit.map(unit_option);
+                let left = unit.map(|(python, command)| leave_out(&command, &python));
                 self.cannot(e)
                     .key("column", column.as_str())
-                    .ways(vec![leave_out(&option)])
+                    .ways(left.into_iter().collect())
             }
             TextError::UnknownColumn { name, header } => {
                 const SHOWN: usize = 20;
@@ -215,26 +290,24 @@ impl<'a> Read<'a> {
                     )])
             }
             TextError::NoColumnLeft(columns) => {
-                let ways = match self.columns() {
-                    // One of the two is enough to leave two columns.
-                    [Some(weight), Some(time)] if *columns == 2 => vec![leave_out(&(
-                        format!("{} and {}", weight.0, time.0),
-                        format!("{} and {}", weight.1, time.1),
-                    ))],
-                    asked => asked.iter().flatten().map(leave_out).collect(),
+                // Of more than two columns none can be left out that is known to be an end.
+                let ends = Way::new(
+                    "name the two columns of an edge with --source and --target",
+                    "name the two columns of an edge with source= and target=",
+                    "",
+                );
+                let way = match columns {
+                    2 => self.leave_out(&[Role::Weight, Role::Time]),
+                    _ => None,
                 };
-                self.cannot(e).key("reason", e.to_string()).ways(ways)
+                self.cannot(e)
+                    .key("reason", e.to_string())
+                    .ways(vec![way.unwrap_or(ends)])
             }
             e => {
                 (self.cannot(e).key("reason", e.to_string())).ways(vec![again("correct the file")])
             }
         }
-    }
-
-    /// The option that reads the comments at the head as rows.
-    fn comments(&self, note: &str) -> Way {
-        let python = self.asked.with(|asked| asked.text.comments = false);
-        Way::new("--no-comments", &python, note)
     }
 
     /// The keys that a document has of the rows `summary` that are not valid.
@@ -282,8 +355,8 @@ impl<'a> Read<'a> {
                 .collect();
             let identifiers = counted(zeros.identifiers, "identifier", "identifiers");
             why.push(format!("{identifiers} in all."));
-            let ways = vec![self.ids(IdType::String)];
-            return self.rows(self.misfits().why(why).ways(ways), summary);
+            let ways = (self.as_text(summary)).unwrap_or_else(|| again("correct those rows"));
+            return self.rows(self.misfits().why(why).ways(vec![ways]), summary);
         }
         let mut why = self.shown(&summary.problems);
         let shown = u64::try_from(summary.problems.len()).unwrap_or(u64::MAX);
@@ -319,7 +392,7 @@ impl<'a> Read<'a> {
                 let rows = counted(invalid, "row", "rows");
                 let what = if invalid == 1 { "it" } else { "them" };
                 let note = format!("leave {what} out: the graph has {rows} fewer");
-                ways.push(self.skip(&note));
+                ways.extend(self.skip(&note));
             }
         }
         self.rows(self.cannot(what).why(why).ways(ways), summary)
@@ -335,12 +408,12 @@ impl<'a> Read<'a> {
             ProblemKind::OutsideI64,
         ];
         if summary.leading_zeros.rows > 0 || has(&no_integers) {
-            ways.push(self.ids(IdType::String));
+            ways.extend(self.as_text(summary));
         } else if has(&[ProblemKind::Negative]) {
-            ways.push(self.ids(IdType::Signed));
+            ways.extend(self.ids(IdType::Signed));
         }
         if has(&[ProblemKind::FractionOfTime]) {
-            ways.push(self.seconds());
+            ways.extend(self.seconds());
         }
         let times = [
             ProblemKind::NotATime,
@@ -350,20 +423,25 @@ impl<'a> Read<'a> {
             ProblemKind::TimeOutsideI64,
             ProblemKind::TimeOutOfRange,
         ];
-        for (kinds, option) in [&[ProblemKind::NotANumber][..], &times]
-            .iter()
-            .zip(self.columns())
-        {
-            let mut lines = (summary.problems.iter()).filter(|p| kinds.contains(&p.kind));
-            let (Some(first), Some((python, command))) = (lines.next(), option) else {
-                continue;
+        for (role, kinds) in [
+            (Role::Weight, &[ProblemKind::NotANumber][..]),
+            (Role::Time, &times),
+        ] {
+            let lines: Vec<&Problem> = (summary.problems.iter())
+                .filter(|p| kinds.contains(&p.kind))
+                .collect();
+            let then = match lines[..] {
+                [] => continue,
+                [one] => format!("line {} is then a valid edge", one.line),
+                _ => "those rows are then valid edges".to_owned(),
             };
-            let then = match lines.next() {
-                None => format!("line {} is then a valid edge", first.line),
-                Some(_) => "those rows are then valid edges".to_owned(),
-            };
-            let [command, python] = [command, python].map(|o| format!("or leave out {o}: {then}"));
-            ways.push(Way::new(&command, &python, ""));
+            if let Some(way) = self.leave_out(&[role])
+                && lines.iter().all(|p| p.row_without)
+            {
+                let [command, python] =
+                    [way.command, way.python].map(|text| format!("or {text}: {then}"));
+                ways.push(Way::new(&command, &python, ""));
+            }
         }
         ways
     }
@@ -385,9 +463,10 @@ impl<'a> Read<'a> {
     /// A file of a `format` that is not read: what reading it as edges would do, when it
     /// looks like them (U2 of `design/preview/first-use.md`), and what to do with it (D6 of
     /// `design/preview/own-data.md`).
-    fn other_format(&self, format: Format) -> Message {
+    fn other_format(&self, format: Format, compression: Compression) -> Message {
         const SIZES: &str = "Its line of sizes would be read as an edge.";
-        let file = shell_word(&self.file);
+        let path = self.asked.path.display().to_string();
+        let converted = |program, plain| converted(&path, compression, program, plain);
         let mut why = None;
         let ways = match format {
             Format::Zip => vec!["unzip it, then read the file that it holds".to_owned()],
@@ -396,15 +475,15 @@ impl<'a> Read<'a> {
             }
             Format::Bzip2 | Format::Xz => {
                 let tool = if format == Format::Xz {
-                    "unxz"
+                    "unxz -c"
                 } else {
-                    "bunzip2"
+                    "bunzip2 -c"
                 };
                 let other = "or compress it with gzip or zstd, which are read";
-                vec![format!("{tool} {file}"), other.to_owned()]
+                vec![converted(tool, "< "), other.to_owned()]
             }
-            Format::Utf16 => vec![converted(&self.file, "iconv -f UTF-16 -t UTF-8", "")],
-            Format::CarriageReturns => vec![converted(&self.file, "tr '\\r' '\\n'", "< ")],
+            Format::Utf16 => vec![converted("iconv -f UTF-16 -t UTF-8", "")],
+            Format::CarriageReturns => vec![converted("tr '\\r' '\\n'", "< ")],
             Format::Gml | Format::GraphMl | Format::Gexf | Format::Json => {
                 vec!["write it as CSV, one edge in each row".to_owned()]
             }
@@ -436,53 +515,79 @@ impl<'a> Read<'a> {
         self.cannot("some identifiers do not fit their column")
     }
 
-    /// Identifiers that do not fit the kind of the others: the first of them, and how many.
+    /// Identifiers that do not fit the kind of the others, or that are longer than any kind
+    /// takes: the first of them, and how many.
     fn invalid_keys(&self, keys: &InvalidKeys) -> Message {
+        let most = u64::try_from(MAX_KEY_BYTES).unwrap_or(u64::MAX);
+        let most = format!("longer than {} bytes", count(most));
         let mut why: Vec<String> = (keys.first.iter())
             .map(|k| {
-                let key = cut(&printable(&k.key), 80);
-                format!("{key} does not fit the kind of the other identifiers")
+                let key = printable(&k.key);
+                match k.too_long {
+                    true => format!("{} is {most}", cut(&format!("{key}…"), 40)),
+                    false => format!(
+                        "{} does not fit the kind of the other identifiers",
+                        cut(&key, 80)
+                    ),
+                }
             })
             .collect();
         let identifiers = counted(keys.count, "identifier", "identifiers");
         why.push(format!("{identifiers} in all."));
-        self.misfits()
+        let (message, way) = match keys.too_long {
+            0 => (self.misfits(), self.ids(IdType::String)),
+            _ => (
+                self.cannot(format!("some identifiers are {most}")),
+                Some(again("shorten them")),
+            ),
+        };
+        let skip = self.skip("leave out the rows that have them");
+        message
             .why(why)
             .key("column", "source and target")
             .key("invalid_rows", keys.count)
-            .ways(vec![
-                self.ids(IdType::String),
-                self.skip("leave out the rows that have them"),
-            ])
+            .ways(way.into_iter().chain(skip).collect())
     }
 
     /// The option that leaves out the rows that are not valid.
-    fn skip(&self, note: &str) -> Way {
-        let python = (self.asked).with(|asked| asked.text.on_invalid = OnInvalid::Skip);
-        Way::new("--skip-invalid", &python, note)
+    fn skip(&self, note: &str) -> Option<Way> {
+        self.adding("--skip-invalid", note, |asked| {
+            asked.text.on_invalid = OnInvalid::Skip;
+        })
     }
 
     /// Two stored columns of one `name`: a weight column named as one of the columns that
-    /// `--duplicates sum` stores, or one column read as the weight and the time.
+    /// `--duplicates sum` stores, or one name of the weight and of the time.
     fn column_clash(&self, name: &str) -> Message {
+        let rename = Way::phrase("rename the column in the header", "");
+        let two = (self.layout.as_ref()).is_some_and(|layout| layout.weight != layout.time);
+        let leave = || {
+            [Role::Weight, Role::Time]
+                .into_iter()
+                .filter_map(|role| self.leave_out(&[role]))
+        };
         let (why, ways) = if ["edges", "first", "last"].contains(&name) {
-            let events = Duplicates::Events;
+            let events = self.adding(
+                "--duplicates events",
+                "keep each row as an event",
+                |asked| {
+                    asked.duplicates = Duplicates::Events;
+                },
+            );
             (
                 "With --duplicates sum the graph stores edges, first and last; a weight column \
                  of one of these names would take the same name.",
-                vec![
-                    Way::phrase("rename the column in the header", ""),
-                    Way::new(
-                        "--duplicates events",
-                        &self.asked.with(|asked| asked.duplicates = events),
-                        "keep each row as an event",
-                    ),
-                ],
+                [rename].into_iter().chain(events).collect(),
+            )
+        } else if two {
+            (
+                "Two columns of the header have this name.",
+                [rename].into_iter().chain(leave()).collect(),
             )
         } else {
             (
                 "It is asked for as the weight and as the time.",
-                self.columns().iter().flatten().map(leave_out).collect(),
+                leave().collect(),
             )
         };
         self.cannot(format!("two stored columns would be named {name}"))
@@ -503,6 +608,26 @@ impl<'a> Read<'a> {
     }
 }
 
+/// What a column beside the ends of an edge is read as.
+#[derive(Clone, Copy, Debug)]
+enum Role {
+    Weight,
+    Time,
+}
+
+impl Role {
+    /// Takes it out of `text`, with what belongs to it.
+    fn leave(self, text: &mut TextOptions) {
+        match self {
+            Self::Weight => text.weight = None,
+            Self::Time => {
+                text.time = None;
+                text.time_unit = None;
+            }
+        }
+    }
+}
+
 /// The way of a file whose rows are of different lengths (D5 of
 /// `design/preview/own-data.md`).
 const NEIGHBOURS: &str = "if each line is a node and its neighbours: write one edge in each row";
@@ -515,8 +640,8 @@ fn neighbours(summary: &Summary) -> bool {
     summary.problems.iter().any(other_length)
 }
 
-/// The way that leaves out the option given as Python and as the command write it.
-fn leave_out((python, command): &(String, String)) -> Way {
+/// The way that leaves out options, as the command and as Python write them.
+fn leave_out(command: &str, python: &str) -> Way {
     Way::new(
         &format!("leave out {command}"),
         &format!("leave out {python}"),

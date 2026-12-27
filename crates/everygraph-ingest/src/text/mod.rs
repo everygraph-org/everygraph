@@ -302,7 +302,31 @@ impl<S: ByteSource + Sync> TextReader<S> {
         let mut sample = room(want);
         let mut complete = more(&mut reader, &mut sample, 0, want)?;
         if let Some(format) = format::of(&sample) {
-            return Err(TextError::Format(format));
+            return Err(TextError::Format(format, compression));
+        }
+        let mut dimacs = format::Dimacs::default();
+        let start = sample.strip_prefix(format::BOM).unwrap_or(&sample);
+        let mut found = dimacs.read(start, complete);
+        if found.is_none() {
+            // Its comments go on after the sample: they are read up to the line after them, and
+            // the text once more when it is no such file.
+            let _held = reserve(widen(SAMPLE + 1))?;
+            let mut at = widen(sample.len());
+            let mut piece = room(SAMPLE);
+            while found.is_none() {
+                piece.clear();
+                let complete = more(&mut reader, &mut piece, at, SAMPLE)?;
+                at += widen(piece.len());
+                found = dimacs.read(&piece, complete);
+            }
+            if reader.take().is_some() {
+                reader = Some(decompress::reader(&source, compression, 0, memory)?);
+            }
+            sample.clear();
+            complete = more(&mut reader, &mut sample, 0, want)?;
+        }
+        if found == Some(true) {
+            return Err(TextError::Format(Format::Dimacs, compression));
         }
         let text = sample.strip_prefix(format::BOM).unwrap_or(&sample);
         let two_kinds = options.comments && format::declares_two_kinds(text);
@@ -310,7 +334,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         // however many they are.
         let mut start = widen(sample.len() - text.len());
         drop_first(&mut sample, index(start));
-        let mut head = Head::new(options.comments, options.delimiter);
+        let mut head = Head::new(options.comments, options.delimiter, compression);
         // Past `SAMPLE` until it holds a header and a row whole, up to two of the longest
         // lines.
         let most = SAMPLE.max(2 * tuning.max_line);
@@ -342,10 +366,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         let found = detect::detect(&sample, complete, two_kinds, head, options, &mut |bytes| {
             names.try_resize(bytes).map_err(TextError::Budget)
         })?;
-        let layout = Layout {
-            compression,
-            ..found.layout
-        };
+        let layout = found.layout;
         // Of the most that the names could hold, what they hold stays reserved.
         if let Some(header) = &layout.header {
             let text: usize = header.iter().map(String::capacity).sum();
@@ -364,7 +385,10 @@ impl<S: ByteSource + Sync> TextReader<S> {
                 rows: valid,
                 counts,
             });
-            return Err(TextError::NotATable(Box::new(first.summary)));
+            return Err(TextError::NotATable {
+                first: Box::new(first.summary),
+                layout: Box::new(layout),
+            });
         }
         drop((sample, held, checked));
         Ok(Self {
@@ -1245,6 +1269,19 @@ fn extend_from<A: Allocator>(
     let old = buf.len();
     buf.resize(old + n, 0);
     source.read_at(start, &mut buf[old..])
+}
+
+/// `n` with a comma between each three digits, as the surfaces write a count.
+fn digits(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.char_indices() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// Drops the first `n` bytes of `buf`, which keeps its room.

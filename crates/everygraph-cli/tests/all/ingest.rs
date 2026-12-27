@@ -541,11 +541,16 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
         )),
         ("from,to,value\n1,2,9007199254740993\nx,3,1\n3,3,2\n4,5\n",
          "--weight value --ids uint64 --skip-invalid", 0,
-            "  dropped: 2 invalid rows | 1 self-loop\n  weights: 1 of value is above 2^53 and \
-             was rounded to the nearest number\n  next: ".to_owned()),
+            "  dropped: 2 invalid rows | 1 self-loop\n  weights: 1 of value is above 2^53 in size \
+             and was rounded to the nearest\n    number\n  next: ".to_owned()),
         ("from,to,at\n007,2,2024-03-02T11:04:35.1234567Z\n", "--time at --ids int64", 0,
             "  ids: 1 starts with a zero and was read as the integer without it\n  times: 1 of \
              at has a digit beyond a microsecond, which was not kept\n  next: ".to_owned()),
+        ("from,to,w,at\n1,2,-9007199254740993,1.5\n2,3,1,1.0000000015\n3,4,9007199254740993,2\n",
+         "--weight w --time at --time-unit ns", 0,
+            "  weights: 2 of w are above 2^53 in size and were rounded to the nearest number\n  \
+             times: 2 of at have a digit beyond a nanosecond, which was not kept\n  next: "
+                .to_owned()),
         ("from,to\ncaf\u{fffd},b\nna\u{fffd}f,\u{fffd}\n", "", 0,
             "  names: 3 are not UTF-8, the first at line 2;\n    \
              to convert: iconv -f LATIN1 -t UTF-8 file.csv > NEW\n  next: ".to_owned()),

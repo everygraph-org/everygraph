@@ -7,6 +7,7 @@
 
 pub use everygraph_core::to_f64;
 use everygraph_engine::planner::rounded;
+use everygraph_ingest::text::Compression;
 use everygraph_kernels::result::{Fact, FactSpec};
 
 use crate::progress::Reached;
@@ -495,26 +496,75 @@ pub(crate) fn cut(text: &str, width: usize) -> String {
     }
 }
 
-/// `word` of a command, quoted for a shell where it needs it.
+/// `word` of a command, quoted for a shell where it needs it: with a control character as
+/// `$'…'`, which bash, zsh and ksh read, so that it can be pasted and does nothing to the
+/// terminal.
 #[must_use]
 pub fn shell_word(word: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c);
     if !word.is_empty() && word.chars().all(plain) {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
+        return word.to_owned();
+    }
+    if !word.contains(char::is_control) {
+        return format!("'{}'", word.replace('\'', "'\\''"));
+    }
+    let mut out = String::from("$'");
+    for c in word.chars() {
+        match c {
+            '\'' | '\\' => out.extend(['\\', c]),
+            c if c.is_control() => {
+                for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                    out.push_str(&format!("\\x{byte:02x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// The path `file` as a word of a command: one that starts with `-` is no option.
+fn file_word(file: &str) -> String {
+    match file.starts_with('-') {
+        true => shell_word(&format!("./{file}")),
+        false => shell_word(file),
     }
 }
 
-/// The command that writes the text of `file`, compressed or not, through `program` to a new
-/// file; `plain` is how the program takes a file that is not compressed.
+/// The option `name` with `value`, as a command takes it: a value that starts with `-` is
+/// written after `=`.
 #[must_use]
-pub(crate) fn converted(file: &str, program: &str, plain: &str) -> String {
-    let word = shell_word(file);
-    let unpack = [(".gz", "gunzip"), (".zst", "zstd -d")];
-    match unpack.into_iter().find(|(end, _)| file.ends_with(end)) {
-        Some((_, unpack)) => format!("{unpack} -c {word} | {program} > NEW"),
-        None => format!("{program} {plain}{word} > NEW"),
+pub fn option(name: &str, value: &str) -> String {
+    let between = if value.starts_with('-') { '=' } else { ' ' };
+    format!("--{name}{between}{}", shell_word(value))
+}
+
+/// The command of `operation` on `file`, a path as it is, with `options`, each as it is typed
+/// ([`option`]): every command that a text suggests is one of these.
+#[must_use]
+pub fn command(operation: &str, file: &str, options: &[&str]) -> String {
+    let file = file_word(file);
+    let mut words = vec!["everygraph", operation, &file];
+    words.extend(options);
+    words.join(" ")
+}
+
+/// The command that writes the text of `file` through `program` to a new file; `plain` is how
+/// the program takes a file that is not compressed. The programs that unpack one take it from
+/// their standard input: they refuse a name without the ending that they know.
+#[must_use]
+pub(crate) fn converted(
+    file: &str,
+    compression: Compression,
+    program: &str,
+    plain: &str,
+) -> String {
+    let file = file_word(file);
+    match compression {
+        Compression::None => format!("{program} {plain}{file} > NEW"),
+        Compression::Gzip => format!("gunzip -c < {file} | {program} > NEW"),
+        Compression::Zstd => format!("zstd -d -c < {file} | {program} > NEW"),
     }
 }
 
@@ -628,20 +678,20 @@ mod tests {
 
     #[test]
     fn a_command_that_converts_a_file_unpacks_it_first() {
-        let iconv = |file: &str| converted(file, "iconv -f UTF-16 -t UTF-8", "");
-        assert_eq!(iconv("a b.csv"), "iconv -f UTF-16 -t UTF-8 'a b.csv' > NEW");
+        use Compression::{Gzip, None, Zstd};
+        let iconv = |file: &str, packed| converted(file, packed, "iconv -f UTF-16 -t UTF-8", "");
         assert_eq!(
-            iconv("a b.csv.gz"),
-            "gunzip -c 'a b.csv.gz' | iconv -f UTF-16 -t UTF-8 > NEW"
+            iconv("a b.csv", None),
+            "iconv -f UTF-16 -t UTF-8 'a b.csv' > NEW"
         );
+        // Its bytes say that it is compressed, whatever its name.
         assert_eq!(
-            converted("t.zst", "tr '\\r' '\\n'", "< "),
-            "zstd -d -c t.zst | tr '\\r' '\\n' > NEW"
+            iconv("a b", Gzip),
+            "gunzip -c < 'a b' | iconv -f UTF-16 -t UTF-8 > NEW"
         );
-        assert_eq!(
-            converted("t.txt", "tr '\\r' '\\n'", "< "),
-            "tr '\\r' '\\n' < t.txt > NEW"
-        );
+        let tr = |file: &str, packed| converted(file, packed, "tr '\\r' '\\n'", "< ");
+        assert_eq!(tr("-t", Zstd), "zstd -d -c < ./-t | tr '\\r' '\\n' > NEW");
+        assert_eq!(tr("t.gz", None), "tr '\\r' '\\n' < t.gz > NEW");
     }
 
     #[test]

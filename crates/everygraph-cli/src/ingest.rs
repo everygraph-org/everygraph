@@ -15,12 +15,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use everygraph_core::{Budget, Memory, MemoryReport, par, untracked};
-use everygraph_engine::planner::{self, Refusal};
+use everygraph_engine::planner::{self, Origin, Refusal};
 use everygraph_engine::run::run_json;
 use everygraph_format::container::Provenance;
-use everygraph_host::build::{self, Admitted, Asked, PrepareError, Prepared, shown};
+use everygraph_host::build::{self, Admitted, Asked, AskedRun, PrepareError, Prepared, shown};
 use everygraph_host::message::{self, PythonCall};
 use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
+use everygraph_host::text::python_string;
 use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops};
 use everygraph_ingest::native::{
     self, Call, Held, Job, JobError, Leftover, ReadBack, Spec, StaleScratch, WriteError,
@@ -117,7 +118,14 @@ impl Args {
             },
             self_loops: self.self_loops,
             duplicates: self.duplicates,
-            threads: self.common.threads,
+            run: AskedRun {
+                threads: self.common.threads,
+                memory: (self.common.memory.as_ref())
+                    .filter(|given| given.origin == Origin::Argument)
+                    .map(|given| python_string(&given.text)),
+                temp_dir: self.temp_dir.clone(),
+                overwrite: self.common.overwrite,
+            },
         }
     }
 }
@@ -345,7 +353,7 @@ pub(crate) fn call(args: &Args) -> Call {
 /// The failure of `refusal`, of the build of `args` before any work of it, with its scratch
 /// in `root`.
 pub(crate) fn refused(args: &Args, refusal: &Refusal, root: &Path) -> Failure {
-    let python = call(args).python;
+    let python = args.asked().again();
     let document = build::refused(refusal, PythonCall::Read(&python), root);
     failure::refusal(refusal, &document, &args.input)
 }
@@ -506,7 +514,7 @@ impl Run<'_> {
     /// Ends the job after `refusal`, of its build once it has its plain text, which was
     /// `guessed` before.
     fn refused(&self, prepared: &Prepared, refusal: Refusal, guessed: Option<u64>) -> Failure {
-        let (input, python) = (&self.args.input, call(self.args).python);
+        let (input, python) = (&self.args.input, self.args.asked().again());
         let asked = PythonCall::Read(&python);
         let (refusal, document) = prepared.refused(self.job, refusal, asked, input, guessed);
         self.failed(failure::refusal(&refusal, &document, input), true)

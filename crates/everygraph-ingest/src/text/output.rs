@@ -9,9 +9,9 @@ use std::ops::Range;
 use everygraph_core::{InsufficientBudget, ReadError};
 
 use super::parse::EXCERPT;
-use super::{Comments, Compression, Format, Ids, Strings};
+use super::{Comments, Compression, Format, Ids, Layout, Strings, digits};
 #[cfg(doc)]
-use super::{IdType, Layout, OnInvalid, TextOptions, TextReader};
+use super::{IdType, OnInvalid, TextOptions, TextReader};
 
 /// Rows parsed from one part of the input, column by column; all columns have the
 /// same length.
@@ -123,6 +123,9 @@ pub struct Problem {
     pub span: Option<Range<usize>>,
     /// The first 160 bytes of the line, without its line ending.
     pub excerpt: Vec<u8>,
+    /// Whether the problem is of the weight or of the time, and the line is a row without that
+    /// column.
+    pub row_without: bool,
 }
 
 impl fmt::Display for Problem {
@@ -176,7 +179,7 @@ impl fmt::Display for Problem {
             ProblemKind::UnclosedQuote => write!(f, "a quote is not closed"),
             ProblemKind::TextAfterQuote => write!(f, "text follows a closing quote"),
             ProblemKind::LineTooLong { limit } => {
-                write!(f, "the line is longer than {limit} bytes")
+                write!(f, "the line is longer than {} bytes", digits(limit))
             }
         }
     }
@@ -303,8 +306,8 @@ pub enum TextError {
         /// What the decoder said.
         reason: String,
     },
-    /// The first bytes are those of a file that is no edge list.
-    Format(Format),
+    /// The first bytes, decompressed, are those of a file that is no edge list.
+    Format(Format, Compression),
     /// There is no header and no row: no byte, or nothing after the comments, which may be
     /// what was meant as rows.
     Empty(Comments),
@@ -319,7 +322,12 @@ pub enum TextError {
     /// Fewer than 1 in 10 of the first rows, of 10 at the least, are valid
     /// ([`Summary::rows`] and [`Summary::invalid_rows`] are of these alone): it is no table
     /// of edges, or the columns asked for are not what they were asked as.
-    NotATable(Box<Summary>),
+    NotATable {
+        /// What is wrong with them.
+        first: Box<Summary>,
+        /// How they were read.
+        layout: Box<Layout>,
+    },
     /// No unit was given for a time column that holds a number with a fraction.
     FractionOfTime {
         /// The column.
@@ -328,6 +336,8 @@ pub enum TextError {
         line: u64,
         /// What is there.
         value: String,
+        /// How the text is read.
+        layout: Box<Layout>,
     },
     /// A unit was given for a time column of dates.
     UnitOfDates {
@@ -377,12 +387,16 @@ impl fmt::Display for TextError {
                 compression,
                 reason,
             } => write!(f, "the {compression} data is damaged ({reason})"),
-            Self::Format(format) => write!(f, "{format}"),
+            Self::Format(format, _) => write!(f, "{format}"),
             Self::Empty(_) => f.write_str("it is empty: there is no header and no row to read"),
             Self::FirstLineTooLong { line, limit } => {
-                write!(f, "line {line}, its first, is longer than {limit} bytes")
+                write!(
+                    f,
+                    "line {line}, its first, is longer than {} bytes",
+                    digits(*limit)
+                )
             }
-            Self::NotATable(first) => write!(
+            Self::NotATable { first, .. } => write!(
                 f,
                 "it does not look like a table of edges: {} of its first {} lines are not valid \
                  rows",

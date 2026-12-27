@@ -30,12 +30,14 @@ use everygraph_ingest::native::{
     self, Copied, Held, Job, Leftover, ReadBack, Restart, ResumePoint, Spec, WriteError,
 };
 use everygraph_ingest::parquet;
-use everygraph_ingest::text::{IdType, OnInvalid, TextError, TextOptions, TextReader, TimeUnit};
+use everygraph_ingest::text::{
+    IdType, Layout, OnInvalid, TextError, TextOptions, TextReader, TimeUnit,
+};
 use serde_json::Value;
 
 use crate::message::{self, PlainCopy, PythonCall};
 use crate::render::Surface;
-use crate::text::{python_string, shell_word};
+use crate::text::{command, option, python_string};
 
 /// A compressed edge list holds about this many times its size in text, in lines of
 /// about this many bytes: placeholders until a compressed input is sampled before it is
@@ -71,9 +73,22 @@ pub struct Asked {
     pub self_loops: SelfLoops,
     /// What happens to repeated edges.
     pub duplicates: Duplicates,
-    /// The most threads, when that was said: they do not name the job, and the calls that
-    /// its errors propose give them again.
+    /// How it runs, which does not name the job: the calls that its errors propose say it
+    /// again.
+    pub run: AskedRun,
+}
+
+/// How a read is asked to run, each `None` or `false` when that was not said.
+#[derive(Clone, Debug, Default)]
+pub struct AskedRun {
+    /// The most threads.
     pub threads: Option<NonZeroUsize>,
+    /// The memory budget, as Python takes it: `"8GB"` with its quotes, or a number.
+    pub memory: Option<String>,
+    /// Where the scratch goes.
+    pub temp_dir: Option<PathBuf>,
+    /// Whether a file in the way of the graph is replaced.
+    pub overwrite: bool,
 }
 
 impl Asked {
@@ -94,11 +109,7 @@ impl Asked {
                 options.push((python, command.to_owned()));
             }
         };
-        if let Some(unit) = text.time_unit.map(TimeUnit::name) {
-            let (python, command) = (
-                format!("time_unit=\"{unit}\""),
-                format!("--time-unit {unit}"),
-            );
+        if let Some((python, command)) = text.time_unit.map(unit_option) {
             say(true, python, &command);
         }
         say(
@@ -133,7 +144,7 @@ impl Asked {
         say(skip, "skip_invalid=True".into(), "--skip-invalid");
         if let Some(out) = &self.out {
             let out = out.display().to_string();
-            let command = format!("--out {}", shell_word(&out));
+            let command = option("out", &out);
             say(true, format!("out={}", python_string(&out)), &command);
         }
         options
@@ -147,25 +158,50 @@ impl Asked {
         format!("eg.read({})", words.join(", "))
     }
 
-    /// The call in Python with `change`, as a way forward gives it.
+    /// The call in Python that was made, how it runs included, as a way forward writes it
+    /// again.
     #[must_use]
-    pub fn with(&self, change: impl FnOnce(&mut Self)) -> String {
-        let mut asked = self.clone();
-        change(&mut asked);
-        let threads = asked.threads.map(|n| format!("threads={n}"));
-        match threads {
-            Some(threads) => message::Call(asked.python()).with(&threads),
-            None => asked.python(),
-        }
+    pub fn again(&self) -> String {
+        let AskedRun {
+            threads,
+            memory,
+            temp_dir,
+            overwrite,
+        } = &self.run;
+        let temp_dir = temp_dir.as_ref().map(|dir| dir.display().to_string());
+        let run = [
+            threads.map(|n| format!("threads={n}")),
+            memory.as_ref().map(|memory| format!("memory={memory}")),
+            temp_dir.map(|dir| format!("temp_dir={}", python_string(&dir))),
+            overwrite.then(|| "overwrite=True".to_owned()),
+        ];
+        (run.into_iter().flatten()).fold(self.python(), |call, kw| message::Call(call).with(&kw))
     }
 
     /// The command that makes the same job.
     #[must_use]
     pub fn command(&self) -> String {
-        let mut words = vec![shell_word(&self.path.display().to_string())];
-        words.extend(self.options().into_iter().map(|(_, command)| command));
-        format!("everygraph ingest {}", words.join(" "))
+        let options = self.options();
+        let options: Vec<&str> = options.iter().map(|(_, command)| &**command).collect();
+        command("ingest", &self.path.display().to_string(), &options)
     }
+}
+
+/// The option that asks for times in `unit`, as Python takes it and as the command does.
+pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
+    let unit = unit.name();
+    (
+        format!("time_unit=\"{unit}\""),
+        format!("--time-unit {unit}"),
+    )
+}
+
+/// How the text that is `asked` for is read, by its first lines; `None` when they refuse it.
+/// What that holds is given back before it returns.
+pub(crate) fn settled(asked: &Asked) -> Option<Layout> {
+    let memory = Memory::from(Arc::new(Budget::new(opening(0))));
+    let prepared = prepare(asked, &memory).ok()?;
+    Some(prepared.reader.layout().clone())
 }
 
 /// The option that asks for the column `column`, a name or a position, as `name`: as Python
@@ -179,10 +215,7 @@ pub(crate) fn column_option(name: &str, column: &str) -> (String, String) {
         true => column.to_owned(),
         false => python_string(column),
     };
-    (
-        format!("{name}={python}"),
-        format!("--{name} {}", shell_word(column)),
-    )
+    (format!("{name}={python}"), option(name, column))
 }
 
 /// The input of a build, opened, and what follows from its first lines.

@@ -8,16 +8,21 @@
 
 use std::num::NonZeroUsize;
 use std::path::Path;
+#[cfg(unix)]
+use std::process::Command;
+use std::sync::Once;
 
-use everygraph_core::{FileBytes, SystemMemory, reserve};
-use everygraph_host::build::Asked;
+use everygraph_core::{FileBytes, Memory, SystemMemory, reserve};
+use everygraph_host::build::{Asked, AskedRun, prepare};
 use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
 use everygraph_host::render::{Event, Input, MadeReport, Surface, render};
+#[cfg(unix)]
+use everygraph_host::text::command;
 use everygraph_host::text::{Style, parse_size, typed};
 use everygraph_ingest::build::{BuildError, Duplicates, SelfLoops};
 use everygraph_ingest::ids::InvalidKeys;
 use everygraph_ingest::text::{
-    Comments, Compression, IdType, LeadingZeros, OnInvalid, Problem, ProblemKind, Summary,
+    Comments, Compression, IdType, Layout, LeadingZeros, OnInvalid, Problem, ProblemKind, Summary,
     TextError, TextOptions, TimeUnit, Times,
 };
 use everygraph_io::{PeakKind, ProcessPeak};
@@ -48,10 +53,9 @@ const STYLES: [Style; 4] = [
     },
 ];
 
-/// The messages of the catalogue, each as a document.
-fn messages() -> Vec<message::Message> {
-    let call = Call("g.pagerank()".to_owned());
-    let shortfall = |machine, scratch_in_memory| Shortfall {
+/// A step of `pagerank` that needs more than its budget has.
+fn shortfall(machine: Option<u64>, scratch_in_memory: bool) -> Shortfall<'static> {
+    Shortfall {
         subject: "pagerank",
         step: "per-node state",
         needs: 6_559_385_449,
@@ -62,7 +66,12 @@ fn messages() -> Vec<message::Message> {
         held_elsewhere: Some((2_000_000_000, 8_000_000_000)),
         when: Some("checkpoint"),
         default: None,
-    };
+    }
+}
+
+/// The messages of the catalogue, each as a document.
+fn messages() -> Vec<message::Message> {
+    let call = Call("g.pagerank()".to_owned());
     let mut out = Vec::new();
     for surface in [Surface::Command, Surface::Python] {
         out.push(message::budget(
@@ -128,8 +137,19 @@ fn messages() -> Vec<message::Message> {
     out
 }
 
-/// A read that asks for a weight and a time, with threads of its own.
+/// A read that asks for a weight and a time, and says how it runs. Its file is there: the ways
+/// of a refusal look at it.
 fn asked() -> Asked {
+    static FILE: Once = Once::new();
+    FILE.call_once(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("render");
+        std::fs::create_dir_all(dir.join("my data")).unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        // Each test is a process: a file that comes under its name whole.
+        let whole = format!("{}.csv", std::process::id());
+        std::fs::write(&whole, "a,b,when,minutes\n1,2,3,4\n").unwrap();
+        std::fs::rename(whole, "my data/calls.csv").unwrap();
+    });
     Asked {
         path: "my data/calls.csv".into(),
         text: TextOptions {
@@ -138,9 +158,21 @@ fn asked() -> Asked {
             time_unit: Some(TimeUnit::Milliseconds),
             ..TextOptions::default()
         },
-        threads: NonZeroUsize::new(2),
+        run: AskedRun {
+            threads: NonZeroUsize::new(2),
+            memory: Some("\"8GB\"".to_owned()),
+            temp_dir: Some("tmp".into()),
+            overwrite: true,
+        },
         ..Asked::default()
     }
+}
+
+/// How the file of [`asked`] is read.
+fn layout() -> Box<Layout> {
+    let memory = Memory::unlimited();
+    let prepared = prepare(&asked(), &memory).unwrap();
+    Box::new(prepared.reader.layout().clone())
 }
 
 /// The rows of a read of which `invalid` are not valid, in a problem of each of `kinds`.
@@ -151,6 +183,7 @@ fn rows(invalid: u64, kinds: &[ProblemKind], zeros: LeadingZeros) -> Box<Summary
         column: Some("minutes\u{1b}[31m".to_owned()),
         span: None,
         excerpt: [&b"\x1b[2J,"[..], &b"0x4f3a91bc".repeat(20)].concat(),
+        row_without: true,
     });
     Box::new(Summary {
         lines: 1_830_402_119,
@@ -216,7 +249,10 @@ fn refused_inputs() -> Vec<BuildError> {
             let kind = [kind];
             [
                 TextError::InvalidRows(rows(1, &kind, LeadingZeros::default())),
-                TextError::NotATable(rows(97, &kind, LeadingZeros::default())),
+                TextError::NotATable {
+                    first: rows(97, &kind, LeadingZeros::default()),
+                    layout: layout(),
+                },
             ]
         })
         .collect();
@@ -226,7 +262,7 @@ fn refused_inputs() -> Vec<BuildError> {
         &[Kind::LeadingZero],
         zeros(1),
     )));
-    texts.extend(formats.map(TextError::Format));
+    texts.extend(formats.map(|format| TextError::Format(format, Compression::None)));
     texts.extend([
         TextError::Damaged {
             compression: Compression::Gzip,
@@ -243,6 +279,7 @@ fn refused_inputs() -> Vec<BuildError> {
             column: name.clone(),
             line: 2,
             value: "1764547200.123".to_owned(),
+            layout: layout(),
         },
         TextError::UnitOfDates {
             column: name.clone(),
@@ -269,6 +306,12 @@ fn refused_inputs() -> Vec<BuildError> {
         BuildError::InputChanged,
         BuildError::InvalidKeys(InvalidKeys {
             count: 3,
+            too_long: 0,
+            first: Vec::new(),
+        }),
+        BuildError::InvalidKeys(InvalidKeys {
+            count: 3,
+            too_long: 2,
             first: Vec::new(),
         }),
         BuildError::ColumnClash("edges".to_owned()),
@@ -451,6 +494,7 @@ fn both_surfaces_say_each_error_with_the_same_ways() {
 fn a_refused_input_has_a_way_forward_that_can_be_typed() {
     let asked = asked();
     let call = "eg.read(\"my data/calls.csv\", weight=\"minutes\", time=3, ";
+    let end = ", threads=2, memory=\"8GB\", temp_dir=\"tmp\", overwrite=True)";
     for e in refused_inputs() {
         let message = message::invalid_input(&e, &asked).unwrap();
         assert!(!message.ways.is_empty(), "{e}");
@@ -461,7 +505,7 @@ fn a_refused_input_has_a_way_forward_that_can_be_typed() {
         for way in &message.ways {
             if way.command.starts_with("--") {
                 assert!(way.python.starts_with(call), "{way:?}");
-                assert!(way.python.ends_with(", threads=2)"), "{way:?}");
+                assert!(way.python.ends_with(end), "{way:?}");
                 assert_eq!(way.python.matches("time_unit").count(), 1, "{way:?}");
             }
         }
@@ -488,7 +532,7 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
             source: Some("the \"from\"".to_owned()),
             target: Some("03".to_owned()),
             weight: Some("4".to_owned()),
-            time: Some("when".to_owned()),
+            time: Some("-when".to_owned()),
             time_unit: Some(TimeUnit::Nanoseconds),
             ids: IdType::Signed,
             comments: false,
@@ -498,17 +542,17 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
         directed: Some(false),
         self_loops: SelfLoops::Keep,
         duplicates: Duplicates::Sum,
-        threads: NonZeroUsize::new(2),
+        run: AskedRun::default(),
     };
     assert_eq!(
         asked.command(),
-        "everygraph ingest a.csv --source 'the \"from\"' --target 03 --weight 4 --time when \
+        "everygraph ingest a.csv --source 'the \"from\"' --target 03 --weight 4 --time=-when \
          --time-unit ns --undirected --self-loops keep --duplicates sum --ids int64 \
          --no-comments --skip-invalid --out 'b c.eg'"
     );
     assert_eq!(
         asked.python(),
-        "eg.read(\"a.csv\", source=\"the \\\"from\\\"\", target=\"03\", weight=4, time=\"when\", \
+        "eg.read(\"a.csv\", source=\"the \\\"from\\\"\", target=\"03\", weight=4, time=\"-when\", \
          time_unit=\"ns\", directed=False, self_loops=\"keep\", duplicates=\"sum\", ids=\"int64\", \
          comments=False, skip_invalid=True, out=\"b c.eg\")"
     );
@@ -535,8 +579,105 @@ fn a_time_is_said_in_the_unit_that_it_was_read_in() {
     }
 }
 
+/// The words that a shell reads in `line`: `bash` where a control character is in it, which
+/// is written as `$'\u{2026}'`, else any `sh`. The programs that it names are not run.
+#[cfg(unix)]
+fn words(line: &str) -> Vec<String> {
+    let shell = if line.contains("$'") { "bash" } else { "sh" };
+    let script = format!("everygraph() {{ printf '%s\\0' \"$@\"; }}\n{line}");
+    let out = Command::new(shell).args(["-c", &script]).output().unwrap();
+    assert!(out.status.success(), "{line}: {out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    text.split_terminator('\0').map(str::to_owned).collect()
+}
+
+/// A command that a text suggests can be pasted: a shell reads in it the file as it is
+/// named, one word that is no option, and the values that were asked for.
+#[cfg(unix)]
+#[test]
+fn a_suggested_command_is_read_by_a_shell_as_it_was_meant() {
+    use everygraph_ingest::text::Format;
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shell");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_current_dir(&dir).unwrap();
+    let call = Call::default();
+    let below = shortfall(Some(61_000_000_000), true);
+    for file in [
+        "web.eg",
+        "my web.eg",
+        "it's \"a\" $(date) `x`; *.eg",
+        "back\\slash",
+        "-web.eg",
+        "~",
+        "\u{4e2d}\u{e9}.eg",
+        "two\nlines \u{1b}[31m'a'\\.eg",
+        "\u{9b}7",
+    ] {
+        let named = match file.starts_with('-') {
+            true => format!("./{file}"),
+            false => file.to_owned(),
+        };
+        let one = |ways: &[Way]| ways.last().unwrap().command.clone();
+        let made = MadeReport {
+            file: Some(file.to_owned()),
+            ..MadeReport::default()
+        };
+        let made = render(&[Event::Made(&made)], Surface::Command, Style::PLAIN, 80);
+        let (_, next) = made.split_once("next: ").unwrap();
+        let overrun = message::overrun(Surface::Command, &below, Some(1), Some(file), &call);
+        let read = Asked {
+            path: file.into(),
+            out: Some(file.into()),
+            text: TextOptions {
+                weight: Some(file.to_owned()),
+                ..TextOptions::default()
+            },
+            ..Asked::default()
+        };
+        let asked = match file.starts_with('-') {
+            true => vec![format!("--weight={file}"), format!("--out={file}")],
+            false => ["--weight", file, "--out", file]
+                .map(str::to_owned)
+                .to_vec(),
+        };
+        for (line, before, after) in [
+            (
+                one(&message::corrupt(file, "x", None).ways),
+                "verify",
+                vec![],
+            ),
+            (one(&overrun.ways), "verify", vec!["--deep".to_owned()]),
+            (next.trim_end().to_owned(), "info", vec![]),
+            (command("compact", file, &[]), "compact", vec![]),
+            (read.command(), "ingest", asked),
+        ] {
+            assert!(!line.contains(char::is_control), "{line:?}");
+            let meant = [vec![before.to_owned(), named.clone()], after].concat();
+            assert_eq!(words(&line), meant, "{line}");
+        }
+
+        // The commands that convert a file do convert it.
+        std::fs::write(file, "1 2\r").unwrap();
+        let mac = TextError::Format(Format::CarriageReturns, Compression::None);
+        let message = message::invalid_input(&BuildError::Text(mac), &read).unwrap();
+        words(&one(&message.ways));
+        assert_eq!(std::fs::read("NEW").unwrap(), b"1 2\n", "{message:?}");
+        std::fs::write(file, b"\xff\xfe1\0 \x002\0").unwrap();
+        let utf16 = TextError::Format(Format::Utf16, Compression::None);
+        let message = message::invalid_input(&BuildError::Text(utf16), &read).unwrap();
+        words(&one(&message.ways));
+        assert_eq!(std::fs::read("NEW").unwrap(), b"1 2", "{message:?}");
+    }
+}
+
 #[test]
 fn a_way_forward_adds_its_argument_to_the_call() {
+    let call = "eg.read(\"a, (b)\\\"=\", time_unit=\"s\", time=[1, 2], out=\"x.eg\")";
+    assert_eq!(
+        Call(call.to_owned()).with("time=3"),
+        "eg.read(\"a, (b)\\\"=\", time_unit=\"s\", time=3, out=\"x.eg\")"
+    );
     assert_eq!(
         Call("g.pagerank()".to_owned()).with("memory=\"6GB\""),
         "g.pagerank(memory=\"6GB\")"

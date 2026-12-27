@@ -226,7 +226,7 @@ fn text_rows(table: &Table) -> Option<(Vec<Row>, Summary)> {
     };
     let source = MemorySource::new(csv(table));
     let reader = match TextReader::open_within(source, &options, &Memory::unlimited()) {
-        Err(TextError::NotATable(_)) => return None,
+        Err(TextError::NotATable { .. }) => return None,
         opened => opened.unwrap(),
     };
     let out = reader.read(|b| rows_of(&b)).unwrap();

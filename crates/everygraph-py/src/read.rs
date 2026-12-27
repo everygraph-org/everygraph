@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use everygraph_core::{Budget, ByteSource, FileBytes, Memory, par};
 use everygraph_engine::planner::{self, Origin, Request};
 use everygraph_format::container::Provenance;
-use everygraph_host::build::{self, Asked, NotAdmitted, PrepareError, Prepared};
+use everygraph_host::build::{self, Asked, AskedRun, NotAdmitted, PrepareError, Prepared};
 use everygraph_host::message::PythonCall;
 use everygraph_host::render::{self, Surface};
 use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Report, Sample, SelfLoops};
@@ -45,8 +45,10 @@ const PHASES: [BuildPhase; 4] = [
 /// What was asked of `eg.read`.
 struct Ask {
     read: Asked,
-    /// This call, and the command that makes the same job (`docs/ux-contract.md` § 5.4).
+    /// The call and the command that make this job (`docs/ux-contract.md` § 5.4).
     call: Call,
+    /// This call, as the ways forward of its errors write it again.
+    again: String,
 }
 
 impl From<Asked> for Ask {
@@ -55,12 +57,13 @@ impl From<Asked> for Ask {
             python: read.python(),
             command: read.command(),
         };
-        Self { read, call }
+        let again = read.again();
+        Self { read, call, again }
     }
 }
 
 /// The arguments of `eg.read` that say what is read and which graph it makes, which the
-/// package has checked, and the threads that its caller gave.
+/// package has checked, and how it runs, as its caller gave that.
 #[derive(FromPyObject)]
 #[pyo3(from_item_all)]
 pub(crate) struct Arguments {
@@ -77,6 +80,9 @@ pub(crate) struct Arguments {
     comments: bool,
     skip_invalid: bool,
     threads: Option<NonZeroUsize>,
+    memory: Option<String>,
+    temp_dir: Option<PathBuf>,
+    overwrite: bool,
 }
 
 impl Arguments {
@@ -109,7 +115,12 @@ impl Arguments {
                 "sum" => Duplicates::Sum,
                 _ => Duplicates::Events,
             },
-            threads: self.threads,
+            run: AskedRun {
+                threads: self.threads,
+                memory: self.memory,
+                temp_dir: self.temp_dir,
+                overwrite: self.overwrite,
+            },
         };
         read.into()
     }
@@ -167,8 +178,7 @@ fn open_input(ask: &Ask, limit: u64, memory: &Memory) -> Result<Opened, Fail> {
 
 /// The job of a read of the text edge list at `path` with the arguments `asked`, from its
 /// first lines, before any work: its fingerprint (`docs/ux-contract.md` G-19), and the call
-/// as the ways forward of its errors write it again, with every argument that says where the
-/// graph goes and what it holds, and the threads. The read is given `memory` bytes.
+/// as the ways forward of its errors write it again ([`Asked::again`]). The read is given `memory` bytes.
 #[pyfunction]
 #[pyo3(signature = (path, asked, *, memory))]
 pub(crate) fn inspect(
@@ -181,7 +191,7 @@ pub(crate) fn inspect(
     let job = open_input(&ask, memory, &opening(memory))
         .map_err(|e| e.into_err(py))?
         .job;
-    Ok((job, ask.read.with(|_| {})))
+    Ok((job, ask.again))
 }
 
 /// Reads the text edge list at `path`; the arguments are those of the package's
@@ -724,7 +734,7 @@ impl Build<'_> {
     /// The read as it was asked in Python, which the ways forward of a refusal write
     /// again.
     fn asked(&self) -> PythonCall<'_> {
-        PythonCall::Read(&self.ask.call.python)
+        PythonCall::Read(&self.ask.again)
     }
 
     /// Sends the plan document of `plan`, the build of `input` into `target`, with the
@@ -739,7 +749,7 @@ impl Build<'_> {
         self.summary.send(found);
         let kept = found.map_or(&[][..], |f| &f.kept);
         let site = self.site(input, target, kept);
-        let document = everygraph_host::document::build(plan, &site);
+        let document = everygraph_host::document::build(plan, &site, &self.ask.again);
         self.events.send(Event::Plan(document.to_string()));
     }
 

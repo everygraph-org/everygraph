@@ -32,15 +32,16 @@ pub fn typed<'a>(doc: &mut Value, nodes: impl IntoIterator<Item = (&'a str, Valu
     }
 }
 
-/// The plan document of the build `plan`, with what `site` says of it, and its words.
+/// The plan document of the build `plan`, with what `site` says of it, and its words; `again`
+/// is the call as the ways of its refusal write it again (`build::Asked::again`).
 ///
 /// # Panics
 ///
 /// Never: the engine's plan document is JSON.
 #[must_use]
-pub fn build(plan: &BuildPlan, site: &BuildSite<'_>) -> Value {
+pub fn build(plan: &BuildPlan, site: &BuildSite<'_>, again: &str) -> Value {
     let engine = serde_json::from_str(&plan.to_json(site)).expect("a plan document is JSON");
-    worded(engine, PythonCall::Read(site.python))
+    worded(engine, PythonCall::Read(again))
 }
 
 /// The engine's plan document `engine`, with its words, for a call asked as `asked`.

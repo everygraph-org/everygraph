@@ -125,8 +125,6 @@ pub(super) fn of(start: &[u8]) -> Option<Format> {
         Some(Format::Gexf)
     } else if matrix_market(text) {
         Some(Format::MatrixMarket)
-    } else if dimacs(text) {
-        Some(Format::Dimacs)
     } else {
         gml(text).then_some(Format::Gml)
     }
@@ -189,23 +187,50 @@ fn matrix_market(text: &[u8]) -> bool {
 /// shortest paths, satisfiability.
 const PROBLEMS: [&[u8]; 7] = [b"max", b"min", b"asn", b"edge", b"col", b"sp", b"cnf"];
 
-/// Whether `text` is of a DIMACS challenge: after comments, which start with the word `c`,
-/// `p WORD N M`, the name of a problem and its sizes.
-fn dimacs(text: &[u8]) -> bool {
-    let mut lines = text.split(|&b| b == b'\n').map(words);
-    let first = lines.find_map(|mut line| {
-        let word = line.next().filter(|word| *word != b"c")?;
-        Some([
-            Some(word),
-            line.next(),
-            line.next(),
-            line.next(),
-            line.next(),
-        ])
-    });
+/// Whether `line`, the first of a text that is no comment, which starts with the word `c`, is
+/// the one of a DIMACS challenge: `p WORD N M`, the name of a problem and its sizes. `None`
+/// for a comment and for an empty line.
+fn is_dimacs(line: &[u8]) -> Option<bool> {
+    let mut words = words(line);
+    let first = words.next().filter(|word| *word != b"c")?;
+    let rest = [words.next(), words.next(), words.next(), words.next()];
     let number = |word: &[u8]| word.iter().all(u8::is_ascii_digit);
-    matches!(first, Some([Some(b"p"), Some(problem), Some(nodes), Some(edges), None])
-        if PROBLEMS.contains(&problem) && number(nodes) && number(edges))
+    Some(
+        first == b"p"
+            && matches!(rest, [Some(problem), Some(nodes), Some(edges), None]
+            if PROBLEMS.contains(&problem) && number(nodes) && number(edges)),
+    )
+}
+
+/// The start of a text, looked at up to its first line that is no comment of DIMACS, however
+/// many there are.
+#[derive(Debug, Default)]
+pub(super) struct Dimacs {
+    /// The start of the line whose end was not read yet.
+    line: Vec<u8>,
+}
+
+impl Dimacs {
+    /// The bytes of a line that are looked at: the names and the sizes of a problem.
+    const LINE: usize = 256;
+
+    /// Whether the text is one of a challenge, after `piece`, its next bytes, the last of them
+    /// when it is `complete`; `None` while there were only comments.
+    pub(super) fn read(&mut self, piece: &[u8], complete: bool) -> Option<bool> {
+        let mut lines = piece.split(|&b| b == b'\n').peekable();
+        while let Some(line) = lines.next() {
+            let room = Self::LINE - self.line.len();
+            self.line.extend_from_slice(&line[..line.len().min(room)]);
+            if lines.peek().is_none() && !complete {
+                return None;
+            }
+            if let Some(is_one) = is_dimacs(&self.line) {
+                return Some(is_one);
+            }
+            self.line.clear();
+        }
+        Some(false)
+    }
 }
 
 /// The keys that a graph of GML may start with.

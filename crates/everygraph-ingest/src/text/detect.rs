@@ -9,8 +9,7 @@ use super::output::leading_zero;
 use super::parse::{Field, each_field, is_digits, is_empty, signed, starts_with_zero, unsigned};
 use super::time::{Written, written};
 use super::{
-    Compression, Delimiter, Header, IdType, Layout, TextError, TextOptions, TimeUnit, Times, find,
-    widen,
+    Delimiter, Header, IdType, Layout, TextError, TextOptions, TimeUnit, Times, find, widen,
 };
 use crate::ids::{Detector, IdColumnType, Key, KeyKind};
 
@@ -67,14 +66,14 @@ pub(super) fn detect(
     hold: &mut dyn FnMut(u64) -> Result<(), TextError>,
 ) -> Result<Detected, TextError> {
     if head.carriage_returns {
-        return Err(TextError::Format(Format::CarriageReturns));
+        return Err(TextError::Format(Format::CarriageReturns, head.compression));
     }
     if sample.is_empty() {
         return Err(TextError::Empty(head.comments(None, None)));
     }
     // One `\r` may end a last line that lacks its `\n`.
     if !sample.contains(&b'\n') && sample[..sample.len() - 1].contains(&b'\r') {
-        return Err(TextError::Format(Format::CarriageReturns));
+        return Err(TextError::Format(Format::CarriageReturns, head.compression));
     }
     let whole = whole_lines(sample, complete);
     if whole.is_empty() {
@@ -153,7 +152,7 @@ pub(super) fn detect(
     }
     let digits = if two_kinds {
         let column = rows.column_of_digits(ids_at);
-        Some(column.ok_or(TextError::Format(Format::TwoKinds))?)
+        Some(column.ok_or(TextError::Format(Format::TwoKinds, head.compression))?)
     } else {
         None
     };
@@ -171,7 +170,7 @@ pub(super) fn detect(
     let head_lines = head.lines;
     let direction = head.direction;
     let mut layout = Layout {
-        compression: Compression::None,
+        compression: head.compression,
         delimiter: delimiter.map_or(Delimiter::Whitespace, Delimiter::Byte),
         comments: head.comments(delimiter, (!rows.lines.is_empty()).then_some(columns)),
         direction,
@@ -200,6 +199,7 @@ pub(super) fn detect(
                 column: layout.column_name(at),
                 line: head_lines + widen(index) + 1,
                 value: String::from_utf8_lossy(value).into_owned(),
+                layout: Box::new(layout.clone()),
             },
             None => TextError::UnitOfDates {
                 column: layout.column_name(at),

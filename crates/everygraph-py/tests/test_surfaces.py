@@ -11,11 +11,16 @@ beside the ledger follows those, so it is left out too."""
 
 from __future__ import annotations
 
+import bz2
+import collections
 import gzip
 import json
+import lzma
 import os
 import pathlib
 import random
+import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -290,10 +295,7 @@ def table(name: str) -> tuple[pathlib.Path, dict, list[str]]:
     content, asked, _ = TABLES[name]
     path = pathlib.Path("a table.csv" + ".gz" * name.endswith("compressed"))
     path.write_bytes(content if isinstance(content, bytes) else content.encode())
-    flags = {"comments": "--no-comments", "skip_invalid": "--skip-invalid"}
-    options = [w for k, v in asked.items()
-               for w in ([flags[k]] if k in flags else [f"--{k.replace('_', '-')}", str(v)])]
-    return path, asked, ["ingest", str(path), *options]
+    return path, asked, ["ingest", str(path), *options(asked).values()]
 
 
 def same_words(command: str, python: str) -> None:
@@ -305,6 +307,51 @@ def same_words(command: str, python: str) -> None:
         command = command.replace(option, keyword)
     assert command.split() == python.split()
     assert not any(ord(c) < 32 and c != "\n" for c in command + python), (command, python)
+
+
+FLAGS = {"comments": "--no-comments", "skip_invalid": "--skip-invalid", "overwrite": "--overwrite"}
+
+
+def options(asked: dict) -> dict[str, str]:
+    """The arguments of `eg.read` as the options of the command, each by its keyword."""
+    return {k: FLAGS.get(k) or f"--{k.replace('_', '-')}={v}" for k, v in asked.items()}
+
+
+def keywords(words: list[str]) -> dict[str, str]:
+    """The options `words` of a command, `--ids string` or `--ids=string`, as `options` has them."""
+    found: dict[str, str] = {}
+    for word in words:
+        if word.startswith("--"):
+            key = word[2:].split("=")[0].replace("-", "_")
+            found[{"no_comments": "comments"}.get(key, key)] = word
+        else:
+            found[key] += f"={word}"
+    return found
+
+
+def follow(way: eg.Way, path: str, asked: dict) -> tuple[str, dict] | None:
+    """The read that `way` offers after that of `path` with the arguments `asked`: its file and
+    its arguments, the same on both surfaces, with all that was asked but what the way changes.
+    `None` for one that a user must write; a form that is not known fails."""
+    command, python = way.command, way.python
+    if command.startswith("--"):
+        file, kept = eval(python, {"eg": type("", (), {"read": lambda file, **kw: (file, kw)})})  # noqa: S307
+        changed = options(asked) | keywords(shlex.split(command))
+        assert options({"duplicates": "events"} | kept) == options({"duplicates": "events"}) | changed, way
+        return file, kept
+    if left := re.fullmatch(r"(?:or )?leave out (--.*?)(?:: (?:line \d+ is|those rows are) then .*)?", command):
+        text = re.fullmatch(r"(?:or )?leave out (.*?)(?:: .*)?", python)[1]
+        out = eval(f"dict({text.replace(' and ', ', ')})")  # noqa: S307
+        assert options(out) == keywords(shlex.split(left[1].replace(" and ", " "))), way
+        assert out.items() <= asked.items(), way
+        return path, {k: v for k, v in asked.items() if k not in out}
+    if command.endswith(" > NEW"):
+        assert python == command
+        subprocess.run(["sh", "-c", command], check=True)
+        return "NEW", asked
+    words = r"(or,? )?(correct|write|name|check|rename|shorten|compress|unzip|give|add|if each line is) .*"
+    assert re.fullmatch(words, command) and re.fullmatch(words, python), way
+    return None
 
 
 @pytest.mark.parametrize("name", [name for name, (*_, read) in TABLES.items() if not read])
@@ -324,14 +371,147 @@ def test_a_table_is_refused_in_the_same_words_on_both_surfaces(tmp_path, monkeyp
     by_command = printed.stderr.decode()
     same_words(by_command[by_command.index("error: ") + 7:].split("Ways forward")[0],
                str(raised.value).split("Ways forward")[0])
-    # A call among the ways is one that can be made: it reads the table, or says what else is
-    # wrong with it.
-    for way in (w.python for w in raised.value.ways_forward if w.python.startswith("eg.read(")):
+    # Each way can be followed: it reads the table, or says what else is wrong with it.
+    for way in raised.value.ways_forward:
+        read = follow(way, str(path), asked | {"out": "g.eg"})
         try:
-            eval(way, {"eg": eg})  # noqa: S307
+            read and eg.read(read[0], **read[1], progress=False)
         except eg.InvalidInput as other:
             assert str(other) != str(raised.value), way
         pathlib.Path("g.eg").unlink(missing_ok=True)
+
+
+# Tables that a read refuses with ways to read them otherwise: what each holds, what is asked,
+# the source and the target of that read, and the ways that change it, in their order. In the
+# first four another read has other ends, or a row more: it is no way of the same table.
+LONG = "k" * 70_000
+REFUSED = {
+    "a time between the ends": ("user,time,item\n1,5,3\n2,x,4\n", {"time": "time"}, (1, 3), ["--skip-invalid"]),
+    "a weight between the ends": ("src,score,dst\n1,5,3\n2,x,4\n", {"weight": "score"}, (1, 3), ["--skip-invalid"]),
+    "a fraction between the ends": ("user,time,item\n1,5.5,3\n2,6,4\n", {"time": "time"}, (1, 3), ["--time-unit s"]),
+    "a header by its asked name": ("x,y,score\na,b,1\nc,d,z\n", {"weight": "score"}, (1, 2), ["--skip-invalid"]),
+    "a weight after the ends": ("a,b,w\n1,2,5\n2,3,x\n", {"weight": "w"}, (1, 2),
+                                ["leave out --weight w", "--skip-invalid"]),
+    "a unit": ("a,b,t\n1,2,5\n2,3,x\n", {"time": "t", "time_unit": "ms"}, (1, 2),
+               ["leave out --time t and --time-unit ms", "--skip-invalid"]),
+    "a unit of dates": ("a,b,t\n1,2,2024-03-02\n", {"time": "t", "time_unit": "ms"}, (1, 2),
+                        ["leave out --time-unit ms"]),
+    "a fraction": ("a,b,t\n1,2,1.5\n2,3,4\n", {"time": "t"}, (1, 2), ["--time-unit s", "leave out --time t"]),
+    "a row with two faults": ("a,b,w,t\n1,2,5,6\n2,3,x,y\n", {"weight": "w", "time": "t"}, (1, 2),
+                              ["--skip-invalid"]),
+    "two rows with a fault": ("a,b,w,t\n1,2,x,6\n2,3,5,y\n3,4,5,6\n", {"weight": "w", "time": "t"}, (1, 2),
+                              ["leave out --weight w", "leave out --time t", "--skip-invalid"]),
+    "a name that starts with a dash": ("a,b,-w\n1,2,5\n2,3,x\n", {"weight": "-w"}, (1, 2),
+                                       ["leave out --weight=-w", "--skip-invalid"]),
+    "a word among integers": ("1,2\n2,x\n", {"ids": "uint64"}, (1, 2), ["--ids string", "--skip-invalid"]),
+    "a negative": ("1,2\n2,-3\n", {"ids": "uint64"}, (1, 2), ["--ids int64", "--skip-invalid"]),
+    "zeros": ("".join(f"{i},{i + 1}\n" for i in range(1, 200)) + "200,0201\n", {}, (1, 2), ["--ids string"]),
+    "a long identifier": (f"a,b\n1,2\n{LONG},3\n", {}, (1, 2), ["--skip-invalid"]),
+    "a long identifier of text": (f"a,b\n1,2\n{LONG},3\n", {"ids": "string"}, (1, 2), ["--skip-invalid"]),
+    "no column left": ("a,b\n1,2\n", {"weight": "a", "time": "b", "time_unit": "s"}, (1, 2),
+                       ["leave out --weight a and --time b and --time-unit s"]),
+    "one column left": ("a,b,c\n1,2,3\n", {"weight": "a", "time": "b"}, None, []),
+    "a weight that is the time": ("a,b,c\n1,2,3\n", {"weight": "c", "time": "c"}, (1, 2),
+                                  ["leave out --weight c", "leave out --time c"]),
+    "two columns of one name": ("a,b,c,c\n1,2,3,4\n", {"weight": 3, "time": 4}, (1, 2),
+                                ["leave out --weight 3", "leave out --time 4"]),
+    "a weight named as a column of the graph": ("a,b,edges\n1,2,3\n", {"weight": "edges", "duplicates": "sum"},
+                                                (1, 2), ["--duplicates events"]),
+    "comments alone": ("#ai,#ml\n", {}, None, ["--no-comments"]),
+    "utf-16": ("1 2\n".encode("utf-16"), {}, None, ["iconv -f UTF-16 -t UTF-8 'its table' > NEW"]),
+    "utf-16, compressed": (gzip.compress("1 2\n".encode("utf-16")), {}, None,
+                           ["gunzip -c < 'its table' | iconv -f UTF-16 -t UTF-8 > NEW"]),
+    "carriage returns": ("1 2\r2 3\r", {}, None, ["tr '\\r' '\\n' < 'its table' > NEW"]),
+    "bzip2": (bz2.compress(b"1 2\n"), {}, None, ["bunzip2 -c < 'its table' > NEW"]),
+    "xz": (lzma.compress(b"1 2\n"), {}, None, ["unxz -c < 'its table' > NEW"]),
+}
+
+@pytest.mark.parametrize("name", REFUSED)
+def test_every_way_forward_reads_the_same_edges(tmp_path, monkeypatch, name):
+    """Each way of a refusal is followed on both surfaces. It keeps all that was asked, how the
+    call runs included; its read has the source and the target of the one refused, and its graph
+    the rows of the file, without those that a way leaves out; a line it says is then valid is."""
+    monkeypatch.chdir(tmp_path)
+    content, asked, ends, expected = REFUSED[name]
+    path = "its table"
+    pathlib.Path(path).write_bytes(content if isinstance(content, bytes) else content.encode())
+    asked = asked | {"out": "g.eg", "threads": 1, "memory": "1GB", "temp_dir": ".", "overwrite": True}
+    refused = command(tmp_path, "ingest", path, *options(asked).values(), "--json")
+    assert refused.returncode == 3, refused.stderr
+    document = json.loads(refused.stdout)
+    with pytest.raises(eg.InvalidInput) as raised:
+        eg.read(path, **asked, progress=False)
+    assert raised.value.to_dict()["ways_forward"] == document["ways_forward"]
+    ways = [(way, follow(way, path, asked)) for way in raised.value.ways_forward]
+    stated = lambda way: way.command.removeprefix("or ").split(": ")[0]  # noqa: E731
+    assert [stated(way) for way, read in ways if read] == expected
+    invalid = {p["line"]: p["column"] for p in document.get("problems", [])}
+    for way, (file, then) in ((way, read) for way, read in ways if read):
+        words = ["ingest", file, *options(then).values()]
+        plan = json.loads(command(tmp_path, *words, "--dry-run", "--json").stdout)
+        if ends:
+            assert plan["parameters"]["positions"].split(",")[:2] == [str(end) for end in ends], way
+        done = command(tmp_path, *words, "--json")
+        if done.returncode == 3:
+            still = {p["line"] for p in json.loads(done.stdout)["problems"]}
+            gone = {line for line, column in invalid.items() if column not in then.values()}
+            assert len(expected) > 1 and " then " in way.command and gone and not gone & still, way
+            with pytest.raises(eg.InvalidInput):
+                eg.read(file, **then, progress=False)
+            continue
+        assert done.returncode == 0, (way, done.stderr)
+        by_command = pa.table(eg.open("g.eg").degrees())
+        pathlib.Path("g.eg").unlink()
+        assert pa.table(eg.read(file, **then, progress=False).degrees()).equals(by_command)
+        rows = pathlib.Path(file).read_text().splitlines()
+        rows = [re.split("[ ,]", row) for line, row in enumerate(rows, 1)
+                if not (then.get("skip_invalid") and (line in invalid or LONG in row))]
+        rows = rows[1:] if plan["parameters"]["header"] else rows
+        source, target = ends or (1, 2)
+        degrees = collections.Counter(end for row in rows for end in (row[source - 1], row[target - 1]))
+        assert dict(zip(map(str, by_command["node"].to_pylist()), by_command["degree"].to_pylist())) == degrees, way
+
+
+def test_a_way_forward_of_a_call_with_its_arguments_replaces_the_one_it_changes(tmp_path, monkeypatch):
+    """A graph in the way of a call that says `out=`, and a budget too small in one that says
+    `memory=`: each argument is once in the call that the way writes, and that call works."""
+    monkeypatch.chdir(tmp_path)
+    for name, row in (("other", "7 8\n"), ("an \"it, (is)\"", "1 2\n")):
+        pathlib.Path(name).write_text(row)
+    asked = {"out": "g.eg", "memory": "1GB", "threads": 1}
+    eg.read("other", **asked, progress=False)
+    file = "an \"it, (is)\""
+    for error, asked, options_of_ways in (
+        (eg.OutputExists, asked, ["--out FILE", "--overwrite"]),
+        (eg.InsufficientBudget, asked | {"memory": "1MB", "out": "h.eg"}, ["--memory"]),
+    ):
+        done = command(tmp_path, "ingest", file, *options(asked).values(), "--json")
+        with pytest.raises(error) as raised:
+            eg.read(file, **asked, progress=False)
+        ways = raised.value.ways_forward
+        assert [w["command"] for w in json.loads(done.stdout)["ways_forward"]] == [w.command for w in ways]
+        assert len(ways) >= len(options_of_ways)
+        assert all(way.command.startswith(option) for way, option in zip(ways, options_of_ways))
+        for way in ways:
+            path, then = follow(way, file, asked)
+            assert eg.read(path, **then, progress=False).num_nodes == 2
+            pathlib.Path(then["out"]).unlink(missing_ok=then["out"] == "FILE")
+
+
+def test_two_columns_of_one_name_make_two_graphs(tmp_path, monkeypatch):
+    """The key of a build has the positions of its columns: a read of the second column named `b`
+    is not answered with the graph of the first."""
+    monkeypatch.chdir(tmp_path)
+    pathlib.Path("t.csv").write_text("a,b,b\n1,2,3\n")
+    nodes = lambda g: sorted(pa.table(g.nodes())["node"].to_pylist())  # noqa: E731
+    for overwrite in ([], ["--overwrite"]):
+        first, second = (command(tmp_path, "ingest", "t.csv", f"--target={n}", *overwrite) for n in (2, 3))
+        assert first.returncode == 0
+        assert second.returncode == (0 if overwrite else 1) and b"up to date" not in second.stderr
+    assert nodes(eg.open("t.eg")) == [1, 3]
+    with pytest.raises(eg.OutputExists):
+        eg.read("t.csv", target=2, out="t.eg", progress=False)
+    assert nodes(eg.read("t.csv", target=2, out="t.eg", overwrite=True, progress=False)) == [1, 2]
 
 
 @pytest.mark.parametrize("name", [name for name, (*_, read) in TABLES.items() if read])

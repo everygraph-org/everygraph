@@ -14,6 +14,7 @@ use everygraph_core::ByteSource;
 use everygraph_format::container::{FACTS, Form, Kind, ListedResult, Provenance};
 use everygraph_host::explain::shown_parameter;
 use everygraph_host::render::dropped;
+use everygraph_host::text::command;
 use everygraph_ingest::build::PROVENANCE;
 use everygraph_ingest::graph::Graph;
 use everygraph_ingest::ids::KeyKind;
@@ -337,7 +338,7 @@ impl Info<'_> {
             let _ = writeln!(t, "    {label:<width$}{}", facts.join(dot));
         }
         if reclaimable > 0 {
-            let next = format!("everygraph compact {}", self.path.display());
+            let next = command("compact", &self.path.display().to_string(), &[]);
             let _ = write!(t, "\n  next: {}\n", style.bold(&next));
         }
         t

@@ -231,11 +231,13 @@ def read(
         "comments": comments,
         "skip_invalid": skip_invalid,
         "threads": None if threads is None else pool,
+        "memory": None if memory is None else json.dumps(memory),
+        "temp_dir": None if temp_dir is None else str(temp_dir),
+        "overwrite": overwrite,
     }
     machine = _machine()
     # A read that fails before its input is understood has no job, and sends no event;
-    # the ways forward of a later error write the call with the arguments that say where
-    # the graph goes and what it holds, and the threads the caller gave.
+    # the ways forward of a later error write the call with all that its caller gave.
     call = f"eg.read({json.dumps(str(data))})"
     events: Progress | None = None
     try:

@@ -652,7 +652,7 @@ fn two_kinds_of_node_are_read_when_a_prefix_tells_them_apart() {
         ] {
             let opened = open(rows, ids);
             assert!(
-                matches!(opened, Err(TextError::Format(Format::TwoKinds))),
+                matches!(opened, Err(TextError::Format(Format::TwoKinds, _))),
                 "{rows}"
             );
         }
@@ -751,8 +751,8 @@ fn a_first_line_of_another_format_is_refused_and_a_comment_is_not() {
                         &Memory::unlimited(),
                     );
                     let found = match opened {
-                        Err(TextError::Format(Format::MatrixMarket)) => Some("market"),
-                        Err(TextError::Format(Format::TwoKinds)) => Some("kinds"),
+                        Err(TextError::Format(Format::MatrixMarket, _)) => Some("market"),
+                        Err(TextError::Format(Format::TwoKinds, _)) => Some("kinds"),
                         opened => {
                             let rows = opened.unwrap().read(|b| b.len()).unwrap().summary.rows;
                             assert_eq!(rows, 4, "{first:?}");

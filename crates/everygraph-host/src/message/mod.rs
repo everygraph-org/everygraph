@@ -178,14 +178,55 @@ impl Message {
 pub struct Call(pub String);
 
 impl Call {
-    /// The call with the argument `kw` added.
+    /// The call with the argument `kw`, `name=value`, in the place of the one with that name
+    /// or as its last.
     #[must_use]
     pub fn with(&self, kw: &str) -> String {
-        match self.0.strip_suffix(')') {
-            Some(head) if head.ends_with('(') => format!("{head}{kw})"),
-            Some(head) => format!("{head}, {kw})"),
-            None => self.0.clone(),
+        let Some((head, mut arguments)) = self.arguments() else {
+            return self.0.clone();
+        };
+        let name = &kw[..=kw.find('=').unwrap_or(kw.len() - 1)];
+        match arguments.iter().position(|given| given.starts_with(name)) {
+            Some(at) => arguments[at] = kw,
+            None => arguments.push(kw),
         }
+        format!("{head}({})", arguments.join(", "))
+    }
+
+    /// The text before the brackets of the last call, and its arguments: at a comma that is
+    /// in no string and in no other bracket one ends.
+    fn arguments(&self) -> Option<(&str, Vec<&str>)> {
+        let inside = self.0.strip_suffix(')')?;
+        let (mut depth, mut open) = (0_usize, 0);
+        let mut starts = Vec::new();
+        let mut chars = inside.char_indices();
+        while let Some((at, c)) = chars.next() {
+            match c {
+                '"' | '\'' => {
+                    while let Some((_, inner)) = chars.next().filter(|&(_, inner)| inner != c) {
+                        if inner == '\\' {
+                            chars.next();
+                        }
+                    }
+                }
+                '(' | '[' | '{' => {
+                    if depth == 0 {
+                        open = at;
+                        starts = vec![at + 1];
+                    }
+                    depth += 1;
+                }
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                ',' if depth == 1 => starts.push(at + 1),
+                _ => {}
+            }
+        }
+        let ends = (starts.iter().skip(1).map(|start| start - 1)).chain([inside.len()]);
+        let arguments = (starts.iter().zip(ends))
+            .map(|(&start, end)| inside[start..end].trim())
+            .filter(|argument| !argument.is_empty())
+            .collect();
+        (!starts.is_empty()).then_some((&inside[..open], arguments))
     }
 }
 

@@ -58,7 +58,7 @@ fn planned(
     request: &Request,
 ) -> Result<BuildPlan, Failure> {
     build::plan(sample, input.options(NonZeroUsize::MIN), machine, request).map_err(|r| {
-        let python = crate::ingest::call(args).python;
+        let python = args.asked().again();
         failure::refused(&r, PythonCall::Read(&python), &args.input)
     })
 }
@@ -201,7 +201,7 @@ impl IngestPlan {
             output: Some(&self.output),
             output_storage: self.output_disk,
         };
-        everygraph_host::document::build(&self.build, &site)
+        everygraph_host::document::build(&self.build, &site, &args.asked().again())
     }
 }
 

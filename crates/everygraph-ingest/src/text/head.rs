@@ -4,15 +4,17 @@
 
 use super::format::konect;
 use super::parse::{EXCERPT, each_field, is_blank, is_empty};
-use super::{Comments, Delimiter, Direction, find};
+use super::{Comments, Compression, Delimiter, Direction, find};
 
 /// The delimiters that a text is looked at for, in order; blanks are the last.
 pub(super) const DELIMITERS: [Option<u8>; 5] =
     [Some(b'\t'), Some(b','), Some(b';'), Some(b'|'), None];
 
 /// What the lines passed over at the head of a text say. Every line after them is a row.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Head {
+    /// The compression of the text that they were read from.
+    pub(super) compression: Compression,
     /// Whether lines that start with `#` or `%` are comments.
     comments: bool,
     /// The separator that was asked for.
@@ -33,15 +35,22 @@ pub(super) struct Head {
 }
 
 impl Head {
-    pub(super) fn new(comments: bool, delimiter: Delimiter) -> Self {
+    pub(super) fn new(comments: bool, delimiter: Delimiter, compression: Compression) -> Self {
         Self {
+            compression,
             comments,
             asked: match delimiter {
                 Delimiter::Auto => None,
                 Delimiter::Whitespace => Some(None),
                 Delimiter::Byte(d) => Some(Some(d)),
             },
-            ..Self::default()
+            within: false,
+            carriage_returns: false,
+            lines: 0,
+            passed: 0,
+            first: None,
+            direction: None,
+            fields: [0; DELIMITERS.len()],
         }
     }
 

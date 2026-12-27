@@ -103,9 +103,10 @@ impl BuildOptions {
 /// The parameters that a build of the text read as `layout` with `graph` records in its
 /// provenance, before what the build itself finds (graph order, isolated nodes): the
 /// direction, self-loops, duplicates, the identifier type, the source and target
-/// columns, the weight and time columns when there are, whether these are names of a
-/// header and the positions of the four, since two columns may have one name, how the times are read, and the rules that change which rows and identifiers there are: comments passed over, invalid
-/// rows skipped, and zeros at the start of an integer dropped. Two builds with the same
+/// columns, the weight and time columns when there are, whether these are names of a header
+/// and the positions of the four, since two columns may have one name, how the times are
+/// read, and the rules that change which rows and identifiers there are: comments passed
+/// over, invalid rows skipped, and zeros at the start of an integer dropped. Two builds with the same
 /// parameters from the same input make the same graph, so a file whose provenance holds
 /// these is the cache of that build (`docs/api-sketch.md` § 2.7).
 #[must_use]

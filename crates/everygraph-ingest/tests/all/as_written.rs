@@ -191,7 +191,7 @@ fn a_first_row_longer_than_the_sample_is_refused() {
                         assert!(refused, "{length}: {e}");
                         assert_eq!(
                             e.to_string(),
-                            "line 3, its first, is longer than 65535 bytes"
+                            "line 3, its first, is longer than 65,535 bytes"
                         );
                     }
                 }
@@ -596,11 +596,13 @@ fn a_time_is_read_as_it_is_written_or_in_the_unit_given() {
         column,
         line,
         value,
+        layout,
     }) = open(text, &options)
     else {
         panic!("a fraction without a unit is read");
     };
     assert_eq!((&*column, line, &*value), ("when", 6, "1764547200.123"));
+    assert_eq!((layout.source, layout.target, layout.time), (0, 1, Some(2)));
     // One that comes after the first rows is an invalid row.
     let late = format!("{}1,2,8.5\n", "1,2,7\n".repeat(120));
     let options = with(|o| o.time = Some("3".into()));
@@ -623,12 +625,38 @@ fn a_time_is_read_as_it_is_written_or_in_the_unit_given() {
                 column: Some("column 3".into()),
                 span: Some(4..7),
                 excerpt: b"1,2,8.5".to_vec(),
+                row_without: true,
             }
         )
     );
     assert_eq!(
         summary.problems[0].to_string(),
         "column 3 has a fraction, and no unit"
+    );
+}
+
+/// A problem says whether its line is a row without the column that it is of.
+#[test]
+fn a_problem_of_a_weight_or_a_time_says_whether_the_rest_is_a_row() {
+    let text = "a,b,w,t\n1,2,3,4\n1,2,x,4\n1,2,3,y\n1,2,x,y\n1,,x,4\n1,2,3\n";
+    let options = with(|o| {
+        o.weight = Some("w".into());
+        o.time = Some("t".into());
+        o.on_invalid = OnInvalid::Skip;
+    });
+    let (.., summary) = read_with(text.as_bytes(), &options, TEXT_TUNING).unwrap();
+    let found: Vec<_> = (summary.problems.iter())
+        .map(|p| (p.line, p.column.as_deref(), p.row_without))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (3, Some("w"), true),
+            (4, Some("t"), true),
+            (5, Some("w"), false),
+            (6, Some("b"), false),
+            (7, None, false)
+        ]
     );
 }
 
@@ -894,12 +922,21 @@ fn a_file_of_another_format_is_refused_by_its_name() {
             b"c 9th challenge\r\nc\n\n p  edge 5 4 \r\ne 1 2\n".to_vec(),
             Format::Dimacs,
         ),
+        // Comments past all that is looked at for the columns, one of them alone longer.
+        (
+            format!("{}p sp 3 2\na 1 2 5\n", "c a b d\n".repeat(20_000)).into_bytes(),
+            Format::Dimacs,
+        ),
+        (
+            format!("c {}\np sp 3 2\n", "a ".repeat(3_000_000)).into_bytes(),
+            Format::Dimacs,
+        ),
     ] {
         for options in [
             TextOptions::default(),
             with(|o| o.on_invalid = OnInvalid::Skip),
         ] {
-            let Err(TextError::Format(found)) = open(&bytes, &options) else {
+            let Err(TextError::Format(found, _)) = open(&bytes, &options) else {
                 panic!("{format:?} is read");
             };
             assert_eq!(found, format);
@@ -932,8 +969,20 @@ fn a_file_of_another_format_is_refused_by_its_name() {
         "p,q,3,2\n",
         "c a\np q\n",
         "1,2\r",
+        // `c` is a name there, and the text goes on as it began.
+        &"c a b d\n".repeat(20_000),
+        &format!("# x\n{}p sp 3 q\n", "c a b d\n".repeat(20_000)),
     ] {
         open(text.as_bytes(), &TextOptions::default()).unwrap();
+        if text.contains("c a b d") {
+            for bytes in [text.as_bytes().to_vec(), gzip(text.as_bytes())] {
+                let read = read_with(&bytes, &TextOptions::default(), TEXT_TUNING).unwrap();
+                assert_eq!(
+                    read.1.len(),
+                    text.matches("a b d").count() + text.matches("p sp").count()
+                );
+            }
+        }
     }
 }
 
@@ -978,7 +1027,7 @@ fn a_text_with_few_valid_rows_at_its_start_is_no_table() {
                                 "it does not look like a table of edges: {invalid} of its first {rows} lines are not valid rows"
                             )
                         );
-                        let TextError::NotATable(first) = e else {
+                        let TextError::NotATable { first, .. } = e else {
                             panic!("{e}")
                         };
                         let line =
@@ -995,7 +1044,7 @@ fn a_text_with_few_valid_rows_at_its_start_is_no_table() {
     let early = format!("from,to\n{}{}", "x\n".repeat(100), "1,2\n".repeat(5_000));
     assert!(matches!(
         open(early.as_bytes(), &comma),
-        Err(TextError::NotATable(_))
+        Err(TextError::NotATable { .. })
     ));
 }
 

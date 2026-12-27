@@ -16,8 +16,8 @@ use serde_json::Value;
 use crate::message::{LastLine, Way};
 use crate::progress::Reached;
 use crate::text::{
-    Style, converted, count, counted, cut, duration, printable, rough_count, rough_size, size,
-    size_up, way_note, wrap, wrap_clauses,
+    Style, command, converted, count, counted, cut, duration, printable, rough_count, rough_size,
+    size, size_up, way_note, wrap, wrap_clauses,
 };
 
 /// Where the text is shown: what a way forward and a next step are written as.
@@ -297,8 +297,8 @@ pub fn changes(report: &Report, layout: &Layout, input: &Path) -> (Vec<String>, 
     let of = |at: Option<usize>| at.map_or_else(String::new, |at| column(layout, at));
     let (weight, time) = (of(layout.weight), of(layout.time));
     let line = remarks.not_utf8_line.unwrap_or(0);
-    let file = printable(&input.display().to_string());
-    let convert = converted(&file, "iconv -f LATIN1 -t UTF-8", "");
+    let file = input.display().to_string();
+    let convert = converted(&file, layout.compression, "iconv -f LATIN1 -t UTF-8", "");
     let unit = match layout.times {
         Some(Times::Since1970(TimeUnit::Nanoseconds)) => "nanosecond",
         _ => "microsecond",
@@ -311,8 +311,12 @@ pub fn changes(report: &Report, layout: &Layout, input: &Path) -> (Vec<String>, 
         ),
         (
             remarks.rounded_weights,
-            format!("weights: 1 of {weight} is above 2^53 and was rounded to the nearest number"),
-            format!("weights: N of {weight} are above 2^53 and were rounded to the nearest number"),
+            format!(
+                "weights: 1 of {weight} is above 2^53 in size and was rounded to the nearest number"
+            ),
+            format!(
+                "weights: N of {weight} are above 2^53 in size and were rounded to the nearest number"
+            ),
         ),
         (
             remarks.truncated_times,
@@ -837,11 +841,9 @@ fn made_text(out: &mut String, made: &MadeReport, surface: Surface, style: Style
     if let Some(file) = &made.file {
         let _ = match surface {
             // `map` is the contract's hint; until the command exists, `info` is.
-            Surface::Command => writeln!(
-                out,
-                "  next: {}",
-                style.bold(&format!("everygraph info {file}"))
-            ),
+            Surface::Command => {
+                writeln!(out, "  next: {}", style.bold(&command("info", file, &[])))
+            }
             Surface::Python => writeln!(
                 out,
                 "  reopen later: eg.open({})",
