@@ -39,33 +39,26 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 ## In flight
 
-- **What is left of the week's credits goes to what is in flight,** no new theme: at 85 % no new
-  lane and no first review, at 92 % only ready merges, drafts that say what is missing and this
-  file, at 95 % stop. The new week starts on 3 January at about 01:00.
-- **The lanes,** each in the worktree that `tools/start.sh --list` names. At most 6
-  agents that compile, 4 while a job of the queue holds 24 GB or more; no lane is added while
-  less than 12 GB of memory are available, or while `some avg300` of `/proc/pressure/cpu` stays
-  above 25 %. The order of the merges: #1080, #1098, part 2 of #1049.
-  - #71 is closed by #1086: the map is drawn, with its reader, tile loader, renderer and page.
-    Next in the viewer is #73, its first box first: at rest a software renderer draws everything.
-    `scratch/maps-0.2/` has four real maps for it. #1111 brings the documents up to date.
-  - #316, #1080: the author repairs the last must-fix (`Build::count` can lose the error of a
-    task, and the quotient graph is then wrong with nothing said) with two should-fixes. The same
-    reviewer then checks only these and the refusals above 16 threads. One `matrix validation
-    --ops` after it covers #1088 too (`docs/checks.md`). The size of a table stays 2^16 slots
-    (ADR 0015).
-  - #833 with #837 and #1024, draft #1098: the reviewer approved its part; the coordinator read the
-    rest and found one must-fix (a pipe without a writer is waited for, for ever), which the author
-    repairs now. Its last assertions wait for #1080. It takes no new point: what stays open goes to a pull request after part 2 of #1049, on the command line, the host and Python.
-  - #1049, draft #1078: part 2 (every reader takes the lists from the lines) is written and all the
-    tests of the workspace pass; its independent review runs. **It merges next week:** it changes
-    the format, so every graph file of `data/` is built again after it, and the jobs of the free
-    days read those files. What is missing is in its description.
-- **The free days have a script,** which needs no session: `scratch/window/free.py`. The timer
-  `everygraph-free-start` starts it on 28 December at 04:00 (`systemctl --user list-timers`;
-  `free.sh` starts it by hand after the last merge, once). It waits for a quiet host and holds the
-  locks `gate` and `long` for at most 20 hours. Its course is `scratch/window/rows/free.log`; each
-  row says the share of the CPUs that others used. What it gives, in order:
+- **Nothing else is merged before 3 January** (about 01:00, when the week's credits start again),
+  so that the measurements below have a quiet host.
+- **#1049, draft #1078, is the one open lane:** part 2 (every reader takes the lists from the
+  lines) is written and reviewed: the form, the results and the reads of damaged bytes held. One
+  must-fix is open: `gather` and `materialize` of a sparse compressed graph hold memory that the
+  budget does not count. After it: three tests, `dev` merged once, the check of the fixes by the
+  same reviewer (only the must-fix and the tests), then the boxes that wait for the rows below.
+  It changes the format: after its merge every graph file of `data/` is built again
+  (`scratch/window/lines-data.py` does it for 14 graphs in five minutes, with the options of the old
+  files).
+- **Done today:** #71 (the map is drawn, #1086), the memory of communities (#1080; one box of
+  #316 waits for `busy32`), #833 with most of #837 (the words of a new user, the faithful export,
+  #1098). What stays open of #837 and #1024 is one pull request after #1078, on the command line,
+  the host and Python. The viewer goes on with #73, its first box first (at rest a software
+  renderer draws everything); `scratch/maps-0.2/` has four real maps for it.
+- **The free days have a script,** which needs no session: `scratch/window/free.py`, the unit
+  `everygraph-free` of the user's systemd, started on 27 December at 19:52. It waits until the host
+  is quiet for ten minutes, holds the locks `gate` and `long` for at most 21 hours, and then starts
+  the long queue. Its course is `scratch/window/rows/free.log`; each row says the share of the CPUs
+  that others used. What it gives, in order:
 
   | Rows | What they decide |
   |---|---|
@@ -73,7 +66,7 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   | `lane-1049/ahead.txt`, `reads.txt`, `kernels.txt` | #1078: the group of the read-ahead, and no loss against the lists of before |
   | `window/rows/sssp.txt` | the box of #670: SSSP before and after #1088, 16 sources |
   | `window/rows/triangles.txt` | the box of #838: triangles on one thread before and after #1088 |
-  | `longrun/results.txt` | then the queue: `sizes`, `matrix validation`, `matrix calibration` and `matrix timing` on six graphs (does the planner choose worse than the best mode? #476), `tier release`, the seeded oracle, the mutants of the map in four parts, `mutants diff last` |
+  | `longrun/results.txt` | then the queue: `sizes`, `matrix validation` (it covers #1080 and #1088), `matrix calibration` and `matrix timing` on six graphs (does the planner choose worse than the best mode? #476), the same two on the branch of #1078 with the graphs of `window/data-lines/` (the two formats at each budget and thread count), `tier release`, the seeded oracle, the mutants of the map in four parts, `mutants diff last` |
 
   A first look at `matrix timing`, on a loaded host: with little memory the planner sometimes
   takes for `wcc` a mode up to 1.6 times slower than the best; the rows of the free days say it.
@@ -81,8 +74,8 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   the lists in lines (faster than version 1 everywhere) and the kernels of #1088 are decided.
   Friendster's communities end at 1 thread (985 s) and at 16 (113 s) with the same result.
 - **Red: the nightly comparison of speed on 0142c07d6** (#1096): a counter in a loop on one
-  thread, repaired in #1080. #1110 is a macOS job that got no machine: it closes when the job
-  passes in a later run.
+  thread, repaired by #1080; the nightly run closes it. The portability canary and the fuzz
+  replay (#1113, #1114) were red on `dev` after #1086: repaired by #1115.
 - **All that runs is under one memory cap** (#1101): `tools/bound.sh LIMIT COMMAND…`, a slice with
   4/5 of the host's memory. On Linux 7.0 the kernel often ends two processes for one (the header
   of the script): look there before this host changes its kernel. The server of the shared compile cache is a service in it, on the
@@ -94,7 +87,7 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): `run` keeps its result
   in the graph's file, and a later timing would read it. A trial works on a copy.
 - **What `run` says and leaves in the file is decided** (`design/DECISIONS.md`, 2026-12-27):
-  the words are a box of #833; `--no-keep` and `compact --drop-results` are #1079.
+  the words are in (#1098); `--no-keep` and `compact --drop-results` are #1079.
 - **`tier release` is green** on b3c67df38 (1,667 tests), after the repair of the mutants'
   build directory (#1067): the red tests of 26 December were the tool's. The
   seeded oracle is green too (af90ff49e).
@@ -176,8 +169,10 @@ less (#439).
 
 ## Next
 
-1. **The first themes** are the lanes above. Next, in the lane of the command line, #1079
-   after #833.
+1. **When the credits start again:** read the rows of the free days, finish #1078, build `data/`
+   again. Then the sweep (due since 27 December, with one fix for it: `tools/record.py` does not
+   match a box that ends with a full stop and `(the review of PR #N)`), #73, #1047, and the rest of
+   #837 and #1024 with #1079.
 2. **After them, the rest of the list of #450,** with the speed themes in the same lanes
    (`docs/ROADMAP.md`, "The speed themes"): #1050 before #33. Then #1021 with
    #1024, #33 with #1022 and #1023, #874, #1025, #852; then #450.
