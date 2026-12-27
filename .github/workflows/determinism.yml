@@ -8,7 +8,8 @@
 #   combination of 1, 2, 3, 8 and 32 threads and two chunkings on the raw lists and the
 #   mapped codec, and the heap codec and the buffered and direct streams once per graph, over a third of the CI
 #   corpus), and the determinism tests of the kernels, Leiden, the map and the build at
-#   their release sizes. Optimized without LTO: the shipped profile's
+#   their release sizes, with the recorded results of Leiden on every graph of the CI
+#   corpus. Optimized without LTO: the shipped profile's
 #   fat LTO adds minutes of linking per test binary and cannot change a float result
 #   (rustc never fuses `a*b + c`, docs/research/sota-numerics.md § 3.2).
 # - `schedules`: Miri over 16 schedules of each test of the parallel facade

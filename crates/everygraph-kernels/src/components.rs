@@ -241,10 +241,7 @@ pub fn number(labels: &NodeArray<AtomicU32>, memory: &Memory) -> Result<Numbered
             by_size[ix(s.into())] += 1;
         }
     }
-    let mut above = 0;
-    for here in par::watched(by_size.iter_mut().rev()) {
-        (*here, above) = (above, above + *here);
-    }
+    let mut above = larger(by_size);
     for &v in par::watched(&*roots) {
         let next = match size_of(v).checked_sub(2) {
             Some(s) => &mut by_size[ix(s.into())],
@@ -263,4 +260,46 @@ pub fn number(labels: &NodeArray<AtomicU32>, memory: &Memory) -> Result<Numbered
         components: count as u64,
         largest: largest.into(),
     })
+}
+
+/// Makes of the number of components of each size, from the smallest, the number of all
+/// those that are larger; returns the sum.
+fn larger(by_size: &mut [u32]) -> u32 {
+    let mut above = 0;
+    // In blocks: to count each size in `par::watched` would cost more than to add it.
+    for block in by_size.rchunks_mut(GRAIN.get()) {
+        par::worked(block.len() as u64);
+        for here in block.iter_mut().rev() {
+            (*here, above) = (above, above + *here);
+        }
+    }
+    above
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use everygraph_core::par::{Stopped, Watch};
+
+    use super::*;
+
+    /// The sizes are one loop on one thread, as long as the largest component: asked to
+    /// stop, it ends within 2^17 of them. Kills a loop that does not look at the stop.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "safe code; Miri checks the unsafe code, which the framework tests reach"
+    )]
+    fn a_stop_ends_the_sum_of_the_sizes() {
+        let mut by_size: Vec<u32> = (0..1 << 18).map(|_| 1).collect();
+        let watch = Arc::new(Watch::default());
+        let out = par::with_threads_until(NonZeroUsize::MIN, &watch, || {
+            watch.stop();
+            larger(&mut by_size)
+        });
+        assert_eq!(out, Ok(Err(Stopped)));
+        assert!(by_size[..1 << 17].iter().all(|&count| count == 1));
+        assert_eq!(larger(&mut [1, 0, 2, 5]), 8);
+    }
 }

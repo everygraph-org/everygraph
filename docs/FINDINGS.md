@@ -979,8 +979,8 @@ on lj (map-shaped Louvain, 8 threads), not on Friendster.
   threads, compressed level 0, not b2's raw CSR at 32 threads):* with sequential
   aggregation and quotient graphs spilled as compressed stores, Leiden completes under
   16 GiB in 87.4 s (1.17× the same algorithm in RAM) and map-shaped Leiden under 16 GiB in
-  164.1 s (Q 0.5900, 27 top communities). The production code is #60; layout (#67) and
-  tiles (#69) remain the blockers of this chain.
+  164.1 s (Q 0.5900, 27 top communities). The production code is #60; the whole
+  chain on Friendster is #1034's.
 - **The partition that fits cannot be drawn.** Plain Louvain fits (4.2 GiB anonymous;
   aggregation 74.6 s of b2's 104.3 s, `b2_louvain_plain_16G.json`), but its hierarchy has a
   parent with 18,723,769 children, the largest community 19.8 M nodes and 62 disconnected
@@ -2456,6 +2456,38 @@ request holds the command and its output.
   on roadnet-ca at 16 threads: 16 and 32 close, 8 and 64 slower (PR #697).
 - **`PASS_TASKS` of a node set** (`kernels/src/edge_map/node.rs`). 2^14 nodes a task
   gave SSSP on web-google at 16 threads 0.76 of the time of 2^18 (PR #662; § F2-25).
+- **`SLOTS` of a community table** (`community/src/table.rs`): 2^16, of which half hold
+  keys. Twice and four times as many count as faster on none of 19 graphs, but on
+  ldbc-graph500-22 with the pieces of before (ADR 0015, third amendment).
+- **`WHOLE`, `PIECE` and `TASK` of the quotient graph** (`community/src/table.rs`,
+  `shared.rs`, `aggregate.rs`): 2^18, 2^13 and 2^14 entries, by counts (#1080). The entries
+  of the busiest thread against the mean, in the pass that builds a quotient graph, when each
+  task and each piece goes to the thread that is free first; for each of the first three
+  quotient graphs of ego-facebook, com-youtube, web-google, roadnet-ca, com-livejournal,
+  com-orkut, rmat-20-a570, sx-stackoverflow and ldbc-graph500-22, at 16 and 32 threads. The
+  largest ones, and what a size costs:
+  - `PIECE` 2^15, 2^14, 2^13, 2^12, at 32 threads: 2.96, 1.83, 1.35 and 1.14 on the second of
+    ldbc-graph500-22; 1.68, 1.30, 1.13 and 1.06 on that of rmat-20-a570; at 2^13 the
+    rest with wide rows is at 1.13 or less, but for the third of com-youtube, which is small
+    (2.27). A half makes twice the pieces and a fifth more additions to the shared array (2.5, 3.1,
+    3.8 and 4.6 M for the 33.1 M entries of rmat-20-a570), and takes 0.1 % more instructions
+    of the whole run on one thread. At 2^13 the smallest row that is set aside, of 2^18
+    entries, has a piece for each of 32 threads.
+  - `TASK` 2^16, 2^15, 2^14, 2^13, at 16 threads: 1.16, 1.06, 1.03 and 1.01 on the second of
+    com-youtube, 1.40, 1.38, 1.04 and 1.04 on the third of web-google, 1.36, 1.13, 1.02 and
+    1.02 on that of roadnet-ca. Instructions of the whole run on one thread over 2^16: at
+    2^14 0.04 % more on com-youtube and 0.14 on rmat-20-a570, at 2^13 0.09 and 0.26.
+  - `WHOLE` at a half reads 24 % more entries through the shared array on rmat-20-a570, with
+    0.7 % more instructions; twice as large, one thread holds the largest row of the third of
+    com-youtube, and the ratio goes from 1.41 to 1.86 at 16 threads.
+- **Chunks handed out one at a time** (`core/src/par.rs`), not in rayon's groups of about one
+  a thread. Paired rounds with an A/A arm, 7 operations at 16 and 32 threads on com-livejournal,
+  com-orkut, rmat-20-a570, web-google and roadnet-ca, and at 16 on com-youtube; a difference
+  counts when it is above 3 %, passes a sign test and does both again in 21 new rounds. BFS on
+  com-livejournal takes 0.85 of the time at 16 threads and 0.90 at 32. Triangles take 1.06 and
+  1.05 on rmat-20-a570 and 1.04 on com-orkut at 16 with the kernel of before #1088; with the
+  kernel of #1088 no cell passes (0.996 to 1.012). The cause of neither was measured. No other
+  cell passes; communities are between 0.98 and 1.00.
 - **Bits or a table for the nodes a query has seen** (`query/src/seen.rs`). Bits up to 8
   times the table's memory made 3-hop queries with a limit of 10,000 on orkut 1.12×
   slower (interleaved A/B, the pull request of #90).

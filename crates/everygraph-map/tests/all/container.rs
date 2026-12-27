@@ -6,15 +6,13 @@
 use std::io::Read;
 use std::sync::LazyLock;
 
-use everygraph_map::egmap::{
-    EgmapError, MAX_DECODED_BYTES, MapReader, RegionKind, Tile, tile_id, tile_of_id,
-};
+use everygraph_map::egmap::{EgmapError, MAX_DECODED_BYTES, MapReader, RegionKind, tile_of_id};
 use everygraph_oracle::rng::SplitMix64;
 use proptest::prelude::*;
 
 use crate::support::fixtures::{directed, many, small};
 use crate::support::framing::{self, entries, laid_out};
-use crate::support::map::{Map, bare, chain, empty_tiles, pyramid};
+use crate::support::map::{Map, bare, chain, corners, pyramid};
 use crate::support::raw::{Entry, Raw, directory, gzip, region};
 use crate::{Mem, bounded, open, read_array, refused, verify};
 
@@ -42,25 +40,19 @@ proptest! {
 
 #[test]
 fn many_tiles_go_through_leaf_directories() {
-    let count = 70_000_u64;
-    let file = empty_tiles(count).write(1024);
-    assert!(!region(&file, 2).is_empty(), "70,000 tiles fit the root");
+    let map = corners(100, 10);
+    let file = map.write(1024);
+    assert!(!region(&file, 2).is_empty(), "40,001 tiles fit the root");
     let reader = open(file).unwrap();
-    let first = tile_id(9, 0, 0);
-    for id in [
-        first,
-        first + 1,
-        first + 4095,
-        first + 4096,
-        first + count - 1,
-    ] {
-        let (z, x, y) = tile_of_id(id).unwrap();
-        assert_eq!(reader.tile(z, x, y).unwrap(), Some(Tile::new(z, x, y)));
+    assert_eq!(reader.tile_count(), 4 * 100 * 100 + 1);
+    for i in [0, 1, 4095, 4096, 40_000] {
+        let t = &map.tiles[i];
+        assert_eq!(reader.tile(t.z, t.x, t.y).unwrap().as_ref(), Some(t));
     }
-    let (z, x, y) = tile_of_id(first + count).unwrap();
-    assert_eq!(reader.tile(z, x, y).unwrap(), None);
-    let report = reader.verify(&bounded()).unwrap();
-    assert_eq!(report.census.tiles, count);
+    for (z, x, y) in [(1, 0, 0), (10, 0, 0), (10, 1023, 1023)] {
+        assert_eq!(reader.tile(z, x, y).unwrap(), None);
+    }
+    reader.verify(&bounded()).unwrap();
     // Few tiles are in the root, which a client has with its first request.
     assert!(region(&SMALL, 2).is_empty());
 }
@@ -69,7 +61,6 @@ fn many_tiles_go_through_leaf_directories() {
 /// fewer of them are listed.
 #[test]
 fn a_root_with_little_room_points_to_larger_leaves() {
-    let count = 150_000_u64;
     let root_of = |map: &Map| {
         let file = map.write(1024);
         let root = region(&file, 0);
@@ -78,12 +69,12 @@ fn a_root_with_little_room_points_to_larger_leaves() {
             .read_to_end(&mut entries)
             .unwrap();
         let reader = open(file).unwrap();
-        assert_eq!(reader.verify(&bounded()).unwrap().census.tiles, count);
-        let (z, x, y) = tile_of_id(tile_id(9, 0, 0) + count - 1).unwrap();
-        assert!(reader.tile(z, x, y).unwrap().is_some());
+        reader.verify(&bounded()).unwrap();
+        let last = map.tiles.last().unwrap();
+        assert!(reader.tile(last.z, last.x, last.y).unwrap().is_some());
         (root.len(), entries[0])
     };
-    let mut map = empty_tiles(count);
+    let mut map = corners(120, 10);
     let wide = root_of(&map);
     // Those of the measures are one entry.
     let own = map.arrays.keys().filter(|n| !n.starts_with("measures."));
@@ -93,14 +84,14 @@ fn a_root_with_little_room_points_to_larger_leaves() {
     let narrow = root_of(&map);
     assert!(narrow.0 <= 81 && wide.0 > 81, "{narrow:?} {wide:?}");
     // The root's first number is that of its entries: leaves of 4096 tiles, then of 8192.
-    assert_eq!((wide.1, narrow.1), (37, 19));
+    assert_eq!((wide.1, narrow.1), (15, 8));
 }
 
 #[test]
 fn a_map_of_the_deepest_zoom_reads_and_has_the_bounds_of_the_world() {
-    let mut map = bare(&[(0, RegionKind::Root, 0)]);
-    let tile = Tile::new(16, 65_535, 65_535);
-    map.tiles.push(tile.clone());
+    let map = corners(1, 16);
+    let tile = map.tiles.last().unwrap().clone();
+    assert_eq!(tile.z, 16);
     let file = map.write(1);
     // The corners in units of 1e-7 degree, west and south first, for PMTiles clients.
     let corner = |i: usize| i32::from_le_bytes(file[102 + 4 * i..][..4].try_into().unwrap());
@@ -109,8 +100,15 @@ fn a_map_of_the_deepest_zoom_reads_and_has_the_bounds_of_the_world() {
         [-1_800_000_000, -850_511_287, 1_800_000_000, 850_511_287]
     );
     let reader = open(file).unwrap();
-    assert_eq!(reader.tile(16, 65_535, 65_535).unwrap(), Some(tile));
-    for (z, x, y) in [(17, 0, 0), (40, 0, 0), (1, 2, 0), (1, 0, 2)] {
+    reader.verify(&bounded()).unwrap();
+    assert_eq!(reader.tile(16, tile.x, tile.y).unwrap(), Some(tile));
+    for (z, x, y) in [
+        (16, 65_535, 65_535),
+        (17, 0, 0),
+        (40, 0, 0),
+        (1, 2, 0),
+        (1, 0, 2),
+    ] {
         assert_eq!(reader.tile(z, x, y).unwrap(), None);
     }
 }
@@ -141,8 +139,7 @@ fn two_levels_of_leaves_read() {
         assert_eq!(reader.tile(t.z, t.x, t.y).unwrap().as_ref(), Some(t));
     }
     assert_eq!(reader.tile(16, 0, 0).unwrap(), None);
-    let report = reader.verify(&bounded()).unwrap();
-    assert_eq!(report.census.tiles, map.tiles.len() as u64);
+    reader.verify(&bounded()).unwrap();
 }
 
 /// A viewer reads single tiles, without the whole-file check.

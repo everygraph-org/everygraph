@@ -72,7 +72,7 @@ pub fn tile_of_id(id: u64) -> Option<(u8, u32, u32)> {
 
 /// The number of tiles of zooms `0 .. z`: `(4^z − 1) / 3`, and `4^z` is one more than a
 /// multiple of 3.
-const fn tiles_above(z: u8) -> u64 {
+pub(super) const fn tiles_above(z: u8) -> u64 {
     (1_u64 << (2 * z)) / 3
 }
 
@@ -97,7 +97,6 @@ pub(super) struct Header {
     pub leaves: Span,
     pub tiles: Span,
     pub tile_count: u64,
-    pub min_zoom: u8,
     pub max_zoom: u8,
 }
 
@@ -129,14 +128,7 @@ impl Header {
         for (i, v) in fields.into_iter().enumerate() {
             h[8 + 8 * i..16 + 8 * i].copy_from_slice(&v.to_le_bytes());
         }
-        h[96..102].copy_from_slice(&[
-            CLUSTERED,
-            GZIP,
-            GZIP,
-            TILE_TYPE_OTHER,
-            self.min_zoom,
-            self.max_zoom,
-        ]);
+        h[96..102].copy_from_slice(&[CLUSTERED, GZIP, GZIP, TILE_TYPE_OTHER, 0, self.max_zoom]);
         // The bounds of the whole Web Mercator square, in units of 1e-7 degree; the map
         // is not geographic, but clients that draw a preview read them.
         for (i, v) in [-1_800_000_000_i32, -850_511_287, 1_800_000_000, 850_511_287]
@@ -171,7 +163,6 @@ impl Header {
             leaves: span(2),
             tiles: span(3),
             tile_count: le::u64_at(h, 72),
-            min_zoom: h[100],
             max_zoom: h[101],
         };
         if le::u64_at(h, 80) != header.tile_count || le::u64_at(h, 88) != header.tile_count {
@@ -179,10 +170,10 @@ impl Header {
                 "the counts of addressed tiles, entries and contents differ: a map stores each tile once",
             ));
         }
-        if header.max_zoom > MAX_ZOOM || header.min_zoom > header.max_zoom {
+        if h[100] != 0 || header.max_zoom > MAX_ZOOM {
             return Err(malformed(format!(
-                "zooms {} to {}: at most 0 to {MAX_ZOOM}",
-                header.min_zoom, header.max_zoom
+                "zooms {} to {}: a map has 0 to at most {MAX_ZOOM}",
+                h[100], header.max_zoom
             )));
         }
         let root = header.root;
@@ -321,7 +312,36 @@ pub(super) fn parse_directory(bytes: &[u8]) -> Result<Vec<Entry>, EgmapError> {
 
 #[cfg(test)]
 mod tests {
+    use everygraph_core::widen;
+
     use super::*;
+
+    /// The root directory may end with the head, and no byte later (§ 2.1).
+    #[test]
+    fn the_root_directory_ends_in_the_head() {
+        let of = |len| {
+            let far = Span {
+                offset: HEAD_BYTES,
+                len: 1,
+            };
+            let root = Span {
+                offset: widen(HEADER_BYTES),
+                len,
+            };
+            let header = Header {
+                root,
+                metadata: far,
+                leaves: far,
+                tiles: far,
+                tile_count: 1,
+                max_zoom: 0,
+            };
+            Header::parse(&header.encode(), HEAD_BYTES + 1)
+        };
+        let most = HEAD_BYTES - widen(HEADER_BYTES);
+        assert_eq!(of(most).unwrap().root.len, most);
+        assert!(of(most + 1).is_err() && of(0).is_err());
+    }
 
     #[test]
     fn tile_ids_match_the_pmtiles_examples_and_invert() {

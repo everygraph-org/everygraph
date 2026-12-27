@@ -37,10 +37,18 @@ const parsed = JSON.parse as (
 const parseSaid = (text: string): unknown => parsed(text, (_, value, { source }) =>
   (typeof value === "number" && /^-?[0-9]+$/.test(source!) ? BigInt(source!) : value));
 
+const lines = () => createInterface({ input: createReadStream(new URL("expected.jsonl", OUT)) });
+
 export async function* expected(): AsyncGenerator<Expected> {
-  for await (const line of createInterface({ input: createReadStream(new URL("expected.jsonl", OUT)) })) {
-    yield parseSaid(line) as Expected;
+  for await (const line of lines()) yield parseSaid(line) as Expected;
+}
+
+/** The whole dump of one map. No other line is parsed, which would take seconds. */
+export async function dumpOf(name: string): Promise<Said> {
+  for await (const line of lines()) {
+    if (line.startsWith(`{"map":"${name}.egmap","dump":`)) return (parseSaid(line) as { dump: Said }).dump;
   }
+  throw new Error(`no dump of ${name}`);
 }
 
 export const errorOf = (said: Said | undefined): string | undefined =>
@@ -57,9 +65,9 @@ export function saidTile({ z, x, y, cover, regions, nodes, lines, strings }: Til
   return {
     z, x, y, cover,
     regions: rows(regions.id, bits(regions.x), bits(regions.y), bits(regions.r), regions.nodes, regions.kind,
-      regions.colour, regions.depth, regions.zmin, regions.zTop),
+      regions.colour, regions.depth, regions.zmin, regions.zNodes, regions.zTop, regions.zOff),
     nodes: rows(nodes.id, nodes.region, bits(nodes.x), bits(nodes.y), bits(nodes.r), nodes.name, nodes.degree,
-      nodes.colour, nodes.zmin, nodes.zOn),
+      nodes.colour, nodes.zmin, nodes.zOn, nodes.zBelow),
     lines: rows(lines.region, lines.text, lines.zOn),
     strings: [...strings],
   };

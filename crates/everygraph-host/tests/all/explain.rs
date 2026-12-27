@@ -741,8 +741,8 @@ fn a_refusal_says_the_threads_of_what_it_needs() {
 /// well above the one-thread budget: the refusal offers both, as commands on the command
 /// line and as calls in Python. Its state grows with the entries and the threads, so the
 /// sentence names the two largest holders, with their counts. The error document keeps
-/// its keys: the smallest budget is the one-thread figure, and each way has what it needs;
-/// so it is for Leiden, whose sentence reads alike.
+/// its keys: the smallest budget is the one-thread figure, and each way has what it needs.
+/// Leiden's tables take little on any number of threads, so its refusal has one way.
 #[test]
 fn a_refusal_offers_the_smallest_budget_and_the_one_for_all_threads() {
     let p = plan_of(&grouping(), &orkut(), None, Some(5 * GB));
@@ -760,16 +760,16 @@ fn a_refusal_offers_the_smallest_budget_and_the_one_for_all_threads() {
     g.grouping(memory=\"#\")  the budget for all 16 threads"
     ));
     assert!(notes_aligned(&text(&p, Surface::Python)));
-    let communities = plan("communities", &orkut(), None, Some(6 * GB));
+    let communities = plan("communities", &orkut(), None, Some(300 * MB));
     assert_eq!(
         shape(words(&refusal(&communities), "why")),
         shape(
-            "communities needs 10.1 GB on 16 threads: 5.7 GB for the quotient graphs, 3.5 GB \
-             for the community tables (16 × 218 MB) and 892 MB for the rest. The budget is 6.0 \
-             GB. The edges stay on disk either way."
+            "communities needs 4.3 GB on 16 threads: 3.9 GB for the quotient graphs, 178 MB for \
+             the level state and 199 MB for the rest. The budget is 300 MB. The edges stay on \
+             disk either way."
         )
     );
-    for (call, p) in [(grouping(), p), (call("communities"), communities)] {
+    for (call, p, budgets) in [(grouping(), p, 2), (call("communities"), communities, 1)] {
         let one = Force {
             threads: Some(NonZeroUsize::MIN),
             ..Force::default()
@@ -792,18 +792,17 @@ fn a_refusal_offers_the_smallest_budget_and_the_one_for_all_threads() {
             .iter()
             .map(|w| &w["needs_bytes"])
             .collect();
-        assert_eq!(needs, [&Value::from(least), &Value::from(p.peak_bytes())]);
+        let both = [&Value::from(least), &Value::from(p.peak_bytes())];
+        assert_eq!(needs, both[..budgets]);
     }
 }
 
 /// A way forward never names a budget this machine does not have: with 8 GB in all, the
-/// budget for all 16 threads (10 GB) is left out, and the one-thread budget stays; so it
-/// is for Leiden.
+/// budget for all 16 threads (10 GB) is left out, and the one-thread budget stays.
 #[test]
 fn a_refusal_leaves_out_a_budget_the_machine_does_not_have() {
-    let ways = |p: Plan| ways(&refusal(&p));
     let p = plan_of(&grouping(), &orkut(), Some(8 * GB), Some(5 * GB));
-    let masked_ways: Vec<(String, String)> = ways(p)
+    let masked_ways: Vec<(String, String)> = ways(&refusal(&p))
         .into_iter()
         .map(|(command, note)| (typed(&command), note))
         .collect();
@@ -812,18 +811,6 @@ fn a_refusal_leaves_out_a_budget_the_machine_does_not_have() {
         [(
             "--memory #".to_owned(),
             "the smallest budget that works (1 thread)".to_owned()
-        )]
-    );
-    let communities = ways(plan("communities", &orkut(), Some(8 * GB), Some(6 * GB)));
-    let shapes: Vec<(String, &str)> = communities
-        .iter()
-        .map(|(command, note)| (shape(command), note.as_str()))
-        .collect();
-    assert_eq!(
-        shapes,
-        [(
-            "--memory #GB".to_owned(),
-            "the smallest budget that works (1 thread)"
         )]
     );
 }
@@ -886,8 +873,8 @@ fn a_way_after_a_long_call_wraps_its_note_in_words() {
 }
 
 /// The note on the figures of an experimental operation is there only where they are
-/// upper bounds, as on Leiden (§ 7): not on triangles, whose figures hold an exact count
-/// and a range (§ 5), nor on strong components, which hold pairs of no bound.
+/// upper bounds (§ 7): not on triangles, whose figures hold an exact count and a range
+/// (§ 5), nor on strong components, which hold pairs of no bound.
 #[test]
 fn only_figures_that_are_upper_bounds_say_so() {
     let strong = everygraph_engine::call("components", [("strong", Arg::Bool(true))]).unwrap();
@@ -937,7 +924,7 @@ fn a_plan_after_a_run_shows_what_was_measured() {
 
 /// § 7: an experimental operation whose entry declares each holder as an upper bound says
 /// so with a note on its figures, and where its state grows with the entries or the
-/// threads, the `why` line points to the holders. Leiden reads alike.
+/// threads, the `why` line points to the holders.
 #[test]
 fn an_experimental_operation_says_its_figures_are_upper_bounds() {
     let p = plan_of(&grouping(), &orkut(), None, None);
@@ -970,35 +957,40 @@ Plan for grouping() on com-orkut.eg
   reads    mapped · in place, through the graph file's memory map
   threads  16 · reads: grouping read-ahead asked"
     );
-    let communities = plan("communities", &orkut(), None, None);
+}
+
+/// Leiden's plan counts exactly all it holds but its quotient graphs, which it bounds, so
+/// it has no note; its stage has the range of the two.
+#[test]
+fn the_plan_of_communities_bounds_only_its_quotient_graphs() {
+    let p = plan("communities", &orkut(), None, None);
     assert_eq!(
-        shape(&text(&communities, Surface::Python)),
+        shape(&text(&p, Surface::Python)),
         shape(
             "\
 Plan for communities() on com-orkut.eg
-  fits     peak 10.1 GB of 39.9 GB budget (default)
+  fits     peak 4.3 GB of 39.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
-  note     experimental: these figures are upper bounds; a run holds far less
 
-  1  keep per-node state              memory            10.0 GB
-  2  find communities                 memory             6.9 MB   at most 24 passes
+  1  keep per-node state  memory  4.2 GB
+  2  find communities     memory  6.9 MB  at most 52 passes
 
   stages
     opening                                                     123 MB
-    communities, at its peak                                   10.1 GB
+    communities, at its peak                           370 MB … 4.3 GB
       graph indexes                                            18.4 MB
-      strengths                  3,072,441 × 8 bytes         ≤ 24.6 MB
-      levels                     3,072,441 × 36 bytes         ≤ 111 MB
-      quotient graphs                                         ≤ 5.7 GB
-      level state                                             ≤ 388 MB
-      community tables           16 × 218 MB                  ≤ 3.5 GB
+      strengths                  3,072,441 × 8 bytes           24.6 MB
+      communities                3,072,441 × 4 bytes           12.3 MB
+      level state                                               178 MB
+      community tables                                         21.0 MB
+      quotient graphs                                         ≤ 3.9 GB
       partial values                                         ≤ 53.1 MB
       read buffers               32 × 215 kB                  ≤ 6.9 MB
-      page rounding                                           ≤ 219 MB
-      outside the ledger         reserve                       70.9 MB
+      page rounding                                           ≤ 2.0 MB
+      outside the ledger         reserve                       60.8 MB
 
-  why      10.0 GB of state, counted per holder above
-               the edges (481 MB) fit the memory budget
+  why      4.2 GB of state, counted per holder above
+           the edges (481 MB) fit the memory budget
   reads    mapped · in place, through the graph file's memory map
   threads  16 · reads: communities read-ahead asked"
         )

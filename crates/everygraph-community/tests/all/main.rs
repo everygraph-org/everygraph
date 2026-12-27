@@ -6,6 +6,7 @@
 mod hierarchy;
 mod leiden;
 mod map;
+mod memory;
 mod regions;
 #[path = "../support/mod.rs"]
 mod support;

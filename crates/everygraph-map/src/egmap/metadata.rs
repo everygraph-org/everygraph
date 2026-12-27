@@ -21,7 +21,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use super::bound::METADATA;
-use super::wide::Wide;
+use super::wide::{Ends, Wide};
 use super::write::MapInfo;
 use super::{EgmapError, Element, VERSION, check_version, malformed};
 
@@ -710,6 +710,32 @@ impl Measure {
 }
 
 impl Extent {
+    /// That of `ends`, floats by [`Wide::of_float`] or not; `None` for no amount, or for one
+    /// past 32 bytes, which no measure has.
+    pub(crate) fn of(ends: Ends, float: bool) -> Option<Box<Self>> {
+        let (least, most) = ends.0?;
+        let extent = if float {
+            Self::Rounded {
+                least: least.float(),
+                most: most.float(),
+            }
+        } else {
+            Self::Exact {
+                least: least.bytes()?,
+                most: most.bytes()?,
+            }
+        };
+        Some(Box::new(extent))
+    }
+
+    /// The least and the largest, as [`of`](Self::of) takes them.
+    pub(super) fn ends(&self) -> (Wide, Wide) {
+        match self {
+            Self::Exact { least, most } => (Wide::signed(least), Wide::signed(most)),
+            Self::Rounded { least, most } => (Wide::of_float(*least), Wide::of_float(*most)),
+        }
+    }
+
     fn to_json(self) -> Value {
         match self {
             Self::Exact { least, most } => {

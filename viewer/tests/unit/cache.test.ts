@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Cache } from "../../src/source/cache.ts";
+import { Turns } from "../../src/source/turns.ts";
 
 /** Loads that end when the test says so, with a log of what was asked for and what was stopped. */
 class Loads {
@@ -108,4 +109,40 @@ test("past its size, the cache drops what was used longest ago", async () => {
   await loads.load("e", "1234567890");
   await loads.get("e");
   assert.deepEqual(loads.started.slice(4), ["d", "e"], "one that is too large is not counted for ever");
+});
+
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+test("two at once: the third waits for the first to end, well or not, and one that left does nothing in its turn", async () => {
+  const turns = new Turns(2);
+  const stay = new AbortController().signal;
+  const leaver = new AbortController();
+  const begun: { name: string; end: PromiseWithResolvers<void> }[] = [];
+  const take = (name: string, stop = stay): Promise<string> => turns.take(async () => {
+    const end = Promise.withResolvers<void>();
+    begun.push({ name, end });
+    await end.promise;
+    return name;
+  }, stop);
+  const all = Promise.allSettled([take("a"), take("b"), take("c", leaver.signal), take("d"), take("e")]);
+  const names = (): string => begun.map(({ name }) => name).join("");
+  await settle();
+  assert.equal(names(), "ab");
+  leaver.abort();
+  begun[0]!.end.reject(new Error("no"));
+  await settle();
+  assert.equal(names(), "abd");
+  begun[1]!.end.resolve();
+  await settle();
+  assert.equal(names(), "abde");
+  for (const { end } of begun) end.resolve();
+  assert.deepEqual((await all).map(({ status }) => status), ["rejected", "fulfilled", "rejected", "fulfilled", "fulfilled"]);
+  const [f, g, h] = ["f", "g", "h"].map((name) => take(name));
+  await settle();
+  assert.equal(names(), "abdefg", "as many as at the start");
+  for (let i = 4; i < 7; i++) {
+    begun[i]!.end.resolve();
+    await settle();
+  }
+  assert.deepEqual(await Promise.all([f, g, h]), ["f", "g", "h"]);
 });

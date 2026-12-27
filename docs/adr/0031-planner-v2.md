@@ -372,7 +372,9 @@ documents, nothing run):
    - *What a run holds until its checkpoint* is every holder at what the plan counts for
      it, except the holders of its registry entry that are not exact, which are at their
      `least`: the kernel reserves none of them before its checkpoint, whether it then
-     says what it counted for each or not. The
+     says what it counted for each or not. Where the budget holds the plan's `high`, the
+     kernel may keep, inside that bound, what its counting pass made for the pass after it:
+     no true count refuses that run, and a refusal gives it back with the rest. The
      planner's own holders (the readers' buffers, the partial values, the rounding of
      blocks to pages) and the builds stay at their `most`: nothing counts them, and the
      counting pass uses them. So a run reaches its checkpoint as surely as an admitted

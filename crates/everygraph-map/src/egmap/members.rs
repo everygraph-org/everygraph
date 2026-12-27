@@ -6,22 +6,22 @@
 use everygraph_core::to_f64;
 
 /// The most main members of a region.
-pub(super) const MOST: usize = 3;
+pub(crate) const MOST: usize = 3;
 /// What `regions.main` has in the place of a member that is not there.
-pub(super) const NONE: u32 = u32::MAX;
+pub(crate) const NONE: u32 = u32::MAX;
 
 /// A node of a region.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Member {
-    pub(super) degree: u64,
-    pub(super) id: u32,
+pub(crate) struct Member {
+    pub(crate) degree: u64,
+    pub(crate) id: u32,
     /// Its map position.
-    pub(super) position: u32,
+    pub(crate) position: u32,
 }
 
 /// What the choice of the main members needs of some nodes.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Standing {
+pub(crate) struct Standing {
     nodes: u64,
     /// The sum of their degrees.
     degrees: u64,
@@ -30,14 +30,14 @@ pub(super) struct Standing {
 }
 
 impl Standing {
-    pub(super) fn add(&mut self, node: Member) {
+    pub(crate) fn add(&mut self, node: Member) {
         self.nodes += 1;
         self.degrees += node.degree;
         self.place(node);
     }
 
     /// Adds the nodes of `other`, none of which is here.
-    pub(super) fn join(&mut self, other: &Self) {
+    pub(crate) fn join(&mut self, other: &Self) {
         self.nodes += other.nodes;
         self.degrees += other.degrees;
         other.first.iter().flatten().for_each(|&m| self.place(m));
@@ -54,7 +54,7 @@ impl Standing {
     }
 
     /// The map positions of the main members, and [`NONE`] after the last.
-    pub(super) fn main(&self) -> [u32; MOST] {
+    pub(crate) fn main(&self) -> [u32; MOST] {
         let most = self.first[0].map_or(0, |m| m.degree);
         let mut main = [NONE; MOST];
         let named = self.first.iter().flatten().take_while(|m| {
