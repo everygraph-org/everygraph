@@ -123,7 +123,8 @@ fn range(adjacency: Adjacency<'_>, lists: &Lists, data: &[u8], nodes: Range<usiz
     let budgets: &[usize] = if MIRI {
         &[5]
     } else {
-        &[usize::MAX, 0, 1, 5, 64]
+        // The least first: a batch that is large already hides one that is sized too small.
+        &[0, 1, 5, 64, usize::MAX]
     };
     for &budget in budgets {
         let mut at = nodes.start;

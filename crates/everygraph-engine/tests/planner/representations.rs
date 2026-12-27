@@ -107,10 +107,10 @@ fn the_in_lists_build_reserves_what_its_plan_counts() {
     in_lists_build_stays_within_its_plan(100_000, None);
 }
 
-/// The out-lists of an index block are decoded at once to be turned around: a block of
-/// 64 nodes of 1,024 entries each, 2^16 entries, is held whole beside the in-lists.
+/// The out-lists of a batch are decoded at once to be turned around: 64 nodes of 1,024
+/// entries each, 2^16 entries, are the largest batch, held whole beside the in-lists.
 #[test]
-fn the_in_lists_build_reserves_a_block_of_the_most_entries() {
+fn the_in_lists_build_reserves_a_batch_of_the_most_entries() {
     let (mut offsets, mut targets) = (vec![0_u64], Vec::new());
     for v in 0..1_100_u32 {
         if v < 64 {
@@ -123,7 +123,7 @@ fn the_in_lists_build_reserves_a_block_of_the_most_entries() {
         ..Stored::new(offsets, targets, true)
     };
     assert_eq!(s.out.index.entries(), 1 << 16);
-    in_lists_built_within_their_plan(&s, "a full block", None);
+    in_lists_built_within_their_plan(&s, "a full batch", None);
 }
 
 #[test]

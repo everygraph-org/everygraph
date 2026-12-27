@@ -414,6 +414,36 @@ fn a_reader_never_holds_more_than_reader_bytes() {
     );
 }
 
+/// One reader that reads lists one by one, each much shorter than the window. The first takes two
+/// pages, and a later one of the same length lies on three: the buffer then doubles, to more than
+/// the longest record needs, and what the reader holds stays within [`Source::list_bytes`].
+#[test]
+fn a_buffer_that_doubles_for_a_list_stays_within_list_bytes() {
+    let (n, lists, degree) = (500_000_u32, 60_u32, 1_860_u32);
+    // Gaps of 257: two bytes each, so that a record is near the most that its entries take.
+    let targets: Vec<u32> = (0..lists)
+        .flat_map(|v| (0..degree).map(move |k| v + k * 257))
+        .collect();
+    let offsets: Vec<u64> = (0..=n)
+        .map(|v| u64::from(v.min(lists)) * u64::from(degree))
+        .collect();
+    let Encoded { index, data } = encode(&offsets, &targets).unwrap();
+    let data = Counted::new(&data);
+    let stream = Compressed::streamed(&index, &data, 64 << 10).unwrap();
+    let budget = Arc::new(Budget::unlimited());
+    let mut reader = stream.reader(&budget.clone().into(), 64, 1).unwrap();
+    let held = budget.used();
+    for v in 0..lists {
+        let (_, list) = stream.list(&mut reader, v).unwrap();
+        assert_eq!(list.len(), degree as usize);
+    }
+    let (most, bound) = (
+        budget.peak() - held,
+        stream.list_bytes(degree.into(), degree.into(), 64),
+    );
+    assert!(most <= bound, "{most} B reserved, {bound} B bound");
+}
+
 /// A line of the format holds the records of its long lists, then its short lists. A stream reads
 /// the short lists of a few nodes, and not the record of 400 KB of another node between: one page
 /// for them, and one for the records before, within [`Compressed::reader_bytes`]. Every range of

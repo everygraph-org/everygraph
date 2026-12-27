@@ -142,7 +142,8 @@ pub unsafe trait Source: sealed::Sealed + Sync {
         }
     }
 
-    /// A reader for calls of at most `lists` lists, in batches of about `batch` entries.
+    /// A reader in batches of about `batch` entries and at most `lists` lists. A call with more
+    /// nodes is read in more batches: it holds no more.
     ///
     /// # Errors
     ///

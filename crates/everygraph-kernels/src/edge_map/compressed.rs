@@ -29,7 +29,7 @@
 //!   window grows (it starts small and doubles). So a scan reads about the data part
 //!   once: at most 1.05 times it at the smallest window, counted at the source in
 //!   `tests/all/stream.rs`.
-//! - **Only active lists.** In a block where at most half the nodes pass the filter,
+//! - **Only active lists.** In a block where fewer than half the nodes pass the filter,
 //!   only the records of the nodes that pass are read, merged where they are less than
 //!   16 KiB apart. So a kernel whose active set shrinks (bottom-up BFS, the finish of
 //!   components) reads less as it goes (on-demand reads through the offsets: Seraph,
@@ -328,7 +328,7 @@ impl<'a> Compressed<'a> {
 #[derive(Debug)]
 pub struct CompressedReader {
     decode: DecodeReader,
-    /// As long as a call has nodes at most.
+    /// As long as a batch has lists at most.
     active: SegVec<u32>,
     stream: Option<Window>,
 }
@@ -547,7 +547,7 @@ impl Stream<'_> {
             let end = nodes[e - 1] + 1;
             while i < e {
                 let at = nodes[i];
-                let stop = self.index.batch_end(at..end, widen(d.max_entries));
+                let stop = self.index.batch_end(d.fitting(at..end), widen(d.max_entries));
                 let task_end = w.task_end;
                 let records = self.records(w, at..stop, |need| {
                     if ahead {
@@ -604,7 +604,7 @@ struct DecodeReader {
 }
 
 impl DecodeReader {
-    /// A reader of batches of `max_entries` entries, about, in calls of at most `lists` lists.
+    /// A reader of batches of about `max_entries` entries and at most `lists` lists.
     fn new(memory: &Memory, max_entries: usize, lists: usize) -> Result<Self, Error> {
         let bytes = widen(Batch::bytes_for(0, lists));
         let held = memory.reserve("edge-map decode batch", MemoryKind::Anonymous, bytes)?;
@@ -615,6 +615,20 @@ impl DecodeReader {
             max_entries,
             held,
         })
+    }
+
+    /// The lists that a batch holds at most, whose place was reserved with the reader. A call may
+    /// have more nodes: many without a list are few entries.
+    #[inline]
+    fn lists(&self) -> usize {
+        self.batch.capacity().1
+    }
+
+    /// The first nodes of `nodes`, as many as a batch holds lists.
+    #[inline]
+    fn fitting(&self, nodes: Range<u32>) -> Range<u32> {
+        let lists = u32::try_from(self.lists()).unwrap_or(u32::MAX);
+        nodes.start..nodes.end.min(nodes.start.saturating_add(lists))
     }
 
     /// Calls `f(v, first_entry, list, degree)` for the lists of `nodes` from the first on, as many
@@ -628,6 +642,7 @@ impl DecodeReader {
         prefix: Option<usize>,
         f: &mut impl FnMut(u32, u64, &[u32], usize),
     ) -> Result<usize, Error> {
+        nodes = &nodes[..nodes.len().min(self.lists())];
         if prefix.is_none() {
             let (start, run) = (nodes[0], run(nodes));
             if run >= RUN {
@@ -643,7 +658,8 @@ impl DecodeReader {
         Ok(taken)
     }
 
-    /// As [`read`](Self::read), for the lists of `nodes`, whole: the first node not decoded.
+    /// As [`read`](Self::read), for the lists of a range of nodes, whole, from its start on: the
+    /// first node not decoded.
     #[inline]
     fn decode(
         &mut self,
@@ -651,6 +667,7 @@ impl DecodeReader {
         nodes: Range<u32>,
         f: &mut impl FnMut(u32, u64, &[u32], usize),
     ) -> Result<u32, Error> {
+        let nodes = self.fitting(nodes);
         self.make_room(adjacency.room_for(nodes.start, usize::MAX, self.max_entries))?;
         let end = adjacency.decode_nodes(nodes, self.max_entries, &mut self.batch)?;
         self.hand_out(adjacency, f)?;

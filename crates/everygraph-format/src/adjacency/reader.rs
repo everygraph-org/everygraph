@@ -709,8 +709,9 @@ impl<'a> Adjacency<'a> {
     }
 }
 
-/// Reads the first byte of each run and the one that a cache line further, if there is: a loop that
-/// does nothing else, so that the processor waits for many of them at once.
+/// Reads the first byte of each run and its 64th, if there is one: they are in the one or two cache
+/// lines that the first 64 bytes of a run take. A loop that does nothing else, so that the
+/// processor waits for many of them at once.
 #[inline(always)]
 fn read_ahead<'b>(runs: impl Iterator<Item = &'b [u8]>) {
     let byte = |run: &[u8], at| run.get(at).copied().unwrap_or(0);
