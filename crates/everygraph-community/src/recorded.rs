@@ -11,6 +11,7 @@
 //! the test prints in a release build, which runs every graph.
 
 use std::collections::BTreeMap;
+use std::iter::once_with;
 use std::num::NonZeroUsize;
 
 use everygraph_core::{Memory, par};
@@ -78,15 +79,16 @@ fn graphs() -> impl Iterator<Item = (String, Csr)> {
         .into_iter()
         .step_by(step)
         .map(|e| (e.graph.name.clone(), lists(&Projection::new(&e.graph))));
-    let made: [(&str, fn() -> Csr); 3] = [
-        ("hubs", || hubs(3, 36_000)),
-        ("cliques", || cliques(&[700, 90, 80, 70, 40, 30], 3, 5)),
-        ("blocks", || {
-            let blocks: Vec<u32> = (0..3000).map(|b| 3 + b % 23).collect();
-            cliques(&blocks, 2, 9)
-        }),
-    ];
-    corpus.chain(made.into_iter().map(|(name, make)| (name.into(), make())))
+    let blocks = || {
+        let sizes: Vec<u32> = (0..3000).map(|b| 3 + b % 23).collect();
+        ("blocks".into(), cliques(&sizes, 2, 9))
+    };
+    corpus
+        .chain(once_with(|| ("hubs".into(), hubs(3, 36_000))))
+        .chain(once_with(|| {
+            ("cliques".into(), cliques(&[700, 90, 80, 70, 40, 30], 3, 5))
+        }))
+        .chain(once_with(blocks))
 }
 
 /// FNV-1a over 64-bit words.
