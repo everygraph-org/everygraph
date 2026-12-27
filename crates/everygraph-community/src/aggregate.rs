@@ -472,7 +472,7 @@ impl<'a, 's, 'g, S: Source> Build<'a, 's, 'g, S> {
         let narrow = self.narrow();
         // The room of the arrays of so many rows and entries, if the budget has it.
         let room = |rows, entries| {
-            let bytes = bytes_for(rows, entries, narrow, false);
+            let bytes = arrays_for(rows, entries, narrow);
             let kind = MemoryKind::Anonymous;
             self.memory.reserve("quotient room", kind, bytes).ok()
         };
@@ -650,13 +650,19 @@ fn cut(count: usize, before: impl Fn(usize) -> u64) -> Vec<usize> {
     starts
 }
 
+/// The bytes of the arrays of a quotient graph of `nodes` nodes and `entries` entries, its
+/// weights [`narrow`](Weights::narrow) or not.
+fn arrays_for(nodes: u64, entries: u64, narrow: bool) -> u64 {
+    8 + 8 * nodes + (4 + if narrow { 4 } else { 8 }) * entries
+}
+
 /// The most bytes of a quotient graph of `nodes` nodes and `entries` entries, as a run
 /// holds it: its arrays, its weights [`narrow`](Weights::narrow) or not, its strengths and
 /// its nodes' starting communities; with the node counts of its communities when a run
 /// needs them.
 pub(crate) fn bytes_for(nodes: u64, entries: u64, narrow: bool, counts: bool) -> u64 {
-    let per_node = 8 + 8 + 4 + 4 + if counts { 8 } else { 0 };
-    8 + per_node * nodes + (4 + if narrow { 4 } else { 8 }) * entries
+    let per_node = 8 + 4 + 4 + if counts { 8 } else { 0 };
+    arrays_for(nodes, entries, narrow) + per_node * nodes
 }
 
 /// What the run of a level says between the count of the rows of its quotient graph and
