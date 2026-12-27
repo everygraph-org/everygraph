@@ -335,8 +335,10 @@ itself in all that these sections say. It need not be true, and these may still 
 - Discs that overlap where § 3.5 says that they do not: of two siblings, of two nodes of one
   region, or of a node and a child of its region.
 - Arrays that nothing ties to another: the amounts of links and those of regions; the place
-  of a node that no tile draws; that the discs of two siblings, or of two nodes of one region,
-  do not overlap (§ 3.5).
+  of a node that no tile draws; the kind and the disc of a region that no tile draws, beyond
+  the rules of § 5.3; `regions.merged`, but that it is above 0 for an aggregate or other and 0
+  for the rest; other ids in `nodes.graph` that still increase.
+- The names of the nodes in the tiles: no array has them.
 - Where a region has nodes that no child holds: the amounts that go to those nodes, and how
   its children share its own.
 - `between_nodes` of a measure other than `pairs` and the main one, whose links the file does
@@ -836,7 +838,7 @@ rounded to nearest:
    not.
 
 Nothing overflows. In step 3, `λ ≤ d`, so no `t` is above 1, and it ends after about
-`9 · √d` additions at the most: `u < 2^20` and `w < 2^52`. In step 5, a `t` is at most
+`9 · √d` additions, and 20 more, at the most: `u < 2^20` and `w < 2^52`. In step 5, a `t` is at most
 `d / λ ≤ n` times the one before, which was at most `l ≤ w`: all stays below 2^85. So a value
 that is not finite means a wrong input, and no rule needs one.
 

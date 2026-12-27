@@ -54,8 +54,8 @@ They were chosen on their merit for a reader of the map, by the rule of ADR 0039
    - *What stays reachable:* its rows in the arrays are as any other's, and `regions.disc` has
      its disc. The panel of the region around it lists it with its name and its count, and a
      selection of it draws the disc (#72).
-5. **The viewer computes the zoom of a link.** The file does not hold it. The exact rule is in
-   the specification, with test data that the viewer (#73) and the static image (#1062) share.
+5. **The viewer computes the zoom of a link.** The file does not hold it. #73 writes the exact
+   rule in the specification, with test data that the viewer and the static image (#1062) share.
 6. **The file gains `regions.main`,** the main members of each region: a click on a name goes to
    the node, and the panel names it.
 
