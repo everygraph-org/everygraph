@@ -8,7 +8,7 @@ import { Worker } from "node:worker_threads";
 import { gzip } from "node:zlib";
 import { readIndex, readSectionTable, readValues, type ArrayEntry, type Element } from "../../src/format/arrays.ts";
 import { CAP, EgmapError, inflate, needPackedFits, u64, viewOf } from "../../src/format/bytes.ts";
-import { find, readHeader, readLeaf, readRoot, type Header } from "../../src/format/directory.ts";
+import { find, readDirectory, readHeader, readLeaf, readRoot, type Header } from "../../src/format/directory.ts";
 import { list, object, parseJson, scalar, type Json } from "../../src/format/json.ts";
 import { openMap } from "../../src/source/static.ts";
 import { directory } from "../made.ts";
@@ -34,6 +34,24 @@ test("a stored number above 2^53 stays above every place in a file", () => {
   }
 });
 
+test("the numbers of a directory are exact up to the last of 64 bits", () => {
+  const most = [...Array.from({ length: 9 }, () => 0xff), 1];
+  const over = [...Array.from({ length: 9 }, () => 0x80), 2];
+  // Two entries of 1 byte: the first id, the step to the second, then runs, lengths and offsets.
+  const read = (first: number[], step: number[]): Float64Array =>
+    readDirectory(new Uint8Array([2, ...first, ...step, 1, 1, 1, 1, 1, 0]), "x").ids;
+  assert.deepEqual([...read([0], most)], [0, 2 ** 64]);
+  assert.deepEqual([...read([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 1], [1])], [2 ** 49, 2 ** 49 + 1]);
+  // Both halves of the sum carry: 2^49 - 1 and 1.
+  assert.deepEqual([...read([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f], [1])], [2 ** 49 - 1, 2 ** 49]);
+  assert.throws(() => read([1], most), /64 bits/);
+  assert.throws(() => read([0], over), /64 bits/);
+  assert.throws(() => read([0], [0]), /increase/);
+  const length = (length: number[]): Float64Array => readDirectory(new Uint8Array([1, 0, 1, ...length, 1]), "x").lengths;
+  assert.deepEqual([...length(most)], [2 ** 64]);
+  assert.throws(() => length(over), /64 bits/);
+});
+
 test("a piece in the middle of a chunk index is checked against its neighbours and the end", () => {
   // Four chunks, whose index starts at byte 40 of the array.
   const four = array("u64", 128, 512, 40 + 8 * 5);
@@ -55,7 +73,7 @@ test("a section table is whole, its names are each there once, and its ids fit i
     const view = viewOf(bytes);
     const write = (text: string, at: number): void => bytes.set(new TextEncoder().encode(text), at);
     write("EGMAPTBL", 0);
-    view.setUint16(8, 1, true);
+    view.setUint16(10, 1, true);
     view.setUint32(12, names.length, true);
     view.setBigUint64(16, nodes, true);
     view.setBigUint64(24, regions, true);
@@ -102,6 +120,15 @@ test("leaves fill their part of the file in order, at most two levels deep", () 
     ["past the leaves", [0, 0, 101, 0]], ["no leaf", [0, 0, 50, 1]], ["a run", [0, 0, 100, 0], [1, 0, 1, 2]],
     ["a tile past the tile data", [0, 0, 100, 0], [1, 1, 50, 1]],
   ] as const) assert.throws(() => readRoot(directory(...entries), header), EgmapError, what);
+});
+
+test("a map that is cut in its head is not whole, wherever the cut is", async () => {
+  const map = await mapFile("one-node.egmap");
+  const bytes = new Uint8Array(await map.slice(0, 1024).arrayBuffer());
+  const table = 127 + u64(viewOf(bytes), 16);
+  for (let size = 0; size <= table + 48; size++) {
+    await assert.rejects(openMap(map.slice(0, size), 0), { name: "EgmapError" }, `${size} bytes`);
+  }
 });
 
 test("a header is read up to its last bounds", () => {

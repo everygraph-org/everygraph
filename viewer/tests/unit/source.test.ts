@@ -30,10 +30,10 @@ async function served(t: TestContext, name = MAP): Promise<{ server: Server; url
 }
 
 /** Opens a map that is other bytes than those of a fixture. */
-async function opened(t: TestContext, bytes: Buffer): Promise<{ server: Server; map: Source }> {
+async function opened(t: TestContext, bytes: Buffer, cacheBytes = CACHE): Promise<{ server: Server; map: Source }> {
   const { server, url } = await served(t);
   server.answer = (request, response) => answerRange(request, response, bytes);
-  return { server, map: await openMap(url, CACHE) };
+  return { server, map: await openMap(url, cacheBytes) };
 }
 
 const tile = (map: Source, signal: AbortSignal): Promise<unknown> => map.tile(0, 0, 0, signal);
@@ -79,6 +79,45 @@ test("a tile that is asked for at once by three is one request, and is then kept
   for (const other of [...others, await map.tile(1, 1, 1)]) assert.equal(other, first);
   assert.equal(server.asked.length, before + 1);
 });
+
+/** An empty tile whose payload has 1,000 bytes: its header, and a block that a reader skips. */
+function tileOf1000(z: number, x: number, y: number): Buffer {
+  const payload = Buffer.alloc(1000);
+  payload.write("EGMT\0\0\x01");
+  payload[8] = z;
+  payload.writeUInt32LE(x, 12);
+  payload.writeUInt32LE(y, 16);
+  payload.writeUInt32LE(5, 24);
+  payload.writeUInt32LE(1, 28);
+  payload.writeBigUInt64LE(960n, 32);
+  return gzipSync(payload);
+}
+
+const PLACES: [z: number, x: number, y: number][] = [[0, 0, 0], [1, 0, 0], [1, 0, 1], [1, 1, 1]];
+const TILES = PLACES.map((place) => tileOf1000(...place));
+const CHUNKS = PLACES.map((_, i) => gzipSync(new Uint8Array(1024).fill(i)));
+// In room for three of the four. The index of the chunks
+// takes 32 bytes for each of them.
+for (const [what, bytes, cacheBytes, ask] of [
+  ["tile", withTiles(mapBytes(MAP), Buffer.concat(TILES), ...TILES.map(({ length }, i) =>
+    [i, TILES.slice(0, i).reduce((sum, { length }) => sum + length, 0), length, 1] as const)),
+  3000 / 0.75, (map: Source, i: number) => map.tile(...PLACES[i]!)],
+  ["chunk", withArray(mapBytes("grouped.egmap"), "regions.name.bytes", 1024, 4096, CHUNKS),
+    (3 * 1024 + 4 * 32) / 0.25, (map: Source, i: number) => map.values("regions.name.bytes", 1024 * i, 1024 * i + 1)],
+] as const) {
+  test(`a source keeps as many bytes of a ${what} as it was given room for, those asked for last`, async (t) => {
+    const requests = async (cacheBytes: number, ...asked: number[]): Promise<number> => {
+      const { server, map } = await opened(t, bytes, cacheBytes);
+      const before = server.asked.length;
+      for (const i of asked) await ask(map, i);
+      return server.asked.length - before - (what === "chunk" ? 1 : 0);
+    };
+    assert.equal(await requests(cacheBytes, 0, 1, 2, 0, 1, 2), 3, "three have room");
+    assert.equal(await requests(cacheBytes, 0, 1, 2, 0, 3, 0, 2, 3), 4, "the fourth takes the place of the second");
+    assert.equal(await requests(cacheBytes, 0, 1, 2, 0, 3, 1), 5, "which is then asked for again");
+    assert.ok(await requests(cacheBytes - 4, 0, 1, 2, 0) > 3, "two have room");
+  });
+}
 
 test("tiles that touch are joined up to 1 MiB, and asked for in full", async (t) => {
   const length = 1 << 19;

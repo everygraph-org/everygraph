@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { EgmapError } from "../../src/format/bytes.ts";
+import { EgmapError, VersionError } from "../../src/format/bytes.ts";
 import { isTile, readDirectory, tileId } from "../../src/format/directory.ts";
 import { parseJson } from "../../src/format/json.ts";
 import { readMetadata } from "../../src/format/metadata.ts";
@@ -31,11 +31,17 @@ async function tried<T>(read: () => T | Promise<T>): Promise<T | EgmapError> {
   }
 }
 
+/** Both refuse, and a map of another version is not said to be damaged. */
+function assertRefused(is: EgmapError, error: string | undefined, at: string): void {
+  assert.ok(error !== undefined, `${at}: refused (${is.message}), and it breaks no rule`);
+  assert.equal(is instanceof VersionError, error.startsWith("another version"), `${at}: ${is.message}, and not ${error}`);
+}
+
 /** What was read is what was said: the same value, or a refusal by both. */
 function assertAgrees(is: Said | EgmapError, said: Said, at: string): void {
   const error = errorOf(said);
   if (is instanceof EgmapError) {
-    assert.ok(error !== undefined, `${at}: refused (${is.message}), and it breaks no rule`);
+    assertRefused(is, error, at);
   } else {
     assert.equal(error, undefined, `${at}: read, and it breaks a rule`);
     assertSame(is, said, at);
@@ -142,18 +148,18 @@ test("maps, whole and damaged, are read as tools/egmap.py reads them, or refused
       await assertDump(undamaged.get(line.map)!.map, line.dump, line.map);
       continue;
     }
-    const { patch, size, error } = line;
-    const at = `${line.map}${patch ? ` with ${patch[1]} at ${patch[0]}` : ""}${size === undefined ? "" : ` cut to ${size}`}`;
+    const { patch, error } = line;
+    const at = `${line.map}${patch ? ` with ${patch[1]} at ${patch[0]}` : ""}`;
     let file = undamaged.get(line.map)?.file ?? (await mapFile(line.map));
     if (patch) {
       const [start, bytes] = [Number(patch[0]), Uint8Array.from(Buffer.from(patch[1], "base64"))];
       file = new Blob([file.slice(0, start), bytes, file.slice(start + bytes.length)]);
     }
-    const map = await tried(() => openMap(size === undefined ? file : file.slice(0, Number(size)), CACHE));
+    const map = await tried(() => openMap(file, CACHE));
     if (map instanceof EgmapError) {
       counts.refused += 1;
-      assert.ok(error !== undefined, `${at}: refused (${map.message}), and tools/egmap.py opens it`);
-      const word = patch || size !== undefined ? undefined : words[/^refused-(.*)\.egmap$/.exec(line.map)![1]!];
+      assertRefused(map, error, at);
+      const word = patch ? undefined : words[/^refused-(.*)\.egmap$/.exec(line.map)![1]!];
       if (word !== undefined) assert.ok(map.message.includes(word), `${at}: "${map.message}" does not say "${word}"`);
     } else {
       counts["read in part"] += 1;
@@ -187,9 +193,9 @@ test("what is no place of a tile, and no values of an array, is not looked for",
 });
 
 test("any piece of an array is that piece of the whole", async () => {
-  const map = await openMap(await mapFile("full.egmap"), CACHE);
+  const map = await openMap(await mapFile("later.egmap"), CACHE);
   // One element of each width, each in more than one chunk.
-  for (const name of ["adjacency.targets", "layers.l1.hist", "measures.m1.links", "measures.m4.links"]) {
+  for (const name of ["adjacency.targets", "layers.l1.hist", "measures.m1.links", "measures.m4.outer"]) {
     const { chunk, count } = map.about.arrays.get(name)!;
     assert.ok(count > chunk, `${name} has one chunk`);
     const whole = [...await map.values(name, 0, count)];

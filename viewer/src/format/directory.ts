@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // The PMTiles container: its header, its directories and the ids of tiles (§ 2.1, § 2.3).
 
-import { need, refuse, u64, viewOf, type Span } from "./bytes.ts";
+import { needTableFormat } from "./arrays.ts";
+import { hasMagic, need, refuse, u64, viewOf, type Span } from "./bytes.ts";
 
 /** The first request holds the header, the root directory and the section table. */
 export const HEAD_BYTES = 16384;
@@ -29,9 +30,10 @@ export interface Header {
 
 export function readHeader(first: Uint8Array, size: number): Header {
   need(first.length >= HEADER_BYTES, "no PMTiles header: the file is shorter");
-  need("PMTiles".split("").every((c, i) => first[i] === c.charCodeAt(0)), "no PMTiles header");
+  need(hasMagic(first, 0, "PMTiles"), "no PMTiles header");
   need(first[7] === 3, "a PMTiles version other than 3");
   const view = viewOf(first);
+  needTableFormat(first, HEADER_BYTES + u64(view, 16));
   const span = (at: number): Span => ({ offset: u64(view, at), length: u64(view, at + 8) });
   const byte = (at: number): number => view.getUint8(at);
   const header: Header = {
@@ -59,31 +61,40 @@ export function readHeader(first: Uint8Array, size: number): Header {
 
 export function readDirectory(bytes: Uint8Array, what: string): Directory {
   let at = 0;
-  const varint = (): number => {
-    let value = 0;
-    let place = 1;
-    // From 2^53 the value is rounded, as in `u64`.
+  // The number read last, exactly: its lowest 49 bits, those of seven bytes, and the others.
+  let [low, high] = [0, 0];
+  const read = (): void => {
+    [low, high] = [0, 0];
     for (let i = 0; i < 10; i++) {
       need(at < bytes.length, `${what}: it ends inside a number`);
       const byte = bytes[at++]!;
-      value += (byte & 0x7f) * place;
-      if (byte < 0x80) {
-        need(value <= 2 ** 64, `${what}: varint above 64 bits`);
-        return value;
-      }
-      place *= 128;
+      if (i < 7) low += (byte & 0x7f) * 2 ** (7 * i);
+      else high += (byte & 0x7f) * 2 ** (7 * (i - 7));
+      if (byte < 0x80) return need(high < 2 ** 15, `${what}: varint above 64 bits`);
     }
     refuse(`${what}: varint too long`);
+  };
+  // From 2^53 a value is rounded, as in `u64`.
+  const varint = (): number => {
+    read();
+    return high * 2 ** 49 + low;
   };
   const count = varint();
   need(count * 4 <= bytes.length, `${what}: ${bytes.length} bytes cannot hold ${count} entries`);
   const column = (): Float64Array => new Float64Array(count).map(varint);
-  const [ids, runs, lengths, offsets] = [column(), column(), column(), column()];
+  let [idLow, idHigh] = [0, 0];
+  const ids = new Float64Array(count).map((_, i) => {
+    read();
+    need(i === 0 || low + high >= 1, `${what}: ids do not increase strictly`);
+    const sum = idLow + low;
+    idLow = sum % 2 ** 49;
+    idHigh += high + Math.floor(sum / 2 ** 49);
+    need(idHigh < 2 ** 15, `${what}: a tile id does not fit in 64 bits`);
+    return idHigh * 2 ** 49 + idLow;
+  });
+  const [runs, lengths, offsets] = [column(), column(), column()];
   need(at === bytes.length, `${what}: bytes follow the entries`);
   for (let i = 0; i < count; i++) {
-    need(i === 0 || ids[i]! >= 1, `${what}: ids do not increase strictly`);
-    if (i > 0) ids[i]! += ids[i - 1]!;
-    need(ids[i]! < 2 ** 64, `${what}: a tile id does not fit in 64 bits`);
     need(lengths[i]! >= 1, `${what}: an entry of 0 bytes`);
     need(i > 0 || offsets[i]! > 0, `${what}: first entry has no offset`);
     offsets[i] = offsets[i]! > 0 ? offsets[i]! - 1 : offsets[i - 1]! + lengths[i - 1]!;
@@ -121,7 +132,7 @@ export function readRoot(bytes: Uint8Array, header: Header): Place {
     }
   }
   need(end > 0 || header.leaves.length === 0, `${what}: no leaves, which do not fill the leaf directories`);
-  return { directory, level: 0, idsEnd: 2 ** 64, leavesEnd: header.leaves.length };
+  return { directory, level: 0, idsEnd: Infinity, leavesEnd: header.leaves.length };
 }
 
 /** Where the leaf of entry `i` is, among the leaf directories. */
