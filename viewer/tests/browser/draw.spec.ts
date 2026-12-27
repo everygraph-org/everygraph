@@ -8,7 +8,7 @@ import { scaleOf, toScreen, type Size } from "../../src/view/view.ts";
 import { withMadeTiles, type MadeTile } from "../made.ts";
 import { answerRange, mapBytes, type Server } from "../server.ts";
 import { OUT } from "../unit/expected.ts";
-import { colours, drawn, isEmpty, moved, strips } from "./map.ts";
+import { colours, drawn, isEmpty, moved, strips, type Drawing } from "./map.ts";
 import { test } from "./page.ts";
 import { said } from "./said.ts";
 
@@ -17,7 +17,7 @@ const [CANVAS, INK] = [[0x13, 0x12, 0x10], [0xec, 0xe8, 0xdd]];
 
 const end = (kind: End["kind"], x: number, y: number, r = 0.001, id = 0): End => ({ kind, id, x, y, r });
 const line = (a: End, b: End, more: Partial<Line> = {}): Line =>
-  ({ ends: [a, b], bow: 0, width: 6, ink: 0.8, depth: 0, first: 0, last: 255, ...more });
+  ({ ends: [a, b], bow: 0, width: 6, ink: 0.8, depth: 0, first: 0, last: 255, marks: ["none", "none"], isDash: false, amount: 1n, ...more });
 
 /** The part of the ink in a colour that lies over `ground`. */
 const inkOf = (colour: readonly number[], ground: readonly number[]): number =>
@@ -72,9 +72,9 @@ test("a disc over a line lets a quarter of its ink through, and two a sixteenth;
 
 test("a line comes from its first zoom, goes at its last, is a curve, stops at its ends and is picked", async ({ viewer, server }) => {
   const [a, b] = [end("region", 0.55, 0.15, 0.01, 41), end("node", 0.75, 0.15, 0.01, 42)];
-  await drawn(viewer, server, "full", { lines: [line(a, b, { bow: 0.2, first: 3, last: 5 })] });
+  await drawn(viewer, server, "full", { lines: [line(a, b, { bow: 0.2, first: 3, last: 4 })] });
   const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
-  for (const [zoom, there] of [[2.5, 0], [2.75, 0.4], [3, 0.8], [4, 0.8], [4.75, 0.4], [5, 0]] as const) {
+  for (const [zoom, there] of [[2.5, 0], [2.75, 0.4], [3, 0.8], [3.25, 0.8], [3.75, 0.4], [4, 0]] as const) {
     const camera = await moved(viewer, { x: 0.65, y: 0.17, zoom });
     // The middle of the curve is half as far from the straight line as its control point.
     const middle = toScreen(camera, size, 0.65, 0.15 + 0.2 * 0.2 / 2);
@@ -84,8 +84,8 @@ test("a line comes from its first zoom, goes at its last, is a curve, stops at i
     if (there > 0.5) expect(at).toMatchObject({ ends: [{ id: 41 }, { id: 42 }] });
     if (there === 0) expect(at).toBeNull();
   }
-  const camera = await moved(viewer, { x: 0.65, y: 0.17, zoom: 4 });
-  const k = scaleOf(4);
+  const camera = await moved(viewer, { x: 0.65, y: 0.17, zoom: 3.25 });
+  const k = scaleOf(3.25);
   // Along its first and its last direction, inside each end and past it. A node is at most 14 px.
   const way = (from: End, sign: number, px: number): [number, number] => {
     const [x, y] = toScreen(camera, size, from.x, from.y);
@@ -98,14 +98,16 @@ test("a line comes from its first zoom, goes at its last, is a curve, stops at i
 });
 
 test("a line that is ten thousand times the view is where it should be", async ({ viewer, server }) => {
-  const [a, b] = [end("node", 0.01, 0.02), end("node", 0.97, 0.9)];
-  await drawn(viewer, server, "placed", { lines: [line(a, b, { bow: 0.1, depth: ABOVE })] });
-  const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
+  const [a, b] = [{ x: 0.01, y: 0.02 }, { x: 0.97, y: 0.9 }];
   for (const t of [0.2, 0.5, 0.83]) {
     const [dx, dy] = [b.x - a.x, b.y - a.y];
     const control = [(a.x + b.x) / 2 - 0.1 * dy, (a.y + b.y) / 2 + 0.1 * dx] as const;
     const on = (from: number, by: number, to: number): number => (1 - t) ** 2 * from + 2 * t * (1 - t) * by + t * t * to;
     const [x, y] = [on(a.x, control[0], b.x), on(a.y, control[1], b.y)];
+    // Two discs that come near to the point from both sides, so that both are in the view.
+    const ends = [a, b].map((at) => end("region", at.x, at.y, Math.hypot(at.x - x, at.y - y) - 60 / scaleOf(8))) as [End, End];
+    await drawn(viewer, server, "placed", { lines: [line(...ends, { bow: 0.1, depth: ABOVE })] });
+    const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
     const camera = await moved(viewer, { x, y, zoom: 8 });
     const [ink] = await colours(viewer, [toScreen(camera, size, x, y)]);
     expect(inkOf(ink!, CANVAS), `at ${t}`).toBeGreaterThan(0.75);
@@ -148,7 +150,7 @@ test("what is seen on top is picked: a deeper disc over a line, and a line over 
   const y = five.y - 0.6 * five.r;
   const [inside, outside] = [five.x + five.r * 1.4, 0.93];
   for (const [depth, over] of [[0, false], [1, true]] as const) {
-    await drawn(viewer, server, "full", { lines: [line(end("node", 0.45, y, 0.001, 41), end("node", 0.97, y, 0.001, 42), { depth })] });
+    await drawn(viewer, server, "full", { lines: [line(end("node", 0.45, y, 0.001, 41), end("node", 0.96, y, 0.001, 42), { depth })] });
     const camera = await moved(viewer, CAMERA);
     const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
     const at = (x: number, to = y): Promise<unknown> => viewer.evaluate((point) => window.map.at(...point), toScreen(camera, size, x, to));
@@ -270,3 +272,85 @@ for (const name of readdirSync(new URL("maps/", OUT)).filter((name) => /^(?!refu
     }
   });
 }
+
+/** The camera of the tests of single lines, in a map of which that place is empty. */
+const BESIDE = { x: 0.5, y: 0.5, zoom: 2 };
+const K = scaleOf(BESIDE.zoom);
+/** The parts of ink at places around the middle of the view, in pixels, with these lines. */
+async function inkAt(
+  viewer: Page, server: Server, lines: readonly Line[], places: readonly (readonly [number, number])[], more: Drawing = {},
+): Promise<number[]> {
+  await drawn(viewer, server, "empty", { lines, ...more });
+  const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
+  const camera = await moved(viewer, BESIDE);
+  const [x, y] = toScreen(camera, size, BESIDE.x, BESIDE.y);
+  return (await colours(viewer, places.map(([dx, dy]) => [x + dx, y + dy] as const))).map((colour) => inkOf(colour, CANVAS));
+}
+/** An end so many pixels from the middle of the view. */
+const away = (dx: number, dy = 0, kind: End["kind"] = "node", r = 1, id = 0): End => end(kind, 0.5 + dx / K, 0.5 + dy / K, r / K, id);
+
+test("an arrow is wider than its line at its head and has none at the other end; a dot is at both", async ({ viewer, server }) => {
+  const beside = [[-88, 3], [88, 3], [0, 3], [0, 0]] as const;
+  const read = (marks: Line["marks"], width: number): Promise<number[]> =>
+    inkAt(viewer, server, [line(away(-100), away(100), { width, ink: 0.6, marks })], beside);
+  // The head of a line of 4 px is 13.8 px long and at most 6.1 px to each side.
+  const [left, right, middle, on] = await read(["none", "head"], 4);
+  expect(left).toBeCloseTo(0, 1);
+  expect(right, "the ink of a head is 1.3 times that of the line").toBeCloseTo(0.78, 1);
+  expect(middle).toBeCloseTo(0, 1);
+  expect(on).toBeCloseTo(0.6, 1);
+  expect((await read(["head", "head"], 4))[0]).toBeCloseTo(0.78, 1);
+  const dots = await inkAt(viewer, server, [line(away(-100), away(100), { width: 2.6, ink: 0.6, marks: ["dot", "dot"] })], [[-99, 1], [98, 1], [-80, 1]]);
+  expect(dots[0]).toBeGreaterThan(0.5);
+  expect(dots[1]).toBeGreaterThan(0.5);
+  expect(dots[2]).toBeLessThan(0.4);
+});
+
+test("a dash has the first 6 px of its way", async ({ viewer, server }) => {
+  const [first, last, middle, end] = await inkAt(viewer, server, [line(away(-100, 0, "region", 10), away(100), { ink: 0.6, isDash: true })],
+    [[-88, 0], [-82, 0], [0, 0], [98, 0]]);
+  expect(first).toBeCloseTo(0.6, 1);
+  for (const [i, ink] of [last, middle, end].entries()) expect(ink, `${i}`).toBeCloseTo(0, 1);
+});
+
+test("a line is there while both its ends are in the view: a disc that meets it, and of a node its point", async ({ viewer, server }) => {
+  const half = SIZE.width / 2;
+  for (const [far, ink] of [
+    [away(half - 5), 0.6], [away(half + 5, 0, "node", 14), 0], [away(half + 5, 0, "region", 14), 0.6], [away(half + 20, 0, "region", 14), 0],
+  ] as const) {
+    const [middle] = await inkAt(viewer, server, [line(away(-100), far, { ink: 0.6 })], [[0, 0]]);
+    expect(middle, JSON.stringify(far)).toBeCloseTo(ink, 1);
+  }
+});
+
+test("under the pointer its lines lie above every disc, the others keep 30 % of their ink, and no name lies on an amount", async ({ viewer, server }) => {
+  const [weak, strong] = [line(away(-100, -40), away(100, -40), { ink: 0.8 }), line(away(-100, 40), away(100, 40), { ink: 0.9 })];
+  const lit = { lines: [strong], amounts: [{ at: { x: 0.5, y: 0.5 + 40 / K, r: 0 }, isNode: false, text: "1,234" }] };
+  await drawn(viewer, server, "empty", { lines: [weak], lit });
+  const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
+  const camera = await moved(viewer, BESIDE);
+  const [x, y] = toScreen(camera, size, 0.5, 0.5);
+  const read = async (): Promise<number[]> =>
+    (await colours(viewer, [[x, y - 40], [x - 80, y + 40]])).map((colour) => inkOf(colour, CANVAS));
+  const near = (is: number[], want: number[]): void => want.forEach((v, i) => expect(is[i]).toBeCloseTo(v, 1));
+  near(await read(), [0.8, 0]);
+  await viewer.evaluate(() => window.map.set({ pointer: { kind: "region", id: 1 } }, "move"));
+  near(await read(), [0.24, 0.9]);
+  await viewer.evaluate(() => window.map.set({ pointer: null }, "move"));
+  near(await read(), [0.8, 0]);
+
+  // Where a name is, an amount takes its place.
+  await drawn(viewer, server, "full");
+  const labels = (): Promise<{ id: number; kind: string; left: number; top: number; width: number; height: number }[]> =>
+    viewer.evaluate(() => window.map.shown.labels.map(({ label: { id, kind }, left, top, width, height }) => ({ id, kind, left, top, width, height })));
+  const [name] = await labels();
+  const at = await viewer.evaluate(([px, py]) => {
+    const { state: { camera }, size } = window.map;
+    const k = 256 * 2 ** camera.zoom;
+    return { x: camera.x + (px - size.width / 2) / k, y: camera.y + (py - size.height / 2) / k, r: 0 };
+  }, [name!.left + name!.width / 2, name!.top + name!.height / 2] as const);
+  await drawn(viewer, server, "full", { lit: { lines: [], amounts: [{ at, isNode: false, text: "5,578" }] } });
+  expect((await labels()).map(({ kind, id }) => `${kind} ${id}`)).toContain(`${name!.kind} ${name!.id}`);
+  await viewer.evaluate(() => window.map.set({ pointer: { kind: "region", id: 1 } }, "move"));
+  await expect.poll(async () => (await labels()).map(({ kind, id }) => `${kind} ${id}`)).not.toContain(`${name!.kind} ${name!.id}`);
+});

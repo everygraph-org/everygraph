@@ -4,7 +4,7 @@
 // and the GPU does the rest.
 
 import { NEVER, type Tile } from "../format/tile.ts";
-import { ABOVE, type End, type Line } from "../links/line.ts";
+import { ABOVE, type End, type Line, type Mark } from "../links/line.ts";
 import type { Disc, Entity } from "../view/view.ts";
 import { written } from "../words.ts";
 
@@ -19,6 +19,10 @@ export type ParentOf = (id: number) => number | undefined;
 /** Looks of a region's disc. */
 export const DASHED = 1;
 export const HATCHED = 2;
+/** The marks at the ends of a line. */
+export const MARKS: Readonly<Record<Mark, number>> = { none: 0, dot: 1, head: 2 };
+/** More than every mark: a line that is a dash. */
+export const DASH = 4;
 /** The width of an outline: 2 px, 1.5 px, 1 px once its nodes are there, 1 px. */
 export const OUTLINE = { top: 0, below: 1, leaf: 2, thin: 3 } as const;
 
@@ -41,8 +45,8 @@ export interface Lines {
   /** Bow, width, ink. */
   readonly form: Float32Array<ArrayBuffer>;
   readonly zooms: Float32Array<ArrayBuffer>;
-  /** Whether each end is a node, whose disc has a largest size on the screen. */
-  readonly isNode: Uint8Array<ArrayBuffer>;
+  /** Whether each end is a node, whose disc has a largest size on the screen; the mark of each, with `DASH` on the first. */
+  readonly look: Uint8Array<ArrayBuffer>;
 }
 
 export interface LabelLine {
@@ -263,14 +267,15 @@ function linesOf(tiles: readonly Tile[]): Map<number, LabelLine[]> {
   return all;
 }
 
-function linesFor(list: readonly Line[]): Lines {
+export function linesFor(list: readonly Line[]): Lines {
   const disc = ({ x, y, r }: End): number[] => [x, y, r];
   return {
     list,
     ends: new Float32Array(list.flatMap(({ ends: [a, b] }) => [...disc(a), ...disc(b)])),
     form: new Float32Array(list.flatMap(({ bow, width, ink }) => [bow, width, ink])),
     zooms: new Float32Array(list.flatMap(({ first, last }) => [first, last])),
-    isNode: new Uint8Array(list.flatMap(({ ends }) => ends.map(({ kind }) => Number(kind === "node")))),
+    look: new Uint8Array(list.flatMap(({ ends, marks: [a, b], isDash }) =>
+      [...ends.map(({ kind }) => Number(kind === "node")), MARKS[a] + (isDash ? DASH : 0), MARKS[b]])),
   };
 }
 

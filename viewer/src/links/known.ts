@@ -42,6 +42,10 @@ export class Known<V> {
     }
   }
 
+  stop(): void {
+    for (const [id, entry] of this.#entries) this.#leave(id, entry);
+  }
+
   /** What could not be read, and may be now, is read again when it is asked for. */
   retry(): void {
     for (const [id, entry] of this.#entries) if (mayPass(entry.failure)) this.#leave(id, entry);

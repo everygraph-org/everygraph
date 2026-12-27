@@ -6,14 +6,14 @@ import { forgetWidths, Labels, type LabelPlace, type LabelStyle, type Under } fr
 import { Renderer, type Colours, type Frame, type Rgb } from "../draw/renderer.ts";
 import { CLOSER } from "../format/directory.ts";
 import type { Tile } from "../format/tile.ts";
-import type { Line, LineLayer, LineRule } from "../links/line.ts";
+import type { Line, LineLayer, LineRule, Lit } from "../links/line.ts";
 import { Loader } from "../load/loader.ts";
 import { Parents, readAhead } from "../load/parents.ts";
 import { Tries } from "../load/tries.ts";
-import { sceneOf, type Discs, type Scene } from "../scene/scene.ts";
+import { linesFor, sceneOf, type Discs, type Lines, type Scene } from "../scene/scene.ts";
 import type { Source } from "../source/source.ts";
 import {
-  fade, fit, flight, kept, NODE_PX, scaleOf, toScreen, type Camera, type Entity, type Flight, type Limits, type Size,
+  fade, fit, flight, isSameThing, kept, NODE_PX, scaleOf, toScreen, type Camera, type Entity, type Flight, type Limits, type Size,
   type ViewState, zoomIn,
 } from "../view/view.ts";
 
@@ -131,6 +131,8 @@ class DrawnMap implements MapHandle {
   #colours: Colours;
   #style: LabelStyle;
   #scene: Scene | null = null;
+  /** What is lit with the pointer on this scene; undefined until it is asked for. */
+  #lit: (Lit & { readonly list: Lines }) | null | undefined;
   #placed: readonly LabelPlace[] = [];
   #shown: Shown | null = null;
   #flight: { readonly way: Flight; readonly from: number; readonly ms: number } | null = null;
@@ -242,7 +244,8 @@ class DrawnMap implements MapHandle {
       this.#asked = -Infinity;
       this.#ask();
     }
-    if (pointer !== undefined && (pointer?.id !== before.pointer?.id || pointer?.kind !== before.pointer?.kind)) {
+    if (pointer !== undefined && !isSameThing(pointer, before.pointer)) {
+      this.#lit = undefined;
       this.#state = { ...this.#state, pointer };
     }
     if (this.#state !== before) this.#draw();
@@ -362,7 +365,7 @@ class DrawnMap implements MapHandle {
       if (isCoarse) this.#resting = window.setTimeout(() => this.#draw(), REST_MS);
       this.#renderer.draw(scene, this.#theFrame(isCoarse));
     }
-    this.#placed = this.#labels.draw(scene.labels, this.#style, now, this.#labelMs, this.#theFrame(false), this.#under(scene));
+    this.#placed = this.#labels.draw(scene.labels, this.#style, now, this.#labelMs, this.#theFrame(false), this.#under(scene), this.#theLit()?.amounts ?? []);
     if (this.#labels.isMoving) this.#next();
     this.#tell();
   }
@@ -377,14 +380,25 @@ class DrawnMap implements MapHandle {
       const { tiles, zoom } = this.#loader.held;
       this.#scene = sceneOf(tiles, this.source.about, this.#parents.of, this.#links?.of(tiles, zoom) ?? []);
       this.#parents.read();
+      this.#lit = undefined;
     }
     return this.#scene;
+  }
+
+  /** What is lit with the pointer, from the scene that is there. */
+  #theLit(): (Lit & { readonly list: Lines }) | null {
+    if (this.#lit === undefined) {
+      const { pointer } = this.#state;
+      const lit = this.#links?.lit(pointer?.kind === "line" ? pointer.ends : pointer) ?? null;
+      this.#lit = lit && { ...lit, list: linesFor(lit.lines) };
+    }
+    return this.#lit;
   }
 
   /** The disc of what is under the pointer. */
   #under({ regions, nodes }: Scene): Under | null {
     const { pointer } = this.#state;
-    if (pointer === null) return null;
+    if (pointer === null || pointer.kind === "line") return null;
     const discs = pointer.kind === "node" ? nodes : regions;
     const at = discs.id.indexOf(pointer.id);
     return at < 0 ? null : { ...pointer, ...discAt(discs, at) };
@@ -393,7 +407,7 @@ class DrawnMap implements MapHandle {
   #theFrame(isCoarse: boolean): Frame {
     return {
       camera: this.#state.camera, size: this.#size, ratio: window.devicePixelRatio,
-      colours: this.#colours, pointer: this.#state.pointer, isCoarse,
+      colours: this.#colours, pointer: this.#state.pointer, lit: this.#theLit()?.list ?? null, isCoarse,
     };
   }
 

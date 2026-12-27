@@ -2,6 +2,7 @@
 // The programs of the GPU. Lengths are CSS pixels and places are from the middle of the view,
 // `y` down. A program is built twice: to be seen, and with PICK, to say what is where.
 
+import { DASH, MARKS } from "../scene/scene.ts";
 import { NODE_PX } from "../view/view.ts";
 
 const HEAD = `#version 300 es
@@ -137,18 +138,20 @@ void main() {
 /** The points of the strip that a line is, two for each step along it. */
 export const LINE_POINTS = 2 * 33;
 
-export const LINE_VERTEX = `${HEAD}${VIEW}
+/** How long a dash is, from the edge of its first end. */
+const DASH_PX = 6;
+
+/** The curve of a line, from the edge of one of its ends to that of the other. */
+const CURVE = `
 layout(location = 0) in vec3 a_from;
 layout(location = 1) in vec3 a_to;
 layout(location = 2) in vec3 a_form;    // bow, width, ink
 layout(location = 3) in vec2 a_zooms;
-layout(location = 4) in uvec2 a_isNode;
-uniform int u_first;
-flat out vec3 v_form;                   // half its width, ink, how much of it is there
-flat out int v_index;
-out float v_side;
+layout(location = 4) in uvec4 a_ends;   // whether each is a node; the mark of each, and with the first one, DASH
+uniform float u_dim;                    // the part of its ink that a line keeps
 
 vec2 p0, p1, p2;
+float from, to;
 vec2 at(float t) { return mix(mix(p0, p1, t), mix(p1, p2, t), t); }
 vec2 along(float t) { return 2.0 * mix(p1 - p0, p2 - p1, t); }
 // Where the curve leaves a disc around one of its ends, from a first guess (Newton).
@@ -162,18 +165,37 @@ float leaves(vec2 c, float r, float t) {
   return t;
 }
 float radius(float r, uint isNode) { return isNode == 1u ? min(r * u_scale, ${NODE_PX}.0) : r * u_scale; }
+// Whether an end is outside the view: a disc, and of a node its point.
+bool isOut(vec2 c, float r, uint isNode) {
+  vec2 d = max(abs(c) - u_half, 0.0);
+  return isNode == 1u ? d != vec2(0) : length(d) > r;
+}
 
-void main() {
+// Finds the curve, and says how much of the line is there.
+float curve() {
   p0 = toView(a_from.xy);
   p2 = toView(a_to.xy);
   vec2 way = p2 - p0;
   p1 = 0.5 * (p0 + p2) + a_form.x * vec2(-way.y, way.x);
   float far = max(length(way), 1e-3);
-  float r0 = radius(a_from.z, a_isNode.x);
-  float r1 = radius(a_to.z, a_isNode.y);
-  float from = leaves(p0, r0, min(r0 / far, 0.5));
-  float to = leaves(p2, r1, 1.0 - min(r1 / far, 0.5));
+  float r0 = radius(a_from.z, a_ends.x);
+  float r1 = radius(a_to.z, a_ends.y);
+  from = leaves(p0, r0, min(r0 / far, 0.5));
+  to = leaves(p2, r1, 1.0 - min(r1 / far, 0.5));
+  if (to <= from || isOut(p0, r0, a_ends.x) || isOut(p2, r1, a_ends.y)) return 0.0;
+  if (a_ends.z >= ${DASH}u) to = min(to, from + ${DASH_PX}.0 / max(length(along(from)), 1e-3));
+  return fade(a_zooms.x) * (1.0 - fade(a_zooms.y));
+}
+`;
 
+export const LINE_VERTEX = `${HEAD}${VIEW}${CURVE}
+uniform int u_first;
+flat out vec3 v_form;                   // half its width, ink, how much of it is there
+flat out int v_index;
+out float v_side;
+
+void main() {
+  float there = curve();
   // Of a line much longer than the view, the steps are where it passes: around the point
   // nearest to the middle, found from the best of nine.
   float near = 0.0;
@@ -199,8 +221,7 @@ void main() {
   v_side = float(gl_VertexID & 1) * 2.0 * edge - edge;
   vec2 v = along(t);
   put(at(t) + v_side * vec2(-v.y, v.x) / max(length(v), 1e-3));
-  float there = to > from ? fade(a_zooms.x) * (1.0 - fade(a_zooms.y)) : 0.0;
-  v_form = vec3(halfWidth, a_form.z, there);
+  v_form = vec3(halfWidth, a_form.z * u_dim, there);
   v_index = u_first + gl_InstanceID;
 }`;
 
@@ -218,6 +239,52 @@ void main() {
   o_ground = vec4(0);
   o_ink = vec4(v_form.y * cover(v_form.x - abs(v_side)), 0, 0, cover(v_form.x + 1.5 - abs(v_side))) * v_form.z;
 #endif
+}`;
+
+/** The marks of a line, a square of two triangles for each end. */
+export const MARK_POINTS = 12;
+
+export const MARK_VERTEX = `${HEAD}${VIEW}${CURVE}
+flat out vec3 v_form;     // the size, or 0 for a dot; the ink; how much of it is there
+flat out float v_radius;  // of a dot
+out vec2 v_at;            // from the end of the line: forward, and to a side
+
+void main() {
+  float there = curve();
+  bool isLast = gl_VertexID >= 6;
+  uint mark = isLast ? a_ends.w : a_ends.z % ${DASH}u;
+  bool isHead = mark == ${MARKS.head}u;
+  float size = 4.5 + 0.9 * a_form.y;
+  v_radius = min(1.1 + 0.42 * a_form.y, 4.0);
+  // Between two ends that touch, a head would hide its line.
+  if (mark == ${MARKS.none}u || (isHead && length(at(to) - at(from)) < 4.0 * size)) there = 0.0;
+
+  int corner = int[6](0, 1, 2, 2, 1, 3)[gl_VertexID % 6];
+  vec2 part = vec2(corner & 1, corner >> 1);
+  v_at = isHead
+    ? mix(vec2(-1.7 * size - 1.0, -0.75 * size - 1.0), vec2(2.0, 0.75 * size + 1.0), part)
+    : (part * 2.0 - 1.0) * (v_radius + 1.0);
+  float t = isLast ? to : from;
+  vec2 ahead = normalize(along(t) + vec2(1e-6, 0)) * (isLast ? 1.0 : -1.0);
+  put(there > 0.0 ? at(t) + ahead * v_at.x + vec2(-ahead.y, ahead.x) * v_at.y : vec2(0));
+  v_form = vec3(isHead ? size : 0.0, min(a_form.z * (isHead ? 1.3 : 1.15), 1.0) * u_dim, there);
+}`;
+
+export const MARK_FRAGMENT = `${HEAD}${COVER}${TARGETS}
+flat in vec3 v_form;
+flat in float v_radius;
+in vec2 v_at;
+
+void main() {
+  float size = v_form.x;
+  float inside = v_radius - length(v_at);
+  if (size > 0.0) {
+    // A triangle with its point 1 px in the disc.
+    vec2 slope = vec2(0.75 * size, 1.7 * size + 1.0);
+    inside = min(v_at.x + 1.7 * size, (slope.x * (1.0 - v_at.x) - slope.y * abs(v_at.y)) / length(slope));
+  }
+  o_ground = vec4(0);
+  o_ink = vec4(v_form.y, 0, 0, 1) * cover(inside) * v_form.z;
 }`;
 
 export const NODE_VERTEX = `${HEAD}${VIEW}${COLOUR}

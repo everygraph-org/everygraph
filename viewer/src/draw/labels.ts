@@ -39,6 +39,17 @@ export interface LabelPlace extends Box {
 /** What is under the pointer, as far as the labels lie over it. */
 export interface Under extends Entity, Disc {}
 
+/** What a line that is lit stands for, at the disc where it ends; without a radius, at a point of the line. */
+export interface Said {
+  readonly at: Disc;
+  readonly isNode: boolean;
+  readonly text: string;
+}
+
+/** The strongest ends alone say their amounts. */
+const MOST_SAID = 8;
+const SAID_PX = { tall: 22, aside: 7 } as const;
+
 const LINE_PX = 14;
 /** From the highest point of a region to its label. */
 const TOP_PX = 6;
@@ -97,7 +108,7 @@ export class Labels {
   /** Draws those in the view at a time, and says where they are. A change takes `ms`. */
   draw(
     labels: readonly Label[], style: LabelStyle, now: number, ms: number,
-    { camera, size, ratio }: { camera: Camera; size: Size; ratio: number }, under: Under | null,
+    { camera, size, ratio }: { camera: Camera; size: Size; ratio: number }, under: Under | null, said: readonly Said[] = [],
   ): LabelPlace[] {
     const on = this.#on;
     const [width, height] = [Math.round(size.width * ratio), Math.round(size.height * ratio)];
@@ -112,6 +123,7 @@ export class Labels {
 
     const [k, zoom] = [scaleOf(camera.zoom), zoomIn(camera)];
     this.#change(labels, quarterOf(zoom), now, ms);
+    const amounts = this.#amounts(said, style, camera, size);
     const drawn: LabelPlace[] = [];
     for (const { label, lines, isAtEdge, part } of this.#forms.values()) {
       if (part === 0) continue;
@@ -129,6 +141,8 @@ export class Labels {
       const wide = Math.max(...wides);
       if (x + wide / 2 < 0 || x - wide / 2 > size.width) continue;
       const place = { left: x - wide / 2, top, width: wide, height: tall };
+      // The names come from the file, which knows of no amount.
+      if (amounts.some((amount) => overlap(place, amount))) continue;
       // The places of the file have room from zoom 0 on, and a small element has its whole map before it.
       if (camera.zoom < 0 && drawn.some((other) => overlap(place, other))) continue;
       const isOnBox = isNode && !isAtEdge;
@@ -164,7 +178,39 @@ export class Labels {
       drawn.push({ label, lines, isOnBox, ...place, part });
     }
     on.globalAlpha = 1;
+    for (const { left, top, width, height, text } of amounts) {
+      on.beginPath();
+      on.roundRect(left, top, width, height, height / 2);
+      on.fillStyle = style.ink;
+      on.fill();
+      on.font = style.name;
+      on.fillStyle = style.canvas;
+      on.fillText(text, left + width / 2, top + 15.3);
+    }
     return drawn;
+  }
+
+  /** The boxes of the strongest amounts of which the ends are in the view, none over another. */
+  #amounts(said: readonly Said[], style: LabelStyle, camera: Camera, size: Size): (Box & { readonly text: string })[] {
+    const k = scaleOf(camera.zoom);
+    const here = said.map(({ at, isNode, text }) => {
+      const [x, y] = toScreen(camera, size, at.x, at.y);
+      return { x, y, r: isNode ? Math.min(at.r * k, NODE_PX) : at.r * k, isNode, text };
+    }).filter(({ x, y, r, isNode }) => {
+      // As the line that ends there: a node is its point.
+      const away = Math.hypot(Math.max(-x, x - size.width, 0), Math.max(-y, y - size.height, 0));
+      return isNode ? away === 0 : away <= r;
+    });
+    const boxes: (Box & { readonly text: string })[] = [];
+    for (const { x, y, r, text } of here.slice(0, MOST_SAID)) {
+      const { tall, aside } = SAID_PX;
+      const width = widthOf(this.#on, style.name, text) + 2 * aside;
+      // Below the name of a large region, else below its edge.
+      const middle = y + (r === 0 ? 0 : r > 19 ? 24 : r + 14);
+      const box = { left: x - width / 2, top: middle - tall / 2, width, height: tall, text };
+      if (!boxes.some((other) => overlap(box, other))) boxes.push(box);
+    }
+    return boxes;
   }
 
   /** Takes the forms to a time, on their way to those of this quarter. */

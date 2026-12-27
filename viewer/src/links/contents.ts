@@ -22,8 +22,7 @@ export interface Rows {
 }
 
 export interface Contents {
-  /** The radius of the region. */
-  readonly r: number;
+  readonly inside: Inside;
   /** The regions as `Inside` has them, then the nodes. */
   readonly members: readonly Member[];
   /** The map position of each node, and its id in the graph. */
@@ -32,6 +31,8 @@ export interface Contents {
   /** Null where the region has too many of them, or the file has none (§ 3.8). */
   readonly pairs: readonly Joined[] | null;
   readonly rows: readonly Rows[];
+  /** Whether a node has one link in the whole graph, by its place after the regions. */
+  readonly areSingle: readonly boolean[];
 }
 
 /** The most entries that are read for the pairs of one region. */
@@ -63,24 +64,18 @@ export async function contentsOf(
   const points = places.flatMap((run) => Array.from({ length: run.length / 2 }, (_, i) => ({ x: Number(run[2 * i]), y: Number(run[2 * i + 1]) })));
   const without = (): Contents => ({
     members: [...regions.map((region) => ({ ...region, volume: 0 })), ...points.map((point) => ({ ...point, r: null, volume: 0 }))],
-    r: inside.region.r, nodes, ids, pairs: null, rows: [],
+    inside, nodes, ids, pairs: null, rows: [], areSingle: [],
   });
   if (holders.some(({ from, to }) => to - from > MOST_IN_MATRIX)) return without();
 
-  const count = (list: List): number => source.about.arrays.get(list.values)!.count;
-  const checked = (list: List, starts: readonly Amount[]): number[] => {
-    const all = starts.map(Number);
-    need(all.every((start, i) => i === 0 || all[i - 1]! <= start) && all.at(-1)! <= count(list), `array ${list.starts}: it is no list of ${list.values}`);
-    return all;
-  };
   const spanOf = async (list: List, id: number): Promise<Span> =>
-    checked(list, await tree.values(list.starts, id, id + 2)) as [number, number];
+    checkedStarts(source, list, await tree.values(list.starts, id, id + 2)) as [number, number];
   const far = regions.map((region, i) => ({ ...region, i })).filter(({ parent }) => parent !== inside.region.id);
   const [blocks, outer, starts] = await Promise.all([
     Promise.all(holders.map(({ id }) => spanOf(MATRIX, id))),
     Promise.all(far.map(({ id }) => spanOf(OUTER, id))),
     Promise.all(runs.map(async ([from, to]) =>
-      checked(ADJACENCY, Array.from(await source.values(ADJACENCY.starts, from, to + 1, signal))))),
+      checkedStarts(source, ADJACENCY, Array.from(await source.values(ADJACENCY.starts, from, to + 1, signal))))),
   ]);
   const entries = [...blocks, ...outer, ...starts.map((run) => [run[0]!, run.at(-1)!] as const)]
     .reduce((sum, [from, to]) => sum + to - from, 0);
@@ -149,8 +144,36 @@ export async function contentsOf(
       ...regions.map((region) => ({ ...region, volume: sizes.get(region.id)! })),
       ...points.map((point, i) => ({ ...point, r: null, volume: volumes[i]! })),
     ],
-    r: inside.region.r, nodes, ids, pairs, rows,
+    inside, nodes, ids, pairs, rows,
+    areSingle: rows.flatMap(({ starts }) => starts.slice(1).map((end, i) => end - starts[i]! === 1)),
   };
+}
+
+/** The outer row of a region: the regions outside its parent that a pair joins to it. */
+export async function outerOf(source: Source, tree: Tree, amounts: Amounts, id: number, signal: AbortSignal): Promise<{ id: number; joint: Joint }[]> {
+  const [from, to] = checkedStarts(source, OUTER, await tree.values(OUTER.starts, id, id + 2)) as [number, number];
+  const [ids, joint] = await Promise.all([source.values(OUTER.values, from, to, signal), amounts.of("outer", from, to, signal)]);
+  return Array.from(ids, (id, i) => ({ id: Number(id), joint: joint(i) }));
+}
+
+/** All the links of one node, by its id in the graph. */
+export async function linksOf(source: Source, amounts: Amounts, id: number, signal: AbortSignal): Promise<Rows> {
+  const from = Number((await source.values("order.inverse", id, id + 1, signal))[0]);
+  need(from < source.about.nodes, `array order.inverse: node ${id} is at no place`);
+  const starts = checkedStarts(source, ADJACENCY, Array.from(await source.values(ADJACENCY.starts, from, from + 2, signal)));
+  const [targets, joint] = await Promise.all([
+    source.values(ADJACENCY.values, starts[0]!, starts[1]!, signal) as Promise<Uint32Array>,
+    amounts.of("links", starts[0]!, starts[1]!, signal),
+  ]);
+  return { from, starts: [0, starts[1]! - starts[0]!], targets, joint };
+}
+
+/** Where rows start, as a list of the file says it. */
+function checkedStarts(source: Source, { starts, values }: List, said: readonly Amount[]): number[] {
+  const all = said.map(Number);
+  need(all.every((start, i) => i === 0 || all[i - 1]! <= start) && all.at(-1)! <= source.about.arrays.get(values)!.count,
+    `array ${starts}: it is no list of ${values}`);
+  return all;
 }
 
 /** Of a region of which these are the members, the member that has the node at a map position. */

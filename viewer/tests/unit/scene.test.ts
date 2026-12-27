@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NEVER, type Tile } from "../../src/format/tile.ts";
 import { ABOVE, type Line } from "../../src/links/line.ts";
-import { DASHED, HATCHED, OUTLINE, sceneOf, short, type Discs, type ParentOf, type Scene } from "../../src/scene/scene.ts";
+import { DASH, DASHED, HATCHED, OUTLINE, sceneOf, short, type Discs, type ParentOf, type Scene } from "../../src/scene/scene.ts";
 import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
 import { written } from "../../src/words.ts";
@@ -269,7 +269,7 @@ test("the lines of a depth come after its discs and before those of the next one
   const tiles = await tilesAt(map, 2);
   const line = (depth: number): Line => ({
     ends: [{ kind: "region", id: 1, x: 0.1, y: 0.1, r: 0.1 }, { kind: "node", id: 2, x: 0.6, y: 0.6, r: 0.1 }],
-    bow: 0.1, width: 2, ink: 0.5, depth, first: 0, last: NEVER,
+    bow: 0.1, width: 2, ink: 0.5, depth, first: 0, last: NEVER, marks: ["dot", "head"], isDash: depth === 1, amount: 1n,
   });
   const lines = [line(0), line(1), line(1), line(ABOVE)];
   const { regions, layers, lines: listed } = sceneOf(tiles, map.about, await parentsOf(map), lines);
@@ -286,7 +286,8 @@ test("the lines of a depth come after its discs and before those of the next one
       assert.equal(place(`disc ${disc}`) < place(`line ${i}`), depth(disc) <= of, `disc ${disc} of depth ${depth(disc)}, line of depth ${of}`);
     }
   }
-  assert.deepEqual([...listed.isNode.subarray(0, 2), listed.ends.length, listed.form.length, listed.zooms.length], [0, 1, 24, 12, 8]);
+  assert.deepEqual([...listed.look.subarray(0, 8)], [0, 1, 1, 2, 0, 1, 1 + DASH, 2]);
+  assert.deepEqual([listed.ends.length, listed.form.length, listed.zooms.length], [24, 12, 8]);
   assert.equal((await drawnFrom(map, tiles)).layers.length, 1, "without a line all the discs go together");
 });
 

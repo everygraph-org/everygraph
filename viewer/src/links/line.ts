@@ -4,6 +4,7 @@
 
 import type { Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
+import type { Amount } from "./rule.ts";
 
 export interface End {
   readonly kind: "region" | "node";
@@ -14,11 +15,19 @@ export interface End {
   readonly r: number;
 }
 
+/** What a line has at an end: the head is that of an arrow, where more goes in than out. */
+export type Mark = "none" | "dot" | "head";
+
 /** The depth of a line that lies above every disc: a link between nodes of two regions. */
 export const ABOVE = 255;
 
 export interface Line {
   readonly ends: readonly [End, End];
+  readonly marks: readonly [Mark, Mark];
+  /** Of the whole way it has the first pixels alone: the first end has no other link, and this one has no room. */
+  readonly isDash: boolean;
+  /** What it stands for, in the main measure. */
+  readonly amount: Amount;
   /** How far the control point of its curve is from the middle, a part of its length; to the right of the way. */
   readonly bow: number;
   /** In pixels. */
@@ -32,10 +41,23 @@ export interface Line {
   readonly last: number;
 }
 
+/** A region or a node, by its id. */
+export type Name = Pick<End, "kind" | "id">;
+
+/** What is lit with something under the pointer. */
+export interface Lit {
+  /** All its links to what the tiles have, also those that have no room at rest, from the weak to the strong. */
+  readonly lines: readonly Line[];
+  /** What each of them stands for, the strongest first: at its other end, or for one line in its middle. */
+  readonly amounts: readonly { readonly at: { readonly x: number; readonly y: number; readonly r: number }; readonly isNode: boolean; readonly text: string }[];
+}
+
 /** The lines of one map. A tile has none, so what they come from is read from the map's arrays, and is there later. */
 export interface LineLayer {
   /** Those of these tiles of a view at this whole zoom, as far as they are known now: those of one depth together, from the weak to the strong. */
   of(tiles: readonly Tile[], zoom: number): readonly Line[];
+  /** Of the tiles of the last `of`: what is lit with a region, a node or the line between two; null while it is not known. */
+  lit(what: Name | readonly [Name, Name] | null): Lit | null;
   /** Whether nothing more comes for the tiles that it was asked for last. */
   readonly isSettled: boolean;
   /** Why something will not come. */

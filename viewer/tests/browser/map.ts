@@ -3,7 +3,7 @@
 
 import { expect, type Page } from "@playwright/test";
 import type { MapHandle } from "../../src/core/map.ts";
-import type { Line } from "../../src/links/line.ts";
+import type { Line, Lit } from "../../src/links/line.ts";
 import type { Showing } from "../../src/page/viewer.ts";
 import type { Camera } from "../../src/view/view.ts";
 import type { Server } from "../server.ts";
@@ -20,24 +20,26 @@ export interface Drawing {
   readonly height?: number;
   readonly theme?: "dark" | "light";
   readonly lines?: readonly Line[];
+  /** What is lit with anything under the pointer. */
+  readonly lit?: Lit;
   /** Flights, and labels that come and go, take their time. */
   readonly motion?: boolean;
 }
 
 /** Shows a map in an element of this size, with what is there of it by then. */
 export async function shown(
-  viewer: Page, server: Server, name: string, { width = 900, height = 700, theme = "dark", lines = [], motion = false }: Drawing = {},
+  viewer: Page, server: Server, name: string, { width = 900, height = 700, theme = "dark", lines = [], lit, motion = false }: Drawing = {},
 ): Promise<void> {
   await viewer.setViewportSize({ width: Math.max(width, 200), height: Math.max(height, 200) });
   await viewer.emulateMedia({ reducedMotion: motion ? "no-preference" : "reduce" });
-  await viewer.evaluate(async ([url, css, theme, lines]) => {
+  await viewer.evaluate(async ([url, css, theme, lines, lit]) => {
     document.body.style.margin = "0";
     const place = document.createElement("div");
     place.style.cssText = css;
     document.body.replaceChildren(place);
-    window.showing = await window.viewer.show(place, url, { theme, links: () => ({ of: () => lines, isSettled: true, isMissing: false, failure: undefined, retry() {}, stop() {} }) });
+    window.showing = await window.viewer.show(place, url, { theme, links: () => ({ of: () => lines, isSettled: true, isMissing: false, failure: undefined, lit: (what) => (what && lit) ?? null, retry() {}, stop() {} }) });
     if (window.showing.map !== null) window.map = window.showing.map;
-  }, [`${server.url}/maps/${name}.egmap`, `width:${width}px;height:${height}px`, theme, lines] as const);
+  }, [`${server.url}/maps/${name}.egmap`, `width:${width}px;height:${height}px`, theme, lines, lit] as const);
 }
 
 /** Shows a map, and waits until it is whole. */

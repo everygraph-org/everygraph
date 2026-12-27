@@ -366,7 +366,7 @@ test("lines that come from an array are drawn when it is there; until then the m
   const { offset, length } = tilesOfFile("full").array("adjacency.offsets");
   const line: Line = {
     ends: [{ kind: "node", id: 1, x: 0.52, y: 0.15, r: 0.001 }, { kind: "node", id: 2, x: 0.72, y: 0.15, r: 0.001 }],
-    bow: 0, width: 6, ink: 0.8, depth: 0, first: 0, last: 255,
+    bow: 0, width: 6, ink: 0.8, depth: 0, first: 0, last: 255, marks: ["none", "none"], isDash: false, amount: 1n,
   };
   for (const isGiven of [true, false]) {
     const waiting: (() => void)[] = [];
@@ -388,7 +388,7 @@ test("lines that come from an array are drawn when it is there; until then the m
           void source.values("adjacency.offsets", 0, 2)
             .then(() => { own.lines = [line]; }, (e: unknown) => { own.failure = e; })
             .finally(() => { own.isSettled = true; changed(); });
-          return Object.assign(own, { of: () => own.lines, isMissing: false, retry() {}, stop: () => { own.stops++; } });
+          return Object.assign(own, { of: () => own.lines, isMissing: false, lit: () => null, retry() {}, stop: () => { own.stops++; } });
         },
       });
       Object.assign(window, { map: window.showing.map, own });

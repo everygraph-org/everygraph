@@ -72,6 +72,11 @@ export class Tree {
     return this.#insides.get(String(id), () => this.#read(id), this.#stop);
   }
 
+  /** The nearest drawn region that is this one or around it, 0 for none. */
+  async drawnAt(id: number): Promise<number> {
+    return (await this.#nearest(id))?.id ?? 0;
+  }
+
   /** The largest scale from which this region, or a drawn one in it, is open. */
   async allOpen(id: number): Promise<number> {
     const { open, regions } = await this.inside(id);

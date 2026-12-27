@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// A map made from its links, in memory: the arrays of docs/spec/egmap.md § 5.3 that the lines
+// come from, and one tile with all that is drawn. The node ids are the map positions.
+
+import type { ArrayEntry, Values } from "../../src/format/arrays.ts";
+import type { Extent, Measure } from "../../src/format/metadata.ts";
+import type { Tile } from "../../src/format/tile.ts";
+import type { Amount } from "../../src/links/rule.ts";
+import type { About, Source } from "../../src/source/source.ts";
+
+export interface GraphRegion {
+  /** A region before it; the root is there without being in the list, as region 0. */
+  readonly parent: number;
+  readonly x: number;
+  readonly y: number;
+  readonly r: number;
+  /** Its nodes, `to` not included, those of its children among them. */
+  readonly from: number;
+  readonly to: number;
+  readonly kind?: number;
+}
+/** Two nodes, and in a graph with amounts that of the pair, or of the pair each way: null for no pair. */
+export type GraphLink = readonly [a: number, b: number, there?: Amount | null, back?: Amount | null];
+
+export interface Graph {
+  readonly nodes: number;
+  /** By id, from 1 on. */
+  readonly regions: readonly GraphRegion[];
+  readonly links: readonly GraphLink[];
+  readonly place?: (node: number) => readonly [x: number, y: number];
+  readonly isDirected?: boolean;
+  /** The links say an amount, which is the main measure; without it that is `pairs`. */
+  readonly hasAmounts?: boolean;
+  readonly maxZoom?: number;
+}
+
+/** The chunk of every array: small, so that what is read is a small part of them. */
+const CHUNK = 1024;
+
+type Flow = { pairs: [number, number]; amounts: [Amount, Amount] };
+const add = (a: Amount, b: Amount): Amount => (a === 0n ? b : b === 0n ? a : typeof a === "bigint" ? a + (b as bigint) : a + (b as number));
+
+/** The source, and what was asked of it: each reading of an array. */
+export function graphSource({
+  nodes, regions: listed, links, place = () => [0.5, 0.5], isDirected = false, hasAmounts = false, maxZoom = 0,
+}: Graph): { source: Source; asked: { array: string; from: number; to: number }[] } {
+  const regions = [{ parent: 0, x: 0.5, y: 0.5, r: 0.5, from: 0, to: nodes, kind: 5 }, ...listed];
+  const flows = (): Map<number, Flow>[] => regions.map(() => new Map());
+  const [matrix, outer, inside, crossing] = [flows(), flows(), flows(), flows()];
+  const adjacency = Array.from({ length: nodes }, () => [] as [number, Flow][]);
+  const put = (row: Map<number, Flow>, key: number, { pairs: [p, q], amounts: [v, w] }: Flow): void => {
+    const one = row.get(key) ?? { pairs: [0, 0], amounts: [0n, 0n] };
+    row.set(key, { pairs: [one.pairs[0] + p, one.pairs[1] + q], amounts: [add(one.amounts[0], v), add(one.amounts[1], w)] });
+  };
+  const turned = ({ pairs: [p, q], amounts: [v, w] }: Flow): Flow => ({ pairs: [q, p], amounts: [w, v] });
+  const wayTo = (node: number): number[] => regions.flatMap(({ from, to }, id) => (from <= node && node < to ? [id] : []));
+  const ways = Array.from({ length: nodes }, (_, node) => wayTo(node));
+  for (const [a, b, there = 1n, back = null] of links) {
+    const flow: Flow = { pairs: [Number(there !== null), Number(back !== null)], amounts: [there ?? 0n, back ?? 0n] };
+    for (const [from, to, one] of [[a, b, flow], [b, a, turned(flow)]] as const) adjacency[from]!.push([to, one]);
+    const [up, over] = [ways[a]!, ways[b]!];
+    const shared = up.filter((id) => over.includes(id));
+    for (const id of shared) put(inside[id]!, 0, flow);
+    const [left, right] = [up.slice(shared.length), over.slice(shared.length)];
+    for (const [own, other, one] of [[left, right, flow], [right, left, turned(flow)]] as const) {
+      for (const id of own) put(crossing[id]!, 0, one);
+      if (other.length > 0) for (const id of own.slice(1)) put(outer[id]!, other[0]!, one);
+    }
+    if (left.length === 0 || right.length === 0) continue;
+    const first = regions.findIndex(({ parent }, id) => id > 0 && parent === shared.at(-1));
+    const [i, j] = [left[0]! - first + 1, right[0]! - first + 1];
+    put(matrix[shared.at(-1)!]!, i < j ? i * 65536 + j : j * 65536 + i, i < j ? flow : turned(flow));
+  }
+
+  const arrays = new Map<string, Values>();
+  const starts = (rows: readonly { readonly length: number }[]): bigint[] => {
+    let sum = 0;
+    return [0n, ...rows.map(({ length }) => BigInt(sum += length))];
+  };
+  const sorted = (rows: readonly Map<number, Flow>[]): [number, Flow][][] => rows.map((row) => [...row].sort(([a], [b]) => a - b));
+  const lists = { matrix: sorted(matrix), outer: sorted(outer), links: adjacency.map((row) => row.sort(([a], [b]) => a - b)) };
+  for (const [place, offsets, values] of [
+    ["matrix", "matrix.offsets", "matrix.pairs"], ["outer", "outer.offsets", "outer.regions"], ["links", "adjacency.offsets", "adjacency.targets"],
+  ] as const) {
+    arrays.set(offsets, BigUint64Array.from(starts(lists[place])));
+    arrays.set(values, Uint32Array.from(lists[place].flatMap((row) => row.map(([key]) => key))));
+  }
+  const measures = hasAmounts ? ["m1", "m2"] : ["m1"];
+  const typed = (values: Amount[]): Values => (values.some((v) => typeof v === "number") ? Float64Array.from(values, Number) : values as bigint[]);
+  const extents = new Map<string, { regions: Extent | null; nodes: Extent | null }>();
+  for (const name of measures) {
+    const isPairs = name === measures.at(-1);
+    const both = ({ pairs, amounts }: Flow): [Amount, Amount] => (isPairs ? [BigInt(pairs[0]), BigInt(pairs[1])] : amounts);
+    const one = (flow: Flow | undefined): [Amount, Amount] => (flow === undefined ? [0n, 0n] : both(flow));
+    const sum = (flow: Flow | undefined): Amount => add(...one(flow));
+    const each = (array: string, list: readonly (Flow | undefined)[], [there, back]: readonly [string, string]): void => {
+      if (!isDirected) arrays.set(array, typed(list.map(sum)));
+      else for (const [way, at] of [[there, 0], [back, 1]] as const) arrays.set(`${array}${way}`, typed(list.map((flow) => one(flow)[at])));
+    };
+    arrays.set(`measures.${name}.internal`, typed(inside.map((row) => sum(row.get(0)))));
+    const across = crossing.map((row) => row.get(0));
+    if (isDirected) each(`measures.${name}`, across, [".out", ".in"]);
+    else arrays.set(`measures.${name}.external`, typed(across.map(sum)));
+    for (const place of ["matrix", "outer", "links"] as const) {
+      if (place !== "links" || !isPairs) each(`measures.${name}.${place}`, lists[place].flat().map(([, flow]) => flow), [".out", ".in"]);
+    }
+    const extent = (rows: readonly (readonly [number, Flow])[]): Extent | null => {
+      const all = rows.map(([, flow]) => sum(flow)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      return all.length === 0 ? null : { least: all[0], most: all.at(-1) } as Extent;
+    };
+    extents.set(name, { regions: extent([...lists.matrix, ...lists.outer].flat()), nodes: extent(lists.links.flat()) });
+  }
+  if (isDirected) {
+    arrays.set("adjacency.dir", Uint8Array.from(lists.links.flat(), ([, { pairs }]) => pairs[0] + 2 * pairs[1]));
+  }
+  const discs = regions.flatMap(({ x, y, r }) => [x, y, r]);
+  arrays.set("regions.disc", Float32Array.from(discs));
+  arrays.set("regions.parent", Uint32Array.from(regions, ({ parent }) => parent));
+  arrays.set("regions.kind", Uint8Array.from(regions, ({ kind = 0 }) => kind));
+  arrays.set("regions.first", BigUint64Array.from(regions, ({ from }) => BigInt(from)));
+  arrays.set("regions.nodes", BigUint64Array.from(regions, ({ from, to }) => BigInt(to - from)));
+  arrays.set("order.map", Uint32Array.from({ length: nodes }, (_, i) => i));
+  arrays.set("positions", Float32Array.from(Array.from({ length: nodes }, (_, i) => place(i)).flat()));
+
+  const about = {
+    nodes, regions: regions.length, edges: BigInt(links.length), summary: 0, maxZoom, tileCount: 1, unknown: [],
+    arrays: new Map([...arrays].map(([name, { length: count }]) => [name, { name, chunk: CHUNK, count } as ArrayEntry])),
+    metadata: {
+      mainIsKnown: true, source: { directed: isDirected },
+      measures: measures.map((name): Measure => ({
+        name, kind: name === measures.at(-1) ? "pairs" : "sum", type: "uint64",
+        between_regions: extents.get(name)!.regions, between_nodes: extents.get(name)!.nodes,
+      })),
+    },
+  } as unknown as About;
+  const asked: { array: string; from: number; to: number }[] = [];
+  return {
+    asked,
+    source: {
+      about, tile: () => Promise.reject(new Error("no tile is asked for")),
+      values(array, from, to) {
+        asked.push({ array, from, to });
+        return Promise.resolve(arrays.get(array)!.slice(from, to) as Values);
+      },
+    },
+  };
+}
+
+/** A tile with every region of a graph but the root, and these nodes, all drawn from zoom 0. */
+export function graphTile({ regions, nodes, place = () => [0.5, 0.5] }: Graph, shown: Iterable<number> = Array(nodes).keys()): Tile {
+  const depths = [0];
+  for (const { parent } of regions) depths.push(depths[parent]! + 1);
+  const dots = [...shown];
+  const home = (node: number): number => regions.findLastIndex(({ from, to }) => from <= node && node < to) + 1;
+  const zeros = (count: number): Uint8Array<ArrayBuffer> => new Uint8Array(count);
+  const floats = (values: readonly number[]): Float32Array<ArrayBuffer> => Float32Array.from(values);
+  return {
+    z: 0, x: 0, y: 0, cover: 0, strings: [""],
+    regions: {
+      id: Uint32Array.from(regions, (_, i) => i + 1), x: floats(regions.map(({ x }) => x)), y: floats(regions.map(({ y }) => y)),
+      r: floats(regions.map(({ r }) => r)), nodes: BigUint64Array.from(regions, ({ from, to }) => BigInt(to - from)),
+      kind: Uint8Array.from(regions, ({ kind = 0 }) => kind), colour: zeros(regions.length),
+      depth: Uint8Array.from(regions, (_, i) => depths[i + 1]!), zmin: zeros(regions.length), zNodes: zeros(regions.length),
+      zTop: zeros(regions.length).fill(255), zOff: zeros(regions.length).fill(255),
+    },
+    nodes: {
+      id: Uint32Array.from(dots), region: Uint32Array.from(dots, home), name: new Uint32Array(dots.length),
+      x: floats(dots.map((node) => place(node)[0])), y: floats(dots.map((node) => place(node)[1])),
+      r: floats(dots.map(() => 1e-3)), degree: new BigUint64Array(dots.length).fill(1n), colour: zeros(dots.length),
+      zmin: zeros(dots.length), zOn: zeros(dots.length).fill(255), zBelow: zeros(dots.length).fill(255),
+    },
+    lines: { region: new Uint32Array(), text: new Uint32Array(), zOn: zeros(0) },
+  };
+}

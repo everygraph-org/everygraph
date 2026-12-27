@@ -868,7 +868,7 @@ whole map.
 gives way to the links that it stands for, all at once, where these have room at 12 pixels. With
 `n_i` the amount of band `i` in `pairs`, `L` the last `L_i`, that of all pairs of the region, and
 
-`F_i = L + Σ_{j ≤ i} (n_j · √d²_j − l_j)`,
+`F_i = L + Σ_{j ≤ i} (n_j · √d²_j − l_j)`, the terms added to `L` one by one, from `j = 1` on,
 
 band `i` is there **until** the largest of its own first scale, `(12 · F_i) / (π · (r · r))`, and
 the `open` of its members and of every drawn region in them. So each link is counted as long as

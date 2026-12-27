@@ -2,13 +2,15 @@
 // Moves the view by a mouse, a trackpad and fingers, and says what is under the pointer.
 
 import type { MapHandle, Tool } from "../core/map.ts";
-import { panned, zoomed, type Camera } from "../view/view.ts";
+import { panned, zoomed, type Camera, type Entity } from "../view/view.ts";
 
 /** Pixels of a wheel for one zoom. A pinch on a trackpad comes as small steps with `ctrlKey`. */
 const WHEEL_PX = 300;
 const PINCH_PX = 80;
 /** A line, and a page, of a wheel that does not turn in pixels. */
 const UNITS = [1, 16, 400] as const;
+
+const nameOf = ({ kind, id }: Entity): Entity => ({ kind, id });
 
 type Point = readonly [x: number, y: number];
 const middle = (points: readonly Point[]): Point =>
@@ -30,7 +32,7 @@ export const gestures: Tool = (map: MapHandle, place) => {
     cancelAnimationFrame(looking);
     looking = requestAnimationFrame(() => {
       const found = point && map.at(...point);
-      map.set({ pointer: found !== null && "kind" in found ? { kind: found.kind, id: found.id } : null }, "move");
+      map.set({ pointer: found && ("ends" in found ? { kind: "line", ends: [nameOf(found.ends[0]), nameOf(found.ends[1])] } : nameOf(found)) }, "move");
     });
   };
 

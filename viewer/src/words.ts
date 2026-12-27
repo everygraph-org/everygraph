@@ -5,6 +5,16 @@ import { FORMAT } from "./format/bytes.ts";
 
 /** A whole number with a comma before each group of three digits. */
 export const written = (n: number | bigint): string => String(n).replace(/\B(?=(?:\d{3})+$)/g, ",");
+/** An integer or a decimal exactly, with the digits of its scale; a binary64 value rounded, and said to be. */
+export function writtenAmount(amount: number | bigint, scale = 0): string {
+  if (typeof amount === "number") {
+    const [whole, part] = String(Number(amount.toPrecision(6))).split(".") as [string, string?];
+    return `≈ ${/e/.test(whole + part) ? amount.toPrecision(6) : written(BigInt(whole)) + (part === undefined ? "" : `.${part}`)}`;
+  }
+  const digits = String(amount < 0n ? -amount : amount).padStart(scale + 1, "0") + "0".repeat(Math.max(-scale, 0));
+  const at = digits.length - Math.max(scale, 0);
+  return `${amount < 0n ? "−" : ""}${written(BigInt(digits.slice(0, at)))}${scale > 0 ? `.${digits.slice(at)}` : ""}`;
+}
 const COUNT = (n: number | bigint, one: string, many: string): string => `${written(n)} ${Number(n) === 1 ? one : many}`;
 
 /** The parts of the caption, in their order. */

@@ -50,6 +50,8 @@ export const NODE_LINES = 105;
 const BOWS = [0.12, -0.12, 0.04, -0.04, 0.2, -0.2] as const;
 /** The bow of a link between two nodes. */
 export const LINK_BOW = 0.12;
+/** That of a line which no region has at rest. */
+export const LEAST_BOW = 0.04;
 const POINTS = 32;
 
 export const isLeaf = (members: readonly Member[]): boolean => members.every(({ r }) => r === null);
@@ -159,9 +161,12 @@ function compare(one: Coupling, other: Coupling): number {
 export function bowOf({ a, b }: { readonly a: number; readonly b: number }, members: readonly Member[]): number {
   const [from, to] = [members[a]!, members[b]!];
   const [dx, dy] = [to.x - from.x, to.y - from.y];
-  // The curve is nowhere further from the middle of its way.
-  const [mx, my, reach] = [(from.x + to.x) / 2, (from.y + to.y) / 2, Math.hypot(dx, dy)];
-  const near = members.filter(({ x, y, r }, i) => r !== null && i !== a && i !== b && Math.hypot(x - mx, y - my) < reach + r);
+  // Only to save time: no point of a curve is further from the middle of the way than half the
+  // way, and this keeps each disc that comes nearer than the whole way. So the margin is half
+  // the way, far above any rounding. A way of no length has one curve for all bows.
+  const [mx, my, way] = [(from.x + to.x) / 2, (from.y + to.y) / 2, Math.sqrt(dx * dx + dy * dy)];
+  const near = members.filter(({ x, y, r }, i) =>
+    r !== null && i !== a && i !== b && Math.sqrt((x - mx) * (x - mx) + (y - my) * (y - my)) < way + r);
   let [best, least] = [0, Infinity];
   for (const bow of BOWS) {
     const [cx, cy] = [mx - 2 * bow * dy, my + 2 * bow * dx];
