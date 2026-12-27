@@ -74,7 +74,7 @@ export interface Layer {
 
 export interface Scene {
   readonly regions: Discs;
-  /** The most important first; from `mostNodes` on they are not drawn. */
+  /** The most important first: by zoom, degree and id. */
   readonly nodes: Discs;
   readonly lines: Lines;
   readonly layers: readonly Layer[];
@@ -105,10 +105,7 @@ interface Contents {
   hasEdges: boolean;
 }
 
-/** @param mostNodes how many nodes are drawn at most: the first by zoom, degree and id. */
-export function sceneOf(
-  tiles: readonly Tile[], map: MapFigures, parentOf: ParentOf, lines: readonly Line[], mostNodes: number,
-): Scene {
+export function sceneOf(tiles: readonly Tile[], map: MapFigures, parentOf: ParentOf, lines: readonly Line[]): Scene {
   // An entity has one record in every tile that holds it.
   const byZoom = tiles.toSorted((a, b) => a.z - b.z);
   const regions = joinRegions(byZoom);
@@ -157,15 +154,14 @@ export function sceneOf(
     dots.place.set([x, y, r], 3 * at);
     dots.zooms.set([zmin, NEVER, NEVER], 4 * at);
     dots.look.set([from.colour[row]!, 0, regions[home]?.depth ?? 1, 0], 4 * at);
-    if (at < mostNodes && on !== NEVER) {
+    if (on !== NEVER) {
       labels.push({
         kind: "node", id, x, y, r, lines: [{ text: short(tile.strings[from.name[row]!]!), on }], count: null,
         atEdge: from.zBelow[row]!, off: NEVER, hatched: 0,
       });
     }
   }
-  const drawn = { ...dots, count: Math.min(dots.count, mostNodes) };
-  return { regions: discs, nodes: drawn, lines: linesFor(lines), layers: layersOf(discs, lines), labels };
+  return { regions: discs, nodes: dots, lines: linesFor(lines), layers: layersOf(discs, lines), labels };
 }
 
 /**

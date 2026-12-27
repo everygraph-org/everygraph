@@ -23,13 +23,11 @@ export interface Place extends Entity {
   readonly r: number;
 }
 
-/** What the last picture has. */
+/** What the last picture has; of a moving view, what it has at rest. */
 export interface Shown {
   readonly regions: readonly Place[];
   readonly nodes: readonly Place[];
   readonly labels: readonly LabelPlace[];
-  /** Nodes in the view that are not drawn, to stay fast without a graphics card. */
-  readonly leftOut: number;
   /** Whether all that the view needs is there, or failed. */
   readonly isSettled: boolean;
   /** Why a part of it is not there. */
@@ -70,8 +68,6 @@ export interface MapOptions {
   readonly signal?: AbortSignal | undefined;
 }
 
-/** Without a graphics card a picture has at most so many nodes. */
-const SOFTWARE_NODES = 600;
 /** The least time from one goal of a moving view to the next that asks for tiles. */
 const ASK_MS = 120;
 /** So long after its last move a view is at rest. */
@@ -108,7 +104,7 @@ const discAt = ({ place }: Discs, i: number) => ({ x: place[3 * i]!, y: place[3 
 
 /** The discs that zoom 0 shows, which the top tile has; of a map without any, its square. */
 function homeDiscs(source: Source, top: Tile) {
-  const { regions, nodes } = sceneOf([top], source.about, () => undefined, [], Infinity);
+  const { regions, nodes } = sceneOf([top], source.about, () => undefined, []);
   const isThere = ({ zooms }: Discs, i: number): boolean => zooms[4 * i] === 0 && zooms[4 * i + 2]! > 0;
   const discs = [regions, nodes].flatMap((list) =>
     Array.from({ length: list.count }, (_, i) => i).filter((i) => isThere(list, i)).map((i) => discAt(list, i)));
@@ -378,8 +374,7 @@ class DrawnMap implements MapHandle {
   #theScene(): Scene {
     if (this.#scene === null) {
       const { tiles } = this.#loader.held;
-      this.#scene = sceneOf(tiles, this.source.about, this.#parents.of, this.#links?.of(tiles) ?? [],
-        this.isSoftware ? SOFTWARE_NODES : Infinity);
+      this.#scene = sceneOf(tiles, this.source.about, this.#parents.of, this.#links?.of(tiles) ?? []);
       this.#parents.read();
     }
     return this.#scene;
@@ -391,7 +386,7 @@ class DrawnMap implements MapHandle {
     if (pointer === null) return null;
     const discs = pointer.kind === "node" ? nodes : regions;
     const at = discs.id.indexOf(pointer.id);
-    return at < 0 || at >= discs.count ? null : { ...pointer, ...discAt(discs, at) };
+    return at < 0 ? null : { ...pointer, ...discAt(discs, at) };
   }
 
   #theFrame(isCoarse: boolean): Frame {
@@ -406,9 +401,9 @@ class DrawnMap implements MapHandle {
     const { camera } = this.#state;
     const [k, zoom] = [scaleOf(camera.zoom), zoomIn(camera)];
     const { width, height } = this.#size;
-    const seen = (discs: Discs, kind: Entity["kind"], from: number, to: number): Place[] => {
+    const seen = (discs: Discs, kind: Entity["kind"]): Place[] => {
       const places: Place[] = [];
-      for (let i = from; i < to; i++) {
+      for (let i = 0; i < discs.count; i++) {
         const [zmin, , gone] = discs.zooms.subarray(4 * i);
         if (fade(zoom, zmin!) < 0.5 || fade(zoom, gone!) > 0.5) continue;
         const { x: mx, y: my, r: mr } = discAt(discs, i);
@@ -421,8 +416,7 @@ class DrawnMap implements MapHandle {
     };
     const parts = [this.#loader.held, this.#parents, ...(this.#links === undefined ? [] : [this.#links])];
     return {
-      regions: seen(regions, "region", 0, regions.count), nodes: seen(nodes, "node", 0, nodes.count), labels: this.#placed,
-      leftOut: seen(nodes, "node", nodes.count, nodes.id.length).length,
+      regions: seen(regions, "region"), nodes: seen(nodes, "node"), labels: this.#placed,
       isSettled: this.#asking === 0 && parts.every(({ isSettled }) => isSettled),
       failure: parts.find(({ failure }) => failure !== undefined)?.failure,
     };

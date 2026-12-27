@@ -199,22 +199,21 @@ tr.cur td { background: var(--accent-soft); }
 <div class="pair">
 <figure>
   <div class="canvas">
-    <div class="strip" style="bottom:auto;top:0;border-top:0;border-bottom:1px solid var(--line)">Drawing without graphics acceleration: a large map shows fewer links and nodes to stay responsive.</div>
+    <div class="strip" style="bottom:auto;top:0;border-top:0;border-bottom:1px solid var(--line)">Drawing without graphics acceleration: the picture is coarser while it moves.</div>
     <div class="disc" style="left:120px;top:36px;width:180px;height:180px"></div>
     <div class="lab" style="left:196px;top:44px">#1</div>
     <div class="strip">Distance is not a measurement · 91 nodes · 263 edges</div>
   </div>
-  <figcaption><b>On a software renderer.</b> The line has its own room, so it covers no name.</figcaption>
+  <figcaption><b>On a software renderer.</b> At rest the map is the one that a graphics card draws. The line has its own room, so it covers no name.</figcaption>
 </figure>
 <figure>
   <div>
     <p class="say">Distance is not a measurement · 47 nodes · 130 edges · loading</p>
     <p class="say">Distance is not a measurement · 47 nodes · 130 edges · a part of the map could not be loaded</p>
-    <p class="say">Distance is not a measurement · 700 nodes · 1,204 edges · 100 nodes here not drawn</p>
     <p class="say">Distance is not a measurement · 9 nodes · 0 edges · 9 nodes too small to draw</p>
     <p class="say">Distance is not a measurement · 47 nodes · 130 edges · groups of fewer than 5 nodes are merged</p>
   </div>
-  <figcaption><b>The caption.</b> What is left out of the view, or not there yet, after what the map has.</figcaption>
+  <figcaption><b>The caption.</b> What is too small to draw, or not there yet, after what the map has.</figcaption>
 </figure>
 </div>
 <p class="muted">A slow network needs no new state: a tile that has not arrived is drawn from its nearest loaded ancestor (decided), and the caption says "loading" until the view is complete.</p>

@@ -28,7 +28,7 @@ export interface Frame {
   readonly ratio: number;
   readonly colours: Colours;
   readonly pointer: Entity | null;
-  /** The discs of regions and the lines at half the size. */
+  /** The discs of regions and the lines at half the size, and the first nodes alone. */
   readonly isCoarse: boolean;
 }
 
@@ -38,6 +38,8 @@ const KINDS = [null, "region", "line", "node"] as const;
 
 /** Renderers that compute the pictures without a graphics card. */
 const SOFTWARE = /swiftshader|llvmpipe|softpipe|microsoft basic render/i;
+/** How many nodes a coarse picture has at most. */
+const COARSE_NODES = 2400;
 
 interface Program {
   readonly program: WebGLProgram;
@@ -133,7 +135,8 @@ export class Renderer {
     gl.uniform3fv(this.#screen.at("u_ink"), colours.ink);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.enable(gl.BLEND);
-    this.#discs("nodes", this.#seen.node, frame, ratio, 0, scene.nodes.count);
+    const { count } = scene.nodes;
+    this.#discs("nodes", this.#seen.node, frame, ratio, 0, isCoarse ? Math.min(count, COARSE_NODES) : count);
     if (pointer !== null) this.#ringAround(scene, pointer, frame, ratio);
   }
 
@@ -201,7 +204,7 @@ export class Renderer {
     const gl = this.#gl;
     const discs = kind === "node" ? nodes : regions;
     const at = discs.id.indexOf(id);
-    if (at < 0 || at >= discs.count) return;
+    if (at < 0) return;
     this.#use(this.#ring, frame, ratio);
     gl.uniform3fv(this.#ring.at("u_disc"), discs.place.subarray(3 * at, 3 * at + 3));
     gl.uniform1i(this.#ring.at("u_isNode"), Number(kind === "node"));
