@@ -285,8 +285,10 @@ column name can make one section's name equal another's.
   never null. The build stores them named as the input's header names them (`column N`,
   from 1, without a header): the weight as `float64`; whole numbers of time as `int64`, as
   they are written, when no unit was given; numbers of nanoseconds as `timestamp[ns]`; and
-  numbers of another unit and dates as `timestamp[us]` (`graph-semantics.md` § 2.6).
-  `first` and `last` have the type of the time column. So a directed
+  numbers of another unit and dates as `timestamp[us]`. A digit beyond a microsecond is kept
+  only in nanoseconds, and a time that loses one is counted (`graph-semantics.md` § 2.6).
+  `first` and `last` have the type of the time column, and so has each column of an
+  in-adjacency added later: it is the one stored for the out-adjacency. So a directed
   graph read with `--weight value --time at` stores, under `"events"`,
   `adjacency.out.event/…/value`, `adjacency.out.event/…/at` and
   `adjacency.out.pair/…/value`; under `"sum"`, `adjacency.out.pair/…/value`, `edges`,

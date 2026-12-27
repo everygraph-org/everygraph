@@ -416,3 +416,25 @@ pub(super) fn report_of(d: &Map<String, Value>) -> Report {
         remarks: remarks_of(d),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A job that goes on says what its first run counted, each count its own.
+    #[test]
+    fn remarks_are_kept_as_they_are() {
+        let remarks = Remarks {
+            comments: 1,
+            leading_zeros: 2,
+            not_utf8: 3,
+            not_utf8_line: Some(4),
+            rounded_weights: 5,
+            truncated_times: 6,
+        };
+        for remarks in [remarks, Remarks::default()] {
+            let detail = json!({ "remarks": remarks_json(&remarks) });
+            assert_eq!(remarks_of(detail.as_object().unwrap()), remarks);
+        }
+    }
+}

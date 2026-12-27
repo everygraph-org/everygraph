@@ -15,7 +15,7 @@ use everygraph_core::{
     Budget, ByteSink, ByteSource, InsufficientBudget, Memory, MemorySource, widen,
 };
 use everygraph_format::columns::{ColumnLayout, ColumnReader, ColumnStats, SectionNames};
-use everygraph_format::container::{Container, Provenance};
+use everygraph_format::container::{Container, Provenance, Writer};
 use everygraph_format::verify::{Depth, verify};
 use everygraph_oracle::corpus::{Tier, specs};
 use everygraph_oracle::generators::generate;
@@ -732,6 +732,30 @@ enum Added {
     Failed(String),
 }
 
+/// The graph file in `sink`, with a provenance that lacks the parameter `name`.
+fn without_parameter(sink: MemorySource<Vec<u8>>, name: &str) -> MemorySource<Vec<u8>> {
+    let mut record = Container::open(&sink)
+        .unwrap()
+        .read_provenance(PROVENANCE)
+        .unwrap();
+    assert!(record.parameters.remove(name).is_some());
+    let mut writer = Writer::update(sink).unwrap();
+    let sections: Vec<String> = (writer.entries())
+        .filter(|entry| entry.provenance.as_deref() == Some(PROVENANCE))
+        .map(|entry| entry.name.to_string())
+        .collect();
+    for section in &sections {
+        writer.set_provenance(section, None).unwrap();
+    }
+    writer.remove(PROVENANCE).unwrap();
+    writer.add_provenance(PROVENANCE, &record).unwrap();
+    for section in &sections {
+        writer.set_provenance(section, Some(PROVENANCE)).unwrap();
+    }
+    writer.commit().unwrap();
+    writer.into_sink()
+}
+
 /// Times are stored as they are written, or in nanoseconds or microseconds since 1970, in
 /// each column made of them, also when the in-adjacency is added later; and what the read
 /// remarks is in the report and in the provenance.
@@ -744,7 +768,7 @@ fn times_are_stored_in_the_unit_that_they_were_read_in() {
     for (times, unit, ty, stored) in [
         (["20", "7"], None, ColumnType::Int64, [20, 7]),
         (
-            ["20", "7"],
+            ["20.0000001", "7"],
             Some(TimeUnit::Seconds),
             micros,
             [20_000_000, 7_000_000],
@@ -821,18 +845,27 @@ fn times_are_stored_in_the_unit_that_they_were_read_in() {
                 &Silent,
             )
             .unwrap();
-            for bytes in [both.into_inner(), sink.into_inner()] {
+            // A file whose provenance does not say how its times were read, as those from
+            // before that was a parameter: the column says it.
+            let older = without_parameter(build(false).0, "time_unit");
+            let (older, added) = add_in_adjacency(
+                older,
+                &Memory::unlimited(),
+                &MemoryScratch,
+                threads,
+                &Silent,
+            )
+            .unwrap();
+            assert!(added);
+            for bytes in [both.into_inner(), sink.into_inner(), older.into_inner()] {
                 let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
                 for adjacency in ["adjacency.out", "adjacency.in"] {
                     for (name, values) in &columns {
                         let scope = format!("{adjacency}.{scope}");
                         let layout = SectionNames::new(&scope, name).layout;
                         let layout = file.section(&layout).unwrap().as_slice().unwrap().to_vec();
-                        assert_eq!(
-                            ColumnLayout::parse(&layout).unwrap().ty(),
-                            ty,
-                            "{times:?} {unit:?}"
-                        );
+                        let found = ColumnLayout::parse(&layout).unwrap().ty();
+                        assert_eq!(found, ty, "{times:?} {unit:?}");
                         let found = column(&file, &scope, name).0;
                         assert_eq!(
                             found.into_iter().map(t).collect::<Vec<_>>(),
@@ -846,6 +879,7 @@ fn times_are_stored_in_the_unit_that_they_were_read_in() {
                 comments: 1,
                 leading_zeros: 1,
                 rounded_weights: 1,
+                truncated_times: u64::from(late.contains('.')),
                 ..Remarks::default()
             };
             assert_eq!(report.remarks, remarks);
@@ -855,6 +889,7 @@ fn times_are_stored_in_the_unit_that_they_were_read_in() {
                 ["comments", "leading_zeros", "rounded_weights", "not_utf8"].map(of),
                 [1, 1, 1, 0]
             );
+            assert_eq!(of("truncated_times"), remarks.truncated_times);
         }
     }
 }

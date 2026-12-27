@@ -15,7 +15,9 @@ use std::io::{self, BufWriter, Write};
 
 use everygraph_core::{ByteSink, ExactSum, Memory, MemoryKind, Reservation, widen};
 use everygraph_core::{index, math::canonical};
-use everygraph_format::columns::{ColumnSpec, ColumnType, ColumnWriter, TimeUnit, Values};
+use everygraph_format::columns::{
+    ColumnSpec, ColumnType, ColumnWriter, SectionNames, TimeUnit, Values,
+};
 use everygraph_format::container::Writer;
 
 use super::fill::Chunked;
@@ -297,6 +299,25 @@ pub(super) struct Out {
 }
 
 impl Out {
+    fn new(what: What, weight: Option<&str>, time: Option<&str>, ty: ColumnType) -> Self {
+        let (weight, time) = (weight.unwrap_or_default(), time.unwrap_or_default());
+        Self {
+            what,
+            name: what.name(weight, time, |own| own).to_owned(),
+            ty,
+        }
+    }
+
+    /// Its sections beside the out-adjacency.
+    pub(super) fn sections(&self) -> SectionNames {
+        let scope = if self.per_event() {
+            "adjacency.out.event"
+        } else {
+            "adjacency.out.pair"
+        };
+        SectionNames::new(scope, &self.name)
+    }
+
     pub(super) fn per_event(&self) -> bool {
         matches!(self.what, What::EventWeight | What::EventTime)
     }
@@ -407,33 +428,35 @@ impl Layouts {
 pub(super) fn outputs(layout: &TextLayout, duplicates: Duplicates) -> Vec<Out> {
     let name = |c: Option<usize>| c.map(|c| layout.column_name(c));
     let (weight, time) = (name(layout.weight), name(layout.time));
-    let times = layout.times.unwrap_or(Times::Numbers);
-    outputs_of(weight.as_deref(), time.as_deref(), times, duplicates)
-}
-
-/// The columns of [`outputs`] for a weight and a time column of these names, and how the
-/// times were read.
-pub(super) fn outputs_of(
-    weight: Option<&str>,
-    time: Option<&str>,
-    times: Times,
-    duplicates: Duplicates,
-) -> Vec<Out> {
-    let kinds = kinds(weight.is_some(), time.is_some(), duplicates);
-    let (weight, time) = (weight.unwrap_or_default(), time.unwrap_or_default());
-    let times = match times {
-        Times::Numbers => ColumnType::Int64,
-        Times::Since1970(text::TimeUnit::Nanoseconds) => {
+    let (weight, time) = (weight.as_deref(), time.as_deref());
+    let times = match layout.times {
+        None | Some(Times::Numbers) => ColumnType::Int64,
+        Some(Times::Since1970(text::TimeUnit::Nanoseconds)) => {
             ColumnType::Timestamp(TimeUnit::Nanosecond)
         }
-        Times::Since1970(_) | Times::Dates => ColumnType::Timestamp(TimeUnit::Microsecond),
+        Some(Times::Since1970(_) | Times::Dates) => ColumnType::Timestamp(TimeUnit::Microsecond),
     };
-    kinds
+    kinds(weight.is_some(), time.is_some(), duplicates)
         .into_iter()
-        .map(|what| Out {
-            what,
-            name: what.name(weight, time, |own| own).to_owned(),
-            ty: what.ty(times),
+        .map(|what| Out::new(what, weight, time, what.ty(times)))
+        .collect()
+}
+
+/// The columns of [`outputs`] in a graph file that was built with a weight and a time column
+/// of these names: each has the type of the one stored for the out-adjacency, which `stored`
+/// finds by its sections.
+pub(super) fn outputs_stored(
+    weight: Option<&str>,
+    time: Option<&str>,
+    duplicates: Duplicates,
+    mut stored: impl FnMut(&SectionNames) -> Result<ColumnType, BuildError>,
+) -> Result<Vec<Out>, BuildError> {
+    kinds(weight.is_some(), time.is_some(), duplicates)
+        .into_iter()
+        .map(|what| {
+            let column = Out::new(what, weight, time, ColumnType::UInt64);
+            let ty = stored(&column.sections())?;
+            Ok(Out { ty, ..column })
         })
         .collect()
 }
@@ -606,7 +629,7 @@ mod tests {
 
     use everygraph_core::{Budget, MemorySource};
     use everygraph_format::adjacency::encode;
-    use everygraph_format::columns::{SectionNames, write_column};
+    use everygraph_format::columns::write_column;
     use everygraph_format::container::Kind;
     use everygraph_format::identity::compute;
 

@@ -100,24 +100,6 @@ impl BuildOptions {
     }
 }
 
-/// The names of the ways to read a time column, in the parameters of a build.
-const TIMES: [(Times, &str); 6] = [
-    (Times::Numbers, "as written"),
-    (Times::Dates, "dates"),
-    (Times::Since1970(TimeUnit::Seconds), "s"),
-    (Times::Since1970(TimeUnit::Milliseconds), "ms"),
-    (Times::Since1970(TimeUnit::Microseconds), "us"),
-    (Times::Since1970(TimeUnit::Nanoseconds), "ns"),
-];
-
-/// How a build whose parameters have `name` read its times.
-pub(super) fn times_named(name: &str) -> Option<Times> {
-    TIMES
-        .into_iter()
-        .find(|(_, n)| *n == name)
-        .map(|(times, _)| times)
-}
-
 /// The parameters that a build of the text read as `layout` with `graph` records in its
 /// provenance, before what the build itself finds (graph order, isolated nodes): the
 /// direction, self-loops, duplicates, the identifier type, the source and target
@@ -143,9 +125,14 @@ pub fn parameters(graph: &GraphOptions, layout: &TextLayout) -> BTreeMap<String,
         IdType::Signed => "int64",
         IdType::Integer | IdType::Auto => "uint64",
     };
-    let times = layout
-        .times
-        .and_then(|read| TIMES.iter().find(|(times, _)| *times == read));
+    let times = layout.times.map(|times| match times {
+        Times::Numbers => "as written",
+        Times::Dates => "dates",
+        Times::Since1970(TimeUnit::Seconds) => "s",
+        Times::Since1970(TimeUnit::Milliseconds) => "ms",
+        Times::Since1970(TimeUnit::Microseconds) => "us",
+        Times::Since1970(TimeUnit::Nanoseconds) => "ns",
+    });
     let name = |at: Option<usize>| at.map(|at| layout.column_name(at));
     let values = [
         Some(graph.directed.to_string()),
@@ -156,7 +143,7 @@ pub fn parameters(graph: &GraphOptions, layout: &TextLayout) -> BTreeMap<String,
         name(Some(layout.target)),
         name(layout.weight),
         name(layout.time),
-        times.map(|(_, name)| (*name).to_owned()),
+        times.map(str::to_owned),
         Some((layout.comments.lines > 0).to_string()),
         Some((layout.on_invalid == OnInvalid::Skip).to_string()),
         Some(layout.reads_zeros().to_string()),

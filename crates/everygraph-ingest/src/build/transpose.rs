@@ -34,18 +34,17 @@ use everygraph_format::adjacency::{
     Adjacency, AdjacencyEvents, AdjacencyIndex, BLOCK_ENTRIES, BLOCK_NODES, Batch, FormatError,
     InLists, InListsCounter, events_section_bytes, index_bytes_bound, record_bound,
 };
-use everygraph_format::columns::{ColumnLayout, SectionNames};
+use everygraph_format::columns::ColumnLayout;
 use everygraph_format::container::{Container, ContainerError, Entry, Writer};
 use everygraph_format::identity;
 
-use super::columns::{Copied, Item, Layouts, Out, digest_bytes, outputs_of};
+use super::columns::{Copied, Item, Layouts, Out, digest_bytes, outputs_stored};
 use super::layout::{Costs, CutMemory, Holders, Lengths, Sizing, Uncut, arrays, longest};
 use super::lists::{
     Context, INDEX_BYTES, Names, batch_bytes, count, fill_cut, laid_out, list_buffers, tuned,
     write_lists,
 };
 use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, FINISHING, spilled};
-use super::options::times_named;
 use super::rows::{BlockCounts, Ends, ItemCounts, Items};
 use super::{
     BuildError, BuildPhase, DICTIONARY_COPY, Duplicates, GraphOptions, IN_DATA, IN_EVENTS,
@@ -53,7 +52,6 @@ use super::{
     Resources, SelfLoops, TUNING, Tuning, buffer, read_section, widen,
 };
 use crate::ids::Scratch;
-use crate::text::Times;
 
 /// The section names of the in-adjacency.
 pub(super) const IN: Names = Names {
@@ -123,12 +121,7 @@ impl OutColumn {
         held: &mut Reservation,
     ) -> Result<Self, BuildError> {
         let per_event = column.per_event();
-        let scope = if per_event {
-            "adjacency.out.event"
-        } else {
-            "adjacency.out.pair"
-        };
-        let names = SectionNames::new(scope, &column.name);
+        let names = column.sections();
         let bytes = read_section(
             writer.sink(),
             writer.get(&names.layout),
@@ -628,15 +621,7 @@ struct Source {
 /// The bytes of the layout section of each of `columns`, stored beside the
 /// out-adjacency in `writer`.
 fn layouts<K: ByteSink>(writer: &Writer<K>, columns: &[Out]) -> impl Iterator<Item = u64> {
-    columns.iter().map(|column| {
-        let scope = if column.per_event() {
-            "adjacency.out.event"
-        } else {
-            "adjacency.out.pair"
-        };
-        let names = SectionNames::new(scope, &column.name);
-        writer.get(&names.layout).map_or(0, |e| e.len)
-    })
+    (columns.iter()).map(|column| writer.get(&column.sections().layout).map_or(0, |e| e.len))
 }
 
 /// Passes 2 to 4 of the in-adjacency, with items `T`, from the out-adjacency `out` that
@@ -1180,16 +1165,17 @@ where
             Some("collapse") => Duplicates::Collapse,
             _ => Duplicates::Events,
         };
-        let times = get("time_unit")
-            .and_then(times_named)
-            .unwrap_or(Times::Dates);
-        let columns = outputs_of(get("weight"), get("time"), times, duplicates);
         for e in file.entries() {
             if e.name.starts_with("adjacency.out.") {
                 file.verify(&e.name)?;
             }
         }
-        columns
+        outputs_stored(get("weight"), get("time"), duplicates, |names| {
+            let mut held = Reservation::empty(memory, "out-adjacency", MemoryKind::Anonymous);
+            let layout = file.get(&names.layout);
+            let layout = read_section(&sink, layout, &names.layout, &mut held)?;
+            Ok(ColumnLayout::parse(&layout)?.ty())
+        })?
     };
     let mut writer = Writer::update(sink)?;
     let cx = Context {
