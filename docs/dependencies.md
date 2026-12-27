@@ -25,6 +25,9 @@ host.
 | Procedural macro that only transforms tokens | shipped: clap_derive, paste, pyo3-macros, seq-macro, zerocopy-derive; other: ref-cast-impl, serde_derive, strum_macros, wasm-bindgen-macro, windows-implement, windows-interface |
 | Procedural macro with an outside input | rustversion (the compiler version, from its build script); const-random-macro, which draws OS randomness at build time for ahash on wasm32 only, so a wasm32 build of the Python package's Arrow export is not reproducible (`deny.toml`) |
 
+The viewer's development packages (`viewer/package-lock.json`, ADR 0041) are installed with
+`npm ci --ignore-scripts`, so none of them runs a script of its own at that time.
+
 The release binaries are checked for reproducible builds by `tools/check_reproducible.sh`:
 two clean builds of the command line and of the wheel, at the same path, must give the
 same bytes (workflow `reproducible.yml`, which the release runs before it publishes).
