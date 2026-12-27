@@ -21,7 +21,6 @@
 //! [`add_in_adjacency`] adds it to a graph file built without it; [`lists`](super::lists)
 //! makes it for every directed graph unless told not to.
 
-use std::alloc::Allocator;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -30,28 +29,30 @@ use everygraph_core::index as to_usize;
 use everygraph_core::{
     ByteSink, ByteSource, Memory, MemoryKind, NodeId, Reservation, Rounding, par,
 };
-use everygraph_format::adjacency::{
-    Adjacency, AdjacencyEvents, AdjacencyIndex, BLOCK_ENTRIES, BLOCK_NODES, Batch, FormatError,
-    InLists, InListsCounter, events_section_bytes, index_bytes_bound, record_bound,
+use everygraph_format::adjacency::lines::{
+    Adjacency, AdjacencyIndex, BATCH_ENTRIES, BATCH_NODES, Batch, InLists, InListsCounter,
+    index_bytes_bound, list_bytes_bound, window_bytes_bound,
 };
+use everygraph_format::adjacency::{AdjacencyEvents, FormatError, events_section_bytes};
 use everygraph_format::columns::ColumnLayout;
 use everygraph_format::container::{Container, ContainerError, Entry, Writer};
 use everygraph_format::identity;
 
 use super::columns::{Copied, Item, Layouts, Out, digest_bytes, outputs_stored};
-use super::layout::{Costs, CutMemory, Holders, Lengths, Sizing, Uncut, arrays, longest};
+use super::layout::{
+    Costs, CutMemory, Holders, Lengths, Sizing, Uncut, arrays, index_bytes, index_room, longest,
+};
 use super::lists::{
-    Context, INDEX_BYTES, Names, batch_bytes, count, fill_cut, laid_out, list_buffers, tuned,
-    write_lists,
+    Context, Names, batch_bytes, count, fill_cut, laid_out, list_buffers, tuned, write_lists,
 };
 use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, FINISHING, spilled};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items};
 use super::{
     BuildError, BuildPhase, DICTIONARY_COPY, Duplicates, GraphOptions, IN_DATA, IN_EVENTS,
     IN_INDEX, IN_STATS, ITEMS, ONE, OUT_DATA, OUT_EVENTS, OUT_INDEX, PROVENANCE, Progress,
-    Resources, SelfLoops, TUNING, Tuning, buffer, read_section, widen,
+    Resources, SelfLoops, TUNING, Tuning, buffer, open_index, read_section, widen,
 };
-use crate::ids::Scratch;
+use crate::ids::{Buf, Scratch};
 
 /// The section names of the in-adjacency.
 pub(super) const IN: Names = Names {
@@ -84,12 +85,18 @@ const LONGEST: usize = 1 << 10;
 const PIECE_ROWS: usize = 512;
 
 /// Lists decoded at a time, at most: a batch holds where each one ends.
-const DECODE_LISTS: u32 = 1 << 12;
+const DECODE_LISTS: u32 = 1 << 10;
+
+/// The part of the out-lists from `nodes.start` on that is read at a time, up to
+/// `nodes.end`: at most [`BATCH_ENTRIES`] entries or one longer list, of at most
+/// [`BATCH_NODES`] nodes.
+fn part(index: &AdjacencyIndex, nodes: Range<u32>) -> Range<u32> {
+    nodes.start..index.batch_end(nodes, BATCH_ENTRIES)
+}
 
 /// Bytes the transposition holds for one block of out-lists in flight. It reads them one
-/// block of the index at a time: `entries` entries and `lists` lists at most, whose
-/// records take `read` bytes when the data section is not in memory, and each of
-/// `columns` columns through a piece.
+/// [`part`] at a time: `entries` entries and `lists` lists at most, which take `read` bytes
+/// when the data section is not in memory, and each of `columns` columns through a piece.
 fn block_bytes(entries: u64, lists: u64, read: u64, columns: u64, rounding: Rounding) -> u64 {
     let targets = widen(Batch::entries_for(to_usize(entries)) * size_of::<u32>());
     let ends = widen(Batch::bytes_for(
@@ -228,8 +235,8 @@ struct Reversed<'a, R> {
     mapped: Option<&'a [u8]>,
     /// The out-adjacency's columns, carried by [`Copied`] items.
     columns: Vec<OutColumn>,
-    /// First block of the index of each block read, then the index's block count.
-    runs: Vec<usize>,
+    /// The first node of each block read, then the node count.
+    starts: Vec<u32>,
     /// The buffers of the blocks in flight.
     buffers: Reservation,
     /// What one block in flight holds ([`block_bytes`]).
@@ -239,19 +246,22 @@ struct Reversed<'a, R> {
     returned: Condvar,
 }
 
-/// The entries, lists and record bytes of the largest of `blocks` of `index`, each taken
-/// on its own.
-fn largest(index: &AdjacencyIndex, blocks: Range<usize>) -> (u64, u64, u64) {
+/// The entries, the lists and the bytes of the largest [`part`] of `nodes`, each taken on its
+/// own.
+fn largest(index: &AdjacencyIndex, mut nodes: Range<u32>) -> (u64, u64, u64) {
     let entry = |v: u32| index.entry_offset(NodeId::new(v)).get();
-    blocks.fold((0, 0, 0), |(entries, lists, records), b| {
-        let nodes = index.block_nodes(b);
-        let data = index.data_range(nodes.clone());
-        (
-            entries.max(entry(nodes.end) - entry(nodes.start)),
-            lists.max(u64::from(nodes.end - nodes.start)),
-            records.max(data.end - data.start),
-        )
-    })
+    let mut most = (0, 0, 0);
+    while !nodes.is_empty() {
+        let part = part(index, nodes.clone());
+        nodes.start = part.end;
+        let bytes = index.data_ranges(part.clone()).map(|r| r.end - r.start);
+        most = (
+            most.0.max(entry(part.end) - entry(part.start)),
+            most.1.max(u64::from(part.end - part.start)),
+            most.2.max(bytes[0] + bytes[1]),
+        );
+    }
+    most
 }
 
 /// The blocks of out-lists read at once on `threads` threads, of `blocks` blocks, when
@@ -276,13 +286,13 @@ impl<'a, R: ByteSource + Sync> Reversed<'a, R> {
         (threads, columns, left): (usize, u64, u64),
         block_entries: u64,
     ) -> Result<Self, BuildError> {
-        let runs = block_runs(index, block_entries);
+        let starts = block_starts(index, block_entries);
         let mapped = source.slice(data.offset..data.offset + data.len);
-        let (entries, lists, records) = largest(index, 0..index.blocks());
-        let read = if mapped.is_some() { 0 } else { records };
+        let (entries, lists, bytes) = largest(index, 0..index.nodes());
+        let read = if mapped.is_some() { 0 } else { bytes };
         let most = block_bytes(entries, lists, read, columns, memory.pages().rounding());
         let room = memory.available().saturating_sub(left);
-        let sets = sets(threads, runs.len() - 1, room, most);
+        let sets = sets(threads, starts.len() - 1, room, most);
         let buffers = memory.reserve(
             IN_FLIGHT,
             MemoryKind::Anonymous,
@@ -295,7 +305,7 @@ impl<'a, R: ByteSource + Sync> Reversed<'a, R> {
             data_at: data.offset,
             mapped,
             columns: Vec::new(),
-            runs,
+            starts,
             buffers,
             most,
             idle: Mutex::new(sets),
@@ -335,18 +345,40 @@ impl<'a, R: ByteSource + Sync> Reversed<'a, R> {
         }
     }
 
+    /// The bytes of the lists of `nodes`, as [`Adjacency::window`] takes them: of the data
+    /// section in memory, or read into `buf`, one range after the other.
+    fn bytes<'b>(
+        &'b self,
+        nodes: &Range<u32>,
+        buf: &'b mut Buf<u8>,
+    ) -> Result<[&'b [u8]; 2], BuildError> {
+        let ranges = self.index.data_ranges(nodes.clone());
+        if let Some(all) = self.mapped {
+            return Ok(ranges.map(|r| &all[to_usize(r.start)..to_usize(r.end)]));
+        }
+        let [first, second] = ranges.each_ref().map(|r| to_usize(r.end - r.start));
+        buf.resize(first + second, 0);
+        let (a, b) = buf.split_at_mut(first);
+        for (range, out) in ranges.iter().zip([&mut *a, &mut *b]) {
+            self.source
+                .read_at(self.data_at + range.start, out)
+                .map_err(|e| BuildError::Container(ContainerError::Read(e)))?;
+        }
+        Ok([a, b])
+    }
+
     /// Calls `f(source, target, out event, out entry)` for each event of the out-lists
-    /// of block `block`, reversed: in out-adjacency order. The lists are read one block
-    /// of the index at a time and decoded at most [`DECODE_LISTS`] at a time, into
-    /// buffers made once, of the sizes [`block_bytes`] counts.
+    /// of block `block`, reversed: in out-adjacency order. The lists are read one [`part`]
+    /// at a time and decoded at most [`DECODE_LISTS`] at a time, into buffers made once, of
+    /// the sizes [`block_bytes`] counts.
     fn each(
         &self,
         block: usize,
         mut f: impl FnMut(u32, u32, u64, u64) -> Result<(), BuildError>,
     ) -> Result<(), BuildError> {
-        let blocks = self.runs[block]..self.runs[block + 1];
+        let mut nodes = self.starts[block]..self.starts[block + 1];
         let memory = self.buffers.memory();
-        let (entries, lists, records) = largest(self.index, blocks.clone());
+        let (entries, lists, bytes) = largest(self.index, nodes.clone());
         let mut batch = Batch::new_in(memory.pages());
         batch.reserve(
             Batch::entries_for(to_usize(entries)),
@@ -355,38 +387,26 @@ impl<'a, R: ByteSource + Sync> Reversed<'a, R> {
         let reserved = batch.capacity();
         let mut read = match self.mapped {
             Some(_) => Vec::new_in(memory.pages().allocator()),
-            None => buffer(memory, to_usize(records), IN_FLIGHT)?,
+            None => buffer(memory, to_usize(bytes), IN_FLIGHT)?,
         };
-        let first = self.index.block_nodes(blocks.start).start;
-        let mut entry = self.index.entry_offset(NodeId::new(first)).get();
+        let mut entry = self.index.entry_offset(NodeId::new(nodes.start)).get();
         let mut event = self.event_of(entry)?;
         let mut multiplicities = match self.events {
             Some(events) => Some(events.multiplicities_from(entry)?),
             None => None,
         };
         let n = self.index.nodes();
-        for b in blocks {
-            let nodes = self.index.block_nodes(b);
-            let range = self.index.data_range(nodes.clone());
-            let records = match self.mapped {
-                Some(all) => &all[to_usize(range.start)..to_usize(range.end)],
-                None => {
-                    read.resize(to_usize(range.end - range.start), 0);
-                    self.source
-                        .read_at(self.data_at + range.start, &mut read)
-                        .map_err(|e| BuildError::Container(ContainerError::Read(e)))?;
-                    &read[..]
-                }
-            };
-            let window = Adjacency::window(self.index, nodes.clone(), records)?;
-            let mut next = nodes.start;
-            while next < nodes.end {
-                let part = next..nodes.end.min(next.saturating_add(DECODE_LISTS));
+        while !nodes.is_empty() {
+            let part = part(self.index, nodes.clone());
+            nodes.start = part.end;
+            let lists = self.bytes(&part, &mut read)?;
+            let window = Adjacency::window(self.index, part.clone(), lists)?;
+            let mut next = part.start;
+            while next < part.end {
+                let some = next..part.end.min(next.saturating_add(DECODE_LISTS));
                 next = window
-                    .decode_nodes(part, usize::MAX, &mut batch)
-                    .map_err(|_| {
-                        FormatError::Invalid("out-adjacency records that do not decode")
-                    })?;
+                    .decode_nodes(some, usize::MAX, &mut batch)
+                    .map_err(|_| FormatError::Invalid("out-adjacency lists that do not decode"))?;
                 debug_assert_eq!(batch.capacity(), reserved, "a decode grew the batch");
                 for (v, list) in batch.iter() {
                     let increasing = list.windows(2).all(|w| w[0] < w[1]);
@@ -412,33 +432,25 @@ impl<'a, R: ByteSource + Sync> Reversed<'a, R> {
     }
 }
 
-/// The first block of the index of each block of out-lists the transposition reads,
-/// then the index's block count: runs of the index's blocks of at least `block_entries`
-/// entries, the last one shorter.
-pub(crate) fn block_runs(index: &AdjacencyIndex, block_entries: u64) -> Vec<usize> {
-    let entry = |b: usize| {
-        let v = index.block_nodes(b).start;
-        index.entry_offset(NodeId::new(v)).get()
-    };
-    let blocks = index.blocks();
-    let mut runs = vec![0];
-    for end in 1..=blocks {
-        let first = *runs.last().expect("a start");
-        let entries = if end == blocks {
-            index.entries()
-        } else {
-            entry(end)
-        };
-        if end == blocks || entries - entry(first) >= block_entries {
-            runs.push(end);
+/// The first node of each block of out-lists that the transposition reads, then the node
+/// count: runs of [`part`]s of at least `block_entries` entries, the last one shorter.
+pub(crate) fn block_starts(index: &AdjacencyIndex, block_entries: u64) -> Vec<u32> {
+    let entry = |v: u32| index.entry_offset(NodeId::new(v)).get();
+    let nodes = index.nodes();
+    let (mut starts, mut end, mut from) = (vec![0], 0, 0);
+    while end < nodes {
+        end = part(index, end..nodes).end;
+        if end == nodes || entry(end) - from >= block_entries {
+            starts.push(end);
+            from = entry(end);
         }
     }
-    runs
+    starts
 }
 
 impl<R: ByteSource + Sync> Items<u32> for Reversed<'_, R> {
     fn blocks(&self) -> usize {
-        self.runs.len() - 1
+        self.starts.len() - 1
     }
 
     fn items(&self, block: usize, mut f: impl FnMut(u32, u32)) -> Result<BlockCounts, BuildError> {
@@ -457,7 +469,7 @@ impl<R: ByteSource + Sync> Items<u32> for Reversed<'_, R> {
 
 impl<R: ByteSource + Sync, const N: usize> Items<Copied<N>> for Reversed<'_, R> {
     fn blocks(&self) -> usize {
-        self.runs.len() - 1
+        self.starts.len() - 1
     }
 
     fn held(&self) -> u64 {
@@ -495,16 +507,12 @@ impl<R: ByteSource + Sync, const N: usize> Items<Copied<N>> for Reversed<'_, R> 
     }
 }
 
-/// The index of the out-adjacency that `writer` holds, held in `held`, and its data
-/// section.
+/// The index of the out-adjacency that `writer` holds, and its data section.
 fn out_adjacency<K: ByteSink>(
     writer: &Writer<K>,
-    held: &mut Reservation,
+    memory: &Memory,
 ) -> Result<(AdjacencyIndex, Entry), BuildError> {
-    let bytes = read_section(writer.sink(), writer.get(OUT_INDEX), OUT_INDEX, held)?;
-    let index = AdjacencyIndex::parse(&bytes)?;
-    drop(bytes);
-    held.try_resize(widen(index.heap_bytes()))?;
+    let index = open_index(writer.sink(), writer.get(OUT_INDEX), OUT_INDEX, memory)?;
     let data = writer
         .get(OUT_DATA)
         .ok_or_else(|| ContainerError::NoSuchSection(OUT_DATA.into()))?
@@ -527,8 +535,7 @@ pub(super) fn count_in_lists<K: ByteSink + Sync, Sc: Scratch>(
     cx: &Context<'_, Sc>,
 ) -> Result<InLists, BuildError> {
     let memory = cx.memory;
-    let mut held = Reservation::empty(memory, "out-adjacency", MemoryKind::Anonymous);
-    let (index, data) = out_adjacency(writer, &mut held)?;
+    let (index, data) = out_adjacency(writer, memory)?;
     let mut counter = InListsCounter::new(memory, index.nodes())?;
     let lists = Reversed::new(
         &index,
@@ -555,10 +562,7 @@ pub(super) fn transpose_into<K: ByteSink + Send + Sync, Sc: Scratch>(
 ) -> Result<(Transposed, InLists), BuildError> {
     let memory = cx.memory;
     let mut held = Reservation::empty(memory, "out-adjacency", MemoryKind::Anonymous);
-    // The index is parsed from its bytes read whole (`read_section`).
-    let parsing = writer.get(OUT_INDEX).map_or(0, |e| e.len.saturating_mul(3));
-    let (index, data) =
-        par::with_threads(cx.resources.threads, || out_adjacency(writer, &mut held))??;
+    let (index, data) = par::with_threads(cx.resources.threads, || out_adjacency(writer, memory))??;
     let events = if index.has_events() {
         Some(read_section(
             writer.sink(),
@@ -586,11 +590,12 @@ pub(super) fn transpose_into<K: ByteSink + Send + Sync, Sc: Scratch>(
         data_bytes: index.data_bytes(),
         max_degree: index.degrees(0..index.nodes()).max().unwrap_or(0),
     };
+    let index_held = index.heap_bytes();
     let out = Source {
         index,
         events,
         data,
-        reading: (parsing.max(held.bytes()), held.bytes()),
+        reading: index_held + held.bytes(),
         held,
     };
     // An item carries as many values as there are columns (at most four, § 6).
@@ -608,13 +613,15 @@ pub(super) fn transpose_into<K: ByteSink + Send + Sync, Sc: Scratch>(
 }
 
 /// What the transposition reads of the out-adjacency until its items are in their
-/// buckets, held in `held`, and what reading it held, while the index was parsed and after.
+/// buckets.
 struct Source {
     index: AdjacencyIndex,
     /// The `.events` section.
-    events: Option<Vec<u8, &'static (dyn Allocator + Sync)>>,
+    events: Option<Buf<u8>>,
     data: Entry,
-    reading: (u64, u64),
+    /// What the index and the `.events` section hold.
+    reading: u64,
+    /// Holds the `.events` section, and the columns once they are open.
     held: Reservation,
 }
 
@@ -679,7 +686,7 @@ where
             .map(|&layout| digest_bytes(layout))
             .max()
             .unwrap_or(0);
-        let own = out.held.bytes() + Items::<u32>::held(&lists) + counts.bytes();
+        let own = out.reading + Items::<u32>::held(&lists) + counts.bytes();
         let cut = Transposition {
             lengths: counts.lengths(),
             counts: counts.bytes(),
@@ -709,12 +716,11 @@ where
         if resources != read_on {
             (sets, sizing) = cut.filling(resources.threads.get(), resources.ledger)?;
         }
-        let planned = cut.reading.1 + cut.columns.1;
+        let planned = out.held.bytes() + cut.columns.1;
         // The columns are opened beside what the items' pass holds (the filling stage),
         // not beside the counting pass's blocks and the counts.
         lists.keep(sets);
-        let layout = laid_out(&counts, sizing, memory)?;
-        drop(counts);
+        let layout = laid_out(counts, sizing, memory)?;
         let stored = multiplicities.map_or(entries, AdjacencyEvents::events);
         lists.columns = columns
             .iter()
@@ -727,7 +733,7 @@ where
         );
         let cx = &Context { resources, ..*cx };
         let filled = par::with_threads(resources.threads, || {
-            fill_cut::<T, _, _>(&lists, layout, nodes, (pass, 0), cx)
+            fill_cut::<T, _, _>(&lists, layout, (pass, 0), cx)
         })??;
         (filled, stored)
     };
@@ -816,14 +822,14 @@ pub struct Transposition<'a> {
     /// Blocks of out-lists, and what one in flight holds.
     blocks: usize,
     block: u64,
-    /// What the read of the out-adjacency holds while its index is parsed, and after.
-    reading: (u64, u64),
+    /// What the index and the `.events` section of the out-adjacency hold.
+    reading: u64,
     /// The columns stored beside the lists, and what they hold once opened.
     columns: (usize, u64),
     events: bool,
     sizes: InSizes,
     rounding: Rounding,
-    /// The out-adjacency's entries, record bytes and stored events, for the pass of the
+    /// The out-adjacency's entries, data bytes and stored events, for the pass of the
     /// graph identity over it (`identity::pass_bytes`), and its longest lists, longest
     /// first, one per thread of any plan ([`LONGEST`]).
     identity: (u64, u64, Option<u64>),
@@ -859,52 +865,37 @@ const SPILLS: &str = "spill buffers";
 const LISTS: &str = "list buffers";
 const SEALING: &str = "graph identity";
 
-/// The most bytes of the index section of `nodes` lists with `entries` entries and
-/// `records` bytes of records, and of the index parsed from it
-/// (`AdjacencyIndex::heap_bytes`): half of [`index_bytes_bound`], which counts both, but
-/// for the select samples, which only the parsed index has, and a byte for each block,
-/// which only the section has.
-fn index_bytes(nodes: u32, entries: u64, records: u64) -> (u64, u64) {
-    let samples = 2 * (u64::from(nodes) / 64 + 1) * widen(size_of::<usize>());
-    let blocks = entries / (BLOCK_ENTRIES / 2) + u64::from(nodes) / widen(BLOCK_NODES) + 2;
-    let bound = index_bytes_bound(nodes.into(), entries, records).unwrap_or(u64::MAX);
-    let half = (bound - samples) / 2 + 64;
-    (half + blocks.min(nodes.into()), half + samples)
-}
-
 impl<'a> Transposition<'a> {
     /// The transposition that follows `out`, planned before the out-adjacency is written:
-    /// where every event is kept, its entries, events and records at the most that the out
+    /// where every event is kept, its entries, events and bytes at the most that the out
     /// pass's items leave, so that it holds no more once it is counted; else at the least,
     /// so that nothing is refused that would fit.
     pub(super) fn ahead(out: OutPass<'a>) -> Self {
         let nodes = u64::from(out.nodes);
         let events = out.events;
-        // An entry's record takes a byte at least, and a control byte for four of them.
-        let least = |entries: u64| entries + entries.div_ceil(4);
-        let records = if events {
-            record_bound(out.items) + nodes
+        // At the least an entry takes a byte, and no list is long.
+        let (data, index) = if events {
+            let index = index_bytes_bound(nodes, out.items);
+            (list_bytes_bound(out.items), index)
         } else {
-            least(out.items)
+            (out.items, index_bytes_bound(nodes, 0))
         };
-        let (section, index) = index_bytes(out.nodes, out.items, records);
         let events_section = if events {
             events_section_bytes(out.items, out.items).unwrap_or(u64::MAX / 4)
         } else {
             0
         };
-        // A block of the index: at most `BLOCK_ENTRIES` entries, or one list, in at most
-        // `BLOCK_NODES` lists, whose records take at most a byte per list beyond their
-        // bound; and at the least the mean of the most blocks there are.
+        // The largest part of the lists read at a time (`part`), at the most, or at the least
+        // the mean of the most parts there are.
         let list = out.longest.first().map_or(0, |&list| list.min(nodes));
         let (entries, lists, read) = if events {
-            let entries = out.items.min(BLOCK_ENTRIES.max(list));
-            let lists = nodes.min(widen(BLOCK_NODES));
-            (entries, lists, record_bound(entries) + lists)
+            let entries = out.items.min(BATCH_ENTRIES.max(list));
+            let lists = nodes.min(BATCH_NODES.into());
+            (entries, lists, window_bytes_bound(entries))
         } else {
-            let blocks = 2 * out.items / BLOCK_ENTRIES + nodes / widen(BLOCK_NODES) + 1;
-            let entries = (out.items / blocks).max(list);
-            (entries, nodes / blocks, least(entries))
+            let parts = 2 * out.items / BATCH_ENTRIES + nodes / u64::from(BATCH_NODES) + 1;
+            let entries = (out.items / parts).max(list);
+            (entries, nodes / parts, entries)
         };
         let columns = out.columns.columns();
         let blocks = out.items / out.tuning.transpose_block + 1;
@@ -914,16 +905,13 @@ impl<'a> Transposition<'a> {
             nodes: out.nodes,
             blocks: usize::try_from(blocks).unwrap_or(usize::MAX),
             block: block_bytes(entries, lists, read, widen(columns), out.rounding),
-            // Each section is read into three times its bytes (`read_section`).
-            reading: (
-                (3 * section).max(index + 3 * events_section),
-                index + 3 * events_section,
-            ),
+            // The section is read into three times its bytes (`read_section`).
+            reading: index + 3 * events_section,
             columns: (columns, 3 * out.columns.all()),
             events,
             sizes: InSizes::with(columns, events, &out.tuning),
             rounding: out.rounding,
-            identity: (out.items, records, events.then_some(out.items)),
+            identity: (out.items, data, events.then_some(out.items)),
             longest: out.longest,
             digest: out.columns.digest(),
             held: out.held,
@@ -952,37 +940,39 @@ impl<'a> Transposition<'a> {
     /// a ledger of `ledger` bytes, beside the item counts ([`Reversed::new`]).
     fn counting(&self, threads: usize, ledger: u64) -> usize {
         let counts = ItemCounts::bytes_for(u64::from(self.nodes), Ends::None);
-        let room = ledger.saturating_sub(self.held + self.reading.1 + counts);
+        let room = ledger.saturating_sub(self.held + self.reading + counts);
         sets(threads, self.blocks, room, self.block)
     }
 
     /// What the ledger of `ledger` bytes has free for the items once the counts are given
     /// back, with the columns open and `sets` blocks of out-lists in flight.
     fn room(&self, ledger: u64, sets: usize) -> u64 {
-        let held = self.held + self.reading.1 + self.columns.1;
+        let held = self.held + self.reading + self.columns.1;
         ledger.saturating_sub(held + self.block * widen(sets))
     }
 
     /// The cut of the items on `threads` threads within a ledger of `ledger` bytes, with
     /// `sets` blocks of out-lists in flight.
     fn sizing(&self, threads: usize, ledger: u64, sets: usize) -> Result<Sizing, BuildError> {
-        let reading = self
-            .room(ledger, sets)
-            .saturating_sub(INDEX_BYTES * u64::from(self.nodes));
+        let (entries, _, events) = self.identity;
+        let most = events.unwrap_or(entries);
+        let room = self.room(ledger, sets);
         let work = CutMemory {
-            reading,
+            reading: room.saturating_sub(index_room(self.nodes, most, self.rounding)),
             // The out-adjacency and its blocks in flight are given back before the lists
             // are finished.
-            after: reading + self.block * widen(sets) + self.reading.1 + self.columns.1,
+            after: room.saturating_sub(index_bytes(self.nodes.into(), most))
+                + self.block * widen(sets)
+                + self.reading
+                + self.columns.1,
             batches: widen(threads) * self.sizes.batch,
             lists: list_buffers(self.columns.0),
             identity: None,
             rounding: self.rounding,
         };
-        let (entries, _, events) = self.identity;
         let uncut = Uncut {
             nodes: self.nodes,
-            most: events.unwrap_or(entries),
+            most,
             blocks: self.blocks,
             events: self.events,
             costs: self.sizes.costs,
@@ -1031,11 +1021,12 @@ impl<'a> Transposition<'a> {
         let (sets, cut) = self.holders(threads, ledger);
         let held = BuildNeed::exact(HELD, self.held);
         let [in_files, in_all] = spilled(self.scratch_in_memory, cut);
-        let read = self.reading.1 + self.columns.1;
-        let index = BuildNeed::exact(INDEX, INDEX_BYTES * u64::from(self.nodes));
+        let read = self.reading + self.columns.1;
         let directory = BuildNeed::exact(DIRECTORY, cut.directory);
         let in_flight = |sets: usize| BuildNeed::exact(IN_FLIGHT, self.block * widen(sets));
         let (entries, data_bytes, events) = self.identity;
+        let most = events.unwrap_or(entries);
+        let index = |bytes| BuildNeed::exact(INDEX, bytes);
         let longest = &self.longest[..threads.min(self.longest.len())];
         let identity = identity::pass_bytes(
             u64::from(self.nodes),
@@ -1061,15 +1052,10 @@ impl<'a> Transposition<'a> {
         BuildNeeds {
             stages: vec![
                 stage(
-                    "reading",
-                    vec![held, BuildNeed::exact(OUT, self.reading.0)],
-                    0,
-                ),
-                stage(
                     "counting",
                     vec![
                         held,
-                        BuildNeed::exact(OUT, self.reading.1),
+                        BuildNeed::exact(OUT, self.reading),
                         in_flight(self.counting(threads, ledger)),
                         BuildNeed::exact(COUNTS, self.counts),
                     ],
@@ -1082,7 +1068,7 @@ impl<'a> Transposition<'a> {
                             held,
                             BuildNeed::exact(OUT, read),
                             in_flight(sets),
-                            index,
+                            index(index_room(self.nodes, most, self.rounding)),
                             directory,
                             BuildNeed::exact(SPILLS, cut.spill),
                             BuildNeed::exact(ITEMS, cut.items),
@@ -1096,7 +1082,7 @@ impl<'a> Transposition<'a> {
                     with(
                         vec![
                             held,
-                            index,
+                            index(index_bytes(self.nodes.into(), most)),
                             directory,
                             BuildNeed::exact(LISTS, cut.lists),
                             BuildNeed::exact(FINISHING, cut.finishing),
@@ -1209,47 +1195,11 @@ mod tests {
     use std::collections::BTreeMap;
 
     use everygraph_core::{InsufficientBudget, MemorySource, ReadError, WriteError};
-    use everygraph_format::adjacency::IndexBuilder;
 
     use super::*;
     use crate::build::{BuildOptions, Cut, MappedRows, build};
     use crate::ids::MemoryScratch;
     use crate::text::{TextOptions, TextReader};
-
-    /// The index of lists written, and the one parsed from it, take no more than
-    /// [`index_bytes`] says of their numbers, and no less than half: no list with an entry,
-    /// lists of one length, one long list among empty ones, and many blocks.
-    #[test]
-    fn an_index_takes_no_more_than_its_bound() {
-        type Degrees = fn(u32) -> u32;
-        let shapes: [(u32, Degrees); 7] = [
-            (1, |_| 0),
-            (1, |_| 1),
-            (100_000, |_| 0),
-            (100_000, |_| 7),
-            (100_000, |v| if v == 50_000 { 3_000_000 } else { 0 }),
-            (3_000, |_| 40_000),
-            (400_000, |v| v % 61),
-        ];
-        for (nodes, degree) in shapes {
-            for bytes_per_entry in [1, 4] {
-                let mut builder = IndexBuilder::new(&Memory::unlimited(), nodes).unwrap();
-                for d in (0..nodes).map(degree) {
-                    let entries = u64::from(d);
-                    let record = entries.div_ceil(4) + bytes_per_entry * entries;
-                    builder.push(d, record).unwrap();
-                }
-                let (entries, records) = (builder.entries(), builder.data_bytes());
-                let written = builder.finish(false).unwrap();
-                let parsed = AdjacencyIndex::parse(&written).unwrap();
-                let (section, heap) = index_bytes(nodes, entries, records);
-                let (len, held) = (widen(written.len()), widen(parsed.heap_bytes()));
-                let what = format!("{nodes} nodes, {entries} entries, {records} bytes");
-                assert!(len <= section && held <= heap, "{what}: {len}, {held}");
-                assert!(section <= 2 * len + 256 && heap <= 2 * held + 256, "{what}");
-            }
-        }
-    }
 
     /// A graph file that lends no slice, as a file on disk.
     struct OnDisk(MemorySource<Vec<u8>>);

@@ -67,6 +67,7 @@ use everygraph_format::identity;
 use crate::ids::{self, Buf, Dictionary, IdOrder, KeyKind, Scratch, build_dictionary};
 use crate::text::{OnInvalid, Remarks, TextReader};
 
+use check::open_index;
 pub(crate) use check::read_section;
 pub use check::{Checked, check};
 use columns::{FromRow, Layouts, Out, Tagged};

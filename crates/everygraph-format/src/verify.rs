@@ -46,10 +46,10 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_core::le::u64_at;
-use everygraph_core::{ByteSource, Memory, MemoryKind, ReadError, Reservation, par};
+use everygraph_core::{ByteSource, Memory, MemoryKind, ReadError, Reservation, par, widen};
 
 use crate::adjacency::lines::{
-    AdjacencyIndex, AdjacencyStats, DegreeProfile, IndexError, MAX_SECTION_BYTES,
+    AdjacencyIndex, AdjacencyStats, DegreeProfile, IndexError, MAX_SECTION_BYTES, STATS_HEAP_BYTES,
 };
 use crate::adjacency::{AdjacencyEvents, FormatError};
 use crate::columns::ColumnError;
@@ -771,8 +771,17 @@ fn check_stats<S: ByteSource>(
             "{name}: a record this reader does not know, which readers ignore"
         ));
     };
-    if entry.len > everygraph_core::widen(MAX_SECTION_BYTES) {
+    if entry.len > widen(MAX_SECTION_BYTES) {
         unknown(report);
+        return Ok(());
+    }
+    // The section and the counts, and the counts that it holds beside them.
+    let heap = STATS_HEAP_BYTES + DegreeProfile::heap_bytes_for(index.nodes());
+    let mut held = Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
+    if held.try_grow(widen(heap)).is_err() {
+        report.unchecked.push(format!(
+            "{name}: its counts (not enough memory to count them)"
+        ));
         return Ok(());
     }
     let mut bytes = vec![0; small(entry.len)];

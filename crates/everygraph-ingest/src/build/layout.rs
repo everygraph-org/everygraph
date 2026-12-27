@@ -12,7 +12,8 @@ use everygraph_core::{
     InsufficientBudget, Memory, MemoryError, MemoryKind, NodeArray, Reservation, Rounding, index,
     usize_of, widen,
 };
-use everygraph_format::adjacency::{events_section_bytes, index_bytes_bound, record_bound};
+use everygraph_format::adjacency::events_section_bytes;
+use everygraph_format::adjacency::lines::{ListWriter, index_bytes_bound, list_bytes_bound};
 use everygraph_format::identity;
 
 use super::columns::Item;
@@ -20,6 +21,7 @@ use super::fill::CHUNK_HEADER;
 use super::fill::{SPILL_BUFFER, SPILL_BUFFERS, record};
 use super::finish::ROUND_ENTRY;
 use super::needs::DIRECTORY;
+use super::rows::{Ends, ItemCounts};
 use super::{BuildError, Regime, SLACK_SHIFT, Tuning};
 
 /// Bytes per item, which depend on what an item carries.
@@ -28,7 +30,7 @@ pub(super) struct Costs {
     /// While its bucket waits: the item and its source local to the bucket (`u16`), in
     /// memory or in a spill record.
     pub(super) item: u64,
-    /// While its bucket is finished: the item sorted, the record bytes (at most 4), the
+    /// While its bucket is finished: the item sorted, its bytes in the data (at most 4), the
     /// multiplicity when events are kept (`u32`), and a `u64` per stored column.
     pub(super) finish: u64,
     /// While the lists are written: the values of its stored columns.
@@ -55,22 +57,42 @@ const TABLE_LIMIT: u64 = 1 << 28;
 /// bucket directory stays small next to the items.
 const MIN_BUCKET_ITEMS: u64 = 1 << 12;
 
+/// The most that the bytes of a bucket are rounded up by: a line of the index, a count more
+/// than its nodes, twice, and a control byte.
+const ROUNDED: u64 = 128;
+
 /// Bytes a bucket needs while it is finished: [`Costs::finish`] per item, the control
-/// bytes of the records (`⌈d/4⌉` per list), per node two counts, a degree and a record
-/// length, and its entry in the lists of its round.
+/// bytes of the long lists, two counts per node, its part of the index, and its entry in the
+/// lists of its round. Several buckets need no more together than one of all their items and
+/// nodes, with an empty one for each.
 pub(super) fn finish_bytes(items: u64, nodes: u64, costs: Costs) -> u64 {
-    items * costs.finish + items.div_ceil(4) + nodes * (4 + 4 + 4 + 8 + 1) + 64 + ROUND_ENTRY
+    let control = list_bytes_bound(items) - 4 * items;
+    let index = index_bytes(nodes, items);
+    items * costs.finish + control + nodes * (4 + 4) + index + ROUNDED + ROUND_ENTRY
+}
+
+/// What the index of `nodes` lists of at most `items` items holds while it is made.
+pub(super) fn index_bytes(nodes: u64, items: u64) -> u64 {
+    ListWriter::bytes_for(u32::try_from(nodes).unwrap_or(u32::MAX), items)
+}
+
+/// What is kept free for the index while the items are sent to their buckets: no less than
+/// the counts of those items, in whose place it comes, since the bucket directory is made
+/// while they are held.
+pub(super) fn index_room(nodes: u32, items: u64, rounding: Rounding) -> u64 {
+    let counts = ItemCounts::bytes_for(nodes.into(), Ends::None);
+    index_bytes(nodes.into(), items).max(counts + rounding.most(1))
 }
 
 /// The memory of the cut: what is free when it is made, and what it keeps.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CutMemory {
     /// Free while the items are read and sent to their buckets, once the item counts are
-    /// given back.
+    /// given back, beside the index ([`index_room`]).
     pub(super) reading: u64,
-    /// Free after the reads, when the blocks they hold are given back: the rounds loaded
-    /// from spill files, the index, the `.events` section, the graph identity and a column
-    /// digest.
+    /// Free after the reads, when the blocks they hold are given back, beside the index being
+    /// made ([`index_bytes`]): the rounds loaded from spill files, the whole index, the
+    /// `.events` section, the graph identity and a column digest.
     pub(super) after: u64,
     /// Each thread's batch of spilled items, held while the items are read when a round
     /// spills.
@@ -312,6 +334,13 @@ impl Bucket {
     fn spilled_bytes(self, costs: Costs) -> u64 {
         costs.item * self.items + self.finish_bytes(costs)
     }
+
+    /// The least that buckets of its items and nodes take to load and finish: which of the
+    /// lists are long is not known.
+    fn least_spilled_bytes(self, costs: Costs) -> u64 {
+        let long = index_bytes(self.nodes, self.items) - index_bytes(self.nodes, 0);
+        self.spilled_bytes(costs) - long - ROUNDED
+    }
 }
 
 /// Rounds of consecutive buckets: each holds as many as its limit does, and one at least.
@@ -418,10 +447,10 @@ impl Lists {
                 let nodes = u64::from(items.nodes);
                 let buckets = limits.buckets(items.nodes, total).max(1);
                 let mean = Bucket::whole(total / buckets, nodes / buckets);
-                let bytes = Bucket::whole(total, nodes).spilled_bytes(costs);
+                let bytes = Bucket::whole(total, nodes).least_spilled_bytes(costs);
                 (
                     total,
-                    mean.spilled_bytes(costs),
+                    mean.least_spilled_bytes(costs),
                     bytes.div_ceil(after.max(1)),
                 )
             }
@@ -559,10 +588,8 @@ impl Sizing {
             }));
         }
         // After the lists: the index, then the `.events` section built in memory and
-        // copied once. Entries and events are at most the items; records at most
-        // `⌈d/4⌉ + 4d` bytes per list.
-        let records = record_bound(total) + u64::from(nodes);
-        let index = index_bytes_bound(u64::from(nodes), total, records).unwrap_or(u64::MAX);
+        // copied once. Entries and events are at most the items.
+        let index = index_bytes_bound(u64::from(nodes), total);
         let events_section = if events {
             events_section_bytes(total, total).map_or(u64::MAX, |b| b.saturating_mul(2))
         } else {
@@ -573,7 +600,7 @@ impl Sizing {
             identity::pass_bytes(
                 u64::from(nodes),
                 total,
-                records,
+                list_bytes_bound(total),
                 events.then_some(total),
                 &lists.longest,
                 work.rounding,
@@ -581,8 +608,8 @@ impl Sizing {
         } else {
             0
         };
-        // The identity pass reads each part of the index and the whole `.events` section
-        // into one buffer when the sink is not mapped: only wasm32 limits one.
+        // The identity pass reads the index, and the `.events` section when the sink is not
+        // mapped, each into one buffer: only wasm32 limits one.
         if counted && index.max(events_section / 2) > identity::MAX_READ {
             return Err(BuildError::TooLarge(
                 "an index or .events section larger than one buffer of this target",
@@ -675,6 +702,11 @@ impl Sizing {
     /// What each item costs.
     pub(super) fn costs(&self) -> Costs {
         self.items.costs
+    }
+
+    /// The nodes, and the most items there are.
+    pub(super) fn lists(&self) -> (u32, u64) {
+        (self.items.nodes, self.items.most)
     }
 
     /// What the cut holds beside what the build held before it.

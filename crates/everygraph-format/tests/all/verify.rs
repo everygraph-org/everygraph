@@ -15,7 +15,8 @@ use std::sync::Arc;
 use everygraph_core::{Budget, ByteSource, Memory, MemorySource, ReadError, par};
 use everygraph_format::adjacency::encode_events;
 use everygraph_format::adjacency::lines::{
-    AdjacencyStats, DegreeProfile, InListsCounter, ListCounts, MAX_SECTION_BYTES, encode,
+    AdjacencyStats, DegreeProfile, InListsCounter, ListCounts, MAX_SECTION_BYTES, STATS_HEAP_BYTES,
+    encode,
 };
 use everygraph_format::container::{Container, Kind, MAX_TOC_BYTES, Provenance, Writer};
 use everygraph_format::verify::{Depth, Problem, Report, verify};
@@ -1194,6 +1195,28 @@ fn every_count_of_a_stats_section_is_counted_again() {
             report.unchecked
         );
     }
+}
+
+/// The section and the two counts of the lists are held in the budget: where they do not
+/// fit, the section is unchecked, and named.
+#[test]
+fn the_counts_of_the_lists_are_reserved_and_fit_the_budget() {
+    let file = MemorySource::new(with_stats(|_| {}));
+    let within = |limit| {
+        let budget = Arc::new(Budget::new(limit));
+        verify(&file, Depth::Deep, &Memory::from(budget)).unwrap()
+    };
+    let report = within(STATS_HEAP_BYTES as u64);
+    assert!(report.is_intact(), "{report:?}");
+    assert_eq!(
+        report.unchecked,
+        ["adjacency.out.stats: its counts (not enough memory to count them)"]
+    );
+    let report = within(2 * STATS_HEAP_BYTES as u64);
+    assert!(
+        report.is_intact() && report.unchecked.is_empty(),
+        "{report:?}"
+    );
 }
 
 /// A record left beside index and data sections it was not counted from, of the same

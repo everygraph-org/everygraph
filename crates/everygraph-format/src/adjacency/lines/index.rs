@@ -390,7 +390,6 @@ impl Header {
 
 /// Why [`AdjacencyIndex::open`] gave no index.
 #[derive(Debug)]
-#[non_exhaustive]
 pub enum IndexError {
     /// The source failed.
     Read(ReadError),

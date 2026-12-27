@@ -628,7 +628,7 @@ mod tests {
     use std::sync::Arc;
 
     use everygraph_core::{Budget, MemorySource};
-    use everygraph_format::adjacency::encode;
+    use everygraph_format::adjacency::lines::encode;
     use everygraph_format::columns::write_column;
     use everygraph_format::container::Kind;
     use everygraph_format::identity::compute;
@@ -640,8 +640,9 @@ mod tests {
     fn the_digest_of_a_column_holds_what_the_plan_counts() {
         let graph = encode(&[0, 0], &[]).unwrap();
         let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
+        let index = graph.index.as_bytes();
         for (name, kind, bytes) in [
-            ("adjacency.out.index", Kind::ADJACENCY_INDEX, &graph.index),
+            ("adjacency.out.index", Kind::ADJACENCY_INDEX, index),
             ("adjacency.out.data", Kind::ADJACENCY_DATA, &graph.data),
         ] {
             w.add_section(name, kind, bytes, None).unwrap();
