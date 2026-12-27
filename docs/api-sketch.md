@@ -1051,11 +1051,11 @@ these are the names § 2.5 left open:
   threads and used from several at once.
 - A call that computes releases the interpreter lock while the engine works, so other
   Python threads run, and point queries from many threads run in parallel. It takes the
-  lock again only for short moments: to call a `progress` function; at each check for
-  an interrupt, where it asks Python whether a signal has arrived (at the engine's chunk
-  boundaries, by the one rule of `docs/ux-contract.md` C-4: at least every 64 MiB of
-  input or 10⁶ items of work); and to build the object it returns. Python delivers signals to the main thread only, so `Ctrl-C` stops a call
-  made on the main thread; a call on another thread runs to its end.
+  lock again only for short moments: to call a `progress` function; every 100 ms †, to
+  ask Python whether a signal has arrived (`docs/ux-contract.md` C-6); and to build the
+  object it returns. Its plan and its admission, which can wait for a disk, are made
+  without the lock. Python delivers signals to the main thread only, so `Ctrl-C` stops a
+  call made on the main thread; a call on another thread runs to its end.
 - A function passed as `progress` is called on the thread that made the call, with the
   lock held, never concurrently. An exception it raises stops the operation cleanly
   (`docs/ux-contract.md` § 5.2).
@@ -2410,7 +2410,7 @@ Options that mean the same on every command that takes them (§ 2.4 has their me
 | `--limit N`, `--timeout SECONDS` | `limit=`, `timeout=` | `query` |
 | `--window START END` | `g.window(start, end)` | `run`, `query`, `map`, `export` |
 | `--edges EXPRESSION`, `--nodes EXPRESSION` | `g.filter(edges=…, nodes=…)` | `run`, `query`, `map`, `export` |
-| `--progress plain` | `progress=True`: Python prints progress in this form, never redrawn, so it takes no `progress="plain"` | every command that shows progress (`docs/ux-contract.md` S-10) |
+| `--progress plain` | `TERM=dumb` in the environment: Python takes no `progress="plain"` (`design/DECISIONS.md`, 2026-12-27) | every command that shows progress (`docs/ux-contract.md` S-10) |
 | `-h`, `--help`; `--version` | — | everywhere |
 
 Short forms, the same on every command that takes the option, and no others

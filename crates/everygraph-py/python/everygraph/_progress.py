@@ -168,8 +168,9 @@ class Progress:
     def _running(self, phase: str) -> None:
         self.sent[phase] = self.t, self.done[phase]
         self._send(self._event(phase, "running", self.done[phase], None))
-        # On a terminal, its line is drawn over the one before it (G-10).
-        if self.printing and self.long and sys.stderr.isatty():
+        # On a terminal, its line is drawn over the one before it (G-10; S-10).
+        terminal = sys.stderr.isatty() and os.environ.get("TERM") != "dumb"
+        if self.printing and self.long and terminal:
             print(self._reached(phase)[4], end="", file=sys.stderr, flush=True)
             self.drawn = True
 

@@ -172,9 +172,11 @@ class Terminal(io.StringIO):
         return True
 
 
-@pytest.mark.parametrize("terminal", [False, True])
+@pytest.mark.parametrize("terminal", [None, "dumb", "xterm"])
 def test_a_long_operation_shows_its_plan_and_its_progress_and_a_short_one_neither(tmp_path, monkeypatch, terminal):
-    """P-3: one byte of counted work apart, just under and at `B_PLAN`."""
+    """P-3: one byte of counted work apart, just under and at `B_PLAN`. A line is drawn over
+    another only on a terminal that is not `TERM=dumb` (S-10)."""
+    monkeypatch.setenv("TERM", terminal or "xterm")
     path = write_edges(tmp_path / "e.csv", nx.barbell_graph(5, 2).edges())
     g = eg.read(path, out=tmp_path / "e.eg", progress=False)
     plan = g.explain("pagerank").to_dict()
@@ -195,7 +197,7 @@ def test_a_long_operation_shows_its_plan_and_its_progress_and_a_short_one_neithe
     assert "\n  machine   " in long and "\n  needs     " in long
     assert long.endswith(f"  {'pagerank':<13}{'█' * 16}{'9 s':>47}\n"), long
     drawn = long.split("\r")[1:]
-    if not terminal:
+    if terminal != "xterm":
         assert drawn == []
         return
     # The beginning, 4 s of at most four a second, the last count, and what clears it.
