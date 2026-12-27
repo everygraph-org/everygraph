@@ -5,7 +5,6 @@
 //! (`tests/all/crash.rs`) and of `everygraph_io::faults`; here a real sync
 //! would only add minutes.
 
-use std::fs::File;
 use std::io;
 use std::path::Path;
 
@@ -47,7 +46,7 @@ pub struct Quick;
 impl Store for Quick {
     type File = Unsynced;
     type Source = ReadBack;
-    type Lock = File;
+    type Lock = <Disk as Store>::Lock;
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         Disk.create_dir(path)
@@ -57,7 +56,7 @@ impl Store for Quick {
         Disk.owned(path)
     }
 
-    fn lock(&self, path: &Path) -> io::Result<Option<File>> {
+    fn lock(&self, path: &Path) -> io::Result<Option<Self::Lock>> {
         Disk.lock(path)
     }
 
@@ -98,7 +97,7 @@ pub struct InMemory;
 impl Store for InMemory {
     type File = Unsynced;
     type Source = ReadBack;
-    type Lock = File;
+    type Lock = <Disk as Store>::Lock;
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         Quick.create_dir(path)
@@ -108,7 +107,7 @@ impl Store for InMemory {
         Quick.owned(path)
     }
 
-    fn lock(&self, path: &Path) -> io::Result<Option<File>> {
+    fn lock(&self, path: &Path) -> io::Result<Option<Self::Lock>> {
         Quick.lock(path)
     }
 

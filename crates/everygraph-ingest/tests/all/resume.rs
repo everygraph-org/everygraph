@@ -836,7 +836,7 @@ impl everygraph_core::ByteSink for Filling {
 impl Store for FullDisk {
     type File = Filling;
     type Source = everygraph_ingest::native::ReadBack;
-    type Lock = std::fs::File;
+    type Lock = <Quick as Store>::Lock;
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         Quick.create_dir(path)
@@ -846,7 +846,7 @@ impl Store for FullDisk {
         Quick.owned(path)
     }
 
-    fn lock(&self, path: &Path) -> io::Result<Option<std::fs::File>> {
+    fn lock(&self, path: &Path) -> io::Result<Option<Self::Lock>> {
         Quick.lock(path)
     }
 
@@ -999,7 +999,7 @@ struct Foreign;
 impl Store for Foreign {
     type File = Unsynced;
     type Source = everygraph_ingest::native::ReadBack;
-    type Lock = std::fs::File;
+    type Lock = <Quick as Store>::Lock;
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         Quick.create_dir(path)
@@ -1009,7 +1009,7 @@ impl Store for Foreign {
         false
     }
 
-    fn lock(&self, path: &Path) -> io::Result<Option<std::fs::File>> {
+    fn lock(&self, path: &Path) -> io::Result<Option<Self::Lock>> {
         Quick.lock(path)
     }
 

@@ -47,7 +47,7 @@ use hash::graph_hash;
 use manifest::{report_json, report_of, usable};
 use serde_json::{Map, Value, json};
 pub use stale::{StaleScratch, others};
-pub use store::{Disk, ReadBack, Store};
+pub use store::{Disk, Locked, ReadBack, Store};
 use xxhash_rust::xxh3::Xxh3;
 
 use super::{JobScratch, WriteError, io_error};
