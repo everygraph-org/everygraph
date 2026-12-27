@@ -44,7 +44,7 @@ $ echo $?
 
 ```console
 $ everygraph run kcore g.eg --out core.csv
-ok core.csv | 42 B | 8 rows | <time>
+ok core.csv | 42 B | 8 rows | <time> | also kept in g.eg
 $ echo $?
 0
 ```
@@ -96,6 +96,7 @@ $ echo $?
 $ everygraph export g.eg --out edges.csv --topology-only
 The output is not anonymized: structure alone can identify people.
 ok edges.csv | 38 B | 6 edges | <time>
+  next: everygraph ingest edges.csv --undirected
 $ echo $?
 0
 ```

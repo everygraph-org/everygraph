@@ -158,6 +158,7 @@ pub(crate) fn made_text(
         notes,
         merged,
         file,
+        ..MadeReport::default()
     };
     python(&[Event::Made(&made)])
 }

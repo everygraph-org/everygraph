@@ -37,7 +37,7 @@ use crate::failure::{self, Failure};
 use crate::machine::{self, Machine, RanOn};
 use crate::output;
 use crate::plan::{IngestPlan, request};
-use crate::progress::Lines;
+use crate::progress::{self, Lines};
 use crate::render::{Style, WIDTH, age, counted, size, wrap};
 use crate::stop::{self, Reason};
 
@@ -691,9 +691,7 @@ fn result_block(
     style: Style,
 ) {
     let made = MadeReport {
-        name: output
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+        name: progress::file_name(output),
         facts: vec![
             size(bytes),
             counted(report.nodes, "node", "nodes"),
@@ -704,6 +702,7 @@ fn result_block(
         notes,
         merged: report.merged,
         file: Some(output.display().to_string()),
+        ..MadeReport::default()
     };
     let text = render(&[Event::Made(&made)], Surface::Command, style, WIDTH);
     let _ = write!(io::stderr(), "\n{text}");

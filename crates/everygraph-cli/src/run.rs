@@ -27,7 +27,7 @@ use everygraph_host::budget;
 use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
 use everygraph_host::message;
-use everygraph_host::render::{Event, Surface};
+use everygraph_host::render::{Event, MadeReport, Surface};
 use everygraph_host::{DataParts, GraphFile, PartsError, PlanError};
 use everygraph_ingest::graph::OpenError;
 use everygraph_ingest::ids::{DictionaryError, Key, KeyKind};
@@ -498,7 +498,13 @@ fn carry_out(
         let rows = counted(nodes_written, "row", "rows");
         lines.done("writing", &rows);
         if !common.json {
-            progress::made(out, &[size(bytes), rows], started.elapsed().as_secs_f64());
+            let made = MadeReport {
+                facts: vec![size(bytes), rows],
+                seconds: started.elapsed().as_secs_f64(),
+                kept_in: kept.then(|| progress::file_name(&args.graph)),
+                ..MadeReport::default()
+            };
+            progress::made(out, made);
         }
     }
     if let Some(reason) = at.advance(Stage::Print) {
@@ -1045,9 +1051,7 @@ fn footer(graph: &Path, op: &Call, shown: &Shown<'_>, nodes: u32, cached: bool, 
     if let Some(column) = op.args().column() {
         text.push_str(&format!("{dot}{}", weighted_by(column)));
     }
-    let file = graph
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let file = progress::file_name(graph);
     if !stored {
         text.push_str(&format!(
             "{dot}not kept in {file}: the next call computes it again"

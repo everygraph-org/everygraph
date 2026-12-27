@@ -391,6 +391,8 @@ fn every_rendering_keeps_its_rules() {
         ],
         merged: 3,
         file: Some("transfers.eg".to_owned()),
+        kept_in: Some("payments.eg".to_owned()),
+        read_again: Some("everygraph ingest transfers.csv --undirected".to_owned()),
     };
     let documents: Vec<_> = messages().iter().map(message::Message::document).collect();
     let ways = [Way::phrase("restore a copy of the file to get it back", "")];

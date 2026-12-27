@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What a command does with its outputs (`docs/ux-contract.md` § 2.1, § 6.1, § 6.2): it
-//! never writes over the file that it reads, it says when standard output cannot be
-//! written, and it says when a result did not converge.
+//! never writes over the file that it reads, and it says when standard output cannot be
+//! written, when a result did not converge, and which file keeps it.
 
 #![forbid(unsafe_code)]
 
@@ -360,4 +360,41 @@ fn a_run_of_a_given_number_of_iterations_does_not_warn() {
     let info = stdout(&ok(&dir, &["info", "g.eg"]));
     assert!(info.contains("7 iterations, as asked"), "{info}");
     assert!(!(kept + &info).contains("converged"));
+}
+
+/// The last line of a run with `--out` says that the graph's file holds the result too: when
+/// it was calculated now and when it was read from there, and not when the file cannot be
+/// written or the operation keeps none. The help of `run` says it before the options.
+#[test]
+fn a_run_says_that_the_file_of_the_graph_keeps_its_result() {
+    let dir = graph("kept-in");
+    let kept = |args: &str| {
+        let args = [&["run"], &*args.split(' ').collect::<Vec<_>>()].concat();
+        let said = stderr(&ok(
+            &dir,
+            &[&args[..], &["--out", "r.csv", "--overwrite"]].concat(),
+        ));
+        let last = said.lines().last().unwrap();
+        assert!(last.starts_with("ok r.csv | "), "{said}");
+        last.ends_with(" | also kept in g.eg")
+    };
+    assert!(!kept("bfs g.eg a"));
+    assert!(kept("pagerank g.eg"));
+    assert!(kept("pagerank g.eg"));
+    let mut permissions = fs::metadata(dir.join("g.eg")).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(dir.join("g.eg"), permissions).unwrap();
+    // The administrator writes such a file too.
+    if fs::File::options()
+        .write(true)
+        .open(dir.join("g.eg"))
+        .is_err()
+    {
+        assert!(!kept("components g.eg"));
+        assert!(kept("pagerank g.eg"));
+    }
+    let help = stdout(&ok(&dir, &["run", "--help"]));
+    let (before, _) = help.split_once("\nOptions\n").unwrap();
+    let line = "The result is kept in GRAPH, and the same call reads it from there.\n";
+    assert!(before.contains(line), "{help}");
 }

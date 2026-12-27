@@ -16,8 +16,13 @@ use std::time::Instant;
 
 use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Reservation, widen};
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, Batch, FormatError, SLACK};
+use everygraph_host::render::MadeReport;
+use everygraph_host::text::command;
+use everygraph_ingest::build::PROVENANCE;
 use everygraph_ingest::graph::{Graph, OpenError};
 use everygraph_ingest::ids::DictionaryError;
+use everygraph_ingest::text::{TextOptions, TextReader};
+use everygraph_io::FileSource;
 use everygraph_io::table::{Format, TableError, TableWriter};
 use serde_json::json;
 
@@ -150,11 +155,17 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     lines.done("writing", &counted(rows, "row", "rows"));
 
     let seconds = started.elapsed().as_secs_f64();
-    progress::made(
-        out,
-        &[size(written), counted(rows, "edge", "edges")],
+    let made = MadeReport {
+        facts: vec![size(written), counted(rows, "edge", "edges")],
         seconds,
-    );
+        read_again: match format {
+            Format::Csv => read_again(&graph, out, &memory),
+            // `ingest` reads no file of these yet.
+            Format::Parquet | Format::Arrow | Format::Json => None,
+        },
+        ..MadeReport::default()
+    };
+    progress::made(out, made);
     if common.json {
         let job = native::job_id(&[
             "export",
@@ -175,6 +186,39 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         output::document(&doc).map_err(|failure| failure.written(out))?;
     }
     Ok(0)
+}
+
+/// The command that reads `out`, a text of the edges of `graph`, as the same graph; `None`
+/// when an ingest without options does.
+///
+/// The names `source` and `target` say that the edges have a direction, and an ingest drops
+/// the loops. How the identifiers are read, their first rows say, so the reader is asked; an
+/// option that it might not need is named when it does not answer in `memory`.
+fn read_again<S: everygraph_core::ByteSource + Sync>(
+    graph: &Graph<S>,
+    out: &Path,
+    memory: &Memory,
+) -> Option<String> {
+    let record = graph.container().read_provenance(PROVENANCE).ok()?;
+    let built = |key: &str| record.parameters.get(key).map_or("", String::as_str);
+    let loops = graph.stats(memory).ok().and_then(|s| s.lists);
+    let keeps = built("self_loops") == "keep" && loops.is_none_or(|l| l.loops > 0);
+    let guessed = FileSource::open(out).ok().and_then(|text| {
+        let reader = TextReader::open_within(text, &TextOptions::default(), memory).ok()?;
+        Some(reader.layout().ids.name())
+    });
+    let same = guessed == Some(built("ids"));
+    let ids = format!("--ids {}", built("ids"));
+    let options: Vec<&str> = [
+        (!graph.directed(), "--undirected"),
+        (keeps, "--self-loops keep"),
+        (!same, ids.as_str()),
+    ]
+    .into_iter()
+    .filter_map(|(asked, option)| asked.then_some(option))
+    .collect();
+    let file = out.display().to_string();
+    (!options.is_empty()).then(|| command("ingest", &file, &options))
 }
 
 /// Writes every edge of `adjacency` to `writer`, a table in `format`; returns how many: a

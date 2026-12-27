@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use crate::support::{dir, document, run, stderr};
+use crate::support::{dir, document, run, stderr, stdout};
 
 /// Runs `args`, which succeed, and returns what they printed as a document.
 fn ok(dir: &Path, args: &[&str]) -> serde_json::Value {
@@ -25,6 +25,102 @@ fn edges() -> String {
         let _ = writeln!(text, "9,{}\n{},9", 10 + i, 10 + i / 7);
     }
     text
+}
+
+/// The scores of `graph`, byte for byte.
+fn pagerank(dir: &Path, graph: &str) -> String {
+    let out = format!("pagerank-{graph}.csv");
+    ok(dir, &["run", "pagerank", graph, "--out", &out]);
+    fs::read_to_string(dir.join(out)).unwrap()
+}
+
+/// The identity of the graph in `graph`, as the record of the result kept on it has it.
+fn identity(dir: &Path, graph: &str) -> serde_json::Value {
+    let info = ok(dir, &["info", graph]);
+    let identity = info["results"][0]["parameters"]["graph"].clone();
+    assert!(identity.is_string(), "{info}");
+    identity
+}
+
+/// The command that the last line of an export names is the shortest whose graph is the
+/// exported one: the same identity, and the same calculation that counts the rows of a
+/// pair. A directed graph without loops needs no option, and has no line.
+#[test]
+fn an_export_names_the_command_that_reads_it_as_the_same_graph() {
+    let digits = "1,2\n1,2\n1,2\n2,1\n1,3\n3,4\n";
+    let no_loops: String = edges().replace("4,4\n", "");
+    // Text whose first rows are integers: the export writes the smallest node first.
+    let late: String = (0..20_000)
+        .map(|i| format!("{i},{}\n", i + 1))
+        .collect::<String>()
+        + "x,y\n";
+    let cases = [
+        (edges(), "--directed --self-loops keep", "--self-loops keep"),
+        (
+            edges(),
+            "--undirected --self-loops keep",
+            "--undirected --self-loops keep",
+        ),
+        (
+            no_loops.clone(),
+            "--undirected --self-loops keep",
+            "--undirected",
+        ),
+        (no_loops, "--directed --self-loops keep", ""),
+        (digits.to_owned(), "--directed", ""),
+        (digits.to_owned(), "--undirected", "--undirected"),
+        (digits.to_owned(), "--directed --ids string", "--ids string"),
+        (
+            digits.to_owned(),
+            "--undirected --ids string",
+            "--undirected --ids string",
+        ),
+        ("a,b\nb,c\n".to_owned(), "--directed", ""),
+        ("1,-2\n2,3\n".to_owned(), "--directed", ""),
+        (late, "--directed --ids string", "--ids string"),
+    ];
+    for (i, (text, asked, options)) in cases.iter().enumerate() {
+        let dir = dir("export-next", &i.to_string());
+        fs::write(dir.join("in.csv"), text).unwrap();
+        let ingest = ["ingest", "in.csv", "--out", "g.eg"].into_iter();
+        ok(&dir, &ingest.chain(asked.split(' ')).collect::<Vec<_>>());
+        let out = run(&dir, &["export", "g.eg", "--out", "again.csv"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let said = stderr(&out);
+        let next = said.lines().find_map(|l| l.strip_prefix("  next: "));
+        let command = format!("everygraph ingest again.csv {options}");
+        assert_eq!(
+            next,
+            (!options.is_empty()).then_some(&*command),
+            "{asked}: {said}"
+        );
+        // The summary of an ingest without options says why it has a direction.
+        let plan = run(&dir, &["ingest", "again.csv", "--dry-run"]);
+        let edges = "  edges     directed (from the column names)";
+        assert!(stdout(&plan).contains(edges), "{}", stdout(&plan));
+        let command = next.unwrap_or("everygraph ingest again.csv");
+        ok(&dir, &command.split(' ').skip(1).collect::<Vec<_>>());
+        assert_eq!(
+            pagerank(&dir, "g.eg"),
+            pagerank(&dir, "again.eg"),
+            "{asked}"
+        );
+        assert_eq!(
+            identity(&dir, "g.eg"),
+            identity(&dir, "again.eg"),
+            "{asked}"
+        );
+        // No line for a file that an ingest refuses.
+        for name in ["e.parquet", "e.arrow", "e.json"] {
+            let out = run(&dir, &["export", "g.eg", "--out", name]);
+            assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+            assert!(!stderr(&out).contains("next:"), "{}", stderr(&out));
+            assert_ne!(
+                run(&dir, &["ingest", name, "--out", "e.eg"]).status.code(),
+                Some(0)
+            );
+        }
+    }
 }
 
 /// Ingest, export and ingest again: the same edges, and the same bits of a calculation that

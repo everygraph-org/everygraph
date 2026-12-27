@@ -1945,6 +1945,8 @@ When the last phase finishes, the result block follows after one empty line:
   (`✓ friends.csv · in memory · 68,304 nodes · 999,962 edges · 2 s`). An operation
   that returns a table or an object has no result block: its last phase line is the
   record, and the result follows on its own channel (§ 2.1).
+  A table that `run` writes with `--out` ends its line with `also kept in g.eg` when the
+  graph's file holds the result too.
 - **G-12** `dropped:` follows when rows of the input did not become edges, with the
   exact count of each kind. It is left out when nothing was dropped. The kinds, in
   this order, joined by ` · `: `N invalid rows` (`skip_invalid=True`, key
@@ -1981,6 +1983,8 @@ When the last phase finishes, the result block follows after one empty line:
 - **G-13** At most two hints follow, each a label and something that can be run, the
   runnable part in bold: `next:` on the command line; in Python the hint is a call
   (`reopen later: eg.open("transfers.eg")`). A hint is never a sentence of advice.
+  After an `export` to CSV, `next:` is the shortest command that reads the file as the
+  same graph, and it is left out when an ingest without options does.
 
 ```console
 $ everygraph map transfers.eg

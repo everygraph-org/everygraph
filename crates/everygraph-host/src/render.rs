@@ -271,6 +271,11 @@ pub struct MadeReport {
     pub merged: u64,
     /// The graph file made, which the next line names.
     pub file: Option<String>,
+    /// The name of the graph's file that keeps the result too, said at the end of the line.
+    pub kept_in: Option<String>,
+    /// The command that reads what was made as the graph that it was made from, when one
+    /// without options does not: the next line.
+    pub read_again: Option<String>,
 }
 
 /// What a build left out of its graph, each with its count: `rejected` rows, `self_loops`
@@ -830,6 +835,9 @@ fn made_text(out: &mut String, made: &MadeReport, surface: Surface, style: Style
     for fact in made.facts.iter().chain([&duration(made.seconds)]) {
         let _ = write!(out, "{dot}{fact}");
     }
+    if let Some(file) = &made.kept_in {
+        let _ = write!(out, "{dot}also kept in {file}");
+    }
     out.push('\n');
     if !made.dropped.is_empty() {
         let _ = writeln!(out, "  dropped: {}", made.dropped.join(dot));
@@ -853,5 +861,8 @@ fn made_text(out: &mut String, made: &MadeReport, surface: Surface, style: Style
                 serde_json::to_string(file).unwrap_or_default()
             ),
         };
+    }
+    if let Some(command) = &made.read_again {
+        let _ = writeln!(out, "  next: {}", style.bold(command));
     }
 }
