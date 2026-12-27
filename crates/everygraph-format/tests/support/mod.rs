@@ -8,7 +8,8 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{ByteSink, ByteSource, Memory, ReadError, WriteError};
-use everygraph_format::adjacency::{IndexBuilder, append_record, encode_events};
+use everygraph_format::adjacency::encode_events;
+use everygraph_format::adjacency::lines::ListWriter;
 use everygraph_format::columns::{ColumnSpec, ColumnType, write_column};
 use everygraph_format::container::{Kind, Provenance, Writer};
 use everygraph_format::identity;
@@ -145,20 +146,15 @@ impl<S: ByteSink> ByteSink for Failing<S> {
     }
 }
 
-/// The index and data of `lists`, written list by list ([`IndexBuilder`],
-/// [`append_record`]), with index flag bit 1 when `events`.
+/// The index and data of `lists`, with index flag bit 1 when `events`.
 pub fn streamed(lists: &[Vec<u32>], events: bool) -> (Vec<u8>, Vec<u8>) {
-    let memory = Memory::unlimited();
-    let mut index = IndexBuilder::new(&memory, u32::try_from(lists.len()).unwrap()).unwrap();
+    let mut writer = ListWriter::new(&Memory::unlimited(), 0).unwrap();
     let mut data = Vec::new();
-    for (v, list) in lists.iter().enumerate() {
-        let before = data.len();
-        let degree = append_record(u32::try_from(v).unwrap(), list.iter().copied(), &mut data);
-        index
-            .push(degree.unwrap(), (data.len() - before) as u64)
-            .unwrap();
+    for list in lists {
+        writer.push(list.iter().copied(), &mut data).unwrap();
     }
-    (index.finish(events).unwrap().to_vec(), data)
+    let index = writer.finish(events, &mut data).unwrap();
+    (index.as_bytes().to_vec(), data)
 }
 
 /// Adds adjacency `name` holding `lists` of (neighbour, events), with a `.events`

@@ -426,17 +426,6 @@ impl AdjacencyStats {
         }
     }
 
-    /// Whether `bytes` have the header and the length of a record this reader knows, for
-    /// an adjacency of `nodes` nodes: a record that [`parse`](Self::parse) ignores only
-    /// for its binding.
-    pub(crate) fn is_known(bytes: &[u8], nodes: u32) -> bool {
-        bytes.len() >= 16
-            && bytes[..8] == MAGIC
-            && u32_at(bytes, 12) == 0
-            && matches!(u32_at(bytes, 8), VERSION_1 | VERSION_2)
-            && bytes.len() == Self::bytes_of(nodes, u32_at(bytes, 8))
-    }
-
     /// What binds a record to the sections it was counted from: BLAKE3 of the hashes,
     /// in the table of contents, of the adjacency's index and data, in this order.
     #[must_use]
@@ -648,37 +637,6 @@ impl AdjacencyStats {
             }
         }
         None
-    }
-
-    /// The names of the counts in which `self` and `other` differ.
-    pub(crate) fn differences(&self, other: &Self) -> Vec<&'static str> {
-        let (a, b) = (&self.degrees, &other.degrees);
-        [
-            ("nodes", a.nodes != b.nodes),
-            ("entries", a.entries != b.entries),
-            ("longest list", a.max_degree != b.max_degree),
-            ("loops", self.lists.loops != other.lists.loops),
-            ("gap bits", self.lists.gap_bits != other.lists.gap_bits),
-            ("hubs", a.hubs != b.hubs),
-            ("hub lines", a.hub_lines != b.hub_lines),
-            ("degree histogram", a.lists != b.lists),
-            (
-                "entries of the histogram",
-                a.bucket_entries != b.bucket_entries,
-            ),
-            ("entries per range", a.ranges != b.ranges),
-            (
-                "longest in-list",
-                self.in_lists.map(|i| i.max_degree) != other.in_lists.map(|i| i.max_degree),
-            ),
-            (
-                "in-lists' data bytes",
-                self.in_lists.map(|i| i.data_bytes) != other.in_lists.map(|i| i.data_bytes),
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(name, differ)| differ.then_some(name))
-        .collect()
     }
 }
 

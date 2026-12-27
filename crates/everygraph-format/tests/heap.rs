@@ -19,11 +19,11 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_core::{ByteSource, Memory, MemoryKind, MemorySource, NodeId, Pages, Reservation};
-use everygraph_format::adjacency::{
-    Adjacency, AdjacencyIndex, AdjacencyStats, Batch, DegreeProfile, InLists, IndexBuilder,
-    ListCounts, MAX_RANGES, STATS_HEAP_BYTES, append_record, encode_events, events_section_bytes,
-    index_bytes_bound, merge,
+use everygraph_format::adjacency::lines::{
+    Adjacency, AdjacencyIndex, AdjacencyStats, Batch, DegreeProfile, InLists, ListCounts,
+    ListWriter, MAX_RANGES, Output, STATS_HEAP_BYTES, index_bytes_bound, merge,
 };
+use everygraph_format::adjacency::{encode_events, events_section_bytes};
 use everygraph_format::columns::{
     CodeWidth, ColumnLayout, ColumnReader, ColumnSpec, ColumnType, Dictionary, SectionNames,
     Values, write_column,
@@ -137,35 +137,25 @@ fn near(what: &str, counted: i64, expected: usize) {
 }
 
 /// The out-adjacency of `lists`, with its `.events` section when a pair has more than
-/// one event, the index built under a ledger: the index bytes, the records, the events.
-fn encode(lists: &Lists) -> (Vec<u8>, Vec<u8>, Option<Vec<u8>>) {
+/// one event, written under a ledger: the index, the data, the events.
+fn encode(lists: &Lists) -> (AdjacencyIndex, Vec<u8>, Option<Vec<u8>>) {
     let n = u32::try_from(lists.len()).unwrap();
-    let mut data = Vec::new();
-    let records: Vec<(u32, u64)> = lists
-        .iter()
-        .enumerate()
-        .map(|(v, list)| {
-            let before = data.len();
-            let targets = list.iter().map(|&(t, _)| t);
-            let degree = append_record(u32::try_from(v).unwrap(), targets, &mut data).unwrap();
-            (degree, (data.len() - before) as u64)
-        })
-        .collect();
     let ms: Vec<u64> = lists.iter().flatten().map(|&(_, m)| m).collect();
-    let repeated = ms.iter().any(|&m| m > 1);
+    let (entries, repeated) = (widen(ms.len()), ms.iter().any(|&m| m > 1));
+    // Not reserved, so given all its room before the measure.
+    let mut data = Vec::with_capacity(5 * ms.len());
     let (index, phases) = beyond_ledger(|memory| {
-        let mut builder = IndexBuilder::new(memory, n).unwrap();
-        for &(degree, bytes) in &records {
-            builder.push(degree, bytes).unwrap();
+        let mut writer = ListWriter::new(memory, 0).unwrap();
+        for list in lists {
+            let targets = list.iter().map(|&(t, _)| t);
+            writer.push(targets, &mut data).unwrap();
         }
-        builder.finish(repeated).unwrap()
+        writer.finish(repeated, &mut data).unwrap()
     });
-    let entries = ms.len() as u64;
-    within("an index built", &phases);
+    within("an adjacency written", &phases);
     assert!(
-        widen(index.capacity())
-            <= index_bytes_bound(u64::from(n), entries, data.len() as u64).unwrap(),
-        "the index bytes above their bound"
+        index.heap_bytes() <= index_bytes_bound(u64::from(n), entries),
+        "the index above its bound"
     );
     let events = repeated.then(|| {
         let events: u64 = ms.iter().sum();
@@ -179,7 +169,7 @@ fn encode(lists: &Lists) -> (Vec<u8>, Vec<u8>, Option<Vec<u8>>) {
         );
         section
     });
-    (index.to_vec(), data, events)
+    (index, data, events)
 }
 
 fn widen(n: usize) -> u64 {
@@ -190,8 +180,14 @@ fn widen(n: usize) -> u64 {
 /// it allocates nothing; the index holds its `heap_bytes`, and the degree profile its
 /// own, within [`DegreeProfile::heap_bytes_for`].
 fn sized_structures(index_bytes: &[u8], data: &[u8]) {
+    // Beside its bytes, the ledger without a limit that `parse` gives it.
+    let (_ledger, own) = kept_by(|| {
+        let memory = Memory::unlimited();
+        memory.reserve("nothing", MemoryKind::Anonymous, 0).unwrap()
+    });
     let (index, parsed) = kept_by(|| AdjacencyIndex::parse(index_bytes).unwrap());
-    near("the parsed index", parsed, index.heap_bytes());
+    let said = usize::try_from(index.heap_bytes()).unwrap();
+    near("the parsed index", parsed - own, said);
     let (profile, held) = kept_by(|| DegreeProfile::of(&index));
     near("the degree profile", held, profile.heap_bytes());
     assert!(profile.heap_bytes() <= DegreeProfile::heap_bytes_for(index.nodes()));
@@ -328,10 +324,6 @@ fn operations(lists: &Lists, other: &Lists) {
     dictionary_entries(&bytes);
     let (a_index, a_data, _) = encode(lists);
     let (b_index, b_data, _) = encode(other);
-    let (a_index, b_index) = (
-        AdjacencyIndex::parse(&a_index).unwrap(),
-        AdjacencyIndex::parse(&b_index).unwrap(),
-    );
     let a = Adjacency::new(&a_index, &a_data).unwrap();
     let b = Adjacency::new(&b_index, &b_data).unwrap();
     let (_, phases) = beyond_ledger(|memory| merge(&a, &b, memory).unwrap());
@@ -388,7 +380,7 @@ fn every_sizing_rule_covers_the_heap_it_sizes() {
         for (seed, n, degree, events) in [(1, 3000, 4, 1), (2, 20_000, 8, 3), (3, 70_000, 2, 2)] {
             let lists = graph(seed, n, degree, events);
             let (index, data, _) = encode(&lists);
-            sized_structures(&index, &data);
+            sized_structures(index.as_bytes(), &data);
             operations(&lists, &graph(seed + 100, n, degree / 2 + 1, 1));
         }
     });
@@ -452,10 +444,6 @@ fn a_merge_with_an_empty_side_holds_the_union_in_its_reservation() {
         for lists in [hub, grows] {
             let empty: Lists = vec![Vec::new(); lists.len()];
             let ((a_index, a_data, _), (b_index, b_data, _)) = (encode(&lists), encode(&empty));
-            let (a_index, b_index) = (
-                AdjacencyIndex::parse(&a_index).unwrap(),
-                AdjacencyIndex::parse(&b_index).unwrap(),
-            );
             let a = Adjacency::new(&a_index, &a_data).unwrap();
             let b = Adjacency::new(&b_index, &b_data).unwrap();
             for (x, y) in [(&a, &b), (&b, &a)] {
@@ -476,7 +464,8 @@ fn the_digests_hold_a_hub_list_in_their_reservation() {
         lists[0] = (1..=n).map(|t| (t, 1)).collect();
         let (index, data, _) = encode(&lists);
         let mut w = Writer::create(Mem::default()).unwrap();
-        w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &index, None)
+        let index = index.as_bytes();
+        w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, index, None)
             .unwrap();
         w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &data, None)
             .unwrap();
@@ -486,50 +475,67 @@ fn the_digests_hold_a_hub_list_in_their_reservation() {
     });
 }
 
-/// An index built holds no more than [`index_bytes_bound`], which `finish` reserves: no
-/// byte beyond the ledger, on shapes whose blocks, select samples and padding each take
-/// their largest share of the bound (lists of more than half a block, each a block of
-/// its own; full blocks; nodes without an edge, blocks of 2^16 nodes; one list; mixed
-/// degrees). And the bound is not loose: the peak is within 1/64 of it and 512 B.
+/// The bytes of a data part, counted and not kept.
+struct Counted(u64);
+
+impl Output for Counted {
+    fn len(&self) -> u64 {
+        self.0
+    }
+
+    fn put(&mut self, bytes: &[u8]) {
+        self.0 += widen(bytes.len());
+    }
+
+    fn zeros(&mut self, count: usize) {
+        self.0 += widen(count);
+    }
+
+    fn set(&mut self, _: u64, _: u8) {}
+}
+
+/// An index made holds no more than [`index_bytes_bound`], and neither it nor its writer a
+/// byte beyond the ledger, on shapes whose lines and items each take their largest share of
+/// the bound. And the bound is not loose: where every line is of empty lists or of wide
+/// items, the index is within 1/64 of it and 4 lines.
 #[test]
-fn an_index_built_holds_no_more_than_its_bound() {
-    const FULL: u32 = 1 << 16;
-    // A shape: its name, its lists and the degree of list `v`.
-    type Shape = (&'static str, u32, fn(u32) -> u32);
-    let shapes: [Shape; 7] = [
-        ("one list", 1, |_| 5),
-        ("64 full blocks", 64, |_| FULL),
-        ("200 lists of half a block and one", 200, |_| FULL / 2 + 1),
-        ("8000 lists of half a block and one", 8000, |_| FULL / 2 + 1),
-        ("2^20 nodes without an edge", 1 << 20, |_| 0),
-        ("2^17 + 3 nodes of degree 1", (1 << 17) + 3, |_| 1),
-        ("mixed degrees", 70_001, |v| {
-            (v * 7919) % 97 + u32::from(v % 1000 == 0) * FULL
-        }),
+fn an_index_made_holds_no_more_than_its_bound() {
+    // A shape: its name, its lists, the degree of list `v`, and whether the bound is near.
+    type Shape = (&'static str, u32, fn(u32) -> u32, bool);
+    let shapes: [Shape; 6] = [
+        ("one short list", 1, |_| 5, true),
+        ("2^20 nodes without an edge", 1 << 20, |_| 0, true),
+        ("2^17 + 3 nodes of degree 1", (1 << 17) + 3, |_| 1, false),
+        ("lists of 16 entries", 100_000, |_| 16, false),
+        ("lists of 2^16 entries", 200, |_| 1 << 16, true),
+        (
+            "mixed degrees",
+            70_001,
+            |v| (v * 7919) % 97 + (u32::from(v % 1000 == 0) << 16),
+            false,
+        ),
     ];
     let beyond = counted(|| {
         let mut beyond = Vec::new();
-        for (shape, lists, degree) in shapes {
-            let ((_, peak), phases) = beyond_ledger(|memory| {
-                let mut builder = IndexBuilder::new(memory, lists).unwrap();
+        for (shape, lists, degree, tight) in shapes {
+            let entries: u64 = (0..lists).map(|v| u64::from(degree(v))).sum();
+            let (index, phases) = beyond_ledger(|memory| {
+                let mut data = Counted(0);
+                let mut writer = ListWriter::new(memory, 0).unwrap();
+                writer.reserve(lists, entries).unwrap();
                 for v in 0..lists {
-                    let d = degree(v);
-                    builder.push(d, u64::from(d.div_ceil(4) + d)).unwrap();
+                    writer.push(0..degree(v), &mut data).unwrap();
                 }
-                // The measure of `finish` alone: the degrees and record ends are held.
-                peak_of(|| builder.finish(false).unwrap())
+                writer.finish(false, &mut data).unwrap().heap_bytes()
             });
             if !phases.is_empty() {
                 beyond.push((shape, phases));
             }
-            let entries: u64 = (0..lists).map(|v| u64::from(degree(v))).sum();
-            let data: u64 = (0..lists)
-                .map(|v| u64::from(degree(v).div_ceil(4) + degree(v)))
-                .sum();
-            let bound = index_bytes_bound(u64::from(lists), entries, data).unwrap();
+            let bound = index_bytes_bound(u64::from(lists), entries);
+            assert!(index <= bound, "{shape}: {index} B above {bound} B");
             assert!(
-                bound <= peak + peak / 64 + 512,
-                "{shape}: a bound of {bound} B for a peak of {peak} B"
+                !tight || bound <= index + index / 64 + 256,
+                "{shape}: a bound of {bound} B for an index of {index} B"
             );
         }
         beyond
@@ -537,35 +543,10 @@ fn an_index_built_holds_no_more_than_its_bound() {
     assert_eq!(beyond, [], "heap held beyond the ledger");
 }
 
-/// A parsed index holds its `heap_bytes` with many blocks too: 512 lists of more than
-/// half a block each, each a block of its own, whose starts hold 2 KiB.
-#[test]
-fn a_parsed_index_of_many_blocks_holds_its_heap_bytes() {
-    // Built while it holds the measuring lock: its lists, 64 MiB, would count in the
-    // measure of another test.
-    counted(|| {
-        let (hubs, degree) = (512_u32, 32_769_u32);
-        let mut offsets = vec![0_u64];
-        let mut targets = Vec::with_capacity((hubs * degree) as usize);
-        for _ in 0..hubs {
-            targets.extend(1..=degree);
-            offsets.push(targets.len() as u64);
-        }
-        offsets.resize(degree as usize + 1, targets.len() as u64);
-        let index = everygraph_format::adjacency::encode(&offsets, &targets)
-            .unwrap()
-            .index;
-        drop((offsets, targets));
-        let (index, parsed) = kept_by(|| AdjacencyIndex::parse(&index).unwrap());
-        assert_eq!(index.blocks(), hubs as usize);
-        near("the parsed index", parsed, index.heap_bytes());
-    });
-}
-
-/// The statistics of an adjacency (`docs/spec/eg-adjacency.md` § 3.3), counted as a
-/// build counts them in the pass that writes the index, or from the index alone with all
-/// the partial counts at once (2^22 nodes are 64 tasks): the heap they add stays within
-/// what the build reserves for them, [`STATS_HEAP_BYTES`], whatever the node count.
+/// The statistics of an adjacency (`docs/spec/eg-adjacency.md` § 3.3), counted from the
+/// index with all the partial counts at once (2^22 nodes are 64 tasks): the heap they add
+/// stays within what a build reserves for them, [`STATS_HEAP_BYTES`], whatever the node
+/// count.
 ///
 /// The most heap the code can hold, as it holds it, is below the reservation, and every
 /// count measured is below that: while the profile is counted, the 64 partial counts,
@@ -587,34 +568,26 @@ fn the_statistics_add_at_most_their_reservation() {
     );
     counted(|| {
         for nodes in [1_000_u32, 70_000, 1 << 22] {
-            let mut index = IndexBuilder::new(&Memory::unlimited(), nodes).unwrap();
-            let mut lists = ListCounts::default();
+            let mut writer = ListWriter::new(&Memory::unlimited(), 0).unwrap();
+            let (mut lists, mut data) = (ListCounts::default(), Counted(0));
             for v in 0..nodes {
                 let d = v % 7;
-                index.push(d, u64::from(d.div_ceil(4) + d)).unwrap();
+                writer.push(0..d, &mut data).unwrap();
                 lists.add_list(v, 0..d);
             }
+            let index = writer.finish(false, &mut data).unwrap();
             let in_lists = InLists {
                 data_bytes: index.data_bytes(),
                 max_degree: 6,
             };
             let (bytes, heap) = peak_of(|| {
-                AdjacencyStats::new(index.profile(), lists)
-                    .with_in_lists(in_lists)
-                    .to_bytes(&[0; 32])
+                AdjacencyStats::new(DegreeProfile::of(&index), lists, in_lists).to_bytes(&[0; 32])
             });
             assert_eq!(bytes.len(), AdjacencyStats::section_bytes(nodes));
-            let parsed = AdjacencyIndex::parse(&index.finish(false).unwrap()).unwrap();
-            let (_, counted) = peak_of(|| {
-                AdjacencyStats::new(DegreeProfile::of(&parsed), ListCounts::default())
-                    .to_bytes(&[0; 32])
-            });
-            for heap in [heap, counted] {
-                assert!(
-                    heap <= widen(most) + NOISE,
-                    "{nodes} nodes: {heap} bytes above the {most} B the code can hold"
-                );
-            }
+            assert!(
+                heap <= widen(most) + NOISE,
+                "{nodes} nodes: {heap} bytes above the {most} B the code can hold"
+            );
         }
     });
 }

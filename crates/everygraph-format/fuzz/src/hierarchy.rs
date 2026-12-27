@@ -13,7 +13,7 @@ use everygraph_community::hierarchy::{self, store};
 use everygraph_community::map::{self, MapOptions};
 use everygraph_community::{Options, leiden};
 use everygraph_core::{Memory, MemorySource};
-use everygraph_format::adjacency::encode;
+use everygraph_format::adjacency::lines::encode;
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 use everygraph_format::identity;
 use everygraph_format::verify::{Depth, Report, verify};
@@ -86,7 +86,7 @@ fn build(bytes: &[u8]) -> Option<Vec<u8>> {
     w.add_section(
         "adjacency.out.index",
         Kind::ADJACENCY_INDEX,
-        &encoded.index,
+        encoded.index.as_bytes(),
         None,
     )
     .ok()?;

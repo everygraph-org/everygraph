@@ -434,7 +434,6 @@ impl AdjacencyStats {
     /// Whether `bytes` have the header and the length of a record this reader knows, for
     /// an adjacency of `nodes` nodes: a record that [`parse`](Self::parse) ignores only
     /// for its binding.
-    #[expect(dead_code, reason = "`verify` reads version 1 of the index")]
     pub(crate) fn is_known(bytes: &[u8], nodes: u32) -> bool {
         bytes.len() >= 16
             && bytes[..8] == MAGIC
@@ -639,7 +638,6 @@ impl AdjacencyStats {
     }
 
     /// The names of the counts in which `self` and `other` differ.
-    #[expect(dead_code, reason = "`verify` reads version 1 of the index")]
     pub(crate) fn differences(&self, other: &Self) -> Vec<&'static str> {
         let (a, b) = (&self.degrees, &other.degrees);
         [

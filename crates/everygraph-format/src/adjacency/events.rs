@@ -11,8 +11,28 @@ use everygraph_core::le::{u32_at, u64_at};
 
 use super::FormatError;
 use super::ef::EliasFano;
-use super::index::AdjacencyIndex;
 use super::stream::{EVENTS_HEADER, EVENTS_MAGIC, EVENTS_VERSION, events_section_bytes};
+use super::{index, lines};
+
+/// An index, which says whether its adjacency has a `.events` section and how many entries.
+/// Both versions of the index are one while the readers move from the first to the second.
+#[doc(hidden)]
+pub trait Announces {
+    /// Whether there is a section, and the entries.
+    fn announced(&self) -> (bool, u64);
+}
+
+impl Announces for index::AdjacencyIndex {
+    fn announced(&self) -> (bool, u64) {
+        (self.has_events(), self.entries())
+    }
+}
+
+impl Announces for lines::AdjacencyIndex {
+    fn announced(&self) -> (bool, u64) {
+        (self.has_events(), self.entries())
+    }
+}
 
 /// The event offsets of an adjacency, read from its `.events` section.
 ///
@@ -37,7 +57,7 @@ impl<'a> AdjacencyEvents<'a> {
     /// events than entries; [`FormatError::Truncated`], [`FormatError::BadMagic`],
     /// [`FormatError::UnsupportedVersion`], [`FormatError::UnsupportedFlags`] and
     /// [`FormatError::Length`] as for an index.
-    pub fn parse(bytes: &'a [u8], index: &AdjacencyIndex) -> Result<Self, FormatError> {
+    pub fn parse(bytes: &'a [u8], index: &impl Announces) -> Result<Self, FormatError> {
         let header = bytes.get(..EVENTS_HEADER).ok_or(FormatError::Truncated)?;
         if header[..8] != EVENTS_MAGIC {
             return Err(FormatError::BadMagic);
@@ -51,12 +71,13 @@ impl<'a> AdjacencyEvents<'a> {
             return Err(FormatError::UnsupportedFlags(word(12)));
         }
         let (entries, events) = (long(16), long(24));
-        if !index.has_events() {
+        let (has_events, of_index) = index.announced();
+        if !has_events {
             return Err(FormatError::Invalid(
                 "a .events section for an index without flag bit 1",
             ));
         }
-        if entries != index.entries() {
+        if entries != of_index {
             return Err(FormatError::Invalid(
                 ".events entries differ from the index",
             ));

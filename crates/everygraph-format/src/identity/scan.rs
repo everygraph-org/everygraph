@@ -10,13 +10,15 @@ use std::ops::Range;
 use everygraph_core::rng::mix64;
 use everygraph_core::{
     ByteSource, InsufficientBudget, Memory, MemoryError, MemoryKind, NodeId, ReadError,
-    Reservation, par,
+    Reservation, Rounding, par, widen,
 };
 
 use super::counts::Counts;
 use super::hash::Leaf;
-use super::{GROUP, GROUPS_PER_TASK, MAX_READ, PURPOSE};
-use crate::adjacency::{AdjacencyIndex, Decoder, InLists, InListsCounter, ListCounts, SLACK};
+use super::{DECODED, GROUP, GROUPS_PER_TASK, LISTS, MAX_READ, PURPOSE};
+use crate::adjacency::lines::{
+    Adjacency, AdjacencyIndex, Batch, InLists, InListsCounter, ListCounts,
+};
 use crate::container::Entry;
 use crate::container::layout::small;
 
@@ -78,6 +80,16 @@ pub(crate) enum Stop {
     Read(ReadError),
 }
 
+impl From<MemoryError> for Stop {
+    fn from(e: MemoryError) -> Self {
+        match e {
+            MemoryError::Budget(refused) => Self::Budget(refused),
+            MemoryError::AllocationFailed { bytes, .. } => Self::TooLarge(bytes),
+            _ => Self::TooLarge(u64::MAX),
+        }
+    }
+}
+
 /// The bytes of one section: borrowed when the source is in memory or mapped, read in
 /// pieces otherwise.
 pub(crate) struct Bytes<'f, S> {
@@ -97,25 +109,31 @@ impl<'f, S: ByteSource> Bytes<'f, S> {
         }
     }
 
-    /// Bytes `range` of the section, borrowed or read into `buf` (reserved in `held`).
-    pub(crate) fn get<'b, A: Allocator>(
+    /// The bytes `ranges` of the section, borrowed or read into `buf`, one after the other
+    /// (reserved in `held`).
+    fn get<'b, A: Allocator>(
         &self,
-        start: u64,
-        end: u64,
+        ranges: &[Range<u64>; 2],
         buf: &'b mut Vec<u8, A>,
         held: &mut Reservation,
-    ) -> Result<&'b [u8], Stop>
+    ) -> Result<[&'b [u8]; 2], Stop>
     where
         'f: 'b,
     {
         if let Some(all) = self.mapped {
-            return Ok(&all[small(start)..small(end)]);
+            return Ok(ranges
+                .each_ref()
+                .map(|r| &all[small(r.start)..small(r.end)]));
         }
-        lengthen(buf, small(end - start), held)?;
-        self.source
-            .read_at(self.offset + start, buf)
-            .map_err(Stop::Read)?;
-        Ok(buf)
+        let [first, second] = ranges.each_ref().map(|r| small(r.end - r.start));
+        lengthen(buf, first + second, held)?;
+        let (a, b) = buf.split_at_mut(first);
+        for (range, out) in ranges.iter().zip([&mut *a, &mut *b]) {
+            self.source
+                .read_at(self.offset + range.start, out)
+                .map_err(Stop::Read)?;
+        }
+        Ok([a, b])
     }
 }
 
@@ -131,7 +149,7 @@ pub(crate) fn whole<'f, S: ByteSource>(
         return Ok(Cow::Borrowed(all));
     }
     let mut buf = Vec::new();
-    bytes.get(0, bytes.len, &mut buf, held)?;
+    bytes.get(&[0..bytes.len, bytes.len..bytes.len], &mut buf, held)?;
     Ok(Cow::Owned(buf))
 }
 
@@ -159,6 +177,93 @@ fn lengthen<T: Copy + Default, A: Allocator>(
     }
     buf.resize(len, T::default());
     Ok(())
+}
+
+/// Reads the lists of an adjacency, a group at a time.
+///
+/// Its buffers are from the budget's pages: one as long as a hub's list goes back to the system
+/// when the reader is dropped, not to the heap of its thread. Each comes before its reservation,
+/// so that it is freed first.
+struct Lists<'a, S> {
+    index: &'a AdjacencyIndex,
+    data: &'a Bytes<'a, S>,
+    piece: Vec<u8, &'static (dyn Allocator + Sync)>,
+    piece_held: Reservation,
+    batch: Batch,
+    batch_held: Reservation,
+}
+
+impl<'a, S: ByteSource> Lists<'a, S> {
+    fn new(index: &'a AdjacencyIndex, data: &'a Bytes<'a, S>, memory: &Memory) -> Self {
+        let empty = || Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
+        Self {
+            index,
+            data,
+            piece: Vec::new_in(memory.pages().allocator()),
+            piece_held: empty(),
+            batch: Batch::new_in(memory.pages()),
+            batch_held: empty(),
+        }
+    }
+
+    /// Calls `f(v, list)` for each node `v` of `group`. The records of a group are read at once:
+    /// it holds about [`GROUP`] entries but for one long list.
+    fn each(
+        &mut self,
+        group: Range<u32>,
+        mut f: impl FnMut(u32, &[u32]) -> Result<(), Stop>,
+    ) -> Result<(), Stop> {
+        let ranges = self.index.data_ranges(group.clone());
+        let bytes = (self.data).get(&ranges, &mut self.piece, &mut self.piece_held)?;
+        let lists = Adjacency::window(self.index, group.clone(), bytes).expect("their bytes");
+        let (batch, held) = (&mut self.batch, &mut self.batch_held);
+        let part = |v: u32| v..group.end.min(v.saturating_add(LISTS));
+        room(
+            batch,
+            lists.batch_entries(group.clone(), DECODED),
+            part(group.start).len(),
+            held,
+        )?;
+        let mut v = group.start;
+        while v < group.end {
+            let part = part(v);
+            room(batch, lists.batch_entries(part.clone(), DECODED), 0, held)?;
+            v = lists
+                .decode_nodes(part, DECODED, batch)
+                .map_err(|e| Stop::Bad(e.first, "its list does not decode"))?;
+            batch.iter().try_for_each(|(v, list)| f(v.get(), list))?;
+        }
+        Ok(())
+    }
+}
+
+/// Makes room in `batch` for `entries` entries and `lists` lists, `held` (its own reservation)
+/// covering it, as [`lengthen`] does.
+fn room(
+    batch: &mut Batch,
+    entries: usize,
+    lists: usize,
+    held: &mut Reservation,
+) -> Result<(), Stop> {
+    let had = batch.capacity();
+    if entries > had.0 || lists > had.1 {
+        let (entries, lists) = (entries.max(had.0), lists.max(had.1));
+        let pages = held.memory().pages();
+        let bytes = batch_bytes(entries, lists, pages.rounding());
+        if bytes > MAX_READ {
+            return Err(Stop::TooLarge(bytes));
+        }
+        held.try_resize(held.bytes().max(bytes))
+            .map_err(Stop::Budget)?;
+        *batch = Batch::new_in(pages);
+        batch.reserve(entries, lists);
+    }
+    Ok(())
+}
+
+/// What a batch with room for `entries` entries and `lists` lists holds.
+pub(super) fn batch_bytes(entries: usize, lists: usize, rounding: Rounding) -> u64 {
+    widen(Batch::bytes_for(entries, lists)) + rounding.most(3)
 }
 
 /// The groups of the lists of `index` (module docs), as the node each starts at, then
@@ -209,49 +314,20 @@ pub(crate) fn scan<S: ByteSource + Sync>(
     held.try_grow(groups * (4 + if digest { 32 } else { 0 }))
         .map_err(Stop::Budget)?;
     let starts = group_starts(index);
-    let decoder = Decoder::best();
     let per_task = par::map_ranges(starts.len() - 1, GROUPS_PER_TASK, |groups| {
-        // From the budget's pages: a buffer as long as a hub's list goes back to the
-        // system when the task ends, not to its thread's heap.
-        // The reservations first: each is released after the buffer it covers is freed.
-        let mut piece_held = Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
-        let mut list_held = Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
-        let pages = memory.pages().allocator();
-        let (mut piece, mut list) = (Vec::new_in(pages), Vec::new_in(pages));
+        let mut lists = Lists::new(index, data, memory);
         let mut found = Scan::default();
         for g in groups {
             let group: Range<u32> = starts[g]..starts[g + 1];
             let mut leaf = digest.then(|| Leaf::new(counts.are_hashed()));
             let first = index.entry_offset(NodeId::new(group.start)).get();
             let mut next_count = counts.from(group.start, first)?;
-            // A group holds about GROUP entries but for one long list, as a block of
-            // the encoding does: its records are read at once.
-            let range = index.data_range(group.clone());
-            let bytes = data.get(range.start, range.end, &mut piece, &mut piece_held)?;
-            for v in group {
-                let d = index.degree(NodeId::new(v));
+            lists.each(group, |v, list| {
                 if let Some(leaf) = &mut leaf {
-                    leaf.degree(d);
-                }
-                if d == 0 {
-                    continue;
-                }
-                // Room for the SIMD decoders' last group (the codec's `Batch` keeps it).
-                let room = usize::try_from(d).map_or(usize::MAX, |d| d.saturating_add(SLACK));
-                if list.len() < room {
-                    lengthen(&mut list, room, &mut list_held)?;
-                }
-                let record = index.record_range(NodeId::new(v));
-                let corrupt = || Stop::Bad(v, "its record does not decode");
-                let rec = &bytes[small(record.start - range.start)..];
-                let used = decoder
-                    .list(rec, v, small(u64::from(d)), small(u64::from(d)), &mut list)
-                    .map_err(|_| corrupt())?;
-                if used as u64 != record.end - record.start {
-                    return Err(corrupt());
+                    leaf.degree(u32::try_from(list.len()).expect("a degree"));
                 }
                 let mut previous = None;
-                for &t in &list[..small(u64::from(d))] {
+                for &t in list {
                     if t >= nodes {
                         return Err(Stop::Bad(v, "a neighbour is not below the number of nodes"));
                     }
@@ -270,16 +346,15 @@ pub(crate) fn scan<S: ByteSource + Sync>(
                     }
                 }
                 if sums {
-                    found
-                        .lists
-                        .add_list(v, list[..small(u64::from(d))].iter().copied());
+                    found.lists.add_list(v, list.iter().copied());
                 }
-            }
+                Ok(())
+            })?;
             if let Some(leaf) = leaf {
                 found.leaves.push(leaf.finish());
             }
         }
-        Ok(found)
+        Ok::<_, Stop>(found)
     });
     let mut all = Scan {
         leaves: Vec::with_capacity(if digest { starts.len() - 1 } else { 0 }),
@@ -298,47 +373,19 @@ pub(crate) fn in_lists<S: ByteSource>(
     data: &Bytes<'_, S>,
     memory: &Memory,
 ) -> Result<InLists, Stop> {
-    let mut counter = InListsCounter::new(memory, index.nodes()).map_err(|e| match e {
-        MemoryError::Budget(b) => Stop::Budget(b),
-        _ => Stop::TooLarge(8 * u64::from(index.nodes())),
-    })?;
-    // The reservations first: each is released after the buffer it covers is freed.
-    let mut piece_held = Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
-    let mut list_held = Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
-    let pages = memory.pages().allocator();
-    let (mut piece, mut list) = (Vec::new_in(pages), Vec::new_in(pages));
-    let decoder = Decoder::best();
-    let starts = group_starts(index);
-    for group in starts.windows(2) {
-        let range = index.data_range(group[0]..group[1]);
-        let bytes = data.get(range.start, range.end, &mut piece, &mut piece_held)?;
-        for v in group[0]..group[1] {
-            let d = small(u64::from(index.degree(NodeId::new(v))));
-            if d == 0 {
-                continue;
+    let mut counter = InListsCounter::new(memory, index.nodes())?;
+    let mut lists = Lists::new(index, data, memory);
+    for group in group_starts(index).windows(2) {
+        lists.each(group[0]..group[1], |v, list| {
+            // The data part is read again: a source that changed since the scan must not reach
+            // the counter with a target outside it, nor twice with a pair.
+            if list.last().is_some_and(|&t| t >= index.nodes()) || !list.is_sorted_by(|a, b| a < b)
+            {
+                return Err(Stop::Bad(v, "its list changed while it was checked"));
             }
-            if list.len() < d + SLACK {
-                lengthen(&mut list, d + SLACK, &mut list_held)?;
-            }
-            let record = index.record_range(NodeId::new(v));
-            decoder
-                .list(
-                    &bytes[small(record.start - range.start)..],
-                    v,
-                    d,
-                    d,
-                    &mut list,
-                )
-                .map_err(|_| Stop::Bad(v, "its record does not decode"))?;
-            for &t in &list[..d] {
-                // The data part is read again: a source that changed since the scan must
-                // not reach the counter with a target outside it.
-                if t >= index.nodes() {
-                    return Err(Stop::Bad(v, "a neighbour is not below the number of nodes"));
-                }
-                counter.add(v, t);
-            }
-        }
+            list.iter().for_each(|&t| counter.add(v, t));
+            Ok(())
+        })?;
     }
     Ok(counter.finish())
 }

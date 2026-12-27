@@ -13,9 +13,9 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_core::{Budget, ByteSource, Memory, MemorySource, ReadError, par};
-use everygraph_format::adjacency::{
-    AdjacencyIndex, AdjacencyStats, DegreeProfile, InListsCounter, ListCounts, MAX_SECTION_BYTES,
-    encode, encode_events,
+use everygraph_format::adjacency::encode_events;
+use everygraph_format::adjacency::lines::{
+    AdjacencyStats, DegreeProfile, InListsCounter, ListCounts, MAX_SECTION_BYTES, encode,
 };
 use everygraph_format::container::{Container, Kind, MAX_TOC_BYTES, Provenance, Writer};
 use everygraph_format::verify::{Depth, Problem, Report, verify};
@@ -45,8 +45,13 @@ fn add_adjacency(w: &mut Writer<Mem>, name: &str, lists: &[Vec<u32>], provenance
     let (offsets, targets) = csr(lists);
     let e = encode(&offsets, &targets).unwrap();
     let index = format!("{name}.index");
-    w.add_section(&index, Kind::ADJACENCY_INDEX, &e.index, provenance)
-        .unwrap();
+    w.add_section(
+        &index,
+        Kind::ADJACENCY_INDEX,
+        e.index.as_bytes(),
+        provenance,
+    )
+    .unwrap();
     w.add_section(
         &format!("{name}.data"),
         Kind::ADJACENCY_DATA,
@@ -263,24 +268,43 @@ fn raw(index: &[u8], data: &[u8], extra: &[(&str, Kind)]) -> Vec<u8> {
 /// Records that the writer hashed but that do not decode as their index says.
 #[test]
 fn records_that_do_not_decode_or_do_not_increase_are_found() {
-    // Node 0 of 3 lists 2 and 2 + 2^24 + 1: words of one byte and of four bytes.
-    let e = encode(&[0, 2, 2, 2], &[2, 2 + (1 << 24) + 1]).unwrap();
-    assert_eq!(e.data, [0x0c, 0x04, 0x00, 0x00, 0x00, 0x01]);
+    // Node 0 of 20 lists 0 to 14 and 14 + 2^24 + 2: a control byte for each 4 of its words,
+    // the last of four bytes and the others of one.
+    let targets: Vec<u32> = (0..15).chain([14 + (1 << 24) + 2]).collect();
+    let mut offsets = [16; 21];
+    offsets[0] = 0;
+    let e = encode(&offsets, &targets).unwrap();
+    let mut data = [0; 23];
+    data[3] = 0b1100_0000;
+    data[19..].copy_from_slice(&[1, 0, 0, 1]);
+    assert_eq!(e.data, data);
+    let index = e.index.as_bytes();
     let first = |file: &[u8]| problems(file).remove(0).what;
-    // The same lengths, but the second gap wraps past 2^32 to neighbour 1.
-    let wraps = [0x0c, 0x04, 0xfe, 0xff, 0xff, 0xff];
+    let with = |at: usize, bytes: &[u8]| {
+        let mut data = data;
+        data[at..][..bytes.len()].copy_from_slice(bytes);
+        first(&raw(index, &data, &[]))
+    };
+    // The control byte asks for a first word of two bytes: one byte more than the record.
+    assert_eq!(with(0, &[1]), "node 0: its list does not decode");
+    // The last gap wraps past 2^32, to neighbour 13.
     assert_eq!(
-        first(&raw(&e.index, &wraps, &[])),
+        with(19, &[0xfe, 0xff, 0xff, 0xff]),
         "node 0: its list is not strictly increasing"
     );
-    // The control byte asks for a first word of two bytes: one byte more than the record.
-    let long = [0x0d, 0x04, 0x00, 0x00, 0x00, 0x01];
+    let far = "node 0: a neighbour is not below the number of nodes";
+    assert_eq!(with(0, &[]), far);
+    // Node 0 lists 0 and 2, a byte each. A short list that does not rise does not decode: its
+    // reader sees it.
+    let e = encode(&[0, 2, 2, 2], &[0, 2]).unwrap();
+    assert_eq!(e.data, [0, 2]);
+    let index = e.index.as_bytes();
     assert_eq!(
-        first(&raw(&e.index, &long, &[])),
-        "node 0: its record does not decode"
+        first(&raw(index, &[2, 2], &[])),
+        "node 0: its list does not decode"
     );
     let events = raw(
-        &e.index,
+        index,
         &e.data,
         &[("adjacency.out.events", Kind::ADJACENCY_EVENTS)],
     );
@@ -325,8 +349,9 @@ fn a_provenance_record_is_read_once_however_many_sections_refer_to_it() {
     );
 }
 
-/// From a source that is not mapped, the data is read a block at a time, each buffer
-/// reserved against the budget; what does not fit is unchecked, never allocated.
+/// From a source that is not mapped, the data is read a group at a time, each buffer
+/// reserved against the budget; what does not fit is unchecked, never allocated. A mapped
+/// source needs no buffer for the data.
 #[test]
 fn a_source_that_is_not_mapped_is_read_in_pieces_within_the_budget() {
     let lists: Vec<Vec<u32>> = (0..2000u32)
@@ -342,7 +367,7 @@ fn a_source_that_is_not_mapped_is_read_in_pieces_within_the_budget() {
         let budget = Arc::new(Budget::new(limit));
         let report = source(&Memory::from(Arc::clone(&budget)));
         let purposes = budget.report().purposes;
-        let lists = purposes.iter().find(|p| p.purpose == "verify");
+        let lists = purposes.iter().find(|p| p.purpose == "graph digest");
         (report, lists.map_or(0, |p| p.peak))
     };
     let read =
@@ -357,13 +382,13 @@ fn a_source_that_is_not_mapped_is_read_in_pieces_within_the_budget() {
         (1..data / 2).contains(&peak),
         "the lists held {peak} B of a {data}-byte section"
     );
-    let (report, _) = with(16 << 10, &read);
+    let (report, _) = with(80 << 10, &read);
     assert!(report.is_intact());
     assert_eq!(
         report.unchecked,
         ["adjacency.out: its structure (not enough memory for its buffers)"]
     );
-    let (report, _) = with(16 << 10, &mapped);
+    let (report, _) = with(80 << 10, &mapped);
     assert!(
         report.is_intact() && report.unchecked.is_empty(),
         "{report:?}"
@@ -713,8 +738,13 @@ fn an_in_adjacency_must_have_the_events_of_its_out_adjacency() {
 fn adjacency_sections_must_come_in_pairs_with_the_right_names() {
     let mut w = Writer::create(Mem::default()).unwrap();
     let e = encode(&[0, 0], &[]).unwrap();
-    w.add_section("lonely.index", Kind::ADJACENCY_INDEX, &e.index, None)
-        .unwrap();
+    w.add_section(
+        "lonely.index",
+        Kind::ADJACENCY_INDEX,
+        e.index.as_bytes(),
+        None,
+    )
+    .unwrap();
     w.add_section("a.data.x", Kind::ADJACENCY_DATA, &e.data, None)
         .unwrap();
     w.add_section("b.events", Kind::new(0x8000_0002).unwrap(), &[], None)
@@ -969,7 +999,7 @@ fn with_result_adjacency(lists: &[Vec<u32>]) -> Vec<u8> {
     let (offsets, targets) = csr(lists);
     let e = encode(&offsets, &targets).unwrap();
     for (part, kind, bytes) in [
-        ("q.index", Kind::RESULT_ADJACENCY_INDEX, &e.index),
+        ("q.index", Kind::RESULT_ADJACENCY_INDEX, e.index.as_bytes()),
         ("q.data", Kind::RESULT_ADJACENCY_DATA, &e.data),
     ] {
         let mut s = w.begin_result_part(&key, part, kind).unwrap();
@@ -1002,10 +1032,10 @@ fn the_adjacency_of_a_result_is_checked_but_is_not_the_graph() {
 /// 3 puts the first below its least or the second above its most.
 #[test]
 fn the_entries_of_a_bucket_fit_its_degrees_at_both_ends() {
-    // Bucket k of the histogram: its lists at byte 112 + 8k, its entries at 376 + 8k.
+    // Bucket k of the histogram: its lists at byte 128 + 8k, its entries at 392 + 8k.
     let moved = |b: &mut Vec<u8>| {
         for (k, change) in [(2, 1_u64), (3, u64::MAX)] {
-            let at = 376 + 8 * k;
+            let at = 392 + 8 * k;
             let word = u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
             b[at..at + 8].copy_from_slice(&word.wrapping_add(change).to_le_bytes());
         }
@@ -1017,8 +1047,8 @@ fn the_entries_of_a_bucket_fit_its_degrees_at_both_ends() {
         for (v, &d) in (0..).zip(&degrees) {
             lists[usize::try_from(v).unwrap()] = (v + 1..=v + d).collect::<Vec<u32>>();
         }
-        assert!(problems(&stats_file(&lists, "true", false, |_| {})).is_empty());
-        let found = problems(&stats_file(&lists, "true", false, moved));
+        assert!(problems(&stats_file(&lists, "true", |_| {})).is_empty());
+        let found = problems(&stats_file(&lists, "true", moved));
         assert!(
             found.iter().any(|p| p
                 .what
@@ -1028,23 +1058,17 @@ fn the_entries_of_a_bucket_fit_its_degrees_at_both_ends() {
     }
 }
 
-/// The triangle with a pendant node and a loop, and its `.stats` section, of version 2
-/// or `older`, as `damage` leaves the section's bytes; the section's hash is that of
-/// the damaged bytes.
-fn stats_of_version(older: bool, damage: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
+/// The triangle with a pendant node and a loop, and its `.stats` section
+/// ([`stats_file`]).
+fn with_stats(damage: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
     let mut lists = triangle();
     lists[3].push(3);
-    stats_file(&lists, "false", older, damage)
+    stats_file(&lists, "false", damage)
 }
 
-/// The graph of `lists`, `directed` or not, and its `.stats` section as
-/// [`stats_of_version`] writes it.
-fn stats_file(
-    lists: &[Vec<u32>],
-    directed: &str,
-    older: bool,
-    damage: impl Fn(&mut Vec<u8>),
-) -> Vec<u8> {
+/// The graph of `lists`, `directed` or not, and its `.stats` section as `damage` leaves its
+/// bytes; the section's hash is that of the damaged bytes.
+fn stats_file(lists: &[Vec<u32>], directed: &str, damage: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
     let (mut offsets, mut targets) = (vec![0u64], Vec::new());
     let mut counts = ListCounts::default();
     let nodes = u32::try_from(lists.len()).unwrap();
@@ -1058,16 +1082,12 @@ fn stats_file(
         offsets.push(targets.len() as u64);
     }
     let e = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&e.index).unwrap();
     let mut w = Writer::create(Mem::default()).unwrap();
     add_adjacency(&mut w, "adjacency.out", lists, None);
     let hash = |name| w.get(name).unwrap().hash;
     let binding =
         AdjacencyStats::binding(&hash("adjacency.out.index"), &hash("adjacency.out.data"));
-    let mut stats = AdjacencyStats::new(DegreeProfile::of(&index), counts);
-    if !older {
-        stats = stats.with_in_lists(in_lists.finish());
-    }
+    let stats = AdjacencyStats::new(DegreeProfile::of(&e.index), counts, in_lists.finish());
     let mut stats = stats.to_bytes(&binding);
     damage(&mut stats);
     w.add_section("adjacency.out.stats", Kind::ADJACENCY_STATS, &stats, None)
@@ -1097,17 +1117,14 @@ fn the_in_lists_of_a_graph_of_many_groups_are_counted_again() {
             l
         })
         .collect();
-    let sound = stats_file(&lists, "true", false, |_| {});
+    let sound = stats_file(&lists, "true", |_| {});
     let report = check(&sound, Depth::Deep);
     assert!(
         report.is_intact() && report.unchecked.is_empty(),
         "{report:?}"
     );
-    for (from_end, what) in [(8, "in-lists' data bytes"), (16, "longest in-list")] {
-        let file = stats_file(&lists, "true", false, |b| {
-            let at = b.len() - from_end;
-            b[at] += 1;
-        });
+    for (at, what) in [(112, "in-lists' data bytes"), (104, "longest in-list")] {
+        let file = stats_file(&lists, "true", |b| b[at] += 1);
         assert_eq!(
             problems(&file)[0].what,
             format!("its {what} differ from the lists")
@@ -1115,30 +1132,18 @@ fn the_in_lists_of_a_graph_of_many_groups_are_counted_again() {
     }
 }
 
-/// [`stats_of_version`] 2.
-fn with_stats(damage: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
-    stats_of_version(false, damage)
-}
-
 /// `verify --deep` counts every field of a `.stats` section again, the in-lists' size
 /// included: a section written with its counts is intact, and one with any count or its
 /// binding changed, behind a valid hash, is a problem of that section, whether the
-/// change breaks a rule of the record or only disagrees with the lists. A version-1
-/// record, without the in-lists, is intact too. A record of a later version, or longer
-/// than its version gives, is noted as unchecked, as readers ignore it.
+/// change breaks a rule of the record or only disagrees with the lists. A record of
+/// another version, or longer than its nodes give, is noted as unchecked, as readers
+/// ignore it.
 #[test]
 fn every_count_of_a_stats_section_is_counted_again() {
     let sound = with_stats(|_| {});
     assert!(check(&sound, Depth::Deep).is_intact());
-    let older = check(&stats_of_version(true, |_| {}), Depth::Deep);
-    assert!(older.is_intact() && older.unchecked.is_empty(), "{older:?}");
-    let file = stats_of_version(true, |b| b[16] ^= 1);
-    assert_eq!(
-        problems(&file)[0].what,
-        "it was counted from other index or data sections"
-    );
     let len = AdjacencyStats::section_bytes(4);
-    for at in (16..len).step_by(8).filter(|&at| at != 104) {
+    for at in (16..len).step_by(8) {
         for change in [1u64, u64::MAX] {
             let file = with_stats(|b| {
                 let word = u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
@@ -1156,10 +1161,7 @@ fn every_count_of_a_stats_section_is_counted_again() {
     // Only the counts the lists alone give: the problem names them.
     let file = with_stats(|b| b[72] += 1);
     assert_eq!(problems(&file)[0].what, "its loops differ from the lists");
-    let file = with_stats(|b| {
-        let at = b.len() - 8;
-        b[at] += 1;
-    });
+    let file = with_stats(|b| b[112] += 1);
     assert_eq!(
         problems(&file)[0].what,
         "its in-lists' data bytes differ from the lists"
@@ -1175,12 +1177,13 @@ fn every_count_of_a_stats_section_is_counted_again() {
         "{:?}",
         problems(&file)
     );
-    for later in [
+    for other in [
         with_stats(|b| b.push(0)),
-        with_stats(|b| b[8] = 3),
+        with_stats(|b| b[8] = 4),
+        with_stats(|b| b[8] = 2),
         with_stats(|b| b.resize(9000, 1)),
     ] {
-        let report = check(&later, Depth::Deep);
+        let report = check(&other, Depth::Deep);
         assert!(report.is_intact(), "{:?}", report.problems);
         assert!(
             report

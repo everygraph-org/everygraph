@@ -13,8 +13,9 @@
 use std::ops::Range;
 
 use everygraph_core::{Memory, MemorySource};
-use everygraph_format::adjacency::{
-    AdjacencyIndex, AdjacencyStats, DegreeProfile, ListCounts, encode_events,
+use everygraph_format::adjacency::encode_events;
+use everygraph_format::adjacency::lines::{
+    AdjacencyIndex, AdjacencyStats, DegreeProfile, InListsCounter, ListCounts,
 };
 use everygraph_format::columns::{ColumnSpec, ColumnType, write_column};
 use everygraph_format::container::{Container, Domain, Kind, Provenance, ResultKey, Role, Writer};
@@ -40,13 +41,15 @@ fn every_kind() -> Vec<u8> {
             .collect();
         let (index, _) = streamed(&targets, true);
         let mut counts = ListCounts::default();
+        let mut in_lists = InListsCounter::new(&Memory::unlimited(), 3).unwrap();
         for (v, list) in (0..).zip(&targets) {
             counts.add_list(v, list.iter().copied());
+            list.iter().for_each(|&t| in_lists.add(v, t));
         }
         let profile = DegreeProfile::of(&AdjacencyIndex::parse(&index).unwrap());
         let hash = |part: &str| w.get(&format!("{name}{part}")).unwrap().hash;
         let binding = AdjacencyStats::binding(&hash(".index"), &hash(".data"));
-        let stats = AdjacencyStats::new(profile, counts).to_bytes(&binding);
+        let stats = AdjacencyStats::new(profile, counts, in_lists.finish()).to_bytes(&binding);
         let name = format!("{name}.stats");
         w.add_section(&name, Kind::ADJACENCY_STATS, &stats, None)
             .unwrap();

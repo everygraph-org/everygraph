@@ -75,6 +75,8 @@ use everygraph_core::{InsufficientBudget, MemoryError};
 pub use decode::{Batch, SLACK};
 pub use encode::{BLOCK_ENTRIES, BLOCK_NODES, Encoded, encode};
 pub use events::AdjacencyEvents;
+#[doc(hidden)]
+pub use events::Announces;
 pub use index::AdjacencyIndex;
 pub use merge::{merge, union_degrees};
 pub use reader::Adjacency;

@@ -15,7 +15,7 @@ use crate::support;
 use std::sync::Arc;
 
 use everygraph_core::{Budget, ByteSource, Memory, MemorySource, Rounding};
-use everygraph_format::adjacency::index_bytes_bound;
+use everygraph_format::adjacency::lines::{AdjacencyIndex, index_bytes_bound};
 use everygraph_format::columns::{
     Bits, CodeWidth, ColumnLayout, ColumnReader, ColumnSpec, ColumnType, ColumnWriter, Dictionary,
     MAX_LAYOUT_BYTES, SectionNames, Values, write_column,
@@ -129,7 +129,7 @@ fn the_identity_is_the_spec_digest_of_the_lists() {
 /// node count on a multigraph). The tests run on one thread: one task at a time.
 ///
 /// When one group holds every list, the pass holds the bound to the byte, the index
-/// counted at its length (the bound counts it by [`index_bytes_bound`], since a build
+/// counted at what it holds (the bound counts it by [`index_bytes_bound`], since a build
 /// sizes the pass before the index is written): one byte less in any of its other terms
 /// and the bound is below the pass.
 #[test]
@@ -178,9 +178,11 @@ fn the_pass_holds_at_most_its_bound() {
             );
         }
         if entries > 0 && lists.len() < GROUP as usize && entries < u64::from(GROUP) {
-            let index = w.get("adjacency.out.index").unwrap().len;
+            let index = w.get("adjacency.out.index").unwrap();
+            let index = w.sink().slice(index.offset..index.offset + index.len);
+            let index = AdjacencyIndex::parse(index.unwrap()).unwrap().heap_bytes();
             let nodes = lists.len() as u64;
-            let unused = 2 * (index_bytes_bound(nodes, entries, data).unwrap() - index);
+            let unused = index_bytes_bound(nodes, entries) - index;
             let bound = pass_bytes(
                 nodes,
                 entries,

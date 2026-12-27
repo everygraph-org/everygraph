@@ -32,8 +32,8 @@
 //! groups of the graph identity ([`identity`](crate::identity)), a piece of a group at a
 //! time; from a source that is not mapped, the bytes of each piece, of a section or of a
 //! group, are read into a buffer reserved against the caller's [`Memory`], so the memory
-//! used is that of the largest pieces, not of the file; but a `.stats` record of version 2
-//! has its in-lists counted again on one thread, with 8 bytes a node (adjacency spec § 5).
+//! used is that of the largest pieces, not of the file; but the size of the in-lists of a
+//! `.stats` record is counted again on one thread, with 9 bytes a node (adjacency spec § 5).
 //! Symmetry and transposition are compared through a sum of pair hashes, each times the
 //! pair's multiplicity, in constant memory per group. Each provenance record is decoded
 //! once.
@@ -48,9 +48,10 @@ use std::sync::Arc;
 use everygraph_core::le::u64_at;
 use everygraph_core::{ByteSource, Memory, MemoryKind, ReadError, Reservation, par};
 
-use crate::adjacency::{
-    AdjacencyEvents, AdjacencyIndex, AdjacencyStats, DegreeProfile, FormatError, MAX_SECTION_BYTES,
+use crate::adjacency::lines::{
+    AdjacencyIndex, AdjacencyStats, DegreeProfile, IndexError, MAX_SECTION_BYTES,
 };
+use crate::adjacency::{AdjacencyEvents, FormatError};
 use crate::columns::ColumnError;
 use crate::container::layout::{self, BLOCK_USIZE, Block, HEADER_USED, padded, small};
 use crate::container::read::{HASH_CHUNK, hash_range};
@@ -143,6 +144,12 @@ impl Report {
     #[must_use]
     pub fn is_intact(&self) -> bool {
         self.problems.is_empty()
+    }
+
+    /// Whether a problem names `section`.
+    fn names(&self, section: &str) -> bool {
+        let name = Some(section);
+        self.problems.iter().any(|p| p.section.as_deref() == name)
     }
 
     /// Adds a problem: how callers add what they check beyond this crate (the
@@ -511,24 +518,15 @@ fn check_adjacency<S: ByteSource + Sync>(
             "{base}: its structure (not enough memory for its buffers)"
         ));
     };
-    let mut held = Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
-    // A parsed index or `.events` section holds its section's words and select samples
-    // that take fewer bytes than the words they sample.
-    let parsed = |entry: &Entry| entry.len.saturating_mul(2);
-    let index_bytes = match whole(file.source(), index_entry, &mut held) {
-        Ok(bytes) => bytes,
-        Err(Stop::Read(e)) => return Err(e),
-        Err(_) => {
+    let index = match AdjacencyIndex::open(file.source(), index_entry, memory) {
+        Ok(index) => index,
+        Err(IndexError::Read(e)) => return Err(e),
+        Err(IndexError::Memory(_)) => {
             unchecked(report);
             return Ok(None);
         }
-    };
-    if held.try_grow(parsed(index_entry)).is_err() {
-        unchecked(report);
-        return Ok(None);
-    }
-    let index = match AdjacencyIndex::parse(&index_bytes) {
-        Ok(index) => index,
+        // The hash of the section is a problem that `check_sections` may have found.
+        Err(IndexError::Damaged) if report.names(&index_name) => return Ok(None),
         Err(e) => {
             report.problem(Some(&index_name), e.to_string());
             return Ok(None);
@@ -585,7 +583,9 @@ fn check_adjacency<S: ByteSource + Sync>(
                     return Ok(None);
                 }
             };
-            if events_held.try_grow(parsed(entry)).is_err() {
+            // A parsed section holds its words and select samples, which take fewer bytes
+            // than the words they sample.
+            if events_held.try_grow(entry.len.saturating_mul(2)).is_err() {
                 unchecked(report);
                 return Ok(None);
             }
@@ -751,7 +751,7 @@ fn check_adjacency<S: ByteSource + Sync>(
 
 /// The `.stats` section of the adjacency `base`, when it has one, against the counts of
 /// its lists: `index`, what `scan` found, and the size of its in-lists counted from
-/// `data` when the record holds it. A record of a version this reader does not know is
+/// `data`. A record of a version this reader does not know is
 /// noted as unchecked, as readers ignore it; one counted from other sections is a
 /// problem, though readers ignore it too.
 fn check_stats<S: ByteSource>(
@@ -800,19 +800,17 @@ fn check_stats<S: ByteSource>(
             return Ok(());
         }
     };
-    let mut counted = AdjacencyStats::new(DegreeProfile::of(index), scan.lists);
-    if stored.in_lists().is_some() {
-        match in_lists(index, data, memory) {
-            Ok(in_lists) => counted = counted.with_in_lists(in_lists),
-            Err(Stop::Read(e)) => return Err(e),
-            Err(_) => {
-                report.unchecked.push(format!(
-                    "{name}: the size of the in-lists (not enough memory to count it)"
-                ));
-                counted = counted.with_in_lists(stored.in_lists().expect("held"));
-            }
+    let in_lists = match in_lists(index, data, memory) {
+        Ok(in_lists) => in_lists,
+        Err(Stop::Read(e)) => return Err(e),
+        Err(_) => {
+            report.unchecked.push(format!(
+                "{name}: the size of the in-lists (not enough memory to count it)"
+            ));
+            stored.in_lists()
         }
-    }
+    };
+    let counted = AdjacencyStats::new(DegreeProfile::of(index), scan.lists, in_lists);
     let differ = stored.differences(&counted);
     if !differ.is_empty() {
         report.problem(
