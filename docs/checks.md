@@ -164,7 +164,10 @@ Each workflow's header says when it runs and what its jobs do. The rules of a wo
 
 **A failed run on `dev` or on a schedule opens an issue,** "WORKFLOW: JOB failed", or adds
 a comment to the open one, with the commit and the failing input
-(`.github/actions/report-failure`). The pull request that fixes it says `Fixes #N`. When
+(`.github/actions/report-failure`). A job that stopped before what it checks (no runner, the
+network, a server) has the title "WORKFLOW: JOB did not reach its tests": it says nothing of the
+code, and its cause goes when it comes back within a week. So the name of a step that prepares
+a job starts with Install, Cache or Use. The pull request that fixes it says `Fixes #N`. When
 the cause needs more than a small fix, close it with a comment that names the box that
 holds the cause.
 

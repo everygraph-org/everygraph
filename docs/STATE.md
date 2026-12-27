@@ -43,26 +43,29 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   `tools/start.sh --list` names. At most 6 agents that compile, 4 while a job of the queue
   holds 24 GB or more; no lane is added while less than 12 GB of memory are available, or
   while `some avg300` of `/proc/pressure/cpu` stays above 25 %.
-  - #632 with #282 and #512, draft #1075: the reader is reviewed and corrected; the options,
-    the plan and the words are being written. A whole number in a `FLOAT` column of times
-    stays itself (the last comment of the pull request).
+  - #632 with #282 and #512, #1075: reviewed; in its one fix round (three must-fixes: a way that
+    changes the ends, two columns with one name in the build's key, suggested commands without
+    quotes). Its merge opens the quiet window. Then its mutants: `mutants diff` on `dev`.
   - #316, draft #1080: the tables of communities. The hand-out of tasks one at a time in
-    `par.rs` stays only if its times gain: the rule is written before the times, and they are
-    taken on the half of the cores of the long runs (75 minutes, after the running job).
-  - #69: the format 0.1 is in (#1074), with its readers in Rust, Python and TypeScript. The
-    builder is draft #1081, and it makes the maps of five real graphs. The rule of 9/10 stays:
-    it hides ten regions on five graphs (ADR 0043). Its specification of the format 0.2 is
-    pushed (1c0e23720): tiles that show nothing new are left out, labels change at quarters of
-    a zoom, grey is a colour of the file, the closest view is 4 zooms past the tiles. The code,
-    the checkers and the fixtures follow; it also measures names that do not lie on nodes, and
-    2, 3 or 4 zooms for the closest view, for a choice.
-  - #71: `71-the-map-is-drawn` draws the real maps (first view in 0.3 to 0.6 s). Its author
-    commits the reader of 0.2 on the branch of #1081, as was done for #1074; the drawing is a
-    pull request of its own, after it. No branch is pushed yet.
-  - #1049, draft #1078: the format first, then the edge map when #1038 gives back
-    `buckets.rs`, then the builders by path.
-  - #1038, with the two boxes of #838 that need no short list: SSSP and k-core. It takes
-    `crates/everygraph-engine/src/run/mod.rs` by path, for the count of the loops.
+    `par.rs` stays only if its times gain: the rule was written before the times.
+  - #69, draft #1081: the builder and the format 0.2 (tiles that show nothing new are left out,
+    labels change at quarters of a zoom, grey is a colour of the file). Text, checkers and
+    fixtures are pushed (b1e87a3c3), the reader of `viewer/` too. A region that holds every node
+    ends at `z_nodes`, not at its `open`: decided on a picture, being written. It then measures
+    names that do not lie on nodes, and 2, 3 or 4 zooms for the closest view, for a choice.
+  - #71, draft #1086: the drawing is ready for 0.2 on the pushed branch `71-drawing-02` (first
+    view of three real maps in 0.25 to 0.8 s, at most 74 KB). It enters #1086 when #1081 is in.
+  - #1049, draft #1078: part 1, the form and its codec, is written and reviewed, and is in its
+    fix round. Part 2 (the edge map) starts when #1088 is merged, part 3 (the builders) when
+    #1075 is.
+  - #1038 with the two boxes of #838 that need no short list, draft #1088: SSSP, k-core,
+    triangles in blocks, strong components.
+- **One quiet window today** (the monitor session, 2026-12-27): when #1075 is merged and the
+  lanes are at a firm point, the whole host only measures, at most 4 hours.
+  `scratch/window/window.sh` holds the long lock and waits for the file `scratch/window/go`; it
+  then runs `scratch/window/jobs/*.sh` in the order of their names: Friendster and the A/B of
+  #316, #1038, #1049. Its log is `window.log`; the file `stop` skips the jobs that remain. The
+  lane of #316 is asked before `go`: its jobs depend on what the hand-out gave.
 - **A merge gate goes before the lanes' work** (`tools/merge.sh`, #1082), and a pull request that
   GitHub would refuse is a `conflict` before the gate.
 - **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): `run` keeps its result
@@ -114,7 +117,7 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **The long-run queue** (`scratch/longrun/results.txt`): the matrix (validation) on
   1942e1eac ended well (#525). The mutants of the day are test gaps, not defects, each a box
   that the lane of the crate does with its first theme: 185 of `mutants diff 6c5e415cc` in
-  #621, #933, #934, #936 and #941, and 148 of `mutants crate everygraph-map` in #944. `sizes`
+  #621, #933, #934, #936 and #941, and 68 of `mutants crate everygraph-map` on 6dfa835ac in #944. `sizes`
   is green.
 - **What dies with a session and is made again by the next:** the scheduled tick (every
   hour while code lanes run) and the waits on the queue (one

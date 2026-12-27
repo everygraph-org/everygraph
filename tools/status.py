@@ -42,7 +42,7 @@ from issues import ROOT, Failed, run
 
 DEV_CRATES = ("everygraph-bench", "everygraph-oracle", "everygraph-fixtures", "everygraph-memtest",
               "everygraph-determinism")
-REPORTER = re.compile(r"^[^:]+: .+ failed$")
+REPORTER = re.compile(r"^[^:]+: .+ (failed|did not reach its tests)$")
 # The lines of a job's log that name what failed: a test of nextest, a missed mutant, a panic.
 FAILURE = re.compile(r"^\s*(?:FAIL|TIMEOUT|SIG[A-Z]+) \[|^MISSED |^\s*thread '.*' panicked at ")
 DAY = 86400

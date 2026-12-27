@@ -277,6 +277,13 @@ git commit -q --amend --no-verify -m "$msg"
 out=$(git push -q origin credit 2>&1 | head -n 1 || true)
 expect "the pre-push hook refuses a commit that credits an assistant" \
   "pre-push: the message of $(git rev-parse HEAD) credits an assistant: take the line out" "$out"
+git switch -q -c rewritten "$first"; echo r >r.txt; git add r.txt; git commit -q -m rewritten
+git push -q --no-verify origin rewritten; pushed=$(git rev-parse HEAD)
+git commit -q --amend -m "rewritten again"
+out=$(git push -q --force-with-lease origin rewritten 2>&1 | head -n 1 || true)
+expect "the pre-push hook refuses a push that drops commits of the remote branch" \
+  "pre-push: this push drops commits of refs/heads/rewritten on the remote: merge them, or push under a new name" "$out"
+expect "and the remote branch stays" "$pushed" "$(git ls-remote origin refs/heads/rewritten | cut -f1)"
 git switch -q dev
 expect "a dry run says where main would move" "promote: main would move $first -> $(git rev-parse dev)" \
   "$(GREEN=$(git rev-parse dev) tools/promote.sh --dry-run)"

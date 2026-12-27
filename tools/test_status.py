@@ -126,6 +126,10 @@ class Defects(unittest.TestCase):
             "  mutants diff 26h: failed at aaa1 - UNOWNED",
             '  #7 3h, last 1h ago: data from @app/github-actions: "CI: lint failed" - UNOWNED',
             "  oracle seeded 2h: failed at eee1 - UNOWNED"])
+        # A job that stopped before its tests is a report too, not a person's issue.
+        late = [issue(10, "CI: gate (i686) did not reach its tests", author="app/github-actions") | reported]
+        self.assertEqual(len(status.reporter_issues(late, OWNER, NOW)), 1)
+        self.assertEqual(status.by_others(late, OWNER), [])
         self.assertEqual(status.defects([], []), ["  none"])
         self.assertEqual(status.red_now([], [], set()), ["  none"])
 
