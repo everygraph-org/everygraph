@@ -275,13 +275,14 @@ mod tests {
                 let mut out = Frontier::new(&plan, &memory).unwrap();
                 b.insert(plan.node(1).unwrap(), 10);
                 assert_eq!(b.pop(|_| Some(10), &mut out).unwrap(), Some(10));
-                (0..plan.nodes())
-                    .filter_map(|v| plan.node(v))
-                    .for_each(|v| b.insert(v, 20));
-                low.store(9, Relaxed);
                 if told {
-                    b.decreased(plan.node(0).unwrap(), 20, 9);
+                    b.insert(plan.node(0).unwrap(), 9);
+                } else {
+                    (0..plan.nodes())
+                        .filter_map(|v| plan.node(v))
+                        .for_each(|v| b.insert(v, 20));
                 }
+                low.store(9, Relaxed);
                 let e = b.peek(key).unwrap_err();
                 assert!(matches!(e, Error::Invalid(_)), "{e}");
             });

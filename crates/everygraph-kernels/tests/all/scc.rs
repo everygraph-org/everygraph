@@ -396,7 +396,7 @@ fn rounds_cut_to_the_budget_give_tarjans_components() {
             .map(|_| (rng.below_u32(n), rng.below_u32(n)))
             .collect(),
     };
-    for g in [layered(6000), layered(300), comet(3000), random] {
+    for g in [layered(6000), layered(300), comet(1000), random] {
         let want = g.tarjan();
         let (_, full) = within(&g, u64::MAX, 1).unwrap();
         let (mut low, mut high) = (0, full);
@@ -418,7 +418,7 @@ fn rounds_cut_to_the_budget_give_tarjans_components() {
                 assert_eq!(labels, want, "n {} at {budget} on {threads}", g.n);
                 assert!(peak <= budget);
             }
-            budget = budget * 5 / 4 + 1;
+            budget = budget * 17 / 16 + 1;
         }
     }
 }
