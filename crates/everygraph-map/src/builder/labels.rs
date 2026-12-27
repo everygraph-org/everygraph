@@ -592,7 +592,7 @@ impl Choice<'_> {
 
     /// Sets for each node from which quarter on its name covers no disc that it may not: below its
     /// own disc that of any other node, on a box more than the edge of one of another region.
-    fn ban(&mut self) {
+    fn ban(&mut self) -> Result<(), BuildError> {
         let content = self.content;
         let (regions, shown) = (content.regions, content.shown);
         let names = std::mem::replace(&mut self.of_nodes.reach, [DISC + ROUNDING; 3]);
@@ -601,6 +601,7 @@ impl Choice<'_> {
         // near at a zoom has all that is near deeper, and few are near each other past the last.
         let mut next = self.closest + 1;
         for z in (0..=shown.deepest).rev() {
+            go_on(content.stop)?;
             let first = 4 * z;
             self.of_nodes.clear(self.names.len());
             let drawn = |range| {
@@ -657,6 +658,7 @@ impl Choice<'_> {
             next = first;
         }
         self.of_nodes.reach = names;
+        Ok(())
     }
 
     /// The boxes of the labels that stay on at this quarter.
@@ -944,7 +946,7 @@ pub(super) fn labels(content: &Content<'_>, memory: &Memory) -> Result<Labels, B
         boxes: array(memory, "map labels", most, |_| [0.0; 4])?,
         cells: Cells::new(memory, most, below)?,
     };
-    choice.ban();
+    choice.ban()?;
     for q in 0..=choice.closest {
         go_on(content.stop)?;
         choice.q = q;
