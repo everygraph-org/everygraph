@@ -435,5 +435,4 @@ caches.
 
 ## Closed by
 
-#73 (the layer with the rule), #77 (frame times, caches,
-GPUs).
+#73 (the layer with the rule), #77 (frame times, caches, GPUs).
