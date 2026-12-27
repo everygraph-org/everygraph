@@ -57,6 +57,8 @@ pub enum Op {
     Kcore,
     /// Degrees.
     Degrees,
+    /// Communities, with their defaults: one iteration.
+    Communities,
 }
 
 impl Op {
@@ -83,6 +85,7 @@ impl Op {
             Self::Wcc => ("components", Vec::new()),
             Self::Kcore => ("kcore", Vec::new()),
             Self::Degrees => ("degrees", Vec::new()),
+            Self::Communities => ("communities", Vec::new()),
         };
         everygraph_engine::call(name, given).expect("an operation of the registry")
     }
@@ -686,12 +689,19 @@ impl Planner<'_> {
         }
     }
 
+    /// Whether the smallest budget that a refusal names is exact. An operation that is
+    /// decided at a checkpoint names, before it, the most that it can need: in less it
+    /// runs when it counts less there.
+    fn exact(&self) -> bool {
+        self.op.entry().checkpoint.is_none()
+    }
+
     /// What is wrong with `smallest` as the smallest budget of the plan: it does not
-    /// fit, or one byte less fits.
+    /// fit, or it is [`exact`](Self::exact) and one byte less fits.
     fn inexact(&self, smallest: u64, regime: Option<Forced>) -> Option<&'static str> {
         if !self.fits(&self.g.facts, smallest, regime) {
             Some("the smallest budget a refusal names does not fit")
-        } else if self.fits(&self.g.facts, smallest - 1, regime) {
+        } else if self.exact() && self.fits(&self.g.facts, smallest - 1, regime) {
             Some("a budget below the smallest a refusal names fits")
         } else {
             None
@@ -759,7 +769,7 @@ fn forced(r: Regime) -> Forced {
 ///
 /// Returns the smallest budget, the in-memory need and the thresholds, each with the
 /// plan there: the smallest budget of the chosen plan and of each regime forced, each
-/// checked to be exact (it fits, one byte less does not); of each regime the chosen plan
+/// checked to be exact (it fits, one byte less does not) when `op` has no checkpoint; of each regime the chosen plan
 /// changes to, the change on the fewest threads and the one on the most, each found to
 /// the byte and checked to be where the named plan starts; and at the change into memory
 /// on the most threads, the in-memory plan and the regime it changes from, both forced.
@@ -893,7 +903,8 @@ pub fn sweep(
             format!("{} on {} threads", regime_name(q.regime), q.threads)
         };
         let at_smallest = q.budget == smallest;
-        thresholds.push(threshold(name, "chosen", q, at_smallest, true));
+        let below = at_smallest && p.exact();
+        thresholds.push(threshold(name, "chosen", q, below, true));
         // The plan at a threshold is the one it names; one byte below, another.
         let named = |b: u64| p.point(b).is_some_and(|o| o.choice() == q.choice());
         if !named(q.budget) || (!at_smallest && named(q.budget - 1)) {
@@ -927,7 +938,7 @@ pub fn sweep(
             .any(|q| q.budget == s && q.regime == r.regime());
         if let Some(q) = forced_point(r, s) {
             let role = format!("forced:{name}");
-            thresholds.push(threshold("smallest".into(), &role, &q, true, !same));
+            thresholds.push(threshold("smallest".into(), &role, &q, p.exact(), !same));
         }
     }
     // At the change into memory on the most threads, the regime it changes from runs at

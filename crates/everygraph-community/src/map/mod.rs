@@ -306,6 +306,7 @@ pub fn build<S: Source>(
             map: partition,
             count,
         },
+        |v| v,
     )?;
     let size = |c: u32| u32::try_from(t.of(c).len()).expect("a community of nodes");
     let edgeless = edgeless(source, memory, settings, &t, count)?;

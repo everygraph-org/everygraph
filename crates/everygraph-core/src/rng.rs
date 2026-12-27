@@ -112,8 +112,8 @@ impl Purpose {
     /// `[node, level, iteration, stage]`.
     pub const LEIDEN_TIE: Self = Self(*b"LTIE");
 
-    /// The choice of a node's community in Leiden's randomized refinement. Counter:
-    /// `[node, level, iteration, stage]`.
+    /// The choice of a node's community in Leiden's randomized refinement. Counter: the
+    /// [`LEIDEN_TIE`](Self::LEIDEN_TIE) draws of the node and of the candidate, 0, 0.
     pub const LEIDEN_REFINE: Self = Self(*b"LREF");
 
     /// Strong components: a node's place in the random order of sources. Counter:

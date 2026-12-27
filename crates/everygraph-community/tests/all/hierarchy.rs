@@ -624,6 +624,33 @@ fn check_finds_a_quotient_graph_with_its_entries_swapped_at_every_level() {
     }
 }
 
+/// Each part of a quotient graph, stored as a section of another kind.
+#[test]
+fn a_quotient_part_of_another_kind_is_refused() {
+    let (n, pairs) = planted(300, 6);
+    let lists = Lists::from_pairs(n, &pairs);
+    let o = Options::default();
+    let c = leiden(&lists.csr(), &Memory::unlimited(), Settings::default(), &o).unwrap();
+    let (bytes, key) = stored(&lists, &c, &o);
+    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+    let root = file.find_result(&key).unwrap().unwrap();
+    for part in ["index", "data", "events"] {
+        let name = format!("1/quotient.{part}");
+        let section = format!("{}/{name}", root.name());
+        let mut part = vec![0; file.get(&section).unwrap().len as usize];
+        file.section(&section)
+            .unwrap()
+            .read_at(0, &mut part)
+            .unwrap();
+        let bad = replaced(&bytes, &key, &[(name.clone(), Kind::RESULT, Some(part))]);
+        let bad = Container::open(MemorySource::new(&bad[..])).unwrap();
+        let h = Hierarchy::find(&bad, &key).unwrap().unwrap();
+        let refused = h.quotient(1).map(|_| ()).unwrap_err().to_string();
+        let said = format!("{name} is of kind {}", Kind::RESULT.code());
+        assert!(refused.contains(&said), "{refused}");
+    }
+}
+
 #[test]
 fn a_quotient_too_heavy_to_sum_is_refused() {
     // One community of the path's four nodes, whose loop says 2^63 + 1 events.

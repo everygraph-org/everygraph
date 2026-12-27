@@ -314,7 +314,7 @@ fn reference(s: &Stored, full: &Stored, op: &Call) -> Option<Vec<u64>> {
 /// Beside what a session keeps, every refusal of a plan with a bound names a smallest
 /// budget: at that budget the same call in the same session is admitted into the
 /// process's ledger and completes with the bits of the in-memory run, within the ledger
-/// its plan counts; a byte less is refused with the same budget. The ledger ends at what
+/// its plan counts; a byte less than what admits it is refused with the same budget. The ledger ends at what
 /// it held before the session.
 #[test]
 fn every_refusal_beside_what_a_session_keeps_names_a_budget_that_runs() {
@@ -338,21 +338,16 @@ fn every_refusal_beside_what_a_session_keeps_names_a_budget_that_runs() {
                     "{what} at {budget}"
                 );
                 let shortfall = plan.refusal().and_then(|r| r.shortfall.clone());
-                (
-                    plan.bounded(),
-                    shortfall.and_then(|s| s.smallest_budget_bytes),
-                )
+                (plan, shortfall.and_then(|s| s.smallest_budget_bytes))
             };
-            let (bounded, smallest) = named(&mut session, 1);
+            let (refused, smallest) = named(&mut session, 1);
+            let bounded = refused.bounded();
             assert_eq!(bounded, smallest.is_some(), "{what}");
             let Some(smallest) = smallest else {
                 continue;
             };
-            assert_eq!(
-                named(&mut session, smallest - 1).1,
-                Some(smallest),
-                "{what}"
-            );
+            let below = refused.counting_bytes() - 1;
+            assert_eq!(named(&mut session, below).1, Some(smallest), "{what}");
             let ask = (smallest, Force::default());
             let Left { plan, out: got, .. } = admitted_in(&s, &op, ask, &mut session, &root);
             assert!(plan.fits(), "{what} at {smallest}: {plan:?}");
@@ -376,7 +371,8 @@ fn every_refusal_beside_what_a_session_keeps_names_a_budget_that_runs() {
 /// than the estimate, and below it by no more than the room that the holders that are
 /// not exact declare. The plan's peak is the estimate with the open graph's indexes, what
 /// the session kept before the run and did not drop, and the memory outside the ledger
-/// for all three.
+/// for all three. A run that counted at a checkpoint has the estimate of the plan of what
+/// it counted, which is no more than its plan's.
 #[test]
 fn the_estimate_of_a_run_counts_what_the_peak_of_its_budget_measures() {
     let fresh = [small(), star(300), path(3000), directed(300, 900, 6)];
@@ -414,7 +410,11 @@ fn the_estimate_of_a_run_counts_what_the_peak_of_its_budget_measures() {
             let kept = phase.holders.iter().filter(|h| names.contains(&h.name));
             let kept: u64 = kept.map(planner::PlanHolder::planned).sum();
             let what = format!("{} on {} nodes", op.name(), s.nodes());
-            assert_eq!(estimate, plan.run_bytes(), "{what}");
+            let counted = op.entry().checkpoint.is_some();
+            assert!(
+                estimate == plan.run_bytes() || (counted && estimate < plan.run_bytes()),
+                "{what}"
+            );
             if !plan.bounded() {
                 continue;
             }
@@ -429,7 +429,7 @@ fn the_estimate_of_a_run_counts_what_the_peak_of_its_budget_measures() {
             );
             exact += usize::from(room * 10 < estimate);
             assert_eq!(kept > 0, primer.is_some(), "{what}");
-            let ledger = estimate + graph.held + kept;
+            let ledger = plan.run_bytes() + graph.held + kept;
             let outside = reserve(plan.threads().get(), plan.files(), ledger);
             assert_eq!(plan.peak_bytes(), ledger + outside, "{what}");
         }

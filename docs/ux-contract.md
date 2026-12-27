@@ -820,8 +820,8 @@ Plan for components() on transfers.eg
   says `peak at least 41.1 MB of 6.9 GB budget (default): no bound`.
 - `plan` gives the regime and its reason, in the words of the plan block (§ 3.2, P-6).
   An experimental operation whose entry declares each holder as an upper bound with no
-  known least (Leiden) adds `note     experimental: these figures are upper bounds; a
-  run holds far less`. A regime the caller forced says `forced` in place of its reason,
+  known least adds `note     experimental: these figures are upper bounds; a run holds
+  far less`. A regime the caller forced says `forced` in place of its reason,
   as the `reads` line and the threads (`threads  4, forced · reads: …`) do.
 - `known` follows `plan` when a result the file keeps gives a count of the graph:
   `largest component 1,957,027 nodes (99.58%), from components()`. No line without one.
@@ -892,7 +892,9 @@ its last line says that nothing happened to the user's files.
   identifiers), a boundary between passes. It is not a point of resumption (§ 5.1).
   Until its checkpoint a run holds every holder at its upper bound, except the holders
   of the operation that are not exact, at their least: it reserves none of them before
-  its checkpoint. From its checkpoint on it holds the plan of what it counted, and the
+  its checkpoint. A run whose budget holds its upper bound may keep, inside that bound,
+  what its counting pass made for the pass after it; a refusal at the checkpoint gives
+  that back too. From its checkpoint on it holds the plan of what it counted, and the
   rest of its budget is free for other calls of the process. An operation without a
   checkpoint holds its upper bound
   from the start, so every refusal of it for memory by its plan comes before any work.
@@ -1025,25 +1027,25 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
   machine would work.
 
 ```console
-$ everygraph run communities com-orkut.eg --memory 6GB
+$ everygraph run communities com-orkut.eg --memory 300MB
 ✗ Not enough memory for this step.
 
-  communities needs 10.1 GB on 16 threads: 5.7 GB for the quotient graphs, 3.5
-  GB for the community tables (16 × 218 MB) and 892 MB for the rest. The budget
-  is 6.0 GB. The edges stay on disk either way.
+  communities needs 4.3 GB on 16 threads: 3.9 GB for the quotient graphs, 178 MB
+  for the level state and 199 MB for the rest. The budget is 300 MB. The edges
+  stay on disk either way.
 
   Ways forward:
-    --memory 6.6GB           the smallest budget that works (1 thread)
-    --memory 11GB            the budget for all 16 threads
+    --memory 4.3GB           the smallest budget that works
 
 Nothing was changed.
 ```
 
 The arithmetic, on com-orkut (3,072,441 nodes, 117,185,083 edges) and a machine of 16
-cores: the state grows with the edges (the quotient graphs) and the threads (one
-community table each), so the sentence names those two holders. On one thread the plan
-needs 6,559,385,449 bytes, rounded up to `6.6GB`; on 16 threads it needs 10,080,079,760
-bytes, rounded up to `11GB` (P-14).
+cores: the state grows with the edges (the quotient graphs), so the sentence names its
+two largest holders. On one thread the plan needs 4,236,805,669 bytes and on 16 threads
+4,274,731,463, which both round up to `4.3GB`, so the refusal has one way (P-14). At a
+budget between that and the 332 MB that the plan holds until its checkpoint, the run goes
+to its checkpoint and is decided there (P-22).
 
 When no budget on this machine is enough (an invented graph of 2.6 B nodes: 2.6 × 10⁹ ×
 32 bytes = 83.2 GB, plus 500 MB of buffers, rounds up to 84 GB, more than 61 GB):
@@ -1796,25 +1798,19 @@ error schema:
   "schema": 1,
   "error": "InsufficientBudget",
   "message": "Not enough memory for this step.",
-  "why": "communities needs 10.1 GB on 16 threads: 5.7 GB for the quotient …",
+  "why": "communities needs 4.3 GB on 16 threads: 3.9 GB for the quotient …",
   "step": "communities",
-  "needs_bytes": 10080079760,
-  "budget_bytes": 6000000000,
-  "smallest_budget_bytes": 6559385449,
-  "arithmetic": {"count": 3072441, "unit": "nodes", "bytes_each": 3249},
+  "needs_bytes": 4274731463,
+  "budget_bytes": 300000000,
+  "smallest_budget_bytes": 4236805669,
+  "arithmetic": {"count": 3072441, "unit": "nodes", "bytes_each": 1363},
   "machine_memory_bytes": 61000000000,
   "ways_forward": [
     {
-      "command": "--memory 7GB",
-      "python": "g.communities(memory=\"7GB\")",
-      "note": "the smallest budget that works (1 thread)",
-      "needs_bytes": 6559385449
-    },
-    {
-      "command": "--memory 11GB",
-      "python": "g.communities(memory=\"11GB\")",
-      "note": "the budget for all 16 threads",
-      "needs_bytes": 10080079760
+      "command": "--memory 4.3GB",
+      "python": "g.communities(memory=\"4.3GB\")",
+      "note": "the smallest budget that works",
+      "needs_bytes": 4236805669
     }
   ],
   "changed": false
@@ -2850,14 +2846,13 @@ Three patterns, and no others.
   text, so a log or a traceback carries everything:
 
 ```text
-InsufficientBudget: communities() needs 10.1 GB on 16 threads: 5.7 GB for the
-quotient graphs, 3.5 GB for the community tables (16 × 218 MB) and 892 MB for
-the rest; the budget is 6.0 GB.
+InsufficientBudget: communities() needs 4.3 GB on 16 threads: 3.9 GB for the
+quotient graphs, 178 MB for the level state and 199 MB for the rest; the budget
+is 300 MB.
 The edges stay on disk either way.
 
   Ways forward:
-    g.communities(memory="7GB")       the smallest budget that works (1 thread)
-    g.communities(memory="11GB")      the budget for all 16 threads
+    g.communities(memory="4.3GB")     the smallest budget that works
 
 Nothing was changed.
 ```

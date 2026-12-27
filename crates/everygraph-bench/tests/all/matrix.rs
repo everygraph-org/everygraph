@@ -211,6 +211,35 @@ fn run(
     .expect("cell")
 }
 
+/// Communities are decided at a checkpoint: the smallest budget that a refusal names is
+/// the most that they can need, so a sweep asks for no refusal below it, and the cell there
+/// runs to the same result as at each threshold.
+#[test]
+fn a_sweep_asks_for_no_refusal_of_an_operation_with_a_checkpoint() {
+    let dir = scratch("checkpoint");
+    for graph in families(&dir) {
+        let op = Op::Communities;
+        let sweep = cell::sweep(&graph, op, cell::ITERATIONS, None, None).expect("sweep");
+        assert_eq!(sweep["violations"], json!([]), "{sweep}");
+        assert_eq!(sweep["view_violations"], json!([]), "{sweep}");
+        let thresholds = sweep["thresholds"].as_array().expect("thresholds");
+        assert!(thresholds.iter().all(|t| t["below"] == false), "{sweep}");
+        let smallest = sweep["smallest_bytes"].as_u64().expect("a smallest budget");
+        let budgets = thresholds
+            .iter()
+            .map(|t| t["bytes"].as_u64().expect("bytes"));
+        let hashes: BTreeSet<_> = budgets
+            .chain([smallest - 1])
+            .map(|budget| {
+                let r = run(&graph, op, budget, None, None, None);
+                assert_eq!(r["status"], "ok", "at {budget}: {r}");
+                r["hash"].as_str().expect("hash").to_owned()
+            })
+            .collect();
+        assert_eq!(hashes.len(), 1, "{}", graph.display());
+    }
+}
+
 #[test]
 fn a_cell_gives_one_result_at_every_budget_regime_thread_count_and_read_mode() {
     let dir = scratch("cells");
@@ -1273,8 +1302,15 @@ fn the_subsets_name_registered_graphs_and_calibration_is_disjoint_from_validatio
         }
         for op in s["ops"].as_array().expect("ops") {
             assert!(
-                ["pagerank", "wcc", "kcore", "degrees", "build"]
-                    .contains(&op.as_str().expect("op"))
+                [
+                    "pagerank",
+                    "wcc",
+                    "kcore",
+                    "degrees",
+                    "communities",
+                    "build"
+                ]
+                .contains(&op.as_str().expect("op"))
             );
         }
         graphs.insert(name, names);

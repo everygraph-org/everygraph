@@ -21,9 +21,9 @@
 #                <data>/<name>/<name>.eg, and with --ingest makes it from the registry's
 #                files with the options under [graphs.<name>]
 #   ops          pagerank (f64; 2 iterations in a thresholds subset, else 20), wcc, kcore,
-#                degrees; build: the graph built from its registry file as a cell, at the
-#                smallest budget that a bisection of runs finds it accepts (bench/README.md,
-#                "The validation matrix")
+#                degrees, communities; build: the graph built from its registry file as a
+#                cell, at the smallest budget that a bisection of runs finds it accepts
+#                (bench/README.md, "The validation matrix")
 #   threads      "default" (the planner's choice) or a thread cap
 #   budgets      measured budgets from each sweep: the smallest that fits, one byte
 #                below it, the chosen plan's thresholds, the in-memory need and twice it,
@@ -96,6 +96,15 @@ shapes = ["host", "laptop", "slow-drive"]
 shape_graphs = { laptop = [
   "com-orkut", "europe-osm", "dblp-author-paper", "sx-stackoverflow", "rmat-20-a450", "openalex-2026-10-08",
 ], slow-drive = ["europe-osm", "com-orkut", "rmat-20-a450"] }
+
+[[subset]]
+name = "communities"
+purpose = "The guarantees of an operation that is decided at a checkpoint, whose plan at the start says two bounds (ADR 0015, third amendment)"
+kind = "thresholds"
+graphs = ["com-livejournal", "com-orkut"]
+ops = ["communities"]
+threads = ["default", "1"]
+shapes = ["host"]
 
 [[subset]]
 name = "timing"

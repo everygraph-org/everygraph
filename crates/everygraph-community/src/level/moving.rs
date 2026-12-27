@@ -2,21 +2,24 @@
 
 //! Local moving.
 
+use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64};
 
 use everygraph_core::rng::{Purpose, draw};
-use everygraph_core::{Held, Memory, MemoryKind, NodeArray, Reservation, par};
-use everygraph_kernels::edge_map::{EdgeMap, Error, Node, NodeCells, Reduce, Row, Source, Worker};
+use everygraph_core::{Memory, NodeArray, index, par};
+use everygraph_kernels::edge_map::{EdgeMap, Error, Node, NodeCells, RUN_ENTRIES, Reduce, Source};
 
-use super::schedule::{drive, take};
+use super::schedule::{Together, drive, parts, take};
 use super::{
-    Ctx, GAIN_SCALE, HEAVY, LevelGraph, MAX_SWEEPS, ROUND_GRAIN, Ranks, SERIAL, Schedule,
-    Strengths, before, node, real, signed,
+    Best, Ctx, GAIN_SCALE, HEAVY, LevelGraph, MAX_SWEEPS, ROUND_GRAIN, Ranks, SERIAL, Schedule,
+    Strengths, node, real, signed,
 };
+use crate::aggregate::Failed;
 use crate::array::{GRAIN, Whole, array};
-use crate::table::{Lent, SumTable, Tables};
+use crate::shared::{Sums, visit};
+use crate::table::Tables;
 
 /// The gains of a sweep as a fixed-point integer, added with saturation: exact in any
 /// order. For modularity a move's claimed gain is positive and at most
@@ -101,6 +104,18 @@ impl<'g> Moving<'g> {
         Ok(st)
     }
 
+    /// Its communities; the rest is given back.
+    pub(crate) fn into_communities(self) -> NodeCells<'g> {
+        self.comm
+    }
+
+    /// Gives back what only local moving reads.
+    pub(crate) fn end(&mut self, memory: &Memory) -> Result<(), Error> {
+        self.size = array(memory, "community sizes", 0, |_| AtomicU32::new(0))?;
+        self.active = array(memory, "active nodes", 0, |_| AtomicBool::new(false))?;
+        Ok(())
+    }
+
     /// Adds each node's mass, skew and size to its community's.
     fn count<S: Source>(&self, plan: &EdgeMap<'_, 'g, S>, k: &Strengths) -> Result<(), Error> {
         let det = !self.size.is_empty();
@@ -149,86 +164,109 @@ pub(crate) struct Moved {
     pub(crate) heavy: u32,
 }
 
-/// A decision of local moving in the deterministic mode: `node` goes from community
-/// `pair >> 32` to community `pair & (2^32 - 1)`, for `gain`.
+/// A decision of local moving in the deterministic mode: `node` leaves its community for
+/// another, for `gain`.
 #[derive(Clone, Copy, Debug)]
+#[repr(C, packed(4))]
 pub(super) struct Move {
-    pub(super) pair: u64,
-    pub(super) node: u32,
-    pub(super) gain: Gain,
+    /// The two communities, the smaller in the high half: the key of [`commit`]'s sort.
+    pair: u64,
+    gain: Gain,
+    node: u32,
 }
 
-/// `c << 32 | d`: a move from `c` to `d`, ordered by `c`, then `d`.
-pub(super) fn pair(c: u32, d: u32) -> u64 {
-    u64::from(c) << 32 | u64::from(d)
-}
+impl Move {
+    /// No move: it ends those of a part.
+    const NONE: Self = Self {
+        pair: u64::MAX,
+        gain: Gain::ZERO,
+        node: u32::MAX,
+    };
 
-/// The communities `(c, d)` of `pair(c, d)`.
-fn unpair(p: u64) -> (u32, u32) {
-    #[expect(clippy::cast_possible_truncation, reason = "the two halves")]
-    ((p >> 32) as u32, p as u32)
-}
-
-/// The decisions of a sub-round. Their order depends on the cut of the reduction
-/// blocks; they are sorted before use.
-struct Moves(Vec<Move>);
-
-impl Reduce for Moves {
-    const ZERO: Self = Self(Vec::new());
-    fn add(mut self, mut other: Self) -> Self {
-        // The longer list takes the shorter one, so an empty sum copies nothing.
-        if self.0.len() < other.0.len() {
-            std::mem::swap(&mut self, &mut other);
+    /// The move of `node` from its community `from` to `to`.
+    pub(super) fn new(node: u32, from: u32, to: u32, gain: Gain) -> Self {
+        Self {
+            pair: u64::from(from.min(to)) << 32 | u64::from(from.max(to)),
+            gain,
+            node,
         }
-        self.0.append(&mut other.0);
-        self
+    }
+
+    /// Where it goes from the community `from`, one of its two.
+    fn to(&self, from: u32) -> u32 {
+        #[expect(clippy::cast_possible_truncation, reason = "the halves of a pair")]
+        let (small, large) = ((self.pair >> 32) as u32, self.pair as u32);
+        if from == small { large } else { small }
+    }
+
+    /// Puts the moves of each part of `moves` after those of the part before, and returns
+    /// their number. A part ends at the next of `ends`, and its moves at [`NONE`](Self::NONE)
+    /// before that.
+    fn gather(moves: &mut [Self], ends: &[usize]) -> usize {
+        let (mut made, mut first) = (0, 0);
+        for &end in ends {
+            for at in first..end {
+                if moves[at].node == Self::NONE.node {
+                    break;
+                }
+                moves[made] = moves[at];
+                made += 1;
+            }
+            first = end;
+        }
+        if let Some(end) = moves.get_mut(made) {
+            *end = Self::NONE;
+        }
+        made
     }
 }
 
-/// Commits `moves`, sorted by pair, with swap prevention (module documentation), and
-/// returns the gain and the number of the moves made. A cancelled node stays active.
+/// Commits `moves` with swap prevention (module documentation), and returns the gain and
+/// the number of the moves made. A cancelled node stays active. The moves are put in the
+/// order of their pairs of communities, so that those which undo each other are together.
 pub(super) fn commit<'g, S: Source>(
     g: LevelGraph<'_, '_, 'g, S>,
     st: &Moving<'g>,
-    moves: &[Move],
+    moves: &mut [Move],
 ) -> (Gain, u64) {
-    // The gain of each pair's moves; at most one entry per move, within the moves'
-    // reservation.
-    let mut sums: Vec<(u64, Gain)> = Vec::new();
-    for m in moves {
-        match sums.last_mut() {
-            Some(last) if last.0 == m.pair => last.1 = last.1.add(m.gain),
-            _ => sums.push((m.pair, m.gain)),
+    let from = |m: &Move| st.comm.load(node(g.plan, m.node), Relaxed).get();
+    moves.sort_unstable_by_key(|m| m.pair);
+    for between in moves.chunk_by_mut(|a, b| a.pair == b.pair) {
+        // The gains to the larger of the two, and to the smaller.
+        let up = |m: &Move| from(m) < m.to(from(m));
+        let mut gains: [Option<Gain>; 2] = [None; 2];
+        for m in &*between {
+            let gain = &mut gains[usize::from(up(m))];
+            *gain = Some(gain.unwrap_or(Gain::ZERO).add(m.gain));
+        }
+        if let [Some(down), Some(rise)] = gains {
+            let weaker = rise.0 <= down.0;
+            let cancelled = between.iter_mut().filter(|m| up(m) == weaker);
+            cancelled.for_each(|m| m.pair = Move::NONE.pair);
         }
     }
-    let sum = |p: u64| {
-        sums.binary_search_by_key(&p, |x| x.0)
-            .ok()
-            .map(|i| sums[i].1.0)
-    };
-    let cancelled = |c: u32, d: u32| {
-        sum(pair(d, c)).is_some_and(|back| {
-            let own = sum(pair(c, d)).unwrap_or(0);
-            back > own || (back == own && d > c)
-        })
-    };
-    let apply = |r: std::ops::Range<usize>| {
+    let apply = |moves: &[Move]| {
         let mut done = (Gain::ZERO, 0);
-        for m in &moves[r] {
-            let (c, d) = unpair(m.pair);
-            if cancelled(c, d) {
+        for m in moves {
+            if m.pair == Move::NONE.pair {
                 st.active[m.node as usize].store(true, Relaxed);
             } else {
-                relocate(g, st, node(g.plan, m.node), node(g.plan, d), true);
+                relocate(
+                    g,
+                    st,
+                    node(g.plan, m.node),
+                    node(g.plan, m.to(from(m))),
+                    true,
+                );
                 done = done.add((m.gain, 1));
             }
         }
         done
     };
     if moves.len() < SERIAL {
-        apply(0..moves.len())
+        apply(moves)
     } else {
-        par::map_ranges(moves.len(), ROUND_GRAIN, apply)
+        par::map_ranges(moves.len(), ROUND_GRAIN, |r| apply(&moves[r]))
             .into_iter()
             .fold(<(Gain, u64)>::ZERO, Reduce::add)
     }
@@ -245,18 +283,22 @@ fn wake(active: &[AtomicBool], list: &[Node<'_>]) {
     }
 }
 
-/// The best move of `row.node` against the current state, and its gain in modularity
-/// on that state; `None` to stay.
+/// The key of the entries of `u` in local moving: the community of the other node.
+fn key<'g>(st: &Moving<'g>, u: Node<'g>) -> impl Fn(Node<'g>) -> Option<u32> + Copy + Sync {
+    move |v| (v != u).then(|| st.comm.load(v, Relaxed).get())
+}
+
+/// The best move of `u`, whose weights to the communities are `sums`, against the current
+/// state, and its gain in modularity on that state; `None` to stay.
 #[inline]
 fn decide<'g, S: Source>(
     g: LevelGraph<'_, '_, 'g, S>,
-    row: &Row<'_, 'g>,
+    u: Node<'g>,
     st: &Moving<'g>,
-    table: &mut SumTable,
+    sums: &impl Sums,
     ctx: &Ctx<'_>,
-) -> Option<(Node<'g>, f64)> {
-    let u = row.node;
-    let (w, m) = (g.w, g.mass[u.index()]);
+) -> Result<Option<(Node<'g>, f64)>, Error> {
+    let m = g.mass[u.index()];
     let c = st.comm.load(u, Relaxed).get();
     let (sigma, delta, sizes, salts) = (
         st.sigma.whole(),
@@ -264,11 +306,6 @@ fn decide<'g, S: Source>(
         st.size.whole(),
         st.salt.whole(),
     );
-    w.each(row, |v, x| {
-        if v != u {
-            table.add(st.comm.load(v, Relaxed).get(), x);
-        }
-    });
     let gamma = ctx.options.resolution;
     let f = gamma * real(m) * ctx.coefficient;
     let skew = g.skew.map(|s| {
@@ -289,34 +326,31 @@ fn decide<'g, S: Source>(
         }
     };
     let salt = salts[u.index()];
-    let (mut stay, mut best) = (0, None::<(f64, u32)>);
-    for (d, kud) in table.entries() {
-        if d == c {
-            stay = kud;
-            continue;
-        }
-        if kud == 0 {
-            continue;
-        }
-        let value = value_in(kud, d);
-        let better =
-            best.is_none_or(|(b, bd)| value > b || (value == b && before(salts, salt, d, bd)));
-        if better {
-            best = Some((value, d));
-        }
-    }
-    let (value, d) = best?;
+    // The weight to its own community, and the best of the others.
+    let (stay, best) = sums.fold(
+        |(stay, best): &mut (u64, Best), d, kud| {
+            if d == c {
+                *stay = kud;
+            } else {
+                best.offer(salts, salt, (value_in(kud, d), d, kud));
+            }
+        },
+        |a, b| (a.0 + b.0, a.1.merge(salts, salt, b.1)),
+    )?;
+    let Some((value, d, _)) = best.0 else {
+        return Ok(None);
+    };
     let stay = value_in(stay, c);
     if value <= stay {
-        return None;
+        return Ok(None);
     }
     if ctx.det() && d > c {
         let size = |x: u32| sizes[x as usize].load(Relaxed);
         if size(c) == 1 && size(d) == 1 {
-            return None;
+            return Ok(None);
         }
     }
-    Some((g.node(d), 2.0 * (value - stay) * ctx.inv_total()))
+    Ok(Some((g.node(d), 2.0 * (value - stay) * ctx.inv_total())))
 }
 
 /// Moves `u` from its community to `d`.
@@ -358,6 +392,145 @@ pub(super) fn heavy<'g, S: Source>(g: LevelGraph<'_, '_, 'g, S>, total: u64) -> 
     parts.concat()
 }
 
+/// What a round of local moving reads and writes.
+struct Rounds<'a, 's, 'g, S: Source> {
+    g: LevelGraph<'a, 's, 'g, S>,
+    st: &'a Moving<'g>,
+    ctx: &'a Ctx<'a>,
+    together: Together<'a>,
+}
+
+impl<'g, S: Source> Rounds<'_, '_, 'g, S> {
+    /// The moves that the nodes of `parts`, increasing, decide on the state as it is: the
+    /// first of `moves`, which holds as many as they are. Returns their number.
+    fn decisions(&mut self, parts: &[Vec<Node<'g>>], moves: &mut [Move]) -> Result<usize, Error> {
+        let (g, st, ctx, tables) = (self.g, self.st, self.ctx, self.together.tables);
+        let active = st.active.whole();
+        let to = |u: Node<'g>, (d, gain): (Node<'g>, f64)| {
+            let from = st.comm.load(u, Relaxed).get();
+            Move::new(u.get(), from, d.get(), Gain::of(gain))
+        };
+        // Writes the moves of `nodes` at the start of their part of `moves`.
+        let run = |nodes: &[Node<'g>], out: &mut [Move]| -> Result<(), Error> {
+            if nodes.is_empty() {
+                return Ok(());
+            }
+            let (mut lent, mut made) = (tables.lend(), 0);
+            let table = lent.table()?;
+            visit(g.plan, nodes, |row, _| {
+                let u = row.node;
+                if !table.fill(g.w, &row, key(st, u)) {
+                    tables.set_aside(u.get());
+                } else if let Some(decision) = decide(g, u, st, table, ctx)? {
+                    wake(active, row.list);
+                    out[made] = to(u, decision);
+                    made += 1;
+                }
+                Ok(())
+            })?;
+            if let Some(end) = out.get_mut(made) {
+                *end = Move::NONE;
+            }
+            Ok(())
+        };
+        let mut end = 0;
+        let ends = parts.iter().map(|nodes| {
+            end += nodes.len();
+            end
+        });
+        let starts: Vec<usize> = std::iter::once(0).chain(ends).collect();
+        if moves.len() < SERIAL {
+            for (nodes, at) in parts.iter().zip(starts.windows(2)) {
+                run(nodes, &mut moves[at[0]..at[1]])?;
+            }
+        } else {
+            let failed = Failed::default();
+            par::for_each_range_mut(&mut *moves, &starts, NonZeroUsize::MIN, |k, out| {
+                // Hubs give a part more entries than a run has: it is cut into runs.
+                let nodes = &parts[k][..];
+                let (mut ends, mut runs, mut work) = ([0; ROUND_GRAIN.get() + 1], 0, 0);
+                for (i, &u) in nodes.iter().enumerate() {
+                    let entries = index(g.plan.degree(u).into()) + 1;
+                    if work > 0 && work + entries > RUN_ENTRIES {
+                        runs += 1;
+                        (ends[runs], work) = (i, 0);
+                    }
+                    work += entries;
+                }
+                runs += 1;
+                ends[runs] = nodes.len();
+                par::for_each_range_mut(&mut *out, &ends[..=runs], NonZeroUsize::MIN, |r, out| {
+                    failed.keep(run(&nodes[ends[r]..ends[r + 1]], out));
+                });
+                Move::gather(out, &ends[1..=runs]);
+            });
+            failed.end()?;
+        }
+        let mut made = Move::gather(moves, &starts[1..]);
+        // A node set aside made no move above, so there is room for its own.
+        self.together.each(
+            g,
+            |u| key(st, u),
+            |row, sums| {
+                if let Some(decision) = decide(g, row.node, st, sums, ctx)? {
+                    wake(active, row.list);
+                    moves[made] = to(row.node, decision);
+                    made += 1;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(made)
+    }
+
+    /// Visits the nodes of `frontier`: each move is applied before the next node of the
+    /// same worker decides. The rows set aside come last, one after another. Returns the
+    /// gain and the number of the moves.
+    fn visit(&mut self, frontier: &[Node<'g>]) -> Result<(Gain, u64), Error> {
+        let (g, st, ctx, tables) = (self.g, self.st, self.ctx, self.together.tables);
+        let active = st.active.whole();
+        let apply = |u: Node<'g>, (d, gain): (Node<'g>, f64), list: &[Node<'g>]| {
+            relocate(g, st, u, d, false);
+            wake(active, list);
+            (Gain::of(gain), 1)
+        };
+        let mut done = drive(
+            g.plan,
+            frontier,
+            tables,
+            |acc: &mut (Gain, u64), row, worker| {
+                let u = row.node;
+                active[u.index()].store(false, Relaxed);
+                let table = match worker.scratch.table() {
+                    Ok(table) => table,
+                    Err(e) => return ControlFlow::Break(e),
+                };
+                if !table.fill(g.w, &row, key(st, u)) {
+                    tables.set_aside(u.get());
+                    return ControlFlow::Continue(());
+                }
+                match decide(g, u, st, table, ctx) {
+                    Ok(Some(decision)) => *acc = acc.add(apply(u, decision, row.list)),
+                    Ok(None) => {}
+                    Err(e) => return ControlFlow::Break(e),
+                }
+                ControlFlow::Continue(())
+            },
+        )?;
+        self.together.each(
+            g,
+            |u| key(st, u),
+            |row, sums| {
+                if let Some(decision) = decide(g, row.node, st, sums, ctx)? {
+                    done = done.add(apply(row.node, decision, row.list));
+                }
+                Ok(())
+            },
+        )?;
+        Ok(done)
+    }
+}
+
 /// Local moving until a sweep gains at most `tol` in modularity, or [`MAX_SWEEPS`].
 ///
 /// In the fast mode the heavy nodes ([`heavy`]) are left out of the parallel part of a
@@ -366,6 +539,7 @@ pub(super) fn heavy<'g, S: Source>(g: LevelGraph<'_, '_, 'g, S>, total: u64) -> 
 /// before the next decision.
 pub(crate) fn local_move<'g, S: Source>(
     g: LevelGraph<'_, '_, 'g, S>,
+    memory: &Memory,
     st: &Moving<'g>,
     schedule: &Schedule,
     tables: &Tables,
@@ -373,109 +547,75 @@ pub(crate) fn local_move<'g, S: Source>(
     tol: f64,
 ) -> Result<Moved, Error> {
     let (plan, active) = (g.plan, st.active.whole());
-    let heavy = match schedule {
-        Schedule::Rounds { .. } => Vec::new(),
-        Schedule::Order { .. } => heavy(g, ctx.total),
+    let mut rounds = Rounds {
+        g,
+        st,
+        ctx,
+        together: Together::new(tables, memory),
     };
-    let light = |v: Node<'g>| heavy.binary_search(&v).is_err();
-    let heavy_in_order = match schedule {
-        Schedule::Order { ids } if !heavy.is_empty() => {
-            take(plan, tables, ids.whole(), |v| !light(v))?
-        }
-        _ => Held::new(
-            Vec::new(),
-            Reservation::empty(tables.memory(), "frontier", MemoryKind::Anonymous),
-        ),
-    };
-    // A sequential visit: each move is applied before the next node decides.
-    let visit =
-        |acc: &mut (Gain, u64), row: Row<'_, 'g>, worker: &mut Worker<'_, 'g, S, Lent<'_>>| {
-            let u = row.node;
-            active[u.index()].store(false, Relaxed);
-            let table = worker.scratch.begin(row.list.len())?;
-            if let Some((d, gain)) = decide(g, &row, st, table, ctx) {
-                relocate(g, st, u, d, false);
-                wake(active, row.list);
-                *acc = acc.add((Gain::of(gain), 1));
-            }
-            ControlFlow::Continue(())
-        };
-    let mut done = Moved {
-        heavy: u32::try_from(heavy.len()).expect("at most 1,000"),
-        ..Moved::default()
-    };
-    for _ in 0..MAX_SWEEPS {
-        done.sweeps += 1;
-        let (mut gain, mut processed) = (Gain::ZERO, 0_usize);
-        match schedule {
-            Schedule::Rounds { ids, starts } => {
+    let (mut done, mut gain, mut processed);
+    done = Moved::default();
+    // What a sweep did, and whether it is the last.
+    let ends = |gain: Gain, processed: usize| processed == 0 || gain.0 as f64 <= tol * GAIN_SCALE;
+    match schedule {
+        Schedule::Rounds { ids, starts } => {
+            let most = starts.windows(2).map(|r| r[1] - r[0]).max().unwrap_or(0);
+            let mut moves = array(memory, "moves", most, |_| Move::NONE)?;
+            for _ in 0..MAX_SWEEPS {
+                done.sweeps += 1;
+                (gain, processed) = (Gain::ZERO, 0);
                 for r in starts.windows(2) {
-                    let frontier = take(plan, tables, &ids.whole()[r[0]..r[1]], |v| {
+                    let parts = parts(plan, memory, &ids.whole()[r[0]..r[1]], |v| {
                         active[v.index()].swap(false, Relaxed)
                     })?;
-                    if frontier.is_empty() {
+                    let nodes: usize = parts.iter().map(Vec::len).sum();
+                    if nodes == 0 {
                         continue;
                     }
-                    processed += frontier.len();
-                    if frontier.len() < SERIAL {
+                    processed += nodes;
+                    if nodes < SERIAL {
                         done.serial_rounds += 1;
                     } else {
                         done.parallel_rounds += 1;
                     }
-                    // The moves grow by doubling in each reduction block and are then
-                    // appended: at most 3× while two lists meet (24 B a move). Then
-                    // `commit` adds its pair sums, at most one of 16 B per move, grown by
-                    // doubling (at most 48 B a move while it grows), beside the 24 B
-                    // list: 72 B. Both stay within 4× the moves, 96 B.
-                    let _moves_held = tables.memory().reserve(
-                        "moves",
-                        MemoryKind::Anonymous,
-                        (frontier.len() as u64).saturating_mul(4 * size_of::<Move>() as u64),
-                    )?;
-                    let Moves(mut moves) =
-                        drive(plan, &frontier, tables, |acc: &mut Moves, row, worker| {
-                            let u = row.node;
-                            let table = worker.scratch.begin(row.list.len())?;
-                            if let Some((d, gain)) = decide(g, &row, st, table, ctx) {
-                                wake(active, row.list);
-                                let c = st.comm.load(u, Relaxed).get();
-                                acc.0.push(Move {
-                                    pair: pair(c, d.get()),
-                                    node: u.get(),
-                                    gain: Gain::of(gain),
-                                });
-                            }
-                            ControlFlow::Continue(())
-                        })?;
-                    moves.sort_unstable_by_key(|m| (m.pair, m.node));
-                    let (sum, m) = commit(g, st, &moves);
+                    let moves = &mut moves.whole_mut()[..nodes];
+                    let made = rounds.decisions(&parts, moves)?;
+                    let (sum, m) = commit(g, st, &mut moves[..made]);
                     gain = gain.add(sum);
                     done.moves += m;
                 }
+                if ends(gain, processed) {
+                    break;
+                }
             }
-            Schedule::Order { ids } => {
-                let frontier = take(plan, tables, ids.whole(), |v| {
+        }
+        Schedule::Order { ids } => {
+            let heavy = heavy(g, ctx.total);
+            let light = |v: Node<'g>| heavy.binary_search(&v).is_err();
+            let heavy_in_order = take(plan, memory, ids.whole(), |v| !light(v))?;
+            done.heavy = u32::try_from(heavy.len()).expect("at most 1,000");
+            for _ in 0..MAX_SWEEPS {
+                done.sweeps += 1;
+                let frontier = take(plan, memory, ids.whole(), |v| {
                     light(v) && active[v.index()].load(Relaxed)
                 })?;
                 processed = frontier.len();
-                let (sum, m) = drive(plan, &frontier, tables, visit)?;
-                gain = gain.add(sum);
-                done.moves += m;
+                let mut sweep = rounds.visit(&frontier)?;
+                drop(frontier);
+                let alone: Vec<Node<'g>> = heavy_in_order
+                    .iter()
+                    .copied()
+                    .filter(|v| active[v.index()].load(Relaxed))
+                    .collect();
+                for &u in &alone {
+                    sweep = sweep.add(rounds.visit(&[u])?);
+                }
+                processed += alone.len();
+                done.moves += sweep.1;
+                if ends(sweep.0, processed) {
+                    break;
+                }
             }
-        }
-        let alone: Vec<Node<'g>> = heavy_in_order
-            .iter()
-            .copied()
-            .filter(|v| active[v.index()].load(Relaxed))
-            .collect();
-        for &u in &alone {
-            let (sum, m) = drive(plan, &[u], tables, visit)?;
-            gain = gain.add(sum);
-            done.moves += m;
-        }
-        processed += alone.len();
-        if processed == 0 || gain.0 as f64 <= tol * GAIN_SCALE {
-            break;
         }
     }
     Ok(done)

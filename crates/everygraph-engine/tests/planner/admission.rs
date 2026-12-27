@@ -200,7 +200,8 @@ proptest! {
     /// 2"), on synthetic counts: each plans in what the ledger has left, at its default
     /// or at a budget it asks for, and is granted or refused before any work. The grants
     /// together stay within the ledger: every call that was granted then reserves all
-    /// that its plan counts, at the same time as the others, and none is refused. A call
+    /// that its plan counts, or its whole budget when it is decided at its checkpoint, at
+    /// the same time as the others, and none is refused. A call
     /// that was refused names a smallest budget, at which it is admitted once the others
     /// have given their grants back. At the end the ledger holds what it held before.
     #[test]
@@ -246,9 +247,10 @@ proptest! {
                                 plan(op, &ask(budget, root)).admit(root, &mut Session::new());
                             let used = admitted.as_ref().map(|grant| {
                                 let p = grant.plan();
-                                let ledger = (p.peak_bytes() - p.reserve()).saturating_sub(g.held);
+                                let claim = p.peak_bytes().min(p.budget());
+                                let ledger = (claim - p.reserve()).saturating_sub(g.held);
                                 let run = grant.memory().reserve("its run", MemoryKind::Anonymous, ledger);
-                                (p.fits() && p.peak_bytes() <= p.budget(), run)
+                                (p.fits() && p.counting_bytes() <= p.budget(), run)
                             });
                             hold.wait();
                             let found = match &used {

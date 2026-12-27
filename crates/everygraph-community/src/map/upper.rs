@@ -14,7 +14,7 @@ use everygraph_kernels::edge_map::{Error, Settings, Source};
 use super::SuperLevel;
 use crate::aggregate::Members;
 use crate::array::{Whole, array};
-use crate::leiden::{Coarsening, leiden_with};
+use crate::leiden::{Coarsening, Ledger, leiden_with};
 use crate::{Communities, EdgeWeights, Options};
 
 /// Resolutions tried, `2^-1` to `2^-16` (ADR 0016).
@@ -155,7 +155,7 @@ pub fn coarse_leiden<S: Source>(
     leiden_with(
         source,
         EdgeWeights::Unit,
-        memory,
+        &Ledger::of(memory),
         settings,
         &run,
         Coarsening::DEEP,

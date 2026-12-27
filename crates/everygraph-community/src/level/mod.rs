@@ -105,7 +105,7 @@ pub(crate) use strengths::{Strengths, strengths};
 /// Sweeps of local moving per level, at most.
 pub(crate) const MAX_SWEEPS: u32 = 20;
 /// Sub-rounds with fewer nodes run on the calling thread.
-const SERIAL: usize = 1024;
+pub(crate) const SERIAL: usize = 1024;
 /// A node is heavy when its strength is above `2W / HEAVY` ([`heavy`]).
 ///
 /// [`heavy`]: moving::heavy
@@ -134,7 +134,10 @@ const ROUND_GRAIN: NonZeroUsize = NonZeroUsize::new(1 << 10).expect("non-zero");
 pub(crate) enum Weights<'a> {
     /// 1 per entry and 2 per loop: level 0, an unweighted graph.
     Unit,
-    /// One value per entry: a quotient graph in memory.
+    /// One value per entry: a quotient graph in memory, whose weights add up to less than
+    /// 2^32 ([`narrow`](Self::narrow)), or
+    Narrow(&'a [u32]),
+    /// to any total.
     Entries(&'a [u64]),
     /// Real weights, one per entry (`crate::weights`): `A` = `round(w·unit)`, twice that
     /// for a loop.
@@ -152,6 +155,18 @@ pub(crate) enum Weights<'a> {
 }
 
 impl Weights<'_> {
+    /// Whether the weights of a graph of `nodes` nodes and `entries` entries add up to less
+    /// than 2^32, whatever they are, so that every sum of them fits in 4 bytes, and in its
+    /// quotient graphs as well: without weights each entry gives 1, and each node has one
+    /// loop at most, which gives 2.
+    pub(crate) fn narrow(self, nodes: u32, entries: u64) -> bool {
+        match self {
+            Self::Unit => entries.saturating_add(nodes.into()) <= u32::MAX.into(),
+            Self::Narrow(_) => true,
+            _ => false,
+        }
+    }
+
     /// Calls `f(v, A[u][v])` for each entry of `row`, where `u = row.node`.
     #[inline(always)]
     pub(crate) fn each<'g>(self, row: &Row<'_, 'g>, mut f: impl FnMut(Node<'g>, u64)) {
@@ -159,6 +174,11 @@ impl Weights<'_> {
             Self::Unit => {
                 for &v in row.list {
                     f(v, if v == row.node { 2 } else { 1 });
+                }
+            }
+            Self::Narrow(w) => {
+                for (&v, &x) in row.list.iter().zip(&w[row.entries()]) {
+                    f(v, x.into());
                 }
             }
             Self::Entries(w) => {
@@ -287,6 +307,31 @@ impl Ctx<'_> {
 fn before(salt: &[u32], mine: u32, a: u32, b: u32) -> bool {
     let key = |x: u32| (salt[x as usize] ^ mine).wrapping_mul(0x9E37_79B1);
     (key(a), a) < (key(b), b)
+}
+
+/// The candidate of the largest value seen, and on a tie the one that goes [`before`]: its
+/// value, its label and the weight to it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Best(Option<(f64, u32, u64)>);
+
+impl Best {
+    /// Weighs `one`, a value, a label and its weight, for a node whose draw is `mine`.
+    #[inline]
+    fn offer(&mut self, salt: &[u32], mine: u32, one: (f64, u32, u64)) {
+        let (value, d, _) = one;
+        let better = |(b, bd, _)| value > b || (value == b && before(salt, mine, d, bd));
+        if self.0.is_none_or(better) {
+            self.0 = Some(one);
+        }
+    }
+
+    /// The better of two.
+    fn merge(mut self, salt: &[u32], mine: u32, other: Self) -> Self {
+        if let Some(other) = other.0 {
+            self.offer(salt, mine, other);
+        }
+        self
+    }
 }
 
 /// Nodes per block of [`Ranks`].

@@ -16,11 +16,10 @@ use everygraph_kernels::edge_map::{EdgeMap, Error, Settings, Source};
 
 use super::{HierarchyError, INTERNAL, MEMBERSHIP, NODES, PARENT, QUOTIENT, VOLUME, part};
 use crate::Communities;
-use crate::aggregate::{DenseRef, Members, Quotient, ix, quotient};
+use crate::aggregate::{DenseRef, Quotient, quotient};
 use crate::array::{GRAIN, Whole, array};
 use crate::level::Weights;
 use crate::quality::{CommunityTable, tally};
-use crate::table::Tables;
 
 /// Entries of a quotient encoded at a time, about: the window's buffers hold about 30
 /// bytes per entry.
@@ -156,7 +155,7 @@ fn write_levels<G: Source, K: ByteSink>(
             Some(b) => {
                 let csr = b.csr()?;
                 EdgeMap::with(&csr, memory, settings, |plan| {
-                    aggregate(&plan, memory, Weights::Entries(b.weights.whole()), at.parts)
+                    aggregate(&plan, memory, b.weights(), at.parts)
                 })
             }
         }?;
@@ -212,7 +211,7 @@ fn chain<'c>(n: u32, maps: &[&'c [u32]]) -> Result<Vec<DenseRef<'c>>, HierarchyE
             ));
         }
         let mut next = 0_u32;
-        for &x in map {
+        for &x in par::watched(map) {
             if x > next {
                 return Err(HierarchyError::Invalid(
                     "communities: a level is not numbered by smallest node".into(),
@@ -249,7 +248,7 @@ fn numbered<'c>(memory: &Memory, maps: &[DenseRef<'c>]) -> Result<Vec<Level<'c>>
             .whole_mut()
             .sort_unstable_by_key(|&c| (Reverse(size[c as usize]), c));
         let mut new_of = array(memory, "community numbers", count, |_| 0_u32)?;
-        for (r, &c) in old_of.iter().enumerate() {
+        for (r, &c) in par::watched(old_of.iter().enumerate()) {
             new_of[c as usize] = u32::try_from(r).expect("a community");
         }
         levels.push(Level {
@@ -271,17 +270,11 @@ fn aggregate<S: Source>(
     parts: DenseRef<'_>,
 ) -> Result<(Quotient, CommunityTable), Error> {
     let table = tally(plan, memory, w, None, None, parts.map, parts.count)?;
-    let members = Members::new(memory, parts)?;
-    let (q, k) = quotient(plan, memory, w, parts, &members, &Tables::new(memory))?;
-    drop(members);
+    let (q, k) = quotient(plan, memory, w, parts)?;
     let agree = par::map_ranges(parts.count as usize, GRAIN, |r| {
         r.into_iter().all(|c| {
-            let row = ix(q.offsets[c])..ix(q.offsets[c + 1]);
-            let inside = q.targets.whole()[row.clone()]
-                .iter()
-                .zip(&q.weights.whole()[row])
-                .find(|&(&t, _)| t as usize == c)
-                .map_or(0, |(_, &x)| x);
+            let inside = q.row(c).find(|&(t, _)| t as usize == c);
+            let inside = inside.map_or(0, |(_, x)| x);
             k.of[c] == table.volume[c] && inside == 2 * table.internal[c]
         })
     });
@@ -350,17 +343,11 @@ fn encode(
     let mut row = Vec::new();
     for r in rows {
         let c = at.old_of[r] as usize;
-        let span = ix(q.offsets[c])..ix(q.offsets[c + 1]);
         row.clear();
-        row.extend(
-            q.targets.whole()[span.clone()]
-                .iter()
-                .zip(&q.weights.whole()[span])
-                .map(|(&t, &x)| {
-                    let t = at.new_of[t as usize];
-                    (t, if t as usize == r { x / 2 } else { x })
-                }),
-        );
+        row.extend(q.row(c).map(|(t, x)| {
+            let t = at.new_of[t as usize];
+            (t, if t as usize == r { x / 2 } else { x })
+        }));
         row.sort_unstable_by_key(|&(t, _)| t);
         let before = piece.records.len();
         let r = u32::try_from(r).expect("a community");
