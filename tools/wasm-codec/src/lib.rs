@@ -89,7 +89,7 @@ fn outcomes(adj: Adjacency<'_>) -> Vec<Outcome> {
         while at < index.nodes() {
             let got = adj.decode_nodes(at..index.nodes(), budget, &mut batch);
             // After an error, from the list after the corrupt one on.
-            at = got.map_or_else(|e| e.end, |next| next);
+            at = got.unwrap_or_else(|e| e.end);
             out.push(got.map(|_| batch.targets().to_vec()));
         }
     }
