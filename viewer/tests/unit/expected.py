@@ -183,22 +183,22 @@ def edge_tiles():
 
 
 def directory_changed(rng, data):
-    """A directory with one number at an edge, or written in more bytes than it needs."""
+    """A directory with one number at an edge, or not in the fewest bytes that hold it."""
     numbers, at = [], 0
     while at < len(data):
         v, at = egmap.varint(data, at, "")
         numbers.append(v)
     i = rng.randrange(len(numbers))
-    longer = rng.choice([0, 0, 0, 0, 1, 8, 9, 10])
-    if not longer:
+    # In too many bytes, or more than 64 bits hold.
+    odd = rng.choice([None] * 9 + [lambda v: bytes([v & 0x7F | 0x80]) + b"\x80" * rng.choice([0, 7, 8, 9]) + b"\0",
+                                   lambda v: b"\xff" * 9 + b"\x02"])
+    if odd is None:
         numbers[i] = edge(rng, numbers[i], 64, numbers[max(i - 1, 0):i + 2])
-    out = bytearray()
-    for k, v in enumerate(numbers):
-        while v >= 0x80:
-            out.append(v & 0x7F | 0x80)
-            v >>= 7
-        out += bytes([v | 0x80]) + b"\x80" * (longer - 1) + b"\0" if longer and k == i else bytes([v])
-    return bytes(out)
+    return b"".join(odd(v) if odd and k == i else varint(v) for k, v in enumerate(numbers))
+
+
+def varint(v):
+    return b"".join(bytes([v >> 7 * k & 0x7F | (0x80 if v >> 7 * k + 7 else 0)]) for k in range(max(-(-v.bit_length() // 7), 1)))
 
 
 def entries_changed(rng, data, size):

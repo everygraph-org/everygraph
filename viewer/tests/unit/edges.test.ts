@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
-import { readIndex, readValues, type ArrayEntry, type Element } from "../../src/format/arrays.ts";
+import { readIndex, readSectionTable, readValues, type ArrayEntry, type Element } from "../../src/format/arrays.ts";
 import { CAP, EgmapError, inflate, needPackedFits, u64, viewOf } from "../../src/format/bytes.ts";
 
 const array = (element: Element, chunk: number, count: number, length: number): ArrayEntry =>
@@ -44,6 +44,33 @@ test("a piece in the middle of a chunk index is checked against its neighbours a
   // A chunk that is larger than any gzip of the cap is refused before it is asked for.
   const large = array("u64", 128, 128, CAP + 5000 + 16);
   assert.throws(() => readIndex(large, 0, 1, index(0, CAP + 5000)), /cap plus 4 KiB/);
+});
+
+test("a section table is whole, its names are each there once, and its ids fit in 32 bits", () => {
+  const table = (nodes: bigint, ...names: string[]): Uint8Array => {
+    const bytes = new Uint8Array(48 + 64 * names.length);
+    const view = viewOf(bytes);
+    const write = (text: string, at: number): void => bytes.set(new TextEncoder().encode(text), at);
+    write("EGMAPTBL", 0);
+    view.setUint16(8, 1, true);
+    view.setUint32(12, names.length, true);
+    view.setBigUint64(16, nodes, true);
+    view.setBigUint64(24, 1n, true);
+    for (const [i, name] of names.entries()) {
+      write(name, 48 + 64 * i);
+      view.setUint8(48 + 64 * i + 32, 1);
+      view.setUint32(48 + 64 * i + 36, 1024, true);
+      view.setBigUint64(48 + 64 * i + 56, 8n, true);
+    }
+    return bytes;
+  };
+  const read = (bytes: Uint8Array): string[] => readSectionTable(bytes, 0, 100).arrays.map(({ name }) => name);
+  const good = table(2n ** 32n - 1n, "a", "b");
+  assert.deepEqual(read(good), ["a", "b"]);
+  for (let length = 0; length < good.length; length++) {
+    assert.throws(() => read(good.subarray(0, length)), EgmapError, `${length} bytes`);
+  }
+  for (const bad of [table(2n ** 32n, "a"), table(1n, "a", "a"), table(1n, "b", "a")]) assert.throws(() => read(bad), EgmapError);
 });
 
 test("a decimal has at most the digits of its type, on both sides of zero", () => {
