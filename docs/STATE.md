@@ -43,29 +43,28 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   `tools/start.sh --list` names. At most 6 agents that compile, 4 while a job of the queue
   holds 24 GB or more; no lane is added while less than 12 GB of memory are available, or
   while `some avg300` of `/proc/pressure/cpu` stays above 25 %.
-  - #632 with #282 and #512, #1075: reviewed; in its one fix round (three must-fixes: a way that
-    changes the ends, two columns with one name in the build's key, suggested commands without
-    quotes). Its merge opens the quiet window. Then its mutants: `mutants diff` on `dev`.
-  - #316, draft #1080: the tables of communities. The hand-out of tasks one at a time in
-    `par.rs` stays only if its times gain: the rule was written before the times.
-  - #69, draft #1081: the builder and the format 0.2 (tiles that show nothing new are left out,
-    labels change at quarters of a zoom, grey is a colour of the file). Text, checkers and
-    fixtures are pushed (b1e87a3c3), the reader of `viewer/` too. A region that holds every node
-    ends at `z_nodes`, not at its `open`: decided on a picture, being written. It then measures
-    names that do not lie on nodes, and 2, 3 or 4 zooms for the closest view, for a choice.
-  - #71, draft #1086: the drawing is ready for 0.2 on the pushed branch `71-drawing-02` (first
-    view of three real maps in 0.25 to 0.8 s, at most 74 KB). It enters #1086 when #1081 is in.
-  - #1049, draft #1078: part 1, the form and its codec, is written and reviewed, and is in its
-    fix round. Part 2 (the edge map) starts when #1088 is merged, part 3 (the builders) when
-    #1075 is.
+  - #316, draft #1080: the tables of communities are decided: 5 to 31 % less time in every cell,
+    and on Friendster at 16 threads 88 s against 150, with less memory and the same result. The
+    hand-out of tasks one at a time in `par.rs` has one confirmed gain (BFS) and one confirmed
+    loss (triangles): it stays only where it gains, by a count over the tasks, else it goes to
+    the ideas tried. Its lane waits for the owner's answer to a permission question.
+  - #69, draft #1081: the builder and the format 0.2. New since the last push, in the worktree
+    and not compiled yet: the rule of the names (`design/DECISIONS.md` on the branch): a name
+    covers no other node, but for that of the first main node of each group, on a filled box.
+    Open: the place of that name, centred or below, chosen on pictures from lane #71.
+  - #71, draft #1086: the drawing (`71-drawing-02`) is reviewed and in its one fix round: a
+    hostile map that stops the page, a cache without a bound, an empty first view on a slow
+    server. It enters #1086 when #1081 is in.
+  - #1049, draft #1078: part 1, the form and its codec, is approved. Part 3 (the builders)
+    starts after the window, since #1075 is in; part 2 (the edge map) when #1088 is.
   - #1038 with the two boxes of #838 that need no short list, draft #1088: SSSP, k-core,
-    triangles in blocks, strong components.
-- **One quiet window today** (the monitor session, 2026-12-27): when #1075 is merged and the
-  lanes are at a firm point, the whole host only measures, at most 4 hours.
-  `scratch/window/window.sh` holds the long lock and waits for the file `scratch/window/go`; it
-  then runs `scratch/window/jobs/*.sh` in the order of their names: Friendster and the A/B of
-  #316, #1038, #1049. Its log is `window.log`; the file `stop` skips the jobs that remain. The
-  lane of #316 is asked before `go`: its jobs depend on what the hand-out gave.
+    triangles in blocks, strong components. The review has read it and has its experiments
+    ready; the author writes S1 to S4; the constants wait for the window's rows.
+- **The quiet window runs** since 08:26 of 2026-12-27, at most 4 hours: the whole host only
+  measures, and no lane compiles or tests until `scratch/window/window.log` says `done`. The jobs
+  are `scratch/window/jobs/*.sh`; the results are in `lane316/fr.txt` and `window.txt`,
+  `lane-1049/rows.tsv`, `lane1038/window/`. After it the queue goes on by itself: `sizes`, then
+  the mutants of #1075 (`mutants diff ad7b0c3fd`). Then each lane is told to go on.
 - **A merge gate goes before the lanes' work** (`tools/merge.sh`, #1082), and a pull request that
   GitHub would refuse is a `conflict` before the gate.
 - **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): `run` keeps its result
@@ -156,10 +155,9 @@ less (#439).
 ## Next
 
 1. **The first themes** are the lanes above. Next, in the lane of the command line, #833 with
-   #837 and then #1079, when the words of #632 are in review: they share the crates of the
-   surfaces.
+   #837 and then #1079, after the window.
 2. **After them, the rest of the list of #450,** with the speed themes in the same lanes
-   (`docs/ROADMAP.md`, "The speed themes"): #1050 after #632 and before #33. Then #1021 with
+   (`docs/ROADMAP.md`, "The speed themes"): #1050 before #33. Then #1021 with
    #1024, #33 with #1022 and #1023, #874, #1025, #852; then #450.
 3. **The first visible map** beside it: #71 (the map is drawn), which compiles no
    Rust and waits for no lane, #1047 after #69 and #316, then #302 (after it #1059, one stored form of every result) and
