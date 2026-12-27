@@ -36,9 +36,14 @@ like. The names are computed once, at build, and are part of the map file.
 > never on which results happen to be stored.*
 
 ```text
-around 0x28c6…1d60 and 2 others          the three most connected addresses
+Brasil                                   the main members: at most three, one a line,
+Portugal                                 as many as fit inside the disc,
+Japão                                    and the count below
+19,711
 #3 · 4,118,306                           a region with no member that stands out:
                                          its key in its parent, and its count
+
+Brasil, Portugal, Japão and 19,708 other nodes        in the panel, and for a screen reader
 ```
 
 > **B. By PageRank**, computed as a fifth phase of `map` (`ranking`, one more line and

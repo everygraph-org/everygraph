@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Everygraph style — the links of a map (preview)</title>
+<!--
+  STYLE PREVIEW — NOT PRODUCT CODE. Issue #73 (its first box); the rule is ADR 0040, the look is the row "How a link
+  looks" of design/DECISIONS.md. The views are of real graphs, drawn by the prototype of the study and not by the
+  builder (viewer-assets/links-data.js). Colours come from design/system/tokens.css.
+-->
+<link rel="stylesheet" href="../../system/fonts.css">
+<link rel="stylesheet" href="../../system/tokens.css">
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: var(--weight-regular) var(--text-md)/var(--lh-md, 1.5) var(--font-sans); -webkit-font-smoothing: antialiased; }
+main { max-width: 1248px; margin: 0 auto; padding: 24px; }
+h1 { font-size: var(--text-2xl); margin: 0 0 8px; }
+h2 { font-size: var(--text-xl); margin: 48px 0 8px; padding-top: 16px; border-top: 1px solid var(--line); }
+p, li { margin: 0 0 12px; max-width: 82ch; }
+.muted { color: var(--muted); }
+code { font-family: var(--font-mono); font-size: 0.95em; font-variant-ligatures: none; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 900px) { .pair { grid-template-columns: 1fr; } }
+figure { color: var(--ink); margin: 0 0 16px; border: 1px solid var(--line); border-radius: var(--radius-md, 6px); overflow: hidden; background: var(--surface); }
+figcaption { padding: 10px 12px; border-top: 1px solid var(--line); font-size: var(--text-sm); }
+figcaption b { font-weight: var(--weight-semibold); }
+canvas { display: block; width: 100%; background: var(--map-bg); }
+.strip { padding: 5px 10px; font-size: var(--text-xs); border-top: 1px solid var(--line); min-height: 28px; }
+.key { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; padding: 5px 10px; font-size: var(--text-xs); border-top: 1px solid var(--line); }
+.key svg { vertical-align: middle; margin: 0 4px 0 2px; }
+.bar { position: sticky; top: 0; z-index: 2; display: flex; gap: 16px; align-items: center; padding: 8px 0; background: var(--bg); font-size: var(--text-sm); }
+.bar button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-sm, 4px); padding: 4px 10px; cursor: pointer; }
+.bar button[aria-pressed=true] { background: var(--ink); color: var(--bg); }
+.bar button:focus-visible { outline: 2px solid var(--focus, var(--ink)); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+<h1>The links of a map</h1>
+<p>On a map an edge counts as much as a node. Every open region shows how its parts are joined, by the room on the screen; near by, a band becomes its links. This page draws the decided rule (<code>docs/adr/0040</code>) and the decided look (<code>design/DECISIONS.md</code>, "How a link looks") on the hard cases. Loops, the size of a node and the smallest graphs are in <a href="small-graphs.html">a page of their own</a>.</p>
+<p class="muted">The graphs are real, but for the star and the dense one. The places come from the prototype of the layout (#1047), so the built map will differ in its places and not in its rule. Move the pointer on the figures that say so.</p>
+<div class="bar" role="group" aria-label="How the page is drawn"><span>Canvas</span><button data-mode="dark" aria-pressed="true">Dark</button><button data-mode="light" aria-pressed="false">Light</button><span>Contrast</span><button data-more="0" aria-pressed="true">As the system</button><button data-more="1" aria-pressed="false">More</button></div>
+
+<h2>How to read a line</h2>
+<p>A line between two regions is a <b>band</b>: it stands for all the edges between them. A line between two nodes is a <b>link</b>. <b>Width is the amount,</b> on one scale for the whole map. <b>Ink is the strength inside its region:</b> the strongest pair of each region is full, the weakest is faint. A band passes under the discs that it only crosses. Under every map are three exact amounts: what is drawn, what is inside closed regions, what is left out.</p>
+
+<h2>1. A large map, nothing selected: com-livejournal</h2>
+<figure data-g="lj" data-live="1" data-unit="edges"><figcaption><b>At rest; move the pointer on a region.</b> 3,997,962 nodes and 34,681,189 edges: 64 regions, 1,973 connected pairs. The bands say which regions hold together.</figcaption></figure>
+<figure data-g="lj" data-first="5" data-unit="edges"><figcaption><b>The pointer on one region.</b> All its links are lit, also those that the map left out at rest, with the eight largest amounts; the others keep 30 % of their ink.</figcaption></figure>
+
+<h2>2. The hardest view: inside com-orkut</h2>
+<p>A dense social graph has no simple picture: almost every pair of regions is joined. At rest the view says so, and the pointer answers "who is tied to whom".</p>
+<figure data-g="orkut" data-live="1" data-unit="edges"><figcaption><b>At rest; move the pointer on a region.</b> Two levels are open at once: the bands between the large regions and, inside each, those between its parts.</figcaption></figure>
+<figure data-g="orkut" data-first="5696" data-unit="edges"><figcaption><b>The pointer on one region.</b> Its links lie above the discs, each where it was before.</figcaption></figure>
+
+<h2>3. A selection, with what is off the screen</h2>
+<p>A selection looks like the pointer, and stays. A link to something off the screen ends in a marker on the border: the region, and its amount. The panel lists the rest.</p>
+<figure data-g="ljsel"><figcaption><b>One region of com-livejournal.</b></figcaption></figure>
+<figure data-g="orkutsel"><figcaption><b>One node of com-orkut.</b> Most of its links leave the region that is on the screen, as on every social graph.</figcaption></figure>
+
+<h2>4. Near by: single links</h2>
+<figure data-g="web" data-unit="edges"><figcaption><b>web-google, a region with its nodes.</b> The links between nodes have half the room of a band, 12 px, and lie above the discs.</figcaption></figure>
+
+<h2>5. Direction and amounts</h2>
+<figure data-g="wiki" data-unit="clicks" data-dir="1"><figcaption><b>The clicks between the pages of a Wikipedia.</b> The width says the clicks. The arrowhead is at the end that receives more, or at both ends when the smaller amount is at least half of the larger. A band is one mark for the two directions; the pointer and the panel say each.</figcaption></figure>
+
+<h2>6. One node with many links</h2>
+<figure data-g="hub"><figcaption><b>A hub with 1,256 links.</b> At most 105 lines, 12 px apart on a circle of 200 px. Each other neighbour has a dash of 6 px toward the hub, and the caption counts them.</figcaption></figure>
+
+<h2>7. Small graphs</h2>
+<p>The rule is the one of the large maps: no limit counts the whole graph. A region that holds the whole graph has no outline.</p>
+<div class="pair">
+<figure data-g="lesmis" data-live="1" data-crop="220,20,760,760"><figcaption><b>77 nodes, 254 links; move the pointer on a node.</b> All drawn.</figcaption></figure>
+<figure data-g="star61" data-crop="220,20,760,760"><figcaption><b>A star of 60 leaves.</b> Under the limit of 105: every link is drawn.</figcaption></figure>
+<figure data-g="dense60" data-live="1" data-crop="220,20,760,760"><figcaption><b>An almost complete graph: 60 nodes, 1,594 links of 1,770; move the pointer on a node.</b> All of them would be fog. The map draws those that fit, of equal links the shorter first, and says how many it left out.</figcaption></figure>
+<figure data-g="dense60" data-first="20" data-crop="220,20,760,760"><figcaption><b>The same with the pointer on a node.</b> All its links, also those that the map left out.</figcaption></figure>
+</div>
+
+<h2>8. The light canvas, more contrast, print</h2>
+<p>The same part of com-livejournal, at its true size. A weak line at rest is under 3:1 on purpose: it recedes, and its amount is also under the pointer, in the selection and in the list. When the system asks for more contrast, the faintest line keeps 3:1. In print the ink is black, with the same widths.</p>
+<div class="pair">
+<figure data-g="lj" data-mode="dark" data-more="0" data-crop="230,60,590,590"><figcaption><b>Dark.</b> Ink from 25 to 90 %.</figcaption></figure>
+<figure data-g="lj" data-mode="dark" data-more="1" data-crop="230,60,590,590"><figcaption><b>Dark, more contrast.</b> Ink from 37 to 90 %.</figcaption></figure>
+<figure data-g="lj" data-mode="light" data-more="0" data-crop="230,60,590,590"><figcaption><b>Light.</b> Ink from 25 to 90 %.</figcaption></figure>
+<figure data-g="lj" data-mode="light" data-more="1" data-crop="230,60,590,590"><figcaption><b>Light, more contrast.</b> Ink from 50 to 90 %.</figcaption></figure>
+<figure data-g="lj" data-mode="print" data-more="0" data-crop="230,60,590,590"><figcaption><b>Print.</b> Ink from 35 to 100 %.</figcaption></figure>
+<figure data-g="wiki" data-mode="print" data-more="0" data-dir="1" data-crop="260,150,590,590"><figcaption><b>Print, with a direction.</b> Wikipedia's clicks.</figcaption></figure>
+</div>
+
+<h2>What is weak, and looked at again on the first real map</h2>
+<ul>
+<li>com-orkut's fullest view reads only as "all to all": the pointer and the selection carry it.</li>
+<li>Where the amounts are nearly flat (the top of web-google), the drawn bands hold 35 % of the amount.</li>
+<li>Of equal links the shorter comes first, so at rest the long links inside a region show last: the caption counts them, the pointer and a selection show them.</li>
+<li>A name can lie under an amount or under a marker on the border: the viewer does not draw it (#73).</li>
+<li>The figures of ink and of time on built maps, large screens and a software renderer are #77's.</li>
+</ul>
+</main>
+<script src="viewer-assets/links-data.js"></script>
+<script>
+"use strict";
+const page = { mode: 'dark', more: false }, W = 1200, H = 800;
+const RANGE = { dark: [.25, .9], light: [.25, .9], print: [.35, 1], darkMore: [.37, .9], lightMore: [.5, .9], printMore: [.5, 1] };
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), mix = (a, b, t) => a.map((x, i) => x + (b[i] - x) * t), css = (c, a = 1) => `rgba(${c.map(Math.round)},${a})`;
+const fmt = n => n.toLocaleString('en-US');
+
+/* The colours of one canvas, from the tokens of its theme. */
+function look(fig) {
+  const mode = fig.dataset.mode || page.mode, more = fig.dataset.more ? fig.dataset.more === '1' : page.more, probe = fig.querySelector('canvas');
+  probe.dataset.theme = mode === 'dark' ? 'dark' : 'light';
+  const s = getComputedStyle(probe), v = n => s.getPropertyValue(n).trim(), print = mode === 'print';
+  return { light: mode !== 'dark', bg: hex(print ? v('--print-paper') : v('--map-bg')), ink: hex(print ? v('--print-ink') : v('--map-ink')), hue: Array.from({ length: 10 }, (_, i) => hex(v('--d' + (i + 1)))), sans: v('--font-sans'), mono: v('--font-mono'), range: RANGE[mode + (more ? 'More' : '')] };
+}
+
+/* The part of the view that a figure shows: [x, y, width, height]. */
+const win = fig => fig.dataset.crop ? fig.dataset.crop.split(',').map(Number) : [0, 0, W, H];
+
+/* A scene, with what the pointer lights: {l: lines above all, s: rings, m: amounts}. */
+function draw(fig, lit) {
+  const d = LINKS[fig.dataset.g], cv = fig.querySelector('canvas'), K = look(fig), dp = Math.min(devicePixelRatio || 1, 2), [ox, oy, w, h] = win(fig), k = Math.max(cv.clientWidth, 1) / w;
+  cv.width = Math.round(w * k * dp); cv.height = Math.round(h * k * dp);
+  const c = cv.getContext('2d'), place = g => g.setTransform(k * dp, 0, 0, k * dp, -ox * k * dp, -oy * k * dp); c.fillStyle = css(K.bg); c.fillRect(0, 0, cv.width, cv.height); place(c);
+  const [lo, hi] = K.range, ink = css(K.ink), rest = a => Math.min(1, lo + (hi - lo) * Math.max(0, (a - .25) / .65)) * (lit ? .3 : 1);
+  const settled = fig.dataset.g.endsWith('sel');   /* its lines are already dimmed and lit */
+  const lines = d.l.map(l => ({ q: l, w: l[6], a: settled ? Math.min(1, l[7] * hi / .9) : rest(l[7]), d: l[8], e: lit ? 0 : l[9], h: l[10], dash: l[11] }));
+  if (lit) for (const l of lit.l) lines.push({ q: typeof l[0] === 'number' ? d.l[l[0]] : l[0], w: l[1], a: l[2], d: 99, e: 1, h: 0, dash: 0 });
+  const path = (g, q) => { g.beginPath(); g.moveTo(q[0], q[1]); g.quadraticCurveTo(q[2], q[3], q[4], q[5]); };
+  const layer = depth => {
+    const ls = lines.filter(l => l.d === depth).sort((a, b) => a.a - b.a); if (!ls.length) return;
+    const t = document.createElement('canvas'); t.width = cv.width; t.height = cv.height; const g = t.getContext('2d'); place(g);
+    for (const l of ls) {   /* each line replaces what is under it, with its halo: ink never adds up */
+      g.globalCompositeOperation = 'destination-out'; g.setLineDash([]); g.lineWidth = l.w + 3; path(g, l.q); g.stroke();
+      g.globalCompositeOperation = 'source-over'; g.globalAlpha = l.a; g.strokeStyle = ink; g.lineWidth = l.w; g.setLineDash(l.dash ? [2, 5] : []); path(g, l.q); g.stroke(); g.globalAlpha = 1;
+    }
+    c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(t, 0, 0); c.restore();
+  };
+  const solid = [], top = Math.max(0, ...d.r.map(r => r[4])), tone = (h, dep) => K.light || h > 8 ? K.hue[Math.min(h, 9)] : mix(K.hue[h], K.bg, Math.min(.3, .07 * (dep - 1)));
+  /* No outline around the whole graph, nor around a subdivision whose nodes are drawn (design/DECISIONS.md, 2026-12-26). */
+  const inner = new Set(d.r.map(r => r[7])), alone = d.r.filter(r => r[4] === 1).length === 1 && d.r.length === 1;
+  layer(0);
+  for (let dep = 1; dep <= top; dep++) {
+    d.r.forEach(([x, y, r, h, at, open, kind, up], i) => {
+      if (at !== dep) return; const f = tone(h, dep), under = up >= 0 ? solid[up] : K.bg, whole = r > 900, al = whole ? 0 : open ? .05 : K.light ? .16 : .13; solid[i] = mix(under, f, al);
+      c.beginPath(); c.arc(x, y, r, 0, 7); if (!whole) { c.fillStyle = css(under, .75); c.fill(); }
+      if (alone) return; c.fillStyle = css(f, al); c.fill(); if (kind === 3 && open && !inner.has(i)) return; c.strokeStyle = css(f, open ? .6 : .85); c.lineWidth = r < 9 ? .8 : dep === 1 ? 2 : 1.5; c.setLineDash(kind === 3 ? [4, 3] : []); c.stroke(); c.setLineDash([]);
+    });
+    layer(dep);
+  }
+  layer(99);
+  c.fillStyle = ink;
+  for (const l of lines) {
+    const q = l.q;
+    if (l.h) { const z = 4.5 + l.w * .9; if (Math.hypot(q[4] - q[0], q[5] - q[1]) < 4 * z) continue; c.globalAlpha = Math.min(1, l.a * 1.3);
+      for (const [x, y, on] of [[q[4], q[5], l.h > 0], [q[0], q[1], l.h !== 1]]) { if (!on) continue; let dx = x - q[2], dy = y - q[3]; const m = Math.hypot(dx, dy) || 1; dx /= m; dy /= m; c.beginPath(); c.moveTo(x + dx, y + dy); c.lineTo(x - dx * z * 1.7 - dy * z * .75, y - dy * z * 1.7 + dx * z * .75); c.lineTo(x - dx * z * 1.7 + dy * z * .75, y - dy * z * 1.7 - dx * z * .75); c.fill(); }
+    } else if (l.e) { c.globalAlpha = Math.min(1, l.a * 1.15); for (const j of [0, 4]) { c.beginPath(); c.arc(q[j], q[j + 1], Math.min(1.1 + l.w * .42, 4), 0, 7); c.fill(); } }
+  }
+  c.globalAlpha = 1;
+  for (const [x, y, r, h] of d.n) { c.beginPath(); c.arc(x, y, r, 0, 7); c.fillStyle = css(K.hue[Math.min(h, 9)]); c.fill(); if (r > 3) { c.strokeStyle = css(K.bg); c.lineWidth = 1; c.stroke(); } }
+  c.strokeStyle = ink; c.lineWidth = 2; for (const [x, y, r] of lit ? lit.s : d.s) for (const e of [2, 6]) { c.beginPath(); c.arc(x, y, r + e, 0, 7); c.stroke(); }
+  c.textAlign = 'center'; c.lineJoin = 'round';
+  for (const [x, y, name, n] of d.t) { c.strokeStyle = css(K.bg, .88); c.lineWidth = 3.5; c.fillStyle = ink; c.font = `600 12px ${K.sans}`; c.strokeText(name, x, y - 2); c.fillText(name, x, y - 2); c.font = `12px ${K.mono}`; c.strokeText(n, x, y + 11); c.fillText(n, x, y + 11); }
+  for (const [x, y, t, w] of lit ? lit.m : d.m) { c.fillStyle = ink; c.beginPath(); c.roundRect(x - w / 2, y - 11, w, 22, 11); c.fill(); c.fillStyle = css(K.bg); c.font = `600 12px ${K.sans}`; c.fillText(t, x, y + 4.3); }
+  fig.querySelector('.strip').textContent = 'Distance is not a measurement · ' + (lit ? lit.cap : d.cap);
+}
+
+/* What the pointer lights on a scene: the one of the file (hp), or all the pairs of the top regions (p). */
+function at(d, x, y) {
+  let best = null, r = 1e9;
+  if (d.hp) for (const [i, q] of Object.entries(d.hp)) { const [a, b, s] = q.d; if (s < r && Math.hypot(x - a, y - b) <= s) { best = i; r = s; } }
+  if (d.p) d.p.d.forEach(([a, b, s], i) => { if (Math.hypot(x - a, y - b) <= s) best = i; });
+  if (d.k) d.n.forEach(([a, b, s], i) => { if (Math.hypot(x - a, y - b) <= s + 3) best = i; });
+  return best;
+}
+function lit(d, i) {
+  if (d.k) {   /* a node of a small graph: each link where it is drawn, or from edge to edge with the least bow */
+    const [x, y, r] = d.n[i], near = d.k.filter(e => e.includes(i)).map(e => e[0] === i ? e[1] : e[0]);
+    const end = (q, a, b, n) => Math.hypot(q[a] - n[0], q[b] - n[1]) < n[2] + 3, there = o => d.l.findIndex(q => end(q, 0, 1, d.n[i]) && end(q, 4, 5, o) || end(q, 0, 1, o) && end(q, 4, 5, d.n[i]));
+    const l = near.map(j => { const o = d.n[j], at = there(o); if (at >= 0) return [at, 1.75, 1]; const dx = o[0] - x, dy = o[1] - y, m = Math.hypot(dx, dy) || 1, u = dx / m, v = dy / m, L = m - r - o[2] - 4, a = [x + u * (r + 2), y + v * (r + 2)], b = [o[0] - u * (o[2] + 2), o[1] - v * (o[2] + 2)]; return [[...a, (a[0] + b[0]) / 2 - v * .08 * L, (a[1] + b[1]) / 2 + u * .08 * L, ...b], 1.75, 1]; });
+    return { l, s: [[x, y, r]], m: [], cap: `One node: all its ${near.length} edges.` };
+  }
+  if (d.hp) { const q = d.hp[i]; return { l: q.l, s: [q.d], m: q.m, cap: q.cap }; }
+  const P = d.p, E = P.e.filter(e => e[0] === i || e[1] === i).sort((a, b) => b[2] - a[2]), most = E.length ? E[0][2] : 1, all = E.reduce((s, e) => s + e[2], 0), m = [], box = [];
+  for (const e of E.slice(0, 8)) { const [x, y, r] = P.d[e[0] === i ? e[1] : e[0]], t = fmt(e[2]), w = 7.2 * t.length + 14, yy = y + (r > 19 ? 24 : r + 14), b = [x - w / 2, yy - 11, x + w / 2, yy + 11]; if (box.some(c => c[0] < b[2] && b[0] < c[2] && c[1] < b[3] && b[1] < c[3])) continue; box.push(b); m.push([x, yy, t, w]); }
+  return { l: E.map(e => [e.slice(3, 9), e[9], .35 + .65 * Math.sqrt(e[2] / most)]).reverse(), s: [P.d[i]], m, cap: `${P.name[i]}, ${fmt(P.size[i])} nodes: its ${fmt(all)} edges to other regions go to ${E.length} of them.` };
+}
+
+function key(fig) {
+  if (!fig.dataset.unit) return ''; const l = (w, a) => `<svg width="34" height="8" aria-hidden="true"><line x1="0" y1="4" x2="34" y2="4" stroke="currentColor" stroke-width="${w}" stroke-opacity="${a}"/></svg>`;
+  return `<div class="key"><span>Width: ${fig.dataset.unit}, on one scale for the whole map ${l(1.5, .8)}fewest ${l(3.5, .8)}${l(6, .8)}most</span><span>Ink: strength inside its region ${l(3, .25)}weakest ${l(3, .9)}strongest</span>${fig.dataset.dir ? '<span>Arrowhead: the end that receives more</span>' : ''}</div>`;
+}
+const figs = [...document.querySelectorAll('figure[data-g]')];
+for (const f of figs) {
+  f.insertAdjacentHTML('afterbegin', `<canvas role="img"></canvas><div class="strip" aria-live="off"></div>${key(f)}`); const d = LINKS[f.dataset.g], cv = f.querySelector('canvas'), [ox, oy, w, h] = win(f); cv.setAttribute('aria-label', d.cap); cv.style.aspectRatio = `${w} / ${h}`; let now = null;
+  if (f.dataset.live) { const go = i => { if (i !== now) { now = i; draw(f, i === null ? null : lit(d, i)); } }; cv.addEventListener('pointermove', e => { const b = cv.getBoundingClientRect(); go(at(d, ox + (e.clientX - b.left) / b.width * w, oy + (e.clientY - b.top) / b.height * h)); }); cv.addEventListener('pointerleave', () => go(null)); }
+}
+const all = () => figs.forEach(f => draw(f, f.dataset.first ? lit(LINKS[f.dataset.g], +f.dataset.first) : null));
+document.querySelectorAll('.bar button').forEach(b => b.addEventListener('click', () => {
+  if (b.dataset.mode) { page.mode = b.dataset.mode; document.documentElement.dataset.theme = page.mode; } else page.more = b.dataset.more === '1';
+  document.querySelectorAll('.bar button').forEach(q => q.setAttribute('aria-pressed', String(q.dataset.mode ? q.dataset.mode === page.mode : (q.dataset.more === '1') === page.more))); all();
+}));
+if (matchMedia('(prefers-contrast: more)').matches) document.querySelector('[data-more="1"]').click();
+document.fonts.load('600 12px Inter').then(() => document.fonts.ready).then(all); addEventListener('resize', all);
+</script>
+</body>
+</html>
