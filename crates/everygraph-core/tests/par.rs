@@ -324,7 +324,8 @@ fn told_work_ends_soon_after_a_stop() {
     let watch = Arc::new(Watch::default());
     let passed = AtomicU64::new(0);
     let out = with_threads_until(one, &watch, || {
-        for i in watched(0..u64::MAX) {
+        // As short as a loop can be that sees the stop.
+        for i in watched(0..look) {
             assert_eq!(i, passed.fetch_add(1, Ordering::Relaxed));
             if i == 5 {
                 watch.stop();
@@ -332,7 +333,7 @@ fn told_work_ends_soon_after_a_stop() {
         }
     });
     assert_eq!(out, Ok(Err(Stopped)));
-    assert!(passed.into_inner() <= look + 1);
+    assert!(passed.into_inner() < look);
 
     let watch = Arc::new(Watch::until(25));
     let read = || (0..10).for_each(|_| advance(10));

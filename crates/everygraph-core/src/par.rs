@@ -203,6 +203,9 @@ thread_local! {
 /// Work between two looks at the watch, as [`worked`] counts it: a power of two far below
 /// the 10^6 items of C-4, so that an item may be several steps.
 const LOOK: u64 = 1 << 16;
+/// The items that [`watched`] counts by itself before it tells the thread: a loop over all
+/// the nodes does little for each, and the thread's counter would cost more than that.
+const TOLD: u64 = 1 << 10;
 
 /// What a thread of a stopped call unwinds with.
 struct Unwound;
@@ -271,9 +274,17 @@ pub fn worked(more: u64) {
     }
 }
 
-/// `items`, each counted as one [`worked`]: for a loop over all the nodes on one thread.
+/// `items`, counted as [`worked`] in groups of 2^10: for a loop over all the nodes on one
+/// thread, which sees a stop within 2^16 items and pays an addition for each. What is left
+/// of a group when the loop ends is not counted.
 pub fn watched<I: IntoIterator>(items: I) -> impl Iterator<Item = I::Item> {
-    items.into_iter().inspect(|_| worked(1))
+    let mut passed = 0_u64;
+    items.into_iter().inspect(move |_| {
+        passed += 1;
+        if passed.is_multiple_of(TOLD) {
+            worked(TOLD);
+        }
+    })
 }
 
 /// Runs `f` on the call's pool: the current one inside [`with_threads`], else a pool of
