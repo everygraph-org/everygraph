@@ -37,7 +37,7 @@ use crate::support::tree::{Dot, Group, Tree, name};
 use crate::{Mem, bounded, open, read_array};
 
 /// A graph: its nodes, and its pairs, each once and in increasing order.
-struct Graph {
+pub struct Graph {
     n: u32,
     directed: bool,
     pairs: Vec<Pair>,
@@ -45,7 +45,7 @@ struct Graph {
 
 impl Graph {
     /// That of `rows`, which may repeat a pair.
-    fn new(n: u32, directed: bool, rows: &[(u32, u32, i64)]) -> Self {
+    pub fn new(n: u32, directed: bool, rows: &[(u32, u32, i64)]) -> Self {
         let mut pairs: BTreeMap<(usize, usize), Pair> = BTreeMap::new();
         for &(u, v, amount) in rows {
             let (u, v) = if directed {
@@ -164,7 +164,7 @@ impl Graph {
 }
 
 /// The file of a graph with its map tree, the layout and every measure of [`measures`].
-struct Mapped {
+pub struct Mapped {
     graph: Graph,
     bytes: Vec<u8>,
     tree: ResultKey,
@@ -172,7 +172,7 @@ struct Mapped {
 }
 
 impl Mapped {
-    fn new(graph: Graph, partition: Option<Vec<u32>>, o: &MapOptions) -> Self {
+    pub fn new(graph: Graph, partition: Option<Vec<u32>>, o: &MapOptions) -> Self {
         let (memory, settings) = (Memory::unlimited(), Settings::default());
         let lists = graph.projection();
         let partition = partition.unwrap_or_else(|| {
@@ -266,7 +266,7 @@ impl Mapped {
     }
 
     /// Its map with the measures `which`, with all in memory.
-    fn map(&self, which: &[usize], memory: &Memory) -> (Vec<u8>, Vec<LeftOut>) {
+    pub fn map(&self, which: &[usize], memory: &Memory) -> (Vec<u8>, Vec<LeftOut>) {
         self.asked(which, |request| {
             let plan = Plan::new(request, memory, 1).unwrap();
             let mut sink = Mem::new(Vec::new());
@@ -399,7 +399,7 @@ impl Mapped {
     }
 }
 
-fn tiles(reader: &MapReader<Mem>) -> Vec<Tile> {
+pub fn tiles(reader: &MapReader<Mem>) -> Vec<Tile> {
     let mut out = Vec::new();
     let each = |tile: Tile| -> Result<(), EgmapError> {
         out.push(tile);
@@ -503,7 +503,7 @@ fn small() -> MapOptions {
 }
 
 /// The rows of a random graph of `n` nodes with hubs, loops and repeated pairs.
-fn random(n: u32, rows: u32, seed: u64) -> Vec<(u32, u32, i64)> {
+pub fn random(n: u32, rows: u32, seed: u64) -> Vec<(u32, u32, i64)> {
     let mut rng = SplitMix64::new(seed);
     let row = |_| {
         let below = 1 + rng.below(n.into());
@@ -514,7 +514,7 @@ fn random(n: u32, rows: u32, seed: u64) -> Vec<(u32, u32, i64)> {
 }
 
 /// The smallest graphs, and random ones of several levels.
-fn graphs(directed: bool) -> Vec<(String, Mapped)> {
+pub fn graphs(directed: bool) -> Vec<(String, Mapped)> {
     let of = |n, rows: &[(u32, u32, i64)], partition: Option<Vec<u32>>, o: &MapOptions| {
         Mapped::new(Graph::new(n, directed, rows), partition, o)
     };

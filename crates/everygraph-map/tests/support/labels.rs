@@ -157,7 +157,7 @@ pub fn below(disc: Disc, px: &dyn Fn(f64) -> f64, text: &str) -> Rect {
     [x - w / 2.0, x + w / 2.0, y, y + 14.0]
 }
 
-fn overlap(a: Rect, b: Rect) -> bool {
+pub fn overlap(a: Rect, b: Rect) -> bool {
     a[0] < b[1] && b[0] < a[1] && a[2] < b[3] && b[2] < a[3]
 }
 
