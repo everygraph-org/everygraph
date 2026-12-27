@@ -71,6 +71,10 @@ const ELEMENTS: [(&str, usize); 11] = [
     (r#""a","#, STRING + 1),
 ];
 
+const fn larger(a: usize, b: usize) -> usize {
+    if a > b { a } else { b }
+}
+
 /// The most that the metadata holds: 1 MiB of the element that holds the most for a byte
 /// of its text. `At::list` holds a list to it before it reads the values.
 pub(super) const METADATA: usize = {
@@ -78,10 +82,7 @@ pub(super) const METADATA: usize = {
     let mut i = 0;
     while i < ELEMENTS.len() {
         let (text, held) = ELEMENTS[i];
-        let all = (MAX_DECODED_BYTES * held).div_ceil(text.len());
-        if all > most {
-            most = all;
-        }
+        most = larger(most, (MAX_DECODED_BYTES * held).div_ceil(text.len()));
         i += 1;
     }
     most
@@ -100,12 +101,7 @@ const ARRAYS: usize = FIRST + 4 * TABLE;
 
 const SKIPPED: usize = size_of::<(String, Span)>();
 /// An array, known or skipped, in its list, and its name.
-const ARRAY: usize = NAME
-    + if SKIPPED > size_of::<Section>() {
-        SKIPPED
-    } else {
-        size_of::<Section>()
-    };
+const ARRAY: usize = NAME + larger(SKIPPED, size_of::<Section>());
 
 /// What stays when the second-level tables are read.
 const KEPT: usize = ROOT + METADATA + ARRAYS * ARRAY;
