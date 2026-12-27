@@ -535,6 +535,7 @@ impl CompiledLayout {
             ids: layout.ids,
             zeros: layout.reads_zeros(),
             remarks: layout.weight.is_some()
+                || layout.times.is_some_and(|times| times != Times::Numbers)
                 || layout.ids == IdType::String
                 || layout.reads_zeros(),
             digits: layout.digits,
@@ -746,6 +747,10 @@ impl CompiledLayout {
     fn remark(&self, line: &[u8], fields: &[Field], part: &mut Partial) {
         let Partial { batch, counts, .. } = part;
         let remarks = &mut counts.remarks;
+        if let Some(c) = self.time {
+            let value = fields[c].value(line);
+            remarks.truncated_times += u64::from(time::is_truncated(value, self.times));
+        }
         if let (Some(c), Some(&w)) = (self.weight, batch.weight.as_ref().and_then(|w| w.last())) {
             remarks.rounded_weights += u64::from(rounds(fields[c].value(line), w));
         }

@@ -112,7 +112,7 @@ fn expected(table: &Table) -> (Vec<Row>, u64) {
                 key(s[i]).zip(key(d[i]))
             }
             TableIds::Strings(s, d) => {
-                let key = |v: &Option<Vec<u8>>| v.clone().map(Key::Bytes);
+                let key = |v: &Option<Vec<u8>>| v.clone().filter(|v| !v.is_empty()).map(Key::Bytes);
                 key(&s[i]).zip(key(&d[i]))
             }
         };
@@ -237,6 +237,7 @@ fn text_rows(table: &Table) -> Option<(Vec<Row>, Summary)> {
             rows: s.rows,
             invalid_rows: s.invalid_rows,
             rounded_weights: s.remarks.rounded_weights,
+            truncated_times: s.remarks.truncated_times,
             problems: Vec::new(),
         },
     ))
@@ -265,7 +266,7 @@ fn table() -> impl Strategy<Value = Table> {
     )
         .prop_flat_map(|(n, nullable, ids, weight, time, kind)| {
             let o = nullable;
-            let text = || proptest::collection::vec(b'a'..=b'z', 1..6);
+            let text = || proptest::collection::vec(b'a'..=b'z', 0..6);
             let ids = match ids {
                 0 => proptest::collection::vec((optional_i64(o, 40), optional_i64(o, 40)), n)
                     .prop_map(|v| {
@@ -1206,12 +1207,98 @@ fn a_column_not_asked_for_is_not_the_one_asked_for() {
     }
 }
 
-/// A weight of an integer or unsigned column reads as its float, and a time of each
-/// type reads as microseconds since 1970, digits beyond a microsecond dropped toward
-/// zero: a timestamp in its unit, an `INT96` as its Julian day and nanoseconds, a
-/// number in the unit asked; one that does not fit is a problem of its row.
+/// A floating-point time is the number that a text writes for it, in each unit, and as many
+/// of them lose a digit.
 #[test]
-fn each_number_type_reads_as_a_weight_or_a_time_in_microseconds() {
+fn a_time_of_a_float_is_the_one_of_its_text() {
+    let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    // Seconds of the years 1938 to 2033 with 0 to 7 decimals.
+    let mut values: Vec<f64> = (0..20_000_u32)
+        .map(|i| {
+            let whole = i64::try_from(next() % 3_000_000_000).unwrap() - 1_000_000_000;
+            format!("{whole}.{:07}", next() % 10_000_000)[..]
+                .split_at_checked(whole.to_string().len() + 1 + (i % 8) as usize)
+                .unwrap()
+                .0
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    values.extend([0.0, -0.0, 0.1, 1e-9, -1e-300, 1e15, 9e12, 1.5, 1e-7]);
+    let ids = vec![1; values.len()];
+    let schema = "message t { required int64 src; required int64 dst; required double t; }";
+    let table = columns(
+        schema,
+        &[
+            Values::Int64(ids.clone()),
+            Values::Int64(ids),
+            Values::Double(values.clone()),
+        ],
+    );
+    let csv: String = values.iter().map(|v| format!("1,1,{v}\n")).collect();
+    for unit in [
+        TimeUnit::Seconds,
+        TimeUnit::Milliseconds,
+        TimeUnit::Microseconds,
+        TimeUnit::Nanoseconds,
+    ] {
+        let options = ParquetOptions {
+            time: Some("t".into()),
+            time_unit: Some(unit),
+            on_invalid: OnInvalid::Skip,
+            ..ParquetOptions::default()
+        };
+        let (of_table, summary) = read(table.clone(), &options, 1000).unwrap();
+        let options = TextOptions {
+            time: Some("3".into()),
+            time_unit: Some(unit),
+            on_invalid: OnInvalid::Skip,
+            ..TextOptions::default()
+        };
+        let source = MemorySource::new(csv.as_bytes());
+        let reader = TextReader::open_within(source, &options, &Memory::unlimited()).unwrap();
+        let of_text = reader.read(|batch| batch.time.unwrap()).unwrap();
+        let times: Vec<i64> = of_table.iter().map(|row| row.time.unwrap()).collect();
+        assert!(times == of_text.batches.concat(), "{unit:?}");
+        let truncated = of_text.summary.remarks.truncated_times;
+        assert_eq!(summary.truncated_times, truncated, "{unit:?}");
+        assert!(truncated > 0, "{unit:?}");
+    }
+}
+
+/// An empty identifier is no node, as in a text: its row is invalid.
+#[test]
+fn an_empty_identifier_makes_its_row_invalid() {
+    let text = |values: &[&str]| Some(values.iter().map(|v| Some(v.as_bytes().to_vec())).collect());
+    let table = Table {
+        ids: TableIds::Strings(
+            text(&["a", "", "b"]).unwrap(),
+            text(&["b", "a", ""]).unwrap(),
+        ),
+        weight: None,
+        time: None,
+        kind: text(&["", "", ""]),
+        optional: false,
+    };
+    let (rows, summary) = read(table.write(&Writing::default()), &options_for(&table), 2).unwrap();
+    assert_eq!((rows.len(), summary.invalid_rows), (1, 2));
+    let said: Vec<String> = summary.problems.iter().map(ToString::to_string).collect();
+    assert_eq!(said, ["src is empty", "dst is empty"]);
+}
+
+/// A weight of an integer column reads as its nearest float, and is counted when it is
+/// another number; a time of each type reads as that type says: a timestamp in microseconds
+/// or nanoseconds, an `INT96` as its Julian day and nanoseconds, a number as it is or in the
+/// unit asked. One that does not fit is a problem of its row, one that loses a digit is
+/// counted, and a unit that a type does not take, or lacks, is refused.
+#[test]
+fn each_number_type_reads_as_a_weight_or_a_time() {
     const DAY: i64 = 86_400_000_000;
     // The Julian day of 1970-01-01.
     const EPOCH: u32 = 2_440_588;
@@ -1262,8 +1349,8 @@ fn each_number_type_reads_as_a_weight_or_a_time_in_microseconds() {
         let (weights, times): (Vec<_>, Vec<_>) = out.batches.into_iter().unzip();
         let problems: Vec<ProblemKind> = out.summary.problems.iter().map(|p| p.kind).collect();
         let times = (times.concat(), reader.layout().times.unwrap());
-        let rounded = out.summary.rounded_weights;
-        (weights.concat(), times, problems, rounded)
+        let counts = (out.summary.rounded_weights, out.summary.truncated_times);
+        (weights.concat(), times, problems, counts)
     };
     use TimeUnit::{Microseconds, Milliseconds, Nanoseconds, Seconds};
     let far = vec![ProblemKind::TimeOutOfRange];
@@ -1316,9 +1403,12 @@ fn each_number_type_reads_as_a_weight_or_a_time_in_microseconds() {
         ),
     ] {
         let weights = both[..times.len()].to_vec();
+        // The `INT96` of 1,500 ns, and -1.5 where nothing after the point is kept.
+        let truncated = time == "t96" || time == "tf" && unit == Some(Microseconds);
+        let counts = (0, u64::from(truncated));
         assert_eq!(
             read("wi", time, unit),
-            (weights, (times, read_as), problems, 0),
+            (weights, (times, read_as), problems, counts),
             "{time} {unit:?}"
         );
     }
@@ -1328,10 +1418,10 @@ fn each_number_type_reads_as_a_weight_or_a_time_in_microseconds() {
         (weights, times.0),
         (vec![-9_007_199_254_740_992.0], vec![5])
     );
-    assert_eq!((problems, rounded), (vec![ProblemKind::OutsideI64], 0));
+    assert_eq!((problems, rounded), (vec![ProblemKind::OutsideI64], (0, 0)));
     let (weights, _, _, rounded) = read("wb", "tu", None);
     let nearest = 9_007_199_254_740_992.0;
-    assert_eq!((weights, rounded), (vec![nearest, -nearest], 1));
+    assert_eq!((weights, rounded), (vec![nearest, -nearest], (1, 0)));
     assert_eq!(read("wu", "tu", None).0, [4_294_967_295.0, 1.0]);
     // A type of times has its unit, and a number with a fraction needs one.
     for (time, unit, said) in [

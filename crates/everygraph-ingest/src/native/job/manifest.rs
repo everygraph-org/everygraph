@@ -369,6 +369,7 @@ pub(super) fn remarks_json(r: &Remarks) -> Value {
     json!({
         "comments": r.comments, "leading_zeros": r.leading_zeros, "not_utf8": r.not_utf8,
         "not_utf8_line": r.not_utf8_line, "rounded_weights": r.rounded_weights,
+        "truncated_times": r.truncated_times,
     })
 }
 
@@ -382,6 +383,7 @@ pub(super) fn remarks_of(detail: &Map<String, Value>) -> Remarks {
         not_utf8: n("not_utf8"),
         not_utf8_line: count("not_utf8_line"),
         rounded_weights: n("rounded_weights"),
+        truncated_times: n("truncated_times"),
     }
 }
 

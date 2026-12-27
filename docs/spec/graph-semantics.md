@@ -143,7 +143,8 @@ chooses one from the sources and targets of the first 100 lines (`docs/api-sketc
 A value after the first lines that does not fit the chosen type is an invalid row (step 1).
 `00100` does not fit an integer type: `00100` and `100` are two identifiers, and one would
 disappear. A Parquet column has a type: its integers have no zeros to lose, and its text
-stays text.
+stays text. An empty identifier makes its row one that cannot be read, in a text and in a
+table.
 
 The caller can give the type instead (`ids=` / `--ids`: `uint64`, `int64`, `string`). Every
 value is checked against it. An integer type that was given reads `00100` as 100, because the
@@ -243,7 +244,7 @@ renumbering.
 | Role | Accepted Arrow types | Stored as | Notes |
 |---|---|---|---|
 | weight | `float32`, `float64`; `int8`–`int64`, `uint8`–`uint64`; `decimal128(p, s)`, `decimal256(p, s)` | the input type, exactly | Integers and decimals are kept exact — token amounts do not fit in `float32`, nor 18-decimal amounts in `float64` (`docs/api-sketch.md` § 3.4: "a weight that was a decimal or an integer in the input stays exact"). Until #839 a text or Parquet weight is stored as `float64`, and the integers that it cannot hold are counted (§ 2.8). Text in a weight column is `InvalidInput` (3). #37's list of column types includes `decimal256` (§ 9, item 7). |
-| time | Arrow `timestamp` (any unit; a zone is converted to UTC, a naive time is UTC), `date32`/`date64` (stored as the day's first instant), any integer type (compared in its own unit: block number, epoch count) | timestamp in UTC, or the integer type | In a text file, whole numbers are an integer type, `int64`, and a date is ISO 8601, stored as `timestamp[us]`; the first time in the first 100 rows says which of the two the column has, and a value of the other is an invalid row. A unit that the caller gives (`time_unit=` / `--time-unit`: `s`, `ms`, `us`, `ns`) makes the numbers of a text or of an integer column times since 1970 in UTC: `ns` is stored as `timestamp[ns]`, the others as `timestamp[us]`, without the digits beyond a microsecond. The unit is never guessed: a number with a fraction and no unit is refused, and so is a unit for a column of dates. Windows and filters on it: `docs/api-sketch.md` § 2.3 ("Time windows"). |
+| time | Arrow `timestamp` (any unit; a zone is converted to UTC, a naive time is UTC), `date32`/`date64` (stored as the day's first instant), any integer type (compared in its own unit: block number, epoch count) | timestamp in UTC, or the integer type | In a text file, whole numbers are an integer type, `int64`, and a date is ISO 8601, stored as `timestamp[us]`; the first time in the first 100 rows says which of the two the column has, and a value of the other is an invalid row. A unit that the caller gives (`time_unit=` / `--time-unit`: `s`, `ms`, `us`, `ns`) makes the numbers of a text or of an integer column times since 1970 in UTC: `ns` is stored as `timestamp[ns]`, the others as `timestamp[us]`. What is kept is a microsecond, or a nanosecond with the unit that asks for it (and of a Parquet timestamp in nanoseconds): a time with a digit beyond that, other than zero, loses it and is counted (§ 2.8), and so does an `INT96`. A floating-point time is read as the shortest decimal number that gives it, which is what a text file has for it. The unit is never guessed: a number with a fraction and no unit is refused, and so is a unit for a column of dates. Windows and filters on it: `docs/api-sketch.md` § 2.3 ("Time windows"). |
 | edge type | a dictionary-encoded or text column with few distinct values | dictionary-encoded, `uint8` codes up to 256 values, `uint16` up to 65,536, otherwise `uint32` (`docs/spec/eg-columns.md` § 9) | A small categorical column, filterable (`g.filter(edges="kind == 'swap'")`). No kernel treats it specially in 0.1. **Gap:** `eg.read` reads only `source`, `target`, `weight` and `time` and lists the other columns as ignored; reading a further column needs a public option, which needs a preview (§ 9). |
 
 **Nulls.** A null weight is skipped in sums (a pair whose weights are all null weighs 0)
@@ -331,8 +332,11 @@ Stored in the file's provenance (#28, #39) and printed in the result block
 | `leading_zeros` | identifiers read as an integer without the zeros that they start with, because the caller gave an integer type; one for each time it is in a row | `counts.leading_zeros` |
 | `not_utf8` | identifiers that are not UTF-8, one for each time it is in a row | `counts.not_utf8` |
 | `rounded_weights` | weights that are integers a `float64` does not hold, stored as the nearest one | `counts.rounded_weights` |
+| `truncated_times` | times with a digit beyond a microsecond, or beyond a nanosecond where these are kept, stored without it (§ 2.6) | `counts.truncated_times` |
 
-The last four are of rows that were read, and are not in the sum below.
+`comments` counts lines, and the last four are of the rows that were read: not of a rejected
+row, also of one dropped as a loop or as a duplicate, or merged. None of the five is in the sum
+below.
 
 **The report adds up exactly:**
 

@@ -19,6 +19,8 @@ use crate::text::{beyond_columns, same_column};
 pub enum ProblemKind {
     /// The value is null.
     Null,
+    /// The identifier has no bytes, as an empty field of a text.
+    Empty,
     /// The time is too far from 1970 to be held in its unit.
     TimeOutOfRange,
     /// The number does not fit in an `i64`, in a time column without a unit.
@@ -42,6 +44,7 @@ impl fmt::Display for Problem {
         let column = &self.column;
         match self.kind {
             ProblemKind::Null => write!(f, "{column} is null"),
+            ProblemKind::Empty => write!(f, "{column} is empty"),
             ProblemKind::TimeOutOfRange => write!(f, "{column} is too far from 1970"),
             ProblemKind::OutsideI64 => {
                 write!(f, "{column} is not between {} and {}", i64::MIN, i64::MAX)
@@ -60,6 +63,9 @@ pub struct Summary {
     /// Weights of the valid rows that are integers a 64-bit float does not hold, given as
     /// the nearest one.
     pub rounded_weights: u64,
+    /// Times of the valid rows with a digit beyond a microsecond, or beyond a nanosecond in
+    /// the unit of these, given without it.
+    pub truncated_times: u64,
     /// The first [`ParquetOptions::max_problems`] problems, in row order.
     pub problems: Vec<Problem>,
 }
@@ -71,6 +77,7 @@ pub struct Tally {
     pub(super) rows: u64,
     pub(super) invalid: u64,
     pub(super) rounded_weights: u64,
+    pub(super) truncated_times: u64,
     pub(super) problems: Vec<Problem>,
 }
 

@@ -222,7 +222,13 @@ fn compare_with_oracle(g: &Graph, run: &Run<'_>) {
     *oracle.get_mut("counts.nodes").unwrap() -= absent;
     *oracle.get_mut("counts.isolates").unwrap() -= absent;
     // What only a text has: there is nothing to say of these.
-    for key in ["comments", "leading_zeros", "not_utf8", "rounded_weights"] {
+    for key in [
+        "comments",
+        "leading_zeros",
+        "not_utf8",
+        "rounded_weights",
+        "truncated_times",
+    ] {
         oracle.insert(format!("counts.{key}"), 0);
     }
     let ours: BTreeMap<String, u64> = report

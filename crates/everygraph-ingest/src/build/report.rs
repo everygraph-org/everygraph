@@ -81,7 +81,7 @@ impl Report {
     /// The counts under the keys of `docs/spec/graph-semantics.md` § 2.8, as stored in
     /// the provenance.
     #[must_use]
-    pub fn counts(&self) -> [(&'static str, u64); 15] {
+    pub fn counts(&self) -> [(&'static str, u64); 16] {
         [
             ("counts.rows", self.rows),
             ("dropped.rejected", self.rejected),
@@ -98,6 +98,7 @@ impl Report {
             ("counts.leading_zeros", self.remarks.leading_zeros),
             ("counts.not_utf8", self.remarks.not_utf8),
             ("counts.rounded_weights", self.remarks.rounded_weights),
+            ("counts.truncated_times", self.remarks.truncated_times),
         ]
     }
 }

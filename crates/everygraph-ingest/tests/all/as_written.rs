@@ -619,6 +619,42 @@ fn a_time_is_read_as_it_is_written_or_in_the_unit_given() {
     );
 }
 
+/// A time that has a digit beyond the ones that are kept is counted: a microsecond, or a
+/// nanosecond in the unit of these.
+#[test]
+fn a_time_that_loses_a_digit_is_counted() {
+    use TimeUnit::{Microseconds, Milliseconds, Nanoseconds, Seconds};
+    for (value, unit, truncated) in [
+        ("1764547200.123456", Some(Seconds), false),
+        ("1764547200.123456000", Some(Seconds), false),
+        ("1764547200.1234567", Some(Seconds), true),
+        ("-1.0000001", Some(Seconds), true),
+        ("12.345", Some(Milliseconds), false),
+        ("12.3450001", Some(Milliseconds), true),
+        ("7.0", Some(Microseconds), false),
+        ("7.5", Some(Microseconds), true),
+        ("7", Some(Nanoseconds), false),
+        ("7.5", Some(Nanoseconds), true),
+        ("7", None, false),
+        ("2024-12-01", None, false),
+        ("2024-12-01T00:00:00.123456Z", None, false),
+        ("2024-12-01T00:00:00.1234560Z", None, false),
+        ("2024-12-01T00:00:00.123456789Z", None, true),
+        ("2024-12-01 00:00:00,1234567+01:30", None, true),
+    ] {
+        // Of an invalid row nothing is read.
+        let text = format!("1\t2\t{value}\n1\t\t{value}\n");
+        let options = with(|o| {
+            o.time = Some("3".into());
+            o.time_unit = unit;
+        });
+        let (rows, _, summary) = edges(text.as_bytes(), &options);
+        assert_eq!(rows.len(), 1);
+        let found = summary.remarks.truncated_times;
+        assert_eq!(found, u64::from(truncated), "{value}");
+    }
+}
+
 /// The caller's type of integers reads the zeros that identifiers start with, and counts the
 /// identifiers that had one; a first negative after the lines that choose the type is
 /// invalid, and is read with the type that holds it.
@@ -993,6 +1029,7 @@ fn remarks_are_of_the_whole_text() {
                     not_utf8: 2,
                     not_utf8_line: Some(4),
                     rounded_weights: 2,
+                    truncated_times: 0,
                 }
             );
         }

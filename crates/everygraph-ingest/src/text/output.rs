@@ -238,6 +238,9 @@ pub struct Remarks {
     pub not_utf8_line: Option<u64>,
     /// Weights that are integers a 64-bit float does not hold, given as the nearest one.
     pub rounded_weights: u64,
+    /// Times with a digit beyond a microsecond, or beyond a nanosecond in the unit of
+    /// these, given without it.
+    pub truncated_times: u64,
 }
 
 impl Remarks {
@@ -249,6 +252,7 @@ impl Remarks {
         let first = part.not_utf8_line.map(|at| at + line);
         self.not_utf8_line = self.not_utf8_line.or(first);
         self.rounded_weights += part.rounded_weights;
+        self.truncated_times += part.truncated_times;
     }
 }
 

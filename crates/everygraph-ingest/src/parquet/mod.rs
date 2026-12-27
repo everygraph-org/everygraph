@@ -49,9 +49,11 @@
 //! [`Ids::Integer`]) or bytes (`BYTE_ARRAY`, `FIXED_LEN_BYTE_ARRAY`). A weight
 //! is any integer or floating-point column, read as a 64-bit float; the integers that one
 //! does not hold are counted ([`Summary::rounded_weights`]). A time is a `TIMESTAMP`, a
-//! `DATE`, an `INT96` timestamp (truncated to microseconds), an integer in a unit of its
-//! own, or a number in [`ParquetOptions::time_unit`]. The type
-//! and extra columns are bytes. A null in a column read makes its row invalid.
+//! `DATE`, an `INT96` timestamp (truncated to microseconds, and counted then:
+//! [`Summary::truncated_times`]), an integer in a unit of its own, or a number in
+//! [`ParquetOptions::time_unit`], one with a fraction read as the text of it. The type
+//! and extra columns are bytes. A null in a column read makes its row invalid, and so does an
+//! empty identifier.
 //!
 //! Pages may be uncompressed or compressed with Snappy, gzip or zstd; LZ4, Brotli and
 //! LZO are refused, as are encrypted files and column chunks in other files.
@@ -558,6 +560,7 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
             rows: 0,
             invalid: 0,
             rounded_weights: 0,
+            truncated_times: 0,
             problems: Vec::new(),
         };
         let mut next = vec![0; slots];
@@ -604,6 +607,7 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
             summary.rows += tally.rows;
             summary.invalid_rows += tally.invalid;
             summary.rounded_weights += tally.rounded_weights;
+            summary.truncated_times += tally.truncated_times;
             let room = self.max_problems - summary.problems.len();
             summary
                 .problems
@@ -699,8 +703,9 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
                         column.push(w);
                         tally.rounded_weights += u64::from(rounded);
                     }
-                    if let (Some(column), Some(t)) = (batch.time.as_mut(), time) {
+                    if let (Some(column), Some((t, truncated))) = (batch.time.as_mut(), time) {
                         column.push(t);
+                        tally.truncated_times += u64::from(truncated);
                     }
                     let bytes = |slot: usize| match cell(slot) {
                         Some(Cell::Bytes(b)) => b,

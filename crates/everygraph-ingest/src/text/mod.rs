@@ -130,6 +130,7 @@ pub(crate) use parse::{is_rounded, truncate};
 pub use parts::Parts;
 #[cfg(feature = "native")]
 use parts::{Ended, Part};
+pub(crate) use time::of_float;
 
 use crate::ids::Buf;
 use head::Head;

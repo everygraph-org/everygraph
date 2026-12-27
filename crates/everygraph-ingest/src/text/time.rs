@@ -53,6 +53,34 @@ pub(super) fn parse(b: &[u8], times: Times) -> Result<i64, ProblemKind> {
     }
 }
 
+/// The digits after a point that are kept of a time read as `times`: up to a microsecond, or
+/// a nanosecond of these; none of a number in a unit of its own, which has none.
+const fn places(times: Times) -> usize {
+    match times {
+        Times::Numbers => 0,
+        Times::Dates => 6,
+        Times::Since1970(unit) => unit.scale().1,
+    }
+}
+
+/// Whether `b`, a valid time of a column read as `times`, has a digit beyond those kept.
+pub(super) fn is_truncated(b: &[u8], times: Times) -> bool {
+    let point = b.iter().position(|b| matches!(b, b'.' | b','));
+    point.is_some_and(|point| {
+        let digits = b[point + 1..].iter().take_while(|b| b.is_ascii_digit());
+        digits.skip(places(times)).any(|&b| b != b'0')
+    })
+}
+
+/// A floating-point time of `unit`: that of the shortest number that reads as `value`, which
+/// is what a text has for it, and whether a digit of it is dropped. `None` when it is too far
+/// from 1970, or no number.
+pub(crate) fn of_float(value: f64, unit: TimeUnit) -> Option<(i64, bool)> {
+    let text = value.to_string();
+    let time = since_1970(number(text.as_bytes())?, unit).ok()?;
+    Some((time, is_truncated(text.as_bytes(), Times::Since1970(unit))))
+}
+
 /// A decimal number as it is written.
 struct Number<'a> {
     negative: bool,
