@@ -29,12 +29,16 @@ export type Expected =
   | { part: "payload" | "tile" | "directory" | "metadata"; map: string; bytes: string; is: Said }
   | { ids: [...Place, id: bigint][] };
 
-const integers = (_key: string, value: unknown, { source }: { source?: string }): unknown =>
-  typeof value === "number" && /^-?[0-9]+$/.test(source!) ? BigInt(source!) : value;
+/** `JSON.parse` with each integer as a bigint; its types do not know the third argument yet. */
+const parsed = JSON.parse as (
+  text: string, reviver: (key: string, value: unknown, context: { source?: string }) => unknown,
+) => unknown;
+const parseSaid = (text: string): unknown => parsed(text, (_, value, { source }) =>
+  (typeof value === "number" && /^-?[0-9]+$/.test(source!) ? BigInt(source!) : value));
 
 export async function* expected(): AsyncGenerator<Expected> {
   for await (const line of createInterface({ input: createReadStream(new URL("expected.jsonl", OUT)) })) {
-    yield (JSON.parse as (text: string, reviver: typeof integers) => Expected)(line, integers);
+    yield parseSaid(line) as Expected;
   }
 }
 
@@ -76,7 +80,7 @@ function plain(value: unknown): Said {
   if (Array.isArray(value)) return value.map(plain);
   if (value instanceof Map) return Object.fromEntries([...value].map(([k, v]) => [k, plain(v)]));
   if (value === null || typeof value !== "object") return value as Said;
-  if ("unknown" in value) return plain((value as Unknown).unknown);
+  if ("unknown" in value) return parseSaid((value as Unknown).unknown) as Said;
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, plain(v)]));
 }
 

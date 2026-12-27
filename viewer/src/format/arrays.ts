@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // The section table, the second-level tables, and the chunks of an array (§ 5.1, § 5.2, § 5.4).
 
-import { CAP, isZero, need, needPackedFits, u64, viewOf, type Span } from "./bytes.ts";
+import { CAP, isZero, need, u64, viewOf, type Span } from "./bytes.ts";
 
 /** The element types by their code; code 0 is none. */
 const ELEMENTS = [
@@ -144,7 +144,6 @@ export function readIndex(array: ArrayEntry, from: number, to: number, bytes: Ui
     `${what}: the chunks do not fill it`);
   return at.slice(1).map((next, i) => {
     need(at[i]! < next, `${what}: the chunk index does not increase`);
-    needPackedFits(next - at[i]!, `${what} chunk ${from + i}`);
     return { offset: at[i]!, length: next - at[i]! };
   });
 }

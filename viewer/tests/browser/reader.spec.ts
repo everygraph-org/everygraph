@@ -4,7 +4,9 @@
 import { expect } from "@playwright/test";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { Fault } from "../../src/page/viewer.ts";
-import { answerRange, mapBytes, rangeOf, test, type Server } from "./server.ts";
+import { withMetadata } from "../made.ts";
+import { answerRange, mapBytes, rangeOf, type Server } from "../server.ts";
+import { test } from "./page.ts";
 
 const MAP = "directed.egmap";
 
@@ -145,6 +147,38 @@ test("a request that nobody waits for any more is cancelled", async ({ viewer, s
   expect(await ask).toEqual(["AbortError", "AbortError"]);
 });
 
+test("a decoder is given little more than the cap needs, whatever the item holds", async ({ viewer, server }) => {
+  // 100 MiB of zeros in 100 KB: the cap is reached after 1 KB of it.
+  const bomb = withMetadata(mapBytes(MAP), gzipSync(Buffer.alloc(100 << 20)));
+  server.answer = (request, response) => answerRange(request, response, bomb);
+  const { said, given } = await viewer.evaluate(async (url) => {
+    let given = 0;
+    const Decoder = DecompressionStream;
+    window.DecompressionStream = class {
+      readonly readable: DecompressionStream["readable"];
+      readonly writable: DecompressionStream["writable"];
+      constructor(format: CompressionFormat) {
+        const { readable, writable } = new Decoder(format);
+        const writer = writable.getWriter();
+        this.readable = readable;
+        this.writable = new WritableStream({
+          write: (part) => {
+            // Those of the root directory and of the tables count too: they are small.
+            given += part.byteLength;
+            return writer.write(part);
+          },
+          close: () => writer.close(),
+          abort: (reason) => writer.abort(reason),
+        });
+      }
+    };
+    const said = await window.viewer.openMap(url, 1 << 20).then(() => "opened", (e: Error) => e.message);
+    return { said, given };
+  }, `${server.url}/maps/${MAP}`);
+  expect(said).toContain("decodes to more than");
+  expect(given).toBeLessThan(32 << 10);
+});
+
 // Here and not in Node, which decodes two members as one, against the Compression Standard.
 test("metadata that is not one gzip member of at most 1 MiB is refused", async ({ viewer, server }) => {
   const map = mapBytes(MAP);
@@ -158,10 +192,7 @@ test("metadata that is not one gzip member of at most 1 MiB is refused", async (
     ["bytes after it", Buffer.concat([metadata, Buffer.alloc(8)]), "EgmapError"],
     ["cut", metadata.subarray(0, -9), "EgmapError"],
   ] as const) {
-    // At the end of the file, where any length has room.
-    const changed = Buffer.concat([map, packed]);
-    changed.writeBigUInt64LE(BigInt(map.length), 24);
-    changed.writeBigUInt64LE(BigInt(packed.length), 32);
+    const changed = withMetadata(map, packed);
     server.answer = (request, response) => answerRange(request, response, changed, { ETag: `"${what}"` });
     expect(await viewer.evaluate(opening, `${server.url}/maps/${MAP}`), what).toBe(said);
   }

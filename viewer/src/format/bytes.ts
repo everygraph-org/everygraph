@@ -40,14 +40,32 @@ export interface Span {
   readonly length: number;
 }
 
+/** Asked before the bytes of an item are read. */
 export function needPackedFits(length: number, what: string): void {
   need(length <= PACKED_CAP, `${what}: its ${length} bytes are more than the cap plus 4 KiB`);
 }
 
+/**
+ * How much the decoder is given at once. It decodes all that it was given, up to 1,032 times
+ * as much, before the reader can stop it; and a browser reads a `Blob` far ahead.
+ */
+const GIVEN = 4096;
+
+/** The bytes in parts, each given only when the decoder has none left. */
+function inParts(bytes: Uint8Array<ArrayBuffer>): ReadableStream<Uint8Array<ArrayBuffer>> {
+  let at = 0;
+  return new ReadableStream({
+    pull(controller) {
+      if (at >= bytes.length) return controller.close();
+      controller.enqueue(bytes.subarray(at, at + GIVEN));
+      at += GIVEN;
+    },
+  });
+}
+
 /** Decodes one gzip member of at most the cap, into a buffer of its own. */
 export async function inflate(packed: Uint8Array<ArrayBuffer>, what: string): Promise<Uint8Array<ArrayBuffer>> {
-  needPackedFits(packed.length, what);
-  const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const stream = inParts(packed).pipeThrough(new DecompressionStream("gzip"));
   let bytes: Uint8Array<ArrayBuffer> | null;
   try {
     bytes = await readAtMost(stream, CAP);

@@ -4,11 +4,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { promisify } from "node:util";
+import { Worker } from "node:worker_threads";
 import { gzip } from "node:zlib";
 import { readIndex, readSectionTable, readValues, type ArrayEntry, type Element } from "../../src/format/arrays.ts";
 import { CAP, EgmapError, inflate, needPackedFits, u64, viewOf } from "../../src/format/bytes.ts";
 import { find, readHeader, readLeaf, readRoot, type Header } from "../../src/format/directory.ts";
-import { parseJson, type Json } from "../../src/format/json.ts";
+import { list, object, parseJson, scalar, type Json } from "../../src/format/json.ts";
+import { openMap } from "../../src/source/static.ts";
+import { directory } from "../made.ts";
+import { mapFile } from "./expected.ts";
 
 const array = (element: Element, chunk: number, count: number, length: number): ArrayEntry =>
   ({ name: "a", element, chunk, count, offset: 1000, length });
@@ -43,9 +47,6 @@ test("a piece in the middle of a chunk index is checked against its neighbours a
     [1, 3, [10, 20, 41]], // past the start of the index
     [1, 3, [10, 10, 20]], [1, 3, [10, 9, 20]], // not increasing
   ] as const) assert.throws(() => readIndex(four, from, to, index(...at)), EgmapError, `${from} to ${to}: ${at.join()}`);
-  // A chunk that is larger than any gzip of the cap is refused before it is asked for.
-  const large = array("u64", 128, 128, CAP + 5000 + 16);
-  assert.throws(() => readIndex(large, 0, 1, index(0, CAP + 5000)), /cap plus 4 KiB/);
 });
 
 test("a section table is whole, its names are each there once, and its ids fit in 32 bits", () => {
@@ -76,21 +77,6 @@ test("a section table is whole, its names are each there once, and its ids fit i
   const bad = [table(over, 1n, "a"), table(1n, over, "a"), table(1n, 0n, "a"), table(1n, 1n, "a", "a"), table(1n, 1n, "b", "a")];
   for (const bytes of bad) assert.throws(() => read(bytes), EgmapError);
 });
-
-/** A directory of entries (id, offset, length, run), each offset written out (§ 2.3). */
-function directory(...entries: readonly (readonly [id: number, offset: number, length: number, run: number])[]): Uint8Array {
-  const out: number[] = [];
-  const write = (v: number): void => {
-    for (; v >= 128; v = Math.floor(v / 128)) out.push((v % 128) + 128);
-    out.push(v);
-  };
-  write(entries.length);
-  entries.forEach(([id], i) => write(id - (entries[i - 1]?.[0] ?? 0)));
-  for (const [, , , run] of entries) write(run);
-  for (const [, , length] of entries) write(length);
-  for (const [, offset] of entries) write(offset + 1);
-  return new Uint8Array(out);
-}
 
 test("leaves fill their part of the file in order, at most two levels deep", () => {
   const header = { leaves: { offset: 0, length: 100 }, tiles: { offset: 0, length: 50 } } as Header;
@@ -139,13 +125,16 @@ test("a header is read up to its last bounds", () => {
 
 test("the JSON is what JSON.parse takes, with every integer of 64 bits exact", () => {
   const plain = (json: Json): unknown => {
-    if (json instanceof Map) return Object.fromEntries([...json].map(([k, v]) => [k, plain(v)]));
-    return Array.isArray(json) ? json.map(plain) : typeof json === "bigint" ? Number(json) : json;
+    const members = object(json);
+    if (members !== undefined) return Object.fromEntries([...members].map(([k, v]) => [k, plain(v)]));
+    const value = scalar(json);
+    return value === undefined ? list(json, plain) : typeof value === "bigint" ? Number(value) : value;
   };
   const parsed = (read: () => unknown): unknown => {
     try {
       return { json: read() };
-    } catch {
+    } catch (e) {
+      assert.ok(e instanceof EgmapError || e instanceof SyntaxError, String(e));
       return "refused";
     }
   };
@@ -165,10 +154,41 @@ test("the JSON is what JSON.parse takes, with every integer of 64 bits exact", (
   }
   assert.ok(taken > 1000, `${taken} were JSON`);
 
-  const read = (text: string): Json => parseJson(new TextEncoder().encode(text));
+  const read = (text: string): unknown => scalar(parseJson(new TextEncoder().encode(text)));
   for (const text of ["18446744073709551615", "-9223372036854775808", "0", "9007199254740993"]) assert.equal(read(text), BigInt(text));
   for (const text of ["18446744073709551616", "-9223372036854775809", "-0", "1.0", "1e3"]) {
     assert.ok(Object.is(read(text), Number(text)), text);
+  }
+});
+
+test("metadata of 1 MiB is read in the 32 MiB that an open may hold, whatever is in it", async () => {
+  // A thread that ends when it holds more; what it holds from the start counts too.
+  const reading = `
+    import { workerData } from "node:worker_threads";
+    import { parseJson } from ${JSON.stringify(new URL("../../src/format/json.ts", import.meta.url))};
+    import { readMetadata } from ${JSON.stringify(new URL("../../src/format/metadata.ts", import.meta.url))};
+    const { bytes, table } = workerData;
+    try { readMetadata(parseJson(bytes), table); } catch (e) { if (e.name !== "EgmapError") throw e; }`;
+  const map = await mapFile("full.egmap");
+  const { nodes, edges, summary } = (await openMap(map, 0)).about;
+  const { offset, length } = readHeader(new Uint8Array(await map.slice(0, 127).arrayBuffer()), map.size).metadata;
+  const said = new TextDecoder().decode(await inflate(new Uint8Array(await map.slice(offset, offset + length).arrayBuffer()), "x"));
+  for (const [what, item] of [["lists", "[],"], ["objects", "{},"], ["lists of lists", "[[[[]]]],"], ["strings", '"",'],
+    ["unknown steps", '{"":0},']] as const) {
+    const many = `[${item.repeat(CAP).slice(0, Math.floor((CAP - said.length - 20) / item.length) * item.length - 1)}]`;
+    for (const [where, json] of [
+      ["an unknown key", said.replace("{", `{"x":${many},`)],
+      ["the levels", said.replace(/"levels":\s*\[/, (found) => `${found}${many.slice(1, -1)},`)],
+      ["the view", said.replace(/"view":\s*(?:null|\[)/, (found) => `"view":[${many.slice(1, -1)}${found.endsWith("[") ? "," : "]"}`)],
+      ["a layer", said.replace(/"layers":\s*\{/, (found) => `${found}"x":${many},`)],
+    ] as const) {
+      assert.ok(json.length > said.length + CAP / 2);
+      const thread = new Worker(new URL(`data:text/javascript,${encodeURIComponent(reading)}`), {
+        workerData: { bytes: new TextEncoder().encode(json), table: { nodes, edges, summary } }, resourceLimits: { maxOldGenerationSizeMb: 32 },
+      });
+      const code = await new Promise((resolve) => thread.on("exit", resolve).on("error", resolve));
+      assert.equal(code, 0, `${what} in ${where}`);
+    }
   }
 });
 
