@@ -10,6 +10,8 @@
 //! - [`MapWriter`] writes a file from tiles in tile-id order, then arrays (§ 5).
 //! - [`MapReader`] opens a file through a [`ByteSource`](everygraph_core::ByteSource),
 //!   finds tiles and reads chunks; [`MapReader::verify`] reads all of it.
+//! - The links between nodes and the amounts between regions are arrays (§ 5.3); a tile
+//!   holds none.
 //! - [`Census`] counts the zoom-consistency faults of a set of tiles (§ 6).
 //!
 //! The zoom rule and the label choice of § 3 are the builder's (#69); this module checks
@@ -21,7 +23,9 @@
 mod arrays;
 mod bound;
 mod census;
+mod geometry;
 mod gzip;
+mod members;
 mod metadata;
 mod pmtiles;
 mod read;
@@ -38,14 +42,30 @@ use everygraph_core::{MemoryError, ReadError, WriteError};
 
 pub use census::{Census, CensusReport};
 pub use metadata::{
-    Amount, KnownLayer, Later, Layer, LayerType, LayoutKind, Level, Measure, MeasureKind, Metadata,
-    Origin, Source, Step, TimeUnit, Window, ZoomRule,
+    Amount, Extent, KnownLayer, Later, Layer, LayerType, LayoutKind, Level, Measure, MeasureKind,
+    Metadata, Origin, Source, Step, TimeUnit, Window, ZoomRule,
 };
 pub use pmtiles::{tile_id, tile_of_id};
 pub use read::MapReader;
 pub use sections::{Element, Section, Values};
-pub use tile::{Anchor, Label, Node, Omitted, Region, RegionKind, Tile};
+pub use tile::{Line, Node, Region, RegionKind, Tile};
+pub use verify::Verified;
 pub use write::{MapInfo, MapWriter};
+
+/// The version of the format, which the tile payload, the section table and the metadata
+/// carry (§ 8). Until the freeze the major version is 0 and the minor version is the number of
+/// the format: it goes up by one with each change after which a writer would not write the
+/// same map, and a reader reads its own number alone.
+const VERSION: [u16; 2] = [0, 1];
+
+/// Refuses every version but [`VERSION`], earlier or later.
+fn check_version(found: [u16; 2]) -> Result<(), EgmapError> {
+    if found == VERSION {
+        return Ok(());
+    }
+    let [major, minor] = found;
+    Err(EgmapError::OtherVersion(format!("{major}.{minor}")))
+}
 
 /// Width of a tile in pixels: the unit of every pixel threshold (§ 3.1).
 pub const TILE_PX: u32 = 256;
@@ -73,8 +93,8 @@ pub enum EgmapError {
     Memory(MemoryError),
     /// Not a PMTiles v3 archive, or one that is not a map.
     Foreign(&'static str),
-    /// A later version, or a required tile block this reader does not know.
-    Unsupported(String),
+    /// A map of another version of the format, earlier or later: the version it has.
+    OtherVersion(String),
     /// The bytes break a rule of the specification.
     Malformed(String),
     /// What the writer was given breaks a rule of the specification.
@@ -98,7 +118,12 @@ impl fmt::Display for EgmapError {
             Self::Write(e) => write!(f, "writing the map: {e}"),
             Self::Memory(e) => e.fmt(f),
             Self::Foreign(what) => write!(f, "not a map file: {what}"),
-            Self::Unsupported(what) => write!(f, "a later map format: {what}"),
+            Self::OtherVersion(found) => write!(
+                f,
+                "another version of Everygraph wrote this map: it has format {found}, and this \
+                 one reads {}.{}; build the map again, or open it with the viewer that came with it",
+                VERSION[0], VERSION[1]
+            ),
             Self::Malformed(what) => write!(f, "damaged map file: {what}"),
             Self::Invalid(what) => write!(f, "cannot write this map: {what}"),
         }

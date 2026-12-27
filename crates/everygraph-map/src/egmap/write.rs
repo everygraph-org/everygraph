@@ -26,7 +26,7 @@ pub struct MapInfo {
 }
 
 impl MapInfo {
-    /// Why no 1.x file can hold so many nodes or regions, if none can (§ 1).
+    /// Why no map can hold so many nodes or regions, if none can (§ 1).
     pub(super) fn too_many(&self) -> Option<String> {
         let most = u64::from(u32::MAX);
         let (count, what) = if self.nodes > most {
@@ -37,7 +37,7 @@ impl MapInfo {
             return None;
         };
         Some(format!(
-            "{count} {what}: .egmap 1 numbers them in 32 bits, and 2^32 or more need .egmap 2.0"
+            "{count} {what}: a map numbers them in 32 bits, and has fewer than 2^32"
         ))
     }
 

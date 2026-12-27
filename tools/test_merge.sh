@@ -33,6 +33,7 @@ cp "$src/tools/merge.sh" "$src/tools/promote.sh" "$src/tools/green_tree.sh" "$sr
 cp "$src/tools/hooks/pre-push" "$src/tools/hooks/commit-msg" tools/hooks/
 cp "$src/tools/assistant_credit.txt" tools/
 printf 'one\ntwo\n' >base.txt
+echo 'base.txt merge=union' >.gitattributes
 git add -A; git commit -q -m base; git push -q origin dev
 for b in a b bad d; do
   git switch -q -c "$b" dev; mkdir -p marker; echo "$b" >"marker/$b"
@@ -75,7 +76,7 @@ expect "the merge worktree is left reset to origin/dev" \
 
 : >"$runs"
 out=$(tools/merge.sh --dry-run --head e f 2>/dev/null || true)
-expect "a pull request that does not apply is left out" "merge: tested e conflict f" "$(last <<<"$out")"
+expect "a pull request that does not apply is left out, also where git alone would unite the lines" "merge: tested e conflict f" "$(last <<<"$out")"
 expect "one gate run when the batch is green" 1 "$(wc -l <"$runs")"
 
 # tools/green_tree.sh: the tree of a green gate run is reused, only with the flags needed.

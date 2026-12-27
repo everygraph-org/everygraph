@@ -4,35 +4,49 @@
 
 use everygraph_core::{ByteSource, NodeArray, index, usize_of};
 
-use super::super::metadata::Origin;
+use super::super::geometry::{NEVER, ROOT, fills, inside, is_disc, size};
+use super::super::metadata::{LayoutKind, Origin};
 use super::super::read::{MapReader, RegionNames};
 use super::super::{EgmapError, RegionKind, malformed};
-use super::{Dense, Region};
+use super::{Dense, Region, UNKNOWN};
 
 impl<S: ByteSource> MapReader<S> {
-    /// The rules of the region table; fills the rows of `regions`.
+    /// The rules of the region table; fills the rows of `regions`, but for the first map
+    /// positions and what tiles say.
     pub(super) fn check_regions(&self, regions: &mut NodeArray<Region>) -> Result<(), EgmapError> {
         let info = self.info();
         let array = |n: &str| self.array(&format!("regions.{n}"));
         let (mut parent, mut kind, mut nodes) = (array("parent")?, array("kind")?, array("nodes")?);
         let (mut merged, mut partner) = (array("merged")?, array("partner")?);
+        let mut discs = array("disc")?;
+        let zoom = self.metadata().zoom;
+        let nested = self.metadata().source.layout == LayoutKind::NestedDiscs;
         let (mut communities, mut groups) = (false, false);
         let mut last = Region::default();
         for i in 0..info.regions {
             let code = u8::try_from(kind.get(i)?).unwrap_or(u8::MAX);
             let k = RegionKind::from(code);
+            let count = nodes.get(i)?;
+            let mut value = |k| discs.id(3 * i + k).map(f32::from_bits);
             let mut r = Region {
                 parent: parent.id(i)?,
-                nodes: nodes.get(i)?,
+                nodes: u32::try_from(count).unwrap_or(0),
+                disc: (value(0)?, value(1)?, value(2)?),
+                around: f32::INFINITY,
                 kind: code,
+                colour: UNKNOWN,
+                zmin: NEVER,
                 ..Region::default()
             };
             let bad = |what: &str| Err(malformed(format!("region {i} {what}")));
+            if count > info.nodes {
+                return bad("has more nodes than the map");
+            }
             if (merged.get(i)? > 0) != matches!(k, RegionKind::Aggregate | RegionKind::Other) {
                 return bad("has merged regions that its kind does not have, or none");
             }
             if i == 0 {
-                if r.parent != 0 || k != RegionKind::Root || r.nodes != info.nodes {
+                if r.parent != 0 || k != RegionKind::Root || count != info.nodes || r.disc != ROOT {
                     return Err(malformed("region 0 is not the root of all nodes"));
                 }
                 regions[0] = r;
@@ -59,6 +73,9 @@ impl<S: ByteSource> MapReader<S> {
                 .depth
                 .checked_add(1)
                 .ok_or_else(|| malformed(format!("region {i} is more than 255 deep")))?;
+            if p.children == 0 {
+                p.child = u32::try_from(i).unwrap_or(u32::MAX);
+            }
             p.children += 1;
             p.held = p
                 .held
@@ -74,8 +91,22 @@ impl<S: ByteSource> MapReader<S> {
             if k == RegionKind::Super && !matches!(above, RegionKind::Root | RegionKind::Super) {
                 return bad("is a super region under one that is not");
             }
+            if !is_disc(r.disc) || (nested && !inside(r.disc, p.disc)) {
+                return bad("has no disc in that of its parent");
+            }
+            // What is drawn, and from which zoom (§ 3.1).
+            (r.around, r.open) = (p.around, p.open);
+            let folded = k == RegionKind::Aggregate && above == RegionKind::Aggregate;
+            if !folded && !fills(r.disc.2, p.around) {
+                r.zmin = size(r.disc.2, zoom.region_px).max(p.open);
+                r.open = size(r.disc.2, zoom.open_px).max(r.zmin);
+                r.around = r.disc.2;
+            }
             regions[index(i)] = r;
             last = r;
+        }
+        if !regions[0].is_split() {
+            return Err(malformed("the children of the root do not hold every node"));
         }
         let from_result = matches!(
             self.metadata().source.hierarchy,
@@ -86,7 +117,10 @@ impl<S: ByteSource> MapReader<S> {
                 "communities beside groups, or from a column or from outside",
             ));
         }
+        regions[0].whole = true;
         for i in 0..info.regions {
+            let above = regions[usize_of(regions[index(i)].parent)];
+            regions[index(i)].whole = above.whole && above.is_split();
             let mate = partner.id(i)?;
             let sibling = regions.get(usize_of(mate)).is_some_and(|m| {
                 i > 0 && u64::from(mate) != i && m.parent == regions[index(i)].parent
@@ -132,17 +166,18 @@ impl<S: ByteSource> MapReader<S> {
             let r = regions[index(i)];
             if i > 0 && parent != Some(r.parent) {
                 parent = Some(r.parent);
-                next = regions[usize_of(r.parent)].first;
+                next = regions[usize_of(r.parent)].first.into();
             }
             if first.get(i)? != next {
                 return Err(malformed(format!(
                     "regions.first of region {i} is not where its nodes start"
                 )));
             }
-            regions[index(i)].first = next;
-            next += r.nodes;
+            // Its nodes are within those of its parent, so the position is below 2^32.
+            regions[index(i)].first = u32::try_from(next).unwrap_or(u32::MAX);
+            next += u64::from(r.nodes);
         }
-        for r in regions.iter().filter(|r| r.held < r.nodes) {
+        for r in regions.iter().filter(|r| !r.is_split()) {
             starts.set(r.own().start);
         }
         let mut inverse = self.array("order.inverse")?;

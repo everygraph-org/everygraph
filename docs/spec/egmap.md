@@ -1,21 +1,23 @@
-# The `.egmap` map file: version 1.0
+# The `.egmap` map file: format 0.1
 
 Status: specification, not frozen: no release freezes it, and only the owner's word does
-(#273). Until then the code reads and writes the last state alone, and the version number
-becomes 0.N with the tile builder (#69). Written by #68 (tile format). Implemented by
-`crates/everygraph-map/src/egmap/`. An independent reader written from this text alone
-is `tools/egmap.py`; `tools/check_egmap_readers.py` compares it with the Rust reader and
-opens the file with the official PMTiles readers for Python and JavaScript. The
-decisions it implements are DESIGN D18 with ADR 0018 (data tiles in PMTiles v3), ADR
-0037 (what a map says of its data), ADR 0017 (nested discs), ADR 0016 with the map tree
-of #63 (its region kinds), and the rows of `design/DECISIONS.md` on the viewer, the
-super level, the connections panel (#20) and WebGL 2 (#26).
+(#273). Until then the code reads and writes the last state alone, and the major version is
+0, with one number of the format after it (§ 8). Written by #68 (tile format) and #69 (what
+a tile shows, and the arrays of the edges). Implemented by
+`crates/everygraph-map/src/egmap/`. An independent reader written from this text alone is
+`tools/egmap.py`; `tools/check_egmap_readers.py` compares it with the Rust reader and opens
+the file with the official PMTiles readers for Python and JavaScript. The decisions it
+implements are DESIGN D18 with ADR 0018 (data tiles in PMTiles v3), ADR 0037 (what a map
+says of its data), ADR 0040 (every link has one mark), ADR 0043 (what a tile shows), ADR
+0017 (nested discs), ADR 0016 with the map tree of #63 (its region kinds), and the rows of
+`design/DECISIONS.md` on the viewer, the super level, the connections panel (#20), WebGL 2
+(#26) and the number of the format.
 
 The decisions on the format of the review of 2026-12
 (`docs/research/review-2026-12/r4-maps/synthesis.md` § 2, items F1–F14) are written into
 this text: element codes and skipping (§ 5.1), second-level tables (§ 5.4), map order (§
-5.5), source and levels in the metadata (§ 2.2), layers and time (§ 5.6), reserved
-adjacency arrays (§ 5.3), u32 ids (§ 1), two levels of leaves (§ 2.3), radius as
+5.5), source and levels in the metadata (§ 2.2), layers and time (§ 5.6), the direction of
+a link (§ 5.3), u32 ids (§ 1), two levels of leaves (§ 2.3), radius as
 geometry (§ 3.3), an optional layer block (§ 4.2), the validator's memory (§ 9) and the
 writer's parallelism (§ 10). So are the five decisions of ADR 0037: measures (§ 5.3),
 regions from any grouping (§ 3.2), the layout's kind (§ 3.5), the view (§ 2.2) and data
@@ -24,10 +26,10 @@ still open: § 11.
 
 A map file is a **PMTiles v3 archive** of data tiles. A tile holds what is drawn at its
 zoom: regions and nodes as discs, and the labels chosen for it at build time. Besides the
-tiles, the file holds **arrays**: the region tree with its measures, node positions,
-per-node adjacency and the sibling matrices of the connections panel. A **section
-table** that standard PMTiles readers do not see lists the arrays. A viewer opens the
-file with one request for its first 16 KiB and one for its metadata, then fetches one
+tiles, the file holds **arrays**: the region tree with its measures, its discs and its main
+members, the position and the neighbours of every node, and the amounts between regions. A
+**section table** that standard PMTiles readers do not see lists the arrays. A viewer opens
+the file with one request for its first 16 KiB and one for its metadata, then fetches one
 tile, or one chunk of an array, per request.
 
 Contents: 1 Conventions · 2 The container · 3 What the map holds · 4 The tile payload ·
@@ -76,10 +78,10 @@ The order after byte 16384 is the writer's; a reader goes by the offsets.
 - "Refuse" means the reader returns an error for the item and does not use any of it.
 - **Arithmetic** on offsets, lengths and counts read from a file is checked: a sum or
   product that does not fit in 64 bits is a refusal, never a wrap.
-- **Ids are u32** in every 1.x file: node ids, region ids, map positions. A graph with
-  2^32 nodes or more, or a map tree with 2^32 regions or more, needs `.egmap` 2.0. A 1.x
-  writer refuses such an input with that reason, before it writes anything, and a reader
-  refuses a section table that counts so many.
+- **Ids are u32**: node ids, region ids, map positions. A graph with 2^32 nodes or more, or
+  a map tree with 2^32 regions or more, has no map: a writer refuses such an input with that
+  reason, before it writes anything, and a reader refuses a section table that counts so
+  many.
 
 ## 2. The container
 
@@ -116,16 +118,17 @@ The PMTiles metadata is a JSON object, gzip, at most the cap decoded. Its keys:
 | Key | Value |
 |---|---|
 | `format` | `"everygraph-egmap"` |
-| `version` | `"1.0"`: the version of this specification the writer followed; a reader accepts `"1.<n>"` |
+| `version` | `"0.1"`: the number of the format that the writer followed (§ 8) |
 | `name` | the graph's name, a string |
 | `description` | one line on what the map shows, a string |
 | `attribution` | where the graph comes from, a string; in a summary map, a label only (§ 7) |
 | `zoom` | an object with four finite numbers, the thresholds of § 3.1: `region_px`, `open_px`, `node_px`, `label_off_px` |
+| `undrawn_nodes` | how many nodes are in no tile, a count: 0 but for a very deep tree (§ 3.1), and in a summary map all of them |
 | `source` | an object: what the map was made from (below) |
 | `measures` | an array of objects: what the map counts, the main measure first (§ 5.3) |
 | `levels` | an array with one object per level of the map tree from the top: `modularity` (of the level's partition, a number, or `null` when not computed), `baseline` (the same measure on a shuffled graph, a number or `null` when not computed), `weak` (`true` when the level's partition is weak, ADR 0016) |
 
-All nine keys are required. `layers` and `time` (§ 5.6), each an object, are there when
+All ten keys are required. `layers` and `time` (§ 5.6), each an object, are there when
 the map has such arrays. Other keys are allowed, in every object of the metadata but a
 step of a view: a reader ignores them, so nothing that changes what the map claims goes
 there. `source` has these keys, all required:
@@ -180,9 +183,10 @@ or another type converts them to `type` and compares.
 
 **Numbers and digits.** A count or a scale is a JSON integer: digits, with a `-` before a
 negative one, and no fraction or exponent; `-0` is none. Any other number of the metadata
-is read as a binary64 value. An identity or a `digest` is 64 lowercase hexadecimal digits,
-a `key` 32. A decimal string is an integer from −2^63 to 2^64 − 1: an optional `-`, then
-digits with no leading zero; zero is `"0"`.
+is read as the nearest binary64 value. An identity or a `digest` is 64 lowercase hexadecimal
+digits, a `key` 32. A decimal string is an integer: an optional `-`, then digits with no
+leading zero; zero is `"0"`. It is from −2^63 to 2^64 − 1, and in an amount of a measure (§
+5.3) from −2^255 to 2^255 − 1.
 
 **A summary map** (§ 7) leaves out `source.graph`, and every `key` and `digest` of
 `source`, `measures` and `layers`, at any depth, that of a `node_set` included (a layer's
@@ -203,9 +207,15 @@ row (the digests shortened here):
 },
 "measures": [
   {"name": "m1", "kind": "sum", "type": "decimal256", "scale": 18, "column": "value",
-   "digest": "08d4…"},
-  {"name": "m2", "kind": "pairs", "type": "uint64"},
-  {"name": "m3", "kind": "events", "type": "uint64"}
+   "digest": "08d4…",
+   "between_regions": {"least": "1", "most": "73110000000000000000000000"},
+   "between_nodes": {"least": "1", "most": "2140000000000000000000000"}},
+  {"name": "m2", "kind": "pairs", "type": "uint64",
+   "between_regions": {"least": "1", "most": "40118822"},
+   "between_nodes": {"least": "1", "most": "2"}},
+  {"name": "m3", "kind": "events", "type": "uint64",
+   "between_regions": {"least": "1", "most": "91207345"},
+   "between_nodes": {"least": "1", "most": "1204711"}}
 ]
 ```
 
@@ -220,16 +230,18 @@ shows anything, and refuses the map when:
   not of its type or breaks a rule given there;
 - `source.nodes` or `source.edges` is below the section table's `nodes` or `edges`, or
   `view` is `null` and the two `nodes` differ;
+- `undrawn_nodes` is above the section table's `nodes`, or in a summary map is another
+  number;
 - a summary map has one of the keys that it leaves out.
 
-**Names that a reader does not know** are not a fault: a later 1.x writer may add a kind
-or a type of measure, a type of layer, a step or a unit of a view, a `from` or a `type` of
-an origin, a kind of layout, a region kind. The reader opens the map and says what it does
-not know. It shows a step, a unit, an origin or a layout by its keys and values, leaves
-out a measure (§ 5.3) or a layer (§ 5.6), and draws the map of a layout (§ 3.5) or a
-region (§ 3.2) as those sections say. Of a measure or a layer that it does not know it
-shows the name, and the `kind` or `type`. The check asks nothing of the other keys of such
-an object (a window of an unknown unit included), but the `name`, the `kind` and the
+**Names that a reader does not know** are not a fault: from the freeze on, a later writer
+may add (§ 8) a kind or a type of measure, a type of layer, a step or a unit of a view, a
+`from` or a `type` of an origin, a kind of layout, a region kind. The reader opens the map
+and says what it does not know. It shows a step, a unit, an origin or a layout by its keys
+and values, leaves out a measure (§ 5.3) or a layer (§ 5.6), and draws the map of a layout
+(§ 3.5) or a region (§ 3.2) as those sections say. Of a measure or a layer that it does not
+know it shows the name, and the `kind` or `type`. The check asks nothing of the other keys
+of such an object (a window of an unknown unit included), but the `name`, the `kind` and the
 `type` of a measure, and the `type` of a layer, are strings in every object, and a summary
 map has none of the keys that it leaves out. In the same way a reader says which measures
 and layers have arrays and are not in the metadata: what it does not use, it names. A name
@@ -240,7 +252,8 @@ each layer come from; and of data from outside, that the graph does not hold the
 
 No metadata key holds a path or a modification time. The metadata describes; it does not
 locate anything: everything a reader needs to find tiles and arrays is in the header and
-the section table, and the amounts are in the arrays, not in the JSON.
+the section table. The amounts are in the arrays: of them the JSON has the least and the
+largest, which give one scale of widths to the whole map (§ 5.3).
 
 ### 2.3 Directories
 
@@ -258,9 +271,8 @@ The **tile id** of `(z, x, y)` is the number of tiles of zooms `0 … z − 1`,
 - The root holds tile entries (run length 1) or leaf entries (run length 0). There are at
   most **two levels of leaves**: a leaf of the first level holds tile entries, or leaf
   entries of the second level; a leaf of the second level holds tile entries only. No
-  runs of repeated tiles. A 1.0 writer writes one level; readers accept two, so that a
-  1.x writer may use them for maps of more than about 10^8 tiles (the official
-  JavaScript reader follows up to four).
+  runs of repeated tiles. Writers write one level; readers accept two, which a map of more
+  than about 10^8 tiles needs (the official JavaScript reader follows up to four).
 - A leaf entry's id is the first id of its leaf, and a leaf holds only ids from its own
   id up to, not including, the id of the next entry in the directory that points to it.
 - Leaves fill the leaf directories in id order, each byte once: the first starts at
@@ -279,11 +291,13 @@ leaf (at most 15 bytes an entry, so a leaf decodes within the cap).
 
 ### 2.4 Reading
 
-**Open.** Read the first `min(16384, file length)` bytes. Check the header (§ 2.1).
+**Open.** Read the first `min(16384, file length)` bytes. The section table starts at
+`127 + root length` (§ 5.1): compare its version first, so that a map of another version is
+refused as one before any other rule is applied to it (§ 8). Check the header (§ 2.1).
 Inflate and parse the root directory (§ 2.3); check that each tile entry lies inside the
 tile data, and that the leaf entries lie inside the leaf directories, the first at their
-start and none before the end of the one before it. The section table starts
-at `127 + root length` (§ 5.1); check it and the types and lengths of its arrays (a
+start and none before the end of the one before it. Check the section table and the types and
+lengths of its arrays (a
 chunk index is read with its chunks, not on open). Check that no two regions overlap (§
 2.1). Fetch the metadata and check it (§ 2.2). A second-level table (§ 5.4) is read and
 checked in the same way, at the latest before the first of its arrays: its arrays overlap
@@ -293,10 +307,9 @@ no other region either.
 that id is the tile; a leaf entry: fetch, inflate and check the leaf, then search it in
 the same way (a leaf of the second level ends the search). Fetch the tile's bytes, inflate
 within the cap, decode and check the payload (§ 4), and check that it names the tile asked
-for, that its zoom is within the header's zooms, that no label is drawn past `max zoom +
-1`, that its region ids, its nodes' region ids and its covering region are below the
-table's `regions` and its node ids below `nodes`, that only a summary map has regions of
-kind other, and, in a summary map, that it holds no node. A tile the directory does not
+for, that its zoom is within the header's zooms, that its region ids and its nodes' region ids are below the table's
+`regions` and its node ids below `nodes`, that only a summary map has regions of kind other,
+and, in a summary map, that it holds no node. A tile the directory does not
 have is not there (the lookup finds none); it holds no entity, and its covering region is
 that of its nearest ancestor tile the directory has (§ 3.5), or 0.
 
@@ -305,7 +318,8 @@ tile in tile-id order, checking that tiles and leaves fill their regions
 (§ 2.3), that the number of tiles is the header's, and that the shallowest and deepest
 zoom of a tile are the header's; every chunk of every array (§ 5.2) and the rules of
 § 5.3 to § 5.6; the rules of § 3 that tie tiles to the arrays and to each other (§ 3.6);
-and the census of § 6.
+and the census of § 6. It says of how many regions the rows of § 5.3 hold all that crosses
+their edge, and of how many only a part.
 
 **What the whole-file check does not see.** A map that passes is whole and agrees with
 itself in all that these sections say. It need not be true, and these may still be wrong:
@@ -313,19 +327,31 @@ itself in all that these sections say. It need not be true, and these may still 
 - What nothing in the file can confirm: the metadata (identity, digests, counts of the
   source, view, origins, `levels`), the names of the regions, the texts and the order of a
   `legend`, and amounts and values that agree with one another and are not the graph's.
-- What only the builder's tests check (§ 3): the values of `zmin` and `z_off`, the choice
-  of labels, that every tile a disc meets holds it, and what a tile says that it left out.
-- Arrays that nothing ties to another: `positions` and the discs of the tiles; the degree
-  of a node and `adjacency.*`; the amounts of links and those of regions; below the first
-  level, how its children share what crosses the edge of a region.
+- What only the builder's tests check (§ 3): the choice of the labels and their texts, a line
+  of a label that is left out, that every tile a disc meets holds it, and which tiles hold a
+  covering region alone. The check sees that an entity is in a tile of its first zoom, and the
+  census that it is in one of each zoom after it; not that it is missing from another tile of
+  a zoom.
+- Discs that overlap where § 3.5 says that they do not: of two siblings, of two nodes of one
+  region, or of a node and a child of its region.
+- Arrays that nothing ties to another: the amounts of links and those of regions; the place
+  of a node that no tile draws; the kind and the disc of a region that no tile draws, beyond
+  the rules of § 5.3; `regions.merged`, but that it is above 0 for an aggregate or other and 0
+  for the rest; other ids in `nodes.graph` that still increase.
+- The names of the nodes in the tiles: no array has them.
+- Where a region has nodes that no child holds: the amounts that go to those nodes, and how
+  its children share its own.
+- `between_nodes` of a measure other than `pairs` and the main one, whose links the file does
+  not hold.
 - Rounded values: `region.m2`; for a float, `region.sum` below the root; the sums of a
   `float64` measure.
 - In a layer, the `min`, the `max`, the `sum` and the bins of a region without children
   against the values of its nodes, but for its count: they are checked against its parent.
-- `regions.partner` when the main measure is `float64`, or without `matrix.*`, or in a
-  summary map; and in a summary map, a parent's `internal` against its matrix.
+- `regions.partner` when the main measure is `float64`, in a summary map, or under a parent of
+  more than 65,535 children, whose pairs the matrix leaves out; and in a summary map, the
+  matrix and the outer rows against the amounts of the regions.
 - `attributes.*`, `time.*` and `search.*`, beyond the bytes of their chunks.
-- A link that a file crafted against the hash of § 5.3 gives from one end only.
+- What a file crafted against the hashes of § 5.3 hides behind them.
 
 ## 3. What the map holds
 
@@ -337,31 +363,54 @@ inside its region's (ADR 0017); § 3.5 says what holds for another kind of layou
 parent, kind and measures — are in the region table (§ 5.3), once. A tile holds the
 entities drawn at its zoom that meet it, with what drawing them needs.
 
-The rules of this section are the builder's (#69). Readers check those that one tile
-shows (§ 4.3) and those of § 3.6; the census of § 6 and the builder's tests check the
-others (the values of `zmin` and `z_off`, and that every tile a disc meets holds it).
+What a tile shows, and why, is ADR 0043; this section has its rules. They are the
+builder's (#69). Readers check those that one tile shows (§ 4.3) and those of § 3.6; the
+census of § 6 and the builder's tests check the others (which labels are on, and that every
+tile that a disc meets holds it).
 
-### 3.1 Zoom and `zmin`
+### 3.1 What is drawn, and from which zoom
 
-Each entity has a **minimum zoom** `zmin`. It is drawn at every zoom from `zmin` to the
-map's deepest zoom, and at no zoom before. `zmin` depends on the geometry and the
-hierarchy only — never on which tile, which other entities, or which budget — so an
-entity drawn at one zoom is drawn at every deeper zoom (Been, Daiches, Yap, TVCG 2006;
-Been, Nöllenburg, Poon, Wolff, CGTA 2010; MSAGL.js § 3.1).
+**The least size of what is drawn is the limit of a tile.** A node shows from a radius of 2
+pixels and a region from 3, and a tile holds all that shows in it: nothing is left out for
+its size in bytes (§ 3.5 bounds that).
+
+**Two kinds of region are never drawn,** beside region 0, and what they hold is drawn in the
+region around them:
+
+- a region that **fills** the region around it: its radius is above 9/10 of that of the
+  nearest drawn region that holds it (`10·r > 9·r_D`, in binary64). Its outline would lie
+  along that of the region around it. Such are an only child with almost all the nodes of its
+  parent, and a region whose siblings are small; the siblings are drawn. Without this rule a
+  chain of 255 regions, each almost all of the one before, would lie in every tile that it
+  meets;
+- an aggregate whose parent is an aggregate (`eg-communities.md` § 6).
+
+Their rows in the arrays are as any other's, and a viewer that selects one draws its disc
+from `regions.disc`.
+
+Each region and each node that is drawn has a **minimum zoom** `zmin`. It is drawn at every
+zoom from `zmin` to the map's deepest zoom, and at no zoom before. `zmin` depends on the
+geometry and the hierarchy only — never on which tile or which other entities — so an entity
+drawn at one zoom is drawn at every deeper zoom (Been, Daiches, Yap, TVCG 2006; Been,
+Nöllenburg, Poon, Wolff, CGTA 2010; MSAGL.js § 3.1).
 
 With `size(r, p)` the least `z ≥ 0` with `r · 256 · 2^z ≥ p` (exact: each side is a
-binary32 value times a power of two, computed in binary64), and the four thresholds of
-the metadata (`zoom` in § 2.2):
+binary32 value times a power of two, computed in binary64), the thresholds of the metadata
+(`zoom` in § 2.2), and `D` the nearest drawn region that holds the entity (for a node, the
+region of its record or one around it):
 
-- a region `R` of radius `r` under the root: `zmin(R) = min(size(r, region_px), zmax)`;
-- a region `R` of radius `r` with parent `P` of radius `r_P` other than the root:
-  `zmin(R) = min(max(size(r, region_px), zmin(P), size(r_P, open_px)), zmax)` —
-  it is large enough, and its parent is drawn and **open**;
-- a node of radius `r` in region `R` of radius `r_R`:
-  `zmin = min(max(size(r, node_px), zmin(R), size(r_R, open_px)), zmax)`.
+- what `D` holds shows from `open(D) = max(zmin(D), size(r_D, open_px))`: `D` is drawn, and
+  large enough to be open. Where no drawn region holds the entity, `open` is 0;
+- a region of radius `r`: `zmin = max(size(r, region_px), open(D))`;
+- a node of radius `r`: `zmin = max(size(r, node_px), open(D))`.
 
-`zmax` is the map's deepest zoom: at `zmax` every entity is drawn. The builder chooses
-the thresholds; the file records them, and readers do not recompute `zmin`.
+A writer writes `node_px` 2, `region_px` 3, `open_px` 12 and `label_off_px` 330 (§ 3.4). The
+file records them; a viewer does not compute a `zmin`, and the whole-file check does (§ 3.6).
+
+The deepest zoom of a map is the largest `zmin` in it, so that the smallest node has 2 to 4
+pixels there. It is 16 at most: an entity whose `zmin` would be above 16 is in no tile. The
+metadata's `undrawn_nodes` counts the nodes that no tile holds. It is 0 but for a tree so
+deep that a node has less than 2 pixels in a map 2^24 pixels wide.
 
 ### 3.2 Regions
 
@@ -377,7 +426,7 @@ A region is a node of the map tree. Its **kind** is one of:
 | 5 | root | region 0, all the nodes of the map, never drawn |
 | 6 | group | a group of a grouping that is not communities: the nodes with one value of a column, or one part of a partition computed elsewhere |
 | 7 | ungrouped | the nodes to which that grouping gives no group (a null or a NaN), as one region |
-| 8–255 | — | for later 1.x writers: a reader draws one as it draws a group, and says that it does not know the kind |
+| 8–255 | — | for later writers: a reader draws one as it draws a group, and says that it does not know the kind |
 
 `source.hierarchy` (§ 2.2) names where the grouping comes from. A map has communities or
 groups, not both, and communities come from a result: the whole-file check refuses a map
@@ -391,7 +440,9 @@ count, the one the map tree numbers first), and a parent's id is below its child
 So the parent ids, read in id order, never decrease, and a region's **rank** among its
 siblings — the key `#3` of the approved design — is its id minus the first id with the
 same parent, plus 1. The tree is at most 255 regions deep below the root. A super
-region's parent is the root or a super region.
+region's parent is the root or a super region. The **depth** of a region is 1 for a child of
+the root, and one more than its parent's for every other. A tile has it, since a viewer draws
+by depth: discs, links, the next depth (ADR 0041).
 
 The **colour** of a region is the index (0–4) of its top region's colour in the
 five-colour assignment, computed once at build time: a child of the root has its own,
@@ -403,8 +454,15 @@ A node record holds its node id (the graph's, never renumbered: § 5.5; in a map
 view, the place of the node among those of the view: `nodes.graph`, § 5.3), the deepest
 region that holds it, its disc, its original identifier as text (`name`), its degree in
 the undirected projection with a kept loop counted twice (`degree`,
-`graph-semantics.md`), the colour of its region, and its `zmin`. Its tree path is its
-region and that region's ancestors, from `regions.parent` (§ 5.3).
+`graph-semantics.md`), the colour of its region, its `zmin`, and the zoom from which its name
+is on the map (§ 3.4). A name has at most 128 bytes: a longer one is cut after its last
+whole character within 125 bytes, and `…` follows. Its tree path is its region and that
+region's ancestors, from `regions.parent` (§ 5.3).
+
+**The children of the root hold every node:** the nodes that a grouping gives no group are a
+region of kind ungrouped (§ 3.2), and a tree of one region is the root and a child with the
+whole graph. So a node is never in the root itself, which nothing draws. Further down a region
+may hold nodes that none of its children has.
 
 A disc's radius `r` is **geometry, not a style**: containment and packing (§ 3.5) depend
 on it. A viewer that sizes nodes by a result draws a glyph inside the disc; it never
@@ -412,112 +470,160 @@ changes `r`. The thresholds that turn radii into zooms are in the metadata (§ 2
 
 ### 3.4 Labels
 
-Labels are chosen at build time, so that what a tile shows does not depend on the
-frame, and each label has a **zoom interval** `[z_on, z_off)`: it is drawn at every
-zoom from `z_on` up to, not including, `z_off`.
+Labels are chosen at build time, so that what a tile shows does not depend on the frame. The
+important nodes of a region show from far as the names of the region, not as points (ADR
+0043).
 
-- A label is anchored to its entity: `centre` (the text centred on the disc's centre) or
-  `below` (centred under the disc, its top on the disc's lowest point). Its box is the
-  text's box in the viewer's font metrics (#121), in pixels.
-- The builder visits zooms from 0 to `zmax`. At zoom `z` the candidates are the entities
-  drawn at `z` that have a text, in a fixed order: depth (regions before nodes, shallow
-  before deep), then node count or degree (larger first), then id. A candidate already
-  on stays on. A new candidate is accepted if its box overlaps no box accepted at `z`;
-  it then has `z_on = z`.
-- Anchors are points of the map that do not move with the zoom, and boxes keep their
-  size in pixels, so the distance in pixels between two anchors doubles at each deeper
-  zoom: two boxes that do not overlap at `z` do not overlap deeper. A label once on
-  therefore never collides again.
-- `z_off` is `zmax + 1` for a node, and for a region the first zoom at which its radius
-  reaches `label_off_px` pixels (`size(r, label_off_px)`, at most `zmax + 1`): its
-  children carry the labels from then on.
+**What a label says.**
 
-A tile at zoom `z` holds a label exactly when its entity is in the tile, or is the
-tile's covering region, and `z_on ≤ z < z_off`, with the same text, interval and anchor
-in every tile.
+- A node's label is its name.
+- A region's label is one to three **lines**, and under them its **count**, the number of its
+  nodes, which the viewer writes from the region's record: digits, with a comma before each
+  group of three. The lines are the first of these that the region has: the name that a user
+  gave it (`regions.name.*`, one line; the empty name is none); the names of its **main
+  members** (`regions.main`, § 5.3), one a line, in their order; its **key**, `#` and its
+  rank among its siblings, or for an aggregate or other `+` and its `merged`.
+- **The short form.** On the map a name has at most 24 characters (Unicode scalar values). A
+  longer one that has a space (U+0020) is its first 23 characters, without the spaces that
+  end them, and `…`. One without a space, such as an address, is its first 6 characters, `…`
+  and its last 4, since such names often begin alike. A line of a region is stored in its
+  short form; of a node the tile has the name (§ 3.3), and the viewer writes that in its
+  short form.
 
-### 3.5 Placement and the budget
+**When each line is on.** Each line has its own first zoom `z_on`, and a line that is on
+stays on when one zooms in: a node's until the end, a region's lines and its count until the
+first zoom at which the region's radius is `label_off_px` pixels or more, where its contents
+carry the labels. The count is on with the first line.
+
+**The box of a label.** Each line, and the count, is 14 pixels high. A line is as wide as its
+text in the viewer's font at 12 pixels (#121), and at least one pixel for each byte of it, so
+that no text without a width gets through. The box is as wide as the widest, and stands:
+
+- for a node, **below** its disc: centred, its top on the disc's lowest point;
+- for a region, at the **centre** of its disc: centred both ways;
+- or from the zoom `z_top` on, when its contents show, at the **top** of its disc: centred,
+  its top 6 pixels below the disc's highest point.
+
+So a box hangs on a point of the map that does not move with the zoom, and keeps its size in
+pixels. The distance in pixels between two such points doubles at each deeper zoom: two boxes
+that do not overlap at `z`, and do not change, do not overlap deeper.
+
+**Which labels.** A region's box **fits** at the centre when it is inside the disc
+(`(w/2)² + (h/2)² ≤ r²`, in pixels), and at the top when `w ≤ 5/4 · r`. A node's always does.
+The builder visits the zooms from 0 to the deepest. The order of the entities is: regions
+before nodes; the smaller depth first; more nodes, or the higher degree, first; the lower id
+first. At each zoom, no box overlaps another:
+
+1. A label that is on stays on, with its lines and in its place, unless it goes off here.
+2. In the order, each region that has a label: when `open` of the region is reached, its
+   radius is 60 pixels or more, and its box fits at the top and overlaps none there, it goes
+   to the top, for good. Then it gets its next main member, and the next, while the larger
+   box fits and overlaps none.
+3. In the order, each entity that is drawn, has no label and may have one: with as many of
+   its lines as fit and overlap none, one at least, at the top where rule 2 allows it and
+   else at the centre.
+
+### 3.5 Placement and the bound of a tile
 
 Let `w = 1 / 2^z`, `x0 = x·w`, `x1 = (x + 1)·w` and `y0`, `y1` the same in `y`, for tile
 `(z, x, y)`, and `(cx, cy, r)` a disc. In binary64, from the stored binary32 values, each
 operation one IEEE 754 operation rounded to nearest:
 
-- the disc **meets** the tile when `dx·dx + dy·dy ≤ r·r`, with
-  `dx = max(x0 − cx, cx − x1, 0)` and `dy` the same in `y`;
+- the disc **meets** the tile when `dx·dx + dy·dy < r·r`, with
+  `dx = max(x0 − cx, cx − x1, 0)` and `dy` the same in `y`. A disc that has only a point in
+  common with the tile, at its edge or its corner, has nothing to draw there;
 - the disc **covers** the tile when `ex·ex + ey·ey ≤ r·r`, with
   `ex = max(cx − x0, x1 − cx)` and `ey` the same in `y`: every corner is inside.
 
 An entity is in tile `(z, x, y)` when `zmin ≤ z`, its disc meets the tile, and its disc
 does not cover the tile. A region that covers a tile has no outline in it, and the
 approved viewer draws no tint for a region that covers the view; the outline of a region
-is in some tile at every zoom from its `zmin`.
+is in some tile at every zoom from its `zmin`. Of the regions that cover a tile, the deepest
+is in it too: its covering region, below.
 
 **The layout's kind** is `source.layout.kind`:
 
 | Kind | How the discs are placed |
 |---|---|
-| `nested-discs` | as this section says (ADR 0017); the only kind that 1.0 writes |
+| `nested-discs` | as this section says (ADR 0017); the only kind that a writer writes |
 | `coordinates` | reserved: each node at coordinates that the user gave (an embedding, a geography) |
 
-Containment and the covering region, below, are rules of `nested-discs`, and so are the
-checks of § 3.6 that say so. In a map of another kind, which the reader may know or not,
-every tile's covering region is 0 (the whole-file check refuses another), and the other
-rules hold. A reader draws such a map, says its kind, and does not tell from a position
-which region a node is in: `region` (§ 4.2) says it.
+What is drawn and from which zoom (§ 3.1), containment and the covering region, below, are
+rules of `nested-discs`, and so are the checks of § 3.6 that say so. In a map of another
+kind, which the reader may know or not, every tile's covering region is 0 (the whole-file
+check refuses another), and the other rules hold. A reader draws such a map, says its kind,
+and does not tell from a position which region a node is in: `region` (§ 4.2) says it.
 
 **Containment.** A disc `(cx, cy, r)` is **inside** a disc `(px, py, pr)` when
 `r ≤ pr` and `(cx − px)² + (cy − py)² ≤ (pr − r)²`, computed in the same way. The
 builder makes each region's disc inside its parent's, and each node's disc inside its
-region's, in the stored values; the root has no disc. The discs of two siblings do not
-overlap (disc packing, ADR 0017), and neither do those of two nodes of one region.
+region's, in the stored values. In these too, the discs of two siblings do not overlap (disc
+packing, ADR 0017): the distance of their centres is at least the sum of their radii. So it
+is for two nodes of one region, and for a node and a child of its region.
 
-**The covering region.** Each tile names the deepest region drawn at its zoom
-(`zmin ≤ z`) whose disc covers it, or 0 when none does. It is the "where you are" of the
-approved viewer (`design/preview/style/viewer.html`) when nothing in the view is drawn,
-and the tile's entities lie under it. The builder writes a tile that holds no entity
-only where its covering region differs from that of the tile one zoom up (for zoom 0,
-from 0), so a viewer that finds no tile takes the covering region of the nearest
-ancestor tile it has, and that tile's label of it while the label's interval is on.
-While the covering region's label is on (`z_on ≤ z < z_off`), a tile holds that label
-too, as the entity after its nodes (§ 4.2), so a region's label reaches every tile of the
-view, also where its disc covers them. The covering region is never the root: 0 means
-that no region covers the tile.
+**The covering region.** Each tile names the deepest drawn region (`zmin ≤ z`) whose disc
+covers it, or 0 when none does, and holds it, with the lines of its label. It is the "where
+you are" of the approved viewer (`design/preview/style/viewer.html`) when nothing in the view
+is drawn, and the tile's entities lie under it. A tile that would hold this region alone is
+written only where the tile one zoom up has another covering region, or fewer lines of this
+one (at zoom 0: always). So a viewer that finds no tile takes the covering region of the
+nearest ancestor tile, with its label, which goes off when the region's radius says so.
 
-The builder keeps a **budget** per tile as a guard. When a tile would pass it, the
-builder leaves entities out, last in this order first: regions before nodes, then
-`zmin` (smaller first), then depth, then node count or degree (larger first), then id.
-What it leaves out is counted in the tile's `omitted` figures, never dropped silently:
-`regions` and `nodes` left out, and `region_nodes`, the nodes inside the regions left
-out, each node once. A budget that leaves an entity out of a tile at `z` and keeps it at
-`z − 1` makes it pop (§ 6); if the deepest tiles pass 32 KB under the rule above, the
-budget becomes nested: an entity kept in a tile is kept in every tile below it that it
-is placed in.
+**The bound.** No tile that keeps these rules, with the thresholds of § 3.1, passes the cap.
+Discs of radius ρ pixels or more that do not overlap and that meet one tile are at most
+
+`N(ρ) = ⌊ (2/√3) · A / (2ρ)² + P / (4ρ) + 1 ⌋`, with `A = 256² + 1024ρ + πρ²` and
+`P = 1024 + 2πρ`:
+
+shrink each to a disc of radius ρ inside it that still meets the tile; the centres are then
+2ρ or more apart, in the tile grown by ρ on every side, whose area is `A` and perimeter `P`,
+and so many points fit there at most (Groemer, Math. Z. 73, 1960). A region that holds
+another entity of the tile is open, so its radius is 12 pixels or more; and of two drawn
+regions, one in the other, the inner has at most 9/10 of the radius. So of the regions with a
+radius from `a` up to, not including, `a · 10/9`, none holds another, and there are at most
+`N(a)`: the depth of the tree does not count, only how often 12 pixels grow by a ninth up to
+the 2^24 of the map at zoom 16.
+
+| In a tile | At most | Bytes of each | Bytes |
+|---|---|---|---|
+| entities that hold no other one of the tile: nodes, at the worst, of 2 pixels each | `N(2)` = 5,008 | 35, and a name of 4 + 128 | 836,336 |
+| regions that hold one, and the covering region | the sum of `N(12 · (10/9)^i)` over 135 steps, 1,551, and 1 | 29 | 45,008 |
+| lines of regions, whose radius is from 14 (one line and the count, in the disc) up to 330 | the sum of `N(14 · (10/9)^i)` over 30 steps, 973 regions | 13 a line, and its text: at most 96, and as many bytes as the box has pixels | 125,823 |
+| the header, those of the blocks, the padding | | | 256 |
+| together | | | 1,007,423 |
+
+The cap is 1,048,576. (A test computes the table from the widths of the columns.) The largest
+tiles of real graphs are far below: 1,827 entities and 42 KB of gzip for a leaf of 118,264
+nodes, 599 to 1,374 entities on four other graphs (a prototype of the layout, ADR 0043).
 
 ### 3.6 What ties tiles to the arrays
 
 The whole-file check (§ 2.4) refuses a map where:
 
-- a region of a tile has a node count or a kind other than the region table's;
-- a region's colour is not its parent's (below the top), or a node's colour is not its
-  region's;
-- the layout is `nested-discs`, and a region's disc is not inside its parent's, or a
-  node's is not inside its region's;
-- a region's `zmin` is below its parent's, or a node's below its region's;
-- the layout is `nested-discs`, and one of these holds: a tile's covering region does not
-  cover the tile or is not drawn at its zoom; an entity of the tile does not lie under it
-  (a node lies under its own region); a region on the way up from such an entity to the
-  covering region, the two ends left out, covers the tile too;
+- a region of a tile has another disc, node count, kind or depth than the arrays give;
+- a region's colour is not that of the top region that holds it, or a node's not that of its
+  region;
+- a tile's node has another place or degree than the arrays give (§ 5.3), or is not among
+  those that its region holds outside its children (§ 5.5);
+- a tile holds a line of a region whose radius is `label_off_px` pixels or more;
+- the layout is `nested-discs`, and one of these holds: a region's disc is not inside its
+  parent's, or a node's not inside its region's; a tile draws a region that is never drawn (§
+  3.1), or an entity whose `zmin` is not what § 3.1 gives; a region that is drawn, with a
+  `zmin` of at most 16, is in no tile; a drawn region that holds an entity of a tile, with a
+  `zmin` of at most the tile's zoom, covers the tile and is deeper than its covering region (a
+  node's own region holds it, and a region does not hold itself);
 - the layout is of another kind, and a tile's covering region is not 0;
-- the same entity has two different records in two tiles, or the same label two
-  different texts, intervals or anchors; the label a tile holds for its covering region
-  is that region's label.
+- the first tile that has an entity, in the order of the tile ids, is of a deeper zoom than its
+  `zmin`;
+- the nodes that no tile holds are not `undrawn_nodes`;
+- the same entity has two different records in two tiles, or the same line of a region two
+  different texts or first zooms.
 
-Each check needs the discs and records it compares: a region's are known when the
-region is in some tile. A summary map and the budget can leave some out, and those are
-not checked. "Deepest" is checked only on the ways up from a tile's entities: a deeper
-covering region off those ways, or the covering region of a tile without entities, is
-not checked. Which tiles without entities the builder writes (§ 3.5) is not checked
-either.
+So a map that passes leaves no drawn region out, and shows nothing too early, too late or too
+small. That an entity is in each tile that its disc meets, and that a covering region is the
+deepest where no entity tells, only the builder's tests check; and so which tiles hold a
+covering region alone. A covering region that does not hold an entity of its tile is not
+refused: two discs that touch may overlap by a rounding, and overlaps are not checked (§ 2.4).
 
 ### 3.7 Edges
 
@@ -525,6 +631,9 @@ A tile holds no edges, at any zoom. A viewer draws the links between regions and
 nodes from the arrays of § 5.3, by a rule of its own (ADR 0040), and no zoom of a line is
 stored. The figures the caption shows are the file's measures (§ 5.3), inside, out of and
 between regions, and the links of a selected node are its whole adjacency list.
+
+A click on a name of a region's label leads to that member: `regions.main` has its place in
+the map (§ 5.3).
 
 ## 4. The tile payload
 
@@ -535,17 +644,14 @@ A tile is stored gzip. Its payload — what the gzip decodes to — is at most t
 ```
 offset  size  field
 0       4     magic                 "EGMT"
-4       2     major version         1
-6       2     minor version         0
+4       2     major version         0
+6       2     minor version         1, the number of the format (§ 8)
 8       1     z                     0 … 16
 9       3     reserved
 12      4     x                     below 2^z
 16      4     y                     below 2^z
 20      4     cover                 the covering region (§ 3.5), or 0
-24      8     omitted regions
-32      8     omitted region nodes
-40      8     omitted nodes
-48            blocks, to the end of the payload
+24            blocks, to the end of the payload
 ```
 
 ### 4.2 Blocks
@@ -563,7 +669,7 @@ offset  size  field
 Block numbers start at 1 and increase strictly through the payload; a block number 0 is
 refused. Block number 5 without bit 31 (tag `0x00000005`) is reserved for **layer
 values**: per-tile values of a layer (§ 5.6), so that colouring by a category needs no
-extra request. Readers of 1.0 skip it. A reader that does not know a block's number skips
+extra request. Readers skip it. A reader that does not know a block's number skips
 the block if bit 31 is clear and refuses the tile if it is set. The blocks of this version
 carry bit 31; one of their numbers without it is refused. A block of zero rows is not
 written; a missing block holds zero rows.
@@ -574,15 +680,19 @@ its padded columns.
 
 | Tag | Block | Columns, in order |
 |---|---|---|
-| `0x80000001` | regions | `id` u32, `x` f32, `y` f32, `r` f32, `nodes` u64, `kind` u8, `colour` u8, `zmin` u8 |
-| `0x80000002` | nodes | `id` u32, `region` u32, `x` f32, `y` f32, `r` f32, `name` u32, `degree` u64, `colour` u8, `zmin` u8 |
-| `0x80000003` | labels | `entity` u32, `text` u32, `z_on` u8, `z_off` u8, `anchor` u8 |
+| `0x80000001` | regions | `id` u32, `x` f32, `y` f32, `r` f32, `nodes` u64, `kind` u8, `colour` u8, `depth` u8, `zmin` u8, `z_top` u8 |
+| `0x80000002` | nodes | `id` u32, `region` u32, `x` f32, `y` f32, `r` f32, `name` u32, `degree` u64, `colour` u8, `zmin` u8, `z_on` u8 |
+| `0x80000003` | lines | `region` u32, `text` u32, `z_on` u8 |
 | `0x80000004` | strings | `end` u32 (one per string: the end of its bytes), then the UTF-8 bytes of all strings, one after the other |
 
-`name` and `text` are indexes into the strings. A label's `entity` is an index into the
-tile's entities: `i` below the number of regions is region `i` of the tile, `regions + j`
-is node `j`, and `regions + nodes` is the tile's covering region. `anchor` is 0 for
-centre, 1 for below.
+`name` and `text` are indexes into the strings. A line is one of a region's label (§ 3.4):
+`region` is the row of its region in this tile's regions, from 0, and the lines of one region
+follow each other from the top down. A tile holds the lines that are on at its zoom, and no
+later one.
+
+`z_top` is the zoom from which a region's label stands at the top of its disc, and a node's
+`z_on` the zoom from which its name is on the map; each is 255 when it never does. They are
+the same in every tile of the entity, also in one of a lower zoom.
 
 Columns are aligned to 8 bytes within the body, and the header and block headers are
 multiples of 8, so a JavaScript reader can view each column of the inflated payload as a
@@ -592,25 +702,25 @@ typed array without a copy.
 
 A reader refuses a tile that breaks any of these; a writer refuses to write one.
 
-1. The header: magic, major version 1 (another major version is a later format:
-   refused as such), zero reserved bytes, `z ≤ 16`, `x` and `y` below `2^z`; `cover`
-   is not the id of a region of the tile.
+1. The header: magic, version 0.1 (another is a map of another version: refused as such, §
+   8), zero reserved bytes, `z ≤ 16`, `x` and `y` below `2^z`; `cover` is 0 or the id of a
+   region of the tile.
 2. The framing of § 4.2: block numbers from 1 and increasing, known lengths exact,
    padding zero, rows ≥ 1, string ends not decreasing and the last equal to the bytes'
    length, every string UTF-8.
 3. Regions: ids increasing strictly and ≥ 1; `kind` is not 5, the
-   root's; `colour` ≤ 4; `zmin ≤ z`; `nodes ≥ 1`.
+   root's; `colour` ≤ 4; `depth ≥ 1`; `zmin ≤ z`; `nodes ≥ 1`; `z_top ≥ zmin`.
 4. Nodes: ids increasing strictly; `region ≥ 1`; `colour` ≤ 4; `zmin ≤ z`; `name` a
-   string of the tile.
-5. Labels: entities increasing strictly, each an entity of the tile or, when `cover` is
-   not 0, its covering region; `text` a string of the tile; `z_on ≤ z < z_off ≤ 17`, and
-   `zmin ≤ z_on` for an entity of the tile; `anchor` ≤ 1.
+   string of the tile, of at most 128 bytes; `z_on ≥ zmin`.
+5. Lines: `region` a row of the tile's regions, not decreasing, at most three times the same;
+   `text` a string of the tile, of at most 24 characters; `z_on` from the region's `zmin` to
+   `z`, not decreasing within a region.
 6. Strings: increasing strictly in byte order, so each string once.
-7. Geometry: `x` and `y` in `[0, 1]`, `0 < r ≤ 1`, and the disc meets the tile and does
-   not cover it (§ 3.5).
+7. Geometry: `x` and `y` in `[0, 1]`, `0 < r ≤ 1`, and the disc meets the tile; the disc of
+   the covering region covers it, and no other does (§ 3.5).
 
-The bytes of a tile are a function of its content: the only freedom is the minor
-version, and the optional blocks a later writer may add after the known ones.
+The bytes of a tile are a function of its content: the only freedom is the optional blocks
+that a later writer may add after the known ones.
 
 ## 5. Arrays
 
@@ -622,8 +732,8 @@ ends at or before byte 16384, so the first request of a viewer holds it.
 ```
 offset  size  field
 0       8     magic            "EGMAPTBL"
-8       2     major version    1
-10      2     minor version    0
+8       2     major version    0
+10      2     minor version    1, the number of the format (§ 8)
 12      4     entries          n
 16      8     nodes            of the graph, or of the view the map shows (§ 2.2)
 24      8     regions          of the map tree, the root included (≥ 1)
@@ -652,7 +762,7 @@ least size keeps a small file from asking for millions of reads: below 1 KiB, th
 for a chunk costs more than its bytes.
 
 Names increase strictly in byte order. A file whose table has another magic is not a
-map; another major version is a later format. A reader ignores arrays whose names it
+map; another version is a map of another version (§ 8). A reader ignores arrays whose names it
 does not know, **whatever their element code**: an entry gives its offset and length, so
 it can be skipped without knowing its type. An element code the reader does not know is
 refused only on a name it knows. The four families of § 5.4 are names that every reader
@@ -673,10 +783,11 @@ an `i128` value is 16 bytes, of an `i256` 32, of a `table` 64.
 To read values `i … j`, fetch index entries `i / chunk` to `j / chunk + 1` (16 bytes
 for one chunk), then the chunks between them.
 
-### 5.3 The arrays of version 1.0
+### 5.3 The arrays
 
-**The region table**, required in every map, one value per region by id (`regions`
-values each):
+**The region table**, one value per region by id (`regions` values each; three of
+`regions.disc` and of `regions.main`), required in every map, but for `regions.main`: a full
+map with nodes has it, and no other:
 
 | Name | Element | Values |
 |---|---|---|
@@ -684,7 +795,9 @@ values each):
 | `regions.kind` | u8 | the kind code of § 3.2 |
 | `regions.nodes` | u64 | its nodes, exactly; the root's is `nodes` |
 | `regions.merged` | u32 | for an aggregate or other, how many regions were merged into it, those merged into an aggregate inside it counted one by one; 0 otherwise |
-| `regions.partner` | u32 | the sibling with the largest amount of the main measure between the two, both directions added exactly, the lowest id of equals (the glyph's tick); 0 when no pair joins it to a sibling |
+| `regions.partner` | u32 | the sibling with the largest amount of the main measure between the two, both directions added exactly, the lowest id of equals (the glyph's tick); 0 when no pair joins it to a sibling. Also where the parent has too many children for the matrix |
+| `regions.disc` | f32 | its disc: `x`, `y`, then the radius. So a line can end at a region that no loaded tile holds |
+| `regions.main` | u32 | its main members, the first first: their map positions (§ 5.5), and 4294967295 in each place without one |
 
 The rules:
 
@@ -697,9 +810,45 @@ The rules:
 - `nodes ≥ 1` below the root, `merged ≥ 1` exactly for aggregate and other, and
   `partner` 0 or a sibling (another region with the same parent); the root's `partner`
   is 0;
-- the children's `nodes` add up to at most their parent's.
+- the children's `nodes` add up to at most their parent's, and those of the root to all of its
+  own (§ 3.3);
+- a disc has its centre in `[0, 1]²` and a radius above 0 and at most 1. The root's is
+  `(0.5, 0.5, 0.5)`, the largest in the map's square: nothing draws it, and it gives the root an area
+  as every other region has one. In a layout of `nested-discs` each disc is inside its
+  parent's (§ 3.5), and in every layout a tile that draws a region has the same disc.
 
-**Region names**, optional, the two together, required when a region is a group:
+**Main members** name a region that has no name of its own (ADR 0043): its most connected
+nodes, as far as chance does not explain their degree. A region of kind aggregate, other or
+ungrouped has none. For any other, the root too, let `n` be its nodes and `S` the sum of
+their degrees (`degree`, § 3.3). If as many links fell on the nodes at random, a degree would
+follow Poisson's law with the mean `λ = S / n`. A node of degree `d` **stands out** when fewer
+than one of the `n` nodes would then have that degree or more. With `t(i) = λ^i / i!`, that is
+`(n − 1) · Σ_{i ≥ d} t(i) < Σ_{i < d} t(i)`; divided by `t(d)`, no power and no exponential is
+left. The order of the steps is part of the format, so that every machine and every program
+finds the same members. `S`, `n` and `d` are integers; the rest is in binary64, each operation
+rounded to nearest:
+
+1. If `d · n < S`, exactly, it does not stand out: its degree is below the mean.
+2. `λ = S / n`, both first rounded to binary64.
+3. `u = 1`, `t = 1`; for `i = d + 1, d + 2, …`: `t = (t · λ) / i`, and `u = u + t`, until that
+   leaves `u` as it is.
+4. `w = (n − 1) · u`.
+5. `l = 0`, `t = 1`; for `i = d, d − 1, …, 1`: `t = (t · i) / λ`, and `l = l + t`. It stands
+   out as soon as `l > w`. When an addition leaves `l` as it is, or after `i = 1`, it does
+   not.
+
+Nothing overflows. In step 3, `λ ≤ d`, so no `t` is above 1, and it ends after about
+`9 · √d` additions, and 20 more, at the most: `u < 2^20` and `w < 2^52`. In step 5, a `t` is at most
+`d / λ ≤ n` times the one before, which was at most `l ≤ w`: all stays below 2^85. So a value
+that is not finite means a wrong input, and no rule needs one.
+
+The main members are, of the region's nodes by degree, the highest first, and of equals the
+lower node id first, those at the head that stand out and have at least a tenth of the degree
+of the first (`10 · d ≥ d₁`), three at most.
+
+**Region names**, optional, the two together, required when a region is a group. They are for
+a name that a user gives: a column, a grouping. A map whose regions have none has no such
+array; the names of its labels follow from the main members.
 
 | Name | Element | Count | Values |
 |---|---|---|---|
@@ -713,7 +862,7 @@ exactly its scale's digits after the point (none for a scale of 0 or less); a fl
 shortest decimal that reads back to the same bits, in the notation of ECMAScript's
 `Number::toString` (`1e+300`); `true` or `false`; an instant as `YYYY-MM-DDThh:mm:ss`, a
 point and the 3, 6 or 9 digits of its unit if it has any, and `Z`; bytes in lowercase
-hexadecimal. A label (§ 3.4) may be shorter than the name.
+hexadecimal. A label (§ 3.4) has the short form of the name.
 
 **Measures** are what the map counts. A measure gives each pair of the graph
 (`graph-semantics.md` § 1; an ordered pair on a directed graph) one amount, and a region,
@@ -728,6 +877,8 @@ asked for another.
 | `type` | the type of the amounts, below |
 | `scale` | for a decimal type only: its scale, an integer from −76 to 76 |
 | `column`, `digest` | for `sum` only: the edge column's name, and the column digest (`eg-container.md` § 6) of the first of these that the graph has: `adjacency.out.event/arrow/<column>`, `adjacency.out.pair/arrow/<column>`, `edges/arrow/<column>` |
+| `between_regions` | the least and the largest amount between two regions, over the entries of `matrix.pairs` and of `outer.regions`; `null` when there is no entry |
+| `between_nodes` | the least and the largest amount between two nodes, over the links; `null` when there is no link, and in a summary map |
 
 | `type` | Element | For |
 |---|---|---|
@@ -741,8 +892,15 @@ column that already holds sums (`eg-columns.md` § 6) has it. `scale`, `column` 
 `digest` where the table does not put it is refused. So an amount is an exact integer or
 decimal, or a binary64 value that a reader shows as rounded; it is never a binary32
 value, nor the fixed-point weight that community detection reads (`graph-semantics.md` §
-5.5). A sum that overflows its type, or is not finite, is no measure: a writer leaves it
-out and says so, naming the column. A `sum` may be negative.
+5.5). A sum that overflows its type, or is not finite, also with its two directions added, is
+no measure: a writer leaves it out and says so, naming the column. A `sum` may be negative.
+
+**The least and the largest amount** are in the metadata so that a reader has the scale of
+its lines before it reads an array. Each of the two keys is `null` or an object with `least`
+and `most`, `least` not above `most`: decimal strings of the integer, without the scale (§
+2.2), or numbers for `float64`. On a directed graph an amount between two is that of both
+directions added, for a `float64` rounded once more. A `least` below 0 says that the sizes
+of the amounts are no order: a reader orders by `pairs` (ADR 0040).
 
 Every map has one measure of kind `pairs`, and no two of the same kind and column. The
 arrays of a measure are listed in the second-level table `measures` (§ 5.4), those of an
@@ -755,96 +913,135 @@ undirected graph or of a directed one, by `source.directed`:
 | `measures.<name>.out`, `measures.<name>.in` | directed | `regions` | of the pairs that leave it; of those that enter it |
 | `measures.<name>.matrix` | undirected | that of `matrix.pairs` | of the pairs between children `i` and `j` |
 | `measures.<name>.matrix.out`, `measures.<name>.matrix.in` | directed | that of `matrix.pairs` | of the pairs from child `i` to child `j`; from `j` to `i` |
-| `measures.<name>.links` | undirected | that of `adjacency.targets` | reserved: of the pair of the node and its neighbour |
-| `measures.<name>.links.out`, `measures.<name>.links.in` | directed | that of `adjacency.targets` | reserved: of the pair from the node to its neighbour; from the neighbour to the node |
+| `measures.<name>.outer` | undirected | that of `outer.regions` | of the pairs between the region of the row and the region of the entry |
+| `measures.<name>.outer.out`, `measures.<name>.outer.in` | directed | that of `outer.regions` | of the pairs from the region of the row to that of the entry; from that of the entry to that of the row |
+| `measures.<name>.links` | undirected | that of `adjacency.targets` | of the pair of the node and its neighbour |
+| `measures.<name>.links.out`, `measures.<name>.links.in` | directed | that of `adjacency.targets` | of the pair from the node to its neighbour; from the neighbour to the node |
 
 What is inside a region is never part of its `external`, `out` or `in`. The region arrays
-are required for every measure, the matrix arrays exactly when the map has `matrix.pairs`.
-The arrays of links are optional, `links.out` and `links.in` together, and never in a
-summary map; `pairs` has none, since `adjacency.dir` says the same. The whole-file check
-refuses a map where, adding integers and decimals exactly:
+are required for every measure, the arrays of the matrix and of the outer rows exactly when
+the map has `matrix.pairs` and `outer.regions`, and those of the links in a full map with
+nodes for the main measure alone, unless it is `pairs`: `adjacency.dir` says the same of
+those. The whole-file check refuses a map where, adding integers and decimals exactly:
 
 - an array of a measure is missing, is of the other direction, or has another count or
-  element than its type's; `pairs` has an array of links; or an amount has too many
-  digits (§ 1);
+  element than its type's; there are links of another measure than the main one, or of
+  `pairs`; or an amount has too many digits (§ 1);
 - the root's `external`, `out` or `in` is not 0, or its `internal` of `pairs` is not the
   section table's `edges`;
 - an amount of `events` is below that of `pairs` in the same place, or an entry of
-  `matrix.pairs` has no pair (`pairs` 0, both directions added);
+  `matrix.pairs` or of `outer.regions` has no pair (`pairs` 0, both directions added);
 - the children of a region hold all its nodes (their `nodes` add up to its own), and for
   a type other than `float64` one of these does not hold, with `c` its children:
   - undirected: `2·internal + external = Σ_c (2·internal + external)`;
   - directed: `internal + out = Σ_c (internal + out)`, and the same with `in`;
-  - in a full map with `matrix.pairs`:
-    `internal = Σ_c internal` plus the amounts of its matrix, both directions;
+  - in a full map: `internal = Σ_c internal` plus the amounts of its matrix, both
+    directions;
 - the children hold fewer nodes, and in `pairs` or `events` a sum on the right is larger
   than the left side;
-- in a full map with `matrix.pairs`, for `pairs` or `events`, the matrix has more between a
-  child and its siblings than the child's `external`, or in one direction than its `out` or
-  `in`; or for a child of a root whose children hold all nodes, and any type other than
-  `float64`, not exactly as much: nothing else crosses its edge;
-- in such a map whose main measure is not `float64`, `regions.partner` is not the sibling
-  that the matrix gives;
+- in a full map, for a type other than `float64`, **the rows of a region do not add up to
+  what crosses its edge**: its amounts in the matrix of its parent and in its outer row
+  together are its `external`, or in each direction its `out` and its `in`. This is exact
+  for a region where the children of every region around it hold all its nodes, and whose
+  parent has at most 65,535 children. For any other region some pairs go where no
+  row says it: there the rows have at most as much, checked for `pairs` and `events`, and
+  the check says of how many regions this holds;
+- in a full map, for such a type, **the outer rows of the children of a region do not add up
+  to its own amounts**: the amounts of its children to a region `g`, added, are its own
+  amount to `g`, from its outer row or from the matrix of its parent. Checked for a region
+  whose children hold all its nodes and whose parent has at most 65,535 children;
+- in a full map whose main measure is not `float64`, `regions.partner` of a child of a parent
+  of at most 65,535 children is not the sibling that the matrix gives;
+- `between_regions` or `between_nodes` is not the least and the largest amount that the
+  arrays give, in any type; for `between_nodes` of a measure without links, only that it is
+  `null` exactly when no pair joins two nodes;
 - a link has other amounts from its two ends, in any type: `links` of (`u`, `v`) is that
   of (`v`, `u`), and `links.out` of the one is `links.in` of the other;
 - a link has an amount for a pair that is not there, or no event for one that is: a pair of
   `links.out` is there when `adjacency.dir` is 1 or 3, of `links.in` when it is 2 or 3, and
-  every pair of `links`. Without `adjacency.dir`, a directed map says only that one of the
-  two is there, and this is not checked.
+  every pair of `links`.
 
 A measure whose `kind` or `type` a reader does not know, it leaves out and says so. If it
 is the main one, the reader shows the first that it knows, and does not use
 `regions.partner`. When it knows none, it shows the map with its counts of nodes only.
 
-**Nodes and links**, each optional (a map without `adjacency.*` draws no links), and
-never in a summary map:
+**Nodes and links**, required in every full map with nodes and in no other map, but for the
+last two, which say when they are there. All but `nodes.graph` are in **map order** (§ 5.5):
+row `p` is the node at map position `p`, and a neighbour is its map position, a plain u32.
+So the region of a neighbour follows from `regions.first` and `regions.nodes` with no other
+read, and the rows of a region are one run of bytes.
 
 | Name | Element | Count | Values |
 |---|---|---|---|
-| `nodes.graph` | u32 | `nodes` | in a map of a view: the id in `source.graph` of each node id of the map; increasing strictly, below `source.nodes` |
-| `positions` | f32 | `2 · nodes` | `x` then `y` of each node, by node id, in `[0, 1]` |
+| `positions` | f32 | `2 · nodes` | `x` then `y` of each node, in `[0, 1]` |
 | `adjacency.offsets` | u64 | `nodes + 1` | where each node's neighbours start in `adjacency.targets`; from 0, not decreasing, ending at its count |
 | `adjacency.targets` | u32 | any | each node's neighbours in the undirected projection, increasing strictly, below `nodes`, never the node itself |
+| `adjacency.dir` | u8 | that of `adjacency.targets` | in a map of a directed graph and in no other: 1 the pair leaves the node, 2 it enters it, 3 both |
+| `adjacency.loops` | u32 | 1 or more | the nodes with a kept loop, increasing strictly; there exactly when a node has one, so that a map without it has none |
+| `nodes.graph` | u32 | `nodes` | in a map of a view and in no other: the id in `source.graph` of each node id of the map; increasing strictly, below `source.nodes` |
+
+An entry of `adjacency.targets` is a **link**: one for each two nodes that a pair of the
+graph joins, from each of its two ends. `adjacency.dir` and the `links` arrays of the main
+measure say of a link what it is in each direction. Other edge attributes, such as dates,
+come from the live engine, not from the file.
 
 A full map has `nodes.graph` exactly when `source.view` is not `null`. A view can leave
 nodes out, so a map of one numbers its nodes from 0, in the graph's order: every per-node
 array then has one value per node of the map. A node id that leaves the map (a selection,
 a question to the graph) is always the graph's: a reader translates it first.
 
-The two adjacency arrays come together. The adjacency is symmetric: `v` is a neighbour of
-`u` exactly when `u` is one of `v`. `MapReader::verify` checks this, and that a link says
-the same from both its ends (its direction and its amounts), in one pass an array with a
-hash of the pairs, which a file crafted against its fixed mixes can pass; the harm of such
-a file is a link that shows from one end only, or shows differently. `tools/egmap.py`
-checks it exactly.
+The whole-file check refuses a map where:
 
-**The connections panel**, optional, the two together (#20), with the matrix arrays of
-every measure:
+- a list breaks a rule of the table, or a value of `adjacency.dir` is none of the three;
+- the two ends of a link disagree: `v` is a neighbour of `u` and `u` none of `v`, or a link
+  is not 2 from one end where it is 1 from the other, or 3 from both;
+- the pairs of the links and the loops together are not the section table's `edges`: a link
+  is one pair, and two where its direction is 3;
+- a tile draws a node at another place than its `positions`, or with another `degree` than
+  its number of neighbours, and 2 more for a loop;
+- `regions.main` is not what these degrees give, by the steps above.
+
+`MapReader::verify` compares the two ends of the links, the nodes of the tiles with the
+arrays, `regions.main` with the degrees, and the outer rows of a region with those of its
+children by sums of hashes, one pass an array. A file crafted against its fixed mixes can
+pass; the harm of such a file is a map whose parts say different things. `tools/egmap.py`
+compares them exactly.
+
+**The regions that pairs join**, required in every full map with nodes, with their arrays of
+every measure. Two regions of one parent are **siblings**: what joins them is in the matrix,
+once for the two (the connections panel, #20). A region is also joined to regions outside
+its parent: its **outer row** has its amount to each sibling of each region around it, that
+is of its parent, of the parent's parent and so on. The two together say where all that
+crosses a region's edge goes, at the level where the two ways part (ADR 0040); without the
+second, below the first levels of a social graph a selected region could name only 5 to 33 %
+of its links (#69). A child of the root has an empty outer row.
 
 | Name | Element | Count | Values |
 |---|---|---|---|
 | `matrix.offsets` | u64 | `regions + 1` | where each region's pairs start in `matrix.pairs`; from 0, not decreasing, ending at its count |
 | `matrix.pairs` | u32 | any | the pairs of a parent's children that a pair of the graph joins: `(i << 16) | j`, the children's ranks, `1 ≤ i < j ≤` its number of children, increasing strictly within a parent |
+| `outer.offsets` | u64 | `regions + 1` | where each region's row starts in `outer.regions`; from 0, not decreasing, ending at its count |
+| `outer.regions` | u32 | any | the ids of the siblings of the regions around the region that a pair of the graph joins to it, increasing strictly: those of the regions nearest to the root come first |
 
 A child of rank `i` of parent `p` is region `first(p) + i − 1`, where `first(p)` is the
 first id above 0 whose parent is `p` (the root's own `parent` is 0 too); its rank, name,
 measures and kind are in the arrays above, so the panel names every row, also of children
 that no loaded tile holds. Ranks fit 16 bits: #63 bounds a parent to 64 children, and a
 parent of more than 65,535 children has no pairs in the matrix (refused); the rules above
-that need its matrix do not hold for it. The lab measured the matrices at 11.2 MB of gzip
-on lj (1.3% of its map; 8.5 MB on orkut), with the largest parent's block at 11.9 KB
+that need its matrix do not hold for it. An outer row names such children as it names any
+other region.
+
+The rows are from the inside outwards only: no row of a region lists the smaller regions
+inside its siblings, and their own rows have the amounts. With gzip the outer rows take 0.4
+to 12.8 MB on the six graphs of ADR 0040, and the matrices 11.2 MB on lj (1.3% of its map;
+8.5 MB on orkut), with the largest parent's block at 11.9 KB
 (`9f0476a5d069:lab/m1-06-edge-rendering/results/overview_lj.json`).
+
+**No zoom of a line is stored.** From which zoom a link or a band shows is the viewer's to
+compute, from the amounts and the discs (ADR 0043).
 
 Search arrays (`search.*`) are #70's; attribute summaries (`attributes.*`) are optional
 and come with #79.
-
-**Reserved for the direction of links**, optional, only in a full map of a directed graph:
-`adjacency.dir` (u8, one per entry of `adjacency.targets`: 1 out, 2 in, 3 both). The
-whole-file check refuses another value, and a link that is not 2 from one end where it is
-1 from the other, or 3 from both. The adjacency arrays above are the undirected
-projection; that is the 1.0 contract. The amounts of a link are the `links` arrays of a
-measure. Other edge attributes, such as dates, come from the live engine, not from the
-file.
 
 ### 5.4 Second-level tables
 
@@ -883,8 +1080,13 @@ other map:
 refuses a map where: the two are not inverse; a region's first position is not where the
 children before it end, or for a first child, where its parent starts; the nodes that no
 child holds do not increase; or a node drawn in a tile is not among those that its region
-holds outside its children. Node-level layers, selections
-as intervals and member tables use map positions.
+holds outside its children.
+
+`positions`, `adjacency.*` (§ 5.3) and the values of the layers (§ 5.6) are in map order, and
+so are selections as intervals and member tables: what one region needs is one run of bytes.
+A tile, `search.*` and the address of a view (its URL) give a node by the graph's id, the only
+name of a node that leaves the map. `order.inverse` takes it to its position, one more chunk
+to read, and `order.map` gives it back.
 
 ### 5.6 Layers and time
 
@@ -955,7 +1157,7 @@ with `"approximate": true` in the layer's description, and a reader says so.
 
 **Time** is reserved: `time.*` arrays in the `time` second-level table hold per-region
 counts of events in time buckets, chunked by region, with the bucket definition in the
-metadata key `time`, whose keys are not defined yet: a reader of 1.0 leaves both out of
+metadata key `time`, whose keys are not defined yet: a reader leaves both out of
 what it shows. Buckets are half-open.
 
 ## 6. Zoom consistency
@@ -967,10 +1169,9 @@ fetches — what breaks § 3:
 |---|---|
 | `popping` | entities seen at a zoom, not at a deeper one, then seen again |
 | `vanished` | entities not seen at the deepest zoom |
-| `late` | entities first seen after their `zmin` |
-| `inconsistent` | entities or labels whose record differs between two tiles |
-| `label_popping` | labels seen, not seen deeper, then seen again |
-| `label_cut` | labels not seen at every zoom of their interval |
+| `inconsistent` | entities, or lines of a region's label, whose record differs between two tiles |
+| `label_popping` | lines seen at a zoom, not at a deeper one, then seen again |
+| `label_cut` | lines not seen at every zoom from their `z_on` until the region's radius is `label_off_px` pixels |
 
 The target for a built map is zero on each count, over the whole pyramid (#69 checks
 lj and orkut). For scale: the lab's per-tile top-k selection makes 36,293 lj nodes pop
@@ -983,11 +1184,15 @@ A map built with `reveal="summary"` (#196) has `summary k ≥ 1`
 in its section table, and:
 
 - no node entities in any tile, and no array of nodes or links: `nodes.graph`,
-  `positions`, `order.*`, `regions.first`, `adjacency.*`, `measures.<name>.links` with
-  every name under it, `layers.<name>.node`, `layers.<name>.valid`, `search.*` (readers
-  check both);
+  `positions`, `order.*`, `regions.first`, `regions.main`, `adjacency.*`,
+  `measures.<name>.links` with every name under it, `layers.<name>.node`,
+  `layers.<name>.valid`, `search.*` (readers check both), and `between_nodes` is `null`;
+- no name of a node: the line of a label is the name that a user gave the region, or its key
+  (§ 3.4), never its main members;
 - regions under `k` nodes merged into an aggregate; pairs below `k` in the matrices
-  merged into a region of kind **other**, with totals that still add up;
+  merged into a region of kind **other**, with totals that still add up. The outer rows
+  follow the same rule, or are left out: the matrix and the outer rows are each optional
+  there, with their arrays of every measure;
 - no identity, key or digest in the metadata (§ 2.2), `attribution` a label only, and
   `k` shown in the caption.
 
@@ -996,15 +1201,26 @@ The rules that make these merges, and the test that the summary cannot be undone
 
 ## 8. Versions
 
-The tile payload, the section table and the metadata each carry a version. A minor
-version adds what an older reader can do without — an optional block, an array, a
-metadata key — and readers accept any minor version of their major. A major version
-changes what is there; readers refuse it as a later format.
+The tile payload, the section table and the metadata carry one version, the same in the
+three: a major and a minor number.
 
-So a minor version may add names to the open lists of the metadata and region kinds (§
-2.2, "Names that a reader does not know"). The columns of a known block, the values they
-may hold and the elements of a known array do not change within a major version: what is
-new goes into a new block, a new array or a new name.
+**Until the freeze** (#273) the major version is 0 and the minor version is the number of the
+format, 1 today. It goes up by one with each change after which a writer would not write the
+same map: a new array, a field, another meaning. A reader opens its own number and refuses
+every other, earlier or later, as **a map of another version**: it names both numbers and the
+way, which is to build the map again or to open it with the viewer that came with it, and it
+never calls such a file damaged. So that it can, the PMTiles header, the place of the section
+table with its first 12 bytes, and the first 8 bytes of a tile keep their form in every
+number, and the version is compared before any other rule. A test holds a digest of what a
+few maps hold beside the number: a change of the one without the other fails.
+
+**From the freeze on** a minor version adds what an older reader can do without — an optional
+block, an array, a metadata key — and readers accept any minor version of their major. A
+major version changes what is there; readers refuse it. So a minor version may then add
+names to the open lists of the metadata and region kinds (§ 2.2, "Names that a reader does
+not know"), for which every reader is made now. The columns of a known block, the values they
+may hold and the elements of a known array do not change within a major version: what is new
+goes into a new block, a new array or a new name.
 
 ## 9. Hostile input
 
@@ -1016,19 +1232,20 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   file before it is read; a compressed item larger than the cap plus 4 KiB is refused
   unread (deflate stores incompressible data at 5 bytes per 65,535). The whole-file check
   reads each array forwards, so it inflates each chunk a bounded number of times whatever
-  the values point at. It keeps dense arrays indexed by region and node id: 80 bytes per
-  region, 36 bytes and a bit per node, and in a map with `matrix.pairs` 128 bytes for each
-  child that one parent may have there, at most 65,535; and ten times the largest chunk, for
-  the arrays that it reads side by side. The validator reserves this through the memory
+  the values point at. It keeps dense arrays indexed by region and node id: 128 bytes per
+  region, 20 bytes and a bit per node, and in a map with `matrix.pairs` 128 bytes for each
+  child that one parent may have there, at most 65,535; and eleven times the largest chunk,
+  for the arrays that it reads side by side. The validator reserves this through the memory
   budget before it reads a tile, so its memory is known from the tables of arrays alone; a
   smaller budget is refused with that size. Beside it, it holds at most 32 MiB: one tile or
   chunk as it decodes, and a leaf directory of each level.
-- **Nothing decodes past the cap.** The 32 KB budget of #69 bounds a tile's gzip size, not
-  what it decodes to. One DEFLATE stream cannot exceed a ratio of 1,032; the danger is
-  pointers that let entries share bytes: overlapping entries in a zip container turned 42
-  kB into 5.5 GB (Fifield, WOOT'19). Hence at most two levels of leaves, run length 1, and
-  tiles and leaves that fill their regions each byte once (§ 2.3): reading every tile
-  inflates each byte of the file once, at most 1,032 times its size.
+- **Nothing decodes past the cap.** What a writer puts into a tile stays below it by
+  arithmetic (§ 3.5); a reader trusts only its own count. One DEFLATE stream cannot exceed a
+  ratio of 1,032; the danger is pointers that let entries share bytes: overlapping entries
+  in a zip container turned 42 kB into 5.5 GB (Fifield, WOOT'19). Hence at most two levels
+  of leaves, run length 1, and tiles and leaves that fill their regions each byte once
+  (§ 2.3): reading every tile inflates each byte of the file once, at most 1,032 times its
+  size.
 - **An open is bounded too:** it holds at most 32 MiB beside the bytes of the file,
   whatever the file. A tree of the parsed JSON would take more than 100 MiB, so a reader
   checks the text in place and builds only what it knows; of what it does not know, it keeps
@@ -1060,17 +1277,19 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   | `regions.parent`, on the way up | below the region's own id, so the way ends at the root |
   | `regions.partner`, and `first(p) + i − 1` for a rank `i` of the matrix | a rank of at least 1; below `regions`, and of the same parent |
   | `regions.first` and `regions.nodes`, as an interval | `first + nodes` checked, at most the map's `nodes` |
-  | `regions.name.offsets`, `matrix.offsets`, `adjacency.offsets`, two in a row | not decreasing, and at most the count of the array that they point into; a name of at most 1,024 bytes, UTF-8 |
-  | `adjacency.targets`, `order.map` | below `nodes` |
+  | `regions.name.offsets`, `matrix.offsets`, `outer.offsets`, `adjacency.offsets`, two in a row | not decreasing, and at most the count of the array that they point into; a name of at most 1,024 bytes, UTF-8 |
+  | `outer.regions` | below `regions`, and of a parent that is around the region of the row |
+  | `adjacency.targets`, `adjacency.loops`, `order.map` | below `nodes` |
+  | `regions.main` | below `nodes`, or 4294967295, which ends them |
   | `order.inverse` | below `nodes`, and `order.map` there gives the node back, before it stands for that node |
   | `nodes.graph` | below `source.nodes`; the graph has the last word on whether the node is there |
   | `.node` of a `category` | below the number of its kinds, where the bit of `valid` is set |
   | `.hist` and `region.count`, as a height | the largest is the caller's to find: they are not sorted, and may be 0 |
   | A `kind`, or an `element` code | a code to come is no index into a table of names or colours (§ 3.2, § 5.1) |
 
-  A row of the adjacency or the matrix can be as long as the array: a reader reads it by
-  chunks and stops where its own limit says. One that finds a broken value refuses the item
-  as § 1 says, and need not refuse the map.
+  A row of the adjacency, of the matrix or of the outer rows can be as long as the array: a
+  reader reads it by chunks and stops where its own limit says. One that finds a broken
+  value refuses the item as § 1 says, and need not refuse the map.
 - **Text is bounded, and is only text.** The strings of a tile and of the metadata are
   within the cap, a region's name within 1,024 bytes, checked from its offsets before the
   bytes are read (§ 5.3). Names, titles, labels, and the keys and values of what a reader
@@ -1080,8 +1299,8 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   whole files raw and damaged, and files it lays out itself from uncompressed root,
   leaf, tile and array bytes, metadata and second-level tables, so that their rules are
   reached behind gzip's check. A
-  payload that decodes must encode back to the same bytes up to its minor version and
-  the optional blocks it skipped.
+  payload that decodes must encode back to the same bytes up to the optional blocks it
+  skipped.
 
 ## 10. Decided here
 
@@ -1118,9 +1337,36 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   facts and the ancestors themselves (`9f0476a5d069:lab/m5-02-tile-format/README.md`).
 - **No edges in tiles** (§ 3.7): they were most of the lab's bytes (830.6 MB of gzip tiles
   on lj with edges and 721.1 MB on orkut, `9f0476a5d069:lab/m5-02-tile-format/README.md`).
-- **A region that covers a tile is not in it** (§ 3.5): at deep zooms the large regions
-  would otherwise be repeated in every tile inside them. On the lab's tiles this drops
-  567,871 region records on lj and 496,654 on orkut.
+  The arrays of § 5.3 have them, once, in every full map (ADR 0040).
+- **The links in map order, as plain u32** (§ 5.3): the neighbours of a region's nodes are one
+  run of bytes, and most of them are near in it. By map position the lists take 11 to 72 %
+  less than by node id on the six graphs of ADR 0040. A code of the gaps saves 4 to 20 %
+  more on most of them and costs 2 % on roads, and a browser would need a decoder.
+- **The outer rows name regions by id, not by rank:** an entry is any sibling of any region
+  around, whose parent a rank would leave to be found, and a parent may have more children
+  than 16 bits number.
+- **The arrays of a full map are required, not optional.** What a map leaves out must be said
+  somewhere, and a viewer that finds no links cannot tell a map without them from a graph
+  without them.
+- **The root has a disc** (§ 5.3): the room of the lines in a region is counted from its area,
+  the root's too (ADR 0040), and one value for every map needs no rule in a viewer.
+- **The least and the largest amounts are texts in the JSON**, the one place where it holds
+  amounts: the first frame needs them, before any array, and a JSON parser would round an
+  integer above 2^53.
+- **Of the regions that cover a tile, only the deepest is in it** (§ 3.5): at deep zooms the
+  large regions would otherwise be repeated in every tile inside them. On the lab's tiles
+  that rule, without the deepest, dropped 567,871 region records on lj and 496,654 on orkut.
+  The deepest is there because a tile must be drawn with no other read: its label, its place,
+  its colour and its count.
+- **A tile has no budget and counts nothing that it leaves out** (§ 3.1, ADR 0043). A limit in
+  bytes would let the length of the names decide what one sees; the least size of what is
+  drawn bounds a tile by arithmetic, and an entity cannot pop.
+- **A region that fills the one around it is not drawn** (§ 3.1, ADR 0043). Nine tenths is the largest
+  simple share at which the count of § 3.5 stays below the cap: at 15/16 the regions and their
+  labels alone could pass what the nodes leave.
+- **The zoom at which a label goes off is not stored:** it is a function of the region's
+  radius, which the tile has. Those at which its lines come on and at which it goes to the top
+  depend on other labels, so the file has them.
 - **Arrays in a table after the root directory**, not in the JSON metadata: offsets and
   counts stay exact integers, a reader needs no JSON parser to find anything, and the
   first 16 KiB a PMTiles client fetches already holds the table. Standard readers never
@@ -1134,8 +1380,8 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   value, and a small cut taken as the difference of two large rounded volumes would be
   wrong in its first digits.
 - **Readers skip unknown arrays whatever their type** (§ 5.1), and the element set is
-  defined wide now (u16, i32, i64, f64): a 1.x writer that adds an array of a new type
-  must not make 1.0 readers refuse the file.
+  defined wide now (u16, i32, i64, f64): from the freeze on, a writer that adds an array of
+  a new type must not make older readers refuse the file.
 - **Map order through `order.map`, never by renumbering** (§ 5.5). Renumbering the graph
   into map order would make the map's contract a reordered copy of the graph; after an
   append and a new hierarchy the order changes, and every stored result would be lost
@@ -1161,13 +1407,6 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
 
 ## 11. Still open
 
-- **The arrays of the edges** (ADR 0040), which #69 writes here in § 5.3, § 5.5 and § 7, and
-  in both readers, before the builder's code: `positions` and `adjacency.*` in map order,
-  plain u32 targets; `matrix.*` and, of a directed graph, `adjacency.dir` in every full map;
-  the `links` arrays of the main measure when it is not `pairs`; the new `outer.offsets`,
-  `outer.regions`, `measures.<name>.outer`, `.outer.out` and `.outer.in` (the amount of each
-  region to each sibling of the regions around it) and `regions.disc`; the least and the
-  largest amount of each measure in the metadata. Until then § 5.3 is what the readers check.
 - **Region colour** (`colour` 0–4, § 3.2): the viewer draws a hue family per top-level
   region, derived from `regions.parent` (`design/DECISIONS.md`, "Region colours: a hue
   family per top-level region"; no format change). What the baked `colour` field means

@@ -92,7 +92,7 @@ A measurable condition.
 | [0015](0015-leiden-visiting-order.md) | Leiden with block-permuted order and a connectivity guarantee | accepted, partly validated | #455, #259 |
 | [0016](0016-two-community-outputs.md) | Two community outputs, one artifact: the partition T inside the map tree (amended by #63: the bounds are guarantees, measures and summaries beside the tree) | accepted | #280 |
 | [0017](0017-layout-disc-packing.md) | Layout by hierarchy-constrained disc packing (amended by #67: what is stored, the packing, no curve, the product's measures) | accepted, partly validated | #280 |
-| [0018](0018-data-tiles.md) | Data tiles in PMTiles v3 and a WebGL2 viewer (amended by 0037: what the file says of its data) | accepted, partly validated | #77, #1034, #726 |
+| [0018](0018-data-tiles.md) | Data tiles in PMTiles v3 and a WebGL2 viewer (amended by 0037: what the file says of its data; by 0040: every link; and with the arrays of the edges, the builder's stages and the number of the format) | accepted, partly validated | #69, #77, #1034, #726 |
 | [0019](0019-python-pyo3-arrow.md) | Python through PyO3 abi3 and Arrow PyCapsule | accepted | — |
 | [0020](0020-networkx-backend.md) | The NetworkX backend is an adoption channel | accepted | — |
 | [0021](0021-queries-traversal-api.md) | Queries in v0.1: a traversal API, no query language | accepted, partly validated | #91 |
@@ -109,7 +109,7 @@ A measurable condition.
 | [0032](0032-operation-registry.md) | The operation registry and the engine crate | accepted, partly validated | #54 |
 | [0033](0033-result-model.md) | The result model | accepted, partly validated | #1059 |
 | [0034](0034-per-node-array.md) | One per-node array type, with placement | accepted, partly validated | #114, #22 |
-| [0035](0035-what-the-budget-covers.md) | What the budget covers: exact inside, bounded outside, watched, and where it is verified (amends 0031 and 0011) | accepted, partly validated | #851 (reserve counts what the plan holds), #879, #525, #566, #719, #1021, #296 |
+| [0035](0035-what-the-budget-covers.md) | What the budget covers: exact inside, bounded outside, watched, and where it is verified (amends 0031 and 0011) | accepted, partly validated | #851 (reserve counts what the plan holds), #879, #525, #566, #1028, #1021, #296 |
 | [0036](0036-repositories.md) | The organisation's repositories: the product here, the rest beside it | accepted | #451 (F2's close) |
 | [0037](0037-what-a-map-says-of-its-data.md) | What a map says of its data: named exact measures, any grouping, the layout's kind, the view, data from outside (amends 0018) | accepted, partly validated | #1031 |
 | [0038](0038-one-graph-model.md) | One graph model, and what stays outside it | accepted | — |

@@ -31,7 +31,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use everygraph_core::{Budget, Memory, MemorySource};
-use everygraph_map::egmap::{CensusReport, EgmapError, MapReader};
+use everygraph_map::egmap::{EgmapError, MapReader, Verified};
 
 type Mem = MemorySource<Vec<u8>>;
 
@@ -45,7 +45,7 @@ fn open(file: Vec<u8>) -> Result<MapReader<Mem>, EgmapError> {
     MapReader::open(Mem::new(file))
 }
 
-fn verify(file: Vec<u8>) -> Result<CensusReport, EgmapError> {
+fn verify(file: Vec<u8>) -> Result<Verified, EgmapError> {
     open(file)?.verify(&bounded())
 }
 
