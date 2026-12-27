@@ -199,7 +199,8 @@ test("a view that moves on asks for tiles at most each 120 ms, and at the end fo
 });
 
 test("a view larger than a texture of the graphics card is drawn whole", async ({ viewer, server }) => {
-  await drawn(viewer, server, "full", { width: 300, height: 20_000 });
+  // A map without nodes, which are not drawn by way of a texture.
+  await drawn(viewer, server, "summary-of-one", { width: 300, height: 20_000 });
   expect(await isEmpty(viewer)).toBe(false);
 });
 

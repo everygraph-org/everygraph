@@ -3,6 +3,7 @@
 // what is given back.
 
 import { expect, type Page } from "@playwright/test";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Line } from "../../src/links/line.ts";
 import { toScreen } from "../../src/view/view.ts";
 import * as words from "../../src/words.ts";
@@ -187,6 +188,44 @@ test("a map that is stopped gives back its worker, its graphics context and its 
   expect(await viewer.evaluate(() => (window as unknown as { life: Life }).life.frames), "no picture is asked for").toBe(0);
   expect(await viewer.evaluate(() => document.querySelector("div")!.shadowRoot!.childElementCount)).toBe(0);
   expect(errors).toEqual([]);
+});
+
+/** Answers what asks for the parents of the regions by `answer`, and the rest as it should. */
+function withParents(server: Server, answer: (request: IncomingMessage, response: ServerResponse, map: Buffer) => void): void {
+  const { offset, length } = tilesOfFile("full").array("regions.parent");
+  server.answer = (request, response, map) => {
+    const from = Number(/\d+/.exec(request.headers.range!)![0]);
+    (from >= offset && from < offset + length ? answer : answerRange)(request, response, map);
+  };
+}
+
+test("a map that is stopped before it knows its tree draws no more", async ({ viewer, server }) => {
+  await watched(viewer);
+  let asked = 0;
+  withParents(server, () => { asked++; });
+  await shown(viewer, server, "full");
+  await expect.poll(() => asked).toBeGreaterThan(0);
+  await captionIs(viewer, `${FULL} · loading`);
+  const frames = await viewer.evaluate(async () => {
+    const { life } = window as unknown as { life: Life };
+    // After the pictures that are on their way.
+    await document.fonts.ready;
+    await new Promise(requestAnimationFrame);
+    window.showing.stop();
+    life.frames = 0;
+    await new Promise((resolve) => setTimeout(resolve));
+    return life.frames;
+  });
+  expect(frames).toBe(0);
+});
+
+test("a tree that could not be read is said, and read with the next tiles", async ({ viewer, server }) => {
+  withParents(server, (_request, response) => void response.writeHead(503).end());
+  await drawn(viewer, server, "full");
+  await captionIs(viewer, `${FULL} · a part of the map could not be loaded`);
+  withParents(server, answerRange);
+  await moved(viewer, { x: 0.8, y: 0.56, zoom: 4 });
+  await captionIs(viewer, FULL);
 });
 
 test("a map keeps its picture while twenty others come and go beside it", async ({ viewer, server }) => {

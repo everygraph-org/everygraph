@@ -151,7 +151,8 @@ test("what is seen on top is picked: a deeper disc over a line, and a line over 
     await drawn(viewer, server, "full", { lines: [line(end("node", 0.45, y, 0.001, 41), end("node", 0.97, y, 0.001, 42), { depth })] });
     const camera = await moved(viewer, CAMERA);
     const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
-    const at = (x: number): Promise<unknown> => viewer.evaluate((point) => window.map.at(...point), toScreen(camera, size, x, y));
+    const at = (x: number, to = y): Promise<unknown> => viewer.evaluate((point) => window.map.at(...point), toScreen(camera, size, x, to));
+    expect(await at(five.x - 0.75 * five.r, five.y - 0.2 * five.r), `depth ${depth}, a deeper disc`).toEqual({ kind: "region", id: 5 });
     expect(await at(outside), `depth ${depth}, beside region 1`).toMatchObject({ ends: [{ id: 41 }, { id: 42 }] });
     if (over) expect(await at(inside), `depth ${depth}`).toMatchObject({ ends: [{ id: 41 }, { id: 42 }] });
     else expect(await at(inside), `depth ${depth}`).toEqual({ kind: "region", id: 1 });
