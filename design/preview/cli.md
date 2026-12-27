@@ -155,13 +155,36 @@ node                                         pagerank    rank
 0x21a31ee1afc51d94c2efccaa2092ad1028285549   0.00214466     4
 0x7a250d5630b4cf539739df2c5dacb4c659f2488d   0.00198203     5
 
-the full table is stored in transfers.eg · write it out with --out pagerank.parquet
+5 of 212,418,907 rows shown
+full result: transfers.eg · export with --out pagerank.parquet
+
+$ everygraph run pagerank transfers.eg --out pagerank.parquet
+✓ pagerank.parquet · 6.1 GB · 212,418,907 rows · 48 s · also kept in transfers.eg
+
+$ everygraph run pagerank transfers.eg --out pagerank.parquet --no-keep
+✓ pagerank.parquet · 6.1 GB · 212,418,907 rows · 2 min 11 s
 
 $ everygraph query path transfers.eg 0x4f3a8c…91bc 0x9e12d0…07aa --max-hops 5
 # (addresses shortened here; the command takes them in full)
 4 hops · 1.3 ms
 0x4f3a…91bc → 0x77e0…c1d4 → 0xb81c…5520 → 0x02fd…a9e3 → 0x9e12…07aa
 ```
+
+The file of the graph keeps the result, and the same call reads it from there. The last
+line says so whenever the file holds it, and `run --help` says it before the options:
+
+```console
+$ everygraph run pagerank --help
+…
+The result is kept in GRAPH, and the same call reads it from there.
+
+Options:
+      --no-keep    Calculate the result, and leave GRAPH as it is
+…
+```
+
+With `--no-keep` the result is neither read from the file nor written there: `transfers.eg`
+stays the same byte for byte.
 
 > **Choice 5 — command shape**
 > ★ **A.** Verb then thing: `everygraph run pagerank FILE`, `everygraph query path FILE A B`.
@@ -190,6 +213,9 @@ transfers.eg · 9.3 GB · created 2026-11-24 from transfers.parquet
     communities (Leiden, repeatable)  31,960 · 2 min 11 s · 2026-11-24
     pagerank                          41 s · 2026-11-24
     map                               transfers.egmap · 4.1 GB
+
+$ everygraph compact transfers.eg --drop-results --out to-share.eg
+✓ to-share.eg · 7.6 GB · the graph alone: 3 results left out · 38 s
 
 $ everygraph doctor
   cores        16 physical (32 threads)         ✓
