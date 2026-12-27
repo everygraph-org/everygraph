@@ -300,15 +300,15 @@ test("what failed is asked for a few times, and again when the page is online or
     await sayings(viewer);
     await asked(async () => {});
     expect(await asked(async () => {}), "no try is left").toBe(0);
-    await moved(viewer, { x: 0.3, y: 0.4, zoom: 4 });
-    expect(await asked(async () => {}), "a move begins the count again").toBeGreaterThan(0);
-    expect(await asked(async () => {}), "and it ends again").toBe(0);
     const tries = await asked(() => seen("visible"));
     expect(tries).toBeGreaterThan(0);
     expect(tries % 3).toBe(0);
     expect(await asked(online)).toBe(tries);
     expect(await asked(() => seen("hidden"))).toBe(0);
     expect(await allSaid(viewer), "it is missing all the time").toEqual([FAILED]);
+    await moved(viewer, { x: 0.3, y: 0.4, zoom: 4 });
+    expect(await asked(async () => {}), "a move begins the count again").toBeGreaterThan(0);
+    expect(await asked(async () => {}), "and it ends again").toBe(0);
     server.answer = answerRange;
     await asked(online);
     await captionIs(viewer, FULL);
