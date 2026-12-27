@@ -81,8 +81,9 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
   `CARGO_BUILD_JOBS=6`: other agents compile too.
 - **The host has a public IP.** A server binds to `127.0.0.1` only.
 - No `sudo`.
-- **Remove by a literal path,** never through a variable (`rm -rf "$D"/…`): the session
-  refuses it, and only a person can approve it.
+- **Remove by a literal path,** never through a variable (`rm -rf "$D"/…`), in a command of
+  its own and not from inside the directory: the session refuses the rest, with all that the
+  command holds, and only a person can approve it. Until then the lane stands still.
 - **Never kill by name or pattern** (`pkill`, `kill $(pgrep …)`): it kills other
   experiments and your own shell. Kill the PIDs you recorded. `llama`, `mongod`, `docker`
   and `tailscaled` are not ours.
