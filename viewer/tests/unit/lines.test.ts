@@ -17,7 +17,7 @@ const SIZE = { width: 900, height: 700 };
 /** More would take minutes, and each map has the same few kinds of region. */
 const MOST_NODES = 20_000;
 
-const names = (await readdir(fileURLToPath(new URL("maps/", OUT)))).filter((name) => name.endsWith(".egmap"));
+const names = (await readdir(fileURLToPath(new URL("maps/", OUT)))).filter((name) => name.endsWith(".egmap") && !name.startsWith("refused-"));
 
 /** The tiles that a view asks for; the nearest one above in the place of one that is not there. */
 async function tilesAt(source: Source, x: number, y: number, zoom: number): Promise<Tile[]> {
@@ -72,7 +72,7 @@ test("a line is the same whichever tiles have its two ends", async () => {
 });
 
 test("going closer takes no line away but a band, and that for its links", async () => {
-  let [seen, bands] = [0, 0];
+  let seen = 0;
   for await (const [name, source] of maps()) {
     if (source.about.maxZoom === 0) continue;
     const lines = async (zoom: number): Promise<readonly Line[]> => linesAt(source, await tilesAt(source, 0.5, 0.5, zoom), zoom);
@@ -81,15 +81,12 @@ test("going closer takes no line away but a band, and that for its links", async
       const tiles = await tilesAt(source, 0.5, 0.5, zoom + 1);
       const here = new Set(tiles.flatMap(({ regions, nodes }) => [...Array.from(regions.id, (id) => `region ${id}`), ...Array.from(nodes.id, (id) => `node ${id}`)]));
       for (const line of far) {
-        if (line.last !== NEVER) {
-          bands++;
-          assert.ok(line.ends.every(({ kind }) => kind === "region") || line.ends.some(({ kind }) => kind === "region"), name);
-        }
+        if (line.last !== NEVER) assert.ok(line.ends.some(({ kind }) => kind === "region"), `${name}: ${nameOf(line)} goes`);
         if (!line.ends.every(({ kind, id }) => here.has(`${kind} ${id}`)) || line.last <= zoom + 1) continue;
         seen++;
         assert.deepEqual(near.get(nameOf(line))?.first, line.first, `${name}: ${nameOf(line)} at zoom ${zoom}`);
       }
     }
   }
-  assert.ok(seen > 0 && bands >= 0);
+  assert.ok(seen > 0);
 });
