@@ -20,7 +20,7 @@ pub(super) fn id(cell: Option<Cell<'_>>) -> Result<Id<'_>, ProblemKind> {
         Cell::Unsigned(v) => Ok(Id::Unsigned(v)),
         Cell::Bytes([]) => Err(ProblemKind::Empty),
         Cell::Bytes(b) => Ok(Id::Bytes(b)),
-        Cell::Float(_) | Cell::Int96(_) => unreachable!("refused at open"),
+        Cell::Float(_) | Cell::Double(_) | Cell::Int96(_) => unreachable!("refused at open"),
     }
 }
 
@@ -42,7 +42,8 @@ pub(super) fn weight(cell: Option<Cell<'_>>) -> Result<(f64, bool), ProblemKind>
     Ok(match cell.ok_or(ProblemKind::Null)? {
         Cell::Int(v) => (v as f64, is_rounded(v.unsigned_abs().into())),
         Cell::Unsigned(v) => (v as f64, is_rounded(v.into())),
-        Cell::Float(v) => (v, false),
+        Cell::Float(v) => (v.into(), false),
+        Cell::Double(v) => (v, false),
         Cell::Int96(_) | Cell::Bytes(_) => unreachable!("refused at open"),
     })
 }
@@ -64,7 +65,9 @@ pub(super) fn time(cell: Option<Cell<'_>>, time: Time) -> Result<(i64, bool), Pr
                 Ok(v) => Ok((v, false)),
                 Err(_) => Err(ProblemKind::OutsideI64),
             },
-            Cell::Float(_) | Cell::Int96(_) | Cell::Bytes(_) => unreachable!("refused at open"),
+            Cell::Float(_) | Cell::Double(_) | Cell::Int96(_) | Cell::Bytes(_) => {
+                unreachable!("refused at open")
+            }
         };
     }
     let mut truncated = false;
@@ -86,13 +89,15 @@ pub(super) fn time(cell: Option<Cell<'_>>, time: Time) -> Result<(i64, bool), Pr
         }
         (Time::Since1970(unit), cell) => {
             let (scale, _) = unit.scale();
+            let mut kept = |(time, cut)| {
+                truncated = cut;
+                time
+            };
             match cell {
                 Cell::Int(v) => v.checked_mul(scale),
                 Cell::Unsigned(v) => i64::try_from(v).ok().and_then(|v| v.checked_mul(scale)),
-                Cell::Float(v) => of_float(v, unit).map(|(time, cut)| {
-                    truncated = cut;
-                    time
-                }),
+                Cell::Float(v) => of_float(v, unit).map(&mut kept),
+                Cell::Double(v) => of_float(v, unit).map(&mut kept),
                 Cell::Int96(_) | Cell::Bytes(_) => unreachable!("refused at open"),
             }
         }

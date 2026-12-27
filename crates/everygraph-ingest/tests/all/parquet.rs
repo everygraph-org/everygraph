@@ -1318,7 +1318,8 @@ fn a_column_of_another_role_is_no_end() {
     assert_eq!(ends(&["a", "b", "c"], &options), found);
 }
 
-/// A floating-point time is the number that a text writes for it, in each unit, and as many
+/// A floating-point time, of 32 or of 64 bits, is the number that a text writes for it, in
+/// each unit, and as many
 /// of them lose a digit.
 #[test]
 fn a_time_of_a_float_is_the_one_of_its_text() {
@@ -1342,44 +1343,60 @@ fn a_time_of_a_float_is_the_one_of_its_text() {
         })
         .collect();
     values.extend([0.0, -0.0, 0.1, 1e-9, -1e-300, 1e15, 9e12, 1.5, 1e-7]);
-    let ids = vec![1; values.len()];
-    let schema = "message t { required int64 src; required int64 dst; required double t; }";
-    let table = columns(
-        schema,
-        &[
-            Values::Int64(ids.clone()),
-            Values::Int64(ids),
-            Values::Double(values.clone()),
-        ],
-    );
-    let csv: String = values.iter().map(|v| format!("1,1,{v}\n")).collect();
-    for unit in [
-        TimeUnit::Seconds,
-        TimeUnit::Milliseconds,
-        TimeUnit::Microseconds,
-        TimeUnit::Nanoseconds,
+    // Of 32 bits, those and 0.0, 0.1, … 99.9.
+    let singles: Vec<f32> = (0..1000_u16)
+        .map(|tenths| f32::from(tenths) / 10.0)
+        .chain(values.iter().map(|v| v.to_string().parse::<f32>().unwrap()))
+        .collect();
+    let table = |of_type: &str, times: Values, rows: usize| {
+        let schema = format!(
+            "message t {{ required int64 src; required int64 dst; required {of_type} t; }}"
+        );
+        let ids = || Values::Int64(vec![1; rows]);
+        columns(&schema, &[ids(), ids(), times])
+    };
+    let csv = |value: String| format!("1,1,{value}\n");
+    for (table, csv) in [
+        (
+            table("float", Values::Float(singles.clone()), singles.len()),
+            singles.iter().map(|v| csv(v.to_string())).collect(),
+        ),
+        (
+            table("double", Values::Double(values.clone()), values.len()),
+            values
+                .iter()
+                .map(|v| csv(v.to_string()))
+                .collect::<String>(),
+        ),
     ] {
-        let options = ParquetOptions {
-            time: Some("t".into()),
-            time_unit: Some(unit),
-            on_invalid: OnInvalid::Skip,
-            ..ParquetOptions::default()
-        };
-        let (of_table, summary) = read(table.clone(), &options, 1000).unwrap();
-        let options = TextOptions {
-            time: Some("3".into()),
-            time_unit: Some(unit),
-            on_invalid: OnInvalid::Skip,
-            ..TextOptions::default()
-        };
-        let source = MemorySource::new(csv.as_bytes());
-        let reader = TextReader::open_within(source, &options, &Memory::unlimited()).unwrap();
-        let of_text = reader.read(|batch| batch.time.unwrap()).unwrap();
-        let times: Vec<i64> = of_table.iter().map(|row| row.time.unwrap()).collect();
-        assert!(times == of_text.batches.concat(), "{unit:?}");
-        let truncated = of_text.summary.remarks.truncated_times;
-        assert_eq!(summary.truncated_times, truncated, "{unit:?}");
-        assert!(truncated > 0, "{unit:?}");
+        for unit in [
+            TimeUnit::Seconds,
+            TimeUnit::Milliseconds,
+            TimeUnit::Microseconds,
+            TimeUnit::Nanoseconds,
+        ] {
+            let options = ParquetOptions {
+                time: Some("t".into()),
+                time_unit: Some(unit),
+                on_invalid: OnInvalid::Skip,
+                ..ParquetOptions::default()
+            };
+            let (of_table, summary) = read(table.clone(), &options, 1000).unwrap();
+            let options = TextOptions {
+                time: Some("3".into()),
+                time_unit: Some(unit),
+                on_invalid: OnInvalid::Skip,
+                ..TextOptions::default()
+            };
+            let source = MemorySource::new(csv.as_bytes());
+            let reader = TextReader::open_within(source, &options, &Memory::unlimited()).unwrap();
+            let of_text = reader.read(|batch| batch.time.unwrap()).unwrap();
+            let times: Vec<i64> = of_table.iter().map(|row| row.time.unwrap()).collect();
+            assert!(times == of_text.batches.concat(), "{unit:?}");
+            let truncated = of_text.summary.remarks.truncated_times;
+            assert_eq!(summary.truncated_times, truncated, "{unit:?}");
+            assert!(truncated > 0, "{unit:?}");
+        }
     }
 }
 

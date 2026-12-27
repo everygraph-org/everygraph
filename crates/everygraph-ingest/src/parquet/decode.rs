@@ -40,7 +40,8 @@ pub(super) fn column_bytes(leaf: Leaf, step: usize, plan: &ChunkPlan) -> u64 {
 pub(super) enum Cell<'a> {
     Int(i64),
     Unsigned(u64),
-    Float(f64),
+    Float(f32),
+    Double(f64),
     Int96(&'a Int96),
     Bytes(&'a [u8]),
 }
@@ -255,8 +256,8 @@ impl<S: ByteSource + Send + Sync + 'static> ChunkReader<S> {
             Values::I64(t) if self.unsigned => Cell::Unsigned(t.values[i].cast_unsigned()),
             Values::I64(t) => Cell::Int(t.values[i]),
             Values::I96(t) => Cell::Int96(&t.values[i]),
-            Values::F32(t) => Cell::Float(f64::from(t.values[i])),
-            Values::F64(t) => Cell::Float(t.values[i]),
+            Values::F32(t) => Cell::Float(t.values[i]),
+            Values::F64(t) => Cell::Double(t.values[i]),
             Values::Bytes(t) => Cell::Bytes(t.values[i].data()),
             Values::Fixed(t) => Cell::Bytes(t.values[i].data()),
         }

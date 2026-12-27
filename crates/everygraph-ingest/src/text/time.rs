@@ -2,6 +2,8 @@
 
 //! Times: a number as it is written, a number since 1970, or ISO 8601.
 
+use std::fmt::Display;
+
 use super::parse::decimal;
 use super::{ProblemKind, TimeUnit, Times};
 
@@ -72,10 +74,10 @@ pub(super) fn is_truncated(b: &[u8], times: Times) -> bool {
     })
 }
 
-/// A floating-point time of `unit`: that of the shortest number that reads as `value`, which
-/// is what a text has for it, and whether a digit of it is dropped. `None` when it is too far
-/// from 1970, or no number.
-pub(crate) fn of_float(value: f64, unit: TimeUnit) -> Option<(i64, bool)> {
+/// A floating-point time of `unit`: that of the shortest number that reads as `value`, in 32
+/// or in 64 bits as it is, which is what a text has for it, and whether a digit of it is
+/// dropped. `None` when it is too far from 1970, or no number.
+pub(crate) fn of_float(value: impl Display, unit: TimeUnit) -> Option<(i64, bool)> {
     let text = value.to_string();
     let time = since_1970(number(text.as_bytes())?, unit).ok()?;
     Some((time, is_truncated(text.as_bytes(), Times::Since1970(unit))))
