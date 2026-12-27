@@ -263,8 +263,8 @@ class Progress:
             "during": during,
             "fraction": last["fraction"],
             "kept": self.kept,
-            # The one phase of an operation keeps its result once it is stored.
-            "dropped": [] if during in self.kept else [during],
+            # Once the result is kept no phase is dropped, whichever the stop found running.
+            "dropped": [] if self.operation in self.kept else [during],
             "scratch": self.scratch,
             "partial": self.partial,
             "written": [],

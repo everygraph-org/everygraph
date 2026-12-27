@@ -136,6 +136,54 @@ def test_a_stop_once_the_result_is_kept_says_so(tmp_path, monkeypatch, capsys):
     assert g.pagerank(progress=False).meta["cached"]
 
 
+def test_a_kept_result_leaves_no_phase_dropped(capsys):
+    """The signal came in the first of two phases, and the calculation ended before it was
+    seen."""
+    p = Progress("triangles", ["orienting", "triangles"], "0" * 16, True, lines=False)
+    p("begin", "orienting", 2, 0.0, 0)
+    p.left(["triangles"], None, 0, None)
+    p.stopped("interrupt", "", "triangles kept in e.eg")
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[2:5] == [
+        "  kept      triangles",
+        "  dropped   nothing",
+        "  written   triangles kept in e.eg",
+    ]
+
+
+def test_a_stop_before_the_plan_sends_its_event_alone(tmp_path):
+    """G-16. The call waits for the graph, which another call holds."""
+    path = write_edges(tmp_path / "e.csv", nx.barbell_graph(5, 2).edges())
+    g = eg.read(path, progress=False)
+    main, holds, over, events = threading.get_ident(), threading.Event(), threading.Event(), []
+
+    def hold(event):
+        if event.get("state") != "running":
+            return
+        if over.is_set():
+            raise RuntimeError
+        # The other call is in the engine, or about to call it.
+        if holds.is_set() and sys._current_frames()[main].f_code.co_name == "<lambda>":
+            _thread.interrupt_main()
+        holds.set()
+
+    def endless():
+        with pytest.raises(RuntimeError):
+            g.pagerank(tol=0, max_iter=2**32 - 1, progress=hold)
+
+    thread = threading.Thread(target=endless)
+    thread.start()
+    assert holds.wait(60)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            g.components(progress=events.append)
+    finally:
+        over.set()
+        thread.join()
+    assert [e["event"] for e in events] == ["stopped"]
+    assert g.pagerank(progress=False).num_rows == g.num_nodes
+
+
 def test_every_phase_counts_to_its_end(road, validate):
     """The events of a phase, for every operation of the registry: `running` when it
     begins, then with what it has done, in its unit, up to its last count, then `done`

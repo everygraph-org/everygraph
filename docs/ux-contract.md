@@ -2041,8 +2041,9 @@ The renderings above are views of one stream of events. Python receives it throu
   build with every phase kept, each phase as `kept` (G-17), and its `result`: no phase
   runs, so that plan fits at every budget that opens the file, and its estimates are
   exact, those of the opening. An operation that fails before it has a plan (an
-  argument the engine refuses, an output in the way) emits only its `error` event. One
-  that fails before it has a job (an argument the package refuses, an input whose
+  argument the engine refuses, an output in the way) emits only its `error` event, and
+  one that is stopped before it (while it waits for another call of its graph) only its
+  `stopped` event. One that fails before it has a job (an argument the package refuses, an input whose
   columns cannot be found) raises its exception and emits no event.
 - **G-17** Each phase emits one `phase` event with state `running` when it begins, then
   `running` events at most 4 times a second, then exactly one with a final state:
