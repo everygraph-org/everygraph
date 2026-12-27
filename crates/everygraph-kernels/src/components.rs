@@ -231,18 +231,21 @@ pub fn number(labels: &NodeArray<AtomicU32>, memory: &Memory) -> Result<Numbered
     // `by_size[s − 2]`, which has room: a graph of `c` components has none above
     // `n + 1 − c` nodes. The components of one node come last.
     let size_of = |v: u32| size[ix(v.into())].load(Relaxed);
-    let largest = roots.iter().map(|&v| size_of(v)).max().unwrap_or(0);
+    let largest = par::watched(&*roots)
+        .map(|&v| size_of(v))
+        .max()
+        .unwrap_or(0);
     let by_size = &mut by_size[..ix(largest.saturating_sub(1).into())];
-    for &v in &*roots {
+    for &v in par::watched(&*roots) {
         if let Some(s) = size_of(v).checked_sub(2) {
             by_size[ix(s.into())] += 1;
         }
     }
     let mut above = 0;
-    for here in by_size.iter_mut().rev() {
+    for here in par::watched(by_size.iter_mut().rev()) {
         (*here, above) = (above, above + *here);
     }
-    for &v in &*roots {
+    for &v in par::watched(&*roots) {
         let next = match size_of(v).checked_sub(2) {
             Some(s) => &mut by_size[ix(s.into())],
             None => &mut above,

@@ -44,6 +44,10 @@ pub struct Phase {
     /// The bytes of compressed edges it reads: the counted work of `docs/ux-contract.md`
     /// § 1, "long operation". `None` for a search, whose passes its levels set.
     pub bytes_read: Option<Estimate>,
+    /// The passes over the entries of its lists that it makes, when its declaration sets
+    /// their number and it ends with the last; `None` for a phase that ends when it has
+    /// converged, or that works on after its passes.
+    pub passes: Option<u64>,
     /// How its reads are advised.
     pub advice: AccessHint,
 }

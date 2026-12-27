@@ -12,7 +12,7 @@ use everygraph_core::{
 };
 
 use super::ef::EliasFano;
-use super::encode::{Encoded, block_starts};
+use super::encode::{Encoded, block_starts, zeroed};
 use super::index::AdjacencyIndex;
 use super::reader::Adjacency;
 use super::stream::index_room;
@@ -20,6 +20,8 @@ use super::{EncodeError, ListError, svb};
 
 /// Nodes per task.
 const GRAIN: usize = 1 << 12;
+/// Entries read before a task tells of them: the lists of its nodes can be of any length.
+const TOLD: u64 = 1 << 16;
 
 const PURPOSE: &str = "merged adjacency";
 
@@ -62,13 +64,7 @@ pub fn merge(
         .reserve(PURPOSE, MemoryKind::Anonymous, 16 * (widen(n) + 1))
         .map_err(refused)?;
     // Entry and byte offsets: per node its degree and record length, then their sums.
-    let mut offsets = Vec::new();
-    offsets
-        .try_reserve_exact(n + 1)
-        .map_err(|_| EncodeError::OutOfMemory {
-            bytes: 16 * (widen(n) + 1),
-        })?;
-    offsets.resize(n + 1, [0_u64; 2]);
+    let mut offsets = zeroed::<[u64; 2]>(n + 1)?;
     each_chunk(&mut offsets[1..], |first, chunk| {
         unions(a, b, first, memory, |i, v, list| {
             let len =
@@ -77,20 +73,18 @@ pub fn merge(
             Ok(())
         })
     })?;
-    for v in 0..n {
+    for v in par::watched(0..n) {
         let [entries, bytes] = offsets[v];
         offsets[v + 1][0] += entries;
         offsets[v + 1][1] += bytes;
     }
     let [entries, data_bytes] = offsets[n];
     let too_long = EncodeError::OutOfMemory { bytes: data_bytes };
-    let data_len = usize::try_from(data_bytes).map_err(|_| too_long.clone())?;
+    let data_len = usize::try_from(data_bytes).map_err(|_| too_long)?;
     let index_bytes = index_room(widen(n), entries, data_bytes)?;
     held.try_grow(data_bytes.saturating_add(index_bytes))
         .map_err(refused)?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(data_len).map_err(|_| too_long)?;
-    data.resize(data_len, 0);
+    let mut data = zeroed::<u8>(data_len)?;
 
     let at = |v: usize| to_usize(offsets[v][1]);
     let mut pieces = Vec::with_capacity(n.div_ceil(GRAIN));
@@ -200,7 +194,8 @@ fn each_chunk<T: Send>(
 }
 
 /// Calls `f(i, v, union)` for the `i`-th node `v` of `nodes`, with the sorted union of
-/// its lists in `a` and `b`. The three lists are held under `memory`.
+/// its lists in `a` and `b`. The three lists are held under `memory`, and their entries
+/// are told as read (`par::advance`).
 fn unions(
     a: &Adjacency<'_>,
     b: &Adjacency<'_>,
@@ -211,6 +206,7 @@ fn unions(
     let empty = || Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
     let (mut held, mut held_x, mut held_y) = (empty(), empty(), empty());
     let (mut x, mut y, mut union) = (Vec::new(), Vec::new(), Vec::new());
+    let mut read = 0;
     for (i, v) in nodes.enumerate() {
         let id = NodeId::new(u32::try_from(v).expect("a node of an index"));
         let xa = a.neighbors(id, &mut x, &mut held_x).map_err(failed)?;
@@ -250,6 +246,11 @@ fn unions(
             union.push(next);
         }
         f(i, id.get(), &union)?;
+        read += widen(most);
+        if read >= TOLD {
+            par::advance(std::mem::take(&mut read));
+        }
     }
+    par::advance(read);
     Ok(())
 }

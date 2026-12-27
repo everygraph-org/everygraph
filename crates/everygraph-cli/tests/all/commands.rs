@@ -2694,8 +2694,8 @@ fn a_run_stops_at_each_stage_with_its_block() {
         assert_eq!(doc["stopped"]["written"], serde_json::json!([]));
     }
 
-    // A path of 30,000 nodes: its rows are far more than a pipe holds.
-    let path: String = (0..30_000).map(|i| format!("{i} {}\n", i + 1)).collect();
+    // A path of 100,000 nodes: its rows are far more than a pipe holds.
+    let path: String = (0..100_000).map(|i| format!("{i} {}\n", i + 1)).collect();
     std::fs::write(dir.join("p.txt"), path).unwrap();
     let out = run(&dir, &["ingest", "p.txt"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -2706,10 +2706,13 @@ fn a_run_stops_at_each_stage_with_its_block() {
     let args = ["run", "components", "p.eg", "--out", "rows.csv", "--json"];
     let mut child = spawn(&dir, &args);
     // The command opens the partial file before the work, to see that it can, and again to
-    // write it: the first byte says that it writes. It then waits for room in the pipe.
+    // write it: the first bytes say that it writes, and half of the file that its first
+    // rows are counted. It then waits for room in the pipe.
     let mut reader = std::fs::File::open(dir.join("rows.csv.partial")).unwrap();
-    while reader.read(&mut [0]).unwrap() == 0 {
+    let (mut read, mut bytes) = (0, vec![0; 1 << 16]);
+    while read < 400_000 {
         assert!(child.try_wait().unwrap().is_none(), "nothing was written");
+        read += reader.read(&mut bytes).unwrap();
         std::thread::yield_now();
     }
     interrupt(&child);
@@ -2729,6 +2732,9 @@ fn a_run_stops_at_each_stage_with_its_block() {
     schema::check("stop", &doc).unwrap_or_else(|e| panic!("{e}: {doc}"));
     assert_eq!(doc["stopped"]["written"], serde_json::json!(["p.eg"]));
     assert_eq!(doc["stopped"]["partial"], "rows.csv.partial");
+    assert_eq!(doc["stopped"]["during"], "writing");
+    let part = doc["stopped"]["fraction"].as_f64().unwrap();
+    assert!(part > 0.0 && part < 1.0, "{doc}");
     std::fs::remove_file(dir.join("rows.csv.partial")).unwrap();
     // The result is kept: the next run is served from the file.
     let out = run(&dir, &["run", "components", "p.eg", "--json", "--top", "1"]);

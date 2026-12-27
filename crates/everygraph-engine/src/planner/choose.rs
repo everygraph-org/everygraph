@@ -639,6 +639,7 @@ impl<'a> Choice<'a> {
                 name: b.stage.name,
                 kept: false,
                 bytes_read: b.reads,
+                passes: cost::passes([&b.stage]),
                 advice: represent::kept(b.rep).advice.unwrap_or(advice),
             });
         }
@@ -650,6 +651,7 @@ impl<'a> Choice<'a> {
             } else {
                 cost.reads
             },
+            passes: cost::passes(&cost.stages).filter(|_| !self.graph.kept),
             advice,
         });
         phases
