@@ -348,7 +348,7 @@ fn a_frontier_in_any_order_is_read_in_that_order() {
         let list = |v: u32| {
             (
                 o[ix(v.into())],
-                t[ix(o[ix(v.into())])..ix(o[ix(v.into()) + 1])].to_vec(),
+                Vec::from(&t[ix(o[ix(v.into())])..ix(o[ix(v.into()) + 1])]),
             )
         };
         let expected: Vec<_> = ids.iter().map(|&v| (v, list(v))).collect();
@@ -477,8 +477,8 @@ fn a_parent_that_hands_back_other_nodes_is_refused() {
     let asked: Vec<u32> = [24, 12, 11, 12].iter().map(|p| p - (p + 3) / 7).collect();
     type Lie = fn(&[u32]) -> Vec<u32>;
     let lies: [(Lie, usize); 6] = [
-        (|p| p.to_vec(), 4),
-        (|p| p[..3].to_vec(), 3),
+        (|p| p.into(), 4),
+        (|p| p[..3].into(), 3),
         (|p| [p[0], p[2], p[3]].into(), 1),
         (|p| [p[0], p[1], p[1], p[2], p[3]].into(), 2),
         (|p| [p[1], p[0], p[2], p[3]].into(), 0),
