@@ -1227,14 +1227,17 @@ Any call that takes `**run` returns a `Plan` instead of its usual result when
 def read(
     data: str | os.PathLike | TableLike,
     *,
-    source: str | None = None,
-    target: str | None = None,
-    weight: str | None = None,
-    time: str | None = None,
+    source: str | int | None = None,
+    target: str | int | None = None,
+    weight: str | int | None = None,
+    time: str | int | None = None,
+    time_unit: Literal["s", "ms", "us", "ns"] | None = None,
     directed: bool | None = None,
     self_loops: Literal["drop", "keep"] = "drop",
     duplicates: Literal["events", "collapse", "sum"] = "events",
-    ids: Literal["auto", "string"] = "auto",
+    ids: Literal["auto", "uint64", "int64", "string"] = "auto",
+    comments: bool = True,
+    skip_invalid: bool = False,
     out: str | os.PathLike | None = None,
     overwrite: bool = False,
     **run: Unpack[Run],
@@ -1274,7 +1277,7 @@ __version__: str
 
 | Function | Details | Implemented by |
 |---|---|---|
-| `eg.read` | Reads a file or a table of edges and returns a graph. **`data`**: a path — text or CSV, optionally `.gz` or `.zst` (#32); Parquet (#33); GraphML, GEXF, Matrix Market (#85); a `.eg` file, which is simply opened — or any table (`TableLike`), read without copying (#83, #95). **`source`, `target`**: column names; when omitted, the columns named `from`/`to` or `source`/`target`, else the first two. **`weight`, `time`**: optional column names; they become the graph's weight and time columns. Other columns are ignored, and listed. **`directed`**: when `None`, directed if the columns are named like a direction (`from`/`to`, `source`/`target`), undirected otherwise; the summary says which and why. **`self_loops`**: `"drop"` (default, `choices.md` A3) drops edges from a node to itself and counts them on the `dropped:` line; `"keep"` keeps them. **`ids`**: how identifiers are read. `"auto"` (default) detects their kind — integers, hexadecimal, UUIDs, base58, fixed-size binary, else text — from a sample of the first keys; a key that does not fit the detected kind is an invalid row, reported with its line. `"string"` keeps every key as text, as it is written (`design/DECISIONS.md`, "Identifier columns: hex prefixes, UUIDs, stray keys"; `everygraph_ingest::ids`, #34). **`duplicates`** — what to do with several edges between the same pair (on an undirected graph `a,b` and `b,a` are the same pair): `"events"` (default, A1) keeps every edge as a separate event, and the algorithms analyse the pair once with its weight; `"collapse"` keeps one edge per pair, the first in input order with its columns, and counts the others as dropped — smaller, history gone; `"sum"` keeps one edge per pair carrying the sum of the weight column, the number of edges it replaces (`edges`) and the earliest and latest time (`first`, `last`). The summary's `edges` line says which (`duplicates kept as events`, `duplicates collapsed`, `duplicates summed`: `docs/ux-contract.md` § 3.4) and whether self-loops were dropped or kept. **`out`**: where to write the `.eg`. Default: beside the input, named as in § 2.7, when the input is a file of at least 100 MB † (a `.gz` or `.zst` file counts as 4 times its size †, the plan's guess of its text: the place is decided before the plan and kept); smaller inputs and tables stay in memory. An existing `.eg` is opened, continued or refused as § 2.7 says; `overwrite=True` replaces it. `memory`, `threads` and `temp_dir` given here become the defaults of the returned graph. Prints the summary always, and the plan and progress when long (`docs/ux-contract.md` § 3, § 4). | #81; #32, #33, #34, #35, #36, #40, #83, #84, #85 |
+| `eg.read` | Reads a file or a table of edges and returns a graph. **`data`**: a path — text or CSV, optionally `.gz` or `.zst` (#32); Parquet (#33); GraphML, GEXF, Matrix Market (#85); a `.eg` file, which is simply opened — or any table (`TableLike`), read without copying (#83, #95). **`source`, `target`**: columns, each by its name in the header or by its position from 1 (a name that is a number comes first); when omitted, the columns named `from`/`to` or `source`/`target`, else the first two. **`weight`, `time`**: optional columns, named the same way; they become the graph's weight and time columns. Other columns are ignored, and listed. **`time_unit`**: what the numbers of the time column count since 1970; without it whole numbers stay as they are written, and a number with a fraction is refused; dates of ISO 8601 take no unit. **`comments`**: the lines at the head of a text that start with `#` or `%` are passed over, and said; `False` reads every line as a row. **`skip_invalid`**: `True` leaves out the rows that are not valid and counts them on the `dropped:` line; the default refuses the file and shows them. **`directed`**: when `None`, what a comment at the head of the file says (`# Directed graph`, `# Undirected graph`, KONECT's `% asym` and `% sym`), else directed if the columns are named like a direction (`from`/`to`, `source`/`target`), undirected otherwise; the summary says which and why. **`self_loops`**: `"drop"` (default, `choices.md` A3) drops edges from a node to itself and counts them on the `dropped:` line; `"keep"` keeps them. **`ids`**: how identifiers are read. `"auto"` (default) detects their kind — integers, hexadecimal, UUIDs, base58, fixed-size binary, else text — from a sample of the first keys; a key that does not fit the detected kind is an invalid row, reported with its line. `"uint64"` and `"int64"` read decimal integers of that type; one that starts with a zero is then the integer without it, and counted. `"string"` keeps every key as text, as it is written (`design/DECISIONS.md`, "Identifier columns: hex prefixes, UUIDs, stray keys"; `everygraph_ingest::ids`, #34). **`duplicates`** — what to do with several edges between the same pair (on an undirected graph `a,b` and `b,a` are the same pair): `"events"` (default, A1) keeps every edge as a separate event, and the algorithms analyse the pair once with its weight; `"collapse"` keeps one edge per pair, the first in input order with its columns, and counts the others as dropped — smaller, history gone; `"sum"` keeps one edge per pair carrying the sum of the weight column, the number of edges it replaces (`edges`) and the earliest and latest time (`first`, `last`). The summary's `edges` line says which (`duplicates kept as events`, `duplicates collapsed`, `duplicates summed`: `docs/ux-contract.md` § 3.4) and whether self-loops were dropped or kept. **`out`**: where to write the `.eg`. Default: beside the input, named as in § 2.7, when the input is a file of at least 100 MB † (a `.gz` or `.zst` file counts as 4 times its size †, the plan's guess of its text: the place is decided before the plan and kept); smaller inputs and tables stay in memory. An existing `.eg` is opened, continued or refused as § 2.7 says; `overwrite=True` replaces it. `memory`, `threads` and `temp_dir` given here become the defaults of the returned graph. Prints the summary always, and the plan and progress when long (`docs/ux-contract.md` § 3, § 4). | #81; #32, #33, #34, #35, #36, #40, #83, #84, #85 |
 | `eg.open` | Opens a `.eg` file. Reads its header and its table of contents only, whatever the file's size (#28). Raises `CorruptFile` if the quick integrity check fails (#41). | #81; #28, #41 |
 | `eg.from_edges` ‡ | A graph from two equal-length arrays of identifiers (NumPy or Arrow), with the same `self_loops` and `duplicates` as `eg.read`. Kept in memory below 100 MB of edges †; above, spilled to a hidden `.eg` in the scratch directory, removed when the graph object is released unless `g.save()` keeps it. | #1025; the spill: #84 |
 | `eg.from_scipy` ‡ | A graph from a SciPy sparse matrix; `directed=None` means directed unless the matrix is symmetric. | #84 |
@@ -2354,11 +2357,14 @@ like.
 ### 5.1 Commands
 
 ```text
-everygraph ingest FILE   [--source NAME] [--target NAME] [--weight NAME]
-                         [--time NAME] [--directed | --undirected]
+everygraph ingest FILE   [--source COLUMN] [--target COLUMN]
+                         [--weight COLUMN]
+                         [--time COLUMN [--time-unit s|ms|us|ns]]
+                         [--directed | --undirected]
                          [--self-loops drop|keep]
                          [--duplicates events|collapse|sum]
-                         [--ids auto|string] [--out FILE]
+                         [--ids auto|uint64|int64|string]
+                         [--no-comments] [--skip-invalid] [--out FILE]
 everygraph info GRAPH
 everygraph run NAME GRAPH    [options of NAME] [VIEW] [--top N] [--out FILE]
 everygraph explain NAME GRAPH [options of NAME] [VIEW] [--top N] [--out FILE]
@@ -2427,7 +2433,7 @@ Options particular to one name:
 
 | Command | Options | Python |
 |---|---|---|
-| `ingest` | `--source NAME`, `--target NAME`, `--time NAME`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|string` | the parameters of `eg.read` |
+| `ingest` | `--source COLUMN`, `--target COLUMN`, `--weight COLUMN`, `--time COLUMN` (each a name in the header, or a position from 1), `--time-unit s\|ms\|us\|ns`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` | the parameters of `eg.read`; `comments=False` is `--no-comments` |
 | `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--personalize FILE`, `--precision full\|low` | `g.pagerank(…)` |
 | `run components` | `--strong` | `strong=True` |
 | `run bfs` | `--direction out\|in\|both`, `--max-hops N` | `g.bfs(…)` |
@@ -3032,6 +3038,7 @@ qualified (`g.top()`, `Table.top()`), so that each row names one thing.
 | `source=`, `target=`, `time=`, `directed=` of `eg.read`; `--source`, `--target`, `--time`, `--directed`, `--undirected` | #32, #33, #36 | 2 |
 | `self_loops=`, `duplicates=`; `--self-loops`, `--duplicates` | #36 | 1 (the defaults) |
 | `ids=`; `--ids` | #34, #98 | — |
+| `time_unit=`, `comments=`, `skip_invalid=`; `--time-unit`, `--no-comments`, `--skip-invalid` | #632, #282 | — (`design/preview/own-data.md`) |
 | `damping=`, `tol=`, `max_iter=`, `personalize=`; `--damping`, `--tol`, `--max-iter`, `--personalize` | #47 | — |
 | `strong=`, `--strong` | #48 | — |
 | `method=`, `resolution=`, `objective=`, `iterations=`, `use_direction=` of `communities`; `--method`, `--resolution`, `--objective`, `--iterations`, `--use-direction` | #57, #58; `use_direction`: #1036, 0.2 | 4 (`use_direction`, default) |
@@ -3338,5 +3345,6 @@ that makes a previewed feature usable)
 | `start=`, `end=` (of `m.interval`), `progress=`, `temp_dir=` `out=`, `overwrite=`, `reveal=`, `strong=`, `method=`, `resolution=`, `objective=`, `iterations=`, `use_direction=`, `personalize=`, `damping=`, `tol=`, `max_iter=`, `max_edges=`, `self_loops=`, `duplicates=`, `communities=` of `g.map()`, `seed=`, `weight=` of `degrees` and `to_scipy` | Parameters the implementing issues describe without naming (#36, #47, #48, #57, #58, #63, #81, #85), and `overwrite=` for § 2.7. |
 | `InsufficientDisk`, `InvalidExpression`, `UnknownNode`, `Unsupported`, `OutputExists`, `CorruptFile`, `EverygraphError` and its attributes `message`, `why`, `arithmetic`, `ways_forward`, `changed`, `kept`, `machine_memory_bytes`, `to_dict()`, `Way` and its fields `command`, `python`, `note`, `needs_bytes`, `TruncatedWarning` | § 2.7 and § 2.5; the attributes and fields are the keys of the error document of `docs/ux-contract.md` § 6.1. |
 | `--window`, `--edges`, `--nodes`, `--avoid-hubs`, `--reveal`, `--deep`, `--no-weight`, `--directed`, `--undirected`, `--strong`, `--use-direction`, `--self-loops`, `--duplicates`, `--overwrite`, `--personalize`, `--precision` of `run pagerank` | Items 9, 16, 18 and 10. |
+| `time_unit=`, `comments=`, `skip_invalid=` of `eg.read`; `--time-unit`, `--no-comments`, `--skip-invalid` | D2, D3 and D4 of `design/preview/own-data.md`. |
 | `ids=` of `eg.read`; `--ids`, `--topology-only`, `compact` and its `--out` | `design/DECISIONS.md` rows of 2026-11-26: "How identifiers are read: `ids=`", "A structure-only export", "The `compact` command". |
 | The result document of § 5.3 (`urn:everygraph:schema:result:1`) and exit status 6 | Item 25 and item 11. |
