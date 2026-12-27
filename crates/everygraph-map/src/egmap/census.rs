@@ -22,8 +22,6 @@ pub struct CensusReport {
     pub popping: u64,
     /// Entities not seen at the deepest zoom.
     pub vanished: u64,
-    /// Entities first seen after their `zmin`.
-    pub late: u64,
     /// Entities, or lines of a region's label, whose record differs between two tiles.
     pub inconsistent: u64,
     /// Distinct lines of regions' labels seen.
@@ -191,7 +189,6 @@ impl Census {
                 report.entities += 1;
                 report.popping += u64::from(gaps(s.zooms));
                 report.vanished += u64::from(s.zooms & (1 << zmax) == 0);
-                report.late += u64::from(s.zooms.trailing_zeros() > u32::from(s.from));
                 report.inconsistent += u64::from(s.differs);
             }
         };

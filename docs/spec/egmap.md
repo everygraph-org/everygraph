@@ -327,8 +327,13 @@ itself in all that these sections say. It need not be true, and these may still 
 - What nothing in the file can confirm: the metadata (identity, digests, counts of the
   source, view, origins, `levels`), the names of the regions, the texts and the order of a
   `legend`, and amounts and values that agree with one another and are not the graph's.
-- What only the builder's tests check (§ 3): the choice of the labels and their texts, that
-  every tile a disc meets holds it, and which tiles hold a covering region alone.
+- What only the builder's tests check (§ 3): the choice of the labels and their texts, a line
+  of a label that is left out, that every tile a disc meets holds it, and which tiles hold a
+  covering region alone. The check sees that an entity is in a tile of its first zoom, and the
+  census that it is in one of each zoom after it; not that it is missing from another tile of
+  a zoom.
+- Discs that overlap where § 3.5 says that they do not: of two siblings, of two nodes of one
+  region, or of a node and a child of its region.
 - Arrays that nothing ties to another: the amounts of links and those of regions; the place
   of a node that no tile draws; that the discs of two siblings, or of two nodes of one region,
   do not overlap (§ 3.5).
@@ -601,6 +606,8 @@ The whole-file check (§ 2.4) refuses a map where:
   `zmin` of at most the tile's zoom, covers the tile and is deeper than its covering region (a
   node's own region holds it, and a region does not hold itself);
 - the layout is of another kind, and a tile's covering region is not 0;
+- the first tile that has an entity, in the order of the tile ids, is of a deeper zoom than its
+  `zmin`;
 - the nodes that no tile holds are not `undrawn_nodes`;
 - the same entity has two different records in two tiles, or the same line of a region two
   different texts or first zooms.
@@ -1154,7 +1161,6 @@ fetches — what breaks § 3:
 |---|---|
 | `popping` | entities seen at a zoom, not at a deeper one, then seen again |
 | `vanished` | entities not seen at the deepest zoom |
-| `late` | entities first seen after their `zmin` |
 | `inconsistent` | entities, or lines of a region's label, whose record differs between two tiles |
 | `label_popping` | lines seen at a zoom, not at a deeper one, then seen again |
 | `label_cut` | lines not seen at every zoom from their `z_on` until the region's radius is `label_off_px` pixels |

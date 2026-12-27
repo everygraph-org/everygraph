@@ -1794,6 +1794,29 @@ fn drawn(raw: Take<'_>, small: &Raw) {
         "undrawn_nodes is not",
         Raw::of(&gone, 64),
     );
+    // One of them is in no tile of its first zoom.
+    let region = map.tiles.iter().flat_map(|t| &t.regions);
+    let from = region.clone().find(|g| g.id == inner).unwrap().zmin;
+    let mut later = map.clone();
+    let first = later.tiles.iter_mut().filter(|t| t.z == from);
+    first.for_each(|t| take_region(t, inner));
+    raw(
+        "region-too-late",
+        "in no tile of its first zoom",
+        Raw::of(&later, 64),
+    );
+    let nodes = map.tiles.iter().flat_map(|t| &t.nodes);
+    let from = nodes.clone().find(|v| v.id == id).unwrap().zmin;
+    let mut later = map.clone();
+    for t in later.tiles.iter_mut().filter(|t| t.z == from) {
+        t.nodes.retain(|v| v.id != id);
+        sort_strings(t);
+    }
+    raw(
+        "node-too-late",
+        "in no tile of its first zoom",
+        Raw::of(&later, 64),
+    );
     raw("undrawn-node-that-is-drawn", "undrawn_nodes is not", {
         small.clone().json(|m| m["undrawn_nodes"] = 1.into())
     });

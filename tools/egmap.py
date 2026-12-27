@@ -1411,6 +1411,8 @@ def check_tiles(m, tiles, vals, own, depth):
     for i, p in enumerate(par[1:], 1):
         top.append(top[p] or i)
     colours, regions, nodes = {}, set(), set()
+    late = "{} {} is in no tile of its first zoom, {}".format
+    # The tiles come zoom by zoom: the first of an entity is of its first zoom.
     for t in tiles:
         z, c, tile = t["z"], t["cover"], "tile {z}/{x}/{y}".format(**t)
         for rid, x, y, r, count, k, colour, deep, zmin, _ in t["regions"]:
@@ -1418,6 +1420,7 @@ def check_tiles(m, tiles, vals, own, depth):
                  and colours.setdefault(top[rid], colour) == colour,
                  f"region {rid} has another disc, count, kind, depth or colour in a tile")
             need(not nested or zmin == first[rid], f"region {rid} is not drawn from the zoom of § 3.1")
+            need(rid in regions or zmin == z, late("region", rid, zmin))
             regions.add(rid)
         for row, _, _ in t["lines"]:
             rid = t["regions"][row][0]
@@ -1429,6 +1432,7 @@ def check_tiles(m, tiles, vals, own, depth):
                  f"node {nid} disagrees with its region (map position, colour or disc)")
             need(not nested or zmin == max(size(at[2], zoom["node_px"]), opened[region]),
                  f"node {nid} is not drawn from the zoom of § 3.1")
+            need(nid in nodes or zmin == z, late("node", nid, zmin))
             nodes.add(nid)
         need(nested or not c, f"{tile} names a covering region, and the layout is not of nested discs")
         # No drawn region that holds an entity and covers the tile is deeper than its covering

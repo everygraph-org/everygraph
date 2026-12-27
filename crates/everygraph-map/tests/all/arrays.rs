@@ -125,8 +125,7 @@ fn the_census_finds_each_planted_fault() {
         census(&tiles)
     };
     let r = without(v.zmin + 1);
-    assert_eq!((r.popping, r.vanished, r.late), (1, 0, 0), "{r:?}");
-    assert_eq!(without(v.zmin).late, 1);
+    assert_eq!((r.popping, r.vanished), (1, 0), "{r:?}");
     assert_eq!(without(deepest).vanished, 1);
     // Another record in every tile but the first: one entity, whatever its tiles.
     let mut moved = map.tiles.clone();

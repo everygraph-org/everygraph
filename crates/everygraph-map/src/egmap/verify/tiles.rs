@@ -31,6 +31,7 @@ impl<S: ByteSource> MapReader<S> {
         self.for_each_tile(|t| {
             dense.census.add(&t)?;
             rules.regions(&t, &mut dense.regions)?;
+            // The tiles come zoom by zoom: the first of an entity is of its first zoom.
             for v in &t.nodes {
                 let p = dense.position[usize_of(v.id)].into();
                 let g = &mut dense.regions[usize_of(v.region)];
@@ -48,6 +49,9 @@ impl<S: ByteSource> MapReader<S> {
                     )));
                 }
                 if !dense.bits.get(p) {
+                    if v.zmin != t.z {
+                        return Err(late("node", v.id, v.zmin));
+                    }
                     dense.bits.set(p);
                     drawn = drawn.wrapping_add(digest_of(p, v.x, v.y, v.degree));
                 }
@@ -71,6 +75,12 @@ impl<S: ByteSource> MapReader<S> {
 /// The digest of a node at map position `p`, as a tile has it and as the arrays do.
 pub(super) fn digest_of(p: u64, x: f32, y: f32, degree: u64) -> u64 {
     digest(&[p, x.to_bits().into(), y.to_bits().into(), degree])
+}
+
+fn late(what: &str, id: u32, zmin: u8) -> EgmapError {
+    malformed(format!(
+        "{what} {id} is in no tile of its first zoom, {zmin}"
+    ))
 }
 
 /// Takes `colour` as that of `r`; whether no other was.
@@ -111,6 +121,9 @@ impl Rules {
                     "region {} is not drawn from the zoom of § 3.1",
                     g.id
                 )));
+            }
+            if !r.seen && g.zmin != t.z {
+                return Err(late("region", g.id, g.zmin));
             }
             r.seen = true;
         }
