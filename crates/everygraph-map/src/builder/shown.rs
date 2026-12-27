@@ -24,7 +24,8 @@ pub(super) struct Shown {
     pub(super) region: NodeArray<u8>,
     /// What it holds.
     pub(super) open: NodeArray<u8>,
-    /// Its own nodes.
+    /// The first of the nodes that it holds, at any depth. Those of a region without children
+    /// have one radius, so that is all of them.
     pub(super) nodes: NodeArray<u8>,
     /// The deepest zoom of the map.
     pub(super) deepest: u8,
@@ -73,6 +74,10 @@ impl Shown {
                     all.undrawn += u64::from(regions.nodes[g]);
                 }
             }
+        }
+        for g in (1..count).rev() {
+            let p = regions.parent[g] as usize;
+            all.nodes[p] = all.nodes[p].min(all.nodes[g]);
         }
         Ok(all)
     }

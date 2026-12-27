@@ -13,7 +13,6 @@
 //!   finds tiles and reads chunks; [`MapReader::verify`] reads all of it.
 //! - The links between nodes and the amounts between regions are arrays (§ 5.3); a tile
 //!   holds none.
-//! - [`Census`] counts the zoom-consistency faults of a set of tiles (§ 6).
 //!
 //! The zoom rule and the label choice of § 3 are the builder's (#69); this module checks
 //! what a file shows of them.
@@ -23,7 +22,6 @@
 
 mod arrays;
 mod bound;
-mod census;
 pub(crate) mod geometry;
 mod gzip;
 pub(crate) mod members;
@@ -41,7 +39,6 @@ use std::fmt;
 
 use everygraph_core::{MemoryError, ReadError, WriteError};
 
-pub use census::{Census, CensusReport};
 pub use metadata::{
     Amount, Extent, KnownLayer, Later, Layer, LayerType, LayoutKind, Level, Measure, MeasureKind,
     Metadata, Origin, Source, Step, TimeUnit, Window, ZoomRule,
@@ -49,6 +46,7 @@ pub use metadata::{
 pub use pmtiles::{tile_id, tile_of_id};
 pub use read::MapReader;
 pub use sections::{Element, Section, Values};
+pub(crate) use tile::GREY;
 pub use tile::{Line, Node, Region, RegionKind, Tile};
 pub use verify::Verified;
 pub(crate) use wide::{Ends, Wide};
@@ -58,7 +56,7 @@ pub use write::{MapInfo, MapWriter};
 /// carry (§ 8). Until the freeze the major version is 0 and the minor version is the number of
 /// the format: it goes up by one with each change after which a writer would not write the
 /// same map, and a reader reads its own number alone.
-const VERSION: [u16; 2] = [0, 1];
+const VERSION: [u16; 2] = [0, 2];
 
 /// Refuses every version but [`VERSION`], earlier or later.
 fn check_version(found: [u16; 2]) -> Result<(), EgmapError> {
@@ -74,6 +72,9 @@ pub const TILE_PX: u32 = 256;
 /// The deepest zoom a file may have: one pixel at zoom 16 is 2^-24 of the map's width,
 /// the spacing of `f32` values between 0.5 and 1 (§ 1).
 pub const MAX_ZOOM: u8 = 16;
+/// How many zooms the closest view of a map is past its deepest zoom (§ 3.1): the discs move
+/// apart there, and more names have room.
+pub(crate) const CLOSER: u8 = 4;
 /// The most bytes a tile payload, a directory, the metadata or a chunk decodes to.
 pub const MAX_DECODED_BYTES: usize = 1 << 20;
 /// The least bytes that a chunk of an array decodes to, but the last (§ 5.1).

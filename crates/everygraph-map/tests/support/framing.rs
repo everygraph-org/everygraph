@@ -3,11 +3,11 @@
 //! Files whose framing breaks a rule of §§ 2, 4 and 5.1: the header, the directories, the
 //! section table, the chunk indexes and the tiles' own frames.
 
-use everygraph_map::egmap::{Node, Tile};
+use everygraph_map::egmap::{Node, RegionKind, Tile};
 
 use super::fixtures::{OTHER, Refused, alone, full, small};
-use super::map::{chunk_of, summary};
-use super::raw::{Entry, Raw, directory, gzip, plain_directory, region};
+use super::map::{bare, chunk_of, summary};
+use super::raw::{Entry, Raw, directory, gzip, gzip_at, plain_directory, region};
 
 /// `file` with another root directory (gzip) and other leaves (gzip, one after the other),
 /// which lie after its end.
@@ -42,11 +42,12 @@ pub fn entries(raw: &Raw) -> Vec<Entry> {
     raw.tiles.iter().map(entry).collect()
 }
 
-/// The directory that `entries` gives for its own length, which its offsets hold.
+/// The directory that `entries` gives for its own length, which its offsets hold. Its bytes are
+/// not compressed, so that the length does not follow from what they say.
 pub fn holding_its_length(entries: impl Fn(u64) -> Vec<Entry>) -> Vec<u8> {
     let mut len = 0;
     loop {
-        let leaf = directory(&entries(len));
+        let leaf = gzip_at(0, &plain_directory(&entries(len)));
         if leaf.len() as u64 == len {
             return leaf;
         }
@@ -61,7 +62,7 @@ pub fn refused() -> Refused {
     let mut out = directories(&small, &file);
     out.extend(leaves(&small, &file));
     out.extend(head(&file));
-    out.extend(cut(&small));
+    out.extend(cut());
     out.extend(empty_array(&small));
     out.extend(tiles(&small));
     out
@@ -81,6 +82,11 @@ fn directories(small: &Raw, file: &[u8]) -> Refused {
         e.last_mut().unwrap().2 += 1;
     });
     edited("equal-ids", "ids do not increase", &|e| e[1].0 = e[0].0);
+    let first = "without the tile of zoom 0";
+    edited("no-tile-of-zoom-0", first, &|e| {
+        e.remove(0);
+    });
+    edited("no-tile", first, &|e| e.clear());
     edited("tile-of-0-bytes", "entry of 0 bytes", &|e| e[1].2 = 0);
     edited("no-first-offset", "has no offset", &|e| e[0].3 = u64::MAX);
     edited("whole-shared-bytes", "tiles share or skip bytes", &|e| {
@@ -212,10 +218,8 @@ fn head(file: &[u8]) -> Refused {
     edited("pmtiles-2", "version other than 3", &|f| f[7] = 2);
     edited("not-clustered", "order", &|f| f[96] = 0);
     edited("contents-shared", "contents differ", &|f| f[88] -= 1);
-    edited("zoom-17", "at most 0 to 16", &|f| f[101] = 17);
-    edited("zooms-backwards", "at most 0 to 16", &|f| {
-        f[100] = f[101] + 1;
-    });
+    edited("zoom-17", "0 to at most 16", &|f| f[101] = 17);
+    edited("least-zoom-1", "0 to at most 16", &|f| f[100] = 1);
     edited("root-elsewhere", "root directory must", &|f| f[8] += 1);
     let what = "root directory must";
     edited("root-of-0-bytes", what, &|f| put(f, 16, 0));
@@ -245,7 +249,7 @@ fn head(file: &[u8]) -> Refused {
         f[table + 8..table + 12].copy_from_slice(&[1, 0, 0, 0]);
     });
     edited("section-table-after", OTHER, &|f| {
-        f[table + 10] = 2;
+        f[table + 10] = 3;
         f[96] = 0;
     });
     edited("reserved-bytes", "reserved", &|f| {
@@ -269,9 +273,6 @@ fn head(file: &[u8]) -> Refused {
         for at in [72, 80, 88] {
             f[at] += 1;
         }
-    });
-    edited("whole-least-zoom", "outside the header's zooms", &|f| {
-        f[100] = 1;
     });
     edited("whole-most-zoom", "the header's zooms", &|f| {
         f[101] += 1;
@@ -301,14 +302,13 @@ fn head(file: &[u8]) -> Refused {
 }
 
 /// Files that end within the head, their spans inside what is left.
-fn cut(small: &Raw) -> Refused {
-    let mut none = small.clone();
-    none.tiles.clear();
-    let file = none.build();
+fn cut() -> Refused {
+    let file = Raw::of(&bare(&[(0, RegionKind::Root, 0)]), 64).build();
     let table = region(&file, 0).end;
     let cut = |len: usize| {
         let mut f = file[..len].to_vec();
-        for at in (24..72).step_by(8) {
+        // The tile data keep their length, which holds the one tile.
+        for at in (24..64).step_by(8) {
             put(&mut f, at, 0);
         }
         put(&mut f, 32, 1);
@@ -355,7 +355,7 @@ fn tiles(small: &Raw) -> Refused {
         edit(&mut raw.tiles[0].1);
         out.push((format!("whole-{name}"), what, raw.build()));
     };
-    edited("tile-of-another-version", OTHER, &|t| t[6] = 2);
+    edited("tile-of-another-version", OTHER, &|t| t[6] = 3);
     edited(
         "tile-region-past-the-table",
         "the map does not have",

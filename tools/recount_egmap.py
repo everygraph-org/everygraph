@@ -264,7 +264,7 @@ class Pairs:
 
 
 def recount(path, graph):
-    need(egmap.dump(path)["popping"] == 0, "an entity that a deeper zoom has lost")
+    egmap.dump(path)
     m = egmap.open_map(path)
     said = m.metadata.said
     vals = m.values()

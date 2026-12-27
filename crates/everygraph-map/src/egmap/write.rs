@@ -11,11 +11,13 @@ use everygraph_core::{
     ByteSink, ByteSource, Memory, SegVec, WriteError, index, leb128, par, usize_of, widen,
 };
 
-use super::pmtiles::{Entry, HEADER_BYTES, Header, Span, encode_directory, tile_id};
+use super::pmtiles::{
+    Entry, HEADER_BYTES, Header, Span, encode_directory, tile_id, tile_of_id, tiles_above,
+};
 use super::sections::{self, Element, Section, TABLE_ENTRIES, Values};
 use super::{
-    EgmapError, HEAD_BYTES, HEAD_LEN, MAX_DECODED_BYTES, Metadata, RegionKind, Tile, arrays, gzip,
-    invalid,
+    EgmapError, HEAD_BYTES, HEAD_LEN, MAX_DECODED_BYTES, MAX_ZOOM, Metadata, RegionKind, Tile,
+    arrays, gzip, invalid,
 };
 
 /// What the section table says about the whole map (§ 5.1).
@@ -237,6 +239,16 @@ fn put<'a, K: ByteSink>(
     }
 }
 
+/// The most bytes of the [`Directory`] of `tiles` tiles, with those of its last segment, or of its
+/// first one while that doubles. A length takes at most 3 bytes. A step from one id to the next
+/// takes a byte more for each 7 bits, and all of them together are no more than the ids of a map:
+/// so many of `2^14` or more it has no room for.
+pub(crate) fn directory_bytes(tiles: u64) -> u64 {
+    let ids = tiles_above(MAX_ZOOM + 1);
+    let steps = (0..5).map(|sevens| tiles.min(ids >> (7 * sevens)));
+    3 * tiles + steps.sum::<u64>() + (3 << DIRECTORY_BITS >> 1)
+}
+
 /// The tiles so far, in the order of their ids and of their bytes, which follow one another:
 /// for each its id less that of the one before, and its length, in 7 bits a byte.
 #[derive(Debug)]
@@ -247,17 +259,23 @@ struct Directory {
     last: u64,
 }
 
+/// The bits of the bytes of a segment of it: 1 MiB.
+const DIRECTORY_BITS: u32 = 20;
+
 impl Directory {
-    /// Grows by a segment of 1 MiB at a time, once it has one.
+    /// Grows by a segment at a time, once it has one.
     fn new(memory: &Memory) -> Self {
         Self {
-            bytes: SegVec::with_segment_bits(memory, "map directory", 20),
+            bytes: SegVec::with_segment_bits(memory, "map directory", DIRECTORY_BITS),
             count: 0,
             last: 0,
         }
     }
 
     fn push(&mut self, id: u64, len: u64) -> Result<(), EgmapError> {
+        if self.count == 0 && id != 0 {
+            return Err(invalid("the first tile of a map is that of zoom 0"));
+        }
         if self.count > 0 && id <= self.last {
             return Err(invalid("tiles must come in increasing tile id"));
         }
@@ -309,7 +327,6 @@ pub struct MapWriter<K: ByteSink> {
     info: MapInfo,
     at: u64,
     directory: Directory,
-    zooms: Option<(u8, u8)>,
     /// The run of the tiles so far.
     tiles: Span,
     sections: Vec<Section>,
@@ -342,7 +359,6 @@ impl<K: ByteSink> MapWriter<K> {
             info,
             at: HEAD_BYTES,
             directory: Directory::new(memory),
-            zooms: None,
             tiles: Span {
                 offset: HEAD_BYTES,
                 len: 0,
@@ -351,11 +367,6 @@ impl<K: ByteSink> MapWriter<K> {
             open: None,
             failed: false,
         })
-    }
-
-    /// The bytes that the directory of the tiles holds.
-    pub(crate) fn directory_bytes(&self) -> u64 {
-        widen(self.directory.bytes.capacity())
     }
 
     fn attempt<T>(
@@ -370,7 +381,8 @@ impl<K: ByteSink> MapWriter<K> {
         result
     }
 
-    /// Appends the tiles that `make` gives for `0..count`, in this order. They are made,
+    /// Appends the tiles that `make` gives for `0..count`, in this order; `None` is one that the
+    /// map does not have. They are made,
     /// encoded and compressed in parallel and wait for one another: the caller bounds what
     /// `count` of them take.
     ///
@@ -383,27 +395,31 @@ impl<K: ByteSink> MapWriter<K> {
     pub fn add_tiles<E: From<EgmapError> + Send>(
         &mut self,
         count: usize,
-        make: impl Fn(usize) -> Result<Tile, E> + Send + Sync,
+        make: impl Fn(usize) -> Result<Option<Tile>, E> + Send + Sync,
     ) -> Result<(), E> {
         if self.failed {
             return Err(invalid("an earlier call failed").into());
         }
         let (info, memory) = (self.info, self.memory.clone());
         let packed = par::map_ranges(count, NonZeroUsize::MIN, |r| -> Result<_, E> {
-            let tile = make(r.start)?;
+            let Some(tile) = make(r.start)? else {
+                return Ok(None);
+            };
             match info.refuses(&tile) {
                 Some(what) => Err(invalid(what).into()),
                 None => {
                     let packed = gzip::compress(&memory, &tile.encode()?);
                     let mut packed = packed.map_err(EgmapError::from)?;
                     packed.shrink_to_fit();
-                    Ok(((tile.z, tile.x, tile.y), packed))
+                    Ok(Some(((tile.z, tile.x, tile.y), packed)))
                 }
             }
         });
         let result = packed.into_iter().try_for_each(|tile| {
-            let (place, packed) = tile?;
-            Ok(self.tile(place, gzip::all(&packed))?)
+            if let Some((place, packed)) = tile? {
+                self.tile(place, gzip::all(&packed))?;
+            }
+            Ok(())
         });
         self.failed = result.is_err();
         result
@@ -421,8 +437,6 @@ impl<K: ByteSink> MapWriter<K> {
         self.directory.push(tile_id(z, x, y), widen(packed.len()))?;
         put(&mut self.sink, &mut self.at)(packed)?;
         self.tiles.len += widen(packed.len());
-        let (lo, hi) = self.zooms.unwrap_or((z, z));
-        self.zooms = Some((lo.min(z), hi.max(z)));
         Ok(())
     }
 
@@ -595,8 +609,8 @@ impl<K: ByteSink> MapWriter<K> {
     ///
     /// # Errors
     ///
-    /// [`EgmapError::Invalid`] if an array is open, the metadata breaks § 2.2 for this
-    /// map or decodes to more than 1 MiB, the arrays are not those of § 5.3 to § 5.6 for
+    /// [`EgmapError::Invalid`] if an array is open, there is no tile, the metadata breaks § 2.2
+    /// for this map or decodes to more than 1 MiB, the arrays are not those of § 5.3 to § 5.6 for
     /// it, or the directory cannot fit the first 16 KiB; [`EgmapError::Write`] from the
     /// sink.
     pub fn finish(mut self, metadata: &Metadata) -> Result<K, EgmapError> {
@@ -608,6 +622,11 @@ impl<K: ByteSink> MapWriter<K> {
         if self.open.is_some() {
             return Err(invalid("an array is still open"));
         }
+        let Some((max_zoom, ..)) =
+            tile_of_id(self.directory.last).filter(|_| self.directory.count > 0)
+        else {
+            return Err(invalid("a map without the tile of zoom 0"));
+        };
         self.sections.sort_by(|a, b| a.name.cmp(&b.name));
         let text = metadata.to_json().to_string();
         if text.len() > MAX_DECODED_BYTES {
@@ -637,7 +656,6 @@ impl<K: ByteSink> MapWriter<K> {
         self.sink.write_at(self.at, meta)?;
         self.at += widen(meta.len());
         self.sink.set_len(self.at)?;
-        let (min_zoom, max_zoom) = self.zooms.unwrap_or((0, 0));
         let header = Header {
             root: Span {
                 offset: widen(HEADER_BYTES),
@@ -647,7 +665,6 @@ impl<K: ByteSink> MapWriter<K> {
             leaves,
             tiles: self.tiles,
             tile_count: self.directory.count,
-            min_zoom,
             max_zoom,
         };
         let mut head = Vec::new();

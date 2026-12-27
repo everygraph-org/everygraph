@@ -37,9 +37,8 @@
 //! `map` builds the map file of the stored tree, layout and measures, with the numbers of the
 //! nodes as their names, filled up to `--names` characters, and prints one JSON line: as
 //! `layout`, and the bytes read of the lists. `about` prints what is in a map file: the bytes
-//! of its arrays and its tiles, what the labels leave out, how many tiles draw nothing that the
-//! tile above does not, and which regions the rule of 9/10 (ADR 0043) does not draw. `check` runs
-//! the whole-file check.
+//! of its arrays and its tiles, what the labels leave out, and which regions the rule of 9/10
+//! (ADR 0043) does not draw. `check` runs the whole-file check.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -75,7 +74,7 @@ use everygraph_format::container::{Container, Provenance, Writer};
 use everygraph_io::{FileSink, FileSource, MmapSource};
 use everygraph_kernels::edge_map::{Compressed, Raw, Settings, Source};
 use everygraph_map::builder;
-use everygraph_map::egmap::{MapReader, RegionKind, Tile};
+use everygraph_map::egmap::{MapReader, Node, RegionKind, Tile};
 use everygraph_map::layout::{self, Layout, Plan};
 use everygraph_oracle::generators::{Decorations, Family, GraphSpec, generate};
 use everygraph_oracle::graph::Semantics;
@@ -623,11 +622,12 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
         );
     }
     println!(
-        "{{\"peak\": {}, \"scratch\": {}, \"ranges\": {}, \"passes\": {}, \"plan_seconds\": {planned}}}",
+        "{{\"peak\": {}, \"scratch\": {}, \"ranges\": {}, \"passes\": {}, \"tiles\": {}, \"plan_seconds\": {planned}}}",
         plan.peak(),
         plan.scratch,
         plan.ranges,
         plan.passes,
+        plan.tiles,
     );
     if a.contains_key("plan") {
         return;
@@ -699,12 +699,12 @@ fn about_map(a: &Args) {
     let map = MapReader::open(FileSource::open(&a["map"]).expect("the file")).expect("a map");
     let info = map.info();
     println!(
-        "{{\"nodes\": {}, \"regions\": {}, \"pairs\": {}, \"tiles\": {}, \"zooms\": {:?}, \"undrawn\": {}}}",
+        "{{\"nodes\": {}, \"regions\": {}, \"pairs\": {}, \"tiles\": {}, \"deepest\": {}, \"undrawn\": {}}}",
         info.nodes,
         info.regions,
         info.edges,
         map.tile_count(),
-        map.zooms(),
+        map.max_zoom(),
         map.metadata().undrawn_nodes,
     );
     for s in map.sections() {
@@ -720,7 +720,7 @@ fn about_map(a: &Args) {
     about_rule(&map);
 }
 
-/// The sizes of the tiles, zoom by zoom and all together, and the names that no zoom shows.
+/// The sizes of the tiles, zoom by zoom and all together, and the names that no view shows.
 fn about_tiles(map: &MapReader<FileSource>) {
     #[derive(Default)]
     struct Of {
@@ -731,12 +731,12 @@ fn about_tiles(map: &MapReader<FileSource>) {
         outlines: usize,
         /// Tiles that hold one region, which covers them.
         inside: usize,
-        /// Tiles that draw nothing that the tile above them does not, and their bytes.
-        same: [usize; 2],
     }
     let mut zooms: BTreeMap<u8, Of> = BTreeMap::new();
-    let deepest = map.zooms().1;
-    let mut named = [[0_u64; 2]; 2];
+    let deepest = map.max_zoom();
+    // The nodes with at least twice the least radius, and the others; and of each those whose
+    // name is not on at the deepest zoom, nor 1, 2, 3 and 4 zooms past it.
+    let mut unnamed = [[0_u64; 6]; 2];
     let mut all = Of::default();
     let least = |t: &Tile| t.nodes.iter().map(|v| v.r).fold(1.0, f32::min);
     let mut smallest = 1.0_f32;
@@ -753,34 +753,29 @@ fn about_tiles(map: &MapReader<FileSource>) {
         let gzip = gzip.finish().expect("a buffer").len();
         let bare = t.nodes.is_empty() && t.lines.is_empty();
         let inside = t.regions.len() == 1 && t.regions[0].id == t.cover;
-        let zmin = t.regions.iter().map(|r| r.zmin);
-        let zooms_on = zmin.chain(t.nodes.iter().map(|v| v.zmin));
-        let mut zooms_on = zooms_on.chain(t.lines.iter().map(|l| l.z_on));
-        let same = t.z > 0 && zooms_on.all(|z| z < t.z);
         for of in [&mut all, zooms.entry(t.z).or_default()] {
             of.entities.push(t.regions.len() + t.nodes.len());
             of.bytes.push(bytes.len());
             of.gzip.push(gzip);
             of.outlines += usize::from(bare && !inside);
             of.inside += usize::from(bare && inside);
-            of.same[0] += usize::from(same);
-            of.same[1] += if same { gzip } else { 0 };
         }
-        // A node is counted in the tile that holds its centre.
-        if t.z == deepest {
-            let at = |v: f32| (f64::from(v) * f64::from(1_u32 << t.z)) as u32;
-            let own = t.nodes.iter().filter(|v| (at(v.x), at(v.y)) == (t.x, t.y));
-            own.for_each(|v| {
-                let of = &mut named[usize::from(v.r < 2.0 * smallest)];
-                of[usize::from(v.z_on.is_some())] += 1;
-            });
+        // A node is counted in the tile of its first zoom that holds its centre.
+        let at = |v: f32| (f64::from(v) * f64::from(1_u32 << t.z)) as u32;
+        let own = |v: &&Node| v.zmin == t.z && (at(v.x), at(v.y)) == (t.x, t.y);
+        for v in t.nodes.iter().filter(own) {
+            let of = &mut unnamed[usize::from(v.r < 2.0 * smallest)];
+            of[0] += 1;
+            for (count, zoom) in of[1..].iter_mut().zip(deepest..) {
+                *count += u64::from(v.z_on.is_none_or(|q| q > 4 * zoom));
+            }
         }
         Ok::<(), everygraph_map::egmap::EgmapError>(())
     };
     map.for_each_tile(each).expect("the tiles");
     let print = |name: String, of: Of| {
         println!(
-            "{{\"zoom\": {name}, \"tiles\": {}, \"gzip_bytes\": {}, \"entities\": {:?}, \"decoded\": {:?}, \"gzip\": {:?}, \"outlines_alone\": {}, \"inside_one\": {}, \"as_above\": {:?}}}",
+            "{{\"zoom\": {name}, \"tiles\": {}, \"gzip_bytes\": {}, \"entities\": {:?}, \"decoded\": {:?}, \"gzip\": {:?}, \"outlines_alone\": {}, \"inside_one\": {}}}",
             of.bytes.len(),
             of.gzip.iter().sum::<usize>(),
             spread(of.entities),
@@ -788,21 +783,15 @@ fn about_tiles(map: &MapReader<FileSource>) {
             spread(of.gzip),
             of.outlines,
             of.inside,
-            of.same,
         );
     };
     zooms
         .into_iter()
         .for_each(|(z, of)| print(z.to_string(), of));
     print("\"all\"".into(), all);
-    let [other, small] = named;
-    println!(
-        "{{\"smallest_nodes\": {}, \"of_them_never_named\": {}, \"other_nodes\": {}, \"never_named\": {}}}",
-        small[0] + small[1],
-        small[0],
-        other[0] + other[1],
-        other[0],
-    );
+    for (name, [nodes, past @ ..]) in ["larger", "smallest"].iter().zip(unnamed) {
+        println!("{{\"{name}_nodes\": {nodes}, \"unnamed_at_deepest_and_1_to_4_past\": {past:?}}}");
+    }
 }
 
 /// The regions that are not drawn because they fill the region around them.
@@ -852,10 +841,15 @@ fn about_rule(map: &MapReader<FileSource>) {
 /// The whole-file check, and what it counts.
 fn check(a: &Args) {
     let map = MapReader::open(FileSource::open(&a["map"]).expect("the file")).expect("a map");
+    let budget = Arc::new(Budget::new(u64::MAX).with_pages(everygraph_io::PAGES));
     let start = Instant::now();
-    let found = map.verify(&Memory::unlimited());
+    let found = map.verify(&Memory::from(Arc::clone(&budget)));
     let seconds = start.elapsed().as_secs_f64();
-    println!("{{\"seconds\": {seconds}, \"found\": \"{found:?}\"}}");
+    let process = everygraph_io::process_peak().map_or(0, |p| p.bytes);
+    println!(
+        "{{\"seconds\": {seconds}, \"ledger_peak\": {}, \"process_peak\": {process}, \"found\": \"{found:?}\"}}",
+        budget.peak(),
+    );
 }
 
 fn main() -> ExitCode {

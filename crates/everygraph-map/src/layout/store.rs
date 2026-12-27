@@ -172,6 +172,24 @@ impl<'f, S: ByteSource> StoredLayout<'f, S> {
         Ok(out)
     }
 
+    /// Reads the radii of [`radius`](Self::radius) through a small buffer: a function that is
+    /// asked for each region, in order.
+    pub(crate) fn each_radius(
+        &self,
+    ) -> Result<impl FnMut(u32) -> Result<f32, HierarchyError> + '_, HierarchyError> {
+        const PIECE: usize = 1024;
+        let part = self.part(RADIUS)?;
+        let mut buffer = [0.0; PIECE];
+        Ok(move |g: u32| {
+            let at = g as usize % PIECE;
+            if at == 0 {
+                let len = PIECE.min(self.regions.saturating_sub(g) as usize);
+                part.read(g.into(), &mut buffer[..len])?;
+            }
+            Ok(buffer[at])
+        })
+    }
+
     /// The centre of each node in its leaf's unit disc.
     ///
     /// # Errors

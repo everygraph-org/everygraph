@@ -11,8 +11,9 @@
 
 1. The independent Python reader (`tools/egmap.py`, written from `docs/spec/egmap.md`
    alone) and the Rust reader dump the whole file: the dumps must be equal, value by
-   value, and the census must find no popping. The Python reader computes the statistics
-   of every layer and region again from the values of the nodes.
+   value, and with them what a tile that the file does not have shows, by the one above
+   it. The Python reader computes the statistics of every layer and region again from the
+   values of the nodes.
 2. The official PMTiles reader for Python (`pmtiles` on PyPI) opens the file, reads the
    header and the metadata, and fetches tiles by `(z, x, y)`; each must decode, with the
    Python reader, to the tile of the dumps.
@@ -204,12 +205,10 @@ def main():
             raise SystemExit(f"FAILED: {path.name}: {e}") from None
         finally:
             read.close()
-        if rust["popping"] != 0:
-            raise SystemExit(f"FAILED: {path.name} pops ({rust['popping']} entities)")
         tiles = rust["tiles"]
         picked = {key(t): t for t in tiles[::max(1, -(-len(tiles) // FETCHED))] + tiles[-1:]}
         js = official(path, picked)
-        print(f"ok: {path.name}: {len(tiles)} tiles, {len(rust['sections'])} arrays, "
+        print(f"ok: {path.name}: {len(tiles)} tiles and {len(rust['absent'])} below them, {len(rust['sections'])} arrays, "
               f"{len(rust['unknown'])} unknown names: the two readers agree; the official ones fetched "
               f"{len(picked)} tiles (Python{', JavaScript' if js is not None else '; JavaScript skipped: no node and npm'})")
 

@@ -111,10 +111,10 @@ pub fn random_tile(rng: &mut SplitMix64, z: u8, regions: usize, nodes: usize) ->
         let y = (ty as f32 + between(rng, 0.0, 1.0)) * w;
         (x.min((tx + 1) as f32 * w), y.min((ty + 1) as f32 * w))
     };
-    // A zoom from `zmin` on, or none.
+    // A quarter from that of zoom `zmin` on, or none.
     let later = |rng: &mut SplitMix64, zmin: u8| {
-        let after = rng.below(3) as u8;
-        (after > 0).then_some(zmin + after)
+        let after = rng.below(18) as u8;
+        (after > 0).then(|| 4 * zmin + after - 1)
     };
     let kinds = [
         RegionKind::Community,
@@ -138,9 +138,10 @@ pub fn random_tile(rng: &mut SplitMix64, z: u8, regions: usize, nodes: usize) ->
             r: w * between(rng, 1e-6, 0.6),
             nodes: 1 + (rng.next_u64() >> 1),
             kind: kinds[rng.below(8) as usize],
-            colour: rng.below(5) as u8,
+            colour: rng.below(6) as u8,
             depth: 1 + rng.below(255) as u8,
             zmin,
+            z_nodes: Some(z + rng.below(3) as u8).filter(|&z| z <= 16),
             z_top: later(rng, zmin),
         });
     }
@@ -162,15 +163,15 @@ pub fn random_tile(rng: &mut SplitMix64, z: u8, regions: usize, nodes: usize) ->
             r: w * between(rng, 1e-7, 0.05),
             name: rng.below(strings) as u32,
             degree: rng.next_u64() >> rng.below(64),
-            colour: rng.below(5) as u8,
+            colour: rng.below(6) as u8,
             zmin,
             z_on: later(rng, zmin),
         });
     }
     for (row, g) in tile.regions.iter().enumerate() {
-        let mut z_on = g.zmin;
+        let mut z_on = 4 * g.zmin;
         for _ in 0..rng.below(4) {
-            z_on += rng.below(u64::from(z - z_on) + 1) as u8;
+            z_on += rng.below(u64::from(4 * z + 1 - z_on) + 1) as u8;
             tile.lines.push(Line {
                 region: row as u32,
                 text: rng.below(strings) as u32,

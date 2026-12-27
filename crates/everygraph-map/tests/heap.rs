@@ -32,12 +32,13 @@ mod support;
 use std::sync::Arc;
 
 use everygraph_core::{Budget, Memory, MemorySource};
-use everygraph_map::egmap::{MAX_DECODED_BYTES, MapReader, RegionKind, Tile};
+use everygraph_map::egmap::{MAX_DECODED_BYTES, MapReader, Node, RegionKind, Tile, tile_of_id};
 use serde_json::{Value, json};
 
 use support::framing::{holding_its_length, laid_out};
-use support::map::bare;
+use support::map::{bare, set_discs};
 use support::raw::{Array, Entry, Raw, directory, gzip};
+use support::tree::ROOT;
 
 #[global_allocator]
 static HEAP: counting::Counting = counting::Counting;
@@ -231,16 +232,18 @@ fn an_open_holds_no_more_than_its_bound() {
 fn below_leaves(payload: Vec<u8>) -> Vec<u8> {
     let mut raw = Raw::of(&bare(&[(0, RegionKind::Root, 0)]), 64);
     let first = gzip(&payload).len() as u64;
-    // Bytes that do not shrink, one for each tile that the leaves list after the first.
+    // Bytes that do not shrink, as many for each tile after the first as the least tile has.
     let mut state = 1_u64;
     let noise = std::iter::repeat_with(|| {
         state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
         (state >> 56) as u8
     });
-    raw.tiles = vec![(0, payload), (1, noise.take(600_000).collect())];
     // Four bytes an entry, and a few more for the first.
     let entries = MAX_DECODED_BYTES as u64 / 4 - 16;
-    let tiles = |from: u64| (1..entries).map(move |i| (from + i, 1, 1, u64::MAX));
+    let count = 2 * entries - 1;
+    let noise = |len: u64| noise.take(len as usize).collect::<Vec<u8>>();
+    raw.tiles = vec![(0, payload), (1, noise(20 * (count - 1)))];
+    let tiles = |from: u64| (1..entries).map(move |i| (from + i, 1, 20, u64::MAX));
     let last = directory(
         &[(0, 1, first, 0)]
             .into_iter()
@@ -249,12 +252,19 @@ fn below_leaves(payload: Vec<u8>) -> Vec<u8> {
     );
     let above = holding_its_length(|len| {
         let below = (0, 0, last.len() as u64, len);
-        let mut all = vec![below, (entries, 1, 1, 0)];
+        let mut all = vec![below, (entries, 1, 20, first + 20 * (entries - 1))];
         all.extend(tiles(entries).take(entries as usize - 2));
         all
     });
     let root = directory(&[(0, 0, above.len() as u64, 0)]);
-    laid_out(&raw.build(), &root, &[above, last].concat())
+    let mut file = laid_out(&raw.build(), &root, &[above, last].concat());
+    // The bytes of the tiles, their three counts, and the zoom of the last.
+    let bytes = first + 20 * (count - 1);
+    for (at, value) in [(64, bytes), (72, count), (80, count), (88, count)] {
+        file[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    file[101] = tile_of_id(count - 1).unwrap().0;
+    file
 }
 
 /// A tile payload that is all one block of `rows` strings.
@@ -290,6 +300,53 @@ fn the_whole_file_check_holds_no_more_than_its_bound() {
         let beside = peak - budget.peak();
         assert!(beside <= BOUND, "{rows} strings: {beside} bytes");
     }
+    // A full tile of each zoom, below that of the zoom above: the check keeps the entities of
+    // all of them.
+    let (zooms, own) = (17, 29_500);
+    let nodes = u64::from(zooms * own);
+    let rows = [
+        (0, RegionKind::Root, nodes),
+        (0, RegionKind::Community, nodes),
+    ];
+    let mut map = bare(&rows);
+    set_discs(&mut map, &[ROOT, (0.5, 0.5, 0.49)]);
+    map.tiles = (0..zooms).map(|z| middle(z, own)).collect();
+    let raw = Raw::of(&map, 1 << 10);
+    let reader = MapReader::open(MemorySource::new(raw.build())).unwrap();
+    let budget = Arc::new(Budget::new(256 << 20));
+    let memory = Memory::from(Arc::clone(&budget));
+    let (result, peak) = counting::peak_of(|| reader.verify(&memory));
+    let error = result.unwrap_err().to_string();
+    assert!(
+        error.contains("region 1 is drawn, and is in no tile"),
+        "{error}"
+    );
+    let beside = peak - budget.peak();
+    assert!((8 << 20..=BOUND).contains(&beside), "{beside} bytes");
+}
+
+/// The tile of zoom `z` below and right of the middle of the map, with the `z`th `own` nodes,
+/// which are drawn from there on, and are not in that of the next zoom.
+fn middle(z: u32, own: u32) -> Tile {
+    let side = 1.0 / (1_u32 << z) as f32;
+    let at = if z == 0 { 0.3 } else { 0.5 + 0.6 * side };
+    let mut t = Tile::new(z as u8, (1 << z) / 2, (1 << z) / 2);
+    t.strings = vec!["node".into()];
+    t.nodes = (z * own..(z + 1) * own)
+        .map(|id| Node {
+            id,
+            region: 1,
+            x: at,
+            y: at,
+            r: side / 128.0,
+            name: 0,
+            degree: 0,
+            colour: 1,
+            zmin: t.z,
+            z_on: None,
+        })
+        .collect();
+    t
 }
 
 /// One test: the counter sees every thread.

@@ -68,11 +68,12 @@ They were chosen on their merit for a reader of the map, by the rule of ADR 0039
    that moves twice. Two boxes that do not overlap at a quarter do not overlap before the next,
    so one byte still says when a label comes. A disc still comes in over half a zoom: a shape can
    be half there, and a word cannot be read so.
-8. **The label of a subcommunity lasts as long as its outline,** until the first of its nodes is
-   drawn. A subcommunity is there to keep a large region readable, not to say that a group exists
-   (`design/DECISIONS.md`, "When a region has an outline"). On a grid its label covered the
-   middle node of each group, and the name of a main member stood twice. The room is then free
-   for the names of the nodes.
+8. **The label of a region lasts as long as its outline.** That of a subcommunity, which is there
+   to keep a large region readable, and that of a region of one node end where the first of its
+   nodes is drawn; that of a region that holds every node ends where it opens
+   (`design/DECISIONS.md`, "When a region has an outline" and "The size of a node, and rings that
+   say nothing"). On a grid the label of a subcommunity covered the middle node of each group, and
+   the name of a main member stood twice. The room is then free for the names of the nodes.
    - **The record of a region says that zoom, `z_nodes`,** one byte. A reader cannot find it: the
      first node may be in a tile that it has not read, and no array has the radius of a node.
      Without it two readers, or one reader in two views, would end a label and an outline at

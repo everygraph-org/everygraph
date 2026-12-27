@@ -308,7 +308,7 @@ no other region either.
 that id is the tile; a leaf entry: fetch, inflate and check the leaf, then search it in
 the same way (a leaf of the second level ends the search). Fetch the tile's bytes, inflate
 within the cap, decode and check the payload (§ 4), and check that it names the tile asked
-for, that its zoom is within the header's zooms, that its region ids and its nodes' region ids are below the table's
+for, that its zoom is at most the header's deepest, that its region ids and its nodes' region ids are below the table's
 `regions` and its node ids below `nodes`, that only a summary map has regions of kind other,
 and, in a summary map, that it holds no node. A tile that the directory does not have
 shows nothing that the nearest tile above it does not: § 3.5 says how a reader draws it.
@@ -509,14 +509,28 @@ product with `s` is rounded once, and the power of two is exact. With `quarter(r
   zoom before that, and a name does not stand on a disc that is not there yet;
 - **a node's name** is on from its first quarter `z_on` to the closest view;
 - **a region's label** is on until its **end**, the first quarter at which it is off:
-  `quarter(r, label_off_px)`, where its contents carry the labels. For a region of kind
-  subcommunity it is `4 · z_nodes` if that comes first, with `z_nodes` the least `zmin` of the
-  nodes that the region holds, at any depth. A subcommunity is there to keep a large region
-  readable, so its label lasts as long as its outline, and that goes when its nodes are there
-  (`design/DECISIONS.md`, "When a region has an outline"). In a summary map no node is drawn,
-  and only the radius counts;
+  `quarter(r, label_off_px)`, where its contents carry the labels, or the end of the region's
+  outline (below) if that comes first;
 - **each line of it** has its own first quarter `z_on`, and is on from there to the end. The
   count is on with the first line.
+
+**A region's label lasts as long as its outline,** so both end at the same zoom, and a reader
+takes that zoom from here for the two. An outline that says nothing ends when what is in it
+shows (`design/DECISIONS.md`, "When a region has an outline" and "The size of a node, and rings
+that say nothing"):
+
+- of a region of kind **subcommunity**, which is there to keep a large region readable, and of a
+  region of **one node**: at zoom `z_nodes`, the least `zmin` of the nodes that it holds, at any
+  depth;
+- of a region that holds **every node of the map** (its `nodes` are those of the section table):
+  at zoom `open` (§ 3.1), when it opens, which a reader has from the record and the metadata:
+  `max(zmin, size(r, open_px))`. When that is above 16 the region never opens, and its outline
+  does not end;
+- of every other region, it does not end, and `label_off_px` alone ends the label.
+
+A region of which two of these are true ends at the first. **Where no node is ever drawn**
+(`z_nodes` is 255), as in a summary map, no outline ends: the screen would be empty. The end of
+the label is 4 times the zoom of the outline's.
 
 **The box of a label.** Each line, and the count, is 14 pixels high. The box is as wide as the
 widest of them, and stands:
@@ -657,7 +671,9 @@ the 2^24 of the map at zoom 16.
 | the header, those of the blocks, the padding | | | 263 |
 | together | | | 1,047,525 |
 
-The cap is 1,048,576. (A test computes the table from the widths of the columns.) The largest
+The cap is 1,048,576. (A test computes the table from the widths of the columns.) The room under
+it is 1,051 bytes, less than one byte more a region (1,552 of them) and a third of one a node: a
+new column of either needs another bound, or lines of fewer pixels. The largest
 tiles of real graphs are far below: 1,827 entities and 42 KB of gzip for a leaf of 118,264
 nodes, 599 to 1,374 entities on four other graphs (a prototype of the layout, ADR 0043).
 
@@ -685,7 +701,11 @@ The whole-file check (§ 2.4) refuses a map where:
   it; its covering region is not the deepest region of the two tiles that covers it; or its
   lines of a region of that one are not those of that one that have not ended, and after them
   those that begin in it;
-- a `z_on` or a `z_top` is after the quarter of the closest view (§ 3.1), and not 255;
+- a `z_on` or a `z_top` is after the quarter of the closest view (§ 3.1), and not 255; or the
+  `z_on` of a line is not before the end of its region;
+- an entity, or a line of its label, begins at a zoom above 0 at which the entity has a radius of
+  1,024 pixels or more. At the thresholds of § 3.1 none has half of that, and the check then
+  looks for each thing in at most 81 tiles;
 - the nodes that no tile holds are not `undrawn_nodes`;
 - the same entity has two different records in two tiles, or the same line of a region two
   different texts or first quarters.
@@ -785,8 +805,8 @@ A reader refuses a tile that breaks any of these; a writer refuses to write one.
    string of the tile, of at most 128 bytes; `z_on` from `4 · zmin` to 80, or 255.
 5. Lines: `region` a row of the tile's regions, not decreasing, at most three times the same;
    `text` a string of the tile, of at most 24 characters; `z_on` from `4 · zmin` of the region
-   to `4z + 1`, not decreasing within a region. A region of kind subcommunity with a `z_nodes`
-   below `z` has none.
+   to `4z + 1`, not decreasing within a region. A region of kind subcommunity or of one node,
+   with a `z_nodes` below `z`, has none.
 6. Strings: increasing strictly in byte order, so each string once.
 7. Geometry: `x` and `y` in `[0, 1]`, `0 < r ≤ 1`, and the disc meets the tile; the disc of
    the covering region covers it, and no other does (§ 3.5).
@@ -805,7 +825,7 @@ ends at or before byte 16384, so the first request of a viewer holds it.
 offset  size  field
 0       8     magic            "EGMAPTBL"
 8       2     major version    0
-10      2     minor version    1, the number of the format (§ 8)
+10      2     minor version    2, the number of the format (§ 8)
 12      4     entries          n
 16      8     nodes            of the graph, or of the view the map shows (§ 2.2)
 24      8     regions          of the map tree, the root included (≥ 1)
@@ -1443,13 +1463,12 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
 - **A region that fills the one around it is not drawn** (§ 3.1, ADR 0043). Nine tenths is the largest
   simple share at which the count of § 3.5 stays below the cap: at 15/16 the regions and their
   labels alone could pass what the nodes leave.
-- **The quarter at which a label ends is not stored:** it is a function of the region's radius
-  and of `z_nodes`, which the tile has. Those at which its lines come on and at which it goes to
+- **The quarter at which a label ends is not stored:** it is a function of the region's record and
+  of the metadata, which the reader has. Those at which its lines come on and at which it goes to
   the top depend on other labels, so the file has them.
 - **`z_nodes` is stored** (§ 4.2), one byte a region record. The first node of a region may be in
   a tile that a reader has not read, and no array has the radius of a node. Without it a
-  reader would end the label and the outline of a subcommunity by the nodes that it happens to
-  have.
+  reader would end the label and the outline of a region by the nodes that it happens to have.
 - **Labels change at quarters of a zoom** (§ 3.4), and `zmin` stays a whole zoom: a disc can come
   in slowly, and a word that is half there cannot be read. Two labels that do not overlap at a
   quarter do not overlap before the next, so no more is stored than one byte.

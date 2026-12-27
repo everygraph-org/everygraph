@@ -10,10 +10,11 @@ use std::ops::Range;
 use everygraph_community::map::{Kind, StoredMap};
 use everygraph_core::{ByteSource, Memory, NodeArray, par};
 
+use super::shown::RULE;
 use super::{BuildError, invalid};
 use crate::array::{array, whole, whole_mut};
-use crate::egmap::RegionKind;
 use crate::egmap::geometry::{Disc, ROOT, inside};
+use crate::egmap::{RegionKind, TILE_PX};
 use crate::layout::StoredLayout;
 
 /// The deepest that a map tree may be below its root (§ 3.2).
@@ -39,10 +40,47 @@ pub(super) fn id(i: usize) -> u32 {
     i as u32
 }
 
-/// How wide a map tree is, level by level: what the size of the outer rows follows from.
+/// What of a map tree and its layout the sizes of a build follow from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Shape {
+    /// How wide the tree is, level by level.
     pub(super) levels: Vec<Width>,
+    /// The most tiles of the map.
+    pub(super) tiles: u64,
+}
+
+/// The most tiles that a disc of a radius of `px` pixels has something in: it is in as many
+/// columns as its width has whole tiles, and two, and in as many rows.
+fn tiles_of(px: f64) -> u64 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let across = (2.0 * px / f64::from(TILE_PX)) as u64;
+    across.saturating_add(2).saturating_pow(2)
+}
+
+/// The most tiles in which a region begins, a line of its label or, in a leaf, one of its `nodes`
+/// nodes, which have the radius `radius` in its disc (§ 3.5).
+///
+/// - The region and a node have less than twice the pixels of their threshold where they begin,
+///   or lie in a region that opens there, which has less than twice [`ZoomRule::open_px`].
+/// - So the leaf is at most as many times larger than twice [`ZoomRule::node_px`] as it is larger
+///   than a node; a node loses less than half a pixel to the rounding of its place.
+/// - Its lines begin at three zooms, at most. At the last it has less than √2 times
+///   [`ZoomRule::label_off_px`]: a tile has the lines from half a zoom before its own on.
+///
+/// [`ZoomRule::open_px`]: crate::egmap::ZoomRule::open_px
+/// [`ZoomRule::node_px`]: crate::egmap::ZoomRule::node_px
+/// [`ZoomRule::label_off_px`]: crate::egmap::ZoomRule::label_off_px
+fn begins(nodes: u32, children: u32, radius: f32) -> u64 {
+    let open = 2.0 * RULE.open_px;
+    let of_nodes = if children == 0 {
+        let leaf = (2.0 * RULE.node_px + 1.0) / f64::from(radius);
+        tiles_of(leaf.max(open)).min(4 * u64::from(nodes))
+    } else {
+        0
+    };
+    let label = std::f64::consts::SQRT_2 * RULE.label_off_px;
+    let lines = [1.0, 2.0, 4.0].map(|less| tiles_of(label / less));
+    tiles_of(open) + lines.iter().sum::<u64>() + of_nodes
 }
 
 /// The regions of one depth.
@@ -56,14 +94,23 @@ pub(super) struct Width {
 }
 
 impl Shape {
-    /// That of `tree`.
-    pub(super) fn of<S: ByteSource>(tree: &StoredMap<'_, S>) -> Result<Self, BuildError> {
+    /// That of `tree` and `layout`.
+    pub(super) fn of<S: ByteSource>(
+        tree: &StoredMap<'_, S>,
+        layout: &StoredLayout<'_, S>,
+    ) -> Result<Self, BuildError> {
         // The regions are numbered level by level.
         let mut levels = Vec::new();
+        let mut radius = layout.each_radius()?;
+        let (mut tiles, mut failed) = (0_u64, None);
         let (mut level, mut left, mut below) = (Width::default(), 1_u64, 0_u64);
         level.regions = 1;
         let mut deep = false;
-        tree.each_region(|_, _, children| {
+        tree.each_region(|g, nodes, children| {
+            match radius(g) {
+                Ok(radius) => tiles = tiles.saturating_add(begins(nodes, children, radius)),
+                Err(e) => failed = Some(e),
+            }
             below += u64::from(children);
             level.widest = level.widest.max(children);
             left = left.saturating_sub(1);
@@ -82,7 +129,10 @@ impl Shape {
         if deep {
             return Err(too_deep());
         }
-        Ok(Self { levels })
+        match failed {
+            Some(e) => Err(e.into()),
+            None => Ok(Self { levels, tiles }),
+        }
     }
 
     /// Bounds the outer rows, by the pairs that join each region to the others, which `pairs`

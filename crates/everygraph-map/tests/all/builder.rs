@@ -546,6 +546,9 @@ fn graphs(directed: bool) -> Vec<(String, Mapped)> {
     };
     let partition = (0..120).map(|v| v / 5).collect();
     out.push(("parts".into(), of(120, &rows, Some(partition), &many)));
+    // One community, a path: it is cut into sub-communities, and these again.
+    let path: Vec<_> = (1..300).map(|v| (v - 1, v, 1)).collect();
+    out.push(("path".into(), of(300, &path, Some(vec![0; 300]), &small)));
     for (seed, n, rows) in [(1, 40, 90), (2, 120, 200), (3, 200, 500)] {
         let rows = random(n, rows, seed);
         out.push((format!("random {n}"), of(n, &rows, None, &small)));
@@ -557,7 +560,8 @@ fn graphs(directed: bool) -> Vec<(String, Mapped)> {
 fn a_map_is_what_the_specification_gives() {
     const SUPER: u8 = RegionKind::Super.code();
     const AGGREGATE: u8 = RegionKind::Aggregate.code();
-    let mut folded = 0;
+    const PART: u8 = RegionKind::Subcommunity.code();
+    let mut seen = [0; 2];
     for directed in [false, true] {
         for (name, m) in graphs(directed) {
             let all: [&'static [usize]; 4] = [&[1], &[1, 2], &[0, 1, 2, 3, 4], &[4, 1, 2]];
@@ -578,18 +582,21 @@ fn a_map_is_what_the_specification_gives() {
                 let kinds = open(file.clone()).unwrap();
                 let [kinds, parents] =
                     ["kind", "parent"].map(|a| read_array(&kinds, &format!("regions.{a}")));
-                folded += (parents.chunks(4).zip(&kinds))
-                    .filter(|&(p, &k)| [k, kinds[p[0] as usize]] == [SUPER, AGGREGATE])
-                    .count();
+                for (p, &k) in parents.chunks(4).zip(&kinds) {
+                    let two = [k, kinds[p[0] as usize]];
+                    seen[0] += usize::from(two == [SUPER, AGGREGATE]);
+                    seen[1] += usize::from(two == [PART, PART]);
+                }
                 found.unwrap_or_else(|e| panic!("{name}: {e}"));
             }
         }
     }
-    assert!(folded > 0, "no aggregate of super regions");
+    // An aggregate of super regions, and a sub-community of sub-communities.
+    assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
 }
 
 /// The same on random graphs, whose maps have what the small ones have not: aggregates, tiles
-/// that a region covers, labels that meet. No count of the census finds a fault in them.
+/// that a region covers, labels that meet. The whole-file check finds no fault in them.
 #[test]
 fn a_random_map_is_what_the_specification_gives() {
     let (mut aggregates, mut covered, mut lines) = (0, 0, 0);
@@ -600,10 +607,8 @@ fn a_random_map_is_what_the_specification_gives() {
         let (file, _) = m.map(&[3, 1, 2], &Memory::unlimited());
         let expected = m.expected(&file, &[3, 1, 2]);
         same(&format!("seed {seed}"), &file, &expected);
-        let c = open(file).unwrap().verify(&bounded()).unwrap().census;
-        let labels = [c.label_popping, c.label_cut];
-        let faults = [c.popping, c.vanished, c.inconsistent, labels[0], labels[1]];
-        assert_eq!(faults, [0; 5], "seed {seed}");
+        let found = open(file).unwrap().verify(&bounded());
+        found.unwrap_or_else(|e| panic!("seed {seed}: {e}"));
         for t in &expected.tiles {
             let aggregate = |r: &&Region| r.kind == RegionKind::Aggregate;
             aggregates += t.regions.iter().filter(aggregate).count();
@@ -899,10 +904,10 @@ fn a_measure_with_a_sum_past_its_type_is_left_out_and_named() {
 }
 
 /// An unlimited ledger that keeps the peaks of each stage of a build, by what the plan counts
-/// each purpose in: the state, the threads, and what the budget cuts. A stage starts with an
-/// array of its own.
+/// each purpose in: the state, the threads, what the budget cuts, and the directory of the tiles.
+/// A stage starts with an array of its own.
 #[derive(Default)]
-struct Stages(Mutex<(usize, [u64; 3], [[u64; 3]; 5])>);
+struct Stages(Mutex<(usize, [u64; 4], [[u64; 4]; 5])>);
 
 fn counted_in(purpose: &str) -> usize {
     match purpose {
@@ -913,8 +918,8 @@ fn counted_in(purpose: &str) -> usize {
         | "map measures"
         | "map outer tables"
         | "edge-map decode batch" => 1,
-        "map links" | "map amounts" | "map rows" | "map runs" | "map tile pairs"
-        | "map directory" => 2,
+        "map links" | "map amounts" | "map rows" | "map runs" | "map tile pairs" => 2,
+        "map directory" => 3,
         _ => 0,
     }
 }
@@ -971,7 +976,13 @@ fn each_stage_holds_what_the_plan_says() {
                 build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
                 (plan, sink.into_inner())
             });
-            let regions = open(map).unwrap().info().regions;
+            let map = open(map).unwrap();
+            let regions = map.info().regions;
+            // Three bytes for a length, and one for each 7 bits of the step to an id, of which
+            // the zooms have a third of 4^17; and one segment and a half.
+            let steps = (0..9).map(|k| plan.tiles.min(((1_u64 << 34) / 3) >> (7 * k)));
+            let directory = 3 * plan.tiles + steps.sum::<u64>() + (3 << 19);
+            assert!(map.tile_count() <= plan.tiles, "{} tiles", plan.tiles);
             // An array of 4 bytes a region, or a node, too many is above this.
             let spare = if leaf == 1 {
                 4 * regions
@@ -981,7 +992,9 @@ fn each_stage_holds_what_the_plan_says() {
             let peaks = ledger.0.lock().unwrap().2;
             for (stage, held) in plan.stages.iter().zip(peaks) {
                 let what = format!("{regions} regions, directed {directed}: {held:?}, {stage:?}");
-                let planned = [stage.state, stage.workers, stage.part];
+                let of_tiles = if stage.name == "tiles" { directory } else { 0 };
+                let state = stage.state - of_tiles;
+                let planned = [state, stage.workers, stage.part, of_tiles];
                 assert!(held.iter().zip(planned).all(|(&h, p)| h <= p), "{what}");
                 assert!(planned[0] - held[0] < spare, "{what}");
             }

@@ -2,13 +2,14 @@
 
 //! The tiles (§ 3.5), zoom after zoom in the order of the file.
 //!
-//! What a zoom holds is a list of pairs: a tile, by its place on the Hilbert curve of the zoom,
-//! and an entity in it. The curve is cut into ranges of tiles whose pairs fit the memory. Each
-//! range is one walk over the discs, which are in memory; its pairs are sorted by tile, and the
-//! tiles are made from them in parallel, a window at a time. No pair is written anywhere.
-//!
-//! The tiles that a disc meets follow from those of the zoom above: a tile that the disc's edge
-//! crosses has parts that it crosses, that it covers, and that it does not meet.
+//! A tile is in the map when something begins in it, so the work of a zoom follows the entities
+//! and not the tiles that a map of that depth might have. First come the tiles in which something
+//! may begin: those near each entity and each line that begins at the zoom. Then what each of
+//! them holds, a list of pairs: a tile, by its place on the Hilbert curve of the zoom, and an
+//! entity in it. The curve is cut into ranges whose tiles and pairs fit the memory. The pairs of a
+//! range are one walk over the discs, which are in memory, down the tiles that a disc meets, and
+//! only where there are tiles to fill; they are sorted by tile, and the tiles are made from them
+//! in parallel, a window at a time. No pair is written anywhere.
 
 use std::num::NonZeroUsize;
 use std::ops::Range;
@@ -17,19 +18,19 @@ use everygraph_core::{ByteSink, Memory, MemoryError, NodeArray, index, par, wide
 
 use super::frame::id;
 use super::labels::{Content, Labels};
-use super::shown::RULE;
 use super::text::cut;
 use super::{BuildError, go_on};
 use crate::array::{array, whole, whole_mut};
-use crate::egmap::geometry::{Disc, NEVER, covers, placed, size};
-use crate::egmap::members::MOST;
+use crate::egmap::geometry::{Disc, covers, near, placed};
 use crate::egmap::{Line, MAX_DECODED_BYTES, MapWriter, Node, Region, Tile, tile_id};
 
-/// The bytes of a pair, with those that the directory of the tiles grows by when the pair has a
-/// tile of its own.
-const PAIR: u64 = 8 + 8;
-/// The pairs that a range may always have.
-const LEAST: u64 = 1 << 12;
+/// The least and the most bytes for the tiles and the pairs of a range, for each entity of the
+/// map and beside. The least cuts a zoom of the graphs of the tests into 8 ranges or fewer, and
+/// the most into one.
+const ROOM: [u64; 2] = [2, 16];
+const BESIDE: u64 = 1 << 20;
+/// The share of these bytes that the tiles may have; the pairs have the rest.
+const TILES_SHARE: u64 = 4;
 /// The buckets that a range of tiles is counted and sorted in.
 pub(super) const BUCKETS: usize = 1 << 10;
 /// Entities of a block, whose pairs a task finds.
@@ -44,12 +45,14 @@ const PAIRS: usize = 1 << 14;
 /// tile, which may be of any size.
 pub(super) const WINDOW: u64 = widen(384 * PAIRS + 128 * TILES + MAX_DECODED_BYTES);
 
-/// The lists of pairs of a zoom.
+/// The lists of a range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum List {
-    /// The regions that a tile holds.
+    /// The tiles in which something begins, once for each thing or less.
+    Begins,
+    /// The regions that a tile holds, but for its covering region.
     Regions,
-    /// Those that cover a tile and not the tile above it.
+    /// The regions that cover a tile.
     Covers,
     /// The nodes that a tile holds, by map position.
     Nodes,
@@ -67,21 +70,13 @@ fn tile_at(z: u8, at: u32) -> (u32, u32) {
     tile.map_or((0, 0), |(_, x, y)| (x, y))
 }
 
-/// The tiles that a disc drawn from zoom `zmin` meets at zoom `z`, of those in `range`:
-/// `f(place, true)` for one that it covers and whose tile above it did not cover, and
+/// Of `tiles`, the places of some tiles of zoom `z` in increasing order, those that a disc
+/// meets, which is drawn from zoom `zmin` on: `f(place, true)` for one that it covers, and
 /// `f(place, false)` for one that holds it.
-fn meet(disc: Disc, zmin: u8, z: u8, range: &Range<u64>, f: &mut impl FnMut(u32, bool)) {
-    let last = (1_u32 << zmin) - 1;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let tile = |v: f64| ((v * f64::from(last + 1)).floor().max(0.0) as u32).min(last);
-    // Exact: a radius that is drawn has its bits within the 53 of the sum.
-    let side = |c: f32| {
-        let (c, r) = (f64::from(c), f64::from(disc.2));
-        tile(c - r)..=tile(c + r)
-    };
-    for x in side(disc.0) {
-        for y in side(disc.1) {
-            descend(disc, (zmin, x, y), z, range, f);
+fn meet(disc: Disc, zmin: u8, z: u8, tiles: &[u32], f: &mut impl FnMut(u32, bool)) {
+    for x in near(disc.0, disc.2, zmin) {
+        for y in near(disc.1, disc.2, zmin) {
+            descend(disc, (zmin, x, y), z, tiles, f);
         }
     }
 }
@@ -90,26 +85,31 @@ fn descend(
     disc: Disc,
     (at, x, y): (u8, u32, u32),
     z: u8,
-    range: &Range<u64>,
+    tiles: &[u32],
     f: &mut impl FnMut(u32, bool),
 ) {
-    let covered = covers(disc, at, x, y);
-    if (covered && at < z) || (!covered && !placed(disc, at, x, y)) {
-        return;
-    }
-    let place = place(at, x, y);
     // Its parts at zoom `z` follow one another on the curve.
     let below = 2 * u32::from(z - at);
-    let parts = u64::from(place) << below..u64::from(place + 1) << below;
-    if parts.end <= range.start || range.end <= parts.start {
+    let place = u64::from(place(at, x, y));
+    let from = |place: u64| tiles.partition_point(|&t| u64::from(t) < place << below);
+    let first = from(place);
+    if tiles
+        .get(first)
+        .is_none_or(|&t| u64::from(t) >> below != place)
+    {
         return;
     }
-    if at == z {
-        f(place, covered);
-        return;
-    }
-    for (dx, dy) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-        descend(disc, (at + 1, 2 * x + dx, 2 * y + dy), z, range, f);
+    let tiles = &tiles[first..from(place + 1)];
+    if covers(disc, at, x, y) {
+        tiles.iter().for_each(|&t| f(t, true));
+    } else if placed(disc, at, x, y) {
+        if at == z {
+            f(tiles[0], false);
+            return;
+        }
+        for (dx, dy) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            descend(disc, (at + 1, 2 * x + dx, 2 * y + dy), z, tiles, f);
+        }
     }
 }
 
@@ -118,15 +118,51 @@ pub(super) struct Tiles<'a> {
     pub(super) content: &'a Content<'a>,
     pub(super) labels: &'a Labels,
     pub(super) memory: &'a Memory,
-    /// The bytes for the pairs and the directory of the tiles.
+    /// The bytes for the tiles and the pairs of a range.
     pub(super) room: u64,
 }
 
-/// The least and the most bytes for the pairs and the directory of the tiles of `entities`
-/// regions and nodes. The least cuts the tiles of a zoom of the graphs of the tests into 8 ranges
-/// or fewer, and the most into one.
+/// The least and the most bytes for a range of the tiles of `entities` regions and nodes.
 pub(super) fn room(entities: u64) -> [u64; 2] {
-    [8, 32].map(|bytes| entities.saturating_mul(bytes).saturating_add(3 << 20))
+    ROOM.map(|bytes| entities.saturating_mul(bytes).saturating_add(BESIDE))
+}
+
+/// Tiles that follow each other, by their places on the curve of their zoom, in the parts that
+/// they are counted and sorted in.
+#[derive(Clone, Debug)]
+struct Parts {
+    range: Range<u64>,
+    /// The tiles of a part.
+    part: u64,
+}
+
+impl Parts {
+    fn new(range: Range<u64>) -> Self {
+        let part = (range.end - range.start).div_ceil(widen(BUCKETS)).max(1);
+        Self { range, part }
+    }
+
+    fn of(&self, place: u32) -> usize {
+        index((u64::from(place) - self.range.start) / self.part)
+    }
+
+    /// The ranges in which `counts`, one for each part, add up to `most` or less, or that are
+    /// one part; each with its sum.
+    fn cut(&self, counts: &[u64; BUCKETS], most: u64) -> Vec<(Range<u64>, u64)> {
+        let mut cut: Vec<(Range<u64>, u64)> = Vec::new();
+        let starts = self.range.clone().step_by(index(self.part));
+        for (&n, start) in counts.iter().zip(starts) {
+            let end = (start + self.part).min(self.range.end);
+            match cut.last_mut() {
+                Some((range, sum)) if *sum + n <= most => {
+                    range.end = end;
+                    *sum += n;
+                }
+                _ => cut.push((start..end, n)),
+            }
+        }
+        cut
+    }
 }
 
 /// A tile of a range, and where its pairs are in the lists.
@@ -134,96 +170,107 @@ struct Found {
     place: u32,
     regions: Range<usize>,
     nodes: Range<usize>,
-    /// The region that covers it, when it holds that alone.
-    alone: u32,
+    /// The deepest region that covers it, or 0.
+    cover: u32,
 }
 
 impl Tiles<'_> {
     /// Writes the tiles of every zoom.
     pub(super) fn write<K: ByteSink>(&self, writer: &mut MapWriter<K>) -> Result<(), BuildError> {
-        for z in 0..=self.content.shown.deepest {
+        // The one of zoom 0 is in every map.
+        self.tiles(0, 0..1, &[0], writer)?;
+        for z in 1..=self.content.shown.deepest {
             self.range(z, 0..1 << (2 * z), writer)?;
         }
         Ok(())
     }
 
-    /// Calls `f` with the place of each tile of `range` that holds an entity of `block`, of
-    /// `list`, and the entity.
-    fn pairs(
-        &self,
-        z: u8,
-        range: &Range<u64>,
-        list: List,
-        block: usize,
-        f: &mut impl FnMut(u32, u32),
-    ) {
-        let entities = block * BLOCK..self.entities(list).min((block + 1) * BLOCK);
-        let shown = self.content.shown;
-        if list != List::Nodes {
-            for g in entities {
-                let zmin = shown.region[g];
-                if zmin <= z {
-                    meet(
-                        self.content.discs[g],
-                        zmin,
-                        z,
-                        range,
-                        &mut |place, covered| {
-                            if covered == (list == List::Covers) {
-                                f(place, id(g));
+    /// Calls `f` with the place of each tile of `list` that an entity of `block` is in, and the
+    /// entity: those of `tiles`, places in increasing order, or for [`List::Begins`] all.
+    fn pairs(&self, z: u8, tiles: &[u32], list: List, block: usize, f: &mut impl FnMut(u32, u32)) {
+        let (content, shown) = (self.content, self.content.shown);
+        let (regions, places) = (content.regions, content.places);
+        let all = |entities: usize| block * BLOCK..entities.min((block + 1) * BLOCK);
+        let node = |(p, home): (usize, usize)| {
+            let [x, y] = places.centres[p];
+            ((x, y, places.radius[home]), shown.nodes[home], p)
+        };
+        match list {
+            List::Begins => {
+                let mut last = None;
+                let mut add = |disc: Disc, held: &dyn Fn(u32, u32) -> bool| {
+                    for x in near(disc.0, disc.2, z) {
+                        for y in near(disc.1, disc.2, z).filter(|&y| held(x, y)) {
+                            // Nodes near each other begin in one tile.
+                            let place = place(z, x, y);
+                            if last.replace(place) != Some(place) {
+                                f(place, 0);
                             }
-                        },
-                    );
+                        }
+                    }
+                };
+                for g in all(regions.count()) {
+                    let mut lines = self.labels.regions[g].lines().iter();
+                    if shown.region[g] == z || lines.any(|&q| Line::begins(q) == z) {
+                        let disc = content.discs[g];
+                        add(disc, &|x, y| covers(disc, z, x, y) || placed(disc, z, x, y));
+                    }
+                }
+                let nodes = regions.homes(all(content.order.len()));
+                for (disc, zmin, _) in nodes.map(node) {
+                    if zmin == z {
+                        add(disc, &|x, y| placed(disc, z, x, y));
+                    }
                 }
             }
-            return;
-        }
-        let (regions, places) = (self.content.regions, self.content.places);
-        for (p, home) in regions.homes(entities) {
-            if shown.nodes[home] <= z {
-                let [x, y] = places.centres[p];
-                let disc = (x, y, places.radius[home]);
-                meet(disc, shown.nodes[home], z, range, &mut |place, covered| {
-                    if !covered {
-                        f(place, id(p));
-                    }
-                });
+            List::Regions | List::Covers => {
+                for g in all(regions.count()).filter(|&g| shown.region[g] <= z) {
+                    let mut add = |place, covered| {
+                        if covered == (list == List::Covers) {
+                            f(place, id(g));
+                        }
+                    };
+                    meet(content.discs[g], shown.region[g], z, tiles, &mut add);
+                }
+            }
+            List::Nodes => {
+                let nodes = regions.homes(all(content.order.len()));
+                for (disc, zmin, p) in nodes.map(node).filter(|&(_, zmin, _)| zmin <= z) {
+                    let mut add = |place, covered: bool| {
+                        if !covered {
+                            f(place, id(p));
+                        }
+                    };
+                    meet(disc, zmin, z, tiles, &mut add);
+                }
             }
         }
     }
 
-    /// The most pairs that a range may have now.
-    fn most<K: ByteSink>(&self, writer: &MapWriter<K>) -> u64 {
-        let left = self.room.saturating_sub(writer.directory_bytes());
-        (left / PAIR).max(LEAST)
+    /// The blocks of the entities of `list`.
+    fn blocks(&self, list: List) -> usize {
+        let (regions, nodes) = (self.content.regions.count(), self.content.order.len());
+        let entities = match list {
+            List::Begins => regions.max(nodes),
+            List::Regions | List::Covers => regions,
+            List::Nodes => nodes,
+        };
+        entities.div_ceil(BLOCK)
     }
 
-    fn entities(&self, list: List) -> usize {
-        match list {
-            List::Nodes => self.content.order.len(),
-            _ => self.content.regions.count(),
-        }
-    }
-
-    /// Writes the tiles of `range` at zoom `z`: at once when their pairs fit the memory, else
-    /// part by part.
-    fn range<K: ByteSink>(
-        &self,
-        z: u8,
-        range: Range<u64>,
-        writer: &mut MapWriter<K>,
-    ) -> Result<(), BuildError> {
-        // The pairs of each part of the range, all lists together.
-        let part = (range.end - range.start).div_ceil(widen(BUCKETS)).max(1);
+    /// How many pairs of `lists` each part of `parts` has.
+    fn count(&self, z: u8, parts: &Parts, tiles: &[u32], lists: &[List]) -> [u64; BUCKETS] {
         let mut counts = [0_u64; BUCKETS];
-        for list in [List::Regions, List::Covers, List::Nodes] {
-            let blocks = self.entities(list).div_ceil(BLOCK);
+        for &list in lists {
+            let blocks = self.blocks(list);
             let grain = NonZeroUsize::new(blocks.div_ceil(COUNTS)).unwrap_or(NonZeroUsize::MIN);
             let found = par::map_ranges(blocks, grain, |blocks| {
                 let mut counts = [0_u64; BUCKETS];
                 for block in blocks {
-                    self.pairs(z, &range, list, block, &mut |place, _| {
-                        counts[index((u64::from(place) - range.start) / part)] += 1;
+                    self.pairs(z, tiles, list, block, &mut |place, _| {
+                        if parts.range.contains(&place.into()) {
+                            counts[parts.of(place)] += 1;
+                        }
                     });
                 }
                 counts
@@ -232,49 +279,84 @@ impl Tiles<'_> {
                 counts[all] += n;
             }
         }
-        if counts.iter().sum::<u64>() <= self.most(writer) || range.end - range.start == 1 {
-            return self.tiles(z, &range, writer);
-        }
-        let (mut from, mut sum) = (range.start, 0);
-        for (n, at) in counts.into_iter().zip((range.start..).step_by(index(part))) {
-            let end = (at + part).min(range.end);
-            if at >= range.end {
-                break;
+        counts
+    }
+
+    /// Writes the tiles of `range` at zoom `z`, part by part when they do not fit the memory.
+    fn range<K: ByteSink>(
+        &self,
+        z: u8,
+        range: Range<u64>,
+        writer: &mut MapWriter<K>,
+    ) -> Result<(), BuildError> {
+        go_on(self.content.stop)?;
+        let parts = Parts::new(range);
+        let counts = self.count(z, &parts, &[], &[List::Begins]);
+        let most = self.room / TILES_SHARE / widen(size_of::<u32>());
+        for (range, begin) in parts.cut(&counts, most) {
+            if begin > most && range.end - range.start > 1 {
+                self.range(z, range, writer)?;
+            } else if begin > 0 {
+                let mut tiles = self.list(z, &range, &[], List::Begins, |place, _| place)?;
+                let tiles = distinct(whole_mut(&mut tiles));
+                self.fill(z, range, tiles, writer)?;
             }
-            let most = self.most(writer);
-            if sum + n > most {
-                if at > from {
-                    self.tiles(z, &(from..at), writer)?;
-                }
-                (from, sum) = (at, 0);
-                if n > most {
-                    self.range(z, at..end, writer)?;
-                    from = end;
-                    continue;
-                }
-            }
-            sum += n;
-        }
-        if from < range.end {
-            self.tiles(z, &(from..range.end), writer)?;
         }
         Ok(())
     }
 
-    /// The pairs of `list` in the tiles of `range`, sorted: the place in the high half, the
-    /// entity in the low one.
-    fn list(&self, z: u8, range: &Range<u64>, list: List) -> Result<NodeArray<u64>, BuildError> {
-        let blocks = self.entities(list).div_ceil(BLOCK);
+    /// Writes those of `tiles` that are in `range`, part by part when their pairs do not fit the
+    /// memory.
+    fn fill<K: ByteSink>(
+        &self,
+        z: u8,
+        range: Range<u64>,
+        tiles: &[u32],
+        writer: &mut MapWriter<K>,
+    ) -> Result<(), BuildError> {
+        let parts = Parts::new(range);
+        let lists = [List::Regions, List::Covers, List::Nodes];
+        let counts = self.count(z, &parts, tiles, &lists);
+        let most = (self.room - self.room / TILES_SHARE) / widen(size_of::<u64>());
+        for (range, pairs) in parts.cut(&counts, most) {
+            let at = |place: u64| tiles.partition_point(|&t| u64::from(t) < place);
+            let own = &tiles[at(range.start)..at(range.end)];
+            if own.len() > 1 && pairs > most {
+                self.fill(z, range, own, writer)?;
+            } else if !own.is_empty() {
+                self.tiles(z, range, own, writer)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The pairs of `list` in the tiles `tiles` of `range`, each as `value` gives it, sorted.
+    fn list<T: Copy + Default + Ord + Send + Sync>(
+        &self,
+        z: u8,
+        range: &Range<u64>,
+        tiles: &[u32],
+        list: List,
+        value: impl Fn(u32, u32) -> T + Sync,
+    ) -> Result<NodeArray<T>, BuildError> {
+        let blocks = self.blocks(list);
+        let parts = Parts::new(range.clone());
+        let pairs = |block, f: &mut dyn FnMut(u32, u32)| {
+            self.pairs(z, tiles, list, block, &mut |place, entity| {
+                if range.contains(&place.into()) {
+                    f(place, entity);
+                }
+            });
+        };
         let count = |r: Range<usize>| {
             let mut count = 0;
-            self.pairs(z, range, list, r.start, &mut |_, _| count += 1);
+            pairs(r.start, &mut |_, _| count += 1);
             count
         };
         let all: usize = par::map_ranges(blocks, NonZeroUsize::MIN, count)
             .into_iter()
             .sum();
-        let mut pairs = array(self.memory, "map tile pairs", all, |_| 0_u64)?;
-        let part = (range.end - range.start).div_ceil(widen(BUCKETS)).max(1);
+        let mut values = array(self.memory, "map tile pairs", all, |_| T::default())?;
         let buckets = NonZeroUsize::new(BUCKETS).unwrap_or(NonZeroUsize::MIN);
         let offsets = par::scatter(
             self.memory,
@@ -282,138 +364,108 @@ impl Tiles<'_> {
             blocks,
             buckets,
             |block, sink| {
-                self.pairs(z, range, list, block, &mut |place, entity| {
-                    let bucket = index((u64::from(place) - range.start) / part);
-                    sink.push(bucket, u64::from(place) << 32 | u64::from(entity));
+                pairs(block, &mut |place, entity| {
+                    sink.push(parts.of(place), value(place, entity));
                 });
                 Ok::<_, MemoryError>(())
             },
-            [whole_mut(&mut pairs)],
+            [whole_mut(&mut values)],
         )?;
         let one = NonZeroUsize::MIN;
-        par::for_each_range_mut(
-            whole_mut(&mut pairs),
-            &offsets,
-            one,
-            |_, bucket: &mut [u64]| {
-                bucket.sort_unstable();
-            },
-        );
-        Ok(pairs)
+        let sort = |_, bucket: &mut [T]| bucket.sort_unstable();
+        par::for_each_range_mut(whole_mut(&mut values), &offsets, one, sort);
+        Ok(values)
     }
 
-    /// Writes the tiles of `range`, whose pairs fit the memory.
+    /// Writes the tiles `tiles`, all of them in `range`, whose pairs fit the memory.
     fn tiles<K: ByteSink>(
         &self,
         z: u8,
-        range: &Range<u64>,
+        range: Range<u64>,
+        tiles: &[u32],
         writer: &mut MapWriter<K>,
     ) -> Result<(), BuildError> {
-        let regions = self.list(z, range, List::Regions)?;
-        let covers = self.list(z, range, List::Covers)?;
-        let nodes = self.list(z, range, List::Nodes)?;
+        let list = |list| {
+            self.list(z, &range, tiles, list, |place, entity| {
+                u64::from(place) << 32 | u64::from(entity)
+            })
+        };
+        let (regions, covers) = (list(List::Regions)?, list(List::Covers)?);
+        let nodes = list(List::Nodes)?;
         let (regions, covers, nodes) = (whole(&regions), whole(&covers), whole(&nodes));
         let (mut r, mut c, mut n) = (0, 0, 0);
         let mut window: Vec<Found> = Vec::new();
         let mut held = 0;
-        loop {
-            let next = [regions.get(r), covers.get(c), nodes.get(n)];
-            let next = next.into_iter().flatten().map(|pair| pair >> 32).min();
-            if let Some(place) = next {
-                let run = |list: &[u64], from: usize| {
-                    let same = list[from..].iter().take_while(|&p| p >> 32 == place);
-                    from..from + same.count()
-                };
-                let (of_regions, of_covers, of_nodes) =
-                    (run(regions, r), run(covers, c), run(nodes, n));
-                (r, c, n) = (of_regions.end, of_covers.end, of_nodes.end);
-                // The deepest is the last: a region has a higher id than those around it.
-                let alone = covers[of_covers].last().map_or(0, |&p| low(p));
-                held += of_regions.len() + of_nodes.len() + 1;
-                window.push(Found {
-                    place: u32::try_from(place).unwrap_or(u32::MAX),
-                    regions: of_regions,
-                    nodes: of_nodes,
-                    alone,
-                });
-            }
-            if next.is_none() || window.len() == TILES || held >= PAIRS {
+        for (i, &place) in tiles.iter().enumerate() {
+            let run = |list: &[u64], from: usize| {
+                let same = list[from..].iter();
+                let same = same.take_while(|&p| p >> 32 == u64::from(place));
+                from..from + same.count()
+            };
+            let (of_regions, of_covers, of_nodes) =
+                (run(regions, r), run(covers, c), run(nodes, n));
+            (r, c, n) = (of_regions.end, of_covers.end, of_nodes.end);
+            held += of_regions.len() + of_nodes.len() + 1;
+            window.push(Found {
+                place,
+                regions: of_regions,
+                nodes: of_nodes,
+                // The last: a region has a higher id than those around it.
+                cover: covers[of_covers].last().map_or(0, |&p| low(p)),
+            });
+            if i + 1 == tiles.len() || window.len() == TILES || held >= PAIRS {
                 go_on(self.content.stop)?;
                 writer.add_tiles(window.len(), |i| self.tile(z, &window[i], regions, nodes))?;
                 window.clear();
                 held = 0;
             }
-            if next.is_none() {
-                return Ok(());
-            }
         }
+        Ok(())
     }
 
-    /// The tile of `found`.
+    /// The tile of `found`; `None` when nothing begins in it: a line of a region begins in the
+    /// tiles that the region covers but for those that a deeper one covers.
     fn tile(
         &self,
         z: u8,
         found: &Found,
         regions: &[u64],
         nodes: &[u64],
-    ) -> Result<Tile, BuildError> {
+    ) -> Result<Option<Tile>, BuildError> {
         let content = self.content;
         let (tree, shown) = (content.regions, content.shown);
         let (x, y) = tile_at(z, found.place);
         let (regions, nodes) = (&regions[found.regions.clone()], &nodes[found.nodes.clone()]);
-        let home = |p: usize| id(tree.home(p));
-        // The regions that cover the tile are around all that it holds.
-        let mut cover = match (regions.first(), nodes.first()) {
-            (Some(&g), _) => tree.parent[low(g) as usize],
-            (None, Some(&p)) => home(low(p) as usize),
-            (None, None) => found.alone,
-        };
-        while cover != 0 {
-            let g = cover as usize;
-            if shown.region[g] <= z && covers(content.discs[g], z, x, y) {
-                break;
-            }
-            cover = tree.parent[g];
-        }
         let mut tile = Tile::new(z, x, y);
-        tile.cover = cover;
+        tile.cover = found.cover;
         let mut held: Vec<u32> = regions.iter().map(|&pair| low(pair)).collect();
-        if cover != 0 {
-            held.push(cover);
+        if tile.cover != 0 {
+            held.push(tile.cover);
             held.sort_unstable();
         }
         // The texts of the lines, then of the nodes, each with the row that has it.
         let mut texts: Vec<String> = Vec::new();
         for (row, &region) in (0..).zip(&held) {
             let g = region as usize;
-            let (disc, label) = (content.discs[g], self.labels.regions[g]);
-            tile.regions.push(Region {
-                id: region,
-                x: disc.0,
-                y: disc.1,
-                r: disc.2,
-                nodes: tree.nodes[g].into(),
-                kind: tree.kind[g],
-                colour: tree.colour(g),
-                depth: tree.depth[g],
-                zmin: shown.region[g],
-                z_top: Some(label.top).filter(|&z| z < NEVER),
-            });
-            if z >= size(disc.2, RULE.label_off_px) {
-                continue;
-            }
-            for line in (0..MOST).take_while(|&line| label.lines[line] <= z) {
+            let (record, label) = (content.record(g), self.labels.regions[g]);
+            let on = label.lines().iter().copied();
+            let on = on.take_while(|&q| q <= 4 * z + 1);
+            for (line, z_on) in on.filter(|_| content.end(&record) + 2 > 4 * z).enumerate() {
                 texts.extend(content.line(g, line)?);
                 tile.lines.push(Line {
                     region: row,
                     text: 0,
-                    z_on: label.lines[line],
+                    z_on,
                 });
             }
+            tile.regions.push(Region {
+                z_top: label.top(),
+                ..record
+            });
         }
         for &pair in nodes {
             let p = low(pair) as usize;
-            let (region, [x, y]) = (home(p), content.places.centres[p]);
+            let (region, [x, y]) = (id(tree.home(p)), content.places.centres[p]);
             tile.nodes.push(Node {
                 id: content.order[p],
                 region,
@@ -426,6 +478,12 @@ impl Tiles<'_> {
                 zmin: shown.nodes[region as usize],
                 z_on: self.labels.node(p),
             });
+        }
+        let begins = tile.regions.iter().any(|g| g.zmin == z)
+            || tile.nodes.iter().any(|v| v.zmin == z)
+            || tile.lines.iter().any(|l| Line::begins(l.z_on) == z);
+        if z > 0 && !begins {
+            return Ok(None);
         }
         tile.nodes.sort_unstable_by_key(|v| v.id);
         for v in &tile.nodes {
@@ -447,8 +505,20 @@ impl Tiles<'_> {
                 Some(v) => tile.nodes[v].name = at,
             }
         }
-        Ok(tile)
+        Ok(Some(tile))
     }
+}
+
+/// The values of `sorted`, each once, moved to its start.
+fn distinct(sorted: &mut [u32]) -> &[u32] {
+    let mut len = 0;
+    for i in 0..sorted.len() {
+        if len == 0 || sorted[len - 1] != sorted[i] {
+            sorted[len] = sorted[i];
+            len += 1;
+        }
+    }
+    &sorted[..len]
 }
 
 /// The entity of a pair.

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The whole-file check (§ 2.4): every tile and every chunk, the rules of the arrays
-//! (§ 5.3 to § 5.6), what ties tiles to the arrays and to each other (§ 3.6), and the
-//! census. It reads each array forwards, so it inflates each chunk a bounded number of
-//! times whatever its values say.
+//! (§ 5.3 to § 5.6), and what ties tiles to the arrays and to each other (§ 3.6). It reads
+//! each array forwards, so it inflates each chunk a bounded number of times whatever its
+//! values say.
 
 mod layers;
 mod links;
@@ -17,9 +17,8 @@ use measures::{Joined, MAX_RANKS};
 use everygraph_core::rng::mix64;
 use everygraph_core::{ByteSource, Memory, MemoryKind, NodeArray, Reservation, index, widen};
 
-use super::census::{Census, CensusReport};
-use super::geometry::Disc;
-use super::metadata::Metadata;
+use super::geometry::{Disc, NEVER};
+use super::members::MOST;
 use super::read::{ArrayReader, MapReader};
 use super::sections::Section;
 use super::write::MapInfo;
@@ -28,9 +27,6 @@ use super::{EgmapError, malformed};
 /// What [`MapReader::verify`] says of a map that passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verified {
-    /// The faults of zoom consistency over the whole pyramid (§ 6), which are not errors of
-    /// the format.
-    pub census: CensusReport,
     /// In a full map, the regions below the root whose rows name all that crosses their edge
     /// (§ 5.3).
     pub whole_rows: u64,
@@ -40,7 +36,7 @@ pub struct Verified {
 }
 
 /// What the check keeps of a region: its row of the region table, and what follows from it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct Region {
     /// Of the nodes, at most 2^32 − 1 (§ 1); `held` are those of its children.
     nodes: u32,
@@ -62,13 +58,50 @@ struct Region {
     colour: u8,
     /// The first zoom at which it is drawn: [`NEVER`](super::geometry::NEVER) for none.
     zmin: u8,
-    /// Whether a tile has it.
+    /// Whether it stands for what is left over, or lies in such a region (§ 3.2).
+    grey: bool,
+    /// Whether a tile has it, and then what the first one says of its label and of the lines of
+    /// that: from which quarters they are where, and a hash of each text. [`UNKNOWN`] is never.
     seen: bool,
+    z_nodes: u8,
+    z_top: u8,
+    lines: [u8; MOST],
+    texts: [u64; MOST],
+    /// The first zoom at which a node in it, at any depth, is drawn, of those that came.
+    z_first: u8,
     /// Whether the children of every region around it hold all of that region's nodes.
     whole: bool,
 }
 
 const UNKNOWN: u8 = u8::MAX;
+
+impl Default for Region {
+    fn default() -> Self {
+        Self {
+            nodes: 0,
+            held: 0,
+            first: 0,
+            parent: 0,
+            child: 0,
+            children: 0,
+            disc: (0.0, 0.0, 0.0),
+            around: f32::INFINITY,
+            open: 0,
+            kind: 0,
+            depth: 0,
+            colour: UNKNOWN,
+            zmin: NEVER,
+            grey: false,
+            seen: false,
+            z_nodes: UNKNOWN,
+            z_top: UNKNOWN,
+            lines: [UNKNOWN; MOST],
+            texts: [0; MOST],
+            z_first: UNKNOWN,
+            whole: false,
+        }
+    }
+}
 
 impl Region {
     /// Whether its children hold all its nodes.
@@ -129,16 +162,22 @@ impl Bits {
 /// The most arrays that the check reads side by side, each through a cache of one chunk.
 const READERS: u64 = 11;
 
-/// What the check keeps: 128 bytes per region and 20 bytes and a bit per node, the census's
-/// 64 and 16 of them included; 128 bytes for each child that one parent may have in the
-/// matrix; and the chunks of the arrays that it reads side by side.
+/// The least bytes of a tile in the file: a gzip member of one byte.
+const LEAST_TILE: u64 = 20;
+
+/// What the check keeps: 96 bytes per region, 12 bytes and a bit per node, 16 bytes per tile;
+/// 128 bytes for each child that one parent may have in the matrix; and the chunks of the
+/// arrays that it reads side by side.
 struct Dense {
-    census: Census,
+    /// The id and the offset of each tile.
+    tiles: NodeArray<[u64; 2]>,
     regions: NodeArray<Region>,
     /// Room for two numbers a region.
     room: NodeArray<[u64; 2]>,
     /// The map position of each node.
     position: NodeArray<u32>,
+    /// A hash of the record of each node.
+    prints: NodeArray<u64>,
     bits: Bits,
     joined: NodeArray<Joined>,
     _chunks: Reservation,
@@ -150,7 +189,7 @@ impl Dense {
     fn new(
         memory: &Memory,
         info: &MapInfo,
-        metadata: &Metadata,
+        tiles: u64,
         sections: &[Section],
     ) -> Result<Self, EgmapError> {
         const PURPOSE: &str = "the check of a map";
@@ -165,11 +204,13 @@ impl Dense {
             NodeArray::<Region>::bytes_for(info.regions),
             NodeArray::<[u64; 2]>::bytes_for(info.regions),
             NodeArray::<u32>::bytes_for(info.nodes),
+            NodeArray::<u64>::bytes_for(info.nodes),
+            NodeArray::<[u64; 2]>::bytes_for(tiles),
             NodeArray::<u64>::bytes_for(words),
             NodeArray::<Joined>::bytes_for(children),
         ];
         let own: u64 = sizes.iter().flatten().map(|&b| round.block(b)).sum();
-        let all = own + Census::bytes(info, round) + chunks;
+        let all = own + chunks;
         let reserve = |bytes| {
             memory
                 .reserve(PURPOSE, MemoryKind::Anonymous, bytes)
@@ -178,10 +219,11 @@ impl Dense {
         drop(reserve(all)?);
         let (regions, nodes) = (index(info.regions), index(info.nodes));
         Ok(Self {
-            census: Census::new(memory, info, &metadata.zoom)?,
+            tiles: NodeArray::try_from_fn(memory, PURPOSE, index(tiles), |_| [0; 2])?,
             regions: NodeArray::try_from_fn(memory, PURPOSE, regions, |_| Region::default())?,
             room: NodeArray::try_from_fn(memory, PURPOSE, regions, |_| [0; 2])?,
             position: NodeArray::try_from_fn(memory, PURPOSE, nodes, |_| 0)?,
+            prints: NodeArray::try_from_fn(memory, PURPOSE, nodes, |_| 0)?,
             bits: Bits(NodeArray::try_from_fn(
                 memory,
                 PURPOSE,
@@ -205,11 +247,11 @@ impl<S: ByteSource> MapReader<S> {
     /// what the arrays of a file may still say against one another, among them the
     /// statistics of a layer's regions that have no children, and every `region.m2`.
     ///
-    /// Through `memory`, before it reads the first tile, it reserves 128 bytes per region,
-    /// 20 bytes and a bit per node, 128 bytes for each of at most 65,535 regions in a map
-    /// with a matrix, and eleven times the largest chunk of an array. Beside that it holds
-    /// one tile or chunk as it decodes, and a leaf directory of each level: at most
-    /// 32 MiB (§ 9). It reads the tiles once.
+    /// Through `memory`, before it reads the first tile, it reserves 96 bytes per region,
+    /// 12 bytes and a bit per node, 16 bytes per tile, 128 bytes for each of at most 65,535
+    /// regions in a map with a matrix, and eleven times the largest chunk of an array. Beside
+    /// that it holds one tile or chunk as it decodes, a leaf directory of each level, and of
+    /// the tiles around a tile the entities: at most 32 MiB (§ 9). It reads the tiles once.
     ///
     /// # Errors
     ///
@@ -220,7 +262,10 @@ impl<S: ByteSource> MapReader<S> {
         let info = self.info();
         let full = info.summary == 0;
         let ordered = full && info.nodes > 0;
-        let mut dense = Dense::new(memory, &info, self.metadata(), self.sections())?;
+        if self.tile_count() > self.tile_data().len / LEAST_TILE {
+            return Err(malformed("the directory does not account for every tile"));
+        }
+        let mut dense = Dense::new(memory, &info, self.tile_count(), self.sections())?;
         self.check_regions(&mut dense.regions)?;
         if ordered {
             self.check_order(&mut dense)?;
@@ -242,17 +287,9 @@ impl<S: ByteSource> MapReader<S> {
         self.check_rows(regions)?;
         self.check_measures(regions, &mut dense.joined, &mut dense.room)?;
         self.check_layers(regions, &mut dense.bits)?;
-        let census = dense.census.finish(self.zooms().1);
-        if census.inconsistent > 0 {
-            return Err(malformed(format!(
-                "{} entities or lines of labels have two different records in two tiles",
-                census.inconsistent
-            )));
-        }
         let below = regions.iter().skip(1).filter(|_| ordered);
         let whole_rows = widen(below.filter(|r| measures::whole_rows(r, regions)).count());
         Ok(Verified {
-            census,
             whole_rows,
             part_rows: if ordered {
                 info.regions - 1 - whole_rows
@@ -288,6 +325,6 @@ fn is_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|&b| b == 0)
 }
 
-// The figures of the docs of `verify`; the second is less where a `u64` has 4 bytes of
-// alignment.
-const _: () = assert!(size_of::<Region>() == 48 && size_of::<Joined>() <= 128);
+// The figures of the docs of `verify`: a region has room for two numbers beside its row. They
+// are less where a `u64` has 4 bytes of alignment.
+const _: () = assert!(size_of::<Region>() <= 80 && size_of::<Joined>() <= 128);

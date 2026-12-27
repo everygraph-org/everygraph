@@ -30,7 +30,7 @@ fn writer(info: MapInfo) -> MapWriter<Mem> {
 
 /// Adds tiles that are there already.
 fn add(w: &mut MapWriter<Mem>, tiles: &[Tile]) -> Result<(), EgmapError> {
-    w.add_tiles(tiles.len(), |i| Ok(tiles[i].clone()))
+    w.add_tiles(tiles.len(), |i| Ok(Some(tiles[i].clone())))
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn the_writer_refuses_what_breaks_its_order() {
         let mut w = writer(map.info);
         w.begin_array("first", Element::U8, 1024).unwrap();
         w.end_array().unwrap();
-        add(&mut w, &map.tiles[1..2]).unwrap();
+        add(&mut w, &map.tiles[..1]).unwrap();
         if let Some(ended) = array {
             w.begin_array("positions", Element::F32, 1024).unwrap();
             w.write_values(Values::F32(&[0.0])).unwrap();
@@ -74,6 +74,7 @@ fn the_writer_refuses_what_breaks_its_order() {
     refuses(none, "increasing tile id", &|w| {
         add(w, &[tiles[3].clone(), tiles[2].clone()])
     });
+    invalid(add(&mut writer(map.info), &tiles[1..2]), "the first tile");
     refuses(ended, "between two tiles", &tile(2));
     refuses(open, "still open", &tile(2));
     refuses(none, "no array is open", &|w| {
@@ -150,6 +151,8 @@ fn the_writer_does_not_finish_inside_an_array() {
     let mut w = writer(map.info);
     w.begin_array("positions", Element::F32, 256).unwrap();
     invalid(w.finish(&map.metadata), "still open");
+    let w = writer(map.info);
+    invalid(w.finish(&map.metadata), "without the tile of zoom 0");
 }
 
 /// What the maps of a format hold, but for the bytes of gzip and what follows from their
@@ -185,11 +188,11 @@ fn a_map_of_the_same_format_holds_the_same() {
     let maps = [full(), directed(), summary(grouped(), 5)];
     let format = maps[0].metadata.to_json()["version"].clone();
     let expected = [
-        0x0295_5A53_BC15_C350,
-        0xB007_02DF_9789_9817,
-        0xAF53_5952_9A26_494A,
+        0x21EF_E70E_468C_918C,
+        0x8E0E_E08B_6018_61D9,
+        0xE81B_4DF0_1BAC_D9E2,
     ];
-    assert_eq!((format, maps.map(|m| digest(&m))), ("0.1".into(), expected));
+    assert_eq!((format, maps.map(|m| digest(&m))), ("0.2".into(), expected));
 }
 
 /// The largest metadata and the largest second-level table.
@@ -246,7 +249,7 @@ fn the_writer_refuses_a_map_that_a_reader_would() {
     for (what, edit) in cases {
         let mut map = small();
         // A summary holds no node in a tile either.
-        map.tiles.clear();
+        map.tiles = vec![Tile::new(0, 0, 0)];
         edit(&mut map);
         invalid(map.write_into(Mem::new(Vec::new()), 16), what);
     }

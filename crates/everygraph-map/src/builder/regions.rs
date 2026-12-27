@@ -19,7 +19,7 @@ use super::{BuildError, Request, invalid};
 use crate::array::{array, whole, whole_mut};
 use crate::egmap::geometry::Disc;
 use crate::egmap::members::{MOST, Member, NONE, Standing};
-use crate::egmap::{Element, Ends, Level, MapWriter, RegionKind, Values, Wide};
+use crate::egmap::{Element, Ends, GREY, Level, MapWriter, RegionKind, Values, Wide};
 
 /// Ranks fit 16 bits: a parent of more children has no matrix (§ 5.3).
 const MAX_RANKS: usize = 65_535;
@@ -51,13 +51,17 @@ where
 }
 
 impl Regions {
-    /// The colour of region `g`, that of the child of the root around it: the next one for each,
-    /// so that the largest, the first, differ.
+    /// The colour of region `g`: grey in one that stands for what is left over, else that of the
+    /// child of the root around it, the next one for each, so that the largest, the first,
+    /// differ.
     pub(super) fn colour(&self, mut g: usize) -> u8 {
-        while self.parent[g] != 0 {
+        while self.kind[g] != RegionKind::Aggregate {
+            if self.parent[g] == 0 {
+                return u8::try_from(g % COLOURS).unwrap_or(0);
+            }
             g = self.parent[g] as usize;
         }
-        u8::try_from(g % COLOURS).unwrap_or(0)
+        GREY
     }
 
     /// The levels of `tree` from the top: the modularity of each, whose partition is the regions

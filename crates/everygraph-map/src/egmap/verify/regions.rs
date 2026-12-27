@@ -4,11 +4,11 @@
 
 use everygraph_core::{ByteSource, NodeArray, index, usize_of};
 
-use super::super::geometry::{NEVER, ROOT, fills, inside, is_disc, size};
+use super::super::geometry::{ROOT, fills, inside, is_disc, size};
 use super::super::metadata::{LayoutKind, Origin};
 use super::super::read::{MapReader, RegionNames};
 use super::super::{EgmapError, RegionKind, malformed};
-use super::{Dense, Region, UNKNOWN};
+use super::{Dense, Region};
 
 impl<S: ByteSource> MapReader<S> {
     /// The rules of the region table; fills the rows of `regions`, but for the first map
@@ -32,10 +32,7 @@ impl<S: ByteSource> MapReader<S> {
                 parent: parent.id(i)?,
                 nodes: u32::try_from(count).unwrap_or(0),
                 disc: (value(0)?, value(1)?, value(2)?),
-                around: f32::INFINITY,
                 kind: code,
-                colour: UNKNOWN,
-                zmin: NEVER,
                 ..Region::default()
             };
             let bad = |what: &str| Err(malformed(format!("region {i} {what}")));
@@ -88,6 +85,11 @@ impl<S: ByteSource> MapReader<S> {
                     ))
                 })?;
             let above = RegionKind::from(p.kind);
+            r.grey = p.grey
+                || matches!(
+                    k,
+                    RegionKind::Aggregate | RegionKind::Other | RegionKind::Ungrouped
+                );
             // An aggregate holds the smaller super regions of one parent.
             let around = matches!(
                 above,

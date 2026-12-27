@@ -17,7 +17,7 @@ use super::outer::Outer;
 use super::regions::{SIBLING_BATCH, StoredMeasure};
 use super::runs::{LEAST_BUFFER, PIECE, Records};
 use super::{BuildError, LeftOut, NOT_STORED, Request, Stored, labels, tiles};
-use crate::egmap::write::{Spooled, array_bytes};
+use crate::egmap::write::{Spooled, array_bytes, directory_bytes};
 use crate::egmap::{Element, Wide};
 
 /// Bytes a region that every stage holds: its parent, its first child, its nodes, the first of
@@ -80,12 +80,12 @@ const BLOCK: u64 = 64;
 pub struct Stage {
     /// What it makes.
     pub name: &'static str,
-    /// The bytes that grow with the regions, the nodes and the sibling graph.
+    /// The bytes that grow with the regions, the nodes, the sibling graph and the tiles.
     pub state: u64,
     /// The bytes of the threads and of what waits to be written.
     pub workers: u64,
-    /// The bytes for what the budget cuts into parts: the links of a range of rows, the pairs
-    /// of a tile and an entity. 0 for a stage without them.
+    /// The bytes for what the budget cuts into parts: the links of a range of rows, the tiles of
+    /// a zoom with what they hold. 0 for a stage without them.
     pub part: u64,
 }
 
@@ -112,6 +112,8 @@ pub struct Plan {
     /// The passes over the graph's lists: one, and one before it for a directed graph. A measure
     /// whose sums are past its type takes as many again, without it.
     pub passes: u32,
+    /// The tiles of the map, at most.
+    pub tiles: u64,
     /// What the map counts, the main measure first.
     pub(super) known: Vec<Known>,
     pub(super) left_out: Vec<LeftOut>,
@@ -140,7 +142,7 @@ impl Plan {
     ) -> Result<Self, BuildError> {
         let (known, left_out, edges) = known(request)?;
         let stored = Stored::open(request)?;
-        let mut shape = Shape::of(&stored.tree)?;
+        let mut shape = Shape::of(&stored.tree, &stored.layout)?;
         let pairs = StoredMeasure::open(request, &Counted::Pairs)?;
         shape.bound(|f| pairs.outside(f))?;
         let sizes = Sizes {
@@ -183,7 +185,8 @@ impl Plan {
                 "tiles",
                 REGION_TILES,
                 NODE_TILES,
-                table(sizes.nodes.max(regions), tiles::BLOCK, tiles::BUCKETS),
+                table(sizes.nodes.max(regions), tiles::BLOCK, tiles::BUCKETS)
+                    + directory_bytes(shape.tiles),
                 tiles::WINDOW + sizes.workers * widen(crate::egmap::MAX_DECODED_BYTES),
             ),
         ];
@@ -214,6 +217,7 @@ impl Plan {
             scratch,
             ranges,
             passes: 1 + u32::from(stored.directed),
+            tiles: shape.tiles,
             known,
             left_out,
             edges,
