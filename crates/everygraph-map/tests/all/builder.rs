@@ -776,7 +776,8 @@ fn counted_in(purpose: &str) -> usize {
         | "map chunk index"
         | "map measures"
         | "map outer tables"
-        | "edge-map decode batch" => 1,
+        | "edge-map decode batch"
+        | "edge-map nodes" => 1,
         "map links" | "map amounts" | "map rows" | "map runs" | "map tile pairs" => 2,
         "map directory" => 3,
         _ => 0,
