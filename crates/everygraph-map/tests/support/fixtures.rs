@@ -1573,6 +1573,30 @@ fn edges(raw: Take<'_>, small: &Raw, directed: &Raw) {
             poke(&of, &name, i, &amount.to_le_bytes())
         })
     };
+    // The children of a region against it, by what is inside each and by what leaves it. The
+    // regions around the child hold no node but in their children.
+    let parent = |i| id("regions.parent", i) as usize;
+    let leaf = |i: &usize| (1..regions).all(|c| parent(c) != *i) && parent(*i) > 0;
+    let leaf = (1..regions).find(leaf).unwrap();
+    let decimals = |inside: i128, across: i128| {
+        let more = |of: &Raw, array: &str, by: i128| {
+            let amount = i128::from_le_bytes(at(of, array, leaf)) + by;
+            poke(of, array, leaf, &amount.to_le_bytes())
+        };
+        let of = more(small, "measures.m4.internal", inside);
+        more(&of, "measures.m4.external", across)
+    };
+    let sums = "do not add up to it";
+    raw("children-of-another-sum", sums, decimals(1, 0));
+    // A pair inside has two ends there: the ends of the links add up, the pairs do not.
+    raw("children-of-other-pairs", sums, decimals(1, -2));
+    raw("children-of-other-ends", sums, decimals(0, 1));
+    raw("children-of-more-pairs", sums, {
+        // A child of a region with a node that no child holds.
+        let of = Raw::of(&folded(), 64);
+        let more = u64::from_le_bytes(at(&of, "measures.m1.internal", 1)) + 1;
+        poke(&of, "measures.m1.internal", 3, &more.to_le_bytes())
+    });
     raw(
         "outer-amount",
         "crosses its edge",
@@ -1619,6 +1643,15 @@ fn edges(raw: Take<'_>, small: &Raw, directed: &Raw) {
         let last = row("outer.offsets", i).end - 1;
         poke(small, "outer.regions", last, &(i as u32).to_le_bytes())
     });
+    raw("outer-row-of-its-own-sibling", "outer: row", {
+        // The next region of one parent, whose id is above all those of the row.
+        let parent = |i| id("regions.parent", i);
+        let paired = |i: &usize| long(i) && *i + 1 < regions && parent(*i) == parent(*i + 1);
+        let i = (1..regions).find(paired).unwrap();
+        let last = row("outer.offsets", i).end - 1;
+        let next = i as u32 + 1;
+        poke(small, "outer.regions", last, &next.to_le_bytes())
+    });
     raw("outer-row-of-the-root", "outer: row", {
         poke(small, "outer.regions", entry, &0_u32.to_le_bytes())
     });
@@ -1663,6 +1696,10 @@ fn edges(raw: Take<'_>, small: &Raw, directed: &Raw) {
     });
     raw("loops-backwards", "adjacency.loops", {
         swap(small, "adjacency.loops", 0, 1)
+    });
+    raw("loop-twice", "adjacency.loops", {
+        let first = id("adjacency.loops", 0);
+        poke(small, "adjacency.loops", 1, &first.to_le_bytes())
     });
     raw("loop-past-the-nodes", "adjacency.loops", {
         let last = small.data("adjacency.loops").len() / 4 - 1;
@@ -1838,6 +1875,25 @@ fn drawn(raw: Take<'_>, small: &Raw) {
     });
     region("region-of-two-labels", "different records", 1, &|g| {
         g.z_top = g.z_top.map_or(Some(4 * g.zmin), |_| None);
+    });
+    // A region with all that it holds, against the others in the same child of the root.
+    raw("region-and-its-nodes-of-another-colour", "colour", {
+        let mut map = map.clone();
+        let parents = map.u32s("regions.parent").clone();
+        let nodes = map.tiles.iter().flat_map(|t| &t.nodes);
+        let home = nodes
+            .map(|v| v.region)
+            .find(|&g| parents[g as usize] > 0 && !parents.contains(&g))
+            .unwrap();
+        for t in &mut map.tiles {
+            let regions = t.regions.iter_mut().filter(|g| g.id == home);
+            let regions = regions.map(|g| &mut g.colour);
+            let nodes = t.nodes.iter_mut().filter(|v| v.region == home);
+            for colour in regions.chain(nodes.map(|v| &mut v.colour)) {
+                *colour = (*colour + 1) % 5;
+            }
+        }
+        Raw::of(&map, 64)
     });
     let nodes = map.tiles.iter().flat_map(|t| &t.nodes);
     let id = twice(nodes.filter(|v| v.zmin > 0).map(|v| v.id).collect());

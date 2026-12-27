@@ -485,3 +485,16 @@ pub(super) fn index_bytes(offsets: &[u64]) -> Vec<u8> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A table that ends with its version says it, and one that ends before is no table.
+    #[test]
+    fn the_version_is_read_as_soon_as_it_is_there() {
+        let table = [&MAGIC[..], &u16::MAX.to_le_bytes(), &[0; 2]].concat();
+        assert!(check_table_version(&table, 0).is_err());
+        assert!(check_table_version(&table[..11], 0).is_ok());
+    }
+}

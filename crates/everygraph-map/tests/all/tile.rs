@@ -57,6 +57,11 @@ proptest! {
 fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
     let base = random_tile(&mut SplitMix64::new(7), 6, 8, 10);
     assert!(base.encode().is_ok());
+    // The covering region is 0 where none covers: so of this rule the words count too.
+    let mut root = base.clone();
+    root.regions[0].id = 0;
+    let said = root.encode().unwrap_err().to_string();
+    assert!(said.contains("do not increase from 1"), "{said}");
     type Edit = Box<dyn Fn(&mut Tile)>;
     let breaks: Vec<(&str, Edit)> = vec![
         ("zoom 17", Box::new(|t| t.z = 17)),
@@ -153,7 +158,6 @@ fn a_tile_that_breaks_a_rule_is_refused_by_the_writer() {
                 ];
             }),
         ),
-        ("region 0", Box::new(|t| t.regions[0].id = 0)),
         (
             "kind root",
             Box::new(|t| t.regions[0].kind = RegionKind::Root),

@@ -312,7 +312,36 @@ pub(super) fn parse_directory(bytes: &[u8]) -> Result<Vec<Entry>, EgmapError> {
 
 #[cfg(test)]
 mod tests {
+    use everygraph_core::widen;
+
     use super::*;
+
+    /// The root directory may end with the head, and no byte later (§ 2.1).
+    #[test]
+    fn the_root_directory_ends_in_the_head() {
+        let of = |len| {
+            let far = Span {
+                offset: HEAD_BYTES,
+                len: 1,
+            };
+            let root = Span {
+                offset: widen(HEADER_BYTES),
+                len,
+            };
+            let header = Header {
+                root,
+                metadata: far,
+                leaves: far,
+                tiles: far,
+                tile_count: 1,
+                max_zoom: 0,
+            };
+            Header::parse(&header.encode(), HEAD_BYTES + 1)
+        };
+        let most = HEAD_BYTES - widen(HEADER_BYTES);
+        assert_eq!(of(most).unwrap().root.len, most);
+        assert!(of(most + 1).is_err() && of(0).is_err());
+    }
 
     #[test]
     fn tile_ids_match_the_pmtiles_examples_and_invert() {

@@ -217,6 +217,16 @@ pub(super) fn low(value: u128) -> u64 {
 mod tests {
     use super::*;
 
+    /// 2^64 is 59 more than the prime.
+    #[test]
+    fn a_residue_is_that_of_the_prime() {
+        assert_eq!(PRIME, 0xFFFF_FFFF_FFFF_FFC5);
+        let mut bytes = [0; 9];
+        bytes[8] = 1;
+        assert_eq!(Wide::unsigned(&bytes).residue(), 59);
+        assert_eq!(Wide::unsigned(&PRIME.to_le_bytes()).residue(), 0);
+    }
+
     #[test]
     fn floats_keep_their_order_and_come_back() {
         let values = [

@@ -648,3 +648,20 @@ impl<'r, S: ByteSource> RegionNames<'r, S> {
         Ok(self.offsets.get(0)? == 0 && self.offsets.get(last)? == self.bytes.count())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use everygraph_core::{MemorySource, index};
+
+    use super::*;
+
+    #[test]
+    fn what_is_past_the_cap_is_not_read() {
+        let bytes: Vec<u8> = std::iter::repeat_n(0, index(MAX_PACKED_BYTES) + 1).collect();
+        let source = MemorySource::new(bytes);
+        let of = |len| read(&source, Span { offset: 0, len }, "it").map(|b| widen(b.len()));
+        assert_eq!(of(MAX_PACKED_BYTES).unwrap(), MAX_PACKED_BYTES);
+        let said = of(MAX_PACKED_BYTES + 1).unwrap_err().to_string();
+        assert!(said.contains("larger than its cap"), "{said}");
+    }
+}
