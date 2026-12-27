@@ -848,10 +848,10 @@ cold; PageRank f32 with 5 iterations including the initial degree pass):
   (orkut f32 4.57 vs 3.65 s). On short-list graphs a per-list cost remains: lj PageRank at
   1 thread is 1.24–1.40× with every decoder and batch size (one loop exit per list is the
   likely cause, not proven).
-- *Record check* (run later than this section, by `lab/m2-03-codec` on a shared machine):
+- *Record check* (run later than this section, by `af90ff49ec6f:lab/m2-03-codec` on a shared machine):
   a decoder that checks that every record ends where the index says, not only the batch's
   end, walks the second Elias–Fano sequence: lj 1.28 → 1.10 and orkut 2.37 → 2.17 G
-  entries/s (exploratory, interleaved; `lab/m2-03-codec/results/record-check.jsonl`).
+  entries/s (exploratory, interleaved; `af90ff49ec6f:lab/m2-03-codec/results/record-check.jsonl`).
   Keeping the Elias–Fano iteration out of the decode loop makes the scan faster (an
   estimate: no result file).
 - k-core, triangles and Leiden at 1 thread on orkut / lj: +20–32% instructions, cycles
