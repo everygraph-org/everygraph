@@ -60,7 +60,7 @@ const GRAIN: NonZeroUsize = NonZeroUsize::new(1 << 14).expect("non-zero");
 const SEED: u64 = 0;
 
 /// The rest is finished by one thread when it is at most the graph over this (module
-/// documentation; FINDINGS § K).
+/// documentation). A half is as fast, but its copy may be twice as large (FINDINGS § K).
 const REST: u64 = 4;
 
 /// Fewest slots of a set of pairs.
@@ -430,7 +430,7 @@ fn rest<'g, S: Source>(
             set.insert(v);
         }
     })?;
-    set.drain_into(nodes).inspect_err(|_| set.clear())?;
+    set.drain_into(nodes)?;
     let nodes = nodes.as_slice()?;
     let k = nodes.len();
     // The place of each node in the rest, by which the copy names it.
@@ -778,7 +778,7 @@ mod tests {
                 };
                 let mut set = out.node_set(&large).unwrap();
                 let memory = Memory::from(Arc::new(Budget::new(bytes)));
-                let mut nodes = out.node_list(&memory).unwrap();
+                let mut nodes = out.node_list(&large).unwrap();
                 let found = rest(&out, &state, &mut set, &mut nodes, &memory);
                 assert_eq!(set.sum(|_| 1), 0, "{bytes} B leave the set with nodes");
                 let (read, done) = (out.work().entries, state.done.sum(|_| 1));

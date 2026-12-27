@@ -729,7 +729,14 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
         let Some(out) = &self.out else {
             let copy = session.get::<Raw<'static>>(Representation::Raw);
             let copy = copy.ok_or(Error::Invalid("no raw copy"))?;
-            return self.alone((kernel, args), copy, directed, &beside(None)?, own, loopless);
+            return self.alone(
+                (kernel, args),
+                copy,
+                directed,
+                &beside(None)?,
+                own,
+                loopless,
+            );
         };
         if self.reads(needs, Representation::Projection) {
             let both = self.lists(Representation::Projection, session)?;

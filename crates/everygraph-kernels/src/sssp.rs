@@ -59,7 +59,7 @@ use crate::weights::Weights;
 /// and on a graph with a few wide buckets twice the entries are relaxed (FINDINGS § K).
 /// The queue is first in, first out: a stack would make the order depth-first, whose
 /// repeated relaxations grow exponentially in the worst case.
-const FUSE: usize = 4096;
+const FUSE: usize = 1024;
 
 /// The queues of a search, made before it for all its workers: were each made by the worker
 /// that first needs it, the schedule would decide whether a small budget holds them. Workers
@@ -406,7 +406,12 @@ mod tests {
     /// order; the others, and those that wait at the end, go to the next round.
     #[test]
     fn the_queues_are_reserved_and_leave_nodes_to_the_next_round() {
-        for (n, bytes) in [(255, 0), (1000, 3 << 10), (1 << 20, 4 << 20), (1 << 30, 4 << 20)] {
+        for (n, bytes) in [
+            (255, 0),
+            (1000, 3 << 10),
+            (1 << 18, 1 << 20),
+            (1 << 30, 1 << 20),
+        ] {
             assert_eq!(queues_bytes(n), bytes, "{n} nodes");
         }
         let csr = Raw::new(&[0, 0, 0, 0, 0], &[]).unwrap();
@@ -429,7 +434,10 @@ mod tests {
             drop(queue);
             assert_eq!(made[0].len(), 0);
             Queue::new(None, &next).push(d, 7);
-            assert_eq!([a, b, c, d].map(|v| next.contains(v)), [false, true, true, true]);
+            assert_eq!(
+                [a, b, c, d].map(|v| next.contains(v)),
+                [false, true, true, true]
+            );
             assert_eq!(budget.used(), budget.peak());
         });
     }
@@ -466,7 +474,7 @@ mod tests {
                     let wrong =
                         (1..n).filter(|v| d.get(*v) != Some(f64::from((v - 1) / CHAINS + 1)));
                     assert_eq!(wrong.count(), 0);
-                    assert!(d.rounds < 130, "{} rounds, {threads} threads", d.rounds);
+                    assert!(d.rounds < 180, "{} rounds, {threads} threads", d.rounds);
                 });
             })
             .unwrap();

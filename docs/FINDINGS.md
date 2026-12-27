@@ -2387,7 +2387,12 @@ request holds the command and its output.
   com-livejournal 492 → 306 M. Short lists pay for the blocks: from 8 nodes, com-orkut has
   1,266 M and web-google, whose misses do not fall, takes 5 % more instructions; from 16,
   1 % (`perf stat`, PR #1088). A `SKEW` of 16 against 32 takes 6 % fewer instructions on
-  rmat-20-a570 and misses 2 % more; elsewhere the two differ by 2 % at most.
+  rmat-20-a570 and misses 2 % more; elsewhere the two differ by 2 % at most. Time on 16
+  threads, quiet host, blocks from 16 nodes over the merge (medians of 4 turns): com-orkut
+  0.74, rmat-20-a570 0.69, com-livejournal 0.89, five others 0.97 to 1.01; from 4 and 8
+  nodes level. On 1 thread (2 turns) web-google and dblp-author-paper pay 2 %. A `SKEW` of 8,
+  16 and 32 is level on the eight graphs, 64 loses 4 % on rmat-20-a570; on twitter-sym 8,
+  32 and 64 take 55.4, 55.9 and 56.4 s (medians of 4 counts; 16 was not run there).
 - **One exact sum per worker in `PageRank`** (`kernels/src/pagerank.rs`). One per
   reduction block cost 4% of the time on orkut (interleaved A/B, PR #339).
 - **`LONG` of k-core** (`kernels/src/kcore.rs`). On twitter-sym a limit of 1,024 entries
@@ -2413,12 +2418,17 @@ request holds the command and its output.
   lists, on the compressed file: 9 % fewer instructions on roadnet-ca, 10 % on web-google,
   15 % on rmat-20-a570. A peel that takes any graph as one without loops, and goes back when
   it meets one, was tried: with one loop in the last round of roadnet-ca it took 78 % more.
-  Hence the record of the file chooses (PR #1088).
+  Hence the record of the file chooses. Time over the kernel with the pass, quiet host, raw
+  arrays, eight graphs: 0.86 to 0.92 on 16 threads (5 turns), 0.86 to 0.98 on 1 (3 turns)
+  (PR #1088).
 - **`REST` of the strong components** (`kernels/src/scc.rs`). Instructions, 1 thread, raw
   arrays, rounds alone → the rest by one thread: web-Google with its directions 2,291 →
   1,219 M, roadnet-ca with 30 % one-way streets 3,674 → 1,758 M, sx-stackoverflow 4,014 →
   2,196 M; Tarjan alone 250, 311 and 1,452 M. The whole graph, a half and a quarter are
-  equal; at an eighth web-Google takes a round more, 1,651 M (PR #1088).
+  equal; at an eighth web-Google takes a round more, 1,651 M. Time on 16 threads, quiet host,
+  over the rounds alone (medians of 6 turns): 0.70, 0.64 and 0.76 at a quarter, the same at
+  a half within 2 %, and web-Google 12 % slower at an eighth than at a quarter. A quarter is
+  taken since the most that its copy may hold is half as much (PR #1088).
 - **`RUN_ENTRIES` of a frontier run** (`kernels/src/edge_map/mod.rs`): `frontier` on
   orkut, 300 nodes per call (PR #291).
 - **`TASK_WORDS` of a node set** (`kernels/src/edge_map/node.rs`): 32. One round of BFS
