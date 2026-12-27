@@ -59,8 +59,8 @@ Adopted with it, from `docs/research/sota-dynamic.md` § 0.3–0.4 (reservations
 segments themselves are not built, #111 builds them):
 
 - **A1.** Flag bit 0 of the adjacency index, `sparse`, is reserved for segments
-  (`eg-adjacency.md` § 3). In version 2 of the index the lines cover only the nodes that have
-  a list (ADR 0042).
+  (`eg-adjacency.md` § 3). In version 2 of the index a set flag says that the lines cover only
+  the nodes that have a list (ADR 0042).
 - **Index flag bit 1, `events`** (added by the review of this decision): the section's
   presence is part of the index, so a lost `.events` section is an error rather than
   another valid graph, and the bit is the must-understand signal — revision-1 readers

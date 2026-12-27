@@ -195,7 +195,7 @@ of the engine is the ingest, so #1050 and #439 do not slip to the end.
 | Map | high | `everygraph-map` | 1. #1047 (small graphs), after #69. 2. #1053 (the layout's lanes) |
 
 - **#1049 is chosen:** new bytes for the index and the short lists (ADR 0042), by one
-  measurement against a better reader of the bytes of before. It is P0 because every operation
+  measurement against a better reader of version 1. It is P0 because every operation
   reads through it. No cursor and no decoded copy for scans are built.
 - **Each theme brings** the count that protects its gain, the same results on the
   determinism grid, and the class of its piece at the end ("How work is accepted").
