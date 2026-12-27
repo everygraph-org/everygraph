@@ -58,16 +58,16 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use everygraph_community::map::measure::{self, Counted};
 use everygraph_community::map::{self, MapOptions, StoredMap};
 use everygraph_community::{Options, leiden};
 use everygraph_core::{
-    AccessHint, Budget, ByteSource, FileBytes, Memory, MemoryKind, MemorySource, ReadError, par,
-    reserve,
+    AccessHint, Budget, ByteSource, FileBytes, InsufficientBudget, Memory, MemoryAccountant,
+    MemoryKind, MemorySource, Pages, ReadError, par, reserve,
 };
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex};
 use everygraph_format::container::{Container, Provenance, Writer};
@@ -582,11 +582,64 @@ impl Run for Built {
     }
 }
 
+/// The ledger of a build, with when each of its stages after the first began: at the first
+/// buffer that the stage alone has.
+struct Staged {
+    ledger: Budget,
+    began: Mutex<[Option<Instant>; 4]>,
+}
+
+impl MemoryAccountant for Staged {
+    fn try_reserve(
+        &self,
+        purpose: &'static str,
+        kind: MemoryKind,
+        bytes: u64,
+    ) -> Result<(), InsufficientBudget> {
+        let first = [
+            &["map events", "map degrees"][..],
+            &["map matrix"],
+            &["map discs"],
+            &["map tile pairs"],
+        ];
+        if let Some(stage) = first.iter().position(|of| of.contains(&purpose)) {
+            let mut began = self.began.lock().expect("no panic");
+            began[stage].get_or_insert_with(Instant::now);
+        }
+        self.ledger.try_reserve(purpose, kind, bytes)
+    }
+
+    fn release(&self, purpose: &'static str, kind: MemoryKind, bytes: u64) {
+        self.ledger.release(purpose, kind, bytes);
+    }
+
+    fn available(&self) -> u64 {
+        self.ledger.available()
+    }
+
+    fn pages(&self) -> Pages {
+        self.ledger.pages()
+    }
+}
+
+impl Staged {
+    /// The seconds of each stage of a build that ran from `start` to `end`.
+    fn seconds(&self, start: Instant, end: Instant) -> Vec<f64> {
+        let began = *self.began.lock().expect("no panic");
+        let at = std::iter::once(start).chain(began.into_iter().flatten());
+        let at: Vec<Instant> = at.chain([end]).collect();
+        at.windows(2).map(|w| (w[1] - w[0]).as_secs_f64()).collect()
+    }
+}
+
 fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
     let threads = number(a, "threads", 1);
     let budget = number(a, "budget", number(a, "budget-mib", u64::MAX >> 20) << 20);
-    let budget = Arc::new(Budget::new(budget).with_pages(everygraph_io::PAGES));
-    let memory = Memory::from(Arc::clone(&budget));
+    let staged = Arc::new(Staged {
+        ledger: Budget::new(budget).with_pages(everygraph_io::PAGES),
+        began: Mutex::default(),
+    });
+    let memory = Memory::from(Arc::clone(&staged));
     let file = Container::open(source).expect("a container");
     let index = index_of(&file);
     let held = index.heap_bytes() as u64;
@@ -642,17 +695,19 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
     let left = par::with_threads(workers, || {
         builder::build(&request, &memory, &plan, &mut out, scratch.as_mut())
     });
-    let seconds = start.elapsed().as_secs_f64();
+    let end = Instant::now();
     let left = match left.expect("a pool") {
         Ok(left) => left,
         Err(e) => return println!("{{\"failed\": \"{e}\"}}"),
     };
-    let (ledger, storage) = (budget.peak() - held, storage_read() - before);
+    let (ledger, storage) = (staged.ledger.peak() - held, storage_read() - before);
     let process = everygraph_io::process_peak().map_or(0, |p| p.bytes);
     println!(
-        "{{\"threads\": {threads}, \"seconds\": {seconds}, \"index\": {held}, \"ledger_peak\": {ledger}, \
+        "{{\"threads\": {threads}, \"seconds\": {}, \"stage_seconds\": {:.2?}, \"index\": {held}, \"ledger_peak\": {ledger}, \
          \"process_peak\": {process}, \"group_peak\": {}, \"scratch\": {}, \"left_out\": {}, \"lists_bytes\": {}, \
          \"lists_read\": {}, \"storage_read\": {storage}, \"hash\": \"{:016x}\"}}",
+        (end - start).as_secs_f64(),
+        staged.seconds(start, end),
         group_peak(),
         scratch.map_or(0, |s| s.len()),
         left.len(),

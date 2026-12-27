@@ -10,10 +10,10 @@ use everygraph_map::egmap::{LayoutKind, Node, Region, Tile};
 use everygraph_oracle::tier::tier;
 
 use crate::builder::{Graph, Mapped, graphs, random, tiles};
+use crate::open;
 use crate::support::fixtures::fixtures;
 use crate::support::labels::{Rect, below, boxed, end, overlap, pixels, short};
 use crate::support::tree::drawn_from;
-use crate::open;
 
 type At = (u8, u32, u32);
 
