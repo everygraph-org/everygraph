@@ -8,7 +8,9 @@
   index of condition 4); 2026-11-30, by the review of 2026-12 (condition 6, the flat
   index; the trigger states its measurement level and compares instead of using a fixed
   ratio; the unreproduced 2.1–2.5× of pull request 307 removed; the speed claim tied to
-  its conditions)
+  its conditions); 2026-12-27, by [ADR 0042](0042-lines.md) (the index of conditions 1 and 4
+  becomes lines of 48 nodes, short lists get their own form, the blocks go, and the decoded
+  copy is measured again by #447)
 - **Validated:** four social graphs in RAM (lj, orkut, twitter-sym, Friendster; idle
   machine); point queries at the query level on orkut and twitter-sym (exploratory, r5 E1).
   Not validated: web graphs, weighted or directed kernels (#713, ADR 0030); the read modes
@@ -31,12 +33,14 @@ offsets (condition 4), which would otherwise store it twice — 0.47 bits per en
 lj, 0.12 on orkut (byte layout: `docs/spec/eg-adjacency.md`). The decision holds under five conditions, each
 measured by #118:
 
-1. **Per-node Elias–Fano byte offsets.** A block directory alone is not enough.
+1. **Per-node Elias–Fano byte offsets.** A block directory alone is not enough. *Replaced by
+   the lines of ADR 0042, which also give a place for each node.*
 2. **Sequential access decodes batches of lists** before the kernel body runs, in the
    edge-map framework (#44); never list by list interleaved with the kernel.
 3. **Budgeted queries decode list prefixes**, not whole lists (#90).
 4. **The format carries an Elias–Fano index of entry offsets**, so that degree is a lookup
-   that does not touch the data (#30).
+   that does not touch the data (#30). *Replaced by the lines of ADR 0042, which keep this
+   property.*
 5. **A raw CSR is an in-RAM decode cache, a planner tier (#45)**, built only by the rule
    in "Result of #118", with its break-even. Amended by the review of 2026-12 (ADR 0031):
    the break-even is not computed from time constants. Until #424 (planner v2) takes it
@@ -144,7 +148,7 @@ arithmetic on measured values (decode time ÷ per-operation difference; not meas
 sessions): on Friendster about 6 BFS runs at 16 threads, 900–970 shortest-path queries
 (from mean latencies) or 8.2–8.7 M neighbour lookups; on orkut about 7 BFS runs, about 280
 shortest-path queries or 0.85 M neighbour lookups. Never build it for PageRank, WCC,
-k-core, triangles or Leiden. When the raw arrays do not fit and the compressed store does,
+k-core, triangles or Leiden (from these four social graphs alone; ADR 0042). When the raw arrays do not fit and the compressed store does,
 stay compressed; when neither fits, stream (#46).
 
 **Against "What would change our mind".** PageRank and Leiden: not triggered — at 16

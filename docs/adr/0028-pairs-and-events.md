@@ -59,14 +59,16 @@ Adopted with it, from `docs/research/sota-dynamic.md` § 0.3–0.4 (reservations
 segments themselves are not built, #111 builds them):
 
 - **A1.** Flag bit 0 of the adjacency index, `sparse`, is reserved for segments
-  (`eg-adjacency.md` § 3).
+  (`eg-adjacency.md` § 3). In version 2 of the index the lines cover only the nodes that have
+  a list (ADR 0042).
 - **Index flag bit 1, `events`** (added by the review of this decision): the section's
   presence is part of the index, so a lost `.events` section is an error rather than
   another valid graph, and the bit is the must-understand signal — revision-1 readers
   refuse every flag. With it, cross-section checks (`eg-adjacency.md` § 5): out and in
   both have `.events` or neither, with equal `events`; names and kind 5 agree; per-event
   columns have `events` rows.
-- **A2.** Blocks are the unit of I/O and of encoding; the order of result-bearing
+- **A2.** Blocks are the unit of I/O and of encoding (none in version 2 of the index,
+  ADR 0042); the order of result-bearing
   reductions is fixed by reduction blocks of node ranges that are a function of the
   graph — never of the file's blocks, the scan's chunk size, the thread count, the budget
   or the storage format (#44, #47; `eg-adjacency.md` § 4). Revision 1 said blocks "make the chunking of
