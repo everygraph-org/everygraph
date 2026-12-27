@@ -27,7 +27,6 @@ export interface Frame {
   /** Pixels of the screen in one of CSS. */
   readonly ratio: number;
   /** What the file has at its least zoom stays at every lesser one. */
-  readonly minZoom: number;
   readonly colours: Colours;
   readonly pointer: Entity | null;
   /** The discs of regions and the lines at half the size. */
@@ -205,14 +204,14 @@ export class Renderer {
   }
 
   /** Makes a program the current one, with the view and the colours, of which it takes what it has. */
-  #use({ program, at }: Program, { camera, size, colours, minZoom }: Frame, ratio: number): void {
+  #use({ program, at }: Program, { camera, size, colours }: Frame, ratio: number): void {
     const gl = this.#gl;
     const [x, y] = [Math.fround(camera.x), Math.fround(camera.y)];
     gl.useProgram(program);
     gl.uniform2f(at("u_high"), x, y);
     gl.uniform2f(at("u_low"), camera.x - x, camera.y - y);
     gl.uniform1f(at("u_scale"), scaleOf(camera.zoom));
-    gl.uniform1f(at("u_zoom"), Math.max(camera.zoom, minZoom));
+    gl.uniform1f(at("u_zoom"), zoomIn(camera));
     gl.uniform2f(at("u_half"), size.width / 2, size.height / 2);
     gl.uniform1f(at("u_ratio"), ratio);
     gl.uniform3fv(at("u_colours"), colours.regions.flat());

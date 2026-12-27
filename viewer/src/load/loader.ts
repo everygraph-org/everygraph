@@ -9,8 +9,8 @@ import { toMap, type Camera, type Size } from "../view/view.ts";
 export type Place = readonly [z: number, x: number, y: number];
 
 /** The tiles of a view: those of the nearest whole zoom that it meets, the one in the middle first. */
-export function tilesOf(camera: Camera, size: Size, { minZoom, maxZoom }: { minZoom: number; maxZoom: number }): Place[] {
-  const z = Math.min(Math.max(Math.round(camera.zoom), minZoom), maxZoom);
+export function tilesOf(camera: Camera, size: Size, { maxZoom }: { maxZoom: number }): Place[] {
+  const z = Math.min(Math.max(Math.round(camera.zoom), 0), maxZoom);
   const n = 2 ** z;
   const [left, top] = toMap(camera, size, 0, 0);
   const [right, bottom] = toMap(camera, size, size.width, size.height);
@@ -37,7 +37,7 @@ export interface Held {
 interface Asked {
   readonly place: Place;
   readonly stop: AbortController;
-  tile?: Tile | null;
+  tile?: Tile;
   failure?: unknown;
 }
 
@@ -109,17 +109,17 @@ export class Loader {
   }
 
   /**
-   * The tile, or where the map has none, the nearest one above it: the view is then inside the
-   * region that covers that one (docs/spec/egmap.md § 3.5).
+   * The tile, or where the map has none, the nearest one above it, which has all that would be
+   * in it (docs/spec/egmap.md § 3.5).
    */
-  async #nearest([z, x, y]: Place, signal: AbortSignal): Promise<Tile | null> {
-    for (let up = 0; z - up >= this.#source.about.minZoom; up++) {
+  async #nearest([z, x, y]: Place, signal: AbortSignal): Promise<Tile> {
+    for (let up = 0; up <= z; up++) {
       const above: Place = [z - up, x >>> up, y >>> up];
       const tile = this.#kept.get(nameOf(above)) ?? (await this.#source.tile(...above, signal));
       signal.throwIfAborted();
       if (tile !== null) return this.#keep(nameOf(above), tile);
     }
-    return null;
+    throw new Error("the map has no tile of zoom 0");
   }
 
   /** The nearest tile above one, of those that are kept. */
@@ -139,7 +139,7 @@ export class Loader {
     for (const [oldest, old] of this.#kept) {
       if (this.#keptBytes <= this.#keepBytes) break;
       // The top one is above every other, so something always stands in.
-      if (old.z === this.#source.about.minZoom) continue;
+      if (old.z === 0) continue;
       this.#kept.delete(oldest);
       this.#keptBytes -= bytesOf(old);
     }

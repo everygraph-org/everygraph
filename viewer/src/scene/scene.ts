@@ -6,7 +6,7 @@
 import type { Metadata } from "../format/metadata.ts";
 import { NEVER, type Tile } from "../format/tile.ts";
 import { ABOVE, type End, type Line } from "../links/line.ts";
-import { size, type Disc, type Entity } from "../view/view.ts";
+import { quarterOfSize, type Disc, type Entity } from "../view/view.ts";
 import { written } from "../words.ts";
 import { Tree } from "./tree.ts";
 
@@ -16,8 +16,6 @@ export interface MapFigures {
   readonly metadata: Pick<Metadata, "zoom" | "source">;
 }
 
-/** The place of the grey one after the five colours of regions (`--d1` to `--d5`, `--d10`). */
-export const GREY = 5;
 /** Looks of a region's disc. */
 export const DASHED = 1;
 export const HATCHED = 2;
@@ -52,19 +50,14 @@ export interface LabelLine {
   readonly on: number;
 }
 
-/** The first quarter of a zoom at which a tile has something of a label: tiles still count whole zooms. */
-const quarters = (zoom: number): number => (zoom === NEVER ? NEVER : 4 * zoom);
-/** The quarter from which a region is too large for a label: the tile of that whole zoom has none, from half a zoom before. */
-const tooLarge = (r: number, px: number): number => quarters(size(r, px)) - 2;
-
-/** Its zooms are in quarters, but for the last one. */
+/** When it changes is in quarters of a zoom, but for the last one. */
 export interface Label extends Entity, Disc {
   readonly lines: readonly LabelLine[];
   /** The number of nodes of a region, written out. */
   readonly count: string | null;
-  /** From this zoom a region's label is at the top of its disc. */
+  /** From this quarter a region's label is at the top of its disc. */
   readonly top: number;
-  /** From this zoom on it is not there. */
+  /** From this quarter on it is not there. */
   readonly off: number;
   /** Up to this zoom its disc is hatched. */
   readonly hatched: number;
@@ -101,10 +94,9 @@ interface Region extends Disc {
   readonly zmin: number;
 }
 
-/** What is seen in a region: from which zoom anything, from which its nodes, and which these are. */
+/** What is seen in a region: from which zoom, and which nodes these are. */
 interface Contents {
-  any: number;
-  nodes: number;
+  from: number;
   holdsNodes: boolean;
   /** Whether a node in it has an edge. */
   hasEdges: boolean;
@@ -127,38 +119,34 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly
     return rowOf.get(region) ?? tree?.around(x, y) ?? -1;
   });
   const contents = contentsOf(regions, parents, nodes, homes);
-  const isGrey: boolean[] = [];
-  for (const [i, { kind }] of regions.entries()) {
-    isGrey.push([AGGREGATE, OTHER, UNGROUPED].includes(kind) || isGrey[parents[i]!] === true);
-  }
 
   const discs = emptyDiscs(regions.length);
   const labels: Label[] = [];
   const said = linesOf(tiles);
   for (const [i, region] of regions.entries()) {
     const { tile, row, id, x, y, r, kind, depth, zmin } = region;
-    const { any, nodes, holdsNodes, hasEdges } = contents[i]!;
+    const { from, holdsNodes, hasEdges } = contents[i]!;
     const isAll = region.nodes === BigInt(map.nodes);
     // A ring around one node, or around everything, says nothing once that is there.
-    const isBare = region.nodes === 1n || isAll;
-    const gone = isAll ? any : isBare || kind === SUBCOMMUNITY ? nodes : NEVER;
+    const isBare = region.nodes === 1n;
+    const gone = isAll ? from : isBare || kind === SUBCOMMUNITY ? tile.regions.zNodes[row]! : NEVER;
     const isHatched = kind === AGGREGATE || kind === OTHER || kind === UNGROUPED;
     const outline = isHatched ? OUTLINE.thin : depth === 1 ? OUTLINE.top : holdsNodes ? OUTLINE.leaf : OUTLINE.below;
     // Nodes without an edge stay on their hatched area; anything else opens.
-    const open = isHatched && holdsNodes && !hasEdges ? NEVER : any;
+    const open = isHatched && holdsNodes && !hasEdges ? NEVER : from;
     discs.id[i] = id;
     discs.place.set([x, y, r], 3 * i);
     discs.zooms.set([zmin, open, gone], 4 * i);
     discs.look.set([
-      isGrey[i] ? GREY : tile.regions.colour[row]!,
+      tile.regions.colour[row]!,
       (kind === SUBCOMMUNITY ? DASHED : 0) | (isHatched ? HATCHED : 0), depth, outline,
     ], 4 * i);
     const lines = said.get(id);
     if (lines === undefined) continue;
     labels.push({
-      kind: "region", id, x, y, r, lines, count: written(region.nodes), top: quarters(tile.regions.zTop[row]!),
-      // The name of a subdivision without its outline would stand among its nodes and say nothing.
-      off: Math.min(tooLarge(r, map.metadata.zoom.label_off_px), quarters(gone)), hatched: isHatched ? open : 0,
+      kind: "region", id, x, y, r, lines, count: written(region.nodes), top: tile.regions.zTop[row]!,
+      // The name of a region without its outline would stand among its nodes and say nothing.
+      off: Math.min(quarterOfSize(r, map.metadata.zoom.label_off_px), 4 * gone), hatched: isHatched ? open : 0,
     });
   }
 
@@ -171,12 +159,12 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly
   for (const [at, i] of order.entries()) {
     const { tile, row } = nodes[i]!;
     const from = tile.nodes;
-    const [id, x, y, r, zmin, on] = [from.id[row]!, from.x[row]!, from.y[row]!, from.r[row]!, from.zmin[row]!, quarters(from.zOn[row]!)];
+    const [id, x, y, r, zmin, on] = [from.id[row]!, from.x[row]!, from.y[row]!, from.r[row]!, from.zmin[row]!, from.zOn[row]!];
     const home = homes[i]!;
     dots.id[at] = id;
     dots.place.set([x, y, r], 3 * at);
     dots.zooms.set([zmin, NEVER, NEVER], 4 * at);
-    dots.look.set([isGrey[home] ? GREY : from.colour[row]!, 0, regions[home]?.depth ?? 1, 0], 4 * at);
+    dots.look.set([from.colour[row]!, 0, regions[home]?.depth ?? 1, 0], 4 * at);
     if (at < mostNodes && on !== NEVER) {
       labels.push({
         kind: "node", id, x, y, r, lines: [{ text: short(tile.strings[from.name[row]!]!), on }], count: null,
@@ -226,21 +214,20 @@ function contentsOf(
   regions: readonly Region[], parents: readonly number[], nodes: readonly { tile: Tile; row: number }[],
   homes: readonly number[],
 ): Contents[] {
-  const all = regions.map((): Contents => ({ any: NEVER, nodes: NEVER, holdsNodes: false, hasEdges: false }));
+  const all = regions.map((): Contents => ({ from: NEVER, holdsNodes: false, hasEdges: false }));
   for (const [i, { tile, row }] of nodes.entries()) {
     const zmin = tile.nodes.zmin[row]!;
     const home = all[homes[i]!];
     if (home !== undefined) home.holdsNodes = true;
     for (let at = homes[i]!; at >= 0; at = parents[at]!) {
       const it = all[at]!;
-      it.any = Math.min(it.any, zmin);
-      it.nodes = Math.min(it.nodes, zmin);
+      it.from = Math.min(it.from, zmin);
       it.hasEdges ||= tile.nodes.degree[row]! > 0n;
     }
   }
   for (const [i, { zmin }] of regions.entries()) {
     const parent = all[parents[i]!];
-    if (parent !== undefined) parent.any = Math.min(parent.any, zmin);
+    if (parent !== undefined) parent.from = Math.min(parent.from, zmin);
   }
   return all;
 }
@@ -254,7 +241,7 @@ function linesOf(tiles: readonly Tile[]): Map<number, LabelLine[]> {
     for (const [i, row] of lines.region.entries()) {
       const id = regions.id[row]!;
       if (!here.has(id)) here.set(id, []);
-      here.get(id)!.push({ text: strings[lines.text[i]!]!, on: quarters(lines.zOn[i]!) });
+      here.get(id)!.push({ text: strings[lines.text[i]!]!, on: lines.zOn[i]! });
     }
     for (const [id, said] of here) if (said.length > (all.get(id)?.length ?? 0)) all.set(id, said);
   }

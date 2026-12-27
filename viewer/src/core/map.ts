@@ -72,7 +72,7 @@ const ASK_MS = 120;
 const REST_MS = 150;
 /** Pixels around the whole map: a name hangs below its node. */
 const MARGIN = 32;
-/** How much closer than the deepest tiles one may go. */
+/** How much closer than the deepest tiles one may go (docs/spec/egmap.md § 3.1). */
 const CLOSER = 4;
 
 /** Draws a map in an element until it is stopped; null when the browser has no WebGL 2. */
@@ -84,11 +84,10 @@ export async function showMap(place: HTMLElement, source: Source, options: MapOp
   }) as [HTMLCanvasElement, HTMLCanvasElement];
   const renderer = Renderer.on(canvases[0]);
   if (renderer === null) return null;
-  // The first view has what the top tile has; a map without one is all of its square.
-  const { about } = source;
-  const top = about.minZoom === 0 ? await source.tile(0, 0, 0) : null;
-  const scene = sceneOf(top === null ? [] : [top], about, [], Infinity);
-  const map = new DrawnMap(place, canvases, renderer, source, homeDiscs(scene, about.minZoom), options);
+  // The first view has what the top tile has.
+  const top = await source.tile(0, 0, 0);
+  const scene = sceneOf(top === null ? [] : [top], source.about, [], Infinity);
+  const map = new DrawnMap(place, canvases, renderer, source, homeDiscs(scene), options);
   return { map, stop: () => map.stop() };
 }
 
@@ -96,9 +95,9 @@ const isSame = (a: Camera, b: Camera): boolean => a.x === b.x && a.y === b.y && 
 
 const discAt = ({ place }: Discs, i: number) => ({ x: place[3 * i]!, y: place[3 * i + 1]!, r: place[3 * i + 2]! });
 
-/** The discs that the least zoom shows. */
-function homeDiscs({ regions, nodes }: Scene, minZoom: number) {
-  const isThere = ({ zooms }: Discs, i: number): boolean => zooms[4 * i]! <= minZoom && zooms[4 * i + 2]! > minZoom;
+/** The discs that zoom 0 shows; of a map without any, its square. */
+function homeDiscs({ regions, nodes }: Scene) {
+  const isThere = ({ zooms }: Discs, i: number): boolean => zooms[4 * i] === 0 && zooms[4 * i + 2]! > 0;
   const discs = [regions, nodes].flatMap((list) =>
     Array.from({ length: list.count }, (_, i) => i).filter((i) => isThere(list, i)).map((i) => discAt(list, i)));
   return discs.length > 0 ? discs : [{ x: 0.5, y: 0.5, r: 0.5 }];
@@ -185,9 +184,7 @@ class DrawnMap implements MapHandle {
   }
   get home(): Camera {
     const { width, height } = this.#size;
-    const { zoom, ...at } = fit(this.#homeDiscs, this.#size, Math.min(MARGIN, width / 8, height / 8));
-    // A map that starts deep is not seen whole: from far its tiles are too many.
-    return { ...at, zoom: Math.max(zoom, this.source.about.minZoom - 1) };
+    return fit(this.#homeDiscs, this.#size, Math.min(MARGIN, width / 8, height / 8));
   }
   get isSoftware(): boolean {
     return this.#renderer.isSoftware;
@@ -250,7 +247,7 @@ class DrawnMap implements MapHandle {
 
   get limits(): Limits {
     const { zoom } = this.home;
-    return { least: zoom, most: Math.max(this.source.about.maxZoom, zoom) + CLOSER };
+    return { least: zoom, most: Math.max(this.source.about.maxZoom + CLOSER, zoom) };
   }
 
   #measure(): Size {
@@ -336,7 +333,7 @@ class DrawnMap implements MapHandle {
 
   #theFrame(isCoarse: boolean): Frame {
     return {
-      camera: this.#state.camera, size: this.#size, ratio: window.devicePixelRatio, minZoom: this.source.about.minZoom,
+      camera: this.#state.camera, size: this.#size, ratio: window.devicePixelRatio,
       colours: this.#colours, pointer: this.#state.pointer, isCoarse,
     };
   }
@@ -344,7 +341,7 @@ class DrawnMap implements MapHandle {
   #see(): Shown {
     const { regions, nodes } = this.#theScene();
     const { camera } = this.#state;
-    const [k, zoom] = [scaleOf(camera.zoom), Math.max(camera.zoom, this.source.about.minZoom)];
+    const [k, zoom] = [scaleOf(camera.zoom), zoomIn(camera)];
     const { width, height } = this.#size;
     const seen = (discs: Discs, kind: Entity["kind"], from: number, to: number): Place[] => {
       const places: Place[] = [];
@@ -394,7 +391,8 @@ function lookOf(place: HTMLElement): { colours: Colours; style: LabelStyle; dura
     },
     style: {
       canvas: token("--map-bg"), ink: token("--map-ink"), soft: token("--ink-2"),
-      name: `${token("--weight-semibold")} ${px} ${token("--font-sans")}`, figure: `${px} ${token("--font-mono")}`,
+      name: `${token("--weight-semibold")} ${px} ${token("--font-sans")}`, node: `${px} ${token("--font-sans")}`,
+      figure: `${px} ${token("--font-mono")}`,
     },
     duration: ms("--dur-slow"), labelMs: ms("--dur-base"),
   };

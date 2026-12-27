@@ -3,15 +3,16 @@
 // § 3.4), so nothing is moved or left out here.
 
 import type { Label } from "../scene/scene.ts";
-import { fade, NODE_PX, quarterOf, scaleOf, toScreen, type Camera, type Size } from "../view/view.ts";
+import { fade, NODE_PX, quarterOf, scaleOf, toScreen, zoomIn, type Camera, type Size } from "../view/view.ts";
 
 export interface LabelStyle {
   readonly canvas: string;
   readonly ink: string;
   /** For what is beside a name: a count, the name of a node. */
   readonly soft: string;
-  /** The fonts, as CSS writes them. */
+  /** The fonts, as CSS writes them: of a region's name, of a node's, of figures. */
   readonly name: string;
+  readonly node: string;
   readonly figure: string;
 }
 
@@ -30,6 +31,9 @@ export interface LabelPlace {
 const LINE_PX = 14;
 /** From the highest point of a region to its label. */
 const TOP_PX = 6;
+
+/** Whether a text is a number, an address or the like. The writer gave these their room (§ 3.4). */
+const isFigure = (text: string): boolean => /[0-9]/.test(text) && !text.includes(" ");
 
 const widths = new Map<string, number>();
 function widthOf(on: CanvasRenderingContext2D, font: string, text: string): number {
@@ -77,16 +81,20 @@ export class Labels {
   /** Draws those in the view at a time, and says where they are. A change takes `ms`. */
   draw(
     labels: readonly Label[], style: LabelStyle, now: number, ms: number,
-    { camera, size, ratio, minZoom }: { camera: Camera; size: Size; ratio: number; minZoom: number },
+    { camera, size, ratio }: { camera: Camera; size: Size; ratio: number },
   ): LabelPlace[] {
     const on = this.#on;
     const [width, height] = [Math.round(size.width * ratio), Math.round(size.height * ratio)];
     if (on.canvas.width !== width || on.canvas.height !== height) Object.assign(on.canvas, { width, height });
     on.setTransform(ratio, 0, 0, ratio, 0, 0);
     on.clearRect(0, 0, size.width, size.height);
-    Object.assign(on, { textAlign: "center", textBaseline: "alphabetic", lineJoin: "round" });
+    Object.assign(on, {
+      textAlign: "center", textBaseline: "alphabetic", lineJoin: "round",
+      // The widths that the writer counted: no advance rounded to a pixel, no kerning (§ 3.4).
+      textRendering: "geometricPrecision", fontKerning: "none",
+    });
 
-    const zoom = Math.max(camera.zoom, minZoom);
+    const zoom = zoomIn(camera);
     this.#change(labels, quarterOf(zoom), now, ms);
     const drawn: LabelPlace[] = [];
     for (const { label, lines, isTop, part } of this.#forms.values()) {
@@ -95,8 +103,8 @@ export class Labels {
       const [x, y] = toScreen(camera, size, label.x, label.y);
       const r = label.r * scaleOf(camera.zoom);
       const isNode = kind === "node";
-      const rows = label.lines.slice(0, lines).map(({ text }) => (isNode
-        ? { text, font: style.figure, colour: style.soft } : { text, font: style.name, colour: style.ink }));
+      const [font, colour] = isNode ? [style.node, style.soft] : [style.name, style.ink];
+      const rows = label.lines.slice(0, lines).map(({ text }) => ({ text, font: isFigure(text) ? style.figure : font, colour }));
       if (count !== null) rows.push({ text: count, font: style.figure, colour: style.soft });
       const tall = rows.length * LINE_PX;
       const top = isNode ? y + Math.min(r, NODE_PX) : isTop ? y - r + TOP_PX : y - tall / 2;
