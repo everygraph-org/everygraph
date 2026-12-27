@@ -548,7 +548,10 @@ impl Metadata {
         let zoom = m.object("zoom")?;
         let undrawn_nodes = m.count("undrawn_nodes")?;
         if undrawn_nodes > info.nodes || (summary && undrawn_nodes < info.nodes) {
-            return Err(m.bad("undrawn_nodes", "at most the nodes, or all in a summary map"));
+            return Err(m.bad(
+                "undrawn_nodes",
+                "at most the nodes, or all in a summary map",
+            ));
         }
         let measures = parse_measures(&m, summary)?;
         let blank = Level {

@@ -23,7 +23,11 @@ fn fixture(name: &str) -> Vec<u8> {
 fn every_fixture_opens_and_passes_the_whole_file_check() {
     for (name, file) in fixtures() {
         let report = verify(file).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!((report.popping, report.inconsistent), (0, 0), "{name}");
+        assert_eq!(
+            (report.census.popping, report.census.inconsistent),
+            (0, 0),
+            "{name}"
+        );
     }
 }
 
@@ -47,7 +51,7 @@ fn every_map_that_breaks_a_rule_is_refused_by_its_name() {
 
 #[test]
 fn the_metadata_reads_back_as_it_was_written() {
-    let mut viewed = pyramid(2, 3);
+    let mut viewed = pyramid(2);
     choose(&mut viewed);
     add_layers(&mut viewed);
     viewed.metadata.source.seed = i128::from(i64::MIN);

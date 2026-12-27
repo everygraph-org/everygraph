@@ -550,8 +550,8 @@ region.
 covers it, or 0 when none does, and holds it, with the lines of its label. It is the "where
 you are" of the approved viewer (`design/preview/style/viewer.html`) when nothing in the view
 is drawn, and the tile's entities lie under it. A tile that would hold this region alone is
-written only where the region, or the lines of its label, are not those of the tile one zoom
-up (at zoom 0: always). So a viewer that finds no tile takes the covering region of the
+written only where the tile one zoom up has another covering region, or fewer lines of this
+one (at zoom 0: always). So a viewer that finds no tile takes the covering region of the
 nearest ancestor tile, with its label, which goes off when the region's radius says so.
 
 **The bound.** No tile that keeps these rules, with the thresholds of § 3.1, passes the cap.
@@ -573,9 +573,9 @@ the 2^24 of the map at zoom 16.
 |---|---|---|---|
 | entities that hold no other one of the tile: nodes, at the worst, of 2 pixels each | `N(2)` = 5,008 | 35, and a name of 4 + 128 | 836,336 |
 | regions that hold one, and the covering region | the sum of `N(12 · (10/9)^i)` over 135 steps, 1,551, and 1 | 29 | 45,008 |
-| lines of regions, whose radius is from 14 (one line and the count, in the disc) up to 330 | the sum of `N(14 · (10/9)^i)` over 30 steps, 973 regions | 13 a line, and its text: at most 96, and as many bytes as the box has pixels | 125,822 |
+| lines of regions, whose radius is from 14 (one line and the count, in the disc) up to 330 | the sum of `N(14 · (10/9)^i)` over 30 steps, 973 regions | 13 a line, and its text: at most 96, and as many bytes as the box has pixels | 125,823 |
 | the header, those of the blocks, the padding | | | 256 |
-| together | | | 1,007,422 |
+| together | | | 1,007,423 |
 
 The cap is 1,048,576. (A test computes the table from the widths of the columns.) The largest
 tiles of real graphs are far below: 1,827 entities and 42 KB of gzip for a leaf of 118,264
@@ -795,7 +795,7 @@ The rules:
   is 0;
 - the children's `nodes` add up to at most their parent's;
 - a disc has its centre in `[0, 1]²` and a radius above 0 and at most 1. The root's is
-  `(0.5, 0.5, 0.5)`, the largest of the map: nothing draws it, and it gives the root an area
+  `(0.5, 0.5, 0.5)`, the largest in the map's square: nothing draws it, and it gives the root an area
   as every other region has one. In a layout of `nested-discs` each disc is inside its
   parent's (§ 3.5), and in every layout a tile that draws a region has the same disc.
 
@@ -1215,10 +1215,10 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   file before it is read; a compressed item larger than the cap plus 4 KiB is refused
   unread (deflate stores incompressible data at 5 bytes per 65,535). The whole-file check
   reads each array forwards, so it inflates each chunk a bounded number of times whatever
-  the values point at. It keeps dense arrays indexed by region and node id: 96 bytes per
-  region, 36 bytes and a bit per node, and in a map with `matrix.pairs` 128 bytes for each
-  child that one parent may have there, at most 65,535; and ten times the largest chunk, for
-  the arrays that it reads side by side. The validator reserves this through the memory
+  the values point at. It keeps dense arrays indexed by region and node id: 128 bytes per
+  region, 20 bytes and a bit per node, and in a map with `matrix.pairs` 128 bytes for each
+  child that one parent may have there, at most 65,535; and eleven times the largest chunk,
+  for the arrays that it reads side by side. The validator reserves this through the memory
   budget before it reads a tile, so its memory is known from the tables of arrays alone; a
   smaller budget is refused with that size. Beside it, it holds at most 32 MiB: one tile or
   chunk as it decodes, and a leaf directory of each level.
@@ -1263,6 +1263,7 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   | `regions.name.offsets`, `matrix.offsets`, `outer.offsets`, `adjacency.offsets`, two in a row | not decreasing, and at most the count of the array that they point into; a name of at most 1,024 bytes, UTF-8 |
   | `outer.regions` | below `regions`, and of a parent that is around the region of the row |
   | `adjacency.targets`, `adjacency.loops`, `order.map` | below `nodes` |
+  | `regions.main` | below `nodes`, or 4294967295, which ends them |
   | `order.inverse` | below `nodes`, and `order.map` there gives the node back, before it stands for that node |
   | `nodes.graph` | below `source.nodes`; the graph has the last word on whether the node is there |
   | `.node` of a `category` | below the number of its kinds, where the bit of `valid` is set |

@@ -38,7 +38,9 @@ impl<S: ByteSource> MapReader<S> {
             for i in 0..loops {
                 let v = a.get(i)?;
                 if v < least || v >= info.nodes {
-                    return Err(malformed("adjacency.loops does not increase below the nodes"));
+                    return Err(malformed(
+                        "adjacency.loops does not increase below the nodes",
+                    ));
                 }
                 least = v + 1;
             }
@@ -67,7 +69,9 @@ impl<S: ByteSource> MapReader<S> {
             pairs = self.array("adjacency.targets")?.count();
         }
         if u128::from(pairs) + 2 * u128::from(loops) != 2 * u128::from(info.edges) {
-            return Err(malformed("the links and the loops are not the pairs of the map"));
+            return Err(malformed(
+                "the links and the loops are not the pairs of the map",
+            ));
         }
         self.check_amounts()
     }
@@ -177,9 +181,9 @@ impl<S: ByteSource> MapReader<S> {
             // The region around the row's at the depth of `g`, above the row's own depth.
             let up = way.len().checked_sub(usize::from(other.depth));
             let sibling = up.filter(|&up| up > 0).and_then(|up| way.get(up));
-            sibling.is_some_and(|&s| {
-                u64::from(s) != g && regions[usize_of(s)].parent == other.parent
-            }) && prev.is_none_or(|q| q < g)
+            sibling
+                .is_some_and(|&s| u64::from(s) != g && regions[usize_of(s)].parent == other.parent)
+                && prev.is_none_or(|q| q < g)
         })
     }
 

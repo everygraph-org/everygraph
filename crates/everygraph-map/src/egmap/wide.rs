@@ -86,7 +86,9 @@ impl Wide {
         for (b, word) in raw.as_chunks_mut::<8>().0.iter_mut().zip(self.0) {
             *b = word.to_le_bytes();
         }
-        raw.first_chunk().copied().filter(|b| Self::signed(b) == self)
+        raw.first_chunk()
+            .copied()
+            .filter(|b| Self::signed(b) == self)
     }
 
     /// The decimal string `text` (§ 2.2) as the bytes of [`bytes`](Self::bytes): no leading
@@ -102,7 +104,11 @@ impl Wide {
             v.ten_times().plus(Self([u64::from(b - b'0'), 0, 0, 0, 0]))
         });
         let negative = digits.len() < text.len();
-        let value = if negative { Self::default().minus(size) } else { size };
+        let value = if negative {
+            Self::default().minus(size)
+        } else {
+            size
+        };
         value.bytes()
     }
 
@@ -236,7 +242,17 @@ mod tests {
         assert_eq!(Wide::parse(past), None);
         assert_eq!(Wide::parse(&format!("-{past}")), Some(least));
         assert_eq!(Wide::parse(&format!("-{}9", &past[..76])), None);
-        for not in ["", "-", "-0", "00", "01", "+1", "1.0", " 1", &"9".repeat(78)] {
+        for not in [
+            "",
+            "-",
+            "-0",
+            "00",
+            "01",
+            "+1",
+            "1.0",
+            " 1",
+            &"9".repeat(78),
+        ] {
             assert_eq!(Wide::parse(not), None, "{not:?}");
         }
     }

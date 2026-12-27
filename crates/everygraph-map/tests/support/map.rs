@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Whole maps: a pyramid placed by § 3 (every entity in every tile its disc meets and
-//! does not cover, from its `zmin` on) with the arrays of § 5, each computed from the
-//! graph by its definition.
+//! Whole maps: the tiles of a tree ([`Tree::tiles`]) with the arrays of § 5, each computed
+//! from the graph by its definition.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -10,13 +9,15 @@ use std::ops::Add;
 
 use everygraph_core::{ByteSink, Memory, MemorySource};
 use everygraph_map::egmap::{
-    Amount, Anchor, EgmapError, Element, KnownLayer, Label, Layer, LayerType, LayoutKind, Level,
-    MapInfo, MapWriter, Measure, MeasureKind, Metadata, Node, Origin, Region, RegionKind, Source,
-    Step, Tile, TimeUnit, Values, Window, tile_id, tile_of_id,
+    Amount, EgmapError, Element, Extent, KnownLayer, Layer, LayerType, LayoutKind, Level, MapInfo,
+    MapWriter, Measure, MeasureKind, Metadata, Origin, RegionKind, Source, Step, Tile, TimeUnit,
+    Values, Window, tile_id, tile_of_id,
 };
 use everygraph_oracle::rng::SplitMix64;
 
-use super::{RULE, between, covers, meets, node_zmin, region_zmin, size, sort_strings};
+use super::labels::key;
+use super::tree::{ROOT, Tree};
+use super::{Disc, RULE, sort_strings};
 
 /// The values of one array.
 #[derive(Clone, Debug, PartialEq)]
@@ -174,13 +175,14 @@ impl Map {
 }
 
 /// The metadata of a map of a whole undirected graph of `nodes` nodes and `edges`
-/// edges, which counts pairs alone.
+/// edges, which counts pairs alone and draws no node.
 pub fn metadata(nodes: u64, edges: u64) -> Metadata {
     Metadata {
         name: "test \"graph\"\n".into(),
         description: "a pyramid of nested discs".into(),
         attribution: "tests/support".into(),
         zoom: RULE,
+        undrawn_nodes: nodes,
         source: Source {
             graph: Some([0xA7; 32]),
             nodes,
@@ -196,10 +198,7 @@ pub fn metadata(nodes: u64, edges: u64) -> Metadata {
             engine: "everygraph 0.0.0".into(),
             seed: 0,
         },
-        measures: vec![Measure {
-            name: "m1".into(),
-            kind: MeasureKind::Pairs,
-        }],
+        measures: vec![measure("m1", MeasureKind::Pairs)],
         levels: vec![
             Level {
                 modularity: Some(0.71),
@@ -216,8 +215,25 @@ pub fn metadata(nodes: u64, edges: u64) -> Metadata {
     }
 }
 
+/// A measure of a map without a link.
+pub fn measure(name: &str, kind: MeasureKind) -> Measure {
+    Measure {
+        name: name.into(),
+        kind,
+        between_regions: None,
+        between_nodes: None,
+    }
+}
+
+/// What a place without a main member has.
+const NONE: u32 = u32::MAX;
+
+/// A disc that no zoom of a map draws.
+pub const TINY: Disc = (0.5, 0.5, 1.0 / (1 << 30) as f32);
+
 /// A map without tiles or edges whose regions are `rows`: the parent, the kind and the
-/// nodes of each, the root first. The nodes are in map order.
+/// nodes of each, the root first. The nodes are in map order, and all is too small to be
+/// drawn.
 pub fn bare(rows: &[(u32, RegionKind, u64)]) -> Map {
     let nodes = rows[0].2;
     let mut map = Map {
@@ -232,10 +248,8 @@ pub fn bare(rows: &[(u32, RegionKind, u64)]) -> Map {
         arrays: BTreeMap::new(),
     };
     let merged = |k| u32::from(matches!(k, RegionKind::Aggregate | RegionKind::Other)) * 3;
-    map.set(
-        "regions.parent",
-        rows.iter().map(|r| r.0).collect::<Vec<_>>(),
-    );
+    let u32s = |f: &dyn Fn(&(u32, RegionKind, u64)) -> u32| rows.iter().map(f).collect::<Vec<_>>();
+    map.set("regions.parent", u32s(&|r| r.0));
     map.set(
         "regions.kind",
         rows.iter().map(|r| r.1.code()).collect::<Vec<_>>(),
@@ -244,21 +258,44 @@ pub fn bare(rows: &[(u32, RegionKind, u64)]) -> Map {
         "regions.nodes",
         rows.iter().map(|r| r.2).collect::<Vec<_>>(),
     );
-    map.set(
-        "regions.merged",
-        rows.iter().map(|r| merged(r.1)).collect::<Vec<_>>(),
-    );
+    map.set("regions.merged", u32s(&|r| merged(r.1)));
     map.set("regions.partner", vec![0_u32; rows.len()]);
+    let mut discs = vec![TINY; rows.len()];
+    discs[0] = ROOT;
+    set_discs(&mut map, &discs);
     if nodes > 0 {
         map.set("regions.first", firsts(rows));
+        map.set("regions.main", vec![NONE; 3 * rows.len()]);
         let order: Vec<u32> = (0..nodes as u32).collect();
         map.set("order.map", order.clone());
         map.set("order.inverse", order);
+        map.set("positions", vec![0.5_f32; 2 * nodes as usize]);
+        map.set("adjacency.offsets", vec![0_u64; nodes as usize + 1]);
+        map.set("adjacency.targets", Vec::<u32>::new());
+        for (rows_of, ids) in [("matrix", "pairs"), ("outer", "regions")] {
+            map.set(&format!("{rows_of}.offsets"), vec![0_u64; rows.len() + 1]);
+            map.set(&format!("{rows_of}.{ids}"), Vec::<u32>::new());
+        }
     }
-    for array in ["internal", "external"] {
-        map.set(&format!("measures.m1.{array}"), vec![0_u64; rows.len()]);
-    }
+    count_nothing(&mut map, "m1");
     map
+}
+
+pub fn set_discs(map: &mut Map, discs: &[Disc]) {
+    let values = discs.iter().flat_map(|d| [d.0, d.1, d.2]);
+    map.set("regions.disc", values.collect::<Vec<_>>());
+}
+
+/// The arrays of the measure `name` of counts, in an undirected map without a link.
+fn count_nothing(map: &mut Map, name: &str) {
+    let regions = map.info.regions as usize;
+    let rows = map.info.nodes > 0;
+    for (array, count) in [("internal", regions), ("external", regions)]
+        .into_iter()
+        .chain([("matrix", 0), ("outer", 0)].into_iter().filter(|_| rows))
+    {
+        map.set(&format!("measures.{name}.{array}"), vec![0_u64; count]);
+    }
 }
 
 /// The first map position of each region (§ 5.5).
@@ -287,227 +324,98 @@ pub fn empty_tiles(count: u64) -> Map {
     map
 }
 
-/// A map without tiles whose region tree is a chain of `depth` super regions.
-pub fn chain(depth: u32) -> Map {
-    let mut rows = vec![(0, RegionKind::Root, 1)];
-    rows.extend((0..depth).map(|p| (p, RegionKind::Super, 1)));
-    bare(&rows)
+/// A map of one node in a chain of `depth` regions, each the only child of the one above and
+/// with 63/64 of its radius: most of them fill the one drawn around them.
+pub fn chain(depth: usize) -> Map {
+    let disc = |i: usize| {
+        let r = (0..i).fold(0.5_f32, |r, _| r * (63.0 / 64.0));
+        (0.5, 0.5, r)
+    };
+    let kind = |i| {
+        if i == 0 {
+            RegionKind::Root
+        } else {
+            RegionKind::Super
+        }
+    };
+    let regions: Vec<_> = (0..=depth)
+        .map(|i| (i.max(1) - 1, kind(i), disc(i)))
+        .collect();
+    let node = (0.5, 0.5, disc(depth).2 / 2.0);
+    let tree = Tree::of(&regions, &[(depth, node, "alone")]);
+    map_of(&tree, &[], Shape::default())
 }
 
-/// What [`pyramid_of`] builds.
+/// The kind of map that [`map_of`] builds of a tree and its pairs, and [`pyramid_of`] of a
+/// random one.
 #[derive(Clone, Copy, Debug)]
 pub struct Shape {
     pub seed: u64,
-    pub zmax: u8,
     pub directed: bool,
     /// Regions of a grouping by a column with nulls, not communities; one of them holds
     /// two nodes outside its children.
     pub groups: bool,
     /// Discs inside one another; else at coordinates of their own.
     pub nested: bool,
+    /// The measures, by their places in [`measures`], the main one first.
+    pub measures: &'static [usize],
+    /// The name of a region by its id and its kind, when a user names them.
+    pub names: Option<fn(usize, RegionKind) -> String>,
 }
 
-/// The pyramid of an undirected graph under its communities.
-pub fn pyramid(seed: u64, zmax: u8) -> Map {
+impl Default for Shape {
+    fn default() -> Self {
+        Self {
+            seed: 0,
+            directed: false,
+            groups: false,
+            nested: true,
+            measures: &[1],
+            names: None,
+        }
+    }
+}
+
+/// The pyramid of an undirected graph under its communities, with every measure.
+pub fn pyramid(seed: u64) -> Map {
     pyramid_of(Shape {
         seed,
-        zmax,
-        directed: false,
-        groups: false,
-        nested: true,
+        measures: &[0, 1, 2, 3, 4],
+        ..Shape::default()
     })
 }
 
-#[derive(Clone, Copy)]
-struct Disc {
-    parent: usize,
-    x: f32,
-    y: f32,
-    r: f32,
-    depth: u8,
-}
-
-/// A disc inside `(px, py, pr)` with radius `pr · f`, `f` in `[lo, hi)`: its centre is
-/// at most `0.99 (pr − r)` from the parent's, so containment (§ 3.5) holds after
-/// rounding.
-fn child(rng: &mut SplitMix64, px: f32, py: f32, pr: f32, lo: f32, hi: f32) -> (f32, f32, f32) {
-    let r = pr * between(rng, lo, hi);
-    let room = (pr - r) * 0.7;
-    (
-        px + between(rng, -room, room),
-        py + between(rng, -room, room),
-        r,
-    )
-}
-
-/// A node: its region and its disc.
-#[derive(Clone, Copy)]
-struct Dot {
-    home: usize,
-    x: f32,
-    y: f32,
-    r: f32,
-}
-
 /// A pair of the graph: its ends, the rows behind it, and its sum of a column.
-struct Pair {
-    u: usize,
-    v: usize,
-    events: i64,
-    amount: i64,
+#[derive(Clone, Copy, Debug)]
+pub struct Pair {
+    pub u: usize,
+    pub v: usize,
+    pub events: i64,
+    pub amount: i64,
 }
 
-/// The tree in breadth first order, and which region holds what.
-struct Tree {
-    discs: Vec<Disc>,
-    dots: Vec<Dot>,
+/// The pairs `ends`, each of one row.
+pub fn once(ends: &[(usize, usize)]) -> Vec<Pair> {
+    let pair = |&(u, v): &(usize, usize)| Pair {
+        u,
+        v,
+        events: 1,
+        amount: 1,
+    };
+    ends.iter().map(pair).collect()
 }
 
-impl Tree {
-    /// Whether region `g` holds node `v`.
-    fn holds(&self, g: usize, v: usize) -> bool {
-        let mut t = self.dots[v].home;
-        while t != 0 && t != g {
-            t = self.discs[t].parent;
-        }
-        t == g
-    }
-
-    fn members(&self, g: usize) -> Vec<usize> {
-        (0..self.dots.len()).filter(|&v| self.holds(g, v)).collect()
-    }
-
-    fn children(&self, p: usize) -> Vec<usize> {
-        (1..self.discs.len())
-            .filter(|&c| self.discs[c].parent == p)
-            .collect()
-    }
-
-    fn top(&self, mut g: usize) -> usize {
-        while self.discs[g].depth > 1 {
-            g = self.discs[g].parent;
-        }
-        g
-    }
-
-    /// Renumbers the regions breadth first, children by node count, larger first
-    /// (§ 3.2); gives the new id of each.
-    fn renumber(&mut self) -> Vec<usize> {
-        let mut order = vec![0];
-        let mut k = 0;
-        while k < order.len() {
-            let mut kids = self.children(order[k]);
-            kids.sort_by_key(|&c| (Reverse(self.members(c).len()), c));
-            order.extend(kids);
-            k += 1;
-        }
-        let mut id_of = vec![0; order.len()];
-        for (new, &old) in order.iter().enumerate() {
-            id_of[old] = new;
-        }
-        self.discs = order
-            .iter()
-            .map(|&old| Disc {
-                parent: id_of[self.discs[old].parent],
-                ..self.discs[old]
-            })
-            .collect();
-        for d in &mut self.dots {
-            d.home = id_of[d.home];
-        }
-        id_of
-    }
-}
-
-/// A random map tree (a super level, communities or groups, subcommunities and one
-/// aggregate), its nodes, a random graph on them with loops and repeated edges, and the
-/// tiles of zooms 0 to `zmax` placed by § 3.
+/// The map of a random tree ([`Tree::random`]) and of a random graph on its nodes, with
+/// hubs, loops and repeated edges.
 pub fn pyramid_of(shape: Shape) -> Map {
-    let zmax = shape.zmax;
     let mut rng = SplitMix64::new(shape.seed);
-    let root = Disc {
-        parent: 0,
-        x: 0.5,
-        y: 0.5,
-        r: 0.5,
-        depth: 0,
-    };
-    let mut discs = vec![root];
-    let mut i = 0;
-    // The first region of depth 2 stays a leaf: the aggregate, or the ungrouped nodes.
-    let mut leaf = 0;
-    while i < discs.len() {
-        let d = discs[i];
-        // Without nesting a disc keeps its size and takes any place of the map.
-        let around = if shape.nested { d } else { root };
-        let place = |rng: &mut SplitMix64, lo, hi| {
-            let (x, y, _) = child(rng, around.x, around.y, around.r, 0.0, 1e-6);
-            let (cx, cy, r) = child(rng, d.x, d.y, d.r, lo, hi);
-            if shape.nested { (cx, cy, r) } else { (x, y, r) }
-        };
-        if d.depth == 2 && leaf == 0 {
-            leaf = i;
-        } else if d.depth < 3 {
-            // Siblings do not overlap, as in disc packing (§ 3.5): a few tries each.
-            let mut placed: Vec<(f32, f32, f32)> = Vec::new();
-            for _ in 0..2 + rng.below(3) {
-                for _ in 0..200 {
-                    let (x, y, r) = place(&mut rng, 0.15, 0.4);
-                    let apart = placed.iter().all(|&(a, b, q)| {
-                        let (dx, dy) = (f64::from(x - a), f64::from(y - b));
-                        dx * dx + dy * dy > f64::from(r + q) * f64::from(r + q) * 1.0001
-                    });
-                    if apart {
-                        placed.push((x, y, r));
-                        discs.push(Disc {
-                            parent: i,
-                            x,
-                            y,
-                            r,
-                            depth: d.depth + 1,
-                        });
-                        break;
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-    let mut tree = Tree {
-        discs,
-        dots: Vec::new(),
-    };
-    for g in 1..tree.discs.len() {
-        let d = tree.discs[g];
-        let count = if tree.children(g).is_empty() {
-            1 + rng.below(5)
-        } else {
-            u64::from(shape.groups && d.depth == 2) * 2
-        };
-        for _ in 0..count {
-            let (x, y, r) = child(&mut rng, d.x, d.y, d.r, 0.08, 0.081);
-            tree.dots.push(Dot { home: g, x, y, r });
-        }
-    }
-    // The ids of the graph have nothing to do with the map's order.
-    let n = tree.dots.len();
-    let mix = rng.permutation(n as u32);
-    tree.dots = mix.iter().map(|&v| tree.dots[v as usize]).collect();
-    let leaf = tree.renumber()[leaf];
-    let kinds: Vec<RegionKind> = (0..tree.discs.len())
-        .map(|g| match tree.discs[g].depth {
-            0 => RegionKind::Root,
-            1 => RegionKind::Super,
-            2 if g == leaf && shape.groups => RegionKind::Ungrouped,
-            2 if g == leaf => RegionKind::Aggregate,
-            2 if shape.groups => RegionKind::Group,
-            2 => RegionKind::Community,
-            _ => RegionKind::Subcommunity,
-        })
-        .collect();
+    let tree = Tree::random(&mut rng, shape.groups, shape.nested);
+    let n = tree.nodes.len() as u64;
     let mut found: BTreeMap<(usize, usize), Pair> = BTreeMap::new();
     for _ in 0..n * 3 {
-        let (a, b) = (rng.below(n as u64) as usize, rng.below(n as u64) as usize);
+        // One end has a low id more often: hubs.
+        let below = 1 + rng.below(n);
+        let (a, b) = (rng.below(below) as usize, rng.below(n) as usize);
         let (u, v) = if shape.directed {
             (a, b)
         } else {
@@ -524,12 +432,18 @@ pub fn pyramid_of(shape: Shape) -> Map {
         pair.amount += amount;
     }
     let pairs: Vec<Pair> = found.into_values().collect();
+    map_of(&tree, &pairs, shape)
+}
+
+/// The map of `tree` with `pairs`, each array by its definition.
+pub fn map_of(tree: &Tree, pairs: &[Pair], shape: Shape) -> Map {
+    let n = tree.nodes.len();
+    let regions = 0..tree.regions.len();
     let rows: Vec<(u32, RegionKind, u64)> = tree
-        .discs
+        .regions
         .iter()
-        .zip(&kinds)
         .enumerate()
-        .map(|(g, (d, &k))| (d.parent as u32, k, tree.members(g).len() as u64))
+        .map(|(g, r)| (r.parent as u32, r.kind, tree.members(g).len() as u64))
         .collect();
     let mut map = bare(&rows);
     map.info.edges = pairs.len() as u64;
@@ -538,229 +452,317 @@ pub fn pyramid_of(shape: Shape) -> Map {
     if !shape.nested {
         map.metadata.source.layout = LayoutKind::Coordinates;
     }
-    let mut order: Vec<usize> = Vec::new();
-    lay_out(&tree, 0, &mut order);
+    let discs: Vec<Disc> = tree.regions.iter().map(|g| g.disc).collect();
+    set_discs(&mut map, &discs);
+    let order = tree.order();
     let mut inverse = vec![0_u32; n];
     for (p, &v) in order.iter().enumerate() {
         inverse[v] = p as u32;
     }
-    map.set(
-        "order.map",
-        order.iter().map(|&v| v as u32).collect::<Vec<_>>(),
-    );
-    map.set("order.inverse", inverse);
-    map.set(
-        "positions",
-        tree.dots
-            .iter()
-            .flat_map(|d| [d.x, d.y])
-            .collect::<Vec<_>>(),
-    );
+    let ids: Vec<u32> = order.iter().map(|&v| v as u32).collect();
+    let places = order.iter().map(|&v| tree.nodes[v].disc);
+    let places: Vec<f32> = places.flat_map(|d| [d.0, d.1]).collect();
+    // By map position: the neighbours, each with 1 for a pair that leaves, 2 for one that
+    // enters.
     let mut adjacent: Vec<BTreeMap<u32, u8>> = vec![BTreeMap::new(); n];
-    let mut degree = vec![0_u64; n];
-    for p in &pairs {
-        if p.u == p.v {
-            degree[p.u] += 2;
+    let mut loops: Vec<u32> = Vec::new();
+    for p in pairs {
+        let (u, v) = (inverse[p.u], inverse[p.v]);
+        if u == v {
+            loops.push(u);
             continue;
         }
-        *adjacent[p.u].entry(p.v as u32).or_default() |= 1;
-        *adjacent[p.v].entry(p.u as u32).or_default() |= 2;
+        *adjacent[u as usize].entry(v).or_default() |= 1;
+        *adjacent[v as usize].entry(u).or_default() |= 2;
     }
-    for v in 0..n {
-        degree[v] += adjacent[v].len() as u64;
-    }
-    let mut offsets = vec![0_u64];
-    for a in &adjacent {
-        offsets.push(offsets[offsets.len() - 1] + a.len() as u64);
-    }
-    map.set("adjacency.offsets", offsets);
-    map.set(
-        "adjacency.targets",
-        adjacent
-            .iter()
-            .flat_map(|a| a.keys().copied())
-            .collect::<Vec<_>>(),
-    );
-    if shape.directed {
+    loops.sort_unstable();
+    let degree = |v: usize| {
+        let p = inverse[v];
+        adjacent[p as usize].len() as u64 + 2 * u64::from(loops.contains(&p))
+    };
+    let degrees: Vec<u64> = (0..n).map(degree).collect();
+    let main: Vec<Vec<usize>> = regions
+        .clone()
+        .map(|g| main_members(tree.regions[g].kind, &tree.members(g), &degrees))
+        .collect();
+    let given: Option<Vec<String>> = shape.names.map(|name| {
+        let named = tree.regions.iter().enumerate();
+        named.map(|(g, r)| name(g, r.kind)).collect()
+    });
+    if n > 0 {
+        map.set("order.map", ids);
+        map.set("positions", places);
+        let mut offsets = vec![0_u64];
+        for a in &adjacent {
+            offsets.push(offsets[offsets.len() - 1] + a.len() as u64);
+        }
+        map.set("adjacency.offsets", offsets);
+        let (targets, ways): (Vec<u32>, Vec<u8>) = adjacent.iter().flatten().unzip();
+        map.set("adjacency.targets", targets);
+        if shape.directed {
+            map.set("adjacency.dir", ways);
+        }
+        if !loops.is_empty() {
+            map.set("adjacency.loops", loops);
+        }
+        let place = |g: usize, k: usize| main[g].get(k).map_or(NONE, |&v| inverse[v]);
+        let places = regions.clone().flat_map(|g| (0..3).map(move |k| (g, k)));
         map.set(
-            "adjacency.dir",
-            adjacent
-                .iter()
-                .flat_map(|a| a.values().copied())
-                .collect::<Vec<_>>(),
+            "regions.main",
+            places.map(|(g, k)| place(g, k)).collect::<Vec<_>>(),
         );
+        map.set("order.inverse", inverse);
+        add_measures(&mut map, tree, pairs, &adjacent, &order, shape.measures);
     }
-    add_measures(&mut map, &tree, &pairs, &adjacent);
+    if let Some(names) = &given {
+        set_names(&mut map, names);
+    }
     if shape.groups {
-        name_groups(&mut map, &kinds);
+        map.metadata.source.hierarchy = Origin::Column {
+            name: "city".into(),
+            digest: Some([0x33; 32]),
+        };
     }
-    map.tiles = tiles(&tree, &kinds, &degree, zmax, shape.nested);
+    map.tiles = tree.tiles(&degrees, given.as_deref(), &main, shape.nested);
+    let mut drawn: Vec<u32> = Vec::new();
+    drawn.extend(map.tiles.iter().flat_map(|t| &t.nodes).map(|v| v.id));
+    drawn.sort_unstable();
+    drawn.dedup();
+    map.metadata.undrawn_nodes = (n - drawn.len()) as u64;
     map
 }
 
-/// The nodes of region `g` in map order (§ 5.5).
-fn lay_out(tree: &Tree, g: usize, order: &mut Vec<usize>) {
-    for c in tree.children(g) {
-        lay_out(tree, c, order);
+/// The main members of a region (§ 5.3).
+fn main_members(kind: RegionKind, members: &[usize], degrees: &[u64]) -> Vec<usize> {
+    if matches!(
+        kind,
+        RegionKind::Aggregate | RegionKind::Other | RegionKind::Ungrouped
+    ) {
+        return Vec::new();
     }
-    order.extend((0..tree.dots.len()).filter(|&v| tree.dots[v].home == g));
-}
-
-/// The matrix, and five measures: one of each kind and each type (§ 5.3), a decimal the
-/// main one. Every amount is the sum over the pairs that its definition names.
-fn add_measures(map: &mut Map, tree: &Tree, pairs: &[Pair], adjacent: &[BTreeMap<u32, u8>]) {
-    let directed = map.metadata.source.directed;
-    let regions = tree.discs.len();
-    let sum = |f: &dyn Fn(&Pair) -> i64, keep: &dyn Fn(&Pair) -> bool| {
-        pairs.iter().filter(|p| keep(p)).map(f).sum::<i64>()
-    };
-    // The siblings that a pair joins, as (parent, ranks).
-    let mut joined: Vec<(usize, u32)> = Vec::new();
-    for p in 0..regions {
-        let kids = tree.children(p);
-        let rank = |v| kids.iter().position(|&k| tree.holds(k, v));
-        for e in pairs {
-            if let (Some(i), Some(j)) = (rank(e.u), rank(e.v))
-                && i != j
-            {
-                joined.push((p, (i.min(j) as u32 + 1) << 16 | (i.max(j) as u32 + 1)));
+    let n = members.len() as u64;
+    let sum: u64 = members.iter().map(|&v| degrees[v]).sum();
+    let stands_out = |d: u64| {
+        if d * n < sum {
+            return false;
+        }
+        let mean = sum as f64 / n as f64;
+        let (mut u, mut t, mut i) = (1.0_f64, 1.0_f64, d + 1);
+        loop {
+            t = (t * mean) / i as f64;
+            if u + t == u {
+                break;
+            }
+            u += t;
+            i += 1;
+        }
+        let w = (n - 1) as f64 * u;
+        let (mut l, mut t) = (0.0_f64, 1.0_f64);
+        for i in (1..=d).rev() {
+            t = (t * i as f64) / mean;
+            if l + t == l {
+                return false;
+            }
+            l += t;
+            if l > w {
+                return true;
             }
         }
-    }
-    joined.sort_unstable();
-    joined.dedup();
-    let offsets: Vec<u64> = (0..=regions)
-        .map(|p| joined.partition_point(|&(q, _)| q < p) as u64)
-        .collect();
-    map.set("matrix.offsets", offsets);
-    map.set(
-        "matrix.pairs",
-        joined.iter().map(|j| j.1).collect::<Vec<_>>(),
-    );
-    let ends = |&(p, ranks): &(usize, u32)| {
-        let kids = tree.children(p);
-        let (i, j) = ((ranks >> 16) as usize, (ranks & 0xFFFF) as usize);
-        (kids[i - 1], kids[j - 1])
+        false
     };
-    let sum_kind = |column: &str, amount| MeasureKind::Sum {
+    let mut first = members.to_vec();
+    first.sort_by_key(|&v| (Reverse(degrees[v]), v));
+    let most = first.first().map_or(0, |&v| degrees[v]);
+    first
+        .into_iter()
+        .take_while(|&v| 10 * degrees[v] >= most && stands_out(degrees[v]))
+        .take(3)
+        .collect()
+}
+
+/// The rows of the regions that pairs join, and the measures (§ 5.3). Every amount is the
+/// sum over the pairs that its definition names.
+fn add_measures(
+    map: &mut Map,
+    tree: &Tree,
+    pairs: &[Pair],
+    adjacent: &[BTreeMap<u32, u8>],
+    order: &[usize],
+    which: &[usize],
+) {
+    let directed = map.metadata.source.directed;
+    let regions = tree.regions.len();
+    let way = |a, b, p: &Pair| tree.holds(a, p.u) && tree.holds(b, p.v);
+    let joins = |a, b| pairs.iter().any(|p| way(a, b, p) || way(b, a, p));
+    // The entries of the rows: each two siblings, with their ranks, by their parent; and
+    // each region with the siblings of the regions around it.
+    let mut matrix: Vec<(usize, u32, (usize, usize))> = Vec::new();
+    let mut outer: Vec<(usize, usize)> = Vec::new();
+    for g in 0..regions {
+        let kids = tree.children(g);
+        for (i, &a) in kids.iter().enumerate() {
+            for (j, &b) in kids.iter().enumerate().skip(i + 1) {
+                if joins(a, b) {
+                    matrix.push((g, (i as u32 + 1) << 16 | (j as u32 + 1), (a, b)));
+                }
+            }
+        }
+        for a in tree.around(g) {
+            let siblings = tree.children(tree.regions[a].parent);
+            let others = siblings.into_iter().filter(|&s| s != a && joins(g, s));
+            outer.extend(others.map(|s| (g, s)));
+        }
+    }
+    outer.sort_unstable();
+    let starts = |rows: &mut dyn Iterator<Item = usize>| {
+        let rows: Vec<usize> = rows.collect();
+        let start = |g| rows.partition_point(|&q| q < g) as u64;
+        (0..=regions).map(start).collect::<Vec<_>>()
+    };
+    map.set("matrix.offsets", starts(&mut matrix.iter().map(|e| e.0)));
+    let ranks: Vec<u32> = matrix.iter().map(|e| e.1).collect();
+    map.set("matrix.pairs", ranks);
+    map.set("outer.offsets", starts(&mut outer.iter().map(|e| e.0)));
+    let others: Vec<u32> = outer.iter().map(|e| e.1 as u32).collect();
+    map.set("outer.regions", others);
+    let siblings: Vec<(usize, usize)> = matrix.iter().map(|e| e.2).collect();
+    let links = adjacent.iter().enumerate();
+    let links: Vec<(usize, usize)> = links
+        .flat_map(|(p, a)| a.keys().map(move |&q| (order[p], order[q as usize])))
+        .collect();
+    let kinds = measures();
+    map.arrays.retain(|name, _| !name.starts_with("measures."));
+    map.metadata.measures.clear();
+    for (i, (kind, amount, data)) in which.iter().map(|&k| &kinds[k]).enumerate() {
+        let name = format!("m{}", i + 1);
+        let sum = |keep: &dyn Fn(&Pair) -> bool| {
+            pairs.iter().filter(|p| keep(p)).map(amount).sum::<i64>()
+        };
+        // Of each region; of the pairs from one of two regions, or two nodes, to the other,
+        // or from the other to it, or both.
+        let each = |keep: &dyn Fn(bool, bool) -> bool| {
+            let of = |g| sum(&|p| keep(tree.holds(g, p.u), tree.holds(g, p.v)));
+            data((0..regions).map(of).collect())
+        };
+        let between = |rows: &[(usize, usize)], out: bool, back: bool| -> Vec<i64> {
+            let of = |&(a, b): &(usize, usize)| {
+                sum(&|p| (out && way(a, b, p)) || (back && way(b, a, p)))
+            };
+            rows.iter().map(of).collect()
+        };
+        let along = |out: bool, back: bool| -> Vec<i64> {
+            let of = |&(a, b): &(usize, usize)| {
+                sum(&|p| (out && (p.u, p.v) == (a, b)) || (back && (p.v, p.u) == (a, b)))
+            };
+            links.iter().map(of).collect()
+        };
+        let linked = i == 0 && *kind != MeasureKind::Pairs;
+        let mut arrays = vec![("internal", each(&|u, v| u && v))];
+        if directed {
+            arrays.push(("out", each(&|u, v| u && !v)));
+            arrays.push(("in", each(&|u, v| !u && v)));
+            arrays.push(("matrix.out", data(between(&siblings, true, false))));
+            arrays.push(("matrix.in", data(between(&siblings, false, true))));
+            arrays.push(("outer.out", data(between(&outer, true, false))));
+            arrays.push(("outer.in", data(between(&outer, false, true))));
+            if linked {
+                arrays.push(("links.out", data(along(true, false))));
+                arrays.push(("links.in", data(along(false, true))));
+            }
+        } else {
+            arrays.push(("external", each(&|u, v| u != v)));
+            arrays.push(("matrix", data(between(&siblings, true, true))));
+            arrays.push(("outer", data(between(&outer, true, true))));
+            if linked {
+                arrays.push(("links", data(along(true, true))));
+            }
+        }
+        for (array, values) in arrays {
+            map.set(&format!("measures.{name}.{array}"), values);
+        }
+        let rows = [between(&siblings, true, true), between(&outer, true, true)].concat();
+        map.metadata.measures.push(Measure {
+            between_regions: extent(*data, &rows),
+            between_nodes: extent(*data, &along(true, true)),
+            ..measure(&name, kind.clone())
+        });
+        if i == 0 {
+            let partner = (0..regions).map(|g| {
+                let parent = tree.regions[g].parent;
+                let mates = tree.children(parent).into_iter();
+                mates
+                    .filter(|&s| g != 0 && s != g && joins(g, s))
+                    .max_by_key(|&s| (between(&[(g, s)], true, true)[0], Reverse(s)))
+                    .unwrap_or(0) as u32
+            });
+            let partner: Vec<u32> = partner.collect();
+            map.set("regions.partner", partner);
+        }
+    }
+}
+
+type Amounts = (MeasureKind, fn(&Pair) -> i64, fn(Vec<i64>) -> Data);
+
+/// One measure of each kind and each type (§ 5.3).
+fn measures() -> Vec<Amounts> {
+    let sum = |column: &str, amount| MeasureKind::Sum {
         column: column.into(),
         digest: Some([0x5C; 32]),
         amount,
     };
-    type Amounts = (MeasureKind, fn(&Pair) -> i64, fn(Vec<i64>) -> Data);
     let count = |v: Vec<i64>| Data::U64(v.iter().map(|&x| x as u64).collect());
-    let measures: [Amounts; 5] = [
+    vec![
         (
-            sum_kind("value", Amount::Decimal256(18)),
+            sum("value", Amount::Decimal256(18)),
             |p| p.amount,
             |v| Data::I256(v.iter().map(|&x| far(x)).collect()),
         ),
         (MeasureKind::Pairs, |_| 1, count),
         (MeasureKind::Events, |p| p.events, count),
         (
-            sum_kind("fee", Amount::Decimal128(-2)),
+            sum("fee", Amount::Decimal128(-2)),
             |p| p.amount / 3 + p.events,
             |v| Data::I128(v.iter().map(|&x| i128::from(x) * 10_i128.pow(20)).collect()),
         ),
         (
-            sum_kind("weight", Amount::Float64),
+            sum("weight", Amount::Float64),
             |p| p.amount / 1024,
             |v| Data::F64(v.iter().map(|&x| x as f64 / 4.0).collect()),
         ),
-    ];
-    map.arrays.retain(|name, _| !name.starts_with("measures."));
-    map.metadata.measures.clear();
-    for (i, (kind, amount, data)) in measures.into_iter().enumerate() {
-        let name = format!("m{}", i + 1);
-        let each = |keep: &dyn Fn(usize, bool, bool) -> bool| {
-            let of = |g: usize| {
-                sum(&amount, &|p| {
-                    keep(g, tree.holds(g, p.u), tree.holds(g, p.v))
-                })
-            };
-            data((0..regions).map(of).collect())
-        };
-        let between = |from_first: bool, both: bool| {
-            let of = |j: &(usize, u32)| {
-                let (a, b) = ends(j);
-                let (a, b) = if from_first { (a, b) } else { (b, a) };
-                sum(&amount, &|p| {
-                    let way = |a, b| tree.holds(a, p.u) && tree.holds(b, p.v);
-                    way(a, b) || (both && way(b, a))
-                })
-            };
-            data(joined.iter().map(of).collect())
-        };
-        let links = |out: bool, both: bool| {
-            let of = |(v, a): (usize, &BTreeMap<u32, u8>)| {
-                let of = |&u: &u32| {
-                    let (a, b) = if out {
-                        (v, u as usize)
-                    } else {
-                        (u as usize, v)
-                    };
-                    sum(&amount, &|p| {
-                        (p.u, p.v) == (a, b) || (both && (p.u, p.v) == (b, a))
-                    })
-                };
-                a.keys().map(of).collect::<Vec<_>>()
-            };
-            data(adjacent.iter().enumerate().flat_map(of).collect())
-        };
-        let mut arrays = vec![("internal", each(&|_, u, v| u && v))];
-        if directed {
-            arrays.push(("out", each(&|_, u, v| u && !v)));
-            arrays.push(("in", each(&|_, u, v| !u && v)));
-            arrays.push(("matrix.out", between(true, false)));
-            arrays.push(("matrix.in", between(false, false)));
-        } else {
-            arrays.push(("external", each(&|_, u, v| u != v)));
-            arrays.push(("matrix", between(true, true)));
-        }
-        if kind != MeasureKind::Pairs && directed {
-            arrays.push(("links.out", links(true, false)));
-            arrays.push(("links.in", links(false, false)));
-        } else if kind != MeasureKind::Pairs {
-            arrays.push(("links", links(true, true)));
-        }
-        for (array, values) in arrays {
-            map.set(&format!("measures.{name}.{array}"), values);
-        }
-        map.metadata.measures.push(Measure { name, kind });
-    }
-    let partner = (0..regions).map(|g| {
-        let mut best: Option<(i64, Reverse<usize>)> = None;
-        for j in joined.iter().map(ends) {
-            let mate = match j {
-                (a, b) if a == g => b,
-                (a, b) if b == g => a,
-                _ => continue,
-            };
-            let way = |a, b, p: &Pair| tree.holds(a, p.u) && tree.holds(b, p.v);
-            let amount = sum(&|p| p.amount, &|p| way(g, mate, p) || way(mate, g, p));
-            best = best.max(Some((amount, Reverse(mate))));
-        }
-        best.map_or(0, |(_, Reverse(mate))| mate as u32)
-    });
-    map.set("regions.partner", partner.collect::<Vec<_>>());
+    ]
 }
 
-/// Names the groups of a column of text with nulls; the other regions have no name.
-fn name_groups(map: &mut Map, kinds: &[RegionKind]) {
-    let words = ["Zürich", "Oslo", "名前", ""];
-    let mut names: Vec<String> = Vec::new();
-    for (i, k) in kinds.iter().enumerate() {
-        names.push(match k {
-            RegionKind::Group if i % 5 == 0 => "x".repeat(1021) + "…",
-            RegionKind::Group => words[i % 4].into(),
-            _ => String::new(),
-        });
+/// The least and the largest of `amounts` as the metadata has them.
+fn extent(data: fn(Vec<i64>) -> Data, amounts: &[i64]) -> Option<Box<Extent>> {
+    let ends = vec![*amounts.iter().min()?, *amounts.iter().max()?];
+    Some(Box::new(match data(ends) {
+        Data::F64(v) => Extent::Rounded {
+            least: v[0],
+            most: v[1],
+        },
+        ends => {
+            let bytes = ends.bytes();
+            let (least, most) = bytes.split_at(bytes.len() / 2);
+            let long = |v: &[u8]| {
+                let mut out = [if v[v.len() - 1] & 0x80 != 0 { 0xFF } else { 0 }; 32];
+                out[..v.len()].copy_from_slice(v);
+                out
+            };
+            Extent::Exact {
+                least: long(least),
+                most: long(most),
+            }
+        }
+    }))
+}
+
+/// The names of the groups of a column of text with nulls; the other regions have none.
+pub fn city(g: usize, kind: RegionKind) -> String {
+    match kind {
+        RegionKind::Group if g % 5 == 0 => "x".repeat(1021) + "…",
+        RegionKind::Group => ["Zürich", "Oslo", "名前", ""][g % 4].into(),
+        _ => String::new(),
     }
-    set_names(map, &names);
-    map.metadata.source.hierarchy = Origin::Column {
-        name: "city".into(),
-        digest: Some([0x33; 32]),
-    };
 }
 
 pub fn set_names(map: &mut Map, names: &[String]) {
@@ -770,104 +772,6 @@ pub fn set_names(map: &mut Map, names: &[String]) {
     }
     map.set("regions.name.offsets", offsets);
     map.set("regions.name.bytes", names.concat().into_bytes());
-}
-
-/// The tiles of the tree (§ 3.5): every entity in every tile its disc meets and does not
-/// cover, and a tile without entities where its covering region differs from its parent
-/// tile's.
-fn tiles(tree: &Tree, kinds: &[RegionKind], degree: &[u64], zmax: u8, nested: bool) -> Vec<Tile> {
-    let discs = &tree.discs;
-    let mut zmin = vec![0_u8; discs.len()];
-    for g in 1..discs.len() {
-        let p = discs[g].parent;
-        let parent = (p != 0).then(|| (discs[p].r, zmin[p]));
-        zmin[g] = region_zmin(discs[g].r, parent, zmax);
-    }
-    let colour = |g: usize| (tree.top(g) % 5) as u8;
-    let cover = |z: u8, x: u32, y: u32| -> usize {
-        (1..discs.len())
-            .filter(|&g| zmin[g] <= z && covers(discs[g].x, discs[g].y, discs[g].r, z, x, y))
-            .filter(|_| nested)
-            .max_by_key(|&g| discs[g].depth)
-            .unwrap_or(0)
-    };
-    let mut tiles: Vec<Tile> = Vec::new();
-    for z in 0..=zmax {
-        for (x, y) in (0..1_u32 << z).flat_map(|x| (0..1_u32 << z).map(move |y| (x, y))) {
-            let mut t = Tile::new(z, x, y);
-            let drawn = |cx, cy, r| meets(cx, cy, r, z, x, y) && !covers(cx, cy, r, z, x, y);
-            for (g, d) in discs.iter().enumerate().skip(1) {
-                if zmin[g] <= z && drawn(d.x, d.y, d.r) {
-                    t.regions.push(Region {
-                        id: g as u32,
-                        x: d.x,
-                        y: d.y,
-                        r: d.r,
-                        nodes: tree.members(g).len() as u64,
-                        kind: kinds[g],
-                        colour: colour(g),
-                        zmin: zmin[g],
-                    });
-                }
-            }
-            for (v, d) in tree.dots.iter().enumerate() {
-                let from = node_zmin(d.r, (discs[d.home].r, zmin[d.home]), zmax);
-                if from <= z && drawn(d.x, d.y, d.r) {
-                    t.strings.push(format!("node-{v}"));
-                    t.nodes.push(Node {
-                        id: v as u32,
-                        region: d.home as u32,
-                        x: d.x,
-                        y: d.y,
-                        r: d.r,
-                        name: t.strings.len() as u32 - 1,
-                        degree: degree[v],
-                        colour: colour(d.home),
-                        zmin: from,
-                    });
-                }
-            }
-            let c = cover(z, x, y);
-            t.cover = c as u32;
-            let up = if z == 0 {
-                0
-            } else {
-                cover(z - 1, x / 2, y / 2)
-            };
-            if t.regions.is_empty() && t.nodes.is_empty() && c == up {
-                continue;
-            }
-            let entities: Vec<usize> = t.regions.iter().map(|g| g.id as usize).collect();
-            let mut label = |entity: usize, text: String, z_on, z_off, anchor| {
-                if z < z_off {
-                    t.strings.push(text);
-                    t.labels.push(Label {
-                        entity: entity as u32,
-                        text: t.strings.len() as u32 - 1,
-                        z_on,
-                        z_off,
-                        anchor,
-                    });
-                }
-            };
-            let off = |g: usize| size(discs[g].r, RULE.label_off_px).min(zmax + 1);
-            for (e, &g) in entities.iter().enumerate() {
-                label(e, format!("#{g}"), zmin[g], off(g), Anchor::Centre);
-            }
-            for (j, v) in t.nodes.iter().enumerate().filter(|(_, v)| v.id % 3 == 0) {
-                let text = format!("node-{}", v.id);
-                label(entities.len() + j, text, v.zmin, zmax + 1, Anchor::Below);
-            }
-            if c != 0 {
-                let e = entities.len() + t.nodes.len();
-                label(e, format!("#{c}"), zmin[c], off(c), Anchor::Centre);
-            }
-            sort_strings(&mut t);
-            tiles.push(t);
-        }
-    }
-    tiles.sort_by_key(|t| tile_id(t.z, t.x, t.y));
-    tiles
 }
 
 /// `v` as values of `element`: quarters for the floats, and 20 more digits, or 120 more
@@ -1122,7 +1026,8 @@ pub fn choose(map: &mut Map) {
     ]);
 }
 
-/// The summary of `map` under `k` nodes: no node or link, and no fingerprint (§ 7).
+/// The summary of `map` under `k` nodes: no node or link, no name of a node, and no
+/// fingerprint (§ 7).
 pub fn summary(mut map: Map, k: u32) -> Map {
     map.info.summary = k;
     let of_nodes = |name: &str| {
@@ -1131,7 +1036,7 @@ pub fn summary(mut map: Map, k: u32) -> Map {
             || name.contains(".links")
             || name.ends_with(".node")
             || name.ends_with(".valid")
-            || ["positions", "nodes.graph", "regions.first"].contains(&name)
+            || ["positions", "nodes.graph", "regions.first", "regions.main"].contains(&name)
     };
     map.arrays.retain(|name, _| !of_nodes(name));
     let forget = |o: &mut Origin| match o {
@@ -1140,6 +1045,7 @@ pub fn summary(mut map: Map, k: u32) -> Map {
         Origin::Later(_) => {}
     };
     let m = &mut map.metadata;
+    m.undrawn_nodes = map.info.nodes;
     m.source.graph = None;
     forget(&mut m.source.hierarchy);
     for step in m.source.view.iter_mut().flatten() {
@@ -1148,6 +1054,7 @@ pub fn summary(mut map: Map, k: u32) -> Map {
         }
     }
     for measure in &mut m.measures {
+        measure.between_nodes = None;
         if let MeasureKind::Sum { digest, .. } = &mut measure.kind {
             *digest = None;
         }
@@ -1158,30 +1065,34 @@ pub fn summary(mut map: Map, k: u32) -> Map {
         }
     }
     // The last region stands for what is below `k`.
-    let other = map.info.regions as u32 - 1;
-    map.u8s("regions.kind")[other as usize] = RegionKind::Other.code();
-    map.u32s("regions.merged")[other as usize] = 2;
+    let other = map.info.regions as usize - 1;
+    map.u8s("regions.kind")[other] = RegionKind::Other.code();
+    map.u32s("regions.merged")[other] = 3;
+    let parents = map.u32s("regions.parent").clone();
+    let named = map.arrays.contains_key("regions.name.bytes");
     for t in &mut map.tiles {
-        let (regions, nodes) = (t.regions.len() as u32, t.nodes.len() as u32);
         t.nodes.clear();
-        t.labels
-            .retain(|a| a.entity < regions || a.entity == regions + nodes);
-        for a in &mut t.labels {
-            a.entity = a.entity.min(regions);
-        }
-        let used: Vec<String> = t
-            .labels
-            .iter()
-            .map(|a| t.strings[a.text as usize].clone())
-            .collect();
-        for (i, a) in t.labels.iter_mut().enumerate() {
-            a.text = i as u32;
-        }
-        t.strings = used;
-        sort_strings(t);
-        for g in t.regions.iter_mut().filter(|g| g.id == other) {
+        for g in t.regions.iter_mut().filter(|g| g.id as usize == other) {
             g.kind = RegionKind::Other;
         }
+        if named {
+            continue;
+        }
+        // One line, the key, in the place of the names of the main members.
+        t.lines.dedup_by_key(|l| l.region);
+        t.strings.clear();
+        for line in &mut t.lines {
+            let g = &t.regions[line.region as usize];
+            let parent = parents[g.id as usize];
+            let first = parents.iter().skip(1).position(|&p| p == parent).unwrap() + 1;
+            t.strings.push(key(g.kind, g.id - first as u32 + 1));
+            line.text = t.strings.len() as u32 - 1;
+        }
+        sort_strings(t);
     }
+    if named {
+        map.tiles.iter_mut().for_each(sort_strings);
+    }
+    map.tiles.retain(|t| !t.regions.is_empty());
     map
 }

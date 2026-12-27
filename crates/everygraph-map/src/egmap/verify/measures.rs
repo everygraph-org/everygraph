@@ -97,9 +97,8 @@ fn weighed(amount: Wide, g: u32) -> u64 {
 
 impl<S: ByteSource> MapReader<S> {
     fn arrays_of_measures(&self) -> Arrays {
-        let there = |rows, names: &'static [&'static str]| {
-            self.section(rows).map_or(&[][..], |_| names)
-        };
+        let there =
+            |rows, names: &'static [&'static str]| self.section(rows).map_or(&[][..], |_| names);
         if self.metadata().source.directed {
             Arrays {
                 crossing: &["out", "in"],
@@ -148,13 +147,13 @@ impl<S: ByteSource> MapReader<S> {
                     )));
                 }
             }
-            self.check_extents(m, &arrays)?;
             if element != Element::F64 {
                 self.check_sums(m, regions, &arrays)?;
                 if self.info().summary == 0 && !arrays.matrix.is_empty() {
                     self.check_siblings(m, rank == 0, regions, joined, room, &arrays)?;
                 }
             }
+            self.check_extents(m, &arrays)?;
         }
         Ok(())
     }
@@ -170,7 +169,10 @@ impl<S: ByteSource> MapReader<S> {
         if self.amounts(pairs, &["internal"])?[0].get(0)? != self.info().edges {
             return Err(malformed("the root does not hold every pair of the map"));
         }
-        for (rows, between) in [("matrix.pairs", arrays.matrix), ("outer.regions", arrays.outer)] {
+        for (rows, between) in [
+            ("matrix.pairs", arrays.matrix),
+            ("outer.regions", arrays.outer),
+        ] {
             let mut both = self.amounts(pairs, between)?;
             for e in 0..both.first().map_or(0, ArrayReader::count) {
                 let mut none = true;
@@ -210,12 +212,17 @@ impl<S: ByteSource> MapReader<S> {
         // Of a measure that is neither the main one nor `pairs` the file has no links.
         let nodes = if m.kind == MeasureKind::Pairs {
             Some(self.ends_of_pairs()?)
-        } else if self.section(&format!("measures.{}.{}", m.name, links[0])).is_some() {
+        } else if self
+            .section(&format!("measures.{}.{}", m.name, links[0]))
+            .is_some()
+        {
             Some(self.ends(m, &[links])?)
         } else {
             None
         };
-        let linked = self.section("adjacency.targets").is_some_and(|a| a.count > 0);
+        let linked = self
+            .section("adjacency.targets")
+            .is_some_and(|a| a.count > 0);
         let given = m.between_nodes.as_deref().map(ends_of);
         if m.between_regions.as_deref().map(ends_of) != regions
             || given.is_some() != linked
@@ -251,7 +258,10 @@ impl<S: ByteSource> MapReader<S> {
                 let both = dir.get(i)? == 3;
                 take(&mut ends, if both { one.plus(one) } else { one });
             }
-        } else if self.section("adjacency.targets").is_some_and(|a| a.count > 0) {
+        } else if self
+            .section("adjacency.targets")
+            .is_some_and(|a| a.count > 0)
+        {
             take(&mut ends, one);
         }
         Ok(ends)
@@ -381,7 +391,11 @@ impl<S: ByteSource> MapReader<S> {
                 }
             }
             for (rank, c) in r.children().enumerate() {
-                let row = if ranked { joined[rank] } else { Joined::default() };
+                let row = if ranked {
+                    joined[rank]
+                } else {
+                    Joined::default()
+                };
                 let mut crossing = row.crossing;
                 for e in starts.get(c.into())?..starts.get(u64::from(c) + 1)? {
                     let g = named.id(e)?;

@@ -530,10 +530,13 @@ impl Tile {
         if bytes.len() > MAX_DECODED_BYTES {
             return Err(malformed("a tile payload larger than 1 MiB"));
         }
-        if bytes.len() < HEADER || &bytes[..4] != MAGIC {
+        if bytes.len() < 8 || &bytes[..4] != MAGIC {
             return Err(malformed("not a tile payload"));
         }
         check_version([le::u16_at(bytes, 4), le::u16_at(bytes, 6)])?;
+        if bytes.len() < HEADER {
+            return Err(malformed("a tile ends inside its header"));
+        }
         if bytes[9..12] != [0; 3] {
             return Err(malformed("reserved tile header bytes are not zero"));
         }

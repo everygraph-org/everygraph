@@ -44,9 +44,8 @@ impl Standing {
     }
 
     fn place(&mut self, node: Member) {
-        let before = |m: &Option<Member>| {
-            m.is_some_and(|m| (node.degree, m.id) < (m.degree, node.id))
-        };
+        let before =
+            |m: &Option<Member>| m.is_some_and(|m| (node.degree, m.id) < (m.degree, node.id));
         let at = self.first.iter().take_while(|m| before(m)).count();
         if let Some(rest) = self.first.get_mut(at..).filter(|rest| !rest.is_empty()) {
             rest.rotate_right(1);

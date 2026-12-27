@@ -271,7 +271,10 @@ impl<S: ByteSource> MapReader<S> {
         let (mut above, mut below) = (self.sides(name)?, self.sides(name)?);
         let hist = above.hist.as_ref();
         let bars = hist.map_or(0, |h| h.count() / self.info().regions);
-        for (p, r) in (0_u64..).zip(regions.iter()).filter(|(_, r)| r.children > 0) {
+        for (p, r) in (0_u64..)
+            .zip(regions.iter())
+            .filter(|(_, r)| r.children > 0)
+        {
             let whole = r.is_split();
             // Counts of at most the nodes of each: no sum of them wraps.
             let holds = |all: u64, part: u64| part == all || (part < all && !whole);
