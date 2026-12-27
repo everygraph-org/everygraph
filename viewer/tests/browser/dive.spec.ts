@@ -36,7 +36,7 @@ function inView({ regions, nodes }: Said, camera: Camera, size: Size) {
 }
 
 for (const name of ["full", "directed-pairs", "directed", "grid", "folded", "grouped", "later", "placed", "touching", "deep",
-  "summary", "no-edge"]) {
+  "summary", "no-edge", "opening", "lone", "summary-of-one"]) {
   test(`${name}: at each zoom of a dive the screen has the regions, the nodes and the labels of the tiles`, async ({ viewer, server }) => {
     const map = await said(name);
     await drawn(viewer, server, name);
