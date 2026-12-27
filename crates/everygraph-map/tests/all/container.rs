@@ -60,7 +60,7 @@ fn many_tiles_go_through_leaf_directories() {
     let (z, x, y) = tile_of_id(first + count).unwrap();
     assert_eq!(reader.tile(z, x, y).unwrap(), None);
     let report = reader.verify(&bounded()).unwrap();
-    assert_eq!(report.tiles, count);
+    assert_eq!(report.census.tiles, count);
     // Few tiles are in the root, which a client has with its first request.
     assert!(region(&SMALL, 2).is_empty());
 }
@@ -78,7 +78,7 @@ fn a_root_with_little_room_points_to_larger_leaves() {
             .read_to_end(&mut entries)
             .unwrap();
         let reader = open(file).unwrap();
-        assert_eq!(reader.verify(&bounded()).unwrap().tiles, count);
+        assert_eq!(reader.verify(&bounded()).unwrap().census.tiles, count);
         let (z, x, y) = tile_of_id(tile_id(9, 0, 0) + count - 1).unwrap();
         assert!(reader.tile(z, x, y).unwrap().is_some());
         (root.len(), entries[0])
@@ -132,7 +132,7 @@ fn a_whole_chunk_of_random_bytes_reads_back() {
 
 #[test]
 fn two_levels_of_leaves_read() {
-    let map = pyramid(1, 5);
+    let map = pyramid(1);
     let mut raw = Raw::of(&map, 64);
     raw.leaves = (16, 5);
     let file = raw.build();
@@ -140,9 +140,9 @@ fn two_levels_of_leaves_read() {
     for t in &map.tiles {
         assert_eq!(reader.tile(t.z, t.x, t.y).unwrap().as_ref(), Some(t));
     }
-    assert_eq!(reader.tile(6, 0, 0).unwrap(), None);
+    assert_eq!(reader.tile(16, 0, 0).unwrap(), None);
     let report = reader.verify(&bounded()).unwrap();
-    assert_eq!(report.tiles, map.tiles.len() as u64);
+    assert_eq!(report.census.tiles, map.tiles.len() as u64);
 }
 
 /// A viewer reads single tiles, without the whole-file check.
@@ -222,10 +222,7 @@ fn sizes_the_file_cannot_hold_are_refused_before_they_are_allocated() {
     refused(open(file[..file.len() - 1].to_vec()), "");
     assert!(open(file[..200].to_vec()).is_err());
     // More nodes than 32 bits number.
-    assert!(matches!(
-        open_with(&put(table + 16, 1 << 32)),
-        Err(EgmapError::Unsupported(_))
-    ));
+    refused(open_with(&put(table + 16, 1 << 32)), "32 bits");
 }
 
 #[test]
@@ -317,8 +314,13 @@ fn an_array_of_an_unknown_element_type_is_skipped_unless_its_name_is_known() {
     refused(open(overlap), "overlap");
 }
 
+/// Regions that are each the only child of the one above and almost all of it: one in seven
+/// is drawn, so no tile holds them all.
 #[test]
-fn a_tree_deeper_than_255_is_refused() {
-    verify(chain(255).write(100)).unwrap();
+fn a_chain_of_255_regions_is_read_and_a_longer_one_refused() {
+    let map = chain(255);
+    verify(map.write(100)).unwrap();
+    let held = map.tiles.iter().map(|t| t.regions.len());
+    assert_eq!(held.max(), Some(32));
     refused(verify(chain(256).write(100)), "255 deep");
 }

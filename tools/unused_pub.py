@@ -30,9 +30,9 @@ DEF = re.compile(
 SUPPORT = ("everygraph-determinism", "everygraph-fixtures", "everygraph-oracle", "everygraph-memtest")
 HOOKS = ("crates/everygraph-ingest/src/hooks.rs", "crates/everygraph-io/src/faults.rs")
 KEPT = {
-    # The specifications name them: a map tile's pixels (docs/spec/egmap.md § 3.1) and the
-    # update of a damaged file on purpose (docs/spec/eg-container.md § 8).
-    "TILE_PX": "specification", "update_recovered": "specification",
+    # The specification names it: the update of a damaged file on purpose
+    # (docs/spec/eg-container.md § 8).
+    "update_recovered": "specification",
     # The engine's tests compare the registry's entries with it.
     "RUN_FACTS": "the test of the registry",
     # Locality renumbering permutes the dictionary with it.

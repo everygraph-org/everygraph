@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // The section table, the second-level tables, and the chunks of an array (§ 5.1, § 5.2, § 5.4).
 
-import { CAP, isZero, need, u64, viewOf, type Span } from "./bytes.ts";
+import { CAP, formatAt, hasMagic, isZero, need, needFormat, u64, viewOf, type Span } from "./bytes.ts";
 
 /** The element types by their code; code 0 is none. */
 const ELEMENTS = [
@@ -54,15 +54,21 @@ const TABLE_BYTES = 48;
 const ENTRY_BYTES = 64;
 const NAME_BYTES = 32;
 
-/** Reads the section table at `start` of the first bytes of a file of `size` bytes. */
+const MAGIC = "EGMAPTBL";
+
+/** Asks the version of the section table at `start`, if it is there, before the header has other rules. */
+export function needTableFormat(first: Uint8Array, start: number): void {
+  if (hasMagic(first, start, MAGIC) && first.length >= start + 12) {
+    needFormat(formatAt(viewOf(first), start + 8), "section table");
+  }
+}
+
+/** Reads the section table, of this format, at `start` of the first bytes of a file of `size` bytes. */
 export function readSectionTable(first: Uint8Array, start: number, size: number): SectionTable {
   const cut = "the section table does not end within the first 16 KiB";
   need(start + TABLE_BYTES <= first.length, cut);
-  need("EGMAPTBL".split("").every((c, i) => first[start + i] === c.charCodeAt(0)),
-    "not a map: bad section table magic");
+  need(hasMagic(first, start, MAGIC), "not a map: bad section table magic");
   const view = viewOf(first.subarray(start));
-  const major = view.getUint16(8, true);
-  need(major === 1, `section table: later format (version ${major})`);
   const nodes = u64(view, 16);
   const regions = u64(view, 24);
   need(view.getUint32(44, true) === 0, "section table: reserved bytes not zero");

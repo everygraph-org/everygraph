@@ -5,17 +5,18 @@
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
 
-type Entry = readonly [id: number, offset: number, length: number, run: number];
+type Entry = readonly [id: number | bigint, offset: number, length: number, run: number];
 
 /** A directory of entries (id, offset, length, run), each offset written out (§ 2.3). */
 export function directory(...entries: readonly Entry[]): Uint8Array {
   const out: number[] = [];
-  const write = (v: number): void => {
-    for (; v >= 128; v = Math.floor(v / 128)) out.push((v % 128) + 128);
-    out.push(v);
+  const write = (value: number | bigint): void => {
+    let v = BigInt(value);
+    for (; v >= 128n; v >>= 7n) out.push(Number(v & 127n) + 128);
+    out.push(Number(v));
   };
   write(entries.length);
-  entries.forEach(([id], i) => write(id - (entries[i - 1]?.[0] ?? 0)));
+  entries.forEach(([id], i) => write(BigInt(id) - BigInt(entries[i - 1]?.[0] ?? 0)));
   for (const [, , , run] of entries) write(run);
   for (const [, , length] of entries) write(length);
   for (const [, offset] of entries) write(offset + 1);

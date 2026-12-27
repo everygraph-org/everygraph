@@ -92,7 +92,7 @@ A measurable condition.
 | [0015](0015-leiden-visiting-order.md) | Leiden with block-permuted order and a connectivity guarantee | accepted, partly validated | #455, #259 |
 | [0016](0016-two-community-outputs.md) | Two community outputs, one artifact: the partition T inside the map tree (amended by #63: the bounds are guarantees, measures and summaries beside the tree) | accepted | #280 |
 | [0017](0017-layout-disc-packing.md) | Layout by hierarchy-constrained disc packing (amended by #67: what is stored, the packing, no curve, the product's measures) | accepted, partly validated | #280 |
-| [0018](0018-data-tiles.md) | Data tiles in PMTiles v3 and a WebGL2 viewer (amended by 0037: what the file says of its data) | accepted, partly validated | #77, #1034, #726 |
+| [0018](0018-data-tiles.md) | Data tiles in PMTiles v3 and a WebGL2 viewer (amended by 0037: what the file says of its data; by 0040: every link; and with the arrays of the edges, the builder's stages and the number of the format) | accepted, partly validated | #69, #77, #1034, #726 |
 | [0019](0019-python-pyo3-arrow.md) | Python through PyO3 abi3 and Arrow PyCapsule | accepted | — |
 | [0020](0020-networkx-backend.md) | The NetworkX backend is an adoption channel | accepted | — |
 | [0021](0021-queries-traversal-api.md) | Queries in v0.1: a traversal API, no query language | accepted, partly validated | #91 |

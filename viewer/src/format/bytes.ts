@@ -7,6 +7,26 @@ export class EgmapError extends Error {
   override name = "EgmapError";
 }
 
+/** The one format that this reader reads. */
+export const FORMAT = "0.1";
+
+/** The map is of another format than `FORMAT`, which does not make it a damaged one (§ 8). */
+export class VersionError extends EgmapError {
+  override name = "VersionError";
+  readonly found: string;
+
+  constructor(found: string, what: string) {
+    super(`another version of Everygraph wrote this map: its ${what} is of format ${found}, and this reader reads ` +
+      `${FORMAT}; build the map again, or open it with the viewer that came with it`);
+    this.found = found;
+  }
+}
+
+/** Asked before any other rule of `what`. */
+export function needFormat(found: string, what: string): void {
+  if (found !== FORMAT) throw new VersionError(found, what);
+}
+
 export function refuse(message: string): never {
   throw new EgmapError(message);
 }
@@ -22,6 +42,14 @@ export const CAP = 1 << 20;
 const PACKED_CAP = CAP + 4096;
 
 export const pad8 = (n: number): number => Math.ceil(n / 8) * 8;
+
+/** Whether `bytes` have `magic` at `at`. */
+export const hasMagic = (bytes: Uint8Array, at: number, magic: string): boolean =>
+  [...magic].every((c, i) => bytes[at + i] === c.charCodeAt(0));
+
+/** The major and the minor number at `at`, as the metadata writes them. */
+export const formatAt = (view: DataView, at: number): string =>
+  `${view.getUint16(at, true)}.${view.getUint16(at + 2, true)}`;
 
 export const viewOf = (bytes: Uint8Array): DataView =>
   new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -104,6 +132,9 @@ export async function readAtMost(
 
 // Fatal: other bytes than UTF-8 are refused. `ignoreBOM` keeps a mark at the start as text.
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+const encoder = new TextEncoder();
+export const utf8Length = (text: string): number => encoder.encode(text).length;
 
 export function text(bytes: Uint8Array, message: string): string {
   try {
