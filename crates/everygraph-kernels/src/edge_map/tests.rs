@@ -467,25 +467,30 @@ unsafe impl Source for Lying<'_> {
 }
 
 /// A view ends its read where its parent leaves out a node, hands one back twice, in
-/// another order, or that was not asked for, also one that is not in the view; and it hands
-/// out no list from there on.
+/// another order, also one with as many kept entries, or that was not asked for, also one
+/// that is not in the view; and it hands out no list from there on.
 #[test]
 fn a_parent_that_hands_back_other_nodes_is_refused() {
     let (offsets, targets) = lists(70, None);
     // Without nodes 3, 10, 17 and so on of the parent. The view's ids of four of the others.
-    let (_, bits, _) = filtered(&offsets, &targets, |v| v % 7 != 3, None);
+    let ((kept, _), bits, _) = filtered(&offsets, &targets, |v| v % 7 != 3, None);
     let asked: Vec<u32> = [24, 12, 11, 12].iter().map(|p| p - (p + 3) / 7).collect();
+    // Two nodes that only their ids tell apart: each has as many kept entries.
+    let mut nodes = (0..).zip(kept.windows(2)).map(|(v, w)| (w[1] - w[0], v));
+    let (degree, one) = nodes.find(|of| of.0 > 0).unwrap();
+    let alike = [one, nodes.find(|of| of.0 == degree).unwrap().1];
     type Lie = fn(&[u32]) -> Vec<u32>;
-    let lies: [(Lie, usize); 6] = [
-        (|p| p.into(), 4),
-        (|p| p[..3].into(), 3),
-        (|p| [p[0], p[2], p[3]].into(), 1),
-        (|p| [p[0], p[1], p[1], p[2], p[3]].into(), 2),
-        (|p| [p[1], p[0], p[2], p[3]].into(), 0),
+    let lies: [(&[u32], Lie, usize); 7] = [
+        (&asked, |p| p.into(), 4),
+        (&asked, |p| p[..3].into(), 3),
+        (&asked, |p| [p[0], p[2], p[3]].into(), 1),
+        (&asked, |p| [p[0], p[1], p[1], p[2], p[3]].into(), 2),
+        (&asked, |p| [p[1], p[0], p[2], p[3]].into(), 0),
         // 10 is not kept, and has as many kept nodes before it as 11.
-        (|p| [p[0], p[1], 10, p[3]].into(), 2),
+        (&asked, |p| [p[0], p[1], 10, p[3]].into(), 2),
+        (&alike, |p| [p[1], p[0]].into(), 0),
     ];
-    for (k, (lies, handed)) in lies.into_iter().enumerate() {
+    for (k, (asked, lies, handed)) in lies.into_iter().enumerate() {
         let of = Raw::new(&offsets, &targets).unwrap();
         let memory = Memory::unlimited();
         let bits = NodeArray::try_from_fn(&memory, "test", bits.len(), |i| bits[i]).unwrap();
@@ -493,7 +498,7 @@ fn a_parent_that_hands_back_other_nodes_is_refused() {
         let view = View::new(&parent, &memory, Settings::default(), Some(bits), None).unwrap();
         let mut reader = view.reader(&memory, 16, 4).unwrap();
         let mut seen = Vec::new();
-        let result = view.lists(&mut reader, &asked, |v, _, _| seen.push(v));
+        let result = view.lists(&mut reader, asked, |v, _, _| seen.push(v));
         assert_eq!(seen, asked[..handed], "lie {k}");
         assert_eq!(result.is_err(), k > 0, "lie {k}: {result:?}");
     }
