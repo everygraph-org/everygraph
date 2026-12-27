@@ -23,7 +23,7 @@ use everygraph_ingest::hooks::{
     BUILD_TUNING, BuildTuning, add_tuned, build_tuned, open_with_chunk, transpose_block_runs,
 };
 use everygraph_ingest::ids::{IdColumnType, KeyKind, MemoryScratch};
-use everygraph_ingest::text::{Delimiter, IdType, TextError, TextOptions, TextReader};
+use everygraph_ingest::text::{Delimiter, IdType, Remarks, TextError, TextOptions, TextReader};
 use everygraph_oracle::corpus::{Tier, specs};
 use everygraph_oracle::generators::generate;
 use everygraph_oracle::graph::{self as oracle_graph, Graph};
@@ -1226,31 +1226,44 @@ fn a_build_goes_on_with_the_threads_its_checkpoints_leave() {
 }
 
 /// A row that is left out for one identifier, which does not fit the kind of the others,
-/// makes no node of its other one, wherever it is in the input.
+/// makes no node of its other one, wherever it is in the input, and what is said of the
+/// identifiers, weights and times of the rows says nothing of it.
 #[test]
 fn a_row_left_out_makes_no_node() {
     let address = |i: u32| format!("0x{i:040x}");
     let rows = |bad: bool| -> String {
         (0..500)
             .map(|i| {
-                let row = format!("{},{}\n", address(i), address(i / 2));
+                // What is not stored as it is written: of the rows kept, a weight and a time.
+                let lost = "9007199254740993,1.0000001";
+                let kept = if i == 5 { lost } else { "1,1" };
+                let row = format!("{},{},{kept}\n", address(i), address(i / 2));
                 match i {
                     _ if !bad => row,
                     // Known to other rows, and not; as the source, and the target.
-                    7 => format!("{row}0xbad,{}\n", address(3)),
-                    300 => format!("{row}{},bob\n", address(9_000)),
-                    400 => format!("{row}0xbad,{}\n0xbad,bob\n", address(9_001)),
+                    7 => format!("{row}0xbad,{},{lost}\n", address(3)),
+                    300 => format!("{row}{},bob,{lost}\n", address(9_000)),
+                    400 => {
+                        let other = address(9_001);
+                        format!("{row}0xbad,{other},{lost}\n0xbad,bob,{lost}\n")
+                    }
                     _ => row,
                 }
             })
             .collect()
     };
     let options = TextOptions {
+        weight: Some("3".into()),
+        time: Some("4".into()),
+        time_unit: Some(everygraph_ingest::text::TimeUnit::Seconds),
         on_invalid: everygraph_ingest::text::OnInvalid::Skip,
         ..TextOptions::default()
     };
     let build = |text: String, resident_items| {
-        let source = MemorySource::new(text.into_bytes());
+        // One that is not UTF-8.
+        let text: Vec<u8> = text.replace("bob", "b\u{e9}").into_bytes();
+        let text: Vec<u8> = text.into_iter().filter(|&b| b != 0xC3).collect();
+        let source = MemorySource::new(text);
         let reader = open_with_chunk(source, &options, 4_096).unwrap();
         let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::new(4).unwrap());
         let sink = MemorySource::new(Vec::new());
@@ -1282,6 +1295,12 @@ fn a_row_left_out_makes_no_node() {
         assert_eq!(stored.lists, want.lists);
         assert_eq!((clean.rows, clean.rejected), (500, 0));
         assert_eq!((report.rows, report.rejected), (504, 4));
+        let remarks = Remarks {
+            rounded_weights: 1,
+            truncated_times: 1,
+            ..Remarks::default()
+        };
+        assert_eq!((clean.remarks, report.remarks), (remarks, remarks));
         assert_eq!(
             (report.nodes, report.isolates),
             (clean.nodes, clean.isolates)

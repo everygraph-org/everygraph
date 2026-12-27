@@ -132,7 +132,7 @@ pub use parts::Parts;
 use parts::{Ended, Part};
 pub(crate) use time::of_float;
 
-use crate::ids::Buf;
+use crate::ids::{Buf, KeyKind};
 use head::Head;
 use parse::Counts;
 use tuning::{TUNING, Tuning};
@@ -660,7 +660,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         text.reserve_exact(self.text_bytes());
         BlockBuffers {
             text,
-            part: parse::Partial::new(self.plan.empty_batch(rows, self.tuning.max_line), rows),
+            part: self.plan.partial(rows, self.tuning.max_line),
         }
     }
 
@@ -708,13 +708,14 @@ impl<S: ByteSource + Sync> TextReader<S> {
         }
     }
 
-    /// The bytes [`BlockBuffers`] hold: the most text of a block, and the rows of a
-    /// piece, each column of strings with room for the longest line.
+    /// The bytes [`BlockBuffers`] hold: the most text of a block, the rows of a piece, each
+    /// column of strings with room for the longest line, and the fields of a line up to the
+    /// last column used.
     #[must_use]
     pub fn block_memory(&self) -> u64 {
         let piece = self
             .plan
-            .batch_bytes(self.tuning.piece_rows, self.tuning.max_line);
+            .partial_bytes(self.tuning.piece_rows, self.tuning.max_line);
         widen(self.text_bytes()) + piece
     }
 
@@ -738,6 +739,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         let (segment, overlong) = self.block_text(block, &mut buffers.text)?;
         let part = &mut buffers.part;
         part.counts = Counts::default();
+        part.kind = None;
         Ok(Pieces {
             plan: &self.plan,
             buffers,
@@ -1016,7 +1018,7 @@ pub struct BlockBuffers {
 impl BlockBuffers {
     /// Bytes held, with the room reserved: [`TextReader::block_memory`] at any time.
     pub(crate) fn held(&self) -> u64 {
-        widen(self.text.capacity()) + parse::heap_bytes(&self.part.batch)
+        widen(self.text.capacity()) + self.part.heap_bytes()
     }
 }
 
@@ -1033,6 +1035,13 @@ pub struct Pieces<'r, 'b> {
 }
 
 impl Pieces<'_, '_> {
+    /// Remarks ([`Remarks`]) only on the rows whose two identifiers fit `kind`: the caller
+    /// leaves the others out.
+    pub(crate) fn remark_only(self, kind: Option<KeyKind>) -> Self {
+        self.buffers.part.kind = kind;
+        self
+    }
+
     /// The valid rows of the next piece, in input order; `None` after the last.
     ///
     /// # Panics

@@ -10,6 +10,7 @@ use super::{
     Batch, Delimiter, IdType, Layout, LeadingZeros, Problem, ProblemKind, Remarks, TextOptions,
     Times, find, time,
 };
+use crate::ids::{Key, KeyKind};
 
 /// Bytes of a line kept as the excerpt of a problem.
 pub(super) const EXCERPT: usize = 160;
@@ -40,6 +41,15 @@ impl Ids {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// The identifier of row `row`, as a key of the dictionary.
+    pub(crate) fn key(&self, row: usize) -> Key<'_> {
+        match self {
+            Self::Integer(ids) => Key::UInt(ids[row]),
+            Self::Signed(ids) => Key::Int(ids[row]),
+            Self::String(ids) => Key::Bytes(ids.get(row).unwrap_or_default()),
+        }
     }
 
     fn truncate(&mut self, len: usize) {
@@ -454,16 +464,18 @@ pub(super) struct Partial {
     pub(super) batch: Batch,
     /// Rows the batch holds without growing.
     room: usize,
+    /// The fields of a line up to the last column used.
+    fields: Vec<Field>,
     pub(super) counts: Counts,
+    /// The kind that both identifiers of a row must fit for the row to be remarked on.
+    pub(super) kind: Option<KeyKind>,
 }
 
 impl Partial {
-    pub(super) fn new(batch: Batch, room: usize) -> Self {
-        Self {
-            batch,
-            room,
-            counts: Counts::default(),
-        }
+    /// Bytes held, with the room reserved.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn heap_bytes(&self) -> u64 {
+        heap_bytes(&self.batch) + widen(self.fields.capacity() * size_of::<Field>())
     }
 
     /// Whether the row of a line of `len` bytes fits the batch without a buffer growing:
@@ -586,13 +598,24 @@ impl CompiledLayout {
             .saturating_add(slots.saturating_mul(slot))
     }
 
-    /// The bytes [`empty_batch`](Self::empty_batch) allocates for `rows` and `bytes`.
-    pub(super) fn batch_bytes(&self, rows: usize, bytes: usize) -> u64 {
+    /// A part with room for `rows` rows and, in each column of strings, `bytes` bytes.
+    pub(super) fn partial(&self, rows: usize, bytes: usize) -> Partial {
+        Partial {
+            batch: self.empty_batch(rows, bytes),
+            room: rows,
+            fields: Vec::with_capacity(self.kept),
+            counts: Counts::default(),
+            kind: None,
+        }
+    }
+
+    /// The bytes [`partial`](Self::partial) allocates for `rows` and `bytes`.
+    pub(super) fn partial_bytes(&self, rows: usize, bytes: usize) -> u64 {
         let strings = self.string_columns();
         let ids = if self.ids == IdType::String { 0 } else { 2 };
         let numbers = ids + self.weight.iter().count() + self.time.iter().count();
         let string = rows * size_of::<usize>() + bytes;
-        widen(strings * string + numbers * rows * 8)
+        widen(strings * string + numbers * rows * 8 + self.kept * size_of::<Field>())
     }
 
     /// The columns of a batch that hold strings.
@@ -604,7 +627,7 @@ impl CompiledLayout {
     /// The valid rows of `text`, whole lines, and what its lines count, parsed a row at a
     /// time in [`checking_bytes`](Self::checking_bytes).
     pub(super) fn check(&self, text: &[u8]) -> (u64, Counts) {
-        let mut part = Partial::new(self.empty_batch(1, longest_line(text)), 1);
+        let mut part = self.partial(1, longest_line(text));
         let (mut rows, mut at) = (0, 0);
         while at < text.len() {
             at += self.parse_lines(&text[at..], &mut part);
@@ -617,8 +640,7 @@ impl CompiledLayout {
     /// What [`check`](Self::check) holds.
     pub(super) fn checking_bytes(&self, text: &[u8]) -> u64 {
         let lines = widen(text.split(|&b| b == b'\n').count());
-        let fields = widen(self.kept * size_of::<Field>());
-        self.batch_bytes(1, longest_line(text)) + fields + self.problems_bytes(lines)
+        self.partial_bytes(1, longest_line(text)) + self.problems_bytes(lines)
     }
 
     /// Parses `text`, whole lines the last of which may lack its line end, then counts
@@ -642,7 +664,7 @@ impl CompiledLayout {
         let mut at = 0;
         loop {
             let rest = &text[at..];
-            let mut part = Partial::new(self.empty_batch(room, rest.len()), room);
+            let mut part = self.partial(room, rest.len());
             at += self.parse_lines(rest, &mut part);
             if at == text.len() {
                 if let Some(text) = overlong {
@@ -659,7 +681,6 @@ impl CompiledLayout {
     /// end, until the row of the next line might not fit the batch's room
     /// ([`Partial::fits`]). Returns the bytes of `text` parsed.
     pub(super) fn parse_lines(&self, text: &[u8], part: &mut Partial) -> usize {
-        let mut fields = Vec::with_capacity(self.kept);
         let mut at = 0;
         while at < text.len() {
             let rest = &text[at..];
@@ -688,14 +709,14 @@ impl CompiledLayout {
                         return at;
                     }
                     let rows = part.batch.len();
-                    match self.row(line, &mut fields, &mut part.batch) {
-                        Ok(()) if self.remarks => self.remark(line, &fields, part),
+                    match self.row(line, &mut part.fields, &mut part.batch) {
+                        Ok(()) if self.remarks => self.remark(line, part),
                         Ok(()) => {}
                         Err(reject) => {
                             if reject.0 == ProblemKind::LeadingZero {
                                 let zeros = &mut part.counts.leading_zeros;
                                 zeros.rows += 1;
-                                zeros.identifiers += self.leading_zeros(line, &fields);
+                                zeros.identifiers += self.leading_zeros(line, &part.fields);
                             }
                             truncate(&mut part.batch, rows);
                             self.reject(part, line_no, reject, line);
@@ -744,8 +765,21 @@ impl CompiledLayout {
     }
 
     /// Counts what there is to say of the row of `line`, the last of the batch.
-    fn remark(&self, line: &[u8], fields: &[Field], part: &mut Partial) {
-        let Partial { batch, counts, .. } = part;
+    fn remark(&self, line: &[u8], part: &mut Partial) {
+        let Partial {
+            batch,
+            fields,
+            counts,
+            kind,
+            ..
+        } = part;
+        if let Some(kind) = kind {
+            let row = batch.len() - 1;
+            let fits = |ids: &Ids| kind.accepts(self.ids.column(), ids.key(row));
+            if !fits(&batch.source) || !fits(&batch.target) {
+                return;
+            }
+        }
         let remarks = &mut counts.remarks;
         if let Some(c) = self.time {
             let value = fields[c].value(line);
@@ -862,7 +896,7 @@ impl CompiledLayout {
 
 /// Bytes `batch` holds, with the room reserved.
 #[cfg(feature = "test-hooks")]
-pub(super) fn heap_bytes(batch: &Batch) -> u64 {
+fn heap_bytes(batch: &Batch) -> u64 {
     let ids = |ids: &Ids| match ids {
         Ids::Integer(v) => v.capacity() * 8,
         Ids::Signed(v) => v.capacity() * 8,

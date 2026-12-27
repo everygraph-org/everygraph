@@ -21,8 +21,8 @@ use crate::ids::{
     Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeyKind, KeySource,
 };
 use crate::text::{
-    Batch, BlockBuffers, HEADER, IdType, Ids, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY, Summary,
-    Tallies, TextError, TextReader,
+    Batch, BlockBuffers, HEADER, Ids, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY, Summary, Tallies,
+    TextError, TextReader,
 };
 
 /// The input as the dictionary reads it: the source and target keys of every row, in
@@ -76,7 +76,7 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
     }
 
     /// Gives no more the rows with an identifier that does not fit `kind`: such a row is not
-    /// read, and its other identifier is no node for it.
+    /// read, its other identifier is no node for it, and nothing is remarked of it.
     pub(super) fn only(&self, kind: KeyKind) {
         let _ = self.kind.set(kind);
     }
@@ -123,7 +123,7 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
 
 impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
     fn column(&self) -> IdColumnType {
-        id_column(self.reader.layout().ids)
+        self.reader.layout().ids.column()
     }
 
     fn chunks(&self) -> usize {
@@ -173,6 +173,7 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
             return Err(DictionaryError::Input(Box::new(Stop)));
         }
         let changed = || DictionaryError::Input(Box::new(Changed));
+        let kind = self.kind.get().copied();
         let mut buffers = self.in_flight.take()?;
         let mut pieces = self
             .reader
@@ -183,16 +184,17 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
                 } else {
                     DictionaryError::Input(Box::new(e))
                 }
-            })?;
+            })?
+            .remark_only(kind);
         let mut digest = Digest::default();
         let mut at = widen(chunk) << 32;
         let mut loops = 0;
-        let (column, kind) = (self.column(), self.kind.get());
+        let column = self.column();
         let fits = |key: Key<'_>| kind.is_none_or(|kind| kind.accepts(column, key));
         while let Some(batch) = pieces.next() {
             digest.add(batch);
             for row in 0..batch.len() {
-                let (source, target) = (key(&batch.source, row), key(&batch.target, row));
+                let (source, target) = (batch.source.key(row), batch.target.key(row));
                 loops += u64::from(source == target);
                 if fits(source) && fits(target) {
                     f(at, source)?;
@@ -383,14 +385,6 @@ impl Digest {
     fn finish(mut self) -> u64 {
         self.mix(self.rows);
         self.state | 1
-    }
-}
-
-fn key(ids: &Ids, row: usize) -> Key<'_> {
-    match ids {
-        Ids::Integer(values) => Key::UInt(values[row]),
-        Ids::Signed(values) => Key::Int(values[row]),
-        Ids::String(values) => Key::Bytes(values.get(row).unwrap_or_default()),
     }
 }
 
@@ -738,8 +732,8 @@ impl<'a, 'd, S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd
         // Reserved with the piece (`piece_bytes`), or as the mapped rows when kept.
         let mut rows = buffer(&self.in_flight.memory, batch.len(), IN_FLIGHT)?;
         for row in 0..batch.len() {
-            let source = self.dictionary.id_of_member(key(&batch.source, row))?;
-            let target = self.dictionary.id_of_member(key(&batch.target, row))?;
+            let source = self.dictionary.id_of_member(batch.source.key(row))?;
+            let target = self.dictionary.id_of_member(batch.target.key(row))?;
             if let (Some(u), Some(v)) = (source, target) {
                 let pair = u64::from(u.get()) << 32 | u64::from(v.get());
                 rows.push((pair, T::payload(batch, row, at + widen(row))));
@@ -993,15 +987,6 @@ impl ItemCounts {
     /// The items that end at each node, when they are counted ([`Ends::Counted`]).
     pub(super) fn in_lengths(&self) -> Option<Lengths<'_>> {
         (!self.into.is_empty()).then_some(Lengths::Counted(&self.into))
-    }
-}
-
-/// The dictionary's column type for identifiers of `ids`.
-pub(super) const fn id_column(ids: IdType) -> IdColumnType {
-    match ids {
-        IdType::String => IdColumnType::Utf8,
-        IdType::Signed => IdColumnType::Int { bits: 64 },
-        _ => IdColumnType::UInt { bits: 64 },
     }
 }
 

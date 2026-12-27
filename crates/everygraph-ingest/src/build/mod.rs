@@ -375,7 +375,7 @@ where
     if let Some(name) = columns::clash(&columns) {
         return Err(BuildError::ColumnClash(name.to_owned()));
     }
-    ids::check_stored(rows::id_column(reader.layout().ids), options.ids.kind)?;
+    ids::check_stored(reader.layout().ids.column(), options.ids.kind)?;
     progress.admit()?;
     progress.begin(BuildPhase::Reading, Some(widen(blocks)));
     let fingerprints = rows::Fingerprints::new(memory, blocks, reader.holds())?;

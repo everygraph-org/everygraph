@@ -6,6 +6,7 @@ use std::fmt;
 
 #[cfg(doc)]
 use super::{Batch, Remarks, TextReader};
+use crate::ids::IdColumnType;
 
 /// How fields are separated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -117,6 +118,17 @@ pub enum IdType {
     Hex,
     /// The bytes of the field, unquoted. Must not be empty.
     String,
+}
+
+impl IdType {
+    /// The type of a column of these identifiers, for their dictionary.
+    pub(crate) const fn column(self) -> IdColumnType {
+        match self {
+            Self::String => IdColumnType::Utf8,
+            Self::Signed => IdColumnType::Int { bits: 64 },
+            _ => IdColumnType::UInt { bits: 64 },
+        }
+    }
 }
 
 /// The unit of a time written as a number since 1970-01-01T00:00:00Z.
