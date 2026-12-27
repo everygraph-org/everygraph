@@ -36,9 +36,10 @@
 //! `measures` stores what the map counts: the pairs, the events and the columns of `--sums`.
 //! `map` builds the map file of the stored tree, layout and measures, with the numbers of the
 //! nodes as their names, filled up to `--names` characters, and prints one JSON line: as
-//! `layout`, and the seconds of each stage and the bytes that it read of the lists. `about` prints what is in a map file: the bytes
-//! of its arrays and its tiles, what the labels leave out, and which regions the rule of 9/10
-//! (ADR 0043) does not draw. `check` runs the whole-file check.
+//! `layout`, and the seconds of each stage and the bytes that it read of the lists. `about`
+//! prints what is in a map file: the bytes of its arrays and its tiles, what the labels leave
+//! out, and which regions the rule of 9/10 (ADR 0043) does not draw. `check` runs the
+//! whole-file check.
 
 #![forbid(unsafe_code)]
 #![allow(

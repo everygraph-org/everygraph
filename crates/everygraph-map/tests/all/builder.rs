@@ -14,7 +14,9 @@ use everygraph_core::{
 };
 use everygraph_io::faults::{FaultPlan, Faults, Faulty};
 use everygraph_map::builder::{BuildError, LeftOut, Plan, Request, build};
-use everygraph_map::egmap::{EgmapError, Line, Metadata, Region, RegionKind, Tile};
+use everygraph_map::egmap::{
+    EgmapError, LayoutKind, Line, Metadata, Origin, Region, RegionKind, Source, Tile,
+};
 use everygraph_oracle::tier::tier;
 
 use crate::mapped::{Graph, Mapped, least, random, tiles};
@@ -204,6 +206,48 @@ fn a_map_is_what_the_specification_gives() {
     }
     // An aggregate of super regions, and a sub-community of sub-communities.
     assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+}
+
+/// A map says which graph it is of, all of it, and which stored tree its regions are. A field of
+/// another graph, or a key that no result has, fails here.
+#[test]
+fn a_map_says_what_it_is_of() {
+    for directed in [false, true] {
+        let m = Mapped::new(Graph::new(50, directed, &random(50, 90, 2)), None, &small());
+        let (graph, tree) = m.asked(&[1], |request| {
+            let tree = request.tree.section_name().unwrap();
+            (*request.tree.graph().as_bytes(), tree)
+        });
+        let map = open(m.map(&[1], &Memory::unlimited()).0).unwrap();
+        let metadata = map.metadata();
+        let source = &metadata.source;
+        let Origin::Result {
+            operation,
+            column,
+            key,
+        } = &source.hierarchy
+        else {
+            panic!("{:?}", source.hierarchy);
+        };
+        let key: String = key.unwrap().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!((&operation[..], column), ("map", &None));
+        assert_eq!(tree, format!("results/map/{key}"));
+        let events: i64 = m.graph.pairs.iter().map(|p| p.events).sum();
+        let expected = Source {
+            graph: Some(graph),
+            nodes: 50,
+            edges: events as u64,
+            directed,
+            view: None,
+            hierarchy: source.hierarchy.clone(),
+            layout: LayoutKind::NestedDiscs,
+            engine: "everygraph test".into(),
+            seed: 7,
+        };
+        assert_eq!(*source, expected);
+        let said = [&metadata.name, &metadata.description, &metadata.attribution];
+        assert_eq!(said, ["a graph", "its map", "a test"]);
+    }
 }
 
 /// The same map on each platform, of each graph: a rounding, a `usize` or an order that is of one
