@@ -31,7 +31,7 @@ mkdir -p tools/hooks
 cp "$src/tools/merge.sh" "$src/tools/promote.sh" "$src/tools/green_tree.sh" "$src/tools/changed_crates.py" \
   "$src/tools/record.py" "$src/tools/issues.py" tools/
 cp "$src/tools/hooks/pre-push" "$src/tools/hooks/commit-msg" tools/hooks/
-cp "$src/tools/assistant_credit.txt" tools/
+cp "$src/tools/assistant_credit.txt" "$src/tools/bound.sh" "$src/tools/host_lock.sh" tools/
 printf 'one\ntwo\n' >base.txt
 echo 'base.txt merge=union' >.gitattributes
 git add -A; git commit -q -m base; git push -q origin dev

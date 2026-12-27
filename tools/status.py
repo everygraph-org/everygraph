@@ -11,8 +11,8 @@ state, the held crates and locks (tools/start.sh --list), the first ready issues
 milestone, what is wrong in the plan itself, the long-run queue with the age of each job it
 runs by the cadence (docs/checks.md, "When each check runs") and of the sweep, what is red
 now, the open defects (CLAUDE.md § 4), each with its age, and the memory of this host
-(Linux): the hard limits of what runs, added up against EVERYGRAPH_MEMORY, and each process
-of ours above 2 GiB that has no limit. Red now: the reporter
+(Linux): the hard limits of what runs, added up against EVERYGRAPH_MEMORY, what the slice of
+tools/bound.sh has in use, and each process of ours above 2 GiB that has no limit. Red now: the reporter
 issues and the cadence jobs whose last result on dev failed (open until an `ok` run), each
 with its owner, the holder of a crate that its text names (the reporter issue's body, the
 failing lines of the job's log), or UNOWNED. The open defects: the red items and the open
@@ -183,6 +183,10 @@ def longrun_dir() -> pathlib.Path | None:
     return None
 
 
+# The slice of the user's systemd that holds what tools/bound.sh runs.
+SLICE = "everygraph.slice"
+
+
 def host_memory() -> int | None:
     """EVERYGRAPH_MEMORY in bytes, from the environment or from .env.local of the main checkout."""
     text = os.environ.get("EVERYGRAPH_MEMORY", "")
@@ -197,12 +201,14 @@ def host_memory() -> int | None:
 
 def memory(total: int | None, ours: list[pathlib.Path], proc: pathlib.Path = pathlib.Path("/proc"),
            cgroups: pathlib.Path = pathlib.Path("/sys/fs/cgroup")) -> list[str]:
-    """The limits (`MemoryMax`) of the groups that hold a process of ours, added up, and the
-    processes of ours above 2 GiB in no group with a limit. Ours: the program or its directory
-    is under one of the paths OURS. The shared cache's server stays in the scope of the command
-    that started it, so it holds no limit open; a session of an agent is no run."""
+    """The limits (`MemoryMax`) of the groups that hold a process of ours, added up, of groups
+    in one another the outer one's; what each slice among them has in use, and how often it came
+    to its limit; and the processes of ours above 2 GiB in no group with a limit. Ours: the
+    program or its directory is under one of the paths OURS. A session of an agent is no run.
+    The server of the shared compile cache counts in the slice of tools/bound.sh, and is named
+    when it runs elsewhere: on the cores and in the limit of the command that started it."""
     limits: dict[pathlib.Path, int] = {}
-    free = []
+    free, server = [], []
     for p in proc.iterdir() if proc.is_dir() else ():
         if not p.name.isdigit():
             continue
@@ -213,6 +219,9 @@ def memory(total: int | None, ours: list[pathlib.Path], proc: pathlib.Path = pat
             command = (p / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
         except (OSError, IndexError):  # another user's, or gone
             continue
+        if pathlib.Path(exe).name == "sccache" and " " not in command and SLICE not in group:
+            server.append(f"  the compile server (pid {p.name}) runs outside {SLICE}: `sccache --stop-server` when "
+                          "nothing compiles, and tools/bound.sh starts it there")
         if pathlib.Path(exe).name in ("sccache", "claude") or not any(
                 pathlib.Path(x).is_relative_to(o) for x in (exe, cwd) for o in ours):
             continue
@@ -229,9 +238,20 @@ def memory(total: int | None, ours: list[pathlib.Path], proc: pathlib.Path = pat
             free.append((int(rss[1]) * 1024, p.name, command))
     if not proc.is_dir() or not cgroups.is_dir():
         raise Failed("no /proc or no cgroups on this system")
+    used = []
+    for g in limits:
+        if g.suffix == ".slice":
+            try:
+                stat = dict(x.split() for x in (cgroups / g / "memory.stat").read_text().splitlines())
+                events = dict(x.split() for x in (cgroups / g / "memory.events.local").read_text().splitlines())
+            except OSError:
+                continue
+            files = int(stat["file"]) - int(stat["shmem"])
+            used.append(f"  {g.name}: {(int(stat['anon']) + int(stat['shmem'])) / GIB:.0f}G in use and {files / GIB:.0f}G "
+                        f"of files' pages; it came to its limit {events['oom']} times")
     each = sorted((x for x in limits.values() if x >= GIB), reverse=True)  # a test's own are small
     above = f" of {total / GIB:.0f}G" + (" - ABOVE THE HOST" if sum(each) > total else "") if total else ""
-    return ([f"  limits: {' + '.join(f'{x / GIB:.0f}G' for x in each) or '0G'} = {sum(each) / GIB:.0f}G{above}"]
+    return ([f"  limits: {' + '.join(f'{x / GIB:.0f}G' for x in each) or '0G'} = {sum(each) / GIB:.0f}G{above}", *used, *server]
             + [f"  NO LIMIT: pid {pid}, {size / GIB:.1f}G: {command[:100]}"
                for size, pid, command in sorted(free, reverse=True)])
 
