@@ -282,9 +282,10 @@ impl Cells {
         })
     }
 
-    /// The cells of a table for `entities` entities, of which few have a label.
+    /// The slots of a table for `entities` entities: with fewer, a search of an empty cell reads
+    /// more of them that are somewhere else.
     fn len(entities: usize) -> usize {
-        (entities / 4).max(64).next_power_of_two()
+        entities.max(64)
     }
 
     /// Takes all out, for `entities` more.
@@ -308,7 +309,7 @@ impl Cells {
         let mixed = (x.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64.cast_signed()) ^ y)
             .wrapping_mul(0xD6E8_FEB8_6659_FD93_u64.cast_signed())
             .cast_unsigned();
-        index(mixed >> 32) & (self.slots - 1)
+        index(((mixed >> 32) * widen(self.slots)) >> 32)
     }
 
     /// Adds `entity`, whose point is `(x, y)`. Threads may add at once.

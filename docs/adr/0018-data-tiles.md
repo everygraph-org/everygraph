@@ -184,7 +184,7 @@ stage decides the least budget:
 | its records: all of them, or a range | what is left, at least the longest row and a sixteenth of all |
 | its open regions, and the outer rows until they are written | a row for each level of the tree; the rows in memory, or in the scratch space |
 | `measures`: the order, the degrees; the rows of one parent of the sibling graph | 8 a node, 20 a region |
-| `labels`: the discs, the places, the widths and the quarters of the labels, the tables that find what is near | at most 29 a node, 67 a region |
+| `labels`: the discs, the places, the widths and the quarters of the labels, the tables that find what is near | 31 a node, 71 a region |
 | `tiles`: the order, the degrees, the discs, the places, the labels | 17 a node, 37 a region |
 | its tiles and pairs of a range | 2 to 16 for each region and node |
 | the directory of the tiles | up to 8 a tile that the plan counts |
