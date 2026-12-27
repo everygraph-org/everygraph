@@ -30,6 +30,26 @@ _MADE = {
 _ESTIMATES = ("peak_memory_bytes", "scratch_bytes", "output_bytes")
 
 
+def say(text: str) -> None:
+    """Writes `text` on standard error. A program may have none (`pythonw`, a service), or
+    one that is closed or cannot be written: the operation goes on, as after a warning."""
+    if sys.stderr is None:
+        return
+    try:
+        print(text, end="", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def _terminal() -> bool:
+    """Whether a line of standard error can be drawn again (G-10, S-10). What stands in for
+    the stream may have no `isatty`; a closed one raises."""
+    try:
+        return os.environ.get("TERM") != "dumb" and sys.stderr.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
 class Progress:
     """The receiver of the engine's events for one operation: `(kind, phase, value, t,
     peak)`, on the calling thread (G-15). A `plan` event carries the plan document in
@@ -125,7 +145,7 @@ class Progress:
             # A read that continues one that stopped does not print its plan block again.
             self.continuing = bool(value)
             if self.printing:
-                print(phase, file=sys.stderr)
+                say(f"{phase}\n")
         elif kind == "plan":
             self.plan = json.loads(phase)
             self.phases = [p["name"] for p in self.plan["phases"]] or self.phases
@@ -135,7 +155,7 @@ class Progress:
                 if not self.continuing:
                     text = _native.plan_text(phase, True)
                     # A read printed its headline and summary, and the empty line after them.
-                    print(text.lstrip("\n"), file=sys.stderr, flush=True)
+                    say(text.lstrip("\n") + "\n")
         elif kind == "unkept":
             self.warning("read-only", phase, None, None)
             # Attributed to the user's line, past the operation's method, `_operation`, `_call`
@@ -168,10 +188,9 @@ class Progress:
     def _running(self, phase: str) -> None:
         self.sent[phase] = self.t, self.done[phase]
         self._send(self._event(phase, "running", self.done[phase], None))
-        # On a terminal, its line is drawn over the one before it (G-10; S-10).
-        terminal = sys.stderr.isatty() and os.environ.get("TERM") != "dumb"
-        if self.printing and self.long and terminal:
-            print(self._reached(phase)[4], end="", file=sys.stderr, flush=True)
+        # On a terminal, its line is drawn over the one before it (G-10).
+        if self.printing and self.long and _terminal():
+            say(self._reached(phase)[4])
             self.drawn = True
 
     def _finish(self, phase: str, made: float) -> None:
@@ -275,9 +294,9 @@ class Progress:
         if self.printing:
             # The line of the running phase stays, as it was (§ 4.3).
             if self.drawn:
-                print(file=sys.stderr)
+                say("\n")
                 self.drawn = False
-            print(_native.stop_text(json.dumps(stopped), written), end="", file=sys.stderr, flush=True)
+            say(_native.stop_text(json.dumps(stopped), written))
 
     def _send(self, event: dict[str, Any], quiet: bool = False) -> None:
         if self.sink is None:
@@ -293,14 +312,14 @@ class Progress:
     def clear(self) -> None:
         """Clears the line of the running phase, for what is printed in its place."""
         if self.drawn:
-            print(_native.redrawn(), end="", file=sys.stderr)
+            say(_native.redrawn())
             self.drawn = False
 
     def _line(self, phase: str, detail: str, seconds: float | None) -> None:
         """The line of a phase that ended in `seconds`, or was kept when `None`."""
         self.clear()
         if self.printing and self.long and self.phase_lines:
-            print(_native.phase_line(phase, detail, seconds), end="", file=sys.stderr, flush=True)
+            say(_native.phase_line(phase, detail, seconds))
 
 
 def _shown(path: str) -> str:

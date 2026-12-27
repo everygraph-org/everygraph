@@ -184,6 +184,42 @@ def test_a_stop_before_the_plan_sends_its_event_alone(tmp_path):
     assert g.pagerank(progress=False).num_rows == g.num_nodes
 
 
+class Redirector:
+    """What a log takes standard error with: no `isatty`."""
+
+    def __init__(self):
+        self.text = ""
+
+    def write(self, text):
+        self.text += text
+
+    def flush(self):
+        pass
+
+
+def closed():
+    stream = io.StringIO()
+    stream.close()
+    return stream
+
+
+@pytest.mark.parametrize("stream", [lambda: None, Redirector, closed], ids=["none", "redirector", "closed"])
+def test_a_program_without_a_terminal_gets_its_results(tmp_path, monkeypatch, capsys, stream):
+    """A service, `pythonw` or a log redirector; a long operation, which draws its line and
+    prints its plan where it can."""
+    path = write_edges(tmp_path / "e.csv", nx.barbell_graph(5, 2).edges())
+    monkeypatch.setattr(_native, "long", lambda _: True)
+    monkeypatch.setattr(sys, "stderr", stream())
+    for i, progress in enumerate([False, True, lambda _: None]):
+        g = eg.read(path, out=tmp_path / f"{i}.eg", progress=progress)
+        assert g.pagerank(progress=progress).num_rows == g.num_nodes
+        with pytest.raises(eg.EverygraphError):
+            g.pagerank(memory=1, progress=progress)
+        if isinstance(sys.stderr, Redirector):
+            assert ("  machine   " in sys.stderr.text) == (i > 0)
+    assert capsys.readouterr().out == ""
+
+
 def test_every_phase_counts_to_its_end(road, validate):
     """The events of a phase, for every operation of the registry: `running` when it
     begins, then with what it has done, in its unit, up to its last count, then `done`

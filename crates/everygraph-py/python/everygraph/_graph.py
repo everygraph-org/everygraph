@@ -8,7 +8,6 @@ import numbers
 import json
 import os
 import pathlib
-import sys
 import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator
@@ -17,7 +16,7 @@ from typing import Any, Literal
 from . import _errors, _native
 from ._operations import LISTING, Op, Operations
 from ._plan import Plan
-from ._progress import Progress
+from ._progress import Progress, say
 from ._table import Table
 
 Node = str | int | bytes
@@ -263,7 +262,7 @@ def read(
         events.result(output, counts, took, info["peak_memory_bytes"], dropped, info["spilled_bytes"],
                       info["estimate"])
     if progress is True:
-        print(graph._read_summary(path, took), file=sys.stderr)
+        say(graph._read_summary(path, took) + "\n")
     return graph
 
 
@@ -609,7 +608,7 @@ class Graph(Operations):
         events.result(output, {"nodes": self.num_nodes, "rows": table.num_rows}, took, peak,
                       estimate=estimate)
         if progress is True and (events.long or cached):
-            print(_native.phase_line(operation, detail, None if cached else took), end="", file=sys.stderr)
+            say(_native.phase_line(operation, detail, None if cached else took))
         last = None if kept or cached or not self.file else \
             f"not kept in {self.file.name}: the next call computes it again"
         return Table(table, meta, order, last=last)
