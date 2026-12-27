@@ -6,5 +6,6 @@
 mod build;
 mod explain;
 mod graph;
+mod progress;
 mod render;
 mod text;

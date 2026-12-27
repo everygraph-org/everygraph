@@ -308,6 +308,7 @@ impl Made {
                     stage: StageCost {
                         held: vec![holder(work.peak + on.pages.most(work.arrays))],
                         pages,
+                        passes: Times::exactly(work.passes),
                         ..StageCost::empty(words)
                     },
                     held: holder(work.held),
@@ -498,6 +499,22 @@ impl<'a> Reader<'a> {
             ..StageCost::empty(words)
         }
     }
+}
+
+/// The passes of a phase of these `stages`, when their number is set and it ends with the
+/// last ([`Phase::passes`](super::Phase::passes)).
+pub(super) fn passes<'a>(stages: impl IntoIterator<Item = &'a StageCost>) -> Option<u64> {
+    let (mut passes, mut last) = (0, 0);
+    for stage in stages {
+        let Times::Between(low, high) = stage.passes else {
+            return None;
+        };
+        if low != high {
+            return None;
+        }
+        (passes, last) = (passes + low, low);
+    }
+    (last > 0).then_some(passes)
 }
 
 impl StageCost {

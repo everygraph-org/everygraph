@@ -17,6 +17,8 @@ pub const BLOCK_ENTRIES: u64 = 1 << 16;
 pub const BLOCK_NODES: usize = 1 << 16;
 /// Nodes per encoding task.
 const GRAIN: NonZeroUsize = NonZeroUsize::new(1 << 14).expect("non-zero");
+/// Items filled between two looks at the stop of the call (`par::worked`).
+const FILL: usize = 1 << 20;
 
 /// The two parts of a compressed adjacency, as [`encode`] writes them. They are stored
 /// as two sections of a `.eg` file, or anywhere else; the reader takes them back as
@@ -36,13 +38,17 @@ fn node_id(v: usize) -> u32 {
 }
 
 /// `len` zeros, or an error instead of an abort when the memory is not there.
-fn zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, EncodeError> {
+pub(super) fn zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, EncodeError> {
     let mut v = Vec::new();
     let oom = || EncodeError::OutOfMemory {
         bytes: u64::try_from(len.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX),
     };
     v.try_reserve_exact(len).map_err(|_| oom())?;
-    v.resize(len, T::default());
+    while v.len() < len {
+        let more = (len - v.len()).min(FILL);
+        v.resize(v.len() + more, T::default());
+        par::worked(more as u64);
+    }
     Ok(v)
 }
 
@@ -77,10 +83,7 @@ pub fn encode(offsets: &[u64], targets: &[u32]) -> Result<Encoded, EncodeError> 
             "offsets must run from 0 to targets.len()",
         ));
     }
-    if offsets
-        .windows(2)
-        .any(|w| w[0] > w[1] || w[1] - w[0] > u64::from(u32::MAX))
-    {
+    if par::watched(offsets.windows(2)).any(|w| w[0] > w[1] || w[1] - w[0] > u64::from(u32::MAX)) {
         return Err(EncodeError::Offsets(
             "offsets decrease, or a list has 2^32 entries or more",
         ));
@@ -95,10 +98,10 @@ pub fn encode(offsets: &[u64], targets: &[u32]) -> Result<Encoded, EncodeError> 
             *len = svb::record_len(node_id(v), list(v)).map_or(u64::MAX, |l| l as u64);
         }
     });
-    if let Some(v) = byte_offsets[1..].iter().position(|&l| l == u64::MAX) {
+    if let Some(v) = par::watched(&byte_offsets[1..]).position(|&l| l == u64::MAX) {
         return Err(EncodeError::NotIncreasing { node: node_id(v) });
     }
-    for v in 0..n {
+    for v in par::watched(0..n) {
         byte_offsets[v + 1] += byte_offsets[v];
     }
 
@@ -155,7 +158,7 @@ pub(crate) fn block_starts<I: Iterator<Item = u64>>(n: usize, degrees: impl Fn()
 fn each_block_start(n: usize, degrees: impl Iterator<Item = u64>, mut start: impl FnMut(u32)) {
     start(0);
     let (mut first, mut in_block) = (0, 0);
-    for (v, degree) in degrees.enumerate() {
+    for (v, degree) in par::watched(degrees).enumerate() {
         if v > first && (in_block + degree > BLOCK_ENTRIES || v - first == BLOCK_NODES) {
             start(node_id(v));
             (first, in_block) = (v, 0);

@@ -240,7 +240,7 @@ impl<'s, S: Source> View<'s, S> {
             NodeArray::try_from_fn(memory, "view offsets", ix(view_n.into()) + 1, |_| 0)?;
         let at = one_segment_mut(&mut offsets)?;
         let (mut sum, mut longest) = (0, 0);
-        for v in 0..view_n {
+        for v in par::watched(0..view_n) {
             let p = nodes.as_ref().map_or(v, |s| s.parents()[ix(v.into())]);
             sum += u64::from(degrees[ix(p.into())]);
             at[ix(v.into()) + 1] = sum;
@@ -455,7 +455,7 @@ impl Nodes {
             one_segment_mut(&mut parents)?,
         );
         let mut seen = 0_u32;
-        for (w, &word) in words.iter().enumerate() {
+        for (w, &word) in par::watched(words).enumerate() {
             b[w] = seen;
             let mut x = word;
             while x != 0 {
