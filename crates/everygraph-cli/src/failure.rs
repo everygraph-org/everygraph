@@ -207,10 +207,12 @@ pub(crate) fn usage(what: String, command: &str) -> Failure {
     Failure::new("UsageError", what, USAGE).ways(vec![(help, String::new())])
 }
 
-/// The operating system's reason, without its error number.
-pub(crate) fn reason(e: &io::Error) -> String {
+/// The operating system's reason, without its error number and without the full stop that
+/// Windows writes: the sentence around it has its own.
+pub(crate) fn reason(e: &dyn std::fmt::Display) -> String {
     let text = e.to_string();
-    text.split(" (os error").next().unwrap_or(&text).to_owned()
+    let reason = text.split(" (os error").next().unwrap_or(&text);
+    reason.trim_end_matches('.').to_owned()
 }
 
 /// An operating-system error on `path`; `verb` is `read` or `write`.
