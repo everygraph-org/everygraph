@@ -136,6 +136,10 @@ class TruncatedWarning(UserWarning):
     """A result was cut short by its `limit` or its `timeout`."""
 
 
+class ConvergenceWarning(UserWarning):
+    """An iterative calculation stopped at its limit before its values settled."""
+
+
 def text(message: str, why: str | None, ways: list[Way], written: bool | str) -> str:
     """The message of `docs/ux-contract.md` § 6.1 as Python shows it (M-3): what, then
     why, each wrapped at 80 columns; the ways forward as calls; and `written`: whether

@@ -25,6 +25,7 @@ use everygraph_engine::planner::{self, Force, Origin, Request, Tier};
 use everygraph_engine::run::{self, Call, Column, Follow, RunError, Session, Table};
 use everygraph_format::container::Container;
 use everygraph_host::message;
+use everygraph_host::render::Surface;
 use everygraph_host::{DataParts, PartsError, PlanError};
 use everygraph_ingest::graph::OpenError;
 use everygraph_io::CallClock;
@@ -46,6 +47,8 @@ pub(crate) struct Computed {
     pub(crate) rows: Option<usize>,
     pub(crate) facts: Vec<(&'static str, Fact)>,
     pub(crate) detail: String,
+    /// The text of the warning of a run that did not converge.
+    pub(crate) unconverged: Option<String>,
     pub(crate) run: String,
     /// What the plan counted for the call's own budget, and the most that budget held
     /// (`docs/ux-contract.md` P-9): of this call, also when the file served its result.
@@ -222,7 +225,7 @@ pub(crate) fn execute(
             .flatten();
         let computed = Computed {
             estimate,
-            ..computed(output, memory)?
+            ..computed(op, output, memory)?
         };
         Ok((computed, unkept))
     };
@@ -299,10 +302,11 @@ fn failure(
 }
 
 /// The columns of `output`, their bitmaps held under `memory`, its facts and its run's.
-fn computed(output: Table, memory: &Memory) -> Result<Computed, RunError> {
+fn computed(op: &Call, output: Table, memory: &Memory) -> Result<Computed, RunError> {
     let rows = (output.schema().domain != Domain::Nodes).then(|| output.rows());
     let facts = output.facts().map(|(f, v)| (f.name, v)).collect();
-    let detail = everygraph_host::text::phase_detail(output.facts(), " · ");
+    let detail = everygraph_host::text::phase_detail(output.facts(), message::tolerance(op), " · ");
+    let unconverged = message::not_converged(Surface::Python, op, output.facts());
     let run = run::run_json(&output.run).to_string();
     let mut columns = Vec::new();
     for (spec, column, valid) in output.into_columns() {
@@ -347,6 +351,7 @@ fn computed(output: Table, memory: &Memory) -> Result<Computed, RunError> {
         rows,
         facts,
         detail,
+        unconverged: unconverged.map(|warning| warning.headline),
         run,
         estimate: None,
     })

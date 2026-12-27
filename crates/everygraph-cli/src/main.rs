@@ -8,11 +8,6 @@
 //! done by the library crates.
 
 #![forbid(unsafe_code)]
-#![allow(
-    clippy::print_stdout,
-    clippy::print_stderr,
-    reason = "a command-line program talks to its user on the standard streams"
-)]
 
 mod args;
 mod compact;
@@ -24,6 +19,7 @@ mod info;
 mod ingest;
 mod machine;
 mod operations;
+mod output;
 mod plan;
 mod progress;
 mod render;
