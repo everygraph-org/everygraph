@@ -36,7 +36,7 @@ pub(crate) enum Value {
 
 /// An error class and its facts.
 pub(crate) struct Failure {
-    class: &'static str,
+    pub(crate) class: &'static str,
     fields: Vec<(&'static str, Value)>,
 }
 
@@ -106,19 +106,6 @@ impl Fail {
         match (self, line) {
             (Self::Engine(f), Some(line)) => f.text("kept_line", line).into(),
             (other, _) => other,
-        }
-    }
-
-    /// The failure to open the graph file that the call has just written, `out`: a refusal for
-    /// memory says that the file is there and what opens it.
-    pub(crate) fn once_written(self, out: &Path) -> Self {
-        match self {
-            Self::Engine(f) if f.class == "InsufficientBudget" => {
-                let file = out.file_name().unwrap_or_default().to_string_lossy();
-                let line = format!("{file} is written: open it with a larger budget.");
-                Self::Engine(f).kept(Some(line))
-            }
-            other => other,
         }
     }
 
@@ -292,12 +279,15 @@ pub(crate) fn kernel(operation: &str, e: KernelError, budget_bytes: u64) -> Fail
 
 #[cfg(test)]
 mod tests {
-    use everygraph_core::{InsufficientBudget, MemoryError};
+    use std::sync::Arc;
+
+    use everygraph_core::{Budget, InsufficientBudget, MemoryError};
     use everygraph_ingest::build::BuildError;
     use everygraph_ingest::native::WriteError;
     use everygraph_ingest::text::TextError;
 
     use super::{Fail, Value};
+    use crate::read::open_written;
 
     /// Memory refused to a read raises `InsufficientBudget` with the read's budget. To
     /// its text reader before any work it says nothing of when. To its build, in every
@@ -344,5 +334,33 @@ mod tests {
             let overrun = said("kind").is_some();
             assert_eq!(said("operation"), overrun.then_some("ingest"));
         }
+    }
+
+    /// The file that a read wrote stays when its opening is refused for memory, and the last
+    /// line says so; an opening that fails for another reason has no such line.
+    #[test]
+    fn a_refused_opening_of_what_was_written_says_that_it_is_there() {
+        let dir = std::env::temp_dir().join(format!("everygraph-written-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("g.eg");
+        // A graph without the identifiers of its nodes: it does not open in any budget.
+        let graph = everygraph_fixtures::file::undirected(&[0, 1, 2], &[1, 0]);
+        std::fs::write(&file, graph.into_sink().into_inner()).unwrap();
+        let said = "g.eg is written: open it with a larger budget.";
+        for (bytes, class, kept) in [
+            (1, "InsufficientBudget", Some(said)),
+            (1 << 30, "CorruptFile", None),
+        ] {
+            let opened = open_written(&file, Arc::new(Budget::new(bytes)), bytes);
+            let Err(Fail::Engine(failure)) = opened else {
+                panic!("an error of the engine");
+            };
+            let line = failure.fields.iter().find_map(|(key, value)| match value {
+                Value::Text(line) if *key == "kept_line" => Some(line.as_str()),
+                _ => None,
+            });
+            assert_eq!((failure.class, line), (class, kept));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
