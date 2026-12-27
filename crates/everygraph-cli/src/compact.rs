@@ -16,7 +16,6 @@ use std::time::Instant;
 
 use everygraph_core::{ByteSink, ByteSource, ReadError, WriteError};
 use everygraph_format::container::{ContainerError, compact};
-use everygraph_host::render::B_PLAN;
 use everygraph_io::FileSink;
 use serde_json::json;
 
@@ -143,10 +142,7 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
     let sink = FileSink::create(&partial).map_err(|e| failure::io("write", &partial, &e))?;
     let mut guard = Partial(Some(partial.clone()));
     let copied = file.entries().iter().map(|e| e.len).sum();
-    let lines = Lines::new(
-        crate::render::stderr().progress(common.plain()),
-        copied >= B_PLAN,
-    );
+    let lines = Lines::of_bytes(crate::render::stderr().progress(common.plain()), copied);
     lines.start(Phase::told("copying", "bytes", Some(copied)));
     let sink = Copied {
         sink,
@@ -190,4 +186,37 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
         println!("{doc}");
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progress::tests::{PIPED, done};
+    use crate::render::to_f64;
+    use crate::table::tests::{Scratch, cycle};
+
+    /// The bytes of a copy reach its line as they are written: all of them at its end.
+    #[test]
+    fn a_copy_counts_the_bytes_that_it_writes() {
+        let dir = Scratch::new("compact-bytes");
+        let path = cycle(&dir, "g", (1_000, true), |i| i.to_string());
+        let file = graph::container(&path).unwrap();
+        let sections: u64 = file.entries().iter().map(|e| e.len).sum();
+        let lines = Lines::new(PIPED, false);
+        lines.start(Phase::told("copying", "bytes", Some(sections)));
+        let mut sink = Copied {
+            sink: FileSink::create(dir.join("copy.eg")).unwrap(),
+            lines: &lines,
+        };
+        sink.write_at(0, &[0; 8]).unwrap();
+        assert_eq!(done(&lines), Some(8.0));
+        let copy = compact(&file, sink).unwrap();
+        // The sections, and what says where they are; the space between them is not
+        // written.
+        let written = done(&lines).unwrap() - 8.0;
+        assert!(
+            (to_f64(sections)..=to_f64(copy.len())).contains(&written),
+            "{written} of {sections}"
+        );
+    }
 }

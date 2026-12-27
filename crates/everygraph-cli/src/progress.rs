@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use everygraph_core::par::Watch;
 use everygraph_host::progress::{PASSES, Reached};
-use everygraph_host::render::{Event, MadeReport, Surface, render};
+use everygraph_host::render::{B_PLAN, Event, MadeReport, Surface, render};
 use everygraph_ingest::build::{BuildPhase, Progress};
 
 use crate::render::{Style, WIDTH, counted, to_f64};
@@ -254,6 +254,11 @@ impl Lines {
         }
     }
 
+    /// The lines of an operation that reads `bytes`, by which it is long or not (P-3).
+    pub(crate) fn of_bytes(style: Style, bytes: u64) -> Self {
+        Self::new(style, bytes >= B_PLAN)
+    }
+
     /// Where the operation is.
     pub(crate) fn now(&self) -> &SharedNow {
         &self.now
@@ -357,13 +362,65 @@ fn unit(phase: BuildPhase) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::num::NonZero;
+    use std::sync::Arc;
     use std::time::Instant;
 
+    use everygraph_core::par::{self, Watch};
+    use everygraph_host::render::B_PLAN;
     use everygraph_ingest::build::{BuildPhase, Progress};
 
-    use super::Lines;
+    use super::{Lines, Phase, running};
     use crate::render::Style;
+
+    /// The style of a pipe: no thread draws.
+    pub(crate) const PIPED: Style = Style {
+        unicode: false,
+        colour: false,
+        terminal: false,
+        piped: true,
+    };
+
+    /// How many of its unit the running phase of `lines` has done.
+    pub(crate) fn done(lines: &Lines) -> Option<f64> {
+        super::lock(lines.now()).reached().map(|(_, r)| r.done)
+    }
+
+    /// P-3: an operation is long from `B_PLAN` bytes on, by what it reads.
+    #[test]
+    fn an_operation_is_long_by_the_bytes_that_it_reads() {
+        assert!(!Lines::of_bytes(PIPED, B_PLAN - 1).shown);
+        assert!(Lines::of_bytes(PIPED, B_PLAN).shown);
+    }
+
+    /// A phase counts what it is told, or the passes that its call has read since it
+    /// began; and an operation is in no phase between two of them.
+    #[test]
+    fn a_phase_counts_from_its_beginning() {
+        let lines = Lines::new(PIPED, false);
+        assert_eq!(running(lines.now()), None);
+        lines.start(Phase::told("writing", "rows", Some(8)));
+        lines.advance(2);
+        lines.advance(4);
+        assert_eq!(running(lines.now()), Some(("writing", Some(0.75))));
+        lines.done("writing", "");
+        assert_eq!(running(lines.now()), None);
+
+        let watch = Arc::new(Watch::default());
+        let read = |entries| {
+            par::with_threads_until(NonZero::<usize>::MIN, &watch, || par::advance(entries))
+                .unwrap()
+                .unwrap();
+        };
+        read(100);
+        lines.start(Phase::read("bfs", Some(4), 50, &watch));
+        assert_eq!(running(lines.now()), Some(("bfs", Some(0.0))));
+        read(150);
+        assert_eq!(running(lines.now()), Some(("bfs", Some(0.75))));
+        lines.start(Phase::read("pagerank", None, 50, &watch));
+        assert_eq!(running(lines.now()), Some(("pagerank", None)));
+    }
 
     fn since(lines: &Lines) -> Option<Instant> {
         super::lock(&lines.now).since
@@ -375,15 +432,7 @@ mod tests {
     /// first beginning to the last end, with no gap between phases left out.
     #[test]
     fn the_times_of_the_phases_add_up() {
-        let lines = Lines::new(
-            Style {
-                unicode: false,
-                colour: false,
-                terminal: false,
-                piped: true,
-            },
-            true,
-        );
+        let lines = Lines::new(PIPED, true);
         assert_eq!(since(&lines), None);
         lines.begin(BuildPhase::Reading, None);
         let first = since(&lines).unwrap();
