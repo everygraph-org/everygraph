@@ -135,5 +135,4 @@ web-google's top draws 35 %, because its amounts are nearly flat.
 
 ## Closed by
 
-#69 (the arrays, the lists larger than memory, a `float64` weight), #73 (the rule on built
-maps), #77 (the distances, the software renderer, large screens).
+#73 (the rule on built maps), #77 (the distances, the software renderer, large screens).

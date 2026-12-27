@@ -979,8 +979,8 @@ on lj (map-shaped Louvain, 8 threads), not on Friendster.
   threads, compressed level 0, not b2's raw CSR at 32 threads):* with sequential
   aggregation and quotient graphs spilled as compressed stores, Leiden completes under
   16 GiB in 87.4 s (1.17× the same algorithm in RAM) and map-shaped Leiden under 16 GiB in
-  164.1 s (Q 0.5900, 27 top communities). The production code is #60; layout (#67) and
-  tiles (#69) remain the blockers of this chain.
+  164.1 s (Q 0.5900, 27 top communities). The production code is #60; the whole
+  chain on Friendster is #1034's.
 - **The partition that fits cannot be drawn.** Plain Louvain fits (4.2 GiB anonymous;
   aggregation 74.6 s of b2's 104.3 s, `b2_louvain_plain_16G.json`), but its hierarchy has a
   parent with 18,723,769 children, the largest community 19.8 M nodes and 62 disconnected
