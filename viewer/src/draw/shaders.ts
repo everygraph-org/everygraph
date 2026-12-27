@@ -85,13 +85,14 @@ void main() {
     (a_look.y & 2u) != 0u ? 0.6 * (1.0 - open) * rest : 0.0, mix(1.0, width, clamp(r - 8.0, 0.0, 1.0)));
 }`;
 
-/** The part of a circle that a dashed outline has: 4 px of ink, 3 px without. */
+/** The part of a circle that a dashed outline has: 4 px of ink, 3 px without. A small one is
+ * whole, since a dash is noise there, and has `small` of its ink. */
 const DASHES = `
-float dashes(vec2 way, float r) {
+float dashes(vec2 way, float r, float small) {
   float many = max(round(6.2831853 * r / 7.0), 1.0);
   float period = 6.2831853 * r / many;
   float at = fract((atan(way.y, way.x) / 6.2831853 + 0.5) * many) * period;
-  return cover(2.0 - abs(at - 2.0)) + cover(at - period);
+  return mix(small, cover(2.0 - abs(at - 2.0)) + cover(at - period), clamp(r - 8.0, 0.0, 1.0));
 }
 `;
 
@@ -119,7 +120,7 @@ void main() {
 #else
   vec2 way = v_at - v_disc.xy;
   float inside = cover(-d);
-  float ring = cover(0.5 * v_form.w - abs(d)) * ((v_look & 1u) != 0u ? dashes(way, v_disc.z) : 1.0);
+  float ring = cover(0.5 * v_form.w - abs(d)) * ((v_look & 1u) != 0u ? dashes(way, v_disc.z, 4.0 / 7.0) : 1.0);
   float hatch = 0.0;
   if (v_form.z > 0.0) {
     float at = mod(way.x + way.y, 6.0) * 0.70710678;
@@ -292,7 +293,7 @@ flat in vec3 v_disc;
 in vec2 v_at;
 layout(location = 0) out vec4 o_colour;
 void main() {
-  float ring = cover(0.5 - abs(outside(v_at, v_disc))) * (u_isDashed ? dashes(v_at - v_disc.xy, v_disc.z) : 1.0);
+  float ring = cover(0.5 - abs(outside(v_at, v_disc))) * (u_isDashed ? dashes(v_at - v_disc.xy, v_disc.z, 1.0) : 1.0);
   o_colour = vec4(u_ink, 1) * 0.55 * ring;
 }`;
 

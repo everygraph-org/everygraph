@@ -194,14 +194,17 @@ smooth at zoom 16.
 
 - **A list is for the view, not for a tile.** A disc that lies in four tiles must be drawn
   once, since it is see-through; so entities are joined by id.
-- **The fade is a function of the zoom, not of time.** An entity of `zmin` k goes from 0 at
-  k − ½ to full at k, and a line of a label the same from its `z_on`. When m is the first zoom
-  at which a region has the radius `label_off_px`, its label goes out between m − 1 and m − ½;
-  in the same way the label at the centre gives way to the one at the top, which comes from
-  `z_top` − ½. The two cross at half strength, so a region always has a name. So at a whole
-  zoom the screen has exactly what the tiles say, and nothing jumps when the tiles change.
-- **The name of a subdivision lasts as long as its outline**: both go at the first zoom at which
-  a node in it is drawn. A pointer over it brings back the outline alone.
+- **The fade of discs, outlines and lines is a function of the zoom, not of time.** An entity of
+  `zmin` k goes from 0 at k − ½ to full at k. So at a whole zoom the screen has exactly what the
+  tiles say, and nothing jumps when the tiles change.
+- **At rest a label is there or it is not.** The labels at zoom z are those of the last quarter,
+  `⌊4z⌋ / 4`, whole, each in one place, since a box that fits at one zoom may lie on another
+  before it. When the quarter changes, a label that comes, goes, moves from the centre to the
+  top or gets a line does it in 190 ms (`--dur-base`), the one form over the other; with
+  `prefers-reduced-motion` at once. The picture at rest follows from the zoom alone, and that is
+  the one that an export or a test takes. While labels change, only their canvas is drawn.
+- **The name of a subdivision ends with its outline,** at the first zoom at which a node in it is
+  drawn. A pointer over it brings back the outline alone.
 - **What a region holds is known from the tiles held.** Which region is in which follows from
   the places, in a layout of nested discs; in another, a node counts for its own region only.
 - **The filter** (#72) is one value for each instance and a range with soft ends, as a uniform.
@@ -348,7 +351,9 @@ caches.
   tile, and of the regions that cover a tile only the deepest is in it.
 - *Lines blended by opacity*: ink adds up where they cross. *Lines painted opaque in the
   colour of their ground*: right in one region, wrong for a line that crosses several tints.
-- *A fade by time*: the same state would give two pictures.
+- *A fade by time for discs and lines*: a flight would show what its zoom does not have. *A fade
+  by the zoom for labels*, which was built first: the first view of com-livejournal rests at zoom
+  1.8, where names were grey for as long as one looked, and four regions had theirs twice.
 - *Labels by WebGL*: an atlas of letters, or a picture for each text, to gain time that nobody
   has measured yet.
 

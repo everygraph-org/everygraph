@@ -2,7 +2,7 @@
 // Joins the parts: a source, the tiles of the view, their scene, and the pictures of it. What
 // stands on the map or beside it is a tool, which has the handle and nothing else.
 
-import { drawLabels, forgetWidths, type LabelPlace, type LabelStyle } from "../draw/labels.ts";
+import { forgetWidths, Labels, type LabelPlace, type LabelStyle } from "../draw/labels.ts";
 import { Renderer, type Colours, type Frame, type Rgb } from "../draw/renderer.ts";
 import type { Line, LineRule } from "../links/line.ts";
 import { Loader } from "../load/loader.ts";
@@ -109,7 +109,7 @@ class DrawnMap implements MapHandle {
   readonly #place: HTMLElement;
   /** The part of it that the map has. */
   readonly #stage: HTMLElement;
-  readonly #labels: CanvasRenderingContext2D;
+  readonly #labels: Labels;
   readonly #renderer: Renderer;
   readonly #links: LineRule;
   readonly #loader: Loader;
@@ -117,6 +117,7 @@ class DrawnMap implements MapHandle {
   readonly #listeners = new Set<() => void>();
   readonly #ends: (() => void)[] = [];
   readonly #duration: number;
+  readonly #labelMs: number;
   #state: ViewState;
   #size: Size;
   #colours: Colours;
@@ -128,6 +129,8 @@ class DrawnMap implements MapHandle {
   /** Where the last picture was drawn from. */
   #last: Camera | null = null;
   #frame = 0;
+  /** Whether the next picture has more than labels that come and go. */
+  #isStale = true;
   #asked = -Infinity;
   /** The timer of the next question, or 0. */
   #asking = 0;
@@ -142,15 +145,15 @@ class DrawnMap implements MapHandle {
     this.#renderer = renderer;
     this.#links = links;
     this.#homeDiscs = discs;
-    this.#labels = canvases[1].getContext("2d")!;
+    this.#labels = new Labels(canvases[1].getContext("2d")!);
     const stage = document.createElement("div");
     stage.className = "stage";
     stage.append(...canvases);
     place.replaceChildren(stage);
     this.#stage = stage;
     this.#size = this.#measure();
-    const { colours, style, duration } = lookOf(place);
-    [this.#colours, this.#style, this.#duration] = [colours, style, duration];
+    const { colours, style, duration, labelMs } = lookOf(place);
+    [this.#colours, this.#style, this.#duration, this.#labelMs] = [colours, style, duration, labelMs];
     this.#state = { camera: this.home, goal: this.home, pointer: null };
     this.#loader = new Loader(source, keepBytes, () => {
       this.#scene = null;
@@ -225,8 +228,8 @@ class DrawnMap implements MapHandle {
   }
 
   at(x: number, y: number): Entity | Line | null {
-    const label = this.#placed.findLast(({ left, top, width, height, part }) =>
-      part >= 0.5 && left <= x && x <= left + width && top <= y && y <= top + height)?.label;
+    const label = this.#placed.findLast(({ left, top, width, height }) =>
+      left <= x && x <= left + width && top <= y && y <= top + height)?.label;
     if (label !== undefined) return { kind: label.kind, id: label.id };
     const scene = this.#theScene();
     const found = this.#renderer.pick(scene, this.#theFrame(false), x, y);
@@ -284,11 +287,18 @@ class DrawnMap implements MapHandle {
 
   /** Draws the next picture, one for all that changes before it. */
   #draw(): void {
+    this.#isStale = true;
+    this.#next();
+  }
+
+  #next(): void {
     if (this.#frame === 0) this.#frame = requestAnimationFrame((now) => this.#paint(now));
   }
 
   #paint(now: number): void {
     this.#frame = 0;
+    const isStale = this.#isStale;
+    this.#isStale = false;
     if (this.#flight !== null) {
       const { way, from, ms } = this.#flight;
       const t = Math.min(Math.max((now - from) / ms, 0), 1);
@@ -297,15 +307,17 @@ class DrawnMap implements MapHandle {
       if (t === 1) this.#flight = null;
       else this.#draw();
     }
-    const { camera } = this.#state;
-    const isCoarse = this.isSoftware && this.#last !== null && this.#last !== camera;
-    this.#last = camera;
-    clearTimeout(this.#resting);
-    if (isCoarse) this.#resting = window.setTimeout(() => this.#draw(), REST_MS);
-    const frame = this.#theFrame(isCoarse);
     const scene = this.#theScene();
-    this.#renderer.draw(scene, frame);
-    this.#placed = drawLabels(this.#labels, scene.labels, this.#style, frame);
+    if (isStale) {
+      const { camera } = this.#state;
+      const isCoarse = this.isSoftware && this.#last !== null && this.#last !== camera;
+      this.#last = camera;
+      clearTimeout(this.#resting);
+      if (isCoarse) this.#resting = window.setTimeout(() => this.#draw(), REST_MS);
+      this.#renderer.draw(scene, this.#theFrame(isCoarse));
+    }
+    this.#placed = this.#labels.draw(scene.labels, this.#style, now, this.#labelMs, this.#theFrame(false));
+    if (this.#labels.isMoving) this.#next();
     this.#tell();
   }
 
@@ -356,8 +368,8 @@ class DrawnMap implements MapHandle {
   }
 }
 
-/** The colours, the fonts and the time of a flight, from the tokens that the element has. */
-function lookOf(place: HTMLElement): { colours: Colours; style: LabelStyle; duration: number } {
+/** The colours, the fonts and the times of a flight and of a label, from the tokens that the element has. */
+function lookOf(place: HTMLElement): { colours: Colours; style: LabelStyle; duration: number; labelMs: number } {
   const style = getComputedStyle(place);
   const token = (name: string): string => style.getPropertyValue(name).trim();
   const probe = document.createElement("canvas").getContext("2d")!;
@@ -370,8 +382,11 @@ function lookOf(place: HTMLElement): { colours: Colours; style: LabelStyle; dura
   const isDark = style.colorScheme === "dark";
   const isStill = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const px = token("--text-xs");
-  // The build may write 320ms as .32s.
-  const slow = token("--dur-slow");
+  const ms = (name: string): number => {
+    // The build may write 320ms as .32s.
+    const said = token(name);
+    return isStill ? 0 : parseFloat(said) * (said.endsWith("ms") ? 1 : 1000);
+  };
   return {
     colours: {
       canvas: rgb("--map-bg"), ink: rgb("--map-ink"), regions: ["--d1", "--d2", "--d3", "--d4", "--d5", "--d10"].map(rgb),
@@ -381,6 +396,6 @@ function lookOf(place: HTMLElement): { colours: Colours; style: LabelStyle; dura
       canvas: token("--map-bg"), ink: token("--map-ink"), soft: token("--ink-2"),
       name: `${token("--weight-semibold")} ${px} ${token("--font-sans")}`, figure: `${px} ${token("--font-mono")}`,
     },
-    duration: isStill ? 0 : parseFloat(slow) * (slow.endsWith("ms") ? 1 : 1000),
+    duration: ms("--dur-slow"), labelMs: ms("--dur-base"),
   };
 }

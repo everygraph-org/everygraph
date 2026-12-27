@@ -4,6 +4,8 @@
 import { expect } from "@playwright/test";
 import { ABOVE, type End, type Line } from "../../src/links/line.ts";
 import { scaleOf, toScreen } from "../../src/view/view.ts";
+import { withMadeTiles, type MadeTile } from "../made.ts";
+import { answerRange, mapBytes } from "../server.ts";
 import { colours, drawn, moved } from "./map.ts";
 import { test } from "./page.ts";
 
@@ -141,4 +143,88 @@ test("a community keeps its outline; a subdivision has one while it is closed, o
   expect(await around(community, small)).toBeGreaterThan(0.95);
   const closed = await around(part, small);
   expect(closed).toBeGreaterThan(0.3);
+});
+
+test("lines between the depths change nothing of the discs", async ({ viewer, server }) => {
+  const grid = Array.from({ length: 90 * 60 }, (_, i): [number, number] => [(i % 90) * 10, Math.floor(i / 90) * 10]);
+  const unseen = [0, 1, 2].map((depth) => line(end("node", 0.1, 0.1), end("node", 0.9, 0.1), { width: 0, ink: 0, depth, first: 200 }));
+  const pictures: number[][][] = [];
+  for (const lines of [[], unseen]) {
+    await drawn(viewer, server, "full", { lines });
+    await moved(viewer, CAMERA);
+    pictures.push(await colours(viewer, grid));
+  }
+  expect(pictures[1]).toEqual(pictures[0]);
+});
+
+const node = (id: number, x: number, y: number, r: number, region = 1) => ({ id, region, x, y, r, degree: 1 });
+const region = (id: number, x: number, y: number, r: number, depth: number, nodes = 5, kind = 0) => ({ id, x, y, r, nodes, kind, depth });
+
+/** Draws a map that has these tiles alone. */
+async function made(viewer: Parameters<typeof drawn>[0], server: Parameters<typeof drawn>[1], maxZoom: number, ...tiles: MadeTile[]) {
+  const map = withMadeTiles(mapBytes("full.egmap"), maxZoom, ...tiles);
+  server.answer = (request, response) => answerRange(request, response, map);
+  await drawn(viewer, server, "full");
+  return { ...SIZE, height: SIZE.height - await strips(viewer) };
+}
+
+test("the deepest view goes by single pixels, and a region that covers the view has no tint", async ({ viewer, server }) => {
+  const at = { x: 0.7500001, y: 0.6 };
+  const { width, height } = await made(viewer, server, 16, { regions: [region(1, 0.5, 0.5, 0.45, 1)], nodes: [node(1, at.x, at.y, 0.001)] });
+  // One pixel is a hundredth of the step of a binary32 number here.
+  const x = Math.fround(at.x);
+  for (const px of [0, 1, 7, 40]) {
+    const camera = await moved(viewer, { x: x + px / scaleOf(20), y: Math.fround(at.y), zoom: 20 });
+    expect(camera.zoom).toBe(20);
+    const [left, inside, middle, right] = await colours(viewer,
+      [-15.5, -12, 12, 15.5].map((by): [number, number] => [width / 2 - px + by, height / 2]));
+    expect(left, `${px} px`).toEqual(CANVAS);
+    expect(right, `${px} px`).toEqual(CANVAS);
+    expect(inside, `${px} px`).toEqual(middle);
+    expect(inside).not.toEqual(CANVAS);
+  }
+});
+
+test("of two small nodes the nearer one is picked", async ({ viewer, server }) => {
+  const [a, b] = [node(1, 0.4, 0.5, 0.0002), node(2, 0.4 + 10 / scaleOf(6), 0.5, 0.0002)];
+  const { width, height } = await made(viewer, server, 6, { regions: [region(1, 0.5, 0.5, 0.45, 1)], nodes: [a, b] });
+  await moved(viewer, { x: 0.4, y: 0.5, zoom: 6 });
+  const ids = await viewer.evaluate(([x, y]) => [-4, 3, 7, 14].map((by) => window.map.at(x + by, y)), [width / 2, height / 2] as const);
+  expect(ids.map((found) => found && "id" in found && found.id)).toEqual([1, 1, 2, 2]);
+});
+
+test("where the map has no tile, the discs of the one above say where one is, and nothing is drawn twice", async ({ viewer, server }) => {
+  // Region 1 has region 2 in it, and the only deeper tile is at the lower right, with a node that both tiles have.
+  const [outer, inner] = [region(1, 0.5, 0.5, 0.49, 1, 9), region(2, 0.45, 0.45, 0.3, 2)];
+  const both = node(7, 0.505, 0.505, 0.01);
+  const { width, height } = await made(viewer, server, 3,
+    { regions: [outer, inner], nodes: [node(3, 0.35, 0.35, 0.01, 2), both] },
+    { at: [1, 1, 1], regions: [outer, inner], nodes: [both, node(8, 0.6, 0.6, 0.005)] });
+  // Deep inside region 2, where every tile is absent: the top one is covered by no region.
+  await moved(viewer, { x: 0.4, y: 0.42, zoom: 3 });
+  const at = (): Promise<unknown> => viewer.evaluate(([x, y]) => window.map.at(x, y), [width / 2, height / 2] as const);
+  expect(await at()).toEqual({ kind: "region", id: 2 });
+  // Over the border of the two tiles: each is there, and each disc once.
+  await moved(viewer, { x: 0.52, y: 0.52, zoom: 1 });
+  const { regions, nodes } = await viewer.evaluate(() => window.map.shown);
+  expect(regions.map(({ id }) => id)).toEqual([1, 2]);
+  expect(nodes.map(({ id }) => id).sort()).toEqual([3, 7, 8]);
+});
+
+test("a small subdivision has a whole outline with less ink, a larger one dashes", async ({ viewer, server }) => {
+  const k = scaleOf(3);
+  const discs = [region(2, 0.4, 0.5, 6 / k, 2, 5, 1), region(3, 0.45, 0.5, 30 / k, 2, 5, 1), region(4, 0.5, 0.5, 6 / k, 2)];
+  const { width, height } = await made(viewer, server, 3, { regions: [region(1, 0.5, 0.5, 0.45, 1, 20), ...discs] });
+  await moved(viewer, { x: 0.45, y: 0.5, zoom: 3 });
+  // How far each point of the outline is from the canvas.
+  const around = async ({ x, r }: { x: number; r: number }): Promise<number[]> => {
+    const ring = Array.from({ length: 120 }, (_, i): [number, number] =>
+      [width / 2 + (x - 0.45) * k + r * k * Math.cos(i * Math.PI / 60), height / 2 + r * k * Math.sin(i * Math.PI / 60)]);
+    return (await colours(viewer, ring)).map((colour) => colour.reduce((sum, c, i) => sum + c - CANVAS[i]!, 0));
+  };
+  const [small, large, community] = [await around(discs[0]!), await around(discs[1]!), await around(discs[2]!)];
+  const mean = (all: number[]): number => all.reduce((sum, v) => sum + v, 0) / all.length;
+  expect(Math.min(...small), "no gap").toBeGreaterThan(0.3 * mean(small));
+  expect(Math.min(...large), "gaps").toBeLessThan(0.3 * mean(large));
+  expect(mean(small)).toBeLessThan(0.75 * mean(community));
 });

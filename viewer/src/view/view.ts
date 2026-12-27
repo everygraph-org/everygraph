@@ -44,6 +44,9 @@ export function size(r: number, px: number): number {
   return z;
 }
 
+/** Labels change at each quarter of a zoom (docs/spec/egmap.md § 3.4): the last one up to a zoom. */
+export const quarterOf = (zoom: number): number => Math.floor(4 * zoom);
+
 /** The place on the screen of a point of the map. */
 export function toScreen({ x, y, zoom }: Camera, { width, height }: Size, mx: number, my: number): [number, number] {
   const k = scaleOf(zoom);

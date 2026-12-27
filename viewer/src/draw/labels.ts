@@ -3,7 +3,7 @@
 // § 3.4), so nothing is moved or left out here.
 
 import type { Label } from "../scene/scene.ts";
-import { fade, NODE_PX, scaleOf, toScreen, type Camera, type Size } from "../view/view.ts";
+import { fade, NODE_PX, quarterOf, scaleOf, toScreen, type Camera, type Size } from "../view/view.ts";
 
 export interface LabelStyle {
   readonly canvas: string;
@@ -18,6 +18,8 @@ export interface LabelStyle {
 /** Where a label is on the screen, and how much of it is there. */
 export interface LabelPlace {
   readonly label: Label;
+  /** How many of its lines are there. */
+  readonly lines: number;
   readonly left: number;
   readonly top: number;
   readonly width: number;
@@ -28,8 +30,6 @@ export interface LabelPlace {
 const LINE_PX = 14;
 /** From the highest point of a region to its label. */
 const TOP_PX = 6;
-
-type Row = { readonly text: string; readonly font: string; readonly colour: string; readonly part: number };
 
 const widths = new Map<string, number>();
 function widthOf(on: CanvasRenderingContext2D, font: string, text: string): number {
@@ -46,66 +46,109 @@ function widthOf(on: CanvasRenderingContext2D, font: string, text: string): numb
 /** Forgets the widths that were measured before a font was there. */
 export const forgetWidths = (): void => widths.clear();
 
-/** Draws those in the view, and says where they are. */
-export function drawLabels(
-  on: CanvasRenderingContext2D, labels: readonly Label[], style: LabelStyle,
-  { camera, size, ratio, minZoom }: { camera: Camera; size: Size; ratio: number; minZoom: number },
-): LabelPlace[] {
-  const [width, height] = [Math.round(size.width * ratio), Math.round(size.height * ratio)];
-  if (on.canvas.width !== width || on.canvas.height !== height) Object.assign(on.canvas, { width, height });
-  on.setTransform(ratio, 0, 0, ratio, 0, 0);
-  on.clearRect(0, 0, size.width, size.height);
-  Object.assign(on, { textAlign: "center", textBaseline: "alphabetic", lineJoin: "round" });
+/** How a label is written: with so many lines, in one of its two places. */
+interface Form {
+  label: Label;
+  readonly lines: number;
+  readonly isTop: boolean;
+  /** How much of it is there. */
+  part: number;
+  isGoing: boolean;
+}
 
-  const zoom = Math.max(camera.zoom, minZoom);
-  const drawn: LabelPlace[] = [];
-  for (const label of labels) {
-    const { kind, lines, count, off, top } = label;
-    const first = lines[0]!.on;
-    // It is gone when the view takes the tiles that do not have it, half a zoom before.
-    const there = 1 - fade(zoom + 0.5, off);
-    if (there === 0 || fade(zoom, first) === 0) continue;
-    const isNode = kind === "node";
-    const rows: Row[] = lines.map(({ text, on }) => ({
-      text, part: fade(zoom, on), font: isNode ? style.figure : style.name, colour: isNode ? style.soft : style.ink,
-    }));
-    if (count !== null) rows.push({ text: count, part: rows[0]!.part, font: style.figure, colour: style.soft });
-    const shown = rows.filter(({ part }) => part > 0);
-    // A line that comes makes its room as it comes.
-    const tall = shown.reduce((sum, { part }) => sum + part * LINE_PX, 0);
-    const [x, y] = toScreen(camera, size, label.x, label.y);
-    const r = label.r * scaleOf(camera.zoom);
+/**
+ * At rest a label is there or it is not, by the zoom alone: a box that fits at one quarter of a
+ * zoom may lie on another before it, so none is there in part. When its form changes, the one
+ * goes while the other comes.
+ */
+export class Labels {
+  readonly #on: CanvasRenderingContext2D;
+  readonly #forms = new Map<string, Form>();
+  /** The labels and the quarter that the forms are of. */
+  #of: { readonly labels: readonly Label[]; readonly quarter: number } | null = null;
+  #last = 0;
+  /** Whether a form comes or goes, so that another picture must follow. */
+  isMoving = false;
 
-    // At the centre, then at the top: the one goes while the other comes.
-    const isMoved = top <= first ? 1 : fade(zoom, top);
-    const places = isNode ? [[y + Math.min(r, NODE_PX), there]] as const
-      : [[y - tall / 2, there * (1 - isMoved)], [y - r + TOP_PX, there * isMoved]] as const;
-    for (const [from, part] of places) {
-      if (part === 0 || from > size.height || from + tall < 0) continue;
-      const wide = Math.max(...shown.map(({ font, text }) => widthOf(on, font, text)));
+  constructor(on: CanvasRenderingContext2D) {
+    this.#on = on;
+  }
+
+  /** Draws those in the view at a time, and says where they are. A change takes `ms`. */
+  draw(
+    labels: readonly Label[], style: LabelStyle, now: number, ms: number,
+    { camera, size, ratio, minZoom }: { camera: Camera; size: Size; ratio: number; minZoom: number },
+  ): LabelPlace[] {
+    const on = this.#on;
+    const [width, height] = [Math.round(size.width * ratio), Math.round(size.height * ratio)];
+    if (on.canvas.width !== width || on.canvas.height !== height) Object.assign(on.canvas, { width, height });
+    on.setTransform(ratio, 0, 0, ratio, 0, 0);
+    on.clearRect(0, 0, size.width, size.height);
+    Object.assign(on, { textAlign: "center", textBaseline: "alphabetic", lineJoin: "round" });
+
+    const zoom = Math.max(camera.zoom, minZoom);
+    this.#change(labels, quarterOf(zoom), now, ms);
+    const drawn: LabelPlace[] = [];
+    for (const { label, lines, isTop, part } of this.#forms.values()) {
+      if (part === 0) continue;
+      const { kind, count } = label;
+      const [x, y] = toScreen(camera, size, label.x, label.y);
+      const r = label.r * scaleOf(camera.zoom);
+      const isNode = kind === "node";
+      const rows = label.lines.slice(0, lines).map(({ text }) => (isNode
+        ? { text, font: style.figure, colour: style.soft } : { text, font: style.name, colour: style.ink }));
+      if (count !== null) rows.push({ text: count, font: style.figure, colour: style.soft });
+      const tall = rows.length * LINE_PX;
+      const top = isNode ? y + Math.min(r, NODE_PX) : isTop ? y - r + TOP_PX : y - tall / 2;
+      if (top > size.height || top + tall < 0) continue;
+      const wide = Math.max(...rows.map(({ font, text }) => widthOf(on, font, text)));
       if (x + wide / 2 < 0 || x - wide / 2 > size.width) continue;
-      const plate = 1 - fade(zoom, label.hatched);
-      if (plate > 0 && label.hatched > 0) {
+      const plate = label.hatched > 0 ? 1 - fade(zoom, label.hatched) : 0;
+      if (plate > 0) {
         on.globalAlpha = plate * part;
         on.fillStyle = style.canvas;
         on.beginPath();
-        on.roundRect(x - wide / 2 - 4, from - 1, wide + 8, tall + 2, 3);
+        on.roundRect(x - wide / 2 - 4, top - 1, wide + 8, tall + 2, 3);
         on.fill();
       }
-      let at = from;
-      for (const { text, font, colour, part: ofRow } of shown) {
-        at += ofRow * LINE_PX;
-        on.globalAlpha = part * ofRow;
+      on.globalAlpha = part;
+      on.lineWidth = 3;
+      on.strokeStyle = style.canvas;
+      for (const [i, { text, font, colour }] of rows.entries()) {
+        const at = top + (i + 1) * LINE_PX - 3;
         on.font = font;
-        on.lineWidth = 3;
-        on.strokeStyle = style.canvas;
-        on.strokeText(text, x, at - 3);
+        on.strokeText(text, x, at);
         on.fillStyle = colour;
-        on.fillText(text, x, at - 3);
+        on.fillText(text, x, at);
       }
-      drawn.push({ label, left: x - wide / 2, top: from, width: wide, height: tall, part });
+      drawn.push({ label, lines, left: x - wide / 2, top, width: wide, height: tall, part });
+    }
+    on.globalAlpha = 1;
+    return drawn;
+  }
+
+  /** Takes the forms to a time, on their way to those of this quarter. */
+  #change(labels: readonly Label[], quarter: number, now: number, ms: number): void {
+    const step = ms === 0 ? 1 : this.isMoving ? Math.max(now - this.#last, 0) / ms : 0;
+    this.#last = now;
+    if (this.#of?.labels !== labels || this.#of.quarter !== quarter) {
+      this.#of = { labels, quarter };
+      for (const form of this.#forms.values()) form.isGoing = true;
+      for (const label of labels) {
+        const lines = label.off > quarter ? label.lines.filter(({ on }) => on <= quarter).length : 0;
+        if (lines === 0) continue;
+        const isTop = label.top <= quarter;
+        const name = `${label.kind} ${label.id} ${lines} ${isTop}`;
+        const form = this.#forms.get(name);
+        if (form === undefined) this.#forms.set(name, { label, lines, isTop, part: 0, isGoing: false });
+        else Object.assign(form, { label, isGoing: false });
+      }
+    }
+    this.isMoving = false;
+    for (const [name, form] of this.#forms) {
+      form.part = Math.min(Math.max(form.part + (form.isGoing ? -step : step), 0), 1);
+      if (form.isGoing && form.part === 0) this.#forms.delete(name);
+      else if (form.isGoing || form.part < 1) this.isMoving = true;
     }
   }
-  on.globalAlpha = 1;
-  return drawn;
 }

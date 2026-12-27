@@ -52,13 +52,19 @@ export interface LabelLine {
   readonly on: number;
 }
 
+/** The first quarter of a zoom at which a tile has something of a label: tiles still count whole zooms. */
+const quarters = (zoom: number): number => (zoom === NEVER ? NEVER : 4 * zoom);
+/** The quarter from which a region is too large for a label: the tile of that whole zoom has none, from half a zoom before. */
+const tooLarge = (r: number, px: number): number => quarters(size(r, px)) - 2;
+
+/** Its zooms are in quarters, but for the last one. */
 export interface Label extends Entity, Disc {
   readonly lines: readonly LabelLine[];
   /** The number of nodes of a region, written out. */
   readonly count: string | null;
   /** From this zoom a region's label is at the top of its disc. */
   readonly top: number;
-  /** The tiles from this zoom on do not have it. */
+  /** From this zoom on it is not there. */
   readonly off: number;
   /** Up to this zoom its disc is hatched. */
   readonly hatched: number;
@@ -150,9 +156,9 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly
     const lines = said.get(id);
     if (lines === undefined) continue;
     labels.push({
-      kind: "region", id, x, y, r, lines, count: written(region.nodes), top: tile.regions.zTop[row]!,
+      kind: "region", id, x, y, r, lines, count: written(region.nodes), top: quarters(tile.regions.zTop[row]!),
       // The name of a subdivision without its outline would stand among its nodes and say nothing.
-      off: Math.min(size(r, map.metadata.zoom.label_off_px), gone), hatched: isHatched ? open : 0,
+      off: Math.min(tooLarge(r, map.metadata.zoom.label_off_px), quarters(gone)), hatched: isHatched ? open : 0,
     });
   }
 
@@ -165,7 +171,7 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly
   for (const [at, i] of order.entries()) {
     const { tile, row } = nodes[i]!;
     const from = tile.nodes;
-    const [id, x, y, r, zmin, on] = [from.id[row]!, from.x[row]!, from.y[row]!, from.r[row]!, from.zmin[row]!, from.zOn[row]!];
+    const [id, x, y, r, zmin, on] = [from.id[row]!, from.x[row]!, from.y[row]!, from.r[row]!, from.zmin[row]!, quarters(from.zOn[row]!)];
     const home = homes[i]!;
     dots.id[at] = id;
     dots.place.set([x, y, r], 3 * at);
@@ -248,7 +254,7 @@ function linesOf(tiles: readonly Tile[]): Map<number, LabelLine[]> {
     for (const [i, row] of lines.region.entries()) {
       const id = regions.id[row]!;
       if (!here.has(id)) here.set(id, []);
-      here.get(id)!.push({ text: strings[lines.text[i]!]!, on: lines.zOn[i]! });
+      here.get(id)!.push({ text: strings[lines.text[i]!]!, on: quarters(lines.zOn[i]!) });
     }
     for (const [id, said] of here) if (said.length > (all.get(id)?.length ?? 0)) all.set(id, said);
   }

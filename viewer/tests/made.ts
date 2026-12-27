@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
+import { tileId } from "../src/format/directory.ts";
 
 type Entry = readonly [id: number | bigint, offset: number, length: number, run: number];
 
@@ -73,11 +74,35 @@ export interface MadeNode {
   readonly degree: number;
 }
 
-/** The payload of a tile of zoom 0 with these, all there from it on, and no label (§ 4). */
-export function tilePayload(regions: readonly MadeRegion[], nodes: readonly MadeNode[]): Uint8Array {
+export interface MadeTile {
+  /** The top one without it. */
+  readonly at?: readonly [z: number, x: number, y: number];
+  readonly cover?: number;
+  readonly regions?: readonly MadeRegion[];
+  readonly nodes?: readonly MadeNode[];
+}
+
+/** `map` with these tiles alone, in the order of their ids, and `maxZoom`. */
+export function withMadeTiles(map: Buffer, maxZoom: number, ...tiles: readonly MadeTile[]): Buffer {
+  const payloads = tiles.map((tile) => gzipSync(tilePayload(tile)));
+  let end = 0;
+  const entries = tiles.map(({ at = [0, 0, 0] }, i): Entry => {
+    const { length } = payloads[i]!;
+    end += length;
+    return [tileId(...at), end - length, length, 1];
+  });
+  const out = withTiles(map, Buffer.concat(payloads), ...entries);
+  out.set([0, maxZoom], 100);
+  return out;
+}
+
+/** The payload of a tile with these, all there from zoom 0 on, and no label (§ 4). */
+function tilePayload({ at: [z, x, y] = [0, 0, 0], cover = 0, regions = [], nodes = [] }: MadeTile): Uint8Array {
   const parts: Buffer[] = [Buffer.alloc(24)];
   parts[0]!.write("EGMT");
   parts[0]!.writeUInt16LE(1, 6);
+  parts[0]!.writeUInt8(z, 8);
+  for (const [i, value] of [x, y, cover].entries()) parts[0]!.writeUInt32LE(value, 12 + 4 * i);
   const column = (values: readonly number[], width: 1 | 4 | 8, isFloat = false): Buffer => {
     const bytes = Buffer.alloc(Math.ceil((values.length * width) / 8) * 8);
     for (const [i, v] of values.entries()) {
@@ -88,6 +113,7 @@ export function tilePayload(regions: readonly MadeRegion[], nodes: readonly Made
     return bytes;
   };
   const block = (number: number, rows: number, ...columns: Buffer[]): void => {
+    if (rows === 0) return;
     const head = Buffer.alloc(16);
     const body = Buffer.concat(columns);
     head.writeUInt32LE(2 ** 31 + number, 0);

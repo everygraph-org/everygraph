@@ -5,11 +5,11 @@
 import { expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { gunzipSync } from "node:zlib";
 import { find, readDirectory, readHeader, tileId } from "../../src/format/directory.ts";
 import { scaleOf, toMap, type Camera } from "../../src/view/view.ts";
 import * as words from "../../src/words.ts";
-import { tilePayload, withTiles } from "../made.ts";
+import { withMadeTiles } from "../made.ts";
 import { answerRange, mapBytes } from "../server.ts";
 import { atRest, captionIs, colours, drawn, moved, text } from "./map.ts";
 import { test } from "./page.ts";
@@ -55,10 +55,10 @@ test("nodes without an edge lie on a grey hatched area that stays, with the rest
   const node = (id: number, region: number, x: number, degree: number) => ({ id, region, x, y: 0.5, r: 0.02, degree });
   const region = (id: number, kind: number, x: number, nodes: number) => ({ id, kind, x, y: 0.5, r: 0.2, nodes, depth: 1 });
   // The community of three nodes with links, and the aggregate of four without one.
-  const payload = tilePayload([region(1, 0, 0.25, 3), region(2, 2, 0.75, 4)], [
-    ...[0, 1, 2].map((i) => node(i, 1, 0.15 + 0.1 * i, 2)), ...[3, 4, 5, 6].map((i) => node(i, 2, 0.6 + 0.1 * (i - 3), 0)),
-  ]);
-  const map = withTiles(mapBytes("crowd.egmap"), gzipSync(payload), [0, 0, gzipSync(payload).length, 1]);
+  const map = withMadeTiles(mapBytes("crowd.egmap"), 0, {
+    regions: [region(1, 0, 0.25, 3), region(2, 2, 0.75, 4)],
+    nodes: [...[0, 1, 2].map((i) => node(i, 1, 0.15 + 0.1 * i, 2)), ...[3, 4, 5, 6].map((i) => node(i, 2, 0.6 + 0.1 * (i - 3), 0))],
+  });
   server.answer = (request, response) => answerRange(request, response, map);
   await drawn(viewer, server, "crowd");
   const at = await viewer.evaluate(() => window.map.shown.regions.map(({ id, x, y, r }) => ({ id, x, y, r })));
@@ -103,7 +103,7 @@ test("an animated zoom asks only for the tiles of its goal, and leaves those of 
   };
 
   await viewer.clock.install();
-  await drawn(viewer, server, "full");
+  await drawn(viewer, server, "full", { motion: true });
   await viewer.clock.pauseAt(Date.now() + 60_000);
   const opened = server.asked.length;
   const goal = { x: 0.7973, y: 0.5652, zoom: 4 };
@@ -128,12 +128,16 @@ test("an animated zoom asks only for the tiles of its goal, and leaves those of 
   const [one, two] = [{ x: 0.36, y: 0.24, zoom: 4 }, { x: 0.4, y: 0.7, zoom: 4 }];
   await viewer.evaluate((goal) => window.map.set({ goal }, "step"), one);
   await expect.poll(() => server.asked.length).toBeGreaterThan(before);
-  const left = server.asked.slice(before);
   await viewer.evaluate((goal) => window.map.set({ goal }, "step"), two);
-  for (const { done } of left) expect(await done, "the browser went away").toBe(false);
-  const rest = server.asked.slice(before + left.length);
-  const theirs = await spansOf(two);
-  for (const range of rest) expect(isMadeOf(range, theirs), JSON.stringify(range)).toBe(true);
+  const [ours, theirs] = [await spansOf(one), await spansOf(two)];
+  const isOfTwo = (range: { from: number; to: number }): boolean => isMadeOf(range, theirs);
+  await expect.poll(() => server.asked.slice(before).some(isOfTwo)).toBe(true);
+  const left = server.asked.slice(before).filter((range) => !isOfTwo(range));
+  expect(left.length).toBeGreaterThan(0);
+  for (const range of left) {
+    expect(isMadeOf(range, ours), JSON.stringify(range)).toBe(true);
+    expect(await range.done, "the browser went away").toBe(false);
+  }
 });
 
 test("while a tile is not there the caption says so, and says it when one fails", async ({ viewer, server }) => {
@@ -158,8 +162,7 @@ const crowd = (): Buffer => {
   const nodes = Array.from({ length: 700 }, (_, id) => ({
     id, region: 1, x: 0.12 + 0.025 * (id % 28), y: 0.18 + 0.025 * Math.floor(id / 28), r: 0.01, degree: 1 + (id % 7),
   }));
-  const payload = gzipSync(tilePayload([{ id: 1, x: 0.5, y: 0.5, r: 0.49, nodes: 700, kind: 0, depth: 1 }], nodes));
-  return withTiles(mapBytes("crowd.egmap"), payload, [0, 0, payload.length, 1]);
+  return withMadeTiles(mapBytes("crowd.egmap"), 0, { regions: [{ id: 1, x: 0.5, y: 0.5, r: 0.49, nodes: 700, kind: 0, depth: 1 }], nodes });
 };
 
 test("without a graphics card a picture has 600 nodes, the caption counts the rest, and a notice says why", async ({ viewer, server }) => {
@@ -190,6 +193,18 @@ test("with a graphics card every node is drawn, and nothing is said of it", asyn
   expect(await viewer.evaluate(() => window.map.shown.nodes.length)).toBe(700);
   expect(await text(viewer, ".software")).toBeNull();
   expect(await text(viewer, ".caption")).not.toContain("not drawn");
+  // Nor is a moving view drawn at half the size.
+  await viewer.evaluate(() => {
+    const { viewport } = WebGL2RenderingContext.prototype;
+    WebGL2RenderingContext.prototype.viewport = function (...size) {
+      sizes.add(size[2]);
+      viewport.apply(this, size);
+    };
+    const sizes = new Set<number>();
+    Object.assign(window, { sizes });
+  });
+  await moved(viewer, { x: 0.4, y: 0.5, zoom: 2 });
+  expect(await viewer.evaluate(() => [...(window as unknown as { sizes: Set<number> }).sizes])).toEqual([900]);
 });
 
 test("no picture is drawn while nothing changes, and a moving view is drawn at half the size", async ({ viewer, server }) => {
@@ -276,6 +291,24 @@ test("the view goes with the wheel, a drag, two fingers and a double click", asy
   expect((await state()).camera.zoom).toBeCloseTo(zoom + 1, 5);
   close(await under(x, y), here);
 
+  await viewer.keyboard.down("Shift");
+  await viewer.mouse.dblclick(x, y);
+  await viewer.keyboard.up("Shift");
+  await atRest(viewer);
+  expect((await state()).camera.zoom).toBeCloseTo(zoom, 5);
+  // Another button moves nothing.
+  await viewer.mouse.down({ button: "right" });
+  await viewer.mouse.move(x + 50, y);
+  await viewer.mouse.up({ button: "right" });
+  await viewer.mouse.move(x, y);
+  close(await under(x, y), here);
+  // A pinch on a trackpad is a wheel in small steps, with the control key.
+  await viewer.keyboard.down("Control");
+  await viewer.mouse.wheel(0, 40);
+  await viewer.keyboard.up("Control");
+  await expect.poll(async () => (await state()).camera.zoom).toBeCloseTo(zoom - 0.5, 5);
+  close(await under(x, y), here);
+
   // As far out as the whole map, and no further.
   for (let i = 0; i < 12; i++) await viewer.mouse.wheel(0, 300);
   await expect.poll(async () => (await state()).camera.zoom).toBe(await viewer.evaluate(() => window.map.home.zoom));
@@ -311,6 +344,9 @@ test("what is under the pointer gets a ring, and a point of a label is its entit
   await viewer.mouse.move(label.left + 2, label.top + 2 + top);
   await expect.poll(pointer).toEqual({ kind: "region", id: label.label.id });
   expect((await colours(viewer, [[node.x + r, node.y]]))[0]).not.toEqual(ring);
+  // Beside the map nothing is under the pointer.
+  await viewer.mouse.move(5, 699);
+  await expect.poll(pointer).toBeNull();
 });
 
 test("a map in an element that changes its size stays whole", async ({ viewer, server }) => {

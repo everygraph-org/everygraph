@@ -31,6 +31,9 @@ const rowsOf = ({ count, id, place, zooms }: Discs): string[] =>
   Array.from({ length: count }, (_, i) => [id[i], ...bits(place.subarray(3 * i, 3 * i + 3)), zooms[4 * i]].join(" ")).sort();
 const sorted = (set: Iterable<string>): string[] => [...new Set(set)].sort();
 
+/** A zoom of a label in quarters, which are what the lists have. */
+const quarters = (zoom: bigint): number => (zoom === 255n ? NEVER : 4 * Number(zoom));
+
 /** The label of a node as § 3.4 says it, by its bytes alone. */
 const shortOf = (name: string): string => {
   const [head, tail] = [/^.{23}/su.exec(name)?.[0], /.{4}$/su.exec(name)?.[0]];
@@ -59,9 +62,9 @@ test("at each zoom the lists have the regions, the nodes and the labels of its t
       const saidLabels = tiles.flatMap(({ regions, nodes, lines, strings }) => [
         ...lines.map(([row, text, on]) => {
           const [id, , , , count, , , , , top] = regions[Number(row)]!;
-          return ["region", id, strings[Number(text)], on, count!.toLocaleString("en-US"), top].join(" ");
+          return ["region", id, strings[Number(text)], quarters(on!), count!.toLocaleString("en-US"), quarters(top!)].join(" ");
         }),
-        ...nodes.filter((row) => row[zOn]! < 255n).map((row) => ["node", row[0], shortOf(strings[Number(row[5])]!), row[zOn], null, NEVER].join(" ")),
+        ...nodes.filter((row) => row[zOn]! < 255n).map((row) => ["node", row[0], shortOf(strings[Number(row[5])]!), quarters(row[zOn]!), null, NEVER].join(" ")),
       ]);
       assert.deepEqual(labels.sort(), sorted(saidLabels), `${what}: labels`);
       compared += scene.regions.count + scene.nodes.count + labels.length;
@@ -78,7 +81,7 @@ test("tiles of several zooms together give each entity once, with every line of 
   const { labels: own, ...ownLists } = alone;
   assert.deepEqual(lists, ownLists);
   // The tiles above have labels too that are gone at zoom 3.
-  assert.deepEqual(labels.filter(({ off }) => off > 3), own.filter(({ off }) => off > 3));
+  assert.deepEqual(labels.filter(({ off }) => off > 12), own.filter(({ off }) => off > 12));
   assert.ok(labels.length > own.length);
 });
 
@@ -96,7 +99,7 @@ test("the outline of a community stays, and that of a subdivision goes when its 
   for (const id of [1, 2, 3, 4]) assert.deepEqual([at.get(id)!.gone, at.get(id)!.how, at.get(id)!.open], [NEVER, 0, 0]);
   for (let id = 5; id <= 20; id++) assert.deepEqual([at.get(id)!.gone, at.get(id)!.how, at.get(id)!.open], [1, DASHED, 1]);
   // The name of a subdivision goes with its outline; that of a community stays until it is large.
-  for (const { kind, id, off } of (await sceneAt(map, 1)).labels) if (kind === "region") assert.equal(off === 1, id > 4, `region ${id}`);
+  for (const { kind, id, off } of (await sceneAt(map, 1)).labels) if (kind === "region") assert.equal(off === 4, id > 4, `region ${id}`);
   const closed = looks((await sceneAt(map, 0)).regions);
   assert.equal(closed.get(5)!.gone, NEVER, "no node is there at zoom 0");
 });

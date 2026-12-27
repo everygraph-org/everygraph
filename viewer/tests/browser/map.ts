@@ -20,13 +20,16 @@ export interface Drawing {
   readonly height?: number;
   readonly theme?: "dark" | "light";
   readonly lines?: readonly Line[];
+  /** Flights, and labels that come and go, take their time. */
+  readonly motion?: boolean;
 }
 
 /** Draws a map in an element of this size, and waits until it is whole. */
 export async function drawn(
-  viewer: Page, server: Server, name: string, { width = 900, height = 700, theme = "dark", lines = [] }: Drawing = {},
+  viewer: Page, server: Server, name: string, { width = 900, height = 700, theme = "dark", lines = [], motion = false }: Drawing = {},
 ): Promise<void> {
   await viewer.setViewportSize({ width: Math.max(width, 200), height: Math.max(height, 200) });
+  await viewer.emulateMedia({ reducedMotion: motion ? "no-preference" : "reduce" });
   await viewer.evaluate(async ([url, css, theme, lines]) => {
     document.body.style.margin = "0";
     const place = document.createElement("div");
@@ -52,17 +55,12 @@ export async function atRest(viewer: Page): Promise<void> {
     await document.fonts.ready;
     const { map } = window;
     for (;;) {
-      const picture = new Promise<void>((resolve) => {
-        const stop = map.on(() => {
-          stop();
-          resolve();
-        });
-      });
       // Another pointer is another picture of the same view.
       const { pointer } = map.state;
       map.set({ pointer: pointer === null ? { kind: "node", id: -1 } : null }, "move");
       map.set({ pointer }, "move");
-      await picture;
+      // The map has asked for its frame before this one, so it draws first.
+      await new Promise(requestAnimationFrame);
       if (map.shown.isSettled && JSON.stringify(map.state.camera) === JSON.stringify(map.state.goal)) return;
     }
   });
@@ -72,8 +70,11 @@ export async function atRest(viewer: Page): Promise<void> {
 export const colours = (viewer: Page, points: readonly (readonly [number, number])[]): Promise<number[][]> =>
   viewer.evaluate((points) => new Promise<number[][]>((resolve) => {
     const canvas = document.querySelector("div")!.shadowRoot!.querySelector<HTMLCanvasElement>("canvas.ground")!;
-    const stop = window.map.on(() => {
-      stop();
+    const { pointer } = window.map.state;
+    window.map.set({ pointer: pointer === null ? { kind: "node", id: -1 } : null }, "move");
+    window.map.set({ pointer }, "move");
+    // In the same frame, after the map: later its canvas has nothing to read.
+    requestAnimationFrame(() => {
       const copy = document.createElement("canvas");
       Object.assign(copy, { width: canvas.width, height: canvas.height });
       const on = copy.getContext("2d", { willReadFrequently: true })!;
@@ -81,9 +82,6 @@ export const colours = (viewer: Page, points: readonly (readonly [number, number
       const { data, width } = on.getImageData(0, 0, copy.width, copy.height);
       resolve(points.map(([x, y]) => [...data.subarray(4 * (Math.floor(y) * width + Math.floor(x))).subarray(0, 3)]));
     });
-    const { pointer } = window.map.state;
-    window.map.set({ pointer: pointer === null ? { kind: "node", id: -1 } : null }, "move");
-    window.map.set({ pointer }, "move");
   }), points);
 
 export const text = (viewer: Page, part: string): Promise<string | null> =>
