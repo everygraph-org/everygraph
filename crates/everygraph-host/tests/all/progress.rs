@@ -87,6 +87,10 @@ fn a_running_line_claims_what_is_known() {
 /// A time left is claimed from 3 s and 2 % on (G-7), rounded as § 2.6 says.
 #[test]
 fn a_time_left_waits_and_is_rounded() {
+    // The passes of a phase do not cost the same: more than one gives no time left.
+    let passes = |total| reached("passes", 0.5, total, 50.0, 10.0).seconds_left();
+    assert_eq!(passes(Some(1.0)), Some(10.0));
+    assert_eq!((passes(Some(2.0)), passes(None)), (None, None));
     let left = |done, seconds| reached("rows", done, Some(100.0), done, seconds).seconds_left();
     assert_eq!(left(50.0, 2.9), None);
     assert_eq!(left(50.0, 3.0), Some(5.0));

@@ -54,6 +54,11 @@ impl Reached<'_> {
         })
     }
 
+    /// Whether it is made of more than one pass, which do not cost the same.
+    fn several(&self) -> bool {
+        self.unit == PASSES && self.total != Some(1.0)
+    }
+
     /// Items per second (`items`); `None` before anything is measured.
     #[must_use]
     pub fn rate(&self) -> Option<f64> {
@@ -61,9 +66,12 @@ impl Reached<'_> {
     }
 
     /// The seconds left at the rate so far, once a claim is allowed (G-7), rounded as a
-    /// time left (§ 2.6).
+    /// time left (§ 2.6). A phase of more than one pass claims none (§ 4.4).
     #[must_use]
     pub fn seconds_left(&self) -> Option<f64> {
+        if self.several() {
+            return None;
+        }
         let fraction = self.fraction()?;
         if self.seconds < CLAIM_AFTER.0 || fraction < CLAIM_AFTER.1 {
             return None;
@@ -97,11 +105,8 @@ impl Reached<'_> {
         let parts = match self.percent() {
             Some(percent) => {
                 let left = (self.seconds_left()).map(|s| format!("about {} left", duration(s)));
-                let (second, third) = match pass.filter(|_| self.total > Some(1.0)) {
-                    Some(pass) => (Some(pass), None),
-                    None => (rate, left),
-                };
-                [Some(format!("{percent}%")), second, third]
+                let second = pass.filter(|_| self.several()).or(rate);
+                [Some(format!("{percent}%")), second, left]
             }
             None => {
                 let so_far = match self.unit {
