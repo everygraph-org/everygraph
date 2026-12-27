@@ -4,6 +4,7 @@
 
 import type { Values } from "../format/arrays.ts";
 import { EgmapError } from "../format/bytes.ts";
+import { mayPass } from "../source/bytes.ts";
 import type { Source } from "../source/source.ts";
 
 const ARRAY = "regions.parent";
@@ -42,8 +43,9 @@ export class Parents {
   readonly #failed = new Set<number>();
   #climbing: AbortController | undefined;
   #isGivenUp = false;
+  /** Why some could not be read, until all are. */
   #unread: unknown;
-  /** What is wrong in the file, which no other reading mends. */
+  /** What no other reading mends. */
   #damage: Error | undefined;
 
   /** `changed` is called when more of them are known, or could not be read. */
@@ -69,7 +71,8 @@ export class Parents {
     this.#missing = new Set();
     this.#climbing = undefined;
     if (this.#known.size > KEPT) [this.#before, this.#known] = [this.#known, new Map()];
-    if (missing.size > 0) {
+    if (missing.size === 0) this.#allRead();
+    else {
       this.#climbing = new AbortController();
       void this.#climb(missing, this.#climbing.signal);
     }
@@ -85,7 +88,11 @@ export class Parents {
   /** What could not be read is asked for again with the next scene. */
   retry(): void {
     this.#failed.clear();
-    this.#unread = undefined;
+  }
+
+  /** Whether some could not be read that may be if they are asked for again. */
+  get isMissing(): boolean {
+    return this.#failed.size > 0;
   }
 
   /** Whether nothing is being read. */
@@ -95,6 +102,10 @@ export class Parents {
 
   stop(): void {
     this.#climbing?.abort();
+  }
+
+  #allRead(): void {
+    if (this.#failed.size === 0) this.#unread = undefined;
   }
 
   #find(id: number): number | undefined {
@@ -131,6 +142,7 @@ export class Parents {
       ids = new Set([...ids].map((id) => this.#find(id) ?? 0).filter((id) => id > 0));
     }
     this.#climbing = undefined;
+    this.#allRead();
     this.#changed();
   }
 
@@ -148,8 +160,13 @@ export class Parents {
         parents = await this.#source.values(ARRAY, first, run.at(-1)! + 1, stop);
       } catch (e) {
         if (stop.aborted) return;
-        for (const id of run) this.#failed.add(id);
-        this.#unread = e;
+        if (mayPass(e)) {
+          for (const id of run) this.#failed.add(id);
+          this.#unread = e;
+        } else {
+          for (const id of run) this.#keep(id, 0);
+          this.#damage = e as Error;
+        }
         return;
       }
       for (const id of run) {

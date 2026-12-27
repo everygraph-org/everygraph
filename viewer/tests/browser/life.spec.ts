@@ -10,7 +10,7 @@ import * as words from "../../src/words.ts";
 import { answerRange, mapBytes, type Server } from "../server.ts";
 import { dumpOf } from "../unit/expected.ts";
 import { tilesOfFile } from "./file.ts";
-import { atRest, captionIs, colours, drawn, isEmpty, moved, shown, strips } from "./map.ts";
+import { atRest, captionIs, colours, drawn, isEmpty, moved, shown, strips, text } from "./map.ts";
 import { test } from "./page.ts";
 import { said } from "./said.ts";
 
@@ -244,59 +244,86 @@ test("a tree that could not be read is said, and read with the next tiles", asyn
   await captionIs(viewer, FULL);
 });
 
-test("what failed is asked for once more when the page is online or seen again, and is then said no more", async ({ viewer, server }) => {
-  const failed = `${FULL} · a part of the map could not be loaded`;
+/** What the caption said since this was called, each time that it changed. */
+const sayings = (page: Page): Promise<void> => page.evaluate(() => {
+  const caption = document.querySelector("div")!.shadowRoot!.querySelector(".caption")!;
+  const said = [caption.textContent!];
+  new MutationObserver(() => said.push(caption.textContent!)).observe(caption, { childList: true });
+  Object.assign(window, { said });
+});
+const allSaid = (page: Page): Promise<string[]> => page.evaluate(() => (window as unknown as { said: string[] }).said);
+const FAILED = `${FULL} · a part of the map could not be loaded`;
+
+test("when the network is back, what is missing comes without a move, and the caption says so until then", async ({ viewer, server }) => {
   await drawn(viewer, server, "full");
-  const refuse: Server["answer"] = (_, response) => void response.writeHead(503).end();
-  server.answer = refuse;
+  await viewer.context().setOffline(true);
   await moved(viewer, { x: 0.8, y: 0.56, zoom: 4 });
-  await captionIs(viewer, failed);
+  await captionIs(viewer, FAILED);
+  const before = server.asked.length;
+  await viewer.context().setOffline(false);
+  // The first try, or one of the two after it.
+  await expect.poll(() => text(viewer, ".caption"), { timeout: 60_000 }).toBe(FULL);
+  expect(server.asked.length).toBeGreaterThan(before);
+});
+
+test("what failed is asked for a few times, and again when the page is online or seen; a map that was stopped asks nothing", async ({ viewer, server }) => {
+  await viewer.clock.install();
+  const refuse: Server["answer"] = (_, response) => void response.writeHead(503).end();
   const seen = (state: "visible" | "hidden"): Promise<void> => viewer.evaluate((state) => {
     Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
   }, state);
-  /** How many requests come of this, when all that was asked for has its answer. */
+  const online = (): Promise<unknown> => viewer.evaluate(() => window.dispatchEvent(new Event("online")));
+  /** How many requests come of this, and of the longest wait again and again. */
   const asked = async (event: () => Promise<unknown>): Promise<number> => {
     const before = server.asked.length;
     await event();
-    await atRest(viewer);
+    for (let i = 0; i < 6; i++) {
+      await viewer.clock.fastForward(16_000);
+      await atRest(viewer);
+    }
     return server.asked.length - before;
   };
-  const online = async (): Promise<void> => {
-    await viewer.evaluate(() => void Object.assign(window, {
-      isOnline: new Promise<void>((resolve) => window.addEventListener("online", () => resolve(), { once: true })),
-    }));
-    await viewer.context().setOffline(true);
-    await viewer.context().setOffline(false);
-    await viewer.evaluate(() => (window as unknown as { isOnline: Promise<void> }).isOnline);
-  };
-  const once = await asked(() => seen("visible"));
-  expect(once).toBeGreaterThan(0);
-  await captionIs(viewer, failed);
-  expect(await asked(online), "one try for each event").toBe(once);
-  expect(await asked(() => seen("hidden"))).toBe(0);
-  server.answer = answerRange;
-  await online();
-  await captionIs(viewer, FULL);
-  expect(await asked(() => seen("visible")), "nothing is missing").toBe(0);
+  // The tiles and the tree, then the tree alone.
+  for (const isAll of [true, false]) {
+    if (!isAll) withParents(server, refuse);
+    await drawn(viewer, server, "full");
+    if (isAll) {
+      server.answer = refuse;
+      await moved(viewer, { x: 0.8, y: 0.56, zoom: 4 });
+    }
+    await captionIs(viewer, FAILED);
+    await sayings(viewer);
+    await asked(async () => {});
+    expect(await asked(async () => {}), "no try is left").toBe(0);
+    const tries = await asked(() => seen("visible"));
+    expect(tries).toBeGreaterThan(0);
+    expect(tries % 3).toBe(0);
+    expect(await asked(online)).toBe(tries);
+    expect(await asked(() => seen("hidden"))).toBe(0);
+    expect(await allSaid(viewer), "it is missing all the time").toEqual([FAILED]);
+    server.answer = answerRange;
+    await asked(online);
+    await captionIs(viewer, FULL);
+    expect(await asked(() => seen("visible")), "nothing is missing").toBe(0);
+    await viewer.evaluate(() => window.showing.stop());
+  }
 
-  // The tree alone.
-  await viewer.evaluate(() => window.showing.stop());
   withParents(server, refuse);
   await drawn(viewer, server, "full");
-  await captionIs(viewer, failed);
-  withParents(server, answerRange);
-  await seen("visible");
-  await captionIs(viewer, FULL);
-
+  await captionIs(viewer, FAILED);
   await watched(viewer);
   await viewer.evaluate(() => {
     window.showing.stop();
     (window as unknown as { life: Life }).life.frames = 0;
   });
-  await seen("visible");
-  await online();
-  expect(await viewer.evaluate(() => (window as unknown as { life: Life }).life.frames), "a map that was stopped").toBe(0);
+  const before = server.asked.length;
+  for (const event of [online, () => seen("visible")]) {
+    await event();
+    await viewer.clock.fastForward(16_000);
+  }
+  expect(await viewer.evaluate(() => (window as unknown as { life: Life }).life.frames)).toBe(0);
+  expect(server.asked.length).toBe(before);
 });
 
 test("a map keeps its picture while twenty others come and go beside it", async ({ viewer, server }) => {

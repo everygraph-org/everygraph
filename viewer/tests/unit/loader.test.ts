@@ -3,8 +3,10 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { EgmapError } from "../../src/format/bytes.ts";
 import { bytesOf, type Tile } from "../../src/format/tile.ts";
 import { Loader, tilesOf } from "../../src/load/loader.ts";
+import { SourceError } from "../../src/source/bytes.ts";
 import type { About, Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
 import { toMap } from "../../src/view/view.ts";
@@ -72,8 +74,8 @@ function started({ keepBytes = 100 * BYTES, absent = (_: string): boolean => fal
   return {
     loader, asked, left, waiting, answer,
     changes: () => changes,
-    async fail(name: string): Promise<void> {
-      for (const { reject } of take(name)) reject(new Error(name));
+    async fail(name: string, error: Error = new SourceError("unreachable", name)): Promise<void> {
+      for (const { reject } of take(name)) reject(error);
       await settle();
     },
     /** Answers until nobody waits. */
@@ -226,13 +228,26 @@ test("a tile that fails is told, does not hold up the others, and is asked for w
   loader.want(at(0.5, 0.5, 1), SIZE);
   await answer("1/0/0", "1/0/1", "1/1/0");
   await fail("1/1/1");
-  assert.equal(loader.held.isSettled, true);
+  assert.deepEqual([loader.held.isSettled, loader.held.isMissing], [true, true]);
   assert.match(String(loader.held.failure), /1\/1\/1/);
   loader.want(at(0.5, 0.5, 1), SIZE);
   assert.deepEqual(asked.slice(4), ["1/1/1"]);
-  assert.deepEqual([loader.held.isSettled, loader.held.failure], [false, undefined]);
+  assert.deepEqual([loader.held.isSettled, loader.held.isMissing], [false, false]);
+  assert.match(String(loader.held.failure), /1\/1\/1/, "it is still not there");
   await answer("1/1/1");
   assert.deepEqual([loader.held.isSettled, loader.held.failure], [true, undefined]);
+});
+
+test("a tile that a new request cannot bring is told, and not asked for again while it is in the view", async () => {
+  for (const error of [new EgmapError("damaged"), new SourceError("status", "404"), new SourceError("changed", "")]) {
+    const { loader, asked, answer, fail, changes } = started();
+    loader.want(at(0.5, 0.5, 1), SIZE);
+    await answer("1/0/0", "1/0/1", "1/1/0");
+    await fail("1/1/1", error);
+    const [before, told] = [asked.length, changes()];
+    loader.want(at(0.5, 0.5, 1), SIZE);
+    assert.deepEqual([asked.length, changes(), loader.held.failure, loader.held.isMissing], [before, told, error, false]);
+  }
 });
 
 test("past its bytes the loader drops what was used longest ago; to stand in for another is a use", async () => {

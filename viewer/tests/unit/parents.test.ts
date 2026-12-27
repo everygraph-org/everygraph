@@ -3,7 +3,9 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { EgmapError } from "../../src/format/bytes.ts";
 import { Parents } from "../../src/load/parents.ts";
+import { SourceError } from "../../src/source/bytes.ts";
 import type { About, Source } from "../../src/source/source.ts";
 
 const range = (from: number, to: number): number[] => Array.from({ length: to - from }, (_, i) => from + i);
@@ -159,18 +161,41 @@ test("one that cannot be read is told, and asked for again only when it is said 
   const { parents, asked, answer, changes, scene } = started();
   scene([100]);
   await settle();
-  asked.splice(0)[0]!.answer.reject(new Error("no"));
+  asked.splice(0)[0]!.answer.reject(new SourceError("unreachable", "no"));
   await settle();
-  assert.deepEqual([changes(), parents.isSettled, String(parents.failure)], [1, true, "Error: no"]);
+  assert.deepEqual([changes(), parents.isSettled, parents.isMissing, String(parents.failure)], [1, true, true, "SourceError: no"]);
   assert.equal(parents.of(100), undefined);
   parents.read();
   await settle();
   assert.deepEqual(asked, [], "else the next scene would ask, fail and be made again without an end");
   parents.retry();
-  assert.equal(parents.failure, undefined);
   scene([100]);
+  assert.deepEqual([parents.isMissing, String(parents.failure)], [false, "SourceError: no"], "it is still not there");
   await answer();
-  assert.equal(parents.of(100), 50);
+  assert.deepEqual([parents.of(100), parents.failure], [50, undefined]);
+});
+
+test("one that a new request cannot bring is told, and not asked for again", async () => {
+  const { parents, asked, scene } = started();
+  for (const [id, error] of [[100, new SourceError("status", "404")], [200, new EgmapError("damaged")]] as const) {
+    scene([id]);
+    asked.splice(0)[0]!.answer.reject(error);
+    await settle();
+    parents.retry();
+    scene([id]);
+    await settle();
+    assert.deepEqual([asked, parents.isMissing, parents.failure], [[], false, error]);
+  }
+});
+
+test("why one could not be read is said until no scene needs it", async () => {
+  const { parents, asked, scene } = started();
+  scene([100]);
+  asked.splice(0)[0]!.answer.reject(new SourceError("busy", "503"));
+  await settle();
+  parents.retry();
+  scene([]);
+  assert.equal(parents.failure, undefined);
 });
 
 test("after its end nothing is read, and nothing told", async () => {

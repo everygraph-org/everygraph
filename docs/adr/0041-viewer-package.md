@@ -217,10 +217,15 @@ a `File`. The live engine (#74) is another source with the same three and its ow
 - **The opening has a limit of 30 s,** up to the top tile. A server that is silent for so long
   is said to be. After it only silence has one: what is there can be used, and the caption says
   "loading" until the requests end, and then that a part of the map could not be loaded.
-- **What failed is asked for again** with the next tiles, and once each time that the page is seen
-  or online again (`visibilitychange`, `online`). A browser promises neither after a sleep, and
-  one that is online may still not reach the server (HTML Standard, "Page visibility" and
-  "Browser state"): what fails again waits for the next of them.
+- **What could not be fetched is asked for again after 1, 4 and 16 seconds,** and then no more.
+  The first wait is for a network that has just come back: in Chromium the page may hear of it
+  before a request can go out. The last is for a server that starts again. A move asks at once,
+  and the count begins again with it and each time that the page is seen or online again
+  (`visibilitychange`, `online`). A browser promises neither event after a sleep, and one that is
+  online may still not reach the server (HTML Standard, "Page visibility" and "Browser state").
+  The caption says that a part is missing until it is there, also during a try.
+- **What a new request cannot change is not asked for again:** a damaged part, a file that is not
+  there (404) or is another one now. An answer 5xx, 408 or 429 may pass, as no answer does.
 - The caches count what a decoded tile holds, its strings too, and at least 1 KiB for each, and
   drop what was used longest ago; the tiles of the view stay. Together they take 1/64 of
   the memory that the browser reports: three quarters for the source, of which three quarters

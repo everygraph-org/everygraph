@@ -3,6 +3,7 @@
 // one that is not there yet.
 
 import { bytesOf, type Tile } from "../format/tile.ts";
+import { mayPass } from "../source/bytes.ts";
 import { Shared } from "../source/shared.ts";
 import type { Source } from "../source/source.ts";
 import { toMap, type Camera, type Size } from "../view/view.ts";
@@ -31,8 +32,10 @@ export interface Held {
   readonly tiles: readonly Tile[];
   /** Whether every tile of the view is there, or failed. */
   readonly isSettled: boolean;
-  /** Why a tile of the view is not there. */
+  /** Why a tile of the view is not there, also while it is asked for again. */
   readonly failure: unknown;
+  /** Whether a tile failed that may come if it is asked for again. */
+  readonly isMissing: boolean;
 }
 
 interface Asked {
@@ -40,6 +43,8 @@ interface Asked {
   readonly stop: AbortController;
   tile?: Tile;
   failure?: unknown;
+  /** Why it did not come the last time. */
+  readonly before?: unknown;
 }
 
 const isDone = ({ tile, failure }: Asked): boolean => tile !== undefined || failure !== undefined;
@@ -68,13 +73,13 @@ export class Loader {
     this.#changed = changed;
   }
 
-  /** Asks for the tiles of this view, and leaves those that it does not need any more. */
+  /** Asks for the tiles of this view, again for those that failed and may come, and leaves those that it does not need any more. */
   want(goal: Camera, size: Size): void {
     const old = this.#wanted;
     const wanted = new Map(tilesOf(goal, size, this.#source.about).map((place) => {
       const asked = old.get(nameOf(place));
-      // A tile that failed is asked for again.
-      return [nameOf(place), asked === undefined || asked.failure !== undefined ? { place, stop: new AbortController() } : asked];
+      const isKept = asked !== undefined && !mayPass(asked.failure);
+      return [nameOf(place), isKept ? asked : { place, stop: new AbortController(), before: asked?.failure }];
     }));
     if (wanted.size === old.size && [...wanted].every(([name, asked]) => old.get(name) === asked)) return;
     // Through many views of which none gets whole, no more is held than what is kept.
@@ -90,7 +95,10 @@ export class Loader {
     const asked = [...this.#wanted.values()];
     const tiles = new Set(this.#before);
     for (const { place, tile } of asked) tiles.add(tile ?? this.#above(place));
-    return { tiles: [...tiles], isSettled: asked.every(isDone), failure: asked.find(({ failure }) => failure !== undefined)?.failure };
+    return {
+      tiles: [...tiles], isSettled: asked.every(isDone), isMissing: asked.some(({ failure }) => mayPass(failure)),
+      failure: asked.filter(({ tile }) => tile === undefined).map(({ failure, before }) => failure ?? before).find((e) => e !== undefined),
+    };
   }
 
   /** Leaves everything. */

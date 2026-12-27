@@ -8,6 +8,7 @@ import type { Tile } from "../format/tile.ts";
 import type { Line, LineLayer, LineRule } from "../links/line.ts";
 import { Loader } from "../load/loader.ts";
 import { Parents, readAhead } from "../load/parents.ts";
+import { Tries } from "../load/tries.ts";
 import { sceneOf, type Discs, type Scene } from "../scene/scene.ts";
 import type { Source } from "../source/source.ts";
 import {
@@ -124,6 +125,7 @@ class DrawnMap implements MapHandle {
   readonly #links: LineLayer | undefined;
   readonly #loader: Loader;
   readonly #parents: Parents;
+  readonly #tries = new Tries(() => this.#askAgain());
   readonly #homeDiscs: ReturnType<typeof homeDiscs>;
   readonly #listeners = new Set<() => void>();
   readonly #ends: (() => void)[] = [];
@@ -167,6 +169,7 @@ class DrawnMap implements MapHandle {
     this.#state = { camera: this.home, goal: this.home, pointer: null };
     const changed = (): void => {
       this.#scene = null;
+      this.#tries.see(this.#isMissing);
       this.#draw();
     };
     this.#loader = new Loader(source, top, keepBytes, () => {
@@ -183,12 +186,10 @@ class DrawnMap implements MapHandle {
       this.#draw();
     };
     document.fonts.addEventListener("loadingdone", fonts);
-    // Neither is promised after a sleep, and a page that is online may still not reach the server:
-    // so what fails again waits for the next of them, or for a move.
+    const online = (): void => this.#tries.restart(this.#isMissing);
     const seen = (): void => {
-      if (document.visibilityState === "visible") this.#askAgain();
+      if (document.visibilityState === "visible") online();
     };
-    const online = (): void => this.#askAgain();
     document.addEventListener("visibilitychange", seen);
     window.addEventListener("online", online);
     this.#ends.push(
@@ -271,6 +272,7 @@ class DrawnMap implements MapHandle {
   }
 
   stop(): void {
+    this.#tries.stop();
     this.#loader.stop();
     this.#parents.stop();
     this.#links?.stop();
@@ -317,6 +319,11 @@ class DrawnMap implements MapHandle {
     }
     this.#asked = performance.now();
     this.#loader.want(this.#state.goal, this.#size);
+    this.#tries.restart(this.#isMissing);
+  }
+
+  get #isMissing(): boolean {
+    return this.#loader.held.isMissing || this.#parents.isMissing;
   }
 
   /** Asks once more for what failed. */

@@ -7,7 +7,8 @@ import { Shared } from "./shared.ts";
 /** Why bytes could not be read; the viewer has a sentence for each. */
 export type Fault =
   | "unreachable" // no answer, or one that the page may not read
-  | "status" // the server answered with an error
+  | "busy" // the server answered with an error that may pass
+  | "status" // it answered with another error
   | "no-ranges" // the server sends whole files only
   | "hidden" // it sends ranges, and does not let a page of another origin read their headers
   | "incomplete" // an answer that is not the range asked for
@@ -22,6 +23,11 @@ export class SourceError extends Error {
     this.fault = fault;
   }
 }
+
+/** Whether a new request may bring what this one did not: the file and its place are not at fault. */
+export const mayPass = (e: unknown): boolean => e instanceof SourceError && (e.fault === "unreachable" || e.fault === "busy");
+/** Too slow a request, too many of them; every error of the server's own is one too. */
+const BUSY = [408, 429];
 
 type Bytes = Uint8Array<ArrayBuffer>;
 type Body = ReadableStream<Bytes> | null;
@@ -166,7 +172,7 @@ export class RemoteFile implements FileBytes {
     const changed = "the file on the server is not the one that was opened";
     if (status === 200) return refuse("no-ranges", "the server sent the whole file, not the part asked for");
     if (status === 416 && this.#opened !== undefined) return refuse("changed", changed);
-    if (status !== 206) return refuse("status", `the server answered with status ${status}`);
+    if (status !== 206) return refuse(status >= 500 || BUSY.includes(status) ? "busy" : "status", `the server answered with status ${status}`);
     const range = headers.get("Content-Range");
     if (range === null) return refuse("hidden", "the server does not let this page read the header Content-Range");
     const [from, to, size] = (/^bytes (\d+)-(\d+)\/(\d+)$/.exec(range) ?? []).slice(1).map(Number);
