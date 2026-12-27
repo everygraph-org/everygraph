@@ -21,9 +21,7 @@ pub use engine::{
     refused_document, refused_read, threads_note, unsupported,
 };
 pub use input::{
-    Problem, busy, changed, column_clash, corrupt, internal, invalid_keys, invalid_rows,
-    matrix_market, output_exists, parquet, short_header, two_kinds, unkept, unknown_column,
-    unknown_node, unreadable,
+    busy, corrupt, internal, invalid_input, output_exists, parquet, unkept, unknown_node,
 };
 pub use memory::{
     Reserve, Shortfall, below_reserve, budget, budget_above_machine, default_zero, memory_note,

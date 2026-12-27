@@ -30,11 +30,12 @@ use everygraph_ingest::native::{
     self, Copied, Held, Job, Leftover, ReadBack, Restart, ResumePoint, Spec, WriteError,
 };
 use everygraph_ingest::parquet;
-use everygraph_ingest::text::{TextError, TextOptions, TextReader};
+use everygraph_ingest::text::{IdType, OnInvalid, TextError, TextOptions, TextReader, TimeUnit};
 use serde_json::Value;
 
 use crate::message::{self, PlainCopy, PythonCall};
 use crate::render::Surface;
+use crate::text::{python_string, shell_word};
 
 /// A compressed edge list holds about this many times its size in text, in lines of
 /// about this many bytes: placeholders until a compressed input is sampled before it is
@@ -53,6 +54,135 @@ const OPENING_LEAST: u64 = 32 << 20;
 #[must_use]
 pub fn opening(budget: u64) -> u64 {
     budget.saturating_sub(PROCESS_RESERVE).max(OPENING_LEAST)
+}
+
+/// What a read of a file of edges is asked, as both surfaces take it.
+#[derive(Clone, Debug, Default)]
+pub struct Asked {
+    /// The file.
+    pub path: PathBuf,
+    /// Where the graph goes, when that was said.
+    pub out: Option<PathBuf>,
+    /// How its text is read.
+    pub text: TextOptions,
+    /// Whether the edges have a direction, when that was said.
+    pub directed: Option<bool>,
+    /// What happens to an edge from a node to itself.
+    pub self_loops: SelfLoops,
+    /// What happens to repeated edges.
+    pub duplicates: Duplicates,
+    /// The most threads, when that was said: they do not name the job, and the calls that
+    /// its errors propose give them again.
+    pub threads: Option<NonZeroUsize>,
+}
+
+impl Asked {
+    /// The options that are not the default, each as Python takes it and as the command does.
+    fn options(&self) -> Vec<(String, String)> {
+        let text = &self.text;
+        let mut options = Vec::new();
+        for (name, column) in [
+            ("source", &text.source),
+            ("target", &text.target),
+            ("weight", &text.weight),
+            ("time", &text.time),
+        ] {
+            options.extend(column.as_ref().map(|column| column_option(name, column)));
+        }
+        let mut say = |asked: bool, python: String, command: &str| {
+            if asked {
+                options.push((python, command.to_owned()));
+            }
+        };
+        if let Some(unit) = text.time_unit.map(TimeUnit::name) {
+            let (python, command) = (
+                format!("time_unit=\"{unit}\""),
+                format!("--time-unit {unit}"),
+            );
+            say(true, python, &command);
+        }
+        say(
+            self.directed == Some(true),
+            "directed=True".into(),
+            "--directed",
+        );
+        say(
+            self.directed == Some(false),
+            "directed=False".into(),
+            "--undirected",
+        );
+        let keep = self.self_loops == SelfLoops::Keep;
+        say(keep, "self_loops=\"keep\"".into(), "--self-loops keep");
+        let duplicates = match self.duplicates {
+            Duplicates::Events => None,
+            Duplicates::Collapse => Some("collapse"),
+            Duplicates::Sum => Some("sum"),
+        };
+        if let Some(name) = duplicates {
+            let (python, command) = (
+                format!("duplicates=\"{name}\""),
+                format!("--duplicates {name}"),
+            );
+            say(true, python, &command);
+        }
+        let ids = text.ids.name();
+        let (python, command) = (format!("ids=\"{ids}\""), format!("--ids {ids}"));
+        say(text.ids != IdType::Auto, python, &command);
+        say(!text.comments, "comments=False".into(), "--no-comments");
+        let skip = text.on_invalid == OnInvalid::Skip;
+        say(skip, "skip_invalid=True".into(), "--skip-invalid");
+        if let Some(out) = &self.out {
+            let out = out.display().to_string();
+            let command = format!("--out {}", shell_word(&out));
+            say(true, format!("out={}", python_string(&out)), &command);
+        }
+        options
+    }
+
+    /// The call in Python that makes the same job.
+    #[must_use]
+    pub fn python(&self) -> String {
+        let mut words = vec![python_string(&self.path.display().to_string())];
+        words.extend(self.options().into_iter().map(|(python, _)| python));
+        format!("eg.read({})", words.join(", "))
+    }
+
+    /// The call in Python with `change`, as a way forward gives it.
+    #[must_use]
+    pub fn with(&self, change: impl FnOnce(&mut Self)) -> String {
+        let mut asked = self.clone();
+        change(&mut asked);
+        let threads = asked.threads.map(|n| format!("threads={n}"));
+        match threads {
+            Some(threads) => message::Call(asked.python()).with(&threads),
+            None => asked.python(),
+        }
+    }
+
+    /// The command that makes the same job.
+    #[must_use]
+    pub fn command(&self) -> String {
+        let mut words = vec![shell_word(&self.path.display().to_string())];
+        words.extend(self.options().into_iter().map(|(_, command)| command));
+        format!("everygraph ingest {}", words.join(" "))
+    }
+}
+
+/// The option that asks for the column `column`, a name or a position, as `name`: as Python
+/// takes it, and as the command does.
+pub(crate) fn column_option(name: &str, column: &str) -> (String, String) {
+    // `03` is no number in Python.
+    let number = column
+        .parse::<usize>()
+        .is_ok_and(|n| n.to_string() == column);
+    let python = match number {
+        true => column.to_owned(),
+        false => python_string(column),
+    };
+    (
+        format!("{name}={python}"),
+        format!("--{name} {}", shell_word(column)),
+    )
 }
 
 /// The input of a build, opened, and what follows from its first lines.
@@ -84,35 +214,28 @@ pub enum PrepareError {
     Parquet,
 }
 
-/// Opens the input at `path` and reads its first lines as `text` asks: their layout
-/// and, unless `directed` is asked, whether the graph is directed
-/// (`build::infer_direction`). The graph keeps `self_loops` and `duplicates`. What it
-/// holds is reserved in `memory`, a budget of [`opening`] bytes.
+/// Opens the input that is `asked` for and reads its first lines: their layout and, unless
+/// that was said, whether the graph is directed (`build::infer_direction`). What it holds is
+/// reserved in `memory`, a budget of [`opening`] bytes.
 ///
 /// # Errors
 ///
 /// [`PrepareError::Open`] for an input that cannot be opened or read;
 /// [`PrepareError::Parquet`] for a Parquet file; [`PrepareError::Text`] for one whose
 /// first lines cannot be read.
-pub fn prepare(
-    path: &Path,
-    text: &TextOptions,
-    directed: Option<bool>,
-    self_loops: SelfLoops,
-    duplicates: Duplicates,
-    memory: &Memory,
-) -> Result<Prepared, PrepareError> {
-    let (source, identity) = native::open_input(path).map_err(PrepareError::Open)?;
-    if parquet::is_parquet(path, &source) {
+pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError> {
+    let (source, identity) = native::open_input(&asked.path).map_err(PrepareError::Open)?;
+    if parquet::is_parquet(&asked.path, &source) {
         return Err(PrepareError::Parquet);
     }
     let source = ReadBack::Stream(source);
-    let reader = TextReader::open_within(source, text, memory).map_err(PrepareError::Text)?;
-    let (directed, from) = build::infer_direction(reader.layout(), directed);
+    let reader =
+        TextReader::open_within(source, &asked.text, memory).map_err(PrepareError::Text)?;
+    let (directed, from) = build::infer_direction(reader.layout(), asked.directed);
     let graph = GraphOptions {
         directed,
-        self_loops,
-        duplicates,
+        self_loops: asked.self_loops,
+        duplicates: asked.duplicates,
     };
     let parameters = build::parameters(&graph, reader.layout());
     Ok(Prepared {

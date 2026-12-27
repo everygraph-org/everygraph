@@ -12,13 +12,12 @@ use everygraph_core::par::ThreadsError;
 use everygraph_core::{InsufficientBudget, MemoryError};
 use everygraph_engine::planner::{Plan, Refusal};
 use everygraph_format::container::Container;
-use everygraph_host::message::{
-    self, Call, LastLine, Message, Problem, PythonCall, Shortfall, Way,
-};
+use everygraph_host::build::Asked;
+use everygraph_host::message::{self, Call, LastLine, Message, PythonCall, Shortfall, Way};
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
 use everygraph_ingest::build::BuildError;
-use everygraph_ingest::text::{Format, TextError};
+use everygraph_ingest::text::TextError;
 use everygraph_io::FileSource;
 use serde_json::Value;
 
@@ -265,98 +264,37 @@ fn is_graph(path: &Path) -> bool {
         .is_some_and(|s| Container::open(s).is_ok())
 }
 
-/// An input that changed while it was read.
-pub(crate) fn changed(input: &Path) -> Failure {
-    Failure::of(message::changed(&input.display().to_string()), INVALID)
-}
-
-/// A failure of the text reader on `input`, which reads within `limits`.
-pub(crate) fn text(input: &Path, limits: Limits, e: TextError) -> Failure {
-    let file = input.display().to_string();
+/// A failure of the text reader on the input that was `asked` for, which reads within
+/// `limits`.
+pub(crate) fn text(asked: &Asked, limits: Limits, e: TextError) -> Failure {
     match e {
         TextError::Budget(refused) => memory("The read", limits, &refused),
         TextError::Read(cause) => {
+            let file = asked.path.display().to_string();
             Failure::new("IoError", format!("Cannot read {file}: {cause}."), FAILED)
                 .key("path", file)
         }
-        TextError::InvalidRows(summary) => {
-            let problems: Vec<Problem> = summary
-                .problems
-                .iter()
-                .map(|p| Problem {
-                    line: p.line,
-                    problem: p.to_string(),
-                    column: p.column.clone(),
-                    excerpt: String::from_utf8_lossy(&p.excerpt).into_owned(),
-                })
-                .collect();
-            let message = message::invalid_rows(
-                &file,
-                &problems,
-                summary.invalid_rows,
-                summary.lines,
-                summary.leading_zeros,
-                &Call::default(),
-            );
-            Failure::of(message, INVALID)
-        }
-        TextError::Format(Format::MatrixMarket) => {
-            Failure::of(message::matrix_market(&file, &e.to_string()), INVALID)
-        }
-        TextError::Format(Format::TwoKinds) => {
-            Failure::of(message::two_kinds(&file, &e.to_string()), INVALID)
-        }
-        TextError::UnknownColumn {
-            ref name,
-            ref header,
-        } => {
-            let header = header.join(", ");
-            let message = message::unknown_column(&file, &e.to_string(), name, Some(&header));
-            Failure::of(message, INVALID)
-        }
-        TextError::NoHeader { ref name } => Failure::of(
-            message::unknown_column(&file, &e.to_string(), name, None),
-            INVALID,
-        ),
-        TextError::BeyondColumns { position, .. } => {
-            let column = format!("column {position}");
-            Failure::of(
-                message::short_header(&file, &e.to_string(), &column),
-                INVALID,
-            )
-        }
-        other => Failure::of(message::unreadable(&file, &other.to_string()), INVALID),
+        e => build(asked, limits, false, BuildError::Text(e)),
     }
 }
 
-/// A failure of the build of `input` within `limits`. A reservation that the ledger
-/// refused is a refusal at a checkpoint: the build has started (P-22). `in_memory` says that
-/// its scratch is held there (P-18).
-pub(crate) fn build(input: &Path, limits: Limits, in_memory: bool, e: BuildError) -> Failure {
+/// A failure of the build that was `asked` for within `limits`. A reservation that the
+/// ledger refused is a refusal at a checkpoint: the build has started (P-22). `in_memory`
+/// says that its scratch is held there (P-18).
+pub(crate) fn build(asked: &Asked, limits: Limits, in_memory: bool, e: BuildError) -> Failure {
+    if let Some(message) = message::invalid_input(&e, asked) {
+        return Failure::of(message, INVALID);
+    }
     match e {
         BuildError::Budget(refused)
         | BuildError::Text(TextError::Budget(refused))
         | BuildError::Memory(MemoryError::Budget(refused)) => {
             overrun("ingest", limits, &refused, None, in_memory)
         }
-        BuildError::Text(e) => text(input, limits, e),
-        BuildError::InputChanged => changed(input),
-        BuildError::InvalidKeys(keys) => {
-            let examples: Vec<String> = keys.first.iter().map(|k| k.key.clone()).collect();
-            let file = input.display().to_string();
-            let message = message::invalid_keys(&file, &examples, keys.count, &Call::default());
-            Failure::of(message, INVALID)
-        }
+        BuildError::Text(e) => text(asked, limits, e),
         BuildError::Threads(e) => threads(&e),
         BuildError::Scratch(e) => io("write", Path::new("the scratch files"), &e),
         BuildError::ScratchRead(e) => io("read", Path::new("the scratch files"), &e),
-        BuildError::ColumnClash(name) => {
-            let file = input.display().to_string();
-            Failure::of(
-                message::column_clash(&file, &name, &Call::default()),
-                INVALID,
-            )
-        }
         other => internal(&format!("The build failed: {other}.")),
     }
 }
@@ -474,8 +412,6 @@ pub(crate) fn refusal(r: &Refusal, document: &Value, graph: &Path) -> Failure {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use everygraph_core::{InsufficientBudget, MemoryError};
     use everygraph_fixtures::schema;
     use everygraph_ingest::build::BuildError;
@@ -491,7 +427,11 @@ mod tests {
     #[test]
     fn memory_refused_to_an_ingest_has_the_document_of_a_refusal() {
         let refused = InsufficientBudget::new("layout sample", 3_000_000, 1_000_000);
-        let (input, limits) = (Path::new("edges.csv.zst"), (20_000_000, Some(1 << 36)));
+        let limits = (20_000_000, Some(1 << 36));
+        let input = &super::Asked {
+            path: "edges.csv.zst".into(),
+            ..super::Asked::default()
+        };
         let checked = |failure: super::Failure| {
             let doc = failure.document();
             assert_eq!(schema::errors("error:1", &doc), [""; 0], "{doc}");

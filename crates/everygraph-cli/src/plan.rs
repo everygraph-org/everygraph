@@ -89,7 +89,7 @@ impl IngestPlan {
         (output, scratch_root): (&Path, &Path),
     ) -> Result<Self, Failure> {
         let limits = (budget, machine.memory.map(|m| m.total()));
-        let sample = (input.sample(memory)).map_err(|e| failure::text(&args.input, limits, e))?;
+        let sample = (input.sample(memory)).map_err(|e| failure::text(&args.asked(), limits, e))?;
         let on = everygraph_host::build::with_scratch(sample.0, scratch_root);
         let build = planned(args, input, on, machine, &request)?;
         Ok(Self {
@@ -227,7 +227,6 @@ mod tests {
 
         use everygraph_core::{Memory, SystemMemory};
         use everygraph_host::build;
-        use everygraph_ingest::text::TextOptions;
 
         use super::{IngestPlan, request};
         use crate::args::{Command, parse};
@@ -243,8 +242,11 @@ mod tests {
             panic!("ingest parses");
         };
         let memory = Memory::unlimited();
-        let (text, loops) = (TextOptions::default(), args.self_loops);
-        let input = build::prepare(&path, &text, None, loops, args.duplicates, &memory).unwrap();
+        let asked = build::Asked {
+            path,
+            ..args.asked()
+        };
+        let input = build::prepare(&asked, &memory).unwrap();
         let mut machine = everygraph_host::machine(None);
         let plan = |machine: &_| {
             let to = (Path::new("e.eg"), Path::new("."));

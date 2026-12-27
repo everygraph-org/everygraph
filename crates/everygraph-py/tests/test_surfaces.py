@@ -242,6 +242,134 @@ def test_each_error_is_the_same_error_on_both_surfaces(tmp_path):
             [w["command"] for w in by_python["ways_forward"]], words
 
 
+# Tables as a user may have them: names of columns and nodes that are not UTF-8, wide, quoted
+# or an instruction to a terminal, comments, positions, each option, and each way in which one
+# is refused. What it holds, the arguments of `eg.read`, and whether it is read.
+STRANGE = "\N{RIGHTWARDS ARROW}na\x1b[31mme"
+TABLES = {
+    "strange names": (f'{STRANGE},"wei,ght",{"w" * 100},to\n\x1b[2J,1,2,"a ""b"""\n007,3,4,c\n',
+                      {"weight": "wei,ght", "source": 1, "target": "to"}, True),
+    "latin-1": (b"from,to\ncaf\xe9,b\nna\xeff,\xe9\n", {}, True),
+    "latin-1, compressed": (gzip.compress(b"from,to\ncaf\xe9,b\n"), {}, True),
+    "positions": ("5 6 1.5 7\n6 7 9007199254740993 8\n", {"weight": 3, "time": 4}, True),
+    "a name that is a number": ("4,a,b\n1,2,3\n", {"weight": 4}, True),
+    "a unit": ("a,b,when\n1,2,1.5\n2,3,1.0000001\n", {"time": "when", "time_unit": "s"}, True),
+    "comments": ("#ai,#ml\n% \x1b[2J" + "long " * 40 + "\na,b\n", {}, True),
+    "no comments": ("#ai,#ml\na,b\n", {"comments": False}, True),
+    "undirected graph": ("# Undirected graph: x\n# from to\n1 2\n", {}, True),
+    "what is left out": ("from,to\n1,2\nx,3\n4,4\n1,2\n007,5\n",
+                         {"ids": "int64", "skip_invalid": True, "duplicates": "collapse"}, True),
+    "many columns": (",".join(f"c{i}" for i in range(30)) + "\n" + ",".join("1" * 30) + "\n", {}, True),
+    "invalid rows": ("a,b,v\n1,2,3\n-1,2,3\n1,2,x\x1b[2J\n1,2\n", {"weight": "v", "ids": "uint64"}, False),
+    "neighbours": ("0 1 2 3\n1 2\n2 3\n", {}, False),
+    "no table": ("".join(f"line {i}, of, a text\n" for i in range(30)), {"weight": 2}, False),
+    "a fraction": ("a,b,when\n1,2,1764547200.123\n", {"time": "when"}, False),
+    "a unit of dates": ("a,b,when\n1,2,2024-03-02\n", {"time": 3, "time_unit": "ms"}, False),
+    "no such name": ("a,b\x1b[2J\n1,2\n", {"weight": "it's \"c\""}, False),
+    "no header": ("1 2 3\n", {"weight": "w"}, False),
+    "no such position": ("1 2 3\n", {"weight": 7}, False),
+    "one column": ("a\nb\n", {}, False),
+    "one column twice": ("a,b\n1,2\n", {"source": "a", "target": 1}, False),
+    "no column left": ("a,b\n1,2\n", {"weight": "a", "time": "b"}, False),
+    "a weight that is the time": ("a,b,c\n1,2,3\n", {"weight": "c", "time": "c"}, False),
+    "empty": ("", {}, False),
+    "comments alone": ("#ai,#ml\n", {}, False),
+    "a zip archive": (b"PK\x03\x04" + bytes(40), {}, False),
+    "utf-16": ("1 2\n".encode("utf-16"), {}, False),
+    "utf-16, compressed": (gzip.compress("1 2\n".encode("utf-16")), {}, False),
+    "empty, compressed": (gzip.compress(b""), {}, False),
+    "dimacs": ("c x\np sp 3 2\na 1 2 4\n", {}, False),
+}
+
+
+def table(name: str) -> tuple[pathlib.Path, dict, list[str]]:
+    """The table `name` in a file of the working directory, with what is asked of it: the
+    arguments of `eg.read`, and the words of the command."""
+    content, asked, _ = TABLES[name]
+    path = pathlib.Path("a table.csv" + ".gz" * name.endswith("compressed"))
+    path.write_bytes(content if isinstance(content, bytes) else content.encode())
+    flags = {"comments": "--no-comments", "skip_invalid": "--skip-invalid"}
+    options = [w for k, v in asked.items()
+               for w in ([flags[k]] if k in flags else [f"--{k.replace('_', '-')}", str(v)])]
+    return path, asked, ["ingest", str(path), *options]
+
+
+def same_words(command: str, python: str) -> None:
+    """The words of the command are those of Python, in ASCII, but for the options, which each
+    writes as its user does; and nothing of the table is an instruction to the terminal."""
+    for symbol, plain in (("·", "|"), ("→", "->"), ("…", "..."), ("—", "-")):
+        command, python = command.replace(symbol, plain), python.replace(symbol, plain)
+    for option, keyword in (("--time-unit ms", 'time_unit="ms"'), ("--no-comments", "comments=False")):
+        command = command.replace(option, keyword)
+    assert command.split() == python.split()
+    assert not any(ord(c) < 32 and c != "\n" for c in command + python), (command, python)
+
+
+@pytest.mark.parametrize("name", [name for name, (*_, read) in TABLES.items() if not read])
+def test_a_table_is_refused_in_the_same_words_on_both_surfaces(tmp_path, monkeypatch, validate, name):
+    """The same error document, whose ways forward have both forms, and the same words."""
+    monkeypatch.chdir(tmp_path)
+    path, asked, words = table(name)
+    printed = command(tmp_path, *words, "--out", "g.eg")
+    assert printed.returncode == 3, printed.stderr
+    document = json.loads(command(tmp_path, *words, "--out", "g.eg", "--json").stdout)
+    validate(document, "urn:everygraph:schema:error:1")
+    with pytest.raises(eg.InvalidInput) as raised:
+        eg.read(path, **asked, out="g.eg", progress=False)
+    said = raised.value.to_dict()
+    said.pop("machine_memory_bytes")
+    assert said == document and document["ways_forward"]
+    by_command = printed.stderr.decode()
+    same_words(by_command[by_command.index("error: ") + 7:].split("Ways forward")[0],
+               str(raised.value).split("Ways forward")[0])
+    # A call among the ways is one that can be made: it reads the table, or says what else is
+    # wrong with it.
+    for way in (w.python for w in raised.value.ways_forward if w.python.startswith("eg.read(")):
+        try:
+            eval(way, {"eg": eg})  # noqa: S307
+        except eg.InvalidInput as other:
+            assert str(other) != str(raised.value), way
+        pathlib.Path("g.eg").unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("name", [name for name, (*_, read) in TABLES.items() if read])
+def test_a_table_is_read_in_the_same_words_on_both_surfaces(tmp_path, monkeypatch, capsys, validate, name):
+    """What is understood of it, what was left out of it and what was changed: the same data in
+    the plan and the counts, the same words, and the same graph."""
+    monkeypatch.chdir(tmp_path)
+    path, asked, words = table(name)
+    printed = command(tmp_path, *words, "--out", "command.eg")
+    assert printed.returncode == 0, printed.stderr
+    eg.read(path, **asked, out="python.eg")
+    by_command, by_python = printed.stderr.decode(), capsys.readouterr().err
+    end = lambda text: text.index("\n\n", text.index("\n\n") + 2)  # noqa: E731
+    same_words(by_command[:end(by_command)], by_python[:end(by_python)])
+    # The lines under the result, before the next step, which is each surface's own.
+    under = lambda text: text[text.index("\n", text.rindex(".eg", 0, text.rindex(" ms"))):]  # noqa: E731
+    same_words(under(by_command).split("  next: ")[0], under(by_python).split("  reopen later: ")[0])
+
+    document = json.loads(command(tmp_path, *words, "--out", "json.eg", "--json").stdout)
+    validate(document, "urn:everygraph:schema:file:1")
+    plan = json.loads(command(tmp_path, *words, "--out", "new.eg", "--dry-run", "--json").stdout)
+    events: list[dict] = []
+    eg.read(path, **asked, out="events.eg", progress=events.append)
+    for event in events:
+        validate(event, "urn:everygraph:schema:event:1")
+    first, last = events[0]["plan"], events[-1]
+    assert (first["detected"], first["parameters"]) == (plan["detected"], plan["parameters"])
+    assert last["counts"] == document["counts"]
+    assert {k: v for k, v in last["dropped"].items() if v} == document["dropped"]
+    graphs = [eg.open(file) for file in ("command.eg", "python.eg")]
+    assert pa.table(graphs[0].degrees()).equals(pa.table(graphs[1].degrees()))
+    infos = [json.loads(command(tmp_path, "info", file, "--json").stdout) for file in ("command.eg", "python.eg")]
+    infos = [(i["graph"], [s for s in i["sections"] if s["kind"] != "provenance"]) for i in infos]
+    assert infos[0] == infos[1]
+    # The command that Python's plan names makes the same graph.
+    again = subprocess.run(first["call"]["command"].replace("everygraph", CLI, 1), shell=True, cwd=tmp_path,
+                           capture_output=True, check=False)
+    assert again.returncode == 0 and b"up to date" in again.stderr, again.stderr
+
+
 @pytest.mark.skipif(not pathlib.Path("/dev/shm").is_dir(), reason="needs a file system held in memory")
 def test_a_read_with_scratch_in_memory_plans_the_same_on_both_surfaces(tmp_path):
     """P-18: the plain copy of a compressed input and the files of its build count against the

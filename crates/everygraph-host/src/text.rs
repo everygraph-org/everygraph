@@ -487,6 +487,14 @@ pub fn printable(text: &str) -> String {
         .collect()
 }
 
+/// The first `width` columns of `text`, whose last says that there was more.
+pub(crate) fn cut(text: &str, width: usize) -> String {
+    match text.char_indices().nth(width) {
+        None => text.to_owned(),
+        Some(_) => text.chars().take(width - 1).chain(['…']).collect(),
+    }
+}
+
 /// `word` of a command, quoted for a shell where it needs it.
 #[must_use]
 pub fn shell_word(word: &str) -> String {
@@ -495,6 +503,18 @@ pub fn shell_word(word: &str) -> String {
         word.to_owned()
     } else {
         format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// The command that writes the text of `file`, compressed or not, through `program` to a new
+/// file; `plain` is how the program takes a file that is not compressed.
+#[must_use]
+pub(crate) fn converted(file: &str, program: &str, plain: &str) -> String {
+    let word = shell_word(file);
+    let unpack = [(".gz", "gunzip"), (".zst", "zstd -d")];
+    match unpack.into_iter().find(|(end, _)| file.ends_with(end)) {
+        Some((_, unpack)) => format!("{unpack} -c {word} | {program} > NEW"),
+        None => format!("{program} {plain}{word} > NEW"),
     }
 }
 
@@ -605,6 +625,24 @@ fn is_unit(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_that_converts_a_file_unpacks_it_first() {
+        let iconv = |file: &str| converted(file, "iconv -f UTF-16 -t UTF-8", "");
+        assert_eq!(iconv("a b.csv"), "iconv -f UTF-16 -t UTF-8 'a b.csv' > NEW");
+        assert_eq!(
+            iconv("a b.csv.gz"),
+            "gunzip -c 'a b.csv.gz' | iconv -f UTF-16 -t UTF-8 > NEW"
+        );
+        assert_eq!(
+            converted("t.zst", "tr '\\r' '\\n'", "< "),
+            "zstd -d -c t.zst | tr '\\r' '\\n' > NEW"
+        );
+        assert_eq!(
+            converted("t.txt", "tr '\\r' '\\n'", "< "),
+            "tr '\\r' '\\n' < t.txt > NEW"
+        );
+    }
 
     #[test]
     fn plain_progress_has_no_bar_and_no_unicode() {

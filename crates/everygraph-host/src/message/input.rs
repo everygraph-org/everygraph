@@ -3,12 +3,19 @@
 //! The messages of files and inputs: an output in the way, a damaged graph file,
 //! invalid rows and identifiers, columns, and a job that is busy.
 
-use everygraph_ingest::text::LeadingZeros;
+use std::fmt::Display;
+
+use everygraph_ingest::build::{BuildError, Duplicates};
+use everygraph_ingest::ids::InvalidKeys;
+use everygraph_ingest::text::{
+    Format, IdType, OnInvalid, Problem, ProblemKind, Summary, TextError, TimeUnit,
+};
 use serde_json::{Value, json};
 
 use super::{Call, Message, Way};
+use crate::build::{Asked, column_option};
 use crate::render::Surface;
-use crate::text::{count, counted};
+use crate::text::{WIDTH, converted, count, counted, cut, printable, shell_word};
 
 /// A file in the way of an output (M-5): a graph file (`ours`), or another file.
 #[must_use]
@@ -49,19 +56,6 @@ pub fn corrupt(path: &str, what: &str, section: Option<&str>) -> Message {
         .ways(vec![Way::new(&verify, &verify, "what is damaged")])
 }
 
-/// One invalid row of an input (§ 6.1).
-#[derive(Clone, Debug)]
-pub struct Problem {
-    /// Its line, from 1.
-    pub line: u64,
-    /// What is wrong.
-    pub problem: String,
-    /// The column it is in, when one.
-    pub column: Option<String>,
-    /// The start of the line.
-    pub excerpt: String,
-}
-
 /// The two forms of "run the same command again", after `what`.
 fn again(what: &str) -> Way {
     Way::new(
@@ -71,177 +65,463 @@ fn again(what: &str) -> Way {
     )
 }
 
-/// The way forward of identifiers that do not fit a column of integers; `call` is the read
-/// in Python.
-fn as_text(call: &Call) -> Way {
-    Way::new(
-        "--ids string",
-        &call.with("ids=\"string\""),
-        "read every identifier as text",
-    )
+/// Why the build that was `asked` for refuses its input, `e`, on both surfaces; `None` for an
+/// error that is not of the input: the budget, the disk, the scratch.
+#[must_use]
+pub fn invalid_input(e: &BuildError, asked: &Asked) -> Option<Message> {
+    let read = Read::of(asked);
+    Some(match e {
+        BuildError::Text(TextError::Budget(_) | TextError::Read(_)) => return None,
+        BuildError::Text(e) => read.text(e),
+        BuildError::InputChanged => read.changed(),
+        BuildError::InvalidKeys(keys) => read.invalid_keys(keys),
+        BuildError::ColumnClash(name) => read.column_clash(name),
+        _ => return None,
+    })
 }
 
-/// An input with invalid rows (M-6): each problem at its line, how many there are and
-/// how many lines were checked. Of the `invalid` rows, `zeros.rows` are refused for
-/// identifiers that start with a zero, `zeros.identifiers` in all: where every row is one
-/// of these, the file is right and its identifiers are text (U1 of
-/// `design/preview/first-use.md`). `call` is the read in Python.
-#[must_use]
-pub fn invalid_rows(
-    file: &str,
-    problems: &[Problem],
-    invalid: u64,
-    lines: u64,
-    zeros: LeadingZeros,
-    call: &Call,
-) -> Message {
-    let document = |message: Message| {
-        let problems: Vec<Value> = problems
-            .iter()
+/// A read that its input refuses: what the messages name of it.
+struct Read<'a> {
+    asked: &'a Asked,
+    /// The file, as text shows it.
+    file: String,
+}
+
+impl<'a> Read<'a> {
+    fn of(asked: &'a Asked) -> Self {
+        let file = printable(&asked.path.display().to_string());
+        Self { asked, file }
+    }
+
+    /// `Cannot read FILE: REASON.`
+    fn cannot(&self, reason: impl Display) -> Message {
+        let reason = printable(&reason.to_string());
+        Message::new(
+            "InvalidInput",
+            format!("Cannot read {}: {reason}.", self.file),
+        )
+    }
+
+    /// The option that asks for the identifiers as `ids`, and what it does.
+    fn ids(&self, ids: IdType) -> Way {
+        let note = match ids {
+            IdType::Signed => "read them as signed integers",
+            _ => "read every identifier as text",
+        };
+        let python = self.asked.with(|asked| asked.text.ids = ids);
+        Way::new(&format!("--ids {}", ids.name()), &python, note)
+    }
+
+    /// The option that reads times as seconds.
+    fn seconds(&self) -> Way {
+        let unit = Some(TimeUnit::Seconds);
+        let python = self.asked.with(|asked| asked.text.time_unit = unit);
+        Way::new("--time-unit s", &python, "read them as seconds")
+    }
+
+    /// The options that ask for the weight and for the time, as each surface writes them.
+    fn columns(&self) -> [Option<(String, String)>; 2] {
+        let text = &self.asked.text;
+        [("weight", &text.weight), ("time", &text.time)]
+            .map(|(name, column)| Some(column_option(name, column.as_ref()?)))
+    }
+
+    fn text(&self, e: &TextError) -> Message {
+        match e {
+            TextError::InvalidRows(rows) => self.invalid_rows(rows),
+            TextError::NotATable(first) => self.no_table(e, first),
+            TextError::Format(format) => self.other_format(*format),
+            TextError::Empty(comments) => {
+                let mut ways = vec![Way::phrase("check the step that wrote it", "")];
+                let mut why = Vec::new();
+                if let Some(first) = &comments.first {
+                    let lines = counted(comments.lines, "comment", "comments");
+                    let first = printable(first);
+                    why.push(format!("It has {lines}, the first: {}", cut(&first, 40)));
+                }
+                if comments.may_be_rows {
+                    ways.insert(0, self.comments("read every line as a row"));
+                }
+                self.cannot(e)
+                    .key("reason", e.to_string())
+                    .why(why)
+                    .ways(ways)
+            }
+            TextError::FirstLineTooLong { .. } => {
+                self.cannot(e)
+                    .key("reason", e.to_string())
+                    .ways(vec![Way::phrase(
+                        "check that it is a text file with one edge in each row",
+                        "",
+                    )])
+            }
+            TextError::FractionOfTime {
+                column,
+                line,
+                value,
+            } => {
+                let value = cut(&printable(value), 40);
+                let mut ways = vec![self.seconds()];
+                ways.extend(self.columns()[1].as_ref().map(leave_out));
+                self.cannot(e)
+                    .key("column", column.as_str())
+                    .why(vec![format!("{}:{line} is {value}.", self.file)])
+                    .ways(ways)
+            }
+            TextError::UnitOfDates { column } => {
+                let unit = self.asked.text.time_unit.map_or("", TimeUnit::name);
+                let option = (
+                    format!("time_unit=\"{unit}\""),
+                    format!("--time-unit {unit}"),
+                );
+                self.cannot(e)
+                    .key("column", column.as_str())
+                    .ways(vec![leave_out(&option)])
+            }
+            TextError::UnknownColumn { name, header } => {
+                const SHOWN: usize = 20;
+                let shown: Vec<String> = header.iter().take(SHOWN).map(|n| printable(n)).collect();
+                let more = match header.len().saturating_sub(SHOWN) {
+                    0 => String::new(),
+                    more => format!(", and {more} more"),
+                };
+                self.cannot(e)
+                    .why(vec![format!("The header has: {}{more}.", shown.join(", "))])
+                    .key("column", name.as_str())
+                    .ways(vec![Way::phrase(
+                        "name a column the header has, or give its position, from 1",
+                        "",
+                    )])
+            }
+            TextError::NoHeader { name } => self.cannot(e).key("column", name.as_str()).ways(vec![
+                Way::phrase("give the column by its position, from 1", ""),
+                Way::phrase("add a header line that names the columns", ""),
+            ]),
+            TextError::BeyondColumns { position, columns } => {
+                let way = match columns {
+                    1 => "write one edge in each row: its source, then its target".to_owned(),
+                    n => format!("give a position from 1 to {n}"),
+                };
+                self.cannot(e)
+                    .key("column", format!("column {position}"))
+                    .ways(vec![Way::phrase(&way, "")])
+            }
+            TextError::SameColumn(name) => {
+                self.cannot(e)
+                    .key("column", name.as_str())
+                    .ways(vec![Way::phrase(
+                        "name two columns: one for the source, one for the target",
+                        "",
+                    )])
+            }
+            TextError::NoColumnLeft(columns) => {
+                let ways = match self.columns() {
+                    // One of the two is enough to leave two columns.
+                    [Some(weight), Some(time)] if *columns == 2 => vec![leave_out(&(
+                        format!("{} and {}", weight.0, time.0),
+                        format!("{} and {}", weight.1, time.1),
+                    ))],
+                    asked => asked.iter().flatten().map(leave_out).collect(),
+                };
+                self.cannot(e).key("reason", e.to_string()).ways(ways)
+            }
+            e => {
+                (self.cannot(e).key("reason", e.to_string())).ways(vec![again("correct the file")])
+            }
+        }
+    }
+
+    /// The option that reads the comments at the head as rows.
+    fn comments(&self, note: &str) -> Way {
+        let python = self.asked.with(|asked| asked.text.comments = false);
+        Way::new("--no-comments", &python, note)
+    }
+
+    /// The keys that a document has of the rows `summary` that are not valid.
+    fn rows(&self, message: Message, summary: &Summary) -> Message {
+        let file = self.asked.path.display().to_string();
+        let problems: Vec<Value> = (summary.problems.iter())
             .map(|p| {
-                json!({"file": file, "line": p.line, "problem": p.problem, "column": p.column,
-                       "excerpt": p.excerpt})
+                json!({"file": file, "line": p.line, "problem": p.to_string(),
+                       "column": p.column, "excerpt": String::from_utf8_lossy(&p.excerpt)})
             })
             .collect();
         message
             .key("problems", problems)
-            .key("invalid_rows", invalid)
-            .key("rows_checked", lines)
-    };
-    if zeros.rows == invalid {
-        let mut why: Vec<String> = problems
-            .iter()
-            .map(|p| format!("{file}:{} {}", p.line, p.problem))
-            .collect();
+            .key("invalid_rows", summary.invalid_rows)
+            .key("rows_checked", summary.lines)
+    }
+
+    /// The rows `problems` as M-6 shows them: where each is and what is wrong, then its
+    /// start, and an empty line.
+    fn shown(&self, problems: &[Problem]) -> Vec<String> {
+        let digits = |p: &Problem| p.line.to_string().len();
+        let last = problems.iter().map(digits).max().unwrap_or(0);
+        let row = |p: &Problem| {
+            let what = printable(&p.to_string());
+            let excerpt = printable(&String::from_utf8_lossy(&p.excerpt));
+            [
+                format!("{}:{:<last$}    {what}", self.file, p.line),
+                // Four columns before it, and three for the mark of a cut in ASCII.
+                format!("  {}", cut(&excerpt, WIDTH - 6)),
+                String::new(),
+            ]
+        };
+        problems.iter().flat_map(row).collect()
+    }
+
+    /// An input with invalid rows (M-6): each problem at its line, how many there are and
+    /// how many lines were checked. Where every invalid row has an identifier that starts
+    /// with a zero, the file is right and its identifiers are text (U1 of
+    /// `design/preview/first-use.md`).
+    fn invalid_rows(&self, summary: &Summary) -> Message {
+        let (invalid, zeros) = (summary.invalid_rows, summary.leading_zeros);
+        if zeros.rows == invalid {
+            let mut why: Vec<String> = (summary.problems.iter())
+                .map(|p| format!("{}:{} {}", self.file, p.line, printable(&p.to_string())))
+                .collect();
+            let identifiers = counted(zeros.identifiers, "identifier", "identifiers");
+            why.push(format!("{identifiers} in all."));
+            let ways = vec![self.ids(IdType::String)];
+            return self.rows(self.misfits().why(why).ways(ways), summary);
+        }
+        let mut why = self.shown(&summary.problems);
+        let shown = u64::try_from(summary.problems.len()).unwrap_or(u64::MAX);
+        if invalid > shown {
+            why.extend([
+                format!("and {} more", count(invalid - shown)),
+                String::new(),
+            ]);
+        }
         why.push(format!(
-            "{} in all.",
-            counted(zeros.identifiers, "identifier", "identifiers")
+            "The whole file was checked: {}, {} of them invalid.",
+            counted(summary.lines, "line", "lines"),
+            count(invalid)
         ));
-        return document(misfits(file).why(why).ways(vec![as_text(call)]));
+        let (what, fix) = match invalid {
+            1 => (
+                "1 line is not a valid row".to_owned(),
+                "correct that line".to_owned(),
+            ),
+            n => (
+                format!("{} lines are not valid rows", count(n)),
+                format!("correct those {} lines", count(n)),
+            ),
+        };
+        let mut ways = vec![again(&fix)];
+        if neighbours(summary) {
+            ways.push(Way::phrase(&format!("or, {NEIGHBOURS}"), ""));
+        } else {
+            ways.extend(self.other_reading(summary));
+            // Where almost no row is valid, what is left is no table of edges (D2 of
+            // `design/preview/own-data.md`).
+            if summary.rows.saturating_mul(9) >= invalid {
+                let rows = counted(invalid, "row", "rows");
+                let what = if invalid == 1 { "it" } else { "them" };
+                let note = format!("leave {what} out: the graph has {rows} fewer");
+                ways.push(self.skip(&note));
+            }
+        }
+        self.rows(self.cannot(what).why(why).ways(ways), summary)
     }
-    let mut why = Vec::new();
-    for p in problems {
-        why.push(format!("{file}:{:<12}{}", p.line, p.problem));
-        why.push(format!("  {}", p.excerpt));
+
+    /// The ways to read the rows `summary` otherwise, by what is wrong in those shown.
+    fn other_reading(&self, summary: &Summary) -> Vec<Way> {
+        let has = |kinds: &[ProblemKind]| summary.problems.iter().any(|p| kinds.contains(&p.kind));
+        let mut ways = Vec::new();
+        let no_integers = [
+            ProblemKind::NotAnInteger,
+            ProblemKind::TooLarge,
+            ProblemKind::OutsideI64,
+        ];
+        if summary.leading_zeros.rows > 0 || has(&no_integers) {
+            ways.push(self.ids(IdType::String));
+        } else if has(&[ProblemKind::Negative]) {
+            ways.push(self.ids(IdType::Signed));
+        }
+        if has(&[ProblemKind::FractionOfTime]) {
+            ways.push(self.seconds());
+        }
+        let times = [
+            ProblemKind::NotATime,
+            ProblemKind::FractionOfTime,
+            ProblemKind::DateAmongNumbers,
+            ProblemKind::NumberAmongDates,
+            ProblemKind::TimeOutsideI64,
+            ProblemKind::TimeOutOfRange,
+        ];
+        for (kinds, option) in [&[ProblemKind::NotANumber][..], &times]
+            .iter()
+            .zip(self.columns())
+        {
+            let mut lines = (summary.problems.iter()).filter(|p| kinds.contains(&p.kind));
+            let (Some(first), Some((python, command))) = (lines.next(), option) else {
+                continue;
+            };
+            let then = match lines.next() {
+                None => format!("line {} is then a valid edge", first.line),
+                Some(_) => "those rows are then valid edges".to_owned(),
+            };
+            let [command, python] = [command, python].map(|o| format!("or leave out {o}: {then}"));
+            ways.push(Way::new(&command, &python, ""));
+        }
+        ways
     }
-    let shown = u64::try_from(problems.len()).unwrap_or(u64::MAX);
-    if invalid > shown {
-        why.push(format!("and {} more", count(invalid - shown)));
+
+    /// A file that is no table of edges, `e`, by its `first` rows (D6 of
+    /// `design/preview/own-data.md`).
+    fn no_table(&self, e: &TextError, first: &Summary) -> Message {
+        let mut why = self.shown(&first.problems[..first.problems.len().min(1)]);
+        why.pop();
+        let mut ways = vec![Way::phrase(AS_CSV, "")];
+        if neighbours(first) {
+            ways = vec![Way::phrase(NEIGHBOURS, "")];
+        } else {
+            ways.extend(self.other_reading(first));
+        }
+        self.rows(self.cannot(e).why(why).ways(ways), first)
     }
-    why.push(format!(
-        "The whole file was checked: {}, {} of them invalid.",
-        counted(lines, "line", "lines"),
-        count(invalid)
-    ));
-    let (what, fix) = match invalid {
-        1 => (
-            "1 line is not a valid row".to_owned(),
-            "correct that line".to_owned(),
-        ),
-        n => (
-            format!("{n} lines are not valid rows"),
-            format!("correct those {} lines", count(n)),
-        ),
-    };
-    let mut ways = vec![again(&fix)];
-    if zeros.rows > 0 {
-        ways.push(as_text(call));
+
+    /// A file of a `format` that is not read: what reading it as edges would do, when it
+    /// looks like them (U2 of `design/preview/first-use.md`), and what to do with it (D6 of
+    /// `design/preview/own-data.md`).
+    fn other_format(&self, format: Format) -> Message {
+        const SIZES: &str = "Its line of sizes would be read as an edge.";
+        let file = shell_word(&self.file);
+        let mut why = None;
+        let ways = match format {
+            Format::Zip => vec!["unzip it, then read the file that it holds".to_owned()],
+            Format::SevenZip | Format::Tar => {
+                vec!["unpack it, then read the file that it holds".to_owned()]
+            }
+            Format::Bzip2 | Format::Xz => {
+                let tool = if format == Format::Xz {
+                    "unxz"
+                } else {
+                    "bunzip2"
+                };
+                let other = "or compress it with gzip or zstd, which are read";
+                vec![format!("{tool} {file}"), other.to_owned()]
+            }
+            Format::Utf16 => vec![converted(&self.file, "iconv -f UTF-16 -t UTF-8", "")],
+            Format::CarriageReturns => vec![converted(&self.file, "tr '\\r' '\\n'", "< ")],
+            Format::Gml | Format::GraphMl | Format::Gexf | Format::Json => {
+                vec!["write it as CSV, one edge in each row".to_owned()]
+            }
+            Format::Dimacs => {
+                why = Some(SIZES);
+                vec!["write it as CSV, one edge in each row".to_owned()]
+            }
+            Format::MatrixMarket => {
+                why = Some(SIZES);
+                let lines = "remove the lines that start with % and the line of sizes after them";
+                vec![lines.to_owned()]
+            }
+            Format::TwoKinds => {
+                let ones = "Both count from 1, so node 1 of one kind would be node 1 of the other.";
+                why = Some(ones);
+                vec!["put a prefix on the identifiers of one column".to_owned()]
+            }
+            // An Excel workbook, an SQLite database, an Arrow file, and other bytes.
+            _ => vec![AS_CSV.to_owned()],
+        };
+        self.cannot(format)
+            .why(why.into_iter().map(str::to_owned).collect())
+            .key("reason", format.to_string())
+            .ways(ways.iter().map(|way| Way::phrase(way, "")).collect())
     }
-    let message = Message::new("InvalidInput", format!("Cannot read {file}: {what}."));
-    document(message.why(why).ways(ways))
+
+    /// Identifiers that do not fit their column.
+    fn misfits(&self) -> Message {
+        self.cannot("some identifiers do not fit their column")
+    }
+
+    /// Identifiers that do not fit the kind of the others: the first of them, and how many.
+    fn invalid_keys(&self, keys: &InvalidKeys) -> Message {
+        let mut why: Vec<String> = (keys.first.iter())
+            .map(|k| {
+                let key = cut(&printable(&k.key), 80);
+                format!("{key} does not fit the kind of the other identifiers")
+            })
+            .collect();
+        let identifiers = counted(keys.count, "identifier", "identifiers");
+        why.push(format!("{identifiers} in all."));
+        self.misfits()
+            .why(why)
+            .key("column", "source and target")
+            .key("invalid_rows", keys.count)
+            .ways(vec![
+                self.ids(IdType::String),
+                self.skip("leave out the rows that have them"),
+            ])
+    }
+
+    /// The option that leaves out the rows that are not valid.
+    fn skip(&self, note: &str) -> Way {
+        let python = (self.asked).with(|asked| asked.text.on_invalid = OnInvalid::Skip);
+        Way::new("--skip-invalid", &python, note)
+    }
+
+    /// Two stored columns of one `name`: a weight column named as one of the columns that
+    /// `--duplicates sum` stores, or one column read as the weight and the time.
+    fn column_clash(&self, name: &str) -> Message {
+        let (why, ways) = if ["edges", "first", "last"].contains(&name) {
+            let events = Duplicates::Events;
+            (
+                "With --duplicates sum the graph stores edges, first and last; a weight column \
+                 of one of these names would take the same name.",
+                vec![
+                    Way::phrase("rename the column in the header", ""),
+                    Way::new(
+                        "--duplicates events",
+                        &self.asked.with(|asked| asked.duplicates = events),
+                        "keep each row as an event",
+                    ),
+                ],
+            )
+        } else {
+            (
+                "It is asked for as the weight and as the time.",
+                self.columns().iter().flatten().map(leave_out).collect(),
+            )
+        };
+        self.cannot(format!("two stored columns would be named {name}"))
+            .why(vec![why.to_owned()])
+            .key("column", name)
+            .ways(ways)
+    }
+
+    /// An input that changed while it was read.
+    fn changed(&self) -> Message {
+        let headline = format!("{} changed while it was read.", self.file);
+        let once = "once the file is complete";
+        Message::new("InvalidInput", headline).ways(vec![Way::new(
+            &format!("run the same command again {once}"),
+            &format!("run the same call again {once}"),
+            "",
+        )])
+    }
 }
 
-/// The headline of identifiers of `file` that do not fit the kind of their column.
-fn misfits(file: &str) -> Message {
-    Message::new(
-        "InvalidInput",
-        format!("Cannot read {file}: some identifiers do not fit their column."),
-    )
+/// The way of a file whose rows are of different lengths (D5 of
+/// `design/preview/own-data.md`).
+const NEIGHBOURS: &str = "if each line is a node and its neighbours: write one edge in each row";
+
+const AS_CSV: &str = "write the table as CSV, one edge in each row";
+
+/// Whether each line of the text may be a node and its neighbours.
+fn neighbours(summary: &Summary) -> bool {
+    let other_length = |p: &Problem| matches!(p.kind, ProblemKind::FieldsNotFirst { .. });
+    summary.problems.iter().any(other_length)
 }
 
-/// An input that changed while it was read.
-#[must_use]
-pub fn changed(file: &str) -> Message {
-    Message::new("InvalidInput", format!("{file} changed while it was read.")).ways(vec![Way::new(
-        "run the same command again once the file is complete",
-        "run the same call again once the file is complete",
+/// The way that leaves out the option given as Python and as the command write it.
+fn leave_out((python, command): &(String, String)) -> Way {
+    Way::new(
+        &format!("leave out {command}"),
+        &format!("leave out {python}"),
         "",
-    )])
-}
-
-/// Identifiers that do not fit the kind of the others: the first `examples`, of
-/// `count` in all; `call` is the read in Python.
-#[must_use]
-pub fn invalid_keys(file: &str, examples: &[String], count: u64, call: &Call) -> Message {
-    let mut why: Vec<String> = examples
-        .iter()
-        .map(|k| format!("{k} does not fit the kind of the other identifiers"))
-        .collect();
-    why.push(format!(
-        "{} in all.",
-        counted(count, "identifier", "identifiers")
-    ));
-    misfits(file)
-        .why(why)
-        .key("column", "source and target")
-        .key("invalid_rows", count)
-        .ways(vec![as_text(call)])
-}
-
-/// A file that looks like an edge list and is not one, for `reason`: what `harm` reading
-/// it as one would do, and what to `change` in it (U2 of `design/preview/first-use.md`).
-fn other_format(file: &str, reason: &str, harm: &str, change: &str) -> Message {
-    Message::new("InvalidInput", format!("Cannot read {file}: {reason}."))
-        .why(vec![harm.to_owned()])
-        .key("reason", reason)
-        .ways(vec![Way::phrase(change, "")])
-}
-
-/// A Matrix Market file, for `reason`.
-#[must_use]
-pub fn matrix_market(file: &str, reason: &str) -> Message {
-    other_format(
-        file,
-        reason,
-        "Its line of sizes would be read as an edge.",
-        "remove the lines that start with % and the line of sizes after them",
     )
-}
-
-/// A file whose first line declares two kinds of node, for `reason`.
-#[must_use]
-pub fn two_kinds(file: &str, reason: &str) -> Message {
-    other_format(
-        file,
-        reason,
-        "Both count from 1, so node 1 of one kind would be node 1 of the other.",
-        "put a prefix on the identifiers of one column",
-    )
-}
-
-/// Two stored columns of one name: a weight column named as one of the columns that
-/// `--duplicates sum` stores, or one column read as the weight and the time.
-#[must_use]
-pub fn column_clash(file: &str, name: &str, call: &Call) -> Message {
-    Message::new(
-        "InvalidInput",
-        format!("Cannot read {file}: two stored columns would be named {name}."),
-    )
-    .why(vec![
-        "With --duplicates sum the graph stores edges, first and last; a weight column of \
-         one of these names, or one column read as the weight and the time, would take the \
-         same name."
-            .to_owned(),
-    ])
-    .key("column", name)
-    .ways(vec![
-        Way::phrase("rename the column in the header", ""),
-        Way::new(
-            "--duplicates events",
-            &call.with("duplicates=\"events\""),
-            "keep each row as an event",
-        ),
-    ])
 }
 
 /// The result of an operation could not be kept in its graph file `file`, for `why`:
@@ -282,37 +562,6 @@ pub fn unknown_node(node: &str, graph: &str, of: Option<(u64, u64)>) -> Message 
         )])
 }
 
-/// A column the input does not have, or cannot have for `reason`; `header` lists the
-/// columns its header has, when it has one (`design/DECISIONS.md`, "Python's words
-/// where the contract gives none").
-#[must_use]
-pub fn unknown_column(file: &str, reason: &str, column: &str, header: Option<&str>) -> Message {
-    Message::new("InvalidInput", format!("Cannot read {file}: {reason}."))
-        .why(
-            header
-                .map(|h| format!("The header has: {h}."))
-                .into_iter()
-                .collect(),
-        )
-        .key("column", column)
-        .ways(vec![match header {
-            Some(_) => Way::phrase("name a column the header has", ""),
-            None => Way::phrase("add a header line that names the columns", ""),
-        }])
-}
-
-/// A column `column` beyond the `header` columns of the input's header, asked for by
-/// position when no column was named.
-#[must_use]
-pub fn short_header(file: &str, reason: &str, column: &str) -> Message {
-    Message::new("InvalidInput", format!("Cannot read {file}: {reason}."))
-        .key("column", column)
-        .ways(vec![
-            Way::phrase("name the source and target columns the header has", ""),
-            again("correct the file"),
-        ])
-}
-
 /// A Parquet file given to a build on `surface`, which reads text edge lists only for
 /// now.
 #[must_use]
@@ -328,14 +577,6 @@ pub fn parquet(surface: Surface, file: &str) -> Message {
         "",
     )];
     super::unsupported(surface, operation, file, reason, ways)
-}
-
-/// An input that cannot be read for `reason`, which no other entry says.
-#[must_use]
-pub fn unreadable(file: &str, reason: &str) -> Message {
-    Message::new("InvalidInput", format!("Cannot read {file}: {reason}."))
-        .key("reason", reason)
-        .ways(vec![again("correct the file")])
 }
 
 /// Another run of the same job holds its scratch directory.

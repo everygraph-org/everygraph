@@ -9,11 +9,13 @@
 use std::path::Path;
 
 use everygraph_core::{InsufficientBudget, MemoryError};
+use everygraph_host::build::Asked;
+use everygraph_host::message;
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::graph::OpenError;
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_ingest::native::WriteError;
-use everygraph_ingest::text::{Format, TextError};
+use everygraph_ingest::text::TextError;
 use everygraph_kernels::edge_map::Error as KernelError;
 use pyo3::exceptions::{PyException, PyOSError};
 use pyo3::prelude::*;
@@ -29,11 +31,7 @@ pyo3::create_exception!(
 /// One field of an error.
 pub(crate) enum Value {
     Text(String),
-    Texts(Vec<String>),
     Count(u64),
-    /// Invalid rows: file, line, problem, column, excerpt (the `problems` of
-    /// `docs/ux-contract.md` § 6.1).
-    Problems(Vec<(String, u64, String, Option<String>, String)>),
 }
 
 /// An error class and its facts.
@@ -77,22 +75,7 @@ impl Failure {
         for (key, value) in self.fields {
             match value {
                 Value::Text(t) => fields.set_item(key, t)?,
-                Value::Texts(t) => fields.set_item(key, t)?,
                 Value::Count(c) => fields.set_item(key, c)?,
-                Value::Problems(rows) => {
-                    let rows = rows
-                        .into_iter()
-                        .map(|(file, line, problem, column, excerpt)| {
-                            let row = PyDict::new(py);
-                            row.set_item("file", file)?;
-                            row.set_item("line", line)?;
-                            row.set_item("problem", problem)?;
-                            row.set_item("column", column)?;
-                            row.set_item("excerpt", excerpt)?;
-                            Ok(row)
-                        });
-                    fields.set_item(key, rows.collect::<PyResult<Vec<_>>>()?)?;
-                }
             }
         }
         Ok(fields)
@@ -190,80 +173,25 @@ pub(crate) fn parquet(input: &Path) -> Fail {
         .into()
 }
 
-/// A failure of the text reader on `input`, which reads within `budget_bytes`.
-pub(crate) fn text(input: &Path, budget_bytes: u64, e: TextError) -> Fail {
-    let file = input.display().to_string();
+/// A failure of the text reader on the input that was `asked` for, which reads within
+/// `budget_bytes`.
+pub(crate) fn text(asked: &Asked, budget_bytes: u64, e: TextError) -> Fail {
     match e {
         TextError::Budget(refused) => budget(&refused, budget_bytes).into(),
-        TextError::Read(cause) => Fail::Os(std::io::Error::other(cause), file),
-        TextError::InvalidRows(summary) => {
-            let problems = summary
-                .problems
-                .iter()
-                .map(|p| {
-                    let excerpt = String::from_utf8_lossy(&p.excerpt).into_owned();
-                    (
-                        file.clone(),
-                        p.line,
-                        p.to_string(),
-                        p.column.clone(),
-                        excerpt,
-                    )
-                })
-                .collect();
-            Failure::new("InvalidInput")
-                .text("kind", "rows")
-                .text("file", file)
-                .with("problems", Value::Problems(problems))
-                .count("invalid_rows", summary.invalid_rows)
-                .count("rows_checked", summary.lines)
-                .count("zero_rows", summary.leading_zeros.rows)
-                .count("zero_identifiers", summary.leading_zeros.identifiers)
-                .into()
+        TextError::Read(cause) => {
+            let file = asked.path.display().to_string();
+            Fail::Os(std::io::Error::other(cause), file)
         }
-        TextError::Format(Format::MatrixMarket) => Failure::new("InvalidInput")
-            .text("kind", "matrix market")
-            .text("file", file)
-            .text("reason", &e)
-            .into(),
-        TextError::Format(Format::TwoKinds) => Failure::new("InvalidInput")
-            .text("kind", "two kinds")
-            .text("file", file)
-            .text("reason", &e)
-            .into(),
-        TextError::UnknownColumn {
-            ref name,
-            ref header,
-        } => Failure::new("InvalidInput")
-            .text("file", file)
-            .text("column", name)
-            .text("header", header.join(", "))
-            .text("reason", &e)
-            .into(),
-        TextError::NoHeader { ref name } => Failure::new("InvalidInput")
-            .text("file", file)
-            .text("column", name)
-            .text("reason", &e)
-            .into(),
-        TextError::BeyondColumns { position, .. } => Failure::new("InvalidInput")
-            .text("kind", "short header")
-            .text("file", file)
-            .text("column", format!("column {position}"))
-            .text("reason", &e)
-            .into(),
-        other => Failure::new("InvalidInput")
-            .text("file", file)
-            .text("reason", other)
-            .into(),
+        e => build(asked, budget_bytes, false, BuildError::Text(e)),
     }
 }
 
-/// A failure of the build of `input` under `budget`; `in_memory` says that its scratch is
-/// held there (P-18).
-pub(crate) fn write(input: &Path, budget_bytes: u64, in_memory: bool, e: WriteError) -> Fail {
+/// A failure of the build that was `asked` for under `budget`; `in_memory` says that its
+/// scratch is held there (P-18).
+pub(crate) fn write(asked: &Asked, budget_bytes: u64, in_memory: bool, e: WriteError) -> Fail {
     match e {
         WriteError::Io { path, error } => Fail::Os(error, path.display().to_string()),
-        WriteError::Build(e) => build(input, budget_bytes, in_memory, e),
+        WriteError::Build(e) => build(asked, budget_bytes, in_memory, e),
         WriteError::Withdrawn => Failure::new("EverygraphError")
             .text("message", "Stopped.")
             .into(),
@@ -272,7 +200,13 @@ pub(crate) fn write(input: &Path, budget_bytes: u64, in_memory: bool, e: WriteEr
 
 /// A reservation that the ledger refused is a refusal at a checkpoint: the build has
 /// started (`docs/ux-contract.md` P-22).
-fn build(input: &Path, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fail {
+fn build(asked: &Asked, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fail {
+    if let Some(message) = message::invalid_input(&e, asked) {
+        // Its document as both surfaces have it.
+        return Failure::new("InvalidInput")
+            .text("document", message.document())
+            .into();
+    }
     match e {
         BuildError::Budget(refused)
         | BuildError::Text(TextError::Budget(refused))
@@ -281,29 +215,11 @@ fn build(input: &Path, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fai
         .text("operation", "ingest")
         .count("scratch_in_memory", in_memory.into())
         .into(),
-        BuildError::Text(e) => text(input, budget_bytes, e),
+        BuildError::Text(e) => text(asked, budget_bytes, e),
         BuildError::Memory(e) => memory(e, budget_bytes).into(),
-        BuildError::InputChanged => Failure::new("InvalidInput")
-            .text("kind", "changed")
-            .text("file", input.display())
-            .into(),
-        BuildError::InvalidKeys(keys) => Failure::new("InvalidInput")
-            .text("kind", "keys")
-            .text("file", input.display())
-            .with(
-                "examples",
-                Value::Texts(keys.first.iter().map(|k| k.key.clone()).collect()),
-            )
-            .count("invalid_rows", keys.count)
-            .into(),
         BuildError::Scratch(e) | BuildError::ScratchRead(e) => {
             Fail::Os(e, "the scratch files".into())
         }
-        BuildError::ColumnClash(name) => Failure::new("InvalidInput")
-            .text("kind", "clash")
-            .text("file", input.display())
-            .text("column", name)
-            .into(),
         BuildError::Format(e) => Failure::new("CorruptFile").text("why", e).into(),
         BuildError::Container(e) => Failure::new("CorruptFile").text("why", e).into(),
         other => Failure::new("EverygraphError")
@@ -359,8 +275,6 @@ pub(crate) fn kernel(operation: &str, e: KernelError, budget_bytes: u64) -> Fail
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use everygraph_core::{InsufficientBudget, MemoryError};
     use everygraph_ingest::build::BuildError;
     use everygraph_ingest::native::WriteError;
@@ -375,7 +289,10 @@ mod tests {
     #[test]
     fn memory_refused_to_a_read_says_whether_its_work_had_begun() {
         let refused = InsufficientBudget::new("layout sample", 3_000_000, 1_000_000);
-        let input = Path::new("edges.csv.zst");
+        let input = &super::Asked {
+            path: "edges.csv.zst".into(),
+            ..super::Asked::default()
+        };
         let build = |e| super::write(input, 20_000_000, false, WriteError::Build(e));
         let text = || super::text(input, 20_000_000, TextError::Budget(refused));
         for (fail, key, value) in [

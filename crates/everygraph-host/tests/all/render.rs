@@ -6,13 +6,20 @@
 //! facts, each in its own form (M-1 – M-3). The words of the engine's refusals come from
 //! the data of their documents.
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use everygraph_core::{FileBytes, SystemMemory, reserve};
-use everygraph_host::message::{self, Call, LastLine, Problem, Shortfall, Way};
+use everygraph_host::build::Asked;
+use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
 use everygraph_host::render::{Event, Input, MadeReport, Surface, render};
 use everygraph_host::text::{Style, parse_size, typed};
-use everygraph_ingest::text::LeadingZeros;
+use everygraph_ingest::build::BuildError;
+use everygraph_ingest::ids::InvalidKeys;
+use everygraph_ingest::text::{
+    Comments, Compression, LeadingZeros, Problem, ProblemKind, Summary, TextError, TextOptions,
+    TimeUnit, Times,
+};
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::{Value, json};
 
@@ -56,27 +63,6 @@ fn messages() -> Vec<message::Message> {
         when: Some("checkpoint"),
         default: None,
     };
-    let problem = Problem {
-        line: 48_211_907,
-        problem: "5 fields where the header has 7".to_owned(),
-        column: None,
-        excerpt: "0x4f3a,0x77e0,12.400".to_owned(),
-    };
-    let zeros = |rows| LeadingZeros {
-        rows,
-        identifiers: rows + 1,
-    };
-    let rows = |invalid, zeros| {
-        let problems = std::slice::from_ref(&problem);
-        message::invalid_rows(
-            "transfers.csv",
-            problems,
-            invalid,
-            1_830_402_119,
-            zeros,
-            &call,
-        )
-    };
     let mut out = Vec::new();
     for surface in [Surface::Command, Surface::Python] {
         out.push(message::budget(
@@ -110,34 +96,7 @@ fn messages() -> Vec<message::Message> {
         message::output_exists("transfers.eg", true, &call),
         message::output_exists("out.csv", false, &Call::default()),
         message::corrupt("g.eg", "the table of contents is cut short", Some("toc")),
-        rows(1_204, LeadingZeros::default()),
-        rows(1_204, zeros(3)),
-        rows(1, zeros(1)),
-        message::matrix_market(
-            "rect.mtx",
-            "it is a Matrix Market file, which is not read yet",
-        ),
-        message::two_kinds(
-            "out.films",
-            "its first line, % bip, declares two kinds of node",
-        ),
-        message::changed("transfers.csv"),
-        message::invalid_keys("t.csv", &["0x1".to_owned()], 3, &call),
-        message::column_clash("t.csv", "edges", &call),
         message::unknown_node("zz", "g.eg", Some((2, 3))),
-        message::unknown_column("t.csv", "it has no column named x", "x", Some("a, b")),
-        message::unknown_column(
-            "t.txt",
-            "it has no header, so there is no column named x",
-            "x",
-            None,
-        ),
-        message::short_header(
-            "t.csv",
-            "column 2 was asked for and the header has 1",
-            "column 2",
-        ),
-        message::unreadable("t.csv", "it has no bytes"),
         message::parquet(Surface::Command, "t.parquet"),
         message::parquet(Surface::Python, "t.parquet"),
         message::busy(),
@@ -162,6 +121,159 @@ fn messages() -> Vec<message::Message> {
             &shortfall(Some(61_000_000_000), false),
         ));
     }
+    let asked = asked();
+    out.extend(refused_inputs().iter().map(|e| {
+        message::invalid_input(e, &asked).unwrap_or_else(|| panic!("{e} is of the input"))
+    }));
+    out
+}
+
+/// A read that asks for a weight and a time, with threads of its own.
+fn asked() -> Asked {
+    Asked {
+        path: "my data/calls.csv".into(),
+        text: TextOptions {
+            weight: Some("minutes".to_owned()),
+            time: Some("3".to_owned()),
+            time_unit: Some(TimeUnit::Milliseconds),
+            ..TextOptions::default()
+        },
+        threads: NonZeroUsize::new(2),
+        ..Asked::default()
+    }
+}
+
+/// The rows of a read of which `invalid` are not valid, in a problem of each of `kinds`.
+fn rows(invalid: u64, kinds: &[ProblemKind], zeros: LeadingZeros) -> Box<Summary> {
+    let problems = (kinds.iter().zip(48_211_907..)).map(|(&kind, line)| Problem {
+        line,
+        kind,
+        column: Some("minutes\u{1b}[31m".to_owned()),
+        span: None,
+        excerpt: [&b"\x1b[2J,"[..], &b"0x4f3a91bc".repeat(20)].concat(),
+    });
+    Box::new(Summary {
+        lines: 1_830_402_119,
+        rows: 1_000_000,
+        invalid_rows: invalid,
+        leading_zeros: zeros,
+        problems: problems.collect(),
+        ..Summary::default()
+    })
+}
+
+/// Each way in which an input is refused.
+fn refused_inputs() -> Vec<BuildError> {
+    use everygraph_ingest::text::Format::*;
+    use everygraph_ingest::text::ProblemKind as Kind;
+    let kinds = [
+        Kind::FieldsNotHeader {
+            found: 5,
+            header: 7,
+        },
+        Kind::FieldsNotFirst { found: 2, first: 4 },
+        Kind::NotAnInteger,
+        Kind::Negative,
+        Kind::NotANumber,
+        Kind::NotATime,
+        Kind::FractionOfTime,
+        Kind::TimeOutOfRange,
+        Kind::LineTooLong { limit: 1 << 20 },
+    ];
+    let zeros = |rows| LeadingZeros {
+        rows,
+        identifiers: rows + 1,
+    };
+    let formats = [
+        Zip,
+        SevenZip,
+        Tar,
+        Bzip2,
+        Xz,
+        Excel,
+        Sqlite,
+        Arrow,
+        Utf16,
+        Gml,
+        GraphMl,
+        Gexf,
+        Json,
+        Dimacs,
+        MatrixMarket,
+        TwoKinds,
+        CarriageReturns,
+        Binary,
+    ];
+    let name = "when".to_owned();
+    let comments = |may_be_rows| Comments {
+        lines: 1_204,
+        first: Some("#ai,#ml".repeat(20)),
+        may_be_rows,
+    };
+    let mut texts: Vec<TextError> = kinds
+        .iter()
+        .flat_map(|&kind| {
+            let kind = [kind];
+            [
+                TextError::InvalidRows(rows(1, &kind, LeadingZeros::default())),
+                TextError::NotATable(rows(97, &kind, LeadingZeros::default())),
+            ]
+        })
+        .collect();
+    texts.push(TextError::InvalidRows(rows(1_204, &kinds[2..], zeros(3))));
+    texts.push(TextError::InvalidRows(rows(
+        1,
+        &[Kind::LeadingZero],
+        zeros(1),
+    )));
+    texts.extend(formats.map(TextError::Format));
+    texts.extend([
+        TextError::Damaged {
+            compression: Compression::Gzip,
+            reason: "a block is cut short".to_owned(),
+        },
+        TextError::Empty(Comments::default()),
+        TextError::Empty(comments(false)),
+        TextError::Empty(comments(true)),
+        TextError::FirstLineTooLong {
+            line: 5,
+            limit: 1 << 20,
+        },
+        TextError::FractionOfTime {
+            column: name.clone(),
+            line: 2,
+            value: "1764547200.123".to_owned(),
+        },
+        TextError::UnitOfDates {
+            column: name.clone(),
+        },
+        TextError::UnknownColumn {
+            name: name.clone(),
+            header: (0..100).map(|i| format!("column\u{7}{i}")).collect(),
+        },
+        TextError::NoHeader { name: name.clone() },
+        TextError::BeyondColumns {
+            position: 7,
+            columns: 3,
+        },
+        TextError::BeyondColumns {
+            position: 2,
+            columns: 1,
+        },
+        TextError::NoColumnLeft(2),
+        TextError::NoColumnLeft(3),
+        TextError::SameColumn(name.clone()),
+    ]);
+    let mut out: Vec<BuildError> = texts.into_iter().map(BuildError::Text).collect();
+    out.extend([
+        BuildError::InputChanged,
+        BuildError::InvalidKeys(InvalidKeys {
+            count: 3,
+            first: Vec::new(),
+        }),
+        BuildError::ColumnClash("edges".to_owned()),
+        BuildError::ColumnClash(name),
+    ]);
     out
 }
 
@@ -186,11 +298,20 @@ fn every_rendering_keeps_its_rules() {
         bytes: 38_200_000_000,
         rows: (1_830_402_118, false),
         ids: "text".to_owned(),
-        direction: "undirected (the column names give no direction)",
+        nodes: Some("one set: user 1 and film 1 are the same node".to_owned()),
+        direction: "undirected (the column names give no direction)".to_owned(),
         duplicates: "kept as events",
         self_loops: "dropped",
         columns: vec![("from".to_owned(), "source"), ("to".to_owned(), "target")],
+        times: Some(Times::Numbers),
         ignored: vec!["gas".to_owned(), "nonce".to_owned()],
+        comments: Comments {
+            lines: 4,
+            first: Some(
+                "# Directed graph (each unordered pair of nodes is saved once): …".to_owned(),
+            ),
+            may_be_rows: true,
+        },
     };
     let plan = json!({
         "operation": "pagerank",
@@ -214,6 +335,11 @@ fn every_rendering_keeps_its_rules() {
         facts: vec!["9.3 GB".to_owned()],
         seconds: 3_700.0,
         dropped: vec!["4,201 self-loops".to_owned()],
+        notes: vec![
+            "names: 12 are not UTF-8, the first at line 48; to convert: iconv -f LATIN1 -t UTF-8 \
+             transfers.csv > NEW"
+                .to_owned(),
+        ],
         merged: 3,
         file: Some("transfers.eg".to_owned()),
     };
@@ -257,7 +383,9 @@ fn every_rendering_keeps_its_rules() {
         for style in STYLES {
             let text = render(&events, surface, style, 80);
             for line in text.lines() {
-                assert!(visible(line) <= 80, "{surface:?} {style:?}: {line}");
+                // A call is copied whole: it is not broken.
+                let call = line.contains("eg.read(");
+                assert!(call || visible(line) <= 80, "{surface:?} {style:?}: {line}");
             }
             if !style.colour {
                 assert!(!text.contains('\u{1b}'), "{style:?}");
@@ -285,8 +413,9 @@ fn both_surfaces_say_each_error_with_the_same_ways() {
                 document: &document,
                 left: &left,
             };
-            let command = render(&[event], Surface::Command, Style::PLAIN, 80);
-            let python = render(&[event], Surface::Python, Style::PLAIN, 80);
+            // Wide enough that no note is broken.
+            let command = render(&[event], Surface::Command, Style::PLAIN, 1_000);
+            let python = render(&[event], Surface::Python, Style::PLAIN, 1_000);
             assert_eq!(command.lines().last(), python.lines().last());
             for way in &message.ways {
                 assert!(
@@ -307,6 +436,39 @@ fn both_surfaces_say_each_error_with_the_same_ways() {
             assert!(command.starts_with(&format!("✗ {}", message.headline)));
             assert!(python.starts_with(&message.headline[..message.headline.find(' ').unwrap()]));
         }
+    }
+}
+
+/// An input that is refused is refused with a way forward, whatever is wrong with it. A
+/// call among the ways gives each argument once, and those of the refused call again; and
+/// nothing that the file holds reaches the terminal as an instruction.
+#[test]
+fn a_refused_input_has_a_way_forward_that_can_be_typed() {
+    let asked = asked();
+    let call = "eg.read(\"my data/calls.csv\", weight=\"minutes\", time=3, ";
+    for e in refused_inputs() {
+        let message = message::invalid_input(&e, &asked).unwrap();
+        assert!(!message.ways.is_empty(), "{e}");
+        let texts = (message.why.iter()).chain([&message.headline]);
+        for text in texts.chain(message.ways.iter().map(|way| &way.command)) {
+            assert!(!text.contains(char::is_control), "{text:?}");
+        }
+        for way in &message.ways {
+            if way.command.starts_with("--") {
+                assert!(way.python.starts_with(call), "{way:?}");
+                assert!(way.python.ends_with(", threads=2)"), "{way:?}");
+                assert_eq!(way.python.matches("time_unit").count(), 1, "{way:?}");
+            }
+        }
+    }
+    for not_of_the_input in [
+        BuildError::Stopped,
+        BuildError::Budget(everygraph_core::InsufficientBudget::new("rows", 2, 1)),
+        BuildError::Text(TextError::Budget(everygraph_core::InsufficientBudget::new(
+            "rows", 2, 1,
+        ))),
+    ] {
+        assert!(message::invalid_input(&not_of_the_input, &asked).is_none());
     }
 }
 

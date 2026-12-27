@@ -302,6 +302,12 @@ def test_wrong_arguments_are_type_and_value_errors(tmp_path, monkeypatch):
     path = write_edges(tmp_path / "e.csv", [(1, 2)])
     with pytest.raises(ValueError, match="duplicates"):
         eg.read(path, duplicates="many", progress=False)
+    with pytest.raises(ValueError, match="ids takes 'auto' or 'uint64' or 'int64' or 'string', not 'hex'"):
+        eg.read(path, ids="hex", progress=False)
+    with pytest.raises(ValueError, match="time_unit takes 's' or 'ms' or 'us' or 'ns'"):
+        eg.read(path, time=2, time_unit="h", progress=False)
+    with pytest.raises(ValueError, match='time_unit="ms" is the unit of a time column: name it with time='):
+        eg.read(path, time_unit="ms", progress=False)
     with pytest.raises(ValueError, match="not a size"):
         eg.read(path, memory="lots", progress=False)
     with pytest.raises(ValueError, match="more than this machine") as above:
@@ -324,6 +330,9 @@ def test_wrong_arguments_are_type_and_value_errors(tmp_path, monkeypatch):
         eg.read(path, threads=0, progress=False)
     with pytest.raises(TypeError):
         eg.read(path, progress="yes")
+    for wrong in ({"source": 1.5}, {"weight": True}, {"comments": "no"}, {"skip_invalid": 1}):
+        with pytest.raises(TypeError, match=f"^{next(iter(wrong))} takes .*, not "):
+            eg.read(path, **wrong, progress=False)
     with pytest.raises(TypeError):
         eg.read(path, colour="blue")
 
@@ -758,7 +767,8 @@ def test_weight_and_time_columns_are_read_and_part_of_the_graph(tmp_path, capsys
     path = tmp_path / "t.csv"
     path.write_text("a,b,value,at\n1,2,0.5,3\n2,3,1.5,1\n1,2,2.0,2\n")
     g = eg.read(path, out=tmp_path / "t.eg", weight="value", time="at")
-    assert "value → weight · at → time" in capsys.readouterr().err
+    printed = capsys.readouterr().err
+    assert "value → weight\n            at → time (whole numbers, as written; a unit: time_unit=\"ms\")\n" in printed
     assert (g.num_nodes, g.num_edges) == (3, 3)
     # The same input and options open the file; another weight column is another graph.
     again = eg.read(path, out=tmp_path / "t.eg", weight="value", time="at", progress=False)
