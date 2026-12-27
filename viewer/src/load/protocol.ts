@@ -3,7 +3,7 @@
 // answer has too. Questions of one turn go in one message, an array of them: the source joins
 // what is asked for together (`source/bytes.ts`).
 
-import { EgmapError, VersionError } from "../format/bytes.ts";
+import { EgmapError, VersionError, type Wrong } from "../format/bytes.ts";
 import type { Values } from "../format/arrays.ts";
 import type { Tile } from "../format/tile.ts";
 import { SourceError, type Fault } from "../source/bytes.ts";
@@ -22,7 +22,8 @@ export type Answer = About | Tile | null | Values;
 /** An error as data: its class does not cross to the page. */
 export type Failure =
   | { readonly is: "version"; readonly found: string; readonly message: string }
-  | { readonly is: "egmap" | "other"; readonly message: string }
+  | { readonly is: "egmap"; readonly wrong: Wrong; readonly message: string }
+  | { readonly is: "other"; readonly message: string }
   | { readonly is: "source"; readonly fault: Fault; readonly message: string };
 
 export type Answered =
@@ -32,7 +33,7 @@ export type Answered =
 export function toFailure(e: unknown): Failure {
   const message = e instanceof Error ? e.message : String(e);
   if (e instanceof VersionError) return { is: "version", found: e.found, message };
-  if (e instanceof EgmapError) return { is: "egmap", message };
+  if (e instanceof EgmapError) return { is: "egmap", wrong: e.wrong, message };
   if (e instanceof SourceError) return { is: "source", fault: e.fault, message };
   return { is: "other", message };
 }
@@ -40,7 +41,7 @@ export function toFailure(e: unknown): Failure {
 export function toError(failure: Failure): Error {
   switch (failure.is) {
     case "version": return Object.assign(new VersionError(failure.found, ""), { message: failure.message });
-    case "egmap": return new EgmapError(failure.message);
+    case "egmap": return new EgmapError(failure.message, failure.wrong);
     case "source": return new SourceError(failure.fault, failure.message);
     case "other": return new Error(failure.message);
   }

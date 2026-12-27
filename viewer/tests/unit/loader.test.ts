@@ -3,26 +3,31 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Tile } from "../../src/format/tile.ts";
+import { bytesOf, type Tile } from "../../src/format/tile.ts";
 import { Loader, tilesOf } from "../../src/load/loader.ts";
 import type { About, Source } from "../../src/source/source.ts";
+import { openMap } from "../../src/source/static.ts";
 import { toMap } from "../../src/view/view.ts";
+import { mapFile } from "./expected.ts";
 
 const SIZE = { width: 500, height: 500 };
+/** A view of one tile alone, at its centre. */
+const SMALL = { width: 10, height: 10 };
 const ZOOMS = { maxZoom: 6 };
-const BYTES = 1000;
+/** What a tile of `made` counts: 1,000 bytes of columns, and 1,024 for the tile itself. */
+const BYTES = 2024;
 
-/** A tile of BYTES bytes, with nothing in it that the loader reads. */
-function made(z: number, x: number, y: number): Tile {
-  const id = new Uint32Array(new ArrayBuffer(BYTES), 0, 0);
-  return { z, x, y, regions: { id }, nodes: { id } } as unknown as Tile;
+/** A tile with nothing in it that the loader reads, but its strings. */
+function made(z: number, x: number, y: number, strings: readonly string[] = []): Tile {
+  const id = new Uint32Array(new ArrayBuffer(strings.length > 0 ? 0 : 1000), 0, 0);
+  return { z, x, y, regions: { id }, nodes: { id }, lines: { region: id }, strings } as unknown as Tile;
 }
 
 /** Lets every promise that is settled go on: nothing here waits for a clock. */
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-function started({ keepBytes = 100 * BYTES, absent = [] as string[] } = {}) {
-  /** Those who wait for each tile: more than one may, when it stands for tiles that are not there. */
+function started({ keepBytes = 100 * BYTES, absent = (_: string): boolean => false, strings = [] as readonly string[] } = {}) {
+  /** Those who wait for each tile, of whom each gets a copy of its own, as from the worker. */
   const waiting = new Map<string, Set<PromiseWithResolvers<Tile | null>>>();
   const asked: string[] = [];
   const left: string[] = [];
@@ -44,7 +49,11 @@ function started({ keepBytes = 100 * BYTES, absent = [] as string[] } = {}) {
     values: () => assert.fail("no array is asked for"),
   };
   let changes = 0;
-  const loader = new Loader(source, keepBytes, () => { changes++; });
+  const loader = new Loader(source, made(0, 0, 0), keepBytes, () => {
+    changes++;
+    // As the map, which draws what is there after each change.
+    void loader.held;
+  });
   const take = (name: string): PromiseWithResolvers<Tile | null>[] => {
     const all = waiting.get(name);
     assert.ok(all !== undefined, `${name} is not waited for, but ${[...waiting.keys()].join(" ")}`);
@@ -53,24 +62,33 @@ function started({ keepBytes = 100 * BYTES, absent = [] as string[] } = {}) {
     all.clear();
     return those;
   };
+  const answer = async (...names: string[]): Promise<void> => {
+    for (const name of names) {
+      const [z, x, y] = name.split("/").map(Number) as [number, number, number];
+      for (const { resolve } of take(name)) resolve(absent(name) ? null : made(z, x, y, strings));
+      await settle();
+    }
+  };
   return {
-    loader, asked, left, waiting,
+    loader, asked, left, waiting, answer,
     changes: () => changes,
-    async answer(...names: string[]): Promise<void> {
-      for (const name of names) {
-        const [z, x, y] = name.split("/").map(Number) as [number, number, number];
-        const tile = absent.includes(name) ? null : made(z, x, y);
-        for (const { resolve } of take(name)) resolve(tile);
-        await settle();
-      }
-    },
     async fail(name: string): Promise<void> {
       for (const { reject } of take(name)) reject(new Error(name));
       await settle();
     },
+    /** Answers until nobody waits. */
+    async all(): Promise<void> {
+      while (waiting.size > 0) await answer(waiting.keys().next().value!);
+    },
     held: () => loader.held.tiles.map(({ z, x, y }) => `${z}/${x}/${y}`).sort(),
   };
 }
+
+/** The view of one tile. */
+const on = (name: string) => {
+  const [z, x, y] = name.split("/").map(Number) as [number, number, number];
+  return at((x + 0.5) / 2 ** z, (y + 0.5) / 2 ** z, z);
+};
 
 const at = (x: number, y: number, zoom: number) => ({ x, y, zoom });
 
@@ -123,53 +141,84 @@ test("a tile that the next view does not need is left at once, and one that it n
   loader.want(at(0.25, 0.5, 2), SIZE);
   const first = [...asked];
   loader.want(at(0.5, 0.5, 2), SIZE);
+  await settle();
   const second = tilesOf(at(0.5, 0.5, 2), SIZE, ZOOMS).map((place) => place.join("/"));
   assert.deepEqual([...left].sort(), first.filter((name) => !second.includes(name)).sort());
   assert.ok(left.length > 0 && left.length < first.length);
   assert.equal(new Set(asked).size, asked.length, "none is asked for again");
   loader.stop();
+  await settle();
   assert.deepEqual([...left].sort(), [...asked].sort());
 });
 
 test("until a tile is there, the nearest one above it stands in, and goes when the view is whole", async () => {
-  const { loader, answer, held, waiting } = started();
-  loader.want(at(0.5, 0.5, 0), SIZE);
-  await answer("0/0/0");
-  loader.want(at(0.3, 0.3, 3), SIZE);
-  assert.deepEqual(held(), ["0/0/0"]);
-  const [first, ...rest] = [...waiting.keys()];
+  const { loader, all, answer, held, waiting } = started();
+  loader.want(at(0.3, 0.3, 4), SIZE);
+  assert.deepEqual(held(), ["0/0/0"], "the top one, which nobody asked for");
+  loader.want(on("2/1/1"), SMALL);
+  await answer("2/1/1");
+  loader.want(on("4/4/4"), SMALL);
+  assert.deepEqual(held(), ["2/1/1"]);
+  loader.want(at(0.3, 0.3, 4), SIZE);
+  assert.deepEqual(held(), ["0/0/0", "2/1/1"], "of each place its own");
+  const [first] = [...waiting.keys()];
   await answer(first!);
-  assert.deepEqual(held(), ["0/0/0", first]);
-  await answer(...rest);
-  assert.deepEqual(held(), [first, ...rest].sort());
+  assert.ok(held().includes(first!) && held().includes("0/0/0"));
+  await all();
+  assert.deepEqual(held(), tilesOf(at(0.3, 0.3, 4), SIZE, ZOOMS).map((place) => place.join("/")).sort());
 });
 
 test("on the way out, what was drawn stays until the view is whole", async () => {
-  const { loader, answer, held, waiting } = started();
+  const { loader, all, answer, held, waiting } = started();
   loader.want(at(0.3, 0.3, 3), SIZE);
   const deep = [...waiting.keys()];
-  await answer(...deep);
-  loader.want(at(0.5, 0.5, 0), SIZE);
-  assert.deepEqual(held(), deep.sort());
-  await answer("0/0/0");
-  assert.deepEqual(held(), ["0/0/0"]);
+  await all();
+  loader.want(at(0.5, 0.5, 1), SIZE);
+  assert.deepEqual(held(), [...deep, "0/0/0"].sort());
+  const [first] = [...waiting.keys()];
+  await answer(first!);
+  assert.deepEqual(held(), [...deep, "0/0/0", first].sort());
+  await all();
+  assert.deepEqual(held(), ["1/0/0", "1/0/1", "1/1/0", "1/1/1"]);
 });
 
-test("where the map has no tile, the nearest one above it is asked for, and is the tile of the view", async () => {
-  const absent = tilesOf(at(0.3, 0.3, 5), SIZE, ZOOMS).flatMap(([, x, y]) => [`5/${x}/${y}`, `4/${x >> 1}/${y >> 1}`]);
-  const { loader, answer, held, waiting } = started({ absent });
-  loader.want(at(0.3, 0.3, 5), SIZE);
-  while (waiting.size > 0) await answer(waiting.keys().next().value!);
+test("where the map has no tile, the nearest one above it is that of the view, read once for all its places", async () => {
+  const { loader, all, asked, held } = started({ absent: (name) => Number(name.split("/")[0]) > 3 });
+  loader.want(at(0.25, 0.25, 5), SIZE);
+  await all();
   assert.equal(loader.held.isSettled, true);
-  assert.ok(held().length > 0 && held().every((name) => name.startsWith("3/")), held().join(" "));
+  const places = new Set(tilesOf(at(0.25, 0.25, 5), SIZE, ZOOMS).map(([, x, y]) => `3/${x >> 2}/${y >> 2}`));
+  assert.equal(places.size, 4);
+  assert.deepEqual(held(), [...places].sort(), "one copy of each");
+  assert.deepEqual(asked.filter((name) => name.startsWith("3/")).sort(), [...places].sort());
+  // Another place under one of them, which is kept.
+  loader.want(at(0.26, 0.25, 5), SIZE);
+  await all();
+  assert.equal(new Set(held()).size, held().length);
 });
 
-test("a source without the tile of zoom 0 fails for its view, and does not ask on", async () => {
-  const { loader, answer, held } = started({ absent: ["0/0/0"] });
-  loader.want(at(0.5, 0.5, 0), SIZE);
-  await answer("0/0/0");
-  assert.deepEqual([held(), loader.held.isSettled], [[], true]);
-  assert.match(String(loader.held.failure), /no tile of zoom 0/);
+test("one tile for two places is one copy, also when one of them leaves, or comes later, and none has room", async () => {
+  const { loader, waiting, answer, asked, held } = started({ keepBytes: 0, absent: (name) => name.startsWith("5/") });
+  loader.want(on("5/8/8"), SMALL);
+  await answer("5/8/8");
+  const both = { x: 9 / 32, y: 8.5 / 32, zoom: 5 };
+  loader.want(both, SMALL);
+  await answer("5/9/8");
+  // The first place has left the view, and the second one waits on.
+  loader.want(on("5/9/8"), SMALL);
+  await answer("4/4/4");
+  assert.deepEqual(held(), ["4/4/4"]);
+  loader.want(both, SMALL);
+  await answer("5/8/8");
+  assert.deepEqual([held(), waiting.size], [["4/4/4"], 0]);
+  assert.equal(asked.filter((name) => name === "4/4/4").length, 1);
+});
+
+test("where the map has nothing but its top tile, that is the view's", async () => {
+  const { loader, all, asked, held } = started({ absent: () => true });
+  loader.want(at(0.3, 0.3, 5), SIZE);
+  await all();
+  assert.deepEqual([held(), loader.held.isSettled, asked.includes("0/0/0")], [["0/0/0"], true, false]);
 });
 
 test("a tile that fails is told, does not hold up the others, and is asked for with the next view", async () => {
@@ -186,24 +235,40 @@ test("a tile that fails is told, does not hold up the others, and is asked for w
   assert.deepEqual([loader.held.isSettled, loader.held.failure], [true, undefined]);
 });
 
-test("what is kept stays within its bytes, and the top tile is never dropped", async () => {
-  const { loader, asked, answer, waiting, held } = started({ keepBytes: 5 * BYTES });
-  loader.want(at(0.5, 0.5, 0), SIZE);
-  await answer("0/0/0");
-  for (const x of [0.2, 0.8, 0.2]) {
-    loader.want(at(x, 0.5, 4), SIZE);
-    assert.ok(held().includes("0/0/0"));
-    await answer(...waiting.keys());
-  }
-  const views = [0.2, 0.8].map((x) => tilesOf(at(x, 0.5, 4), SIZE, ZOOMS).length);
-  assert.ok(asked.length > 1 + views[0]! + views[1]!, "the tiles of the first view were dropped, and asked for again");
-  loader.want(at(0.5, 0.5, 0), SIZE);
-  assert.equal(loader.held.isSettled, false, "a tile that is kept comes in the next turn");
-  await settle();
-  assert.deepEqual([held(), loader.held.isSettled], [["0/0/0"], true]);
+test("past its bytes the loader drops what was used longest ago; to stand in for another is a use", async () => {
+  const { loader, asked, all } = started({ keepBytes: 3 * BYTES });
+  /** Whether the tile of this view had to be asked for. */
+  const isAsked = async (name: string): Promise<boolean> => {
+    const before = asked.length;
+    loader.want(on(name), SMALL);
+    await all();
+    return asked.length > before;
+  };
+  for (const name of ["3/1/1", "3/5/5", "3/6/6"]) assert.equal(await isAsked(name), true, name);
+  assert.equal(await isAsked("3/1/1"), false, "three have room");
+  // The fourth is under the second, which stands in for it; so the third goes.
+  assert.equal(await isAsked("4/10/10"), true);
+  assert.equal(await isAsked("3/5/5"), false);
+  assert.equal(await isAsked("3/1/1"), false);
+  assert.equal(await isAsked("3/6/6"), true);
+  assert.equal(await isAsked("4/10/10"), true, "it was used longest ago then");
 });
 
-test("through views of which none gets whole, no more is held than what is kept", async () => {
+test("a tile of strings alone is dropped as every other, by what its strings take", async () => {
+  // 1,000 strings of 18 characters: two bytes each, and 32 for the string; and 1,024 for the tile.
+  const strings = Array.from({ length: 1000 }, (_, i) => `a string with ${1000 + i}`);
+  const bytes = 1000 * (2 * 18 + 32) + 1024;
+  for (const [room, isKept] of [[2 * bytes, true], [2 * bytes - 1, false]] as const) {
+    const { loader, asked, all } = started({ keepBytes: room, strings });
+    for (const name of ["3/1/1", "3/5/5", "3/1/1"]) {
+      loader.want(on(name), SMALL);
+      await all();
+    }
+    assert.deepEqual(asked, isKept ? ["3/1/1", "3/5/5"] : ["3/1/1", "3/5/5", "3/1/1"]);
+  }
+});
+
+test("through views of which none gets whole, no more is held than what is kept and the top tile", async () => {
   const { loader, waiting, answer } = started({ keepBytes: 5 * BYTES });
   for (let i = 0; i < 20; i++) {
     loader.want(at(i / 20, 0.5, 6), SIZE);
@@ -211,4 +276,12 @@ test("through views of which none gets whole, no more is held than what is kept"
     await answer(first!);
     assert.ok(loader.held.tiles.length <= 5 + 1, `${loader.held.tiles.length} tiles`);
   }
+});
+
+test("the strings, the columns and the tile itself are what a decoded tile counts", async () => {
+  const map = await openMap(await mapFile("full.egmap"), 1 << 20);
+  const tile = (await map.tile(0, 0, 0))!;
+  const text = tile.strings.reduce((sum, { length }) => sum + 2 * length + 32, 0);
+  assert.ok(tile.strings.length > 0 && tile.regions.id.length > 0);
+  assert.equal(bytesOf(tile), tile.regions.id.buffer.byteLength + text + 1024, "its columns are of one buffer, which counts once");
 });

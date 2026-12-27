@@ -13,8 +13,8 @@ export interface Region extends Disc {
   /** Quarters of a zoom: from which its label is at the top, and from which it has none. */
   labelTop: number; labelEnd: number;
 }
-/** `on` is the quarter of a zoom from which it has its name. */
-export interface Node extends Disc { region: number; on: number }
+/** `on` is the quarter of a zoom from which it has its name; that of a first main node stands on a box. */
+export interface Node extends Disc { region: number; on: number; isOnBox: boolean }
 export interface Said { regions: Map<number, Region>; nodes: Map<number, Node>; zooms: Set<number> }
 
 const f32 = (bits: bigint): number => new Float32Array(new Uint32Array([Number(bits)]).buffer)[0]!;
@@ -37,7 +37,8 @@ export async function said(name: string): Promise<Said> {
     }
     for (const all of tile.nodes) {
       nodes.set(Number(all[0]), {
-        id: Number(all[0]), region: Number(all[1]), x: f32(all[2]!), y: f32(all[3]!), r: f32(all[4]!), zmin: Number(all[8]), on: Number(all[9]),
+        id: Number(all[0]), region: Number(all[1]), x: f32(all[2]!), y: f32(all[3]!), r: f32(all[4]!), zmin: Number(all[8]),
+        on: Number(all[9]) % 128 === 127 ? Infinity : Number(all[9]) % 128, isOnBox: Number(all[9]) >= 128,
       });
     }
   }

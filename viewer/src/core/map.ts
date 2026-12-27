@@ -2,10 +2,12 @@
 // Joins the parts: a source, the tiles of the view, their scene, and the pictures of it. What
 // stands on the map or beside it is a tool, which has the handle and nothing else.
 
-import { forgetWidths, Labels, type LabelPlace, type LabelStyle } from "../draw/labels.ts";
+import { forgetWidths, Labels, type LabelPlace, type LabelStyle, type Under } from "../draw/labels.ts";
 import { Renderer, type Colours, type Frame, type Rgb } from "../draw/renderer.ts";
-import type { Line, LineRule } from "../links/line.ts";
+import type { Tile } from "../format/tile.ts";
+import type { Line, LineLayer, LineRule } from "../links/line.ts";
 import { Loader } from "../load/loader.ts";
+import { Parents } from "../load/parents.ts";
 import { sceneOf, type Discs, type Scene } from "../scene/scene.ts";
 import type { Source } from "../source/source.ts";
 import {
@@ -27,9 +29,9 @@ export interface Shown {
   readonly labels: readonly LabelPlace[];
   /** Nodes in the view that are not drawn, to stay fast without a graphics card. */
   readonly leftOut: number;
-  /** Whether every tile of the view is there, or failed. */
+  /** Whether all that the view needs is there, or failed. */
   readonly isSettled: boolean;
-  /** Why a tile of the view is not there. */
+  /** Why a part of it is not there. */
   readonly failure: unknown;
 }
 
@@ -59,9 +61,12 @@ export interface MapHandle {
 export type Tool = (map: MapHandle, place: HTMLElement) => () => void;
 
 export interface MapOptions {
-  readonly links: LineRule;
+  /** Which lines are drawn; none without it. */
+  readonly links?: LineRule | undefined;
   readonly keepBytes: number;
   readonly tools: readonly Tool[];
+  /** Ends the wait for the first tile. */
+  readonly signal?: AbortSignal | undefined;
 }
 
 /** Without a graphics card a picture has at most so many nodes. */
@@ -82,21 +87,26 @@ export async function showMap(place: HTMLElement, source: Source, options: MapOp
     canvas.className = name;
     return canvas;
   }) as [HTMLCanvasElement, HTMLCanvasElement];
+  const top = await source.tile(0, 0, 0, options.signal);
+  if (top === null) throw new Error("the map has no tile of zoom 0");
   const renderer = Renderer.on(canvases[0]);
   if (renderer === null) return null;
-  // The first view has what the top tile has.
-  const top = await source.tile(0, 0, 0);
-  const scene = sceneOf(top === null ? [] : [top], source.about, [], Infinity);
-  const map = new DrawnMap(place, canvases, renderer, source, homeDiscs(scene), options);
-  return { map, stop: () => map.stop() };
+  try {
+    const map = new DrawnMap(place, canvases, renderer, source, top, options);
+    return { map, stop: () => map.stop() };
+  } catch (e) {
+    renderer.stop();
+    throw e;
+  }
 }
 
 const isSame = (a: Camera, b: Camera): boolean => a.x === b.x && a.y === b.y && a.zoom === b.zoom;
 
 const discAt = ({ place }: Discs, i: number) => ({ x: place[3 * i]!, y: place[3 * i + 1]!, r: place[3 * i + 2]! });
 
-/** The discs that zoom 0 shows; of a map without any, its square. */
-function homeDiscs({ regions, nodes }: Scene) {
+/** The discs that zoom 0 shows, which the top tile has; of a map without any, its square. */
+function homeDiscs(source: Source, top: Tile) {
+  const { regions, nodes } = sceneOf([top], source.about, () => undefined, [], Infinity);
   const isThere = ({ zooms }: Discs, i: number): boolean => zooms[4 * i] === 0 && zooms[4 * i + 2]! > 0;
   const discs = [regions, nodes].flatMap((list) =>
     Array.from({ length: list.count }, (_, i) => i).filter((i) => isThere(list, i)).map((i) => discAt(list, i)));
@@ -110,8 +120,9 @@ class DrawnMap implements MapHandle {
   readonly #stage: HTMLElement;
   readonly #labels: Labels;
   readonly #renderer: Renderer;
-  readonly #links: LineRule;
+  readonly #links: LineLayer | undefined;
   readonly #loader: Loader;
+  readonly #parents: Parents;
   readonly #homeDiscs: ReturnType<typeof homeDiscs>;
   readonly #listeners = new Set<() => void>();
   readonly #ends: (() => void)[] = [];
@@ -137,13 +148,12 @@ class DrawnMap implements MapHandle {
 
   constructor(
     place: HTMLElement, canvases: [HTMLCanvasElement, HTMLCanvasElement], renderer: Renderer, source: Source,
-    discs: ReturnType<typeof homeDiscs>, { links, keepBytes, tools }: MapOptions,
+    top: Tile, { links, keepBytes, tools }: MapOptions,
   ) {
     this.source = source;
     this.#place = place;
     this.#renderer = renderer;
-    this.#links = links;
-    this.#homeDiscs = discs;
+    this.#homeDiscs = homeDiscs(source, top);
     this.#labels = new Labels(canvases[1].getContext("2d")!);
     const stage = document.createElement("div");
     stage.className = "stage";
@@ -154,10 +164,16 @@ class DrawnMap implements MapHandle {
     const { colours, style, duration, labelMs } = lookOf(place);
     [this.#colours, this.#style, this.#duration, this.#labelMs] = [colours, style, duration, labelMs];
     this.#state = { camera: this.home, goal: this.home, pointer: null };
-    this.#loader = new Loader(source, keepBytes, () => {
+    const changed = (): void => {
       this.#scene = null;
       this.#draw();
+    };
+    this.#loader = new Loader(source, top, keepBytes, () => {
+      this.#parents.retry();
+      changed();
     });
+    this.#parents = new Parents(source, changed);
+    this.#links = links?.(source, changed);
 
     const sizes = new ResizeObserver(() => this.#resize());
     sizes.observe(stage);
@@ -184,7 +200,11 @@ class DrawnMap implements MapHandle {
   }
   get home(): Camera {
     const { width, height } = this.#size;
-    return fit(this.#homeDiscs, this.#size, Math.min(MARGIN, width / 8, height / 8));
+    const all = fit(this.#homeDiscs, this.#size, Math.min(MARGIN, width / 8, height / 8));
+    return { ...all, zoom: Math.min(all.zoom, this.#closest) };
+  }
+  get #closest(): number {
+    return this.source.about.maxZoom + CLOSER;
   }
   get isSoftware(): boolean {
     return this.#renderer.isSoftware;
@@ -227,9 +247,12 @@ class DrawnMap implements MapHandle {
   at(x: number, y: number): Entity | Line | null {
     const label = this.#placed.findLast(({ left, top, width, height }) =>
       left <= x && x <= left + width && top <= y && y <= top + height)?.label;
-    if (label !== undefined) return { kind: label.kind, id: label.id };
+    const said = label && { kind: label.kind, id: label.id };
+    if (said !== undefined && !label!.isOnBox) return said;
     const scene = this.#theScene();
     const found = this.#renderer.pick(scene, this.#theFrame(false), x, y);
+    // A box lies over nodes, which the pointer still reaches.
+    if (said !== undefined && found?.kind !== "node") return said;
     if (found === null) return null;
     if (found.kind === "line") return scene.lines.list[found.at]!;
     return { kind: found.kind, id: (found.kind === "node" ? scene.nodes : scene.regions).id[found.at]! };
@@ -237,17 +260,19 @@ class DrawnMap implements MapHandle {
 
   stop(): void {
     this.#loader.stop();
+    this.#parents.stop();
+    this.#links?.stop();
     for (const end of this.#ends.reverse()) end();
     cancelAnimationFrame(this.#frame);
     clearTimeout(this.#asking);
     clearTimeout(this.#resting);
     this.#listeners.clear();
+    this.#renderer.stop();
     this.#place.replaceChildren();
   }
 
   get limits(): Limits {
-    const { zoom } = this.home;
-    return { least: zoom, most: Math.max(this.source.about.maxZoom + CLOSER, zoom) };
+    return { least: this.home.zoom, most: this.#closest };
   }
 
   #measure(): Size {
@@ -313,7 +338,7 @@ class DrawnMap implements MapHandle {
       if (isCoarse) this.#resting = window.setTimeout(() => this.#draw(), REST_MS);
       this.#renderer.draw(scene, this.#theFrame(isCoarse));
     }
-    this.#placed = this.#labels.draw(scene.labels, this.#style, now, this.#labelMs, this.#theFrame(false));
+    this.#placed = this.#labels.draw(scene.labels, this.#style, now, this.#labelMs, this.#theFrame(false), this.#under(scene));
     if (this.#labels.isMoving) this.#next();
     this.#tell();
   }
@@ -326,9 +351,19 @@ class DrawnMap implements MapHandle {
   #theScene(): Scene {
     if (this.#scene === null) {
       const { tiles } = this.#loader.held;
-      this.#scene = sceneOf(tiles, this.source.about, this.#links(tiles), this.isSoftware ? SOFTWARE_NODES : Infinity);
+      this.#scene = sceneOf(tiles, this.source.about, this.#parents.of, this.#links?.of(tiles) ?? [],
+        this.isSoftware ? SOFTWARE_NODES : Infinity);
     }
     return this.#scene;
+  }
+
+  /** The disc of what is under the pointer. */
+  #under({ regions, nodes }: Scene): Under | null {
+    const { pointer } = this.#state;
+    if (pointer === null) return null;
+    const discs = pointer.kind === "node" ? nodes : regions;
+    const at = discs.id.indexOf(pointer.id);
+    return at < 0 || at >= discs.count ? null : { ...pointer, ...discAt(discs, at) };
   }
 
   #theFrame(isCoarse: boolean): Frame {
@@ -356,11 +391,12 @@ class DrawnMap implements MapHandle {
       }
       return places;
     };
-    const { isSettled, failure } = this.#loader.held;
+    const parts = [this.#loader.held, this.#parents, ...(this.#links === undefined ? [] : [this.#links])];
     return {
       regions: seen(regions, "region", 0, regions.count), nodes: seen(nodes, "node", 0, nodes.count), labels: this.#placed,
       leftOut: seen(nodes, "node", nodes.count, nodes.id.length).length,
-      isSettled: isSettled && this.#asking === 0, failure,
+      isSettled: this.#asking === 0 && parts.every(({ isSettled }) => isSettled),
+      failure: parts.find(({ failure }) => failure !== undefined)?.failure,
     };
   }
 }

@@ -68,10 +68,17 @@ export function withArray(map: Buffer, name: string, chunk: number, count: numbe
 export interface MadeRegion {
   readonly id: number; readonly x: number; readonly y: number; readonly r: number; readonly nodes: number;
   readonly kind: number; readonly depth: number;
+  /** 0 without it, as the colour and the first zoom. */
+  readonly parent?: number; readonly colour?: number; readonly zmin?: number;
+  /** Of its label, each from this quarter of a zoom on. */
+  readonly lines?: readonly { readonly text: string; readonly on: number }[];
 }
 export interface MadeNode {
   readonly id: number; readonly region: number; readonly x: number; readonly y: number; readonly r: number;
   readonly degree: number;
+  readonly colour?: number; readonly zmin?: number;
+  /** Its name, and the byte that says when it is there. */
+  readonly name?: string; readonly zOn?: number;
 }
 
 export interface MadeTile {
@@ -82,36 +89,39 @@ export interface MadeTile {
   readonly nodes?: readonly MadeNode[];
 }
 
-/** `map` with these tiles alone, in the order of their ids, and `maxZoom`. */
-export function withMadeTiles(map: Buffer, maxZoom: number, ...tiles: readonly MadeTile[]): Buffer {
-  const payloads = tiles.map((tile) => gzipSync(tilePayload(tile)));
+/** `map` with these tiles alone, the parents of their regions, and `maxZoom`. */
+export function withMadeTiles(map: Buffer, maxZoom: number, ...made: readonly MadeTile[]): Buffer {
+  const idOf = ({ at = [0, 0, 0] }: MadeTile): number => tileId(...at);
+  const tiles = made.toSorted((a, b) => idOf(a) - idOf(b));
+  const count = at(map, 127 + at(map, 16) + 24);
+  const parents = new Uint32Array(count);
+  for (const { id, parent = 0 } of tiles.flatMap(({ regions = [] }) => regions)) parents[id] = parent;
+  /** The first zoom of the nodes in each region, at any depth. */
+  const first = new Map<number, number>();
+  for (const { region, zmin = 0 } of tiles.flatMap(({ nodes = [] }) => nodes)) {
+    for (let id = region; id > 0; id = parents[id]!) first.set(id, Math.min(first.get(id) ?? 255, zmin));
+  }
+  const payloads = tiles.map((tile) => gzipSync(tilePayload(tile, first)));
   let end = 0;
-  const entries = tiles.map(({ at = [0, 0, 0] }, i): Entry => {
+  const entries = tiles.map((tile, i): Entry => {
     const { length } = payloads[i]!;
     end += length;
-    return [tileId(...at), end - length, length, 1];
+    return [idOf(tile), end - length, length, 1];
   });
   const out = withTiles(map, Buffer.concat(payloads), ...entries);
   out.set([0, maxZoom], 100);
-  return out;
+  return withArray(out, "regions.parent", Math.max(count, 256), count, [gzipSync(new Uint8Array(parents.buffer))]);
 }
 
-/** The payload of a tile with these, all there from zoom 0 on, and no label (§ 4). */
-function tilePayload({ at: [z, x, y] = [0, 0, 0], cover = 0, regions = [], nodes = [] }: MadeTile): Uint8Array {
+/** The payload of a tile with these (§ 4). */
+function tilePayload(
+  { at: [z, x, y] = [0, 0, 0], cover = 0, regions = [], nodes = [] }: MadeTile, first: ReadonlyMap<number, number>,
+): Uint8Array {
   const parts: Buffer[] = [Buffer.alloc(24)];
   parts[0]!.write("EGMT");
   parts[0]!.writeUInt16LE(2, 6);
   parts[0]!.writeUInt8(z, 8);
   for (const [i, value] of [x, y, cover].entries()) parts[0]!.writeUInt32LE(value, 12 + 4 * i);
-  const column = (values: readonly number[], width: 1 | 4 | 8, isFloat = false): Buffer => {
-    const bytes = Buffer.alloc(Math.ceil((values.length * width) / 8) * 8);
-    for (const [i, v] of values.entries()) {
-      if (isFloat) bytes.writeFloatLE(v, 4 * i);
-      else if (width === 8) bytes.writeBigUInt64LE(BigInt(v), 8 * i);
-      else bytes.writeUIntLE(v, width * i, width);
-    }
-    return bytes;
-  };
   const block = (number: number, rows: number, ...columns: Buffer[]): void => {
     if (rows === 0) return;
     const head = Buffer.alloc(16);
@@ -121,16 +131,38 @@ function tilePayload({ at: [z, x, y] = [0, 0, 0], cover = 0, regions = [], nodes
     head.writeBigUInt64LE(BigInt(body.length), 8);
     parts.push(head, body);
   };
+  const lines = regions.flatMap(({ lines = [] }, row) => lines.map(({ text, on }) => ({ row, text, on })));
+  const strings = [...new Set([...nodes.map(({ name = "" }) => name), ...lines.map(({ text }) => text)])]
+    .map((text) => Buffer.from(text)).sort(Buffer.compare);
+  const place = (text = ""): number => strings.findIndex((one) => one.equals(Buffer.from(text)));
   const never = 255;
-  block(1, regions.length, column(regions.map(({ id }) => id), 4), ...(["x", "y", "r"] as const).map((of) =>
-    column(regions.map((region) => region[of]), 4, true)), column(regions.map(({ nodes }) => nodes), 8),
-  column(regions.map(({ kind }) => kind), 1), column(regions.map(() => 0), 1), column(regions.map(({ depth }) => depth), 1),
-  column(regions.map(() => 0), 1), column(regions.map(() => never), 1), column(regions.map(() => never), 1));
-  block(2, nodes.length, column(nodes.map(({ id }) => id), 4), column(nodes.map(({ region }) => region), 4),
-    ...(["x", "y", "r"] as const).map((of) => column(nodes.map((node) => node[of]), 4, true)), column(nodes.map(() => 0), 4),
-    column(nodes.map(({ degree }) => degree), 8), column(nodes.map(() => 0), 1), column(nodes.map(() => 0), 1),
-    column(nodes.map(() => never), 1));
-  // One string, the empty one.
-  block(4, 1, column([0], 4));
+  block(1, regions.length, u32(regions, ({ id }) => id), ...discs(regions), column(8, regions, ({ nodes }) => nodes),
+    u8(regions, ({ kind }) => kind), u8(regions, ({ colour = 0 }) => colour), u8(regions, ({ depth }) => depth),
+    u8(regions, ({ zmin = 0 }) => zmin), u8(regions, ({ id }) => first.get(id) ?? never), u8(regions, () => never));
+  block(2, nodes.length, u32(nodes, ({ id }) => id), u32(nodes, ({ region }) => region), ...discs(nodes),
+    u32(nodes, ({ name }) => place(name)), column(8, nodes, ({ degree }) => degree), u8(nodes, ({ colour = 0 }) => colour),
+    u8(nodes, ({ zmin = 0 }) => zmin), u8(nodes, ({ zOn = NO_NAME }) => zOn));
+  block(3, lines.length, u32(lines, ({ row }) => row), u32(lines, ({ text }) => place(text)), u8(lines, ({ on }) => on));
+  let end = 0;
+  const ends = u32(strings, ({ length }) => (end += length));
+  block(4, strings.length, ends, column(1, [...Buffer.concat(strings)], (byte) => byte));
   return new Uint8Array(Buffer.concat(parts));
 }
+
+/** In the place of the quarter of a node's name: none (§ 4.2). */
+const NO_NAME = 127;
+
+/** One value for each of `rows`, and zeros up to a multiple of 8 bytes. */
+function column<T>(width: 1 | 4 | 8, rows: readonly T[], of: (row: T) => number, isFloat = false): Buffer {
+  const bytes = Buffer.alloc(Math.ceil((rows.length * width) / 8) * 8);
+  for (const [i, row] of rows.entries()) {
+    if (isFloat) bytes.writeFloatLE(of(row), 4 * i);
+    else if (width === 8) bytes.writeBigUInt64LE(BigInt(of(row)), 8 * i);
+    else bytes.writeUIntLE(of(row), width * i, width);
+  }
+  return bytes;
+}
+const u8 = <T>(rows: readonly T[], of: (row: T) => number): Buffer => column(1, rows, of);
+const u32 = <T>(rows: readonly T[], of: (row: T) => number): Buffer => column(4, rows, of);
+const discs = (rows: readonly { x: number; y: number; r: number }[]): Buffer[] =>
+  (["x", "y", "r"] as const).map((of) => column(4, rows, (row) => row[of], true));

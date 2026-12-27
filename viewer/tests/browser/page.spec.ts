@@ -5,13 +5,13 @@
 import { expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
-import { find, readDirectory, readHeader, tileId } from "../../src/format/directory.ts";
-import { toMap, type Camera } from "../../src/view/view.ts";
+import { readHeader } from "../../src/format/directory.ts";
+import { scaleOf, toMap, toScreen, type Camera, type Size } from "../../src/view/view.ts";
 import * as words from "../../src/words.ts";
 import { withMadeTiles } from "../made.ts";
 import { answerRange, mapBytes } from "../server.ts";
-import { atRest, captionIs, colours, drawn, moved, text } from "./map.ts";
+import { tilesOfFile } from "./file.ts";
+import { atRest, captionIs, colours, drawn, isEmpty, moved, text } from "./map.ts";
 import { test } from "./page.ts";
 
 const DIST = new URL("../../dist/", import.meta.url);
@@ -72,38 +72,12 @@ test("nodes without an edge lie on a grey hatched area that stays, with the rest
 });
 
 test("an animated zoom asks only for the tiles of its goal, and leaves those of the goal before", async ({ viewer, server }) => {
-  const name = "placed.egmap";
-  const file = mapBytes(name);
-  const header = readHeader(file.subarray(0, 16384), file.length);
-  const directory = readDirectory(gunzipSync(file.subarray(127, 127 + header.root.length)), "root");
-  /** Where the tiles of a view are in the file, those of the nearest whole zoom that it meets. */
-  const spansOf = async (goal: Camera): Promise<Set<string>> => {
-    const size = await viewer.evaluate(() => window.map.size);
-    const [z, spans] = [Math.min(Math.round(goal.zoom), header.maxZoom), new Set<string>()];
-    const [[left, top], [right, bottom]] = [toMap(goal, size, 0, 0), toMap(goal, size, size.width, size.height)];
-    for (let x = 0; x < 2 ** z; x++) {
-      for (let y = 0; y < 2 ** z; y++) {
-        if (x / 2 ** z >= right || (x + 1) / 2 ** z <= left || y / 2 ** z >= bottom || (y + 1) / 2 ** z <= top) continue;
-        // Where the map has no tile, the nearest one above it says what covers the place.
-        for (let up = 0; up <= z; up++) {
-          const found = find({ directory, level: 0, idsEnd: 0n, leavesEnd: 0 }, tileId(z - up, x >> up, y >> up));
-          if (found === null || !("tile" in found)) continue;
-          spans.add(`${found.tile.offset} ${found.tile.offset + found.tile.length}`);
-          break;
-        }
-      }
-    }
-    return spans;
+  const file = tilesOfFile("placed");
+  /** Whether a request is for tiles of this view alone; where the map has none, for the nearest one above. */
+  const isOf = (range: { from: number; to: number }, camera: Camera, size: Size): boolean => {
+    const [asked, view] = [file.within(range), file.under(camera, size).map(([nearest]) => nearest)];
+    return asked.length > 0 && asked.every((name) => view.includes(name));
   };
-  /** Each request is one or more of these spans, end to end. */
-  const isMadeOf = ({ from, to }: { from: number; to: number }, spans: Set<string>): boolean => {
-    let at = from - header.tiles.offset;
-    for (const [start, end] of [...spans].map((span) => span.split(" ").map(Number)).sort((a, b) => a[0]! - b[0]!)) {
-      if (start === at && at < to - header.tiles.offset) at = end!;
-    }
-    return at === to - header.tiles.offset;
-  };
-
   await viewer.clock.install();
   await drawn(viewer, server, "placed", { motion: true });
   await viewer.clock.pauseAt(Date.now() + 60_000);
@@ -119,10 +93,10 @@ test("an animated zoom asks only for the tiles of its goal, and leaves those of 
   expect(zooms.size, "it went through the zooms between").toBeGreaterThan(5);
   await viewer.clock.resume();
   await atRest(viewer);
-  const spans = await spansOf(goal);
+  const size = await viewer.evaluate(() => window.map.size);
   const asked = server.asked.slice(opened);
   expect(asked.length).toBeGreaterThan(0);
-  for (const range of asked) expect(isMadeOf(range, spans), JSON.stringify(range)).toBe(true);
+  for (const range of asked) expect(isOf(range, goal, size), JSON.stringify(range)).toBe(true);
 
   // Two flights in a row, while the server says nothing: the first one's tiles are left.
   const before = server.asked.length;
@@ -131,13 +105,12 @@ test("an animated zoom asks only for the tiles of its goal, and leaves those of 
   await viewer.evaluate((goal) => window.map.set({ goal }, "step"), one);
   await expect.poll(() => server.asked.length).toBeGreaterThan(before);
   await viewer.evaluate((goal) => window.map.set({ goal }, "step"), two);
-  const [ours, theirs] = [await spansOf(one), await spansOf(two)];
-  const isOfTwo = (range: { from: number; to: number }): boolean => isMadeOf(range, theirs);
+  const isOfTwo = (range: { from: number; to: number }): boolean => isOf(range, two, size);
   await expect.poll(() => server.asked.slice(before).some(isOfTwo)).toBe(true);
   const left = server.asked.slice(before).filter((range) => !isOfTwo(range));
   expect(left.length).toBeGreaterThan(0);
   for (const range of left) {
-    expect(isMadeOf(range, ours), JSON.stringify(range)).toBe(true);
+    expect(isOf(range, one, size), JSON.stringify(range)).toBe(true);
     expect(await range.done, "the browser went away").toBe(false);
   }
 });
@@ -178,6 +151,56 @@ test("without a graphics card a picture has 600 nodes, the caption counts the re
   // Of one first zoom those of the least degree are left out, and of these the last ids.
   const least = Array.from({ length: 700 }, (_, id) => id).filter((id) => id % 7 === 0);
   expect(Array.from({ length: 700 }, (_, id) => id).filter((id) => !ids.includes(id))).toEqual(least);
+  // Closer, the caption counts those in the view alone.
+  const camera = await moved(viewer, { x: 0.12, y: 0.18, zoom: 2 });
+  const size = await viewer.evaluate(() => window.map.size);
+  const isIn = (id: number): boolean => {
+    const [x, y] = toScreen(camera, size, 0.12 + 0.025 * (id % 28), 0.18 + 0.025 * Math.floor(id / 28));
+    return Math.hypot(Math.max(-x, x - size.width, 0), Math.max(-y, y - size.height, 0)) < 0.01 * scaleOf(2);
+  };
+  const here = least.filter(isIn).length;
+  expect(here).toBeLessThan(100);
+  expect(here).toBeGreaterThan(0);
+  expect(await text(viewer, ".caption")).toContain(` · ${here} nodes here not drawn`);
+});
+
+test("one can look four zooms past the last tiles and no closer, also at a map that is a point", async ({ viewer, server }) => {
+  const { maxZoom } = readHeader(mapBytes("full.egmap").subarray(0, 16384), mapBytes("full.egmap").length);
+  await drawn(viewer, server, "full");
+  expect((await moved(viewer, { x: 0.5, y: 0.5, zoom: 40 })).zoom).toBe(maxZoom + 4);
+  const map = withMadeTiles(mapBytes("full.egmap"), 0, { regions: [{ id: 1, x: 1, y: 0.5, r: 1e-30, nodes: 5, kind: 0, depth: 1 }] });
+  server.answer = (request, response) => answerRange(request, response, map);
+  await drawn(viewer, server, "full");
+  expect(await viewer.evaluate(() => [window.map.home, window.map.limits])).toEqual([{ x: 1, y: 0.5, zoom: 4 }, { least: 4, most: 4 }]);
+});
+
+test("a view that moves on asks for tiles at most each 120 ms, and at the end for those where it is", async ({ viewer, server }) => {
+  const file = tilesOfFile("placed");
+  await viewer.clock.install();
+  await drawn(viewer, server, "placed");
+  await viewer.clock.pauseAt(Date.now() + 60_000);
+  const before = server.asked.length;
+  // From the one side to the other, a step each 10 ms.
+  const views = Array.from({ length: 11 }, (_, i) => ({ x: 0.15 + 0.07 * i, y: 0.5, zoom: file.maxZoom }));
+  for (const camera of views) {
+    await viewer.evaluate((camera) => window.map.set({ camera }, "move"), camera);
+    await viewer.clock.runFor(10);
+  }
+  await viewer.clock.runFor(100);
+  await viewer.clock.resume();
+  await atRest(viewer);
+  const size = await viewer.evaluate(() => window.map.size);
+  const of = (camera: Camera): string[] => file.under(camera, size).map(([nearest]) => nearest!);
+  const asked = new Set(server.asked.slice(before).flatMap((range) => file.within(range)));
+  const ends = new Set([...of(views[0]!), ...of(views.at(-1)!)]);
+  expect(views.slice(1, -1).some((camera) => of(camera).some((name) => !ends.has(name))), "the way has tiles of its own").toBe(true);
+  expect([...asked].filter((name) => !ends.has(name))).toEqual([]);
+  expect(of(views.at(-1)!).filter((name) => asked.has(name)).length).toBeGreaterThan(0);
+});
+
+test("a view larger than a texture of the graphics card is drawn whole", async ({ viewer, server }) => {
+  await drawn(viewer, server, "full", { width: 300, height: 20_000 });
+  expect(await isEmpty(viewer)).toBe(false);
 });
 
 test("with a graphics card every node is drawn, and nothing is said of it", async ({ viewer, server }) => {
@@ -377,20 +400,47 @@ test("without WebGL 2 the decided sentence stands in the place of the map", asyn
 
 const alert = (page: Page, { title, text }: words.Notice) => expect(page.getByRole("alert")).toContainText(title + text);
 
-test("a map that cannot be shown says why in its place", async ({ page, server }) => {
+test("a map that cannot be shown says why in its place, and each reason has its own sentence", async ({ page, server }) => {
   const file = mapBytes("full.egmap");
-  for (const [map, notice, answer] of [
-    ["full.egmap", words.NOT_WHOLE("full.egmap"), (...[request, response]) => answerRange(request, response, file.subarray(0, 20000))],
-    ["refused-version-1.egmap", words.OTHER_FORMAT("1.0"), answerRange],
-    ["full.egmap", words.NO_RANGES, (_, response, map) => void response.writeHead(200).end(map)],
-    ["full.egmap", words.UNREACHABLE("the server answered with status 404"), (_, response) => void response.writeHead(404).end()],
-  ] as [string, words.Notice, typeof server.answer][]) {
+  const sends = (bytes: Uint8Array): typeof server.answer => (request, response) => answerRange(request, response, Buffer.from(bytes));
+  const none = "This file is not a map";
+  for (const [what, map, title, text, answer] of [
+    ["a cut map", "full.egmap", "This file is not a complete map", "cut short", sends(file.subarray(0, 20000))],
+    ["one cut in its header", "full.egmap", "This file is not a complete map", "cut short", sends(file.subarray(0, 100))],
+    ["another file", "full.egmap", none, "full.egmap is not a map file", sends(Buffer.from("a,b\n1,2\n".repeat(5000)))],
+    ["one that is short", "full.egmap", none, "ends in .egmap", sends(Buffer.from("a,b\n1,2\n"))],
+    ["another container", "refused-pmtiles-2.egmap", none, "is not a map file", answerRange],
+    ["a container of other tiles", "refused-no-section-table.egmap", none, "is not a map file", answerRange],
+    ["a map that breaks a rule", "refused-not-json.egmap", "This map is damaged", "not the JSON", answerRange],
+    ["one of another version", "refused-version-1.egmap", "This map needs another viewer", "format 1.0", answerRange],
+    ["a server that sends all", "full.egmap", "The server sent the whole file", "range requests", (_, response, map) => void response.writeHead(200).end(map)],
+    ["one that has it not", "full.egmap", "The map could not be loaded", "status 404", (_, response) => void response.writeHead(404).end()],
+  ] as [string, string, string, string, typeof server.answer][]) {
     server.answer = answer;
     await page.goto(`${server.url}/viewer.html?map=maps/${map}`);
-    await alert(page, notice);
+    await expect(page.getByRole("alert").locator(".title"), what).toHaveText(title);
+    await expect(page.getByRole("alert").locator(".text"), what).toContainText(text);
+    await expect(page.locator("button"), "a link has no other file").toHaveCount(0);
   }
+  await page.goto(`${server.url}/viewer.html?map=${encodeURIComponent("http://[<b>x</b>")}`);
+  await alert(page, words.NO_LINK("http://[<b>x</b>"));
+  for (const address of ["viewer.html", "viewer.html?map="]) {
+    await page.goto(`${server.url}/${address}`);
+    await alert(page, words.NO_MAP);
+  }
+});
+
+test("after a file that is no map another one can be chosen, and the name of a file is never markup", async ({ page, server }) => {
   await page.goto(`${server.url}/viewer.html`);
-  await alert(page, words.NO_MAP);
+  const name = "<img src=x onerror=alert(1)><b>x.egmap";
+  for (let i = 0; i < 2; i++) {
+    await page.locator("input").setInputFiles({ name, mimeType: "", buffer: Buffer.from("no map".repeat(100)) });
+    await alert(page, words.NOT_A_MAP(name));
+  }
+  await expect(page.locator("img, b")).toHaveCount(0);
+  await expect(page.getByRole("button")).toHaveText(words.CHOOSE);
+  await page.locator("input").setInputFiles(fileURLToPath(new URL("../out/maps/full.egmap", DIST)));
+  await expect(page.locator(".caption")).toHaveText("Distance is not a measurement · 47 nodes · 130 edges");
 });
 
 test("viewer.html shows a map from its address, and opened from a disk one that the user chooses", async ({ page, server }) => {

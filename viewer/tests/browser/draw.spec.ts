@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // What the renderer draws, by the colours at places that the test computes from the fixtures.
 
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { readdirSync } from "node:fs";
 import { ABOVE, type End, type Line } from "../../src/links/line.ts";
-import { scaleOf, toScreen } from "../../src/view/view.ts";
+import { scaleOf, toScreen, type Size } from "../../src/view/view.ts";
 import { withMadeTiles, type MadeTile } from "../made.ts";
-import { answerRange, mapBytes } from "../server.ts";
+import { answerRange, mapBytes, type Server } from "../server.ts";
 import { OUT } from "../unit/expected.ts";
-import { colours, drawn, isEmpty, moved } from "./map.ts";
+import { colours, drawn, isEmpty, moved, strips } from "./map.ts";
 import { test } from "./page.ts";
 import { said } from "./said.ts";
 
@@ -45,12 +45,6 @@ test("ink never adds up: at a crossing it is that of the stronger line, with its
   expect(inkOf(strong!, CANVAS)).toBeCloseTo(0.8, 2);
   expect(cross).toEqual(strong);
   expect(halo, "between the edge of the strong line, at 3 px, and 1.5 px further").toEqual(CANVAS);
-});
-
-/** The height of what stands above and below the map. */
-const strips = (viewer: Parameters<typeof drawn>[0]): Promise<number> => viewer.evaluate(() => {
-  const root = document.querySelector("div")!.shadowRoot!;
-  return root.querySelector(".map")!.clientHeight - root.querySelector(".stage")!.clientHeight;
 });
 
 test("a disc over a line lets a quarter of its ink through, and two a sixteenth; its outline none", async ({ viewer, server }) => {
@@ -148,6 +142,23 @@ test("a community keeps its outline; a subdivision has one while it is closed, o
   expect(closed).toBeGreaterThan(0.3);
 });
 
+test("what is seen on top is picked: a deeper disc over a line, and a line over a disc of its depth", async ({ viewer, server }) => {
+  const { one, five } = FULL;
+  // Across region 1 and out of it, where neither has a node or another region.
+  const y = five.y - 0.6 * five.r;
+  const [inside, outside] = [five.x + five.r * 1.4, 0.93];
+  for (const [depth, over] of [[0, false], [1, true]] as const) {
+    await drawn(viewer, server, "full", { lines: [line(end("node", 0.45, y, 0.001, 41), end("node", 0.97, y, 0.001, 42), { depth })] });
+    const camera = await moved(viewer, CAMERA);
+    const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
+    const at = (x: number): Promise<unknown> => viewer.evaluate((point) => window.map.at(...point), toScreen(camera, size, x, y));
+    expect(await at(outside), `depth ${depth}, beside region 1`).toMatchObject({ ends: [{ id: 41 }, { id: 42 }] });
+    if (over) expect(await at(inside), `depth ${depth}`).toMatchObject({ ends: [{ id: 41 }, { id: 42 }] });
+    else expect(await at(inside), `depth ${depth}`).toEqual({ kind: "region", id: 1 });
+  }
+  expect(outside).toBeGreaterThan(one.x + one.r);
+});
+
 test("lines between the depths change nothing of the discs", async ({ viewer, server }) => {
   const grid = Array.from({ length: 90 * 60 }, (_, i): [number, number] => [(i % 90) * 10, Math.floor(i / 90) * 10]);
   const unseen = [0, 1, 2].map((depth) => line(end("node", 0.1, 0.1), end("node", 0.9, 0.1), { width: 0, ink: 0, depth, first: 200 }));
@@ -161,10 +172,12 @@ test("lines between the depths change nothing of the discs", async ({ viewer, se
 });
 
 const node = (id: number, x: number, y: number, r: number, region = 1) => ({ id, region, x, y, r, degree: 1 });
-const region = (id: number, x: number, y: number, r: number, depth: number, nodes = 5, kind = 0) => ({ id, x, y, r, nodes, kind, depth });
+/** One of depth 2 is in region 1. */
+const region = (id: number, x: number, y: number, r: number, depth: number, nodes = 5, kind = 0) =>
+  ({ id, x, y, r, nodes, kind, depth, parent: depth === 1 ? 0 : 1 });
 
 /** Draws a map that has these tiles alone. */
-async function made(viewer: Parameters<typeof drawn>[0], server: Parameters<typeof drawn>[1], maxZoom: number, ...tiles: MadeTile[]) {
+async function made(viewer: Page, server: Server, maxZoom: number, ...tiles: MadeTile[]): Promise<Size> {
   const map = withMadeTiles(mapBytes("full.egmap"), maxZoom, ...tiles);
   server.answer = (request, response) => answerRange(request, response, map);
   await drawn(viewer, server, "full");

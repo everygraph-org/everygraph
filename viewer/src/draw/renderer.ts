@@ -26,7 +26,6 @@ export interface Frame {
   readonly size: Size;
   /** Pixels of the screen in one of CSS. */
   readonly ratio: number;
-  /** What the file has at its least zoom stays at every lesser one. */
   readonly colours: Colours;
   readonly pointer: Entity | null;
   /** The discs of regions and the lines at half the size. */
@@ -101,7 +100,10 @@ export class Renderer {
 
   draw(scene: Scene, frame: Frame): void {
     const gl = this.#gl;
-    const { size, ratio, colours, isCoarse, pointer } = frame;
+    const { size, colours, isCoarse, pointer } = frame;
+    // The buffers of a view larger than a texture have less than its pixels, and the page stretches them.
+    const most = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+    const ratio = Math.min(frame.ratio, most / Math.max(size.width, size.height));
     this.#load(scene);
     const [width, height] = [Math.round(size.width * ratio), Math.round(size.height * ratio)];
     if (gl.canvas.width !== width || gl.canvas.height !== height) Object.assign(gl.canvas, { width, height });
@@ -132,7 +134,12 @@ export class Renderer {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.enable(gl.BLEND);
     this.#discs("nodes", this.#seen.node, frame, ratio, 0, scene.nodes.count);
-    if (pointer !== null) this.#ringAround(scene, pointer, frame);
+    if (pointer !== null) this.#ringAround(scene, pointer, frame, ratio);
+  }
+
+  /** Gives the context back: a browser has a small number of them, and ends the oldest for one more. */
+  stop(): void {
+    this.#gl.getExtension("WEBGL_lose_context")?.loseContext();
   }
 
   /** What is seen on top at a point of the view. */
@@ -190,12 +197,12 @@ export class Renderer {
     for (const at of [3, 4]) gl.disableVertexAttribArray(at);
   }
 
-  #ringAround({ regions, nodes }: Scene, { kind, id }: Entity, frame: Frame): void {
+  #ringAround({ regions, nodes }: Scene, { kind, id }: Entity, frame: Frame, ratio: number): void {
     const gl = this.#gl;
     const discs = kind === "node" ? nodes : regions;
     const at = discs.id.indexOf(id);
     if (at < 0 || at >= discs.count) return;
-    this.#use(this.#ring, frame, frame.ratio);
+    this.#use(this.#ring, frame, ratio);
     gl.uniform3fv(this.#ring.at("u_disc"), discs.place.subarray(3 * at, 3 * at + 3));
     gl.uniform1i(this.#ring.at("u_isNode"), Number(kind === "node"));
     gl.uniform1i(this.#ring.at("u_isDashed"), discs.look[4 * at + 1]! & DASHED);

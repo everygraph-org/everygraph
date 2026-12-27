@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { scaleOf, toScreen } from "../../src/view/view.ts";
 import { drawn, moved } from "./map.ts";
 import { test } from "./page.ts";
-import { said, type Disc, type Region } from "./said.ts";
+import { said, type Disc, type Node, type Region } from "./said.ts";
 
 for (const name of ["full", "directed-pairs", "grid", "folded", "grouped"]) {
   test(`${name}: at rest a label is there or it is not, once, in its place, and on no other`, async ({ viewer, server }) => {
@@ -38,7 +38,7 @@ for (const name of ["full", "directed-pairs", "grid", "folded", "grouped"]) {
         expect(a.lines, `${at}: ${a.kind} ${a.id}`).toBe(lines);
         const tall = 14 * (a.kind === "node" ? 1 : lines + 1);
         expect(a.top, `${at}: ${a.kind} ${a.id}`)
-          .toBeCloseTo(a.kind === "node" ? cy + Math.min(r, 14) : labelTop <= last ? cy - r + 6 : cy - tall / 2, 2);
+          .toBeCloseTo(a.kind === "node" ? ((disc as Node).isOnBox ? cy - 7 : cy + Math.min(r, 14)) : labelTop <= last ? cy - r + 6 : cy - tall / 2, 2);
         expect(a.left + a.width / 2).toBeCloseTo(cx, 2);
         compared++;
       }
@@ -57,6 +57,26 @@ for (const name of ["full", "directed-pairs", "grid", "folded", "grouped"]) {
       for (const { kind, id } of labels) if (kind === "region") expect(map.regions.get(id)!.labelEnd, `${at}: region ${id}`).toBeGreaterThan(last);
     }
     expect(compared).toBeGreaterThan(20);
+  });
+}
+
+for (const name of ["full", "folded", "grouped"]) {
+  test(`${name}: in a small element, which has the whole map before zoom 0, no label lies on another`, async ({ viewer, server }) => {
+    for (const [width, height] of [[320, 240], [260, 220], [200, 160]] as const) {
+      await drawn(viewer, server, name, { width, height });
+      const { zoom, labels } = await viewer.evaluate(() => ({ zoom: window.map.home.zoom, labels: window.map.shown.labels }));
+      if (width < 300) expect(zoom).toBeLessThan(0);
+      expect(labels.length).toBeGreaterThan(0);
+      for (const [i, a] of labels.entries()) {
+        for (const b of labels.slice(0, i)) {
+          const [across, down] = [Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left),
+            Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top)];
+          expect(Math.min(across, down), `${width}: ${a.label.kind} ${a.label.id} and ${b.label.kind} ${b.label.id}`).toBeLessThanOrEqual(0.5);
+        }
+      }
+      // The first in the order of the writer has its label: the largest region of the least depth.
+      expect(labels[0]!.label.id).toBe(1);
+    }
   });
 }
 

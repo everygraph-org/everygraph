@@ -11,6 +11,9 @@ type F32 = Float32Array<ArrayBuffer>;
 
 /** In the place of a zoom, or of a quarter of one, from which something shows: none. */
 export const NEVER = 255;
+/** Of a node's `zOn`: the bits of its quarter, which are all set for none, and the one beside them. */
+export const QUARTER_BITS = 127;
+export const ON_BOX = 128;
 /** The quarter of the closest view of the deepest map: four zooms past the last tiles (§ 3.1). */
 const LAST_QUARTER = 4 * (MAX_ZOOM + 4);
 /** The last colour, grey (§ 3.2). */
@@ -45,7 +48,10 @@ export interface Nodes extends Discs {
   readonly degree: U64;
   readonly colour: U8;
   readonly zmin: U8;
-  /** The quarter of a zoom from which its name is there, or `NEVER`. */
+  /**
+   * In `QUARTER_BITS` the quarter of a zoom from which its name is there. With `ON_BOX` it is
+   * the first main node of its region: its name stands on a filled box, over the node.
+   */
   readonly zOn: U8;
 }
 
@@ -69,6 +75,18 @@ export interface Tile {
   readonly nodes: Nodes;
   readonly lines: Lines;
   readonly strings: readonly string[];
+}
+
+/** What a tile takes beside its columns, about: the least, and for each string. */
+const TILE_BYTES = 1024;
+const STRING_BYTES = 32;
+
+/** About how much memory a tile holds. None is free, so that a number of bytes is one of tiles too. */
+export function bytesOf({ regions, nodes, lines, strings }: Tile): number {
+  // The columns are views of one payload; a block that is not there has none of it.
+  const buffers = new Set([regions.id, nodes.id, lines.region].map(({ buffer }) => buffer));
+  return [...buffers].reduce((sum, { byteLength }) => sum + byteLength, TILE_BYTES) +
+    strings.reduce((sum, { length }) => sum + 2 * length + STRING_BYTES, 0);
 }
 
 const HEADER_BYTES = 24;
@@ -270,7 +288,9 @@ function checkNodes({ z, x, y, nodes, strings }: Tile): void {
     need(region[i]! >= 1, `${what}: region is 0`);
     need(colour[i]! <= GREY, `${what}: colour out of range`);
     need(zmin[i]! <= z, `${what}: zmin above the tile's zoom`);
-    need(isQuarter(zOn[i]!, zmin[i]!), `${what}: its name is on before it is drawn, or past the closest view`);
+    const quarter = zOn[i]! & QUARTER_BITS;
+    need(quarter === QUARTER_BITS || isQuarter(quarter, zmin[i]!),
+      `${what}: its name is on before it is drawn, or past the closest view`);
     need(name[i]! < strings.length, `${what}: name is not a string of the tile`);
     need(utf8Length(strings[name[i]!]!) <= 128, `${what}: a name of more than 128 bytes`);
     const { meets, covers } = disc(nodes, i, z, x, y, what);

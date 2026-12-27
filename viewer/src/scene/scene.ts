@@ -4,17 +4,19 @@
 // and the GPU does the rest.
 
 import type { Metadata } from "../format/metadata.ts";
-import { NEVER, type Tile } from "../format/tile.ts";
+import { NEVER, ON_BOX, QUARTER_BITS, type Tile } from "../format/tile.ts";
 import { ABOVE, type End, type Line } from "../links/line.ts";
 import { quarterOfSize, type Disc, type Entity } from "../view/view.ts";
 import { written } from "../words.ts";
-import { Tree } from "./tree.ts";
 
 /** The figures of a map that its drawing needs. */
 export interface MapFigures {
   readonly nodes: number;
-  readonly metadata: Pick<Metadata, "zoom" | "source">;
+  readonly metadata: Pick<Metadata, "zoom">;
 }
+
+/** The parent of a region, which has a lower id, or 0 for none; undefined while it is not known. */
+export type ParentOf = (id: number) => number | undefined;
 
 /** Looks of a region's disc. */
 export const DASHED = 1;
@@ -61,6 +63,8 @@ export interface Label extends Entity, Disc {
   readonly off: number;
   /** Up to this zoom its disc is hatched. */
   readonly hatched: number;
+  /** A node's name on a filled box at the centre of its disc, not below it. */
+  readonly isOnBox: boolean;
 }
 
 /** One draw call for each kind of thing: the discs of a depth, then the lines above them. */
@@ -98,27 +102,21 @@ interface Region extends Disc {
 interface Contents {
   from: number;
   holdsNodes: boolean;
-  /** Whether a node in it has an edge. */
+  /** Whether a node in it, at any depth, has an edge. */
   hasEdges: boolean;
 }
 
 /** @param mostNodes how many nodes are drawn at most: the first by zoom, degree and id. */
-export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly Line[], mostNodes: number): Scene {
+export function sceneOf(
+  tiles: readonly Tile[], map: MapFigures, parentOf: ParentOf, lines: readonly Line[], mostNodes: number,
+): Scene {
   // An entity has one record in every tile that holds it.
   const byZoom = tiles.toSorted((a, b) => a.z - b.z);
   const regions = joinRegions(byZoom);
-  // Only discs that are nested say by their places what is in what (§ 3.5).
-  const { layout } = map.metadata.source;
-  const tree = "kind" in layout && layout.kind === "nested-discs" ? new Tree(regions) : null;
-  const parents = tree?.parent ?? regions.map(() => -1);
   const nodes = joinNodes(byZoom);
-  const rowOf = new Map(regions.map(({ id }, i) => [id, i]));
-  const homes = nodes.map(({ tile: { nodes }, row }) => {
-    const [region, x, y] = [nodes.region[row]!, nodes.x[row]!, nodes.y[row]!];
-    // A region that covers every tile here is in none of them.
-    return rowOf.get(region) ?? tree?.around(x, y) ?? -1;
-  });
-  const contents = contentsOf(regions, parents, nodes, homes);
+  const innermost = innermostOf(regions.map(({ id }) => id), parentOf);
+  const homes = nodes.map(({ tile, row }) => innermost(tile.nodes.region[row]!));
+  const contents = contentsOf(regions, regions.map(({ id }) => innermost(parentOf(id) ?? 0)), nodes, homes);
 
   const discs = emptyDiscs(regions.length);
   const labels: Label[] = [];
@@ -143,6 +141,7 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly
     labels.push({
       kind: "region", id, x, y, r, lines, count: written(region.nodes), top: tile.regions.zTop[row]!,
       off: Math.min(quarterOfSize(r, map.metadata.zoom.label_off_px), 4 * end), hatched: isHatched ? open : 0,
+      isOnBox: false,
     });
   }
 
@@ -161,10 +160,11 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, lines: readonly
     dots.place.set([x, y, r], 3 * at);
     dots.zooms.set([zmin, NEVER, NEVER], 4 * at);
     dots.look.set([from.colour[row]!, 0, regions[home]?.depth ?? 1, 0], 4 * at);
-    if (at < mostNodes && on !== NEVER) {
+    const quarter = on & QUARTER_BITS;
+    if (at < mostNodes && quarter !== QUARTER_BITS) {
       labels.push({
-        kind: "node", id, x, y, r, lines: [{ text: short(tile.strings[from.name[row]!]!), on }], count: null,
-        top: NEVER, off: NEVER, hatched: 0,
+        kind: "node", id, x, y, r, lines: [{ text: short(tile.strings[from.name[row]!]!), on: quarter }], count: null,
+        top: NEVER, off: NEVER, hatched: 0, isOnBox: (on & ON_BOX) !== 0,
       });
     }
   }
@@ -194,7 +194,7 @@ const emptyDiscs = (count: number): Discs => ({
   look: new Uint8Array(4 * count),
 });
 
-/** Each region once, from the deepest tile that has it, by depth and then by id. */
+/** Each region once, from the deepest tile that has it, by id: so by depth too, and after what is around it (§ 3.2). */
 function joinRegions(byZoom: readonly Tile[]): Region[] {
   const found = new Map<number, Region>();
   for (const tile of byZoom) {
@@ -206,7 +206,26 @@ function joinRegions(byZoom: readonly Tile[]): Region[] {
       });
     }
   }
-  return [...found.values()].sort((a, b) => a.depth - b.depth || a.id - b.id);
+  return [...found.values()].sort((a, b) => a.id - b.id);
+}
+
+/**
+ * Says of the id of a region its place in the list, or that of the nearest region around it
+ * which is there, or −1: a tile lacks those that are never drawn, and most that cover it (§ 3.5).
+ */
+function innermostOf(ids: readonly number[], parentOf: ParentOf): (id: number) => number {
+  const places = new Map([[0, -1], ...ids.map((id, i) => [id, i] as const)]);
+  return (id) => {
+    const passed: number[] = [];
+    let place = places.get(id);
+    for (; place === undefined; place = places.get(id)) {
+      passed.push(id);
+      id = parentOf(id) ?? 0;
+    }
+    // No way is gone twice.
+    for (const one of passed) places.set(one, place);
+    return place;
+  };
 }
 
 function joinNodes(tiles: readonly Tile[]): { tile: Tile; row: number }[] {
@@ -219,20 +238,19 @@ function contentsOf(
   regions: readonly Region[], parents: readonly number[], nodes: readonly { tile: Tile; row: number }[],
   homes: readonly number[],
 ): Contents[] {
-  const all = regions.map((): Contents => ({ from: NEVER, holdsNodes: false, hasEdges: false }));
+  const all = regions.map(({ tile, row }): Contents => ({ from: tile.regions.zNodes[row]!, holdsNodes: false, hasEdges: false }));
   for (const [i, { tile, row }] of nodes.entries()) {
-    const zmin = tile.nodes.zmin[row]!;
     const home = all[homes[i]!];
-    if (home !== undefined) home.holdsNodes = true;
-    for (let at = homes[i]!; at >= 0; at = parents[at]!) {
-      const it = all[at]!;
-      it.from = Math.min(it.from, zmin);
-      it.hasEdges ||= tile.nodes.degree[row]! > 0n;
-    }
+    if (home === undefined) continue;
+    home.holdsNodes = true;
+    home.hasEdges ||= tile.nodes.degree[row]! > 0n;
   }
-  for (const [i, { zmin }] of regions.entries()) {
+  // From the last, so that each has all of its own before it is part of the one around it.
+  for (let i = regions.length - 1; i >= 0; i--) {
     const parent = all[parents[i]!];
-    if (parent !== undefined) parent.from = Math.min(parent.from, zmin);
+    if (parent === undefined) continue;
+    parent.from = Math.min(parent.from, regions[i]!.zmin);
+    parent.hasEdges ||= all[i]!.hasEdges;
   }
   return all;
 }

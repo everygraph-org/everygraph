@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// The colour of each part of the map on the screen, against the file and the tokens of the design.
+
+import { expect, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { scaleOf, toScreen, type Camera, type Size } from "../../src/view/view.ts";
+import { withMadeTiles, type MadeNode, type MadeRegion, type MadeTile } from "../made.ts";
+import { answerRange, mapBytes, type Server } from "../server.ts";
+import { colours, drawn, moved, seenColours, strips } from "./map.ts";
+import { test } from "./page.ts";
+
+type Rgb = readonly number[];
+const TOKENS = readFileSync(new URL("../../../design/system/tokens.css", import.meta.url), "utf8");
+/** The value of a token: the light theme has the first one of the file, and the dark one the second. */
+const token = (name: string, theme: "light" | "dark"): Rgb => {
+  const [light, dark] = [...TOKENS.matchAll(new RegExp(`${name}: (#[0-9a-f]{6})`, "g"))].map(([, hex]) => hex!);
+  return Buffer.from((theme === "light" ? light! : dark!).slice(1), "hex").toJSON().data;
+};
+/** The hue of each colour of a file: five, and the grey one. */
+const HUES = ["--d1", "--d2", "--d3", "--d4", "--d5", "--d10"];
+/** The part `a` of a colour over another. */
+const over = (colour: Rgb, ground: Rgb, a: number): Rgb => colour.map((c, i) => ground[i]! + a * (c - ground[i]!));
+const away = (a: Rgb, b: Rgb): number => Math.max(...a.map((c, i) => Math.abs(c - b[i]!)));
+
+const region = (id: number, x: number, y: number, r: number, more: Partial<MadeRegion> = {}): MadeRegion =>
+  ({ id, x, y, r, nodes: 5, kind: 0, depth: 1, ...more });
+const node = (id: number, region: number, x: number, y: number, more: Partial<MadeNode> = {}): MadeNode =>
+  ({ id, region, x, y, r: 0.02, degree: 1, ...more });
+
+/** In two corners, so that the whole map is the square, and a view may be at each zoom from 1.3 on. */
+const CORNERS = [region(24, 0.02, 0.02, 0.002), region(25, 0.98, 0.98, 0.002)];
+
+/** Draws a map that has these tiles alone, the first of zoom 0, and gives where its points are on the screen at a camera. */
+async function made(
+  viewer: Page, server: Server, theme: "light" | "dark", at: Camera, top: MadeTile, ...tiles: MadeTile[]
+): Promise<(x: number, y: number) => [number, number]> {
+  const map = withMadeTiles(mapBytes("full.egmap"), Math.max(0, ...tiles.map(({ at }) => at?.[0] ?? 0)),
+    { ...top, regions: [...top.regions ?? [], ...CORNERS] }, ...tiles);
+  server.answer = (request, response) => answerRange(request, response, map);
+  await drawn(viewer, server, "full", { theme });
+  const size: Size = { width: 900, height: 700 - await strips(viewer) };
+  const camera = await moved(viewer, at);
+  return (x, y) => toScreen(camera, size, x, y);
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`${theme}: a region and a node have the hue of the file, and a deeper one is nearer to the dark canvas`, async ({ viewer, server }) => {
+    const canvas = token("--map-bg", theme);
+    const places = HUES.map((_, i) => [0.2 + 0.3 * (i % 3), 0.3 + 0.4 * Math.floor(i / 3)] as const);
+    // Each region has a node of another colour than its own, which no writer gives it.
+    const regions = places.map(([x, y], i) => region(i + 1, x, y, 0.12, { colour: i }));
+    const nodes = places.map(([x, y], i) => node(i, i + 1, x, y, { colour: 5 - i }));
+    // And four regions, each in the one before it, with a node in the last. Their centre is that
+    // of the view, so with these radii each has its outline in the middle of a pixel.
+    const k = scaleOf(1.3);
+    const nest = [43.5, 34.5, 25.5, 16.5].map((r, i) => region(7 + i, 0.5, 0.5, r / k, { depth: i + 1, parent: i === 0 ? 0 : 6 + i }));
+    const at = await made(viewer, server, theme, { x: 0.5, y: 0.5, zoom: 1.3 },
+      { regions: [...regions, ...nest], nodes: [...nodes, node(9, 10, 0.5, 0.5, { r: 0.01 })] });
+    const seen = await colours(viewer, places.flatMap(([x, y]) => {
+      const [px, py] = at(x, y);
+      return [[px, py], [px - 0.12 * k, py]] as [number, number][];
+    }));
+    for (const [i, name] of HUES.entries()) {
+      expect(away(seen[2 * i + 1]!, token(name, theme)), `the outline of a region of colour ${i}`).toBeLessThan(3);
+      expect(away(seen[2 * i]!, token(HUES[5 - i]!, theme)), `a node of colour ${5 - i}`).toBeLessThan(3);
+    }
+    const [x, y] = at(0.5, 0.5);
+    const deep = await colours(viewer, [...nest.map(({ r }): [number, number] => [x - r * k, y]), [x, y]]);
+    const step = theme === "dark" ? 0.07 : 0;
+    for (const [i, depth] of [1, 2, 3, 4, 4].entries()) {
+      const want = over(canvas, token("--d1", theme), step * (depth - 1));
+      expect(away(deep[i]!, want), `depth ${depth}: ${deep[i]} for ${want}`).toBeLessThan(3);
+    }
+  });
+}
+
+test("a closed region has a tint of 12 %, one whose contents show 5 %, and there it is on the way between", async ({ viewer, server }) => {
+  const [canvas, hue] = [token("--map-bg", "dark"), token("--d1", "dark")];
+  // The node of the third shows from zoom 3 on, in a tile of that zoom.
+  const regions = [region(1, 0.3, 0.3, 0.05), region(2, 0.45, 0.3, 0.05), region(3, 0.3, 0.45, 0.05)];
+  const [near, late] = [node(1, 2, 0.45, 0.3, { r: 0.005 }), node(2, 3, 0.3, 0.45, { r: 0.005, zmin: 3 })];
+  const at = await made(viewer, server, "dark", { x: 0.37, y: 0.37, zoom: 2 }, { regions, nodes: [near] },
+    { at: [3, 2, 3], regions: [regions[2]!], nodes: [late] });
+  const tints = async (at: (x: number, y: number) => [number, number]): Promise<number[]> =>
+    (await colours(viewer, regions.map(({ x, y }) => at(x, y + 0.03)))).map((colour) =>
+      colour.reduce((sum, c, i) => sum + (c - canvas[i]!) / (hue[i]! - canvas[i]!), 0) / 3);
+  const is = async (which: number[], want: number[], at: (x: number, y: number) => [number, number]): Promise<void> => {
+    const seen = await tints(at);
+    for (const [i, one] of which.entries()) expect(Math.abs(seen[one]! - want[i]!), `region ${one + 1}: ${seen[one]}`).toBeLessThan(0.012);
+  };
+  await is([0, 1, 2], [0.12, 0.05, 0.12], at);
+  const size: Size = { width: 900, height: 700 - await strips(viewer) };
+  for (const [zoom, want] of [[2.75, 0.085], [3, 0.05]] as const) {
+    const camera = await moved(viewer, { x: 0.37, y: 0.37, zoom });
+    await is([2], [want], (x, y) => toScreen(camera, size, x, y));
+  }
+});
+
+/** How many pixels an outline has of its colour, across it on the left of a disc, from outside. */
+async function widthOf(viewer: Page, [x, y]: readonly [number, number], r: number, hue: Rgb): Promise<number> {
+  const edge = Math.floor(x - r);
+  const row = await colours(viewer, Array.from({ length: 11 }, (_, i): [number, number] => [edge - 5 + i, y]));
+  return row.reduce((sum, colour, i) => {
+    const ground = i <= 5 ? row[0]! : row.at(-1)!;
+    return sum + colour.reduce((part, c, k) => part + (c - ground[k]!) / (hue[k]! - ground[k]!), 0) / 3;
+  }, 0);
+}
+
+test("an outline has 2 px at the top, 1.5 px below, and 1 px around nodes, on an aggregate and on a small one", async ({ viewer, server }) => {
+  const canvas = token("--map-bg", "dark");
+  const below = { depth: 2, parent: 2 };
+  const regions = [
+    region(1, 0.25, 0.5, 0.1), region(2, 0.6, 0.5, 0.2), region(3, 0.5, 0.5, 0.07, below), region(4, 0.7, 0.5, 0.07, below),
+    region(5, 0.9, 0.5, 0.04, { kind: 2 }), region(6, 0.25, 0.75, 7 / scaleOf(2)),
+  ];
+  // The aggregate is open, so that no stripe is beside its outline.
+  const nodes = [node(1, 4, 0.7, 0.5), node(2, 5, 0.9, 0.5)];
+  const at = await made(viewer, server, "dark", { x: 0.55, y: 0.5, zoom: 2 }, { regions, nodes });
+  for (const [id, want] of [[1, 2], [2, 2], [3, 1.5], [4, 1], [5, 1], [6, 1]] as const) {
+    const { x, y, r, depth } = regions[id - 1]!;
+    const width = await widthOf(viewer, at(x, y), r * scaleOf(2), over(canvas, token("--d1", "dark"), 0.07 * (depth - 1)));
+    expect(Math.abs(width - want), `region ${id}: ${width} px`).toBeLessThan(0.2);
+  }
+});
+
+test("a region and a node come in over the half zoom before their first one", async ({ viewer, server }) => {
+  const canvas = token("--map-bg", "dark");
+  const [first, late] = [region(1, 0.5, 0.5, 0.45), region(2, 0.6, 0.6, 0.03, { colour: 1, zmin: 3, parent: 1, depth: 2 })];
+  const dot = node(1, 1, 0.7, 0.6, { colour: 2, zmin: 3 });
+  await made(viewer, server, "dark", { x: 0.6, y: 0.6, zoom: 2 }, { regions: [first] },
+    { at: [3, 4, 4], cover: 1, regions: [first, late] }, { at: [3, 5, 4], cover: 1, regions: [first, late], nodes: [dot] });
+  const size: Size = { width: 900, height: 700 - await strips(viewer) };
+  for (const [zoom, part] of [[2.5, 0], [2.75, 0.5], [3, 1]] as const) {
+    const camera = await moved(viewer, { x: 0.62, y: 0.6, zoom });
+    const [seen, ground] = await colours(viewer, [toScreen(camera, size, dot.x, dot.y), toScreen(camera, size, 0.66, 0.6)]);
+    expect(away(seen!, over(token("--d3", "dark"), ground!, part)), `the node at ${zoom}`).toBeLessThan(3);
+    const hue = over(canvas, token("--d2", "dark"), 0.07);
+    const width = await widthOf(viewer, toScreen(camera, size, late.x, late.y), late.r * scaleOf(zoom), hue);
+    expect(Math.abs(width - 1.5 * part), `the outline at ${zoom}: ${width} px`).toBeLessThan(0.2);
+  }
+});
+
+test("the name of a hatched region is on a plate without stripes, and that of another on its tint", async ({ viewer, server }) => {
+  const canvas = token("--map-bg", "dark");
+  const lines = [{ text: "WWWWWW", on: 0 }];
+  for (const [kind, isOnPlate] of [[0, false], [2, true], [7, true]] as const) {
+    await made(viewer, server, "dark", { x: 0.5, y: 0.5, zoom: 1 }, { regions: [region(1, 0.5, 0.5, 0.4, { kind, lines })] });
+    const { left, top, height } = await viewer.evaluate(() => window.map.shown.labels[0]!);
+    const beside = await seenColours(viewer, Array.from({ length: height - 8 }, (_, i): [number, number] => [left - 3, top + 4 + i]));
+    expect(beside.every((colour) => away(colour, canvas) === 0), `kind ${kind}`).toBe(isOnPlate);
+  }
+});
+
+test("the name of a first main node is on a box over its disc; the pointer reaches the nodes under it, and sees them", async ({ viewer, server }) => {
+  const canvas = token("--map-bg", "dark");
+  const k = scaleOf(2);
+  // The second node is under the end of the name of the first, 25 pixels from it.
+  const [main, under] = [node(1, 1, 0.5, 0.5, { name: "WWWWWW", zOn: 128 }), node(2, 1, 0.5 + 25 / k, 0.5, { r: 6 / k, colour: 1, name: "b", zOn: 127 })];
+  const at = await made(viewer, server, "dark", { x: 0.5, y: 0.5, zoom: 2 }, { regions: [region(1, 0.5, 0.5, 0.3)], nodes: [main, under] });
+  const [x, y] = at(main.x, main.y);
+  const { left, top, width, height } = await viewer.evaluate(() => window.map.shown.labels[0]!);
+  expect([left + width / 2, top + height / 2, height]).toEqual([expect.closeTo(x, 2), expect.closeTo(y, 2), 14]);
+  expect(width / 2, "the name goes past the second node").toBeGreaterThan(31);
+  // A corner of the box lies over the disc of the node itself.
+  const corner = [x, top + 0.5] as const;
+  const other = at(under.x, under.y);
+  const [box, covered] = await seenColours(viewer, [corner, [other[0], top + 0.5]]);
+  expect(away(box!, canvas)).toBeLessThan(3);
+  expect(away(covered!, canvas)).toBeLessThan(3);
+  const found = (x: number, y: number): Promise<unknown> => viewer.evaluate((point) => window.map.at(...point), [x, y] as const);
+  expect(await found(...other)).toEqual({ kind: "node", id: 2 });
+  expect(await found(left + 1, y), "the box, away from the discs").toEqual({ kind: "node", id: 1 });
+  await viewer.evaluate(() => window.map.set({ pointer: { kind: "node", id: 2 } }, "move"));
+  const [seen, still] = await seenColours(viewer, [other, corner]);
+  expect(away(seen!, token("--d2", "dark"))).toBeLessThan(3);
+  expect(away(still!, canvas), "the rest of the box stays").toBeLessThan(3);
+  // Its own node opens no hole in its name.
+  await viewer.evaluate(() => window.map.set({ pointer: { kind: "node", id: 1 } }, "move"));
+  expect(away((await seenColours(viewer, [corner]))[0]!, canvas)).toBeLessThan(3);
+});

@@ -96,12 +96,12 @@ function tileOf1000(z: number, x: number, y: number): Buffer {
 const PLACES: [z: number, x: number, y: number][] = [[0, 0, 0], [1, 0, 0], [1, 0, 1], [1, 1, 1]];
 const TILES = PLACES.map((place) => tileOf1000(...place));
 const CHUNKS = PLACES.map((_, i) => gzipSync(new Uint8Array(1024).fill(i)));
-// In room for three of the four. The index of the chunks
-// takes 32 bytes for each of them.
+// In room for three of the four. A tile with nothing in it counts 1,024 bytes, and the index
+// of the chunks 32 for each of them.
 for (const [what, bytes, cacheBytes, ask] of [
   ["tile", withTiles(mapBytes(MAP), Buffer.concat(TILES), ...TILES.map(({ length }, i) =>
     [i, TILES.slice(0, i).reduce((sum, { length }) => sum + length, 0), length, 1] as const)),
-  3000 / 0.75, (map: Source, i: number) => map.tile(...PLACES[i]!)],
+  3 * 1024 / 0.75, (map: Source, i: number) => map.tile(...PLACES[i]!)],
   ["chunk", withArray(mapBytes("grouped.egmap"), "regions.name.bytes", 1024, 4096, CHUNKS),
     (3 * 1024 + 4 * 32) / 0.25, (map: Source, i: number) => map.values("regions.name.bytes", 1024 * i, 1024 * i + 1)],
 ] as const) {

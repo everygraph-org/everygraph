@@ -25,7 +25,6 @@ export const SOFTWARE =
 export const NO_WEBGL =
   "This map needs WebGL 2, and this browser cannot create it here. Graphics acceleration may be turned off, or the " +
   "browser runs without a display. Turn acceleration on in the browser settings, or open the map in another browser.";
-export const MAP_ROLE = "Map";
 export const CHOOSE = "Choose the map file";
 
 /** What stands in the place of a map: what happened, and what to do. */
@@ -39,9 +38,17 @@ export const FOLDER: Notice = {
   text: "A browser does not let it read the map beside it. Choose the map file.",
 };
 export const NO_MAP: Notice = { title: "No map is open", text: "This page draws a map file of Everygraph." };
-export const NOT_WHOLE = (name: string): Notice => ({
+export const OPENING: Notice = { title: "", text: "Loading the map…" };
+export const NOT_A_MAP = (name: string): Notice => ({
+  title: "This file is not a map", text: `${name} is not a map file of Everygraph. The name of such a file ends in .egmap.`,
+});
+export const CUT_SHORT = (name: string): Notice => ({
   title: "This file is not a complete map",
-  text: `It ends before its index: the copy or the upload was probably cut short. Copy ${name} again.`,
+  text: `${name} ends before the map does: the copy or the upload was probably cut short. Copy it again.`,
+});
+export const DAMAGED = (name: string, why: string): Notice => ({
+  title: "This map is damaged",
+  text: `${name} is a map file, and a part of it cannot be right (${why}). Copy it again, or build the map again.`,
 });
 export const OTHER_FORMAT = (found: string): Notice => ({
   title: "This map needs another viewer",
@@ -54,4 +61,14 @@ export const NO_RANGES: Notice = {
 };
 export const UNREACHABLE = (why: string): Notice => ({
   title: "The map could not be loaded", text: `The server did not give it: ${why}.`,
+});
+export const SILENT = (seconds: number): Notice => ({
+  title: "The map could not be loaded",
+  text: `The server did not send it within ${seconds} seconds. Load the page again, or try later.`,
+});
+export const NO_LINK = (link: string): Notice => ({
+  title: "This link does not lead to a map", text: `A browser cannot open “${link}”. Check the link.`,
+});
+export const FAILED = (why: string): Notice => ({
+  title: "Something in this page failed", text: `What failed: ${why}. The file may be fine. Load the page again.`,
 });

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // The labels, on a 2D canvas above the map: the places are the file's (docs/spec/egmap.md
-// § 3.4), so nothing is moved or left out here.
+// § 3.4), so nothing is moved here, and nothing left out from zoom 0 on.
 
 import type { Label } from "../scene/scene.ts";
-import { fade, NODE_PX, quarterOf, scaleOf, toScreen, zoomIn, type Camera, type Size } from "../view/view.ts";
+import {
+  fade, NODE_PX, quarterOf, scaleOf, toScreen, zoomIn, type Camera, type Disc, type Entity, type Size,
+} from "../view/view.ts";
 
 export interface LabelStyle {
   readonly canvas: string;
@@ -16,21 +18,31 @@ export interface LabelStyle {
   readonly figure: string;
 }
 
-/** Where a label is on the screen, and how much of it is there. */
-export interface LabelPlace {
-  readonly label: Label;
-  /** How many of its lines are there. */
-  readonly lines: number;
+interface Box {
   readonly left: number;
   readonly top: number;
   readonly width: number;
   readonly height: number;
+}
+
+/** Where a label is on the screen, and how much of it is there. */
+export interface LabelPlace extends Box {
+  readonly label: Label;
+  /** How many of its lines are there. */
+  readonly lines: number;
   readonly part: number;
 }
+
+/** What is under the pointer, as far as the labels lie over it. */
+export interface Under extends Entity, Disc {}
 
 const LINE_PX = 14;
 /** From the highest point of a region to its label. */
 const TOP_PX = 6;
+/** Around the text on a box, across and down. */
+const [BOX_X, BOX_Y] = [4, 1];
+/** From the edge of a node to the outer one of the ring around it. */
+const RING_PX = 3;
 
 /** Whether a text is a number, an address or the like. The writer gave these their room (§ 3.4). */
 const isFigure = (text: string): boolean => /[0-9]/.test(text) && !text.includes(" ");
@@ -47,12 +59,15 @@ function widthOf(on: CanvasRenderingContext2D, font: string, text: string): numb
   return width;
 }
 
+const overlap = (a: Box, b: Box): boolean =>
+  a.left < b.left + b.width && b.left < a.left + a.width && a.top < b.top + b.height && b.top < a.top + a.height;
+
 /** Forgets the widths that were measured before a font was there. */
 export const forgetWidths = (): void => widths.clear();
 
 /** How a label is written: with so many lines, in one of its two places. */
 interface Form {
-  label: Label;
+  readonly label: Label;
   readonly lines: number;
   readonly isTop: boolean;
   /** How much of it is there. */
@@ -81,7 +96,7 @@ export class Labels {
   /** Draws those in the view at a time, and says where they are. A change takes `ms`. */
   draw(
     labels: readonly Label[], style: LabelStyle, now: number, ms: number,
-    { camera, size, ratio }: { camera: Camera; size: Size; ratio: number },
+    { camera, size, ratio }: { camera: Camera; size: Size; ratio: number }, under: Under | null,
   ): LabelPlace[] {
     const on = this.#on;
     const [width, height] = [Math.round(size.width * ratio), Math.round(size.height * ratio)];
@@ -94,30 +109,33 @@ export class Labels {
       textRendering: "geometricPrecision",
     });
 
-    const zoom = zoomIn(camera);
+    const [k, zoom] = [scaleOf(camera.zoom), zoomIn(camera)];
     this.#change(labels, quarterOf(zoom), now, ms);
     const drawn: LabelPlace[] = [];
     for (const { label, lines, isTop, part } of this.#forms.values()) {
       if (part === 0) continue;
-      const { kind, count } = label;
+      const { kind, count, isOnBox } = label;
       const [x, y] = toScreen(camera, size, label.x, label.y);
-      const r = label.r * scaleOf(camera.zoom);
+      const r = label.r * k;
       const isNode = kind === "node";
       const [font, colour] = isNode ? [style.node, style.soft] : [style.name, style.ink];
       const rows = label.lines.slice(0, lines).map(({ text }) => ({ text, font: isFigure(text) ? style.figure : font, colour }));
       if (count !== null) rows.push({ text: count, font: style.figure, colour: style.soft });
       const tall = rows.length * LINE_PX;
-      const top = isNode ? y + Math.min(r, NODE_PX) : isTop ? y - r + TOP_PX : y - tall / 2;
+      const top = isTop ? y - r + TOP_PX : isNode && !isOnBox ? y + Math.min(r, NODE_PX) : y - tall / 2;
       if (top > size.height || top + tall < 0) continue;
       const wide = Math.max(...rows.map(({ font, text }) => widthOf(on, font, text)));
       if (x + wide / 2 < 0 || x - wide / 2 > size.width) continue;
-      const plate = label.hatched > 0 ? 1 - fade(zoom, label.hatched) : 0;
-      if (plate > 0) {
-        on.globalAlpha = plate * part;
+      const place = { left: x - wide / 2, top, width: wide, height: tall };
+      // The places of the file have room from zoom 0 on, and a small element has its whole map before it.
+      if (camera.zoom < 0 && drawn.some((other) => overlap(place, other))) continue;
+      const box = isOnBox ? 1 : label.hatched > 0 ? 1 - fade(zoom, label.hatched) : 0;
+      const around = new Path2D();
+      around.roundRect(place.left - BOX_X, top - BOX_Y, wide + 2 * BOX_X, tall + 2 * BOX_Y, 3);
+      if (box > 0) {
+        on.globalAlpha = box * part;
         on.fillStyle = style.canvas;
-        on.beginPath();
-        on.roundRect(x - wide / 2 - 4, top - 1, wide + 8, tall + 2, 3);
-        on.fill();
+        on.fill(around);
       }
       on.globalAlpha = part;
       on.lineWidth = 3;
@@ -129,7 +147,18 @@ export class Labels {
         on.fillStyle = colour;
         on.fillText(text, x, at);
       }
-      drawn.push({ label, lines, left: x - wide / 2, top, width: wide, height: tall, part });
+      if (isOnBox && under?.kind === "node" && under.id !== label.id) {
+        // The node under the pointer is seen above the box, with its ring: there the box has a hole.
+        on.save();
+        on.clip(around);
+        on.globalAlpha = 1;
+        on.globalCompositeOperation = "destination-out";
+        on.beginPath();
+        on.arc(...toScreen(camera, size, under.x, under.y), Math.min(under.r * k, NODE_PX) + RING_PX, 0, 2 * Math.PI);
+        on.fill();
+        on.restore();
+      }
+      drawn.push({ label, lines, ...place, part });
     }
     on.globalAlpha = 1;
     return drawn;
@@ -147,9 +176,10 @@ export class Labels {
         if (lines === 0) continue;
         const isTop = label.top <= quarter;
         const name = `${label.kind} ${label.id} ${lines} ${isTop}`;
-        const form = this.#forms.get(name);
-        if (form === undefined) this.#forms.set(name, { label, lines, isTop, part: 0, isGoing: false });
-        else Object.assign(form, { label, isGoing: false });
+        const part = this.#forms.get(name)?.part ?? 0;
+        // In the order of the labels, whatever was there before.
+        this.#forms.delete(name);
+        this.#forms.set(name, { label, lines, isTop, part, isGoing: false });
       }
     }
     this.isMoving = false;

@@ -13,7 +13,7 @@ import {
 import { parseJson } from "../format/json.ts";
 import { checkArrays, undescribed } from "../format/known.ts";
 import { readMetadata } from "../format/metadata.ts";
-import { checkTile, readTile, type Tile } from "../format/tile.ts";
+import { bytesOf, checkTile, readTile, type Tile } from "../format/tile.ts";
 import { LocalFile, RemoteFile, type FileBytes } from "./bytes.ts";
 import { Cache } from "./cache.ts";
 import { Shared } from "./shared.ts";
@@ -95,7 +95,7 @@ class StaticMap implements Source {
   readonly #file: FileBytes;
   readonly #header: Header;
   readonly #root: Place;
-  readonly #tiles: Cache<{ readonly tile: Tile; readonly bytes: number }>;
+  readonly #tiles: Cache<Tile>;
   readonly #cache: Cache<Kept>;
 
   constructor(file: FileBytes, header: Header, root: Place, about: About, cacheBytes: number) {
@@ -103,7 +103,7 @@ class StaticMap implements Source {
     this.#file = file;
     this.#header = header;
     this.#root = root;
-    this.#tiles = new Cache(cacheBytes * 0.75, ({ bytes }) => bytes);
+    this.#tiles = new Cache(cacheBytes * 0.75, bytesOf);
     this.#cache = new Cache(cacheBytes * 0.25, sizeOf);
   }
 
@@ -119,17 +119,16 @@ class StaticMap implements Source {
     if (found === null) return null;
     const what = `tile ${z}/${x}/${y}`;
     const span = found.tile;
-    const { tile } = await this.#tiles.get(what, async (stop) => {
+    return this.#tiles.get(what, async (stop) => {
       const payload = await this.#item(this.#header.tiles, span, what, stop);
       try {
         const tile = readTile(payload);
         checkTile(tile, z, x, y, this.about);
-        return { tile, bytes: payload.length };
+        return tile;
       } catch (e) {
         throw e instanceof EgmapError && !(e instanceof VersionError) ? new EgmapError(`${what}: ${e.message}`) : e;
       }
     }, signal);
-    return tile;
   }
 
   async values(name: string, from: number, to: number, signal?: AbortSignal): Promise<Values> {

@@ -32,7 +32,10 @@
   grid-area: 1 / 1 / -1 / -1; place-self: center; display: grid; justify-items: center; gap: var(--space-3);
   padding: var(--space-5); text-align: center;
 }
-.state p { margin: 0; max-width: 46ch; }
+/* Of a map that is there at once nothing says that it loads. */
+.state[role="status"] { color: var(--ink-2); animation: later 1ms 400ms both; }
+@keyframes later { from { visibility: hidden; } }
+.state p { margin: 0; max-width: 46ch; overflow-wrap: anywhere; }
 .state .title { font-size: var(--text-lg); line-height: var(--lh-lg); font-weight: var(--weight-semibold); }
 .state button {
   height: var(--control-md); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); cursor: pointer;

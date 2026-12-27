@@ -3,6 +3,7 @@
 // map has is a rule apart: the core takes one, and knows none.
 
 import type { Tile } from "../format/tile.ts";
+import type { Source } from "../source/source.ts";
 
 export interface End {
   readonly kind: "region" | "node";
@@ -31,5 +32,16 @@ export interface Line {
   readonly last: number;
 }
 
-/** The lines of what is loaded, those of one depth together from the weak to the strong. */
-export type LineRule = (tiles: readonly Tile[]) => readonly Line[];
+/** The lines of one map. A tile has none, so what they come from is read from the map's arrays, and is there later. */
+export interface LineLayer {
+  /** Those of these tiles, as far as they are known now: those of one depth together, from the weak to the strong. */
+  of(tiles: readonly Tile[]): readonly Line[];
+  /** Whether nothing more comes for the tiles that it was asked for last. */
+  readonly isSettled: boolean;
+  /** Why something will not come. */
+  readonly failure: unknown;
+  stop(): void;
+}
+
+/** Starts the lines of a map; `changed` is to be called when others are known, or none will come. */
+export type LineRule = (source: Source, changed: () => void) => LineLayer;

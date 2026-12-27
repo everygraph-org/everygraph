@@ -7,8 +7,9 @@ import { sayInstead, show } from "./show.ts";
 const place = document.body;
 const from = new URLSearchParams(location.search).get("map");
 const isFolder = location.protocol === "file:";
-if (from === null || isFolder) {
-  sayInstead(place, isFolder ? FOLDER : NO_MAP, { choose: (file) => void show(place, file) });
+if (!from || isFolder) {
+  const choose = (file: File): void => void show(place, file, { choose });
+  sayInstead(place, isFolder ? FOLDER : NO_MAP, { choose });
 } else {
   void show(place, from);
 }

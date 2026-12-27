@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // The PMTiles container: its header, its directories and the ids of tiles (§ 2.1, § 2.3).
 
-import { needTableFormat } from "./arrays.ts";
-import { hasMagic, need, refuse, u64, viewOf, type Span } from "./bytes.ts";
+import { needTableFormat, needTableMagic } from "./arrays.ts";
+import { hasMagic, need, needInFile, refuse, u64, viewOf, type Span } from "./bytes.ts";
 
 /** The first request holds the header, the root directory and the section table. */
 export const HEAD_BYTES = 16384;
 const HEADER_BYTES = 127;
+const MAGIC = "PMTiles";
 export const MAX_ZOOM = 16;
 
 /** The first number that no tile id is. */
@@ -31,9 +32,9 @@ export interface Header {
 }
 
 export function readHeader(first: Uint8Array, size: number): Header {
-  need(first.length >= HEADER_BYTES, "no PMTiles header: the file is shorter");
-  need(hasMagic(first, 0, "PMTiles"), "no PMTiles header");
-  need(first[7] === 3, "a PMTiles version other than 3");
+  need(hasMagic(first, 0, MAGIC.slice(0, first.length)), "no PMTiles header", "no-map");
+  need(first.length >= HEADER_BYTES, "no PMTiles header: the file is shorter", "cut");
+  need(first[7] === 3, "a PMTiles version other than 3", "no-map");
   const view = viewOf(first);
   needTableFormat(first, HEADER_BYTES + u64(view, 16));
   const span = (at: number): Span => ({ offset: u64(view, at), length: u64(view, at + 8) });
@@ -46,7 +47,9 @@ export function readHeader(first: Uint8Array, size: number): Header {
   need(root.offset === HEADER_BYTES, `header: the root directory must start at ${HEADER_BYTES}`);
   need(root.length >= 1 && root.offset + root.length <= HEAD_BYTES,
     `header: the root directory must end at or before byte ${HEAD_BYTES}`);
-  need(root.offset + root.length <= size, "the root directory lies outside the file");
+  needInFile(root, size, "the root directory");
+  // A container of other tiles breaks many of the rules below, and is no damaged map.
+  needTableMagic(first, HEADER_BYTES + root.length);
   need(header.metadata.length >= 1, "header: no metadata");
   const counts = [72, 80, 88].map((at) => view.getBigUint64(at, true));
   need(counts.every((n) => n === counts[0]), "header: the counts of tiles, entries and contents differ");
@@ -56,9 +59,9 @@ export function readHeader(first: Uint8Array, size: number): Header {
   need(byte(99) === 0, "header: tile type is not 0");
   need(byte(100) === 0 && header.maxZoom <= MAX_ZOOM,
     `header: zooms ${byte(100)} to ${header.maxZoom}, not from 0 to at most ${MAX_ZOOM}`);
-  for (const [what, { offset, length }] of [
-    ["metadata", header.metadata], ["leaf directories", header.leaves], ["tile data", header.tiles],
-  ] as const) need(offset + length <= size, `${what} lies outside the file`);
+  needInFile(header.metadata, size, "metadata");
+  needInFile(header.leaves, size, "leaf directories");
+  needInFile(header.tiles, size, "tile data");
   return header;
 }
 

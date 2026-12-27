@@ -2,7 +2,8 @@
 // The tiles that a view needs: which they are, asked for, left again, and what stands in for
 // one that is not there yet.
 
-import type { Tile } from "../format/tile.ts";
+import { bytesOf, type Tile } from "../format/tile.ts";
+import { Shared } from "../source/shared.ts";
 import type { Source } from "../source/source.ts";
 import { toMap, type Camera, type Size } from "../view/view.ts";
 
@@ -43,24 +44,26 @@ interface Asked {
 
 const isDone = ({ tile, failure }: Asked): boolean => tile !== undefined || failure !== undefined;
 const nameOf = (place: Place): string => place.join("/");
-/** The columns of a tile are views of one buffer; a block that is not there has none of it. */
-const bytesOf = ({ regions, nodes }: Tile): number => Math.max(regions.id.buffer.byteLength, nodes.id.buffer.byteLength);
 
 export class Loader {
   readonly #source: Source;
+  readonly #top: Tile;
   readonly #keepBytes: number;
   readonly #changed: () => void;
   /** The tiles of the view, by name. */
   #wanted = new Map<string, Asked>();
+  /** Those who wait for one tile share it: an answer of the source is a copy of its own. */
+  readonly #reading = new Map<string, Shared<Tile | null>>();
   /** Tiles that were read, the one used longest ago first: they stand in for those below them. */
   readonly #kept = new Map<string, Tile>();
   #keptBytes = 0;
   /** What was drawn before this view: it stays until the view is whole. */
   #before: readonly Tile[] = [];
 
-  /** `changed` is called when `held` is another one. */
-  constructor(source: Source, keepBytes: number, changed: () => void) {
+  /** `top` is the tile of zoom 0, above every other. `changed` is called when `held` is another one. */
+  constructor(source: Source, top: Tile, keepBytes: number, changed: () => void) {
     this.#source = source;
+    this.#top = top;
     this.#keepBytes = keepBytes;
     this.#changed = changed;
   }
@@ -77,7 +80,7 @@ export class Loader {
     // Through many views of which none gets whole, no more is held than what is kept.
     this.#before = this.held.tiles.filter((tile) => this.#kept.get(nameOf([tile.z, tile.x, tile.y])) === tile);
     this.#wanted = wanted;
-    // The new ones first, so that a request which they share with one that is left goes on.
+    // The new ones first, so that a tile which they share with one that is left is still read.
     for (const [name, asked] of wanted) if (old.get(name) !== asked) void this.#load(asked);
     for (const [name, asked] of old) if (wanted.get(name) !== asked) asked.stop.abort();
     this.#tell();
@@ -86,10 +89,7 @@ export class Loader {
   get held(): Held {
     const asked = [...this.#wanted.values()];
     const tiles = new Set(this.#before);
-    for (const { place, tile } of asked) {
-      const shown = tile ?? this.#above(place);
-      if (shown !== undefined) tiles.add(shown);
-    }
+    for (const { place, tile } of asked) tiles.add(tile ?? this.#above(place));
     return { tiles: [...tiles], isSettled: asked.every(isDone), failure: asked.find(({ failure }) => failure !== undefined)?.failure };
   }
 
@@ -113,40 +113,55 @@ export class Loader {
    * in it (docs/spec/egmap.md § 3.5).
    */
   async #nearest([z, x, y]: Place, signal: AbortSignal): Promise<Tile> {
-    for (let up = 0; up <= z; up++) {
+    for (let up = 0; up < z; up++) {
       const above: Place = [z - up, x >>> up, y >>> up];
-      const tile = this.#kept.get(nameOf(above)) ?? (await this.#source.tile(...above, signal));
+      const tile = this.#kept.get(nameOf(above)) ?? (await this.#read(above, signal));
       signal.throwIfAborted();
       if (tile !== null) return this.#keep(nameOf(above), tile);
     }
-    throw new Error("the map has no tile of zoom 0");
+    return this.#top;
   }
 
-  /** The nearest tile above one, of those that are kept. */
-  #above([z, x, y]: Place): Tile | undefined {
-    for (let up = 1; up <= z; up++) {
+  #read(place: Place, signal: AbortSignal): Promise<Tile | null> {
+    const name = nameOf(place);
+    let reading = this.#reading.get(name);
+    if (reading === undefined) {
+      reading = new Shared((stop) => this.#source.tile(...place, stop), () => this.#reading.delete(name));
+      this.#reading.set(name, reading);
+    }
+    return reading.join(signal);
+  }
+
+  /** The nearest tile above one, of those that are here. */
+  #above([z, x, y]: Place): Tile {
+    for (let up = 1; up < z; up++) {
       const name = nameOf([z - up, x >>> up, y >>> up]);
       const tile = this.#kept.get(name);
       if (tile !== undefined) return this.#keep(name, tile);
     }
-    return undefined;
+    return this.#top;
   }
 
+  /** Puts a tile last of those that will be dropped. */
   #keep(name: string, tile: Tile): Tile {
-    if (this.#kept.delete(name)) this.#keptBytes -= bytesOf(tile);
+    if (!this.#kept.delete(name)) this.#keptBytes += bytesOf(tile);
     this.#kept.set(name, tile);
-    this.#keptBytes += bytesOf(tile);
-    for (const [oldest, old] of this.#kept) {
-      if (this.#keptBytes <= this.#keepBytes) break;
-      // The top one is above every other, so something always stands in.
-      if (old.z === 0) continue;
-      this.#kept.delete(oldest);
-      this.#keptBytes -= bytesOf(old);
-    }
     return tile;
   }
 
+  /** Drops what was used longest ago, but none of the view's own: one that is dropped may be read again. */
+  #trim(): void {
+    const used = new Set([...this.#wanted.values()].map(({ tile }) => tile));
+    for (const [name, tile] of this.#kept) {
+      if (this.#keptBytes <= this.#keepBytes) break;
+      if (used.has(tile)) continue;
+      this.#kept.delete(name);
+      this.#keptBytes -= bytesOf(tile);
+    }
+  }
+
   #tell(): void {
+    this.#trim();
     if ([...this.#wanted.values()].every(isDone)) this.#before = [];
     this.#changed();
   }
