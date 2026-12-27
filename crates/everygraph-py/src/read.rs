@@ -21,7 +21,7 @@ use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Report, Sampl
 use everygraph_ingest::native::{
     self, Call, Held, Leftover, Output, ResumePoint, Spec, WriteError, Written,
 };
-use everygraph_ingest::text::{ColumnSelector, IdType, TextOptions};
+use everygraph_ingest::text::{IdType, TextOptions};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -115,10 +115,10 @@ impl Ask {
         Self {
             call,
             text: TextOptions {
-                source: source.map(ColumnSelector::from),
-                target: target.map(ColumnSelector::from),
-                weight: weight.map(ColumnSelector::from),
-                time: time.map(ColumnSelector::from),
+                source: source.map(str::to_owned),
+                target: target.map(str::to_owned),
+                weight: weight.map(str::to_owned),
+                time: time.map(str::to_owned),
                 ids: if ids == "string" {
                     IdType::String
                 } else {

@@ -25,7 +25,7 @@ use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Progress, Rep
 use everygraph_ingest::native::{
     self, Call, Held, Job, JobError, Leftover, ReadBack, Spec, StaleScratch, WriteError,
 };
-use everygraph_ingest::text::{ColumnSelector, IdType, TextOptions, TextReader};
+use everygraph_ingest::text::{IdType, TextOptions, TextReader};
 use everygraph_kernels::result::RunFacts;
 use serde_json::{Map, Value, json};
 
@@ -125,10 +125,10 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let started = Instant::now();
     let started_at = everygraph_io::now_ns();
     let options = TextOptions {
-        source: args.source.as_deref().map(ColumnSelector::from),
-        target: args.target.as_deref().map(ColumnSelector::from),
-        weight: args.weight.as_deref().map(ColumnSelector::from),
-        time: args.time.as_deref().map(ColumnSelector::from),
+        source: args.source.clone(),
+        target: args.target.clone(),
+        weight: args.weight.clone(),
+        time: args.time.clone(),
         ids: args.ids,
         ..TextOptions::default()
     };

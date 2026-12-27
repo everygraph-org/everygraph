@@ -13,7 +13,7 @@ use everygraph_ingest::build::BuildError;
 use everygraph_ingest::graph::OpenError;
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_ingest::native::WriteError;
-use everygraph_ingest::text::TextError;
+use everygraph_ingest::text::{Format, TextError};
 use everygraph_kernels::edge_map::Error as KernelError;
 use pyo3::exceptions::{PyException, PyOSError};
 use pyo3::prelude::*;
@@ -221,12 +221,12 @@ pub(crate) fn text(input: &Path, budget_bytes: u64, e: TextError) -> Fail {
                 .count("zero_identifiers", summary.leading_zeros.identifiers)
                 .into()
         }
-        TextError::MatrixMarket => Failure::new("InvalidInput")
+        TextError::Format(Format::MatrixMarket) => Failure::new("InvalidInput")
             .text("kind", "matrix market")
             .text("file", file)
             .text("reason", &e)
             .into(),
-        TextError::TwoKinds => Failure::new("InvalidInput")
+        TextError::Format(Format::TwoKinds) => Failure::new("InvalidInput")
             .text("kind", "two kinds")
             .text("file", file)
             .text("reason", &e)
@@ -245,10 +245,10 @@ pub(crate) fn text(input: &Path, budget_bytes: u64, e: TextError) -> Fail {
             .text("column", name)
             .text("reason", &e)
             .into(),
-        TextError::BeyondHeader { index, .. } => Failure::new("InvalidInput")
+        TextError::BeyondColumns { position, .. } => Failure::new("InvalidInput")
             .text("kind", "short header")
             .text("file", file)
-            .text("column", format!("column {}", index + 1))
+            .text("column", format!("column {position}"))
             .text("reason", &e)
             .into(),
         other => Failure::new("InvalidInput")

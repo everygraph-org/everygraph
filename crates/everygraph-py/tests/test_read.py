@@ -360,17 +360,15 @@ def test_a_parquet_file_is_not_read_as_text(tmp_path, validate):
 
 
 def test_a_file_with_no_header_has_no_named_column(tmp_path, validate):
-    # Naming a column does not make the first line of data a header; a position is
-    # refused the same way, not with a TypeError.
+    # Naming a column does not make the first line of data a header.
     path = tmp_path / "h.txt"
     path.write_text("1 2 5\n2 3 6\n3 1 7\n")
-    for column in ("w", 2):
-        with pytest.raises(eg.InvalidInput) as e:
-            eg.read(path, weight=column, progress=False)
-        text = " ".join(str(e.value).split())
-        assert f"it has no header, so there is no column named {column}." in text, text
-        assert "The header has" not in text and "add a header line" in text, text
-        validate(e.value.to_dict(), "urn:everygraph:schema:error:1")
+    with pytest.raises(eg.InvalidInput) as e:
+        eg.read(path, weight="w", progress=False)
+    text = " ".join(str(e.value).split())
+    assert "it has no header, so there is no column named w." in text, text
+    assert "The header has" not in text and "add a header line" in text, text
+    validate(e.value.to_dict(), "urn:everygraph:schema:error:1")
 
 
 def test_system_errors_keep_their_class(tmp_path, validate):

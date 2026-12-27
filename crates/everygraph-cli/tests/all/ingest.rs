@@ -1634,7 +1634,8 @@ fn a_graph_with_repeated_pairs_passes_the_deep_check() {
 #[test]
 fn weight_and_time_columns_are_stored() {
     let dir = dir("ingest", "columns");
-    let text = "from,to,amount,at\n1,2,0.5,2024-01-01T00:00:00Z\n2,3,1.5,10\n1,2,2.0,5\n";
+    let text =
+        "from,to,amount,at\n1,2,0.5,2024-01-01T00:00:00Z\n2,3,1.5,2024-01-02\n1,2,2.0,2023-12-31\n";
     std::fs::write(dir.join("edges.csv"), text).unwrap();
     let args = [
         "ingest",

@@ -216,6 +216,7 @@ impl BuildPlan {
                     "directed": graph.directed,
                     "directed_from": match site.directed_from {
                         DirectedFrom::Caller => "caller",
+                        DirectedFrom::Comment(_) => "comment",
                         DirectedFrom::ColumnNames => "column names",
                         DirectedFrom::Default => "default",
                     },

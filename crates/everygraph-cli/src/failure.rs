@@ -18,7 +18,7 @@ use everygraph_host::message::{
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
 use everygraph_ingest::build::BuildError;
-use everygraph_ingest::text::TextError;
+use everygraph_ingest::text::{Format, TextError};
 use everygraph_io::FileSource;
 use serde_json::Value;
 
@@ -300,10 +300,12 @@ pub(crate) fn text(input: &Path, limits: Limits, e: TextError) -> Failure {
             );
             Failure::of(message, INVALID)
         }
-        TextError::MatrixMarket => {
+        TextError::Format(Format::MatrixMarket) => {
             Failure::of(message::matrix_market(&file, &e.to_string()), INVALID)
         }
-        TextError::TwoKinds => Failure::of(message::two_kinds(&file, &e.to_string()), INVALID),
+        TextError::Format(Format::TwoKinds) => {
+            Failure::of(message::two_kinds(&file, &e.to_string()), INVALID)
+        }
         TextError::UnknownColumn {
             ref name,
             ref header,
@@ -316,8 +318,8 @@ pub(crate) fn text(input: &Path, limits: Limits, e: TextError) -> Failure {
             message::unknown_column(&file, &e.to_string(), name, None),
             INVALID,
         ),
-        TextError::BeyondHeader { index, .. } => {
-            let column = format!("column {}", index + 1);
+        TextError::BeyondColumns { position, .. } => {
+            let column = format!("column {position}");
             Failure::of(
                 message::short_header(&file, &e.to_string(), &column),
                 INVALID,
