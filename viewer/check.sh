@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# The checks of the viewer (docs/adr/0041-viewer-package.md).
+#
+#   viewer/check.sh           types, the borders between modules, unit tests, the build and
+#                             what is built, and the browser tests in Chromium
+#   viewer/check.sh firefox   the browser tests in Firefox, with a display from Xvfb
+#   viewer/check.sh install   only what the two need from the network, which each of them
+#                             does too: the development packages and the browsers
+#   viewer/check.sh xvfb      the path of the Xvfb that `firefox` starts; fails without one
+#
+# The browsers are in $PLAYWRIGHT_BROWSERS_PATH, by default playwright/ in
+# $EVERYGRAPH_SCRATCH, else viewer/.browsers/. Xvfb is that of the PATH, else the one of
+# Debian's package `xvfb`, unpacked beside the browsers without root:
+#
+#   cd "$PLAYWRIGHT_BROWSERS_PATH" && apt-get download xvfb && dpkg-deb -x xvfb_*.deb xvfb
+#
+# The maps are the fixtures of crates/everygraph-map, written by its example `egmap_sample`
+# to viewer/out/maps/. A failed browser test leaves its trace in viewer/out/browser/.
+set -euo pipefail
+cd "$(dirname "$0")"
+if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
+  export PLAYWRIGHT_BROWSERS_PATH=${EVERYGRAPH_SCRATCH:+$EVERYGRAPH_SCRATCH/playwright}
+  export PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$PWD/.browsers}
+fi
+
+xvfb() { command -v Xvfb || ls "$PLAYWRIGHT_BROWSERS_PATH/xvfb/usr/bin/Xvfb" 2>/dev/null; }
+
+install() {  # install BROWSER...
+  npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+  node_modules/.bin/playwright install --only-shell "$@"
+}
+
+maps() {
+  local target
+  rm -rf out/maps
+  mkdir -p out/maps
+  cargo build --locked -p everygraph-map --example egmap_sample
+  target=$(cargo metadata --no-deps --format-version 1 --locked |
+    node -p 'JSON.parse(fs.readFileSync(0, "utf8")).target_directory')
+  "$target/debug/examples/egmap_sample" fixtures "$PWD/out/maps"
+}
+
+case ${1:-} in
+  "")
+    install chromium
+    node_modules/.bin/tsc -p .
+    node scripts/check_borders.ts
+    maps
+    python3 -I tests/unit/expected.py ../tools/egmap.py out/maps >out/expected.jsonl
+    node --test "tests/unit/*.test.ts"
+    node scripts/build.ts
+    node_modules/.bin/playwright test --project=chromium
+    ;;
+  firefox)
+    display=$(xvfb) || { echo "no Xvfb: Firefox has WebGL only with a display" >&2; exit 1; }
+    install firefox
+    maps
+    node scripts/build.ts
+    # Xvfb takes a free display and writes its number; it listens on no network.
+    coproc XVFB { exec "$display" -displayfd 1 -screen 0 1280x1024x24 -nolisten tcp 2>out/xvfb.log; }
+    # shellcheck disable=SC2064  # the process of now
+    trap "kill $XVFB_PID" EXIT
+    read -r -t 60 number <&"${XVFB[0]}" || { cat out/xvfb.log >&2; exit 1; }
+    DISPLAY=:$number node_modules/.bin/playwright test --project=firefox
+    ;;
+  install) install chromium firefox ;;
+  xvfb) xvfb ;;
+  *) echo "usage: viewer/check.sh [firefox | install | xvfb]" >&2; exit 2 ;;
+esac
