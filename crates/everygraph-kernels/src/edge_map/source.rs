@@ -430,6 +430,7 @@ impl Raw<'static> {
                 });
                 return Err(bad_target(nodes.start, lists, n));
             }
+            par::advance(out.len() as u64);
             parts.push((nodes.start, Array::Owned(targets)));
         }
         Ok(Self {

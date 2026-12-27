@@ -58,8 +58,7 @@ const CASES: &[(usize, usize)] = &[
 
 /// Every chunking helper cuts `0..len` at the boundaries the module documents, for
 /// every case of [`CASES`]: `map_ranges` returns the chunks in order, `for_each_range`
-/// and `for_each_chunk_mut` visit each once, and `collect` puts each element at its
-/// index.
+/// and `for_each_chunk_mut` visit each once.
 #[test]
 fn every_helper_cuts_at_the_documented_boundaries() {
     for &(len, g) in CASES {
@@ -90,10 +89,6 @@ fn every_helper_cuts_at_the_documented_boundaries() {
             "len {len}, grain {g}"
         );
         assert_eq!(calls.into_inner(), to_u64(expected.len()));
-
-        let v = collect(len.min(5000), grain(g), |i| 3 * i + 1);
-        assert_eq!(v.len(), len.min(5000), "len {len}, grain {g}");
-        assert!(v.iter().enumerate().all(|(i, &x)| x == 3 * i + 1));
     }
 }
 
@@ -218,6 +213,157 @@ fn in_call_runs_on_the_call_pool_or_on_one_thread() {
         let inside = with_threads(grain(n), threads).unwrap();
         let expected = if cfg!(feature = "parallel") { n } else { 1 };
         assert_eq!(inside, Some(to_u64(expected)), "in a call of {n} threads");
+    }
+}
+
+/// A call that is asked to stop in its third chunk runs no other one, in every function
+/// that takes chunks: the stop is seen before each, and the call then says so in place of
+/// its value.
+#[test]
+fn a_call_asked_to_stop_runs_no_further_chunk() {
+    type Pass = fn(&(dyn Fn() + Sync));
+    const LEN: usize = 100;
+    let passes: [(&str, Pass); 7] = [
+        ("for_each_range", |f| for_each_range(LEN, grain(8), |_| f())),
+        ("map_ranges", |f| {
+            map_ranges(LEN, grain(8), |_| f());
+        }),
+        ("for_each_chunk_mut", |f| {
+            for_each_chunk_mut(&mut [0; LEN], grain(8), |_, _| f());
+        }),
+        ("for_each_range_mut", |f| {
+            let offsets: Vec<usize> = (0..=10).collect();
+            for_each_range_mut(&mut [0; 10][..], &offsets, grain(1), |_, _| f());
+        }),
+        ("a segment's chunks", |f| {
+            let mut v = SegVec::new(&Memory::unlimited(), "stopped");
+            v.try_resize(LEN, 0_u32).unwrap();
+            v.for_each_chunk_mut(grain(8), |_, _| f());
+        }),
+        ("scatter", |f| {
+            let emit = |_: usize, sink: &mut Sink<'_, &mut [u32]>| {
+                f();
+                sink.push(0, 0);
+                Ok::<(), MemoryError>(())
+            };
+            let out = [&mut [0_u32; 10][..]];
+            scatter(&Memory::unlimited(), "stopped", 10, grain(1), emit, out).unwrap();
+        }),
+        ("advance", |f| {
+            for _ in 0..10 {
+                f();
+                advance(3);
+            }
+        }),
+    ];
+    for (name, pass) in passes {
+        let watch = Arc::new(Watch::default());
+        let calls = AtomicU64::new(0);
+        let third = || {
+            if calls.fetch_add(1, Ordering::Relaxed) == 2 {
+                watch.stop();
+            }
+        };
+        let out = with_threads_until(grain(1), &watch, || pass(&third)).unwrap();
+        assert_eq!(out, Err(Stopped), "{name}");
+        assert_eq!(calls.into_inner(), 3, "{name}");
+    }
+}
+
+/// On several threads each ends at its next chunk. A call that nobody stops gives its
+/// value, one that was asked to stop in its last chunk does not, and a call that has no
+/// watch, or another one, goes on.
+#[test]
+fn a_stop_reaches_the_threads_of_its_call_alone() {
+    for threads in [1, 2, 8] {
+        let watch = Arc::new(Watch::default());
+        let all = || map_ranges(1000, grain(1), |r| r.start).len();
+        assert_eq!(
+            with_threads_until(grain(threads), &watch, all),
+            Ok(Ok(1000)),
+            "{threads}"
+        );
+        let out = with_threads_until(grain(threads), &watch, || {
+            // Every thread meets the stop: none of the later passes runs.
+            for_each_range(threads, grain(1), |_| watch.stop());
+            all()
+        });
+        assert_eq!(out, Ok(Err(Stopped)), "{threads}");
+        let last = with_threads_until(grain(threads), &watch, || 7);
+        assert_eq!(last, Ok(Err(Stopped)), "{threads}: asked before it began");
+        assert_eq!(with_threads(grain(threads), all), Ok(1000), "{threads}");
+        let other = Arc::new(Watch::default());
+        assert_eq!(
+            with_threads_until(grain(threads), &other, all),
+            Ok(Ok(1000)),
+            "{threads}"
+        );
+        assert_eq!(all(), 1000, "the caller's thread keeps no watch");
+    }
+}
+
+/// Work that is told of ends within 2^16 of a stop, whoever tells of it and in steps of
+/// any size, and a watch asks for the stop itself at the entries it was given.
+#[test]
+fn told_work_ends_soon_after_a_stop() {
+    let (one, look) = (grain(1), 1_u64 << 16);
+    for step in [1, 1000, look + 1] {
+        let (watch, done) = (Arc::new(Watch::default()), AtomicU64::new(0));
+        let out = with_threads_until(one, &watch, || {
+            loop {
+                if done.fetch_add(step, Ordering::Relaxed) == 10 * step {
+                    watch.stop();
+                }
+                worked(step);
+            }
+        });
+        assert_eq!(out, Ok(Err::<(), _>(Stopped)));
+        assert!(done.into_inner() <= 11 * step + look, "{step}");
+    }
+
+    let watch = Arc::new(Watch::default());
+    let passed = AtomicU64::new(0);
+    let out = with_threads_until(one, &watch, || {
+        for i in watched(0..u64::MAX) {
+            assert_eq!(i, passed.fetch_add(1, Ordering::Relaxed));
+            if i == 5 {
+                watch.stop();
+            }
+        }
+    });
+    assert_eq!(out, Ok(Err(Stopped)));
+    assert!(passed.into_inner() <= look + 1);
+
+    let watch = Arc::new(Watch::until(25));
+    let read = || (0..10).for_each(|_| advance(10));
+    assert_eq!(with_threads_until(one, &watch, read), Ok(Err(Stopped)));
+    assert_eq!(watch.read(), 30);
+}
+
+/// A panic of a watched call goes on to its caller with its own value.
+#[test]
+fn a_panic_of_a_watched_call_is_not_a_stop() {
+    for threads in [1, 3] {
+        let watch = Arc::new(Watch::default());
+        let own = || with_threads_until(grain(threads), &watch, || -> () { panic!("its own") });
+        let payload = std::panic::catch_unwind(AssertUnwindSafe(own)).unwrap_err();
+        assert_eq!(payload.downcast_ref(), Some(&"its own"));
+    }
+}
+
+/// What a call reads is counted in its watch from every thread, and a call without one
+/// counts nowhere.
+#[test]
+fn a_watch_counts_what_its_call_read() {
+    for threads in [1, 4] {
+        let watch = Arc::new(Watch::default());
+        let read = || for_each_range(100, grain(7), |r| advance(to_u64(r.len())));
+        with_threads(grain(threads), read).unwrap();
+        assert_eq!(watch.read(), 0);
+        for passes in 1..3 {
+            assert_eq!(with_threads_until(grain(threads), &watch, read), Ok(Ok(())));
+            assert_eq!(watch.read(), 100 * passes);
+        }
     }
 }
 

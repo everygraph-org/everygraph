@@ -268,7 +268,7 @@ def test_a_toy_operation_of_the_registry_becomes_a_method_with_no_code(small):
 NATIVE = {"NativeError", "Graph", "Table", "open", "operations", "process_budget", "read", "inspect",
           "machine_memory", "default_threads", "job_id",
           # The text of the renderer the command line shares.
-          "plan_text", "long", "phase_line", "stop_text", "error_text", "warning_text", "made_text", "counted", "size",
+          "plan_text", "long", "phase_line", "running", "redrawn", "stop_text", "error_text", "warning_text", "made_text", "counted", "size",
           "weighted_by",
           "duration", "parse_size", "message", "unkept",
           "budget_above_machine"}
@@ -324,9 +324,8 @@ def test_the_crate_has_no_code_per_operation():
 
 
 def test_every_phase_line_fits_80_columns(tmp_path, monkeypatch, capsys):
-    from everygraph import _graph, _progress
+    from everygraph import _progress
 
-    monkeypatch.setattr(_graph, "T_PLAN", 0)
     monkeypatch.setattr(_progress._native, "long", lambda _: True)
     for directed in (False, True):
         path = write_edges(tmp_path / f"w{directed}.csv", list(nx.barbell_graph(5, 2).edges()),

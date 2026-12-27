@@ -376,7 +376,8 @@ def test_kernel_events_follow_the_event_schema(small, validate):
     events = []
     pr = eg.read(path, progress=False).pagerank(progress=events.append)
     kinds = [(e["event"], e.get("state")) for e in events]
-    assert kinds == [("plan", None), ("phase", "running"), ("phase", "done"), ("result", None)]
+    # The phase begins, tells what it did, and ends (G-21).
+    assert kinds == [("plan", None), ("phase", "running"), ("phase", "running"), ("phase", "done"), ("result", None)]
     for event in events:
         validate(event, "urn:everygraph:schema:event:1")
     assert events[0]["plan"] == pr.meta["plan"]

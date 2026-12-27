@@ -40,11 +40,21 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 ## In flight
 
 - **The first lanes run** since the night of 27 December, each in the worktree that
-  `tools/start.sh --list` names: #719, #316, #632 (with #282 and #512), #69 and #71 (draft
-  pull request #1069: ADR 0041, which the coordinator has read, then the package, its checks
-  and the reader). At most 6 agents that compile, 4 while a job of the queue holds 24 GB or
-  more; no lane is added while less than 12 GB of memory are available, or while `some
-  avg300` of `/proc/pressure/cpu` stays above 25 %.
+  `tools/start.sh --list` names. At most 6 agents that compile, 4 while a job of the queue
+  holds 24 GB or more; no lane is added while less than 12 GB of memory are available, or
+  while `some avg300` of `/proc/pressure/cpu` stays above 25 %.
+  - #719, pull request #1073: reviewed, its fixes are in their check. It merges first: most
+    of what follows waits for its crates.
+  - #632 with #282 and #512, draft #1075: the reader is reviewed and corrected; the options,
+    the plan and the words come when #1073 has merged, on the same branch. A whole number in
+    a `FLOAT` column of times stays itself (the last comment of the pull request).
+  - #71: the viewer's package, checks and reader are merged (ADR 0041, #1069). Its author
+    brings the reader to the format 0.1 on the branch of #1074, then draws the map on
+    `71-the-map-is-drawn`.
+  - #69: the format, #1074, is approved and merges with that reader. The builder is a lane of
+    its own, `69-the-map-is-built-from-a-stored-layout`, on top of it; it stops and reports
+    what the rule of 9/10 hides (ADR 0043, decision 4) before it goes on.
+  - #316: its first part, in its own crate, with no pull request yet.
 - **`tier release` is green** on b3c67df38 (1,667 tests), after the repair of the mutants'
   build directory (#1067): the red tests of 26 December were the tool's. The
   seeded oracle is green too (af90ff49e).
@@ -131,16 +141,16 @@ less (#439).
 1. **The first themes,** on separate crates (`docs/ROADMAP.md`, "F2's lanes"): #719 (Ctrl-C
    in Python and the running line), #316 (the memory of communities; its part in `par.rs`
    when #719 has merged), #632 with #282 and #512 (a text file as it is written; its
-   options and words when #719 and #833 have merged or are in review), and #69 (the tiles of
-   the map, its arrays of the edges first); then #833 with #837, when #719 has merged. Each
+   options and words when #719 has merged), and #69 (the format of the map, then its
+   builder); then #833 with #837, when the words of #632 are in: they share the crates of the
+   surfaces. Each
    has its cause, its numbers, its design, its crates and its boxes in the issue.
 2. **After them, the rest of the list of #450,** with the speed themes in the same lanes
    (`docs/ROADMAP.md`, "The speed themes"): #1050 after #632 and before #33; #1038 with #838
    after #719; the tasks of `par.rs` (#316) after #719. Then #1021 with #1024, #33 with #1022
    and #1023, #874, #1025, #852; then #450.
-3. **The first visible map** beside it: #71, which compiles no Rust, waits for no lane and
-   starts with its ADR, which the coordinator reads before the code,
-   #1047 after #69 and #316, then #302 (after it #1059, one stored form of every result) and
+3. **The first visible map** beside it: #71 (the map is drawn), which compiles no
+   Rust and waits for no lane, #1047 after #69 and #316, then #302 (after it #1059, one stored form of every result) and
    #722, with the links at every zoom (#73).
 4. **The engine first** (the owner, 2026-12-26): right and inside the memory, then fast from
    common pieces, beside it the algorithms that people look for; then the official

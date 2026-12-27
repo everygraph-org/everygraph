@@ -1804,9 +1804,10 @@ error schema:
 | | `hierarchy` | levels (unit `levels`) | `6 zoom levels` |
 | | `layout` | regions (unit `regions`) | (empty) |
 | | `tiles` | tiles | `1,204,118 tiles` |
-| `run NAME`, `g.NAME()` | one phase, named after the operation | passes over the edges, or nodes | one or two exact facts about the result: `31,960 communities · modularity 0.603` where it fits |
+| `run NAME`, `g.NAME()` | one phase, named after the operation; before it, one for each set of lists that it reads and that the file and the session do not hold, such as `transposing` | passes over the edges (unit `passes`) | one or two exact facts about the result: `31,960 communities · modularity 0.603` where it fits |
 | the first count of a view (`v.num_nodes`, `v.num_edges`) | `counting` | edges (unit `edges`) | the edges counted: `4,118,306 edges` (the nodes are in the view's headline) |
 | `export`, `g.save()`, `t.write()`, `--out` | `writing` | rows (unit `rows`) | the rows written: `212,418,907 rows` |
+| `compact` | `copying` | bytes | the sections copied: `9 sections` |
 
 A whole-graph algorithm is a single phase: `communities`, `pagerank`, `components`,
 `kcore`, `triangles`, `degrees`, `bfs`. Point queries (`neighbors`, `khop`, `path`,
@@ -1855,8 +1856,10 @@ A whole-graph algorithm is a single phase: `communities`, `pagerank`, `component
 The detail of a running phase is up to three parts joined by ` · `, in this order:
 
 1. the percentage, when the total of the phase's unit is known;
-2. the rate (`1.9 GB/s`, `5.6 M/s`), or for a phase made of passes `pass 2 of 3`;
-3. the time left: `about 15 s left`.
+2. the rate (`1.9 GB/s`, `5.6 M/s`), or for a phase of more than one pass
+   `pass 2 of 3`;
+3. the time left: `about 15 s left`. A phase of more than one pass claims none: its
+   passes do not cost the same.
 
 If the three do not fit 32 columns the second part is dropped, then the third.
 
@@ -1870,7 +1873,8 @@ If the three do not fit 32 columns the second part is dropped, then the third.
   its work (*placeholders*). It is computed from the rate observed in this phase, not
   from the plan.
 - **G-8** For a phase that runs until it converges, the total number of passes is not
-  known: the detail is `pass 7 · 5.6 M/s` and no time left is claimed.
+  known: the detail is `pass 7 · 5.6 M/s` and no time left is claimed. The rate of a
+  phase of passes counts the entries of the lists that it reads, not passes.
 - **G-9** When the phase finishes, the detail is replaced by exact figures, never
   rounded.
 - **G-10** On a terminal the running line is redrawn in place at most 4 times a second
@@ -2037,12 +2041,14 @@ The renderings above are views of one stream of events. Python receives it throu
   build with every phase kept, each phase as `kept` (G-17), and its `result`: no phase
   runs, so that plan fits at every budget that opens the file, and its estimates are
   exact, those of the opening. An operation that fails before it has a plan (an
-  argument the engine refuses, an output in the way) emits only its `error` event. One
-  that fails before it has a job (an argument the package refuses, an input whose
-  columns cannot be found) raises its exception and emits no event.
+  argument the engine refuses, an output in the way) emits only its `error` event, and
+  one that is stopped before it (while it waits for another call of its graph) only its
+  `stopped` event. One that fails before it has a job (an argument the package refuses,
+  an input whose columns cannot be found) raises its exception and emits no event.
 - **G-17** Each phase emits one `phase` event with state `running` when it begins, then
   `running` events at most 4 times a second, then exactly one with a final state:
-  `done`, `kept` or `stopped`. A kept phase emits only its `kept` event.
+  `done`, `kept` or `stopped`. A kept phase emits only its `kept` event. The last
+  count of a calculation is one more `running` event, before the final one.
 - **G-18** An exception raised by `f` cancels the operation exactly as `Ctrl-C` does
   (§ 5.2) and then propagates to the caller.
 - **G-19** `job` is the first 16 hexadecimal digits of the job's fingerprint (R-4), and
@@ -2074,7 +2080,7 @@ and, by kind:
 | | `done`, `total` | number; number or null | progress in that unit; the total if known |
 | | `fraction` | number or null | `done / total`, from 0 to 1 |
 | | `pass` | object or null | `{"index": 2, "of": 3}`; `of` is null when open-ended |
-| | `rate` | number or null | units per second |
+| | `rate` | number or null | units per second; for `passes`, entries read per second (G-8) |
 | | `eta_seconds` | number or null | time left, when G-7 allows a claim |
 | | `elapsed_seconds` | number | time in this phase |
 | | `detail` | string or null | the finished detail of § 4.1, for final states |
@@ -2495,15 +2501,16 @@ anyway.
   `NAME.eg.partial`. The interrupted phase's
   files are removed.
 - **C-4** A clean stop is prompt: workers check for cancellation at chunk boundaries, at
-  least every 64 MiB of input or 10⁶ items of work (*placeholders*), and the stop block
+  least every 64 MiB of input or 10⁶ items of work (*placeholders*; the entries that a
+  node's calculation compares are its work, not the node), and the stop block
   is printed within 2 s of the signal on an idle machine (*placeholder*). This is the
-  one rule for interrupt checks; in Python the same boundaries are where the engine
-  asks Python whether a signal has arrived (C-6).
+  one rule for interrupt checks, on every surface.
 - **C-5** A second `Ctrl-C` while the first is being handled ends the process at once,
   with no message. It is a hard stop.
 - **C-6** In Python the engine installs **no signal handler**. Python's own handler turns
-  `Ctrl-C` into `KeyboardInterrupt`; a long call polls Python's signal check at the
-  chunk boundaries of C-4 and, when it raises, stops its workers, cleans up, prints the
+  `Ctrl-C` into `KeyboardInterrupt`; the thread that made a long call asks Python every
+  100 ms (*placeholder*) whether a signal has arrived, while the workers calculate, and,
+  when that raises, stops the workers at their next boundary of C-4, cleans up, prints the
   stop block and re-raises that same exception — a plain `KeyboardInterrupt`, never a
   wrapped one. An exception raised by a signal handler the program installed itself is
   handled the same way (reason `exception`). SIGTERM is not handled by the library: a
@@ -2618,7 +2625,7 @@ Stopped at your request, during building.
 |---|---|
 | first | `Stopped at your request, during PHASE.` After SIGTERM to the command: `Stopped by a signal, during PHASE.` |
 | `kept` | The whole plain copy of a compressed input, as `the plain copy`, and the finished phases; then, for those kept as scratch, the size and place of the scratch. `nothing` when there is neither. |
-| `dropped` | The interrupted phase and how far it was, and always the words `that phase starts again from its beginning`. |
+| `dropped` | The interrupted phase and how far it was, and always the words `that phase starts again from its beginning`. `nothing` when the stop came once the result was kept. |
 | `written` | What exists of the output. `nothing: there is no NAME.eg yet`; for an operation on an existing graph `nothing: NAME.eg is unchanged`; when finished phases were committed to the graph file as cached results, their names: `communities, hierarchy kept in NAME.eg; no NAME.egmap yet`. |
 | `continue:` | `run the same command again`; in Python `run the same call again`; in a notebook `run the cell again`. |
 | `discard:` | What can be deleted to throw the kept work away: `delete the directory .everygraph-7c1e`, and `and NAME.eg.partial` when there is one. Paths are relative to the working directory when they are inside it, absolute otherwise. Left out when no scratch and no `.partial` file was kept; cached results in the graph file are not discarded from here. |
@@ -3450,7 +3457,7 @@ on an idle machine (`docs/WORKER.md` § 1).
 | §§ 2.5, 2.6, N-1, N-2 | Unit tests of the formatters on a table of inputs and expected strings (every example in § 2.6 is a row). A property test: a value with basis `sampled` or `model` never renders without `~` or "about". | #98 |
 | P-1, P-5, P-16 – P-18 | With the scratch and output directories on a file system that records writes, a refused operation performs none. Fault injection: each of the three checks of P-5 fails in turn and the matching refusal is produced. With a fake probe: a budget above the machine's memory is a usage error with exit status 2 before any plan; a budget above the free memory runs and its plan has the second `budget` line; a scratch root reported as `tmpfs` adds the scratch's upper bound to the memory check and, when that fails, the refusal's ways forward start with `--temp-dir`; a smallest budget above the machine's memory gives a refusal with no `--memory` way, and `smallest_budget_bytes` still names it. With scratch in `/dev/shm`: an ingest of a compressed input followed through the budgets its refusals name completes, each refusal with a disk first, the copy in every plan and in the peak, on both surfaces with the same figures (`a_compressed_input_completes_at_the_budgets_named_with_scratch_in_memory`, `crates/everygraph-cli/tests/all/ingest.rs`; `test_a_read_with_scratch_in_memory_plans_the_same_on_both_surfaces`, `crates/everygraph-py/tests/test_surfaces.py`); its files never pass what the plan counts for them (`ids::tests`, `CountingScratch`). | #40, #45, #702 |
 | P-2 | Planning an ingest reads no more than the sample: counted through the I/O layer's read counters (#29). | #40 |
-| P-3 | With a fake registry entry, an operation whose counted work is just under and just over `B_PLAN` prints no plan block and no progress, respectively both. An ingest of a ten-line file prints its headline and summary. | #719 (progress and stop checks) |
+| P-3 | One byte of counted work apart, just under and at `B_PLAN`: no plan block and no progress, respectively both; `export` and `compact`, which have no plan, are long by the bytes that they read. An ingest of a ten-line file prints its headline and summary. | #719 (progress and stop checks) |
 | P-6 – P-8, P-10 – P-12 | Golden transcripts of the plan for: ingest of a Parquet file, of a text file (sampled row count), an operation on a graph, an `explain`, a plan with a kept phase. A unit test: the printed ratio is `working_bytes / budget.memory_bytes` rounded to one decimal. | #40, #45 |
 | § 3.6, P-13 – P-15, M-5, G-15 – G-17 | **Schemas.** The plan, error, event, stop and file schemas, and the result schema of `docs/api-sketch.md` § 5.3, are kept as files beside the tests, identical to the ones in the two documents. Every plan, error, event, stop, file and result document produced in the test suite is validated against them, closed as they are; the examples in the two documents are validated by `docs/tools/check_schemas.py`. Every error class the code can raise or the command can report is in the enumeration of the error schema. A sequence check on recorded streams: `plan` first, exactly one final event, one final `phase` event per phase. A test that no refusal for `communities` offers anything but `--memory` or a phrase. | #45, #81, #98 |
 | P-7, P-9 | **Estimates against actuals.** In the suite: the ingest report, each result's provenance and the `result` event record `estimate` and `actual` for peak memory, scratch and output size, and a table-driven test checks the relative error, including `actual` = 0 (P-9). The no-OOM suite asserts that the peak never passes `peak_memory_bytes.high`. The validation matrix (#426) records the errors in every cell. | #40, #424, #426 (validation matrix) |
@@ -3460,7 +3467,7 @@ on an idle machine (`docs/WORKER.md` § 1).
 | P-19, P-20 | The plan schema has no key in seconds outside `measured`, and a lint over the message catalogue finds no duration in a plan, dry-run or `explain` text before a run. A run with a fake clock and fake read counters fills `measured` with the rates the counters give (`crates/everygraph-engine/tests/measured.rs`), and a forced change at a pass boundary appears in `measured.changes` with its pass. | #423 (measured rates), #424, #464 (python core) |
 | G-1, G-2 | Every phase name in the registry matches `^[a-z]{1,11}$`; every operation's emitted phases equal its plan's. | #45 |
 | G-5 – G-9 | Property tests on recorded streams: percentages never decrease and never reach 100 before the final event; no `eta_seconds` before the thresholds of G-7; none when `total` is null; a final event's detail contains no `~`. | #1028 (a stop's cause and bound) |
-| G-21 | Property test on recorded streams: in every phase, the last two `running` events before the final one differ in `done`; a writing or checking phase emits `running` events with its own unit. | #719 |
+| G-21 | In every phase of every entry of the registry, a `done` is between its start and its end: the count that a run shows while it calculates is stopped inside each phase and read there. In the recorded streams `done` never goes down, in the unit of the phase, and reaches the total before the final event. A writing or checking phase counts in its own unit: the rows of `--out` and `export` and the bytes of `compact`, as they are written. | #719; the phases of an ingest: #1022 |
 | G-10 | A fake clock drives 1,000 updates in one second; the renderer emits at most 4 redraws, and one when a second passes with no update. | #1028 |
 | G-18, G-19, C-6 | A callback that raises on its third call: the exception propagates, a `stopped` event with reason `exception` precedes it, and the conditions of C-2 and C-3 hold. `signal.getsignal` returns the same handlers before, during and after a long call. `_thread.interrupt_main()` during a call yields the stop block and a plain `KeyboardInterrupt`, after which the graph object still answers a query. Every event's `job` is the first 16 digits of the fingerprint the manifest records, the same in every event of the run and in a second run of the same job. | #719 |
 | R-1 – R-3, R-7, R-8, C-1 – C-3 | **Interruption tests.** For `ingest` (#40) and for `map` (#98, with #39 for the cached results), at each phase: send SIGINT at a random moment inside the phase; assert exit status 130, the stop block (compared with numbers masked), `everygraph verify` on any `.eg` present, and that the directory listing and the graph file's table of contents equal what the block named — for `map`, every section the file had before is unchanged and the finished phases are committed. Run the same command again with a different `--threads`; assert the `kept` lines and that the output of a deterministic run equals, byte for byte, the output of an uninterrupted one. Run it again under a smaller `--memory` than a kept layout needs; assert the R-7 line and that the phase runs again. | #40, #98 |
@@ -3654,7 +3661,9 @@ records that change in its row of 2026-11-30.
     run `explain` shows what was measured (P-20; § 3.2). The previews had no place for
     them. *`explain` must say why, and these are the choices the planner now makes.*
 32. **Every phase reports progress to its end** (G-21). The previews were silent. *A
-    bar that sits full while the file is written reads as a hang (r12 T20).*
+    bar that sits full while the file is written reads as a hang (r12 T20).* A phase of
+    more than one pass claims no time left (§ 4.4), as the transcript of § 5.4 shows.
+    *A pass over the few nodes still active costs a small part of a full one.*
 33. **A memory refusal can come at a checkpoint of the run** (P-22), with `when` in its
     document. The previews show only refusals before any work. *A bound computed before
     the run is either safe or tight, not both, for sizes known only after reading

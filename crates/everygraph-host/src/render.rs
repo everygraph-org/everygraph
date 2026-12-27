@@ -13,6 +13,7 @@ use everygraph_ingest::text::{IdType, Layout};
 use serde_json::Value;
 
 use crate::message::{LastLine, Way};
+use crate::progress::Reached;
 use crate::text::{
     Style, count, counted, duration, rough_count, rough_size, size, size_up, way_note, wrap,
     wrap_clauses,
@@ -172,6 +173,17 @@ pub enum Event<'a> {
         /// How long it took; `None` for a phase whose result already exists.
         seconds: Option<f64>,
     },
+    /// A phase that runs (§ 4.4): its line, on a terminal, drawn over the one before it
+    /// ([`Event::Redrawn`]); nothing in the piped form.
+    Running {
+        /// The phase.
+        name: &'a str,
+        /// How far it is.
+        reached: Reached<'a>,
+    },
+    /// What comes next is drawn over the running line (G-10): it goes back to the start of
+    /// the line and clears it. Nothing in the piped form.
+    Redrawn,
     /// A stop (§ 5.4): the `stopped` object of the stop event, and what was written.
     Stopped {
         /// The `stopped` object (§ 4.6).
@@ -242,6 +254,14 @@ pub fn render(events: &[Event<'_>], surface: Surface, style: Style, width: usize
                 };
                 let _ = writeln!(out, "{line}");
             }
+            // A terminal narrower than the line cuts it: one that wraps cannot be drawn
+            // over (W-2).
+            Event::Running { name, reached } if !style.piped => {
+                let line = style.phase_running(name, &reached);
+                let _ = write!(out, "\u{1b}[?7l{line}\u{1b}[?7h");
+            }
+            Event::Redrawn if !style.piped => out.push_str("\r\u{1b}[K"),
+            Event::Running { .. } | Event::Redrawn => {}
             Event::Stopped { stopped, written } => {
                 stop_text(&mut out, stopped, written, surface, style);
             }
@@ -491,9 +511,14 @@ fn stop_text(out: &mut String, stopped: &Value, written: &str, surface: Surface,
         Surface::Command => "run the same command again",
         Surface::Python => "run the same call again",
     };
+    // A stop that came while the phase kept its result dropped nothing.
+    let dropped = if stopped["dropped"].as_array().is_some_and(Vec::is_empty) {
+        "nothing".to_owned()
+    } else {
+        format!("{during}{at} — that phase starts again from its beginning")
+    };
     let mut text = format!(
-        "{first}, during {during}.\n\n  kept      {kept_line}\n  dropped   {during}{at} — that \
-         phase starts again from its beginning\n  written   {written}\n\n  continue:  {again}\n"
+        "{first}, during {during}.\n\n  kept      {kept_line}\n  dropped   {dropped}\n  written   {written}\n\n  continue:  {again}\n"
     );
     let discard = names(&stopped["discard"]);
     let what = match discard.as_slice() {

@@ -6,6 +6,8 @@ use std::fmt;
 use std::ops::{ControlFlow, Range};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use everygraph_core::par;
+
 use super::node::as_nodes;
 use super::{EdgeMap, Error, Node, Source, Traversed, ix};
 
@@ -131,6 +133,8 @@ impl<'g, S: Source> ListAccess<'_, 'g, S> {
         let (first_entry, list) = plan.source.list(reader, v.get())?;
         self.work.lists += 1;
         self.work.entries += list.len() as u64;
+        // What a body does with the lists that it reads itself is not bounded by its row.
+        par::worked(list.len() as u64);
         // SAFETY: the source returns lists of its nodes only (`Source`'s contract).
         let list = unsafe { as_nodes(list) };
         Ok(Row {
