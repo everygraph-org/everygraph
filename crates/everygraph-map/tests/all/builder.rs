@@ -21,6 +21,7 @@ use crate::mapped::{Graph, Mapped, least, random, tiles};
 use crate::support::labels::short;
 use crate::support::map::Map;
 use crate::support::tree::name;
+use crate::writer::digest;
 use crate::{Mem, bounded, open, read_array};
 
 /// Asserts that `file` holds what `map` does, array by array and tile by tile; of the measures
@@ -203,6 +204,22 @@ fn a_map_is_what_the_specification_gives() {
     }
     // An aggregate of super regions, and a sub-community of sub-communities.
     assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+}
+
+/// The same map on each platform, of each graph: a rounding, a `usize` or an order that is of one
+/// platform changes a digest. So does a change of the tree, of the layout or of the format:
+/// then write the new ones.
+#[test]
+fn a_map_holds_the_same_on_each_platform() {
+    let of = |directed| {
+        let graphs = graphs(directed);
+        let digests = graphs
+            .iter()
+            .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
+        digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
+    };
+    let expected = [0xD0B3_8CDD_1366_EF0C, 0xDFF7_DE89_F7A0_B3ED];
+    assert_eq!([false, true].map(of), expected);
 }
 
 /// The same on random graphs, whose maps have what the small ones have not: aggregates, tiles
@@ -590,8 +607,7 @@ impl MemoryAccountant for Stages {
 /// few.
 #[test]
 fn each_stage_holds_what_the_plan_says() {
-    // The table of the boxes has a power of two of cells: with these nodes, as many as it may.
-    let n = 4 * 1024 + 4;
+    let n = 4_100;
     for (leaf, partition) in [(1, None), (n, Some((0..n).map(|v| v / 400).collect()))] {
         for directed in [false, true] {
             let rows = random(n, 3 * n, 11);

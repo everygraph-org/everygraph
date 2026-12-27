@@ -12,6 +12,7 @@ use everygraph_map::egmap::{
     EgmapError, Element, MapInfo, MapReader, MapWriter, RegionKind, Tile, Values,
 };
 
+use crate::mapped::tiles;
 use crate::support::fixtures::{directed, full, grouped, small};
 use crate::support::map::{Map, add_layers, choose, pyramid, summary};
 use crate::support::raw::region;
@@ -155,36 +156,37 @@ fn the_writer_does_not_finish_inside_an_array() {
     invalid(w.finish(&map.metadata), "without the tile of zoom 0");
 }
 
-/// What the maps of a format hold, but for the bytes of gzip and what follows from their
-/// sizes. When a digest changes and the maps of the tests did not, the format did: raise its
-/// number (§ 8), then write the new digests beside it.
+/// What a map file holds, but for the bytes of gzip and what follows from their sizes.
+pub fn digest(file: Vec<u8>) -> u64 {
+    let mut hash = 0xCBF2_9CE4_8422_2325_u64;
+    let mut take = |bytes: &[u8]| {
+        for &b in bytes {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3);
+        }
+    };
+    // The header after its offsets and counts, and the head of the section table.
+    take(&file[96..127]);
+    take(&file[region(&file, 0).end..][..48]);
+    let mut json = Vec::new();
+    let metadata = &file[region(&file, 1)];
+    flate2::read::GzDecoder::new(metadata)
+        .read_to_end(&mut json)
+        .unwrap();
+    take(&json);
+    let reader = open(file).unwrap();
+    for s in reader.sections() {
+        take(format!("{} {} {} {}", s.name, s.element as u8, s.chunk, s.count).as_bytes());
+        take(&read_array(&reader, &s.name));
+    }
+    let tiles = tiles(&reader);
+    tiles.iter().for_each(|t| take(&t.encode().unwrap()));
+    hash
+}
+
+/// When a digest changes and the maps of the tests did not, the format did: raise its number
+/// (§ 8), then write the new digests beside it.
 #[test]
 fn a_map_of_the_same_format_holds_the_same() {
-    let digest = |map: &Map| {
-        let mut hash = 0xCBF2_9CE4_8422_2325_u64;
-        let mut take = |bytes: &[u8]| {
-            for &b in bytes {
-                hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3);
-            }
-        };
-        let file = map.write(64);
-        // The header after its offsets and counts, and the head of the section table.
-        take(&file[96..127]);
-        take(&file[region(&file, 0).end..][..48]);
-        let mut json = Vec::new();
-        let metadata = &file[region(&file, 1)];
-        flate2::read::GzDecoder::new(metadata)
-            .read_to_end(&mut json)
-            .unwrap();
-        take(&json);
-        let reader = open(file).unwrap();
-        for s in reader.sections() {
-            take(format!("{} {} {} {}", s.name, s.element as u8, s.chunk, s.count).as_bytes());
-            take(&read_array(&reader, &s.name));
-        }
-        map.tiles.iter().for_each(|t| take(&t.encode().unwrap()));
-        hash
-    };
     let maps = [full(), directed(), summary(grouped(), 5)];
     let format = maps[0].metadata.to_json()["version"].clone();
     let expected = [
@@ -192,7 +194,10 @@ fn a_map_of_the_same_format_holds_the_same() {
         0x8074_C12B_D9DB_60AC,
         0x5FB6_7AC4_8FAA_808E,
     ];
-    assert_eq!((format, maps.map(|m| digest(&m))), ("0.2".into(), expected));
+    assert_eq!(
+        (format, maps.map(|m| digest(m.write(64)))),
+        ("0.2".into(), expected)
+    );
 }
 
 /// The largest metadata and the largest second-level table.

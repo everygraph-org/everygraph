@@ -656,6 +656,8 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
     let _held = memory.reserve("graph index", MemoryKind::Anonymous, held);
     let key = map::key(file.graph_identity().expect("an identity"), &options(a)).expect("a key");
     let filled: usize = number(a, "names", 1);
+    // No path: a map says nothing of the machine that made it.
+    let name = Path::new(&a["eg"]).file_stem().expect("a file");
     let request = builder::Request {
         file: &file,
         lists: &index,
@@ -665,7 +667,7 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
             std::fmt::Write::write_fmt(out, format_args!("{v:0filled$}")).expect("a text");
             Ok(())
         },
-        name: &a["eg"],
+        name: name.to_str().expect("a name in UTF-8"),
         description: "",
         attribution: "",
         engine: "map_bench",

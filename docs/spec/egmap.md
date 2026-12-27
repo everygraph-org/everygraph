@@ -327,7 +327,8 @@ itself in all that these sections say. It need not be true, and these may still 
   `legend`, and amounts and values that agree with one another and are not the graph's.
 - What only the builder's tests check: the choice of the labels and their texts (§ 3.4).
 - Discs that overlap where § 3.5 says that they do not: of two siblings, of two nodes of one
-  region, or of a node and a child of its region.
+  region, or of a node and a child of its region. A tile that two siblings cover then names one of
+  them, and draws what the other holds too.
 - Arrays that nothing ties to another: the amounts of links and those of regions; the place
   of a node that no tile draws; the kind and the disc of a region that no tile draws, beyond
   the rules of § 5.3; `regions.merged`, but that it is above 0 for an aggregate or other and 0
