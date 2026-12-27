@@ -174,11 +174,12 @@ def plain(amount):
     return amount if isinstance(amount, float) else str(amount)
 
 
-out = []
-for name, r, members, pairs in cases():
-    r = f32(r)
-    out.append(json.dumps({
-        "name": name, "r": r, "members": [[x, y, m, plain(v)] for x, y, m, v in members],
-        "pairs": [[a, b, plain(w), n] for a, b, w, n in pairs], "lines": lines(r, members, pairs),
-    }, separators=(",", ":")))
-print("[\n" + ",\n".join(out) + "\n]")
+if __name__ == "__main__":
+    out = []
+    for name, r, members, pairs in cases():
+        r = f32(r)
+        out.append(json.dumps({
+            "name": name, "r": r, "members": [[x, y, m, plain(v)] for x, y, m, v in members],
+            "pairs": [[a, b, plain(w), n] for a, b, w, n in pairs], "lines": lines(r, members, pairs),
+        }, separators=(",", ":")))
+    print("[\n" + ",\n".join(out) + "\n]")

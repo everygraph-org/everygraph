@@ -5,6 +5,7 @@
 import type { Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
 import type { Amount } from "./rule.ts";
+import type { Sums } from "./sums.ts";
 
 export interface End {
   readonly kind: "region" | "node";
@@ -80,6 +81,8 @@ export interface LineLayer {
   of(tiles: Tiles): Drawn;
   /** Of the tiles of the last `of`: what is lit with a region, a node or the line between two; null while it is not known. */
   lit(what: Name | readonly [Name, Name] | null): Lit | null;
+  /** How much the lines show in a part of the area of the last `of`, at this zoom; null while it is not known, and for a map without links. */
+  sums(box: Area, zoom: number): Sums | null;
   /** Whether nothing more comes for the tiles that it was asked for last. */
   readonly isSettled: boolean;
   /** Why something will not come. */

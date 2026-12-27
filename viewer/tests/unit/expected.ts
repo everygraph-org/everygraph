@@ -10,6 +10,7 @@ import type { ArrayEntry, Values } from "../../src/format/arrays.ts";
 import { FORMAT } from "../../src/format/bytes.ts";
 import type { Extent, Metadata, Unknown } from "../../src/format/metadata.ts";
 import type { Tile } from "../../src/format/tile.ts";
+import type { Camera, Size } from "../../src/view/view.ts";
 
 export const OUT = new URL("../../out/", import.meta.url);
 export const mapFile = (name: string): Promise<Blob> => openAsBlob(fileURLToPath(new URL(`maps/${name}`, OUT)));
@@ -37,18 +38,40 @@ const parsed = JSON.parse as (
 const parseSaid = (text: string): unknown => parsed(text, (_, value, { source }) =>
   (typeof value === "number" && /^-?[0-9]+$/.test(source!) ? BigInt(source!) : value));
 
-const lines = () => createInterface({ input: createReadStream(new URL("expected.jsonl", OUT)) });
+const linesOf = (file: string) => createInterface({ input: createReadStream(new URL(file, OUT)) });
 
 export async function* expected(): AsyncGenerator<Expected> {
-  for await (const line of lines()) yield parseSaid(line) as Expected;
+  for await (const line of linesOf("expected.jsonl")) yield parseSaid(line) as Expected;
 }
 
 /** The whole dump of one map. No other line is parsed, which would take seconds. */
 export async function dumpOf(name: string): Promise<Said> {
-  for await (const line of lines()) {
+  for await (const line of linesOf("expected.jsonl")) {
     if (line.startsWith(`{"map":"${name}.egmap","dump":`)) return (parseSaid(line) as { dump: Said }).dump;
   }
   throw new Error(`no dump of ${name}`);
+}
+
+/** What sums.py counted of the lines of a view of a map. */
+export interface Counted {
+  readonly map: string;
+  readonly view: Camera & Size;
+  readonly pairs: number;
+  readonly lines: number;
+  readonly dashes: number;
+  readonly drawn: string | number;
+  readonly leftOut: string | number;
+  readonly inside: string | number;
+}
+
+/** All that it counted, by map. */
+export async function counted(): Promise<Map<string, Counted[]>> {
+  const maps = new Map<string, Counted[]>();
+  for await (const line of linesOf("sums.jsonl")) {
+    const one = JSON.parse(line) as Counted;
+    maps.set(one.map, [...maps.get(one.map) ?? [], one]);
+  }
+  return maps;
 }
 
 export const errorOf = (said: Said | undefined): string | undefined =>

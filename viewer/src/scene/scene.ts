@@ -6,7 +6,7 @@
 import { NEVER, type Tile } from "../format/tile.ts";
 import { ABOVE, type Drawn, type End, type Line, type Mark } from "../links/line.ts";
 import type { Disc, Entity, Pointed } from "../view/view.ts";
-import { written } from "../words.ts";
+import { short, written } from "../words.ts";
 
 /** The figures of a map that its drawing needs. */
 export interface MapFigures {
@@ -186,14 +186,6 @@ function endOf({ tile, row, nodes, kind }: Region, map: MapFigures, bandsEnd: nu
   const from = tile.regions.zNodes[row]!;
   if (nodes === 1n || nodes === BigInt(map.nodes)) return from;
   return kind === SUBCOMMUNITY ? Math.max(from, bandsEnd) : NEVER;
-}
-
-/** A name of at most 24 characters (docs/spec/egmap.md § 3.4). */
-export function short(name: string): string {
-  const letters = [...name];
-  if (letters.length <= 24) return name;
-  if (letters.includes(" ")) return `${letters.slice(0, 23).join("").replace(/ +$/, "")}…`;
-  return `${letters.slice(0, 6).join("")}…${letters.slice(-4).join("")}`;
 }
 
 const emptyDiscs = (count: number): Discs => ({

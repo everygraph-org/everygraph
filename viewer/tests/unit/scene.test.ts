@@ -5,10 +5,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NEVER, type Tile } from "../../src/format/tile.ts";
 import { ABOVE, type Drawn, type Line } from "../../src/links/line.ts";
-import { DASH, DASHED, HATCHED, OUTLINE, sceneOf, short, type Discs, type ParentOf, type Scene } from "../../src/scene/scene.ts";
+import { DASH, DASHED, HATCHED, OUTLINE, sceneOf, type Discs, type ParentOf, type Scene } from "../../src/scene/scene.ts";
 import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
-import { written } from "../../src/words.ts";
+import { short, written } from "../../src/words.ts";
 import { expected, mapFile } from "./expected.ts";
 
 const NO_LINES: Drawn = { lines: [], bandsEnd: new Map() };

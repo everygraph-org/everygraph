@@ -15,7 +15,22 @@ export function writtenAmount(amount: number | bigint, scale = 0): string {
   const at = digits.length - Math.max(scale, 0);
   return `${amount < 0n ? "−" : ""}${written(BigInt(digits.slice(0, at)))}${scale > 0 ? `.${digits.slice(at)}` : ""}`;
 }
+/** A name of at most 24 characters (docs/spec/egmap.md § 3.4). */
+export function short(name: string): string {
+  const letters = [...name];
+  if (letters.length <= 24) return name;
+  if (letters.includes(" ")) return `${letters.slice(0, 23).join("").replace(/ +$/, "")}…`;
+  return `${letters.slice(0, 6).join("")}…${letters.slice(-4).join("")}`;
+}
+
 const COUNT = (n: number | bigint, one: string, many: string): string => `${written(n)} ${Number(n) === 1 ? one : many}`;
+
+/** The part that one amount is of two, neither of them negative: whole only where nothing is missing. */
+export function percent(part: number | bigint, rest: number | bigint): string {
+  if (Number(rest) === 0) return "100 %";
+  const share = 100 * (Number(part) / (Number(part) + Number(rest)));
+  return share > 99 ? "over 99 %" : share < 1 && Number(part) > 0 ? "under 1 %" : `${Math.round(share)} %`;
+}
 
 /** The parts of the caption, in their order. */
 export const CAPTION = {
@@ -25,6 +40,12 @@ export const CAPTION = {
   edges: (n: number | bigint): string => COUNT(n, "edge", "edges"),
   merged: (k: number): string => `groups of fewer than ${COUNT(k, "node", "nodes")} are merged`,
   tooSmall: (n: number): string => `${COUNT(n, "node", "nodes")} too small to draw`,
+  pairs: (lines: number, pairs: number): string => `${written(lines)} of ${written(pairs)} connected pair${pairs === 1 ? "" : "s"} drawn`,
+  /** What the lines have of what joins the things in view; the unit is that of the main measure. */
+  share: (part: string, unit: string): string => `${part} of the ${unit} between what is shown`,
+  leftOut: (amount: string): string => `${amount} left out`,
+  inside: (amount: string): string => `${amount} inside closed regions`,
+  dashes: (n: number): string => (n === 1 ? "1 leaf on the screen shows a dash toward its node" : `${written(n)} leaves on the screen show a dash toward their node`),
   tooMany: (degree: bigint): string => `this node has degree ${written(degree)}: more links than are shown here`,
   failed: "a part of the map could not be loaded",
 };

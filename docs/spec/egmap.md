@@ -931,18 +931,22 @@ of `between_regions` and `between_nodes` together:
   The ink is 25 % at a strength of 0 and 90 % at 1, and 55 % where all are equal.
 
 **The three amounts.** A view says how much of the measure it shows, in the main measure. Take the
-open regions that meet the view, and of each the members that meet it. Then
+open regions that meet the view, and of each the members that meet it: a region by its disc, a
+node by its centre, and so does a region of one node. A member that is not drawn yet is one of
+them, and closed. Then
 
 - **inside closed regions** is the `internal` of each such member that is a closed region, added
   up;
 - **drawn** is the amount of each pair of such members, of one region, that has a line there;
-  where a band gave way, of each of its links between two nodes that meet the view;
-- **left out** is that of the other such pairs, and links; and of a region without pairs all that
-  joins its members, its own `internal` less theirs, wherever they are.
+  where a band gave way, of each of its links between two nodes that meet the view, with both of
+  them drawn;
+- **left out** is that of the other such pairs, and links. A region with two such members or more
+  may have pairs that no row says (above), or no pairs at all: there all the rest of what is in it
+  is left out too, wherever it is, its own `internal` less those of its members and less its pairs.
 
 A link belongs to one of the three, or an end of it is outside the view. When the whole map is in
 the view they add up to the `internal` of the root, less the loops of the nodes that no closed
-region holds.
+region holds, but for those of a region of which the rest is left out.
 
 ## 4. The tile payload
 

@@ -27,6 +27,7 @@ type Place = "matrix" | "outer" | "links";
 
 // Two amounts of one measure have one type.
 export const add = (a: Amount, b: Amount): Amount => (typeof a === "bigint" ? a + (b as bigint) : a + (b as number));
+export const less = (a: Amount, b: Amount): Amount => (typeof a === "bigint" ? a - (b as bigint) : a - (b as number));
 export const plus = (a: Joint, b: Joint): Joint => ({
   amount: add(a.amount, b.amount), main: add(a.main, b.main), links: a.links + b.links,
   ways: a.ways === null || b.ways === null ? null : [add(a.ways[0], b.ways[0]), add(a.ways[1], b.ways[1])],
@@ -40,6 +41,8 @@ export class Amounts {
   /** The one that is said. */
   readonly main: Measure;
   readonly isDirected: boolean;
+  /** Whether an amount of the main measure may be negative. */
+  readonly isSigned: boolean;
   readonly #source: Source;
   readonly #pairs: Measure;
 
@@ -57,8 +60,8 @@ export class Amounts {
     this.isDirected = directed;
     // Only the main measure and `pairs` have amounts for the links.
     this.main = mainIsKnown ? measures[0]! : pairs;
-    const isNegative = [this.main.between_regions, this.main.between_nodes].some((extent) => extent !== null && extent.least < 0);
-    this.counted = isNegative ? pairs : this.main;
+    this.isSigned = [this.main.between_regions, this.main.between_nodes].some((extent) => extent !== null && extent.least < 0);
+    this.counted = this.isSigned ? pairs : this.main;
   }
 
   /** What the entries `from` to `to` of a list say, by their place after `from`. */

@@ -7,13 +7,14 @@ import { Renderer, type Colours, type Frame, type Rgb } from "../draw/renderer.t
 import { CLOSER } from "../format/directory.ts";
 import type { Tile } from "../format/tile.ts";
 import type { Drawn, Line, LineLayer, LineRule, Lit } from "../links/line.ts";
+import type { Sums } from "../links/sums.ts";
 import { Loader } from "../load/loader.ts";
 import { Parents, readAhead } from "../load/parents.ts";
 import { Tries } from "../load/tries.ts";
 import { linesFor, ringsFor, sceneOf, type Discs, type Lines, type Rings, type Scene } from "../scene/scene.ts";
 import type { Source } from "../source/source.ts";
 import {
-  fade, fit, flight, isSameThing, kept, NODE_PX, scaleOf, toScreen, type Camera, type Entity, type Flight, type Limits, type Size,
+  fade, fit, flight, isSameThing, kept, NODE_PX, scaleOf, toMap, toScreen, type Camera, type Entity, type Flight, type Limits, type Size,
   type ViewState, zoomIn,
 } from "../view/view.ts";
 
@@ -31,6 +32,8 @@ export interface Shown {
   readonly labels: readonly LabelPlace[];
   /** The degree of a node under the pointer that has more links than are lit; null for any other thing. */
   readonly degree: bigint | null;
+  /** How much of the graph the lines show; null while the view moves or loads, where a part of it failed, and for a map without links. */
+  readonly sums: Sums | null;
   /** Whether all that the view needs is there, or failed. */
   readonly isSettled: boolean;
   /** Why a part of it is not there. */
@@ -444,12 +447,16 @@ class DrawnMap implements MapHandle {
       }
       return places;
     };
+    const box = [...toMap(camera, this.#size, 0, 0), ...toMap(camera, this.#size, width, height)] as const;
+    // What it needs is asked for here, before the layer says whether more comes.
+    const sums = this.#links?.sums(box, zoom) ?? null;
     const parts = [this.#loader.held, this.#parents, ...(this.#links === undefined ? [] : [this.#links])];
+    const isSettled = this.#asking === 0 && parts.every(({ isSettled }) => isSettled);
+    const failure = parts.find(({ failure }) => failure !== undefined)?.failure;
     return {
       regions: seen(regions, "region"), nodes: seen(nodes, "node"), labels: this.#placed,
-      degree: this.#theLit()?.degree ?? null,
-      isSettled: this.#asking === 0 && parts.every(({ isSettled }) => isSettled),
-      failure: parts.find(({ failure }) => failure !== undefined)?.failure,
+      degree: this.#theLit()?.degree ?? null, isSettled, failure,
+      sums: isSettled && failure === undefined && this.#flight === null ? sums : null,
     };
   }
 }

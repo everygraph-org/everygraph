@@ -388,3 +388,15 @@ test("what is outside the area of the view has the lines that are known, and not
   assert.ok(right.has("node 120 - node 121") && right.has("node 0 - node 1"), "what was known is still drawn");
   layer.stop();
 });
+
+test("a band to a region of one node gives way to its link", async () => {
+  const graph: Graph = {
+    nodes: 5, maxZoom: 6, links: [[0, 1], [0, 4]],
+    regions: [{ parent: 0, x: 0.3, y: 0.5, r: 0.2, from: 0, to: 4 }, { parent: 0, x: 0.8, y: 0.5, r: 0.005, from: 4, to: 5 }],
+    place: (node) => (node === 4 ? [0.8, 0.5] : [0.25 + 0.03 * node, 0.5]),
+  };
+  const lines = await linesAt(graphSource(graph).source, [graphTile(graph)], 6);
+  const [band, link] = ["region 1 - region 2", "node 0 - node 4"].map((name) => lines.find((line) => nameOf(line) === name));
+  assert.ok(0 < band!.last && band!.last < 6);
+  assert.equal(link?.first, band!.last);
+});

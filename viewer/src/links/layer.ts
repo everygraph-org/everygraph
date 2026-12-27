@@ -12,7 +12,9 @@ import { allOpen, contentsOf, linksOf, outerOf, readAhead, type AllOpen, type Co
 import { Known } from "./known.ts";
 import { ABOVE, type Area, type Drawn, type End, type Line, type LineLayer, type LineRule, type Lit, type Mark, type Name, type Tiles } from "./line.ts";
 import { bowOf, LEAST_BOW, LINK_BOW, rank, type Amount } from "./rule.ts";
+import { sumsOf, type Sizes, type Sums } from "./sums.ts";
 import { Tree, type Inside } from "./tree.ts";
+import { bandOf, keyOf, linksUnder } from "./under.ts";
 
 /** An end that the tiles have. */
 interface Present {
@@ -49,6 +51,8 @@ interface View {
   /** By map position, those in an open region. */
   readonly nodes: ReadonlyMap<number, Placed>;
   readonly lines: readonly Line[];
+  /** The scales at which bands give way, by `bandOf`. */
+  readonly untilOf: ReadonlyMap<string, number>;
   readonly scale: number;
 }
 
@@ -65,8 +69,8 @@ interface Group extends Contents {
 
 /** Two regions of more nodes together keep their band. */
 const MOST_NODES = 16_384;
-/** A region is open when its members are large enough, and it has two of them at least. */
-const LEAST_OPEN_PX = 12;
+/** No region is open at a smaller radius: of one node, and of two members or more. */
+const LEAST_OPEN_PX = { one: 8, more: 12 } as const;
 const WIDTH = { least: 1.5, tenfold: 0.8, most: 4.5 } as const;
 const INK = { least: 0.25, most: 0.9, equal: 0.55 } as const;
 /** From so many pixels on a band has a dot at its ends. */
@@ -93,7 +97,7 @@ function headsOf([there, back]: Ways): readonly [Mark, Mark] {
 export const everyLine: LineRule = (source, changed) => {
   const amounts = Amounts.of(source);
   return amounts === null
-    ? { of: () => ({ lines: [], bandsEnd: new Map() }), isSettled: true, isMissing: false, failure: undefined, lit: () => null, retry() {}, stop() {} }
+    ? { of: () => ({ lines: [], bandsEnd: new Map() }), isSettled: true, isMissing: false, failure: undefined, lit: () => null, sums: () => null, retry() {}, stop() {} }
     : new Layer(source, amounts, changed);
 };
 
@@ -111,7 +115,9 @@ class Layer implements LineLayer {
   readonly #rows: Known<Rows | null>;
   /** The region that the nodes of a region are drawn in. */
   readonly #homes: Known<number>;
-  readonly #scale: number;
+  /** For what the caption says. */
+  readonly #sizes: Known<Sizes>;
+  readonly #amounts: Amounts;
   #view: View | null = null;
   readonly #least: number;
   readonly #most: number;
@@ -125,7 +131,8 @@ class Layer implements LineLayer {
     this.#outer = new Known((id, stop) => outerOf(source, tree, amounts, id, stop), changed);
     this.#rows = new Known((id, stop) => linksOf(source, amounts, id, stop), changed);
     this.#homes = new Known((id) => tree.drawnAt(id), changed);
-    this.#scale = amounts.main.scale ?? 0;
+    this.#sizes = new Known((id) => sizesOf(tree, amounts, id), changed);
+    this.#amounts = amounts;
     this.#insides = new Known((id) => tree.inside(id), changed);
     this.#allOpen = new Known((id) => allOpen(source, tree, id, this.#limit), changed);
     this.#groups = new Known(async (id, stop) =>
@@ -147,16 +154,16 @@ class Layer implements LineLayer {
     const [nodes, untilOf, bandsEnd] = [new Map<number, Placed>(), new Map<string, number>(), new Map<number, number>()];
     const groups: Group[] = [];
     for (const inside of insides.values()) {
-      const { regions, holders, region: { id }, open } = inside;
-      // Nothing joins one region in the view; one node can have a link to a node of another region.
-      const isNeeded = holders.some((holder) => here.nodesIn.has(holder.id))
-        || regions.filter((region) => here.regions.get(region.id)?.isNear).length > 1;
+      const { regions, region: { id }, open } = inside;
       if (open > limit) continue;
+      // Nothing joins one region in the view. Of a node a link can go to another region. The caption
+      // counts what joins the members that are too small to be drawn too.
+      const isNeeded = (inside.nodes.length > 0 && isMet(area, inside.region)) || regions.filter((region) => isMet(area, region)).length > 1;
       const group = isNeeded ? this.#groups.get(id) : this.#groups.peek(id);
       if (group === undefined) continue;
       groups.push(group);
       const ends = [...regions.map((region) => here.regions.get(region.id)), ...group.ids.map((node) => here.nodes.get(node))];
-      const keys = [...regions.map((region) => `r${region.id}`), ...group.nodes.map((position) => `n${position}`)];
+      const keys = [...regions.map((region) => keyOf("region", region.id)), ...group.nodes.map((position) => keyOf("node", position))];
       for (const [i, position] of group.nodes.entries()) {
         const at = ends[regions.length + i];
         if (at !== undefined) nodes.set(position, { at, home: inside });
@@ -169,7 +176,7 @@ class Layer implements LineLayer {
         let until = Infinity;
         if (pair.a < regions.length && linksRoom <= limit) {
           until = Math.max(first, linksRoom, this.#allOpenIn(inside, pair, a.isNear && b.isNear));
-          if (until <= limit) untilOf.set(`${keys[pair.a]} ${keys[pair.b]}`, until);
+          if (until <= limit) untilOf.set(bandOf(keys[pair.a]!, keys[pair.b]!), until);
         }
         // At rest nothing outside the area is seen, and this does not depend on what was seen before.
         if (first < until && a.isNear === b.isNear) {
@@ -183,10 +190,15 @@ class Layer implements LineLayer {
         else if (group.areSingle[pair.b]) lines.push(this.#line(b, a, turned(pair), { ...dash, bow: -bow }));
       }
     }
-    this.#linksOfBands(groups, insides, nodes, untilOf, lines);
+    for (const { one, other, until, joint } of linksUnder(groups.flatMap(({ rows }) => rows), insides, nodes, untilOf)) {
+      lines.push(this.#line(one.at, other.at, joint, {
+        first: Math.max(until, one.at.from, other.at.from), until: Infinity, bow: LINK_BOW,
+        ink: inkOf(joint.amount, this.#links.least, this.#links.most), depth: ABOVE,
+      }));
+    }
     for (const known of [this.#insides, this.#groups, this.#allOpen]) known.sweep();
     lines.sort((a, b) => a.depth - b.depth || a.ink - b.ink || a.width - b.width);
-    this.#view = { here, insides, nodes, lines, scale: scaleAt(zoom) };
+    this.#view = { here, insides, nodes, lines, untilOf, scale: scaleAt(zoom) };
     return { lines, bandsEnd };
   }
 
@@ -198,8 +210,22 @@ class Layer implements LineLayer {
     return found;
   }
 
+  sums(box: Area, zoom: number): Sums | null {
+    if (this.#view === null) return null;
+    const { here: { regions, nodes }, insides, untilOf } = this.#view;
+    const sums = sumsOf({
+      box, insides, untilOf, scale: scaleAt(zoom), measure: this.#amounts.main, isSigned: this.#amounts.isSigned,
+      // A region that is open and in no tile is around one.
+      regionFrom: (id) => regions.get(id)?.from ?? (insides.has(id) ? 0 : Infinity),
+      nodeFrom: (id) => nodes.get(id)?.from ?? Infinity,
+      groupOf: (id) => this.#groups.peek(id), sizesOf: (id) => this.#sizes.get(id),
+    });
+    this.#sizes.sweep();
+    return sums;
+  }
+
   get #all(): readonly Known<unknown>[] {
-    return [this.#insides, this.#groups, this.#allOpen, this.#outer, this.#rows, this.#homes];
+    return [this.#insides, this.#groups, this.#allOpen, this.#outer, this.#rows, this.#homes, this.#sizes];
   }
   get isSettled(): boolean {
     return this.#all.every((known) => known.isSettled);
@@ -226,12 +252,12 @@ class Layer implements LineLayer {
     const at = { x: (from.x + to.x) / 2 - bow * (to.y - from.y), y: (from.y + to.y) / 2 + bow * (to.x - from.x), r: 0 };
     return {
       degree: null, lines: [{ ...line, depth: ABOVE, ink: LIT_INK.least + LIT_INK.more }],
-      amounts: [{ at, isNode: false, text: writtenAmount(amount, this.#scale) }],
+      amounts: [{ at, isNode: false, text: writtenAmount(amount, this.#amounts.main.scale) }],
     };
   }
 
   #said(at: End, amount: Amount): Lit["amounts"][number] {
-    return { at, isNode: at.kind === "node", text: writtenAmount(amount, this.#scale) };
+    return { at, isNode: at.kind === "node", text: writtenAmount(amount, this.#amounts.main.scale) };
   }
 
   /** What joins a region to its siblings, each where it is at rest, and to those of the regions around it. */
@@ -305,7 +331,7 @@ class Layer implements LineLayer {
   /** The regions of the tiles that can be open by `limit`, and all that are around them. */
   #open({ regions }: Here, limit: number): Map<number, Inside> {
     const found = new Map<number, Inside>();
-    const ways = [...regions.values()].filter(({ end, count }) => end.r * limit >= LEAST_OPEN_PX && count > 1);
+    const ways = [...regions.values()].filter(({ end, count }) => end.r * limit >= LEAST_OPEN_PX[count === 1 ? "one" : "more"]);
     for (let [id, isNear] of [[0, true] as const, ...ways.map(({ end, isNear }) => [end.id, isNear] as const)]) {
       while (!found.has(id)) {
         const inside = isNear ? this.#insides.get(id) : this.#insides.peek(id);
@@ -328,33 +354,6 @@ class Layer implements LineLayer {
       if (isNear && open.from <= this.#limit) this.#allOpen.renew(id);
       return Infinity;
     }));
-  }
-
-  /** The links of the bands that give way, from the rows of the nodes that are here. */
-  #linksOfBands(
-    groups: readonly Group[], insides: ReadonlyMap<number, Inside>, nodes: ReadonlyMap<number, Placed>,
-    untilOf: ReadonlyMap<string, number>, into: Line[],
-  ): void {
-    if (untilOf.size === 0) return;
-    for (const { from, starts, targets, joint } of groups.flatMap(({ rows }) => rows)) {
-      for (let row = 0; row + 1 < starts.length; row++) {
-        const one = nodes.get(from + row);
-        if (one === undefined) continue;
-        for (let link = starts[row]!; link < starts[row + 1]!; link++) {
-          const target = targets[link]!;
-          const other = nodes.get(target);
-          // Each link from its first node; one of one region is a pair of that.
-          if (target <= from + row || other === undefined || other.home === one.home) continue;
-          const until = untilOf.get(bandOf(insides, [from + row, one.home], [target, other.home]));
-          if (until === undefined) continue;
-          const pair = joint(link);
-          into.push(this.#line(one.at, other.at, pair, {
-            first: Math.max(until, one.at.from, other.at.from), until: Infinity, bow: LINK_BOW,
-            ink: inkOf(pair.amount, this.#links.least, this.#links.most), depth: ABOVE,
-          }));
-        }
-      }
-    }
   }
 
   #line(a: Present, b: Present, { amount, ways, main }: Joint, { first, until, bow, ink, depth, isDash = false }: Form): Line {
@@ -397,22 +396,12 @@ function closedAround({ here, insides, scale }: View, position: number, other: n
   return undefined;
 }
 
-/** The key of the band that stands for a link between two nodes, each with the region that it is drawn in. */
-function bandOf(insides: ReadonlyMap<number, Inside>, ...ends: readonly (readonly [position: number, home: Inside])[]): string {
-  const ways = ends.map(([position, home]) => {
-    const way = [`n${position}`];
-    for (let inside: Inside | undefined = home; inside !== undefined; inside = insides.get(inside.around)) {
-      way.push(`r${inside.region.id}`);
-      if (inside.region.id === 0) break;
-    }
-    return way.reverse();
-  }) as [string[], string[]];
-  // From the root on, the two are in the same regions as far as the one that has the band.
-  const at = ways[0].findIndex((key, i) => key !== ways[1][i]);
-  const [a, b] = [ways[0][at]!, ways[1][at]!];
-  // The regions come before the nodes, and each by its number.
-  const isTurned = a[0] === b[0] ? Number(a.slice(1)) > Number(b.slice(1)) : a[0] === "n";
-  return isTurned ? `${b} ${a}` : `${a} ${b}`;
+async function sizesOf(tree: Tree, amounts: Amounts, id: number): Promise<Sizes> {
+  const { regions, holders } = await tree.inside(id);
+  const array = `measures.${amounts.main.name}.internal`;
+  const [[own], ...inside] = await Promise.all([tree.values(array, id, id + 1), ...holders.map(({ from, to }) => tree.values(array, from, to))]) as [[Amount], ...Amount[][]];
+  const all = new Map(holders.flatMap(({ from }, i) => inside[i]!.map((amount, j) => [from + j, amount] as const)));
+  return { own, of: regions.map((region) => all.get(region.id)!) };
 }
 
 function ordered(contents: Contents): Group {
@@ -437,20 +426,20 @@ interface Here {
   readonly regions: ReadonlyMap<number, Present & { readonly count: number }>;
   /** By the id of the graph. */
   readonly nodes: ReadonlyMap<number, Dot>;
-  /** How many nodes of each region are in the area, by the region of their record. */
-  readonly nodesIn: ReadonlyMap<number, number>;
 }
 
-function presentIn(tiles: readonly Tile[], [left, top, right, bottom]: Area): Here {
-  const isNear = ({ x, y, r }: { x: number; y: number; r: number }): boolean =>
-    x + r >= left && x - r <= right && y + r >= top && y - r <= bottom;
+/** Whether an area has a part of a disc, or of the square around it. */
+const isMet = ([left, top, right, bottom]: Area, { x, y, r }: { readonly x: number; readonly y: number; readonly r: number }): boolean =>
+  x + r >= left && x - r <= right && y + r >= top && y - r <= bottom;
+
+function presentIn(tiles: readonly Tile[], area: Area): Here {
   const regions = new Map<number, Present & { count: number }>();
-  const [nodes, nodesIn] = [new Map<number, Dot>(), new Map<number, number>()];
+  const nodes = new Map<number, Dot>();
   for (const { regions: there, nodes: dots } of tiles) {
     for (const [i, id] of there.id.entries()) {
       const end: End = { kind: "region", id, x: there.x[i]!, y: there.y[i]!, r: there.r[i]!, isNode: there.nodes[i] === 1n };
       regions.set(id, {
-        end, isNear: isNear(end),
+        end, isNear: isMet(area, end),
         from: scaleAt(there.zmin[i]!), depth: there.depth[i]!, count: Number(there.nodes[i]),
       });
     }
@@ -459,10 +448,9 @@ function presentIn(tiles: readonly Tile[], [left, top, right, bottom]: Area): He
       const home = dots.region[i]!;
       const end: End = { kind: "node", id, x: dots.x[i]!, y: dots.y[i]!, r: dots.r[i]!, isNode: true };
       nodes.set(id, {
-        end, isNear: isNear(end), from: scaleAt(dots.zmin[i]!), depth: ABOVE, home, degree: dots.degree[i]!,
+        end, isNear: isMet(area, end), from: scaleAt(dots.zmin[i]!), depth: ABOVE, home, degree: dots.degree[i]!,
       });
-      if (isNear(end)) nodesIn.set(home, (nodesIn.get(home) ?? 0) + 1);
     }
   }
-  return { regions, nodes, nodesIn };
+  return { regions, nodes };
 }
