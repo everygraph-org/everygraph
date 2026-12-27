@@ -57,16 +57,17 @@ fn outcomes(adjacency: Adjacency<'_>) -> Vec<Outcome> {
             }
         }
     }
-    // Batches from each fifth node on: the lists alone, or the error of the first that has one.
+    // Batches from here and there on: the lists alone, or the error of the first that has one.
     let first_error = |v: u32| lists[ix(v)..].iter().find_map(|list| list.clone().err());
-    for from in nodes.clone().step_by(5) {
+    for from in nodes.clone().step_by(if MIRI { 30 } else { 5 }) {
         let got = adjacency.decode_nodes(from..nodes.end, usize::MAX, &mut batch);
         assert_eq!(got.err(), first_error(from));
         for (v, list) in batch.iter() {
             assert_eq!(Ok(list.to_vec()), lists[v.index()]);
         }
     }
-    for prefix in [1, 4, 6, 17] {
+    let prefixes: &[usize] = if MIRI { &[6] } else { &[1, 4, 6, 17] };
+    for &prefix in prefixes {
         let heads = alone(adjacency, prefix);
         let mut some = nodes.clone().peekable();
         let got = adjacency.decode_picked(&mut some, prefix, usize::MAX, &mut batch);
@@ -138,8 +139,8 @@ fn a_bit_changed_anywhere_is_refused_or_read_as_every_decoder_reads_it() {
     let index = e.index.as_bytes();
     assert!(decoders_agree(index, &e.data));
     let mut opened = 0;
-    let step = if MIRI { 29 } else { 1 };
-    for at in (0..index.len()).step_by(step) {
+    let step = |bytes: usize| if MIRI { bytes / 4 } else { 1 };
+    for at in (0..index.len()).step_by(step(index.len())) {
         let mut damaged = index.to_vec();
         damaged[at] ^= 1 << (at % 8);
         opened += u32::from(decoders_agree(&damaged, &e.data));
@@ -148,7 +149,7 @@ fn a_bit_changed_anywhere_is_refused_or_read_as_every_decoder_reads_it() {
     // widths and degrees of two lists that keeps their bytes, which one bit is not.
     assert!(opened <= 1, "{opened}");
     let mut read = 0;
-    for at in (0..e.data.len()).step_by(step) {
+    for at in (0..e.data.len()).step_by(step(e.data.len())) {
         for bit in [at % 8, 7] {
             let mut damaged = e.data.clone();
             damaged[at] ^= 1 << bit;

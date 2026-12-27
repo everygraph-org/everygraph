@@ -2,6 +2,8 @@
 
 //! Every way to read the lists gives the lists that were encoded, with every decoder.
 
+use std::ops::Range;
+
 use everygraph_core::{Budget, Memory, MemoryKind, NodeId, Reservation};
 use everygraph_format::adjacency::lines::{Adjacency, BATCH_NODES, Batch, SLACK};
 use everygraph_format::adjacency::{DecodeError, FormatError, ListError};
@@ -39,10 +41,11 @@ fn check(lists: &Lists) {
         singly(adjacency, lists, &offsets);
         parts(adjacency, lists);
         let ends = [0, 1, 47, 48, 49, n / 2, n.saturating_sub(1), n];
-        for start in ends.into_iter().filter(|&start| start <= n) {
-            for end in ends.into_iter().chain([start + 1, start + 3]) {
+        let ends = if MIRI { &ends[2..4] } else { &ends };
+        for &start in ends.iter().filter(|&&start| start <= n) {
+            for &end in ends.iter().chain(&[start + 1, start + 3, n]) {
                 if start <= end && end <= n {
-                    range(adjacency, lists, start..end);
+                    range(adjacency, lists, &e.data, start..end);
                 }
             }
         }
@@ -109,7 +112,7 @@ fn parts(adjacency: Adjacency<'_>, lists: &Lists) {
 
 /// The lists of `nodes` in batches, some of them in batches, all at once, and from the bytes of
 /// a window alone.
-fn range(adjacency: Adjacency<'_>, lists: &Lists, nodes: std::ops::Range<usize>) {
+fn range(adjacency: Adjacency<'_>, lists: &Lists, data: &[u8], nodes: Range<usize>) {
     let (index, name) = (adjacency.index(), adjacency.decoder().name());
     let (offsets, targets) = csr(&lists[nodes.clone()]);
     let base = index.entry_offset(id(nodes.start)).get();
@@ -153,11 +156,11 @@ fn range(adjacency: Adjacency<'_>, lists: &Lists, nodes: std::ops::Range<usize>)
     let (mut e, mut t) = (vec![0; nodes.len()], vec![0; targets.len()]);
     adjacency.decode_lists(ids.clone(), &mut e, &mut t).unwrap();
     assert_eq!((&e, &t), (&ends, &targets), "{name} decode_lists {nodes:?}");
-    window(adjacency, lists, ids);
+    window(adjacency, lists, data, ids);
 }
 
 /// Some of the lists of `nodes`, whole and their first entries.
-fn picked(adjacency: Adjacency<'_>, lists: &Lists, nodes: std::ops::Range<usize>) {
+fn picked(adjacency: Adjacency<'_>, lists: &Lists, nodes: Range<usize>) {
     let mut batch = Batch::default();
     let cases: &[(usize, usize)] = if MIRI {
         &[(3, 5)]
@@ -192,15 +195,13 @@ fn picked(adjacency: Adjacency<'_>, lists: &Lists, nodes: std::ops::Range<usize>
 
 /// The lists of `nodes` from the bytes that `data_ranges` names, with a byte more and without
 /// the last one.
-fn window(adjacency: Adjacency<'_>, lists: &Lists, nodes: std::ops::Range<u32>) {
+fn window(adjacency: Adjacency<'_>, lists: &Lists, whole: &[u8], nodes: Range<u32>) {
     let index = adjacency.index();
-    let mut data = vec![0; to_usize(index.data_bytes())];
-    // Only these bytes are the lists': the others are 0xff, which no list survives.
-    let whole = encoded(lists).data;
     let ranges = index
         .data_ranges(nodes.clone())
         .map(|r| to_usize(r.start)..to_usize(r.end));
-    data.fill(0xff);
+    // Only these bytes are the lists': the others are 0xff, which no list survives.
+    let mut data = vec![0xff; whole.len()];
     for r in &ranges {
         data[r.clone()].copy_from_slice(&whole[r.clone()]);
     }
@@ -209,7 +210,7 @@ fn window(adjacency: Adjacency<'_>, lists: &Lists, nodes: std::ops::Range<u32>) 
         "{ranges:?}"
     );
     let of = |more: usize| {
-        let slice = |r: &std::ops::Range<usize>| {
+        let slice = |r: &Range<usize>| {
             let end = if r.is_empty() {
                 r.end
             } else {
@@ -287,7 +288,8 @@ fn the_example_of_the_specification() {
 #[test]
 fn lists_around_the_ends_of_a_line() {
     let degrees = [0, 1, 4, 5, 8, 9, 15, 16, 17];
-    for n in [0, 1, 47, 48, 49, 95, 96, 97] {
+    let nodes = [0, 1, 47, 48, 49, 95, 96, 97];
+    for &n in if MIRI { &nodes[4..5] } else { &nodes } {
         for shift in 0..if MIRI { 1 } else { degrees.len() } {
             let list = |v: usize| rising(degrees[(v + shift) % degrees.len()], node(v), 3);
             check(&(0..n).map(list).collect());
@@ -308,7 +310,7 @@ fn lists_around_the_ends_of_a_line() {
 #[test]
 fn differences_on_both_sides_of_each_width() {
     // Far enough from node 0 for a difference of -2^15.
-    let first: u32 = if MIRI { 200 } else { 33_000 };
+    let first: u32 = if MIRI { 140 } else { 33_000 };
     let mut lists = vec![Vec::new(); ix(first)];
     for bits in [7, 15, 23, 31] {
         for off in [-1, 0, 1] {

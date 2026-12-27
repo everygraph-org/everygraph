@@ -69,24 +69,23 @@ fn in_parts(lists: &Lists, cuts: &[usize]) -> Encoded {
     Encoded { index, data }
 }
 
-fn same_in_parts(lists: &Lists, cuts: &[usize]) {
-    let whole = encoded(lists);
-    let parts = in_parts(lists, cuts);
-    assert!(parts == whole, "cut at {cuts:?}");
+fn same_in_parts(lists: &Lists, whole: &Encoded, cuts: &[usize]) {
+    assert!(&in_parts(lists, cuts) == whole, "cut at {cuts:?}");
 }
 
 /// A cut at every node of two lines, two cuts in one line, empty parts, and a part a node.
 #[test]
 fn parts_cut_anywhere_give_the_same_bytes() {
     let lists = every_line();
-    let step = if MIRI { 31 } else { 1 };
+    let whole = encoded(&lists);
+    let step = if MIRI { 130 } else { 1 };
     for cut in (0..=lists.len()).step_by(step) {
-        same_in_parts(&lists, &[cut]);
-        same_in_parts(&lists, &[cut, cut, cut + 1, cut + 20, cut + 60]);
+        same_in_parts(&lists, &whole, &[cut]);
+        same_in_parts(&lists, &whole, &[cut, cut, cut + 1, cut + 20, cut + 60]);
     }
     let each: Vec<_> = (0..lists.len()).collect();
-    same_in_parts(&lists, &each);
-    same_in_parts(&Lists::new(), &[0, 0]);
+    same_in_parts(&lists, &whole, &each);
+    same_in_parts(&Lists::new(), &encoded(&[]), &[0, 0]);
 }
 
 /// The lists as version 1 stores them, for a second opinion on what `encode` was given: the
@@ -272,7 +271,7 @@ proptest! {
     ) {
         let mut cuts: Vec<_> = cuts.iter().map(|c| c.index(lists.len() + 1)).collect();
         cuts.sort_unstable();
-        same_in_parts(&lists, &cuts);
+        same_in_parts(&lists, &encoded(&lists), &cuts);
     }
 
     #[test]

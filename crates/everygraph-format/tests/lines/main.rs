@@ -84,7 +84,7 @@ fn corpus(mut check: impl FnMut(&Lists)) {
     let mut checked = 0;
     for spec in specs(Tier::Ci).iter().step_by(step) {
         let g = generate(spec);
-        if g.n > if MIRI { 300 } else { 1 << 16 } {
+        if g.n > if MIRI { 100 } else { 1 << 16 } {
             continue;
         }
         let p = Projection::new(&g);

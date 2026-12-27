@@ -318,12 +318,10 @@ impl<'a> Adjacency<'a> {
     ) -> Result<u32, DecodeError> {
         self.assert_within(&nodes);
         batch.heads.clear();
-        let end = self.index.batch_end(nodes.clone(), widen(max_entries));
+        let (end, entries) = self.index.batch(nodes.clone(), widen(max_entries));
         let nodes = nodes.start..end;
-        let at = |v: u32| self.index.entry_offset(NodeId::new(v)).get();
-        batch.first = nodes.start;
-        batch.entry = at(nodes.start);
-        batch.grow(to_usize(at(end) - batch.entry));
+        (batch.first, batch.entry) = (nodes.start, entries.start);
+        batch.grow(to_usize(entries.end - entries.start));
         // It never writes a place twice: `resize` writes only what is new.
         batch.ends.resize(nodes.len(), 0);
         self.copy(nodes, 0, &mut batch.targets, &mut batch.ends)
@@ -635,13 +633,13 @@ impl<'a> Adjacency<'a> {
         );
         let (mut parts, mut v) = (Vec::new(), nodes.start);
         while v < nodes.end {
-            let part = v..self.index.batch_end(v..nodes.end, BATCH_ENTRIES);
-            let base = at(part.start);
-            let taken = to_usize(at(part.end) - base);
-            v = part.end;
+            let (end, entries) = self.index.batch(v..nodes.end, BATCH_ENTRIES);
+            let part = v..end;
+            let taken = to_usize(entries.end - entries.start);
+            v = end;
             let ends = ends.split_off_mut(..part.len()).expect("one for each");
             let targets = targets.split_off_mut(..taken).expect("the entries");
-            parts.push((part, base, targets, ends, Ok(())));
+            parts.push((part, entries.start, targets, ends, Ok(())));
         }
         par::for_each_chunk_mut(&mut parts, NonZeroUsize::MIN, |_, chunk| {
             for (nodes, base, targets, ends, result) in chunk {

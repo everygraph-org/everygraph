@@ -775,11 +775,14 @@ impl AdjacencyIndex {
     /// If `nodes` is not a range within `0..nodes()`.
     #[must_use]
     pub fn batch_end(&self, nodes: Range<u32>, max_entries: u64) -> u32 {
-        let end = nodes.end.min(nodes.start.saturating_add(BATCH_NODES));
-        if nodes.is_empty() {
-            return end;
-        }
+        self.batch(nodes, max_entries).0
+    }
+
+    /// [`batch_end`](Self::batch_end), with the entry offsets where the batch starts and ends.
+    #[inline]
+    pub(super) fn batch(&self, nodes: Range<u32>, max_entries: u64) -> (u32, Range<u64>) {
         let from = self.entry_offset(NodeId::new(nodes.start)).get();
+        let end = nodes.end.min(nodes.start.saturating_add(BATCH_NODES));
         let limit = from.saturating_add(max_entries);
         // Whole lines, then the lists of the line where it closes.
         let lines = self.lines();
@@ -796,13 +799,13 @@ impl AdjacencyIndex {
             );
         }
         for d in self.degrees(v..end.min(v.saturating_add(LINE_NODES))) {
-            entry += u64::from(d);
-            if entry > limit && v > nodes.start {
+            if entry + u64::from(d) > limit && v > nodes.start {
                 break;
             }
+            entry += u64::from(d);
             v += 1;
         }
-        v
+        (v, from..entry)
     }
 
     /// Bytes this index holds in memory.
