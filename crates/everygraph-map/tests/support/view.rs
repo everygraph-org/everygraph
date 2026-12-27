@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use everygraph_map::egmap::{Node, Region, Tile};
 
-use crate::support::labels::{self, Rect, boxed, covers, end, overlap, pixels, short};
+use crate::support::labels::{self, Rect, boxed, covers, enters, overlap, pixels, short};
 
 /// How many zooms the closest view of a map is past its last tiles (§ 3.1).
 pub const CLOSER: u8 = 4;
@@ -47,19 +47,20 @@ impl View {
         }
     }
 
-    /// The names of quarter `q`, each with its box and its node, where `px` gives the pixels of
-    /// a length.
+    /// The names of quarter `q`, each with what it takes and its node, where `px` gives the pixels
+    /// of a length.
     fn names(&self, q: u8, px: &dyn Fn(f64) -> f64) -> Vec<(Rect, Node)> {
         let named = self.nodes.values().filter(|(v, _)| is_named(v, q));
         let boxed = |(v, name): &(Node, String)| {
-            let rect = labels::name((v.x, v.y, v.r), px, &short(name), v.main);
+            let rect = labels::name((v.x, v.y, v.r), px, &short(name), is_on_box(v, q));
             (rect, *v)
         };
         named.map(boxed).collect()
     }
 
-    /// Asserts that the name of a node covers no other node, but for that of a main node, which
-    /// covers none with a name. Gives how many nodes without a name lie under those.
+    /// Asserts that a name below its node covers no other node, and that one on a box covers of its
+    /// own region none with a name, and no more than half the radius of one of another. Gives how
+    /// many nodes lie under those.
     pub fn check_names(&self, q: u8, px: &dyn Fn(f64) -> f64, map: &str) -> usize {
         let drawn = self.nodes.values().filter(|(v, _)| 4 * v.zmin <= q);
         let mut drawn: Vec<(f64, Node)> = drawn.map(|(v, _)| (px(v.x.into()), *v)).collect();
@@ -76,7 +77,12 @@ impl View {
             let first = drawn.partition_point(|o| o.0 < rect[0] - 14.0);
             let near = drawn[first..].iter().take_while(|o| o.0 < rect[1] + 14.0);
             for (_, o) in near.filter(|(_, o)| o.id != v.id && covers(rect, (o.x, o.y, o.r), px)) {
-                let may = v.main && !is_named(o, q);
+                let may = is_on_box(&v, q)
+                    && if o.region == v.region {
+                        !is_named(o, q)
+                    } else {
+                        !enters(rect, (o.x, o.y, o.r), px, 0.5)
+                    };
                 assert!(
                     may,
                     "{map}: the name of {} covers {} at quarter {q}",
@@ -88,10 +94,11 @@ impl View {
         covered
     }
 
-    /// The boxes of the labels of quarter `q`, where `px` gives the pixels of a length.
-    fn boxes(&self, q: u8, px: &dyn Fn(f64) -> f64, nodes: u64) -> Vec<(Rect, String)> {
+    /// What the labels of quarter `q` take, where `px` gives the pixels of a length.
+    fn rects(&self, q: u8, px: &dyn Fn(f64) -> f64) -> Vec<(Rect, String)> {
         let mut out = Vec::new();
-        for (g, lines) in self.regions.values().filter(|(g, _)| q < end(g, nodes)) {
+        let on = |g: &Region| g.z_off.is_none_or(|off| q < off);
+        for (g, lines) in self.regions.values().filter(|(g, _)| on(g)) {
             let on = lines.iter().filter(|l| l.1 <= q);
             let on: Vec<&str> = on.map(|(text, _)| &text[..]).collect();
             if !on.is_empty() {
@@ -106,30 +113,35 @@ impl View {
         out
     }
 
-    /// Asserts that the names cover no node that they should not and that no two labels overlap,
-    /// in the view that is `after` of a quarter past quarter `q`, in a map of `nodes` nodes. Gives
-    /// how many labels of regions and of nodes there are, and how many nodes lie under names.
-    pub fn check(&self, q: u8, after: f64, nodes: u64, map: &str) -> [usize; 3] {
+    /// Asserts that the names cover no node that they should not and that no two labels are nearer
+    /// to each other than they may, in the view that is `after` of a quarter past quarter `q`.
+    /// Gives how many labels of regions and of nodes there are, and how many nodes lie under names.
+    pub fn check(&self, q: u8, after: f64, map: &str) -> [usize; 3] {
         let px = |d: f64| pixels(d, q) * (after / 4.0).exp2();
         let covered = self.check_names(q, &px, map);
-        let mut boxes = self.boxes(q, &px, nodes);
-        let of_regions = boxes.iter().filter(|b| b.1.starts_with('r')).count();
-        boxes.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
-        for (i, (a, one)) in boxes.iter().enumerate() {
+        let mut rects = self.rects(q, &px);
+        let of_regions = rects.iter().filter(|b| b.1.starts_with('r')).count();
+        rects.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+        for (i, (a, one)) in rects.iter().enumerate() {
             // The rounding of a place in a map of 2^28 pixels is far below this.
             let a = [a[0], a[1] - 1e-6, a[2], a[3] - 1e-6];
-            let right = boxes[i + 1..].iter().take_while(|(b, _)| b[0] < a[1]);
+            let right = rects[i + 1..].iter().take_while(|(b, _)| b[0] < a[1]);
             for (b, other) in right {
                 let b = [b[0], b[1], b[2] + 1e-6, b[3]];
                 let meet = overlap(a, b);
                 assert!(!meet, "{map}: {one} and {other} at quarter {q} and {after}");
             }
         }
-        [of_regions, boxes.len() - of_regions, covered]
+        [of_regions, rects.len() - of_regions, covered]
     }
 }
 
 /// Whether the name of `v` is on at quarter `q`.
 pub fn is_named(v: &Node, q: u8) -> bool {
     v.z_on.is_some_and(|z| z <= q)
+}
+
+/// Whether that name is then on a box on its node.
+pub fn is_on_box(v: &Node, q: u8) -> bool {
+    is_named(v, q) && v.z_below.is_none_or(|below| q < below)
 }

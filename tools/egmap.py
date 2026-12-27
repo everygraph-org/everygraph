@@ -49,8 +49,8 @@ HEADER = struct.Struct("<7sB11Q6B4iB2i")
 TABLE = struct.Struct("<8sHHIQQQII")
 ENTRY = struct.Struct("<32sB3sIQQQ")
 NAME_CHARS = set(b"abcdefghijklmnopqrstuvwxyz0123456789._-")
-REGION_COLS = "IIIIQBBBBBB"
-NODE_COLS = "IIIIIIQBBB"
+REGION_COLS = "IIIIQBBBBBBB"
+NODE_COLS = "IIIIIIQBBBB"
 LINE_COLS = "IIB"
 COMMUNITY, SUBCOMMUNITY, AGGREGATE, OTHER, SUPER, ROOT, GROUP, UNGROUPED = range(8)
 FAMILIES = ("attributes", "layers", "measures", "time")
@@ -234,9 +234,9 @@ def begins(z_on):
 
 
 def ending(region, nodes, zoom):
-    """The first quarter at which the label of `region`, a record, is off in a map of `nodes`
-    nodes (§ 3.4): when it is large, or when its outline ends."""
-    _, _, _, r, count, kind, _, _, _, z_nodes, _ = region
+    """The quarter from which the label of `region`, a record, is off whatever its main node
+    does, in a map of `nodes` nodes (§ 3.4): when it is large, or when its outline ends."""
+    _, _, _, r, count, kind, _, _, _, z_nodes, *_ = region
     r = f32(r, "region")
     ends = [quarter(r, zoom["label_off_px"])]
     if z_nodes != NEVER and (kind == SUBCOMMUNITY or count in (1, nodes)):
@@ -273,8 +273,7 @@ def decode_tile(payload):
             need(not tag & 0x80000000, f"tile: unknown required block {num}")
     get = lambda n, spec, what: columns(blocks[n][1], blocks[n][0], spec, what) if n in blocks else []
     regions = get(1, REGION_COLS, "regions")
-    # The last column has two things: the quarter of the name, and whether it is the main node.
-    nodes = [[*v, NEVER if on % 128 == 127 else on % 128, on >= 128] for *v, on in get(2, NODE_COLS, "nodes")]
+    nodes = get(2, NODE_COLS, "nodes")
     lines = get(3, LINE_COLS, "lines")
     strings, raw = [], []
     if 4 in blocks:
@@ -294,7 +293,7 @@ def decode_tile(payload):
         except UnicodeDecodeError:
             raise EgmapError("strings: not UTF-8") from None
     prev = 0
-    for rid, *geo, nn, kind, colour, depth, zmin, z_nodes, z_top in regions:
+    for rid, *geo, nn, kind, colour, depth, zmin, z_nodes, z_top, z_off in regions:
         what = f"region {rid}"
         need(rid > prev, "regions: ids do not increase strictly from 1")
         prev = rid
@@ -304,6 +303,8 @@ def decode_tile(payload):
         need(z_nodes <= MAX_ZOOM or z_nodes == NEVER, f"{what}: z_nodes is no zoom")
         need(4 * zmin <= z_top <= LAST or z_top == NEVER, f"{what}: its label is at the top before it is drawn, "
              "or past the last quarter")
+        need(z_off == NEVER or z_off <= LAST and (z_top == NEVER or z_top < z_off),
+             f"{what}: its label is off past the last quarter, or before it goes to the top")
         need(nn >= 1, f"{what}: nodes is 0")
         at = disc(geo, what)
         if rid == cover:
@@ -312,7 +313,7 @@ def decode_tile(payload):
             need(placed(*at, z, x, y), f"{what} is not a disc placed in the tile")
     need(not cover or cover in {r[0] for r in regions}, "tile: cover is no region of the tile")
     prev = -1
-    for nid, region, *geo, name, _degree, colour, zmin, z_on, _main in nodes:
+    for nid, region, *geo, name, _degree, colour, zmin, z_on, z_below in nodes:
         what = f"node {nid}"
         need(nid > prev, "nodes: ids do not increase strictly")
         prev = nid
@@ -320,6 +321,8 @@ def decode_tile(payload):
         need(colour <= GREY, f"{what}: colour out of range")
         need(zmin <= z, f"{what}: zmin above the tile's zoom")
         need(4 * zmin <= z_on <= LAST or z_on == NEVER, f"{what}: its name is on before it is drawn, "
+             "or past the last quarter")
+        need(z_on <= z_below <= LAST or z_below == NEVER, f"{what}: its name is below it before it is on, "
              "or past the last quarter")
         need(name < len(strings), f"{what}: name is not a string of the tile")
         need(len(raw[name]) <= 128, f"{what}: a name of more than 128 bytes")
@@ -332,9 +335,8 @@ def decode_tile(payload):
         need(len(on) <= 3, "lines: more than three of a region")
         need(line < len(strings) and len(strings[line]) <= 24,
              "lines: text is not a string of the tile, or has more than 24 characters")
-        _, *_, nn, kind, _, _, zmin, z_nodes, _ = regions[region]
-        need(4 * zmin <= on[0] and on == sorted(on) and z_on <= 4 * z + 1
-             and not ((kind == SUBCOMMUNITY or nn == 1) and z_nodes < z),
+        *_, zmin, _, _, z_off = regions[region]
+        need(4 * zmin <= on[0] and on == sorted(on) and z_on <= 4 * z + 1 and z_on < z_off and z_off + 2 > 4 * z,
              "lines: a line is not on at this zoom, or is on before the one above it")
     return {"z": z, "x": x, "y": y, "cover": cover, "regions": regions, "nodes": nodes, "lines": lines,
             "strings": strings}
@@ -1458,8 +1460,7 @@ def drawn_from(above, z, x, y, m):
     cover = max(((g[7], g[0]) for g in above["regions"] if nested and covers(*shape(g, 1), z, x, y)),
                 default=(0, 0))[1]
     regions = [g for g in above["regions"] if g[0] == cover or placed(*shape(g, 1), z, x, y)]
-    on, zoom = lines_of(above), m.metadata.said["zoom"]
-    lasts = {g[0] for g in regions if ending(g, m.table["nodes"], zoom) + 2 > 4 * z}
+    on, lasts = lines_of(above), {g[0] for g in regions if g[11] + 2 > 4 * z}
     return (cover, [g[0] for g in regions], [v[0] for v in above["nodes"] if placed(*shape(v, 2), z, x, y)],
             {g[0]: on[g[0]] for g in regions if g[0] in on and g[0] in lasts})
 
@@ -1492,6 +1493,8 @@ def check_tiles(m, tiles, vals, own, depth):
     closest = 4 * (m.header["max_zoom"] + CLOSER)
     # The first record of each region and node, and the first of each line of a region.
     colours, regions, nodes, texts = {}, {}, {}, {}
+    # The quarter from which the label of each region is off.
+    ends = {}
 
     def coloured(region, colour):
         return grey[region] == (colour == GREY) and (grey[region] or colours.setdefault(top[region], colour) == colour)
@@ -1504,27 +1507,32 @@ def check_tiles(m, tiles, vals, own, depth):
         z, x, y, c = t["z"], t["x"], t["y"], t["cover"]
         tile = f"tile {z}/{x}/{y}"
         for g in t["regions"]:
-            rid, *shape, count, k, colour, deep, zmin, _, z_top = g
+            rid, *shape, count, k, colour, deep, zmin, _, z_top, _ = g
             need(disc(shape, f"region {rid}") == discs[rid] and (count, k, deep) == (nn[rid], kind[rid], depth[rid])
                  and coloured(rid, colour), f"region {rid} has another disc, count, kind, depth or colour in a tile")
             need(not nested or zmin == first[rid], f"region {rid} is not drawn from the zoom of § 3.1")
             need(z_top <= closest or z_top == NEVER, f"region {rid}: its label changes past the closest view")
             one(regions, rid, g, f"region {rid}")
+            ends[rid] = min(ends.get(rid, NEVER), ending(g, nn[0], zoom))
         lines = lines_of(t)
         for rid, its in lines.items():
             for i, line in enumerate(its):
                 one(texts, (rid, i), line, f"a line of region {rid}")
         for v in t["nodes"]:
-            nid, region, *shape, name, _, colour, zmin, z_on, main = v
+            nid, region, *shape, name, _, colour, zmin, z_on, z_below = v
             at = disc(shape, f"node {nid}")
             need(vals["order.inverse"][nid] in own[region] and coloured(region, colour)
                  and (not nested or inside(at, discs[region])),
                  f"node {nid} disagrees with its region (map position, colour or disc)")
             need(not nested or zmin == max(size(at[2], zoom["node_px"]), opened[region]),
                  f"node {nid} is not drawn from the zoom of § 3.1")
-            need(main == (vals["order.inverse"][nid] == vals["regions.main"][3 * region]),
-                 f"a tile and regions.main disagree on whether node {nid} is the main one")
-            need(z_on <= closest or z_on == NEVER, f"node {nid}: its label changes past the closest view")
+            main = vals["order.inverse"][nid] == vals["regions.main"][3 * region]
+            need(z_below == z_on or main and nn[region] > 1,
+                 f"the name of node {nid} is on a box, and it is not the main node of its region")
+            if main:
+                ends[region] = min(ends.get(region, NEVER), z_on)
+            need(all(q <= closest or q == NEVER for q in (z_on, z_below)),
+                 f"node {nid}: its label changes past the closest view")
             one(nodes, nid, v[:5] + [t["strings"][name]] + v[6:], f"node {nid}")
         need(nested or not c, f"{tile} has a covering region, and the layout is not of nested discs")
         by_place[z, x, y] = t
@@ -1544,8 +1552,7 @@ def check_tiles(m, tiles, vals, own, depth):
             need(v in dots or zmin == z, f"{tile} has node {v}, and the one above it has not")
         for rid, g in here.items():
             need(rid in known or g[8] == z, f"{tile} has region {rid}, and the one above it has not")
-            its, kept, end = lines.get(rid, []), on.get(rid, []), ending(g, nn[0], zoom)
-            need(not its or (its[-1][1] < end and end + 2 > 4 * z), f"{tile} has a line of region {rid}, whose label is off")
+            its, kept = lines.get(rid, []), on.get(rid, [])
             need(its[:len(kept)] == kept and all(begins(z_on) == z for _, z_on in its[len(kept):]),
                  f"{tile} has not the lines of region {rid} that are on")
         need(z == 0 or any(g[8] == z for g in t["regions"]) or z in drawn.values()
@@ -1560,7 +1567,10 @@ def check_tiles(m, tiles, vals, own, depth):
         zooms[region] = min(zooms[region], zmin)
     for i in range(len(par) - 1, 0, -1):
         zooms[par[i]] = min(zooms[par[i]], zooms[i])
-        need(i not in regions or regions[i][9] == zooms[i], f"the first zoom of the nodes of region {i} is not its z_nodes")
+        if i in regions:
+            need(regions[i][9] == zooms[i], f"the first zoom of the nodes of region {i} is not its z_nodes")
+            need(regions[i][11] == (ends[i] if ends[i] <= LAST else NEVER),
+                 f"the label of region {i} does not end at its z_off")
 
     children = [[] for _ in par]
     for i, p in enumerate(par[1:], 1):

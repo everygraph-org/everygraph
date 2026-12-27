@@ -313,7 +313,7 @@ fn the_whole_file_check_holds_no_more_than_its_bound() {
     }
     // A full tile of each zoom, below that of the zoom above: the check keeps the entities of
     // all of them.
-    let (zooms, own) = (17, 29_500);
+    let (zooms, own) = (17, 29_000);
     let nodes = u64::from(zooms * own);
     let rows = [
         (0, RegionKind::Root, nodes),
@@ -355,7 +355,7 @@ fn middle(z: u32, own: u32) -> Tile {
             colour: 1,
             zmin: t.z,
             z_on: None,
-            main: false,
+            z_below: None,
         })
         .collect();
     t

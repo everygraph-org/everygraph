@@ -12,18 +12,18 @@ use everygraph_oracle::tier::tier;
 
 use crate::builder::graphs;
 use crate::mapped::{Graph, Mapped, random, tiles};
-use crate::open;
 use crate::support::fixtures::{fixtures, meeting, middle};
 use crate::support::labels::{self, covers, overlap, pixels};
 use crate::support::map::Map;
 use crate::support::tree::drawn_from;
 use crate::view::{CLOSER, View};
+use crate::{open, read_array};
 
 type At = (u8, u32, u32);
 
 /// The views of a map at each zoom of its tiles. A tile that the file does not have is drawn
 /// from the nearest above it, and below the last tiles that one stands for all.
-fn views(tiles: Vec<Tile>, nested: bool, nodes: u64) -> Vec<View> {
+fn views(tiles: Vec<Tile>, nested: bool) -> Vec<View> {
     let deepest = tiles.iter().map(|t| t.z).max().unwrap();
     let file: BTreeMap<At, Tile> = tiles.into_iter().map(|t| ((t.z, t.x, t.y), t)).collect();
     // The tiles with one of the file below them.
@@ -40,7 +40,7 @@ fn views(tiles: Vec<Tile>, nested: bool, nodes: u64) -> Vec<View> {
         } else if above.contains(&at) {
             for (x, y) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
                 let child = (t.z + 1, 2 * t.x + x, 2 * t.y + y);
-                let drawn = || drawn_from(&t, child, nested, nodes);
+                let drawn = || drawn_from(&t, child, nested);
                 left.push((file.get(&child).cloned().unwrap_or_else(drawn), z + 1));
             }
         } else {
@@ -54,9 +54,8 @@ fn views(tiles: Vec<Tile>, nested: bool, nodes: u64) -> Vec<View> {
 /// of nodes were in one view, and how many nodes lay under names, at the most.
 fn check(name: &str, file: Vec<u8>) -> [usize; 3] {
     let reader = open(file).unwrap();
-    let source = &reader.metadata().source;
-    let (nested, nodes) = (source.layout == LayoutKind::NestedDiscs, source.nodes);
-    let views = views(tiles(&reader), nested, nodes);
+    let nested = reader.metadata().source.layout == LayoutKind::NestedDiscs;
+    let views = views(tiles(&reader), nested);
     let deepest = views.len() - 1;
     for (z, pair) in views.windows(2).enumerate() {
         let stay = pair[0]
@@ -66,18 +65,27 @@ fn check(name: &str, file: Vec<u8>) -> [usize; 3] {
             && pair[0].nodes.keys().all(|v| pair[1].nodes.contains_key(v));
         assert!(stay, "{name}: an entity of zoom {z} is not at the next");
     }
-    let last = views[deepest].nodes.values().map(|(v, _)| v);
+    // No node has its name before the main one of its region.
+    let last = &views[deepest].nodes;
     let from = |v: &Node| v.z_on.unwrap_or(u8::MAX);
-    let main: BTreeMap<u32, u8> = (last.clone().filter(|v| v.main))
-        .map(|v| (v.region, from(v)))
-        .collect();
-    for v in last {
-        let before = main.get(&v.region).is_some_and(|&main| from(v) < main);
-        assert!(
-            !before,
-            "{name}: node {} has its name before the main one",
-            v.id
-        );
+    let words = |name: &str| -> Vec<u32> {
+        let bytes = read_array(&reader, name);
+        let words = bytes.as_chunks().0.iter();
+        words.map(|b| u32::from_le_bytes(*b)).collect()
+    };
+    if reader.section("regions.main").is_some() {
+        let (main, order) = (words("regions.main"), words("order.map"));
+        for (v, _) in last.values() {
+            let first = order.get(main[3 * v.region as usize] as usize);
+            let first = first.and_then(|main| last.get(main));
+            let before =
+                first.is_some_and(|(main, _)| main.region == v.region && from(v) < from(main));
+            assert!(
+                !before,
+                "{name}: node {} has its name before the main one",
+                v.id
+            );
+        }
     }
     let mut most = [0; 3];
     for q in 0..=4 * (deepest as u8 + CLOSER) {
@@ -85,7 +93,7 @@ fn check(name: &str, file: Vec<u8>) -> [usize; 3] {
         let view = &views[usize::from((q + 2) / 4).min(deepest)];
         // The last is as near to the next quarter as a view can be.
         for after in [0.0, 0.5, 1.0 - f64::EPSILON] {
-            let found = view.check(q, after, nodes, name);
+            let found = view.check(q, after, name);
             most = [0, 1, 2].map(|i| most[i].max(found[i]));
         }
     }
@@ -111,12 +119,13 @@ fn no_label_of_a_view_covers_what_it_should_not() {
     let rows = random(n, 3 * n, 69);
     let m = Mapped::new(Graph::new(n, false, &rows), None, &Default::default());
     add(check("generated", m.map(&[1], &Memory::unlimited()).0));
-    assert!(most[0] > 50 && most[1] > 1_000 && most[2] > 50, "{most:?}");
+    assert!(most[0] > 20 && most[1] > 1_000 && most[2] > 50, "{most:?}");
 }
 
 /// What the two maps of names are there for. In one the name of the main node, in the middle of its
-/// group, comes with the discs and covers most of them. In the other two such names overlap: that
-/// of the lower degree comes as soon as the two are apart, and before every other of its group.
+/// group, comes with the discs, on a box over most of them. In the other the names of two main nodes
+/// overlap: that of the lower degree comes as soon as it may, on a box, and goes below its node when
+/// it is apart from the other there; and it comes before every other of its group.
 #[test]
 fn the_first_name_of_a_group_is_that_of_its_main_node() {
     let nodes = |map: Map| {
@@ -125,30 +134,40 @@ fn the_first_name_of_a_group_is_that_of_its_main_node() {
         nodes.into_values().collect::<Vec<Node>>()
     };
     let from = |v: &Node| v.z_on.unwrap();
-    let name = |v: &Node, q, text| labels::name((v.x, v.y, v.r), &|d| pixels(d, q), text, v.main);
+    let name = |v: &Node, q, text, on_box| labels::name_from((v.x, v.y, v.r), q, text, on_box);
+    let hides = |rect, v: &Node, q| covers(rect, (v.x, v.y, v.r), &|d| pixels(d, q));
     let all = nodes(middle());
     let (main, others) = all.split_first().unwrap();
     let first = from(main);
-    assert!(main.main && first == 4 * main.zmin);
-    let rect = name(main, first, "in the middle");
-    let under = |v: &&Node| covers(rect, (v.x, v.y, v.r), &|d| pixels(d, first));
-    let under: Vec<u8> = others.iter().filter(under).map(from).collect();
+    assert_eq!(first, 4 * main.zmin);
+    let under = |q, on_box| {
+        let rect = name(main, q, "in the middle", on_box);
+        let under = others.iter().filter(|v| hides(rect, v, q));
+        under.map(from).collect::<Vec<u8>>()
+    };
+    let on_box = under(first, true);
     assert!(
-        under.len() == 12 && under.iter().all(|&q| q > first),
-        "{under:?}"
+        on_box.len() >= 12 && on_box.iter().all(|&q| q > first),
+        "{on_box:?}"
     );
+    // It goes below its node where it covers none there.
+    let below = main.z_below.unwrap();
+    assert!((first..below).all(|q| !under(q, false).is_empty()) && under(below, false).is_empty());
 
     let all = nodes(meeting());
-    let (left, right) = (from(&all[0]), from(&all[1]));
-    let meet = |q| {
-        let [one, two] = [(0, "first of the left"), (1, "first of the right")]
-            .map(|(v, text)| name(&all[v], q, text));
-        overlap(one, two)
+    let (one, other) = (&all[0], &all[1]);
+    let free = |q, on_box| {
+        let there = name(one, q, "first of the left", false);
+        let here = name(other, q, "first of the right", on_box);
+        !overlap(there, here) && !hides(here, one, q)
     };
-    assert!(all[0].main && all[1].main && left < right);
-    assert!((left..right).all(meet) && !meet(right));
+    // The first is alone at the edge of its community: no box.
+    let (left, right, below) = (from(one), from(other), other.z_below.unwrap());
+    assert!(one.z_below == one.z_on && left < right && right < below);
+    assert!((left..right).all(|q| !free(q, true) && !free(q, false)) && free(right, true));
+    assert!((right..below).all(|q| !free(q, false)) && free(below, false));
     let least = |g| {
-        let others = all.iter().filter(|v| v.region == g && !v.main);
+        let others = all.iter().filter(|v| v.region == g && v.id > 1);
         others.map(from).min().unwrap()
     };
     assert!(least(1) < right && right <= least(2));

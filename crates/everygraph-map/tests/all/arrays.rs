@@ -93,7 +93,7 @@ fn a_tile_that_the_file_does_not_have_is_drawn_from_the_one_above_it() {
                 }
                 let up = (1..=z).find_map(|d| file.get(&(z - d, x >> d, y >> d)));
                 let up = up.unwrap();
-                assert_eq!(drawn_from(up, (z, x, y), nested, map.info.nodes), own);
+                assert_eq!(drawn_from(up, (z, x, y), nested), own);
                 old += u32::from(own.regions.len() + own.nodes.len() > 0);
                 covered += u32::from(own.cover != 0);
                 deeper += u32::from(own.cover != up.cover);

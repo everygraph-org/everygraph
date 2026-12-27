@@ -175,13 +175,18 @@ impl<S: ByteSource> MapReader<S> {
                         v.id
                     )));
                 }
-                if v.main != (dense.room[usize_of(v.region)][0] == p) {
+                let main = dense.room[usize_of(v.region)][0] == p;
+                if v.z_below != v.z_on && !(main && g.nodes > 1) {
                     return Err(malformed(format!(
-                        "a tile and regions.main disagree on whether node {} is the main one",
+                        "the name of node {} is on a box, and it is not the main node of its region",
                         v.id
                     )));
                 }
+                if let Some(q) = v.z_on.filter(|_| main) {
+                    g.ends = g.ends.min(q);
+                }
                 rules.label("node", v.id, v.z_on)?;
+                rules.label("node", v.id, v.z_below)?;
                 let print = &mut dense.prints[usize_of(v.id)];
                 let own = fingerprint(v, &t.strings[usize_of(v.name)]);
                 if !dense.bits.get(p) {
@@ -255,9 +260,23 @@ fn fingerprint(v: &Node, name: &str) -> u64 {
         u64::from(v.region) << 32 | u64::from(v.r.to_bits()),
         u64::from(v.x.to_bits()) << 32 | u64::from(v.y.to_bits()),
         v.degree,
-        u64::from(v.zmin) << 8 | u64::from(v.z_on.unwrap_or(UNKNOWN)),
+        u64::from_le_bytes([
+            v.zmin,
+            quarter_of(v.z_on),
+            quarter_of(v.z_below),
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]),
         text(name),
     ])
+}
+
+/// A quarter that may never come, as the check keeps it.
+fn quarter_of(q: Option<u8>) -> u8 {
+    q.unwrap_or(UNKNOWN)
 }
 
 fn text(s: &str) -> u64 {
@@ -314,16 +333,14 @@ impl Rules {
                 )));
             }
             self.label("region", g.id, g.z_top)?;
-            let own = (
-                g.zmin,
-                g.z_nodes.unwrap_or(UNKNOWN),
-                g.z_top.unwrap_or(UNKNOWN),
-            );
+            let [z_nodes, z_top, z_off] = [g.z_nodes, g.z_top, g.z_off].map(quarter_of);
+            let own = (g.zmin, z_nodes, z_top, z_off);
             if !r.seen {
-                (r.zmin, r.z_nodes, r.z_top) = own;
+                (r.zmin, r.z_nodes, r.z_top, r.z_off) = own;
+                r.ends = r.ends.min(g.end(&self.zoom, self.nodes));
                 r.seen = true;
             }
-            if (r.zmin, r.z_nodes, r.z_top) != own {
+            if (r.zmin, r.z_nodes, r.z_top, r.z_off) != own {
                 return Err(two_records("region", g.id));
             }
         }
@@ -404,13 +421,10 @@ impl Rules {
             if before.is_none() && record.zmin < t.z {
                 return bad(format!("has region {g}, and the one above it has not"));
             }
-            let end = record.end(&self.zoom, self.nodes);
+            let off = record.z_off.is_some_and(|off| off + 2 <= 4 * t.z);
             let (its, rest) = lines.split_at(usize::from(count));
             lines = rest;
-            if its.last().is_some_and(|l| l.z_on >= end) || (count > 0 && end + 2 <= 4 * t.z) {
-                return bad(format!("has a line of region {g}, whose label is off"));
-            }
-            let kept = if end + 2 <= 4 * t.z {
+            let kept = if off {
                 0
             } else {
                 before.map_or(0, |i| usize::from(old[i].1))
@@ -479,6 +493,16 @@ impl Rules {
             if r.seen && r.z_nodes != r.z_first {
                 return Err(malformed(format!(
                     "the first zoom of the nodes of region {i} is not its z_nodes"
+                )));
+            }
+            if r.seen
+                && r.z_off
+                    != Some(r.ends)
+                        .filter(|&q| q <= LAST_QUARTER)
+                        .unwrap_or(UNKNOWN)
+            {
+                return Err(malformed(format!(
+                    "the label of region {i} does not end at its z_off"
                 )));
             }
             let parent = &mut regions[usize_of(r.parent)];

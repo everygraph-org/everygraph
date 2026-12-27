@@ -447,10 +447,11 @@ impl Tiles<'_> {
         let mut texts: Vec<String> = Vec::new();
         for (row, &region) in (0..).zip(&held) {
             let g = region as usize;
-            let (record, label) = (content.record(g), self.labels.regions[g]);
+            let label = self.labels.regions[g];
             let on = label.lines().iter().copied();
             let on = on.take_while(|&q| q <= 4 * z + 1);
-            for (line, z_on) in on.filter(|_| content.end(&record) + 2 > 4 * z).enumerate() {
+            let ends = label.off().is_some_and(|off| off + 2 <= 4 * z);
+            for (line, z_on) in on.filter(|_| !ends).enumerate() {
                 texts.extend(content.line(g, line)?);
                 tile.lines.push(Line {
                     region: row,
@@ -460,7 +461,8 @@ impl Tiles<'_> {
             }
             tile.regions.push(Region {
                 z_top: label.top(),
-                ..record
+                z_off: label.off(),
+                ..content.record(g)
             });
         }
         for &pair in nodes {
@@ -477,7 +479,11 @@ impl Tiles<'_> {
                 colour: tree.colour(region as usize),
                 zmin: shown.nodes[region as usize],
                 z_on: self.labels.node(p),
-                main: content.main_node(region as usize) == Some(p),
+                z_below: if content.main_node(region as usize) == Some(p) {
+                    self.labels.below(region as usize)
+                } else {
+                    self.labels.node(p)
+                },
             });
         }
         let begins = tile.regions.iter().any(|g| g.zmin == z)

@@ -116,6 +116,8 @@ pub struct Region {
     /// The quarter from which its label stands at the top of its disc, no longer at the
     /// centre (§ 3.4); `None` when it never does.
     pub z_top: Option<u8>,
+    /// The quarter from which its label is off (§ 3.4); `None` when it never is.
+    pub z_off: Option<u8>,
 }
 
 impl Region {
@@ -149,9 +151,10 @@ pub struct Node {
     pub zmin: u8,
     /// The quarter from which its name is on the map (§ 3.4); `None` when it never is.
     pub z_on: Option<u8>,
-    /// Whether it is the main node of its region (§ 3.4): its name then stands on the middle of
-    /// its disc, on a filled box, and else below it.
-    pub main: bool,
+    /// The quarter from which its name stands below its disc, that of [`z_on`](Self::z_on) or
+    /// a later one (§ 3.4): before it the name is on the middle of the disc, on a filled box.
+    /// `None` when it never does.
+    pub z_below: Option<u8>,
 }
 
 impl Node {
@@ -172,8 +175,8 @@ pub struct Line {
 }
 
 impl Region {
-    /// The first quarter at which its label is off, in a map of `nodes` nodes (§ 3.4): where it
-    /// is large, or where its outline ends.
+    /// The quarter from which its label is off, whatever its main node does, in a map of `nodes`
+    /// nodes (§ 3.4): where it is large, or where its outline ends.
     pub(crate) fn end(&self, zoom: &ZoomRule, nodes: u64) -> u8 {
         let large = quarter(self.r, zoom.label_off_px);
         let ends = self.kind == RegionKind::Subcommunity || [1, nodes].contains(&self.nodes);
@@ -236,17 +239,13 @@ fn from(z: Option<u8>) -> u64 {
     z.unwrap_or(NEVER).into()
 }
 
-/// The quarter of a node whose name never is on the map, in the low seven bits of its column. The
-/// bit above them says that the node is the main one of its region.
-const UNNAMED: u64 = 127;
-
 fn some(value: u64) -> Option<u8> {
     Some(narrow(value)).filter(|&z| z != NEVER)
 }
 
 impl Record for Region {
     const TAG: u32 = REQUIRED + 1;
-    const WIDTHS: &'static [usize] = &[4, 4, 4, 4, 8, 1, 1, 1, 1, 1, 1];
+    const WIDTHS: &'static [usize] = &[4, 4, 4, 4, 8, 1, 1, 1, 1, 1, 1, 1];
     fn empty() -> Self {
         Self {
             id: 0,
@@ -260,6 +259,7 @@ impl Record for Region {
             zmin: 0,
             z_nodes: None,
             z_top: None,
+            z_off: None,
         }
     }
     fn get(&self, column: usize) -> u64 {
@@ -274,7 +274,8 @@ impl Record for Region {
             7 => self.depth.into(),
             8 => self.zmin.into(),
             9 => from(self.z_nodes),
-            _ => from(self.z_top),
+            10 => from(self.z_top),
+            _ => from(self.z_off),
         }
     }
     fn set(&mut self, column: usize, v: u64) {
@@ -289,14 +290,15 @@ impl Record for Region {
             7 => self.depth = narrow(v),
             8 => self.zmin = narrow(v),
             9 => self.z_nodes = some(v),
-            _ => self.z_top = some(v),
+            10 => self.z_top = some(v),
+            _ => self.z_off = some(v),
         }
     }
 }
 
 impl Record for Node {
     const TAG: u32 = REQUIRED + 2;
-    const WIDTHS: &'static [usize] = &[4, 4, 4, 4, 4, 4, 8, 1, 1, 1];
+    const WIDTHS: &'static [usize] = &[4, 4, 4, 4, 4, 4, 8, 1, 1, 1, 1];
     fn empty() -> Self {
         Self {
             id: 0,
@@ -309,7 +311,7 @@ impl Record for Node {
             colour: 0,
             zmin: 0,
             z_on: None,
-            main: false,
+            z_below: None,
         }
     }
     fn get(&self, column: usize) -> u64 {
@@ -323,7 +325,8 @@ impl Record for Node {
             6 => self.degree,
             7 => self.colour.into(),
             8 => self.zmin.into(),
-            _ => u64::from(self.main) << 7 | from(self.z_on) & UNNAMED,
+            9 => from(self.z_on),
+            _ => from(self.z_below),
         }
     }
     fn set(&mut self, column: usize, v: u64) {
@@ -337,10 +340,8 @@ impl Record for Node {
             6 => self.degree = v,
             7 => self.colour = narrow(v),
             8 => self.zmin = narrow(v),
-            _ => {
-                self.main = v > UNNAMED;
-                self.z_on = Some(narrow(v & UNNAMED)).filter(|&q| u64::from(q) < UNNAMED);
-            }
+            9 => self.z_on = some(v),
+            _ => self.z_below = some(v),
         }
     }
 }
@@ -654,6 +655,8 @@ impl Tile {
                 || g.nodes == 0
                 || g.z_nodes.is_some_and(|z| z > MAX_ZOOM)
                 || !comes(g.z_top, g.zmin)
+                || g.z_off
+                    .is_some_and(|off| off > LAST_QUARTER || g.z_top.is_some_and(|q| q >= off))
             {
                 return fail(format!("region {} breaks a rule of § 4.3", g.id));
             }
@@ -682,6 +685,8 @@ impl Tile {
                 || v.zmin > self.z
                 || string(v.name).is_none_or(|name| name.len() > NAME_BYTES)
                 || !comes(v.z_on, v.zmin)
+                || v.z_below
+                    .is_some_and(|q| q > LAST_QUARTER || v.z_on.is_none_or(|on| on > q))
             {
                 return fail(format!("node {} breaks a rule of § 4.3", v.id));
             }
@@ -702,10 +707,9 @@ impl Tile {
             }
             let from = above.filter(|b| b.region == a.region);
             let from = from.map_or(4 * g.zmin, |b| b.z_on);
-            let part = g.kind == RegionKind::Subcommunity || g.nodes == 1;
-            let off = part && g.z_nodes.is_some_and(|z| z < self.z);
+            let off = |off| a.z_on >= off || off + 2 <= 4 * self.z;
             if !(from..=4 * self.z + 1).contains(&a.z_on)
-                || off
+                || g.z_off.is_some_and(off)
                 || text.chars().count() > LINE_CHARS
             {
                 return fail(format!("line {i} is not on at this zoom, or is too long"));

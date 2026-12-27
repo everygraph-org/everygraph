@@ -6,7 +6,9 @@
 //! - `fixtures DIR` writes the maps of `tests/support/fixtures.rs` into `DIR`: those that
 //!   every reader opens as `NAME.egmap`, those that every reader refuses as
 //!   `refused-NAME.egmap`, and `refused.json`: by `NAME`, the words that every reader's
-//!   error holds;
+//!   error holds. And `places.json`: for some of the first, what each label takes at each quarter
+//!   of a zoom (§ 3.4), as the builder counts it: `[quarter, "region" or "node", id, [left, top,
+//!   right, bottom]]`, in pixels from the centre of the disc. A viewer draws its labels there;
 //! - `dump PATH` prints what the map at `PATH` holds, as the Rust reader reads all of it,
 //!   or `{"error": "…"}`.
 //!
@@ -45,6 +47,8 @@ use std::collections::BTreeSet;
 use everygraph_core::{Memory, MemorySource, le};
 use everygraph_map::egmap::{EgmapError, Element, LayoutKind, MapReader, RegionKind, Tile};
 use serde_json::{Value, json};
+use support::fixtures;
+use support::labels::{Rect, boxed, name, pixels, short};
 use support::tree::drawn_from;
 
 fn tile_json(t: &Tile) -> Value {
@@ -63,7 +67,8 @@ fn tile_json(t: &Tile) -> Value {
                 g.depth,
                 g.zmin,
                 g.z_nodes.unwrap_or(u8::MAX),
-                g.z_top.unwrap_or(u8::MAX)
+                g.z_top.unwrap_or(u8::MAX),
+                g.z_off.unwrap_or(u8::MAX)
             ])
         })
         .collect();
@@ -82,7 +87,7 @@ fn tile_json(t: &Tile) -> Value {
                 v.colour,
                 v.zmin,
                 v.z_on.unwrap_or(u8::MAX),
-                v.main
+                v.z_below.unwrap_or(u8::MAX)
             ])
         })
         .collect();
@@ -137,14 +142,13 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
     let mut tiles = Vec::new();
     let mut absent = Vec::new();
     let nested = reader.metadata().source.layout == LayoutKind::NestedDiscs;
-    let nodes = reader.info().nodes;
     reader.for_each_tile(|t| {
         tiles.push(tile_json(&t));
         let (z, x, y) = (t.z + 1, 2 * t.x, 2 * t.y);
         if t.z < reader.max_zoom() {
             for at in [(z, x, y), (z, x, y + 1), (z, x + 1, y), (z, x + 1, y + 1)] {
                 if reader.tile(at.0, at.1, at.2)?.is_none() {
-                    absent.push(absent_json(&drawn_from(&t, at, nested, nodes)));
+                    absent.push(absent_json(&drawn_from(&t, at, nested)));
                 }
             }
         }
@@ -198,6 +202,47 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
     }))
 }
 
+/// The rows of `places.json` for a map.
+fn places(tiles: &[Tile]) -> Value {
+    let mut rows = BTreeSet::new();
+    let deepest = tiles.iter().map(|t| t.z).max().unwrap_or(0);
+    for (q, t) in (0..=4 * (deepest + 4)).flat_map(|q| tiles.iter().map(move |t| (q, t))) {
+        let px = |d: f64| pixels(d, q);
+        let mut put = |what: &str, id: u32, x: f32, y: f32, at: Rect| {
+            let (x, y) = (px(x.into()), px(y.into()));
+            let at = [at[0] - x, at[1] - x, at[2] - y, at[3] - y].map(|v| (v * 1e3).round() as i64);
+            rows.insert((q, what.to_owned(), id, at));
+        };
+        for (i, g) in t.regions.iter().enumerate() {
+            let on = t
+                .lines
+                .iter()
+                .filter(|l| l.region as usize == i && l.z_on <= q);
+            let on: Vec<&str> = on.map(|l| &t.strings[l.text as usize][..]).collect();
+            // A tile has the lines up to half a zoom past its own.
+            let near = (q + 2) / 4 == t.z || t.z == deepest;
+            if near && !on.is_empty() && g.z_off.is_none_or(|off| q < off) {
+                let top = g.z_top.is_some_and(|top| top <= q);
+                let at = boxed((g.x, g.y, g.r), &px, &on, g.nodes, top);
+                put("region", g.id, g.x, g.y, at.expect("a label in its disc"));
+            }
+        }
+        for v in t.nodes.iter().filter(|v| v.z_on.is_some_and(|on| on <= q)) {
+            let text = short(&t.strings[v.name as usize]);
+            let on_box = v.z_below.is_none_or(|below| q < below);
+            let at = name((v.x, v.y, v.r), &px, &text, on_box);
+            put("node", v.id, v.x, v.y, at);
+        }
+    }
+    let rows = rows
+        .into_iter()
+        .map(|(q, what, id, [left, right, top, bottom])| {
+            let at = [left, top, right, bottom].map(|v| v as f64 / 1e3);
+            json!([q, what, id, at])
+        });
+    rows.collect()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
@@ -207,11 +252,18 @@ fn main() {
                 std::fs::write(dir.join(format!("{name}.egmap")), file)
                     .expect("the directory can be written");
             };
-            for (name, file) in support::fixtures::fixtures() {
+            for (name, file) in fixtures::fixtures() {
                 write(name, file);
             }
+            let labels = json!({
+                "full": places(&fixtures::full().tiles),
+                "meeting": places(&fixtures::meeting().tiles),
+                "middle": places(&fixtures::middle().tiles),
+            });
+            std::fs::write(dir.join("places.json"), labels.to_string())
+                .expect("the directory can be written");
             let mut words = serde_json::Map::new();
-            for (name, what, file) in support::fixtures::refused() {
+            for (name, what, file) in fixtures::refused() {
                 write(&format!("refused-{name}"), file);
                 words.insert(name, what.into());
             }

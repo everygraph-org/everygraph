@@ -430,7 +430,7 @@ fn tiles(small: &Raw) -> Refused {
         colour: g.colour,
         zmin: tile.z,
         z_on: None,
-        main: false,
+        z_below: None,
     });
     nodes.tiles[0].1 = tile.encode().unwrap();
     out.push((

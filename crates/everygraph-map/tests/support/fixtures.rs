@@ -8,7 +8,7 @@ use std::iter::repeat_n;
 use everygraph_map::egmap::{LayerType, Line, Node, Origin, Region, RegionKind, Tile, tile_id};
 use serde_json::{Value, json};
 
-use super::labels::{end, pixels};
+use super::labels::pixels;
 use super::map::{
     Map, Shape, TINY, add_category, add_layers, add_numbers, bare, chain, choose, city, corners,
     crowd, lines_of, map_of, once, put_lines, pyramid, pyramid_of, set_names, summary,
@@ -490,7 +490,7 @@ pub fn later() -> Raw {
         }
         uncover(t);
     }
-    put_lines(&mut map.tiles, &lines, map.info.nodes);
+    put_lines(&mut map.tiles, &lines);
     map.tiles.retain(is_new);
     let raw = Raw::of(&map, 7).json(|m| {
         let s = &mut m["source"];
@@ -1915,13 +1915,20 @@ fn drawn(raw: Take<'_>, small: &Raw) {
         g.z_nodes = None;
     });
     region("label-at-the-top-too-late", "the closest view", 99, &|g| {
-        g.z_top = Some(80);
+        (g.z_top, g.z_off) = (Some(80), None);
     });
     region("region-too-early", "the zoom of § 3.1", 99, &|g| {
         g.zmin -= 1;
     });
     region("region-of-two-labels", "different records", 1, &|g| {
-        g.z_top = g.z_top.map_or(Some(4 * g.zmin), |_| None);
+        let late = g.z_off.map_or(80, |off| off - 1);
+        g.z_top = g.z_top.map_or(Some(late), |_| None);
+    });
+    region("label-of-two-ends", "different records", 1, &|g| {
+        g.z_off = g.z_off.map_or(Some(80), |_| None);
+    });
+    region("label-without-end", "does not end at its z_off", 99, &|g| {
+        g.z_off = g.z_off.map_or(Some(80), |_| None);
     });
     // A region with all that it holds, against the others in the same child of the root.
     raw("region-and-its-nodes-of-another-colour", "colour", {
@@ -1981,12 +1988,36 @@ fn drawn(raw: Take<'_>, small: &Raw) {
     node("node-too-early", "the zoom of § 3.1", 99, &|v| v.zmin -= 1);
     node("node-of-two-names", "different records", 1, &|v| {
         v.z_on = v.z_on.map_or(Some(4 * v.zmin), |_| None);
+        v.z_below = v.z_on;
     });
-    let main = "disagree on whether node";
-    node("another-main-node", main, 99, &|v| v.main = !v.main);
     node("name-too-late", "the closest view", 99, &|v| {
-        v.z_on = Some(80);
+        (v.z_on, v.z_below) = (Some(80), Some(80));
     });
+    // A name on a box, of a node that is no main one, and of the only one of its region.
+    let mut on_a_box = |name: &str, mut map: Map, region: u32| {
+        let first = map.u32s("regions.main")[3 * region as usize];
+        let main = map.u32s("order.map")[first as usize];
+        let alone = map.u64s("regions.nodes")[region as usize] == 1;
+        let nodes = map.tiles.iter_mut().flat_map(|t| &mut t.nodes);
+        let of = nodes.filter(|v| v.region == region && (v.id == main) == alone);
+        let mut of: Vec<&mut Node> = of.filter(|v| v.z_on.is_some()).collect();
+        let id = of[0].id;
+        of.retain(|v| v.id == id);
+        of.into_iter().for_each(|v| v.z_below = None);
+        raw(name, "it is not the main node", Raw::of(&map, 64));
+    };
+    on_a_box("name-on-a-box-of-another-node", middle(), 1);
+    on_a_box("name-on-a-box-of-a-lone-node", lone(), 2);
+    let mut late = middle();
+    let nodes = late.tiles.iter_mut().flat_map(|t| &mut t.nodes);
+    nodes
+        .filter(|v| v.z_below != v.z_on)
+        .for_each(|v| v.z_below = Some(80));
+    raw(
+        "name-below-too-late",
+        "the closest view",
+        Raw::of(&late, 64),
+    );
     // Nothing of a region is in a tile: it, or one node of its own.
     let mut gone = map.clone();
     gone.tiles.iter_mut().for_each(|t| take_region(t, inner));
@@ -2143,62 +2174,84 @@ fn tiles_of_a_map(raw: Take<'_>, map: &Map, region: u32, node: u32) {
 
 /// The lines of the labels of regions.
 fn labels_of_a_map(raw: Take<'_>) {
-    // A line in a tile that serves no view in which its region has a label: the region is too
-    // large there.
-    let mut late = self::small();
-    let lines = lines_of(&late.tiles);
-    let gone =
-        |t: &Tile, g: &Region| t.z > 0 && pixels(g.r.into(), 4 * t.z - 2) >= RULE.label_off_px;
-    let mut tiles = late.tiles.iter_mut();
-    let (t, row) = tiles
-        .find_map(|t| Some((t.regions.iter().position(|g| gone(t, g))?, t)))
-        .map(|(row, t)| (t, row))
-        .unwrap();
-    let (text, z_on) = lines[&t.regions[row].id][0].clone();
-    put_line(t, row, &text, z_on);
-    raw("label-past-its-region", "label is off", Raw::of(&late, 64));
-    // One that begins at the quarter at which the label of its region goes off.
-    let mut late = uneven();
-    let ends = |t: &Tile, g: &Region| {
-        let end = end(g, late.info.nodes);
-        let last = t
-            .lines
-            .iter()
-            .rfind(|l| t.regions[l.region as usize].id == g.id);
-        let more =
-            last.is_none_or(|l| l.z_on <= end) && (t.z.max(1) * 4 - 1..4 * t.z + 2).contains(&end);
-        (g.kind == RegionKind::Community && more).then_some(end)
+    // A label that lasts one quarter past the first of the reasons for which it ends (§ 3.4): the
+    // region is large, its nodes show and they are all that it says, or its main node has its name.
+    let mut longer = |name: &str, mut map: Map, reason: &dyn Fn(&Region, &[u32]) -> bool| {
+        let main = map.u32s("regions.main").clone();
+        let regions = map.tiles.iter().flat_map(|t| &t.regions);
+        let id = regions.filter(|g| reason(g, &main)).map(|g| g.id).next();
+        let id = id.unwrap_or_else(|| panic!("{name}: no such region"));
+        let tiles = map.tiles.iter_mut().flat_map(|t| &mut t.regions);
+        let same = tiles.filter(|g| g.id == id);
+        same.for_each(|g| g.z_off = g.z_off.map(|q| q + 1));
+        raw(name, "does not end at its z_off", Raw::of(&map, 64));
     };
-    let id_and_end = |t: &Tile| t.regions.iter().find_map(|g| Some((g.id, ends(t, g)?)));
-    let (id, end) = late.tiles.iter().find_map(id_and_end).unwrap();
-    for t in late.tiles.iter_mut().filter(|t| (end + 2) / 4 == t.z) {
-        if let Some(row) = t.regions.iter().position(|g| g.id == id) {
-            put_line(t, row, "#1", end);
-        }
+    let large = |g: &Region| (0..=80).find(|&q| pixels(g.r.into(), q) >= RULE.label_off_px);
+    let nodes = |g: &Region| g.z_nodes.map(|z| 4 * z);
+    longer("label-past-its-region", self::small(), &|g, _| {
+        g.z_off.is_some() && g.z_off == large(g) && g.z_off != nodes(g)
+    });
+    let part = |g: &Region| g.kind == RegionKind::Subcommunity && g.nodes > 1;
+    longer("label-over-its-nodes", uneven(), &|g, _| {
+        part(g) && g.z_off < large(g) && g.z_off == nodes(g)
+    });
+    longer("label-over-its-node", lone(), &|g, _| {
+        g.nodes == 1 && g.z_off < large(g)
+    });
+    longer("label-over-all-nodes", opening(), &|g, _| {
+        g.z_off < large(g)
+    });
+    longer(
+        "label-with-the-name-of-its-main-node",
+        meeting(),
+        &|g, main| main[3 * g.id as usize] != u32::MAX && g.z_off < large(g) && g.z_off > nodes(g),
+    );
+    // What no encoder writes: a byte of a tile in the place of another.
+    let map = self::small();
+    // The last line of a label that never stands at the top, in a tile with a name that comes.
+    let line = |t: &Tile| {
+        let low = |l: &&Line| t.regions[l.region as usize].z_top.is_none();
+        t.lines.iter().rfind(low).copied()
+    };
+    let row = |t: &Tile| t.nodes.iter().position(|v| v.z_on > Some(0));
+    let mut tiles = map.tiles.iter();
+    let i = tiles.position(|t| line(t).is_some() && row(t).is_some());
+    let i = i.unwrap();
+    let t = &map.tiles[i];
+    let columns = |widths: &[usize], rows: usize| -> usize {
+        widths.iter().map(|w| (w * rows).next_multiple_of(8)).sum()
+    };
+    let regions = [4, 4, 4, 4, 8, 1, 1, 1, 1, 1, 1];
+    let z_off = 40 + columns(&regions, t.regions.len());
+    let nodes = z_off + t.regions.len().next_multiple_of(8) + 16;
+    let z_below = nodes + columns(&[4, 4, 4, 4, 4, 4, 8, 1, 1, 1], t.nodes.len());
+    let (line, row) = (line(t).unwrap(), row(t).unwrap());
+    for (name, what, at, byte) in [
+        ("label-off-past-the-last-quarter", "region 1", z_off, 81),
+        (
+            "line-where-its-label-is-off",
+            "not on at this zoom",
+            z_off + line.region as usize,
+            line.z_on,
+        ),
+        (
+            "name-below-past-the-last-quarter",
+            "node 10",
+            z_below + row,
+            81,
+        ),
+        (
+            "name-below-before-it-is-on",
+            "node 10",
+            z_below + row,
+            t.nodes[row].z_on.unwrap() - 1,
+        ),
+    ] {
+        let mut map = Raw::of(&map, 64);
+        assert_ne!(map.tiles[i].1[at], byte);
+        map.tiles[i].1[at] = byte;
+        raw(name, what, map);
     }
-    raw("line-that-is-never-on", "label is off", Raw::of(&late, 64));
-    // A line of a region of all the nodes that begins where they show.
-    let mut late = opening();
-    for t in late.tiles.iter_mut().filter(|t| t.z == 2) {
-        if let Some(row) = t.regions.iter().position(|g| g.id == 1) {
-            put_line(t, row, "#1", 8);
-        }
-    }
-    raw("label-over-all-nodes", "label is off", Raw::of(&late, 64));
-    // The label of a sub-community past the zoom that draws the first of its nodes.
-    let mut late = uneven();
-    let part = |t: &Tile| t.regions.iter().position(|g| g.id == 3 && t.z == 4);
-    let i = late.tiles.iter().position(|t| part(t).is_some()).unwrap();
-    let t = &mut late.tiles[i];
-    let row = part(t).unwrap();
-    // No encoder writes it: the tile is written with other nodes, and the byte put back.
-    let nodes = t.regions[row].z_nodes.replace(4);
-    put_line(t, row, "#1", 10);
-    let count = t.regions.len();
-    let mut late = Raw::of(&late, 64);
-    let columns = [4, 4, 4, 4, 8, 1, 1, 1, 1].map(|w: usize| (w * count).next_multiple_of(8));
-    late.tiles[i].1[40 + columns.iter().sum::<usize>() + row] = nodes.unwrap();
-    raw("label-over-its-nodes", "not on at this zoom", late);
     // The first line of a region that has it in two tiles.
     let mut two = self::small();
     let first = |t: &Tile| Some(t.regions[t.lines.first()?.region as usize].id);

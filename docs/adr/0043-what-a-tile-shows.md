@@ -83,20 +83,28 @@ They were chosen on their merit for a reader of the map, by the rule of ADR 0039
    - *Not taken:* to end that of a region that holds every node where the region opens. Its nodes
      can be too small to be drawn there: a region of 10,000 nodes would leave an empty map from
      the first view to zoom 9.5.
-9. **A name covers no other node, but for that of the main node of a group.** The main node is
-   the first of the main members of the region that holds it. Its name stands on the middle of its
-   disc, on a filled box, as a label on a hatched area does, and covers only nodes without a
-   name. It is the first name of its group: the one that the label of the group had until it
-   ended. The other names stand below their discs. So a name is always at the node that it means.
+9. **A name stands below its node and covers no other node, but for that of the main node of a
+   group, which may stand on a box first.** The main node is the first of the main members of the
+   region that holds it. Its name is the first of its group: the one that the label of the group had,
+   which ends there. Where the name would cover a node below its disc, it stands on the middle of the
+   disc, on a filled box, over nodes of its own group that have no name yet. As soon as it covers
+   none below, it goes there, once. So a name is always at the node that it means.
+   - **No box comes nearer than half the radius to the centre of a node of another group,** so the
+     centre of that node is always seen, however many names touch it.
    - *Not taken:* the same ban for all. The main node of a group is the node with the most links,
      and it is often in the middle, with others all around it. At zoom 9 of com-livejournal
      80 % of the groups of 8 nodes or more showed its name without a ban, and none with it: the
      names were then those of the nodes at the edge.
-   - *Not taken:* no ban. A name then lies over two or three nodes, and nobody can say whose it
-     is.
-   - **One bit of the record of a node** says that it is a main node. A reader needs it to place
-     the name, and a tile alone cannot give it: the array `regions.main` can, but that is one
-     more request for each group in the view.
+   - *Not taken:* no ban for the main nodes. The names of a small group then lie over the nodes of
+     the groups beside it. Nor a ban on every part of these nodes: a group is often narrower than its
+     name, and at zoom 9 of com-livejournal 78 % of the groups would show their first name, 83 % with
+     the rule above and 91 % without one. Of the groups at least as wide as their name 95 % show it.
+   - *Not taken:* always on the box. In a deep view the box hides the disc that it names.
+   - **The record of a node has two quarters:** from which its name is on, and from which it stands
+     below the disc. **That of a region has the quarter at which its label is off,** whatever ends
+     it. A reader places all labels from the records of what it draws, with no rule of its own.
+   - **What the builder keeps free is what a viewer draws:** the text, 2 pixels around it for the box
+     or the edge of the letters, and 2 pixels between two labels. The specification has the number.
 10. **Names go on for 4 zooms past the last tiles,** the closest view. No new disc comes there and
     the room grows sixteen times, so a node that has no place for its name at the deepest zoom can
     get one. Its record says from which quarter. The number is in the specification, once.

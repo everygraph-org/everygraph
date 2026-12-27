@@ -11,11 +11,19 @@
 //! Two names that overlap at one quarter do so until one at which they are apart, and from then
 //! on they do not; and so do a name and a disc. So a node whose name meets others is looked at
 //! again only when all these are apart from it. What the discs of all nodes forbid is found once,
-//! before the first quarter: from which one a name covers none.
+//! before the first quarter: from which one on a name covers none that it may not.
 //!
-//! The boxes that are on are found by the point that they hang on, in a table of cells that a
-//! hash of the cell's place finds. An entity is in one cell: a search visits every cell in which
-//! the point of an overlapping box may be. The point of a name does not move with the zoom, so
+//! A disc grows with the zoom to 14 pixels and stays so, and the name below it goes up on the map
+//! from there on. So a name may come over a disc, or under a box, that it was apart from. What is
+//! asked of such a pair is the last quarter at which the two meet, up to the closest view.
+//!
+//! What goes at a quarter, the label of a region whose main node gets its name or the box that a
+//! name leaves, counts as there until the next. So what a wave finds free depends on what comes at
+//! the quarter, and never on what goes.
+//!
+//! What is on is found by a point of it, in a table of cells that a hash of the cell's place
+//! finds. An entity is in one cell: a search visits every cell in which the point of something
+//! near may be. That of a name is the centre of its node, which does not move with the zoom, so
 //! the table of the names serves the four quarters of one.
 
 use std::num::NonZeroUsize;
@@ -39,8 +47,16 @@ use crate::egmap::{CLOSER, Region, RegionKind};
 const LINE: f64 = 14.0;
 const ABOVE: f64 = 6.0;
 const TOP: f64 = 60.0;
-/// The largest radius of a node on the screen, in pixels.
+/// What the viewer draws around a text on each side, its box or the edge of its letters, in pixels;
+/// and what a label takes there: as much is free between what two labels draw.
+const MARGIN: f64 = 2.0;
+const AROUND: f64 = 1.5 * MARGIN;
+/// The largest radius of a node on the screen, in pixels, and what is left of it, at least, in the
+/// pixels of a quarter just before the next one.
 const DISC: f64 = 14.0;
+const DISC_LATER: f64 = 11.75;
+/// How much of the radius of a disc of another region a name on a box leaves free.
+const FREE: f64 = 0.5;
 /// Nodes that a wave looks at, and those of a task.
 const WAVE: usize = 1 << 16;
 const TASK: NonZeroUsize = NonZeroUsize::new(1 << 10).expect("not zero");
@@ -63,6 +79,8 @@ pub(super) struct Label {
     lines: [u8; MOST],
     /// The first quarter at which it stands at the top of its disc.
     top: u8,
+    /// The first quarter at which it is off, more than [`LAST_QUARTER`] for none.
+    off: u8,
 }
 
 impl Label {
@@ -76,6 +94,21 @@ impl Label {
     pub(super) fn top(&self) -> Option<u8> {
         Some(self.top).filter(|&q| q < OFF)
     }
+
+    /// The first quarter at which it is off, if there is one.
+    pub(super) fn off(&self) -> Option<u8> {
+        Some(self.off).filter(|&q| q <= LAST_QUARTER)
+    }
+
+    /// Ends it at quarter `q`, and takes out what would come then or later.
+    fn end(&mut self, q: u8) {
+        self.off = self.off.min(q);
+        for from in self.lines.iter_mut().chain([&mut self.top]) {
+            if *from >= self.off {
+                *from = OFF;
+            }
+        }
+    }
 }
 
 /// The labels of a map.
@@ -84,12 +117,20 @@ pub(super) struct Labels {
     /// The first quarter of the name of each node, by map position; [`WAITS`] or more for one
     /// that is not on.
     nodes: NodeArray<AtomicU8>,
+    /// The first quarter at which the name of the main node of each region stands below its disc,
+    /// in the same way.
+    below: NodeArray<AtomicU8>,
 }
 
 impl Labels {
     /// The first quarter at which the name of the node at map position `p` is on the map.
     pub(super) fn node(&self, p: usize) -> Option<u8> {
         Some(self.nodes[p].load(Relaxed)).filter(|&q| q < WAITS)
+    }
+
+    /// The first quarter at which the name of the main node of region `g` is below its disc.
+    pub(super) fn below(&self, g: usize) -> Option<u8> {
+        Some(self.below[g].load(Relaxed)).filter(|&q| q < WAITS)
     }
 }
 
@@ -123,10 +164,12 @@ impl Content<'_> {
         Ok(Some(short(&name)))
     }
 
-    /// The main node of region `g`: the first of its main members, if it holds nodes itself.
+    /// The main node of region `g`: the first of its main members, if it holds nodes itself, and
+    /// more than one.
     pub(super) fn main_node(&self, g: usize) -> Option<usize> {
         let main = Some(self.main[g][0]).filter(|&p| p != NONE);
-        main.filter(|_| self.regions.children(g).is_empty())
+        let regions = self.regions;
+        main.filter(|_| regions.children(g).is_empty() && regions.nodes[g] > 1)
             .map(|p| p as usize)
     }
 
@@ -145,11 +188,13 @@ impl Content<'_> {
             zmin: self.shown.region[g],
             z_nodes: Some(self.shown.nodes[g]).filter(|&z| z < NEVER),
             z_top: None,
+            z_off: None,
         }
     }
 
-    /// The first quarter at which the label of the region of `record` is off.
-    pub(super) fn end(&self, record: &Region) -> u8 {
+    /// The first quarter at which the label of the region of `record` is off, whatever its main
+    /// node does.
+    fn end(&self, record: &Region) -> u8 {
         record.end(&RULE, self.regions.nodes[0].into())
     }
 
@@ -169,54 +214,47 @@ fn overlap(a: Rect, b: Rect) -> bool {
     a[0] < b[1] && b[0] < a[1] && a[2] < b[3] && b[2] < a[3]
 }
 
-/// Where the name of a node stands on the map.
-#[derive(Clone, Copy)]
-struct Spot {
-    /// The point that its box hangs on, in units of the map's width.
-    x: f64,
-    y: f64,
-    /// Half its width, and how much of its height is above the point, in pixels.
-    half: f64,
-    up: f64,
-}
-
-impl Spot {
-    /// Its box at quarter `q`.
-    fn at(&self, q: u8) -> Rect {
-        let [x, y] = [self.x, self.y].map(|d| pixels(d, q));
-        [
-            x - self.half,
-            x + self.half,
-            y - self.up,
-            y - self.up + LINE,
-        ]
-    }
-}
-
 /// The centre and the radius of a node.
 type Node = [f64; 3];
 
-/// The square around the disc of a node at quarter `q`.
-fn around([x, y, r]: Node, q: u8) -> Rect {
-    let [x, y, r] = [x, y, r].map(|d| pixels(d, q));
-    let r = r.min(DISC);
-    [x - r, x + r, y - r, y + r]
+/// Where the name of a node stands: below its disc, or on it on a box.
+#[derive(Clone, Copy)]
+struct Place {
+    node: Node,
+    /// Half the width of the text, in pixels.
+    half: f64,
+    on_box: bool,
 }
 
-/// Whether `rect` is over a part of the disc of a node at quarter `q`.
-fn hides(rect: Rect, [x, y, r]: Node, q: u8) -> bool {
+impl Place {
+    /// What it takes in the views from quarter `q` up to the next, in the pixels of `q`.
+    fn at(&self, q: u8) -> Rect {
+        let [x, y, r] = self.node.map(|d| pixels(d, q));
+        let (up, down) = if self.on_box {
+            let high = LINE / 2.0 + AROUND;
+            (high, high)
+        } else {
+            (-r.min(DISC_LATER), r.min(DISC) + LINE)
+        };
+        let half = self.half + AROUND;
+        [x - half, x + half, y - up, y + down]
+    }
+
+    /// All that it can take from quarter `q` on, and the disc of its node, in the pixels of `q`.
+    fn reach(&self, q: u8) -> Rect {
+        let [x, y, _] = self.node.map(|d| pixels(d, q));
+        let half = (self.half + AROUND).max(DISC);
+        [x - half, x + half, y - DISC, y + DISC + LINE]
+    }
+}
+
+/// Whether `rect` comes nearer to the centre of a node than `part` of its radius at quarter `q`.
+fn hides(rect: Rect, [x, y, r]: Node, q: u8, part: f64) -> bool {
     let [x, y, r] = [x, y, r].map(|d| pixels(d, q));
     let gap = |v: f64, from: f64, to: f64| (from - v).max(v - to).max(0.0);
     let (dx, dy) = (gap(x, rect[0], rect[1]), gap(y, rect[2], rect[3]));
-    let r = r.min(DISC);
+    let r = r.min(DISC) * part;
     dx * dx + dy * dy < r * r
-}
-
-/// The first quarter from `q` on at which `clash` is false. What is on the map comes apart as
-/// one zooms in, and stays so.
-fn apart(q: u8, clash: impl Fn(u8) -> bool) -> u8 {
-    let apart = (q..=LAST_QUARTER).find(|&q| !clash(q));
-    apart.unwrap_or(LAST_QUARTER + 1)
 }
 
 /// Entities by the cell of the point that what they show hangs on.
@@ -343,8 +381,6 @@ struct Lines {
     count: u16,
     /// How many there are.
     len: u8,
-    /// The first quarter at which the label is off.
-    end: u8,
 }
 
 /// The state of the choice at one quarter.
@@ -356,13 +392,15 @@ struct Choice<'a> {
     labels: Labels,
     /// The labels of regions that are on.
     of_regions: Cells,
-    /// The names that are on, but for those of the main nodes.
+    /// The names that are on below their nodes.
     of_nodes: Cells,
-    /// The main nodes that are drawn, by their regions, whether their names are on or not.
+    /// The main nodes that are drawn, by their regions, whose names are on a box or not on.
     of_mains: Cells,
     q: u8,
     /// The last quarter at which a line may come on: the tiles have none that comes later.
     last: u8,
+    /// That of the closest view.
+    closest: u8,
 }
 
 /// The half of a width in pixels.
@@ -370,14 +408,14 @@ fn half(width: u16) -> f64 {
     f64::from(width) / f64::from(2 * PARTS)
 }
 
-/// The point that the box of the label of a region hangs on.
+/// The point by which a table has `rect`.
 fn point(rect: Rect) -> (f64, f64) {
     (f64::midpoint(rect[0], rect[1]), rect[2])
 }
 
 impl Choice<'_> {
-    /// The box of `lines` lines of region `g` and its count, at the top or the centre of its
-    /// disc, if it fits there.
+    /// What `lines` lines of region `g` and its count take, at the top or the centre of its disc,
+    /// if they fit there: at the centre, with what the viewer draws around them.
     fn boxed(&self, g: usize, lines: usize, top: bool) -> Option<Rect> {
         let own = &self.lines[g];
         let widest = own.widths[..lines].iter().fold(own.count, |w, &l| w.max(l));
@@ -388,17 +426,26 @@ impl Choice<'_> {
         let (fits, y0) = if top {
             (half <= 0.625 * radius, pixels(y - r, self.q) + ABOVE)
         } else {
-            let fits = half * half + high * high / 4.0 <= radius * radius;
+            let [dx, dy] = [half, high / 2.0].map(|d| d + MARGIN);
+            let fits = dx * dx + dy * dy <= radius * radius;
             (fits, pixels(y, self.q) - high / 2.0)
         };
-        fits.then_some([x - half, x + half, y0, y0 + high])
+        let half = half + AROUND;
+        fits.then_some([x - half, x + half, y0 - AROUND, y0 + high + AROUND])
     }
 
-    /// The box of the label of region `g`, if one is on.
+    /// Whether the label of region `g` is not off: its main node has no name before this quarter.
+    fn lasts(&self, g: usize) -> bool {
+        let main = self.content.main_node(g);
+        self.q < self.labels.regions[g].off
+            && main.is_none_or(|p| self.labels.nodes[p].load(Relaxed) >= self.q)
+    }
+
+    /// What the label of region `g` takes, if one is on.
     fn region(&self, g: usize) -> Option<Rect> {
         let label = &self.labels.regions[g];
         let lines = label.lines().len();
-        let on = lines > 0 && self.q < self.lines[g].end;
+        let on = lines > 0 && self.lasts(g);
         on.then(|| self.boxed(g, lines, label.top().is_some()))
             .flatten()
     }
@@ -410,156 +457,149 @@ impl Choice<'_> {
         [x, y, places.radius[leaf].into()]
     }
 
-    /// The name of the node at map position `p`, which is no main one: below its disc.
-    fn name(&self, p: usize) -> Spot {
-        let [x, y, r] = self.node(p, self.content.regions.home(p));
-        Spot {
-            x,
-            y: y + r,
+    /// The name of the node at map position `p` of region `leaf`.
+    fn name(&self, (p, leaf): (usize, usize), on_box: bool) -> Place {
+        Place {
+            node: self.node(p, leaf),
             half: half(self.names[p]),
-            up: 0.0,
+            on_box,
         }
     }
 
-    /// The name of the main node of region `g`, at map position `p`: on the middle of its disc.
-    fn main_name(&self, p: usize, g: usize) -> Spot {
-        let [x, y, _] = self.node(p, g);
-        Spot {
-            x,
-            y,
-            half: half(self.names[p]),
-            up: LINE / 2.0,
-        }
+    /// That below its disc.
+    fn below(&self, p: usize) -> Place {
+        self.name((p, self.content.regions.home(p)), false)
     }
 
-    /// The main node of region `g` when its name is on, or is not.
-    fn main_node(&self, g: usize, on: bool) -> Option<usize> {
+    /// The first quarter from `from` on from which `clash` is false, at each one of a view.
+    fn apart(&self, from: u8, clash: impl Fn(u8) -> bool) -> u8 {
+        let last = (from..=self.closest).rev().find(|&q| clash(q));
+        last.map_or(from, |q| q + 1)
+    }
+
+    /// The main node of region `g` when it has no name.
+    fn waiting(&self, g: usize) -> Option<usize> {
         let main = self.content.main_node(g);
-        main.filter(|&p| self.labels.node(p).is_some() == on)
+        main.filter(|&p| self.labels.node(p).is_none())
     }
 
-    /// Whether the name of the node at map position `p`, which is on, is in `rect`.
-    fn name_in(&self, p: usize, rect: Rect) -> bool {
+    /// The name of the main node of region `g` when it is on a box, and the first quarter at
+    /// which it may not be.
+    fn boxed_main(&self, g: usize) -> Option<(Place, u8)> {
+        let p = self.content.main_node(g)?;
+        let on = self.labels.node(p)?;
+        let below = self.labels.below[g].load(Relaxed);
+        // One that goes below at this quarter leaves the box at the next.
+        let gone = below.checked_sub(WAITS).unwrap_or(self.q).max(self.q) + 1;
+        (on < below && self.q <= below).then(|| (self.name((p, g), true), gone))
+    }
+
+    /// The name of the node at map position `p`, which is on below its disc, unless it is beside
+    /// `rect`, now and later.
+    fn beside(&self, p: usize, rect: Rect) -> Option<Place> {
         // Its height on the map takes longer to find.
-        let (x, half) = (self.content.places.centres[p][0], half(self.names[p]));
+        let (x, half) = (
+            self.content.places.centres[p][0],
+            half(self.names[p]) + AROUND,
+        );
         let x = pixels(x.into(), self.q);
-        x - half < rect[1] && rect[0] < x + half && overlap(rect, self.name(p).at(self.q))
+        (x - half < rect[1] && rect[0] < x + half).then(|| self.below(p))
     }
 
-    /// Whether `rect`, a box of region `own`, overlaps no other.
+    /// Whether `rect`, what a label of region `own` takes, overlaps no other. One that does not
+    /// at a quarter, does not later.
     fn free(&self, rect: Rect, own: usize) -> bool {
         let region = |g| g != own && self.region(g).is_some_and(|other| overlap(rect, other));
+        let node = |p| {
+            let name = self.beside(p, rect);
+            name.is_some_and(|name| overlap(rect, name.at(self.q)))
+        };
         let main = |g| {
-            let main = self.main_node(g, true);
-            main.is_some_and(|p| overlap(rect, self.main_name(p, g).at(self.q)))
+            let name = self.boxed_main(g);
+            name.is_some_and(|(name, _)| overlap(rect, name.at(self.q)))
         };
         !self.of_regions.any(rect, region)
-            && !self.of_nodes.any(rect, |p| self.name_in(p, rect))
+            && !self.of_nodes.any(rect, node)
             && !self.of_mains.any(rect, main)
     }
 
-    /// The first quarter from this one on at which a name with the box `rect` may overlap no
-    /// label of a region and no name but those of main nodes: this one, when it does not now.
-    fn name_from(&self, name: Spot) -> u8 {
-        let (rect, mut from) = (name.at(self.q), self.q);
-        self.of_nodes.any(rect, |other| {
-            if self.name_in(other, rect) {
-                let other = self.name(other);
-                from = apart(from, |q| overlap(name.at(q), other.at(q)));
+    /// The first quarter from `from` on, which is this one or a later one, at which `name`, that
+    /// of a node of region `leaf`, may be on: from then on it overlaps no label, and the node is
+    /// not under the box of the name of the main node there. For that node, `main`, the label of
+    /// the region and its own box are not in the way.
+    fn free_from(&self, name: Place, leaf: usize, main: bool, mut from: u8) -> u8 {
+        let reach = name.reach(self.q);
+        self.of_nodes.any(reach, |other| {
+            if let Some(other) = self.beside(other, reach) {
+                from = self.apart(from, |q| overlap(name.at(q), other.at(q)));
             }
             false
         });
-        let region = |g| self.region(g).is_some_and(|other| overlap(rect, other));
+        self.of_mains.any(reach, |g| {
+            if let Some((other, gone)) = self.boxed_main(g).filter(|_| !main || g != leaf) {
+                let apart = self.apart(from, |q| {
+                    let rect = other.at(q);
+                    overlap(name.at(q), rect) || g == leaf && hides(rect, name.node, q, 1.0)
+                });
+                from = apart.min(gone.max(from));
+            }
+            false
+        });
+        let rect = name.at(self.q);
+        let region = |g| {
+            let other = self.region(g).filter(|_| !main || g != leaf);
+            other.is_some_and(|other| overlap(rect, other))
+        };
         from + u8::from(from == self.q && self.of_regions.any(rect, region))
     }
 
     /// The first quarter from this one on at which the node at map position `p`, which is no main
-    /// one, may have its name: not before the main node of its region, nor under the name of any.
-    fn free_from(&self, p: usize) -> u8 {
+    /// one, may have its name: not before the main node of its region.
+    fn node_from(&self, p: usize) -> u8 {
         let leaf = self.content.regions.home(p);
-        if let Some(main) = self.main_node(leaf, false) {
-            let from = self.labels.nodes[main].load(Relaxed) - WAITS;
-            return from.max(self.q + 1);
+        if let Some(main) = self.waiting(leaf) {
+            let from = |state: &AtomicU8| state.load(Relaxed) - WAITS;
+            let main = from(&self.labels.nodes[main]).min(from(&self.labels.below[leaf]));
+            return main.max(self.q + 1);
         }
-        let (name, node) = (self.name(p), self.node(p, leaf));
-        let mut from = self.name_from(name);
-        for rect in [name.at(self.q), around(node, self.q)] {
-            self.of_mains.any(rect, |g| {
-                if let Some(main) = self.main_node(g, true) {
-                    let main = self.main_name(main, g);
-                    from = apart(from, |q| {
-                        let main = main.at(q);
-                        overlap(name.at(q), main) || hides(main, node, q)
-                    });
-                }
-                false
-            });
+        self.free_from(self.name((p, leaf), false), leaf, false, self.q)
+    }
+
+    /// The first quarter from this one on at which the name of the main node of region `g`, at map
+    /// position `p`, may stand below its disc. From which one on it covers no node there is in its
+    /// state ([`ban`](Self::ban)).
+    fn below_from(&self, p: usize, g: usize) -> u8 {
+        self.main_from(&self.labels.below[g], self.name((p, g), false), g)
+    }
+
+    /// The first quarter from this one on at which that name may be on a box. From which one on it
+    /// covers no more than the edge of a node of another region is in its state too.
+    fn box_from(&self, p: usize, g: usize) -> u8 {
+        self.main_from(&self.labels.nodes[p], self.name((p, g), true), g)
+    }
+
+    /// The first quarter from this one on at which `name`, that of the main node of region `g`, may
+    /// be free; `state` has the one that is known, and gets it.
+    fn main_from(&self, state: &AtomicU8, name: Place, g: usize) -> u8 {
+        let mut from = state.load(Relaxed) - WAITS;
+        if from <= self.q {
+            from = self.free_from(name, g, true, self.q);
+            state.store(WAITS + from, Relaxed);
         }
         from
     }
 
-    /// Whether the names of the main nodes of regions `g` and `h` would overlap at quarter `q`, or
-    /// one of them would cover the other node.
-    fn clash(&self, [(p, g), (o, h)]: [(usize, usize); 2], q: u8) -> bool {
-        let [one, two] = [(p, g), (o, h)].map(|(p, g)| self.main_name(p, g).at(q));
-        overlap(one, two) || hides(one, self.node(o, h), q) || hides(two, self.node(p, g), q)
-    }
-
-    /// Whether `found` is true for the main node of a region, whose name is on and meets that of
-    /// the main node of another one, `g`, at map position `p`.
-    fn meets_main(&self, p: usize, g: usize, mut found: impl FnMut(usize, usize) -> bool) -> bool {
-        let (own, disc) = (
-            self.main_name(p, g).at(self.q),
-            around(self.node(p, g), self.q),
-        );
-        let rect = [
-            own[0].min(disc[0]),
-            own[1].max(disc[1]),
-            own[2].min(disc[2]),
-            own[3].max(disc[3]),
-        ];
-        self.of_mains.any(rect, |h| {
-            let main = self.main_node(h, true).filter(|_| h != g);
-            main.is_some_and(|o| self.clash([(p, g), (o, h)], self.q) && found(o, h))
-        })
-    }
-
-    /// The first quarter from this one on at which the main node of region `g`, at map position
-    /// `p`, may have its name. That it covers no node that has one is in its state
-    /// ([`bar`](Self::bar)).
-    fn main_from(&self, p: usize, g: usize) -> u8 {
-        let mut from = self.name_from(self.main_name(p, g));
-        self.meets_main(p, g, |o, h| {
-            from = apart(from, |q| self.clash([(p, g), (o, h)], q));
-            false
-        });
-        from
-    }
-
-    /// The node at map position `p` has its name: no main node gets one that covers it, from
-    /// quarter `first` on.
-    fn bar(&self, p: usize, first: u8) {
-        let node = self.node(p, self.content.regions.home(p));
-        self.of_mains.any(around(node, self.q), |g| {
-            if let Some(main) = self.main_node(g, false) {
-                let (name, state) = (self.main_name(main, g), &self.labels.nodes[main]);
-                let from = (state.load(Relaxed) - WAITS).max(first);
-                let from = apart(from, |q| hides(name.at(q), node, q));
-                state.fetch_max(WAITS + from, Relaxed);
-            }
-            false
-        });
-    }
-
-    /// Sets for each node that is no main one the first quarter at which its name would cover no
-    /// other node, now or later.
+    /// Sets for each node from which quarter on its name covers no disc that it may not: below its
+    /// own disc that of any other node, on a box more than the edge of one of another region.
     fn ban(&mut self) {
         let content = self.content;
         let (regions, shown) = (content.regions, content.shown);
         let names = std::mem::replace(&mut self.of_nodes.reach, [DISC + ROUNDING; 3]);
         self.of_nodes.scale = 1.0;
-        for z in 0..=shown.deepest {
-            let q = 4 * z;
+        // From the last zoom up: a node whose last quarter over another is found is done, and few
+        // are near each other in the deep zooms.
+        for z in (0..=shown.deepest + CLOSER).rev() {
+            let first = 4 * z;
             self.of_nodes.clear(self.names.len());
             let drawn = |range| {
                 let homes = regions.homes(range);
@@ -568,27 +608,41 @@ impl Choice<'_> {
             par::for_each_range(self.names.len(), TASK, |range| {
                 for (p, leaf) in drawn(range) {
                     let [x, y, _] = self.node(p, leaf);
-                    self.of_nodes.add(p, (pixels(x, q), pixels(y, q)));
+                    self.of_nodes.add(p, (pixels(x, first), pixels(y, first)));
                 }
             });
+            // From which quarter of this zoom on `name` leaves `part` of each of `others` free.
+            let from = |name: Place, part, others: &dyn Fn(usize, usize) -> bool| {
+                let (mut from, next) = (first, self.closest.min(first + 3) + 1);
+                self.of_nodes.any(name.reach(first), |other| {
+                    let home = regions.home(other);
+                    if others(other, home) {
+                        let node = self.node(other, home);
+                        let mut quarters = (from..next).rev();
+                        let last = quarters.find(|&q| hides(name.at(q), node, q, part));
+                        from = last.map_or(from, |q| q + 1);
+                    }
+                    from == next
+                });
+                from
+            };
             par::for_each_range(self.names.len(), TASK, |range| {
-                for (p, leaf) in
-                    drawn(range).filter(|&(p, leaf)| content.main_node(leaf) != Some(p))
-                {
-                    let (name, new) = (self.name(p), shown.nodes[leaf] == z);
-                    let mut from = 0;
-                    self.of_nodes.any(name.at(q), |other| {
-                        let home = regions.home(other);
-                        // Two that were there at the zoom before were looked at there.
-                        if other != p && (new || shown.nodes[home] == z) {
-                            let other = self.node(other, home);
-                            if hides(name.at(q), other, q) {
-                                from = apart(from.max(q + 1), |q| hides(name.at(q), other, q));
+                for (p, leaf) in drawn(range) {
+                    let set = |state: &AtomicU8, on_box, part, others: &dyn Fn(_, _) -> bool| {
+                        if state.load(Relaxed) == WAITS + 4 * shown.nodes[leaf] {
+                            let from = from(self.name((p, leaf), on_box), part, others);
+                            if from > first {
+                                state.store(WAITS + from, Relaxed);
                             }
                         }
-                        false
-                    });
-                    self.labels.nodes[p].fetch_max(WAITS + from, Relaxed);
+                    };
+                    let below = |other, _| other != p;
+                    if content.main_node(leaf) == Some(p) {
+                        set(&self.labels.below[leaf], false, 1.0, &below);
+                        set(&self.labels.nodes[p], true, FREE, &|_, home| home != leaf);
+                    } else {
+                        set(&self.labels.nodes[p], false, 1.0, &below);
+                    }
                 }
             });
         }
@@ -613,21 +667,17 @@ impl Choice<'_> {
             let regions = self.content.regions;
             par::for_each_range(self.names.len(), TASK, |range| {
                 for (p, leaf) in regions.homes(range) {
-                    let [x, y, r] = self.node(p, leaf);
-                    let at = |y| (pixels(x, self.q), pixels(y, self.q));
-                    if self.content.main_node(leaf) == Some(p) {
+                    let [x, y, _] = self.node(p, leaf);
+                    let at = (pixels(x, self.q), pixels(y, self.q));
+                    let main = self.content.main_node(leaf) == Some(p);
+                    if main && self.labels.below(leaf).is_none() {
                         if self.content.shown.nodes[leaf] <= self.q / 4 {
-                            self.of_mains.add(leaf, at(y));
+                            self.of_mains.add(leaf, at);
                         }
                     } else if self.labels.node(p).is_some() {
-                        self.of_nodes.add(p, at(y + r));
+                        self.of_nodes.add(p, at);
                     }
                 }
-            });
-            // For the main nodes that are drawn from this zoom on.
-            par::for_each_range(self.names.len(), TASK, |range| {
-                let named = range.filter(|&p| self.labels.node(p).is_some());
-                named.for_each(|p| self.bar(p, self.q));
             });
         }
     }
@@ -658,7 +708,7 @@ impl Choice<'_> {
         let (label, own) = (&self.labels.regions[g], &self.lines[g]);
         let on = label.lines().len();
         let more = on < own.len.into() && self.q <= self.last;
-        on > 0 && self.q < own.end && (more || label.top == OFF && self.tops(g))
+        on > 0 && self.lasts(g) && (more || label.top == OFF && self.tops(g))
     }
 
     /// Rule 2: the label of region `g` goes to the top, and gets more lines.
@@ -683,9 +733,10 @@ impl Choice<'_> {
 
     /// Whether region `g` has no label, and room for one.
     fn starts(&self, g: usize) -> bool {
-        let may = 4 * self.content.shown.region[g]..self.lines[g].end.min(self.last + 1);
+        let may = 4 * self.content.shown.region[g]..=self.last;
         self.labels.regions[g].lines().is_empty()
             && may.contains(&self.q)
+            && self.lasts(g)
             && (self.boxed(g, 1, false).is_some() || self.boxed(g, 1, true).is_some())
     }
 
@@ -708,40 +759,70 @@ impl Choice<'_> {
         }
     }
 
-    /// Whether the node at map position `p` waits for its name, and `from`, which gives the
-    /// first quarter at which it may have it, gives this one.
-    fn may(&self, p: usize, from: impl Fn() -> u8) -> bool {
-        let state = &self.labels.nodes[p];
-        if !(WAITS..=WAITS + self.q).contains(&state.load(Relaxed)) {
-            return false;
-        }
-        let from = from();
-        state.store(WAITS + from, Relaxed);
-        from == self.q
-    }
-
-    /// Rule 3 for the main nodes of the regions `regions`, in their order.
-    fn name_mains(&self, regions: &[u32]) {
-        let main = |g| self.content.main_node(g);
-        let may = |own: &Self, g| main(g).is_some_and(|p| own.may(p, || own.main_from(p, g)));
+    /// Rule 2 for the main nodes of the regions `regions`, in their order: a name on a box goes
+    /// below its node.
+    fn lower_mains(&self, regions: &[u32]) {
+        let boxed = |g| {
+            let p = self.content.main_node(g)?;
+            (self.labels.node(p).is_some() && self.labels.below(g).is_none()).then_some(p)
+        };
+        let may = |own: &Self, g| boxed(g).is_some_and(|p| own.below_from(p, g) == own.q);
         for g in self.some(regions, may) {
             let g = g as usize;
             // Of these, each that meets none of those before it.
-            if let Some(p) = main(g).filter(|&p| !self.meets_main(p, g, |_, _| true)) {
-                self.labels.nodes[p].store(self.q, Relaxed);
+            if let Some(p) = boxed(g).filter(|&p| self.below_from(p, g) == self.q) {
+                self.lower(p, g);
             }
         }
     }
 
-    /// Rule 3 for the nodes at the map positions `nodes`, in their order. A main one among them
-    /// that has no name had its turn, and waits for itself.
+    /// The name of the node at map position `p` of region `leaf` is on, below its disc.
+    fn show(&self, p: usize, leaf: usize) {
+        let [x, y, _] = self.node(p, leaf).map(|d| pixels(d, self.q));
+        self.of_nodes.add(p, (x, y));
+    }
+
+    /// The name of the main node of region `g`, at map position `p`, stands below its disc.
+    fn lower(&self, p: usize, g: usize) {
+        self.labels.below[g].store(self.q, Relaxed);
+        self.show(p, g);
+    }
+
+    /// Rule 3 for the main nodes of the regions `regions`, in their order.
+    fn name_mains(&self, regions: &[u32]) {
+        let ways = |p, g| [self.below_from(p, g), self.box_from(p, g)].map(|from| from == self.q);
+        let may = |own: &Self, g| own.waiting(g).is_some_and(|p| ways(p, g) != [false; 2]);
+        for g in self.some(regions, may) {
+            let g = g as usize;
+            let Some(p) = self.waiting(g) else { continue };
+            // Of these, each that meets none of those before it.
+            let [below, boxed] = ways(p, g);
+            if below || boxed {
+                self.labels.nodes[p].store(self.q, Relaxed);
+            }
+            if below {
+                self.lower(p, g);
+            }
+        }
+    }
+
+    /// Rule 3 for the nodes at the map positions `nodes`, in their order, but for the main ones:
+    /// one that has no name had its turn, and waits for itself.
     fn name_nodes(&self, nodes: &[u32], wave: &mut Wave) {
-        let may = |own: &Self, p| own.may(p, || own.free_from(p));
+        let may = |own: &Self, p: usize| {
+            let state = &own.labels.nodes[p];
+            if !(WAITS..=WAITS + own.q).contains(&state.load(Relaxed)) {
+                return false;
+            }
+            let from = own.node_from(p);
+            state.store(WAITS + from, Relaxed);
+            from == own.q
+        };
         let free = self.some(nodes, may);
         let boxes = &mut whole_mut(&mut wave.boxes)[..free.len()];
         par::for_each_chunk_mut(boxes, TASK, |first, chunk| {
             for (rect, &p) in chunk.iter_mut().zip(&free[first..]) {
-                *rect = self.name(p as usize).at(self.q);
+                *rect = self.below(p as usize).at(self.q);
             }
         });
         // Of these, each that overlaps none of those before it.
@@ -755,8 +836,8 @@ impl Choice<'_> {
         }
         par::for_each_range(free.len(), TASK, |range| {
             for i in range.filter(|&i| state(free[i]).load(Relaxed) < WAITS) {
-                self.of_nodes.add(free[i] as usize, point(boxes[i]));
-                self.bar(free[i] as usize, self.q + 1);
+                let p = free[i] as usize;
+                self.show(p, self.content.regions.home(p));
             }
         });
     }
@@ -767,6 +848,11 @@ impl Choice<'_> {
             self.of_regions.add(g, point(rect));
         }
     }
+}
+
+/// The state of a name that waits for the zoom `zoom`, from which its node is drawn.
+fn waits(zoom: u8) -> AtomicU8 {
+    AtomicU8::new(if zoom < NEVER { WAITS + 4 * zoom } else { OFF })
 }
 
 /// The labels of the map of `content`.
@@ -806,36 +892,39 @@ pub(super) fn labels(content: &Content<'_>, memory: &Memory) -> Result<Labels, B
     };
     let count_mains = whole(&mains).partition_point(|&g| content.main_node(g as usize).is_some());
     let labels = Labels {
-        regions: array(memory, "map labels", count_regions, |_| Label {
+        regions: array(memory, "map labels", count_regions, |g| Label {
             lines: [OFF; MOST],
             top: OFF,
+            off: content.end(&content.record(g)),
+        })?,
+        below: array(memory, "map labels", count_regions, |g| {
+            waits(shown.nodes[g])
         })?,
         nodes: {
             let mut quarters = array(memory, "map labels", names.len(), |_| AtomicU8::new(OFF))?;
             par::for_each_chunk_mut(whole_mut(&mut quarters), TASK, |first, chunk| {
                 let homes = regions.homes(first..first + chunk.len());
                 for (quarter, (_, leaf)) in chunk.iter_mut().zip(homes) {
-                    let zoom = shown.nodes[leaf];
-                    *quarter = AtomicU8::new(if zoom < NEVER { WAITS + 4 * zoom } else { OFF });
+                    *quarter = waits(shown.nodes[leaf]);
                 }
             });
             quarters
         },
     };
+    let of_lines = LINE * (MOST + 1) as f64 + 2.0 * AROUND;
+    let (of_regions, of_nodes) = (of_regions + AROUND, of_nodes + AROUND);
+    let below = [of_nodes, 0.0, DISC + LINE];
     let mut choice = Choice {
         content,
-        of_regions: Cells::new(
-            memory,
-            count_regions,
-            [of_regions, 0.0, LINE * (MOST + 1) as f64],
-        )?,
-        of_nodes: Cells::new(memory, names.len(), [of_nodes, 0.0, LINE])?,
+        of_regions: Cells::new(memory, count_regions, [of_regions, 0.0, of_lines])?,
+        of_nodes: Cells::new(memory, names.len(), below)?,
         of_mains: Cells::new(memory, count_regions, [of_nodes.max(DISC), DISC, DISC])?,
         lines,
         names,
         labels,
         q: 0,
         last: 4 * shown.deepest + 1,
+        closest: 4 * (shown.deepest + CLOSER),
     };
     let most = nodes.len().min(WAVE);
     let found = entity_bytes(nodes.len().max(count_regions));
@@ -843,13 +932,17 @@ pub(super) fn labels(content: &Content<'_>, memory: &Memory) -> Result<Labels, B
     let _found = found.map_err(MemoryError::from)?;
     let mut wave = Wave {
         boxes: array(memory, "map labels", most, |_| [0.0; 4])?,
-        cells: Cells::new(memory, most, [of_nodes, 0.0, LINE])?,
+        cells: Cells::new(memory, most, below)?,
     };
     choice.ban();
-    for q in 0..=4 * (shown.deepest + CLOSER) {
+    for q in 0..=choice.closest {
         go_on(content.stop)?;
         choice.q = q;
         choice.stay();
+        let mains = &whole(&mains)[..count_mains];
+        for regions in mains.chunks(WAVE) {
+            choice.lower_mains(regions);
+        }
         for regions in whole(&order).chunks(WAVE) {
             let some = choice.some(regions, Choice::grows);
             some.into_iter().for_each(|g| choice.grow(g as usize));
@@ -858,7 +951,7 @@ pub(super) fn labels(content: &Content<'_>, memory: &Memory) -> Result<Labels, B
             let some = choice.some(regions, Choice::starts);
             some.into_iter().for_each(|g| choice.start(g as usize));
         }
-        for regions in whole(&mains)[..count_mains].chunks(WAVE) {
+        for regions in mains.chunks(WAVE) {
             choice.name_mains(regions);
         }
         for nodes in whole(&nodes).chunks(WAVE) {
@@ -866,7 +959,13 @@ pub(super) fn labels(content: &Content<'_>, memory: &Memory) -> Result<Labels, B
             choice.name_nodes(nodes, &mut wave);
         }
     }
-    Ok(choice.labels)
+    let mut labels = choice.labels;
+    for g in 0..count_regions {
+        if let Some(q) = content.main_node(g).and_then(|p| labels.node(p)) {
+            labels.regions[g].end(q);
+        }
+    }
+    Ok(labels)
 }
 
 /// The width of the short name of each node, by map position.
@@ -911,8 +1010,7 @@ fn lines(content: &Content<'_>, memory: &Memory) -> Result<NodeArray<Lines>, Bui
             all.widths[line] = width(&text);
             all.len += 1;
         }
-        let record = content.record(g);
-        (all.count, all.end) = (width(&count(record.nodes)), content.end(&record));
+        all.count = width(&count(content.regions.nodes[g].into()));
     }
     Ok(lines)
 }

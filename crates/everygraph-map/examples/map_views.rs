@@ -5,13 +5,20 @@
 //!
 //! ```text
 //! map_views names --map FILE.egmap
+//! map_views groups --map FILE.egmap
 //! map_views dive --map FILE.egmap [--nodes N]
 //! ```
 //!
 //! `names` holds the name of every node at every quarter of a zoom against the discs of all nodes
 //! that are drawn there, one by one. For each quarter it prints a JSON line: the nodes drawn, their
-//! names, the nodes without a name that a name covers, and of the groups of 8 nodes or more with
-//! a main node, those whose nodes are drawn, those that show its name and those that show any.
+//! names, those of them on a box, and the nodes without a name that lie under these.
+//!
+//! `groups` prints what the groups of two nodes or more show, those regions that hold nodes and
+//! have a main member: at each zoom how many are drawn with their nodes, how many of them have the
+//! name of their main node, and on a box; and the same of those that are at least as wide as
+//! that name with what it takes around it. For the groups that are narrower where their nodes come,
+//! and for all, it prints how many quarters of a zoom later the name comes: for half of them at
+//! most, for three quarters and for nine tenths.
 //!
 //! `dive` goes from the first view to the closest one at N nodes, 100 by default, spread over the
 //! map, in a view of 1,600 by 1,000 pixels at each quarter of a zoom, at its middle and at its
@@ -36,15 +43,15 @@ mod support;
 #[path = "../tests/support/view.rs"]
 mod view;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use everygraph_io::FileSource;
-use everygraph_map::egmap::{EgmapError, LayoutKind, MapReader, Tile};
+use everygraph_map::egmap::{EgmapError, LayoutKind, MapReader, Node, Tile};
 use support::Disc;
-use support::labels::{end, pixels};
+use support::labels::{pixels, short, width};
 use support::tree::drawn_from;
 
-use view::{CLOSER, View, is_named};
+use view::{CLOSER, View, is_named, is_on_box};
 
 type Map = MapReader<FileSource>;
 
@@ -57,31 +64,93 @@ fn names(map: &Map) {
         Ok::<(), EgmapError>(())
     };
     map.for_each_tile(each).expect("the tiles");
-    // By region: its nodes, its main node and the first quarter of a name.
-    let mut groups: HashMap<u32, (u32, Option<u32>, u8)> = HashMap::new();
-    for (v, _) in all.nodes.values() {
-        let group = groups.entry(v.region).or_insert((0, None, u8::MAX));
-        group.0 += 1;
-        group.1 = group.1.or(v.main.then_some(v.id));
-        group.2 = group.2.min(v.z_on.unwrap_or(u8::MAX));
-    }
     for q in 0..=4 * (map.max_zoom() + CLOSER) {
         let covered = all.check_names(q, &|d| pixels(d, q), "a name");
         let nodes = || all.nodes.values().map(|(v, _)| v);
         let drawn = nodes().filter(|v| 4 * v.zmin <= q).count();
         let named = nodes().filter(|v| is_named(v, q)).count();
-        let (mut open, mut own, mut any) = (0, 0, 0);
-        for &(count, main, first) in groups.values() {
-            let Some(main) = main.filter(|_| count >= 8).map(|v| &all.nodes[&v].0) else {
-                continue;
-            };
-            open += usize::from(4 * main.zmin <= q);
-            own += usize::from(is_named(main, q));
-            any += usize::from(first <= q);
-        }
+        let on_box = nodes().filter(|v| is_on_box(v, q)).count();
         println!(
-            "{{\"zoom\": {}, \"drawn\": {drawn}, \"names\": {named}, \"under_names\": {covered}, \"groups\": {open}, \"with_their_first_name\": {own}, \"with_a_name\": {any}}}",
+            "{{\"zoom\": {}, \"drawn\": {drawn}, \"names\": {named}, \"on_a_box\": {on_box}, \"under_them\": {covered}}}",
             f64::from(q) / 4.0,
+        );
+    }
+}
+
+/// All values of an array of `u32`.
+fn array(map: &Map, name: &str) -> Vec<u32> {
+    let array = map.section(name).expect("an array of the map");
+    let chunks = (0..array.chunks()).map(|i| map.chunk(array, i).expect("a chunk"));
+    let of = |bytes: Vec<u8>| -> Vec<u32> {
+        let values = bytes.as_chunks().0.iter();
+        values.map(|b| u32::from_le_bytes(*b)).collect()
+    };
+    chunks.flat_map(of).collect()
+}
+
+/// A group that has a main node: that, the radius of the group, and what the name takes across.
+struct Group {
+    main: Node,
+    r: f64,
+    wide: f64,
+}
+
+impl Group {
+    fn is_as_wide_as_the_name(&self, q: u8) -> bool {
+        2.0 * pixels(self.r, q) >= self.wide
+    }
+}
+
+fn groups(map: &Map) {
+    let mut all = View::default();
+    let each = |t: Tile| {
+        all.add(&t);
+        Ok::<(), EgmapError>(())
+    };
+    map.for_each_tile(each).expect("the tiles");
+    let (main, position) = (array(map, "regions.main"), array(map, "order.inverse"));
+    let nodes = all.nodes.values();
+    let mains = nodes.filter(|(v, _)| main[3 * v.region as usize] == position[v.id as usize]);
+    let groups = mains.filter_map(|(v, name)| {
+        let (g, _) = all.regions.get(&v.region)?;
+        (g.nodes > 1).then(|| Group {
+            main: *v,
+            r: g.r.into(),
+            wide: width(&short(name)) + 6.0,
+        })
+    });
+    let groups: Vec<Group> = groups.collect();
+    for zoom in 0..=map.max_zoom() + CLOSER {
+        let q = 4 * zoom;
+        let of = |as_wide: bool| {
+            let drawn = groups.iter().filter(|g| g.main.zmin <= zoom);
+            let drawn = drawn.filter(|g| !as_wide || g.is_as_wide_as_the_name(q));
+            drawn.fold([0; 3], |[drawn, named, on_box], g| {
+                let of = |b: bool| u64::from(b);
+                let (is_named, is_on_box) = (is_named(&g.main, q), is_on_box(&g.main, q));
+                [drawn + 1, named + of(is_named), on_box + of(is_on_box)]
+            })
+        };
+        let ([drawn, named, on_box], [wide, wide_named, _]) = (of(false), of(true));
+        if drawn > 0 {
+            println!(
+                "{{\"zoom\": {zoom}, \"groups\": {drawn}, \"named\": {named}, \"on_a_box\": {on_box}, \"as_wide_as_the_name\": {wide}, \"of_them_named\": {wide_named}}}"
+            );
+        }
+    }
+    for (which, all) in [("narrower", false), ("all", true)] {
+        let first = |g: &Group| 4 * g.main.zmin;
+        let of = groups.iter();
+        let of = of.filter(|g| all || !g.is_as_wide_as_the_name(first(g)));
+        let mut wait: Vec<u8> = of
+            .map(|g| g.main.z_on.unwrap_or(u8::MAX) - first(g))
+            .collect();
+        wait.sort_unstable();
+        let part = |p: usize| wait.get(wait.len() * p / 100);
+        println!(
+            "{{\"groups\": \"{which}\", \"count\": {}, \"quarters_until_the_name\": {:?}}}",
+            wait.len(),
+            [50, 75, 90].map(part).map(|q| q.copied().unwrap_or(0)),
         );
     }
 }
@@ -109,7 +178,7 @@ fn drawn(map: &Map, nested: bool, (z, x, y): (u8, u32, u32)) -> Tile {
     if up == 0 {
         return found;
     }
-    drawn_from(&found, (z, x, y), nested, map.metadata().source.nodes)
+    drawn_from(&found, (z, x, y), nested)
 }
 
 fn dive(map: &Map, count: u64) {
@@ -150,7 +219,7 @@ fn dive(map: &Map, count: u64) {
             }
             tiles.retain(|place, _| place.0 + 1 >= z);
             for after in [0.0, 0.5, 1.0 - f64::EPSILON] {
-                let found = view.check(q, after, nodes, "a view");
+                let found = view.check(q, after, "a view");
                 most = [0, 1, 2].map(|i| most[i].max(found[i]));
                 views += 1;
             }
@@ -165,7 +234,7 @@ fn dive(map: &Map, count: u64) {
                 };
                 let on = lines.iter().take_while(|l| l.1 < q).count();
                 assert!(
-                    end(g, nodes) <= q || now.starts_with(&lines[..on]),
+                    g.z_off.is_some_and(|off| off <= q) || now.starts_with(&lines[..on]),
                     "a line of region {} goes off at quarter {q}",
                     g.id
                 );
@@ -199,10 +268,11 @@ fn main() {
     let map = MapReader::open(FileSource::open(path).expect("the file")).expect("a map");
     match args.first().map(String::as_str) {
         Some("names") => names(&map),
+        Some("groups") => groups(&map),
         Some("dive") => dive(
             &map,
             option("--nodes").map_or(100, |n| n.parse().expect("a number")),
         ),
-        _ => panic!("names or dive"),
+        _ => panic!("names, groups or dive"),
     }
 }

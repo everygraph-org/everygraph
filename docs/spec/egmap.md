@@ -458,7 +458,7 @@ view, the place of the node among those of the view: `nodes.graph`, § 5.3), the
 region that holds it, its disc, its original identifier as text (`name`), its degree in
 the undirected projection with a kept loop counted twice (`degree`,
 `graph-semantics.md`), the colour of its region, its `zmin`, the quarter from which its name
-is on the map, and whether it is the main node of its region (§ 3.4). A name has at most 128
+is on the map, and that from which the name stands below its disc (§ 3.4). A name has at most 128
 bytes: a longer one is cut after its last whole character within 125 bytes, and `…` follows.
 Its tree path is its region and that region's ancestors, from `regions.parent` (§ 5.3).
 
@@ -493,8 +493,8 @@ important nodes of a region show from far as the names of the region, not as poi
   short form; of a node the tile has the name (§ 3.3), and the viewer writes that in its
   short form.
 
-The **main node** of a region is the first of its main members, where the region holds that node
-outside its children. A region without a main member has none.
+The **main node** of a region is the first of its main members, where the region is of two nodes
+or more and holds that node outside its children. A region without a main member has none.
 
 **Labels change at the quarters of a zoom.** A label that came at a whole zoom would fade
 over the zoom before it, so a view at rest between two would show it half there, and twice
@@ -510,15 +510,18 @@ product with `s` is rounded once, and the power of two is exact. With `quarter(r
 
 - **an entity may have its label** from quarter `4 · zmin` on. Its disc comes in over the half
   zoom before that, and a name does not stand on a disc that is not there yet;
-- **a node's name** is on from its first quarter `z_on` to the closest view;
-- **a region's label** is on until its **end**, the first quarter at which it is off:
-  `quarter(r, label_off_px)`, where its contents carry the labels, or the end of the region's
-  outline (below) if that comes first;
+- **a node's name** is on from its first quarter `z_on` to the closest view, and stands below its
+  disc from quarter `z_below` on. The two are the same but for a main node: its name may first
+  stand **on a box**, on the middle of its disc, and moves once;
+- **a region's label** is on until its **end** `z_off`, the first quarter at which it is off. That
+  is the least of `quarter(r, label_off_px)`, where its contents carry the labels; the end of the
+  region's outline (below); and the `z_on` of its main node, whose name says from there what the
+  label said;
 - **each line of it** has its own first quarter `z_on`, and is on from there to the end. The
   count is on with the first line.
 
-**A region's label lasts as long as its outline,** so both end at the same zoom, and a reader
-takes that zoom from here for the two. An outline that says nothing ends when what is in it
+**A region's label lasts no longer than its outline,** so that a reader ends the two at the same
+zoom. An outline that says nothing ends when what is in it
 shows (`design/DECISIONS.md`, "When a region has an outline" and "The size of a node, and rings
 that say nothing"). Such an outline is that
 
@@ -531,56 +534,82 @@ the label at quarter `4 · z_nodes`. Before that zoom the region is all that sho
 where no node is ever drawn (`z_nodes` is 255), as in a summary map, no outline ends. Nor does
 that of any other region, whose label `label_off_px` alone ends.
 
-**The box of a label.** Each line, and the count, is 14 pixels high. The box is as wide as the
-widest of them, and stands:
+**What a label takes.** Each line, and the count, is 14 pixels high, and the text of a label is as
+wide as the widest of them. Around the text the viewer draws at most **2 pixels** on each side: the
+box, or else the edge of the letters. Between what two labels draw, 2 pixels are free. So a label
+**takes** its text and 3 pixels on each side, and no two labels overlap in what they take. A name
+below its disc has these pixels to the left and to the right only: a line of 14 pixels has room for
+the edge of its letters above and below. The text stands
 
-- for a node, **below** its disc: centred, its top on the disc's lowest point;
-- for the main node of a region, on the **middle** of its disc: centred both ways. The box is
-  filled, since nodes can be under it;
+- for a node, from quarter `z_below` on: **below** its disc, centred, its top `min(r, 14)` pixels
+  below the centre, where `r` is the radius in pixels at the zoom of the view. A disc is no
+  larger on the screen;
+- for the main node of a region before that, **on a box**: centred both ways on the disc. The box
+  is filled, since nodes can be under it;
 - for a region, at the **centre** of its disc: centred both ways;
-- or from the quarter `z_top` on, when its contents show, at the **top** of its disc: centred,
-  its top 6 pixels below the disc's highest point.
+- or from quarter `z_top` on, when its contents show, at the **top** of its disc: centred, its top
+  6 pixels below the disc's highest point.
 
-So a box hangs on a point of the map that does not move with the zoom, and keeps its size in
-pixels. The distance in pixels between two such points grows with the zoom: two boxes that do
-not overlap at a quarter, and do not change, do not overlap between it and the next, nor
-deeper.
+**Between two quarters** a label keeps its size in pixels, and the distance in pixels between two
+points of the map grows. The name below a node also moves: from the zoom at which its disc has 14
+pixels it goes up on the map. In the pixels of a quarter, the top of its text is up to the next one
+never less than `min(r, 11.75)` below the centre, since 11.75 is less than 14 / 2^¼. So at quarter
+`q` it takes what is from there to `min(r, 14) + 14` below the centre.
 
-**What a name covers.** On the screen the disc of a node has a radius of `min(r, 14)` pixels. A
-box covers a disc when `dx·dx + dy·dy` is less than the square of that radius, where `dx` is the
-distance in `x` from the centre to the box, 0 inside it, and `dy` the same in `y`. A box that does
-not cover a disc at one quarter does not cover it at a later one.
+Two labels that do not overlap at a quarter in what they take do not overlap later, but for a name
+below its node and a box: the name can go up under the box. So can it over a disc that it was
+apart from. Such a pair is held against each other at every later quarter up to the closest view,
+as if both stayed where they are.
 
-- **The name of a node covers the disc of no other node,** neither where it comes nor deeper,
-  where more nodes are drawn. For the main node of a region this holds only for the nodes that
-  have their name, whichever of the two came first.
+**What a name covers.** On the screen the disc of a node has a radius of `min(r, 14)` pixels. What
+a name takes comes nearer to the centre of a disc than `p` when `dx·dx + dy·dy < p·p`, where `dx`
+is the distance in `x` from the centre to it, 0 inside it, and `dy` the same in `y`. It covers the
+disc when it comes nearer than the radius.
+
+- **A name below its node covers the disc of no other node,** neither where it comes there nor
+  deeper, where more nodes are drawn.
+- **No box comes nearer than half the radius to the centre of a disc of another region.** So the
+  centre of every node of other regions is always seen, also where two or three names touch its disc.
+- **A box may cover nodes of its own region.** These have no name while it does. A main node is
+  often in the middle of the others: if its name could cover none of them, the most important node of
+  the region would be the one without a name.
 - **No node of a region has its name before the main node of the region.** While the region was
-  closed, its label had that name in the first line, unless a user named the region: the name
-  goes on at the node. A main node is often in the middle of the others. If its name could cover
-  none of them, the most important node of the region would be the one without a name.
+  closed, its label had that name in the first line, unless a user named the region: the name goes
+  on at the node.
+- **A name goes below its node as soon as it may,** and at once where it may from the start. A
+  region of one node has no main node, and its name waits until it covers no other.
 
 **The width of a line** is the sum of the advance widths of its characters at 12 pixels in
-Inter 600, or in JetBrains Mono when the text has a digit and no space and is wider so,
-rounded up to 1/16 of a pixel. A character that the font does not have counts 1 em. A line is
+Inter, of each the wider of the weights 400 (the names of nodes) and 600 (those of regions), or in
+JetBrains Mono when the text has a digit and no space and is wider so, rounded up to 1/16 of a
+pixel. A character that the font does not have counts 1 em. A line is
 at least one pixel wide for each byte of it, so that no text without a width gets through. The
 widths are those of the fonts that the viewer ships, without kerning:
 `crates/everygraph-map/src/builder/text/table.rs` has them, made from the fonts (#121). A
 browser gives the same with `textRendering = "geometricPrecision"`.
 
-**Which labels.** A region's box **fits** at the centre when it is inside the disc
-(`(w/2)² + (h/2)² ≤ r²`, in pixels), and at the top when `w ≤ 5/4 · r`. A node's always does.
-The builder visits the quarters from 0 to that of the closest view. The order of the entities
-is: regions, then main nodes, then the other nodes; of each, the smaller depth first; more nodes,
-or the higher degree, first; the lower id first. At each quarter, no box overlaps another:
+**Which labels.** A region's text **fits** at the centre when it and 2 pixels on each side are
+inside the disc (`(w/2 + 2)² + (h/2 + 2)² ≤ r²`, in pixels), and at the top when `w ≤ 5/4 · r`. A
+node's always does. The builder visits the quarters from 0 to that of the closest view. The order
+of the entities is: regions, then main nodes, then the other nodes; of each, the smaller depth first;
+more nodes, or the higher degree, first; the lower id first. At each quarter, no label overlaps
+another:
 
 1. A label that is on stays on, with its lines and in its place, unless it ends here.
-2. In the order, each region that has a label: from quarter `4 · open` of the region on (§
-   3.1), when its radius is 60 pixels or more, and its box fits at the top and overlaps none
-   there, it goes to the top, for good. Then it gets its next main member, and the next, while
-   the larger box fits and overlaps none.
+2. In the order, each name on a box goes below its node, where it may. Then, in the order, each
+   region that has a label: from quarter `4 · open` of the region on (§ 3.1), when its radius is 60
+   pixels or more, and the label fits at the top and overlaps none there, it goes to the top, for
+   good. Then it gets its next main member, and the next, while the larger label fits and overlaps
+   none.
 3. In the order, each entity that may have a label and has none. A region gets as many of its
    lines as fit and overlap none, one at least, at the top where rule 2 allows it and else at the
-   centre. A node gets its name when that overlaps no box and keeps the two rules above.
+   centre. A main node gets its name below its disc where it may stand there, and else on a box
+   where it may. The label of its region is not in its way: it ends here. Any other node gets its
+   name below its disc, where it may.
+
+What goes at a quarter, the box that a name leaves or the label that ends for one, keeps its place in
+these rules until the next. The lines of a label, and its move to the top, that would come where it is
+off, do not come.
 
 A line of a region is in the tiles, and those of the deepest zoom hold no line that comes on
 after quarter `4 · zoom + 1` (§ 3.5). So past that quarter a region gets no line. Its label can
@@ -605,15 +634,15 @@ covering region, below.
 
 It also holds lines of the labels of its regions. Tile `(z, x, y)` serves the views from zoom
 `z − ½` up to, not including, `z + ½` (§ 6): the quarters `4z − 2` to `4z + 1`. So it holds each
-line that is on at one of them (§ 3.4): its `z_on` is at most `4z + 1`, and the end of its
+line that is on at one of them (§ 3.4): its `z_on` is at most `4z + 1`, and the `z_off` of its
 region is after `4z − 2`.
 
 **Which tiles are in the file.** An entity **begins** at zoom `zmin`, and a line at the first
 zoom whose tiles hold it, `⌊(z_on + 2) / 4⌋`. Tile `(z, x, y)` is in the file when `z` is 0, or
 when something that it holds begins at `z`; no other tile is. So a tile is there exactly when
-it shows what no tile above it does. A label that goes to the top, and one that ends, need no
-tile: `z_top`, `z_nodes` and the radius are in the record of the region, and that is the same
-in every tile. So is a node's `z_on`.
+it shows what no tile above it does. A label that goes to the top, one that ends, and a name that
+goes below its node need no tile: `z_top`, `z_off` and `z_below` are in the record of the entity,
+and that is the same in every tile. So is a node's `z_on`.
 
 **A tile that is not in the file** is drawn from the nearest tile above it that is. There
 always is one, tile `(0, 0, 0)`. With `T` the tile that is not there, and `A` that one:
@@ -679,15 +708,14 @@ the 2^24 of the map at zoom 16.
 
 | In a tile | At most | Bytes of each | Bytes |
 |---|---|---|---|
-| entities that hold no other one of the tile: nodes, at the worst, of 2 pixels each | `N(2)` = 5,008 | 35, and a name of 4 + 128 | 836,336 |
-| regions that hold one, and the covering region | the sum of `N(12 · (10/9)^i)` over 135 steps, 1,551, and 1 | 30 | 46,560 |
-| lines of regions, whose radius is from 14 (one line and the count, in the disc) up to 330 at one of the quarters of the tile, so from 14 / 2^¼ up to 330 · √2 at its zoom | the sum of `N(14 / 2^¼ · (10/9)^i)` over 35 steps, 1,279 regions | 13 a line, and its text: at most 96, and as many bytes as the box has pixels | 164,366 |
-| the header, those of the blocks, the padding | | | 263 |
-| together | | | 1,047,525 |
+| entities that hold no other one of the tile: nodes, at the worst, of 2 pixels each | `N(2)` = 5,008 | 36, and a name of 4 + 128 | 841,344 |
+| regions that hold one, and the covering region | the sum of `N(12 · (10/9)^i)` over 135 steps, 1,551, and 1 | 31 | 48,112 |
+| lines of regions, whose radius is from 16 (one line and the count with 2 pixels on each side, in the disc) up to 330 at one of the quarters of the tile, so from 16 / 2^¼ up to 330 · √2 at its zoom | the sum of `N(16 / 2^¼ · (10/9)^i)` over 34 steps, 1,049 regions | 13 a line, and its text: at most 96, and as many bytes as it has pixels across | 143,718 |
+| the header, those of the blocks, the padding | | | 277 |
+| together | | | 1,033,451 |
 
 The cap is 1,048,576. (A test computes the table from the widths of the columns.) The room under
-it is 1,051 bytes, less than one byte more a region (1,552 of them) and a third of one a node: a
-new column of either needs another bound, or lines of fewer pixels. The largest
+it is 15,125 bytes: two bytes more a node and three a region. The largest
 tiles of real graphs are far below: 1,827 entities and 42 KB of gzip for a leaf of 118,264
 nodes, 599 to 1,374 entities on four other graphs (a prototype of the layout, ADR 0043).
 
@@ -702,8 +730,10 @@ The whole-file check (§ 2.4) refuses a map where:
 - the `z_nodes` of a region is not the least `zmin` of the nodes of the tiles that lie in it, at
   any depth, or 255 where there is none;
 - a tile's node has another place or degree than the arrays give (§ 5.3), or is not among
-  those that its region holds outside its children (§ 5.5); or a tile says that it is the main
-  node of its region (§ 3.4) and `regions.main` does not, or the reverse;
+  those that its region holds outside its children (§ 5.5); or its `z_below` is not its `z_on`, and
+  it is not the main node of its region by `regions.main` (§ 3.4);
+- the `z_off` of a region is not the least of the three quarters of § 3.4, or 255 where that is
+  past 80;
 - the layout is `nested-discs`, and one of these holds: a region's disc is not inside its
   parent's, or a node's not inside its region's; a tile draws a region that is never drawn (§
   3.1), or an entity whose `zmin` is not what § 3.1 gives; a region that is drawn, with a
@@ -716,8 +746,7 @@ The whole-file check (§ 2.4) refuses a map where:
   it; its covering region is not the deepest region of the two tiles that covers it; or its
   lines of a region of that one are not those of that one that have not ended, and after them
   those that begin in it;
-- a `z_on` or a `z_top` is a quarter after that of the closest view (§ 3.1); or the `z_on` of a
-  line is not before the end of its region;
+- a `z_on`, a `z_below` or a `z_top` is a quarter after that of the closest view (§ 3.1);
 - an entity, or a line of its label, begins at a zoom above 0 at which the entity has a radius of
   1,024 pixels or more. At the thresholds of § 3.1 none has half of that, and the check then
   looks for each thing in at most 81 tiles;
@@ -784,8 +813,8 @@ its padded columns.
 
 | Tag | Block | Columns, in order |
 |---|---|---|
-| `0x80000001` | regions | `id` u32, `x` f32, `y` f32, `r` f32, `nodes` u64, `kind` u8, `colour` u8, `depth` u8, `zmin` u8, `z_nodes` u8, `z_top` u8 |
-| `0x80000002` | nodes | `id` u32, `region` u32, `x` f32, `y` f32, `r` f32, `name` u32, `degree` u64, `colour` u8, `zmin` u8, `z_on` u8 |
+| `0x80000001` | regions | `id` u32, `x` f32, `y` f32, `r` f32, `nodes` u64, `kind` u8, `colour` u8, `depth` u8, `zmin` u8, `z_nodes` u8, `z_top` u8, `z_off` u8 |
+| `0x80000002` | nodes | `id` u32, `region` u32, `x` f32, `y` f32, `r` f32, `name` u32, `degree` u64, `colour` u8, `zmin` u8, `z_on` u8, `z_below` u8 |
 | `0x80000003` | lines | `region` u32, `text` u32, `z_on` u8 |
 | `0x80000004` | strings | `end` u32 (one per string: the end of its bytes), then the UTF-8 bytes of all strings, one after the other |
 
@@ -793,13 +822,13 @@ its padded columns.
 `region` is the row of its region in this tile's regions, from 0, and the lines of one region
 follow each other from the top down. § 3.5 says which lines a tile holds.
 
-`zmin` and `z_nodes` are whole zooms, and `z_on` and `z_top` quarters of one, from 0 to 80 (§
-3.4). `z_nodes` is the zoom from which the first of the nodes that a region holds, at any depth,
-is drawn, and `z_top` the quarter from which its label stands at the top of its disc: 255 when
-that never is. The `z_on` of a node says two things. Its low seven bits are the quarter from
-which its name is on the map, 127 when that never is. Its high bit is set when the node is the
-main node of its region. All these are the same in every tile of the entity, also in one of a
-lower zoom.
+`zmin` and `z_nodes` are whole zooms, and the others quarters of one, from 0 to 80 (§ 3.4).
+`z_nodes` is the zoom from which the first of the nodes that a region holds, at any depth, is
+drawn; `z_top` the quarter from which its label stands at the top of its disc, and `z_off` that from
+which the label is off. `z_on` is the quarter from which a name or a line is on, and `z_below` that
+from which the name of a node stands below its disc: until then it is on a box. Of a region and a
+node, 255 is for what never comes. All these are the same in every tile of the entity, also in one
+of a lower zoom.
 
 Columns are aligned to 8 bytes within the body, and the header and block headers are
 multiples of 8, so a JavaScript reader can view each column of the inflated payload as a
@@ -817,14 +846,15 @@ A reader refuses a tile that breaks any of these; a writer refuses to write one.
    length, every string UTF-8.
 3. Regions: ids increasing strictly and ≥ 1; `kind` is not 5, the
    root's; `colour` ≤ 5; `depth ≥ 1`; `zmin ≤ z`; `nodes ≥ 1`; `z_nodes` at most 16, or 255;
-   `z_top` from `4 · zmin` to 80, or 255.
+   `z_top` from `4 · zmin` to 80, or 255; `z_off` at most 80, or 255, and more than `z_top` where
+   that is not 255.
 4. Nodes: ids increasing strictly; `region ≥ 1`; `colour` ≤ 5; `zmin ≤ z`; `name` a
-   string of the tile, of at most 128 bytes; the low seven bits of `z_on` from `4 · zmin` to 80,
-   or 127.
+   string of the tile, of at most 128 bytes; `z_on` from `4 · zmin` to 80, or 255; `z_below` from
+   `z_on` to 80, or 255.
 5. Lines: `region` a row of the tile's regions, not decreasing, at most three times the same;
    `text` a string of the tile, of at most 24 characters; `z_on` from `4 · zmin` of the region
-   to `4z + 1`, not decreasing within a region. A region of kind subcommunity or of one node,
-   with a `z_nodes` below `z`, has none.
+   to `4z + 1`, and below its `z_off`, not decreasing within a region. A region whose `z_off` is
+   `4z − 2` or less has none.
 6. Strings: increasing strictly in byte order, so each string once.
 7. Geometry: `x` and `y` in `[0, 1]`, `0 < r ≤ 1`, and the disc meets the tile; the disc of
    the covering region covers it, and no other does (§ 3.5).
@@ -1279,18 +1309,19 @@ A **view** is at a zoom `z`, whole or not, from 0 to the closest view (§ 3.1). 
 2. the entities of these tiles, each once, by its id. The disc of one with `zmin = k` comes in
    from `k − ½` to `k`;
 3. the labels of quarter `q = ⌊4z⌋` (§ 3.4): the lines of a region with `z_on ≤ q`, and its count
-   under them, while `q` is before its end, at the top of its disc from `z_top` on and at the
-   centre before; the name of a node from its `z_on` on, that of a main node above the discs, on
-   a filled box.
+   under them, while `q` is before its `z_off`, at the top of its disc from `z_top` on and at the
+   centre before; the name of a node from its `z_on` on, below its disc from `z_below` on, and
+   before that above the discs, on a filled box.
 
 So these hold in every view of a map that a writer made by § 3, and the builder's tests read
 the maps back and check them at each quarter and between two:
 
 - an entity drawn at one zoom is drawn at every deeper one (§ 3.1), and a line that is on stays
   on until the end of its region;
-- no two labels overlap, and none stands in two places;
-- the name of a node covers the disc of no other node, or for a main node of none that has its
-  name; and a region of which one node has its name has that of its main node.
+- between what two labels draw are 2 pixels or more, and none stands in two places;
+- a name below its node covers the disc of no other, and no box comes nearer than half the radius to
+  the centre of a disc of another region, or covers a node of its own that has its name; and a
+  region of which one node has its name has that of its main node.
 
 ## 7. Summary maps
 
@@ -1484,9 +1515,20 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
 - **A region that fills the one around it is not drawn** (§ 3.1, ADR 0043). Nine tenths is the largest
   simple share at which the count of § 3.5 stays below the cap: at 15/16 the regions and their
   labels alone could pass what the nodes leave.
-- **The quarter at which a label ends is not stored:** it is a function of the region's record and
-  of the metadata, which the reader has. Those at which its lines come on and at which it goes to
-  the top depend on other labels, so the file has them.
+- **The quarter at which a label ends is stored** (`z_off`, § 4.2). It depends on the name of the
+  region's main node, and that node may be in a tile that a reader has not read, or not in the view.
+  With one number for its three reasons a reader needs none of them.
+- **A name has two quarters** (`z_on` and `z_below`), not a flag for the main nodes: that the name
+  of one stands on a box is a matter of room, and ends. So a name moves once at most, no tile is there
+  for the move, and a reader needs no rule to place a name.
+- **A box may touch the edge of a node of another region, and never its centre** (§ 3.4). Many
+  regions are narrower on the screen than the name of their main node, and must reach over their
+  edge to show it. What the rule gives, to compare a later one with, on com-livejournal, web-google
+  and roadNet-CA: of the regions at least as wide as that name with what it takes, 88 %, 98 % and
+  82 % show it at zoom 8, 95 %, 99.9 % and 93 % at zoom 9, and 99.5 %, 100 % and 99 % at zoom 10.
+  For a region that is narrower at the zoom from which its nodes are drawn, the name comes at most
+  one quarter after that in half of them on each graph, and at most 4, 3 and 4 quarters after in
+  nine of ten.
 - **`z_nodes` is stored** (§ 4.2), one byte a region record. The first node of a region may be in
   a tile that a reader has not read, and no array has the radius of a node. Without it a
   reader would end the label and the outline of a region by the nodes that it happens to have.

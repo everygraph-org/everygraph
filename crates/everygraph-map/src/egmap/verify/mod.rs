@@ -65,10 +65,13 @@ struct Region {
     seen: bool,
     z_nodes: u8,
     z_top: u8,
+    z_off: u8,
     lines: [u8; MOST],
     texts: [u64; MOST],
     /// The first zoom at which a node in it, at any depth, is drawn, of those that came.
     z_first: u8,
+    /// The quarter from which its label is to be off (§ 3.4), from the tiles that came.
+    ends: u8,
     /// Whether the children of every region around it hold all of that region's nodes.
     whole: bool,
 }
@@ -95,9 +98,11 @@ impl Default for Region {
             seen: false,
             z_nodes: UNKNOWN,
             z_top: UNKNOWN,
+            z_off: UNKNOWN,
             lines: [UNKNOWN; MOST],
             texts: [0; MOST],
             z_first: UNKNOWN,
+            ends: UNKNOWN,
             whole: false,
         }
     }
