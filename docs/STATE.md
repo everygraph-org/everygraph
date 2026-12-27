@@ -44,10 +44,11 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   holds 24 GB or more; no lane is added while less than 12 GB of memory are available, or
   while `some avg300` of `/proc/pressure/cpu` stays above 25 %.
   - #316, draft #1080: the tables of communities are decided: 5 to 31 % less time in every cell,
-    and on Friendster at 16 threads 88 s against 150, with less memory and the same result. The
-    hand-out of tasks one at a time in `par.rs` has one confirmed gain (BFS) and one confirmed
-    loss (triangles): it stays only where it gains, by a count over the tasks, else it goes to
-    the ideas tried. Its lane waits for the owner's answer to a permission question.
+    and on Friendster at 16 threads 86 to 88 s against 138 to 150, with less memory and the same
+    result. The hand-out of tasks one at a time in `par.rs` is decided too: BFS on com-livejournal
+    takes 10 to 15 % less time, and the loss of triangles (4 to 6 %) is of today's kernel: with the
+    kernel of #1088 no cell loses. So it is the general rule, and #1080 merges after #1088.
+    Its lane waits for the owner's answer to a permission question.
   - #69, draft #1081: the builder and the format 0.2. New since the last push, in the worktree
     and not compiled yet: the rule of the names (`design/DECISIONS.md` on the branch): a name
     covers no other node, but for that of the first main node of each group, on a filled box.
@@ -65,6 +66,11 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
   are `scratch/window/jobs/*.sh`; the results are in `lane316/fr.txt` and `window.txt`,
   `lane-1049/rows.tsv`, `lane1038/window/`. After it the queue goes on by itself: `sizes`, then
   the mutants of #1075 (`mutants diff ad7b0c3fd`). Then each lane is told to go on.
+- **Two red jobs on c470d6e7c** (#1090, #1091) are the coordinator's, on the branch
+  `red-1090-1091` (written, compiled after the window): on 32 bits a test held every graph of the
+  nightly corpus at once and passed the address space now and then; on Windows a refusal ended with
+  two full stops, and a test did not know the line's width. The Windows job stopped at its first
+  failure: it now shows them all, and the branch has a CI run before its merge.
 - **A merge gate goes before the lanes' work** (`tools/merge.sh`, #1082), and a pull request that
   GitHub would refuse is a `conflict` before the gate.
 - **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): `run` keeps its result
