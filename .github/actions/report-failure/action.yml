@@ -18,9 +18,10 @@
 # A job that hit its `timeout-minutes` or never got a runner has the result `cancelled`, so
 # `failure()` alone misses it. A cancelled run reports nothing: `cancelled()` is true there.
 #
-# One issue per failed job, titled "WORKFLOW: JOB failed" (and "on BRANCH" off dev):
-# the first failure opens it, each later one comments on it. Closing the issue with the
-# fix lets the next failure open a new one.
+# One issue per failed job, titled "WORKFLOW: JOB failed" (and "on BRANCH" off dev), or
+# "WORKFLOW: JOB did not reach its tests" when it stopped before what it checks (no runner, the
+# network, a server): that is no verdict on the code. The first failure opens it, each later
+# one comments on it. Closing the issue with the fix lets the next failure open a new one.
 #
 # A workflow with fast and slow jobs reports each group from its own job, so that a fast
 # failure is not reported only when the slowest job ends: each reporter `needs` its group
@@ -107,18 +108,23 @@ runs:
         # lags behind a new issue).
         gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
           --jq '.[] | select(.pull_request == null) | [.number, .title] | @tsv' > "$RUNNER_TEMP/open.tsv"
-        while IFS=$'\t' read -r job url; do
-          title="$GITHUB_WORKFLOW: $job failed$where"
+        while IFS=$'\t' read -r job url before; do
+          what=failed next="\`main..dev\` is the suspect list; the fix goes to the author of that lane while other lanes keep merging (\`CLAUDE.md\` § 4). Close this issue with the fix."
+          if [ -n "$before" ]; then
+            what="did not reach its tests"
+            next="It stopped at: $before. That says nothing of the code. Close this issue when the job passes in a later run; when it comes back within a week, remove the cause."
+          fi
+          title="$GITHUB_WORKFLOW: $job $what$where"
           seen="on $GITHUB_SHA (event \`$GITHUB_EVENT_NAME\`, \`$GITHUB_REF_NAME\`): run $run, job [$job]($url)."
           open="$(awk -F'\t' -v t="$title" '$2 == t { print $1; exit }' "$RUNNER_TEMP/open.tsv")"
           if [ -n "$open" ]; then
-            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "Failed again $seen$extra" </dev/null
+            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "Again: $what $seen$extra" </dev/null
             echo "commented on #$open: $title"
           else
             url="$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
-              --body "The run of \`$file\` failed $seen$extra
+              --body "The run of \`$file\` $what $seen$extra
 
-        \`main..dev\` is the suspect list; the fix goes to the author of that lane while other lanes keep merging (\`CLAUDE.md\` § 4). Close this issue with the fix. The next failure of this job comments here while the issue is open (\`.github/actions/report-failure\`)." </dev/null)"
+        $next The next failure of this job comments here while the issue is open (\`.github/actions/report-failure\`)." </dev/null)"
             echo "opened $url: $title"
           fi
         done < "$RUNNER_TEMP/failed.tsv"

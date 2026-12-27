@@ -276,17 +276,45 @@ jobs:
           rustup toolchain install
           for t in $TARGETS; do rustup target add "$t"; done
           rustc --version
-      # Only Ubuntu's own archive: a third-party repository of the runner image that
-      # refuses the update (packages.microsoft.com, 403) must not fail the job. A try that
-      # hangs is cut at 3 minutes, so that the retry fits in the job's time.
-      - name: Install gcc-multilib (retried once)
+      # The packages of the 32-bit C runtime, kept for each version of the runner's image: the
+      # network is asked for them only when the image changes. Only Ubuntu's own archive: a
+      # third-party repository of the image that refuses the update (packages.microsoft.com,
+      # 403) must not fail the job. A try that hangs is cut at 3 minutes, so that the retry
+      # fits in the job's time.
+      - name: Use the version of the runner's image as the key
         if: matrix.multilib
+        id: image
+        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - name: Cache gcc-multilib
+        if: matrix.multilib
+        id: multilib
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/multilib
+          key: multilib-${{ steps.image.outputs.version }}
+      - name: Install gcc-multilib (its download retried once)
+        if: matrix.multilib
+        env:
+          HIT: ${{ steps.multilib.outputs.cache-hit }}
         run: |
-          install() {
+          fetch() {
             sudo timeout 180 sh -c 'apt-get update -qq -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- &&
-              apt-get install -y -qq --no-install-recommends gcc-multilib'
+              apt-get install -y -qq --download-only --no-install-recommends -o Dir::Cache::Archives="$1" gcc-multilib' sh "$HOME/multilib"
           }
-          install || { sleep 15; install; }
+          if [ "$HIT" != true ]; then
+            mkdir -p ~/multilib/partial
+            fetch || { sleep 15; fetch; }
+            sudo rm -rf ~/multilib/partial ~/multilib/lock
+            sudo chown -R "$USER" ~/multilib
+          fi
+          sudo dpkg -i ~/multilib/*.deb
+      # At once, not at the end of the job: a red test must not lose the packages.
+      - name: Cache gcc-multilib for the next runs
+        if: matrix.multilib && steps.multilib.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/multilib
+          key: multilib-${{ steps.image.outputs.version }}
       # Before rust-cache, whose `cargo metadata` already calls the wrapper.
       - name: Install sccache
         if: matrix.sccache
@@ -327,7 +355,7 @@ jobs:
           cache-python: true
           cache-dependency-glob: ${{ matrix.uv }}
           save-cache: ${{ github.ref == 'refs/heads/dev' }}
-      - name: The scripts' Python packages, from PyPI (retried once)
+      - name: Install the scripts' Python packages, from PyPI (retried once)
         if: matrix.lane == 'readers'
         run: |
           for script in tools/check_columns_python.py tools/check_egmap_readers.py; do
