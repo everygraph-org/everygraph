@@ -101,13 +101,13 @@ https://github.com/everygraph-org/everygraph/issues/1049#issuecomment-8107172738
 - **The price in bytes,** of the index and the data of one adjacency, not of a whole file. On
   the graphs above 3 MB: −12.6 % (a path) to +14.3 % (the in-lists of Wikipedia's clicks);
   usa-road +10.6 %, com-orkut +1.7 %, Friendster +1.0 %. A small graph grows more, because its
-  lines are whole: −10 to +37 % at about 1,000 nodes, and 1.8 to 2.5 times at 8 to 10 nodes, which is
-  some hundred bytes.
+  lines are whole: −10 to +37 % at about 1,000 nodes, and 1.8 to 2.5 times at 8 to 10 nodes,
+  which is some hundred bytes.
 - **The price in memory,** of the index: 10.7 bits a node, and for each long list 32 bits more,
   or 128 in a line of very long ones; so at most 139, but for the whole lines of a graph of a
-  few nodes. roadNet-CA goes from 9.5 to 10.7 bits a
-  node, com-orkut from 19.4 to 36.5, rmat-20-a250 from 17.2 to 42.6, and the worst graph of the
-  matrix, ldbc-dota-league, from 27.7 to 126.5 (0.2 to 1.0 MB).
+  few nodes. roadNet-CA goes from 9.5 to 10.7 bits a node, com-orkut from 19.4 to 36.5,
+  rmat-20-a250 from 17.2 to 42.6, and the worst graph of the matrix, ldbc-dota-league, from
+  27.7 to 126.5 (0.2 to 1.0 MB).
 - **The price at open.** The check with its hash takes 6.6 ms on com-orkut on one thread, where
   version 1 takes 4.4 with no hash. On the other five graphs measured it is faster.
 - **Damage that a read does not see.** The part of the changed bits in the data that give a
