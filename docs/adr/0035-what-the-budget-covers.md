@@ -191,7 +191,7 @@ goes, and verified on named systems.**
    - *One stop rule.* When the process is alone in a control group with a hard limit,
      and the group holds more than the plan's reserve outside the ledger (the kernel's
      memory, and anonymous memory beyond the ledger and its kept blocks), the monitor
-     raises the run's stop (#719). The run ends with a
+     raises the run's stop, with its cause (#1028). The run ends with a
      refusal that names the excess and a budget that holds it, as a lower bound. The
      rule is best effort: a reading every 100 ms cannot promise to come before the
      kernel.
@@ -447,9 +447,9 @@ Not measured:
   with its tight-limit run, and cells that build. It and the no-OOM suite record the
   kernel's figures and compare none with a term
   (#851).
-- The monitor gains the run facts and the stop rule (#566), after
-  the stop checks exist (#719). The refusal's words need a
-  preview (`CLAUDE.md` § 8).
+- The monitor gains the run facts and the stop rule (#566). A run looks at a stop between
+  its chunks (`par.rs`); the cause of a stop is #1028's. The refusal's words need a preview
+  (`CLAUDE.md` § 8).
 - Not built: a term for a kind of the kernel's memory that killed no run; a check of
   one figure of the kernel against one term; a count of what readers outside a session
   leave; a constant per platform; a calibration; a monitor on macOS or Windows; a change
@@ -492,6 +492,6 @@ Not measured:
 
 #851 (`m` for a run and a build, the
 measurement of decision 9, and the tight-limit run on the validation subset); #879 (the build cells of every validation
-graph); #525 (the hard limit in the matrix's cells); #566 (the run facts); #719 (the
-stop checks); #1021 (a run that reads its file again says so); #296 (the stop rule). The
+graph); #525 (the hard limit in the matrix's cells); #566 (the run facts); #1028 (the
+cause of a stop); #1021 (a run that reads its file again says so); #296 (the stop rule). The
 footprint on macOS is a line of the polish list.
