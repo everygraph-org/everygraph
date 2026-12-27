@@ -45,21 +45,22 @@ fn by_definition((offsets, targets, weights): &Lists, map: &[u32], count: usize)
     q
 }
 
-/// The quotient graph of `map` on `threads` threads under a budget of `limit` bytes,
-/// whether one pass built it, and the peak of what it reserved.
+/// The quotient graph of `map` on `threads` threads under a budget of `limit` bytes, whose
+/// count may `keep` the rows, whether one pass built it, and the peak of what it reserved.
 fn build(
     (offsets, targets, _): &Lists,
     w: Weights<'_>,
     d: DenseRef<'_>,
     threads: usize,
-    limit: u64,
+    (limit, keep): (u64, bool),
 ) -> Result<(Lists, bool, u64), Error> {
     let budget = Arc::new(Budget::new(limit));
     let memory = Memory::from(Arc::clone(&budget));
     let csr = Raw::new(offsets, targets)?;
     let run = || {
         EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
-            let (q, k) = quotient(&plan, &memory, w, d)?;
+            let tables = Tables::new(&memory, plan.nodes(), csr.entries())?;
+            let (q, k) = quotient_with(&plan, &memory, w, d, &tables, keep, &|_, _| Ok(()))?;
             let one_pass = q.passes == 1;
             let rows = (0..d.count as usize).flat_map(|c| q.row(c));
             let (targets, weights) = rows.unzip();
@@ -91,7 +92,7 @@ fn numbered(of: impl Fn(u32) -> u32, n: u32) -> (Vec<u32>, u32) {
 /// On rows that a worker's table holds, on rows with more keys than it has room for, on
 /// lists longer than a piece, and on communities of more entries than one task: the array
 /// of the definition, at any thread count, from one pass where the budget holds the rows
-/// twice and from two where it does not.
+/// twice and from two where it does not, in every budget that holds two passes.
 #[test]
 fn the_quotient_graph_is_its_definition_in_one_pass_and_in_two() {
     // Each triangle of the hubs is a community, and the hubs apart or together.
@@ -132,35 +133,41 @@ fn the_quotient_graph_is_its_definition_in_one_pass_and_in_two() {
         let expected = by_definition(&lists, &map, count as usize);
         let name = format!("{name}, heavy {heavy}");
         for threads in [1, 4, 16] {
-            let (q, one_pass, _) = build(&lists, w, d, threads, u64::MAX).unwrap();
+            let (q, one_pass, _) = build(&lists, w, d, threads, (u64::MAX, true)).unwrap();
             assert!(q == expected, "{name}, {threads} threads");
             assert!(one_pass, "{name}, {threads} threads");
         }
         // The smallest budget that holds the rows twice, and the smallest that builds the
-        // graph at all.
+        // graph at all, which rows that are kept do not raise.
         let least = |holds: &dyn Fn(u64) -> bool| {
-            let (mut low, mut high) = (0, build(&lists, w, d, 1, u64::MAX).unwrap().2);
+            let (mut low, mut high) = (0, build(&lists, w, d, 1, (u64::MAX, true)).unwrap().2);
             while high - low > 1 {
                 let mid = low.midpoint(high);
                 *(if holds(mid) { &mut high } else { &mut low }) = mid;
             }
             high
         };
-        let twice = least(&|limit| build(&lists, w, d, 1, limit).is_ok_and(|(_, one, _)| one));
-        let once = least(&|limit| build(&lists, w, d, 1, limit).is_ok());
+        let twice =
+            least(&|limit| build(&lists, w, d, 1, (limit, true)).is_ok_and(|(_, one, _)| one));
+        let once = least(&|limit| build(&lists, w, d, 1, (limit, false)).is_ok());
         assert!(once < twice, "{name}: {once} and {twice}");
+        for part in 0..16 {
+            let limit = once + (twice - once) * part / 16;
+            let built = build(&lists, w, d, 1, (limit, true));
+            assert!(built.is_ok(), "{name}, {limit} of {once} to {twice} bytes");
+        }
         for (limit, passes) in [(twice, true), (twice - 1, false), (once, false)] {
-            let (q, one_pass, peak) = build(&lists, w, d, 1, limit).unwrap();
+            let (q, one_pass, peak) = build(&lists, w, d, 1, (limit, true)).unwrap();
             assert!(q == expected, "{name}, {limit} bytes");
             assert_eq!(one_pass, passes, "{name}, {limit} bytes");
             assert!(peak <= limit);
         }
         assert!(matches!(
-            build(&lists, w, d, 1, once - 1),
+            build(&lists, w, d, 1, (once - 1, true)),
             Err(Error::Memory(_))
         ));
         for threads in [4, 16] {
-            let (q, ..) = build(&lists, w, d, threads, once).unwrap();
+            let (q, ..) = build(&lists, w, d, threads, (once, true)).unwrap();
             assert!(q == expected, "{name}, {threads} threads, {once} bytes");
         }
     }
