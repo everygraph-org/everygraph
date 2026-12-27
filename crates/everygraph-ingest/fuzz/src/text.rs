@@ -5,12 +5,15 @@
 //! challenge 10). Run with `-malloc_limit_mb=64` (tools/fuzz.sh does), so that one
 //! allocation of a zstd frame's 128 MiB window fails the run.
 //!
-//! The first byte picks the mode:
+//! The first byte picks the mode, its remainder by 3:
 //! - 0: the rest is the input, plain or compressed as its magic says;
 //! - 1: the rest is wrapped in a gzip member;
 //! - 2: the rest is cut into up to four zstd frames of raw blocks, each declaring the
 //!   window that the next byte encodes (`0x88` is 128 MiB, the largest the decoder
 //!   accepts).
+//!
+//! What is left of it picks the options, a bit each: rows that start with `#`, a weight and
+//! a time column, identifiers that are integers, invalid rows left out.
 
 use std::io::Write;
 
@@ -18,7 +21,7 @@ use std::sync::Arc;
 
 use everygraph_core::{Budget, Memory, MemorySource, Pages};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
-use everygraph_ingest::text::{TextError, TextOptions, TextReader};
+use everygraph_ingest::text::{IdType, OnInvalid, TextError, TextOptions, TextReader, TimeUnit};
 
 /// The budget the reader is opened within, below which no allocation passes the 64 MiB
 /// that a run refuses.
@@ -97,8 +100,26 @@ fn run(bytes: &[u8], seen: &mut Outcome) {
         1 => gzip(rest),
         _ => zstd(rest),
     };
+    let bit = |k: u32| ((mode / 3) >> k) & 1 == 1;
+    let options = TextOptions {
+        comments: !bit(0),
+        weight: bit(1).then(|| "3".to_owned()),
+        time: bit(1).then(|| "4".to_owned()),
+        time_unit: (bit(1) && bit(2)).then_some(TimeUnit::Milliseconds),
+        ids: if bit(2) {
+            IdType::Integer
+        } else {
+            IdType::Auto
+        },
+        on_invalid: if bit(3) {
+            OnInvalid::Skip
+        } else {
+            OnInvalid::Refuse
+        },
+        ..TextOptions::default()
+    };
     let ledger = Arc::new(Budget::new(LEDGER));
-    read(input, &Memory::from(Arc::clone(&ledger)), seen);
+    read(input, &options, &Memory::from(Arc::clone(&ledger)), seen);
     seen.counted(ledger.peak());
 }
 
@@ -111,15 +132,15 @@ impl From<TextError> for Stopped {
     }
 }
 
-/// Reads `input` in every way the reader offers, within `memory`.
-fn read(input: Vec<u8>, memory: &Memory, seen: &mut Outcome) {
+/// Reads `input` with `options` in every way the reader offers, within `memory`.
+fn read(input: Vec<u8>, options: &TextOptions, memory: &Memory, seen: &mut Outcome) {
     let source = MemorySource::new(input);
-    let Ok(reader) = TextReader::open_within(source, &TextOptions::default(), memory) else {
+    let Ok(reader) = TextReader::open_within(source, options, memory) else {
         return;
     };
     // The plain copy that a build makes of a compressed input.
     let (mut copied, mut lines, mut ends) = (0, 0, 0);
-    let (mut head, mut last) = (Vec::<u8>::new(), b'\n');
+    let mut last = b'\n';
     let copy = reader.decompress_into(memory, false, |piece| {
         copied += piece.len();
         for line in piece.split(|&b| b == b'\n') {
@@ -127,7 +148,6 @@ fn read(input: Vec<u8>, memory: &Memory, seen: &mut Outcome) {
             ends += 1;
         }
         ends -= 1;
-        head.extend(piece.iter().take(4 - head.len()));
         last = *piece.last().expect("a piece is not empty");
         if copied > DECODED || lines > LINES {
             return Err(Stopped);
@@ -146,13 +166,8 @@ fn read(input: Vec<u8>, memory: &Memory, seen: &mut Outcome) {
         read
     };
     let first = pass();
-    // The lines of the copy, the last one with or without its end. A byte order mark alone
-    // is a text without lines.
-    let of_copy = if head == b"\xEF\xBB\xBF" {
-        0
-    } else {
-        ends + u64::from(last != b'\n')
-    };
+    // The lines of the copy, the last one with or without its end.
+    let of_copy = ends + u64::from(last != b'\n');
     let of_pass = match &first {
         Ok(summary) => Some(summary.lines),
         Err(TextError::InvalidRows(summary)) => Some(summary.lines),

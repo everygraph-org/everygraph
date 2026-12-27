@@ -43,6 +43,10 @@ fn the_tallies_hold_no_more_heap_than_they_count() {
     scope(|| {
         let name = |c: char| c.to_string().repeat(1_000);
         let mut text = format!("{}\t{}\n", name('a'), name('b'));
+        // Enough rows for a table of edges.
+        for i in 0..10 {
+            text.push_str(&format!("{i}\t{i}\n"));
+        }
         for i in 0..600 {
             // The target is not a number: a problem in the column named `bbb…`.
             text.push_str(&format!("{i}\t{}\n", "z".repeat(300)));
@@ -233,8 +237,10 @@ fn untracked_heap(build: &Build, text: &str) -> (Vec<(&'static str, u64)>, Vec<S
                 .join(format!("heap-{}-reservations", std::process::id())),
         );
         let text_options = TextOptions {
-            weight: build.weight.then(|| 2.into()),
-            time: build.time.then(|| (2 + usize::from(build.weight)).into()),
+            weight: build.weight.then(|| "3".to_owned()),
+            time: build
+                .time
+                .then(|| (3 + usize::from(build.weight)).to_string()),
             ..TextOptions::default()
         };
         let source = MemorySource::new(text.as_bytes());
@@ -469,8 +475,8 @@ fn the_transposition_in_a_small_ledger_holds_no_heap_beyond_it() {
     );
     let without = {
         let text_options = TextOptions {
-            weight: Some(2.into()),
-            time: Some(3.into()),
+            weight: Some("3".into()),
+            time: Some("4".into()),
             ..TextOptions::default()
         };
         let reader = TextReader::open_within(

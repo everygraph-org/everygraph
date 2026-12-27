@@ -35,8 +35,11 @@ pub fn gzip(bytes: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
-/// The rows of `g` as a tab-separated edge list.
+/// The rows of `g` as a tab-separated edge list; a header when it has none.
 pub fn text_of(g: &everygraph_oracle::graph::Graph) -> Vec<u8> {
+    if g.src.is_empty() {
+        return b"from\tto\n".to_vec();
+    }
     let mut text = Vec::new();
     for (u, v) in g.src.iter().zip(&g.dst) {
         text.extend_from_slice(format!("{u}\t{v}\n").as_bytes());

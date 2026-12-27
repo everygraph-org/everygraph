@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use everygraph_core::{Budget, Memory, MemoryKind, Pages};
 use everygraph_engine::planner::{Origin, Request, process_ledger};
-use everygraph_host::build::{Prepared, opening, plan, prepare};
-use everygraph_ingest::build::{Duplicates, SelfLoops, Silent};
+use everygraph_host::build::{Asked, Prepared, opening, plan, prepare};
+use everygraph_ingest::build::Silent;
 use everygraph_ingest::native::Job;
 use everygraph_ingest::text::{Header, TextOptions};
 
@@ -25,8 +25,12 @@ fn file(name: &str, text: &[u8]) -> PathBuf {
 }
 
 fn prepared(path: &Path, text: &TextOptions, memory: &Memory) -> Prepared {
-    let (loops, duplicates) = (SelfLoops::Drop, Duplicates::Events);
-    prepare(path, text, None, loops, duplicates, memory).unwrap()
+    let asked = Asked {
+        path: path.to_owned(),
+        text: text.clone(),
+        ..Asked::default()
+    };
+    prepare(&asked, memory).unwrap()
 }
 
 /// The least [`opening`] holds the samples of the texts that take the most: blocks of the

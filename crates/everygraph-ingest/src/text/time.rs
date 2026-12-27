@@ -1,54 +1,139 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Times: a number since the epoch, or ISO 8601, to microseconds since
-//! 1970-01-01T00:00:00Z.
+//! Times: a number as it is written, a number since 1970, or ISO 8601.
+
+use std::fmt::Display;
 
 use super::parse::decimal;
-use super::{ProblemKind, TimeUnit};
+use super::{ProblemKind, TimeUnit, Times};
 
-/// Parses a time field.
-pub(super) fn parse(b: &[u8], unit: TimeUnit) -> Result<i64, ProblemKind> {
+/// What a time field holds, by its form alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Written {
+    /// A whole number.
+    Whole,
+    /// A number with a point.
+    Fraction,
+    /// An ISO 8601 date or time.
+    Date,
+}
+
+/// The form of a time field; `None` when it has none of them.
+pub(super) fn written(b: &[u8]) -> Option<Written> {
+    match number(b) {
+        Some(Number { fraction: None, .. }) => Some(Written::Whole),
+        Some(_) => Some(Written::Fraction),
+        None => iso(b).map(|_| Written::Date),
+    }
+}
+
+/// Parses a time field of a column read as `times`.
+pub(super) fn parse(b: &[u8], times: Times) -> Result<i64, ProblemKind> {
     if b.is_empty() {
         return Err(ProblemKind::Empty);
     }
-    let numeric = b
-        .strip_prefix(b"-")
-        .unwrap_or(b)
-        .iter()
-        .all(|&c| c.is_ascii_digit() || c == b'.');
-    if numeric { epoch(b, unit) } else { iso(b) }
+    match (number(b), times) {
+        (Some(number), Times::Numbers) => {
+            if number.fraction.is_some() {
+                return Err(ProblemKind::FractionOfTime);
+            }
+            let magnitude = decimal(number.whole).map_err(|_| ProblemKind::TimeOutsideI64)?;
+            let value = if number.negative {
+                0_i64.checked_sub_unsigned(magnitude)
+            } else {
+                i64::try_from(magnitude).ok()
+            };
+            value.ok_or(ProblemKind::TimeOutsideI64)
+        }
+        (Some(number), Times::Since1970(unit)) => since_1970(number, unit),
+        (Some(_), Times::Dates) => Err(ProblemKind::NumberAmongDates),
+        (None, Times::Dates) => iso(b).ok_or(ProblemKind::NotATime),
+        (None, _) => Err(match iso(b) {
+            Some(_) => ProblemKind::DateAmongNumbers,
+            None => ProblemKind::NotATime,
+        }),
+    }
 }
 
-fn epoch(b: &[u8], unit: TimeUnit) -> Result<i64, ProblemKind> {
-    let (negative, digits) = match b.strip_prefix(b"-") {
-        Some(rest) => (true, rest),
-        None => (false, b),
-    };
-    let (whole, fraction) = match digits.iter().position(|&c| c == b'.') {
-        Some(k) => (&digits[..k], &digits[k + 1..]),
-        None => (digits, &digits[digits.len()..]),
-    };
-    if whole.is_empty() || fraction.contains(&b'.') {
-        return Err(ProblemKind::NotATime);
+/// The digits after a point that are kept of a time read as `times`: up to a microsecond, or
+/// a nanosecond of these; none of a number in a unit of its own, which has none.
+const fn places(times: Times) -> usize {
+    match times {
+        Times::Numbers => 0,
+        Times::Dates => 6,
+        Times::Since1970(unit) => unit.scale().1,
     }
-    let (scale, places) = match unit {
-        TimeUnit::Seconds => (1_000_000, 6),
-        TimeUnit::Milliseconds => (1_000, 3),
-        TimeUnit::Microseconds => (1, 0),
+}
+
+/// Whether `b`, a valid time of a column read as `times`, has a digit beyond those kept.
+pub(super) fn is_truncated(b: &[u8], times: Times) -> bool {
+    let point = b.iter().position(|b| matches!(b, b'.' | b','));
+    point.is_some_and(|point| {
+        let digits = b[point + 1..].iter().take_while(|b| b.is_ascii_digit());
+        digits.skip(places(times)).any(|&b| b != b'0')
+    })
+}
+
+/// A floating-point time of `unit`, and whether a digit of it is dropped: a whole number is
+/// itself, and one with a fraction is the shortest decimal number that reads as `value`, in 32
+/// or in 64 bits as it is, which is what a text has for it. `None` when it is too far from
+/// 1970, or no number.
+pub(crate) fn of_float(
+    value: impl Display + Into<f64> + Copy,
+    unit: TimeUnit,
+) -> Option<(i64, bool)> {
+    let exact: f64 = value.into();
+    let text = if exact.fract() == 0.0 {
+        format!("{exact:.0}")
+    } else {
+        value.to_string()
     };
-    let whole = decimal(whole).map_err(|_| ProblemKind::TimeOutOfRange)?;
-    // Digits beyond a microsecond are dropped.
+    let time = since_1970(number(text.as_bytes())?, unit).ok()?;
+    Some((time, is_truncated(text.as_bytes(), Times::Since1970(unit))))
+}
+
+/// A decimal number as it is written.
+struct Number<'a> {
+    negative: bool,
+    /// Its digits before a point, one at the least.
+    whole: &'a [u8],
+    /// Those after a point, when it has one.
+    fraction: Option<&'a [u8]>,
+}
+
+fn number(b: &[u8]) -> Option<Number<'_>> {
+    let digits = b.strip_prefix(b"-");
+    let (negative, digits) = (digits.is_some(), digits.unwrap_or(b));
+    let (whole, fraction) = match digits.iter().position(|&c| !c.is_ascii_digit()) {
+        Some(k) if digits[k] == b'.' => (&digits[..k], Some(&digits[k + 1..])),
+        Some(_) => return None,
+        None => (digits, None),
+    };
+    let digits_only = fraction.is_none_or(|f| f.iter().all(u8::is_ascii_digit));
+    (!whole.is_empty() && digits_only).then_some(Number {
+        negative,
+        whole,
+        fraction,
+    })
+}
+
+/// A number of `unit` in microseconds, or in nanoseconds when it is of those. Digits beyond
+/// that are dropped.
+fn since_1970(number: Number<'_>, unit: TimeUnit) -> Result<i64, ProblemKind> {
+    let (scale, places) = unit.scale();
+    let whole = decimal(number.whole).map_err(|_| ProblemKind::TimeOutOfRange)?;
+    let fraction = number.fraction.unwrap_or_default();
     let mut part = 0_i64;
     for k in 0..places {
         let digit = fraction.get(k).map_or(0, |&c| c - b'0');
         part = part * 10 + i64::from(digit);
     }
-    let micros = i64::try_from(whole)
+    let value = i64::try_from(whole)
         .ok()
         .and_then(|w| w.checked_mul(scale))
         .and_then(|w| w.checked_add(part))
         .ok_or(ProblemKind::TimeOutOfRange)?;
-    Ok(if negative { -micros } else { micros })
+    Ok(if number.negative { -value } else { value })
 }
 
 /// `n` ASCII digits at the start of `b`.
@@ -59,13 +144,10 @@ fn digits(b: &[u8], n: usize) -> Option<i64> {
     })
 }
 
-/// `YYYY-MM-DD`, optionally followed by `T` (or a space) and `hh:mm[:ss[.f…]]`, and then
-/// optionally by `Z` or an offset `±hh[[:]mm]`. Without an offset the time is UTC.
-fn iso(b: &[u8]) -> Result<i64, ProblemKind> {
-    iso_parts(b).ok_or(ProblemKind::NotATime)
-}
-
-fn iso_parts(b: &[u8]) -> Option<i64> {
+/// The microseconds since 1970-01-01T00:00:00Z of `YYYY-MM-DD`, optionally followed by `T`
+/// (or a space) and `hh:mm[:ss[.f…]]`, and then optionally by `Z` or an offset
+/// `±hh[[:]mm]`. Without an offset the time is UTC. Digits beyond a microsecond are dropped.
+fn iso(b: &[u8]) -> Option<i64> {
     let year = digits(b, 4)?;
     let month = digits(b.get(5..)?, 2)?;
     let day = digits(b.get(8..)?, 2)?;
@@ -164,49 +246,73 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use TimeUnit::{Microseconds as Us, Milliseconds as Ms, Seconds as Sec};
+    use Times::{Dates, Numbers, Since1970};
+
+    const SEC: Times = Since1970(TimeUnit::Seconds);
+    const MS: Times = Since1970(TimeUnit::Milliseconds);
+    const US: Times = Since1970(TimeUnit::Microseconds);
+    const NS: Times = Since1970(TimeUnit::Nanoseconds);
 
     const S: i64 = 1_000_000;
 
-    /// Fields with a known reading: numbers in each unit, with digits beyond a
-    /// microsecond dropped, the ends of the range, and ISO forms the property below
-    /// does not write (a leap second, a comma, seven digits, an offset of hours only),
-    /// and the last days of short months.
+    /// Fields with a known reading: numbers as they are written, and in each unit, with
+    /// digits beyond a microsecond dropped, the ends of the range, and ISO forms the
+    /// property below does not write (a leap second, a comma, seven digits, an offset of
+    /// hours only), and the last days of short months.
     #[test]
-    fn a_field_reads_as_its_microseconds_or_its_problem() {
+    fn a_field_reads_as_its_time_or_its_problem() {
         let iso = 1_709_377_475 * S;
-        for (text, unit, expected) in [
-            ("0", Sec, Ok(0)),
-            ("1700000000", Sec, Ok(1_700_000_000 * S)),
-            ("1289241911.72836", Sec, Ok(1_289_241_911_728_360)),
-            ("-1.5", Sec, Ok(-1_500_000)),
-            ("1.0000019", Sec, Ok(1_000_001)),
-            ("1.", Sec, Ok(S)),
-            ("1700000000123", Ms, Ok(1_700_000_000_123_000)),
-            ("12.5", Ms, Ok(12_500)),
-            ("7", Us, Ok(7)),
-            ("9223372036854775807", Us, Ok(i64::MAX)),
-            // 2^63 µs is about 292,000 years.
-            ("9300000000000", Sec, Err(ProblemKind::TimeOutOfRange)),
+        let far = Err(ProblemKind::TimeOutOfRange);
+        for (text, times, expected) in [
+            ("19000000", Numbers, Ok(19_000_000)),
+            ("-5", Numbers, Ok(-5)),
+            ("-9223372036854775808", Numbers, Ok(i64::MIN)),
+            (
+                "9223372036854775808",
+                Numbers,
+                Err(ProblemKind::TimeOutsideI64),
+            ),
             (
                 "99999999999999999999",
-                Sec,
-                Err(ProblemKind::TimeOutOfRange),
+                Numbers,
+                Err(ProblemKind::TimeOutsideI64),
             ),
-            ("", Sec, Err(ProblemKind::Empty)),
-            (".5", Sec, Err(ProblemKind::NotATime)),
-            ("1.2.3", Sec, Err(ProblemKind::NotATime)),
-            ("-", Sec, Err(ProblemKind::NotATime)),
-            ("2024-03-02T11:04:35,1234567", Sec, Ok(iso + 123_456)),
-            ("2024-03-02T13:04:35+02", Sec, Ok(iso)),
-            ("2024-03-02t11:04:35z", Ms, Ok(iso)),
-            ("2016-12-31T23:59:60Z", Sec, Ok(1_483_228_800 * S)),
-            ("0000-03-01", Sec, Ok(-62_162_035_200 * S)),
-            ("2000-02-29", Sec, Ok(951_782_400 * S)),
-            ("2024-02-29", Sec, Ok(1_709_164_800 * S)),
-            ("2024-04-30", Sec, Ok(1_714_435_200 * S)),
+            ("1.0", Numbers, Err(ProblemKind::FractionOfTime)),
+            ("2024-03-02", Numbers, Err(ProblemKind::DateAmongNumbers)),
+            ("2024-03", Numbers, Err(ProblemKind::NotATime)),
+            ("", Numbers, Err(ProblemKind::Empty)),
+            ("0", SEC, Ok(0)),
+            ("1700000000", SEC, Ok(1_700_000_000 * S)),
+            ("1289241911.72836", SEC, Ok(1_289_241_911_728_360)),
+            ("-1.5", SEC, Ok(-1_500_000)),
+            ("1.0000019", SEC, Ok(1_000_001)),
+            ("1.", SEC, Ok(S)),
+            ("1700000000123", MS, Ok(1_700_000_000_123_000)),
+            ("12.5", MS, Ok(12_500)),
+            ("7", US, Ok(7)),
+            ("9223372036854775807", US, Ok(i64::MAX)),
+            ("1764547200123456789", NS, Ok(1_764_547_200_123_456_789)),
+            ("7.9", NS, Ok(7)),
+            // 2^63 µs is about 292,000 years.
+            ("9300000000000", SEC, far),
+            ("99999999999999999999", SEC, far),
+            ("", SEC, Err(ProblemKind::Empty)),
+            (".5", SEC, Err(ProblemKind::NotATime)),
+            ("1.2.3", SEC, Err(ProblemKind::NotATime)),
+            ("-", SEC, Err(ProblemKind::NotATime)),
+            ("2024-03-02", MS, Err(ProblemKind::DateAmongNumbers)),
+            ("1700000000", Dates, Err(ProblemKind::NumberAmongDates)),
+            ("1.5", Dates, Err(ProblemKind::NumberAmongDates)),
+            ("2024-03-02T11:04:35,1234567", Dates, Ok(iso + 123_456)),
+            ("2024-03-02T13:04:35+02", Dates, Ok(iso)),
+            ("2024-03-02t11:04:35z", Dates, Ok(iso)),
+            ("2016-12-31T23:59:60Z", Dates, Ok(1_483_228_800 * S)),
+            ("0000-03-01", Dates, Ok(-62_162_035_200 * S)),
+            ("2000-02-29", Dates, Ok(951_782_400 * S)),
+            ("2024-02-29", Dates, Ok(1_709_164_800 * S)),
+            ("2024-04-30", Dates, Ok(1_714_435_200 * S)),
         ] {
-            assert_eq!(parse(text.as_bytes(), unit), expected, "{text}");
+            assert_eq!(parse(text.as_bytes(), times), expected, "{text}");
         }
     }
 
@@ -238,7 +344,7 @@ mod tests {
             "n/a",
         ] {
             assert_eq!(
-                parse(bad.as_bytes(), Sec),
+                parse(bad.as_bytes(), Dates),
                 Err(ProblemKind::NotATime),
                 "{bad}"
             );
@@ -317,8 +423,7 @@ mod tests {
                 ),
             };
             let expected = (days_counted(year, month, day) * 86_400 + seconds) * S + micros;
-            prop_assert_eq!(parse(text.as_bytes(), Sec), Ok(expected), "{}", text);
-            prop_assert_eq!(parse(text.as_bytes(), Us), Ok(expected), "{}", text);
+            prop_assert_eq!(parse(text.as_bytes(), Dates), Ok(expected), "{}", text);
         }
     }
 }

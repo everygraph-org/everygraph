@@ -14,14 +14,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use everygraph_core::{Budget, ByteSource, FileBytes, Memory, par};
 use everygraph_engine::planner::{self, Origin, Request};
 use everygraph_format::container::Provenance;
-use everygraph_host::build::{self, NotAdmitted, PrepareError, Prepared};
+use everygraph_host::build::{self, Asked, AskedRun, NotAdmitted, PrepareError, Prepared};
 use everygraph_host::message::PythonCall;
 use everygraph_host::render::{self, Surface};
 use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Report, Sample, SelfLoops};
 use everygraph_ingest::native::{
     self, Call, Held, Leftover, Output, ResumePoint, Spec, WriteError, Written,
 };
-use everygraph_ingest::text::{ColumnSelector, IdType, TextOptions};
+use everygraph_ingest::text::{IdType, OnInvalid, TextOptions, TimeUnit};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -42,104 +42,87 @@ const PHASES: [BuildPhase; 4] = [
     BuildPhase::Checking,
 ];
 
-/// What was asked of `eg.read`; checked by the package.
+/// What was asked of `eg.read`.
 struct Ask {
-    path: PathBuf,
-    out: Option<PathBuf>,
-    text: TextOptions,
-    directed: Option<bool>,
-    self_loops: SelfLoops,
-    duplicates: Duplicates,
-    /// This call, and the command that makes the same job (`docs/ux-contract.md` § 5.4).
+    read: Asked,
+    /// The call and the command that make this job (`docs/ux-contract.md` § 5.4).
     call: Call,
+    /// This call, as the ways forward of its errors write it again.
+    again: String,
 }
 
-impl Ask {
-    fn new(
-        path: PathBuf,
-        out: Option<PathBuf>,
-        [source, target, weight, time]: [Option<&str>; 4],
-        directed: Option<bool>,
-        [self_loops, duplicates, ids]: [&str; 3],
-    ) -> Self {
-        let text = |s: &str| format!("{s:?}");
-        let mut python = vec![text(&path.display().to_string())];
-        let mut command = vec![
-            "everygraph".to_owned(),
-            "ingest".to_owned(),
-            path.display().to_string(),
-        ];
-        for (key, value) in [
-            ("source", source),
-            ("target", target),
-            ("weight", weight),
-            ("time", time),
-        ] {
-            if let Some(value) = value {
-                python.push(format!("{key}={}", text(value)));
-                command.push(format!("--{key} {value}"));
-            }
-        }
-        if let Some(directed) = directed {
-            python.push(format!(
-                "directed={}",
-                if directed { "True" } else { "False" }
-            ));
-            command.push(
-                if directed {
-                    "--directed"
-                } else {
-                    "--undirected"
-                }
-                .into(),
-            );
-        }
-        for (key, value, default) in [
-            ("self_loops", self_loops, "drop"),
-            ("duplicates", duplicates, "events"),
-            ("ids", ids, "auto"),
-        ] {
-            if value != default {
-                python.push(format!("{key}={}", text(value)));
-                command.push(format!("--{} {value}", key.replace('_', "-")));
-            }
-        }
-        if let Some(out) = &out {
-            python.push(format!("out={}", text(&out.display().to_string())));
-            command.push(format!("--out {}", out.display()));
-        }
+impl From<Asked> for Ask {
+    fn from(read: Asked) -> Self {
         let call = Call {
-            python: format!("eg.read({})", python.join(", ")),
-            command: command.join(" "),
+            python: read.python(),
+            command: read.command(),
         };
-        Self {
-            call,
+        let again = read.again();
+        Self { read, call, again }
+    }
+}
+
+/// The arguments of `eg.read` that say what is read and which graph it makes, which the
+/// package has checked, and how it runs, as its caller gave that.
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+pub(crate) struct Arguments {
+    out: Option<PathBuf>,
+    source: Option<String>,
+    target: Option<String>,
+    weight: Option<String>,
+    time: Option<String>,
+    time_unit: Option<String>,
+    directed: Option<bool>,
+    self_loops: String,
+    duplicates: String,
+    ids: String,
+    comments: bool,
+    skip_invalid: bool,
+    threads: Option<NonZeroUsize>,
+    memory: Option<String>,
+    temp_dir: Option<PathBuf>,
+    overwrite: bool,
+}
+
+impl Arguments {
+    /// The read of `path` that they ask for.
+    fn of(self, path: PathBuf) -> Ask {
+        let read = Asked {
+            path,
+            out: self.out,
             text: TextOptions {
-                source: source.map(ColumnSelector::from),
-                target: target.map(ColumnSelector::from),
-                weight: weight.map(ColumnSelector::from),
-                time: time.map(ColumnSelector::from),
-                ids: if ids == "string" {
-                    IdType::String
-                } else {
-                    IdType::Auto
+                source: self.source,
+                target: self.target,
+                weight: self.weight,
+                time: self.time,
+                time_unit: self.time_unit.as_deref().and_then(TimeUnit::named),
+                ids: IdType::named(&self.ids).unwrap_or_default(),
+                comments: self.comments,
+                on_invalid: match self.skip_invalid {
+                    true => OnInvalid::Skip,
+                    false => OnInvalid::Refuse,
                 },
                 ..TextOptions::default()
             },
-            self_loops: if self_loops == "keep" {
-                SelfLoops::Keep
-            } else {
-                SelfLoops::Drop
+            directed: self.directed,
+            self_loops: match self.self_loops.as_str() {
+                "keep" => SelfLoops::Keep,
+                _ => SelfLoops::Drop,
             },
-            duplicates: match duplicates {
+            duplicates: match self.duplicates.as_str() {
                 "collapse" => Duplicates::Collapse,
                 "sum" => Duplicates::Sum,
                 _ => Duplicates::Events,
             },
-            path,
-            out,
-            directed,
-        }
+            run: AskedRun {
+                threads: self.threads,
+                memory: self.memory,
+                temp_dir: self.temp_dir,
+                overwrite: self.overwrite,
+            },
+        };
+        read.into()
     }
 }
 
@@ -169,17 +152,13 @@ fn opening(memory: u64) -> Memory {
 
 /// Opens the input of `ask`, whose budget is `limit`, within `memory`.
 fn open_input(ask: &Ask, limit: u64, memory: &Memory) -> Result<Opened, Fail> {
-    let path = &ask.path;
-    let (directed, self_loops, duplicates) = (ask.directed, ask.self_loops, ask.duplicates);
-    let input =
-        build::prepare(path, &ask.text, directed, self_loops, duplicates, memory).map_err(|e| {
-            match e {
-                PrepareError::Open(e) => Fail::Os(e, path.display().to_string()),
-                PrepareError::Text(e) => error::text(path, limit, e),
-                PrepareError::Parquet => error::parquet(path),
-            }
-        })?;
-    let target = match &ask.out {
+    let path = &ask.read.path;
+    let input = build::prepare(&ask.read, memory).map_err(|e| match e {
+        PrepareError::Open(e) => Fail::Os(e, path.display().to_string()),
+        PrepareError::Text(e) => error::text(&ask.read, limit, e),
+        PrepareError::Parquet => error::parquet(path),
+    })?;
+    let target = match &ask.read.out {
         Some(out) => Target::File(native::canonical(out)),
         None if input.plain_bytes() < FILE_FROM_BYTES => Target::Memory,
         None => Target::File(native::default_output(path)),
@@ -197,34 +176,22 @@ fn open_input(ask: &Ask, limit: u64, memory: &Memory) -> Result<Opened, Fail> {
     })
 }
 
-/// The job of a read of the text edge list at `path`, from its first lines, before any
-/// work: its fingerprint (`docs/ux-contract.md` G-19), and the call as the ways forward
-/// of its errors write it again, with every argument that says where the graph goes
-/// and what it holds. The read is given `memory` bytes.
+/// The job of a read of the text edge list at `path` with the arguments `asked`, from its
+/// first lines, before any work: its fingerprint (`docs/ux-contract.md` G-19), and the call
+/// as the ways forward of its errors write it again ([`Asked::again`]). The read is given `memory` bytes.
 #[pyfunction]
-#[pyo3(signature = (path, *, out, source, target, weight, time, directed, self_loops, duplicates,
-                    ids, memory))]
-#[expect(clippy::too_many_arguments, reason = "the keywords of eg.read")]
+#[pyo3(signature = (path, asked, *, memory))]
 pub(crate) fn inspect(
     py: Python<'_>,
     path: PathBuf,
-    out: Option<PathBuf>,
-    source: Option<&str>,
-    target: Option<&str>,
-    weight: Option<&str>,
-    time: Option<&str>,
-    directed: Option<bool>,
-    self_loops: &str,
-    duplicates: &str,
-    ids: &str,
+    asked: Arguments,
     memory: u64,
 ) -> PyResult<(String, String)> {
-    let columns = [source, target, weight, time];
-    let ask = Ask::new(path, out, columns, directed, [self_loops, duplicates, ids]);
+    let ask = asked.of(path);
     let job = open_input(&ask, memory, &opening(memory))
         .map_err(|e| e.into_err(py))?
         .job;
-    Ok((job, ask.call.python))
+    Ok((job, ask.again))
 }
 
 /// Reads the text edge list at `path`; the arguments are those of the package's
@@ -232,22 +199,13 @@ pub(crate) fn inspect(
 /// headline and summary of its input first, from the sample its build plans with.
 /// Returns the graph and what was read.
 #[pyfunction]
-#[pyo3(signature = (path, *, out, source, target, weight, time, directed, self_loops, duplicates,
-                    ids, memory, memory_from, threads, temp_dir, temp_from, overwrite, summary,
-                    on_event))]
+#[pyo3(signature = (path, asked, *, memory, memory_from, threads, temp_dir, temp_from,
+                    overwrite, summary, on_event))]
 #[expect(clippy::too_many_arguments, reason = "the keywords of eg.read")]
 pub(crate) fn read<'py>(
     py: Python<'py>,
     path: PathBuf,
-    out: Option<PathBuf>,
-    source: Option<&str>,
-    target: Option<&str>,
-    weight: Option<&str>,
-    time: Option<&str>,
-    directed: Option<bool>,
-    self_loops: &str,
-    duplicates: &str,
-    ids: &str,
+    asked: Arguments,
     memory: u64,
     memory_from: &str,
     threads: NonZeroUsize,
@@ -257,8 +215,7 @@ pub(crate) fn read<'py>(
     summary: bool,
     on_event: Bound<'py, PyAny>,
 ) -> PyResult<(Graph, Bound<'py, PyDict>)> {
-    let columns = [source, target, weight, time];
-    let ask = Ask::new(path, out, columns, directed, [self_loops, duplicates, ids]);
+    let ask = asked.of(path);
     // The ledger of the graph it opens, which one thread does, leaves out the reserve, which
     // no ledger counts (P-21).
     let ledger = everygraph_core::ledger_within(memory, 1, FileBytes::NONE);
@@ -292,21 +249,24 @@ pub(crate) fn read<'py>(
             let _ = on_event.call_method1("left", (kept, scratch, left.bytes, partial));
         }
     })?;
-    let (graph, report) = made.map_err(|e| failed(py, e, &on_event))?;
+    let (graph, made) = made.map_err(|e| failed(py, e, &on_event))?;
     let info = PyDict::new(py);
-    info.set_item("cached", report.is_none())?;
-    if let Some((r, written)) = report {
-        info.set_item("written", written)?;
-        for (key, value) in [
-            ("rows", r.rows),
-            ("rejected", r.rejected),
-            ("dropped_self_loops", r.dropped_self_loops),
-            ("dropped_duplicates", r.dropped_duplicates),
-            ("merged", r.merged),
-            ("spilled_bytes", r.spilled_bytes),
-        ] {
-            info.set_item(key, value)?;
+    info.set_item("cached", made.is_none())?;
+    if let Some(made) = made {
+        info.set_item("written", made.written)?;
+        info.set_item("merged", made.report.merged)?;
+        info.set_item("spilled_bytes", made.report.spilled_bytes)?;
+        let (counts, dropped) = (PyDict::new(py), PyDict::new(py));
+        for (key, value) in made.report.counts() {
+            if let Some(key) = key.strip_prefix("counts.") {
+                counts.set_item(key, value)?;
+            } else if let Some(key) = key.strip_prefix("dropped.") {
+                dropped.set_item(key, value)?;
+            }
         }
+        info.set_item("counts", counts)?;
+        info.set_item("dropped", dropped)?;
+        info.set_item("changes", made.changes)?;
     }
     info.set_item("peak_memory_bytes", run_on.peak())?;
     info.set_item("estimate", run_on.build.estimate())?;
@@ -458,16 +418,25 @@ fn output_exists(out: &Path, held: Held) -> Fail {
         .into()
 }
 
-/// The graph of `ask`, and the build's report with what it wrote
-/// (`everygraph_ingest::native::written`; `None` for the cache). A stop puts in `left` what
-/// the job's directory keeps.
+/// What a build made.
+struct Made {
+    report: Report,
+    /// What it wrote (`everygraph_ingest::native::written`).
+    written: String,
+    /// What it dropped, and what it read otherwise than the input has it, in words
+    /// (`everygraph_host::render::changes`).
+    changes: (Vec<String>, Vec<String>),
+}
+
+/// The graph of `ask`, and what its build made (`None` for the cache). A stop puts in `left`
+/// what the job's directory keeps.
 fn make(
     ask: &Ask,
     run: &Run,
     events: &Events,
     left: &Mutex<Option<Leftover>>,
-) -> Result<(Shared, Option<(Report, String)>), Fail> {
-    let input = &ask.path;
+) -> Result<(Shared, Option<Made>), Fail> {
+    let input = &ask.read.path;
     let limit = run.memory.0;
     // A ledger of its own, inside the process's: `Run::budget` holds what stays beside the
     // build, and its peak is the figure of a read that its graph file serves (P-9).
@@ -480,7 +449,7 @@ fn make(
     // for the plan of its build. A compressed input has no blocks to sample before its
     // plain copy is written: its plan takes the model's guess, as the command's does.
     let (sample, exact) =
-        (opened.input.sample(&opening)).map_err(|e| error::text(input, limit, e))?;
+        (opened.input.sample(&opening)).map_err(|e| error::text(&ask.read, limit, e))?;
     // Sent with the first plan, once the job says whether this read continues another.
     let text = run.summary.then(|| {
         let name = input
@@ -592,14 +561,18 @@ fn make(
         admitted = build.copy(&job, input, admitted, &opening)?;
     }
     let (written, report) = build.write(&job, input, admitted, target)?;
-    let wrote = native::written(&job.wrote(), report.edges).to_string();
+    let made = Made {
+        written: native::written(&job.wrote(), report.edges).to_string(),
+        changes: render::changes(&report, input.reader.layout(), &ask.read.path),
+        report,
+    };
     drop(job);
     let graph = match written {
         Written::File(path, _) => graph::open_path(&path, Arc::clone(&run.budget), limit),
         Written::Memory(bytes) => graph::in_memory(bytes, Arc::clone(&run.budget), limit),
     }
     .map_err(Fail::begun)?;
-    Ok((graph, Some((report, wrote))))
+    Ok((graph, Some(made)))
 }
 
 /// A build once its options are known.
@@ -725,7 +698,7 @@ impl Build<'_> {
     ) -> Fail {
         let kept = build::kept_line(&job.fail(true), Surface::Python);
         let (refusal, document) =
-            input.refused(job, refusal, self.asked(), &self.ask.path, guessed);
+            input.refused(job, refusal, self.asked(), &self.ask.read.path, guessed);
         Fail::from(crate::kernels::refusal(
             &refusal,
             &document,
@@ -761,7 +734,7 @@ impl Build<'_> {
     /// The read as it was asked in Python, which the ways forward of a refusal write
     /// again.
     fn asked(&self) -> PythonCall<'_> {
-        PythonCall::Read(&self.ask.call.python)
+        PythonCall::Read(&self.ask.again)
     }
 
     /// Sends the plan document of `plan`, the build of `input` into `target`, with the
@@ -776,7 +749,7 @@ impl Build<'_> {
         self.summary.send(found);
         let kept = found.map_or(&[][..], |f| &f.kept);
         let site = self.site(input, target, kept);
-        let document = everygraph_host::document::build(plan, &site);
+        let document = everygraph_host::document::build(plan, &site, &self.ask.again);
         self.events.send(Event::Plan(document.to_string()));
     }
 
@@ -795,7 +768,7 @@ impl Build<'_> {
         planner::BuildSite {
             python: &self.ask.call.python,
             command: &self.ask.call.command,
-            input: &self.ask.path,
+            input: &self.ask.read.path,
             input_bytes: input.identity.bytes,
             layout: input.reader.layout(),
             kept,
@@ -865,7 +838,7 @@ impl Build<'_> {
             }
             e => {
                 let left = job.fail(native::recoverable(&e));
-                error::write(&self.ask.path, self.run.memory.0, job.in_memory(), e)
+                error::write(&self.ask.read, self.run.memory.0, job.in_memory(), e)
                     .kept(build::kept_line(&left, Surface::Python))
             }
         }

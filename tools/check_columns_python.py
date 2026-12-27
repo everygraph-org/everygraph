@@ -340,7 +340,7 @@ def built():
         u, v = (x >> 20) % 40, (x >> 40) % 40
         rows.append((u, v, ((x >> 8) % 200 - 50) / 8, (x >> 30) % 9))
     csv = WORK / "edges.csv"
-    csv.write_text("from,to,amount,at\n" + "".join(f"{u},{v},{w},{t}\n" for u, v, w, t in rows))
+    csv.write_text("from,to,amount,at\n" + "".join(f"{u},{v},{w},1970-01-01T00:00:0{t}Z\n" for u, v, w, t in rows))
     weights = [Fraction(w) for u, v, w, t in rows if u != v]
     times = sorted(t * 10**6 for u, v, w, t in rows if u != v)
     for duplicates in ("events", "sum", "collapse"):

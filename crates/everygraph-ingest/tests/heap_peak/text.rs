@@ -120,7 +120,7 @@ fn the_layout_sample_of_a_text_stays_within_its_ledger() {
             ("zstd, a small window then a large one", two_windows, 0),
             ("gzip, the longest header fields", long_header, 0),
         ];
-        for (name, bytes, exact) in cases {
+        for (name, bytes, sample) in cases {
             let open = |limit: Option<u64>| {
                 let ledger = std::sync::Arc::new(ledger::Ledger::new(limit, Pages::HEAP, None));
                 let memory = Memory::from(ledger.clone());
@@ -160,8 +160,15 @@ fn the_layout_sample_of_a_text_stays_within_its_ledger() {
                     "{name}: {beyond} B beyond the ledger in {phase:?}"
                 );
             }
-            if exact > 0 {
-                assert_eq!(peak, exact, "{name}");
+            // The rows of the sample are checked beside it: a row, up to twice its line, and
+            // the first problems.
+            if sample > 0 {
+                let line = if name == "long lines" {
+                    1 << 20
+                } else {
+                    4 << 10
+                };
+                assert!((sample..sample + line).contains(&peak), "{name}: {peak} B");
             }
             assert!(open(Some(peak)).0.is_ok(), "{name}");
             let refused = open(Some(peak - 1)).0.expect_err("a ledger one byte short");
@@ -178,7 +185,8 @@ fn the_layout_sample_of_a_text_stays_within_its_ledger() {
 
 /// A block is parsed in the buffers made for it, whatever its lines
 /// (`TextReader::read_block_into`): a line of 200,000 fields keeps the fields up to the
-/// highest column used, not a place for each (4.8 MB a line).
+/// highest column used, not a place for each (4.8 MB a line), and where that is the last
+/// one, the buffers have the places.
 #[test]
 fn a_line_of_many_fields_is_parsed_in_the_buffers_of_its_block() {
     let _alone = alone();
@@ -192,23 +200,33 @@ fn a_line_of_many_fields_is_parsed_in_the_buffers_of_its_block() {
         let row: Vec<String> = (0..200_000).map(|i| (i % 10).to_string()).collect();
         let row = row.join(" ");
         let text = format!("{row}\n{row}\n{row}\n");
-        let reader = TextReader::open_within(
-            MemorySource::new(text.as_bytes()),
-            &TextOptions::default(),
-            &Memory::unlimited(),
-        )
-        .unwrap();
-        let mut buffers = reader.block_buffers(Pages::HEAP);
-        let mut rows = 0;
-        let ((), heap) = peak_of(|| {
-            for block in 0..reader.blocks().unwrap().unwrap() {
-                let mut pieces = reader.read_block_into(block, &mut buffers).unwrap();
-                while let Some(batch) = pieces.next() {
-                    rows += batch.len();
+        for target in [None, Some("200000".to_owned())] {
+            let options = TextOptions {
+                target,
+                ..TextOptions::default()
+            };
+            let reader = TextReader::open_within(
+                MemorySource::new(text.as_bytes()),
+                &options,
+                &Memory::unlimited(),
+            )
+            .unwrap();
+            let mut rows = 0;
+            let ((), heap) = peak_of(|| {
+                let mut buffers = reader.block_buffers(Pages::HEAP);
+                for block in 0..reader.blocks().unwrap().unwrap() {
+                    let mut pieces = reader.read_block_into(block, &mut buffers).unwrap();
+                    while let Some(batch) = pieces.next() {
+                        rows += batch.len();
+                    }
                 }
-            }
-        });
-        assert_eq!(rows, 3);
-        assert!(heap < 4 << 10, "{heap} bytes beyond the buffers");
+            });
+            assert_eq!(rows, 3);
+            let counted = reader.block_memory();
+            assert!(
+                (counted..counted + (4 << 10)).contains(&heap),
+                "{heap} bytes, {counted} counted"
+            );
+        }
     });
 }
