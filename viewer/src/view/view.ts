@@ -26,13 +26,35 @@ export interface ViewState {
   /** Where the camera flies to; the camera itself when it is there. Tiles are asked for here alone. */
   readonly goal: Camera;
   /** What is under the pointer. */
-  readonly pointer: Entity | null;
+  readonly pointer: Pointed | null;
+  /** What a click chose: it stays until another one. */
+  readonly selection: Entity | null;
+  /** Which lines there are: those of the zoom, those of the selection alone, or none. */
+  readonly links: LinkChoice;
 }
+
+export const LINK_CHOICES = ["automatic", "selection", "none"] as const;
+export type LinkChoice = (typeof LINK_CHOICES)[number];
 
 export interface Entity {
   readonly kind: "region" | "node";
   readonly id: number;
 }
+
+/** The line between two entities. */
+export interface Between {
+  readonly kind: "line";
+  readonly ends: readonly [Entity, Entity];
+}
+export type Pointed = Entity | Between;
+
+export const isSameThing = (a: Pointed | null, b: Pointed | null): boolean => {
+  if (a === null || b === null) return a === b;
+  if (a.kind === "line" || b.kind === "line") {
+    return a.kind === "line" && b.kind === "line" && a.ends.every((end, i) => isSameThing(end, b.ends[i]!));
+  }
+  return a.kind === b.kind && a.id === b.id;
+};
 
 /** CSS pixels for one unit of the map. */
 export const scaleOf = (zoom: number): number => 256 * 2 ** zoom;

@@ -9,6 +9,8 @@ export const HEAD_BYTES = 16384;
 const HEADER_BYTES = 127;
 const MAGIC = "PMTiles";
 export const MAX_ZOOM = 16;
+/** How much closer than the deepest tiles of a map one may go (§ 3.1). */
+export const CLOSER = 4;
 
 /** The first number that no tile id is. */
 const IDS_END = 2n ** 64n;

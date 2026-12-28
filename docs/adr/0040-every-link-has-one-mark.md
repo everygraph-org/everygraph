@@ -30,17 +30,33 @@ band between two sibling regions, or it is inside a closed region.**
    node has at most 105 lines: 12 px apart on a circle of 200 px. No limit counts the whole
    graph, and none depends on the view: a pan changes no line, and zooming in removes none,
    except a band that gives way to its own links.
+   Three bounds keep what a browser reads small, whatever the file holds:
+   - **262,144 entries** of the lists for the pairs of one region, and **262,145 members**, else it
+     has no line of its own, all that joins its members counts as left out, and a band over it
+     stays a band. The targets of so many entries are 1 MiB, and they are sorted while a person
+     waits. The places, the ids and the offsets of so many nodes are 5 MiB; the table of the regions
+     says how many there are before one is read;
+   - **16,384 nodes** under the two ends of a band that gives way, else it stays a band: to know
+     that all in them is open, every region under them has to be read;
+   - **262,144 links** of a node under the pointer or selected, else none of them is lit: such a
+     node has no line of its own, since a band over its region never gives way, and the caption says
+     its degree. Of its neighbours in a region with more members than above, the 105 strongest are
+     listed, and the amount of the others is said. An outer row of more entries is not read either.
 4. **Three exact amounts** are always said: drawn, inside closed regions, left out.
 5. **A selection has all its links.** An end off the screen becomes a marker on the border,
    with its region and its amount.
 6. **A link is an object:** it is clicked, read, listed and filtered by its amount (#1061).
-7. **The tiles still hold no link.** The file holds what the rule reads, for a graph of any
+7. **A line ends at something that is drawn:** at a node, or at the outline of a region. So a
+   subdivision keeps its outline, which else goes when its nodes come, until its last band in the
+   view has given way to its links. A region of one node has no outline then, and the line ends
+   at the node.
+8. **The tiles still hold no link.** The file holds what the rule reads, for a graph of any
    size, and no zoom of a line: the adjacency in map order, plain u32; the amounts between
    siblings (`matrix.*`) and between a region and the siblings of the regions around it
    (`outer.*`, new); the disc of each region (`regions.disc`, new); the direction of a link
    and its amounts; the least and the largest amount of each measure. #69 writes them in
    `docs/spec/egmap.md` § 5.3 with both readers, before the builder's code.
-8. **The rule is a pure function** of the regions, the amounts and the zoom, apart from what
+9. **The rule is a pure function** of the regions, the amounts and the zoom, apart from what
    draws it, with test data that the viewer (#73) and the static image (#1062) share.
 
 The strength, the width and the shape of a line are in `design/DECISIONS.md` and its preview.

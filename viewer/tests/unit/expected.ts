@@ -6,10 +6,13 @@ import assert from "node:assert/strict";
 import { createReadStream, openAsBlob } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import type { Mark } from "../../src/links/line.ts";
+import type { Where } from "../../src/links/reach.ts";
 import type { ArrayEntry, Values } from "../../src/format/arrays.ts";
 import { FORMAT } from "../../src/format/bytes.ts";
 import type { Extent, Metadata, Unknown } from "../../src/format/metadata.ts";
 import type { Tile } from "../../src/format/tile.ts";
+import type { Camera, Size } from "../../src/view/view.ts";
 
 export const OUT = new URL("../../out/", import.meta.url);
 export const mapFile = (name: string): Promise<Blob> => openAsBlob(fileURLToPath(new URL(`maps/${name}`, OUT)));
@@ -37,19 +40,70 @@ const parsed = JSON.parse as (
 const parseSaid = (text: string): unknown => parsed(text, (_, value, { source }) =>
   (typeof value === "number" && /^-?[0-9]+$/.test(source!) ? BigInt(source!) : value));
 
-const lines = () => createInterface({ input: createReadStream(new URL("expected.jsonl", OUT)) });
+const linesOf = (file: string) => createInterface({ input: createReadStream(new URL(file, OUT)) });
 
 export async function* expected(): AsyncGenerator<Expected> {
-  for await (const line of lines()) yield parseSaid(line) as Expected;
+  for await (const line of linesOf("expected.jsonl")) yield parseSaid(line) as Expected;
 }
 
 /** The whole dump of one map. No other line is parsed, which would take seconds. */
 export async function dumpOf(name: string): Promise<Said> {
-  for await (const line of lines()) {
+  for await (const line of linesOf("expected.jsonl")) {
     if (line.startsWith(`{"map":"${name}.egmap","dump":`)) return (parseSaid(line) as { dump: Said }).dump;
   }
   throw new Error(`no dump of ${name}`);
 }
+
+/** What sums.py counted of the lines of a view of a map. */
+export interface Counted {
+  readonly map: string;
+  readonly view: Camera & Size;
+  readonly isFar: boolean;
+  readonly pairs: number;
+  readonly lines: number;
+  readonly dashes: number;
+  readonly drawn: string | number;
+  readonly leftOut: string | number;
+  readonly inside: string | number;
+  /** Of the first views alone: the pairs with a line, and what some regions and nodes are joined to. */
+  readonly marks?: readonly CountedLine[];
+  readonly things?: readonly CountedThing[];
+}
+/** The two things of a line, the depth of the region that has it, null for one above all, and its form. */
+export type CountedLine = readonly [a: string, b: string, depth: number | null, width: number, ink: number, atA: Mark, atB: Mark];
+/** What the links of a region or a node lead to; each thing is written as `region 3`. */
+export interface CountedThing {
+  readonly thing: string;
+  readonly isHere: boolean;
+  readonly total: string | number;
+  readonly ways: readonly (string | number)[] | null;
+  readonly unlisted: string | number;
+  readonly ends: readonly (readonly [name: string, where: Where, amount: string | number])[];
+}
+export interface CountedTop {
+  readonly regions: number;
+  readonly nodes: number;
+  readonly pairs: number;
+  readonly inside: string | number;
+  readonly between: string | number;
+  readonly coupled: readonly (readonly [a: string, b: string, amount: string | number, times: number])[];
+}
+
+/** All that it counted, by map. */
+export async function counted(): Promise<Map<string, { readonly overview: CountedTop; readonly views: Counted[] }>> {
+  const maps = new Map<string, { overview: CountedTop; views: Counted[] }>();
+  for await (const line of linesOf("sums.jsonl")) {
+    const one = JSON.parse(line) as Counted | { map: string; overview: CountedTop };
+    if ("overview" in one) maps.set(one.map, { overview: one.overview, views: [] });
+    else maps.get(one.map)!.views.push(one);
+  }
+  return maps;
+}
+/** Whether an amount is the one that was counted: of binary64 values a sum depends on the order. */
+export const isAmount = (is: number | bigint, told: string | number): boolean =>
+  (typeof told === "string" ? is === BigInt(told) : typeof is === "number" && Math.abs(is - told) <= 1e-9 * Math.max(1, Math.abs(told)));
+/** As `Counted` names a thing. */
+export const nameOf = ({ kind, id }: { readonly kind: string; readonly id: number }): string => `${kind} ${id}`;
 
 export const errorOf = (said: Said | undefined): string | undefined =>
   said !== null && typeof said === "object" && "error" in said ? (said.error as string) : undefined;

@@ -2,13 +2,18 @@
 // Moves the view by a mouse, a trackpad and fingers, and says what is under the pointer.
 
 import type { MapHandle, Tool } from "../core/map.ts";
-import { panned, zoomed, type Camera } from "../view/view.ts";
+import { panned, zoomed, type Camera, type Entity } from "../view/view.ts";
 
 /** Pixels of a wheel for one zoom. A pinch on a trackpad comes as small steps with `ctrlKey`. */
 const WHEEL_PX = 300;
 const PINCH_PX = 80;
 /** A line, and a page, of a wheel that does not turn in pixels. */
 const UNITS = [1, 16, 400] as const;
+
+const nameOf = ({ kind, id }: Entity): Entity => ({ kind, id });
+
+/** A hand that clicks moves so many pixels. */
+const CLICK_PX = 4;
 
 type Point = readonly [x: number, y: number];
 const middle = (points: readonly Point[]): Point =>
@@ -20,17 +25,32 @@ export const gestures: Tool = (map: MapHandle, place) => {
   place.className = "gestures";
   /** Where each finger, or the mouse with its button, is now. */
   const down = new Map<number, Point>();
+  /** Where the button or the finger went down, until it moves away or a second one comes: then it is no click. */
+  let click: Point | null = null;
+  /** The selection before the first click of what may be a double one. */
+  let before: Entity | null = null;
   let looking = 0;
   const at = ({ clientX, clientY }: MouseEvent): Point => {
     const { left, top } = place.getBoundingClientRect();
     return [clientX - left, clientY - top];
+  };
+  const markerAt = (x: number, y: number) => map.shown.selected?.markers?.find(({ left, top, width, height }) =>
+    left <= x && x <= left + width && top <= y && y <= top + height);
+  /** Selects what is there; a point with nothing clears the selection. */
+  const choose = (point: Point): void => {
+    const found = markerAt(...point) === undefined ? map.at(...point) : undefined;
+    if (found === null) map.set({ selection: null }, "step");
+    else if (found !== undefined && !("ends" in found)) map.set({ selection: nameOf(found) }, "step");
   };
   const go = (camera: Camera): void => map.set({ camera }, "move");
   const look = (point: Point | null): void => {
     cancelAnimationFrame(looking);
     looking = requestAnimationFrame(() => {
       const found = point && map.at(...point);
-      map.set({ pointer: found !== null && "kind" in found ? { kind: found.kind, id: found.id } : null }, "move");
+      // The marker has the short name alone.
+      const marker = point && markerAt(...point);
+      place.title = marker ? marker.called.path : "";
+      map.set({ pointer: found && ("ends" in found ? { kind: "line", ends: [nameOf(found.ends[0]), nameOf(found.ends[1])] } : nameOf(found)) }, "move");
     });
   };
 
@@ -43,25 +63,37 @@ export const gestures: Tool = (map: MapHandle, place) => {
     },
     dblclick(event) {
       const { goal } = map.state;
-      map.set({ goal: zoomed(goal, map.size, ...at(event), goal.zoom + (event.shiftKey ? -1 : 1), map.limits) }, "step");
+      const to = zoomed(goal, map.size, ...at(event), goal.zoom + (event.shiftKey ? -1 : 1), map.limits);
+      map.set({ goal: to, selection: before }, "step");
+    },
+    click(event) {
+      if (click === null || event.detail > 1) return;
+      before = map.state.selection;
+      choose(click);
     },
     pointerdown(event) {
       if (event.button !== 0) return;
       place.setPointerCapture(event.pointerId);
       down.set(event.pointerId, at(event));
+      click = down.size === 1 ? at(event) : null;
     },
     pointermove(event) {
       if (!down.has(event.pointerId)) return look(at(event));
-      const before = [...down.values()];
+      if (click !== null && Math.hypot(at(event)[0] - click[0], at(event)[1] - click[1]) > CLICK_PX) click = null;
+      const was = [...down.values()];
       down.set(event.pointerId, at(event));
       const after = [...down.values()];
-      const [from, to] = [middle(before), middle(after)];
+      const [from, to] = [middle(was), middle(after)];
       const { camera } = map.state;
       const moved = panned(camera, to[0] - from[0], to[1] - from[1]);
-      go(zoomed(moved, map.size, ...to, camera.zoom + Math.log2(spread(after) / spread(before)), map.limits));
+      go(zoomed(moved, map.size, ...to, camera.zoom + Math.log2(spread(after) / spread(was)), map.limits));
     },
+    // The click comes after it.
     pointerup: ({ pointerId }) => void down.delete(pointerId),
-    pointercancel: ({ pointerId }) => void down.delete(pointerId),
+    pointercancel({ pointerId }) {
+      down.delete(pointerId);
+      click = null;
+    },
     pointerleave: () => look(null),
   };
   for (const [name, listener] of Object.entries(on)) {
