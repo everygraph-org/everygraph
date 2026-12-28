@@ -408,7 +408,11 @@ cat >"$tmp/suite/cargo" <<EOF
 #!/usr/bin/env bash
 flock -n "$first_dir/everygraph-gate.lock" true && free=free || free=taken
 echo "\$free \${EVERYGRAPH_LOCK_HELD:-none} \$*" >>"$tmp/suite/ran"
-case "\$*" in *--no-run*) ;; *) exit 3 ;; esac
+case "\$*" in
+  *--no-run*) ;;
+  *hang*) trap 'sleep 1; echo ended >>"$tmp/suite/ran"; exit 143' TERM; echo \$\$ >"$tmp/suite/pid"; while :; do sleep 0.2; done ;;
+  *) exit 3 ;;
+esac
 EOF
 chmod +x "$tmp/suite/cargo"
 suite() { env -u EVERYGRAPH_HOST_CLASS -u EVERYGRAPH_LOCK_HELD -u EVERYGRAPH_GATE_FIRST PATH="$tmp/suite:$PATH" \
@@ -421,5 +425,12 @@ exec 5>>"$first_dir/everygraph-gate.lock"; flock 5
 expect "it does not run while a gate has the lock" "status 75 taken none nextest run --no-run -p a -- b" \
   "$(suite EVERYGRAPH_LOCK_WAIT_S=1) $(paste -sd'|' "$tmp/suite/ran")"
 exec 5>&-
+rm "$tmp/suite/ran"
+(exec env -u EVERYGRAPH_HOST_CLASS -u EVERYGRAPH_LOCK_HELD -u EVERYGRAPH_GATE_FIRST PATH="$tmp/suite:$PATH" \
+  EVERYGRAPH_LOCK_DIR="$first_dir" tools/suite.sh -p hang >/dev/null 2>&1) & stopped=$!
+for _ in $(seq 100); do [ -s "$tmp/suite/pid" ] && break; sleep 0.1; done
+kill "$stopped"; flock -w 20 "$first_dir/everygraph-gate.lock" echo free >>"$tmp/suite/ran"; wait "$stopped" || true
+expect "a suite that is stopped ends its tests, and then gives the lock back" "ended|free" \
+  "$(sed 1,2d "$tmp/suite/ran" | paste -sd'|')"
 
 if [ $fails = 0 ]; then echo "test_gate: all passed"; else echo "test_gate: $fails failed"; exit 1; fi

@@ -79,7 +79,7 @@ mutants() {
     (
         cd "$root"
         pid=$BASHPID  # that of cargo-mutants after the `exec`
-        first_run "$pid" "$first" &
+        first_run "$pid" "$first" >/dev/null &
         CARGO_TARGET_DIR="$work/build" NEXTEST_PROFILE=mutants exec "${run[@]}" cargo mutants --output "$work" "$@"
     ) 8>&-
 }

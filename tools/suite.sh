@@ -17,8 +17,23 @@ cd "$(dirname "$0")/.."
 . tools/host_lock.sh
 class=${EVERYGRAPH_HOST_CLASS:-gate}
 [ "$class" != gate ] || gate_cores
-# nextest refuses the one option with `--no-run`.
-build=(); for a in "$@"; do [ "$a" = --no-fail-fast ] || build+=("$a"); done
+# nextest refuses with `--no-run` the options that say when a run stops.
+build=() skip=0
+for a in "$@"; do
+  case $a in
+    --) build+=("${@:$((skip + ${#build[@]} + 1))}"); break ;;
+    --no-fail-fast | --fail-fast | --max-fail=*) skip=$((skip + 1)) ;;
+    *) build+=("$a") ;;
+  esac
+done
 cargo nextest run --no-run "${build[@]}" 6>&-
 take_host_lock "$class" "[suite]" "tools/suite.sh $*" || exit 75
-EVERYGRAPH_LOCK_HELD=$class cargo nextest run "$@" 6>&- 8>&-
+# A stop of this script ends the tests, and the lock is free only once they have ended.
+EVERYGRAPH_LOCK_HELD=$class env --default-signal=INT cargo nextest run "$@" 6>&- 8>&- & run=$!
+trap 'kill "$run" 2>/dev/null || true' INT TERM
+status=0
+while :; do
+  wait "$run" && status=0 || status=$?
+  kill -0 "$run" 2>/dev/null || break
+done
+exit "$status"

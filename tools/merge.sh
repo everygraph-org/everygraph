@@ -138,13 +138,15 @@ lacks_first() {
     echo "it is on #$on, which is ${state:-not readable}: merge that first, then its final head into $1, and dev after it"
   elif ! git -C "$wt" merge-base --is-ancestor "$final" "$2" 2>/dev/null; then
     echo "it lacks the final head of #$on: merge $final (refs/pull/$n/head) into $1, then its squash $squash, and dev after it"
+  elif ! git -C "$wt" merge-base --is-ancestor "$squash" "$tip" 2>/dev/null; then
+    echo "it is on #$on, whose squash in dev is not known (GitHub says ${squash:-nothing})"
   else
     merges=$(git -C "$wt" rev-list --merges --parents "$tip..$2")
     [[ " ${merges//$'\n'/ } " != *" $squash "* ]] || return 0
-    mapfile -t files < <(git -C "$wt" diff --name-only --no-renames "$squash^" "$squash")
+    mapfile -d "" -t files < <(git -C "$wt" diff -z --name-only --no-renames "$squash^" "$squash")
     later=$(git -C "$wt" log --format=%h "$squash..$tip" -- "${files[@]}" | paste -sd' ')
     [ -z "$later" ] ||
-      echo "$later changed files of #$on after it entered dev, and what they took out would come back: merge $squash into $1 before any later commit of dev (a merge of dev that is there already is made again after it)"
+      echo "$later changed files of #$on after it entered dev, and what they took out would come back: merge $squash into $1 before any later commit of dev. When $1 has one already: from its commit before that, merge $squash, then dev, and merge the result into $1"
   fi
 }
 for it in "${items[@]}"; do
