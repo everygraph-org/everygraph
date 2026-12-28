@@ -257,15 +257,15 @@ impl<'a> Adjacency<'a> {
 
     /// What checks the blocks, while one of them was not checked.
     #[inline(always)]
-    fn unchecked(&self) -> Option<Checks<'a>> {
-        self.checks.filter(|checks| !checks.blocks.is_done())
+    fn unchecked(&self) -> Option<&Checks<'a>> {
+        (self.checks.as_ref()).filter(|checks| !checks.blocks.is_done())
     }
 
     /// Checks the blocks of `place`.
     #[inline(always)]
     fn check(&self, place: &Place<'_>) -> Result<(), DecodeError> {
         match self.unchecked() {
-            Some(checks) => checks.check_lists(self.data.base, self.data.bytes, &place.range()),
+            Some(checks) => checks.check_lists(self.data.base, self.data.bytes, place.range()),
             None => Ok(()),
         }
     }
@@ -440,7 +440,7 @@ impl<'a> Adjacency<'a> {
     ) -> Result<(), DecodeError> {
         if let Some(checks) = self.unchecked() {
             for range in self.index.data_ranges(nodes.clone()) {
-                checks.check_lists(self.data.base, self.data.bytes, &range)?;
+                checks.check_lists(self.data.base, self.data.bytes, range)?;
             }
         }
         let run = with_kernel!(self.decoder, |kernel| self.run(
@@ -613,7 +613,7 @@ impl<'a> Adjacency<'a> {
             read_ahead(places.iter().map(|place| place.bytes));
         }
         if let Some(checks) = self.unchecked() {
-            let check = |range| checks.check_lists(self.data.base, self.data.bytes, &range);
+            let check = |range| checks.check_lists(self.data.base, self.data.bytes, range);
             let mut lists = places.iter().map(Place::range).filter(|r| !r.is_empty());
             if far {
                 lists.try_for_each(check)?;

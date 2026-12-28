@@ -415,14 +415,15 @@ impl Blocks {
         }
     }
 
-    /// Whether the blocks that have a byte in `range` were checked. It may say no of none.
+    /// Whether the blocks that have a byte in `range` were checked.
     #[inline(always)]
     fn are_checked(&self, range: &Range<u64>) -> bool {
         let (first, last) = (range.start / BLOCK, range.end / BLOCK);
         // Most lists are in one block.
         self.is_done()
             || (first == last && self.checked.has(first))
-            || self.checked.all(first, range.end.saturating_sub(1) / BLOCK)
+            || range.is_empty()
+            || self.checked.all(first, (range.end - 1) / BLOCK)
     }
 
     /// The check of blocks at their first read.
@@ -570,9 +571,9 @@ impl Checks<'_> {
         &self,
         base: u64,
         bytes: &[u8],
-        range: &Range<u64>,
+        range: Range<u64>,
     ) -> Result<(), DecodeError> {
-        match self.blocks.are_checked(range) {
+        match self.blocks.are_checked(&range) {
             true => Ok(()),
             false => self.first(base, bytes, range),
         }
@@ -580,10 +581,10 @@ impl Checks<'_> {
 
     #[cold]
     #[inline(never)]
-    fn first(&self, base: u64, bytes: &[u8], range: &Range<u64>) -> Result<(), DecodeError> {
+    fn first(&self, base: u64, bytes: &[u8], range: Range<u64>) -> Result<(), DecodeError> {
         let blocks = self.blocks;
         blocks
-            .first(self.file, base, bytes, blocks.of(range))
+            .first(self.file, base, bytes, blocks.of(&range))
             .map_err(|_| DecodeError::Damaged {
                 section: Arc::clone(&blocks.section),
             })
