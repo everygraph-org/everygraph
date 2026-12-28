@@ -22,8 +22,8 @@ from concurrent.futures import ProcessPoolExecutor
 from instructions import example, instructions
 
 # What is taken in -> rows, and the limit of the instructions a row. A row of Parquet costs so
-# little that only many of them hide what the memory allocator does.
-LIMITS = {"integers": (1_000, 2_550), "text": (1_000, 6_260), "parquet": (20_000, 182)}
+# little that many are needed.
+LIMITS = {"integers": (1_000, 2_550), "text": (1_000, 6_260), "parquet": (20_000, 98)}
 
 
 def main():

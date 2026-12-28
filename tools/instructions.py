@@ -50,7 +50,8 @@ def instructions(command):
     # A copy or a fill that repeats one instruction counts each time, so the C library is asked
     # for the others.
     tunables = "glibc.cpu.x86_rep_movsb_threshold=0x7fffffff:glibc.cpu.x86_rep_stosb_threshold=0x7fffffff"
-    environment = os.environ | {"GLIBC_TUNABLES": tunables}
+    # One thread works: those that look for work beside it count too, as long as it lasts.
+    environment = os.environ | {"GLIBC_TUNABLES": tunables, "RAYON_NUM_THREADS": "1"}
     out, end = os.pipe()
     pid = os.fork()
     if pid == 0:
