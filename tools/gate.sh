@@ -448,11 +448,13 @@ declare -A chosen=() lane_of=() lane_pid=()
 phase=plan; steps
 # In `merge`, a step with a green mark on this tree is left out (tools/green_tree.sh). The key
 # holds what the tree does not: the steps of this run with their commands, the commit of dev it
-# is compared with, and the variables that a build or a test reads.
+# is compared with, the variables that a build or a test reads, and the programs.
 if [ "$mode" = merge ] && [ -n "$tree" ] && git merge-base --is-ancestor "$base" origin/dev; then
-  variables=$(env | grep -E '^(PATH|TMPDIR|CI|CC|CXX|[A-Z]*FLAGS|(CARGO|RUST|NEXTEST|MIRI|RAYON|ORACLE|UV|PYTHON|PLAYWRIGHT|EVERYGRAPH)[A-Za-z0-9_]*)=' |
+  variables=$(env | grep -E '^(TMPDIR|CI|CC|CXX|[A-Z]*FLAGS|(CARGO|RUST|NEXTEST|MIRI|RAYON|ORACLE|UV|PYTHON|PLAYWRIGHT|EVERYGRAPH)[A-Za-z0-9_]*)=' |
     grep -vE '^(MAKEFLAGS|CARGO_BUILD_JOBS|EVERYGRAPH_(GATE|MERGE|LOCK|CPU)_[A-Z_]*)=' | LC_ALL=C sort || true)
-  steps_key=$(printf '%s\n' "$fork" "$variables" "$plan" | sha256sum | cut -c1-16)
+  # Not PATH, which a session may change: where it finds the compilers and the interpreters.
+  programs=$(type -P cargo rustc cc gcc clang python3 uv node npm || true)
+  steps_key=$(printf '%s\n' "$fork" "$variables" "$programs" "$plan" | sha256sum | cut -c1-16)
   while [ $again = 0 ] && read -r name; do
     [ -n "${chosen[$name]:-}" ] || continue
     unset "chosen[$name]"; before=$((before + 1))

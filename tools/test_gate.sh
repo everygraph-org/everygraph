@@ -473,6 +473,8 @@ expect "each step left out has a green mark of its own" "$left" \
 for other in EVERYGRAPH_TIER=nightly RUST_TEST_THREADS=1 NEXTEST_PROFILE=queue PROPTEST_CASES=1 CARGO_TARGET_DIR="$tmp/other"; do
   expect "with ${other%%=*} set, every step" "gate: red merge failed=container $steps" "$(repeat "$other")"
 done
+mkdir "$tmp/other-cc"; printf '#!/bin/sh\n' >"$tmp/other-cc/cc"; chmod +x "$tmp/other-cc/cc"
+expect "with another compiler, every step" "gate: red merge failed=container $steps" "$(repeat PATH="$tmp/other-cc:$PATH")"
 expect "with another list of steps, every step" "gate: red merge failed=container $((steps + 1))" "$(repeat --oracle)"
 echo more >"$again/crates/c/new.rs"
 expect "with a file that is in no commit, every step" "gate: red merge failed=container $steps" "$(repeat)"
