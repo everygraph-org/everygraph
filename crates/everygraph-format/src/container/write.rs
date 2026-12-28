@@ -562,30 +562,17 @@ impl<'w, S: ByteSink> SectionWriter<'w, S> {
     }
 }
 
-/// Writes a new container into `to` that holds the live sections of `from` and
-/// nothing else, and commits it; returns the sink. Every section is checked against
-/// its hash while it is copied. The original is not touched: the caller replaces it
-/// with the new file (written under a temporary name, then renamed over it).
+/// Writes a new container into `to` that holds the live sections of `from` that `keep`
+/// says and nothing else, and commits it; returns the sink. Every section is checked
+/// against its hash while it is copied. The original is not touched: the caller replaces
+/// it with the new file (written under a temporary name, then renamed over it).
 ///
 /// # Errors
 ///
 /// [`ContainerError::Damaged`] for a section whose bytes do not match its hash (the
-/// new container is then not committed); otherwise as [`Writer::copy_section`] and
-/// [`Writer::commit`].
+/// new container is then not committed); otherwise as [`Writer::copy_section`], also for a
+/// section kept without its provenance record, and [`Writer::commit`].
 pub fn compact<R: ByteSource, S: ByteSink>(
-    from: &Container<R>,
-    to: S,
-) -> Result<S, ContainerError> {
-    compact_only(from, to, |_| true)
-}
-
-/// As [`compact`], of the live sections that `keep` says. A section whose provenance record
-/// is left out must be left out too.
-///
-/// # Errors
-///
-/// As [`compact`]; as [`Writer::copy_section`] for a section kept without its record.
-pub fn compact_only<R: ByteSource, S: ByteSink>(
     from: &Container<R>,
     to: S,
     keep: impl Fn(&Entry) -> bool,

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use everygraph_core::{ByteSink, ByteSource, ReadError, WriteError};
-use everygraph_format::container::{ContainerError, Entry, RESULTS, compact_only};
+use everygraph_format::container::{ContainerError, Entry, RESULTS, compact};
 use everygraph_host::render::MadeReport;
 use everygraph_io::FileSink;
 use serde_json::json;
@@ -169,7 +169,7 @@ fn run(path: &Path, drop_results: bool, common: &Common) -> Result<u8, Failure> 
         sink,
         lines: &lines,
     };
-    let sink = compact_only(&file, sink, keep).map_err(|e| match e {
+    let sink = compact(&file, sink, keep).map_err(|e| match e {
         ContainerError::Write(e) => failure::io("write", &partial, &io::Error::other(e)),
         e => graph::container_error(path, &e),
     })?;
@@ -244,7 +244,7 @@ mod tests {
         };
         sink.write_at(0, &[0; 8]).unwrap();
         assert_eq!(done(&lines), Some(8.0));
-        let copy = compact(&file, sink).unwrap();
+        let copy = compact(&file, sink, |_| true).unwrap();
         // The sections, and what says where they are; the space between them is not
         // written.
         let written = done(&lines).unwrap() - 8.0;
