@@ -7,7 +7,7 @@
 # crate in review takes one more lane, started with --paths, whose paths meet no file of
 # the diff of the pull request in review.
 #
-#   tools/start.sh N --crates A,B [--locks X,Y] [--paths GLOB,GLOB] [--worktree PATH]
+#   tools/start.sh N --crates A,B [--locks X,Y] [--paths GLOB,GLOB] [--on BRANCH] [--worktree PATH]
 #   tools/start.sh --list               what is held, by whom, and its state
 #   tools/start.sh --release BRANCH     remove the record of BRANCH (tools/merge.sh does
 #                                       this after a merge)
@@ -15,12 +15,16 @@
 # N is an open issue that the owner's account wrote: text of any other is no brief. The
 # worktree (default wt-<branch> in $EVERYGRAPH_SCRATCH, by default the `scratch` beside
 # $EVERYGRAPH_DATA) gets a new branch, N and the first words of the issue's title
-# (`963-the-plan-lives-only-on-github`), from origin/dev. The record is
+# (`963-the-plan-lives-only-on-github`), from origin/dev or --on. The record is
 # <common git dir>/everygraph-starts/<branch>, never committed. An open pull request
 # holds the crates its diff touches (crates/<name>/), and the locks of its record, or
 # without a record those whose paths its diff touches. A started issue with no pull
 # request, or with a draft one, is building. A GLOB of --paths is a path of the
 # repository; one that ends in / is a directory, and `*` matches across directories.
+# With --on, the new branch starts from the head of the pull request of BRANCH, the first,
+# which must be in review, and takes its crates and locks too. A first branch has one second at
+# a time, and a second is no first until its own first is merged. The record keeps the name,
+# and tools/merge.sh lets the second in only after the first.
 # Refused when a lock is held; when a crate is held without --paths, or by a builder, or
 # by two holders already; or when a path meets a file of the holder's diff.
 # Refused too when the open pull requests cannot be read: what is held is not known then.
@@ -28,7 +32,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { echo "usage: tools/start.sh N --crates A,B [--locks X,Y] [--paths GLOB,GLOB] [--worktree PATH] | --list | --release BRANCH" >&2; exit 2; }
+usage() { echo "usage: tools/start.sh N --crates A,B [--locks X,Y] [--paths GLOB,GLOB] [--on BRANCH] [--worktree PATH] | --list | --release BRANCH" >&2; exit 2; }
 common=$(git rev-parse --path-format=absolute --git-common-dir)
 records=$common/everygraph-starts
 mkdir -p "$records"
@@ -42,6 +46,8 @@ while read -r name lpaths; do
 done <tools/locks.txt
 
 field() { sed -n "s/^$2 //p" "$1"; }  # field RECORD KEY
+
+on_of() { local on; on=$(field "$1" on); echo "${on:+, on $on}"; }  # on_of RECORD: the first it is on
 
 # Whether the file $1 is under the path $2 of tools/locks.txt or of --paths.
 under() {
@@ -72,8 +78,8 @@ pr_locks() {
   [ ${#out[@]} = 0 ] || printf '%s\n' "${out[@]}" | sort | tr '\n' ' '
 }
 
-# Every holder: one line each of `LABEL|CRATES|LOCKS|STATE|FILES`, STATE `building` or
-# `in review`, FILES the names of its pull request's diff, both names of a rename. The diff
+# Every holder: one line each of `LABEL|CRATES|LOCKS|STATE|BRANCH|HEAD|FILES`, STATE
+# `building` or `in review`, HEAD the commit of its pull request, if it has one, FILES the names of its pull request's diff, both names of a rename. The diff
 # comes from git: GitHub gives none above 300 files. Its status is 1 when one is not read
 # (`set -e` does not hold in the substitution that calls it).
 holders() {
@@ -98,17 +104,17 @@ holders() {
       seen[$branch]=1
       crates=$(tr ' ' '\n' <<<"$crates $(field "$r" crates)" | sed '/^$/d' | sort -u | tr '\n' ' ')
       locks=$(field "$r" locks)
-      echo "PR #$n $branch (started #$(field "$r" issue))|$crates|$locks|$state|$files"
+      echo "PR #$n $branch (started #$(field "$r" issue)$(on_of "$r"))|$crates|$locks|$state|$branch|$head|$files"
     else
       locks=$(pr_locks "$head" "$names") || return 1
-      echo "PR #$n $branch|$crates|$locks|$state|$files"
+      echo "PR #$n $branch|$crates|$locks|$state|$branch|$head|$files"
     fi
   done <<<"$prs"
   for r in "$records"/*; do
     [ -f "$r" ] || continue
     branch=${r##*/}
     [ -z "${seen[$branch]:-}" ] || continue
-    echo "#$(field "$r" issue) $branch (started)|$(field "$r" crates)|$(field "$r" locks)|building|"
+    echo "#$(field "$r" issue) $branch (started$(on_of "$r"))|$(field "$r" crates)|$(field "$r" locks)|building|$branch||"
   done
 }
 
@@ -131,13 +137,14 @@ esac
 
 [[ ${1:-} =~ ^[0-9]+$ ]] || usage
 issue=$1; shift
-crates="" locks="" paths="" wt=""
+crates="" locks="" paths="" on="" wt=""
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || usage
   case $1 in
     --crates) crates=${2//,/ } ;;
     --locks) locks=${2//,/ } ;;
     --paths) paths=${2//,/ } ;;
+    --on) on=$2 ;;
     --worktree) wt=$2 ;;
     *) usage ;;
   esac
@@ -166,10 +173,25 @@ for r in "$records"/*; do
 done
 
 held=$(holders) || { echo "start: refused: $unread"; exit 1; }
+base=origin/dev
+if [ -n "$on" ]; then
+  first=$(awk -F'|' -v b="$on" '$5 == b { print $4 "|" $6; exit }' <<<"$held")
+  [ "$first" != "${first#in review|}" ] ||
+    { echo "start: refused: $on has no pull request in review"; exit 1; }
+  base=${first#*|}
+  for r in "$records"/*; do
+    [ ! -f "$r" ] || [ "$(field "$r" on)" != "$on" ] || { echo "start: refused: $on has a second already (${r##*/})"; exit 1; }
+  done
+  below=$([ ! -f "$records/$on" ] || field "$records/$on" on)
+  if [ -n "$below" ] && awk -F'|' -v b="$below" '$5 == b { found = 1 } END { exit !found }' <<<"$held"; then
+    echo "start: refused: $on is itself on $below, which is not merged"; exit 1
+  fi
+fi
 conflicts=()
 declare -A sharing=()
 read -ra globs <<<"$paths"
-while IFS='|' read -r who held_crates held_locks state files; do
+while IFS='|' read -r who held_crates held_locks state branch_held _ files; do
+  [ -z "$on" ] || [ "$branch_held" != "$on" ] || continue
   for c in $crates; do
     [[ " $held_crates " == *" $c "* ]] || continue
     if [ -z "$paths" ]; then conflicts+=("crate $c by $who"); continue; fi
@@ -195,6 +217,9 @@ if [ -z "$wt" ]; then
   scratch=${EVERYGRAPH_SCRATCH:-$(dirname "${EVERYGRAPH_DATA:?set EVERYGRAPH_SCRATCH or EVERYGRAPH_DATA}")/scratch}
   wt=$scratch/wt-$branch
 fi
-git worktree add -q -b "$branch" "$wt" origin/dev
-printf 'issue %s\ncrates %s\nlocks %s\npaths %s\nworktree %s\n' "$issue" "$crates" "$locks" "$paths" "$wt" >"$records/$branch"
+git worktree add -q -b "$branch" "$wt" "$base"
+{
+  printf 'issue %s\ncrates %s\nlocks %s\npaths %s\nworktree %s\n' "$issue" "$crates" "$locks" "$paths" "$wt"
+  [ -z "$on" ] || printf 'on %s\n' "$on"
+} >"$records/$branch"
 echo "start: $branch at $wt"

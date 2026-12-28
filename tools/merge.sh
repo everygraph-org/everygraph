@@ -13,7 +13,8 @@
 # In order: tools/promote.sh; fetch, and record the tip of origin/dev; only open pull requests
 # of this repository's branches by the account the coordinator works as (`gh api user`: the
 # gate runs their code on this host) that close no issue with a box they do not tick
-# (tools/record.py --check, one pull request at a time); in the worktree, reset to the tip,
+# (tools/record.py --check, one pull request at a time), and that are on no branch whose pull
+# request is not merged (tools/start.sh --on); in the worktree, reset to the tip,
 # then `git merge --squash` and one commit per pull request (one that does not apply is left
 # out: merge dev into its branch); the gate on the result, unless tools/green_tree.sh has that tree green with the flags
 # it needs. Green and origin/dev still at the tip: `gh pr merge --squash --match-head-commit`
@@ -116,6 +117,18 @@ declare -A sha title body branch
 labels=() refused=() conflicts=() reds=() accepted=() applied=()
 declare -A redlog
 owner="" me=""
+# unmerged_first BRANCH: status 0 when the branch that BRANCH was started on (tools/start.sh
+# --on) is merged, or there is none; else its name, with its pull request. One that is
+# closed and not merged counts too: the second still holds its commits.
+unmerged_first() {
+  local on prs
+  on=$(sed -n 's/^on //p' "$common/everygraph-starts/$1" 2>/dev/null) || true
+  [ -n "$on" ] || return 0
+  prs=$(gh pr list --head "$on" --state all --json number,state -q '.[] | "#\(.number) \(.state)"') || prs="a pull request that cannot be read"
+  if grep -q ' MERGED$' <<<"$prs" && ! grep -q ' OPEN$' <<<"$prs"; then return 0; fi
+  echo "$on (${prs//$'\n'/, })"
+  return 1
+}
 for it in "${items[@]}"; do
   if [ $heads = 1 ]; then
     sha[$it]=$(git rev-parse --verify "$it^{commit}")
@@ -134,11 +147,15 @@ for it in "${items[@]}"; do
     elif .baseRefName != "dev" then "base \(.baseRefName)"
     else "" end' <<<"$json")
   if [ -n "$why" ]; then say "refused #$it: $why"; refused+=("$it"); continue; fi
+  branch[$it]=$(jq -r .headRefName <<<"$json")
+  if ! first=$(unmerged_first "${branch[$it]}"); then
+    say "refused #$it: its branch is on $first: merge that first, then merge dev into ${branch[$it]}"
+    refused+=("$it"); continue
+  fi
   git -C "$wt" fetch -q origin "refs/pull/$it/head"
   sha[$it]=$(git -C "$wt" rev-parse FETCH_HEAD)
   say "#$it head ${sha[$it]}"
   title[$it]="$(jq -r .title <<<"$json") (#$it)"
-  branch[$it]=$(jq -r .headRefName <<<"$json")
   body[$it]=$(jq -r .body <<<"$json" | python3 tools/record.py --keywords)
   if ! python3 tools/record.py --check "$it" >&2; then
     say "refused #$it: tick each met box in its body with its evidence, move the others to an open issue (BOX #N: ...), or write Part of; a BOX line names an issue"

@@ -4,6 +4,7 @@
 # Tests of tools/start.sh and its release by tools/merge.sh, in a scratch repository with
 # a local origin and a stub `gh`: no network, no GitHub. The stub's open pull requests are
 # the lines `N BRANCH DRAFT` of $STUB/prs, with their heads in the origin (`pull` makes one);
+# the states of those of BRANCH, for tools/merge.sh, are $STUB/of-BRANCH;
 # its issue N is $STUB/issue-N, by default an open one of the owner's account titled "I N".
 # While $STUB/down exists, the list of pull requests fails.
 #
@@ -43,6 +44,7 @@ mkdir -p "$STUB" "$tmp/bin"
 : >"$STUB/prs"
 cat >"$tmp/bin/gh" <<'EOF'
 #!/bin/sh
+case "$1 $2 $3" in "pr list --head") [ ! -e "$STUB/down" ] && cat "$STUB/of-$4"; exit ;; esac
 case "$1 $2" in
   "pr list") [ ! -e "$STUB/down" ] || exit 1
     while read -r n rest; do echo "$n $rest $(git -C "$ORIGIN" rev-parse "refs/pull/$n/head")"; done <"$STUB/prs" ;;
@@ -143,11 +145,47 @@ expect "at most two holders of a crate" "held: crate b by 2 pull requests in rev
   "$(tools/start.sh 105 --crates b --paths crates/b/y/ --worktree "$tmp/w5" 2>&1 >/dev/null | grep -v meets | head -n 1 || true)"
 git worktree remove "$tmp/w4"; git branch -q -D 104-i-104
 
+# --on: the next theme on the branch of a pull request in review, one at a time.
+on() { tools/start.sh "$1" --crates b --locks cargo-lock --on "$2" --worktree "$tmp/w$1" 2>/dev/null || true; }
+pull 7 crates/b/lib.rs Cargo.lock
+printf '7 other true\n' >"$STUB/prs"
+expect "--on a draft is refused" "start: refused: other has no pull request in review" "$(on 104 other)"
+expect "and on a branch with no pull request" "start: refused: gone has no pull request in review" "$(on 104 gone)"
+printf '7 other false\n8 more false\n' >"$STUB/prs"
+expect "a crate that a third holds stays refused" "held: crate b by PR #8 more" \
+  "$(refused 104 --crates b --on other --worktree "$tmp/w104")"
+echo "7 other false" >"$STUB/prs"
+expect "--on starts from the head of the first, on its crates and locks" \
+  "start: 104-i-104 at $tmp/w104 $(git -C "$tmp/origin.git" rev-parse refs/pull/7/head)" \
+  "$(on 104 other) $(git -C "$tmp/w104" rev-parse HEAD)"
+expect "--list says it" "#104 104-i-104 (started, on other) [building]: crates b; locks cargo-lock" "$(tools/start.sh --list | grep '^#104')"
+expect "a first has one second at a time" "start: refused: other has a second already (104-i-104)" "$(on 105 other)"
+git -C "$tmp/w104" push -q origin HEAD:refs/pull/10/head
+printf '7 other false\n10 104-i-104 false\n' >"$STUB/prs"
+expect "a second is no first while its own is open" "start: refused: 104-i-104 is itself on other, which is not merged" "$(on 105 104-i-104)"
+export EVERYGRAPH_MERGE_WT=$tmp/mwt EVERYGRAPH_MERGE_GATE=true
+merges() { tools/merge.sh --dry-run 10 2>&1 | grep -E '^merge:|refused' | sed 's/^\[merge\] //' | paste -sd'|'; }
+kept="merge that first, then merge dev into 104-i-104|merge: refused 10"
+echo "#7 OPEN" >"$STUB/of-other"
+expect "merge.sh refuses the second while the first is open, and says so" \
+  "refused #10: its branch is on other (#7 OPEN): $kept" "$(merges)"
+echo "#7 CLOSED" >"$STUB/of-other"
+expect "and when it was closed without a merge" "refused #10: its branch is on other (#7 CLOSED): $kept" "$(merges)"
+touch "$STUB/down"
+expect "and when GitHub does not say" 1 "$(merges | grep -c 'on other (a pull request that cannot be read)')"
+rm "$STUB/down"
+echo "#7 MERGED" >"$STUB/of-other"
+expect "once the first is merged, the second goes in" "merge: tested 10" "$(merges)"
+echo "10 104-i-104 false" >"$STUB/prs"
+expect "and may be a first" "start: 105-i-105 at $tmp/w105" "$(on 105 104-i-104)"
+for n in 104 105; do
+  tools/start.sh --release "$n-i-$n" >/dev/null; git worktree remove "$tmp/w$n"; git branch -q -D "$n-i-$n"
+done
+
 # The worker's pull request is merged: merge.sh releases its record.
 echo change >"$tmp/w1/crates/a/lib.rs"; git -C "$tmp/w1" commit -q -am "change a"
 git -C "$tmp/w1" push -q origin "HEAD:refs/pull/9/head"
 echo "9 101-i-101 false" >"$STUB/prs"
-export EVERYGRAPH_MERGE_WT=$tmp/mwt EVERYGRAPH_MERGE_GATE=true
 expect "merge.sh merges" "merge: merged 9" "$(tools/merge.sh 9 2>/dev/null | tail -n 1)"
 : >"$STUB/prs"
 expect "a merge releases" "" "$(tools/start.sh --list)"
