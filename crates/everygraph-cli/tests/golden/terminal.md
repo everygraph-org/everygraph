@@ -59,6 +59,7 @@ g.eg · 119 kB · created <date> from g.txt
   ids       text
   dropped   1 self-loop
   file      generation 1 · 23 sections
+  format    0.1: a later version may not open this file; keep your data
 
   computed so far
     components  <kept> · 3 components · <time> · <date> · <age>

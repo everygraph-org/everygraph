@@ -8,7 +8,7 @@ use super::{Bfs, UNREACHED, bfs};
 use crate::edge_map::{Error, Source, traversal_tasks};
 use crate::operation::{
     Arg, Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, Fact, FactSpec,
-    FactType, Holder, Kernel, KernelInput, Literal, Needs, Output, Param, Pass, Representation,
+    FactType, Holder, Kernel, KernelInput, Needs, Output, Param, Pass, Representation,
     ResultColumnType, Returns, Schema, Times, Unsupported, Usage, Work, kind,
 };
 use crate::result::Validity;
@@ -21,8 +21,7 @@ static PARAMS: [Param; 3] = [
         &["out", "in", "both"],
         "out",
         "the edges followed on a directed graph",
-    )
-    .key_unless(Literal::Choice("out")),
+    ),
 ];
 
 const SOURCE: Arg<kind::Node> = Arg::new(&PARAMS, "source");

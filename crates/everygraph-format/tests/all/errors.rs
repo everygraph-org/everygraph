@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use everygraph_core::{InsufficientBudget, ReadError, WriteError};
 use everygraph_format::adjacency::{DecodeError, EncodeError, FormatError, ListError};
 use everygraph_format::columns::ColumnError;
-use everygraph_format::container::{Codec, ContainerError};
+use everygraph_format::container::{Codec, ContainerError, FORMAT, FormatVersion};
 use everygraph_format::identity::DigestError;
 
 /// A failure of the bytes below is the source of the error that carries it, through the
@@ -54,17 +54,22 @@ fn an_error_message_names_what_it_carries_and_no_two_read_alike() {
         end: 7_004,
     };
     let named = || "sec7".to_owned();
+    let reads = FORMAT.to_string();
+    let later = ["7005.7006", &reads, "a later version", "build it again"];
     let own: Vec<(String, &[&str])> = vec![
         (ContainerError::NotAContainer.to_string(), &[]),
         (ContainerError::NotCommitted.to_string(), &[]),
         (ContainerError::UnsupportedByteOrder.to_string(), &[]),
         (
             ContainerError::UnsupportedVersion {
-                major: 7_005,
-                minor: 7_006,
+                file: FormatVersion {
+                    major: 7_005,
+                    minor: 7_006,
+                },
+                reads: FORMAT,
             }
             .to_string(),
-            &["7005.7006"],
+            &later,
         ),
         (
             ContainerError::UnsupportedFeatures { required: 0x700 }.to_string(),
@@ -73,10 +78,6 @@ fn an_error_message_names_what_it_carries_and_no_two_read_alike() {
         (
             ContainerError::UnsupportedFeatures { required: 0x701 }.to_string(),
             &["segments", "0x701"],
-        ),
-        (
-            ContainerError::NewerMinor { minor: 7_007 }.to_string(),
-            &["1.7007"],
         ),
         (ContainerError::Corrupt("rule 7").to_string(), &["rule 7"]),
         (

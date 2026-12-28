@@ -113,8 +113,8 @@ struct Read {
 // Golden bytes.
 
 /// BLAKE3 of the column, layout and statistics sections of three small columns. A
-/// change here changes the bytes of every graph file: it needs a new version of the
-/// specification (§ 8), and the pyarrow check must pass on the new bytes.
+/// change here changes the bytes of every graph file: it needs a new number of the format
+/// (§ 8), and the pyarrow check must pass on the new bytes.
 #[test]
 fn golden_bytes() {
     let mut w = Writer::create(Mem::new(Vec::new())).unwrap();

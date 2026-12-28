@@ -25,7 +25,7 @@ use everygraph_format::verify::{Depth, verify};
 
 use crate::build::{
     BuildError, IN_DATA, IN_EVENTS, IN_INDEX, IN_STATS, OUT_DATA, OUT_EVENTS, OUT_INDEX, OUT_STATS,
-    PROVENANCE, open_index,
+    open_index,
 };
 use crate::ids::{Dictionary, DictionaryError};
 
@@ -250,22 +250,22 @@ impl<S: ByteSource + Sync> Graph<S> {
             });
         }
         let file = Container::open(source)?;
-        let provenance = file.read_provenance(PROVENANCE).map_err(|e| match e {
+        let provenance = file.graph_record().map_err(|e| match e {
             ContainerError::Read(e) => OpenError::Read(e),
-            other => corrupt(PROVENANCE, other),
+            other => corrupt(OUT_INDEX, other),
         })?;
         let parameter = |key: &str| {
             provenance
                 .parameters
                 .get(key)
-                .ok_or_else(|| corrupt(PROVENANCE, format!("no parameter {key}")))
+                .ok_or_else(|| corrupt(OUT_INDEX, format!("its record has no parameter {key}")))
         };
         let directed = parameter("directed")?
             .parse()
-            .map_err(|_| corrupt(PROVENANCE, "directed is not true or false"))?;
+            .map_err(|_| corrupt(OUT_INDEX, "directed is not true or false in its record"))?;
         let edges = parameter("counts.edges")?
             .parse()
-            .map_err(|_| corrupt(PROVENANCE, "counts.edges is not a count"))?;
+            .map_err(|_| corrupt(OUT_INDEX, "counts.edges is not a count in its record"))?;
         let (out, inn) = par::in_call(|| {
             let out = Lists::open(&file, OUT, memory)?;
             let inn = match file.get(IN_INDEX) {

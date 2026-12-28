@@ -24,6 +24,7 @@ use std::num::NonZeroUsize;
 use everygraph_core::{Rounding, Storage, SystemMemory};
 use everygraph_engine::hints::Hints;
 use everygraph_engine::planner::{self, Force, GraphFacts, Machine, Origin, Plan, Request};
+use everygraph_engine::represent::in_lists_bound;
 use everygraph_engine::run::{Call, RunFacts};
 use everygraph_host::explain::explain;
 use everygraph_host::message::{self, PythonCall};
@@ -105,7 +106,7 @@ fn file(
         held: 6 * n,
         opened: 23 * n,
         inn: None,
-        in_size: None,
+        in_size: in_lists_bound(nodes, entries),
         union_growth: 0,
         hints: Hints::default(),
         in_memory: false,
@@ -1230,7 +1231,7 @@ fn the_text_of_a_plan_and_of_a_refusal_whole() {
         held: 136,
         opened: 0,
         inn: None,
-        in_size: None,
+        in_size: in_lists_bound(7, 14),
         union_growth: 0,
         hints: Hints::default(),
         in_memory: false,
@@ -1328,7 +1329,7 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
         held: nodes,
         opened: 0,
         inn: None,
-        in_size: None,
+        in_size: in_lists_bound(1 << 20, entries),
         union_growth: 0,
         hints: Hints::default(),
         in_memory: true,

@@ -618,45 +618,7 @@ fn verify_finds_a_result_unlike_its_descriptor() {
     );
 }
 
-/// A result of typed values without parts, the form before the stored form, is listed
-/// and never served by a key with a descriptor, which names another section.
-#[test]
-fn a_result_in_the_form_before_is_listed_and_never_served() {
-    let mut w = graph();
-    let old = key(&w, "pagerank");
-    w.add_result(&old, &Provenance::default(), &[0.5_f64; 6])
-        .unwrap();
-    w.commit().unwrap();
-    let listed = Container::open(w.sink()).unwrap().results().unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].form, Form::Values);
-    let cols = [Col {
-        name: "pagerank",
-        role: Role::Value,
-        nullable: false,
-        data: Data::F64(vec![Some(0.5); 6]),
-    }];
-    let new = old
-        .clone()
-        .describe(Domain::Nodes, [("pagerank", Role::Value)])
-        .unwrap();
-    assert!(
-        Container::open(w.sink())
-            .unwrap()
-            .find_columns(&new)
-            .unwrap()
-            .is_none()
-    );
-    write(&mut w, &new, &cols, &[]);
-    w.commit().unwrap();
-    let file = Container::open(w.sink()).unwrap();
-    let forms: Vec<Form> = file.results().unwrap().iter().map(|r| r.form).collect();
-    assert_eq!(forms, [Form::Columns, Form::Values]);
-    assert!(file.find_columns(&new).unwrap().is_some());
-    assert!(deep(w.sink()).is_intact());
-}
-
-/// A result of the form before has no column: `verify` finds one under its name, and does
+/// A result of typed values has no column: `verify` finds one under its name, and does
 /// not take the column of the result named after it for its own.
 #[test]
 fn a_column_beside_the_typed_values_of_a_result_is_found() {
@@ -679,14 +641,14 @@ fn a_column_beside_the_typed_values_of_a_result_is_found() {
     assert!(beside(&w));
 }
 
-/// A descriptor of a later version (a domain, a role or a parameter under `schema.` this
-/// reader does not know) is listed and left unchecked, never reported as damage; a result
-/// whose record cannot be read is listed as damaged, and the others are still listed.
+/// A result whose record cannot be read, or holds a descriptor with a domain, a role or a
+/// parameter under `schema.` that no writer writes, is damaged: it is listed so, with a
+/// problem for each, and the others are still listed.
 #[test]
-fn a_descriptor_of_a_later_version_is_listed_not_checked() {
+fn a_result_whose_record_breaks_the_rules_is_damaged_and_the_others_are_listed() {
     let mut w = graph();
     let graph_id = w.graph_identity().unwrap().to_string();
-    let later: [&[(&str, &str)]; 3] = [
+    let unruly: [&[(&str, &str)]; 3] = [
         &[("schema.domain", "edges"), ("schema.column.x", "value")],
         &[("schema.domain", "nodes"), ("schema.column.x", "weight")],
         &[
@@ -695,16 +657,16 @@ fn a_descriptor_of_a_later_version_is_listed_not_checked() {
             ("schema.order", "x"),
         ],
     ];
-    for (i, parameters) in later.iter().enumerate() {
+    for (i, parameters) in unruly.iter().enumerate() {
         let mut record = Provenance {
-            operation: "later".into(),
+            operation: "unruly".into(),
             ..Provenance::default()
         };
         record.parameters.insert("graph".into(), graph_id.clone());
         for (k, v) in *parameters {
             record.parameters.insert((*k).into(), (*v).into());
         }
-        w.add_provenance(&format!("results/later/{i:032x}.provenance"), &record)
+        w.add_provenance(&format!("results/unruly/{i:032x}.provenance"), &record)
             .unwrap();
     }
     let cols = [Col {
@@ -725,26 +687,20 @@ fn a_descriptor_of_a_later_version_is_listed_not_checked() {
         .into_iter()
         .map(|r| (r.name, r.form))
         .collect();
-    assert_eq!(forms.iter().filter(|(_, f)| *f == Form::Unknown).count(), 3);
-    assert!(forms.contains(&("results/lost/0".into(), Form::Damaged)));
+    let damaged: Vec<&str> = (forms.iter())
+        .filter(|(_, form)| *form == Form::Damaged)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let of = |i: usize| format!("results/unruly/{i:032x}");
+    assert_eq!(damaged, ["results/lost/0", &of(0), &of(1), &of(2)]);
     assert!(forms.iter().any(|(_, f)| *f == Form::Columns));
     let report = deep(w.sink());
-    assert_eq!(
-        report
-            .unchecked
-            .iter()
-            .filter(|u| u.contains("later version"))
-            .count(),
-        3,
-        "{:?}",
-        report.unchecked
-    );
     let problems: Vec<&str> = report
         .problems
         .iter()
         .filter_map(|p| p.section.as_deref())
         .collect();
-    assert_eq!(problems, ["results/lost/0"], "{:?}", report.problems);
+    assert_eq!(problems, damaged, "{:?}", report.problems);
     assert!(file.find_columns(&ok).unwrap().is_some());
 }
 
