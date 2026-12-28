@@ -476,6 +476,59 @@ Exploratory; record: `3ee50142d:docs/FINDINGS.md`, sections M1-05 to M1-12 and M
   layout 69.6 s with 17.7 GiB, tiles 244.5 s with 29.1 GiB, 847,925 tiles of 6.84 GB. #1034
   measures the product.
 
+### Small graphs
+
+The rules of [ADR 0017](adr/0017-layout-disc-packing.md) for a leaf and for the turn of a group,
+beside the layout before them and the layout of Fruchterman and Reingold in NetworkX 3.7 and
+igraph 1.0.0, at their defaults (the median of 3 starts, of 1 for ego-Facebook). Exploratory:
+[`bench/results/small-graphs/`](../bench/results/README.md). Links are straight. Fewer crossings
+and a lower stress are better.
+
+| Graph | Nodes | Crossings, before → now | NetworkX, igraph | Stress, before → now | NetworkX, igraph |
+|---|--:|--:|--:|--:|--:|
+| Star | 61 | 0 → 0 | 0, 0 | 0.18 → 0.17 | 0.16, 0.16 |
+| Star | 301 | 0 → 0 | 0, 0 | 0.19 → 0.18 | 0.18, 0.18 |
+| Path | 100 | 7 → 0 | 9, 1 | 0.32 → 0.03 | 0.40, 0.16 |
+| Cycle | 100 | 7 → 0 | 10, 1 | 0.42 → 0.03 | 0.35, 0.17 |
+| Grid 30×30 | 900 | 2,996 → 0 | 1,059, 502 | 0.20 → 0.05 | 0.14, 0.09 |
+| Grid 10×10 | 100 | 157 → 0 | 65, 0 | 0.26 → 0.07 | 0.12, 0.02 |
+| Caterpillar, 25 with 3 legs each | 100 | 2 → 0 | 16, 0 | 0.07 → 0.04 | 0.21, 0.06 |
+| Binary tree | 255 | 26 → 21 | 90, 9 | 0.17 → 0.17 | 0.19, 0.15 |
+| Two cliques of 12, one link | 24 | 756 → 738 | 748, 734 | 0.13 → 0.11 | 0.18, 0.19 |
+| Ring of 8 cliques of 8 | 64 | 501 → 448 | 385, 373 | 0.08 → 0.05 | 0.13, 0.13 |
+| Karate club | 34 | 144 → 72 | 87, 77 | 0.19 → 0.14 | 0.10, 0.09 |
+| Les Misérables | 77 | 1,239 → 976 | 1,028, 778 | 0.18 → 0.17 | 0.13, 0.12 |
+| Southern women | 32 | 256 → 195 | 203, 203 | 0.25 → 0.19 | 0.12, 0.12 |
+| Barabási-Albert, 2 links a node | 300 | 8,070 → 7,440 | 7,528, 5,860 | 0.26 → 0.24 | 0.17, 0.15 |
+| Watts-Strogatz, 5 % rewired | 200 | 390 → 202 | 374, 318 | 0.25 → 0.21 | 0.15, 0.12 |
+| 4 planted groups of 30 | 120 | 4,995 → 4,267 | 4,896, 4,744 | 0.17 → 0.15 | 0.13, 0.13 |
+| Random, 1,000 edges | 500 | 25,101 → 22,832 | 16,400, 16,476 | 0.27 → 0.26 | 0.17, 0.17 |
+| ego-Facebook | 4,039 | 71.8 M → 65.4 M | 84.1 M, 69.1 M | 0.16 → 0.16 | 0.21, 0.15 |
+
+Where a force layout is better, the reason is one of these:
+
+- **Groups in discs leave room between the groups.** Two linked nodes of two groups are farther
+  apart than in one cloud. So the stress is higher on every graph with groups in one another
+  (karate, Les Misérables, Southern women, ego-Facebook, Watts-Strogatz, the planted groups),
+  while more neighbours are kept near: NP₁ is 0.58 in the mean, and 0.35 and 0.44 there.
+- **A graph without groups is still cut.** Leiden finds groups in a random graph, in one of
+  Barabási and Albert and in a tree. Links between the parts then cross. The random graph has 39 %
+  more crossings than with a force layout. #456 is to say how weak such groups are.
+- **A clique has its nodes on an even ring with one in the middle.** Each of the 8 cliques of 8
+  then has 56 crossings. A force layout puts 2 to 4 of the 8 inside, and has 38 to 49. The two
+  cliques of 12 are within 1 %.
+- **A grid is cut into 8 regions or more,** each turned by itself. The 10×10 grid has no
+  crossing, and a stress of 0.07 where igraph has 0.02.
+- **A star fills its disc evenly.** A force layout leaves the inner part empty, which is 0.01 of
+  stress.
+
+**The order of the nodes moves the crossings.** Over 12 orders karate has 69 to 89 crossings (mean
+78), and Les Misérables about 1,000 in the mean.
+
+**On large graphs** the same rules keep more of what is near ([ADR 0017](adr/0017-layout-disc-packing.md),
+"Why"). The largest tile of com-youtube falls from 92,512 bytes to 60,776, and all tiles from 61.3
+to 59.6 MB, with 976 leaves of more than 64 nodes. Its build takes 92 MB of its plan of 126 MB.
+
 ## The browser
 
 Exploratory; record: `3ee50142d:docs/FINDINGS.md`, section G (#108).

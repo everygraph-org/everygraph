@@ -10,6 +10,7 @@ are in [bench/README.md](../README.md); the rules for a number are in
 | `<spec>/exploratory/`, `matrix/`, `no-oom/` | Runs beside other work, kept because a document or an issue cites their peaks, hashes or refusals. Their times are not results |
 | `quality/exploratory/` | What `oracle-ref quality run` writes: the communities beside the reference tools ([oracle/README.md](../../oracle/README.md#the-quality-of-the-communities)). It has no spec |
 | `refinement-ooc/exploratory/` | How Leiden refines, where its iterations end and what it reads from the file, for ADR 0015. It has no spec: `examples/leiden_bench.rs` of `everygraph-community` made the rows |
+| `small-graphs/exploratory/` | The layout of the map before and after the rules for small graphs, on 18 small graphs beside two force layouts, on five large ones, and the constants of the rules, for ADR 0017. It has no spec |
 | `close/` | The baseline of the last closed milestone, which `tools/baseline.sh` writes ([docs/close.md](../../docs/close.md)) |
 
 **The programs of `refinement-ooc`** are builds of `leiden_bench` (`cargo build --release --locked
@@ -31,6 +32,24 @@ The change, in `crates/everygraph-community/src/leiden.rs`:
 -        || (stats.moves == 0 && !first_of_later)
 +        || stats.communities == n
 ```
+
+**The rows of `small-graphs`** come from `examples/map_bench.rs` of `everygraph-map`: `encode` and
+`tree`, then `layout --places` (large graphs) or `--store` (small ones). "Before" is commit
+`3ed4a5515`, and the other is the pull request of #1047.
+
+- *Measures.* Two links cross when they have no common node and their straight lines do. The stress
+  is the mean over the pairs of `(s·x − d)² / d²`, with `d` the distance in hops, `x` that on the
+  map and `s` the best scale. NP₁ is the mean over the nodes of `|A ∩ B| / |A ∪ B|`, with `A` the
+  neighbours of a node and `B` as many nearest nodes. On the large graphs they are over samples:
+  20,000 nodes for NP₁, 60 sources with 2,000 nodes each for the stress and Spearman's ρ, 10,000
+  regions of a depth for the neighbours kept among regions (`np10`: value, standard error, number
+  of regions). `gt10` is the share of the 10 nearest nodes in the same known community.
+- *The small graphs* are made by NetworkX 3.7, with seed 1 where there is one, but for
+  ego-Facebook. The force layouts run at their defaults: the median of 3 starts, of 1 for
+  ego-Facebook.
+- *The constants* are means over 6 orders of the nodes of each graph. `PULL` is the pull, `PS` its
+  sweeps, `ROOM` the area over that of the discs, `DR` the rounds of drawing together, `TWINS` the
+  least number of twins, `AP` the gap between children without a path, `LAST` the turn at the end.
 
 **The name of a file** is `<timestamp>-<revision>.jsonl`: the start of the run in UTC and
 the first 12 digits of the commit it measured. A file of the matrix has the subset and the
