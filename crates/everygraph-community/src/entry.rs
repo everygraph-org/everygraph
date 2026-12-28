@@ -3,14 +3,15 @@
 //! The `communities` operation (ADR 0032): Leiden, with direction ignored, and its counted
 //! work.
 
+use std::cell::Cell;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use everygraph_core::{Memory, MemoryKind, Reservation, par};
 use everygraph_kernels::edge_map::{Error, Source, one_segment};
 use everygraph_kernels::operation::{
-    Arg, Args, Bytes, Category, Column, ColumnSpec, Counted, Counts, DETERMINISTIC, Entry, Fact,
-    FactSpec, FactType, Holder, Kernel, KernelInput, ListCounts, Needs, Output, Param, Pass, Range,
+    Arg, Args, Bytes, Category, Column, ColumnSpec, Counting, Counts, DETERMINISTIC, Entry, Fact,
+    FactSpec, FactType, Holder, Holds, Kernel, KernelInput, Needs, Output, Param, Pass, Range,
     Representation, ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
 };
 
@@ -114,7 +115,14 @@ pub(crate) static ENTRY: Entry = Entry {
         &Communities,
     )
     .params(&PARAMS)
-    .checkpoint("the lists of the first merged graph")
+    .checkpoint(|args| Counting {
+        first: "the first quotient graph",
+        then: Some(if args.get(ITERATIONS) > 1 {
+            "the next ones"
+        } else {
+            "the second"
+        }),
+    })
     .needs(|args, _| {
         let needs = Needs::OUT.with(Representation::Projection, Usage::Needs);
         Ok(args.get(WEIGHT).needs(needs))
@@ -132,7 +140,7 @@ const LEVEL_STATE: &str = "level state";
 const TABLES: &str = "community tables";
 /// The result, which the run reserves when it has it.
 const COMMUNITIES: &str = "communities";
-/// The holder that the run counts at its checkpoint.
+/// The holder that the run counts at its checkpoints.
 const QUOTIENTS: &str = "quotient graphs";
 const PAIR_WEIGHTS: &str = "pair weights";
 
@@ -217,11 +225,12 @@ fn narrow(c: &Counts) -> bool {
 /// - the most that a level holds ([`level_state`]);
 /// - the tables, one a worker and never fewer than 16 (`table::bytes_for`).
 ///
-/// It then counts the first quotient graph, at its checkpoint. What it holds besides is
-/// the graph that a level reads and the one that it builds, of at most the nodes and the
-/// entries of the first; before that count, of the graph's own. A later iteration makes a
-/// first quotient graph again, of any size up to the graph's, so more than one iteration
-/// keeps that bound.
+/// What it holds besides is the quotient graph that a level reads and the one that it
+/// builds, each of at most the nodes and the entries of the one before. It counts the first
+/// and the second of an iteration, each before it holds it, at its checkpoints: the first
+/// bounds the second, and the two bound all that follow. A later iteration makes a first
+/// quotient graph again, of any size up to the graph's, so the bound of the graph itself
+/// stays until the last.
 ///
 /// The weight of each entry is the engine's to reserve. The plan counts the entries of a
 /// projection at their most, and so their weights.
@@ -315,8 +324,8 @@ impl Kernel for Communities {
 }
 
 /// Leiden in the memory that [`work`] says: what it certainly holds, reserved first; and
-/// the quotient graphs, at most as the plan bounds them, and once the first is counted, as
-/// its checkpoint says.
+/// the quotient graphs, at most as the plan bounds them, and once some are counted, as its
+/// checkpoints say.
 fn leiden_in<S: Source>(
     args: &Args,
     lanes: &KernelInput<'_, '_, '_, S>,
@@ -374,31 +383,49 @@ fn leiden_in<S: Source>(
         pages.most(arrays)
     };
     let room = Arc::new(Room::new(memory, held, QUOTIENTS, most + rounded(&counts)));
-    let again = args.get(ITERATIONS) > 1;
-    let state = |c: &Counts| level_state(args.get(REPEATABLE), again, c).of(c);
-    let counted = |nodes: u64, entries: u64| {
-        let first = Counts {
+    let iterations = args.get(ITERATIONS);
+    let state = |c: &Counts| level_state(args.get(REPEATABLE), iterations > 1, c).of(c);
+    // The bytes of a quotient graph; none for the one that a last level does not make.
+    let graph = |c: &Counts| match c.nodes {
+        0 => 0,
+        nodes => aggregate::bytes_for(nodes.into(), c.entries, narrow(&counts), cpm(args)),
+    };
+    // While the first is built, level 0 holds its state. From then on the graph that a level
+    // reads and the one that it builds are held beside the state of a level of the first's
+    // size, which that state has room for.
+    let both = |first: &Counts, second: u64| {
+        (state(first) + graph(first) + second).saturating_sub(state(&counts))
+    };
+    let first = Cell::new(counts);
+    let (so_far, open) = (Cell::new(0), Cell::new(true));
+    let counted = |iteration: u32, level: u32, nodes: u64, entries: u64| {
+        if !open.get() {
+            return Ok(());
+        }
+        let made = Counts {
             nodes: u32::try_from(nodes).expect("no more than the graph's"),
             entries,
             ..counts
         };
-        // While the first is built, the level holds its state; from then on two graphs are
-        // held beside the state of a level that is no larger than the first.
-        let one = if nodes == 0 {
-            0
+        let (least, second) = if level == 0 {
+            first.set(made);
+            (graph(&made), both(&made, graph(&made)))
         } else {
-            aggregate::bytes_for(nodes, entries, narrow(&counts), cpm(args))
+            let both = both(&first.get(), graph(&made));
+            (both, both)
         };
-        let bytes = if again {
-            most
-        } else {
-            one.max((state(&first) + 2 * one).saturating_sub(state(&counts)))
+        so_far.set(least.max(so_far.get()));
+        let holds = Holds {
+            least: so_far.get(),
+            most: if iteration + 1 < iterations {
+                most
+            } else {
+                second.max(so_far.get())
+            },
         };
-        lanes.checkpoint.reached(Counted {
-            holders: &[(QUOTIENTS, bytes)],
-            lists: ListCounts { nodes, entries },
-        })?;
-        room.limit(bytes + rounded(&counts));
+        open.set(lanes.checkpoint.reached(&[(QUOTIENTS, holds)])?);
+        let held = if open.get() { holds.least } else { holds.most };
+        room.limit(held + rounded(&counts));
         Ok(())
     };
     let result = of(COMMUNITIES).least(&counts);

@@ -266,6 +266,7 @@ impl<S: ByteSource + Sync> File<S> {
         let watch = Arc::default();
         let follow = Follow {
             begin: &|_, _| {},
+            counted: &|_, _| {},
             clock: None,
             watch: &watch,
         };

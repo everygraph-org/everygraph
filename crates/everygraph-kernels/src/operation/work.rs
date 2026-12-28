@@ -329,14 +329,32 @@ impl Times {
     /// All `passes`: their sum, or the first that the structure sets.
     #[must_use]
     pub fn of<'a>(passes: impl IntoIterator<Item = &'a Pass>) -> Self {
-        passes
-            .into_iter()
-            .try_fold((0_u64, 0_u64), |(low, high), p| match p.times {
-                Self::Between(a, b) => Ok((low.saturating_add(a), high.saturating_add(b))),
-                open @ Self::Open(_) => Err(open),
-            })
-            .map_or_else(|open| open, |(low, high)| Self::Between(low, high))
+        let times = passes.into_iter().map(|p| p.times);
+        times.fold(Self::exactly(0), Self::then)
     }
+
+    /// These passes, then `more`: their sum, or the first that the structure sets.
+    #[must_use]
+    pub fn then(self, more: Self) -> Self {
+        match (self, more) {
+            (Self::Between(low, high), Self::Between(a, b)) => {
+                Self::Between(low.saturating_add(a), high.saturating_add(b))
+            }
+            (open @ Self::Open(_), _) | (_, open) => open,
+        }
+    }
+}
+
+/// Which of the lists that a kernel is given a pass of it reads. The lists of an undirected
+/// graph, and those of a projection, are of both directions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lists {
+    /// All of them, or as many: a bound.
+    All,
+    /// The out-lists of a directed graph.
+    Out,
+    /// Its in-lists.
+    In,
 }
 
 /// One pass of a kernel over its lists.
@@ -348,6 +366,8 @@ pub struct Pass {
     pub access: Access,
     /// How often.
     pub times: Times,
+    /// What it reads.
+    pub lists: Lists,
 }
 
 impl Pass {
@@ -358,6 +378,7 @@ impl Pass {
             what,
             access: Access::Scan,
             times,
+            lists: Lists::All,
         }
     }
 
@@ -368,7 +389,14 @@ impl Pass {
             what,
             access: Access::Mixed,
             times,
+            lists: Lists::All,
         }
+    }
+
+    /// The same pass, over `lists` alone.
+    #[must_use]
+    pub const fn over(self, lists: Lists) -> Self {
+        Self { lists, ..self }
     }
 }
 

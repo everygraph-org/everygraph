@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Where a run finds its graph's data part, and how it reads it: the page cache beside the
-//! run (M of ADR 0031, step 2) and the read mode.
+//! run (M of ADR 0031, step 2), the read mode, and what the run reads again.
 
 use everygraph_core::{FileBytes, NoDirect, ReadMode, SystemMemory};
+use everygraph_kernels::operation::Times;
 
-use super::{GraphFacts, Stored};
+use super::{GraphFacts, Plan, Regime, Stored};
 
 /// Where an in-memory plan finds its graph's data part in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,68 @@ pub(super) enum ReadWhy {
     Unknown,
     /// Direct reads were chosen, and cannot be.
     NoDirect(NoDirect),
+}
+
+/// What a run on the map reads again, because the page cache cannot keep the edges beside
+/// it ([`Plan::read_again`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadAgain {
+    /// The bytes that the run holds: until its next count, when one is ahead.
+    pub holds: u64,
+    /// The bytes of the edges in the graph file that it reads: a run on a directed graph may
+    /// read its in-lists alone.
+    pub edges: u64,
+    /// The bytes that the page cache could use for them beside the run (M).
+    pub free: u64,
+    /// The bytes of memory that must be free besides, so that it reads them once.
+    pub missing: u64,
+    /// The passes that the run makes over them; `None` when the structure of the graph sets
+    /// their number.
+    pub passes: Option<Passes>,
+}
+
+/// The passes of a run over the edges in its graph file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Passes {
+    /// The fewest.
+    pub low: u64,
+    /// The most.
+    pub high: u64,
+    /// The bytes that the most of them read.
+    pub bytes: u64,
+}
+
+impl Plan {
+    /// What the run reads again of its graph file, when it reads it through the map more
+    /// than once and the page cache cannot keep the edges beside it. It follows the memory
+    /// free and never the budget: the pages of the file are not in the budget (ADR 0035,
+    /// decision 9). A stream reads the edges at each pass by its plan. `None` too when the
+    /// system reports no memory figure.
+    #[must_use]
+    pub fn read_again(&self) -> Option<ReadAgain> {
+        let file = self.cost.file();
+        let edges = file.lists[0].saturating_add(file.lists[1]);
+        let passes = match (file.passes, file.most) {
+            (Times::Between(low, high), Some(bytes)) => Some(Passes { low, high, bytes }),
+            _ => None,
+        };
+        let once = passes.is_some_and(|p| p.bytes <= edges);
+        if self.regime != Regime::Mapped || self.graph.in_memory || self.graph.kept || once {
+            return None;
+        }
+        let holds = self.counting_bytes();
+        let elsewhere = self.request.elsewhere;
+        let free = page_cache(self.machine.memory, elsewhere, holds)?;
+        let needs = elsewhere.saturating_add(holds).saturating_add(edges);
+        let missing = needs.saturating_sub(self.machine.memory?.available());
+        (missing > 0).then_some(ReadAgain {
+            holds,
+            edges,
+            free,
+            missing,
+            passes,
+        })
+    }
 }
 
 /// How a plan that does not stream a graph file reads its edges: in place, through the

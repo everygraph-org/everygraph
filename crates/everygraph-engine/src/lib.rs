@@ -20,7 +20,7 @@
 //!   counted work, and built under the budget.
 //! - [`planner`]: how each call runs within its memory budget (regime, decode tier,
 //!   threads, access advice, the representations to build), its estimate, its refusal
-//!   with the smallest budget, and the plan documents of `docs/ux-contract.md` § 3. The
+//!   with the budgets that work, and the plan documents of `docs/ux-contract.md` § 3. The
 //!   cost of each kernel is its entry's counted work. [`planner::build`] plans a build
 //!   through the same stages and holders, from the holders the build declares
 //!   (`everygraph_ingest::build::needs`), and admits it. It reads no file and starts no

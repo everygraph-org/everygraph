@@ -102,6 +102,7 @@ fn run_failing(
     let finish = |table: Table| host(&table, &memory).map(|()| bits(&table));
     let follow = Follow {
         begin: &|_, _| {},
+        counted: &|_, _| {},
         clock: None,
         watch: &Arc::default(),
     };
@@ -228,6 +229,7 @@ fn a_run_that_panics_leaves_no_trace() {
                 let memory = grant.memory();
                 let follow = Follow {
                     begin: &begin,
+                    counted: &|_, _| {},
                     clock: None,
                     watch: &Arc::default(),
                 };

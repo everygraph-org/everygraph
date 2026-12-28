@@ -4,6 +4,7 @@
 //! (CONTRIBUTING.md, "Tests").
 
 mod build;
+mod counts;
 mod explain;
 mod graph;
 mod progress;

@@ -10,7 +10,7 @@ use everygraph_core::{
     Storage, SystemMemory, widen,
 };
 use everygraph_format::adjacency::{AdjacencyIndex, DegreeProfile, InLists, union_growth};
-use everygraph_kernels::operation::{ListCounts, Regime, Representation};
+use everygraph_kernels::operation::{Holds, Regime, Representation};
 
 #[cfg(doc)]
 use super::{Plan, Stage};
@@ -253,8 +253,8 @@ pub struct Request {
     /// the call's graph and session and the process's part of the reserve, which the
     /// plan counts: the budget is at most this. `None`: the call has the ledger alone.
     pub room: Option<u64>,
-    /// What the run counted at its checkpoint ([`Plan::counted`]): the plan has no
-    /// checkpoint left. `None` before the run.
+    /// What the run counted at its checkpoint ([`Plan::counted`]): the plan has a count
+    /// left only for what this leaves open. `None` before the run.
     pub counted: Option<RunCounts>,
     /// Bytes the caller takes in the same ledger once the run is done, beside the
     /// result: the rows a command prints. The plan counts them in a stage after the run
@@ -293,19 +293,17 @@ impl Request {
 /// What a run counted at its checkpoint, and how it reads ([`Plan::counted`]).
 #[derive(Clone, Debug)]
 pub struct RunCounts {
-    /// The bytes each holder named here holds: the plan takes each as exact, and as no
-    /// less than the holder's least.
-    pub(super) holders: Vec<(&'static str, u64)>,
-    /// The lists the kernel counted, which a refusal there gives as its reason.
-    pub(super) lists: ListCounts,
-    /// The read window of the run's stream, which its readers keep; 0 when it does not
-    /// stream.
-    pub(super) window: usize,
-    /// The threads the call takes when its plan fits: a refusal at the checkpoint offers
-    /// the budget for all of them beside the smallest (P-14).
-    pub(super) all: NonZeroUsize,
+    /// What each holder named here holds from here on: the plan takes the least of each as
+    /// no less than the holder's own.
+    pub(super) holders: Vec<(&'static str, Holds)>,
+    /// For the plan of the run as it runs, the read window of its stream, which its readers
+    /// keep: 0 when it does not stream. `None` for the plan of a run that begins again.
+    pub(super) window: Option<usize>,
     /// Whether the run builds what its entry declares of its own for the call alone.
     pub(super) own_alone: bool,
+    /// The threads that the call was forced to: the plan of a run as it runs is forced to
+    /// those of the run.
+    pub(super) forced: Option<NonZeroUsize>,
 }
 
 /// A representation that a session holds, and so counts in every plan

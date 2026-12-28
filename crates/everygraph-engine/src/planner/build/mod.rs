@@ -733,7 +733,11 @@ mod tests {
                 (None, Some(3 * GB), vec![on_one.clone(), for_all(3 * GB)]),
                 (None, Some(3 * GB - 1), vec![on_one.clone()]),
                 (None, Some(2 * GB), vec![on_one.clone()]),
-                (None, Some(2 * GB - 1), vec![Way::machine(2 * GB)]),
+                (
+                    None,
+                    Some(2 * GB - 1),
+                    vec![Way::machine(2 * GB, WayNote::None)],
+                ),
             ] {
                 let what = format!("{named:?}: {earlier:?} of {total:?}");
                 let r = of(earlier, total, 3 * GB, 2 * GB);

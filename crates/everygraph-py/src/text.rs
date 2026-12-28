@@ -5,8 +5,8 @@
 //! surface and the `plain` rendering, and the sizes the package reads and writes.
 
 use everygraph_host::explain;
-use everygraph_host::message::{self as catalogue, Call, LastLine, Shortfall, Way};
-use everygraph_host::progress::Reached;
+use everygraph_host::message::{self as catalogue, Call, LastLine, Shortfall, Warning};
+use everygraph_host::progress::{FromDisk, Reached};
 use everygraph_host::render::{Event, MadeReport, Surface, render};
 use everygraph_host::text::{self, Style, WIDTH};
 use pyo3::exceptions::PyValueError;
@@ -53,9 +53,10 @@ pub(crate) fn phase_line(name: &str, detail: &str, seconds: Option<f64>) -> Stri
 
 /// How far a running phase is, as its event and its line on a terminal say it: its
 /// `fraction`, `pass`, `rate`, `eta_seconds`, and the line, of `unit`, `done` of `total`,
-/// and `items` for the rate, in `seconds`.
+/// and `items` for the rate, in `seconds`; and of a run that reads its file again, what it has
+/// read `from_disk` and the bytes of the edges.
 #[pyfunction]
-#[pyo3(signature = (name, unit, done, total, items, seconds))]
+#[pyo3(signature = (name, unit, done, total, items, seconds, from_disk=None))]
 pub(crate) fn running(
     name: &str,
     unit: &str,
@@ -63,6 +64,7 @@ pub(crate) fn running(
     total: Option<f64>,
     items: f64,
     seconds: f64,
+    from_disk: Option<(u64, u64)>,
 ) -> Running {
     let reached = Reached {
         unit,
@@ -70,6 +72,7 @@ pub(crate) fn running(
         total,
         items,
         seconds,
+        from_disk: from_disk.map(|(read, edges)| FromDisk { read, edges }),
     };
     (
         reached.fraction(),
@@ -88,6 +91,12 @@ type Running = (
     Option<f64>,
     String,
 );
+
+/// The bytes that the process has read from the disk so far, where the system says.
+#[pyfunction]
+pub(crate) fn disk_read() -> Option<u64> {
+    everygraph_io::disk_read()
+}
 
 /// What clears the running line, before other text takes its place.
 #[pyfunction]
@@ -123,23 +132,18 @@ pub(crate) fn error_text(document: &str, written: bool, kept: Option<String>) ->
     Ok(text.trim_end_matches('\n').to_owned())
 }
 
+/// A warning as Python has it: the keys of its event, as a document, and its text, on one
+/// line with no line end.
+pub(crate) fn warning(warning: &Warning) -> (String, String) {
+    let text = python(&[Event::Warning(warning)]);
+    let document = warning.document().to_string();
+    (document, text.trim_end_matches('\n').to_owned())
+}
+
 /// The format of a graph file that this version opened, and what to expect of it.
 #[pyfunction]
 pub(crate) fn format_of_file() -> String {
     everygraph_host::text::format_of_file()
-}
-
-/// The text of a warning, on one line with no line end.
-#[pyfunction]
-pub(crate) fn warning_text(message: &str, why: &str, continuing: &str) -> String {
-    let ways: [Way; 0] = [];
-    let text = python(&[Event::Warning {
-        message,
-        why,
-        ways: &ways,
-        continuing,
-    }]);
-    text.trim_end_matches('\n').to_owned()
 }
 
 /// What a read made: its name, its facts, its time, what was dropped and what was changed
@@ -293,11 +297,10 @@ pub(crate) fn message(
     Ok(message.document().to_string())
 }
 
-/// What the warning that a result could not be kept in `file`, for `why`, says, and what
-/// happens now.
+/// The [`warning`] that a result could not be kept in `file`, for `why`.
 #[pyfunction]
-pub(crate) fn unkept(file: &str, why: &str) -> (String, &'static str) {
-    catalogue::unkept(Surface::Python, file, why)
+pub(crate) fn unkept(file: &str, why: String) -> (String, String) {
+    warning(&catalogue::unkept(Surface::Python, file, why))
 }
 
 /// The one of `names` that `asked` was meant to be, if one is near.

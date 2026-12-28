@@ -174,6 +174,7 @@ fn run_stopping(
     };
     let follow = Follow {
         begin: &begin,
+        counted: &|_, _| {},
         clock: None,
         watch: &watch,
     };
