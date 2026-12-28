@@ -932,8 +932,9 @@ line, to the right of it on the screen where `s` is above 0.
 
 **The ends and the order.** In a graph with directions each line has an arrowhead at the end that
 receives more, in the measure that counts, and at both ends when the smaller of the two amounts is
-at least half of the larger. In one without, a line with a region at one of its ends has a dot at
-both when it is 2.5 pixels wide or more. The lines are drawn by the depth of their region, those of
+at least half of the larger. In one without, a line with a region of more than one node at one of its
+ends has a dot at both when it is 2.5 pixels wide or more. A line with such a region at one of its
+ends has these marks only while it is lit, under the pointer or for a selection. The lines are drawn by the depth of their region, those of
 the root first, and the links whose band gave way after all others. Of one depth they go from the
 least ink to the most, and of equals from the thin to the wide: so where two cross, one sees the
 stronger.
@@ -1676,7 +1677,7 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
 **Tiles.**
 
 - **The region table in arrays, not in tiles.** A region's parent, kind and counts are written
-  once, not in every tile that draws it; the connections panel names the rows of children that
+  once, not in every tile that draws it; the panel names the rows of children that
   no tile holds; tiles need not carry ancestors. Tiles and table together are 14 to 15 % smaller
   than tiles that carry it (same record).
 - **No edges in tiles** (§ 3.7): they would be most of the bytes, and be there more than once.
