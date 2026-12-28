@@ -111,8 +111,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # macOS and Windows take two jobs, since the build of the tests is more than half of their
-      # time. The packages of `rest` are all but those of `first`: a new one is in it.
+      # Windows, the slowest, takes two jobs: the build of the tests is more than half of its
+      # time. The packages of `rest` are all but those of `first`: a new one is in it. macOS
+      # stays one: its machines are few, and a job that gets none in 15 minutes is cancelled.
       - name: The parts of the platforms job
         id: matrix
         env:
@@ -126,11 +127,11 @@ jobs:
           for system in macos=macos-15 windows=windows-2025 linux-arm=ubuntu-24.04-arm; do
             os=${system#*=}
             [[ $PLATFORM == all || $PLATFORM == "${system%=*}" ]] || continue
-            if [[ $system == linux-arm=* || ${PACKAGES:-$WHOLE} != "$WHOLE" ]]; then
-              part "$os" whole "${PACKAGES:-$WHOLE}"
-            else
+            if [[ $system == windows=* && ${PACKAGES:-$WHOLE} == "$WHOLE" ]]; then
               part "$os" first "$first"
               part "$os" rest "$WHOLE ${first//-p /--exclude }"
+            else
+              part "$os" whole "${PACKAGES:-$WHOLE}"
             fi
           done
           echo "platforms=$(printf '%s\n' "${parts[@]}" | jq -cs .)" | tee -a "$GITHUB_OUTPUT"
