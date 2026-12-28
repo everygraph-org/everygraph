@@ -155,6 +155,18 @@ async function sumsIn(graph: Graph, zoom: number, box: Area): Promise<{ [key: st
   }
 }
 
+test("a loop is no part of what joins the things at the top", async () => {
+  const graph: Graph = {
+    nodes: 4, regions: [{ parent: 0, x: 0.3, y: 0.5, r: 0.2, from: 0, to: 2 }], links: [[0, 1], [1, 1], [0, 2], [2, 3], [2, 2], [3, 3]],
+  };
+  const told = Promise.withResolvers<void>();
+  const layer = everyLine(graphSource(graph).source, () => told.resolve());
+  if (layer.overview === undefined) await told.promise;
+  const { regions, nodes, inside, between, pairs } = layer.overview!;
+  assert.deepEqual([regions, nodes, inside, between, pairs], [1, 2, 2n, 2n, 2]);
+  layer.stop();
+});
+
 test("what joins two regions of one parent that are never drawn has no row, and is left out", async () => {
   // An aggregate of two aggregates, each with two regions of one node.
   const at = (i: number) => ({ x: 0.3 + 0.13 * i, y: 0.5 });

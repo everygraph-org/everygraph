@@ -120,12 +120,12 @@ not have fails.
 | `source` | the data source: its questions, the static file that answers them, the two ways to read bytes, the cache that joins those who ask for one thing | `format` |
 | `view` | the view state, the camera, the flight from one view to another | nothing |
 | `load` | the tiles that a view needs: ask, join, cancel, decode in workers, keep | `format`, `source`, `view` |
-| `links` | which lines, from which zoom: the rule (#73), and the form of a line | `format`, `source` |
+| `links` | which lines, from which zoom; what the links of one thing lead to; what is left out (`egmap.md` § 3.8) | `format`, `source` |
 | `scene` | the pure function from the state and the loaded data to the lists to draw | `format`, `view`, `links` |
 | `draw` | WebGL 2, the canvas of the labels, picking; the one module that knows WebGL | `scene`, `view` |
 | `core` | joins them: the clock, the size, the events, the handle of § 7 | all above |
-| `tools` | what stands on the map or beside it, one file each: gestures, caption, notices | the types of `core`, `view`, `source` |
-| `page` | the module's exports, the page, and what stands there when no map can be drawn | `format`, `source`, `load`, `links`, `core`, `tools` |
+| `tools` | what stands on the map or beside it, one file each: gestures, caption, notices, the panel of the connections | the types of `core`, `view`, `source` |
+| `page` | the module's exports, the page, and what stands there when no map can be drawn | `format`, `source`, `view`, `load`, `links`, `core`, `tools` |
 
 Every sentence that the viewer shows is in one file, `words.ts`, which any module may import.
 
@@ -244,7 +244,7 @@ a `File`. The live engine (#74) is another source with the same three and its ow
 
 **The scene** is a pure function: tiles, figures of the map, parents, lines → lists of typed
 arrays, one array for each channel (place, zooms, look). It is made again when the tiles, the
-parents or the lines change (#72 adds the selection and the colours), not when the view or the
+parents or the lines change (#72 adds the colours), not when the view or the
 pointer moves: the camera and the tokens are uniforms. The centre is given in two binary32 parts,
 so a pan is smooth at zoom 16. Its work grows with the number of entities, and not with their
 square, whatever a file says (`egmap.md` § 9): the page has one thread for it and the pointer.
@@ -294,12 +294,17 @@ square, whatever a file says (`egmap.md` § 9): the page has one thread for it a
 | 1. for each depth d, from the root | `ground` and `ink` at once | the discs of depth d; then the links whose parent has depth d |
 | 2. | `ink` | the links between nodes of two leaves |
 | 3. | screen | `ground`, with the colour of the ink over it by the value of `ink` |
-| 4. the pointer pass | `ink`, cleared; then screen | the links of what is under the pointer or selected, above the discs; step 3 then takes 30 % of its ink |
-| 5. | screen | nodes, the rings of what is under the pointer and at the ends of its lines; loops (#73), rings of a selection (#72) |
-| 6. | a 2D canvas above | labels; markers on the border, amounts at the pointer (#73) |
+| 4. the lit pass | `ink`, cleared; then screen | the links of what is selected, else of what is under the pointer, above the discs; step 3 then takes 30 % of its ink |
+| 5. | screen | nodes, loops, the rings of what is selected or under the pointer and at the ends of the lit lines |
+| 6. | a 2D canvas above | labels; markers on the border, the amounts of the eight strongest lit lines |
 
-Step 4, the marks at the ends of a line and the dashes of a weak split come with the rule of
-#73, which says where they are.
+- **A selection has its lines while the pointer moves,** and the pointer then only puts a ring
+  around what is under it. So one can go to the end of a line without losing it.
+- **The least ink** is a number that `draw` computes from the tokens: that of 3:1 on the canvas, 37 %
+  in the dark theme and 50 % in the light one. Lit lines start there, and with
+  `prefers-contrast: more` every line does, also those that the lit ones take back.
+- **The amounts and the markers have their places before the labels,** and a label that would lie
+  on one is not drawn. An amount moves inside the disc of its end, and never out of the view.
 
 - **Two buffers make the rules exact.** `ground` is the colour of the discs; `ink` is one
   number for each pixel. A line writes its ink in place of what is there, and 0 in its halo of
@@ -332,9 +337,10 @@ Step 4, the marks at the ends of a line and the dashes of a weak split come with
 |---|---|---|
 | centre and zoom; the goal of a flight | #71 | the goal |
 | what is under the pointer or the focus | #71 | no |
-| links: automatic, of the selection, none | #73 | yes |
+| links: automatic, of the selection, none (`#links=`) | #73 | yes |
+| what is selected: one region or one node | #73; #72 makes it a list of clauses | yes |
 | their order, measure, least amount, direction | #1061 | yes |
-| the clauses of the selection; the colour | #72 | yes |
+| the colour | #72 | yes |
 
 A field comes with its issue, not before. What is a taste (theme, density, size of the text)
 is another object, kept by the browser, and never in a link (ADR 0039).
@@ -347,9 +353,13 @@ element to fill and this handle, and nothing else:
 - `map.state`, `map.set(change, "step" | "move")` and `map.on(listener)`. A step is a history
   entry for Back; a move replaces the last one.
 - `map.source`: the source of § 6.
-- `map.shown`: what the last scene drew, as data. Counts, the amounts of the links, drawn and
-  left out, and the place of each entity in pixels (for the tag beside the focus and the
-  structure for a screen reader, #197).
+- `map.shown`: what the last scene drew, as data. The three amounts of the links; the lines; the
+  selection with all that its links lead to, the strongest first, and its markers; and the place
+  of each entity and of each text in pixels (for the tag beside the focus and the structure for a
+  screen reader, #197).
+- `map.called(entity)`: the name, the key, the path and the count of any region or node, also of one
+  that no tile here has. `map.overview`: the regions at the top and what joins them. Both are
+  undefined until they are known, and then the listeners are called.
 - `map.at(x, y)`: the entity there, or none.
 
 A tool never gets the renderer. When it needs something new on the map (a path, a mark), that
@@ -367,12 +377,11 @@ lists.
 | `view`, `scene` | in Node: at each zoom of a dive the lists equal the tiles; a pan changes no list; the fade is 0, then 1; how often a parent is asked for in a deep tree | the dump of `tools/egmap.py` |
 | `links` | shared cases in JSON under `viewer/tests/shared/`, read also by the Rust of #1062; the properties of #73 | a recount by an independent script |
 | `draw` | in both browsers: the ink at a crossing, under one disc and under two; the colour of each region and node, the tints and the widths of the outlines; no label outside the room that the file has for it, and in Node the room of a line; the entity at each sampled pixel. Firefox sees no font but the shipped ones there | arithmetic on the fixed list; the dump and `design/system/tokens.css`; a list of texts that a test of the builder is held to as well |
-| `core`, `tools` | in both browsers: the caption, the notices, no frame while nothing changes, the smallest maps | the approved words and the dump |
+| `core`, `tools` | in both browsers: the caption, the notices, no frame while nothing changes, the smallest maps; a selection's lines, markers and panel; no text on another; no array read whole | the approved words and the dump; the recount of the links; the log of the server |
 | the borders, the built files | the checks of § 4, each with a seeded fault | — |
 
-The layer of links is tested in #71 with a fixed list of lines, in the place of the rule, and
-with one that comes from an array of the map: the core takes the rule as an argument, and has none
-until #73. The rule gets the source and a function to call. It answers with the lines that it
+The core takes the rule of the lines as an argument, so the drawing is tested with a fixed list of
+lines in its place. The rule gets the source and a function to call. It answers with the lines that it
 knows and the zoom at which each region has its last band, says whether more come or why not, and calls when it knows others. A tile has no link
 (`egmap.md` § 3.7), so all it needs is in the arrays, which come later.
 
@@ -417,8 +426,8 @@ caches.
 
 ## Consequences
 
-- #73 writes `links` and changes no other module but the state and a tool. What it needs from
-  the renderer is in § 6.
+- `links` knows no pixel but by the scale of the view, and no tile but by what its regions and
+  nodes say: what it answers is tested in Node, without a browser.
 - A tile has all that its regions need to be drawn, the depth and the covering region too
   (ADR 0043). `regions.disc` has the end of a line whose region no loaded tile holds.
 - The nearest whole zoom needs more tiles than the whole zoom below: at most twice as many

@@ -892,16 +892,37 @@ away but a band, for its links.
 subcommunity keeps its outline for that (§ 3.4). A region of one node has none from the zoom of
 its node on, and the line goes on to the node.
 
-**The links of one node** (under a pointer, or selected) are its row of the adjacency, in full,
-when that has at most **262,144** entries. A node past this bound has no line of its own: its
-region has none either, no band over it gives way, and what the program says is its degree, which
-the tile has.
+**The links of one thing** (a region or a node under a pointer, or selected) are all of them, also
+those with no line at rest, each added to one of its **ends**:
+
+- of a region: the other members of its pairs in the region around it, and each region of its outer
+  row that is not one of these members;
+- of a node: for each neighbour, going down from the root, the first region that holds the neighbour
+  and not the node, and that is closed or does not meet the view; where there is none, the
+  neighbour itself.
+
+The amounts of the ends add up to what crosses the edge of the region, or to all links of the
+node. Only for a region can some be missing: the links to a node that lies beside a region around
+it, in no child, and the pairs that no row says or that are too many (above). A program says how
+much that is.
+
+An end that meets the view and is drawn has a line, whatever the room. Its bow is that of the
+pair, 0.12 for a link between two nodes, and 0.04 for any other end. Around a node the first 105
+by amount are whole, of equals the nearer ones, and each other end has a dash, from its own side.
+An end that is outside the view, or not drawn yet, has no line.
+
+The links of a node are read when it has at most **262,144**. A node past this bound has no line
+of its own: its region has none either, no band over it gives way, and what the program says is
+its degree, which the tile has.
 
 A pair of two nodes in a region that is no leaf is its own link: it has a line from its first scale
 on, and no scale until which it is there.
 
 **A dash.** Of a pair that is over, a member with no other link in the graph shows a dash of 6
 pixels from its edge toward the other, from the `open` of the leaf on.
+
+**A loop** that the graph kept (`adjacency.loops`) is a small ring beside its node, from the `open`
+of the region around it on, as soon as the node is drawn. It joins no two things: it has no line.
 
 **The form of a line** is that of a curve with one control point, from the centre of `a` to the
 centre of `b`, of which one sees what is outside the discs of the two: that of a node, or of a
@@ -947,6 +968,10 @@ them, and closed. Then
 A link belongs to one of the three, or an end of it is outside the view. When the whole map is in
 the view they add up to the `internal` of the root, less the loops of the nodes that no closed
 region holds, but for those of a region of which the rest is left out.
+
+**The most tightly coupled pairs** of a region are its pairs by coupling, as in step 2 of its
+order, but only those with at least the amount of the middle one: of `p` pairs by amount, the
+largest first, that is number `⌈p / 2⌉`. The coupling of a light pair says little.
 
 ## 4. The tile payload
 

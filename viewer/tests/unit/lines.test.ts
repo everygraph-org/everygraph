@@ -274,6 +274,25 @@ test("under the pointer a region has a line to all that pairs join it to, inside
   assert.deepEqual(await lit(1, 1), [["region 1 - region 2", "4"]]);
 });
 
+test("a region beside one that is never drawn has one line to each region in that, and each sees the same arrow", async () => {
+  // Region 2 fills region 1, so regions 4 and 5 stand beside region 3; the outer row of 4 has 3 too.
+  const graph: Graph = {
+    nodes: 20, isDirected: true, links: [[0, 15], [1, 16], [8, 0]],
+    regions: [
+      { parent: 0, x: 0.5, y: 0.5, r: 0.25, from: 0, to: 20 }, { parent: 1, x: 0.5, y: 0.5, r: 0.24, from: 0, to: 15 },
+      { parent: 1, x: 0.5, y: 0.7, r: 0.04, from: 15, to: 20 },
+      { parent: 2, x: 0.4, y: 0.5, r: 0.08, from: 0, to: 8 }, { parent: 2, x: 0.6, y: 0.5, r: 0.08, from: 8, to: 15 },
+    ],
+  };
+  const lit = async (id: number): Promise<{ line: Line; marks: readonly string[]; bow: number; amount: unknown }[]> =>
+    (await litAt(graphSource(graph).source, [graphTile(graph, [])], 2, { kind: "region", id })).lit!.lines
+      .map((line) => ({ line, marks: line.marks, bow: line.bow, amount: line.amount }));
+  const [from4, from3] = [(await lit(4)).filter(({ line }) => line.ends[1].id === 3), await lit(3)];
+  assert.deepEqual([from4.length, from3.length], [1, 1]);
+  assert.deepEqual([from4[0]!.marks, from4[0]!.amount], [["none", "head"], 2n]);
+  assert.deepEqual([nameOf(from3[0]!.line), from3[0]!.marks, from3[0]!.bow], ["region 3 - region 4", ["head", "none"], -from4[0]!.bow]);
+});
+
 test("what no list says of a region is said to be so: a link to a node beside the region around it", async () => {
   const graph: Graph = { ...nested, nodes: 41, links: [...nested.links, [0, 40]] };
   const { source } = graphSource(graph);

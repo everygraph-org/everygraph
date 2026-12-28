@@ -19,7 +19,7 @@ export interface GraphRegion {
   readonly to: number;
   readonly kind?: number;
 }
-/** Two nodes, and in a graph with amounts that of the pair, or of the pair each way: null for no pair. */
+/** Two nodes, or one with a loop, and in a graph with amounts that of the pair, or of the pair each way: null for no pair. */
 export type GraphLink = readonly [a: number, b: number, there?: Amount | null, back?: Amount | null];
 
 export interface Graph {
@@ -57,6 +57,10 @@ export function graphSource({
   const ways = Array.from({ length: nodes }, (_, node) => wayTo(node));
   for (const [a, b, there = 1n, back = null] of links) {
     const flow: Flow = { pairs: [Number(there !== null), Number(back !== null)], amounts: [there ?? 0n, back ?? 0n] };
+    if (a === b) {
+      for (const id of ways[a]!) put(inside[id]!, 0, flow);
+      continue;
+    }
     for (const [from, to, one] of [[a, b, flow], [b, a, turned(flow)]] as const) adjacency[from]!.push([to, one]);
     const [up, over] = [ways[a]!, ways[b]!];
     const shared = up.filter((id) => over.includes(id));
@@ -113,6 +117,8 @@ export function graphSource({
   if (isDirected) {
     arrays.set("adjacency.dir", Uint8Array.from(lists.links.flat(), ([, { pairs }]) => pairs[0] + 2 * pairs[1]));
   }
+  const loops = links.flatMap(([a, b]) => (a === b ? [a] : []));
+  if (loops.length > 0) arrays.set("adjacency.loops", Uint32Array.from(loops.toSorted((a, b) => a - b)));
   const discs = regions.flatMap(({ x, y, r }) => [x, y, r]);
   arrays.set("regions.disc", Float32Array.from(discs));
   arrays.set("regions.parent", Uint32Array.from(regions, ({ parent }) => parent));

@@ -12,6 +12,7 @@ test("the border has a marker for each 320 px at most, and no more once 95 % is 
   assert.equal(mostMarkers(many, 0, SIZE), 12);
   assert.equal(mostMarkers(many, 0, { width: 320, height: 319 }), 3);
   assert.equal(mostMarkers([0.5, 0.3, 0.16, 0.04], 0, SIZE), 3);
+  assert.equal(mostMarkers([0.5, 0.3, 0.12, 0.04, 0.02], 0, SIZE), 4);
   assert.equal(mostMarkers([0.2, 0.1], 0.8, SIZE), 1);
   assert.equal(mostMarkers([0.03, 0.02], 0.95, SIZE), 0);
   assert.equal(mostMarkers([], 0.2, SIZE), 0);
