@@ -986,7 +986,7 @@ them, and closed. Then
 
 The root counts also while it is closed, when the whole map is so small that no line has room. A
 reader sees its members then, so what joins them is not inside something closed: none of these pairs
-has a line, and all of them are left out. A program says that they come nearer by.
+has a line, and all of them are left out. A program says that one has to zoom in to see them.
 
 A link belongs to one of the three, or an end of it is outside the view. When the whole map is in
 the view they add up to the `internal` of the root, less the loops of the nodes that no closed
