@@ -279,6 +279,16 @@ Bytes read by the first pass, from the drive, for either hash:
   they are long. The 27 % of PageRank is web-google; the other graphs are below 6 %.
 - **A byte costs 0.65 instructions with XXH3-64, 3.2 with BLAKE3 and AVX2,** and 15.9 with BLAKE3
   without vector code.
+- **Whole commands of the product,** one thread, against the same commands without the check
+  (`dev` at `f5c3c6942`; roadNet-CA, web-google, cit-patents and com-livejournal, directed):
+
+  | PageRank, one iteration | Components | Core numbers | Triangles | Degrees | Ingest |
+  |--:|--:|--:|--:|--:|--:|
+  | +0.5 to 2.3 % | +0.1 to 3.6 % | +4 to 5 % | −4 to +6 % | +4 to 14 % | +0.1 to 0.4 % |
+
+  Core numbers, triangles and degrees read the out-list and the in-list of each node one by
+  one, to merge them. There the test of the block takes some 45 instructions a list, beside the
+  230 to find and read it, until all the blocks are checked. A file is 0.2 % longer.
 - **The times are not measured.** `lab/blocks/times.sh` of the same commit takes them in paired
   rounds, in memory and from the drive, at 1 and at 16 threads.
 
