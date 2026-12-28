@@ -84,12 +84,8 @@ impl Purpose {
     /// Tests and golden vectors of the core. Counter: `[index, stream, 0, 0]`.
     pub const TEST: Self = Self(*b"TEST");
 
-    /// Components: the sampled neighbour of a node. Counter: `[node, 0, 0, 0]`.
-    pub const COMPONENTS_NEIGHBOUR: Self = Self(*b"wcck");
-
-    /// Components: the nodes whose labels find the giant component. Counter:
-    /// `[sample index, 0, 0, 0]`.
-    pub const COMPONENTS_GIANT: Self = Self(*b"wccg");
+    /// Components: the nodes of which one is the hub. Counter: `[index, 0, 0, 0]`.
+    pub const COMPONENTS_HUB: Self = Self(*b"wccg");
 
     /// Core numbers: whether peeling a node takes a sample of its neighbour in sample
     /// mode. Counter: `[neighbour, peeled node, 0, 0]`.
@@ -125,10 +121,9 @@ impl Purpose {
     pub const HIERARCHY_CHECK: Self = Self(*b"HCHK");
 
     /// Every purpose, so that the test below can check that they are distinct.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::TEST,
-        Self::COMPONENTS_NEIGHBOUR,
-        Self::COMPONENTS_GIANT,
+        Self::COMPONENTS_HUB,
         Self::CORE_SAMPLE,
         Self::LEIDEN_ORDER,
         Self::LEIDEN_ROUND,

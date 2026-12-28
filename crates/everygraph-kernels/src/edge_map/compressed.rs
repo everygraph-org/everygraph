@@ -29,10 +29,10 @@
 //!   `tests/all/stream.rs`.
 //! - **Only active lists.** In a block where fewer than half the nodes pass the filter,
 //!   only the records of the nodes that pass are read, merged where they are less than
-//!   16 KiB apart. So a kernel whose active set shrinks (bottom-up BFS, the finish of
-//!   components) reads less as it goes (on-demand reads through the offsets: Seraph,
-//!   FAST 2024). Reads are whole 4 KiB pages, so this saves bytes only where the active
-//!   nodes are sparser than about one per page of records.
+//!   16 KiB apart. So a kernel whose active set shrinks (bottom-up BFS) reads less as it
+//!   goes (on-demand reads through the offsets: Seraph, FAST 2024). Reads are whole 4 KiB
+//!   pages, so this saves bytes only where the active nodes are sparser than about one per
+//!   page of records.
 //! - **Frontiers and random access** read the records asked for, merged in the same way.
 //!
 //! Whether reads go through the page cache or around it is the [`ByteSource`]'s: a file
@@ -136,7 +136,7 @@ impl<'a> Compressed<'a> {
     /// decoded.
     #[must_use]
     pub fn new(adjacency: Adjacency<'a>) -> Self {
-        Self::in_memory(adjacency, None)
+        Self::resident(adjacency, None)
     }
 
     /// The adjacency of `index` over the data part `data` (in a memory map, typically), whose
@@ -152,7 +152,7 @@ impl<'a> Compressed<'a> {
             return Err(Error::Invalid("the data part is not in memory"));
         }
         let adjacency = Adjacency::of(index, data).map_err(Error::Format)?;
-        Ok(Self::in_memory(adjacency, Some(data.source())))
+        Ok(Self::resident(adjacency, Some(data.source())))
     }
 
     /// The adjacency of `index` whose data part `data` holds, read in windows of
@@ -233,7 +233,7 @@ impl<'a> Compressed<'a> {
         Ok(())
     }
 
-    fn in_memory(adjacency: Adjacency<'a>, hints: Option<&'a (dyn ByteSource + Sync)>) -> Self {
+    fn resident(adjacency: Adjacency<'a>, hints: Option<&'a (dyn ByteSource + Sync)>) -> Self {
         let index = adjacency.index();
         Self {
             index,
@@ -839,6 +839,10 @@ unsafe impl Source for Compressed<'_> {
 
     fn entry_offset(&self, v: u32) -> u64 {
         self.index.entry_offset(NodeId::new(v)).get()
+    }
+
+    fn in_memory(&self) -> bool {
+        matches!(self.backing, Backing::Memory { .. })
     }
 
     #[inline]

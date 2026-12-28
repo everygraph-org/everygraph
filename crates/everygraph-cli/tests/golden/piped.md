@@ -142,7 +142,7 @@ Plan for components() on g.eg
       rows                                                      2.1 kB
       outside the ledger         reserve                       18.9 MB
 
-  why      8 nodes x 17 bytes = 136 B of state
+  why      8 nodes x 29 bytes = 232 B of state
            the edges (12 B) fit the memory budget
   reads    mapped | in place, through the graph file's memory map
   threads  1 | reads: components read-ahead asked

@@ -5,7 +5,7 @@
 
 use everygraph_core::Memory;
 
-use super::{Forward, GRAIN, coefficients, count, directed_clustering, orient};
+use super::{COUNTS, GRAIN, NEIGHBOURS, Prepared, coefficients, directed_clustering, prepare};
 use crate::edge_map::{Error, Source, blocks};
 use crate::operation::{
     Args, Building, BuiltValue, Bytes, Category, Column, ColumnSpec, Counts, Derived, Entry, Fact,
@@ -19,21 +19,23 @@ const FORWARD_LISTS: &str = "forward lists";
 const ORIENTING: &str = "orienting";
 const ORIENT: &str = "orient the edges into memory";
 
-/// The forward lists of the undirected projection ([`Forward`]).
+/// The forward lists of the undirected projection, or the triangles counted without them
+/// ([`Prepared`]). The counters of these are the ones that a call declares ([`counting`]), and
+/// it makes no others: so the least that this holds beside them is the neighbours.
 const FORWARD: Derived = Derived {
     name: "forward",
     phase: ORIENTING,
-    step: ORIENT,
+    step: "orient the edges into memory, or count on them",
     holds: FORWARD_LISTS,
     reused_by: "calls",
     needs: Needs::OUT.with(Representation::Projection, Usage::Needs),
     work: |c| Building {
-        holders: vec![orienting(c, 2)],
+        holders: vec![orienting(c, 2).at_least(Bytes::nodes(4))],
         readers: 1,
-        passes: orientation(),
-        held: lists(2),
+        passes: orientation(Times::Between(1, 2)),
+        held: lists(2).at_least(Bytes::nodes(4)),
     },
-    build: &Orient,
+    build: &Prepare,
 };
 
 /// Triangles and clustering coefficients of the undirected projection (`docs/spec/
@@ -112,7 +114,7 @@ pub(crate) static DIRECTED: Entry = Entry::new(
                 step: ORIENT,
                 holders: vec![orienting(c, 5)],
                 readers: 1,
-                passes: orientation(),
+                passes: orientation(Times::exactly(2)),
                 left_of_own: None,
             },
             counting(c, Some(planned_lists(c, 5))),
@@ -121,7 +123,7 @@ pub(crate) static DIRECTED: Entry = Entry::new(
                 Holder::exact(
                     "counters and clustering",
                     Bytes::nodes(16),
-                    &["triangle counts", CLUSTERING],
+                    &[COUNTS, CLUSTERING],
                 ),
             ]),
         ],
@@ -173,9 +175,9 @@ fn orienting(c: &Counts, per_entry: u64) -> Holder {
     Holder::upper(FORWARD_LISTS, built).at_least(Bytes::nodes(20).and(8))
 }
 
-/// A scan counts each forward list, a scan writes it.
-fn orientation() -> Vec<Pass> {
-    vec![Pass::scan("orientation", Times::exactly(2))]
+/// A scan counts each forward list, a scan writes it; one scan counts by id.
+fn orientation(times: Times) -> Vec<Pass> {
+    vec![Pass::scan("orientation", times)]
 }
 
 /// The stage that counts, with the forward `lists` when they are state of the call. A
@@ -192,7 +194,7 @@ fn counting(c: &Counts, lists: Option<Holder>) -> Stage {
         c.entries.isqrt().min(c.max_degree.into())
     };
     let own = [
-        Holder::exact("counters", Bytes::nodes(8), &["triangle counts"]),
+        Holder::exact("counters", Bytes::nodes(8), &[COUNTS]),
         Holder::upper(
             "counts per list position",
             Bytes::ZERO.and_workers(8 * longest),
@@ -211,7 +213,7 @@ fn counting(c: &Counts, lists: Option<Holder>) -> Stage {
 /// Each node's neighbours, all that is read of the forward lists once their triangles are
 /// counted.
 fn neighbours() -> Holder {
-    Holder::exact("neighbours", Bytes::nodes(4), &["triangle neighbours"])
+    Holder::exact("neighbours", Bytes::nodes(4), &[NEIGHBOURS])
 }
 
 /// The stage that turns the counts into coefficients.
@@ -231,18 +233,18 @@ fn sums(c: &Counts) -> u64 {
     u64::from(c.nodes).div_ceil(GRAIN.get() as u64) * 16
 }
 
-struct Orient;
+struct Prepare;
 
-impl Kernel<BuiltValue> for Orient {
+impl Kernel<BuiltValue> for Prepare {
     fn run<S: Source>(
         &self,
         _: &Args,
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
     ) -> Result<BuiltValue, Error> {
-        let forward = orient(lanes.out, None, memory, lanes.settings.batch_entries)?;
-        let held = forward.reserved_bytes();
-        Ok((Box::new(forward), held))
+        let prepared = prepare(lanes.out, memory, lanes.settings)?;
+        let held = prepared.reserved_bytes();
+        Ok((Box::new(prepared), held))
     }
 }
 
@@ -255,10 +257,7 @@ impl Kernel for Count {
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
     ) -> Result<Output, Error> {
-        let forward = lanes.own::<Forward>(&FORWARD)?;
-        let counted = count(&forward, memory, lanes.settings)?;
-        let neighbours = forward.part(|f| &f.neighbours, Forward::into_neighbours);
-        let t = coefficients(counted, &neighbours, memory)?;
+        let t = coefficients(lanes.own::<Prepared>(&FORWARD)?, memory, lanes.settings)?;
         Ok(Output::columns(vec![
             ("triangles", Column::U64(t.triangles)),
             (CLUSTERING, Column::F64(t.clustering)),

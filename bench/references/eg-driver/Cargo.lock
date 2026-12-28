@@ -82,6 +82,7 @@ name = "eg-driver"
 version = "0.0.0"
 dependencies = [
  "everygraph-core",
+ "everygraph-format",
  "everygraph-kernels",
 ]
 

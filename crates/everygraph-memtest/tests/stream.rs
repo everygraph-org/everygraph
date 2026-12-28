@@ -59,7 +59,7 @@ fn hash(values: impl Iterator<Item = u32>) -> u64 {
 
 /// `PageRank` (f32), components, BFS, k-core and degrees on `source`, hashed.
 fn kernels<S: Source>(source: &S, memory: &Memory, settings: Settings) -> [u64; 5] {
-    use everygraph_kernels::components::{WccOptions, wcc};
+    use everygraph_kernels::components::wcc;
     use everygraph_kernels::degrees::{Loop, degrees};
     use everygraph_kernels::kcore::kcore;
     use everygraph_kernels::pagerank::{self, PageRank, PullLists};
@@ -80,11 +80,7 @@ fn kernels<S: Source>(source: &S, memory: &Memory, settings: Settings) -> [u64; 
         let rank = pagerank::pagerank::<_, f32>(&g, s.as_slice().unwrap(), &p, memory).unwrap();
         drop(s);
         let rank = hash(rank.values.iter().map(|r| r.to_bits()));
-        let options = WccOptions {
-            sample: false,
-            ..WccOptions::default()
-        };
-        let labels = load(&wcc(&plan, memory, options).unwrap());
+        let labels = load(&wcc(&plan, memory, true).unwrap());
         let depth = bfs(&plan, Some(&plan), 1, &Bfs::default(), memory).unwrap();
         let depth = hash(depth.distance.iter().copied());
         let core = hash(kcore(&plan, false, memory).unwrap().iter().copied());

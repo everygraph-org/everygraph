@@ -434,6 +434,10 @@ unsafe impl Source for Lying<'_> {
         self.of.entry_offset(v)
     }
 
+    fn in_memory(&self) -> bool {
+        self.of.in_memory()
+    }
+
     fn reader(&self, _: &Memory, _: usize, _: usize) -> Result<(), Error> {
         Ok(())
     }
