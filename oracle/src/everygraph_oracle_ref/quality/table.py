@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import lzma
 import os
 import platform
 import statistics
@@ -65,7 +66,10 @@ def run(names: list[str], tools: list[str] | None, seeds: int, threads: int, res
             meta = json.loads((d / "meta.json").read_text())
             g = Csr.load(d)
             planted = {level: np.load(d / f"planted-{level}.npy") for level in meta.get("planted", {}).get("levels", [])}
-            write("graph", **meta, **{f"planted_{level}": measure(g, labels, resolution, cuts=cuts) for level, labels in planted.items()})
+            truth = {f"planted_{level}": measure(g, labels, resolution, cuts=cuts) for level, labels in planted.items()}
+            if any(m["disconnected"] for m in truth.values()):
+                raise SystemExit(f"{name}: a planted community is not connected, so no tool can be asked to find it")
+            write("graph", **meta, **truth)
             groups = known_groups(name, d)
             exact = ["igraph-optimal"] if g.n <= EXACT_NODES and tools is None else []
             for tool in (tools or DEFAULT_TOOLS) + exact:
@@ -128,10 +132,11 @@ def report(files: list[Path]) -> str:
     """The rows as Markdown: a table a graph, medians over the seeds beside the modularity."""
     lines = []
     for file in files:
-        rows = [json.loads(line) for line in file.read_text().splitlines()]
+        with (lzma.open if file.suffix == ".xz" else open)(file, "rt") as f:
+            rows = [json.loads(line) for line in f]
         head = rows[0]
         lines += [f"{head['cpu']}, {head['cpus']} CPUs, {head['memory_gib']} GiB, load {head['load']}; revision {head['revision']}, {head['started']}. "
-                  f"{head['seeds']} seeds, resolution {head['resolution']}. Seconds of a shared machine are no result.", ""]
+                  f"{head['seeds']} seeds, resolution {head['resolution']}.", ""]
         for graph in (r for r in rows if r["row"] == "graph"):
             lines += _table(graph, [r for r in rows if r.get("graph") == graph["name"]])
     return "\n".join(lines)
@@ -141,7 +146,7 @@ def _table(graph: dict, rows: list[dict]) -> list[str]:
     levels = graph.get("planted", {}).get("levels", [])
     known = any("known_groups" in r for r in rows)
     head = ["tool", "version", "iterations", "runs", "threads", "modularity, mean (min to max)", "communities", "under 10", "disconnected",
-            "conductance", "poorly connected", "seeds alike", "frustrated nodes", "seconds"]
+            "conductance", "poorly connected", "seeds alike", "frustrated nodes"]
     head += [f"like the {level}" for level in levels] + ["precision, recall of the known groups"] * known
     lines = [f"### {graph['name']}: {graph['family']}, {graph['nodes']:,} nodes, {graph['pairs']:,} pairs", ""]
     for level in levels:
@@ -159,7 +164,7 @@ def _table(graph: dict, rows: list[dict]) -> list[str]:
                  f"{tool['modularity_mean']:.4f} ({tool['modularity_min']:.4f} to {tool['modularity_max']:.4f})",
                  *(f"{median(k):,.0f}" for k in ("communities", "under_10", "disconnected")),
                  _number(median("conductance_median"), 3), _number(median("poorly_connected"), 3),
-                 _number(tool.get("element_centric"), 3), _number(tool.get("frustrated_nodes"), 3), f"{tool['seconds_median']:.2f}"]
+                 _number(tool.get("element_centric"), 3), _number(tool.get("frustrated_nodes"), 3)]
         cells += [_number(median("element_centric", lambda r: r[f"planted_{level}"]), 3) for level in levels]  # noqa: B023
         if known:
             cells.append(", ".join(_number(median(k, lambda r: r["known_groups"]), 3) for k in ("precision", "recall")))

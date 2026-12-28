@@ -10,11 +10,11 @@ It has two halves:
 | Where | Language | What |
 |---|---|---|
 | [`crates/everygraph-oracle`](../crates/everygraph-oracle) | Rust (`publish = false`) | generators, the corpus, the exchange form, the analytic graph, in-process references, comparators, invariant checkers, the `KernelUnderTest` trait and harness, the external-kernel protocol, a toy kernel with seeded bugs, golden-file checks, the `everygraph-oracle` command |
-| `oracle/` (this directory) | Python, managed by `uv` with a lock file | reference runners on NetworkX 3.7, python-igraph 1.0.0 and scipy 1.18.1 (`oracle-ref`), golden-file builder, semantics probe |
+| `oracle/` (this directory) | Python, managed by `uv` with a lock file | reference runners on NetworkX 3.7, python-igraph 1.0.0 and scipy 1.18.1 (`oracle-ref`), golden-file builder, semantics probe; the quality of the communities (its section below) |
 
 Python exists only here. No engine crate depends on it, and nothing in it is shipped.
-python-igraph is GPL-2.0-or-later: that is acceptable for a test tool that is never
-distributed, and it must never move into a shipped package.
+python-igraph is GPL-2.0-or-later and leidenalg GPL-3.0-or-later: that is acceptable for a
+test tool that is never distributed, and they must never move into a shipped package.
 
 ## How a kernel is checked
 
@@ -193,6 +193,77 @@ counts as `diag(A³)/2`. On the nightly tier's star with 2^16 leaves, `A @ A` ha
 entries: one worker reached 61.5 GB before it was stopped. The graph has only 65,536
 edges. Every product is now taken over the degree-ordered orientation, which is bounded
 by O(m^1.5).
+
+## The quality of the communities
+
+A partition has no right answer to compare with, so the oracle measures it instead:
+`oracle-ref quality` runs Everygraph's Leiden and the reference tools on the same graphs,
+and one routine measures every partition (#61). The comparison is recorded, never gated:
+a gap to a reference is a finding.
+
+```sh
+cargo build --release -p everygraph-cli -p everygraph-bench
+oracle/gve/build.sh oracle/.cache/gve            # GVE-Leiden, from its pinned source
+target/release/everygraph-bench fetch --data ROOT web-google
+cd oracle
+uv run oracle-ref quality run web-google karate --data-root ROOT --work WORK --out rows.jsonl
+uv run oracle-ref quality report rows.jsonl      # a Markdown table a graph
+uv run oracle-ref quality score WORK/web-google labels.csv   # one partition of any tool
+```
+
+**The same graph.** `quality/graphs.py` names the graphs, by family. Each source is
+written once as an edge list; Everygraph ingests that file, and Python reads it into the raw
+CSR (offsets, targets, weights) that every reference and every measure takes: self-loops
+dropped, direction ignored, a pair once. A pair counts 1, or on a weighted graph the sum of
+its weights. A run fails when the modularity that Everygraph prints is not the one measured
+on that CSR. `com-friendster` and `twitter-2010` are read from the raw CSR of
+`everygraph-bench export` instead. SNAP's known groups are downloaded into `oracle/.cache`,
+their SHA-256 pinned.
+
+**The tools** (`quality/tools.py`), each in its own process, with its own defaults:
+
+| Name | What runs | Iterations | Threads |
+|---|---|--:|---|
+| `everygraph`, `everygraph:3`, `everygraph-fast` | `everygraph run communities`: the default, the quality mode of ADR 0015, `--fast` | 1, 3, 1 | `--threads` |
+| `networkit-leiden`, `networkit-plm` | NetworKit 11.3 (MIT), `ParallelLeiden` and `PLM` (Louvain) | 3, none | `--threads` |
+| `igraph-leiden`, `igraph-multilevel` | python-igraph 1.0.0, `community_leiden` and `community_multilevel` (Louvain) | 2, none | 1 |
+| `leidenalg` | leidenalg 0.12.0, `RBConfigurationVertexPartition` | 2 | 1 |
+| `gve-leiden` | GVE-Leiden at `f741a40` (MIT), by `gve/leiden.cxx`: `f32` weights, no seed | none | `--threads` |
+| `igraph-optimal` | the exact optimum, by igraph's integer program; graphs of 40 nodes or fewer | none | 1 |
+
+`NAME:N` asks a tool for N iterations. Settings differ from tool to tool, so the table
+compares results, not times. The parallel references and `--fast` depend on the schedule: a
+seed does not repeat their partition.
+
+The exact optimum takes the place of Bayan (Aref et al. 2022): Bayan needs Gurobi, a
+commercial solver that without a licence stops at 44 nodes, and its own licence is GPL with
+the Commons Clause.
+
+**The measures** (`quality/measure.py`), each checked in `tests/test_quality.py` against
+scikit-learn, igraph, NetworkX, leidenalg or the definition:
+
+- of one partition: modularity at the resolution, the Constant Potts Model when asked,
+  the number of communities, of those not connected inside and of those under 10 nodes,
+  the median and the largest size, the median conductance, and the share of *poorly
+  connected* communities, whose minimum edge cut is at most log10 of their nodes;
+- over 7 seeds: the mean, minimum and maximum modularity; how alike the partitions are, by
+  the element-centric similarity, with the *frustrated* nodes, those whose mean similarity
+  is under one half, and NMI beside it; the share of the pairs of nodes, and of the
+  communities of 10 nodes or more, that a second seed keeps;
+- against SNAP's 5,000 best groups: the precision and the recall of the community that fits
+  each best. This is agreement with one kind of metadata, not accuracy;
+- on planted graphs, LFR and a nested block model over the mixing: the similarity with the
+  planted communities. A run refuses a graph whose planted communities are not connected.
+
+`NAME@random` is the graph with its nodes renumbered at random, and `NAME@ORDER` with the new
+places of the file `WORK/NAME/ORDER.u32`. Its rows say what of the partition of the first
+graph, at the same seed, is kept: a structure that moves with the ids or the seed is not one
+of the graph.
+
+**What runs where.** `run-quality.sh`, in the job `quality` of `oracle.yml` each night, runs
+the small graphs and the planted ones; the table is in the run's summary. The larger graphs
+of the table run on a workstation, under a memory limit. A result that a document cites is in
+`bench/results/quality/`.
 
 ## Exchange formats
 

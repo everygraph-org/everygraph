@@ -53,8 +53,6 @@ def measure(g: Csr, labels, resolution: float = 1.0, cpm: float | None = None, c
         same = labels[u] == labels[v]
         u, v, w = u[same], v[same], None if w is None else w[same]
         internal += np.bincount(labels[u], w, k)
-        proper = u != v
-        u, v = u[proper], v[proper]
         inner += np.bincount(u, minlength=g.n) + np.bincount(v, minlength=g.n)
         root = _join(root, u, v)
     sizes = np.bincount(labels, minlength=k)
@@ -75,7 +73,7 @@ def measure(g: Csr, labels, resolution: float = 1.0, cpm: float | None = None, c
         "size_p90": float(np.quantile(sizes, 0.9)) if k else 0.0,
         "size_largest": int(sizes.max(initial=0)),
         "conductance_median": float(np.median(cut[scored] / smaller[scored])) if scored.any() else None,
-        **_poorly_connected(g, labels, sizes, inner, parts > 1, cuts),
+        **_poorly_connected(g, labels, sizes, inner, cuts),
     }
     if cpm is not None:
         pairs = sizes * (sizes - 1) / 2
@@ -99,7 +97,7 @@ def _join(root: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
     return root
 
 
-def _poorly_connected(g: Csr, labels, sizes, inner, apart, cuts: int | None) -> dict:
+def _poorly_connected(g: Csr, labels, sizes, inner, cuts: int | None) -> dict:
     several = np.flatnonzero(sizes > 1)
     if cuts is not None and cuts < len(several):
         several = np.sort(np.random.default_rng(0).choice(several, cuts, replace=False))
@@ -108,8 +106,9 @@ def _poorly_connected(g: Csr, labels, sizes, inner, apart, cuts: int | None) -> 
     order = np.argsort(labels, kind="stable")
     starts = np.append(0, np.cumsum(sizes))
     bound = np.log10(np.maximum(sizes, 1))
-    # The edges of one node are a cut: the smallest degree settles most communities.
-    poor = apart | (np.minimum.reduceat(inner[order], starts[:-1]) <= bound)
+    # The edges of one node are a cut: the smallest degree (a loop only makes it larger)
+    # settles most communities.
+    poor = np.minimum.reduceat(inner[order], starts[:-1]) <= bound
     for c in several[~poor[several]]:
         nodes = order[starts[c] : starts[c + 1]]
         poor[c] = min_cut(len(nodes), *g.inside(nodes)) <= bound[c]

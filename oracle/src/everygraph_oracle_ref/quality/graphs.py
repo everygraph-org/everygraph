@@ -24,8 +24,6 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-import scipy.sparse as sp
-from scipy.sparse.csgraph import reverse_cuthill_mckee
 
 from .. import golden
 from .csr import Csr
@@ -195,17 +193,14 @@ def nested_sbm(mixing: float, tops: int = 10, leaves: int = 10, size: int = 100,
 
 def reordered(name: str, order: str):
     """The graph `name` with its nodes renumbered, and so stored in another order: `random`
-    (seed 1), or `rcm`, reverse Cuthill-McKee, an order that keeps neighbours near."""
+    (seed 1), or the order of the file WORK/NAME/ORDER.u32, the new place of each node."""
 
     def write(files: Files) -> dict:
         g = Csr.load(files.work / name)
         if order == "random":
-            old = np.random.default_rng(1).permutation(g.n)
+            new = np.random.default_rng(1).permutation(g.n)
         else:
-            matrix = sp.csr_array((np.ones(len(g.targets), dtype=np.int8), g.targets.astype(np.int32), g.offsets.astype(np.int32)), shape=(g.n, g.n))
-            old = reverse_cuthill_mckee(matrix, symmetric_mode=True)
-        new = np.empty(g.n, dtype=np.int64)
-        new[old] = np.arange(g.n)
+            new = np.fromfile(files.work / name / f"{order}.u32", dtype=np.uint32)
         u, v, w = g.all_pairs()
         _numbered(files, g.n, new[u], new[v], w)
         np.save(files.dir / "place.npy", new)
@@ -246,8 +241,8 @@ SOURCES = {
 
 def source(name: str) -> Source:
     base, _, order = name.partition("@")
-    if base not in SOURCES or order not in ("", "random", "rcm"):
-        raise SystemExit(f"no graph {name}: {', '.join(SOURCES)}, each also as NAME@random and NAME@rcm")
+    if base not in SOURCES:
+        raise SystemExit(f"no graph {base}: {', '.join(SOURCES)}; NAME@random is one renumbered")
     of = SOURCES[base]
     return Source(of.family, reordered(base, order), weighted=of.weighted) if order else of
 

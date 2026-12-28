@@ -23,6 +23,7 @@ def graphs():
     skew = (rng.integers(0, 60, 400) * rng.random(400)).astype(int), rng.integers(0, 64, 400)
     families = {
         "path": (12, np.arange(11), np.arange(1, 12)),
+        "winding": (200, *(lambda walk: (walk[:-1], walk[1:]))(rng.permutation(200))),
         "star": (30, np.zeros(29, int), np.arange(1, 30)),
         "grid": (100, *np.array(ig.Graph.Lattice([10, 10], circular=False).get_edgelist()).T),
         "random": (80, rng.integers(0, 78, 300), rng.integers(0, 78, 300)),
@@ -97,6 +98,15 @@ def test_a_partition_measures_as_igraph_networkx_and_leidenalg_say(monkeypatch, 
     assert got["conductance_median"] == (pytest.approx(np.median(conductance), abs=1e-12) if conductance else None)
 
 
+def test_a_community_at_the_bound_is_poorly_connected():
+    """A cut of 1 in 10 nodes is at log10 of them, in 9 nodes above it: on a path the ends
+    have one edge, in two cliques joined by one edge no node has."""
+    joined = [(a, b) for c in (0, 5) for a in range(c, c + 5) for b in range(c, a)] + [(4, 5)]
+    for edges, n, poor in [([(i, i + 1) for i in range(9)], 10, 1), ([(i, i + 1) for i in range(8)], 9, 0), (joined, 10, 1)]:
+        g = Csr.from_rows(n, *np.array(edges).T)
+        assert measure.measure(g, np.zeros(n))["poorly_connected"] == poor
+
+
 def element_centric(a, b):
     """The definition of Gates et al. 2019, equations 4 to 6, at their restart of 0.9."""
     def ranks(labels):
@@ -109,7 +119,7 @@ def element_centric(a, b):
 def test_two_partitions_compare_as_scikit_learn_and_the_definition_say():
     rng = np.random.default_rng(7)
     n = 120
-    several = [rng.integers(0, k, n) for k in (1, 2, 7, 40)] + [np.arange(n), np.arange(n) // 12, np.arange(n) // 12 + (np.arange(n) % 12 < 4) * 50]
+    several = [rng.integers(0, k, n) for k in (1, 2, 7, 40)] + [np.arange(n), np.arange(n) // 12, np.arange(n) // 12 + (np.arange(n) % 12 < 6) * 50, np.arange(n) // 10]
     for a in several:
         for b in several:
             got = measure.similarity(a, b)
@@ -131,10 +141,11 @@ def test_two_partitions_compare_as_scikit_learn_and_the_definition_say():
 
 
 def test_known_groups_take_the_community_that_fits_them_best():
-    labels = np.array([4, 4, 4, 4, 9, 9, 1, 1, 1, 1])
-    # {0, 1, 4}: community 4 shares 2 of its 4 nodes (F1 4/7), community 9 shares 1 of 2 (2/5).
-    got = measure.agreement(labels, [np.array([0, 1, 4]), np.array([6, 7, 8, 9])])
-    assert got == {"groups": 2, "precision": pytest.approx((2 / 4 + 1) / 2), "recall": pytest.approx((2 / 3 + 1) / 2)}
+    labels = np.array([4, 4, 4, 4, 9, 9, 1, 1, 1, 1, 7])
+    # {0, 1, 4, 10}: community 4 shares 2 of its 4 nodes (F1 4/8), community 9 shares 1 of 2
+    # (2/6), community 7 its one node (2/5).
+    got = measure.agreement(labels, [np.array([0, 1, 4, 10]), np.array([6, 7, 8, 9])])
+    assert got == {"groups": 2, "precision": pytest.approx((2 / 4 + 1) / 2), "recall": pytest.approx((2 / 4 + 1) / 2)}
 
 
 def test_the_numbers_do_not_depend_on_the_form_of_the_labels(tmp_path):
@@ -148,13 +159,15 @@ def test_the_numbers_do_not_depend_on_the_form_of_the_labels(tmp_path):
     np.save(tmp_path / "a.npy", labels)
     (tmp_path / "lines.txt").write_text("".join(f"{x}\n" for x in labels))
     (tmp_path / "pairs.txt").write_text("".join(f"{i} {labels[i]}\n" for i in shuffled))
-    ig.Graph(n=n).community_multilevel()
     want = measure.measure(g, labels)
     for file, by in [("a.parquet", names), ("a.csv", names), ("a.npy", names), ("lines.txt", names), ("pairs.txt", None)]:
         assert measure.measure(g, tools.read_labels(tmp_path / file, by)) == want, file
+    stranger = table[:1].with_columns(node=pl.lit("a stranger"))
     table[1:].write_csv(tmp_path / "short.csv")
-    table.with_columns(node=pl.lit(names[0])).write_csv(tmp_path / "twice.csv")
-    for file in ("short.csv", "twice.csv"):
+    pl.concat([table, stranger]).write_csv(tmp_path / "long.csv")
+    pl.concat([table[1:], stranger]).write_csv(tmp_path / "other.csv")
+    pl.concat([table[1:], table[1:2]]).write_csv(tmp_path / "twice.csv")
+    for file in ("short.csv", "long.csv", "other.csv", "twice.csv"):
         with pytest.raises(ValueError):
             tools.read_labels(tmp_path / file, names)
 

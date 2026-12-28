@@ -63,7 +63,7 @@ def read_labels(path: Path, names=None) -> np.ndarray:
         raise ValueError(f"{path}: {table.height} rows for {len(names)} nodes")
     wanted = pl.DataFrame({"node": names})
     found = wanted.join(table.with_columns(pl.col("node").cast(names.dtype)), on="node", how="left", maintain_order="left")
-    if found.height != len(names) or found["community"].null_count():
+    if found["community"].null_count():
         raise ValueError(f"{path}: not one row for each node of the graph")
     return found["community"].to_numpy()
 
@@ -108,16 +108,19 @@ def _timed(call):
 
 def _everygraph(fast: bool):
     def run(job: Job) -> Iterator[Made]:
+        # Without a weight column its default is the number of edges of a pair, which the
+        # graph that the references read does not hold: a pair there counts 1.
+        weighted = json.loads((job.graph / "meta.json").read_text())["weighted"]
         for seed in job.seeds:
             out = job.out / f"seed-{seed}.parquet"
             call = [job.everygraph, "run", "communities", job.graph / "graph.eg", "--seed", str(seed),
                     "--iterations", str(job.iterations), "--resolution", str(job.resolution),
                     "--threads", str(job.threads), "--out", out, "--overwrite", "--json"]
-            done = subprocess.run(call + ["--fast"] * fast, capture_output=True, text=True)
+            done = subprocess.run(call + ["--fast"] * fast + ["--no-weight"] * (not weighted), capture_output=True, text=True)
             if done.returncode:
                 raise SystemExit(f"everygraph: exit status {done.returncode}: {done.stdout}{done.stderr}")
-            said = json.loads(done.stdout)
-            yield Made(seed, read_labels(out, _names(job.graph)), said["meta"]["seconds"], {"reported_modularity": said["meta"]["modularity"]})
+            said = json.loads(done.stdout)["meta"]
+            yield Made(seed, read_labels(out, _names(job.graph)), said["run"]["wall_ns"] / 1e9, {"reported_modularity": said["modularity"]})
             out.unlink()
 
     return run
