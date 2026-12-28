@@ -50,9 +50,8 @@ run. `tools/status.py` shows which job is due.
   `sizes`; and, after a merge that changes the planner, memory accounting or a kernel,
   `matrix validation --shapes host --limit 32G --ops OP…` on the operations that it reaches.
   One queued job covers every merge before it starts.
-- **Mutants** run at the end of a milestone, and else when no other job waits. They cost
-  hours and find little that the seeded bugs of a review do not. No pull request waits for
-  them.
+- **Mutants** run at the end of a milestone, with the seeded bugs of `docs/close.md` step 8, and
+  else when no other job waits. They cost hours. No pull request waits for them.
 - **`fuzz`** only reproduces a find of `fuzz.yml`.
 
 A missed mutant or a broken guarantee fails its job and becomes a box that day.
