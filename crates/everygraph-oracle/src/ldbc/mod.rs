@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! LDBC Graphalytics as an oracle for large graphs (issue #177).
+//! LDBC Graphalytics as an oracle for large graphs.
 //!
 //! LDBC Graphalytics (specification v1.0.5, arXiv 2011.15028 v6) publishes graphs up to
 //! billions of edges together with the reference output of six deterministic algorithms.

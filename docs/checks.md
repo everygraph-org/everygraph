@@ -15,6 +15,7 @@ runner) and the scheduled runs. Nothing waits for it.
 |---|---|---|
 | Every push | `gate.sh fast` (the `pre-push` hook); the document checks on a commit that changes `docs/` (`pre-commit`) | Worktree |
 | The pull request leaves draft | `gate.sh changed`, once: the tests of the changed packages and of what depends on them, and the oracle's seeded half when the change reaches it | Worktree |
+| The same moment, when the change reaches `crates/` or `Cargo.lock` | `ci.yml` on the branch with `only=ready`: the three platforms and the 32-bit tests (`docs/WORKER.md` § 7) | GitHub |
 | Each tick, one batch | `gate.sh merge` in `tools/merge.sh`, with each half of the oracle that the batch reaches (`tools/changed_crates.py --oracle`), the canary when the compiler or `tools/lints.toml` changes, and the viewer's checks when what they read changes | Host |
 | After each merge | The document checks that read the issues: `docs/tools/check_adrs.py`, `check_drift.py` and `check_api_sketch.py`, each with `--github` | Host |
 | Daily | The oracle's seeded half; `sizes` after a merge of memory accounting, the planner or ingest | Host, queue |
@@ -25,8 +26,8 @@ runner) and the scheduled runs. Nothing waits for it.
 | A milestone's close | The steps of `docs/close.md` | Host |
 | A release | Every check on the tag; `matrix validation`; the double build (`reproducible.yml`); the wheels (`wheels.yml`). The workflow of the rest is not built yet (#105) | GitHub |
 
-A branch goes to GitHub only for what this host cannot run:
-`gh workflow run ci.yml --ref BRANCH`, with `-f only=GROUP` (`platforms`, `linux`,
+A branch goes to GitHub only for what no gate of this host runs before the merge:
+`gh workflow run ci.yml --ref BRANCH`, with `-f only=GROUP` (`ready`, `platforms`, `linux`,
 `sanitizers`, `no-oom`), and `-f platform=` and `-f packages=` for the platforms.
 
 ## The long-run queue and the host lock

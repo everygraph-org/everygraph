@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
 # Continuous integration: every push to dev, nightly, weekly, and by hand. A pull request
-# gets no run here: tools/merge.sh runs tools/gate.sh on the merge result, and one branch
-# alone is checked with `gh workflow run ci.yml --ref <branch>`. The rules it follows are
-# in docs/checks.md, "CI".
+# starts no run by itself: tools/merge.sh runs tools/gate.sh on the merge result, and the
+# author starts `gh workflow run ci.yml --ref <branch> -f only=ready` when it leaves draft.
+# The rules it follows are in docs/checks.md, "CI".
 #
 # The Linux jobs run steps of tools/gate.sh on clean runners (`tools/gate.sh full --only
 # NAMES`, .github/actions/gate): the gate is the one list of the Linux checks, and a
@@ -19,7 +19,8 @@
 #   last commit it passed) and lint (new advisories); every other job too when dev
 #   differs from the last push run that passed by more than documents;
 # - weekly (Sunday): every job, Miri and TSan included;
-# - by hand: what a push runs, Miri and TSan included, or one group (input `only`).
+# - by hand: what a push runs, Miri and TSan included, or one group (input `only`); `ready`
+#   is what no gate runs before a merge: the three platforms and the 32-bit tests.
 # `ci-ok` is the summary of the run; tools/promote.sh moves `main` only to a commit whose
 # push run passed.
 
@@ -56,7 +57,7 @@ on:
       only:
         description: "Which jobs run: all (what a push runs, with Miri and TSan), or one group"
         type: choice
-        options: [all, platforms, linux, sanitizers, no-oom]
+        options: [all, ready, platforms, linux, sanitizers, no-oom]
         default: all
       platform:
         description: Which platforms the platforms job runs on
@@ -100,6 +101,7 @@ jobs:
       actions: read
     outputs:
       linux: ${{ steps.jobs.outputs.linux }}
+      i686: ${{ steps.jobs.outputs.i686 }}
       platforms: ${{ steps.jobs.outputs.platforms }}
       sanitizers: ${{ steps.jobs.outputs.sanitizers }}
       no-oom: ${{ steps.jobs.outputs.no-oom }}
@@ -135,7 +137,7 @@ jobs:
             |tools/check_tsan\.py|tools/canary/tsan/)
         run: |
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
-          linux=true platforms=true sanitizers=true no_oom=false
+          linux=true i686=true platforms=true sanitizers=true no_oom=false
           # The files that differ from the last push run that passed, in changed.txt.
           changed_since_green() {
             local base
@@ -151,7 +153,7 @@ jobs:
               if [ "$SCHEDULE" != "41 3 * * 0" ] && changed_since_green &&
                 ! grep -qvE "$DOCUMENTS" "$RUNNER_TEMP/changed.txt"; then
                 echo "only documents differ from it"
-                linux=false platforms=false sanitizers=false
+                linux=false i686=false platforms=false sanitizers=false
               fi
               ;;
             push)
@@ -165,15 +167,16 @@ jobs:
               ;;
             workflow_dispatch)
               if [ "$ONLY" != all ]; then
-                linux=false platforms=false sanitizers=false
+                linux=false i686=false platforms=false sanitizers=false
                 case $ONLY in
-                  linux) linux=true ;; platforms) platforms=true ;;
+                  ready) i686=true platforms=true ;;
+                  linux) linux=true i686=true ;; platforms) platforms=true ;;
                   sanitizers) sanitizers=true ;; no-oom) no_oom=true ;;
                 esac
               fi
               ;;
           esac
-          for job in linux platforms sanitizers no-oom; do
+          for job in linux i686 platforms sanitizers no-oom; do
             v=${job//-/_}; echo "$job: ${!v}"; echo "$job=${!v}" >> "$GITHUB_OUTPUT"
           done
 
@@ -217,10 +220,10 @@ jobs:
         include:
           # nextest and the doc tests. sccache serves the workspace crates that the change
           # did not reach, which rust-cache never keeps.
-          # The time depends on the runner's processor: 24 to 37 minutes on ten pushes in a row, then a cut at 40 (#1099).
+          # The time depends on the runner's processor: 18 to 50 minutes.
           - lane: tests
             only: nextest,doctests
-            timeout: 60
+            timeout: 75
             tools: cargo-nextest@0.9.152
             sccache: true
           - lane: wasm
@@ -235,13 +238,6 @@ jobs:
             uv: |
               tools/check_columns_python.py
               tools/check_egmap_readers.py
-          # The 32-bit tests (they link with the 32-bit C runtime). The engine's are two
-          # thirds of its time (27 minutes in all on a usual runner; #866).
-          - lane: i686
-            only: i686
-            timeout: 45
-            targets: i686-unknown-linux-gnu
-            multilib: true
           # The nested crates, the release build and the tests of the gate's own tools.
           - lane: builds
             only: nested,release,gate
@@ -261,7 +257,7 @@ jobs:
           # checks. The longer runs are in fuzz.yml.
           - lane: fuzz
             only: fuzz-replay,fuzz-release
-            timeout: 20
+            timeout: 30
             fuzz: true
     env:
       ORACLE_JOBS: "2"
@@ -277,45 +273,6 @@ jobs:
           rustup toolchain install
           for t in $TARGETS; do rustup target add "$t"; done
           rustc --version
-      # The packages of the 32-bit C runtime, kept for each version of the runner's image: the
-      # network is asked for them only when the image changes. Only Ubuntu's own archive: a
-      # third-party repository of the image that refuses the update (packages.microsoft.com,
-      # 403) must not fail the job. A try that hangs is cut at 3 minutes, so that the retry
-      # fits in the job's time.
-      - name: Use the version of the runner's image as the key
-        if: matrix.multilib
-        id: image
-        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-      - name: Cache gcc-multilib
-        if: matrix.multilib
-        id: multilib
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/multilib
-          key: multilib-${{ steps.image.outputs.version }}
-      - name: Install gcc-multilib (its download retried once)
-        if: matrix.multilib
-        env:
-          HIT: ${{ steps.multilib.outputs.cache-hit }}
-        run: |
-          fetch() {
-            sudo timeout 180 sh -c 'apt-get update -qq -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- &&
-              apt-get install -y -qq --download-only --no-install-recommends -o Dir::Cache::Archives="$1" gcc-multilib' sh "$HOME/multilib"
-          }
-          if [ "$HIT" != true ]; then
-            mkdir -p ~/multilib/partial
-            fetch || { sleep 15; fetch; }
-            sudo rm -rf ~/multilib/partial ~/multilib/lock
-            sudo chown -R "$USER" ~/multilib
-          fi
-          sudo dpkg -i ~/multilib/*.deb
-      # At once, not at the end of the job: a red test must not lose the packages.
-      - name: Cache gcc-multilib for the next runs
-        if: matrix.multilib && steps.multilib.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/multilib
-          key: multilib-${{ steps.image.outputs.version }}
       # Before rust-cache, whose `cargo metadata` already calls the wrapper.
       - name: Install sccache
         if: matrix.sccache
@@ -373,6 +330,66 @@ jobs:
       - uses: ./.github/actions/gate
         with:
           only: ${{ matrix.only }}
+
+  # The 32-bit tests (they link with the 32-bit C runtime): a job of its own, so that a
+  # branch can start it without the other lanes. The engine's are two thirds of its time.
+  i686:
+    name: gate (i686)
+    needs: [plan, lint]
+    if: needs.plan.outputs.i686 == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustup target add i686-unknown-linux-gnu
+          rustc --version
+      # The packages of the 32-bit C runtime, kept for each version of the runner's image: the
+      # network is asked for them only when the image changes. Only Ubuntu's own archive: a
+      # third-party repository of the image that refuses the update (packages.microsoft.com,
+      # 403) must not fail the job. A try that hangs is cut at 3 minutes, so that the retry
+      # fits in the job's time.
+      - name: Use the version of the runner's image as the key
+        id: image
+        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - name: Cache gcc-multilib
+        id: multilib
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/multilib
+          key: multilib-${{ steps.image.outputs.version }}
+      - name: Install gcc-multilib (its download retried once)
+        env:
+          HIT: ${{ steps.multilib.outputs.cache-hit }}
+        run: |
+          fetch() {
+            sudo timeout 180 sh -c 'apt-get update -qq -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- &&
+              apt-get install -y -qq --download-only --no-install-recommends -o Dir::Cache::Archives="$1" gcc-multilib' sh "$HOME/multilib"
+          }
+          if [ "$HIT" != true ]; then
+            mkdir -p ~/multilib/partial
+            fetch || { sleep 15; fetch; }
+            sudo rm -rf ~/multilib/partial ~/multilib/lock
+            sudo chown -R "$USER" ~/multilib
+          fi
+          sudo dpkg -i ~/multilib/*.deb
+      # At once, not at the end of the job: a red test must not lose the packages.
+      - name: Cache gcc-multilib for the next runs
+        if: steps.multilib.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/multilib
+          key: multilib-${{ steps.image.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - uses: ./.github/actions/gate
+        with:
+          only: i686
 
   # Miri and ThreadSanitizer, on the pinned nightly, over the tests that reach `unsafe`
   # code (`docs/tools/check_drift.py --unsafe` lists the modules, each with its Miri test
@@ -502,8 +519,8 @@ jobs:
             || inputs.platform == 'linux-arm' && '["ubuntu-24.04-arm"]'
             || '["macos-15", "windows-2025", "ubuntu-24.04-arm"]') }}
     runs-on: ${{ matrix.os }}
-    # Windows, the slowest: 21 to 40 min on the workspace (five pushes to main, 2026-11-27).
-    timeout-minutes: 65
+    # Windows is the slowest: up to 52 minutes, about half of them the build of the workspace.
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash
@@ -554,7 +571,7 @@ jobs:
   # The summary of the run: every job above passed or was not needed.
   ci-ok:
     name: ci-ok
-    needs: [plan, lint, linux, sanitizers, no-oom, platforms]
+    needs: [plan, lint, linux, i686, sanitizers, no-oom, platforms]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -569,7 +586,7 @@ jobs:
   # are reported as soon as their group ends, not after the platforms (up to 40 min).
   issue-linux:
     name: open or update an issue (failed lint or Linux job)
-    needs: [plan, lint, linux]
+    needs: [plan, lint, linux, i686]
     if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

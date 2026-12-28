@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The benchmark harness (issue #4): declarative specs under `bench/specs/`, every run
+//! The benchmark harness: declarative specs under `bench/specs/`, every run
 //! under a hard memory limit in a cgroup of its own, official runs behind one lock and
 //! an idle gate, cold-cache runs on evicted private copies, one JSON row per repetition,
 //! and a report that never prints a number without its conditions.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The validation matrix (ADR 0030; issue #426): graph families × sizes × budgets ×
+//! The validation matrix (ADR 0030): graph families × sizes × budgets ×
 //! machine shapes × operations, the guarantees checked in every cell, and the regret,
 //! steps and gaps recorded.
 //!

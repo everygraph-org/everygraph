@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 """The container check: the independent Python reader reads what Rust wrote.
 
-tools/eg_container.py is written from docs/spec/eg-container.md alone (#28). This script
+tools/eg_container.py is written from docs/spec/eg-container.md alone. This script
 has `everygraph-io`'s example `container_sample` write a sample container (two
 commits: block 0 holds generation 1, block 1 generation 2), then makes files from it
 that exercise the reading rules of § 7, and for each requires the Python reader and the
