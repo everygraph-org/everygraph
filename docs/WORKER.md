@@ -66,10 +66,11 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
   `CARGO_BUILD_JOBS=6`: other agents compile too.
 - **The host has a public IP.** A server binds to `127.0.0.1` only.
 - No `sudo`.
-- **Remove by a literal path,** never through a variable (`rm -rf "$D"/…`), in a command of
-  its own and not from inside the directory: the session refuses the rest, with all that the
-  command holds, and only a person can approve it. Until then the lane stands still. Each
-  trial takes a new directory or file name, so that nothing is removed between two.
+- **Remove by a literal path,** with no `*` and no `cd` before it, never through a variable
+  (`rm -rf "$D"/…`), in a command of its own and not from inside the directory: the session
+  refuses the rest, with all that the command holds, and only a person can approve it. Until
+  then the lane stands still. Each trial takes a new directory or file name, so that nothing is
+  removed between two.
 - **Never kill by name or pattern** (`pkill`, `kill $(pgrep …)`): it kills other
   experiments and your own shell. Kill the PIDs you recorded. `llama`, `mongod`, `docker`
   and `tailscaled` are not ours.
@@ -159,7 +160,9 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
   - After the fix round, `fast` only, and `only=ready` again if it was red. A red merge
     gate comes back to you with its log.
 - **No agent waits for a run of more than 10 minutes,** or for a hosted one. It goes to
-  the long-run queue (`docs/checks.md`); name the job and hand back.
+  the long-run queue (`docs/checks.md`); name the job and hand back. The exception is
+  `tools/gate.sh changed`: it runs in the background, from your worktree (§ 4), because a run
+  in the queue has other time limits and leaves no mark for the merge.
 - **Hand over when the work leaves its scope:** it needs another crate or lock, the
   issue's design does not hold, or a box is a lane of its own. Push, and report what is
   done and what is left.
