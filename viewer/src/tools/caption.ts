@@ -2,12 +2,12 @@
 // The one line under the map.
 
 import type { Selected, Shown, Tool } from "../core/map.ts";
-import { CAPTION, percent, unitOf, writtenAmount } from "../words.ts";
+import { CAPTION, linkCount, LINKS, percent, unitOf, writtenAmount } from "../words.ts";
 
 type Amount = number | bigint;
 const isOne = (amount: Amount, { kind }: { readonly kind: string }): boolean => kind !== "sum" && amount === 1n;
 const withUnit = (amount: Amount, measure: Selected["measure"]): string =>
-  `${writtenAmount(amount, measure.scale)} ${isOne(amount, measure) ? "link" : unitOf(measure)}`;
+  `${writtenAmount(amount, measure.scale)} ${isOne(amount, measure) ? unitOf(measure).slice(0, -1) : unitOf(measure)}`;
 
 /** What the lines show: how many pairs and how much of the measure, how much not, and how much is in what is closed. */
 export function saidOf({ measure, isSigned, isFar, pairs, lines, dashes, drawn, leftOut, inside }: NonNullable<Shown["sums"]>): string[] {
@@ -36,7 +36,8 @@ export function saidOfSelected({ called, entity, isHere, total, unlisted, dashes
   if (dashes > 0) said.push(CAPTION.dashes(dashes));
   if (markers !== undefined && markers.length > 0) said.push(CAPTION.markers(markers.length, written(marked)));
   if (markers !== undefined && Number(rest) !== 0) said.push(CAPTION.listed(written(rest)));
-  if (Number(unlisted) !== 0) said.push(CAPTION.unlisted(written(unlisted)));
+  // Links can come to 0 together.
+  if (unlisted.links > 0n) said.push(CAPTION.unlisted(Number(unlisted.amount) === 0 ? LINKS(unlisted.links) : written(unlisted.amount)));
   return said;
 }
 
@@ -74,7 +75,7 @@ export const caption: Tool = (map, place) => {
       ...(degree === null ? [] : [CAPTION.tooMany(degree)]),
       ...(failure !== undefined ? [CAPTION.failed] : isSettled ? [] : [CAPTION.loading]),
       // The bar has these too, so they are the first that are cut.
-      CAPTION.nodes(nodes), CAPTION.links(edges),
+      CAPTION.nodes(nodes), CAPTION.links(linkCount(edges)),
     ];
     const text = parts.join(" · ");
     if (place.textContent === text) return;

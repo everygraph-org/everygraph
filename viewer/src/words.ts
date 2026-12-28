@@ -32,6 +32,11 @@ export function writtenAmount(amount: number | bigint, scale = 0): string {
   const at = digits.length - Math.max(scale, 0);
   return `${sign}${written(BigInt(digits.slice(0, at)))}${scale > 0 ? `.${digits.slice(at)}` : ""}`;
 }
+/** Letters that are read from the right to the left, and characters that turn the text around them. */
+const TURNS = /[\x1c-\x1e\x85\u0590-\u08ff\u200e\u200f\u2028-\u202e\u2066-\u2069\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
+/** A name of a file beside other words: it changes the order of its own characters alone. */
+export const isolated = (name: string): string =>
+  (TURNS.test(name) ? `\u2068${name.replace(/[\x1c-\x1e\x85\u2028-\u202e\u2066-\u2069]/g, "")}\u2069` : name);
 /** A name of at most 24 characters (docs/spec/egmap.md § 3.4). */
 export function short(name: string): string {
   const letters = [...name];
@@ -40,18 +45,24 @@ export function short(name: string): string {
   return `${letters.slice(0, 6).join("")}…${letters.slice(-4).join("")}`;
 }
 
-type Amount = number | bigint;
+declare const ofLinks: unique symbol;
+/**
+ * How many links: the pairs of nodes that are joined, each once however often it is in the data. It has a
+ * type of its own, so that no amount of a measure is said to be links.
+ */
+export type LinkCount = bigint & { readonly [ofLinks]: true };
+export const linkCount = (n: number | bigint): LinkCount => BigInt(n) as LinkCount;
 const COUNT = (n: number | bigint, one: string, many: string): string => `${written(n)} ${Number(n) === 1 ? one : many}`;
 
 /** Many small groups that one circle stands for. */
 export const SMALL = (n: number): string => COUNT(n, "small group", "small groups");
 /** What a circle says above the number of its nodes, the first that has room; and one whose name says nothing, in its place. */
 export const SMALL_FORMS = (n: number): string[] => [SMALL(n), COUNT(n, "group", "groups")];
-export const LINKS = (n: number | bigint): string => COUNT(n, "link", "links");
+export const LINKS = (n: LinkCount): string => COUNT(n, "link", "links");
 export const NODES = (n: number | bigint): string => COUNT(n, "node", "nodes");
 /** What stands for it in a list, at the border and on the way to it. */
-export function nameOf({ kind, id, name, groups, nodes }: Called): string {
-  if (name !== null) return name;
+export function nameOf({ kind, id, name, groups, nodes }: Called, isShort = false): string {
+  if (name !== null) return isolated(isShort ? short(name) : name);
   return kind === "node" ? `node ${id}` : kind === "small" ? SMALL(groups) : kind === "ungrouped" ? "Nodes in no group" : `Group of ${NODES(nodes)}`;
 }
 /** Whether a name is a number or a hash, which alone reads as a node or as an amount. */
@@ -59,14 +70,14 @@ const isIdentifier = (name: string): boolean => /^\d+$|^(0x)?[0-9a-f]{16,}$/i.te
 /** What it is called where nothing beside it says that it is a group; a name of at most 24 characters if `isShort`. */
 export function titleOf(called: Called, isShort = false): string {
   const { kind, name, isGiven } = called;
-  const shown = name !== null && isShort ? short(name) : nameOf(called);
+  const shown = nameOf(called, isShort);
   return kind === "group" && name !== null && isIdentifier(name) ? `Group ${isGiven ? "" : "of "}${shown}` : shown;
 }
 /** The same inside a sentence. */
 export function said(called: Called): string {
   const { kind, name, isGiven, nodes } = called;
   if (name === null) return kind === "group" ? `a group of ${NODES(nodes)}` : kind === "ungrouped" ? "the nodes in no group" : nameOf(called);
-  return kind !== "group" ? name : isGiven ? `the group ${name}` : `the group of ${name}`;
+  return kind !== "group" ? nameOf(called) : `the group ${isGiven ? "" : "of "}${nameOf(called)}`;
 }
 
 /** The part that one amount is of two, neither of them negative: whole only where nothing is missing. */
@@ -87,7 +98,7 @@ export const CAPTION = {
   pairs: (lines: number, pairs: number): string => `${written(lines)} of ${written(pairs)} connected pair${pairs === 1 ? "" : "s"} drawn`,
   /** In the place of a part, where the whole map is too small for any line. */
   far: "zoom in to see them",
-  /** What the lines have of what joins the things in view; the unit is that of the main measure. */
+  /** What the lines have of what joins the things in view. */
   share: (part: string, unit: string): string => `${part} of the ${unit} between what is shown`,
   leftOut: (amount: string): string => `${amount} left out`,
   inside: (amount: string): string => `${amount} inside closed groups`,
@@ -108,17 +119,18 @@ export const CAPTION = {
   failed: "a part of the map could not be loaded",
 };
 
-/** The unit of a measure: a sum has the name of its column. */
-export const unitOf = ({ kind, column = "" }: { readonly kind: string; readonly column?: string }): string => (kind === "sum" ? short(column) : "links");
-
-/** Of an amount of the main measure: a sum is that of a column, and anything else is links. */
-const BY = (column: string | null): string => (column === null ? "" : `, by ${short(column)}`);
+type Kind = { readonly kind: string; readonly column?: string };
+/** The unit of a measure: a sum has the name of its column, and a link that the data has several times has so many events. */
+export const unitOf = ({ kind, column = "" }: Kind): string => (kind === "sum" ? isolated(short(column)) : kind === "events" ? "events" : "links");
+/** What an amount is counted by, where that is not the links. */
+export const columnOf = (measure: Kind): string | null => (measure.kind === "pairs" ? null : unitOf(measure));
+const BY = (column: string | null): string => (column === null ? "" : `, by ${column}`);
 export const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** What the bar above the map says. */
 export const BAR = {
   noName: "Map without a name",
-  counts: (nodes: number, links: bigint): string => `${NODES(nodes)} · ${LINKS(links)}`,
+  counts: (nodes: number, links: LinkCount): string => `${NODES(nodes)} · ${LINKS(links)}`,
   way: "Where you are",
   whole: "Whole map",
   /** In the place of the steps for which there is no room. */
@@ -139,6 +151,7 @@ export const PANEL = {
   groups: (n: number): string => (n === 0 ? "No groups" : COUNT(n, "group", "groups")),
   largest: "Largest groups",
   nodes: "nodes",
+  links: "links",
   named: "A group has the name of its main node.",
   /** Also how many the one circle has that no row is for. */
   listed: (n: number, all: number, small: number): string =>
@@ -148,7 +161,8 @@ export const PANEL = {
   small: "In the circle of small groups",
   ungrouped: "Among the nodes in no group",
   between: (isAll: boolean): string => (isAll ? "Between them" : "Between what is drawn"),
-  pairs: (isSum: boolean): string => `Most ${isSum ? "" : "links "}between two groups`,
+  pairs: (column: string | null): string => `Most ${column === null ? "links " : ""}between two groups`,
+  events: "A link that is in the data several times has so many events.",
   both: (a: Called | undefined, b: Called | undefined): string => {
     if (a?.kind === "group" && b?.kind === "group" && a.name === null && b.name === null) return `Groups of ${written(a.nodes)} and ${NODES(b.nodes)}`;
     return [a, b].map((one) => (one === undefined ? "…" : nameOf(one))).join(" and ");
@@ -170,9 +184,9 @@ export const PANEL = {
   strongest: "Joined most to",
   /** Beside a name in a list of things of two kinds. */
   tag: (isNode: boolean): string => (isNode ? "node" : "group"),
-  /** The unit is that of the main measure, or where a part of that says nothing, the links. */
   shown: (n: number, all: number, part: string, unit: string): string => `Showing ${written(n)} of ${written(all)} · ${part} of the ${unit}`,
-  unlisted: (amount: string): string => `${amount} more are not listed: they lead to single nodes, or are too many to read here`,
+  unlisted: (amount: string, isOne: boolean): string =>
+    `${amount} more ${isOne ? "is not listed: it leads to a single node" : "are not listed: they lead to single nodes, or are too many to read here"}`,
 };
 
 /** What a whole graph is, as far as a sentence needs it. */
@@ -183,22 +197,22 @@ export interface WholeSaid {
   readonly small: number;
   /** Whether one group has every node. */
   readonly isOne: boolean;
-  /** How much of the links is inside the groups that are drawn one by one, and how much is not; null when the file says nothing of them. */
-  readonly links: { readonly inside: Amount; readonly rest: Amount } | null;
-  /** The column of a measure that is a sum. */
+  /** Null when the file says nothing of them. */
+  readonly links: LinkCount | null;
+  /** The part of them that is inside the groups that are drawn one by one, and what that is counted by if not by the links. */
+  readonly inside: string;
   readonly column: string | null;
 }
 
 /** The first sentence of the panel. It says the number, and not what it means. */
-export function ofWhole({ nodes, groups, small, isOne, links, column }: WholeSaid): string {
+export function ofWhole({ nodes, groups, small, isOne, links, inside, column }: WholeSaid): string {
   if (nodes === 0) return NO_NODES;
   if (links === null) return "A summary: it has the groups, and no single node or link.";
-  const [inside, rest] = [Number(links.inside), Number(links.rest)];
   if (groups === 0) return "This graph has nodes, and none of them is in a group.";
-  if (isOne) return `All its nodes are in one group.${inside === 0 ? " It has no links." : ""}`;
-  if (inside + rest === 0) return "It has no links, so nothing joins the groups.";
+  if (isOne) return `All its nodes are in one group.${links === 0n ? " It has no links." : ""}`;
+  if (links === 0n) return "It has no links, so nothing joins the groups.";
   if (groups === small) return "All its groups are small, and one circle stands for them.";
-  return `${capital(percent(links.inside, links.rest))} of the links stay inside ${small === 0 ? "a group" : "the groups that are drawn one by one"}${BY(column)}.`;
+  return `${capital(inside)} of the links stay inside ${small === 0 ? "a group" : "the groups that are drawn one by one"}${BY(column)}.`;
 }
 
 /** What a group or a node is joined to most. */
@@ -224,7 +238,7 @@ export function ofGroup({ kind, name, nodes }: Called, all: number, most: MostSa
 /** `home` is what the node is in, undefined while that is not known, and `isMain` whether that has its name from it. */
 export function ofNode(home: Called | null | undefined, isMain: boolean, most: MostSaid | null | undefined): string {
   return [
-    ...(home == null ? [] : [isMain ? `The main node of its group, which has ${NODES(home.nodes)}.` : home.kind === "small" ? `In one of ${SMALL(home.groups)}.` : home.kind === "ungrouped" ? "In no group." : `In ${said(home)}.`]),
+    ...(home == null ? [] : [home.nodes === 1 ? "In a group of its own." : isMain ? `The main node of its group, which has ${NODES(home.nodes)}.` : home.kind === "small" ? (home.groups === 1 ? "In a small group." : `In one of ${SMALL(home.groups)}.`) : home.kind === "ungrouped" ? "In no group." : `In ${said(home)}.`]),
     ...(most === undefined ? [] : [most === null ? "No other node is joined to it." : MOST(most, "its links")]),
   ].join(" ");
 }

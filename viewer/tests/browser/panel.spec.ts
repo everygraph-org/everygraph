@@ -6,15 +6,15 @@ import axe from "axe-core";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Camera, Entity } from "../../src/view/view.ts";
 import { BAR, PANEL, percent, written } from "../../src/words.ts";
-import { graphFile } from "../graph-file.ts";
+import { graphFile, type Names } from "../graph-file.ts";
 import { answerRange, type Server } from "../server.ts";
 import { counted, dumpOf } from "../unit/expected.ts";
 import type { Graph } from "../unit/graph.ts";
 import { atRest, drawn, moved } from "./map.ts";
 import { test } from "./page.ts";
 
-const serves = async (server: Server, graph: Graph): Promise<void> => {
-  const map = await graphFile(graph);
+const serves = async (server: Server, graph: Graph, names?: Names): Promise<void> => {
+  const map = await graphFile(graph, undefined, names);
   server.answer = (request, response) => answerRange(request, response, map);
 };
 const open = { hasOwnLines: true, hasPanel: true, width: 1440, height: 900 } as const;
@@ -99,9 +99,9 @@ test("what is inside the groups, in the circle of the small ones and between add
 test("each row of the first view goes to its group or its two groups, and each list says how much of it is there", async ({ viewer, server }) => {
   await serves(server, TOWN);
   await drawn(viewer, server, "meeting", open);
-  const [groups, pairs] = [section(viewer, PANEL.largest), section(viewer, PANEL.pairs(false))];
+  const [groups, pairs] = [section(viewer, PANEL.largest), section(viewer, PANEL.pairs(null))];
   await expect(groups.locator(".shown")).toContainText("Showing 6 of 12, and 5 small ones");
-  await expect(pairs.locator(".shown")).toContainText("Showing 10 of 13 joined pairs.");
+  await expect(pairs.locator(".shown")).toContainText("Showing 10 of 12 joined pairs.");
   const overview = await viewer.evaluate(() => window.map.overview!);
   for (const [i, { name, at }] of overview.groups.slice(0, 6).entries()) {
     await groups.locator(".row").nth(i).click();
@@ -116,7 +116,7 @@ test("each row of the first view goes to its group or its two groups, and each l
   expect(amounts).toEqual(amounts.toSorted((a, b) => b - a));
   const bars = await pairs.locator(".bar i").evaluateAll((all) => all.map((bar) => parseFloat((bar as HTMLElement).style.width)));
   for (const [i, bar] of bars.entries()) expect(bar).toBeCloseTo(100 * amounts[i]! / amounts[0]!, 0);
-  for (const [i, { ends: [a, b] }] of overview.strongest.entries()) {
+  for (const [i, { ends: [a, b] }] of overview.links!.strongest.entries()) {
     await pairs.locator(".row").nth(i).click();
     await atRest(viewer);
     expect(await selection(viewer)).toEqual(a.name);
@@ -227,23 +227,25 @@ test("the sentences are right for a graph with directions, without them, with a 
   const whole = viewer.locator(".panel .said");
   // The main measure of `full` and `directed` is a sum with amounts below 0, of which a part says nothing: that is of the links.
   for (const name of ["directed-pairs", "grouped", "meeting", "full", "directed"]) {
+    // Many links of `grouped` are in the data several times.
+    const by = name === "grouped" ? ", by events" : "";
     const { held: [inside, all], groups, strongest } = maps.get(`${name}.egmap`)!.overview;
     await drawn(viewer, server, name, open);
-    await expect(whole, name).toHaveText(`${part(inside, all)} of the links stay inside a group.`);
+    await expect(whole, name).toHaveText(`${part(inside, all)} of the links stay inside a group${by}.`);
     const nodes = await viewer.evaluate(() => window.map.source.about.nodes);
     for (const [i, [group, size]] of groups.entries()) {
       await select(viewer, { kind: "region", id: Number(group.split(" ")[1]) });
       const [most, out, ends] = strongest[i]!;
       const said = await whole.innerText();
-      expect(said, `${name}: ${group}`).toMatch(/^[\d,]+ nodes, \d+ % of the graph\. Most joined to the group .+: .+ of its links to the outside( each)?\.$/);
+      expect(said, `${name}: ${group}`).toMatch(/^[\d,]+ nodes, \d+ % of the graph\. Most joined to the group .+: .+ of its links to the outside( each)?(, by events)?\.$/);
       expect(said).toContain(`${size} nodes, ${part(size, nodes)} of the graph`);
-      expect(said, `${name}: ${group}`).toContain(`: ${part(most, out)} of its links to the outside${ends > 1 ? " each" : ""}.`);
+      expect(said, `${name}: ${group}`).toContain(`: ${part(most, out)} of its links to the outside${ends > 1 ? " each" : ""}${by}.`);
     }
   }
   for (const [name, title, said] of [
     ["no-edge", "1 group", "All its nodes are in one group. It has no links."], ["one-node", "1 group", "All its nodes are in one group. It has no links."],
     ["two-nodes", "1 group", "All its nodes are in one group."], ["empty", "0 nodes", "This graph has no nodes."],
-    ["summary", "47 nodes", "A summary: it has the groups, and no single node or link."],
+    ["summary", "3 groups", "A summary: it has the groups, and no single node or link."],
   ] as const) {
     await drawn(viewer, server, name, open);
     await expect(viewer.locator(".panel h2"), name).toHaveText(title);
@@ -265,6 +267,350 @@ test("the sentences are right for a graph with directions, without them, with a 
   await expect(whole).toHaveText(/^The main node of its group, which has 4 nodes\. Most joined to /);
   await select(viewer, { kind: "node", id: 51 });
   await expect(whole).toHaveText("In one of 5 small groups. Most joined to 50: 100 % of its links.");
+});
+
+/** Groups in a row, of so many nodes each, with no main node: each is called by its size alone. */
+const row = (sizes: readonly number[], links: Graph["links"], more: Partial<Graph> = {}): Graph => {
+  const from = (i: number): number => sizes.slice(0, i).reduce((sum, n) => sum + n, 0);
+  const at = (i: number): number => (i + 0.5) / sizes.length;
+  const r = Math.min(0.45 / sizes.length, 0.3);
+  return {
+    nodes: from(sizes.length), maxZoom: 6, links,
+    regions: sizes.map((n, i) => ({ parent: 0, x: at(i), y: 0.5, r, from: from(i), to: from(i) + n, mains: [] })),
+    place(node) {
+      const i = sizes.findIndex((n, i) => node < from(i) + n);
+      return [at(i) + 0.5 * r * Math.cos(node), 0.5 + 0.5 * r * Math.sin(node)];
+    },
+    ...more,
+  };
+};
+const saidIn = (viewer: Page): Locator => viewer.locator(".panel .said");
+/** The numbers of a section, each with its name and its part. */
+const statsIn = async (viewer: Page, title: string): Promise<string[]> =>
+  (await section(viewer, title).locator(".stat").all()).reduce<Promise<string[]>>(async (all, stat) =>
+    [...await all, (await stat.locator("> :not(.bar)").allInnerTexts()).join(" | ")], Promise.resolve([]));
+
+test("a step and a row go to the group that they are of, also after another one of the same name", async ({ viewer, server }) => {
+  const graph = row([5, 5, 5, 5], [[0, 5], [5, 10], [10, 15]]);
+  await serves(server, graph);
+  await drawn(viewer, server, "meeting", open);
+  const steps = viewer.locator(".top .way li");
+  for (const i of [0, 1, 2]) {
+    await section(viewer, PANEL.largest).locator(".row").nth(i).click();
+    await atRest(viewer);
+    await expect(steps).toHaveText([BAR.whole, "Group of 5 nodes"]);
+    await steps.nth(1).locator("button").click();
+    await atRest(viewer);
+    await isFitted(viewer, [graph.regions[i]!]);
+    await viewer.locator(".panel .clear").click();
+    await atRest(viewer);
+  }
+});
+
+test("a row goes to the group that it stands for now, also where only that has changed", async ({ viewer, server }) => {
+  await serves(server, NEST);
+  await drawn(viewer, server, "meeting", open);
+  await select(viewer, { kind: "node", id: 55 });
+  await select(viewer, { kind: "node", id: 50 });
+  const list = section(viewer, PANEL.strongest);
+  const ends = (): Promise<Entity[]> => viewer.evaluate(() => window.map.shown.selected!.ends.map(({ name }) => name));
+  // From near, the group that node 0 is in is open, and the one in it has the same main node. Both names are at hand, so no row says between the two that its name is on its way.
+  await viewer.evaluate((count) => {
+    const ask = (): void => { for (let id = 1; id <= count; id++) window.map.called({ kind: "region", id }); };
+    window.map.on(ask);
+    ask();
+  }, NEST.regions.length);
+  await atRest(viewer);
+  const [before, saidBefore] = [await ends(), await list.locator(".row").allInnerTexts()];
+  await moved(viewer, { x: 0.5, y: 0.5, zoom: 3 });
+  const now = await ends();
+  expect(now).not.toEqual(before);
+  expect(await list.locator(".row").allInnerTexts()).toEqual(saidBefore);
+  await list.locator(".row").nth(now.findIndex(({ kind }) => kind === "region")).click();
+  expect(await selection(viewer)).toEqual(now.find(({ kind }) => kind === "region"));
+});
+
+test("links that come to 0 together are links, listed or not, and what no list has may be the most", async ({ viewer, server }) => {
+  // The innermost of three groups: what joins it to a node of the outermost one no list has.
+  const graph = (links: Graph["links"], more: Partial<Graph> = {}): Graph => ({
+    nodes: 8, maxZoom: 6, hasAmounts: true, links, place: (node) => [node < 6 ? 0.3 + 0.05 * node : 0.27 + 0.1 * node - 0.06 * (node - 6), 0.5],
+    regions: [{ parent: 0, x: 0.45, y: 0.5, r: 0.3, from: 0, to: 6 }, { parent: 0, x: 0.9, y: 0.5, r: 0.09, from: 6, to: 8 }, { parent: 1, x: 0.38, y: 0.5, r: 0.12, from: 0, to: 4 }, { parent: 3, x: 0.325, y: 0.5, r: 0.04, from: 0, to: 2 }],
+    ...more,
+  });
+  const shown = section(viewer, PANEL.strongest).locator(".shown");
+  const look = async (links: Graph["links"], more?: Partial<Graph>): Promise<void> => {
+    await serves(server, graph(links, more));
+    await drawn(viewer, server, "meeting", open);
+    await select(viewer, { kind: "region", id: 4 });
+  };
+  await look([[0, 1, 1], [0, 4, 3.5], [1, 5, -3.5]]);
+  await expect(saidIn(viewer)).toHaveText("2 nodes, 25 % of the graph.");
+  await expect(shown).toHaveText("2 more are not listed: they lead to single nodes, or are too many to read here");
+  await expect(viewer.locator(".caption")).toContainText("2 links not listed");
+  await look([[0, 1, 1], [0, 4, 3.5], [1, 5, -3.5], [0, 2, 1]]);
+  await expect(saidIn(viewer)).toHaveText("2 nodes, 25 % of the graph.");
+  await expect(shown).toHaveText(/^Showing 1 of 1 · 33 % of the links\. 2 more are not listed/);
+  // The same without an amount below 0: more is not listed than joins it to node 2.
+  await look([[0, 1, 1], [0, 4, 3.5], [0, 2, 1]]);
+  await expect(saidIn(viewer)).toHaveText("2 nodes, 25 % of the graph.");
+  await look([[0, 1, 1], [0, 4, 1], [0, 2, 3]]);
+  await expect(saidIn(viewer)).toHaveText("2 nodes, 25 % of the graph. Most joined to 2: 75 % of its links to the outside, by value.");
+  // One link is one.
+  await look([[0, 1], [0, 4], [0, 2]], { hasAmounts: false });
+  await expect(shown).toHaveText("Showing 1 of 1 · 50 % of the links. 1 more is not listed: it leads to a single node");
+  // Two amounts that a binary64 does not tell apart are two.
+  await look([[0, 2, 2n ** 60n], [0, 3, 2n ** 60n + 1n]]);
+  await expect(saidIn(viewer)).toHaveText("2 nodes, 25 % of the graph. Most joined to 3: 50 % of its links to the outside, by value.");
+});
+
+test("a sum of 0 is no graph without links, and no share is made of what may be below 0", async ({ viewer, server }) => {
+  const parts = (): Promise<string[]> => statsIn(viewer, PANEL.holding);
+  const none = [[0, 1, 0n], [2, 3, 0n], [1, 2, 0n], [0, 3, 0n]] as const;
+  await serves(server, row([2, 2], none, { hasAmounts: true }));
+  await drawn(viewer, server, "meeting", open);
+  await expect(viewer.locator(".top .title span")).toHaveText("4 nodes · 4 links");
+  await expect(saidIn(viewer)).toHaveText("50 % of the links stay inside a group.");
+  expect(await parts()).toEqual(["Inside the groups | 2 | 50 %", "Between them | 2 | 50 %"]);
+  await select(viewer, { kind: "node", id: 0 });
+  await expect(saidIn(viewer)).toHaveText(/Most joined to .+: 50 % of its links/);
+  await serves(server, row([4], none, { hasAmounts: true }));
+  await drawn(viewer, server, "meeting", open);
+  await expect(saidIn(viewer)).toHaveText("All its nodes are in one group.");
+  // A loop, of which no extent of the file says that it is below 0: with the second one no part is below 0 itself.
+  for (const loop of [-20, -3]) {
+    await serves(server, row([2, 2, 1], [[0, 1, 5.5], [2, 3, 2], [1, 2, 1], [3, 4, 1], [0, 0, loop]], { hasAmounts: true }));
+    await drawn(viewer, server, "meeting", open);
+    await expect(saidIn(viewer), `${loop}`).toHaveText("60 % of the links stay inside a group.");
+    expect(await parts(), `${loop}`).toEqual(["Inside the groups | 3 | 60 %", "Between them | 2 | 40 %"]);
+  }
+});
+
+test("a share stands beside the amount that it is of, and the links are those of the bar", async ({ viewer, server }) => {
+  const maps = await counted();
+  for (const name of ["full", "directed", "directed-pairs", "grouped", "folded"]) {
+    const { links, inside, between } = maps.get(`${name}.egmap`)!.overview;
+    await drawn(viewer, server, name, open);
+    const holding = section(viewer, PANEL.holding);
+    // Of `grouped` the main measure counts how often each link is in the data: that has a word of its own.
+    const isOfEvents = name === "grouped";
+    await expect(holding.locator("h3 span"), name).toHaveText(isOfEvents ? "events" : "links");
+    await expect(holding.locator(".shown"), name).toHaveCount(isOfEvents ? 1 : 0);
+    const stats = (await statsIn(viewer, PANEL.holding)).map((stat) => stat.split(" | "));
+    const amounts = stats.map(([, amount]) => Number(amount!.replaceAll(",", "")));
+    const all = amounts.reduce((sum, n) => sum + n);
+    for (const [i, [, , share]] of stats.entries()) expect(share, name).toBe(part(amounts[i]!, all));
+    if (isOfEvents) expect([amounts[0], amounts.at(-1)]).toEqual([Number(inside), Number(between)]);
+    else expect(amounts, name).toEqual(links.filter((n, i) => i === 0 || i === 3 || n > 0));
+    await expect(viewer.locator(".top .title span"), name).toContainText(` ${written(await viewer.evaluate(() => window.map.source.about.edges))} links`);
+    if (isOfEvents) await expect(viewer.locator(".caption")).toContainText(/ events are inside closed groups · .* · 261 links$/);
+  }
+});
+
+test("the amounts of a column have its name and its decimals, and the nodes in no group have a part of their own", async ({ viewer, server }) => {
+  const links = [[0, 1, 1250n], [2, 3, 250n], [1, 2, 500n], [4, 5, 500n]] as const;
+  const graph = row([2, 2, 2], links, { hasAmounts: true, scale: 2 });
+  await serves(server, graph);
+  await drawn(viewer, server, "meeting", open);
+  await expect(saidIn(viewer)).toHaveText("80 % of the links stay inside a group, by value.");
+  const pairs = section(viewer, PANEL.pairs("value"));
+  await expect(pairs.locator(".amount")).toHaveText(["5.00"]);
+  await expect(pairs.locator("h3 span")).toHaveText("value");
+  await serves(server, { ...graph, regions: graph.regions.map((region, i) => (i === 2 ? { ...region, kind: 7 } : region)) });
+  await drawn(viewer, server, "meeting", open);
+  await expect(saidIn(viewer)).toHaveText("60 % of the links stay inside a group, by value.");
+  expect(await statsIn(viewer, PANEL.holding)).toEqual(["Inside the groups | 15.00 | 60 %", "Among the nodes in no group | 5.00 | 20 %", "Between what is drawn | 5.00 | 20 %"]);
+});
+
+test("the main node of a group is its first one, a node in a group of one is in its own, and each way has its name", async ({ viewer, server }) => {
+  await serves(server, { ...row([4, 1], [[1, 0], [1, 2], [1, 4], [3, 1]], { isDirected: true }), regions: row([4, 1], []).regions.map((region, i) => ({ ...region, mains: i === 0 ? [1, 2, 3] : [4] })) });
+  await drawn(viewer, server, "meeting", open);
+  for (const [id, said] of [[1, /^The main node of its group, which has 4 nodes\./], [2, /^In the group of 1\./], [3, /^In the group of 1\./], [4, /^In a group of its own\. Most joined to/]] as const) {
+    await select(viewer, { kind: "node", id });
+    await expect(saidIn(viewer), `node ${id}`).toHaveText(said);
+  }
+  await select(viewer, { kind: "node", id: 1 });
+  expect(await statsIn(viewer, PANEL.own)).toEqual(["All together | 4", "Out | 3", "In | 1"]);
+  server.answer = answerRange;
+  for (const [name, id] of [["lone", 2], ["touching", 3]] as const) {
+    await drawn(viewer, server, name, open);
+    await select(viewer, { kind: "node", id });
+    await expect(saidIn(viewer), name).toHaveText(/^In a group of its own\. /);
+  }
+});
+
+test("a summary says how many groups there are and where one is, and what one of them is", async ({ viewer, server }) => {
+  const { arrays } = (await dumpOf("summary")) as unknown as { arrays: { [name: string]: bigint[] } };
+  await drawn(viewer, server, "summary", open);
+  const overview = await viewer.evaluate(() => window.map.overview!);
+  expect(overview.links).toBeNull();
+  // It is a summary of `full`.
+  expect(overview.groups.map(({ nodes }) => nodes)).toEqual((await counted()).get("full.egmap")!.overview.groups.map(([, nodes]) => nodes));
+  await expect(viewer.locator(".panel h2")).toHaveText(`${overview.groups.length + overview.small} groups`);
+  for (const { name: { id }, nodes } of overview.groups) expect(BigInt(nodes)).toBe(arrays["regions.nodes"]![id]);
+  const largest = section(viewer, PANEL.largest);
+  await expect(largest.locator(".row")).toHaveCount(overview.groups.length);
+  const name = await largest.locator(".name").first().innerText();
+  await largest.locator(".row").first().click();
+  await atRest(viewer);
+  await expect(viewer.locator(".top [aria-current]")).toHaveText(name);
+  await expect(viewer.locator(".panel h2")).toHaveText(name);
+  await expect(saidIn(viewer)).toHaveText(new RegExp(`^${overview.groups[0]!.nodes} nodes, \\d+ % of the graph\\.$`));
+  await viewer.locator(".panel .clear").click();
+  await expect(viewer.locator(".panel .kind")).toHaveText(PANEL.overview);
+});
+
+test("a name of the file, whichever way it is read, leaves the numbers beside it as they are", async ({ viewer, server }) => {
+  /** Whether each character of a text is to the right of the one before it, in the picture. */
+  const isInOrder = (part: string, text: string): Promise<boolean> => viewer.evaluate(([part, text]) => {
+    const one = document.querySelector("div")!.shadowRoot!.querySelector(part)!;
+    const all = document.createTreeWalker(one, NodeFilter.SHOW_TEXT);
+    while (all.nextNode()) {
+      const node = all.currentNode as Text;
+      const from = node.data.indexOf(text);
+      if (from < 0) continue;
+      const lefts = Array.from(text, (_, i) => {
+        const range = document.createRange();
+        range.setStart(node, from + i);
+        range.setEnd(node, from + i + 1);
+        // Also where the line goes on below.
+        const { left, top } = range.getBoundingClientRect();
+        return 1e5 * Math.round(top) + left;
+      });
+      return lefts.every((left, i) => i === 0 || left > lefts[i - 1]!);
+    }
+    throw new Error(`no ${text} in ${one.textContent}`);
+  }, [part, text] as const);
+  for (const name of ["\u202eturned", "a\u2069\u202eb", "שלום 12", "سلام"]) {
+    await serves(server, row([3, 3], [[0, 1], [0, 3], [3, 4]], { regions: row([3, 3], []).regions.map((region, i) => ({ ...region, mains: [3 * i] })) }), { map: name, node: (id) => `${name}${id}` });
+    await drawn(viewer, server, "meeting", open);
+    expect(await isInOrder(".top .title span", "6 nodes · 3 links"), name).toBe(true);
+    await select(viewer, { kind: "node", id: 4 });
+    expect(await isInOrder(".panel .said", "100 % of its links"), name).toBe(true);
+    for (const text of await viewer.locator(".beside [title], .top [title]").evaluateAll((all) => all.map((one) => (one as HTMLElement).title))) {
+      expect(text.replace(/\u2068[^\u2068\u2069]*\u2069/g, ""), name).not.toMatch(/[\u202e\u0590-\u08ff]/);
+    }
+  }
+});
+
+test("the way has no step of the view before while the names of this one are on their way, and is that of the goal in a flight", async ({ viewer, server }) => {
+  await serves(server, NEST);
+  await drawn(viewer, server, "meeting", { ...open, width: 720 });
+  const steps = viewer.locator(".top .way li");
+  await moved(viewer, { x: 0.4, y: 0.5, zoom: 1.5 });
+  await expect(steps).toHaveText([BAR.whole, "Group of 0"]);
+  // A slow machine: no name comes.
+  await viewer.evaluate(() => Object.defineProperty(window.map, "called", { value: () => undefined, configurable: true }));
+  await moved(viewer, { x: 0.88, y: 0.5, zoom: 2.7 });
+  await expect(steps).toHaveText([BAR.whole, BAR.between]);
+  await steps.nth(1).locator("button").click();
+  await atRest(viewer);
+  await isFitted(viewer, [NEST.regions[1]!]);
+  await viewer.evaluate(() => { delete (window.map as { called?: unknown }).called; });
+  await atRest(viewer);
+  await expect(steps).toHaveText([BAR.whole, "Group of 50"]);
+  // Nor is it known which groups are around.
+  await viewer.evaluate(() => Object.defineProperty(window.map, "way", { value: undefined, configurable: true }));
+  await atRest(viewer);
+  await expect(steps).toHaveText([BAR.whole, BAR.between]);
+  await expect(steps.locator("button")).toHaveCount(1);
+  // What the tools asked for in a picture is a part of what that waits for.
+  await viewer.evaluate(() => { delete (window.map as { way?: unknown }).way; });
+  await atRest(viewer);
+  const isSettled = await viewer.evaluate(async () => {
+    // Later than the map waits between two questions, so that only a tool asks for something.
+    await new Promise((done) => setTimeout(done, 200));
+    let [before, asked]: [boolean, unknown] = [false, null];
+    const end = window.map.on(() => {
+      before = window.map.shown.isSettled;
+      asked = window.map.called({ kind: "node", id: 37 });
+    });
+    const { camera } = window.map.state;
+    window.map.set({ camera: { ...camera, zoom: camera.zoom + 1e-9 } }, "move");
+    await new Promise(requestAnimationFrame);
+    const after = window.map.shown.isSettled;
+    end();
+    return [before, asked === undefined, after];
+  });
+  expect(isSettled).toEqual([true, true, false]);
+
+  await viewer.clock.install();
+  await drawn(viewer, server, "meeting", { ...open, width: 720, motion: true });
+  await moved(viewer, { x: 0.4, y: 0.5, zoom: 2 });
+  await viewer.clock.pauseAt(await viewer.evaluate(() => Date.now() + 1000));
+  await viewer.evaluate(() => window.map.set({ goal: { x: 0.88, y: 0.5, zoom: 2.7 } }, "step"));
+  await viewer.clock.runFor(100);
+  // A picture for what comes, and the flight hardly goes on.
+  await expect.poll(async () => {
+    await viewer.clock.runFor(16);
+    return steps.allInnerTexts();
+  }).toEqual([BAR.whole, "Group of 50"]);
+  expect(await viewer.evaluate(() => window.map.state.camera.x)).toBeLessThan(0.88);
+});
+
+test("a group is on the way from 0.4 of the shorter side of the view on", async ({ viewer, server }) => {
+  await serves(server, NEST);
+  await drawn(viewer, server, "meeting", open);
+  const height = await viewer.evaluate(() => window.map.size.height);
+  const { x, y, r } = NEST.regions[1]!;
+  for (const [part, isOn] of [[0.41, true], [0.39, false]] as const) {
+    await moved(viewer, { x, y, zoom: Math.log2(part * height / (2 * r) / 256) });
+    await expect(viewer.locator(".top .way li"), `${part}`).toHaveCount(isOn ? 2 : 1);
+  }
+});
+
+test("the keyboard stays in the panel, at the heading of what it brought there", async ({ viewer, server }) => {
+  await serves(server, TOWN);
+  const focused = (): Promise<string> => viewer.evaluate(() => document.querySelector("div")!.shadowRoot!.activeElement?.tagName ?? "none");
+  for (const width of [1440, 720, 390]) {
+    await drawn(viewer, server, "meeting", { ...open, width });
+    if (width <= 720) await viewer.locator(".toggle").click();
+    await atRest(viewer);
+    await section(viewer, PANEL.largest).locator(".row").first().focus();
+    await viewer.keyboard.press("Enter");
+    await atRest(viewer);
+    await expect(viewer.locator(".panel h2"), `${width} px`).toBeFocused();
+    const chosen = await selection(viewer);
+    expect(chosen).not.toBeNull();
+    // A second one does nothing, and the next stop is the first button of the panel.
+    await viewer.keyboard.press("Enter");
+    expect(await selection(viewer)).toEqual(chosen);
+    await viewer.keyboard.press("Tab");
+    await expect(viewer.locator(".panel .clear")).toBeFocused();
+    await viewer.keyboard.press("Enter");
+    await atRest(viewer);
+    expect(await selection(viewer)).toBeNull();
+    expect(await focused()).toBe("H2");
+    await viewer.keyboard.press("Enter");
+    expect(await selection(viewer)).toBeNull();
+  }
+});
+
+test("while the panel is closed nothing is read for it", async ({ viewer, server }) => {
+  await serves(server, TOWN);
+  // Every tool asks the map: how often one asked for what is at its top.
+  await drawn(viewer, server, "meeting", { ...open, width: 720 });
+  await viewer.evaluate(() => {
+    const [own, asked] = [Object.getOwnPropertyDescriptor(Object.getPrototypeOf(window.map), "overview")!, { count: 0 }];
+    Object.assign(window, { asked });
+    Object.defineProperty(window.map, "overview", { get() { asked.count++; return own.get!.call(this) as unknown; } });
+  });
+  const asked = (): Promise<number> => viewer.evaluate(() => (window as unknown as { asked: { count: number } }).asked.count);
+  await moved(viewer, { x: 0.5, y: 0.5, zoom: 2 });
+  expect(await asked()).toBe(0);
+  await viewer.locator(".toggle").click();
+  expect(await asked()).toBeGreaterThan(0);
+});
+
+test("the list of the pairs has no circle of small groups, which is not one group", async ({ viewer, server }) => {
+  for (const name of ["folded", null]) {
+    if (name === null) await serves(server, TOWN);
+    await drawn(viewer, server, name ?? "meeting", open);
+    const strongest = await viewer.evaluate(() => window.map.overview!.links!.strongest.length);
+    const pairs = section(viewer, PANEL.pairs(null));
+    if (strongest > 0) await expect(pairs.locator(".row")).toHaveCount(strongest);
+    for (const said of await viewer.locator(".panel .row .name").allInnerTexts()) expect(said).not.toContain("small group");
+    server.answer = answerRange;
+  }
 });
 
 /** What a map shows beside its canvases, and what it says to who does not see it. */

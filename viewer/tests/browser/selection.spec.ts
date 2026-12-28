@@ -43,7 +43,7 @@ const found = (viewer: Page): Promise<Found> => viewer.evaluate(() => {
   const { isHere, total, unlisted, dashes, lines, ends, markers } = selected!;
   const nameOf = ({ kind, id }: { kind: string; id: number }): string => `${kind} ${id}`;
   return {
-    isHere, total: String(total?.amount), unlisted: String(unlisted), dashes, lines: lines.length, ...size,
+    isHere, total: String(total?.amount), unlisted: String(unlisted.amount), dashes, lines: lines.length, ...size,
     ends: ends.map(({ name, where, amount, part }) => ({ name: nameOf(name), where, amount: String(amount), part })),
     markers: markers!.map(({ entity, called, end, text, left, top, width, height }) => ({
       text, left, top, width, height, name: nameOf(entity), called: called.name, amount: String(end?.amount),
@@ -247,7 +247,8 @@ test("what the panel, the lines and the markers say of fixtures is what a recoun
     await viewer.locator(".toggle").click();
     await atRest(viewer);
     const top = await viewer.evaluate(() => {
-      const { groups, inside, between, strongest } = window.map.overview!;
+      const { groups, links } = window.map.overview!;
+      const { inside, between, strongest } = links!;
       const nameOf = ({ name: { kind, id } }: (typeof groups)[number] | (typeof strongest)[number]["ends"][number]): string => `${kind} ${id}`;
       return {
         groups: groups.map((group) => [nameOf(group), group.nodes]), inside: String(inside.amount), between: String(between.amount),
@@ -406,14 +407,18 @@ test("the panel leaves the view where the reader brought it: later, when the map
     const camera = await viewer.evaluate(() => window.map.state.camera);
     for (const [is, told] of [[camera.x, x], [camera.y, y], [camera.zoom, zoom]] as const) expect(is).toBeCloseTo(told, 6);
   };
+  // The page's clock stands still in the flight, so that a slow machine is not over it before the button.
+  await viewer.clock.install();
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300, motion: true });
   const width = await viewer.evaluate(() => window.map.size.width);
-  await viewer.evaluate(async () => {
-    window.map.set({ goal: { x: 0.3, y: 0.3, zoom: 4 } }, "step");
-    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+  await viewer.clock.pauseAt(await viewer.evaluate(() => Date.now() + 1000));
+  await viewer.evaluate(() => window.map.set({ goal: { x: 0.3, y: 0.3, zoom: 4 } }, "step"));
+  await viewer.clock.runFor(50);
+  await viewer.evaluate(() => {
     if (window.map.state.camera.zoom === 4) throw new Error("the flight is over");
     document.querySelector("div")!.shadowRoot!.querySelector<HTMLElement>(".toggle")!.click();
   });
+  await viewer.clock.resume();
   const narrow = 4 + Math.log2((width - 360) / width);
   await isAt(0.3, 0.3, narrow);
   // Twice at once is as if it never was, and once more has the view of before.

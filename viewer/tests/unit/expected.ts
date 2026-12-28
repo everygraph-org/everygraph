@@ -78,6 +78,8 @@ export interface CountedThing {
   readonly total: string | number;
   readonly ways: readonly (string | number)[] | null;
   readonly unlisted: string | number;
+  /** How many links there are, and how many of them no list has. */
+  readonly links: readonly [all: number, unlisted: number];
   readonly ends: readonly (readonly [name: string, where: Where, amount: string | number])[];
 }
 export interface CountedTop {
@@ -85,6 +87,7 @@ export interface CountedTop {
   readonly inside: string | number;
   readonly small: { readonly groups: number; readonly amount: string | number } | null;
   readonly between: string | number;
+  readonly links: readonly [inside: number, small: number, ungrouped: number, between: number];
   readonly pairs: number;
   /** In the groups and in all, by the measure that a part is taken of. */
   readonly held: readonly [inside: number, all: number];

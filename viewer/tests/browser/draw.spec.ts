@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // What the renderer draws, by the colours at places that the test computes from the fixtures.
 
+import type { LinkCount } from "../../src/words.ts";
 import { expect, type Page } from "@playwright/test";
 import { readdirSync } from "node:fs";
 import { ABOVE, type End, type Line, type Lit } from "../../src/links/line.ts";
@@ -20,7 +21,7 @@ const line = (a: End, b: End, more: Partial<Line> = {}): Line =>
   ({ ends: [a, b], bow: 0, width: 6, ink: 0.8, depth: 0, first: 0, last: 255, marks: ["none", "none"], isDash: false, amount: 1n, ...more });
 /** What is lit, with nothing in it. */
 const LIT: Lit = {
-  degree: null, me: null, isHere: true, lines: [], dashes: 0, amounts: [], ends: [], total: null, unlisted: 0n, isSigned: false,
+  degree: null, me: null, isHere: true, lines: [], dashes: 0, amounts: [], ends: [], total: null, unlisted: { links: 0n as LinkCount, amount: 0n }, isShared: true,
   measure: { name: "pairs", kind: "pairs", type: "uint64", between_regions: null, between_nodes: null },
 };
 

@@ -65,7 +65,8 @@ am I, and what do I look at. The page answers them before any click.
 - **The view decides where one is, not the selection:** in each group that holds the middle of the
   view and fills at least 0.4 of its shorter side. Who sees the whole map is on the whole map, even
   when one group fills most of it. A long way keeps its first and its last two steps. A group often
-  has the main node of the one around it: then the way gives its size in place of the same name.
+  has the main node of the one around it: then the way gives its size in place of the same name. A step whose name is not read yet is `…` and
+  goes to its group; no step of the view before stays. A summary has the way and the groups too.
 - **A group that has a number or a hash for a name is `Group of 376496`** in the way and at the top of
   its panel: alone, the number reads as a node or as an amount. A name that people wrote stands as it
   is: `Whole map › Brasil`. In a list of groups the heading says it, and on the map the circle.
@@ -78,14 +79,19 @@ am I, and what do I look at. The page answers them before any click.
   the first click of a double click it would move the map under the second.
 - **With nothing selected** the panel says how much of the links stays inside the groups and lists
   the largest groups. Each row flies there. A list is the way in for who cannot read circles.
-- **How much is inside and how much is between** are amounts that add up to the whole. The links in
-  the circle of the small groups are apart: some of them join two groups, so they are not inside one.
-- **The pairs of groups are listed by the links between them:** the number, the bar and the order are
-  one measure, and the title is that measure. Not taken: the order by coupling, what joins the two
-  over the number expected at random with the same degrees. Groups that were found have fewer links
-  between them than that (0.035 times as many for the first pair of web-google), so no plain
-  sentence such as "9 times more than by chance" is true, and beside the links the list looked out
-  of order.
+- **After a key the keyboard is at the heading of what came,** not on nothing and not on a button that
+  it did not choose.
+- **How much is inside and how much is between** are amounts that add up to the whole, and each share
+  is that of the amount beside it. The links in the circle of the small groups are apart: some of
+  them join two groups, so they are not inside one.
+- **The pairs of groups are listed by what is between them:** the number, the bar and the order are
+  one measure, and the title is that measure. The circle of the small groups is not one group, so it
+  is in no pair. Not taken: the order by coupling, what joins the two over the number expected at
+  random with the same degrees. Groups that were found have fewer links between them than that, so
+  no plain sentence such as "9 times more than by chance" is true, and beside the links the list
+  looked out of order. Counted on the maps of web-google and roadNet-CA from the arrays of the file,
+  as `links · 2 · all links / (degrees of one · degrees of the other)`: at most 0.026 and 0.071 of all
+  1,124 and 144 pairs of groups, and 0.026 and 0.060 for the first one of each list.
 - **One name for each group,** that of its first main node. While what the circle holds is not
   drawn, the name is in the middle with the count below: `54,831 nodes` where there is room, since
   many names are numbers too, else `54,831`. When it is drawn, the two stand on the outline, at the

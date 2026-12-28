@@ -4,41 +4,38 @@
 
 import type { MapHandle, Tool } from "../core/map.ts";
 import { LINK_CHOICES, type LinkChoice } from "../view/view.ts";
-import { BAR, titleOf, type Called } from "../words.ts";
+import { BAR, isolated, linkCount, titleOf, type Called } from "../words.ts";
 import { button, make, viewOf } from "./parts.ts";
 
 interface Step {
+  /** Where it goes: two groups can have one name. */
+  readonly id: number;
   readonly name: string;
   readonly whole: string;
   readonly go: () => void;
 }
 
-const wholeOf = (map: MapHandle): Step => ({ name: BAR.whole, whole: BAR.whole, go: () => map.set({ goal: map.home }, "step") });
+const wholeOf = (map: MapHandle): Step => ({ id: 0, name: BAR.whole, whole: BAR.whole, go: () => map.set({ goal: map.home }, "step") });
 
-/** Undefined while a part of it is not known. */
-function stepsOf(map: MapHandle): Step[] | undefined {
-  const steps = [wholeOf(map)];
-  const { way, overview, shown: { failure } } = map;
-  if (way === undefined && overview !== null && failure === undefined) return undefined;
+/** The steps to where one is now, never those of another view: null stands for what is not known yet, and a name for itself. */
+function stepsOf(map: MapHandle): (Step | null)[] {
+  const { way } = map;
   let above: string | null = null;
-  for (const { name, at } of way ?? []) {
+  return [wholeOf(map), ...(way?.map(({ name, at }): Step => {
     const called = map.called(name);
-    // One that cannot be read is no reason to say nothing of the others.
-    if (called === undefined && failure === undefined) return undefined;
     // A group and the first one inside it often have one main node: its size tells the two apart.
     const shown: Called | undefined = called?.kind === "group" && called.name === above ? { ...called, name: null } : called;
     const [short, whole] = shown === undefined ? [BAR.between, BAR.between] : [titleOf(shown, true), titleOf(shown)];
     above = called?.name ?? null;
-    steps.push({ name: short, whole, go: () => map.set({ goal: viewOf(map, [at]) }, "step") });
-  }
-  return steps;
+    return { id: name.id, name: short, whole, go: () => map.set({ goal: viewOf(map, [at]) }, "step") };
+  }) ?? [null])];
 }
 
 export const bar: Tool = (map, place) => {
   place.className = "top";
   const { nodes, edges, metadata: { name }, arrays } = map.source.about;
-  const title = make("p", "title", "", make("strong", "", name || BAR.noName), make("span", "", BAR.counts(nodes, edges)));
-  title.title = name;
+  const title = make("p", "title", "", make("strong", "", isolated(name) || BAR.noName), make("span", "", BAR.counts(nodes, linkCount(edges))));
+  title.title = isolated(name);
   const list = make("ol", "");
   const way = make("nav", "way", "", list);
   way.setAttribute("aria-label", BAR.way);
@@ -50,14 +47,15 @@ export const bar: Tool = (map, place) => {
   choice.addEventListener("change", () => map.set({ links: choice.value as LinkChoice }, "step"));
   if (edges > 0n && arrays.has("adjacency.targets")) place.append(choice);
 
-  let [last, steps]: [string, Step[]] = ["", [wholeOf(map)]];
+  let [last, steps]: [string, (Step | null)[]] = ["", []];
   /** Without the steps for which there is no room: the first and the last two are always there. */
   const draw = (isShort: boolean): void => {
     const shown = isShort ? [steps[0]!, null, ...steps.slice(-2)] : steps;
+    const hidden = isShort ? steps.slice(1, -2) : [];
     list.replaceChildren(...shown.map((step) => {
       if (step === null) {
         const between = make("li", "between", BAR.between);
-        between.title = steps.slice(1, -2).map(({ whole }) => whole).join(" › ");
+        between.title = hidden.map((one) => one?.whole ?? BAR.between).join(" › ");
         return between;
       }
       const one = button("step", step.name, step.go);
@@ -68,10 +66,8 @@ export const bar: Tool = (map, place) => {
   };
   const show = (): void => {
     choice.value = map.state.links;
-    const now = stepsOf(map);
-    if (now === undefined) return;
-    const said = JSON.stringify([way.clientWidth, now]);
-    steps = now;
+    steps = stepsOf(map);
+    const said = JSON.stringify([way.clientWidth, steps]);
     if (said === last) return;
     last = said;
     const all = (): HTMLButtonElement[] => [...list.querySelectorAll("button")];
@@ -85,7 +81,6 @@ export const bar: Tool = (map, place) => {
     // The keyboard stays in the way, at the step that it was on or the last one.
     if (held >= 0) all()[Math.min(held, all().length - 1)]!.focus({ preventScroll: true });
   };
-  draw(false);
   show();
   return map.on(show);
 };

@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// What a map says of its regions and nodes, whatever joins them: what they are called, which are
+// around a place, and what is at the top. A summary has this and no line.
+
+import type { Source } from "../source/source.ts";
+import type { Called } from "../words.ts";
+import type { Amounts } from "./amounts.ts";
+import { Known } from "./known.ts";
+import type { Area, Drawn, LineLayer, Lit, Name, Overview, Placed, Tiles } from "./line.ts";
+import { calledNode, calledRegion, mainsOf, type Main } from "./names.ts";
+import { overviewOf, placed } from "./overview.ts";
+import type { Sums } from "./sums.ts";
+import { Tree, type Inside } from "./tree.ts";
+
+export class Places implements LineLayer {
+  protected readonly ended = new AbortController();
+  protected readonly tree: Tree;
+  protected readonly insides: Known<Inside>;
+  readonly #nodes: number;
+  /** For what is said of them outside their tiles. */
+  readonly #called: Readonly<Record<Name["kind"], Known<Called>>>;
+  readonly #homes: Known<number>;
+  readonly #mains: Known<readonly Main[]>;
+  /** Under the number 0. */
+  readonly #overview: Known<Overview>;
+
+  /** `amounts` is null for a map without links. */
+  constructor(source: Source, amounts: Amounts | null, changed: () => void) {
+    const tree = this.tree = new Tree(source, this.ended.signal);
+    this.#nodes = source.about.nodes;
+    this.insides = new Known((id) => tree.inside(id), changed);
+    this.#called = {
+      region: new Known((id, stop) => calledRegion(source, tree, id, stop), changed),
+      node: new Known((id, stop) => calledNode(source, id, stop), changed),
+    };
+    this.#homes = new Known(async (id, stop) => tree.homeOf(Number((await source.values("order.inverse", id, id + 1, stop))[0])), changed);
+    this.#mains = new Known((id, stop) => mainsOf(source, tree, id, stop), changed);
+    this.#overview = new Known((_, stop) => overviewOf(source, tree, amounts, stop), changed);
+  }
+
+  of(_: Tiles): Drawn {
+    this.sweep();
+    return { lines: [], bandsEnd: new Map(), loops: [] };
+  }
+  lit(_what: Name | readonly [Name, Name] | null, _box: Area, _zoom: number): Lit | null {
+    return null;
+  }
+  sums(_box: Area, _zoom: number): Sums | null {
+    return null;
+  }
+
+  get overview(): Overview | null | undefined {
+    return this.#nodes === 0 ? null : this.#overview.get(0);
+  }
+
+  called({ kind, id }: Name): Called | undefined {
+    return this.#called[kind].get(id);
+  }
+
+  homeOf(node: number): number | undefined {
+    return this.#homes.get(node);
+  }
+
+  mains(id: number): readonly Main[] | undefined {
+    return this.#mains.get(id);
+  }
+
+  way({ x, y }: { readonly x: number; readonly y: number }, least: number): readonly Placed[] | undefined {
+    const way: Placed[] = [];
+    for (let id = 0; this.#nodes > 0;) {
+      const inside = this.insides.get(id);
+      if (inside === undefined) return undefined;
+      const next = inside.regions.find((region) => region.r >= least && Math.hypot(region.x - x, region.y - y) <= region.r);
+      if (next === undefined || next.to - next.from === 1) break;
+      // One that has every node is the whole map.
+      if (next.to - next.from < this.#nodes) way.push(placed(next));
+      ({ id } = next);
+    }
+    return way;
+  }
+
+  /** Leaves what nobody asked for since the last time. */
+  protected sweep(): void {
+    for (const known of [this.insides, this.#homes, this.#mains, ...Object.values(this.#called)]) known.sweep();
+  }
+
+  protected get all(): readonly Known<unknown>[] {
+    return [this.insides, this.#overview, this.#homes, this.#mains, ...Object.values(this.#called)];
+  }
+  get isSettled(): boolean {
+    return this.all.every((known) => known.isSettled);
+  }
+  get isMissing(): boolean {
+    return this.all.some((known) => known.isMissing);
+  }
+  get failure(): unknown {
+    return this.all.find(({ failure }) => failure !== undefined)?.failure;
+  }
+  retry(): void {
+    for (const known of this.all) known.retry();
+  }
+  stop(): void {
+    this.ended.abort();
+    for (const known of this.all) known.stop();
+  }
+}

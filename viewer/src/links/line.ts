@@ -6,6 +6,7 @@ import type { Measure } from "../format/metadata.ts";
 import type { Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
 import type { Called } from "../words.ts";
+import type { Both, Ways } from "./amounts.ts";
 import type { Main } from "./names.ts";
 import type { Where } from "./reach.ts";
 import type { Amount } from "./rule.ts";
@@ -56,17 +57,13 @@ export interface Line {
 export type Name = Pick<End, "kind" | "id">;
 
 /** A region or a node that links of another one lead to. */
-export interface Far {
+export interface Far extends Both {
   readonly name: Name;
   /** Its disc; a node, or a region of one node, is its point. */
   readonly at: Place;
   readonly isNode: boolean;
   readonly where: Where;
-  /** In the main measure, all of them together. */
-  readonly amount: Amount;
-  /** The same in the measure that the lines go by. */
-  readonly counted: Amount;
-  /** Its part of all links of the other one, in the measure that the lines go by. */
+  /** Its part of all links of the other one, as `isShared` has it. */
   readonly part: number;
 }
 type Place = Pick<End, "x" | "y" | "r">;
@@ -88,12 +85,12 @@ export interface Lit {
   /** All that its links lead to, the strongest first. */
   readonly ends: readonly Far[];
   /** All its links together, and each way in a graph with directions. */
-  readonly total: { readonly amount: Amount; readonly ways: readonly [out: Amount, back: Amount] | null } | null;
+  readonly total: (Both & { readonly ways: Ways | null }) | null;
   /** What `ends` do not have: of a region, its links to single nodes outside the regions around it, and what no row says. */
-  readonly unlisted: Amount;
-  /** The main one, and whether some of it may be negative: then a part of it is one of the pairs. */
+  readonly unlisted: Both;
   readonly measure: Measure;
-  readonly isSigned: boolean;
+  /** Whether a part of them is one of the main measure, and the order of `ends` too; else it is one of the number of links. */
+  readonly isShared: boolean;
 }
 
 /** A region or a node, and its disc. */
@@ -105,28 +102,32 @@ export interface Placed {
 export interface Sized extends Placed {
   readonly nodes: number;
 }
-/** An amount in the main measure, and in the one that the lines go by, which is never negative. */
-export interface Part {
-  readonly amount: Amount;
-  readonly counted: Amount;
-}
 
-/** What a map has at the top, and what joins it: each link is in one of the four parts. */
+/** What a map has at the top. */
 export interface Overview {
   /** The regions that are one group each, the largest first. */
   readonly groups: readonly Sized[];
-  readonly inside: Part;
+  /** How many small groups the other ones stand for. */
+  readonly small: number;
+  /** Null for a map that has no link of a node: a summary. */
+  readonly links: Held | null;
+}
+/** Where the links are: each is in one of the four parts. */
+export interface Held {
+  readonly all: Both;
+  readonly inside: Both;
   /** What the regions that stand for many small groups have; null when there is none. */
-  readonly small: (Part & { readonly groups: number }) | null;
+  readonly small: Both | null;
   /** What the region of the nodes in no group has; null when there is none. */
-  readonly ungrouped: Part | null;
-  readonly between: Part;
-  /** How many pairs of the regions, and of the nodes beside them, are joined: null when the file does not say it. */
+  readonly ungrouped: Both | null;
+  readonly between: Both;
+  /** How many pairs of groups are joined: null when the file does not say it. */
   readonly pairs: number | null;
-  /** Those with the most between them, in the measure that counts, the most first. */
-  readonly strongest: readonly { readonly ends: readonly [Placed, Placed]; readonly amount: Amount }[];
+  /** Those with the most between them, the most first. */
+  readonly strongest: readonly (Both & { readonly ends: readonly [Placed, Placed] })[];
   readonly measure: Measure;
-  readonly isSigned: boolean;
+  /** Whether a part of them, and the order of the pairs, is one of the main measure; else it is one of the number of links. */
+  readonly isShared: boolean;
 }
 
 /** The tiles that there are for a view: also those of the view before, until all of its own came. */
@@ -163,7 +164,7 @@ export interface LineLayer {
   lit(what: Name | readonly [Name, Name] | null, box: Area, zoom: number): Lit | null;
   /** How much the lines show in a part of the area of the last `of`, at this zoom; null while it is not known, and for a map without links. */
   sums(box: Area, zoom: number): Sums | null;
-  /** Undefined while it is not known, as all below; null for a map without links, of which nothing below is known. */
+  /** Undefined while it is not known, as all below; null for a map without a node. */
   readonly overview: Overview | null | undefined;
   /** What this is called. It is forgotten when nobody asked for it between two calls of `of`, as all below. */
   called(name: Name): Called | undefined;

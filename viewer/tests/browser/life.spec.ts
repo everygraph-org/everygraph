@@ -390,7 +390,7 @@ test("lines that come from an array are drawn when it is there; until then the m
           void source.values("adjacency.offsets", 0, 2)
             .then(() => { own.lines = [line]; }, (e: unknown) => { own.failure = e; })
             .finally(() => { own.isSettled = true; changed(); });
-          return Object.assign(own, { of: () => ({ lines: own.lines, bandsEnd: new Map(), loops: [] }), isMissing: false, lit: () => null, sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, way: () => undefined, overview: null, retry() {}, stop: () => { own.stops++; } });
+          return Object.assign(own, { of: () => ({ lines: own.lines, bandsEnd: new Map(), loops: [] }), isMissing: false, lit: () => null, sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, way: () => [], overview: null, retry() {}, stop: () => { own.stops++; } });
         },
       });
       Object.assign(window, { map: window.showing.map, own });

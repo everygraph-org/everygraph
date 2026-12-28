@@ -91,7 +91,7 @@ export interface MapHandle {
   set(change: Change, how: "step" | "move"): void;
   /** Calls the listener after each picture, and when what is asked for changes, until the function that it gives is called. */
   on(listener: () => void): () => void;
-  /** The regions of the whole map and what joins them; undefined until it is known, and then the listeners are called, as for all below. Null for a map without links. */
+  /** The regions of the whole map and what joins them; undefined until it is known, and then the listeners are called, as for all below. Null for a map without a node. */
   readonly overview: Overview | null | undefined;
   /** The regions that hold the middle of the view, or of the one that it flies to, and fill a part of it, from the outermost one in; none while the whole map is in view. */
   readonly way: readonly Placed[] | undefined;
@@ -353,7 +353,7 @@ class DrawnMap implements MapHandle {
     // Who sees the whole map is in none of its groups, however large the one in the middle is.
     const [across, down] = [width / 2 / k, height / 2 / k];
     if (this.#homeDiscs.every(({ x, y, r }) => Math.abs(x - goal.x) + r <= across && Math.abs(y - goal.y) + r <= down)) return [];
-    return this.#links?.way(goal, WAY_PART * Math.min(across, down));
+    return this.#links === undefined ? [] : this.#links.way(goal, WAY_PART * Math.min(across, down));
   }
 
   homeOf(node: number): number | undefined {
@@ -471,6 +471,8 @@ class DrawnMap implements MapHandle {
   #tell(): void {
     this.#shown = null;
     for (const listener of [...this.#listeners]) listener();
+    // What they asked for may be on its way now.
+    this.#shown = null;
   }
 
   #theScene(): Scene {
@@ -542,7 +544,7 @@ class DrawnMap implements MapHandle {
     const [drawn, marked] = [sumOf(ends.filter(({ where }) => where === "here")), sumOf(markers.flatMap(({ end }) => end ?? []))];
     return this.#selected = {
       ...lit, entity, called: this.called(entity), markers: names.includes(undefined) ? undefined : markers,
-      drawn, marked, rest: restOf(whole, [drawn, marked, lit.unlisted]),
+      drawn, marked, rest: restOf(whole, [drawn, marked, lit.unlisted.amount]),
     };
   }
 

@@ -5,7 +5,8 @@
 import type { Values } from "../format/arrays.ts";
 import { need } from "../format/bytes.ts";
 import type { Source } from "../source/source.ts";
-import { add, plus, turned, type Amounts, type Joint, type Ways } from "./amounts.ts";
+import { add, plus, turned, type Amounts, type Both, type Joint, type Ways } from "./amounts.ts";
+import { linkCount } from "../words.ts";
 import type { Amount, Member, Pair } from "./rule.ts";
 import type { Inside, Region, Tree } from "./tree.ts";
 
@@ -238,27 +239,24 @@ async function spanOf(source: Source, tree: Tree, list: List, from: number, to: 
 export interface Outer {
   /** Its outer row: the regions outside its parent that a pair joins to it; none when they are too many. */
   readonly row: readonly { readonly region: Region; readonly joint: Joint }[];
-  /** In the main measure, of the whole region: both ways together, and in a graph with directions each. */
-  readonly total: Amount;
-  readonly ways: Ways | null;
-  /** The total in the measure that counts. */
-  readonly counted: Amount;
+  /** All that crosses its edge, and in a graph with directions each way of it in the main measure. */
+  readonly total: Both & { readonly ways: Ways | null };
 }
 
 export async function outerOf(source: Source, tree: Tree, amounts: Amounts, id: number, signal: AbortSignal): Promise<Outer> {
   const [from, end] = await spanOf(source, tree, OUTER, id, id + 1);
   const to = end - from > MOST_ENTRIES ? from : end;
-  const [ids, joint, ways, counted] = await Promise.all([
+  const [ids, joint, ways, links] = await Promise.all([
     source.values(OUTER.values, from, to, signal), amounts.of("outer", from, to, signal),
-    ...[amounts.main, amounts.counted].map((measure) =>
+    ...[amounts.main, amounts.pairs].map((measure) =>
       Promise.all(amounts.crossingOf(measure).map(async (array) => (await tree.values(array, id, id + 1))[0]!))) as [Promise<Amount[]>, Promise<Amount[]>],
   ]);
   const row = Array.from(ids, Number);
   for (const one of row) need(one < source.about.regions, `array ${OUTER.values}: there is no region ${one}`);
   const regions = await tree.regions(row);
   return {
-    row: regions.map((region, i) => ({ region, joint: joint(i) })), total: ways.reduce(add), counted: counted.reduce(add),
-    ways: amounts.isDirected ? ways as unknown as Ways : null,
+    row: regions.map((region, i) => ({ region, joint: joint(i) })),
+    total: { links: linkCount(links.reduce(add)), amount: ways.reduce(add), ways: amounts.isDirected ? ways as unknown as Ways : null },
   };
 }
 

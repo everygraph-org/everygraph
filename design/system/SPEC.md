@@ -134,6 +134,12 @@ each change is at once.
   circle that holds nodes, "link" for what joins two nodes, in every count too, and "joined" for
   what it does. "Region" and "edge" are words of the format, of the code, of the API and of these
   documents: on a road network a region would be a place. A sum has the name of its column.
+- **"Links" are always the joined pairs of nodes,** each once however often it is in the data, in the
+  bar, the panel and the line under the map. Where the main measure of a map is how often, its amounts
+  are "events": a link that is in the data five times is one link with five events. A sentence about
+  links that is counted by another measure says by which: "82 % of the links stay inside a group, by
+  minutes". Where a part of the measure is no share, since some of it is or may be below 0 or all of it
+  is 0, the parts, the bars and the numbers beside them are of the links.
 
 ## The map
 

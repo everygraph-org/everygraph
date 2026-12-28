@@ -13,7 +13,7 @@ The first views of a map have two more: `marks`, the pairs of things with a line
 (null above all), its width, its ink and what it has at its two ends, and `things`, what the
 links of some regions and nodes lead to (§ 3.8, "The links of one thing"). And each map has a line with
 `overview`: the groups at the top, how much is in them, in the region that stands for the small ones and
-between what is drawn there, the pairs with the most between them, and what a sentence says a part of: how
+between what is drawn there, how many links each of these is, the pairs of groups with the most between them, and what a sentence says a part of: how
 much is in the groups and in all, and for each group what it is joined to most.
 """
 
@@ -336,17 +336,18 @@ class Map:
         """All that the links of one region or node lead to, of the last view."""
         is_in, drawn_from, _, scale = self.seen
         kind, i = key
-        ends, total, ways, rest = defaultdict(int), 0, [0, 0], 0
+        ends, total, ways, rest, links, loose = defaultdict(int), 0, [0, 0], 0, 0, 0
         for u, w, e in self.links:
             if u != i if kind == "n" else not self.holds(i, u) or self.holds(i, w):
                 continue
             both = self.amount(self.main, e)
             amount = self.said(self.main, both)
-            total += amount
+            count = sum(self.amount(self.pairs, e))
+            total, links = total + amount, links + count
             ways = [a + b for a, b in zip(ways, both)] if self.directed else ways
             end = self.end_of_node(u, w) if kind == "n" else self.end_of_region(i, w)
             if end is None:
-                rest += amount
+                rest, loose = rest + amount, loose + count
             else:
                 ends[end] += amount
 
@@ -354,7 +355,7 @@ class Map:
             return "away" if not is_in(end) else "here" if drawn_from(end) <= scale else "hidden"
 
         here = is_in(key)
-        return {"thing": self.named(key), "isHere": here, "total": self.plain(total), "unlisted": self.plain(rest),
+        return {"thing": self.named(key), "isHere": here, "total": self.plain(total), "unlisted": self.plain(rest), "links": [links, loose],
                 "ways": [self.plain(w) for w in ways] if self.directed else None,
                 "ends": sorted([self.named(end), where(end) if here else "hidden", self.plain(v)] for end, v in ends.items())}
 
@@ -378,6 +379,8 @@ class Map:
         spans = [self.span[i] for i in regions] + [(u, u + 1) for u in nodes]
         member = {u: n for n, (a, b) in enumerate(spans) for u in range(a, b)}
         between = sum(self.said(self.main, self.amount(self.main, e)) for u, w, e in self.links if u < w and u in member and member[u] != member[w])
+        grouped = {n for n, i in enumerate(regions) if self.kind[i] not in MANY}
+        pairs = [p for p in pairs if p[0] in grouped and p[1] in grouped]
         most = sorted(pairs, key=lambda p: (-Fraction(p[2]), p[0], p[1]))[:10]
 
         def inside(regions):
@@ -385,7 +388,11 @@ class Map:
 
         groups = sorted((i for i in regions if self.kind[i] not in MANY), key=lambda i: (self.span[i][0] - self.span[i][1], i))
         small = [i for i in regions if self.kind[i] in (egmap.AGGREGATE, egmap.OTHER)]
+        none = [i for i in regions if self.kind[i] == egmap.UNGROUPED]
         return {"groups": [[self.named(("r", i)), self.span[i][1] - self.span[i][0]] for i in groups], "inside": inside(groups),
+                # The links themselves: inside the groups, in the small ones, among the nodes in none, and between.
+                "links": [*(sum(self.of_region(self.pairs, "internal", i) for i in some) for some in (groups, small, none)),
+                          sum(sum(self.amount(self.pairs, e)) for u, w, e in self.links if u < w and u in member and member[u] != member[w])],
                 "small": {"groups": sum(self.merged(i) for i in small), "amount": inside(small)} if small else None,
                 "pairs": len(pairs), "between": self.plain(between),
                 "held": self.held(groups, regions, member), "strongest": [self.strongest(i, member) for i in groups],

@@ -15,7 +15,7 @@ export interface Region {
   readonly y: number;
   readonly r: number;
   readonly kind: number;
-  /** The map positions of its nodes, `to` not included. */
+  /** The map positions of its nodes, `to` not included. A summary has no node, and only how many are in it: there each is from 0 on. */
   readonly from: number;
   readonly to: number;
 }
@@ -152,7 +152,7 @@ export class Tree {
     into.holders.push({ id: holder.id, from, to });
     const rest = children.at(-1)?.to ?? holder.from;
     need(rest <= holder.to, `array regions.nodes: the children of region ${holder.id} have more nodes than it`);
-    if (rest < holder.to) into.nodes.push([rest, holder.to]);
+    if (rest < holder.to && this.#hasNodes) into.nodes.push([rest, holder.to]);
     await Promise.all(children.map(async (child) => {
       if (isDrawn(child, holder.kind, drawn)) into.regions.push({ ...child, parent: holder.id });
       else await this.#gather(child, drawn, into);
@@ -167,6 +167,10 @@ export class Tree {
       this.#regions(id, id + 1), this.#regions(parent, parent + 1), this.#nearest(parent),
     ])) as [[Region], [Region], Region | null];
     return isDrawn(region, holder.kind, around) ? region : around;
+  }
+
+  get #hasNodes(): boolean {
+    return this.#source.about.arrays.has("regions.first");
   }
 
   async #parent(id: number): Promise<number> {
@@ -207,11 +211,11 @@ export class Tree {
   async #regions(from: number, to: number): Promise<Region[]> {
     const [discs, kinds, firsts, counts] = await Promise.all([
       this.values("regions.disc", 3 * from, 3 * to), this.values("regions.kind", from, to),
-      this.values("regions.first", from, to), this.values("regions.nodes", from, to),
+      this.#hasNodes ? this.values("regions.first", from, to) : [], this.values("regions.nodes", from, to),
     ]);
     return kinds.map((kind, i) => {
       const [x, y, r] = discs.slice(3 * i, 3 * i + 3).map(Number) as [number, number, number];
-      const first = Number(firsts[i]);
+      const first = Number(firsts[i] ?? 0);
       const end = first + Number(counts[i]);
       need(r > 0, `array regions.disc: the radius of region ${from + i} is not above 0`);
       need(end > first, `array regions.nodes: region ${from + i} has no node`);
