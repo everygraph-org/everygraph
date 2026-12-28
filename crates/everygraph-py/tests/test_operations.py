@@ -44,7 +44,8 @@ def test_every_operation_of_the_registry_is_a_method_with_its_parameters_and_def
         want = [p["name"] for p in op["params"] if p["required"]]
         want += [p["name"] for p in op["params"] if not p["required"]]
         want += [f for f, _ in op["flags"]]
-        assert [p.name for p in params] == [*want, *RUN], op["name"]
+        kept = [name for name, _, _ in _operations.KEEP] if _operations.keeps(op) else []
+        assert [p.name for p in params] == [*want, *RUN, *kept], op["name"]
         for p in op["params"]:
             got = sig.parameters[p["name"]]
             if p["required"]:
@@ -224,9 +225,10 @@ TOY = {
     "flags": [("other", {"name": "toy", "doc": "the other toy", "domain": "nodes", "params": [], "rows": None,
                          "flags": [],
                          "columns": [("other", "the node's other score")],
-                         "directed_columns": [("other", "the node's other score")], "facts": []})],
+                         "directed_columns": [("other", "the node's other score")], "facts": [],
+                         "kept": [False, False]})],
     "columns": [("score", "the node's score")],
-    "directed_columns": [("score", "the node's score")],
+    "directed_columns": [("score", "the node's score")], "kept": [False, False],
     "facts": [("rounds", "the rounds run")],
 }
 

@@ -3337,6 +3337,10 @@ Plain sentences with no symbol, each fixed:
 | Dry run | `Dry run: nothing was written.` |
 | A file was up to date | `transfers.eg is up to date with transfers.csv: opened, not rebuilt.` |
 | A result came from the file | `full result: transfers.eg (cached) · export with --out pagerank.parquet` (dim, under a table on a terminal) |
+| A result is printed that no file keeps | `not kept in transfers.eg: the next call computes it again`, and after `--no-keep` or `keep=False` `not kept in transfers.eg, as asked` (dim, under a table) |
+| Components or communities are printed, a row for each | `each node's component: --out components.parquet` (dim, under a table on a terminal) |
+| Nodes given to a call are not in the graph, and their rows are empty (Python) | `2 given not in the graph` (in the footer of the table) |
+| A copy without results | `✓ to-share.eg · 7.6 GB · the graph alone: 3 results left out · 38 s` |
 | The process peaked above its budget only by pages of the graph file | `the process peaked at 9.4 GB resident: the run held 3.9 GB, within its 4.0 GB budget; the rest are pages of lj.eg that the system can drop` (dim, on standard error, without `--json`). It is said only where it is known to be true: on Linux, not for a graph file held in memory, whose pages the system cannot drop, and not in Python, where the interpreter's memory is outside the ledger |
 | Serving the map: `planned #722` | `Serving on http://127.0.0.1:7461 (this computer only) — opening your browser.` then `Ctrl-C to stop.` (dim) |
 

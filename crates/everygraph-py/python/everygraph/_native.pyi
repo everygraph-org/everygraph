@@ -8,7 +8,7 @@ __version__: str
 
 OnEvent = Callable[[str, str, int | None, float, int], None]
 # The budget and its origin, the most threads and theirs, and whether only to plan.
-Run = tuple[int | None, str, int | None, str, bool, dict[str, str] | None]
+Run = tuple[int | None, str, int | None, str, bool, bool, bool, dict[str, str] | None]
 # The table (None for a dry run) and what its meta gains, with `plan` and `plan_text`.
 Called = tuple["Table | None", dict[str, Any]]
 

@@ -51,7 +51,7 @@ use everygraph_kernels::edge_map::Error as KernelError;
 use everygraph_kernels::operation::Representation;
 
 use everygraph_engine::hints::Hints;
-use everygraph_engine::planner::{self, Machine, Plan, Refusal, Request};
+use everygraph_engine::planner::{self, Keep, Machine, Plan, Refusal, Request};
 use everygraph_engine::run::{self, Call, FileAdjacency, RunError, Session, Table};
 use everygraph_engine::weights::PairColumns;
 
@@ -537,8 +537,11 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
             }
             None => facts.held += self.held(),
         }
-        let kept =
-            run::kept(lists.file, op, graph.directed(), graph.nodes()).map_err(PlanError::Run)?;
+        let kept = match request.keep {
+            Keep::Keep => run::kept(lists.file, op, graph.directed(), graph.nodes())
+                .map_err(PlanError::Run)?,
+            Keep::Apart | Keep::Again => None,
+        };
         facts.kept = kept.is_some();
         facts.read_only = self.file.path().is_some_and(read_only);
         facts.table_bytes = lists.file.table_bytes();

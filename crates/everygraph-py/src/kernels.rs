@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use arrow_array::types::{Float32Type, Float64Type, Int64Type, UInt32Type, UInt64Type};
 use everygraph_core::{AccessHint, Budget, Memory, MemoryError, ReadMode, untracked};
-use everygraph_engine::planner::{self, Force, Origin, Request, Tier};
+use everygraph_engine::planner::{self, Force, Keep, Origin, Request, Tier};
 use everygraph_engine::run::{self, Call, Column, Follow, RunError, Session, Table};
 use everygraph_format::container::Container;
 use everygraph_host::message;
@@ -62,6 +62,7 @@ pub(crate) struct Computed {
 pub(crate) struct CallOptions {
     pub(crate) memory: Option<(u64, Origin)>,
     pub(crate) threads: Option<(NonZeroUsize, Origin)>,
+    pub(crate) keep: Keep,
     pub(crate) force: Force,
 }
 
@@ -154,6 +155,7 @@ pub(crate) fn plan(
     let request = Request {
         memory: asked.memory,
         threads: asked.threads,
+        keep: asked.keep,
         force: asked.force,
         ..Request::default()
     };

@@ -418,13 +418,16 @@ impl Drop for Lent<'_> {
 
 /// How the package asks a call to run: the budget and its origin, the most threads and
 /// their origin (`argument`, `graph`, `environment`, `default`), whether only to plan,
-/// and the choices a test forces ([`kernels::force`]).
+/// whether it uses the results that the file keeps, whether it computes one again, and the
+/// choices a test forces ([`kernels::force`]).
 #[derive(FromPyObject)]
 pub(crate) struct CallArgs(
     Option<u64>,
     String,
     Option<NonZeroUsize>,
     String,
+    bool,
+    bool,
     bool,
     Option<HashMap<String, String>>,
 );
@@ -449,7 +452,8 @@ impl Shared {
         on_event: &Bound<'py, PyAny>,
         typed: Option<&serde_json::Value>,
     ) -> PyResult<(Option<Table>, Bound<'py, PyDict>)> {
-        let CallArgs(memory, memory_from, threads, threads_from, dry_run, force) = run_as;
+        let CallArgs(memory, memory_from, threads, threads_from, dry_run, keep, again, force) =
+            run_as;
         let given_in = memory_from
             .starts_with("eg.")
             .then_some(memory_from.as_str());
@@ -460,6 +464,11 @@ impl Shared {
         let asked = CallOptions {
             memory: memory.map(|m| (m, kernels::origin(memory_from))),
             threads: threads.map(|t| (t, kernels::origin(threads_from))),
+            keep: match (keep, again) {
+                (false, _) => planner::Keep::Apart,
+                (true, true) => planner::Keep::Again,
+                (true, false) => planner::Keep::Keep,
+            },
             force,
         };
         // The call's time starts once no other call holds the graph: the wait is not its

@@ -18,6 +18,7 @@ import pytest
 from conftest import write_edges
 
 import everygraph as eg
+from everygraph import _operations
 
 
 def by_node(table, column):
@@ -1208,3 +1209,34 @@ def test_the_result_event_compares_the_peak_with_what_the_plan_counted_for_it(tm
         assert again.meta["run"] == run, name
         whole = plan["estimate"]["peak_memory_bytes"]["value"] - events[-1]["peak_memory_bytes"]
         assert 0 <= served["absolute"] < whole, name
+
+
+def test_a_call_that_keeps_nothing_leaves_the_file_as_it_is(tmp_path):
+    """`keep=False` neither reads nor writes a kept result; `recompute=True` computes the one
+    that the file has again."""
+    path = write_edges(tmp_path / "k.csv", [(0, 1), (1, 2), (2, 0), (2, 3)], header=None)
+    g = eg.read(path, out=tmp_path / "k.eg", progress=False)
+    kept = [op for op in _operations.LISTING.values() if op["kept"][0]]
+    assert len(kept) >= 5
+    for op in kept:
+        call = getattr(g, op["name"])
+        computed = []
+        for _ in ("without the result", "with it"):
+            before = g.file.read_bytes()
+            table = call(keep=False, progress=False)
+            assert table.meta["cached"] is False
+            assert repr(table).endswith("not kept in k.eg, as asked")
+            assert g.file.read_bytes() == before
+            computed.append(pa.table(table).to_pydict())
+            assert call(progress=False).meta["cached"] is (g.file.read_bytes() == before)
+        assert computed[0] == computed[1]
+        assert call(progress=False).meta["cached"] is True
+        before = g.file.read_bytes()
+        again = call(recompute=True, progress=False)
+        assert again.meta["cached"] is False and "not kept" not in repr(again)
+        assert g.file.read_bytes() != before
+        assert pa.table(again).to_pydict() == computed[0]
+    with pytest.raises(ValueError, match="not both"):
+        g.kcore(keep=False, recompute=True)
+    with pytest.raises(TypeError):
+        g.bfs(0, keep=False)

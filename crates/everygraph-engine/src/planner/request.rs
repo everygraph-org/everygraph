@@ -215,6 +215,19 @@ impl GraphFacts {
     }
 }
 
+/// What a call does with the result that the graph's file keeps for it. It is in no key: it
+/// changes no value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Keep {
+    /// It is served the result that the file has, and keeps there the one it computes.
+    #[default]
+    Keep,
+    /// It computes its result, and neither reads nor writes one in the file.
+    Apart,
+    /// It computes its result, and keeps it in place of the one that the file has.
+    Again,
+}
+
 /// Choices made by the caller instead of the planner: every choice can be forced. A
 /// forced choice that does not fit is refused like any other.
 #[derive(Clone, Copy, Debug, Default)]
@@ -264,6 +277,8 @@ pub struct Request {
     /// an output there, which the caller has checked against its free bytes. They go
     /// first: the result is kept in what they leave.
     pub output: u64,
+    /// What it does with the result that the file keeps.
+    pub keep: Keep,
     /// Choices forced by the caller.
     pub force: Force,
 }

@@ -461,15 +461,18 @@ class Graph(Operations):
             raise _errors.native("UnknownNode", fields, operation, f"g.{operation}()", self._where())
         return [f for f in found if f is not None]
 
-    def _settings(self, memory: Size | None, threads: int | None, dry_run: bool,
-                  force: dict[str, Any] | None) -> tuple[Any, ...]:
+    def _settings(self, run: dict[str, Any], force: dict[str, Any] | None) -> tuple[Any, ...]:
         """How a call runs, as the planner takes it: the budget and the most threads,
         each from the argument, the value given when the graph was obtained, the
-        environment, or the planner's default, with where it came from; and the choices a
-        test forces, each a field of the engine's `Force` by its name in the plan
+        environment, or the planner's default, with where it came from; whether it only
+        plans, uses the results that the file keeps, or computes one again; and the choices
+        a test forces, each a field of the engine's `Force` by its name in the plan
         (`_force={"regime": "streamed"}`)."""
-        if not isinstance(dry_run, bool):
-            raise TypeError("dry_run must be True or False")
+        for name in ("dry_run", "keep", "recompute"):
+            if not isinstance(run[name], bool):
+                raise TypeError(f"{name} must be True or False")
+        if run["recompute"] and not run["keep"]:
+            raise ValueError("keep=False computes the result anyway: give it or recompute=True, not both")
         if force is not None and not isinstance(force, dict):
             raise TypeError("_force must be a dict of the choices to force")
 
@@ -481,10 +484,10 @@ class Graph(Operations):
             return None, "default"
 
         _process()
-        budget = pick(memory, self._memory, "EVERYGRAPH_MEMORY", _parse_size)
-        pool = pick(threads, self._threads, "EVERYGRAPH_THREADS", _thread_count)
+        budget = pick(run["memory"], self._memory, "EVERYGRAPH_MEMORY", _parse_size)
+        pool = pick(run["threads"], self._threads, "EVERYGRAPH_THREADS", _thread_count)
         forced = None if force is None else {str(k): str(v) for k, v in force.items()}
-        return (*budget, *pool, dry_run, forced)
+        return (*budget, *pool, run["dry_run"], run["keep"], run["recompute"], forced)
 
     def _meta(self, operation: str, parameters: dict[str, Any], took: float, peak: int, projection: bool = False,
               weight: str | None = None, **more: Any) -> dict[str, Any]:
@@ -512,7 +515,7 @@ class Graph(Operations):
         self,
         op: Op,
         values: dict[str, Any],
-        run: tuple[Size | None, int | None, bool, ProgressArg],
+        run: dict[str, Any],
         public: dict[str, Any] | None = None,
         force: dict[str, Any] | None = None,
         **more: Any,
@@ -536,7 +539,6 @@ class Graph(Operations):
             if not isinstance(values[flag], bool):
                 raise TypeError(f"{flag} must be True or False")
             parameters[flag] = native[flag] = values[flag]
-        memory, threads, dry_run, progress = run
         if "unknown" in more:
             order = "in the order of the nodes given"
         else:
@@ -544,7 +546,7 @@ class Graph(Operations):
         # The plan shows each node as it was given, not by its number in the graph.
         typed = json.dumps({p["name"]: parameters[p["name"]] for p in op["params"] if p["type"] == "node"},
                            default=lambda v: v.decode("utf-8", "backslashreplace") if isinstance(v, bytes) else int(v))
-        return self._call(name, parameters, (memory, threads, dry_run, force), progress,
+        return self._call(name, parameters, run, force,
                           lambda settings, events: self._native.run(name, native, settings, events, typed),
                           order, **more)
 
@@ -599,18 +601,18 @@ class Graph(Operations):
         self,
         operation: str,
         parameters: dict[str, Any],
-        run: tuple[Size | None, int | None, bool, dict[str, Any] | None],
-        progress: ProgressArg,
+        run: dict[str, Any],
+        force: dict[str, Any] | None,
         native: Callable[[tuple[Any, ...], Progress], tuple[_native.Table | None, dict[str, Any]]],
         order: str,
         **more: Any,
     ) -> Table | Plan:
-        settings = self._settings(*run)
-        progress = _progress_arg(progress)
+        settings = self._settings(run, force)
+        progress = _progress_arg(run["progress"])
         graph = str(self.file) if self.file else f"memory:{self.num_nodes}:{self.num_edges}"
         job = _native.job_id([graph, operation, *(f"{k}={v!r}" for k, v in sorted(parameters.items()))])
         # A plan asked for on its own is the result: it is returned, not printed.
-        dry_run = run[2]
+        dry_run = run["dry_run"]
         events = Progress(operation, [operation], job, False if dry_run and progress is True else progress,
                           lines=False)
         where = self._where()
@@ -662,8 +664,8 @@ class Graph(Operations):
             say(_native.phase_line(operation, detail, None if cached else took))
         if unconverged is not None:
             warnings.warn(unconverged, _errors.ConvergenceWarning, stacklevel=4)
-        last = None if kept or cached or not self.file else \
-            f"not kept in {self.file.name}: the next call computes it again"
+        why = ": the next call computes it again" if run["keep"] else ", as asked"
+        last = None if kept or cached or not self.file else f"not kept in {self.file.name}{why}"
         return Table(table, meta, order, last=last)
 
     def _read_summary(self, path: pathlib.Path, took: float) -> str:

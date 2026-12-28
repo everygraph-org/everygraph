@@ -20,7 +20,7 @@ use std::time::Instant;
 use clap::{ArgMatches, Command, FromArgMatches};
 use everygraph_core::{Budget, ByteSource, Memory, MemoryError, untracked};
 use everygraph_engine::CallError;
-use everygraph_engine::planner::{self, Machine, Origin, Plan, Refusal, Request};
+use everygraph_engine::planner::{self, Keep, Machine, Origin, Plan, Refusal, Request};
 use everygraph_engine::run::{self, Call, Follow, RunError, Table};
 use everygraph_format::container::Section;
 use everygraph_host::budget;
@@ -344,6 +344,7 @@ fn planned<T>(
         memory: asked,
         threads: args.common.threads.map(|t| (t, Origin::Argument)),
         output: out.filter(|_| shared).unwrap_or(0),
+        keep: args.asked.keep,
         ..Request::default()
     };
     let own = budget.used() + session.ledger_bytes();
@@ -560,7 +561,7 @@ fn carry_out(
             shown
                 .aligned(nodes, memory, (stdout, &head), &mut out, &corrupt)
                 .map_err(unprinted)?;
-            footer(&args.graph, op, &shown, cached, stored_in.is_some());
+            footer(args, op, &shown, cached, stored_in.is_some());
         } else {
             let mut out = io::BufWriter::new(io::stdout().lock());
             shown
@@ -844,6 +845,11 @@ fn python_call(asked: &ParsedCall, integers: Option<bool>) -> String {
         Some((_, Weight::Column(column))) => given.push(format!("weight={}", json!(column))),
         Some((_, Weight::Default)) | None => {}
     }
+    match asked.keep {
+        Keep::Keep => {}
+        Keep::Apart => given.push("keep=False".to_owned()),
+        Keep::Again => given.push("recompute=True".to_owned()),
+    }
     format!("g.{}({})", asked.name, given.join(", "))
 }
 
@@ -1058,7 +1064,7 @@ fn shown<'o>(
 
 /// The dim lines under a table on a terminal, on standard error (M-10, § 6.3); the first
 /// names the column that the result of `op` is weighted by.
-fn footer(graph: &Path, op: &Call, shown: &Shown<'_>, cached: bool, stored: bool) {
+fn footer(args: &Args, op: &Call, shown: &Shown<'_>, cached: bool, stored: bool) {
     let style = crate::render::stderr();
     let dot = style.dot();
     let mut text = format!(
@@ -1069,11 +1075,13 @@ fn footer(graph: &Path, op: &Call, shown: &Shown<'_>, cached: bool, stored: bool
     if let Some(column) = op.args().column() {
         text.push_str(&format!("{dot}{}", weighted_by(column)));
     }
-    let file = progress::file_name(graph);
+    let file = progress::file_name(&args.graph);
     if !stored {
-        text.push_str(&format!(
-            "{dot}not kept in {file}: the next call computes it again"
-        ));
+        let why = match args.asked.keep {
+            Keep::Apart => ", as asked",
+            Keep::Keep | Keep::Again => ": the next call computes it again",
+        };
+        text.push_str(&format!("{dot}not kept in {file}{why}"));
     }
     let mut text = crate::render::wrap("", 0, &text, crate::render::WIDTH);
     let schema = shown.table.schema();
@@ -1244,6 +1252,11 @@ mod tests {
     /// `run` or `explain` as `line` asks, on `machine`, with no budget from the
     /// environment: the exit status, or the error document.
     fn execute(line: &[&str], machine: &Machine) -> Result<u8, Value> {
+        super::execute(&asked(line), machine).map_err(|failure| failure.document())
+    }
+
+    /// What `line`, a `run` or an `explain`, asks, with no budget from the environment.
+    fn asked(line: &[&str]) -> super::Args {
         let (Command::Run(super::RunArgs(mut args))
         | Command::Explain(super::ExplainArgs(mut args))) = command(line)
         else {
@@ -1252,7 +1265,7 @@ mod tests {
         if !line.contains(&"--memory") {
             args.common.memory = None;
         }
-        super::execute(&args, machine).map_err(|failure| failure.document())
+        args
     }
 
     /// The Python call of a stopped run (§ 5.4, `resume`) is the whole call: the nodes
@@ -1291,6 +1304,18 @@ mod tests {
             super::python_call(&asked(&line), None),
             "g.components(strong=True)"
         );
+        for (option, python, command) in [
+            ("--no-keep", "keep=False", " --no-keep"),
+            ("--recompute", "recompute=True", ""),
+        ] {
+            let kcore = asked(&["run", "kcore", "g.eg", option]);
+            let call = format!("g.kcore({python})");
+            assert_eq!(super::python_call(&kcore, None), call);
+            assert_eq!(
+                super::whole_command(&kcore, Path::new("g.eg")),
+                format!("everygraph run kcore g.eg{command} --out kcore.parquet")
+            );
+        }
         let line = ["run", "communities", "g.eg", "--fast", "--method", "leiden"];
         assert_eq!(
             super::python_call(&asked(&line), None),
@@ -1494,15 +1519,20 @@ mod tests {
             let call = |budget: &str| {
                 let line = ["run", "pagerank", &graph, "--no-weight", "--threads", "1"];
                 let more = ["--out", &out, "--overwrite", "--memory", budget];
-                execute(&[&line[..], &more].concat(), &idle)
+                asked(&[&line[..], &more].concat())
+            };
+            let execute = |args: &super::Args| {
+                super::execute(args, &idle).map_err(|failure| failure.document())
             };
             // A budget that opens the graph on one thread, and holds no call.
-            let refused = call("20MB").unwrap_err();
+            let refused = execute(&call("20MB")).unwrap_err();
             let smallest = refused["smallest_budget_bytes"]
                 .as_u64()
                 .unwrap_or_else(|| panic!("{format}: {refused}"));
+            // The words of the command are read before the call starts.
+            let call = call(&smallest.to_string());
             let measure = untracked::Measure::start();
-            assert_eq!(call(&smallest.to_string()), Ok(0), "{format}");
+            assert_eq!(execute(&call), Ok(0), "{format}");
             let beyond = measure.peak().unwrap();
             assert!(
                 beyond <= RESOLUTION,

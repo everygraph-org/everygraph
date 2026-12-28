@@ -11,7 +11,7 @@ use everygraph_kernels::operation::{Access, Call, Needs, Regime, Representation,
 use super::cost::{self, HeldRep};
 use super::read_mode::{ReadWhy, Resident, files, in_place, page_cache, read_mode};
 use super::{
-    Estimate, GraphFacts, Machine, OPENING, Origin, Phase, Plan, PlanHolder, RESULT, Request,
+    Estimate, GraphFacts, Keep, Machine, OPENING, Origin, Phase, Plan, PlanHolder, RESULT, Request,
     RunCounts, Stage, Tier, advice, total,
 };
 use crate::represent::{self, Derived};
@@ -253,7 +253,7 @@ fn planned(c: &Choice<'_>) -> Plan {
         .into_iter()
         .map(|(name, holders)| Stage::new(name, holders, threads.get(), files))
         .collect();
-    let stored = call.result(shape(graph)).stored;
+    let stored = call.result(shape(graph)).stored && request.keep != Keep::Apart;
     Plan {
         call: call.clone(),
         needs: c.needs,

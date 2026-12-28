@@ -15,6 +15,7 @@
 use clap::builder::PossibleValuesParser;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use everygraph_engine::Listed;
+use everygraph_engine::planner::Keep;
 use everygraph_kernels::operation::{Literal, Param, Type, Value};
 use serde_json::{Value as Json, json};
 
@@ -160,6 +161,20 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
                         .action(ArgAction::SetTrue),
                 );
             }
+            if keeps(listed) {
+                cmd = cmd
+                    .arg(
+                        Arg::new("no-keep")
+                            .long("no-keep")
+                            .action(ArgAction::SetTrue)
+                            .conflicts_with("recompute"),
+                    )
+                    .arg(
+                        Arg::new("recompute")
+                            .long("recompute")
+                            .action(ArgAction::SetTrue),
+                    );
+            }
             cmd = cmd.arg(
                 Arg::new("top")
                     .long("top")
@@ -179,6 +194,13 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
             }
         })
         .collect()
+}
+
+/// Whether a graph file keeps a result of the name of `listed`: its calls then take
+/// `--no-keep` and `--recompute`.
+fn keeps(listed: &Listed) -> bool {
+    let entries = std::iter::once(listed).chain(listed.flags.iter().map(|(_, l)| l));
+    entries.flat_map(|l| l.kept).any(|kept| kept)
 }
 
 /// The option of `p`, whose value is named `name`.
@@ -218,6 +240,8 @@ pub(crate) struct ParsedCall {
     pub(crate) weight: Option<(&'static Param, Weight)>,
     /// Each flag that selects another entry of the name, and whether it was given.
     pub(crate) flags: Vec<(&'static str, bool)>,
+    /// What it does with a kept result.
+    pub(crate) keep: Keep,
 }
 
 /// What `matches`, the matches of the subcommand `name` of `listing`, ask.
@@ -229,7 +253,15 @@ pub(crate) fn asked(listing: &[Listed], name: &str, matches: &ArgMatches) -> Opt
         nodes: Vec::new(),
         weight: None,
         flags: Vec::new(),
+        keep: Keep::Keep,
     };
+    if keeps(listed) {
+        if matches.get_flag("no-keep") {
+            asked.keep = Keep::Apart;
+        } else if matches.get_flag("recompute") {
+            asked.keep = Keep::Again;
+        }
+    }
     for p in params(listed) {
         match spelling(p) {
             Spelling::Node => {
@@ -281,7 +313,7 @@ pub(crate) fn asked(listing: &[Listed], name: &str, matches: &ArgMatches) -> Opt
 }
 
 /// The options of `asked` as words of a command, each value after `=`, so that one that
-/// starts with `-` is no option.
+/// starts with `-` is no option; without `--recompute`, which asks for no other result.
 pub(crate) fn options(asked: &ParsedCall) -> Vec<String> {
     let mut words = Vec::new();
     for (name, value) in &asked.given {
@@ -305,6 +337,9 @@ pub(crate) fn options(asked: &ParsedCall) -> Vec<String> {
         Some((_, Weight::Column(column))) => words.push(format!("--weight={column}")),
         Some((_, Weight::Pairs)) => words.push("--no-weight".to_owned()),
         Some((_, Weight::Default)) | None => {}
+    }
+    if asked.keep == Keep::Apart {
+        words.push("--no-keep".to_owned());
     }
     words
 }
@@ -466,6 +501,16 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
         }
         for (flag, flagged) in &listed.flags {
             options.push_str(&line(&format!("--{}", dashed(flag)), flagged.entry.doc));
+        }
+        if keeps(listed) {
+            options.push_str(&line(
+                "--no-keep",
+                "neither read a kept result nor keep this one: GRAPH stays as it is",
+            ));
+            options.push_str(&line(
+                "--recompute",
+                "compute the result again, and keep it in place of the one in GRAPH",
+            ));
         }
         if !options.is_empty() {
             text.push_str(&format!("\nOptions of {}\n{options}", listed.entry.name));

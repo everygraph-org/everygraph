@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
+use everygraph_core::MemorySource;
+use everygraph_format::container::Container;
 use serde_json::Value;
 use support::{dir, document, quoted, run, run_with, schema, stderr, stdout};
 
@@ -495,6 +497,166 @@ fn compact_reclaims_what_replaced_commits_left_and_keeps_every_result() {
     assert_eq!(document(&out)["cached"], true);
 }
 
+/// The names of `listed` that keep a result of an undirected graph.
+fn keeping() -> Vec<&'static str> {
+    let listing = everygraph_engine::listing().into_iter();
+    listing
+        .filter(|l| l.kept[0])
+        .map(|l| l.entry.name)
+        .collect()
+}
+
+/// `compact --drop-results` writes the graph alone: no result, no byte of one, and every
+/// operation on it gives what it gives on the file, computed. In place, the same.
+#[test]
+fn a_copy_without_results_is_the_graph_alone() {
+    let dir = graph("commands", "drop-results");
+    let answer = |name: &str, file: &str| {
+        let out = run(&dir, &["run", name, file, "--no-keep", "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
+        let doc = document(&out);
+        (doc["rows"].clone(), doc["summary"].clone())
+    };
+    for name in keeping() {
+        assert_eq!(run(&dir, &["run", name, "g.eg"]).status.code(), Some(0));
+    }
+    let results = keeping().len();
+    let original = std::fs::read(dir.join("g.eg")).unwrap();
+    let out = run(
+        &dir,
+        &["compact", "g.eg", "--drop-results", "--out", "share.eg"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let said = format!("| the graph alone: {results} results left out |");
+    assert!(stderr(&out).contains(&said), "{}", stderr(&out));
+    assert_eq!(std::fs::read(dir.join("g.eg")).unwrap(), original);
+    let in_place = ["compact", "g.eg", "--drop-results", "--json"];
+    let doc = document(&run(&dir, &in_place));
+    schema::check("file", &doc).unwrap();
+    assert_eq!(doc["dropped"], serde_json::json!({"results": results}));
+
+    std::fs::write(dir.join("with.eg"), &original).unwrap();
+    let whole = Container::open(MemorySource::new(original.clone())).unwrap();
+    for file in ["share.eg", "g.eg"] {
+        let info = document(&run(&dir, &["info", file, "--json"]));
+        assert_eq!(info["results"], serde_json::json!([]), "{file}");
+        assert_eq!(info["reclaimable_bytes"], 0, "{file}");
+        let deep = run(&dir, &["verify", file, "--deep"]);
+        assert_eq!(deep.status.code(), Some(0), "{}", stdout(&deep));
+        let copy = std::fs::read(dir.join(file)).unwrap();
+        let mut left_out = 0;
+        for e in (whole.entries().iter()).filter(|e| e.name.starts_with("results/")) {
+            let at = usize::try_from(e.offset).unwrap();
+            let bytes = &original[at..at + usize::try_from(e.len).unwrap()];
+            // Fewer bytes, or zeros alone, can be any other section's.
+            if bytes.len() >= 32 && bytes.iter().any(|&b| b != 0) {
+                assert!(!copy.windows(bytes.len()).any(|w| w == bytes), "{}", e.name);
+                left_out += 1;
+            }
+        }
+        assert!(left_out >= results, "{left_out}");
+        for name in keeping() {
+            assert_eq!(answer(name, file), answer(name, "with.eg"), "{name} {file}");
+        }
+    }
+}
+
+/// `--no-keep` leaves the file as it is, byte for byte, and computes, whether the file holds
+/// the result or not; its document says that nothing is kept, and nothing else does. On a
+/// file that cannot be written it has nothing to warn of.
+#[test]
+fn a_call_that_keeps_nothing_leaves_the_file_as_it_is() {
+    let dir = graph("commands", "no-keep");
+    let path = dir.join("g.eg");
+    assert!(keeping().len() >= 5);
+    for name in keeping() {
+        let mut computed = Vec::new();
+        for holds in [false, true] {
+            let before = std::fs::read(&path).unwrap();
+            let out = run(&dir, &["run", name, "g.eg", "--no-keep", "--json"]);
+            assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+            assert_eq!(stderr(&out), "", "{name}");
+            let doc = document(&out);
+            let kept = (&doc["cached"], &doc["stored_in"], &doc["meta"]["cached"]);
+            assert_eq!(kept, (&false.into(), &Value::Null, &false.into()), "{name}");
+            computed.push(doc["rows"].clone());
+            let file = [
+                "run",
+                name,
+                "g.eg",
+                "--no-keep",
+                "--out",
+                "o.csv",
+                "--overwrite",
+            ];
+            let out = run(&dir, &file);
+            let said = stderr(&out);
+            assert!(said.contains("o.csv") && !said.contains("kept"), "{said}");
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{name}, {holds}");
+            if !holds {
+                let kept = document(&run(&dir, &["run", name, "g.eg", "--json"]));
+                assert_eq!(kept["stored_in"], "g.eg");
+                assert_ne!(std::fs::read(&path).unwrap(), before);
+            }
+        }
+        assert_eq!(computed[0], computed[1]);
+    }
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    let out = run(&dir, &["run", "kcore", "g.eg", "--no-keep"]);
+    assert_eq!((out.status.code(), &*stderr(&out)), (Some(0), ""));
+    // What keeps nothing anyway has no such option.
+    let out = run(&dir, &["run", "bfs", "g.eg", "a", "--no-keep"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+/// `--recompute` computes a kept result and puts it in place of the one there is: the file
+/// has one result still, of a new record and the same values.
+#[test]
+fn a_kept_result_is_computed_again_and_replaced() {
+    let dir = graph("commands", "recompute");
+    let call = ["run", "pagerank", "g.eg", "--recompute", "--json"];
+    // The sections of the results, with where each is and its hash.
+    let results = || {
+        let bytes = std::fs::read(dir.join("g.eg")).unwrap();
+        let file = Container::open(MemorySource::new(bytes)).unwrap();
+        let of = |e: &everygraph_format::container::Entry| (e.offset, e.hash);
+        let results = file
+            .entries()
+            .iter()
+            .filter(|e| e.name.starts_with("results/"));
+        results
+            .map(|e| (e.name.to_string(), of(e)))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut before: Option<BTreeMap<_, _>> = None;
+    // Where the file has no result, it is a call as every other.
+    for _ in 0..3 {
+        let doc = document(&run(&dir, &call));
+        assert_eq!(doc["cached"], false);
+        assert_eq!(doc["stored_in"], "g.eg");
+        let after = results();
+        if let Some(before) = before {
+            assert!(before.keys().eq(after.keys()));
+            for (name, (offset, hash)) in &after {
+                let (was_at, was) = &before[name];
+                assert_ne!(offset, was_at, "{name}");
+                let record = name.ends_with(".provenance");
+                assert_eq!(hash == was, !record, "{name}");
+            }
+        }
+        before = Some(after);
+    }
+    let served = document(&run(&dir, &["run", "pagerank", "g.eg", "--json"]));
+    assert_eq!(served["cached"], true);
+    let both = run(
+        &dir,
+        &["run", "pagerank", "g.eg", "--recompute", "--no-keep"],
+    );
+    assert_eq!(both.status.code(), Some(2));
+}
+
 #[test]
 fn a_whole_result_is_written_in_every_format() {
     let dir = graph("commands", "formats");
@@ -946,11 +1108,10 @@ fn a_file_of_another_version_is_refused_with_both_numbers_and_the_way() {
 
 /// A graph file without the sections of a column that its record names, the weight or the
 /// time, is damaged on every command, each with the name of the column: `info` does not list
-/// what the file lacks, and `verify` does not pass it at either depth.
 #[test]
 fn a_file_without_a_column_that_its_record_names_is_damaged() {
     use everygraph_core::MemorySource;
-    use everygraph_format::container::{Container, Writer};
+    use everygraph_format::container::Writer;
 
     let dir = dir("commands", "missing-column");
     let text = "from,to,amount,at\na,b,2,7\nb,c,3,9\n";
@@ -1027,11 +1188,10 @@ fn a_file_with_kept_results_holds_no_folder() {
 /// opens a graph: a file of edges is offered `ingest`, a `.eg` file its input. A container
 /// that holds no graph, and a graph whose index is damaged, are damaged files whose way
 /// is `verify`. A budget that holds the process but not the open graph is refused as
-/// memory.
 #[test]
 fn a_file_that_is_not_a_graph_is_named_with_the_way_that_fits() {
     use everygraph_core::MemorySource;
-    use everygraph_format::container::{Container, Kind, Writer};
+    use everygraph_format::container::{Kind, Writer};
 
     let dir = graph("commands", "not-a-graph");
     std::fs::write(dir.join("my edges.txt"), EDGES).unwrap();
@@ -2268,7 +2428,7 @@ fn info_lists_a_stored_hierarchy_as_current() {
 
 #[test]
 fn a_stored_result_without_one_value_per_node_is_not_served() {
-    use everygraph_format::container::{Container, Provenance, Writer};
+    use everygraph_format::container::{Provenance, Writer};
     let dir = graph("commands", "length");
     let path = dir.join("g.eg");
     // A result of the right key but of 3 values, where the graph has 8 nodes: what a
