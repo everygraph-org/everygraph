@@ -141,7 +141,9 @@ tools/mutants.sh report                  # the last run as Markdown
 ```
 
 - **A TIMEOUT is neither caught nor missed,** and the lists give it apart: an endless loop, or
-  a host that left the run too little time. The caught and the missed do not depend on the load.
+  a host that left the run too little time. No test of these runs has a time limit of its own,
+  so a busy host gives more TIMEOUTs, and makes no missed mutant a caught one, unless a test
+  measures time.
 - Each mutant runs only the tests of its own crate, and no doc test: one that only a doc
   test or another crate would catch is reported as missed.
 - The kernels, community and query crates get no whole-crate run: their faults are mostly

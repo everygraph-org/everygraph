@@ -4,7 +4,8 @@
 # Test of tools/mutants.sh with a stub `cargo`: a run builds in a directory of its own, and
 # an empty one. A mutated crate left in a build directory that others use is fresh to cargo,
 # because the true source is older: the next build there takes it as it is. And a run gives
-# way: it has the CPU weight `idle`, the time limits of the profile `queue`, every core.
+# way: it has the CPU weight `idle`, no time limit of a test (the profile
+# `mutants`), every core.
 #
 #   tools/test_mutants.sh
 set -euo pipefail
@@ -35,11 +36,16 @@ expect "a caller's build directory is not used" "$own: 0" "$(CARGO_TARGET_DIR=$t
 expect "nothing is left in it" "" "$(ls -A "$tmp/shared")"
 expect "a run starts from an empty directory" "$own: 0" "$(unset CARGO_TARGET_DIR; run file a b.rs)"
 
-expect "a run gives way, and has every core" "idle queue none $(nproc)" "$(cat "$STUB.how")"
+expect "a run gives way, and has every core" "idle mutants none $(nproc)" "$(cat "$STUB.how")"
 if [ -s "$STUB.idle" ]; then
   expect "its control group is idle" 1 "$(cat "$STUB.idle")"
 fi
-expect "in a job of the queue it stays in the group of the job" "none queue none $(nproc)" \
+# A test killed for its time is a failed one, and its endless mutant would be caught.
+expect "the profile of the mutants kills no test for its time" "all() ['period']" \
+  "$(python3 -I -c '
+import sys, tomllib
+for o in tomllib.load(open(sys.argv[1], "rb"))["profile"]["mutants"]["overrides"]: print(o["filter"], list(o["slow-timeout"]))' "$src/.config/nextest.toml")"
+expect "in a job of the queue it stays in the group of the job" "none mutants none $(nproc)" \
   "$(EVERYGRAPH_LOCK_HELD=long run crate a >/dev/null; cat "$STUB.how")"
 
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }

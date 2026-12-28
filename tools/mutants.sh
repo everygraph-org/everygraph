@@ -20,8 +20,9 @@
 #
 # A run gives way to every other work of the host: it has the CPU weight `idle`, under a hard
 # memory limit of $EVERYGRAPH_MUTANTS_MEMORY (default 12G; in the long-run queue the job's).
-# A busy host makes it slow, and changes only which mutants time out: no test fails for its
-# time (the nextest profile `queue`), and the limit of a mutant is long (.cargo/mutants.toml).
+# A busy host makes it slow, and more mutants time out; the caught and the missed stay so, but
+# for a test that measures time. No test is killed for its time (the nextest profile `mutants`),
+# and the limit of a mutant is long (.cargo/mutants.toml).
 # A mutant that times out is listed apart from the missed: test it again on a quiet host.
 
 set -euo pipefail
@@ -72,7 +73,7 @@ mutants() {
     local run=(env -u RUSTC_WRAPPER)
     [ "${EVERYGRAPH_LOCK_HELD:-}" = long ] ||
         run=("$root/tools/bound.sh" --weight idle "${EVERYGRAPH_MUTANTS_MEMORY:-12G}" "${run[@]}")
-    (cd "$root" && CARGO_TARGET_DIR="$work/build" NEXTEST_PROFILE=queue "${run[@]}" cargo mutants --output "$work" "$@") 8>&-
+    (cd "$root" && CARGO_TARGET_DIR="$work/build" NEXTEST_PROFILE=mutants "${run[@]}" cargo mutants --output "$work" "$@") 8>&-
 }
 
 count() {
