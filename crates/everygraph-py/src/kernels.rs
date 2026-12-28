@@ -193,6 +193,7 @@ pub(crate) fn execute(
     let started = everygraph_io::now_ns();
     let untracked = untracked::Measure::start();
     let op = plan.call();
+    let at_counts = message::AtCounts::of(plan);
     let follow = Follow {
         begin: &|p, pass| {
             events.send(Event::Calculate(Calculating {
@@ -203,7 +204,7 @@ pub(crate) fn execute(
             }));
         },
         counted: &|was, now| {
-            for warning in message::at_count(was, now) {
+            for warning in at_counts.say(was, now) {
                 let (document, text) = text::warning(&warning);
                 events.send(Event::Warning(document, text));
             }

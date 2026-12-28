@@ -424,9 +424,9 @@ pub struct Follow<'a> {
     /// Called with each phase as it starts, and with the entries that one pass of it reads,
     /// the unit of its [`Phase::passes`](planner::Phase::passes).
     pub begin: &'a (dyn Fn(&planner::Phase, u64) + Sync),
-    /// Called at each count of the run, unless it is refused there, or finds what it began
-    /// again with: with the plan that it followed, and with the one that it goes on with, or on
-    /// which it begins again.
+    /// Called at each count of the run, unless it is refused there: with the plan that it
+    /// followed, and with the one that it goes on with, or on which it begins again. A run that
+    /// began again counts again what it counted.
     pub counted: &'a (dyn Fn(&planner::Plan, &planner::Plan) + Sync),
     /// The clock of [`execute`].
     pub clock: Option<&'a dyn Clock>,
@@ -674,7 +674,7 @@ impl Checkpoint for Gate<'_> {
         let before = self.next().take();
         let was = before.as_ref().unwrap_or(self.plan);
         let next = self.plan.counted(counted);
-        if next.fits() && !was.knows(counted) {
+        if next.fits() {
             (self.told)(was, &next);
         }
         let goes_on = if next.goes_on() {

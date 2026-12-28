@@ -10,13 +10,13 @@ use std::num::NonZeroUsize;
 use everygraph_engine::planner::{self, Band, GraphFacts, Machine, Plan, Request};
 use everygraph_engine::run::Call;
 use everygraph_host::explain::explain;
-use everygraph_host::message::{self, PythonCall, Refused, Warning};
+use everygraph_host::message::{self, AtCounts, PythonCall, Refused, Warning};
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::{Style, size, typed};
 use everygraph_kernels::operation::{Holds, Value as Arg};
 use serde_json::Value;
 
-use super::explain::declared::counting::{GATHERING, KEPT, SPLITTING};
+use super::explain::declared::counting::{DEALING, GATHERING, KEPT, SPLITTING};
 use super::explain::{GB, MB, call, file, machine, orkut, plan_of, refusal, text, ways, words};
 
 /// The least budget at which the plan of `call` on `graph` is as `is` says.
@@ -38,7 +38,7 @@ fn least(call: &Call, graph: &GraphFacts, is: impl Fn(&Plan) -> bool) -> u64 {
 fn counted(was: &Plan, name: &'static str, holds: Holds) -> (Plan, Vec<Warning>) {
     let now = was.counted(&[(name, holds)]);
     let said = if now.fits() {
-        message::at_count(was, &now)
+        AtCounts::of(was).say(was, &now)
     } else {
         Vec::new()
     };
@@ -274,18 +274,30 @@ fn at_the_first_count_a_run_goes_on_or_says_why_not() {
     assert_eq!(said, []);
 
     // A refusal calls enough what is so on the fewest threads. A run in it is told nothing,
-    // though its own threads may not get it: the second count then begins it again on fewer.
-    let low = plan_of(&op, &graph, None, Some(700 * MB));
-    let (refused, _) = counted(&low, KEPT, holds(700 * MB, 1_000 * MB));
+    // though its own threads may not get it: the second count then begins it again on fewer. In
+    // less it is told the same figure as the refusal, not what is enough on all its threads.
+    let op = DEALING.call([]).unwrap();
+    let low = plan_of(&op, &graph, None, Some(least(&op, &graph, Plan::fits)));
+    let (refused, _) = counted(&low, KEPT, holds(200 * MB, 400 * MB));
     assert!(!refused.fits());
     let enough = refused.peak_bytes();
     for (budget, sure) in [(enough, true), (enough - 1, false)] {
         let was = plan_of(&op, &graph, None, Some(budget));
-        let (now, said) = counted(&was, KEPT, holds(700 * MB, 1_000 * MB));
+        let (now, said) = counted(&was, KEPT, holds(200 * MB, 400 * MB));
         assert!(now.goes_on() && now.peak_bytes() > budget, "{budget}");
-        let codes: Vec<_> = said.iter().map(|w| w.code).collect();
-        let warned: &[&str] = if sure { &[] } else { &["memory-open"] };
-        assert_eq!(codes, warned, "{budget} beside {enough}");
+        assert!(size(now.peak_bytes()) != size(enough));
+        let told = [(
+            memory(enough),
+            "enough, whatever the size of the other half",
+        )];
+        let warned: Vec<_> = (said.iter().flat_map(|w| &w.ways))
+            .map(|way| (way.command.clone(), &*way.note))
+            .collect();
+        assert_eq!(
+            warned,
+            told[usize::from(sure)..],
+            "{budget} beside {enough}"
+        );
     }
 }
 
@@ -317,6 +329,136 @@ fn a_run_that_begins_again_says_its_threads() {
             "tallying begins again on {threads}: what it counted does not fit its budget on 16."
         )
     );
+}
+
+/// A run that begins again counts again what it counted, and says once that its budget may not
+/// be enough, and that it reads its file again. Here it begins again at its second count, on
+/// one thread, in a budget that holds what it counts and not the most that its first count
+/// leaves open; and the memory free holds its file only beside what it held before that count.
+/// Kills a warning of each count, and one that is never said.
+#[test]
+fn a_run_that_begins_again_says_each_warning_once() {
+    let op = DEALING.call([]).unwrap();
+    let graph = file("web.eg", (3_000_000, 200_000_000, 1_000), 2 * GB, false);
+    // More apart than what 16 threads hold of their own, so that the first count goes on.
+    let first = Holds {
+        least: 300 * MB,
+        most: 1_200 * MB,
+    };
+    let second = Holds::exactly(900 * MB);
+    let planned = |threads, memory, free| {
+        let force = planner::Force {
+            threads: NonZeroUsize::new(threads),
+            regime: Some(planner::Regime::Mapped),
+            ..planner::Force::default()
+        };
+        let request = Request {
+            force,
+            ..given(memory)
+        };
+        planner::plan(&op, &graph, &left(free), &request).unwrap()
+    };
+    let alone = planned(1, 60 * GB, 60 * GB).counted(&[(KEPT, second)]);
+    let budget = alone.peak_bytes();
+    let until = planned(0, budget, 60 * GB).counting_bytes();
+    let was = planned(0, budget, until + graph.data_bytes);
+    assert_eq!((was.band(), was.threads().get()), (Band::Checkpoint, 16));
+    assert_eq!(was.read_again(), None);
+
+    let at_counts = AtCounts::of(&was);
+    let (mut run, mut follows) = (was.clone(), was);
+    let (mut said, mut again) = (Vec::new(), Vec::new());
+    for holds in [first, second, first, second] {
+        let now = run.counted(&[(KEPT, holds)]);
+        assert!(now.fits());
+        again.push(now.read_again().is_some());
+        let warnings = at_counts.say(&follows, &now);
+        said.push(warnings.iter().map(|w| w.code).collect::<Vec<_>>());
+        if now.begins_again() {
+            run = now.clone();
+        }
+        follows = now;
+    }
+    assert_eq!(follows.threads().get(), 1);
+    assert!(again[0] && again[1] && again[3], "{again:?}");
+    let open = &["memory-open", "read-again"][..];
+    assert_eq!(said, [open, &["begins-again"], &[], &[]]);
+}
+
+/// What the fast mode of `communities` counts changes from run to run, so no refusal of it says
+/// a figure as exact or as the smallest budget: at each count it says what this run needed, and
+/// what is enough for any, which is what its plan said before any count. A run that goes on in
+/// less than that, or begins again in less, says so too, also once nothing is left to count.
+/// Kills a refusal that takes the counts of one run for those of the next.
+#[test]
+fn a_call_whose_counts_change_says_what_is_enough_for_any_run() {
+    let op = call("communities").with("deterministic", Arg::Bool(false));
+    let (op, graph) = (op.unwrap(), orkut());
+    let before = refusal(&plan_of(&op, &graph, None, Some(200 * MB)));
+    let enough = before["ways_forward"][0]["needs_bytes"].as_u64().unwrap();
+    let was = plan_of(&op, &graph, None, Some(1_100 * MB));
+    assert_eq!(was.band(), Band::Checkpoint);
+    let quotients = "quotient graphs";
+    let open = Holds {
+        least: 1_200 * MB,
+        most: 1_500 * MB,
+    };
+    for (holds, now) in [
+        (
+            open,
+            " at least {} in this run, now its first quotient graph is counted",
+        ),
+        (Holds::exactly(1_200 * MB), " {} in this run"),
+    ] {
+        let (refused, _) = counted(&was, quotients, holds);
+        let doc = refusal(&refused);
+        let needs = refused.counting_bytes();
+        assert_eq!(doc["cause"]["named"], "this_run");
+        assert_eq!(doc["smallest_budget_bytes"], Value::Null);
+        assert_eq!(
+            words(&doc, "why"),
+            format!(
+                "communities needs{}. What it counts changes from run to run, and {} is enough \
+                 for any. The budget is 1.1 GB.",
+                now.replace("{}", &size(needs)),
+                size(enough)
+            )
+        );
+        let memory = |bytes| format!("--memory {}", typed(bytes));
+        let again = "at least this; it may be refused again once it has counted";
+        let both = [
+            (memory(enough), "enough for sure".to_owned()),
+            (memory(needs), again.to_owned()),
+        ];
+        assert_eq!(ways(&doc), both);
+    }
+
+    let less = Holds {
+        least: 500 * MB,
+        ..open
+    };
+    let (now, said) = counted(&was, quotients, less);
+    assert!(now.goes_on() && now.open());
+    let sure = typed(enough);
+    assert_eq!(
+        flat(&printed(&said[0])),
+        format!(
+            "! communities may need more than its budget, late in the run. What it counts \
+             changes from run to run, and {} is enough for any. The budget is 1.1 GB. To be \
+             sure: --memory {sure} enough for sure The run goes on. Ctrl-C stops it safely.",
+            size(enough)
+        )
+    );
+    // The run on fewer threads counts anew, and may count more.
+    let needs = now.counting_bytes();
+    let was = plan_of(&op, &graph, None, Some(needs - 1));
+    let (now, said) = counted(&was, quotients, Holds::exactly(500 * MB));
+    assert!(now.begins_again() && !now.open());
+    let codes: Vec<_> = said.iter().map(|w| w.code).collect();
+    assert_eq!(codes, ["begins-again", "memory-open"]);
+    let (now, said) = counted(&was, quotients, Holds::exactly(300 * MB));
+    assert!(now.goes_on());
+    assert_eq!(said, []);
 }
 
 /// forest-26 of `docs/FINDINGS.md`: 67,108,864 nodes, edges 644 MB, undirected.

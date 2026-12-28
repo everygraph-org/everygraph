@@ -195,6 +195,7 @@ fn admitted(
     let out = execute_then(grant.plan(), &lists, &memory, &mut session, &follow, Ok);
     let run = out.as_ref().ok().map(|o| o.run.clone());
     let out = out.map(|o| bits(&o));
+    let (began, told) = (began.into_inner().unwrap(), told.into_inner().unwrap());
     assert!(grant.peak() <= grant.plan().budget(), "{}", op.name());
     // The peak of the grant is the peak of the run's budget and the open graph beside it.
     let beside = s.graph().held;
@@ -219,8 +220,8 @@ fn admitted(
         out,
         estimate: run.as_ref().and_then(|r| r.estimate),
         threads: run.as_ref().and_then(|r| r.threads),
-        began: began.into_inner().unwrap(),
-        told: told.into_inner().unwrap(),
+        began,
+        told,
         claimed,
         counted,
         left: session.held_bytes(),
@@ -255,7 +256,8 @@ fn one_way(n: u32, m: usize, seed: u64) -> Stored {
 /// every budget below S is refused there naming S, and S runs, holding S of the ledger from
 /// there on. One that counts twice is refused at the first count below X, the least that this
 /// count is sure of, naming X and the most Y; from X on it goes on, and is refused at the
-/// second below S, or runs. A grant holds the whole budget until the run is decided; a run
+/// second below S, or runs. A call that is not deterministic is refused at the same budgets,
+/// naming no smallest and `high` as the most. A grant holds the whole budget until the run is decided; a run
 /// that counted holds the plan of what it counted, or from Y on the plan of Y, and the ledger
 /// has the rest for other calls. A refusal at either point leaves the ledger at what it
 /// held before the call, whatever the run built, and the graph file byte for byte,
@@ -439,27 +441,37 @@ fn a_call_with_a_checkpoint_is_admitted_in_three_bands_and_refused_without_a_tra
                         assert_eq!(went_on, run.told.len(), "{what} below {needs}");
                         let below = below.shortfall.unwrap();
                         assert_eq!(below.needs_bytes, needs, "{what}");
-                        if let Some(most) = shortfall.at_most_bytes {
+                        let (named, most) = (&doc["cause"]["named"], shortfall.at_most_bytes);
+                        if shortfall.counting.is_some() {
                             // At the first count: what it needs gets the run past it, and
                             // the most is enough.
-                            assert_eq!(doc["cause"]["named"], "first_count", "{doc}");
                             assert!(doc["smallest_budget_bytes"].is_null(), "{doc}");
                             assert_eq!(run.told.len(), 0, "{what} at {b}");
                             assert!(op.counting().unwrap().then.is_some(), "{what}");
                             let at = refused_at(needs);
                             assert!(at.is_none_or(|(went_on, _)| went_on == 1), "{what}");
+                            let most = most.unwrap();
                             assert!(refused_at(most).is_none(), "{what} at {most}");
-                            let both = first.get_or_insert((needs, most));
-                            assert_eq!(*both, (needs, most), "{what} at {b}");
+                            let counted = first.unwrap_or((needs, most));
+                            assert_eq!(counted.0, needs, "{what} at {b}");
+                            if op.deterministic() {
+                                assert_eq!((named, counted.1), (&json!("first_count"), most));
+                                first = Some(counted);
+                            }
                             decided[3] += 1;
                         } else {
                             // Nothing is left to count: the budget it names runs.
-                            let named = shortfall.smallest_budget_bytes;
-                            assert_eq!(named, Some(needs), "{what} at {b}");
                             assert!(smallest.is_none_or(|s| s == needs), "{what} at {b}");
-                            smallest = named;
+                            smallest = Some(needs);
                             assert!(refused_at(needs).is_none(), "{what} at {needs}");
+                            let known = shortfall.smallest_budget_bytes;
+                            assert_eq!(known, smallest.filter(|_| op.deterministic()), "{what}");
                             decided[1] += 1;
+                        }
+                        // What a call counts that is not deterministic is of one run: what
+                        // is enough for any is what its plan said before any count.
+                        if !op.deterministic() {
+                            assert_eq!((named, most), (&json!("this_run"), Some(high)), "{what}");
                         }
                     }
                     Err(e) => panic!("{what} at {b}: {e}"),
@@ -513,7 +525,7 @@ fn a_run_that_does_not_fit_on_its_threads_begins_again_on_fewer() {
                 let told: Vec<_> = (run.told.iter())
                     .map(|p| (p.begins_again(), p.goes_on(), p.threads().get()))
                     .collect();
-                assert_eq!(told, [(true, false, t)], "at {budget}");
+                assert_eq!(told, [(true, false, t), (false, true, t)], "at {budget}");
                 assert_eq!(run.counted, Some(peak(t) - own), "at {budget}");
             }
         }
@@ -525,6 +537,40 @@ fn a_run_that_does_not_fit_on_its_threads_begins_again_on_fewer() {
         assert_eq!((named, below.told.len()), (Some(peak(1)), 0));
         assert_eq!(root.used(), baseline);
     }
+}
+
+/// A run that begins again at its second count counts again at both, and ends where what it
+/// counted there says: here on 15 of its 16 threads, in the smallest budget for 15, which does
+/// not hold the most that its first count leaves open. It gives the bits of the run in memory
+/// and holds what it counted. Kills a run that is refused at the second count of its second
+/// start, and one that begins again there for ever.
+#[test]
+fn a_run_that_begins_again_at_its_second_count_counts_twice_again() {
+    let op = counting::DEALING.variants(0).remove(1);
+    let s = path(1_000_000);
+    let own = s.graph().held + PROCESS_RESERVE;
+    let root = process(PLENTY, s.graph().held);
+    let on = |threads| Force {
+        threads: NonZeroUsize::new(threads),
+        ..Force::default()
+    };
+    let wide = admitted(&s, &op, (PLENTY, on(15)), &root).unwrap();
+    // The least that goes on past the first count is refused at the second, which names what
+    // is enough.
+    let least = wide.told[0].counting_bytes();
+    let refused = admitted(&s, &op, (least, on(15)), &root).unwrap().out;
+    let Err(RunError::Refused(r)) = refused else {
+        panic!("ran in {least}");
+    };
+    let budget = r.shortfall.unwrap().smallest_budget_bytes.unwrap();
+    let run = admitted(&s, &op, (budget, on(0)), &root).unwrap();
+    assert_eq!(run.out.unwrap(), wide.out.unwrap());
+    assert_eq!(run.counted, Some(budget - own));
+    let told: Vec<_> = (run.told.iter())
+        .map(|p| (p.begins_again(), p.open(), p.threads().get()))
+        .collect();
+    let (first, second) = ((false, true, 15), (false, false, 15));
+    assert_eq!(told, [(false, true, 16), (true, false, 15), first, second]);
 }
 
 /// A call with a checkpoint ahead and a holder of no bound is decided at its checkpoint
@@ -782,6 +828,125 @@ fn the_communities_of_the_corpus_end_at_what_their_counts_name() {
         }
     }
     assert!(before_last > 0 && at_last > 0, "{before_last}, {at_last}");
+}
+
+/// A call whose counts change from run to run ends at the budget that each refusal of it
+/// names first, however often it runs there: the fast mode of `communities`, on four threads
+/// and on those that its budget holds. That budget is the one that is enough before any
+/// count, on the fewest threads; what a run counted is told as the least, and no budget as the
+/// smallest. Kills a refusal that takes the counts of one run for those of the next, at the
+/// first count, where it knows of what is enough, and at the last, where it knows of all.
+#[test]
+fn a_call_whose_counts_change_ends_at_every_budget_that_it_is_told() {
+    use everygraph_oracle::generators::{Family, GraphSpec, generate};
+
+    // Its second quotient graph is far smaller than its first, so that budgets between the
+    // two are wide.
+    let graph = generate(&GraphSpec {
+        family: Family::Planted {
+            blocks: 120,
+            size: 100,
+            p_in_permille: 60,
+            p_out_permille: 1,
+        },
+        directed: false,
+        ..everygraph_oracle::corpus::specs(Corpus::Ci).remove(0)
+    });
+    let s = Stored::of(&Projection::new(&graph));
+    let fast = call("communities", vec![("deterministic", Arg::Bool(false))]);
+    let root = process(PLENTY, s.graph().held);
+    let four = Force {
+        threads: Some(threads(4)),
+        ..Force::default()
+    };
+    for force in [four, Force::default()] {
+        let run = |budget| admitted(&s, &fast, (budget, force), &root);
+        let before = run(1).err().expect("no plan in a byte");
+        let told = |r: &Refusal| {
+            let ways = r.ways_forward.iter();
+            ways.map(|w| (w.needs_bytes.unwrap(), w.note))
+                .collect::<Vec<_>>()
+        };
+        let [
+            (enough, WayNote::Enough(None)),
+            (least, WayNote::AtLeast(None)),
+        ] = told(&before)[..]
+        else {
+            panic!("{before:?}");
+        };
+        let refused_at = |budget| {
+            let Err(RunError::Refused(r)) = run(budget).unwrap().out else {
+                panic!("ran at {budget}");
+            };
+            assert_eq!(r.when, planner::RefusedAt::Checkpoint);
+            let doc = json(&r.to_json());
+            check_schema("error:1", &doc);
+            assert_eq!(doc["cause"]["named"], "this_run", "{doc}");
+            let needs = r.shortfall.as_ref().unwrap().needs_bytes;
+            assert_eq!(doc["smallest_budget_bytes"], Value::Null);
+            assert_eq!(doc["cause"]["at_most_bytes"], enough);
+            let ways = [
+                (enough, WayNote::Enough(None)),
+                (needs, WayNote::AtLeast(None)),
+            ];
+            assert_eq!(told(&r), ways);
+            (needs, doc["cause"]["checkpoint"].is_object())
+        };
+        // A little above what one run needed to go on at its first count, each gets past it.
+        let (goes_on, ahead) = refused_at(least);
+        assert!(ahead, "refused at the first count, with one ahead");
+        for _ in 0..8 {
+            let (needs, ahead) = refused_at(goes_on + goes_on / 50);
+            assert!(!ahead && needs < enough, "refused at the last count");
+            let ran = run(enough).unwrap();
+            assert!(ran.out.is_ok(), "{enough} is not enough: {:?}", ran.out);
+        }
+    }
+}
+
+/// A call whose counts change from run to run counts anew when it begins again, so its run
+/// keeps its whole budget until then: another call never takes what the new count needs and
+/// the old one did not. Here a run on fewer threads keeps more entries. At one byte less than
+/// that it is refused, with what this run needed and what is enough for any. Kills a claim
+/// that is lowered to the count of the run before.
+#[test]
+fn a_run_that_counts_anew_keeps_its_whole_budget() {
+    let op = counting::DRIFTING.variants(0).remove(1);
+    let s = path(140_000);
+    let own = s.graph().held + PROCESS_RESERVE;
+    let root = process(PLENTY, s.graph().held);
+    let on = |threads| Force {
+        threads: NonZeroUsize::new(threads),
+        ..Force::default()
+    };
+    let wide = admitted(&s, &op, (PLENTY, on(0)), &root).unwrap();
+    let all = wide.plan.threads().get();
+    assert!(all >= 4, "{all}");
+    for t in 1..all {
+        let alone = admitted(&s, &op, (PLENTY, on(t)), &root).unwrap();
+        let needs = alone.counted.unwrap() + own;
+        let run = admitted(&s, &op, (needs, on(0)), &root).unwrap();
+        assert_eq!(run.out.unwrap(), alone.out.unwrap(), "on {t}");
+        let told: Vec<_> = (run.told.iter())
+            .map(|p| (p.begins_again(), p.goes_on(), p.threads().get()))
+            .collect();
+        assert_eq!(told, [(true, false, t), (false, true, t)]);
+        assert_eq!(run.counted, alone.counted, "on {t}");
+        if t == 1 {
+            let below = admitted(&s, &op, (needs - 1, on(0)), &root).unwrap();
+            let Err(RunError::Refused(r)) = below.out else {
+                panic!("ran below {needs}");
+            };
+            let shortfall = r.shortfall.as_ref().unwrap();
+            let enough = alone.plan.peak_bytes();
+            assert!(needs < enough, "{needs}, {enough}");
+            assert_eq!(
+                (shortfall.needs_bytes, shortfall.at_most_bytes),
+                (needs, Some(enough))
+            );
+            assert_eq!(shortfall.smallest_budget_bytes, None);
+        }
+    }
 }
 
 /// A run that does not fit at its checkpoint beside a representation its session keeps and

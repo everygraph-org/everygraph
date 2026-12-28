@@ -32,7 +32,7 @@ use everygraph_core::{
 };
 use everygraph_kernels::operation::Holds;
 
-use super::{Force, Held, Plan, Request, RunCounts, plan};
+use super::{Force, Held, Plan, Request, RunCounts, enough_for_any, plan};
 use crate::run::Session;
 
 /// How a plan is admitted (ADR 0031, step 1).
@@ -206,16 +206,16 @@ impl Plan {
     /// What the run of this plan claims of the process's ledger while its session keeps
     /// `kept` bytes: all that the plan counts and the ledger does not hold yet for the
     /// open graph, the session, the graph file and the process's part of the reserve. The plan's peak,
-    /// or its whole budget when it is decided at its checkpoint, and the reserve of the
-    /// most that the run can take: its [high](Self::high_bytes), within its budget.
+    /// and the reserve of the most that the run can take: its [high](Self::high_bytes), within
+    /// its budget. Its whole budget when it is decided at a count.
     fn claim(&self, kept: u64) -> Claim {
-        let granted = match self.band() {
-            Band::Checkpoint => self.budget,
-            Band::Run | Band::Refused => self.peak_bytes(),
+        let decided = self.band() == Band::Checkpoint || self.counts_anew();
+        let [granted, most] = if decided {
+            [self.budget; 2]
+        } else {
+            let high = self.high_bytes().unwrap_or(self.budget);
+            [self.peak_bytes(), high.min(self.budget)]
         };
-        let most = self
-            .high_bytes()
-            .map_or(self.budget, |high| high.min(self.budget));
         let beside = self.graph.held.saturating_add(kept);
         let claim = claim([granted, most], beside, self.threads, self.files);
         Claim {
@@ -296,12 +296,6 @@ impl Plan {
         self.counted_afresh(&counts, counts.forced)
     }
 
-    /// Whether this is the plan of a run that `counted` the same.
-    pub(crate) fn knows(&self, counted: &[(&'static str, Holds)]) -> bool {
-        let known = self.request.counted.as_ref();
-        known.is_some_and(|c| c.holders == counted)
-    }
-
     /// Whether the run that counted what this plan was made with goes on with it, as it runs.
     #[must_use]
     pub fn goes_on(&self) -> bool {
@@ -315,19 +309,32 @@ impl Plan {
         self.fits() && self.request.counted.is_some() && !self.goes_on()
     }
 
-    /// Whether the next count may still refuse the run that goes on with this plan, or begins
-    /// again on it: whether what is enough whatever is counted there does not fit its budget on
-    /// the fewest threads either.
+    /// Whether it begins again on it, and counts anew: what a call that is not deterministic
+    /// counts changes from run to run.
+    fn counts_anew(&self) -> bool {
+        self.begins_again() && !self.call.deterministic()
+    }
+
+    /// The bytes that are enough for the run of this plan, whatever it counts from here on, on
+    /// the fewest threads that it may begin again on. For a call that is not deterministic,
+    /// those that are enough for any of its runs.
+    #[must_use]
+    pub fn enough_bytes(&self) -> u64 {
+        let (request, counts) = (&self.request, self.request.counted.as_ref());
+        let forced = counts.map_or(request.force.threads, |c| c.forced);
+        let fewest = forced.unwrap_or(NonZeroUsize::MIN);
+        match counts.filter(|_| self.call.deterministic()) {
+            Some(counts) => self.counted_afresh(counts, Some(fewest)).peak_bytes(),
+            None => enough_for_any(&self.call, &self.graph, &self.machine, request, fewest),
+        }
+    }
+
+    /// Whether a count may still refuse the run that goes on with this plan, or begins again on
+    /// it: whether its budget holds less than [what is enough](Self::enough_bytes).
     #[must_use]
     pub fn may_be_refused(&self) -> bool {
-        let counts = self.request.counted.as_ref();
-        counts
-            .filter(|_| self.band() == Band::Checkpoint)
-            .is_some_and(|counts| {
-                let fewest = counts.forced.unwrap_or(NonZeroUsize::MIN);
-                let least = self.counted_afresh(counts, Some(fewest));
-                least.peak_bytes() > self.budget
-            })
+        let decided = self.band() == Band::Checkpoint || self.counts_anew();
+        decided && self.enough_bytes() > self.budget
     }
 
     /// The plan of a run that begins again with its `counts`, on these threads or on any,

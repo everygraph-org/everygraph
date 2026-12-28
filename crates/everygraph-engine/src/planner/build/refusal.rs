@@ -30,7 +30,10 @@ pub(super) fn refusal(
     let exact = named == Some(NamedBudget::Exact);
     let then = match named {
         None => StillNeeds::PerNode,
-        Some(NamedBudget::Exact) => StillNeeds::Nothing,
+        // The last two are of an operation.
+        Some(NamedBudget::Exact | NamedBudget::FirstCount | NamedBudget::ThisRun) => {
+            StillNeeds::Nothing
+        }
         Some(NamedBudget::OutAdjacency) => StillNeeds::InAdjacency,
         Some(NamedBudget::Identifiers) => StillNeeds::LargestLists,
     };

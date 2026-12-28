@@ -18,7 +18,8 @@ thread everywhere is the simple default, and it is wrong for part of the kernels
   user may set another number, and needs to set nothing.
 - **A small graph gets fewer threads,** one for each task, so that no thread starts without
   work.
-- **A plan that does not fit the budget is tried with fewer threads.**
+- **A plan that does not fit the budget is tried with fewer threads.** For an operation that
+  counts what it needs on the way, what it holds until its next count decides (ADR 0031).
 - **The planner never chooses the threads from a model of time** (ADR 0031).
 - **A kernel uses more than the cores only on evidence from more than one shape of machine**
   (ADR 0030). None does today.

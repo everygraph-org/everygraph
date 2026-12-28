@@ -240,15 +240,24 @@ pub(super) fn largest(stage: &Stage, outside: bool) -> Vec<Part> {
 /// nor does `least`, the same call on the fewest threads; or at its checkpoint, `least`,
 /// the plan of what the run counted, does not fit on the fewest, and `full` is that plan
 /// on the threads the call would take. With a count ahead, what a plan holds until there
-/// is what does not fit. `on` plans another call as `least` was planned: a lighter value of
-/// a parameter is offered when its plan fits.
-pub(super) fn refusal(full: &Plan, least: &Plan, on: &dyn Fn(&Call) -> Plan) -> Refusal {
+/// is what does not fit. `any`, for a run whose counts change from run to run, is what is
+/// enough for any run of its call: what `least` needs is then of this run alone. `on` plans
+/// another call as `least` was planned: a lighter value of a parameter is offered when its plan
+/// fits.
+pub(super) fn refusal(
+    full: &Plan,
+    least: &Plan,
+    any: Option<u64>,
+    on: &dyn Fn(&Call) -> Plan,
+) -> Refusal {
     let cost = &full.cost;
     let call = &full.call;
     let machine = full.machine.memory.map(|m| m.total());
     let fits_machine = |bytes| machine.is_none_or(|m| bytes <= m);
     let checkpoint = full.request.counted.is_some();
     let counting = (call.counting()).filter(|_| least.open() && least.bounded());
+    // What is enough, where no budget is known to be the smallest.
+    let enough = any.or_else(|| counting.map(|_| least.peak_bytes()));
     // At its checkpoint the run needs what it counted, on the fewest threads.
     let refused = if checkpoint { least } else { full };
     let mut ways = Vec::new();
@@ -259,11 +268,11 @@ pub(super) fn refusal(full: &Plan, least: &Plan, on: &dyn Fn(&Call) -> Plan) -> 
         let peak = least.peak_bytes();
         ways.push(Way::budget(peak, WayNote::Least(None)).then(unbounded));
         peak
-    } else if let Some(counting) = &counting {
-        // The most is enough for sure, and the least gets the run to its next count: the
-        // smallest that works is between the two. The sure one comes first.
-        let left = counting.then.filter(|_| checkpoint);
-        let [at_least, enough] = [least.counting_bytes(), least.peak_bytes()];
+    } else if let Some(enough) = enough {
+        // The most is enough for sure, and the least gets the run to its next count, or got this
+        // run to its end: the smallest that works is between the two. The sure one comes first.
+        let left = (counting.and_then(|c| c.then)).filter(|_| checkpoint && any.is_none());
+        let at_least = least.counting_bytes();
         let way = if fits_machine(at_least) {
             Way::budget
         } else {
@@ -317,10 +326,14 @@ pub(super) fn refusal(full: &Plan, least: &Plan, on: &dyn Fn(&Call) -> Plan) -> 
     }
     let shortfall = Shortfall {
         needs_bytes: refused.counting_bytes(),
-        at_most_bytes: counting.map(|_| refused.peak_bytes()),
+        at_most_bytes: any.or_else(|| counting.map(|_| refused.peak_bytes())),
         threads: full.threads.get(),
         parts: (!checkpoint).then(|| full.parts()),
-        named: None,
+        named: match (checkpoint, any, counting) {
+            (true, Some(_), _) => Some(NamedBudget::ThisRun),
+            (true, None, Some(_)) => Some(NamedBudget::FirstCount),
+            _ => None,
+        },
         counting,
         on_disk: !cost.held.iter().any(|h| {
             h.holder.planned() > 0
@@ -536,6 +549,8 @@ impl Refusal {
                             NamedBudget::Exact => "exact",
                             NamedBudget::OutAdjacency => "out_adjacency",
                             NamedBudget::Identifiers => "identifiers",
+                            NamedBudget::FirstCount => "first_count",
+                            NamedBudget::ThisRun => "this_run",
                         });
                     }
                     if let Some(at_most) = s.at_most_bytes {
@@ -543,9 +558,6 @@ impl Refusal {
                     }
                     if let Some(counting) = &s.counting {
                         cause["checkpoint"] = counting_json(counting);
-                        if self.when == RefusedAt::Checkpoint {
-                            cause["named"] = json!("first_count");
-                        }
                     }
                     cause["on_disk"] = json!(s.on_disk);
                     cause["beyond_machine"] = json!(s.beyond_machine);

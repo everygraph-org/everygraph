@@ -11,7 +11,8 @@
 //!
 //! - **Whether the operation fits** (P-5): the kernel's per-node state, the result
 //!   columns and the readers' buffers must fit the budget. If they do not, the plan is
-//!   a refusal with the exact smallest budget that fits (P-13, P-14, M-5), and with the
+//!   a refusal with the exact smallest budget that fits, or while a count is ahead with one
+//!   that is enough and the least to try (P-13, P-14, P-22, M-5), and with the
 //!   ways forward that exist (P-15): a larger budget, and a parameter's lighter value
 //!   that the entry declares (`PageRank`'s f32 state). A lighter value is offered,
 //!   never chosen.
@@ -104,7 +105,9 @@
 //! and is decided again at the next one. The budgets that a refusal names while a count is
 //! ahead are two: the least, which gets the run to its next count, and the peak, which is
 //! enough for sure. Neither is called the smallest that works, which only a plan with
-//! nothing left to count knows.
+//! nothing left to count knows. What a call that is not deterministic counts changes from run to
+//! run: there no plan knows it, and what is enough is the peak before any count
+//! ([`Plan::enough_bytes`]).
 //!
 //! At a count the run goes on as it runs, on its threads, when that plan fits. When it does
 //! not, and one on fewer threads fits, or one without what the session keeps beside the
@@ -330,9 +333,11 @@ pub fn plan(
         } else {
             at(first, short && counted)
         };
+        let any = (counted && !call.deterministic())
+            .then(|| enough_for_any(call, graph, machine, request, fewest));
         let refusal = match cannot_run(call, graph, if counted { &plan } else { &full }) {
             Some(cannot) => document::unsupported(call, graph, cannot),
-            None => document::refusal(&full, &plan, &on),
+            None => document::refusal(&full, &plan, any, &on),
         };
         let shown = if counted { plan } else { full };
         plan = Plan {
@@ -343,6 +348,22 @@ pub fn plan(
         plan.refusal = Some(document::unsupported(call, graph, cannot));
     }
     Ok(plan)
+}
+
+/// The bytes that are enough for any run of `call` as `request` asks, whatever it counts:
+/// the peak of its plan before any count, on the `fewest` threads.
+fn enough_for_any(
+    call: &Call,
+    graph: &GraphFacts,
+    machine: &Machine,
+    request: &Request,
+    fewest: NonZeroUsize,
+) -> u64 {
+    let request = Request {
+        counted: None,
+        ..request.clone()
+    };
+    choose(call, graph, machine, &request, 0, fewest, true).peak_bytes()
 }
 
 /// Why `call` cannot run on `graph` on the tier and in the regime of `plan`, whatever its

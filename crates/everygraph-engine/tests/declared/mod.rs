@@ -141,12 +141,12 @@ impl Kernel for Planned {
     reason = "counts of a test graph far below 2^32"
 )]
 pub mod counting {
-    use everygraph_core::{Memory, NodeArray};
+    use everygraph_core::{Memory, NodeArray, par};
     use everygraph_kernels::edge_map::{Error, Source, all, one_segment_mut};
     use everygraph_kernels::operation::{
-        Arg, Args, Bytes, Category, Column, ColumnSpec, Counting, Counts, Entry, Holder, Holds,
-        Kernel, KernelInput, Needs, Output, Param, Pass, Representation, ResultColumnType, Returns,
-        Schema, Times, Usage, Work, kind,
+        Arg, Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counting, Counts, Entry,
+        Holder, Holds, Kernel, KernelInput, Needs, Output, Param, Pass, Representation,
+        ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
     };
 
     static PARAMS: [Param; 1] = [Param::choice(
@@ -216,24 +216,46 @@ pub mod counting {
 
     pub static COUNTING: Entry = entry("counting", |_, _| work(bounded()), &AT_ONCE);
 
+    /// The work of [`COUNTING`], with a table of `bytes` for each thread.
+    fn with_tables(bytes: u64) -> Work {
+        let mut work = work(bounded());
+        let tables = Holder::upper("tables", Bytes::ZERO.and_workers(bytes));
+        work.stages[0].holders.push(tables);
+        work
+    }
+
     /// As [`COUNTING`], with a table of 16 MiB for each thread: its budget for all the
     /// threads is well above the one for one thread.
-    pub static TALLYING: Entry = entry(
-        "tallying",
-        |_, _| {
-            let mut work = work(bounded());
-            let tables = Holder::upper("tables", Bytes::ZERO.and_workers(1 << 24));
-            work.stages[0].holders.push(tables);
-            work
-        },
-        &AT_ONCE,
-    );
+    pub static TALLYING: Entry = entry("tallying", |_, _| with_tables(1 << 24), &AT_ONCE);
+
+    /// What a kernel that counts in two steps counts.
+    const HALVES: Counting = Counting {
+        first: "the first half of the kept lists",
+        then: Some("the other half"),
+    };
 
     /// As [`COUNTING`], in two steps.
     pub static SPLITTING: Entry =
-        entry("splitting", |_, _| work(bounded()), &IN_TWO).checkpoint(|_| Counting {
-            first: "the first half of the kept lists",
-            then: Some("the other half"),
+        entry("splitting", |_, _| work(bounded()), &IN_TWO).checkpoint(|_| HALVES);
+
+    /// As [`SPLITTING`], with a table of 1 MiB for each thread, in at most a pass for each step.
+    pub static DEALING: Entry = entry(
+        "dealing",
+        |_, _| {
+            let mut work = with_tables(1 << 20);
+            work.stages[0].passes = vec![Pass::scan("entries", Times::Between(1, 2))];
+            work
+        },
+        &IN_TWO,
+    )
+    .checkpoint(|_| HALVES);
+
+    /// As [`TALLYING`], of calls that are not deterministic: what a run keeps changes with its
+    /// threads, one entry in as many as they are.
+    pub static DRIFTING: Entry =
+        entry("drifting", |_, _| with_tables(1 << 24), &DRIFTS).sheet(Capabilities {
+            deterministic: false,
+            ..Capabilities::STABLE
         });
 
     pub static GATHERING: Entry = entry(
@@ -242,12 +264,24 @@ pub mod counting {
         &AT_ONCE,
     );
 
-    const AT_ONCE: Keeping = Keeping { in_two: false };
-    const IN_TWO: Keeping = Keeping { in_two: true };
+    const AT_ONCE: Keeping = Keeping {
+        in_two: false,
+        drifts: false,
+    };
+    const IN_TWO: Keeping = Keeping {
+        in_two: true,
+        ..AT_ONCE
+    };
+    const DRIFTS: Keeping = Keeping {
+        drifts: true,
+        ..AT_ONCE
+    };
 
     struct Keeping {
         /// Whether it counts in two steps.
         in_two: bool,
+        /// Whether what it keeps changes with its threads.
+        drifts: bool,
     }
 
     impl Kernel for Keeping {
@@ -259,16 +293,21 @@ pub mod counting {
         ) -> Result<Output, Error> {
             let n = lanes.out.nodes() as usize;
             let keep = args.get(KEEP);
+            let threads = par::sum_over_threads(|| Some(1)).filter(|_| self.drifts);
+            let nth = threads.unwrap_or(1) as usize;
             // The kept entries of each list, and in the upper half its length.
             let mut counts = NodeArray::try_from_fn(memory, "counts", n, |_| 0_u64)?;
             lanes.out.scan(
                 one_segment_mut(&mut counts)?,
                 all,
                 |(): &mut (), o, i, row, _| {
-                    let kept = row.list.iter().filter(|v| match keep {
-                        "all" | "unsaid" => true,
-                        "even" => v.index() % 2 == 0,
-                        _ => v.index() == 0,
+                    let kept = row.list.iter().filter(|v| {
+                        v.index() % nth == 0
+                            && match keep {
+                                "all" | "unsaid" => true,
+                                "even" => v.index() % 2 == 0,
+                                _ => v.index() == 0,
+                            }
                     });
                     o[i] = kept.count() as u64 | (row.list.len() as u64) << 32;
                 },

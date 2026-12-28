@@ -533,8 +533,8 @@ a `,` or a `;` and goes on under its value.
 
   **What holds, and where it is verified** (ADR 0035). The promise is two statements.
   - *Everywhere:* the engine's own memory stays within the budget less the reserve, and a
-    refusal names the smallest budget. Tests of the counting allocator check it on every
-    platform.
+    refusal names a budget that works, the smallest one where it is known. Tests of the
+    counting allocator check it on every platform.
   - *On the systems of this table:* the process, as the system counts it, stays within the
     budget.
 
@@ -724,7 +724,10 @@ user's files.
   | neither | is refused |
 
   A budget that holds what is enough only on fewer threads is enough: the run goes on and says
-  nothing, and the next count may begin it again on them.
+  nothing, and the next count may begin it again on them. A run that begins again counts again,
+  and says `memory-open` and `read-again` once in all. It begins again on the same threads only
+  where the statistics of the graph file say less than its lists hold: a run that goes to its
+  first count keeps nothing beside it by its plan.
 
   A refusal of a run that has a count ahead:
   - says **both figures**, and never calls the second the smallest budget that works, for a
@@ -739,12 +742,26 @@ user's files.
   - has `smallest_budget_bytes` null: no run knows it yet. `needs_bytes` is the least and
     `cause.at_most_bytes` what is enough; at a count, `cause.named` is `first_count`.
 
+  **A call that is not deterministic** (`communities --fast`) counts otherwise at every run, so
+  what one run counted binds no other. A refusal of it at any count:
+  - says what this run needed, and what is enough for any, which is what its plan said before
+    the first count: `communities needs 605 MB in this run. What it counts changes from run to
+    run, and 1.9 GB is enough for any. The budget is 600 MB.`, or while a count is ahead
+    `communities needs at least 440 MB in this run, now its first quotient graph is counted. …`;
+  - has the ways `enough for sure` and `at least this; it may be refused again once it has
+    counted`, never the smallest budget: `smallest_budget_bytes` is null and `cause.named` is
+    `this_run`.
+
+  When such a run begins again it counts anew, so it holds its whole budget until it has, and
+  says `memory-open` where that is less than what is enough for any.
+
   A refusal at a checkpoint:
   - is the same error document as a refusal before any work (`InsufficientBudget`, § 6.1),
     with `when` set to `checkpoint` and `step` naming the step that would have gone past
     the budget;
-  - names, at the last count, the **exact** smallest budget, computed from the measured counts,
-    for a plan that has a bound (an ingest, below, counts in two steps);
+  - names, at the last count of a deterministic call, the **exact** smallest budget, computed
+    from the measured counts, for a plan that has a bound (an ingest, below, counts in two
+    steps);
   - leaves the graph file unchanged, writes no output file (`changed` is `false`), and gives
     back every reservation that it made, also what it built to keep for later calls;
   - has the text form of the refusals below, after the progress lines already printed: the
@@ -811,8 +828,9 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
 - **P-13** A refusal for memory states: the step; what it needs in all, on the threads that
   it would take; its parts, either the state with its arithmetic (count × bytes each) or,
   where the state grows with the entries or the threads, its two largest holders; the
-  budget; what stays on disk regardless; the smallest budget that would work; and every
-  other way forward that the engine knows.
+  budget; what stays on disk regardless; the smallest budget that would work, or where that
+  is not known yet, one that is enough and the least to try (P-22); and every other way
+  forward that the engine knows.
 - **P-14** The smallest budget is what the plan needs on one thread, rounded **up** to a
   value that can be typed: two significant digits at every size (`2.9MB`, `110MB`, `84GB`),
   so it is at most a tenth above the need. The exact figure is in the machine-readable form.
@@ -2861,7 +2879,7 @@ Nothing was changed.
           }
         },
         "named": {
-          "enum": ["exact", "out_adjacency", "identifiers", "first_count"]
+          "enum": ["exact", "out_adjacency", "identifiers", "first_count", "this_run"]
         },
         "on_disk": {"type": "boolean"},
         "beyond_machine": {"type": "boolean"},
@@ -3163,6 +3181,9 @@ are more than this machine has.`
   The run goes on. Ctrl-C stops it safely.
 ```
 
+For a call that is not deterministic (P-22) the second line is `What it counts changes from run
+to run, and 1.9 GB is enough for any. The budget is 620 MB.`, and the way is `enough for sure`.
+
 **A run that begins again** says it in one line: `communities begins again on 4 threads: what
 it counted does not fit its budget on 16.`, or where the threads stay, `communities begins again
 in less memory: what it counted does not fit its budget.`
@@ -3387,7 +3408,7 @@ stand for `everygraph-cli` and so on.
 | P-11 | With stated figures of a system, and with none, the default budget follows the rule. The Linux probe runs on fake cgroup trees; on macOS and Windows the figures are compared with the system's own. Two graphs of one process share the budget. | `core/tests/all/system_memory.rs`, `io/tests/all/memory_query.rs`, `io/tests/commit_limit.rs`, `io/tests/job_memory_limit.rs`, `engine/tests/planner/` |
 | P-19, P-20 | The plan's schema has no key in seconds outside `measured`. A run with a fake clock and fake read counters fills `measured` with the rates that the counters give. | `engine/tests/planner/documents.rs`, `engine/tests/measured.rs` |
 | P-21 | The no-OOM suite runs each operation in a control group whose hard limit is its budget. The heap beyond the ledger stays within `16 MiB + t × 2 MiB`; kept blocks and bytes not yet on the drive leave room for the whole reserve. The validation matrix runs each cold cell of the planner's choice again under its tight limit. | `memtest/tests/cgroup.rs`, `io/tests/`, `engine/tests/planner/admission.rs`, `tools/matrix.py` |
-| P-22 | At budgets between what is held until the checkpoint and the upper bound, a run goes to its checkpoint, then continues or is refused with the exact smallest budget; a run at that budget succeeds, and one byte less is refused. An operation that counts twice, at budgets on each side of its first count, of its exact need and of what is enough: the refusal with both figures, the warning, the run that begins again. The communities of graphs on each side of each figure. With each reservation refused in turn, and with statistics that lie, a run ends with its result or with the refusal, the ledger back at its start and the graph file unchanged. An ingest is refused at most once at each of its two checkpoints. | `engine/tests/planner/checkpoints.rs`, `engine/tests/planner/faults.rs`, `engine/tests/planner/builds.rs`, `host/tests/all/counts.rs`, `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs`, `py/tests/test_kernels.py`; the fuzz target `stats` |
+| P-22 | At budgets between what is held until the checkpoint and the upper bound, a run goes to its checkpoint, then continues or is refused with the exact smallest budget; a run at that budget succeeds, and one byte less is refused. An operation that counts twice, at budgets on each side of its first count, of its exact need and of what is enough: the refusal with both figures, the warning, the run that begins again. The communities of graphs on each side of each figure, and their fast mode many times at what its refusals call enough. With each reservation refused in turn, and with statistics that lie, a run ends with its result or with the refusal, the ledger back at its start and the graph file unchanged. An ingest is refused at most once at each of its two checkpoints. | `engine/tests/planner/checkpoints.rs`, `engine/tests/planner/faults.rs`, `engine/tests/planner/builds.rs`, `host/tests/all/counts.rs`, `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs`, `py/tests/test_kernels.py`; the fuzz target `stats` |
 | P-23, G-24 | A graph under a limit below and above what holds its edges beside the run, and a small budget with much free memory: the plan says it, or says nothing. Under a hard limit, a run with the memory that was named reads the edges from the disk once, and with less it reads them again. The recorded events of each. | `host/tests/all/counts.rs`, `host/tests/all/progress.rs`, `memtest/tests/cgroup.rs`, `py/tests/test_progress.py` |
 | M-5, G-15 – G-17, G-19 | Every document that a test produces is validated against the schemas of this document and of `docs/api-sketch.md` § 5.3, read from the documents themselves. On recorded streams: `plan` first, exactly one final event, one final `phase` event per phase, one `job` in all. | `py/tests/conftest.py`, `py/tests/test_progress.py`, `everygraph-fixtures/src/schema.rs` |
 | G-1, G-2, G-21 | Every phase name of the registry matches `^[a-z]{1,11}$`, and the phases of a run are those of its plan. In every phase `done` never goes down and reaches the total before the final event. | `py/tests/test_progress.py`, `py/tests/test_kernels.py` |

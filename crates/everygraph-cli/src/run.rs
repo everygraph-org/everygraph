@@ -26,7 +26,7 @@ use everygraph_format::container::Section;
 use everygraph_host::budget;
 use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
-use everygraph_host::message::{self, Warning};
+use everygraph_host::message::{self, AtCounts, Warning};
 use everygraph_host::render::{Event, MadeReport, Surface};
 use everygraph_host::{DataParts, GraphFile, PartsError, PlanError};
 use everygraph_ingest::graph::OpenError;
@@ -438,17 +438,21 @@ fn carry_out(
     lock(&at.at).now = Some(Arc::clone(lines.now()));
     // The watch of a call ends the process ([`watch`]): this one counts.
     let read = Arc::default();
-    if let Some(again) = plan.read_again() {
-        lines.reads_again(again.edges);
-    }
+    let reads_again = |plan: &planner::Plan| {
+        if let Some(again) = plan.read_again() {
+            lines.reads_again(again.edges);
+        }
+    };
+    reads_again(plan);
+    let at_counts = AtCounts::of(plan);
     let follow = Follow {
         begin: &|p, pass| lines.start(Phase::read(p.name, p.passes, pass, &read)),
         counted: &|was, now| {
-            for warning in message::at_count(was, now) {
+            for warning in at_counts.say(was, now) {
+                if warning.code == "read-again" {
+                    reads_again(now);
+                }
                 failure::warning(&warning);
-            }
-            if let (None, Some(again)) = (was.read_again(), now.read_again()) {
-                lines.reads_again(again.edges);
             }
         },
         clock: Some(&clock),

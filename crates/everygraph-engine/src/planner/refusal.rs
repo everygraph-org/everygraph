@@ -97,7 +97,7 @@ pub enum WayNote {
     /// what is left to count, in the words of its entry (`the second`).
     Enough(Option<&'static str>),
     /// The least that gets the run to its next count, where it may be refused again: as
-    /// [`Enough`](Self::Enough).
+    /// [`Enough`](Self::Enough). For a call that is not deterministic, what one run needed.
     AtLeast(Option<&'static str>),
     /// The budget for all the threads the run takes, this many.
     ForAll(usize),
@@ -259,7 +259,8 @@ pub struct Shortfall {
     /// All the plan needs on its threads: the state, the readers' buffers, and what the
     /// open graph and the session hold. With a count ahead, what it holds until there.
     pub needs_bytes: u64,
-    /// With a count ahead, the most that it can need once all is counted; `None` when
+    /// With a count ahead, the most that it can need once all is counted; for a call that is
+    /// not deterministic, at any count, the most that any run of it can. `None` when
     /// `needs_bytes` is all.
     pub at_most_bytes: Option<u64>,
     /// The threads the call would take: before any work, what it needs is on them.
@@ -267,7 +268,8 @@ pub struct Shortfall {
     /// What it needs, before any work; `None` at a checkpoint, where it is what the run
     /// counted.
     pub parts: Option<Breakdown>,
-    /// At a checkpoint of a build, what the budgets it names are.
+    /// At a checkpoint, what the budgets it names are; `None` for the exact smallest of an
+    /// operation.
     pub(crate) named: Option<NamedBudget>,
     /// With a count ahead, what the kernel counts, in words.
     pub counting: Option<Counting>,
@@ -276,8 +278,8 @@ pub struct Shortfall {
     /// The budget.
     pub budget_bytes: u64,
     /// The exact smallest budget that fits, on one thread (P-14), also when the machine
-    /// has less; `None` when no plan knows it yet: a count is ahead, or a holder has no
-    /// bound.
+    /// has less; `None` when no plan knows it: a count is ahead, what the call counts changes
+    /// from run to run, or a holder has no bound.
     pub smallest_budget_bytes: Option<u64>,
     /// Whether this machine has less memory in all than the least the plan needs, so
     /// that no budget on it is enough.
@@ -316,7 +318,7 @@ pub struct Part {
     pub each: Option<(u64, u64)>,
 }
 
-/// What the budgets of a refusal at a build's checkpoint are.
+/// What the budgets of a refusal at a checkpoint are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NamedBudget {
     /// The exact smallest that works: every stage of the build is counted.
@@ -327,4 +329,10 @@ pub(crate) enum NamedBudget {
     /// The least that goes on once the input's identifiers are collected: the build then
     /// completes, or is refused at the cut, which alone knows its largest lists.
     Identifiers,
+    /// The least that goes on once an operation has counted first, and what is enough whatever
+    /// it counts next.
+    FirstCount,
+    /// What this run of an operation needed, which another run of the same call may pass, for
+    /// it is not deterministic; and what is enough for any.
+    ThisRun,
 }

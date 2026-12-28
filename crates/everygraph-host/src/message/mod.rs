@@ -32,7 +32,7 @@ pub use memory::{
 };
 pub(crate) use plan::{read_because, regime_because, work};
 pub(crate) use warning::read_again;
-pub use warning::{Warning, at_count, of_plan};
+pub use warning::{AtCounts, Warning, of_plan};
 
 /// One way forward (M-2, M-5): what the command line shows, the same for Python, its
 /// consequence (possibly empty), and the bytes it needs when that is known.

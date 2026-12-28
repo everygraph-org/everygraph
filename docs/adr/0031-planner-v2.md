@@ -61,7 +61,10 @@ something must decide how the graph is read, on how many threads, and if the run
   its most is what the counts so far bound it by. At the last count the two figures are one.
 - *What a refusal names.* Without a count ahead, the exact smallest budget. With one, both
   figures: the least that reaches the count, and the budget that is enough whatever it finds. It
-  never calls the second the smallest, because a smaller one may do, and nobody knows it yet.
+  never calls the second the smallest, because a smaller one may do, and nobody knows it yet. A
+  call that is not deterministic counts otherwise at every run: at any count its refusal says
+  what this run needed, and as enough the budget that its plan named before the first count,
+  which holds for every run.
 - *At a checkpoint the run goes on as it runs* when the new plan fits on its threads, beside what
   its session keeps. When only a plan on fewer threads fits, or one with nothing kept beside it,
   the run begins again on that plan: a kernel has no way to give back half of its threads'

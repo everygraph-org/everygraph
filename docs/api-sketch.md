@@ -496,7 +496,8 @@ message as one quoted string. Its status 6 lets a script that loops over identif
 `eg.Way` with `command`, `python`, `note` and `needs_bytes`; `changed` (`False` when
 nothing was written); `kept` (the phases that a failure keeps, with `path` and `bytes`, or
 `None`); and `machine_memory_bytes`. `smallest_budget_bytes` is the smallest budget that
-works, also when this machine has less.
+works, also when this machine has less, or `None` where it is not known: `ways_forward` then
+has a budget that is enough and the least to try.
 
 **Files that exist.** No file is replaced without `overwrite=True` or `--overwrite`:
 

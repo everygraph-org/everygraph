@@ -3,12 +3,14 @@
 //! The warnings (`docs/ux-contract.md` § 6.2) of a plan and of the counts of its run: what a
 //! run will not do as its user expects, while it goes on.
 
+use std::sync::{Mutex, PoisonError};
+
 use everygraph_engine::planner::Plan;
 use serde_json::{Value, json};
 
 use super::Way;
 use super::disk::will_not_keep;
-use super::engine::{figure, is_counted};
+use super::engine::{at_most_in_any, figure, is_counted};
 use crate::render::base_name;
 use crate::text::{count, rough_size, size, size_up, typed};
 
@@ -59,19 +61,38 @@ pub fn of_plan(doc: &Value) -> Vec<Warning> {
     unkept.into_iter().chain(reads_again(doc)).collect()
 }
 
-/// What a run says at a count that it does not end at (P-22), where it follows the plan
-/// `now` in place of `was`: that it begins again, that it may still need more than its
-/// budget, that it reads its file again from here on.
-#[must_use]
-pub fn at_count(was: &Plan, now: &Plan) -> Vec<Warning> {
-    let doc = crate::document::plan(now);
-    let again = reads_again(&doc).filter(|_| was.read_again().is_none());
-    let begun = now.begins_again().then(|| begins_again(was, now));
-    begun
-        .into_iter()
-        .chain(open(now, &doc))
-        .chain(again)
-        .collect()
+/// What a run says at its counts (P-22). That it may still need more than its budget, and that
+/// it reads its file again, it says once: a run that begins again counts again what it counted.
+#[derive(Debug)]
+pub struct AtCounts {
+    /// The codes of what it said.
+    said: Mutex<Vec<&'static str>>,
+}
+
+impl AtCounts {
+    /// Of the run of `plan`, whose own warnings ([`of_plan`]) were said before.
+    #[must_use]
+    pub fn of(plan: &Plan) -> Self {
+        let before = plan.read_again().map(|_| "read-again");
+        Self {
+            said: Mutex::new(Vec::from_iter(before)),
+        }
+    }
+
+    /// What it says at a count that it does not end at, where it follows the plan `now` in
+    /// place of `was`: that it begins again, that it may still need more than its budget, that
+    /// it reads its file again from here on.
+    #[must_use]
+    pub fn say(&self, was: &Plan, now: &Plan) -> Vec<Warning> {
+        let doc = crate::document::plan(now);
+        let begun = now.begins_again().then(|| begins_again(was, now));
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        let new = (open(now, &doc).into_iter().chain(reads_again(&doc)))
+            .filter(|w| !said.contains(&w.code))
+            .collect::<Vec<_>>();
+        said.extend(new.iter().map(|w| w.code));
+        begun.into_iter().chain(new).collect()
+    }
 }
 
 /// The run begins again on the plan `now`: what it counted does not fit its budget as it ran,
@@ -95,19 +116,17 @@ fn begins_again(was: &Plan, now: &Plan) -> Warning {
     }
 }
 
-/// The run of the plan `now`, of the document `doc`, may still be refused: it has a count
-/// ahead, and the most that this leaves open does not fit its budget on any threads.
+/// The run of the plan `now`, of the document `doc`, may still be refused at a count: its
+/// budget holds less than what is enough on any threads.
 fn open(now: &Plan, doc: &Value) -> Option<Warning> {
     if !now.may_be_refused() {
         return None;
     }
-    let checkpoint = doc.get("checkpoint")?;
-    let left = checkpoint["then"].as_str()?;
-    let (least, most, budget) = (now.counting_bytes(), now.peak_bytes(), now.budget());
+    let most = now.enough_bytes();
     let beyond = doc["machine"]["memory_bytes"]
         .as_u64()
         .is_some_and(|machine| most > machine);
-    let budget = size(budget);
+    let budget = size(now.budget());
     let budget = if beyond {
         format!(
             "The budget is {budget}, and {} are more than this machine has.",
@@ -116,11 +135,24 @@ fn open(now: &Plan, doc: &Value) -> Option<Warning> {
     } else {
         format!("The budget is {budget}.")
     };
+    let (needs, note) = if now.call().deterministic() {
+        let checkpoint = doc.get("checkpoint")?;
+        let left = checkpoint["then"].as_str()?;
+        let needs = format!(
+            "It needs at least {}, now {}, and at most {}, by the size of {left}",
+            size(now.counting_bytes()),
+            is_counted(checkpoint),
+            size(most)
+        );
+        (needs, format!("enough, whatever the size of {left}"))
+    } else {
+        (at_most_in_any(most), "enough for sure".to_owned())
+    };
     let enough = typed(most);
     let way = Way::new(
         &format!("--memory {enough}"),
         &format!("memory=\"{enough}\""),
-        &format!("enough, whatever the size of {left}"),
+        &note,
     );
     Some(Warning {
         code: "memory-open",
@@ -128,12 +160,7 @@ fn open(now: &Plan, doc: &Value) -> Option<Warning> {
             "{} may need more than its budget, late in the run.",
             now.call().name()
         ),
-        why: format!(
-            "It needs at least {}, now {}, and at most {}, by the size of {left}. {budget}",
-            size(least),
-            is_counted(checkpoint),
-            size(most)
-        ),
+        why: format!("{needs}. {budget}"),
         heading: "To be sure",
         ways: if beyond { Vec::new() } else { vec![way] },
         continuing: GOES_ON.to_owned(),

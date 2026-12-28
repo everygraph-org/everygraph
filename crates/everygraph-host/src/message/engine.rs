@@ -361,6 +361,14 @@ fn its(checkpoint: &Value) -> String {
     format!("its {}", first.strip_prefix("the ").unwrap_or(first))
 }
 
+/// What is said of a call that is not deterministic, of which any run needs at most `bytes`.
+pub(super) fn at_most_in_any(bytes: u64) -> String {
+    format!(
+        "What it counts changes from run to run, and {} is enough for any",
+        size(bytes)
+    )
+}
+
 /// What the refusal `d` for a budget says of what is not counted yet, as a sentence; `None`
 /// when all is.
 fn later(d: &Value) -> Option<String> {
@@ -373,6 +381,7 @@ fn later(d: &Value) -> Option<String> {
             "The size of {} is known only late in the run.",
             checkpoint["then"].as_str().unwrap_or("the rest")
         ),
+        Some("this_run") => format!("{}.", at_most_in_any(figure(&cause["at_most_bytes"]))),
         _ => format!(
             "Once {} counted, it needs at most {}.",
             if checkpoint["then"].is_null() {
@@ -418,6 +427,13 @@ fn needs(d: &Value) -> (String, String) {
             "needs at least {needs}, now {}",
             is_counted(&cause["checkpoint"])
         ),
+        "this_run" => match &cause["checkpoint"] {
+            Value::Null => format!("needs {needs} in this run"),
+            first => format!(
+                "needs at least {needs} in this run, now {}",
+                is_counted(first)
+            ),
+        },
         _ => format!("needs {needs}, now counted exactly"),
     };
     (words, budget)
