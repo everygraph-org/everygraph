@@ -28,7 +28,11 @@ cat "$group" >"$STUB.idle" 2>/dev/null || true
 echo "$CARGO_TARGET_DIR: $(ls -A "$CARGO_TARGET_DIR" 2>/dev/null | wc -l)" >>"$STUB"
 mkdir -p "$CARGO_TARGET_DIR"; touch "$CARGO_TARGET_DIR/mutated"
 out=$(dirname "$CARGO_TARGET_DIR")/mutants.out
-case ${FIRST:-} in hangs) exec sleep 60 ;; ends) mkdir -p "$out"; touch "$out/outcomes.json"; sleep 3 ;; esac
+# `ends`: until the one that watches the limit, a child of this process, has seen the end.
+case ${FIRST:-} in
+  hangs) exec sleep 60 ;;
+  ends) mkdir -p "$out"; touch "$out/outcomes.json"; while pgrep -P $$ >/dev/null; do sleep 0.1; done ;;
+esac
 EOF
 chmod +x "$tmp/bin/cargo"
 export PATH="$tmp/bin:$PATH" STUB="$tmp/builds" EVERYGRAPH_LOCK_DIR="$tmp"
@@ -52,11 +56,11 @@ expect "in a job of the queue it stays in the group of the job" "none mutants no
   "$(EVERYGRAPH_LOCK_HELD=long run crate a >/dev/null; cat "$STUB.how")"
 
 # The run without a mutant has a limit of its own: cargo-mutants gives it none.
-first() { status=0; out=$(FIRST=$1 EVERYGRAPH_MUTANTS_FIRST_S=1 "$tmp/repo/tools/mutants.sh" crate a 2>&1) || status=$?; }
-first ends
-expect "a run whose first tests end goes on past their limit" "0 " "$status $out"
+first() { status=0; out=$(FIRST=$1 EVERYGRAPH_MUTANTS_FIRST_S=$2 "$tmp/repo/tools/mutants.sh" crate a 2>&1) || status=$?; }
+first ends 50
+expect "nobody watches a run whose first tests have ended" "0 " "$status $out"
 # The outcomes of the run before are still there.
-t0=$SECONDS; first hangs
+t0=$SECONDS; first hangs 1
 expect "one whose first tests do not end is stopped, and says so" \
   "yes yes [mutants] the code without a mutant has not passed its tests after 1 s: stopped" \
   "$([ "$status" != 0 ] && echo yes) $([ $((SECONDS - t0)) -lt 30 ] && echo yes) $(grep '^\[mutants\]' <<<"$out")"

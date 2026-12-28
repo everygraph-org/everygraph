@@ -94,7 +94,7 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 filter = """
 test(/^suite::(kernels_give|leiden_gives)_the_same_bits_everywhere/)
 | test(=views::every_kernel_gives_the_same_bits_on_a_view_as_a_mask_and_materialized)
-| test(=untracked_heap_does_not_grow_with_the_graph) | test(=every_read_mode_gives_the_hashes_of_linux)
+| test(/^untracked_heap_does_not_grow_with_the_graph::/) | test(=every_read_mode_gives_the_hashes_of_linux)
 """
 slow-timeout = { period = "60s", terminate-after = 10 }
 priority = 100

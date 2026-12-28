@@ -262,9 +262,9 @@ chmod +x "$tmp/changed/cargo"
   git -c user.name=test -c user.email=test@example.org commit -q -m base
   git update-ref refs/remotes/origin/dev HEAD
 )
-changed() {  # changed ID: tools/gate.sh changed in the scratch repository; prints its verdict
+changed() {  # changed ID [--again]: tools/gate.sh changed in the scratch repository; prints its verdict
   : >"$tmp/nextest"; : >"$tmp/seeded"
-  (cd "$repo" && PATH=$tmp/changed:$PATH EVERYGRAPH_GATE_LOG=$tmp/log-$1 tools/gate.sh changed 2>"$tmp/err-$1") |
+  (cd "$repo" && PATH=$tmp/changed:$PATH EVERYGRAPH_GATE_LOG=$tmp/log-$1 tools/gate.sh changed "${@:2}" 2>"$tmp/err-$1") |
     tail -n 1 | sed 's/ log=.*//; s/ [0-9a-f]\{7,\}//'
 }
 echo new >>"$repo/design/x.md"; echo new >"$repo/viewer/x.ts"
@@ -288,6 +288,19 @@ expect "nothing the seeded half builds changed: no seeded bugs" "" "$(cat "$tmp/
 echo new >"$repo/crates/e/new.rs"
 expect "a package the seeded half builds changed: the seeded half too" "gate: green changed seeded" \
   "$(changed o) $(cat "$tmp/seeded")"
+
+# A branch of tools/start.sh has one whole run of `changed`, green or red; --again asks for one more.
+starts=$repo/.git/everygraph-starts
+mkdir -p "$starts"; echo "issue 1" >"$starts/dev"
+changed p0 --only docs-adrs >/dev/null
+expect "a run of one step is not the run of a started branch" 0 "$(grep -c '^changed ' "$starts/dev")"
+expect "a started branch has its run" "gate: green changed" "$(changed p1)"
+expect "and it is in its record" 1 "$(grep -c '^changed green [0-9a-f]* /' "$starts/dev")"
+expect "a second one stops before any test, and says what to run" " 1" \
+  "$(changed p2)$(cat "$tmp/nextest") $(grep -c 'has had its run: changed green .* by name .*--again' "$tmp/err-p2")"
+expect "--again runs it" "gate: green changed 2" "$(changed p3 --again) $(grep -c '^changed ' "$starts/dev")"
+expect "some steps by name are not refused" "gate: green changed 2" "$(changed p4 --only docs-adrs) $(grep -c '^changed ' "$starts/dev")"
+rm -r "$starts"
 
 # `merge` leaves out the tests of the packages that `changed` ran and passed on this tree.
 # Its other steps fail here; what the step `nextest` got is what counts.

@@ -529,7 +529,8 @@ def test_a_table_is_read_in_the_same_words_on_both_surfaces(tmp_path, monkeypatc
     end = lambda text: text.index("\n\n", text.index("\n\n") + 2)  # noqa: E731
     same_words(by_command[:end(by_command)], by_python[:end(by_python)])
     # The lines under the result, before the next step, which is each surface's own.
-    under = lambda text: text[text.index("\n", text.rindex(".eg", 0, text.rindex(" ms"))):]  # noqa: E731
+    result = re.compile(r"\.eg\b.* [|·] [\d.]+ (ms|s|min|h)( \d+ (s|min))?$", re.M)
+    under = lambda text: text[[*result.finditer(text)][-1].end():]  # noqa: E731
     same_words(under(by_command).split("  next: ")[0], under(by_python).split("  reopen later: ")[0])
 
     document = json.loads(command(tmp_path, *words, "--out", "json.eg", "--json").stdout)

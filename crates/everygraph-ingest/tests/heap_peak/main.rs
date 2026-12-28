@@ -61,6 +61,10 @@ fn alone() -> MutexGuard<'static, ()> {
 
 /// Runs `test` in a scope of the counting allocator, where only its threads count, on a
 /// pool of as many threads as rayon's global pool has by default.
+///
+/// What a test builds before it measures runs in a scope of its own too. Outside one it
+/// would start rayon's global pool, and on a busy machine a thread of that pool that
+/// first runs while the next scope is open counts in it, with some hundred bytes.
 fn scope<R: Send>(test: impl FnOnce() -> R + Send) -> R {
     let threads = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
     counting::scope(threads, test)
