@@ -424,8 +424,9 @@ pub struct Follow<'a> {
     /// Called with each phase as it starts, and with the entries that one pass of it reads,
     /// the unit of its [`Phase::passes`](planner::Phase::passes).
     pub begin: &'a (dyn Fn(&planner::Phase, u64) + Sync),
-    /// Called at each count of the run, unless it is refused there: with the plan that it
-    /// followed, and with the one that it goes on with, or on which it begins again.
+    /// Called at each count of the run, unless it is refused there, or finds what it began
+    /// again with: with the plan that it followed, and with the one that it goes on with, or on
+    /// which it begins again.
     pub counted: &'a (dyn Fn(&planner::Plan, &planner::Plan) + Sync),
     /// The clock of [`execute`].
     pub clock: Option<&'a dyn Clock>,
@@ -670,9 +671,11 @@ impl Checkpoint for Gate<'_> {
     /// plan. When it does not, the error says by how much: the engine reports the plan's
     /// refusal in its place, or begins the run again on that plan.
     fn reached(&self, counted: Counted<'_>) -> Result<bool, InsufficientBudget> {
+        let before = self.next().take();
+        let was = before.as_ref().unwrap_or(self.plan);
         let next = self.plan.counted(counted);
-        if next.fits() {
-            (self.told)(self.plan, &next);
+        if next.fits() && !was.knows(counted) {
+            (self.told)(was, &next);
         }
         let goes_on = if next.goes_on() {
             let open = next.band() == planner::Band::Checkpoint;

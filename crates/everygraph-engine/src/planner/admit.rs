@@ -288,6 +288,12 @@ impl Plan {
         self.counted_as(counted, held, None)
     }
 
+    /// Whether this is the plan of a run that `counted` the same.
+    pub(crate) fn knows(&self, counted: Counted<'_>) -> bool {
+        let known = self.request.counted.as_ref();
+        known.is_some_and(|c| c.holders == counted.holders && c.lists == counted.lists)
+    }
+
     /// Whether the run that counted what this plan was made with goes on with it, as it runs.
     #[must_use]
     pub fn goes_on(&self) -> bool {

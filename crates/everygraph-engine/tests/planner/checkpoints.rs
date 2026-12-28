@@ -127,9 +127,10 @@ impl Hook for Watch {
 }
 
 /// What a call left: the result's bits or the error of its run, the estimate and the threads
-/// that its run recorded, the phases that began, the plans that it was told of at its counts,
-/// what the process's ledger held for it when it was admitted and once it had given back
-/// what it does not need, and what its session keeps once its grant was dropped.
+/// that its run recorded, the phases that began, the plans that it was told of at its
+/// counts, each with the one that it followed, what the process's ledger held for it when it
+/// was admitted and once it had given back what it does not need, and what its session keeps
+/// once its grant was dropped.
 struct Admitted {
     plan: Plan,
     out: Result<Vec<u64>, RunError>,
@@ -181,7 +182,13 @@ fn admitted(
             }
             began.push(p.name);
         },
-        counted: &|_, p| told.lock().unwrap().push(p.clone()),
+        counted: &|was, p| {
+            let mut told = told.lock().unwrap();
+            let before = told.last().unwrap_or(grant.plan());
+            let of = |p: &Plan| (p.counting_bytes(), p.peak_bytes(), p.threads());
+            assert_eq!(of(was), of(before), "{}", op.name());
+            told.push(p.clone());
+        },
         clock: None,
         watch: &Arc::default(),
     };
@@ -506,7 +513,7 @@ fn a_run_that_does_not_fit_on_its_threads_begins_again_on_fewer() {
                 let told: Vec<_> = (run.told.iter())
                     .map(|p| (p.begins_again(), p.goes_on(), p.threads().get()))
                     .collect();
-                assert_eq!(told, [(true, false, t), (false, true, t)], "at {budget}");
+                assert_eq!(told, [(true, false, t)], "at {budget}");
                 assert_eq!(run.counted, Some(peak(t) - own), "at {budget}");
             }
         }
