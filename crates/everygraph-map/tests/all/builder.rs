@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The builder of a map file (#69, ADR 0018).
+//! The builder of a map file (ADR 0018).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;

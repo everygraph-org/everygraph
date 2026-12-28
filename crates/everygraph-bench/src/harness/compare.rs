@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The regression gate (#55): `run --interleave --compare-by VAR=BASE` and
+//! The regression gate: `run --interleave --compare-by VAR=BASE` and
 //! `report --compare VAR=BASE`.
 //!
 //! A and B are cases of one interleaved run that differ only in the matrix variable

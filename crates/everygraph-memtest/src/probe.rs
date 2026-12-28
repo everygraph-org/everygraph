@@ -77,7 +77,7 @@ impl Run {
 
     /// [`untracked`](Self::untracked) in the other phases, less what the exempt phases
     /// hold: what they allocated and later phases still hold is counted once, in them
-    /// (seen on macOS, PR #251), and what later phases add on top is counted.
+    /// (seen on macOS), and what later phases add on top is counted.
     #[must_use]
     pub fn untracked_outside(&self, exempt: &[&str]) -> u64 {
         self.phases

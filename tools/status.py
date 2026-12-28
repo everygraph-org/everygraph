@@ -472,7 +472,7 @@ def main(argv: list[str]) -> int:
                                        "-f", f"query={CORRECTNESS}"),
             "prs": pool.submit(gh_json, "pr", "list", "--state", "open", "-L", "40", "--json",
                                "number,title,author,isDraft,createdAt,comments,commits"),
-            "merged": pool.submit(gh_json, "pr", "list", "--state", "merged", "-L", "60", "--json",
+            "merged": pool.submit(gh_json, "pr", "list", "--state", "merged", "-L", "300", "--json",
                                   "number,headRefName,mergedAt,mergeCommit"),
             "runs": pool.submit(gh_json, "run", "list", "-w", "ci.yml", "-b", "dev", "-e", "push", "-L", "1",
                                 "--json", "headSha,status,conclusion"),

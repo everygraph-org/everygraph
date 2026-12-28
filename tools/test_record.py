@@ -149,6 +149,14 @@ class Record(unittest.TestCase):
         self.gh.pr(5, "Closes #40\n- [x] The docs say it — read, except wasm32\n", state="OPEN")
         self.assertEqual(self.record("--check", 5)[0], 0)
 
+    def test_a_box_with_a_full_stop_and_its_origin_is_ticked_with_either_or_both(self):
+        box = "The reader names its file."
+        for line in [f"{box} (the review of PR #9)", f"{box} (PR #9)", box, box.rstrip(".")]:
+            self.gh.issue(40, f"- [ ] {box} (the review of PR #9)")
+            self.gh.pr(5, f"Part of #40\n- [x] {line} — `a_test`\n")
+            self.assertEqual(self.record(5), (0, ["PR #5: #40 written"]), line)
+            self.assertEqual(self.body(), f"- [x] {box} (the review of PR #9) — done: PR #5: `a_test`")
+
     def test_check_refuses_a_closes_with_a_box_that_the_body_does_not_tick(self):
         body = ("Closes #40\n- [x] The planner refuses a plan — `a`\n- [x] The planner refuses a plan past"
                 " its budget, with the smallest budget — `b`\n")

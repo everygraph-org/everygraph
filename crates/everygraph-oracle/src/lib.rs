@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The correctness oracle of Everygraph (issue #6): everything needed to show that a
+//! The correctness oracle of Everygraph: everything needed to show that a
 //! kernel computes the right answer, and the same answer under every configuration.
 //!
 //! A development crate (`publish = false`). Nothing in a shipped artifact depends on it;
@@ -32,7 +32,7 @@
 //! the repository; `oracle/README.md` describes the whole workflow and
 //! `oracle/SEMANTICS.md` where the reference libraries disagree and what Everygraph does.
 //!
-//! # Plugging in a kernel (issue #45 onwards)
+//! # Plugging in a kernel
 //!
 //! A kernel crate adds `everygraph-oracle` as a dev-dependency and, in a test, implements
 //! [`KernelUnderTest`] for its kernel: `supports` names the kernels and graph kinds it
@@ -58,8 +58,8 @@
 //! Two things a real kernel needs that the toy does not: the configuration's thread count
 //! must be honoured (the toy starts its own threads; an engine kernel runs on
 //! `everygraph_core::par`, whose pool size a test must be able to set), and the storage
-//! and regime axes mean something only for a kernel that runs on the codec (#30) and the
-//! I/O backends (#29). A kernel declares the configurations it has.
+//! and regime axes mean something only for a kernel that runs on the codec and the
+//! I/O backends. A kernel declares the configurations it has.
 
 #![forbid(unsafe_code)]
 
