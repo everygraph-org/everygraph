@@ -284,7 +284,11 @@ def prepare(name: str, data: Path | None, work: Path, everygraph: Path) -> Path:
 
 def _read(edges: Path, weighted: bool, d: Path) -> None:
     """`edges.tsv` as names.parquet and the CSR."""
-    rows = pl.read_csv(edges, separator="\t", infer_schema_length=None, new_columns=["source", "target", "weight"][: 2 + weighted])
+    # With an odd quote inside a name, the reader splits a long file at the wrong lines. So
+    # it reads quotes as text, and a quoted name is opened here.
+    rows = pl.read_csv(edges, separator="\t", infer_schema_length=None, quote_char=None, new_columns=["source", "target", "weight"][: 2 + weighted])
+    text = pl.col(pl.String)
+    rows = rows.with_columns(pl.when(text.str.contains('^".*"$')).then(text.str.slice(1, text.str.len_chars() - 2).str.replace_all('""', '"', literal=True)).otherwise(text).name.keep())
     names = pl.concat([rows["source"], rows["target"]]).unique().sort().rename("node").to_frame().with_row_index("place")
     ends = [rows.select(pl.col(end)).join(names, left_on=end, right_on="node", how="left", maintain_order="left")["place"].to_numpy() for end in ("source", "target")]
     w = rows["weight"].to_numpy() if weighted else None

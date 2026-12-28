@@ -188,3 +188,9 @@ def test_an_edge_list_is_read_by_place_with_its_quotes(tmp_path):
     g = Csr.load(tmp_path)
     assert pl.read_parquet(tmp_path / "names.parquet")["node"].to_list() == ['a "c"', "b", "z"]
     assert (g.offsets.tolist(), g.targets.tolist(), g.weights.tolist()) == ([0, 1, 2, 2], [1, 0], [2.5, 2.5])
+
+
+def test_a_quote_inside_a_name_is_text_in_a_file_of_many_lines(tmp_path):
+    (tmp_path / "edges.tsv").write_text("author\tpaper\n" + "".join(f'{i} 5" disk\tp{i}\n' for i in range(2000)))
+    sources._read(tmp_path / "edges.tsv", False, tmp_path)
+    assert set(pl.read_parquet(tmp_path / "names.parquet")["node"]) == {f'{i} 5" disk' for i in range(2000)} | {f"p{i}" for i in range(2000)}

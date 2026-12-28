@@ -263,7 +263,7 @@ of the graph.
 **What runs where.** `run-quality.sh`, in the job `quality` of `oracle.yml` each night, runs
 the small graphs and the planted ones; the table is in the run's summary. The larger graphs
 of the table run on a workstation, under a memory limit. A result that a document cites is in
-`bench/results/quality/`.
+`bench/results/quality/exploratory/`.
 
 ## Exchange formats
 
