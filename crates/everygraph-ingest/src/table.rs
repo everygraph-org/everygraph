@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The input of a build ([`EdgeTable`]): a table with an edge in each row, read in blocks, and
+//! each block in batches of columns ([`Edges`]).
+//!
+//! Text ([`TextReader`]) and Parquet ([`ParquetReader`]) give their rows through it, and a
+//! caller can give columns that it holds in memory. Integers go in as integers, and text as
+//! bytes with where each value ends. The build knows nothing else of its input, so the same
+//! rows with the same [`Columns`] give the same graph, whatever holds them.
+
+use everygraph_core::Memory;
+
+use crate::build::BuildError;
+use crate::ids::{KeyKind, Keys};
+use crate::text::{IdType, Layout, OnInvalid, ReaderBytes, Remarks, Times, grow_within};
+#[cfg(doc)]
+use crate::{parquet::ParquetReader, text::TextReader};
+
+/// A column that is read: its position from 0, and its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Column {
+    /// Its position in the table, from 0.
+    pub position: usize,
+    /// Its name in the header, or its position from 1.
+    pub name: String,
+}
+
+/// The columns of a table that a build reads, and how.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Columns {
+    /// The type of the identifiers, never [`IdType::Auto`].
+    pub ids: IdType,
+    /// The kind that the dictionary keeps them as, where the table says it.
+    pub kind: Option<KeyKind>,
+    /// The source.
+    pub source: Column,
+    /// The target.
+    pub target: Column,
+    /// The weight.
+    pub weight: Option<Column>,
+    /// The time.
+    pub time: Option<Column>,
+    /// How the time column is read, when there is one.
+    pub times: Option<Times>,
+    /// Whether the names are those of a header.
+    pub header: bool,
+    /// Whether lines at the head of the table were passed over as comments.
+    pub comments: bool,
+    /// Whether the zeros at the start of an integer are dropped.
+    pub drops_zeros: bool,
+    /// What is done with rows that cannot be read.
+    pub on_invalid: OnInvalid,
+}
+
+impl From<&Layout> for Columns {
+    fn from(layout: &Layout) -> Self {
+        let column = |position| Column {
+            position,
+            name: layout.column_name(position),
+        };
+        Self {
+            ids: layout.ids,
+            kind: layout.ids_note().map(|_| KeyKind::Bytes),
+            source: column(layout.source),
+            target: column(layout.target),
+            weight: layout.weight.map(column),
+            time: layout.time.map(column),
+            times: layout.times,
+            header: layout.header.is_some(),
+            comments: layout.comments.lines > 0,
+            drops_zeros: layout.reads_zeros(),
+            on_invalid: layout.on_invalid,
+        }
+    }
+}
+
+/// The edges of consecutive rows, a column each, all of one length.
+#[derive(Clone, Copy, Debug)]
+pub struct Edges<'a> {
+    /// The source identifiers.
+    pub source: Keys<'a>,
+    /// The target identifiers, of the type of the sources.
+    pub target: Keys<'a>,
+    /// The weights, when the table has them.
+    pub weight: Option<&'a [f64]>,
+    /// The times, when the table has them, in the unit that [`Times`] says.
+    pub time: Option<&'a [i64]>,
+}
+
+impl Edges<'_> {
+    /// Number of rows.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.source.len()
+    }
+
+    /// Whether there are no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// The most that reading one block holds, in bytes and in batches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockSizes {
+    /// The bytes of the memory a block is read in.
+    pub memory: u64,
+    /// Of these, the bytes that come from the budget's pages, in one buffer.
+    pub pages: u64,
+    /// Rows of a batch.
+    pub batch_rows: u64,
+    /// Batches of a block beyond one for each [`batch_rows`](Self::batch_rows) of its rows.
+    pub batches: u64,
+    /// The bytes of the counts of its tally.
+    pub tally: u64,
+    /// The bytes of the problems of its tally.
+    pub problems: u64,
+}
+
+impl BlockSizes {
+    /// The most batches that `rows` rows in `blocks` blocks are read in.
+    pub(crate) fn most_batches(&self, rows: u64, blocks: u64) -> u64 {
+        rows.div_ceil(self.batch_rows.max(1)) + blocks.saturating_mul(self.batches)
+    }
+}
+
+/// What one block of a table counted.
+pub trait Tally: Send {
+    /// What is said of an invalid row.
+    type Problem: Send;
+
+    /// Its valid rows.
+    fn rows(&self) -> u64;
+
+    /// What is said of its invalid rows, in their order.
+    fn problems(&mut self) -> &mut Vec<Self::Problem>;
+}
+
+/// The tallies of every block of a table, recorded in any order and more than once, for
+/// [`EdgeTable::summarize`]: each block's counts, and of their problems only the first of the
+/// table, as many as are kept, so that they hold the problems of a block or two at most,
+/// whatever the number of blocks.
+#[derive(Debug)]
+pub struct Tallies<T: Tally> {
+    blocks: Vec<Option<T>>,
+    /// The first problems by block, then in their order.
+    first: Vec<(usize, T::Problem)>,
+    most: usize,
+}
+
+impl<T: Tally> Tallies<T> {
+    /// Those of `blocks` blocks, none recorded yet, which keep `most` problems.
+    #[must_use]
+    pub fn new(blocks: usize, most: usize) -> Self {
+        Self {
+            blocks: (0..blocks).map(|_| None).collect(),
+            first: Vec::new(),
+            most,
+        }
+    }
+
+    /// Records the tally of block `block`; whether it is the first of that block. A
+    /// later one, of the same rows, replaces it and its problems are not kept again.
+    pub fn record(&mut self, block: usize, mut tally: T) -> bool {
+        let mut problems = std::mem::take(tally.problems());
+        let first = self.blocks[block].replace(tally).is_none();
+        let at = self.first.partition_point(|&(b, _)| b < block);
+        if first && at < self.most && !problems.is_empty() {
+            // The problems past the most kept are dropped before the rest are added, so
+            // that the list never holds more than the most.
+            problems.truncate(self.most - at);
+            self.first.truncate(self.most - problems.len());
+            grow_within(&mut self.first, problems.len(), self.most);
+            let kept = problems.into_iter().map(|p| (block, p));
+            self.first.splice(at..at, kept);
+        }
+        first
+    }
+
+    /// The tally of every block recorded, in block order, with the problems kept.
+    pub fn into_tallies(self) -> impl Iterator<Item = T> {
+        let mut blocks = self.blocks;
+        let mut first = self.first;
+        // Each block's problems, from the last block, in as many slots as there are.
+        while let Some(&(block, _)) = first.last() {
+            let start = first.partition_point(|&(b, _)| b < block);
+            let problems = first.drain(start..).map(|(_, p)| p);
+            if let Some(tally) = &mut blocks[block] {
+                *tally.problems() = problems.collect();
+            }
+        }
+        blocks.into_iter().flatten()
+    }
+}
+
+/// The counts of a whole table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Valid rows.
+    pub rows: u64,
+    /// Invalid rows, which are left out.
+    pub invalid_rows: u64,
+    /// What there is to say of the valid rows.
+    pub remarks: Remarks,
+}
+
+/// A table of edges, as a build reads it: its blocks in parallel, and more than once. Every
+/// read of a block gives the same rows.
+pub trait EdgeTable: Sync {
+    /// The memory a block is read in, kept from block to block.
+    type Buffers: Send;
+    /// What a block counted.
+    type Tally: Tally;
+
+    /// The columns it reads.
+    fn columns(&self) -> Columns;
+
+    /// Number of blocks.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Compressed`] for a table that has no blocks yet.
+    fn blocks(&self) -> Result<usize, BuildError>;
+
+    /// The position of the first row of block `block`: that of a row increases along the
+    /// table, and is below 2^63.
+    fn first_row(&self, block: usize) -> u64;
+
+    /// What reading any of its blocks holds at the most.
+    fn block_sizes(&self) -> BlockSizes;
+
+    /// What it holds for as long as it lives, that no budget holds yet: that of the build
+    /// does.
+    fn holds(&self) -> ReaderBytes;
+
+    /// No fewer than its distinct identifiers.
+    fn ids_at_most(&self) -> u64;
+
+    /// The tallies of `blocks` blocks, none recorded yet.
+    fn tallies(&self, blocks: usize) -> Tallies<Self::Tally>;
+
+    /// The memory for a block. The caller has reserved [`BlockSizes::memory`] for it in
+    /// `memory`, where what a block takes beyond that is reserved as it is read.
+    fn buffers(&self, memory: &Memory) -> Self::Buffers;
+
+    /// Reads block `block` in `buffers`, and calls `each` with the valid rows of each batch,
+    /// in their order. The rows with an identifier that does not fit `only` are given too, but
+    /// the tally has no remark of them.
+    ///
+    /// # Errors
+    ///
+    /// The block could not be read ([`BuildError::InputChanged`] where it is shorter than it
+    /// was), or `each` failed, which ends the read.
+    fn read_block<E: From<BuildError>>(
+        &self,
+        block: usize,
+        buffers: &mut Self::Buffers,
+        only: Option<KeyKind>,
+        each: impl FnMut(Edges<'_>) -> Result<(), E>,
+    ) -> Result<Self::Tally, E>;
+
+    /// The counts of the table from the `tallies` of all its blocks, in their order.
+    ///
+    /// # Errors
+    ///
+    /// Rows are invalid, under [`OnInvalid::Refuse`].
+    fn summarize(&self, tallies: impl Iterator<Item = Self::Tally>) -> Result<Counts, BuildError>;
+}

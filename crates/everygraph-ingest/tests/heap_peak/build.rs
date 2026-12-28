@@ -16,7 +16,7 @@ use crate::{alone, counting, ledger, scope};
 /// up to 8 KiB a thread, with the vectors of its tasks, and one can still end while the
 /// next starts (exploratory: at most 146 KiB on 4 threads). The reserve beside the
 /// ledger, 2 MiB a thread, is for these.
-fn unreserved(threads: usize) -> u64 {
+pub(crate) fn unreserved(threads: usize) -> u64 {
     let pools = if threads > 1 {
         widen(threads) * (40 << 10)
     } else {

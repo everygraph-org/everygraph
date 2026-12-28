@@ -24,6 +24,7 @@ use super::needs::{Cut, Held, MappedRows, Shape, Sizes};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items, Rows, each_block};
 use super::{BuildError, BuildPhase, Duplicates, GraphOptions, Progress, Resources, Tuning, widen};
 use crate::ids::{Scratch, Working};
+use crate::table::EdgeTable;
 
 /// The section names of one adjacency, and the prefix of its column scopes.
 #[derive(Clone, Copy, Debug)]
@@ -179,8 +180,8 @@ pub(super) fn count<T: Item, I: Items<T>>(
 /// to [`Progress::checkpoint`], which may refuse it before it holds anything more, or have
 /// it go on with fewer threads, or give back the rows the counting pass kept. The
 /// transposition that follows is checked here too, before the lists are written.
-pub(super) fn fill_lists<S, D, T, Sc>(
-    items: &mut Rows<'_, '_, S, D, T>,
+pub(super) fn fill_lists<E, D, T, Sc>(
+    items: &mut Rows<'_, '_, E, D, T>,
     nodes: u32,
     ends: Ends,
     columns: Layouts,
@@ -188,7 +189,7 @@ pub(super) fn fill_lists<S, D, T, Sc>(
     cx: &Context<'_, Sc>,
 ) -> Result<Filled<T, Sc::Source>, BuildError>
 where
-    S: ByteSource + Sync,
+    E: EdgeTable,
     D: ByteSource + Sync,
     T: FromRow,
     Sc: Scratch,
@@ -213,7 +214,7 @@ where
     };
     // The cut on `threads` threads in `room`, the ledger's room beside the digests, the
     // dictionary and what the reads hold.
-    let cut_in = |items: &Rows<'_, '_, S, D, T>, room: u64, threads: usize| {
+    let cut_in = |items: &Rows<'_, '_, E, D, T>, room: u64, threads: usize| {
         let reading = room.saturating_sub(index_bytes);
         let work = CutMemory {
             reading,

@@ -221,6 +221,8 @@ pub(super) struct ChunkPlan {
     /// most values of a data page; 0 for an encoding the chunk does not use.
     pub(super) pages: [usize; ENCODINGS],
     pub(super) values: [usize; ENCODINGS],
+    /// Its data pages.
+    pub(super) data_pages: u64,
 }
 
 impl ChunkPlan {
@@ -340,6 +342,7 @@ pub(super) fn walk<S: ByteSource>(
             }
             Kind::Data | Kind::DataV2 => {
                 data = true;
+                plan.data_pages += 1;
                 let values = u64::from(h.values);
                 if values > left {
                     return Err(invalid(

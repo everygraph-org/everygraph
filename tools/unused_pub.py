@@ -41,7 +41,7 @@ KEPT = {
     "descendants": "#281",
     # What F2's close deletes, makes private or gives a caller.
     "zip_pieces": "#451", "BlockWriter": "#451", "NUMERICS": "#451",
-    "LIBM_VERSION": "#451", "read_block": "#451",
+    "LIBM_VERSION": "#451",
     # The point queries and the views, which no command and no Python call reaches yet.
     "with_columns": "#840", "has_edge": "#840", "common_neighbors": "#840",
     "edges_between": "#840", "with_events": "#840", "build_directed": "#840",

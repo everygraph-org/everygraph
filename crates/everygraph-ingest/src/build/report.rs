@@ -6,16 +6,16 @@ use std::error::Error;
 use std::{fmt, io};
 
 use everygraph_core::par::ThreadsError;
-use everygraph_core::{InsufficientBudget, MemoryError};
+use everygraph_core::{InsufficientBudget, MemoryError, ReadError};
 use everygraph_format::adjacency::{EncodeError, FormatError};
 use everygraph_format::columns::ColumnError;
 use everygraph_format::container::ContainerError;
 use everygraph_format::identity::DigestError;
 
-use super::rows;
 #[cfg(doc)]
 use super::{Progress, check};
 use crate::ids::{DictionaryError, InvalidKeys};
+use crate::parquet::ParquetError;
 #[cfg(doc)]
 use crate::text::TextReader;
 use crate::text::{Remarks, TextError};
@@ -109,6 +109,8 @@ impl Report {
 pub enum BuildError {
     /// The input could not be read, or has invalid rows.
     Text(TextError),
+    /// The Parquet input could not be read, or has invalid rows.
+    Parquet(ParquetError),
     /// Identifiers that do not fit the kind of their column, which makes their rows
     /// invalid (`design/DECISIONS.md`, "Identifier columns").
     InvalidKeys(InvalidKeys),
@@ -155,6 +157,7 @@ impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Text(e) => e.fmt(f),
+            Self::Parquet(e) => e.fmt(f),
             Self::InvalidKeys(keys) => write!(
                 f,
                 "{} identifiers do not fit the kind of their column",
@@ -185,6 +188,7 @@ impl Error for BuildError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Text(e) => Some(e),
+            Self::Parquet(e) => Some(e),
             Self::Dictionary(e) => Some(e),
             Self::Budget(e) => Some(e),
             Self::Memory(e) => Some(e),
@@ -209,6 +213,15 @@ impl From<TextError> for BuildError {
     }
 }
 
+impl From<ParquetError> for BuildError {
+    fn from(e: ParquetError) -> Self {
+        match e {
+            ParquetError::Budget(b) => Self::Budget(b),
+            other => Self::Parquet(other),
+        }
+    }
+}
+
 impl From<DictionaryError> for BuildError {
     fn from(e: DictionaryError) -> Self {
         match e {
@@ -217,13 +230,22 @@ impl From<DictionaryError> for BuildError {
             DictionaryError::Read(e) | DictionaryError::ScratchRead(e) => Self::scratch_read(e),
             DictionaryError::Scratch(e) => e.into(),
             DictionaryError::Threads(e) => e.into(),
-            DictionaryError::Input(inner) if inner.is::<rows::Changed>() => Self::InputChanged,
-            DictionaryError::Input(inner) if inner.is::<rows::Stop>() => Self::Stopped,
-            DictionaryError::Input(inner) => match inner.downcast::<TextError>() {
-                Ok(text) => Self::Text(*text),
+            DictionaryError::Input(inner) => match inner.downcast::<Self>() {
+                Ok(build) => *build,
                 Err(other) => Self::Dictionary(DictionaryError::Input(other)),
             },
             other => Self::Dictionary(other),
+        }
+    }
+}
+
+impl From<BuildError> for DictionaryError {
+    /// What ends a read of the input by the dictionary, which gives it back as it is.
+    fn from(e: BuildError) -> Self {
+        match e {
+            BuildError::Budget(refused) => Self::Budget(refused),
+            BuildError::Dictionary(e) => e,
+            e => Self::Input(Box::new(e)),
         }
     }
 }
@@ -295,15 +317,32 @@ impl From<ColumnError> for BuildError {
 }
 
 impl BuildError {
+    /// This error of the read of a block: [`InputChanged`](Self::InputChanged) where the source
+    /// is shorter than when it was opened.
+    pub(crate) fn of_block(self) -> Self {
+        let (Self::Text(TextError::Read(read)) | Self::Parquet(ParquetError::Read(read))) = &self
+        else {
+            return self;
+        };
+        let shorter = match read {
+            ReadError::OutOfBounds { .. } => true,
+            ReadError::Backend(cause) => cause
+                .downcast_ref::<io::Error>()
+                .is_some_and(|io| io.kind() == io::ErrorKind::UnexpectedEof),
+            _ => false,
+        };
+        if shorter { Self::InputChanged } else { self }
+    }
+
     /// A read of the scratch that failed: spill files, and the dictionary's runs and
     /// sections. The kind of a system error is kept, so that callers can tell, say, a
     /// missing file.
-    pub(crate) fn scratch_read(e: everygraph_core::ReadError) -> Self {
+    pub(crate) fn scratch_read(e: ReadError) -> Self {
         let kind = match &e {
-            everygraph_core::ReadError::Backend(cause) => cause
+            ReadError::Backend(cause) => cause
                 .downcast_ref::<io::Error>()
                 .map_or(io::ErrorKind::Other, io::Error::kind),
-            everygraph_core::ReadError::OutOfBounds { .. } => io::ErrorKind::UnexpectedEof,
+            ReadError::OutOfBounds { .. } => io::ErrorKind::UnexpectedEof,
             _ => io::ErrorKind::Other,
         };
         Self::ScratchRead(io::Error::new(kind, e))

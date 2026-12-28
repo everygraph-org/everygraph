@@ -146,6 +146,9 @@ struct Values<'b> {
     extra: &'b mut [Strings],
 }
 
+/// The most columns of a [`FastRow`], whose memory no ledger holds.
+const COLUMNS: usize = 256;
+
 /// The rows of a [`Layout`] that are read 8 bytes at a time.
 #[derive(Debug)]
 pub(super) struct FastRow {
@@ -162,8 +165,12 @@ pub(super) struct FastRow {
 
 impl FastRow {
     /// The rows of `layout`; `None` where the general parser reads every row: a column has two
-    /// roles, the two kinds of node are told apart, or the delimiter may be in a number.
+    /// roles, the two kinds of node are told apart, the delimiter may be in a number, or there
+    /// are more than [`COLUMNS`].
     pub(super) fn new(layout: &Layout) -> Option<Self> {
+        if layout.columns > COLUMNS {
+            return None;
+        }
         let delimiter = match layout.delimiter {
             Delimiter::Byte(d) if d.is_ascii_alphanumeric() || b"-\"\r\n".contains(&d) => {
                 return None;

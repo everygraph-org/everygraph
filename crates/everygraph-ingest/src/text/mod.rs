@@ -133,7 +133,9 @@ pub use parts::Parts;
 use parts::{Ended, Part};
 pub(crate) use time::of_float;
 
+use crate::build::BuildError;
 use crate::ids::{Buf, KeyKind};
+use crate::table::{BlockSizes, Columns, Counts as TableCounts, EdgeTable, Edges, Tallies};
 use head::Head;
 use parse::Counts;
 use tuning::{TUNING, Tuning};
@@ -739,12 +741,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
 
     /// The tallies of the `blocks` blocks of this input, none recorded yet.
     #[must_use]
-    pub fn tallies(&self, blocks: usize) -> Tallies {
-        Tallies {
-            blocks: (0..blocks).map(|_| None).collect(),
-            first: Vec::new(),
-            most: self.max_problems,
-        }
+    pub fn tallies(&self, blocks: usize) -> Tallies<Tally> {
+        Tallies::new(blocks, self.max_problems)
     }
 
     /// Most rows of a piece of a block ([`Pieces`]).
@@ -779,8 +777,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
     }
 
     /// Reads block `block` of a plain-text source into `buffers`, whose rows
-    /// [`Pieces`] then parses piece by piece: in no more memory than the buffers hold
-    /// (unlike [`read_block`](Self::read_block)), whatever the block's lines.
+    /// [`Pieces`] then parses piece by piece: in no more memory than the buffers hold,
+    /// whatever the block's lines.
     ///
     /// # Errors
     ///
@@ -817,7 +815,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         Ok(())
     }
 
-    /// The number of blocks of a plain text, which [`read_block`](Self::read_block)
+    /// The number of blocks of a plain text, which [`read_block_into`](Self::read_block_into)
     /// reads one at a time; `None` for a compressed source, which can only be read whole,
     /// until the reader has a copy of its text ([`read_copy`](Self::read_copy)). Blocks are the
     /// chunks [`read`](Self::read) hands out, cut by offsets only, so they are the same
@@ -831,34 +829,6 @@ impl<S: ByteSource + Sync> TextReader<S> {
             return Ok(None);
         }
         self.blocks_of(self.text_len()).map(Some)
-    }
-
-    /// Parses block `block` of a plain-text source: its valid rows, and a [`Tally`] of
-    /// its lines and problems for [`summarize`](Self::summarize).
-    ///
-    /// # Errors
-    ///
-    /// [`TextError::Read`] if the bytes cannot be read.
-    ///
-    /// # Panics
-    ///
-    /// If the source is compressed, or `block` is not below [`blocks`](Self::blocks).
-    pub fn read_block(&self, block: usize) -> Result<(Batch, Tally), TextError> {
-        self.check_block(block)?;
-        let mut buf = Vec::with_capacity(self.text_bytes());
-        let (segment, tail) = self.block_text(block, &mut buf)?;
-        let mut whole = None;
-        let tail = tail.map(|t| &buf[t]);
-        self.plan
-            .parse(&buf[segment], tail, usize::MAX, |part| whole = Some(part));
-        let part = whole.expect("one part of any number of rows");
-        let rows = widen(part.batch.len());
-        let tally = Tally(PartOutput {
-            value: None,
-            rows,
-            counts: part.counts,
-        });
-        Ok((part.batch, tally))
     }
 
     /// The counts of a whole read from the tallies of every block, in block order, as
@@ -1143,54 +1113,7 @@ impl Pieces<'_, '_> {
     }
 }
 
-/// The tallies of every block of an input, recorded in any order and more than once,
-/// for [`TextReader::summarize`]: each block's counts, and of their problems only the
-/// first of the input, as many as are kept, so that they hold the problems of a block or
-/// two at most, whatever the number of blocks.
-#[derive(Debug)]
-pub struct Tallies {
-    blocks: Vec<Option<Tally>>,
-    /// The first problems by block, then line.
-    first: Vec<(usize, Problem)>,
-    most: usize,
-}
-
-impl Tallies {
-    /// Records the tally of block `block`; whether it is the first of that block. A
-    /// later one, of the same text, replaces it and its problems are not kept again.
-    pub fn record(&mut self, block: usize, mut tally: Tally) -> bool {
-        let mut problems = std::mem::take(&mut tally.0.counts.problems);
-        let first = self.blocks[block].replace(tally).is_none();
-        let at = self.first.partition_point(|&(b, _)| b < block);
-        if first && at < self.most && !problems.is_empty() {
-            // The problems past the most kept are dropped before the rest are added, so
-            // that the list never holds more than the most.
-            problems.truncate(self.most - at);
-            self.first.truncate(self.most - problems.len());
-            grow_within(&mut self.first, problems.len(), self.most);
-            let kept = problems.into_iter().map(|p| (block, p));
-            self.first.splice(at..at, kept);
-        }
-        first
-    }
-
-    /// The tally of every block recorded, in block order, with the problems kept.
-    pub fn into_tallies(self) -> impl Iterator<Item = Tally> {
-        let mut blocks = self.blocks;
-        let mut first = self.first;
-        // Each block's problems, from the last block, in as many slots as there are.
-        while let Some(&(block, _)) = first.last() {
-            let start = first.partition_point(|&(b, _)| b < block);
-            let problems = first.drain(start..).map(|(_, p)| p);
-            if let Some(tally) = &mut blocks[block] {
-                tally.0.counts.problems = problems.collect();
-            }
-        }
-        blocks.into_iter().flatten()
-    }
-}
-
-/// The lines, rows and problems of one block ([`TextReader::read_block`]), for
+/// The lines, rows and problems of one block ([`Pieces::tally`]), for
 /// [`TextReader::summarize`].
 #[derive(Debug)]
 pub struct Tally(PartOutput<()>);
@@ -1200,6 +1123,91 @@ impl Tally {
     #[must_use]
     pub fn rows(&self) -> u64 {
         self.0.rows
+    }
+}
+
+impl crate::table::Tally for Tally {
+    type Problem = Problem;
+
+    fn rows(&self) -> u64 {
+        Self::rows(self)
+    }
+
+    fn problems(&mut self) -> &mut Vec<Problem> {
+        &mut self.0.counts.problems
+    }
+}
+
+/// The position of a row is `block << 32 | row`: a block of 4 MiB holds fewer than 2^32 rows.
+impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
+    type Buffers = BlockBuffers;
+    type Tally = Tally;
+
+    fn columns(&self) -> Columns {
+        self.layout().into()
+    }
+
+    fn blocks(&self) -> Result<usize, BuildError> {
+        Self::blocks(self)?.ok_or(BuildError::Compressed)
+    }
+
+    fn first_row(&self, block: usize) -> u64 {
+        widen(block) << 32
+    }
+
+    fn block_sizes(&self) -> BlockSizes {
+        BlockSizes {
+            memory: self.block_memory(),
+            pages: widen(self.text_bytes()),
+            batch_rows: widen(self.piece_rows()),
+            batches: widen(self.block_pieces()),
+            tally: self.tally_bytes(),
+            problems: self.problems_bytes(),
+        }
+    }
+
+    fn holds(&self) -> ReaderBytes {
+        Self::holds(self)
+    }
+
+    /// A row is at least `0 0` and a line end, so a text of `b` bytes holds at most `b / 2 + 1`
+    /// identifiers.
+    fn ids_at_most(&self) -> u64 {
+        self.text_len() / 2 + 1
+    }
+
+    fn tallies(&self, blocks: usize) -> Tallies<Tally> {
+        Self::tallies(self, blocks)
+    }
+
+    fn buffers(&self, memory: &Memory) -> BlockBuffers {
+        self.block_buffers(memory.pages())
+    }
+
+    fn read_block<E: From<BuildError>>(
+        &self,
+        block: usize,
+        buffers: &mut BlockBuffers,
+        only: Option<KeyKind>,
+        mut each: impl FnMut(Edges<'_>) -> Result<(), E>,
+    ) -> Result<Tally, E> {
+        let pieces = self.read_block_into(block, buffers);
+        let mut pieces = pieces
+            .map_err(|e| BuildError::from(e).of_block())?
+            .remark_only(only);
+        while let Some(batch) = pieces.next() {
+            each(batch.edges())?;
+        }
+        Ok(pieces.tally())
+    }
+
+    fn summarize(&self, tallies: impl Iterator<Item = Tally>) -> Result<TableCounts, BuildError> {
+        let summary = Self::summarize(self, tallies)?;
+        Ok(TableCounts {
+            rows: summary.rows,
+            invalid_rows: summary.invalid_rows,
+            remarks: summary.remarks,
+        })
     }
 }
 
@@ -1268,7 +1276,7 @@ impl<T> Collector<T> {
 
 /// Makes room in `v` for `more` items, `len + more` at most `most`: twice the room it had,
 /// at least 4, and never more than `most` (`parse::CompiledLayout::problems_bytes` counts it).
-fn grow_within<T>(v: &mut Vec<T>, more: usize, most: usize) {
+pub(crate) fn grow_within<T>(v: &mut Vec<T>, more: usize, most: usize) {
     let needed = v.len() + more;
     if needed > v.capacity() {
         let room = needed.max(2 * v.capacity()).max(4).min(most);

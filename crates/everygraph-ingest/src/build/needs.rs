@@ -13,7 +13,6 @@ use everygraph_core::{
 
 use super::columns::{FromRow, Layouts, Tagged};
 use super::fill::SPILL_BUFFER;
-use super::keys_at_most;
 use super::layout::{Bounds, Costs, CutMemory, Holders, Lengths, Sizing, Uncut, arrays, values};
 use super::lists::{INDEX_BYTES, batch_bytes, list_buffers, stats_bytes, tuned};
 use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
@@ -25,6 +24,7 @@ use crate::ids::{
     Collected, KeyKind, KeyLengths, PLACING_BLOCKS, SetBytes, Stored, Working, bitmap_limit,
     bitmap_tried, resident_least, working_for,
 };
+use crate::table::{BlockSizes, EdgeTable as _};
 use crate::text::{
     Batch, IdType, Ids, ReaderBytes, SCRATCH_IN_MEMORY, TextError, TextReader, sampled_blocks,
 };
@@ -37,19 +37,8 @@ pub struct Sample {
     pub rows: u64,
     /// Blocks of the input.
     pub blocks: u64,
-    /// Bytes the buffers of a block being read hold (`TextReader::block_memory`).
-    pub block_memory: u64,
-    /// Most rows of a piece of a block (`TextReader::piece_rows`).
-    pub piece_rows: u64,
-    /// Most pieces of a block beyond one for each `piece_rows` of its rows
-    /// (`TextReader::block_pieces`).
-    pub block_pieces: u64,
-    /// Bytes the counts of a block's tally hold (`TextReader::tally_bytes`).
-    pub tally: u64,
-    /// Bytes the problems of a block hold at most (`TextReader::problems_bytes`).
-    pub problems: u64,
-    /// The most text of a block (`TextReader::text_bytes`).
-    pub(crate) text_bytes: u64,
+    /// What reading a block holds.
+    pub block: BlockSizes,
     /// The bytes of the names of the weight and the time column that are read.
     pub(crate) names: (Option<usize>, Option<usize>),
     /// The rows from an identifier to itself, when the sample is the whole input; else 0.
@@ -90,12 +79,7 @@ impl Sample {
         Self {
             rows,
             blocks,
-            block_memory: reader.block_memory(),
-            piece_rows: widen(reader.piece_rows()),
-            block_pieces: widen(reader.block_pieces()),
-            tally: reader.tally_bytes(),
-            problems: reader.problems_bytes(),
-            text_bytes: widen(reader.text_bytes()),
+            block: reader.block_sizes(),
             names: (
                 layout.weight.map(|c| layout.column_name(c).len()),
                 layout.time.map(|c| layout.column_name(c).len()),
@@ -120,9 +104,10 @@ impl Sample {
     pub fn scratch_in_memory(mut self) -> Self {
         self.reader.scratch.get_or_insert(0);
         if self.before.name == COPYING {
-            let parts = 2 * self.text_bytes;
+            let block = self.block;
+            let parts = 2 * block.pages;
             // An identifier of 8 bytes for each two bytes of a block.
-            let sample = self.block_memory + self.problems + 4 * self.text_bytes;
+            let sample = block.memory + block.problems + 4 * block.pages;
             let copying = self.before.least.max(self.reader.header + sample);
             self.before = BuildNeed::exact(COPYING, copying + parts);
         }
@@ -208,7 +193,7 @@ impl Sample {
         drop(buffers);
         // Text identifiers are counted by their hash, and a collision only lowers the
         // counts.
-        let limit = bitmap_limit(Some(keys_at_most(reader.text_len()))).min(1 << 32);
+        let limit = bitmap_limit(Some(reader.ids_at_most())).min(1 << 32);
         let integers = |distinct: Frequencies| KeyLengths::uniform(distinct.distinct, 8);
         let (distinct, largest, bitmap, lengths) = match reader.layout().ids {
             IdType::String => {
@@ -541,7 +526,7 @@ pub const ITEMS: &str = "edge items";
 /// The identifier dictionary's resident part.
 const RESIDENT: &str = "identifier dictionary";
 const DIGESTS: &str = "block digests";
-/// The tallies of the first pass (`rows::TextKeys`).
+/// The tallies of the first pass (`rows::TableKeys`).
 pub(super) const TALLIES: &str = "block tallies";
 const READING: &str = "text blocks in flight";
 const MAPPED: &str = "mapped rows";
@@ -556,17 +541,17 @@ pub(super) const FINISHING: &str = "lists being finished";
 /// Where each bucket of the items starts (`layout::Layout`).
 pub(super) const DIRECTORY: &str = "bucket directory";
 
-/// What the first pass holds for the tallies of `blocks` blocks (`rows::TextKeys`),
-/// `tally` bytes of counts each, and their problems, `problems` bytes a block at most:
-/// those of each of the `sets` blocks read at once, the first problems of the input
-/// kept, twice while a block's are added to them, and their summary.
-pub(super) fn tallies_bytes(blocks: u64, sets: u64, tally: u64, problems: u64) -> u64 {
+/// What the first pass holds for the tallies of `blocks` blocks (`rows::TableKeys`)
+/// of `block`'s sizes: the counts of each, and the problems of each of the `sets` blocks
+/// read at once, the first problems of the input kept, twice while a block's are added to
+/// them, and their summary.
+pub(super) fn tallies_bytes(blocks: u64, sets: u64, block: &BlockSizes) -> u64 {
     if blocks == 0 {
         return 0;
     }
     blocks
-        .saturating_mul(tally)
-        .saturating_add((sets + 3).saturating_mul(problems))
+        .saturating_mul(block.tally)
+        .saturating_add((sets + 3).saturating_mul(block.problems))
 }
 
 /// The sizes a build's holders take, for its kind of item.
@@ -596,14 +581,8 @@ impl Sizes {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shape {
     pub(super) blocks: u64,
-    pub(super) block_memory: u64,
-    /// The text of a block (`TextReader::text_bytes`).
-    pub(super) text_bytes: u64,
-    pub(super) piece_rows: u64,
-    pub(super) block_pieces: u64,
-    /// Bytes the counts of a block's tally hold, and its problems at most.
-    pub(super) tally: u64,
-    pub(super) problems: u64,
+    /// What reading a block holds.
+    pub(super) block: BlockSizes,
     pub(super) rows: u64,
     /// How the budget's pages round a buffer the build reserves whole pages for.
     pub(super) rounding: Rounding,
@@ -620,14 +599,14 @@ impl Shape {
     /// The buffers of one block, with `pieces` bytes for the rows a piece maps to
     /// (`rows::InFlight`).
     fn set(&self, pieces: u64) -> u64 {
-        self.block_memory + pieces + self.rounding.most(2)
+        self.block.memory + pieces + self.rounding.most(2)
     }
 
     /// The blocks the counting pass reads at once on `threads` threads, with the rows
     /// their pieces map to.
     fn reading(&self, threads: usize, sizes: Sizes) -> u64 {
         self.sets(threads)
-            .saturating_mul(self.set(self.piece_rows * sizes.row))
+            .saturating_mul(self.set(self.block.batch_rows * sizes.row))
     }
 
     /// The mapped rows of `sizes` that the counting pass keeps, when `left` bytes of the
@@ -666,9 +645,9 @@ impl Shape {
         }
     }
 
-    /// The most pieces the blocks are read in (`TextReader::block_pieces`).
+    /// The most batches the blocks are read in.
     pub(super) fn pieces(&self) -> u64 {
-        self.rows.div_ceil(self.piece_rows.max(1)) + self.blocks.saturating_mul(self.block_pieces)
+        self.block.most_batches(self.rows, self.blocks)
     }
 }
 
@@ -905,12 +884,7 @@ fn staged_in(
     };
     let shape = Shape {
         blocks: sample.blocks,
-        block_memory: sample.block_memory,
-        text_bytes: sample.text_bytes,
-        piece_rows: sample.piece_rows,
-        block_pieces: sample.block_pieces,
-        tally: sample.tally,
-        problems: sample.problems,
+        block: sample.block,
         rows: sample.rows,
         // Before the read the planner rounds every array of the plan.
         rounding: found.map_or(Rounding::NONE, |f| f.rounding),
@@ -1202,10 +1176,7 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
             vec![
                 BuildNeed::exact(READING, read),
                 digests,
-                BuildNeed::exact(
-                    TALLIES,
-                    tallies_bytes(shape.blocks, sets, shape.tally, shape.problems),
-                ),
+                BuildNeed::exact(TALLIES, tallies_bytes(shape.blocks, sets, &shape.block)),
                 working,
             ],
             in_flight + 1 + widen(PLACING_BLOCKS),
@@ -1392,7 +1363,7 @@ impl Cut<'_> {
         let index = BuildNeed::exact(INDEX, INDEX_BYTES * u64::from(self.nodes));
         let directory = BuildNeed::exact(DIRECTORY, cut.directory);
         // The heap of the blocks' rows, which the cut does not count as given back.
-        let heap = shape.block_memory - shape.text_bytes;
+        let heap = shape.block.memory - shape.block.pages;
         let mut needs = [
             vec![
                 index,
@@ -1513,12 +1484,12 @@ impl Cut<'_> {
     pub(super) fn holders(&self, threads: usize, ledger: u64, mapped: u64) -> Holders {
         let (shape, sizes, held) = (&self.shape, self.sizes, self.held);
         let sets = shape.sets(threads);
-        let pieces = shape.piece_rows * sizes.row;
+        let pieces = shape.block.batch_rows * sizes.row;
         let index = INDEX_BYTES * u64::from(self.nodes);
         let reading = ledger.saturating_sub(
             held.digests + held.dictionary + index + mapped + shape.reading(threads, sizes),
         );
-        let pages = shape.text_bytes + pieces + shape.rounding.most(2);
+        let pages = shape.block.pages + pieces + shape.rounding.most(2);
         let work = CutMemory {
             reading,
             after: reading + sets * pages + mapped,

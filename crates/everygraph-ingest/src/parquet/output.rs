@@ -9,6 +9,7 @@ use everygraph_core::{InsufficientBudget, MemoryError, ReadError};
 use super::thrift;
 #[cfg(doc)]
 use super::{ParquetOptions, ParquetReader};
+use crate::table;
 #[cfg(doc)]
 use crate::text::OnInvalid;
 use crate::text::{beyond_columns, no_column_left, same_column};
@@ -86,6 +87,18 @@ impl Tally {
     #[must_use]
     pub const fn rows(&self) -> u64 {
         self.rows
+    }
+}
+
+impl table::Tally for Tally {
+    type Problem = Problem;
+
+    fn rows(&self) -> u64 {
+        self.rows
+    }
+
+    fn problems(&mut self) -> &mut Vec<Problem> {
+        &mut self.problems
     }
 }
 

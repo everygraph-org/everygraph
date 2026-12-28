@@ -23,4 +23,5 @@ mod resume;
 mod retention;
 #[path = "../support/mod.rs"]
 mod support;
+mod table;
 mod text;

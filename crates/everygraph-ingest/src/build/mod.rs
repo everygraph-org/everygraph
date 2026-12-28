@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The graph build: a text edge list to the sections of a `.eg` graph, in a
+//! The graph build: a table of edges ([`crate::table`]) to the sections of a `.eg` graph, in a
 //! memory budget, with the same bytes at any thread count and any budget.
 //!
 //! # Passes
@@ -13,7 +13,7 @@
 //! 3. **Buckets.** Buckets are ranges of at most 2^16 source nodes, cut at exact
 //!    boundaries from those counts (module `layout`). The longest prefix of buckets that
 //!    fits the budget is filled in memory by `par::scatter`; the items of the other
-//!    buckets go to spill files as 6-byte records (module `fill`). The rows are parsed again
+//!    buckets go to spill files as 6-byte records (module `fill`). The rows are read again
 //!    for this pass, twice when something is in memory (the scatter counts first).
 //! 4. **Lists.** Bucket after bucket, in node order, each node's items are sorted; equal
 //!    targets are one pair, with their number of items as its events; the list is
@@ -64,8 +64,9 @@ use everygraph_core::{ByteSink, ByteSource, Memory, MemoryError, MemoryKind, par
 use everygraph_format::container::{Kind, Provenance, Writer};
 use everygraph_format::identity;
 
-use crate::ids::{self, Buf, Dictionary, IdOrder, KeyKind, Scratch, build_dictionary};
-use crate::text::{OnInvalid, Remarks, TextReader};
+use crate::ids::{self, Buf, Dictionary, IdOrder, Scratch, build_dictionary};
+use crate::table::EdgeTable;
+use crate::text::{OnInvalid, Remarks};
 
 pub(crate) use check::read_section;
 pub use check::{Checked, check};
@@ -80,7 +81,7 @@ pub use options::{
 };
 pub use progress::{BuildPhase, Progress, Resources, Silent};
 pub use report::{BuildError, Regime, Report};
-use rows::{InFlight, Rows, TextKeys};
+use rows::{InFlight, Rows, TableKeys};
 pub use transpose::{Transposition, add_in_adjacency};
 pub(crate) use tuning::{TUNING, Tuning};
 
@@ -177,7 +178,7 @@ impl<K: ByteSink> Unfinished<K> {
     }
 }
 
-/// Builds the graph of the plain-text edge list `reader` into the container `out`,
+/// Builds the graph of the rows of `table` into the container `out`,
 /// within the budget of `memory`, with `scratch` for what does not fit: [`keys`], then
 /// [`lists`]. The sections are written; [`Unfinished::commit`] adds the provenance and
 /// commits. For tests: with no job, the identifiers are looked up in a scratch that maps
@@ -187,8 +188,8 @@ impl<K: ByteSink> Unfinished<K> {
 ///
 /// Those of [`keys`] and [`lists`].
 #[cfg(any(test, feature = "test-hooks"))]
-pub fn build<S, Sc, K>(
-    reader: &TextReader<S>,
+pub fn build<E, Sc, K>(
+    table: &E,
     options: &BuildOptions,
     memory: &Memory,
     scratch: &Sc,
@@ -196,11 +197,11 @@ pub fn build<S, Sc, K>(
     progress: &dyn Progress,
 ) -> Result<Unfinished<K>, BuildError>
 where
-    S: ByteSource + Sync,
+    E: EdgeTable,
     Sc: Scratch,
     K: ByteSink + Send + Sync,
 {
-    build_tuned(reader, options, memory, scratch, out, progress, &TUNING)
+    build_tuned(table, options, memory, scratch, out, progress, &TUNING)
 }
 
 /// Memory kept free of every plan, for what no reservation holds (the allocator's own
@@ -208,8 +209,8 @@ where
 const SLACK_SHIFT: u32 = 4;
 
 #[cfg(any(test, feature = "test-hooks"))]
-pub(crate) fn build_tuned<S, Sc, K>(
-    reader: &TextReader<S>,
+pub(crate) fn build_tuned<E, Sc, K>(
+    table: &E,
     options: &BuildOptions,
     memory: &Memory,
     scratch: &Sc,
@@ -218,13 +219,13 @@ pub(crate) fn build_tuned<S, Sc, K>(
     tuning: &Tuning,
 ) -> Result<Unfinished<K>, BuildError>
 where
-    S: ByteSource + Sync,
+    E: EdgeTable,
     Sc: Scratch,
     K: ByteSink + Send + Sync,
 {
-    let keys = keys(reader, options, memory, scratch, progress)?;
+    let keys = keys(table, options, memory, scratch, progress)?;
     lists_tuned(
-        reader, &keys, options, memory, scratch, sink, progress, tuning,
+        table, &keys, options, memory, scratch, sink, progress, tuning,
     )
 }
 
@@ -264,7 +265,7 @@ pub struct KeyCounts {
 impl<'a, D: ByteSource> Keys<'a, D> {
     /// The keys of another run: its dictionary, its digests as [`blocks`](Self::blocks)
     /// wrote them, held in `memory` with what the `reader` of the input holds
-    /// ([`TextReader::holds`]), and its counts, for a build that goes on with `threads`
+    /// ([`EdgeTable::holds`]), and its counts, for a build that goes on with `threads`
     /// threads.
     ///
     /// # Errors
@@ -347,7 +348,7 @@ impl<'a, D: ByteSource> Keys<'a, D> {
     }
 }
 
-/// The phases `reading` and `identifiers` of a build: reads every block of `reader` and
+/// The phases `reading` and `identifiers` of a build: reads every block of `table` and
 /// builds its identifier dictionary in `scratch`, within the budget of `memory`.
 ///
 /// # Errors
@@ -359,40 +360,39 @@ impl<'a, D: ByteSource> Keys<'a, D> {
 /// [`BuildError::Budget`] when the dictionary cannot fit the budget, before it allocates;
 /// [`BuildError::Stopped`] when `progress` asked to stop; the other variants for
 /// failures of the scratch or the input.
-pub fn keys<'a, S, Sc>(
-    reader: &TextReader<S>,
+pub fn keys<'a, E, Sc>(
+    table: &E,
     options: &BuildOptions,
     memory: &'a Memory,
     scratch: &'a Sc,
     progress: &dyn Progress,
 ) -> Result<Keys<'a, Sc::Source>, BuildError>
 where
-    S: ByteSource + Sync,
+    E: EdgeTable,
     Sc: Scratch,
 {
-    let blocks = reader.blocks()?.ok_or(BuildError::Compressed)?;
-    let columns = columns::outputs(reader.layout(), options.graph.duplicates);
+    let blocks = table.blocks()?;
+    let read = table.columns();
+    let columns = columns::outputs(&read, options.graph.duplicates);
     if let Some(name) = columns::clash(&columns) {
         return Err(BuildError::ColumnClash(name.to_owned()));
     }
-    ids::check_stored(reader.layout().ids.column(), options.ids.kind)?;
+    ids::check_stored(read.ids.column(), options.ids.kind)?;
     progress.admit()?;
     progress.begin(BuildPhase::Reading, Some(widen(blocks)));
-    let fingerprints = rows::Fingerprints::new(memory, blocks, reader.holds())?;
+    let fingerprints = rows::Fingerprints::new(memory, blocks, table.holds())?;
     // Made at the start of each read of the dictionary, which takes what the budget
     // has left, and given back at its end.
-    let in_flight = InFlight::new(reader, memory, options.threads.get(), blocks, 0);
-    let keys = TextKeys::new(&in_flight, &fingerprints, options.threads, progress)?;
-    // Integer keys far above the keys the text can hold can only take the hashed form,
+    let in_flight = InFlight::new(table, memory, options.threads.get(), blocks, 0);
+    let keys = TableKeys::new(&in_flight, &fingerprints, options.threads, progress)?;
+    // Integer keys far above the keys the table can hold can only take the hashed form,
     // at any budget; the plan's sample counts the bitmap up to there.
     let mut ids_options = options.ids;
-    if reader.layout().ids_note().is_some() {
-        ids_options.kind = ids_options.kind.or(Some(KeyKind::Bytes));
-    }
-    let most = keys_at_most(reader.text_len());
+    ids_options.kind = ids_options.kind.or(read.kind);
+    let most = table.ids_at_most();
     ids_options.max_keys = Some(ids_options.max_keys.map_or(most, |keys| keys.min(most)));
     let mut built = build_dictionary(&keys, &ids_options, memory.accountant(), scratch)?;
-    if built.invalid.count > 0 && reader.on_invalid() == OnInvalid::Skip {
+    if built.invalid.count > 0 && read.on_invalid == OnInvalid::Skip {
         let kind = built.dictionary.kind();
         keys.only(kind);
         ids_options.kind = Some(kind);
@@ -426,13 +426,7 @@ where
     })
 }
 
-/// The most distinct keys a text of `bytes` bytes holds: a row is at least `0 0` and a
-/// line end.
-fn keys_at_most(bytes: u64) -> u64 {
-    bytes / 2 + 1
-}
-
-/// The phase `building`: the lists of `reader`, whose identifiers are `keys`, written
+/// The phase `building`: the lists of `table`, whose identifiers are `keys`, written
 /// into a new container in `out` with the dictionary, on the threads of `keys` or fewer,
 /// within the budget of `memory` and with `scratch` for what does not fit. The sections are written;
 /// [`Unfinished::commit`] adds the provenance and commits.
@@ -443,8 +437,8 @@ fn keys_at_most(bytes: u64) -> u64 {
 /// [`BuildError::Budget`] when a step cannot fit the budget, before it allocates;
 /// [`BuildError::Stopped`] when `progress` asked to stop; the other variants for
 /// failures of the scratch, the output or the input.
-pub fn lists<S, D, Sc, K>(
-    reader: &TextReader<S>,
+pub fn lists<E, D, Sc, K>(
+    table: &E,
     keys: &Keys<'_, D>,
     options: &BuildOptions,
     memory: &Memory,
@@ -453,14 +447,14 @@ pub fn lists<S, D, Sc, K>(
     progress: &dyn Progress,
 ) -> Result<Unfinished<K>, BuildError>
 where
-    S: ByteSource + Sync,
+    E: EdgeTable,
     D: ByteSource + Sync,
     Sc: Scratch,
     K: ByteSink + Send + Sync,
 {
     progress.admit()?;
     lists_tuned(
-        reader, keys, options, memory, scratch, out, progress, &TUNING,
+        table, keys, options, memory, scratch, out, progress, &TUNING,
     )
 }
 
@@ -468,8 +462,8 @@ where
     clippy::too_many_arguments,
     reason = "the inputs of `lists` and the sizes tests shrink"
 )]
-fn lists_tuned<S, D, Sc, K>(
-    reader: &TextReader<S>,
+fn lists_tuned<E, D, Sc, K>(
+    table: &E,
     keys: &Keys<'_, D>,
     options: &BuildOptions,
     memory: &Memory,
@@ -479,17 +473,18 @@ fn lists_tuned<S, D, Sc, K>(
     tuning: &Tuning,
 ) -> Result<Unfinished<K>, BuildError>
 where
-    S: ByteSource + Sync,
+    E: EdgeTable,
     D: ByteSource + Sync,
     Sc: Scratch,
     K: ByteSink + Send + Sync,
 {
-    let blocks = reader.blocks()?.ok_or(BuildError::Compressed)?;
+    let blocks = table.blocks()?;
     if blocks != keys.fingerprints.blocks() {
         return Err(BuildError::InputChanged);
     }
     let graph = options.graph;
-    let columns = columns::outputs(reader.layout(), graph.duplicates);
+    let read = table.columns();
+    let columns = columns::outputs(&read, graph.duplicates);
     let dictionary = &keys.dictionary;
     let nodes = dictionary.len();
 
@@ -511,15 +506,14 @@ where
         progress,
     };
     let input = Input {
-        reader,
+        table,
         dictionary,
         fingerprints: &keys.fingerprints,
         rows: keys.counts.rows,
     };
-    let layout = reader.layout();
     let in_adjacency = graph.directed && options.in_adjacency;
     let out = (&columns[..], in_adjacency);
-    let (mut writer, out) = if layout.weight.is_none() && layout.time.is_none() {
+    let (mut writer, out) = if read.weight.is_none() && read.time.is_none() {
         out_lists::<u32, _, _, _, _>(&input, out, &cx, sink)?
     } else {
         out_lists::<Tagged, _, _, _, _>(&input, out, &cx, sink)?
@@ -596,7 +590,7 @@ where
         spilled_bytes,
         remarks: keys.counts.remarks,
     };
-    let mut parameters = parameters(&graph, reader.layout());
+    let mut parameters = parameters(&graph, read);
     let mut put = |key: &str, value: String| parameters.insert(key.to_owned(), value);
     put(
         "order",
@@ -633,7 +627,9 @@ impl<S: ByteSource> ByteSource for Stoppable<'_, S> {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), everygraph_core::ReadError> {
         if self.progress.stopped() {
-            return Err(everygraph_core::ReadError::Backend(Box::new(rows::Stop)));
+            return Err(everygraph_core::ReadError::Backend(Box::new(
+                BuildError::Stopped,
+            )));
         }
         self.source.read_at(offset, buf)
     }
@@ -683,8 +679,8 @@ pub(crate) fn finish(
 }
 
 /// The input of the passes, after the dictionary.
-struct Input<'a, 'd, S, D> {
-    reader: &'a TextReader<S>,
+struct Input<'a, 'd, E, D> {
+    table: &'a E,
     dictionary: &'a Dictionary<'d, D>,
     fingerprints: &'a rows::Fingerprints,
     /// Rows of the input.
@@ -705,21 +701,21 @@ struct OutLists {
 
 /// The out-adjacency of `input`, with items `T` and its `columns`, written into a new
 /// container in `sink`.
-fn out_lists<T, S, D, Sc, K>(
-    input: &Input<'_, '_, S, D>,
+fn out_lists<T, E, D, Sc, K>(
+    input: &Input<'_, '_, E, D>,
     (columns, in_adjacency): (&[Out], bool),
     cx: &Context<'_, Sc>,
     sink: K,
 ) -> Result<(Writer<K>, OutLists), BuildError>
 where
     T: FromRow,
-    S: ByteSource + Sync,
+    E: EdgeTable,
     D: ByteSource + Sync,
     Sc: Scratch,
     K: ByteSink + Send + Sync,
 {
     let memory = cx.memory;
-    let reader = input.reader;
+    let sizes = input.table.block_sizes();
     let row = rows::cache_bytes_per_row::<T>();
     let threads = cx.resources.threads.get();
     let (digests, dictionary) = (
@@ -729,12 +725,7 @@ where
     let before = BeforeCut {
         shape: needs::Shape {
             blocks: widen(input.fingerprints.blocks()),
-            block_memory: reader.block_memory(),
-            text_bytes: widen(reader.text_bytes()),
-            piece_rows: widen(reader.piece_rows()),
-            block_pieces: widen(reader.block_pieces()),
-            tally: reader.tally_bytes(),
-            problems: reader.problems_bytes(),
+            block: sizes,
             rows: input.rows,
             rounding: memory.pages().rounding(),
             cache_rows: cx.tuning.cache_rows,
@@ -746,8 +737,7 @@ where
         tallies: needs::tallies_bytes(
             widen(input.fingerprints.blocks()),
             widen(threads.min(input.fingerprints.blocks())),
-            reader.tally_bytes(),
-            reader.problems_bytes(),
+            &sizes,
         ),
         in_adjacency,
         working: input.dictionary.working(memory.pages().rounding())?,
@@ -763,7 +753,7 @@ where
         rows: input.rows,
         counts: rows::ItemCounts::bytes_for(u64::from(nodes), ends),
     };
-    let mut rows: Rows<'_, '_, S, D, T> = Rows::new(
+    let mut rows: Rows<'_, '_, E, D, T> = Rows::new(
         input,
         cx.graph,
         cx.progress,
