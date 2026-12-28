@@ -1395,11 +1395,6 @@ fn check_finds_a_stored_map_that_breaks_its_rules() {
         );
         assert_eq!(report.is_intact(), !over);
     }
-    // The same under a version-1 record: version 1 had no bound on a leaf.
-    let old = of_version(&key, map::OPERATION, 1)
-        .with("leaf", "4")
-        .unwrap();
-    assert!(checked(&whole.written(&bytes, &old)).is_intact());
     for (forged, what) in forged_whole {
         let report = checked(&forged.written(&bytes, &key));
         assert!(

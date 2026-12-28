@@ -6,7 +6,7 @@ and the checks compare them with the Rust code.
 
 | Document | What it specifies | Version |
 |---|---|---|
-| [`eg-container.md`](eg-container.md) | The `.eg` graph file: header, sections, table of contents, provenance, the identity of a graph, stored results, how a file is updated | 1.0 |
+| [`eg-container.md`](eg-container.md) | The `.eg` graph file: header, sections, table of contents, provenance, the identity of a graph, stored results, how a file is updated | 0.1, the number of the whole format of a graph file |
 | [`eg-adjacency.md`](eg-adjacency.md) | The lists of neighbours: data, index, events, statistics | index 2, events 1, statistics 3 |
 | [`eg-columns.md`](eg-columns.md) | The columns of edges, nodes and results, as Arrow files | 1 |
 | [`eg-communities.md`](eg-communities.md) | Community hierarchies, map trees, and their measures and summaries | hierarchy 1, map tree 2, measures 1, summaries 1 |

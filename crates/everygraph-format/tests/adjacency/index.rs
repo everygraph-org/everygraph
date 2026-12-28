@@ -138,11 +138,6 @@ fn hostile_headers_are_refused() {
     for version in [0, 1, 3] {
         let e = refused(&Raw::with(|r| r.version = version));
         assert_eq!(e, FormatError::UnsupportedVersion(version));
-        assert_eq!(
-            e.to_string().contains("build the graph file again"),
-            version == 1,
-            "{e}"
-        );
     }
     for flags in [1, 3, 4, 1 << 31] {
         let e = refused(&Raw::with(|r| r.flags = flags));

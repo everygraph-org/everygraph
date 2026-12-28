@@ -16,6 +16,7 @@ import struct
 import sys
 
 MAGIC, TOC_MAGIC, NONE = b"\x89EGRAPH\n", b"EGTOC\0\0\0", 0xFFFFFFFF
+FORMAT = (0, 1)  # § 10: the one number of the format that this reads
 
 
 class Bad(Exception):
@@ -36,11 +37,13 @@ def header(block, index):  # § 2: (generation, index, required, toc offset, len
         return None  # absent
     if blake3(block[:96]) != block[96:128]:
         return None  # torn: the version of a block counts only when its hash matches
-    order, major, minor = struct.unpack_from("<IHH", block, 8)
-    if order == 0x0D0C0B0A or (order == 0x0A0B0C0D and major > 1):
-        raise SystemExit(f"not readable here: byte order {order:#x}, version {major}.{minor}")
+    order, *number = struct.unpack_from("<IHH", block, 8)
+    if order == 0x0D0C0B0A:
+        raise SystemExit("a big-endian file")
+    if order == 0x0A0B0C0D and tuple(number) != FORMAT:
+        raise SystemExit("the file has format {}.{}, and this reads format {}.{} only".format(*number, *FORMAT))
     generation, required, _optional, toc_offset, toc_len = struct.unpack_from("<5Q", block, 24)
-    if order != 0x0A0B0C0D or major != 1 or generation == 0 or struct.unpack_from("<I", block, 16)[0] != index:
+    if order != 0x0A0B0C0D or generation == 0 or struct.unpack_from("<I", block, 16)[0] != index:
         return None  # not valid
     return generation, index, required, toc_offset, toc_len, block[64:96]
 
@@ -48,7 +51,7 @@ def header(block, index):  # § 2: (generation, index, required, toc offset, len
 def entries(toc, toc_offset):  # § 4: [[name, kind, codec, offset, length, hash, provenance]]
     need(toc[:8] == TOC_MAGIC, "TOC magic")
     n, size, names_len = struct.unpack_from("<IIQ", toc, 8)
-    need(size >= 72 and size % 8 == 0 and len(toc) == 32 + n * size + names_len, "TOC length")
+    need(size == 72 and len(toc) == 32 + n * size + names_len, "TOC length")
     names, out, seen = toc[32 + n * size:], [], 0
     for i in range(n):
         kind, codec, _, offset, length = struct.unpack_from("<IHHQQ", toc, 32 + i * size)
@@ -169,14 +172,16 @@ def column_digests(f, found):  # § 6: `digest.<column section>` in each column'
 DOMAINS, ROLES = ("nodes", "pairs", "levels", "rows", "one"), ("node", "group", "value")
 
 
-def known(params):  # § 6: a descriptor in this version's vocabulary
-    for k, v in params.items():
-        if k.startswith("schema.column."):
-            if k == "schema.column." or v not in ROLES:
-                return False
-        elif k.startswith("schema.") and not (k == "schema.domain" and v in DOMAINS):
-            return False
-    return True
+def descriptor(params):  # § 6: the domain and the role of each column, or (None, {}) without a domain
+    domain, prefix = params.get("schema.domain"), "schema.column."
+    if domain is None:
+        return None, {}
+    columns = {k[len(prefix):]: v for k, v in params.items() if k.startswith(prefix)}
+    others = {k for k in params if k.startswith("schema.") and not k.startswith(prefix)} - {"schema.domain"}
+    need(domain in DOMAINS and not others, "the domain")
+    need(columns and "" not in columns and all(role in ROLES for role in columns.values()), "the columns")
+    need(domain != "rows" or "node" in columns.values(), "rows without a node")
+    return domain, columns
 
 
 def results(f, found):  # § 6: each result, its form, descriptor and facts
@@ -185,7 +190,7 @@ def results(f, found):  # § 6: each result, its form, descriptor and facts
         name = e[0][:-len(".provenance")] if e[0].endswith(".provenance") else e[0]
         if not name.startswith("results/") or name.count("/") != 2:
             continue
-        if e[1] == 10:  # typed values: with parts (eg-communities.md), or the form before
+        if e[1] == 10:  # typed values with parts (eg-communities.md)
             root = True
         elif e[1] == 1 and name != e[0] and name not in by_name:
             root = False
@@ -194,21 +199,17 @@ def results(f, found):  # § 6: each result, its form, descriptor and facts
         try:
             need(not root or e[6] is not None, "a result with its record")
             params = record(f, by_name[e[6]] if root else e)
+            domain, columns = descriptor(params)
         except (Bad, struct.error, UnicodeDecodeError, KeyError):
             out.append({"name": name, "form": "damaged", "domain": None, "columns": {}, "facts": {}})
             continue
-        if root:
-            form = "parts" if any(n.startswith(name + "/") for n in by_name) else "values"
-        elif "schema.domain" not in params:
+        if not root and domain is None:
             continue
-        else:
-            form = "columns" if known(params) else "unknown"
-        column = "schema.column."
         out.append({
             "name": name,
-            "form": form,
-            "domain": params.get("schema.domain"),
-            "columns": {k[len(column):]: v for k, v in params.items() if k.startswith(column)},
+            "form": "parts" if root else "columns",
+            "domain": domain,
+            "columns": columns,
             "facts": {k[len("run."):]: v for k, v in params.items() if k.startswith("run.")},
         })
     return sorted(out, key=lambda r: r["name"])

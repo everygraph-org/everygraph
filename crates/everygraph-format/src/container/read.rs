@@ -9,8 +9,8 @@ use everygraph_core::{AccessHint, ByteSource, ReadError};
 
 use super::layout::{self, BLOCK_USIZE, Block, Header, KNOWN_REQUIRED, padded, small};
 use super::{
-    Codec, ContainerError, Entry, GraphIdentity, HEADER_BYTES, Kind, MAX_PROVENANCE_BYTES,
-    Provenance, SEGMENT_PREFIX,
+    Codec, ContainerError, Entry, FORMAT, GRAPH_INDEX, GraphIdentity, HEADER_BYTES, Kind,
+    MAX_PROVENANCE_BYTES, Provenance, SEGMENT_PREFIX,
 };
 
 /// The most bytes read at a time when a section is hashed from a source that is not in
@@ -55,8 +55,12 @@ fn read_headers<S: ByteSource>(source: &S) -> Result<Heads, ContainerError> {
         Ok(()) => {
             return Ok(Heads {
                 blocks: [
-                    layout::decode_header(&head[..head_len.min(used)], 0),
-                    layout::decode_header(head.get(BLOCK_USIZE..head_len).unwrap_or(&[]), 1),
+                    layout::decode_header(&head[..head_len.min(used)], 0, FORMAT),
+                    layout::decode_header(
+                        head.get(BLOCK_USIZE..head_len).unwrap_or(&[]),
+                        1,
+                        FORMAT,
+                    ),
                 ],
                 unreadable: None,
                 error: None,
@@ -77,7 +81,7 @@ fn read_headers<S: ByteSource>(source: &S) -> Result<Heads, ContainerError> {
         }
         let mut b = [0u8; layout::HEADER_USED];
         match source.read_at(start as u64, &mut b[..end - start]) {
-            Ok(()) => *block = layout::decode_header(&b[..end - start], index),
+            Ok(()) => *block = layout::decode_header(&b[..end - start], index, FORMAT),
             Err(ReadError::Backend(_)) => unreadable.push(index),
             Err(e) => return Err(e.into()),
         }
@@ -128,7 +132,7 @@ impl<S: ByteSource> Container<S> {
         }
         // Newest first; on a tie, block 0.
         valid.sort_by_key(|h| (std::cmp::Reverse(h.generation), h.block));
-        // A foreign block (a later major version, another byte order) refuses the file
+        // A foreign block (another number of the format, another byte order) refuses the file
         // even beside a valid one: it may hold the newest commit, and no tear can make
         // one (spec § 2, § 7).
         if let Some(e) = foreign {
@@ -177,13 +181,7 @@ impl<S: ByteSource> Container<S> {
         self.header.generation
     }
 
-    /// The format version of the file: major ([`MAJOR`](super::MAJOR)) and minor.
-    #[must_use]
-    pub fn version(&self) -> (u16, u16) {
-        (super::MAJOR, self.header.minor)
-    }
-
-    /// The optional feature bits of the file (none are defined in 1.0).
+    /// The optional feature bits of the file (none are defined).
     #[must_use]
     pub fn optional_features(&self) -> u64 {
         self.header.optional
@@ -321,6 +319,19 @@ impl<S: ByteSource> Container<S> {
     /// section is not a provenance record.
     pub fn read_provenance(&self, name: &str) -> Result<Provenance, ContainerError> {
         read_record(&self.source, self.entry(name)?)
+    }
+
+    /// The record of the graph: the one that `adjacency.out.index` refers to. The identity,
+    /// the options and the names of the columns are read from it and from no other (spec § 6).
+    ///
+    /// # Errors
+    ///
+    /// [`ContainerError::NoSuchSection`] when the file holds no graph;
+    /// [`ContainerError::NoIdentity`] when its index refers to no record; the errors of
+    /// [`read_provenance`](Self::read_provenance).
+    pub fn graph_record(&self) -> Result<Provenance, ContainerError> {
+        self.provenance(GRAPH_INDEX)?
+            .ok_or(ContainerError::NoIdentity)
     }
 
     /// The end of the committed part of the file: the end of the TOC's padding. A

@@ -51,11 +51,6 @@ pub(crate) fn check<S: ByteSource>(
         .get("leaf")
         .and_then(|l| l.parse().ok())
         .ok_or_else(|| invalid("no leaf size in its record"))?;
-    let version: u32 = record
-        .parameters
-        .get("version")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| invalid("no version in its record"))?;
     let r = m.regions() as usize;
     let tree = Regions::read(&m, memory)?;
     let (parent, children, membership) = (&tree.parent, &tree.children, &tree.membership);
@@ -94,8 +89,7 @@ pub(crate) fn check<S: ByteSource>(
     {
         return Err(invalid("node counts that do not add up"));
     }
-    // Version 1 left a region that Leiden could not split as one leaf of any size.
-    if version >= 2 && (0..r).any(|x| children[x] == 0 && count[x] > leaf_max) {
+    if (0..r).any(|x| children[x] == 0 && count[x] > leaf_max) {
         return Err(invalid("a leaf of more nodes than the leaf size"));
     }
     let numbered = (2..r).all(|x| {
