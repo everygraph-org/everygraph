@@ -191,6 +191,22 @@ impl Values {
         }
     }
 
+    /// Whether each of the values `rows`, if they are bytes, which are in `bytes`, is UTF-8.
+    fn are_utf8(&self, rows: Range<usize>, bytes: &[u8]) -> bool {
+        let Self::Bytes(first, ends) = self else {
+            return true;
+        };
+        let mut start = rows.start.checked_sub(1).map_or(*first, |at| ends[at]);
+        let ends = &ends[rows];
+        // They lie one after the other.
+        let end = ends.last().map_or(start, |&end| end);
+        bytes[start..end].is_ascii()
+            || ends.iter().all(|&end| {
+                let value = &bytes[std::mem::replace(&mut start, end)..end];
+                std::str::from_utf8(value).is_ok()
+            })
+    }
+
     /// The values of `rows`, an identifier each.
     fn keys<'b>(&'b self, rows: Range<usize>, bytes: &'b [u8]) -> Keys<'b> {
         match self {
@@ -270,11 +286,12 @@ pub(super) struct Column {
     levels: Hybrid,
     /// The rows of the page that are not in the step or before it.
     page_rows: usize,
-    /// The dictionary, once the block needs it: its bytes, its values, and whether one is
-    /// empty.
+    /// The dictionary, once the block needs it: its bytes, its values, whether one is empty, and
+    /// whether each is UTF-8.
     dictionary: Vec<u8>,
     entries: Values,
     empty_entry: bool,
+    utf8_entries: bool,
     has_entries: bool,
     /// The step: its values, or their positions in the dictionary where it is `coded`.
     values: Values,
@@ -304,6 +321,7 @@ impl Column {
             dictionary: Vec::new(),
             entries: Values::of(leaf),
             empty_entry: false,
+            utf8_entries: true,
             has_entries: false,
             values: Values::of(leaf),
             codes: Vec::new(),
@@ -540,6 +558,7 @@ impl Column {
             }
             _ => false,
         };
+        self.utf8_entries = (self.entries).are_utf8(0..self.entries.len(), &self.dictionary);
         self.has_entries = true;
         Ok(())
     }
@@ -726,6 +745,16 @@ impl Column {
                 starts.zip(&ends[start..end]).any(|(a, b)| a == b)
             }
             _ => false,
+        }
+    }
+
+    /// Whether the text of the next `rows` rows is UTF-8: `false` also where another value of
+    /// their dictionary is not.
+    pub(super) fn is_utf8(&self, rows: usize) -> bool {
+        if self.coded {
+            self.utf8_entries
+        } else {
+            self.values.are_utf8(self.next_rows(rows), self.text())
         }
     }
 

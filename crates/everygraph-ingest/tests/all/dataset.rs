@@ -99,7 +99,10 @@ fn a_dataset_is_told_from_another_by_its_files() {
     let first = identity(None);
     assert_eq!(first, identity(None));
     assert_eq!(first.bytes, 6);
-    let mut digests = vec![first.digest, identity(Some(&nodes)).digest];
+    // The same two files, the first of nodes.
+    let (found, _held) = Dataset::find(&dir.join("in/b.parquet"), Some(&nodes), &memory).unwrap();
+    let apart = found.identity(&edges, &memory).unwrap();
+    let mut digests = vec![first.digest, identity(Some(&nodes)).digest, apart.digest];
     // The same bytes at the same time, in other places; then under another name.
     write(&dir.join("in/a.parquet"), b"two");
     write(&dir.join("in/b.parquet"), b"one");

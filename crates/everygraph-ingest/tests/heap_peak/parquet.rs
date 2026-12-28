@@ -272,13 +272,20 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
         (0..n).map(|i| key(2 * i).filter(|_| i % 7 != 0)).collect(),
         (0..n).map(|i| key(2 * i + 1)).collect(),
     );
-    let id = |i: u64| Some(node(i).cast_signed());
-    let integers = Ids::Int64(
-        (0..n).map(|i| id(2 * i)).collect(),
-        (0..n).map(|i| id(2 * i + 1)).collect(),
-    );
+    let integers = |nodes: u64| {
+        let id = |i: u64| Some((splitmix(i) % nodes).cast_signed());
+        Ids::Int64(
+            (0..n).map(|i| id(2 * i)).collect(),
+            (0..n).map(|i| id(2 * i + 1)).collect(),
+        )
+    };
     let mut failures = Vec::new();
-    for (name, ids, values) in [("integers", integers, false), ("strings", strings, true)] {
+    // Of a dictionary as large as a page can be, what is found of it is the most of a block.
+    for (name, ids, values, rows_per_group) in [
+        ("integers", integers(20_000), false, 30_000),
+        ("a large dictionary", integers(120_000), false, 200_000),
+        ("strings", strings, true, 30_000),
+    ] {
         let time = (0..n).map(|i| Some(i.cast_signed())).collect();
         let table = Table {
             ids,
@@ -290,7 +297,7 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
         let file = table.write(&Writing {
             dictionary: true,
             rows_per_page: 3_000,
-            rows_per_group: 30_000,
+            rows_per_group,
             ..Writing::default()
         });
         for threads in [4, 1] {

@@ -71,6 +71,8 @@ pub struct Summary {
     /// Times of the valid rows with a digit beyond a microsecond, or beyond a nanosecond in
     /// the unit of these, given without it.
     pub truncated_times: u64,
+    /// Identifiers of the valid rows that are not UTF-8.
+    pub not_utf8: u64,
     /// The first [`ParquetOptions::max_problems`] problems, in row order.
     pub problems: Vec<Problem>,
     /// The names of the files that these are in ([`Files::name`]), in their order: of an error,
@@ -85,6 +87,7 @@ pub struct Tally {
     pub(super) invalid: u64,
     pub(super) rounded_weights: u64,
     pub(super) truncated_times: u64,
+    pub(super) not_utf8: u64,
     pub(super) problems: Vec<Problem>,
 }
 

@@ -1236,12 +1236,12 @@ fn the_peak_of_a_compressed_input_counts_its_decompression() {
 /// A directory of a test in the file system held in memory at `/dev/shm`, removed on drop;
 /// `None` where the system has none, which is said.
 #[cfg(target_os = "linux")]
-struct InMemory(std::path::PathBuf);
+pub(crate) struct InMemory(pub(crate) std::path::PathBuf);
 
 #[cfg(target_os = "linux")]
 impl InMemory {
     #[expect(clippy::print_stderr, reason = "a skipped test says so")]
-    fn new(name: &str) -> Option<Self> {
+    pub(crate) fn new(name: &str) -> Option<Self> {
         let shm = Path::new("/dev/shm");
         if !everygraph_io::memory_backed(shm) {
             eprintln!("skipped {name}: /dev/shm is not a file system held in memory");

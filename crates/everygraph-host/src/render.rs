@@ -365,9 +365,12 @@ pub fn changes(report: &Report, layout: &Layout, input: &Path) -> (Vec<String>, 
     let remarks = &report.remarks;
     let of = |at: Option<usize>| at.map_or_else(String::new, |at| column(layout, at));
     let (weight, time) = (of(layout.weight), of(layout.time));
-    let line = remarks.not_utf8_line.unwrap_or(0);
-    let file = input.display().to_string();
-    let convert = converted(&file, layout.compression, "iconv -f LATIN1 -t UTF-8", "");
+    // The line of a text, and the program that converts it.
+    let [one, first] = remarks.not_utf8_line.map_or_else(Default::default, |line| {
+        let file = input.display().to_string();
+        let convert = converted(&file, layout.compression, "iconv -f LATIN1 -t UTF-8", "");
+        [", at", ", the first at"].map(|at| format!("{at} line {line}; to convert: {convert}"))
+    });
     let unit = match layout.times {
         Some(Times::Since1970(TimeUnit::Nanoseconds)) => "nanosecond",
         _ => "microsecond",
@@ -394,8 +397,8 @@ pub fn changes(report: &Report, layout: &Layout, input: &Path) -> (Vec<String>, 
         ),
         (
             remarks.not_utf8,
-            format!("names: 1 is not UTF-8, at line {line}; to convert: {convert}"),
-            format!("names: N are not UTF-8, the first at line {line}; to convert: {convert}"),
+            format!("names: 1 is not UTF-8{one}"),
+            format!("names: N are not UTF-8{first}"),
         ),
     ];
     let notes = (notes.into_iter())

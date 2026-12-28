@@ -8,7 +8,9 @@ use std::path::Path;
 use std::process::Output;
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray, UInt64Array};
+use arrow_array::{
+    ArrayRef, BinaryArray, Float64Array, Int64Array, RecordBatch, StringArray, UInt64Array,
+};
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use serde_json::{Value, json};
@@ -176,6 +178,68 @@ fn a_dictionary_of_long_identifiers_is_in_the_plan() {
         assert_eq!(made["counts"]["nodes"], 90, "{made}");
         std::fs::remove_file(dir.join("t.eg")).unwrap();
     }
+}
+
+/// The plan counts the identifiers of a table of many nodes with few edges, also where the scratch
+/// that they are sorted in is held in memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_table_of_many_nodes_is_in_the_plan() {
+    let dir = dir("parquet", "many-nodes");
+    table(
+        &dir.join("moves.parquet"),
+        7_000,
+        columns(0..1_000, text_ends),
+    );
+    let nodes =
+        (0..300_000_u64).map(|n| format!("{:016x}-{n:032}", n.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+    table(
+        &dir.join("many.parquet"),
+        50_000,
+        vec![("id", strings(nodes))],
+    );
+    let held = crate::ingest::InMemory::new("many-nodes");
+    let scratch = held
+        .iter()
+        .map(|held| vec!["--temp-dir", held.0.to_str().unwrap()]);
+    for scratch in std::iter::once(Vec::new()).chain(scratch) {
+        let args = [
+            "ingest",
+            "moves.parquet",
+            "--nodes",
+            "many.parquet",
+            "--out",
+            "g.eg",
+        ];
+        let args = [&args[..], &["--threads", "2"], &scratch].concat();
+        for memory in named(&dir, &args) {
+            let made = completed(&dir, &args, &memory);
+            assert!(made["counts"]["nodes"].as_u64() > Some(300_000), "{made}");
+            std::fs::remove_file(dir.join("g.eg")).unwrap();
+        }
+    }
+}
+
+/// Bytes that are not UTF-8 are kept and counted, so that an export of the graph is refused as it
+/// is after a text: two such names could be written as one.
+#[test]
+fn names_that_are_not_utf8_are_said_and_not_exported() {
+    let dir = dir("parquet", "bytes");
+    let names = |of: [&[u8]; 2]| Arc::new(BinaryArray::from_vec(of.to_vec())) as ArrayRef;
+    let ends = vec![
+        ("a", names([b"\xe9a", b"\xe8a"])),
+        ("b", names([b"b", b"b"])),
+    ];
+    table(&dir.join("t.parquet"), 10, ends);
+    let out = run(&dir, &["ingest", "t.parquet", "--out", "t.eg"]);
+    assert!(
+        stderr(&out).contains("names: 2 are not UTF-8\n"),
+        "{}",
+        stderr(&out)
+    );
+    let out = run(&dir, &["export", "t.eg", "--out", "again.csv"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(!dir.join("again.csv").exists());
 }
 
 /// The budgets that the refusal of `args` before any work names, as they are typed.

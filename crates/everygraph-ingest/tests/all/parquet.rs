@@ -265,6 +265,7 @@ fn text_rows(table: &Table) -> Option<(Vec<Row>, Summary)> {
             invalid_rows: s.invalid_rows,
             rounded_weights: s.remarks.rounded_weights,
             truncated_times: s.remarks.truncated_times,
+            not_utf8: s.remarks.not_utf8,
             ..Summary::default()
         },
     ))
@@ -1273,6 +1274,31 @@ fn an_empty_identifier_makes_its_row_invalid() {
     assert_eq!((rows.len(), summary.invalid_rows), (1, 2));
     let said: Vec<String> = summary.problems.iter().map(ToString::to_string).collect();
     assert_eq!(said, ["src is empty", "dst is empty"]);
+}
+
+/// An identifier that is not UTF-8 is kept as its bytes and counted each time a valid row has
+/// it, whether its column has a dictionary or not.
+#[test]
+fn identifiers_that_are_not_utf8_are_counted() {
+    let of = |values: [&[u8]; 4]| values.iter().map(|v| Some(v.to_vec())).collect();
+    let table = Table {
+        ids: TableIds::Strings(
+            of([b"\xe9a", "\u{e9}".as_bytes(), b"\xe9a", b"a"]),
+            of([b"b", b"\xff", b"\xe9a", b""]),
+        ),
+        weight: None,
+        time: None,
+        kind: None,
+        optional: false,
+    };
+    for dictionary in [true, false] {
+        let file = table.write(&Writing {
+            dictionary,
+            ..Writing::default()
+        });
+        let (rows, summary) = read(file, &options_for(&table), (3, 0)).unwrap();
+        assert_eq!((rows.len(), summary.not_utf8), (3, 4), "{dictionary}");
+    }
 }
 
 /// A weight of an integer column reads as its nearest float, and is counted when it is

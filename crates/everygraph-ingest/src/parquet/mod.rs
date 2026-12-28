@@ -382,6 +382,7 @@ impl<F: Files> ParquetTable<F> {
             summary.invalid_rows += tally.invalid;
             summary.rounded_weights += tally.rounded_weights;
             summary.truncated_times += tally.truncated_times;
+            summary.not_utf8 += tally.not_utf8;
             let room = self.max_problems - summary.problems.len();
             let more = tally.problems.len().min(room);
             grow_within(&mut summary.problems, more, self.max_problems);
@@ -494,8 +495,10 @@ impl<F: Files> ParquetTable<F> {
                 ids.for_each(|(row, valid)| *valid &= id_problem(column.cell(row)).is_none());
             }
         }
-        // Whether a weight is rounded, and a time cut.
-        let mut remarks = [false; 2];
+        // The columns of identifiers, of which nodes have one.
+        let ids = &[plan.source, plan.target][usize::from(plan.source == plan.target)..];
+        // Whether a weight is rounded, a time cut, and an identifier is not UTF-8.
+        let mut remarks = [false; 3];
         weights.clear();
         match plan.weight {
             None => {}
@@ -528,14 +531,17 @@ impl<F: Files> ParquetTable<F> {
                 });
             }
         }
+        if let Say::All(_) = say {
+            remarks[2] = ids.iter().any(|&slot| !columns[slot].is_utf8(n));
+        }
         if remarks.contains(&true)
             && let Say::All(only) = say
         {
-            let ids = self.layout.ids.column();
+            let of = self.layout.ids.column();
             let fits = |row: usize| {
                 only.is_none_or(|kind| {
                     let fits = |slot: usize| match columns[slot].cell(row) {
-                        Some(cell) => kind.accepts(ids, cell.key()),
+                        Some(cell) => kind.accepts(of, cell.key()),
                         None => false,
                     };
                     fits(plan.source) && fits(plan.target)
@@ -550,6 +556,11 @@ impl<F: Files> ParquetTable<F> {
                     let cut = time(columns[slot].cell(row), how).is_ok_and(|(_, cut)| cut);
                     tally.truncated_times += u64::from(cut);
                 }
+                let not_utf8 = ids.iter().filter(|&&slot| {
+                    let cell = columns[slot].cell(row);
+                    matches!(cell, Some(column::Cell::Bytes(id)) if std::str::from_utf8(id).is_err())
+                });
+                tally.not_utf8 += widen(not_utf8.count());
             }
         }
         if !valid.contains(&false) {
@@ -746,6 +757,7 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
             remarks: Remarks {
                 rounded_weights: summary.rounded_weights,
                 truncated_times: summary.truncated_times,
+                not_utf8: summary.not_utf8,
                 ..Remarks::default()
             },
         })
