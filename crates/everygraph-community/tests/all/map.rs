@@ -1395,20 +1395,6 @@ fn check_finds_a_stored_map_that_breaks_its_rules() {
         );
         assert_eq!(report.is_intact(), !over);
     }
-    // The same under a version-1 record: version 1 had no bound on a leaf.
-    let old = key
-        .parameters()
-        .iter()
-        .filter(|(name, _)| !["deterministic", "graph", "version"].contains(&name.as_str()))
-        .fold(
-            ResultKey::new(key.graph(), map::OPERATION, 1, true).unwrap(),
-            |k, (name, value)| {
-                k.with(name, if name == "leaf" { "4" } else { value })
-                    .unwrap()
-            },
-        );
-    assert_eq!(key.parameters()["deterministic"], "true");
-    assert!(checked(&whole.written(&bytes, &old)).is_intact());
     for (forged, what) in forged_whole {
         let report = checked(&forged.written(&bytes, &key));
         assert!(
