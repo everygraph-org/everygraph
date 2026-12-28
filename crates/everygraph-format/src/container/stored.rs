@@ -390,7 +390,8 @@ impl<S: ByteSource> Container<S> {
 }
 
 /// Bytes of the longest section names of a result and of their entries in the table of
-/// contents, each (spec § 4 and § 6): 80 bytes, and `results/<operation>/<32 digits>/layout/<column>`.
+/// contents, each (spec § 4 and § 6): 80 bytes, and
+/// `results/<operation>/<32 digits>/layout/<column>`.
 const RESULT_ENTRY: u64 = 200;
 
 /// The most that a file grows by when it keeps a result of `columns` columns and `rows`

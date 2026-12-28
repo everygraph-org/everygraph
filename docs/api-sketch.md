@@ -1880,15 +1880,15 @@ graph file has the `meta` of the run that made it, without these.
 }
 ```
 
-`generation` is the commit that the file reads as. `lost_generation` is a newer commit
-that it holds and cannot read: a warning, or status 5 with `--strict`. `intact` is `false`
-when there is a problem, `true` when there is none and every byte of the sections was read, and
-`null` when nobody knows, as after `--quick`. `bytes_read` and `bytes_unread` are the bytes of
-the sections that were read and of the others. `reclaimable_bytes` are those that no section
-holds, such as those of a result that was replaced: nothing reads them, this check included. The `section` of a problem is `null` for the header and
-the table of contents. `notes` are what may be damage or the trace of a commit cut short,
-which leaves the file whole. `unchecked` says which checks could not be made. A file with
-one damaged section:
+`generation` is the commit that the file reads as. `lost_generation` is a newer commit that it
+holds and cannot read: a warning, or status 5 with `--strict`. `intact` is `false` when there is a
+problem, `true` when there is none and every byte of the sections was read, and `null` when nobody
+knows, as after `--quick`. `bytes_read` and `bytes_unread` are the bytes of the sections that were
+read and of the others. `reclaimable_bytes` are those that no section holds, such as those of a
+result that was replaced: nothing reads them, this check included. The `section` of a problem is
+`null` for the header and the table of contents. `notes` are what may be damage or the trace of a
+commit cut short, which leaves the file whole. `unchecked` says which checks could not be made. A
+file with one damaged section:
 
 ```json
 {
@@ -1911,15 +1911,14 @@ one damaged section:
 }
 ```
 
-**The info document** is what `everygraph info` prints, as data: the file, its graph, the
-record of its build, the bytes that `compact` would reclaim, those of the blocks that a run
-checks at their first read, every section, and every stored result with its record. `format` has the number of the file's format and what to expect
-of it. The `parameters` of a result are its key, `facts` are what
-its operation measured, and `run` is as in `meta.run`. `stale` is `null` for a result that
-is served, `"graph"` for one of an earlier graph, `"input"` for one whose inputs changed,
-and `"version"` for one of another version of its algorithm. `self_loops`, `duplicates`,
-`weight` and `time` are those of the ingest, `null` when there is none. Times are ISO
-8601 in UTC.
+**The info document** is what `everygraph info` prints, as data: the file, its graph, the record
+of its build, the bytes that `compact` would reclaim, those of the blocks that a run checks at
+their first read, every section, and every stored result with its record. `format` has the number
+of the file's format and what to expect of it. The `parameters` of a result are its key, `facts`
+are what its operation measured, and `run` is as in `meta.run`. `stale` is `null` for a result
+that is served, `"graph"` for one of an earlier graph, `"input"` for one whose inputs changed, and
+`"version"` for one of another version of its algorithm. `self_loops`, `duplicates`, `weight` and
+`time` are those of the ingest, `null` when there is none. Times are ISO 8601 in UTC.
 
 ```json
 {

@@ -14,19 +14,18 @@
 //!   of its blocks and its padding.
 //! - [`Depth::Deep`] checks the structure too: of every adjacency its index, every record,
 //!   lists strictly increasing with every neighbour below the node count; no self-loops and
-//!   symmetric lists when its provenance declares `self_loops` = `drop` and `directed` = `false` (spec § 6);
-//!   the `.events` section whole when the index announces one, or the column `edges` that
-//!   counts the rows of each pair of a graph built with `duplicates` = `sum`; the
-//!   `.stats` section, when there is one, whose every count is counted again from the
-//!   lists (adjacency spec § 3.3); and an in-adjacency (`<base>.in`) that is the
-//!   transpose of its out-adjacency, multiplicities included, with a `.events` section
-//!   exactly when the out-adjacency has one (adjacency spec § 5);
-//!   the graph identity its provenance gives, computed again from its lists (spec § 6);
-//!   and every property column (`docs/spec/eg-columns.md` § 7): its layout and
-//!   statistics under the names of § 6, its framing, every value, statistics that are
-//!   those of its values, its digest against the one its record gives, the rows its
-//!   adjacency gives a scope `<adj>.pair` or `<adj>.event`, and what the build derives
-//!   from the events.
+//!   symmetric lists when its provenance declares `self_loops` = `drop` and `directed` =
+//!   `false` (spec § 6); the `.events` section whole when the index announces one, or the
+//!   column `edges` that counts the rows of each pair of a graph built with `duplicates` =
+//!   `sum`; the `.stats` section, when there is one, whose every count is counted again from
+//!   the lists (adjacency spec § 3.3); and an in-adjacency (`<base>.in`) that is the transpose
+//!   of its out-adjacency, multiplicities included, with a `.events` section exactly when the
+//!   out-adjacency has one (adjacency spec § 5); the graph identity its provenance gives,
+//!   computed again from its lists (spec § 6); and every property column
+//!   (`docs/spec/eg-columns.md` § 7): its layout and statistics under the names of § 6, its
+//!   framing, every value, statistics that are those of its values, its digest against the one
+//!   its record gives, the rows its adjacency gives a scope `<adj>.pair` or `<adj>.event`, and
+//!   what the build derives from the events.
 //!
 //! Sections are hashed in parallel (`everygraph_core::par`), each in pieces of at most
 //! 1 MiB unless the source is in memory or mapped. Lists are decoded in parallel by the

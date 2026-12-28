@@ -21,8 +21,6 @@ everygraph-core = { path = "../everygraph-core", default-features = false }
 xxhash-rust = { version = "0.8.21", default-features = false, features = ["xxh3"] }
 
 [dev-dependencies]
-# The test of the check of the blocks runs the parallel facade on threads.
-everygraph-core = { path = "../everygraph-core", features = ["parallel"] }
 # The fault-injecting sink and source of the error-path sweeps (tests/all/faults.rs).
 everygraph-io = { path = "../everygraph-io", features = ["faults"] }
 everygraph-oracle = { path = "../everygraph-oracle" }

@@ -232,8 +232,9 @@ kinds, and one that uses no column may leave them unread.
 | 0x80000000 … 0xFFFFFFFF | private and experimental use; never assigned | — |
 
 The **codec** says how the stored bytes encode the content. Only 0 is defined: the
-stored bytes are the content. The hash and the values of the blocks cover the stored bytes, so a section with a
-codec the reader does not know can still be listed, verified and copied, but not read.
+stored bytes are the content. The hash and the values of the blocks cover the stored
+bytes, so a section with a codec the reader does not know can still be listed, verified
+and copied, but not read.
 
 **A codec is a pure function of the input of its section.** No random sample, no clock and no
 number of threads chooses a byte: the same input gives the same section on every machine and in
@@ -665,17 +666,17 @@ section of the commit holds (§ 9) are part of nothing, and no reader reads them
 A section read whole for something that must be right, a provenance record or a copy by
 compaction, is checked against its BLAKE3 hash.
 
-**No amplification.** The table's hash and the values say that the bytes are those that were
-written, not that who wrote them followed this text. No field of a header block or of the TOC may make a reader
-allocate or read more than a bound linear in the bytes the field refers to, and every
-bound is checked before the allocation or the read: the header read is fixed (4,224
-bytes); the TOC is read only once a valid header points to it and is at most 16 MiB;
-entries and names are counted against the TOC's own length (§ 4), so what a reader
-holds after opening is linear in the TOC; a provenance record is at most 16 MiB and at
-most its section; sections are hashed and copied in bounded pieces, never read whole
-for the container's sake; the values of its blocks are held only for a section that lies inside
-the file, 1/32,768 of it (§ 3.1); and no pointer is followed from a section to another section,
-so nothing is read twice or recursively.
+**No amplification.** The table's hash and the values say that the bytes are those that
+were written, not that who wrote them followed this text. No field of a header block or
+of the TOC may make a reader allocate or read more than a bound linear in the bytes the
+field refers to, and every bound is checked before the allocation or the read: the
+header read is fixed (4,224 bytes); the TOC is read only once a valid header points to
+it and is at most 16 MiB; entries and names are counted against the TOC's own length
+(§ 4), so what a reader holds after opening is linear in the TOC; a provenance record is at
+most 16 MiB and at most its section; sections are hashed and copied in bounded pieces,
+never read whole for the container's sake; the values of its blocks are held only for a
+section that lies inside the file, 1/32,768 of it (§ 3.1); and no pointer is followed
+from a section to another section, so nothing is read twice or recursively.
 
 ## 8. Updating
 
@@ -711,15 +712,16 @@ file's state; when it fails there, the bytes stay past the committed end, where 
 The cut fails on Windows while a process, the writer's own among them, maps the file: the next
 commit writes over those bytes.
 
-A sync that returned an error is never retried and then trusted. After a failed `fsync`, Linux
-may mark the dirty pages that it could not write as clean, report success on the next call, and
-keep serving from the page cache bytes that never reached the disk (Rebello et al., *Can
-Applications Recover from fsync Failures?*, USENIX ATC 2020). So to open the file again is not
-to read what is on the disk. The protocol is safe anyway: a commit writes again, whole, every
-byte after the committed end that it relies on (sections, their values, padding, TOC and its
-padding, header block), and relies on bytes before the committed end only through syncs that succeeded. What the
-page cache holds of a failed commit is past the committed end of the commit that the file reads
-as, and the next writer writes over it.
+A sync that returned an error is never retried and then trusted. After a failed `fsync`,
+Linux may mark the dirty pages that it could not write as clean, report success on the
+next call, and keep serving from the page cache bytes that never reached the disk
+(Rebello et al., *Can Applications Recover from fsync Failures?*, USENIX ATC 2020). So
+to open the file again is not to read what is on the disk. The protocol is safe anyway:
+a commit writes again, whole, every byte after the committed end that it relies on
+(sections, their values, padding, TOC and its padding, header block), and relies on
+bytes before the committed end only through syncs that succeeded. What the page cache
+holds of a failed commit is past the committed end of the commit that the file reads as,
+and the next writer writes over it.
 
 When `g` is 2^64 − 1 there is no next generation: the writer refuses to commit and writes
 nothing. Generations never wrap. The rule exists so that a damaged or hostile header cannot make
@@ -781,10 +783,10 @@ run in turn.
 Compaction writes a new file holding exactly the sections of the newest commit (same
 names, kinds, codecs, hashes and provenance references; provenance records first, then
 in the order of the original offsets), as one commit of generation 1. Every section is
-checked against its hash, and its values against theirs, while they are copied, in one pass: a
-damaged section stops the compaction, which never makes damage look whole. The new file is written under a temporary name and
-persisted over the original (§ 8); the original is not modified, so a crash during
-compaction leaves it as it was.
+checked against its hash, and its values against theirs, while they are copied, in one
+pass: a damaged section stops the compaction, which never makes damage look whole. The
+new file is written under a temporary name and persisted over the original (§ 8); the
+original is not modified, so a crash during compaction leaves it as it was.
 
 What compaction reclaims is the file's length minus the bytes the newest commit uses
 (the header blocks, every section and the TOC, each with its padding): sections removed

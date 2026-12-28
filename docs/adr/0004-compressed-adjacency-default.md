@@ -46,12 +46,12 @@ It holds under six conditions, which code and documents cite by number:
    a file. It is not built: no measurement on lines shows a use for it.
 
 **A block is checked at its first read.** Beside each section the file holds an XXH3-64 value of
-each block of 4 KiB, and a value of each page of these values. The first time that a process
-reads a block, it checks it, before it uses a byte. A block that is not what was written ends the
-run with the name of the section, and nothing is kept. There is no setting that leaves the check
-out. One bit a block and the values of the pages are in the ledger from the opening of the file,
-and the plan counts them: 1/32,768 of the file. `docs/spec/eg-container.md` § 7 owns the rule,
-for the lists and for every other section.
+each block of 4 KiB, and a value of each page of these values. The first time that a process reads
+a block, it checks it, before it uses a byte. A block that is not what was written ends the run
+with the name of the section, and nothing is kept. There is no setting that leaves the check out.
+One bit a block and the values of the pages are in the ledger from the opening of the file, and
+the plan counts them: 1/32,768 of the file. `docs/spec/eg-container.md` § 7 owns the rule, for the
+lists and for every other section.
 
 The index is read once into the ledger, and its hash and its rules are checked on that copy,
 because another process can change a mapped file after a check. Each read of a short list checks

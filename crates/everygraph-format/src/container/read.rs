@@ -23,12 +23,12 @@ pub const HASH_CHUNK: usize = 1 << 20;
 
 /// An opened `.eg` container: the committed table of contents of a [`ByteSource`].
 ///
-/// Opening reads the two header blocks (one read of their first 4,224 bytes) and the
-/// table of contents they point to (one read), and nothing else; sections are read
-/// when asked for, and each block of them is checked at its first read
-/// ([`section`](Self::section)). The source must not change while the container is open (the `ByteSource` contract): a
-/// writer commits to the file by appending, so a container opened before a commit
-/// keeps reading the state it opened.
+/// Opening reads the two header blocks (one read of their first 4,224 bytes) and the table
+/// of contents they point to (one read), and nothing else; sections are read when asked
+/// for, and each block of them is checked at its first read ([`section`](Self::section)).
+/// The source must not change while the container is open (the `ByteSource` contract): a
+/// writer commits to the file by appending, so a container opened before a commit keeps
+/// reading the state it opened.
 #[derive(Debug)]
 pub struct Container<S> {
     source: S,

@@ -277,9 +277,26 @@ impl Checked {
         Self(bits)
     }
 
+    /// The bits of `word`. One that is not here has none.
+    #[inline(always)]
+    fn word(&self, word: u64) -> u64 {
+        self.0.get(small(word)).map_or(0, |bits| bits.load(Relaxed))
+    }
+
     #[inline(always)]
     fn has(&self, i: u64) -> bool {
-        self.0[small(i / 64)].load(Relaxed) >> (i % 64) & 1 != 0
+        self.word(i / 64) >> (i % 64) & 1 != 0
+    }
+
+    /// Whether the bits from `first` to `last` are 1.
+    fn all(&self, first: u64, last: u64) -> bool {
+        let ones = |word: u64, mask: u64| self.word(word) & mask == mask;
+        let (from, to) = (u64::MAX << (first % 64), u64::MAX >> (63 - last % 64));
+        let (first, last) = (first / 64, last / 64);
+        if first == last {
+            return ones(first, from & to);
+        }
+        ones(first, from) && ones(last, to) && (first + 1..last).all(|word| ones(word, u64::MAX))
     }
 
     /// Whether this call is the first that sets the bit: two threads may check one block at once.
@@ -368,7 +385,6 @@ impl Blocks {
     }
 
     /// The blocks that have a byte in `range`. A hostile index can place a list past the end.
-    #[inline(always)]
     fn of(&self, range: &Range<u64>) -> Range<u64> {
         let end = range.end.min(self.len);
         if range.start >= end {
@@ -393,13 +409,20 @@ impl Blocks {
         bytes: &[u8],
         range: &Range<u64>,
     ) -> Result<(), ReadError> {
-        let blocks = self.of(range);
-        for block in blocks.clone() {
-            if !self.checked.has(block) {
-                return self.first(file, base, bytes, block..blocks.end);
-            }
+        match self.are_checked(range) {
+            true => Ok(()),
+            false => self.first(file, base, bytes, self.of(range)),
         }
-        Ok(())
+    }
+
+    /// Whether the blocks that have a byte in `range` were checked. It may say no of none.
+    #[inline(always)]
+    fn are_checked(&self, range: &Range<u64>) -> bool {
+        let (first, last) = (range.start / BLOCK, range.end / BLOCK);
+        // Most lists are in one block.
+        self.is_done()
+            || (first == last && self.checked.has(first))
+            || self.checked.all(first, range.end.saturating_sub(1) / BLOCK)
     }
 
     /// The check of blocks at their first read.
@@ -544,66 +567,25 @@ impl Checks<'_> {
     /// the values either says that the section is damaged.
     #[inline(always)]
     pub(crate) fn check_lists(
-        self,
+        &self,
         base: u64,
         bytes: &[u8],
         range: &Range<u64>,
     ) -> Result<(), DecodeError> {
-        self.blocks
-            .check(self.file, base, bytes, range)
-            .map_err(|_| DecodeError::Damaged {
-                section: Arc::clone(&self.blocks.section),
-            })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::num::NonZeroUsize;
-    use std::ops::Range;
-    use std::sync::atomic::Ordering::Relaxed;
-
-    use everygraph_core::{ByteSource, MemorySource, par};
-
-    use super::{BLOCK, BYTES, Blocks};
-    use crate::container::{Container, Kind, Writer};
-
-    /// Fails if a block that two threads check at once is taken from the count twice: the
-    /// section would never be known as checked, or be so before it is.
-    #[test]
-    fn a_section_is_done_once_threads_have_read_all_its_blocks() {
-        const BLOCKS: usize = 40;
-        const LEN: usize = BLOCKS * BYTES - 100;
-        let body: Vec<u8> = (0..LEN).map(|i| i.to_le_bytes()[0]).collect();
-        for _ in 0..if cfg!(miri) { 1 } else { 50 } {
-            let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
-            w.add_section("s", Kind::PRIVATE, &body, None).unwrap();
-            w.commit().unwrap();
-            let file = Container::open(w.into_sink()).unwrap();
-            let entry = file.get("s").unwrap();
-            let blocks = &Blocks::load(file.source(), entry).unwrap();
-            let source = file.source();
-            let given = source
-                .slice(entry.offset..entry.offset + entry.len)
-                .unwrap();
-            let three = NonZeroUsize::new(3).unwrap();
-            let start = std::sync::Barrier::new(3);
-            let read = |thread: Range<usize>| {
-                start.wait();
-                for i in 0..BLOCKS - 1 {
-                    let block = (i + thread.start) % (BLOCKS - 1);
-                    let range = block * BYTES..(block + 1) * BYTES;
-                    let wanted = range.start as u64..range.end as u64;
-                    blocks.check(source, 0, given, &wanted).unwrap();
-                    assert_eq!(given[range.clone()], body[range]);
-                }
-            };
-            par::with_threads(three, || par::for_each_range(3, NonZeroUsize::MIN, read)).unwrap();
-            assert!(!blocks.is_done());
-            assert_eq!(blocks.left.load(Relaxed), 1);
-            let last = (LEN as u64) / BLOCK * BLOCK;
-            blocks.check(source, 0, given, &(last..last + 1)).unwrap();
-            assert!(blocks.is_done());
+        match self.blocks.are_checked(range) {
+            true => Ok(()),
+            false => self.first(base, bytes, range),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn first(&self, base: u64, bytes: &[u8], range: &Range<u64>) -> Result<(), DecodeError> {
+        let blocks = self.blocks;
+        blocks
+            .first(self.file, base, bytes, blocks.of(range))
+            .map_err(|_| DecodeError::Damaged {
+                section: Arc::clone(&blocks.section),
+            })
     }
 }

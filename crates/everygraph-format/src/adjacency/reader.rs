@@ -52,11 +52,11 @@ impl<'a> Bytes<'a> {
 /// # Untrusted input
 ///
 /// The bytes of a [`DataPart`] of a graph file are checked before they are decoded, each block
-/// once: a list is one that was written, or an error. Then every read is checked: a short list strictly increases; a longer one ends where the index
-/// says, and a read of a part of it stops before that. So the bytes that follow a list never
-/// change what a read of it gives. A damaged or hostile file can still hold lists that name
-/// targets `>= nodes()`, and records that do not increase. Code that indexes arrays with decoded
-/// targets checks them first.
+/// once: a list is one that was written, or an error. Then every read is checked: a short list
+/// strictly increases; a longer one ends where the index says, and a read of a part of it stops
+/// before that. So the bytes that follow a list never change what a read of it gives. A damaged
+/// or hostile file can still hold lists that name targets `>= nodes()`, and records that do not
+/// increase. Code that indexes arrays with decoded targets checks them first.
 #[derive(Clone, Copy, Debug)]
 pub struct Adjacency<'a> {
     index: &'a AdjacencyIndex,

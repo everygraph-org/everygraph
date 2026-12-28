@@ -14,7 +14,10 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemorySource, ReadError, WriteError};
+use everygraph_core::{
+    Budget, ByteSink, ByteSource, Memory, MemorySource, NodeId, ReadError, WriteError,
+};
+use everygraph_format::adjacency::{Adjacency, Batch, DecodeError, encode};
 use everygraph_format::columns::{ColumnSpec, ColumnType, write_column};
 use everygraph_format::container::{
     BLOCK, Container, ContainerError, Kind, Writer, compact, writing_bytes,
@@ -213,4 +216,51 @@ fn a_section_is_written_with_its_values_in_one_pass_and_a_few_pages_of_memory() 
     );
     let copy = Container::open(copy.inner).unwrap();
     copy.verify_all().unwrap();
+}
+
+/// Fails if a block that threads check at the same moment is counted for each of them: the
+/// reader of the lists would then believe that all were checked, and read the last without.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "threads that start at one moment, not a split of work"
+)]
+fn a_block_that_threads_check_together_is_counted_once() {
+    // A path, whose data part has some 40 blocks.
+    let nodes = 60_000_u32;
+    let (mut offsets, mut targets) = (vec![0_u64], Vec::new());
+    for v in 0..nodes {
+        targets.extend(v.checked_sub(1).into_iter().chain(Some(v + 1)));
+        targets.retain(|&u| u < nodes);
+        offsets.push(targets.len() as u64);
+    }
+    let encoded = encode(&offsets, &targets).unwrap();
+    let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
+    let entry = (w.add_section("s", Kind::PRIVATE, &encoded.data, None)).unwrap();
+    w.commit().unwrap();
+    let mut file = w.into_sink().into_inner();
+    file[(entry.offset + entry.len - 1) as usize] ^= 1;
+    // The lists of the last block, and some before it.
+    let last = nodes - 2 * BLOCK as u32;
+    for _ in 0..50 {
+        let file = Container::open(MemorySource::new(&file[..])).unwrap();
+        let section = file.section("s").unwrap();
+        let lists = Adjacency::of(&encoded.index, section.data_part()).unwrap();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    start.wait();
+                    for v in (0..last).step_by(100) {
+                        lists
+                            .decode_list(NodeId::new(v), &mut Batch::default())
+                            .unwrap();
+                    }
+                });
+            }
+        });
+        let mut batch = Batch::default();
+        let read = lists.decode_list(NodeId::new(nodes - 1), &mut batch);
+        assert!(matches!(read, Err(DecodeError::Damaged { .. })), "{read:?}");
+    }
 }
