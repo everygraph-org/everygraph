@@ -32,6 +32,11 @@ The change, in `crates/everygraph-community/src/leiden.rs`:
 +        || stats.communities == n
 ```
 
+**A `.jsonl` of `no-oom`** has one run of the command line in each row, under a hard limit
+with no swap and with no page of the file in memory: the plan of `explain` under that limit,
+the warnings of the run, the bytes that it read from the disk and the peak of its group. A
+`status` of 137 is a run that was stopped after `seconds`.
+
 **The name of a file** is `<timestamp>-<revision>.jsonl`: the start of the run in UTC and
 the first 12 digits of the commit it measured. A file of the matrix has the subset and the
 system in place of the revision, which its rows hold. `.xz` files are read with `xz -dc`.
