@@ -7,12 +7,8 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
 - **Repository** `everygraph-org/everygraph` (public). `dev` is the fast default branch;
   `main` is the verified branch (`CLAUDE.md` § 2).
-- **The plan has a new structure:** a milestone is what a person gets (Data, Memory, Speed,
-  Questions, Groups, Map, Product with version 0.1, Proof, then Insight, Live, Scale, Growth,
-  Reach, Catalog; Project and Research beside them), and an issue is one theme, one pull
-  request. The issues and the milestones on GitHub have it. The documents get it with #1130:
-  until it merges, `docs/ROADMAP.md` and others name the old milestones, and the checks of
-  the documents with `--github` are red for that reason alone.
+- **The plan** is in the issues, by milestones that say what a person gets, one issue for one
+  theme and one pull request; `docs/ROADMAP.md` has their order.
 - **The memory model is closed** (ADR 0035 as amended by #949; `design/DECISIONS.md`,
   2026-12-10).
 - **This host's work area** is `~/everygraph-work/` (`data/`, `scratch/`, `merge-wt/`,
@@ -30,9 +26,9 @@ go into the issues, and nothing of them is built now.
 
 ## In flight
 
-- **#1049, pull request #1078,** the short lists: approved; the same reviewer checks its last
-  two commits (counts of bytes that passed 4 GiB in `usize` on 32 bits). It merges when that
-  check and the hosted `gate (i686)` are green. After the merge, in this order:
+- **#1049, pull request #1078,** the short lists: approved but for one repair, which its author
+  makes (a list above 4 GiB on 32 bits panics in `identity/scan.rs`). The coordinator reads it and
+  merges. After the merge, in this order:
   1. `scratch/plan-apply/np_1049.py` moves the open boxes of #1049 to #438, #525 and #621, and
      #1049 closes.
   2. `python3 -I scratch/window/renew-data.py NEW-PROGRAM` under `tools/bound.sh 24G` makes every
@@ -43,7 +39,6 @@ go into the issues, and nothing of them is built now.
 - **#1050, the input of an ingest as columns:** the lane works on files that #1078 does not touch;
   it merges `dev` after #1078 and then takes `build/`.
 - **#73, the links of the map, pull request #1122.** `scratch/maps-0.2/` has four real maps.
-- **The documents of the plan, pull request #1130.**
 - **#1134, Leiden from disk,** the largest risk of version 0.1: an experiment on its own branch, with
   no pull request until its answer. Friendster at three budgets is a script for the long queue's
   half of the machine, after `data/` is made again.
@@ -54,15 +49,17 @@ go into the issues, and nothing of them is built now.
   right after #1078, without the rest of #837: its test fails on the Windows runner with the old
   comparison, and where the system gives no file index the output is refused or compared in
   another safe way, never taken as another file in silence.
-- **After #1130, one small pull request of the coordinator:** a box of a bug starts with "A bug:",
-  and `tools/status.py` counts only those (today it counts every box of a `correctness` issue);
-  the words of the rules that the last sweep proposed.
+- **The text of the repository is made clean** (the owner's request of 28 December), by the monitor
+  session in a copy of its own: only the present, and the reasons without the dates. It gives a
+  branch when #1078, #1050 and #73 are in `dev`: the documents, then `docs/spec` (with an
+  independent reviewer), then the comments of the code. Until then no lane rewrites those texts.
+  `docs/research`, `docs/reports` and the old results leave the tree; git keeps them. After it
+  this page becomes the text of a pinned issue, so that `dev` has only commits of the product.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
   `results.txt`): the mutants of the map, `matrix validation` (after #1078), `mutants diff last`,
   then the times of the two formats, which hold no merge (#476).
 - **Red:** the nightly comparison of speed (#1096: a counter in a loop on one thread, repaired by
-  #1080; the next nightly run closes it), and the fuzz job of 28 December (#1135: its old limit of
-  time, repaired by #1120).
+  #1080; the next nightly run closes it).
 
 ## What a session must know
 
