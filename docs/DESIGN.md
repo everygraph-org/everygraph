@@ -1,37 +1,37 @@
 # Everygraph: the product and its architecture
 
-What Everygraph is for, what it promises, and how it is made. Each decision has its record in
+What Everygraph is for, what it guarantees, and how it is made. Each decision has its record in
 [adr/](adr/README.md); the formats and the meaning of every result are in [spec/](spec/); what
 a person types and reads is in [api-sketch.md](api-sketch.md) and
 [ux-contract.md](ux-contract.md); the order of the work is in [ROADMAP.md](ROADMAP.md).
 
 ## 1. The goal
 
-**Everygraph puts the analysis and the visualization of large graphs in everyone's reach:** any
-graph, of any size, on the machine that one has.
+**Whoever has a graph can study it and see it, whatever its size, on the computer that they
+have.**
 
-Who works with a graph today chooses between tools that are comfortable and stop at a
-certain size, and tools that scale and need a cluster, a server or a specialist. To
-prepare, study and look at one graph they chain several of them, convert the data at each
-step, and leave most of the machine unused. Everygraph is one system for all of it: an
-engine, two open file formats and a map viewer, used from Python, from the command line
-and from Rust.
+Today a large graph asks for a choice. The tools that are easy stop at a certain size. The tools
+that go further need a cluster, a server or a specialist. To prepare, study and look at one
+graph, people chain several of them, convert the data at each step, and leave most of the machine
+unused. Everygraph does the whole way in one place, from a file of links to an answer and from
+the answer to a map: an engine, two open file formats and a map viewer, used from Python, from
+the command line and from Rust.
 
-### What makes it Everygraph
+### The eight parts of the product
 
-These eight go together. None is an addition to the others, and the work on one does not
-put another aside.
+They have the same weight. None is an addition to the others, and the work on one does not put
+another aside.
 
 | | What it means | Where it is decided |
 |---|---|---|
-| **It fits the resources** | The same program runs on a laptop and on a large server, with little memory or much, on one core or on all, and uses well what it is given. A graph larger than the memory is read from the disk | [ADR 0031](adr/0031-planner-v2.md), [ADR 0035](adr/0035-what-the-budget-covers.md) |
-| **It is deterministic** | The same question has the same answer, bit for bit, whatever the machine, the threads, the budget and the place of the data | [ADR 0014](adr/0014-deterministic-by-default.md), [spec/numerics.md](spec/numerics.md) |
-| **It is fast** | Beside the best tool of each field, calculation by calculation, at equal work and equal results; measured in public | [ADR 0030](adr/0030-validation-matrix.md), [`bench/`](../bench/README.md) |
-| **It takes every graph** | Every family, size and shape; directed or not; weights, types, times and columns on nodes and links. Links count as much as nodes | [ADR 0028](adr/0028-pairs-and-events.md), [ADR 0039](adr/0039-how-a-default-is-chosen.md) |
-| **It is an engine to build on** | The engine is useful by itself. An algorithm on top of it is a short program at a high level: it does not think about memory, disk, threads or the order of the sums | [ADR 0012](adr/0012-edge-map-framework.md), [ADR 0032](adr/0032-operation-registry.md) |
-| **Its formats are open** | `.eg` for the graph, `.egmap` for the map: one file each, with a public and versioned specification that other programs can read and write | [spec/](spec/) |
-| **It shows the graph** | A map from the whole graph down to one node, where every link has a mark and every number is exact; pictures for a page; a viewer that other pages can embed | [ADR 0040](adr/0040-every-link-has-one-mark.md), [ADR 0041](adr/0041-viewer-package.md) |
-| **It has three ways in** | A Python module, Rust crates and a command line, over the same engine, with the same names, plans, messages and results | [api-sketch.md](api-sketch.md), [ux-contract.md](ux-contract.md) |
+| **Your machine is enough** | The same program runs on a laptop and on a large server, with little memory or much, on one core or on all, and uses well what it finds. A graph larger than the memory is read from the disk | [ADR 0031](adr/0031-planner-v2.md), [ADR 0035](adr/0035-what-the-budget-covers.md) |
+| **The same question has the same answer** | Bit for bit, whatever the machine, the threads, the budget and the place of the data | [ADR 0014](adr/0014-deterministic-by-default.md), [spec/numerics.md](spec/numerics.md) |
+| **It is made to be fast** | The parts that all calculations share are optimized once, for all. The aim is to stand beside the best tool of each field, calculation by calculation, at equal work and equal results, measured in public | [ADR 0030](adr/0030-validation-matrix.md), [`bench/`](../bench/README.md) |
+| **Every kind of graph is welcome** | Every family, size and shape; directed or not; weights, types, times and columns on nodes and links. Links count as much as nodes | [ADR 0028](adr/0028-pairs-and-events.md), [ADR 0039](adr/0039-how-a-default-is-chosen.md) |
+| **You can build on it** | The engine is useful by itself. An algorithm on top of it is a short program that says what happens to nodes and links; memory, disk, threads and the order of the sums are the work of the engine | [ADR 0012](adr/0012-edge-map-framework.md), [ADR 0032](adr/0032-operation-registry.md) |
+| **Its files are open** | `.eg` for the graph, `.egmap` for the map: one file each, with a public and versioned specification that other programs can read and write | [spec/](spec/) |
+| **You see the whole graph** | A map from all of it down to one node, where every link has a mark and every number is exact; pictures for a page; a viewer that other pages can embed | [ADR 0040](adr/0040-every-link-has-one-mark.md), [ADR 0041](adr/0041-viewer-package.md) |
+| **Python, the terminal or Rust** | A Python module, a command line and Rust crates, over the same engine, with the same names, plans, messages and results | [api-sketch.md](api-sketch.md), [ux-contract.md](ux-contract.md) |
 
 Two of them are **guarantees**, because the others lean on them
 ([ADR 0044](adr/0044-two-guarantees.md)). Every part keeps both:
