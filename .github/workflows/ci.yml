@@ -121,7 +121,7 @@ jobs:
           SCHEDULE: ${{ github.event.schedule }}
           ONLY: ${{ inputs.only }}
           GH_TOKEN: ${{ github.token }}
-          DOCUMENTS: ^([A-Za-z_]+\.md|docs/[A-Z]+\.md|docs/(adr|research)/.*|design/.*)$
+          DOCUMENTS: ^([A-Za-z_]+\.md|docs/[A-Z]+\.md|docs/adr/.*|design/.*)$
           UNSAFE_PATHS: >-
             ^(Cargo\.(lock|toml)|tools/nightly-toolchain|tools/gate\.sh|\.config/nextest\.toml
             |\.github/workflows/ci\.yml|\.github/actions/gate/
