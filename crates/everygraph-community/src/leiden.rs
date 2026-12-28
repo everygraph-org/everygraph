@@ -410,13 +410,14 @@ fn level<S: Source>(
     if last {
         counted(0, 0)?;
         let d = if refined {
+            drop(comm);
             d
         } else {
             drop(d);
             let parts = split(plan, memory, w, &comm)?;
+            drop(comm);
             dense(plan, memory, |v| parts.load(v, Relaxed).get())?
         };
-        drop(comm);
         stats.communities = d.count;
         let table = tally(
             plan,
