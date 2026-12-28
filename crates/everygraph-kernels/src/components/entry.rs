@@ -4,7 +4,8 @@
 
 use everygraph_core::Memory;
 
-use super::{Numbered, WccOptions, number, wcc};
+use super::{Numbered, number, wcc};
+use crate::by_key;
 use crate::edge_map::{Error, Source};
 use crate::operation::{
     Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, Fact, FactSpec,
@@ -53,27 +54,23 @@ pub(crate) static ENTRY: Entry = Entry::new(
 )
 .sheet(Capabilities::STABLE);
 
-/// At numbering, the labels, the sizes by node and the numbers (4 bytes each), and the
-/// roots' offsets, two words per range of 2^14 nodes and one more (`components::number`).
-pub(crate) fn numbering(c: &Counts) -> Bytes {
-    let ranges = u64::from(c.nodes).div_ceil(1 << 14);
-    Bytes::nodes(12).and((2 * ranges + 1) * size_of::<usize>() as u64)
-}
-
-/// The numbering, after the labels of one pass over every list (`components::wcc`).
+/// The numbering, after the labels of one pass over every list (`components::wcc`): the
+/// labels, the sizes by node and the numbers (4 bytes each), and the table of the sort of the
+/// roots, which grows with their number (`components::number`).
 fn work(_: &Args, c: &Counts) -> Work {
     Work::one(
         "join components",
-        vec![Holder::exact(
-            "labels, sizes and numbers",
-            numbering(c),
-            &[
-                "node cells",
-                "component sizes by node",
-                "component numbers",
-                "component roots by range",
-            ],
-        )],
+        vec![
+            Holder::exact(
+                "labels, sizes and numbers",
+                Bytes::nodes(12),
+                &["node cells", "component sizes by node", "component numbers"],
+            ),
+            Holder::upper(
+                "component roots by size",
+                Bytes::fixed(by_key::table_bytes(c.nodes, c.nodes)),
+            ),
+        ],
         1,
         vec![Pass::scan("labels", Times::exactly(1))],
     )
@@ -88,10 +85,7 @@ impl Kernel for Components {
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
     ) -> Result<Output, Error> {
-        let options = WccOptions {
-            symmetric: !lanes.directed,
-            sample: false,
-        };
-        Ok(numbered(number(&wcc(lanes.out, memory, options)?, memory)?))
+        let labels = wcc(lanes.out, memory, !lanes.directed)?;
+        Ok(numbered(number(&labels, memory)?))
     }
 }

@@ -578,6 +578,11 @@ unsafe impl<S: Source> Source for View<'_, S> {
         self.at()[ix(v.into())]
     }
 
+    /// A mask reads whole lists of the parent.
+    fn in_memory(&self) -> bool {
+        self.raw.is_some()
+    }
+
     /// A mask reads the whole parent list of a node, of at most `longest` entries, and
     /// filters it into the reader's list buffer, for `list` and for each `list_part`
     /// (the default), whatever `part` is.
