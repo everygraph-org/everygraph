@@ -1042,18 +1042,49 @@ fn edge_counted_pagerank_runs_above_2_27_entries() {
     assert!((sum - 1.0).abs() < 1e-9, "{sum}");
 }
 
-/// The tasks a driver over a node set cuts its set into are a holder of the kernel,
-/// "node set tasks", and what the drivers hold beside them is the planner's "partial
-/// values": on graphs whose sets are cut into many tasks, on 4 threads, the reservations
-/// made under each stay within what the plan counts for it, for every entry that
-/// declares the tasks.
+/// A graph with near the most reduction blocks that its nodes can have: one node in
+/// `EVERY` lists all the others of its kind and ends its block at once, and one in 64 of the
+/// others is on a ring of eight. Directed, the ring has one way.
+fn hubs(directed: bool) -> Stored {
+    const NODES: u32 = 40_000;
+    const EVERY: u32 = 300;
+    let mut lists = vec![Vec::new(); NODES as usize];
+    for v in (0..NODES).step_by(EVERY as usize) {
+        lists[v as usize].extend((0..NODES).step_by(EVERY as usize).filter(|&u| u != v));
+    }
+    let ring: Vec<u32> = (0..NODES / 512 * 8).map(|i| i * 64 + 1).collect();
+    for ring in ring.chunks(8) {
+        for (i, &v) in ring.iter().enumerate() {
+            let next = ring[(i + 1) % 8];
+            lists[v as usize].push(next);
+            if !directed {
+                lists[next as usize].push(v);
+            }
+        }
+    }
+    let mut offsets = vec![0];
+    for list in &mut lists {
+        list.sort_unstable();
+        list.dedup();
+        offsets.push(offsets[offsets.len() - 1] + list.len() as u64);
+    }
+    Stored::new(offsets, lists.concat(), directed)
+}
+
+/// What the drivers hold beside the state of a kernel is the planner's "partial values": on
+/// graphs whose sets are cut into many tasks, and on ones of near the most reduction blocks,
+/// on 4 threads, the reservations made under it stay within what the plan counts for it, for
+/// every entry; so a kernel whose bodies add up more than a sum says so
+/// (`operation::Stage::adds`). The tasks a driver over a node set cuts its set into are a
+/// holder of the kernel, "node set tasks", in the same way.
 #[test]
-fn the_tasks_of_a_node_set_are_a_holder_of_the_kernel() {
+fn what_the_drivers_hold_is_what_the_plan_counts_for_them() {
     const TASKS: &str = "node set tasks";
-    // What a driver reserves for its partial values (`everygraph_kernels::edge_map`).
-    const PARTIALS: [&str; 5] = [
+    const STARTS: &str = "edge-map block starts";
+    // What a driver reserves for its partial values (`everygraph_kernels::edge_map`), beside
+    // the starts of the blocks.
+    const PARTIALS: [&str; 4] = [
         "edge-map partial values",
-        "edge-map block starts",
         "edge-map frontier results",
         "edge-map frontier runs",
         "edge-map run ends",
@@ -1064,22 +1095,21 @@ fn the_tasks_of_a_node_set_are_a_holder_of_the_kernel() {
         threads: Some(threads(4)),
         ..Force::default()
     };
-    let (mut tasks, mut partials) = (0, 0);
+    let (mut tasks, mut wide, mut most_starts) = (0, 0, 0);
     for (name, s) in [
         ("star", star(40_000)),
         ("path", path(40_000)),
         ("directed", directed(30_000, 120_000, 11)),
+        ("hubs", hubs(false)),
+        ("directed hubs", hubs(true)),
     ] {
         for op in operations(s.nodes()) {
             let budget = Arc::new(Budget::new(PLENTY));
             let memory = Memory::from(Arc::clone(&budget));
             let (plan, got) = planned_in(&s, &op, PLENTY, four, &mut Session::new(), &memory);
-            let Some(phase) = plan.stages().last().filter(|_| plan.refusal().is_none()) else {
+            if plan.refusal().is_some() {
                 continue;
-            };
-            let Some(declared) = phase.holders.iter().find(|h| h.name == TASKS) else {
-                continue;
-            };
+            }
             let what = format!("{name} {} {:?}", op.name(), op.parameters());
             got.unwrap_or_else(|e| panic!("{what}: {e}"));
             let report = budget.report();
@@ -1089,19 +1119,46 @@ fn the_tasks_of_a_node_set_are_a_holder_of_the_kernel() {
                     .map(|u| u.peak)
                     .sum()
             };
-            let counted = phase.holders.iter().find(|h| h.name == "partial values");
-            let (held, most) = (peak(&[TASKS]), declared.planned());
-            assert!(held <= most, "{what}: {held} for the tasks, planned {most}");
-            let (held, most) = (peak(&PARTIALS), counted.unwrap().planned());
-            assert!(
-                held <= most,
-                "{what}: {held} for the partial values, planned {most}"
-            );
+            let counted = |name| {
+                let of = plan.stages().iter().flat_map(|s| &s.holders);
+                of.filter(|h| h.name == name).map(PlanHolder::planned).max()
+            };
+            // The starts of the lists that a run gives its kernel: those of a map of its own
+            // are its state.
+            let given = 1 + u64::from(plan.supply(Representation::InLists).is_some());
+            let starts = peak(&[STARTS]).min(given * 4 * u64::from(blocks(s.nodes()) + 1));
+            let drivers = peak(&PARTIALS) + starts;
+            for (name, held) in [(TASKS, peak(&[TASKS])), ("partial values", drivers)] {
+                if let Some(most) = counted(name) {
+                    assert!(
+                        held <= most,
+                        "{what}: {held} for the {name}, planned {most}"
+                    );
+                }
+            }
             tasks += peak(&[TASKS]);
-            partials += held;
+            let per_block = peak(&PARTIALS[..1]) / u64::from(blocks(s.nodes()));
+            wide = wide.max(per_block);
+            most_starts = most_starts.max(peak(&[STARTS]));
         }
     }
-    assert!(tasks > 0 && partials > 0, "{tasks} {partials}");
+    assert!(
+        tasks > 0 && wide > 8,
+        "{tasks} bytes of tasks, {wide} a block"
+    );
+    let near = u64::from(blocks(40_000)) * 4 * 9 / 10;
+    assert!(
+        most_starts > near,
+        "{most_starts} bytes of starts, {near} wanted"
+    );
+}
+
+/// Strong components run at the budget that a refusal names, on every tier and regime, on a
+/// graph of near the most reduction blocks: their two searches hold a value for each at once.
+#[test]
+fn strong_components_of_the_most_blocks_run_at_the_budget_named() {
+    let s = hubs(true);
+    assert_eq!(check_call("hubs", &s, &s, &strong()), 1);
 }
 
 /// The listing of the registry says each entry as the interfaces read it

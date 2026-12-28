@@ -286,6 +286,8 @@ fn work(args: &Args, c: &Counts) -> Work {
             ),
         ],
     )
+    // A strength or a gain, and a count.
+    .adding::<(u64, u64)>()
 }
 
 struct Communities;

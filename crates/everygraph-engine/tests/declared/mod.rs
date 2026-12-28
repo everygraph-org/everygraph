@@ -352,8 +352,8 @@ pub mod rating {
     use everygraph_kernels::edge_map::{Error, Source, all, one_segment_mut};
     use everygraph_kernels::operation::{
         Arg, Args, Building, BuiltValue, Bytes, Category, Column, ColumnSpec, Derived, Entry,
-        Holder, Kernel, KernelInput, Needs, Output, Param, Pass, ResultColumnType, Returns, Schema,
-        Stage, Times, Work, kind,
+        Holder, Kernel, KernelInput, Needs, Output, Param, Pass, ResultColumnType, Returns, SUM,
+        Schema, Stage, Times, Work, kind,
     };
 
     /// The length of each node's list: built in one scan, 8 bytes a node, with as many
@@ -373,6 +373,7 @@ pub mod rating {
             )],
             readers: 1,
             passes: vec![Pass::scan("lengths", Times::exactly(1))],
+            adds: SUM,
             held: Holder::exact("length of each list", Bytes::nodes(8), &["lengths"]),
         },
         build: &Measure,
@@ -429,6 +430,7 @@ pub mod rating {
                     holders: vec![Holder::exact("copies", Bytes::nodes(24), &["copies"])],
                     readers: 0,
                     passes: Vec::new(),
+                    adds: SUM,
                     left_of_own: None,
                 },
                 Stage {
@@ -437,6 +439,7 @@ pub mod rating {
                     holders: vec![Holder::exact("rates", Bytes::nodes(8), &["rates"])],
                     readers: 0,
                     passes: Vec::new(),
+                    adds: SUM,
                     left_of_own: None,
                 },
             ],

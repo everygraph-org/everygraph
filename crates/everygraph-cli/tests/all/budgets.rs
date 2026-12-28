@@ -338,10 +338,9 @@ fn stages(plan: &Value) -> BTreeMap<String, Vec<(String, u64)>> {
         if stage == "opening" {
             continue;
         }
-        let planned = match h["most_bytes"].as_u64() {
-            Some(most) if h["elastic"] == false => most,
-            _ => h["least_bytes"].as_u64().unwrap(),
-        };
+        // An elastic holder takes what the budget leaves, up to its most.
+        let most = h["most_bytes"].as_u64();
+        let planned = most.unwrap_or_else(|| h["least_bytes"].as_u64().unwrap());
         let name = h["name"].as_str().unwrap().to_owned();
         stages
             .entry(stage.to_owned())

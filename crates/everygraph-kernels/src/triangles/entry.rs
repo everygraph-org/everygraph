@@ -5,12 +5,14 @@
 
 use everygraph_core::Memory;
 
-use super::{COUNTS, GRAIN, NEIGHBOURS, Prepared, coefficients, directed_clustering, prepare};
+use super::{
+    COUNTS, Degrees, GRAIN, NEIGHBOURS, Prepared, coefficients, directed_clustering, prepare,
+};
 use crate::edge_map::{Error, Source, blocks};
 use crate::operation::{
     Args, Building, BuiltValue, Bytes, Category, Column, ColumnSpec, Counts, Derived, Entry, Fact,
     FactSpec, FactType, Holder, Kernel, KernelInput, Literal, Needs, Output, Pass, Representation,
-    ResultColumnType, Returns, Schema, Stage, Times, Unsupported, Usage, Work,
+    ResultColumnType, Returns, SUM, Schema, Stage, Times, Unsupported, Usage, Work,
 };
 
 const CLUSTERING: &str = "clustering";
@@ -33,6 +35,7 @@ const FORWARD: Derived = Derived {
         holders: vec![orienting(c, 2).at_least(Bytes::nodes(4))],
         readers: 1,
         passes: orientation(Times::Between(1, 2)),
+        adds: size_of::<Degrees>() as u64,
         held: lists(2).at_least(Bytes::nodes(4)),
     },
     build: &Prepare,
@@ -115,6 +118,7 @@ pub(crate) static DIRECTED: Entry = Entry::new(
                 holders: vec![orienting(c, 5)],
                 readers: 1,
                 passes: orientation(Times::exactly(2)),
+                adds: SUM,
                 left_of_own: None,
             },
             counting(c, Some(planned_lists(c, 5))),
@@ -206,6 +210,7 @@ fn counting(c: &Counts, lists: Option<Holder>) -> Stage {
         holders: lists.into_iter().chain(own).collect(),
         readers: 0,
         passes: Vec::new(),
+        adds: SUM,
         left_of_own: None,
     }
 }
@@ -224,6 +229,7 @@ fn clustering(holders: Vec<Holder>) -> Stage {
         holders,
         readers: 0,
         passes: Vec::new(),
+        adds: SUM,
         left_of_own: None,
     }
 }
