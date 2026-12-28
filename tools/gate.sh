@@ -116,7 +116,7 @@ fi
 # The clean tree of this run, for tools/green_tree.sh; nothing when only some steps run.
 tree=""
 [ "$mode" = fast ] || [ "$mode" = list ] || [ -n "$only" ] || tree=$(tools/green_tree.sh tree)
-other_ways=$(compgen -e | grep -E '^(NEXTEST_(PROFILE|RETRIES|FLAKY_RESULT|NO_TESTS|USER_CONFIG_FILE)|RUSTUP_TOOLCHAIN|RUSTC|CARGO_PROFILE_.+|(CARGO_(ENCODED|BUILD|TARGET_.+)_)?RUSTFLAGS)$' | paste -sd, || true)
+other_ways=$(compgen -e | grep -E '^(NEXTEST_(PROFILE|RETRIES|FLAKY_RESULT|NO_TESTS)|RUSTUP_TOOLCHAIN|RUSTC|CARGO_PROFILE_.+|(CARGO_(ENCODED|BUILD|TARGET_.+)_)?RUSTFLAGS)$' | paste -sd, || true)
 if [ -n "$tree" ] && [ -n "$other_ways" ]; then
   echo "[gate] neither records its tree nor reads its marks: set are $other_ways" >&2
   tree=""
