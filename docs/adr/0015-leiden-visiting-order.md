@@ -6,7 +6,8 @@
 - **Amended:** 2026-12-01, by #454 (leiden schedule): the schedule of the
   deterministic mode, chosen from r3 E1 ("Amendment" below); 2026-12-01, by #532
   (#532): refinement in blocks, option B ("Second amendment"
-  below), measured in the product on 2026-12-28 by #1134; 2026-12-27, by #316: the memory of a run ("Third amendment" below).
+  below), measured in the product on 2026-12-28 by #1134; 2026-12-27, by #316: the memory of a run ("Third amendment" below);
+  2026-12-28, by #1134, for a bug of #455: where an iteration ends ("Fourth amendment" below).
 
 ## Context
 
@@ -231,10 +232,10 @@ moved the community away: a node that its own block joined is no longer alone, a
 The room of the blocks that run at once is that of the largest sub-round (16 bytes for each
 of its nodes in the greedy form), so it does not grow with the threads.
 
-*Measured in the product* (FINDINGS § F3-06, exploratory). Over 18 cells, greedy, randomized
-and directed, the median Q is in or above the seed range of the rule before. On six graphs
-refinement reads 1.1 to 1.7 stores, where it read 15 to 54. com-friendster and twitter-2010
-have not run yet (#1134).
+*Measured in the product* (FINDINGS § F3-06, exploratory). With the ending of the fourth
+amendment, over 18 cells, greedy, randomized and directed, the median Q is in or above the
+seed range of the rule before. On six graphs refinement reads 1.1 to 1.7 stores, where it
+read 15 to 54. com-friendster and twitter-2010 have not run yet (#1134).
 
 *The rule that the product keeps.* Option B is the only rule of refinement, in RAM and out of
 core. What reads the file most is then the build of the first quotient graph: it takes the lists
@@ -486,6 +487,35 @@ of the lists, and only in a budget where something was refused.
 **What would change our mind.** A graph where the rows set aside, built one after another,
 take more of the time than the rows of the tables; or one whose rows set aside are so many
 that the fork of each costs more than the work it splits.
+
+## Fourth amendment (2026-12-28, #1134 for #455): where an iteration ends
+
+**Context.** An iteration ended on a level where local moving made no move. But the nodes of a
+level start in the community they were refined from, and such a community can hold several of
+them. No single node has a better place, and still the community as a whole can have one. On
+blocks in groups an iteration stopped at the blocks and never saw the groups.
+
+**Decision.** An iteration ends on the first of these levels, in both modes and with every
+refinement, objective and source:
+
+- refinement merged nothing: the communities are as many as the nodes. The next level would be
+  the same graph;
+- refinement left more than 80 % of the nodes alone (99 % for the upper level of a map);
+- it is the tenth level (the sixtieth for the upper level of a map).
+
+That no node moved is not a reason to end. An iteration still ends: the nodes of a level are the
+refined communities of the one below, fewer than its nodes. When the last level brings nothing
+new, the hierarchy keeps no level for it, as before.
+
+**Evidence** (FINDINGS § F3-07, exploratory). With the order of refinement held the same, the new
+ending lowers the modularity of no run. On nested blocks every seed finds the groups, where some
+stopped at the blocks. One iteration on the real graphs measured gives the same partition as
+before. At three iterations com-orkut gains up to 0.001 and web-google 0.00001, for the same
+instructions within 1 %; on LFR graphs three iterations take up to 1.15 times the instructions, because the
+second and the third now go on past their second level.
+
+**What would change our mind.** A graph where the levels after one without a move take much of
+the time and bring nothing.
 
 ## Closed by
 

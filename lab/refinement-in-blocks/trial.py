@@ -24,7 +24,8 @@ com-friendster at 16, 8 and 4 GiB is one command, after `check`:
 an older program: a row that is there is not run again.
 
 BIN is `leiden_bench` (`cargo build --release -p everygraph-community --features arms --example
-leiden_bench`); `--before` is the same program from the commit before the rule changed. GRAPH is
+leiden_bench`); `--before` is the same program with the other rule. For the order of refinement both
+end an iteration by the same rule (ADR 0015, fourth amendment). GRAPH is
 a directory of $EVERYGRAPH_DATA/export, or a path. `--cpus` pins the runs (default: the half of
 the cores of the long runs).
 

@@ -43,6 +43,7 @@ stable. Extrapolations are marked as such. Code and raw results are in `lab/<exp
 | § F3-02 | The schedule of deterministic Leiden (#454) | shared; exploratory |
 | § F3-05 | Refinement out of core: options B and D (#532) | shared; exploratory |
 | § F3-06 | Refinement in blocks, in the product: its quality and its reads (#1134) | shared; exploratory; bytes, hashes and Q are counts |
+| § F3-07 | Where an iteration of Leiden ends (#1134, a bug of #455) | shared; exploratory; Q, levels and instructions |
 | § F2-22 | SSSP's relaxation waited on a row copy (#553) | shared; counts and interleaved A/B |
 | § F2-25 | `Buckets` at 16 threads: one key read per move (#564) | shared; counts and interleaved A/B |
 | § K | Constants of the kernels and queries, measured in their pull requests | shared; exploratory |
@@ -2267,12 +2268,14 @@ of the new rule. Script: `lab/refinement-in-blocks/trial.py`. Rows:
 8 and 4 GiB, and twitter-2010;** #1134 holds them.
 
 **Quality** (on raw lists in memory, limit 8 GiB; seeds 11 to 17; the median and the range of Q).
-In none of the 18 cells is the median below the range of before.
+In none of the 18 cells is the median below the range of before. Both orders end an iteration by the
+rule of § F3-07: com-orkut and web-google were run with it (`20261228-ending-order.jsonl`); in the
+other twelve cells the ending of before cut no iteration short, so their runs are those of before it.
 
 | Graph | Refinement | Iter. | Before | After | Median of after | After − before by seed: mean, lower on |
 |---|---|---|---|---|---|---|
 | web-google | greedy | 1 | 0.97755 [0.97754, 0.97759] | 0.97756 [0.97749, 0.97759] | in | −0.00001, 3 of 7 |
-| web-google | greedy | 3 | 0.97811 [0.97809, 0.97813] | 0.97812 [0.97812, 0.97813] | in | +0.00001, 2 of 7 |
+| web-google | greedy | 3 | 0.97812 [0.97810, 0.97813] | 0.97812 [0.97812, 0.97814] | in | +0.00001, 2 of 7 |
 | web-google | randomized | 1 | 0.97753 [0.97750, 0.97757] | 0.97752 [0.97743, 0.97757] | in | −0.00002, 4 of 7 |
 | roadnet-ca | greedy | 1 | 0.99214 [0.99208, 0.99219] | 0.99232 [0.99229, 0.99233] | above | +0.00017, 0 of 7 |
 | roadnet-ca | greedy | 3 | 0.99315 [0.99313, 0.99317] | 0.99315 [0.99313, 0.99318] | in | +0.00000, 3 of 7 |
@@ -2281,7 +2284,7 @@ In none of the 18 cells is the median below the range of before.
 | com-livejournal | greedy | 3 | 0.76782 [0.76491, 0.77032] | 0.76794 [0.76447, 0.77042] | in | −0.00006, 4 of 7 |
 | com-livejournal | randomized | 1 | 0.74768 [0.74453, 0.75427] | 0.74758 [0.74478, 0.75404] | in | +0.00002, 3 of 7 |
 | com-orkut | greedy | 1 | 0.67653 [0.67004, 0.68123] | 0.67523 [0.67010, 0.68149] | in | +0.00065, 3 of 7 |
-| com-orkut | greedy | 3 | 0.69010 [0.68163, 0.69054] | 0.69269 [0.68241, 0.69368] | above | +0.00303, 1 of 7 |
+| com-orkut | greedy | 3 | 0.69048 [0.68163, 0.69293] | 0.69279 [0.68241, 0.69368] | in | +0.00245, 2 of 7 |
 | com-orkut | randomized | 1 | 0.67255 [0.67087, 0.68096] | 0.67437 [0.67094, 0.68095] | in | +0.00022, 3 of 7 |
 | web-google | directed, greedy | 1 | 0.97945 [0.97941, 0.97949] | 0.97945 [0.97943, 0.97948] | in | +0.00000, 3 of 7 |
 | web-google | directed, randomized | 1 | 0.97942 [0.97941, 0.97947] | 0.97944 [0.97943, 0.97947] | in | +0.00001, 2 of 7 |
@@ -2292,11 +2295,8 @@ In none of the 18 cells is the median below the range of before.
 
 - The weakest case is soc-epinions1: lower on 5 and 6 of 7 seeds, by a mean of 0.0004 and 0.0005,
   where the seeds of before spread over 0.016.
-- *An early end that both rules share.* An iteration ends when local moving makes no move, also
-  when a community still holds several refined nodes (#455). In these runs 27 of 182 iterations
-  before and 34 of 182 after ended so; on com-orkut with greedy refinement, 20 and 26 of 28. So
-  the comparison on com-orkut is of runs that end early, and what a repair changes there is not
-  measured. No iteration ended at level 0, which is all that reads the file.
+- With the ending of before, the median of com-orkut at three iterations was above the range, not
+  in it (0.69269 against 0.68163 to 0.69054): that rule cut 13 of the 21 iterations of before short, and 11 of after.
 - One hash at 1, 4 and 16 threads for each of the 14 pairs of a graph and a refinement, and no
   community in pieces (seed 11). The time of whole runs, after / before: medians of 0.62 to 1.31.
 
@@ -2353,6 +2353,59 @@ times its walk. rmat-20-a570 and forest-20 came after both.
 amendment). On these graphs its reads follow the model, so nothing here asks for option E;
 com-friendster at three budgets confirms that or not. What #60 has to replace is the build of the
 first quotient graph from the members' lists.
+
+## F3-07 — where an iteration of Leiden ends (#1134, a bug of #455; 2026-12-28, shared machine)
+
+**Exploratory.** "Before" ends an iteration on a level where no node moved, "after" where
+refinement merged nothing (ADR 0015, fourth amendment); both also end where more than 80 % of the
+nodes stay alone, and at the tenth level. The order of refinement is that of § F3-06 "after" in
+both. Deterministic mode, greedy, raw lists in memory, f64, limit 8 GiB, 16 threads (8 for the
+seeds 1 to 7). The nested blocks and the LFR graphs are those of #61, 10,000 nodes each. Rows:
+`bench/results/refinement-ooc/exploratory/20261228-ending-*.jsonl`; script: `trial.py quality`,
+with a program from before the change and one from after it.
+
+"Cut short" counts the iterations that only the rule of before ended, on a level where refinement
+had merged some nodes (a counter in a copy of the program). The levels are those of a whole run.
+Instructions in user space, after / before, on three seeds: two runs that give the same partition
+differ by up to 3 % on the small graphs and 1 % on the others.
+
+| Graph | Iter. | Seeds | Cut short | Q before | Q after | Runs that changed | Levels: before → after | Instructions |
+|---|--:|---|--:|---|---|--:|--:|--:|
+| nested-sbm-0.2 | 1 | 11–17 | 5 of 7 | 0.78997 [0.78977, 0.85012] | 0.85012 [0.85012, 0.85012] | 5 of 7 | 2–6 → 6 | 1.03 to 1.04 |
+| nested-sbm-0.2 | 1 | 1–7 | not counted | 0.78977 [0.78977, 0.85012] | 0.85012 [0.85012, 0.85012] | 5 of 7 | 2–6 → 6–7 | none |
+| nested-sbm-0.2 | 3 | 11–17 | 19 of 21 | 0.78997 [0.78977, 0.85012] | 0.85012 [0.85012, 0.85012] | 5 of 7 | 6–10 → 17–19 | 1.07 to 1.09 |
+| nested-sbm-0.4 | 1 | 11–17 | 6 of 7 | 0.80052 [0.80052, 0.80052] | 0.80052 [0.80052, 0.80052] | 0 of 7 | 5–6 → 6 | 0.99 to 1.00 |
+| nested-sbm-0.4 | 1 | 1–7 | not counted | 0.80052 [0.59619, 0.80052] | 0.80052 [0.80052, 0.80052] | 3 of 7 | 2–5 → 6–7 | none |
+| nested-sbm-0.4 | 3 | 11–17 | 20 of 21 | 0.80052 [0.80052, 0.80052] | 0.80052 [0.80052, 0.80052] | 0 of 7 | 9–10 → 16–17 | 1.02 |
+| lfr-0.2 | 1 | 11–17 | 0 of 7 | 0.77819 [0.77807, 0.77826] | the same | 0 of 7 | 5 → 5 | 0.98 to 1.03 |
+| lfr-0.2 | 3 | 11–17 | 14 of 21 | 0.77819 [0.77807, 0.77826] | 0.77830 [0.77818, 0.77831] | 7 of 7 | 9 → 15 | 1.12 to 1.14 |
+| lfr-0.4 | 1 | 11–17 | 0 of 7 | 0.58064 [0.58054, 0.58071] | the same | 0 of 7 | 5–6 → 5–6 | 0.97 to 0.99 |
+| lfr-0.4 | 3 | 11–17 | 14 of 21 | 0.58064 [0.58054, 0.58071] | 0.58080 [0.58071, 0.58085] | 7 of 7 | 9–10 → 15–17 | 1.14 to 1.15 |
+| lfr-0.6 | 1 | 11–17 | 0 of 7 | 0.38051 [0.38043, 0.38071] | the same | 0 of 7 | 6–7 → 6–7 | 0.98 to 1.02 |
+| lfr-0.6 | 3 | 11–17 | 12 of 21 | 0.38101 [0.38077, 0.38116] | 0.38107 [0.38089, 0.38117] | 6 of 7 | 11–16 → 18–21 | 1.03 to 1.09 |
+| lfr-0.7 | 1 | 11–17 | 0 of 7 | 0.27755 [0.27512, 0.28130] | the same | 0 of 7 | 7–8 → 7–8 | 0.99 to 1.00 |
+| lfr-0.7 | 3 | 11–17 | 12 of 21 | 0.28341 [0.28086, 0.28491] | 0.28341 [0.28112, 0.28491] | 5 of 7 | 15–19 → 21–22 | 1.00 to 1.04 |
+| web-google | 1 | 11–17 | 0 of 7 | 0.97756 [0.97749, 0.97759] | the same | 0 of 7 | 8 → 8 | 1.00 |
+| web-google | 3 | 11–17 | 2 of 21 | 0.97812 [0.97812, 0.97813] | 0.97812 [0.97812, 0.97814] | 2 of 7 | 22–24 → 24 | 1.00 |
+| com-orkut | 1 | 11–17 | 1 of 7 | 0.67523 [0.67010, 0.68149] | the same | 0 of 7 | 8 → 8–9 | 1.00 |
+| com-orkut | 3 | 11–17 | 11 of 21 | 0.69269 [0.68241, 0.69368] | 0.69279 [0.68241, 0.69368] | 2 of 7 | 19–22 → 22–25 | 1.00 |
+| roadnet-ca | 1 | 11–17 | 0 of 7 | 0.99232 [0.99229, 0.99233] | the same | 0 of 7 | 10 → 10 | 1.00 to 1.01 |
+| roadnet-ca | 3 | 11–17 | 0 of 21 | 0.99315 [0.99313, 0.99318] | the same | 0 of 7 | 30 → 30 | 1.00 |
+| com-livejournal | 1 | 11–17 | 0 of 7 | 0.75039 [0.74559, 0.75538] | the same | 0 of 7 | 8 → 8 | 0.99 to 1.00 |
+| com-livejournal | 3 | 11–17 | 0 of 21 | 0.76794 [0.76447, 0.77042] | the same | 0 of 7 | 22–24 → 22–24 | 0.99 to 1.00 |
+
+- **No run is worse:** in 224 pairs of runs, those with randomized refinement included, Q falls in
+  none. The gain is large where groups hold blocks, and small elsewhere.
+- **The price** is on three iterations of small graphs: up to 1.15 times the instructions on LFR, for
+  0.0001 to 0.0002 of Q. On the real graphs it is within the noise.
+- *That no node moved is not that an iteration was cut short.* Of the 182 iterations of the 18 cells
+  of § F3-06, 34 ended on a level without a move, but 20 of them on a level that another condition
+  ended too, mostly the 80 %. The rule of before cut 14 short, and 18 with the order of refinement of before.
+- *Level 0 is as it was:* no iteration was cut short there. With direct reads, a limit of 2 GiB, 16
+  threads and a cold file it reads 8.0 stores on web-google, 35.9 on roadnet-ca and 10.5 on
+  com-orkut, against 8.0, 34.5 and 10.5, with the same hash after level 0. On roadnet-ca the
+  difference is that of the readers that the workers share (§ F3-06, "Readers").
+- One hash at 1, 4 and 16 threads on com-orkut, web-google and nested-sbm-0.2, greedy and randomized.
 
 ## F2-22 — SSSP's relaxation waited on a row copy (#553; 2026-12-01, shared machine)
 
