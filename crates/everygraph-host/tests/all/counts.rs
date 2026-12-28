@@ -400,6 +400,14 @@ fn a_run_whose_file_does_not_fit_beside_it_says_so() {
     // Its line says how much was read while it runs (P-3), and one pass is less than `B_PLAN`.
     assert!(again.edges < everygraph_host::render::B_PLAN && everygraph_host::render::long(&doc));
 
+    // A limit that the run fills.
+    let full = everygraph_host::document::plan(&within(&op, &forest(), again.holds, again.holds));
+    assert!(
+        message::of_plan(&full)[0]
+            .why
+            .ends_with(" and nothing is free for them.")
+    );
+
     let free = budget + again.missing;
     assert!(
         within(&op, &forest(), budget, free - 1)

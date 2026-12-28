@@ -3123,7 +3123,8 @@ A direction that was guessed is not a warning: the `edges` line of the summary s
 
 **A file that does not fit beside its run.** It names no budget (P-23). Where the passes are
 known, the second line ends with them: `…, and 130 MB are free for them: 12 passes read
-7.7 GB.`, or for a bound `…: up to 52 passes read 33 GB.`
+7.7 GB.`, or for a bound `…: up to 52 passes read 33 GB.` Where the run leaves no memory,
+`…, and nothing is free for them.`
 
 ```console
 ! g.eg does not fit in memory beside this run: it is read many times.

@@ -185,14 +185,17 @@ fn reads_again(doc: &Value) -> Option<Warning> {
         let most = if exact { "" } else { "up to " };
         format!(": {most}{} passes read {}", count(n), rough_size(read))
     });
+    let free = match bytes("free_bytes") {
+        0 => "nothing is".to_owned(),
+        free => format!("{} are", size(free)),
+    };
     Some(Warning {
         code: "read-again",
         message: format!("{}.", is_read(doc, again)),
         why: format!(
-            "The run holds {}, the edges take {}, and {} are free for them{read}.",
+            "The run holds {}, the edges take {}, and {free} free for them{read}.",
             size(bytes("holds_bytes")),
             size(bytes("edges_bytes")),
-            size(bytes("free_bytes")),
         ),
         heading: "Faster",
         ways: vec![Way::phrase(
